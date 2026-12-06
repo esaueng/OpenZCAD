@@ -5430,9 +5430,9 @@ This narrows `csf_4113490f`. It does not close it.
   L11 outside reviewer. The owner decided on 2026-12-05 to fix this for
   both consent kinds together: the built-in assistant's and the local
   agent's that #2740 adds (roadmap L21).
-- It changes no record format, route or D1 schema. It adds two Worker
-  checks on consent writes (a bounded step and an upper bound) and client
-  changes for both kinds. It changes the settled decision "Assistant on
+- It changes no record format, route or D1 schema. It adds one Worker
+  check on consent writes (an upper bound at the sequence ceiling) and
+  client changes for both kinds. It changes the settled decision "Assistant on
   encrypted projects? Ask once per project" to "once per project on each
   device", and applies that to local agents too. The assistant already
   asks on each device; see below. The "AI assistant" section and the
@@ -5445,6 +5445,17 @@ This narrows `csf_4113490f`. It does not close it.
   `e2ee_live_agent_consents` does not exist yet (migration 0086 arrives
   with #2740). Recovering a row already pushed past the ceiling is
   therefore out of scope; see "Sequences an attacker can push" below.
+- **DECIDED (owner, 2026-12-06): the sequence rule is "strictly rising, at
+  most the ceiling (2^31 − 1)", the same on the client and the Worker,
+  with no step bound** (option (a) of #2771's open item). The owner
+  accepted the residual this leaves: anyone holding only the account's
+  session can push a project's consent row to the ceiling in one write
+  and freeze consent changes there until an operator deletes the row
+  (failure case 6). Not taken:
+  - (b) keeping a step bound and a floor that survives row deletion, which
+    needs a D1 migration;
+  - (c) letting a device lower its own pin, which weakens rollback
+    detection.
 - **It reinterprets one line of #2746.** The issue asks for "a way for a
   fresh browser to learn of a revocation without trusting the server". The
   recommendation does not give a fresh browser that knowledge: it makes
@@ -5673,45 +5684,43 @@ is safe whatever the server serves.
   therefore serve an unverifiable record near the format's maximum
   (2^32 − 1). A device that revokes then MACs a genuine record there, and
   no device can write a successor, even after the server is honest again.
-  Both kinds use two constants of `sealedRecordSequence.ts`: the step
-  S = `SEALED_SEQUENCE_STEP` (65,536) and the ceiling
-  C = `SEALED_SEQUENCE_RESET_CEILING` (2^31 − 1).
+  Both kinds use one bound, the ceiling
+  C = `SEALED_SEQUENCE_RESET_CEILING` (2^31 − 1) of
+  `sealedRecordSequence.ts`, and one rule on both sides: strictly rising,
+  at most C.
   - **The Worker** admits a consent write at sequence n only when
-    1 ≤ n ≤ C and, with a row stored at s, s < n ≤ s + S. With no row
-    stored (a first answer, or after membership removal or a reverse
-    migration deleted the row), any n up to C is admitted. Anything above
-    C is refused, so every sequence the Worker admits is one every browser
+    1 ≤ n ≤ C and, with a row stored at s, n > s. With no row stored (a
+    first answer, or after membership removal or a reverse migration
+    deleted the row), any n up to C is admitted. Anything above C is
+    refused, so every sequence the Worker admits is one every browser
     accepts. This is Worker code, not a migration: the existing triggers
-    still require the sequence to rise.
-  - **The client** writes one past the highest of its pin, the records it
+    already require the sequence to rise.
+  - **The client** signs one past the highest of its pin, the records it
     verified, and the stored record's sequence, whether that record
     verified or not. It follows an unverified sequence because the Worker
-    requires a successor to whatever it stores, and refusing to follow
-    would let one forged row lock every device out. When the sequence it
-    would sign exceeds C, it MACs nothing and says why. It treats a record
-    above C as unverified: no Worker admits one, so only a server that
-    bypasses its own Worker could serve it, and refusing sends nothing.
+    requires a successor to whatever it stores; refusing to follow would
+    let one forged row lock every device out. When the sequence it would
+    sign exceeds C, it MACs nothing and says why. It treats a record above
+    C as unverified: no Worker admits one, so only a server that bypasses
+    its own Worker could serve it, and refusing sends nothing.
   - **At the boundary:** a record at exactly C is admitted by the Worker
     and accepted by every browser. Its successor would be C + 1, which the
     client refuses to sign and the Worker refuses to store, so no record
-    exists that one side admits and the other refuses. Consent for that
-    project and kind can then no longer change. Below C, every device can
-    always write a successor to the stored row. Honest writes rise by one
-    per choice and never reach C. A malicious server, or anyone holding
-    the account's session (who can store records the Worker cannot
-    check), can still put a row at C: in one write when no row is stored,
-    otherwise in steps of S, or by serving a device a stored sequence just
-    below C so that the device signs at C. That denies changes to that
-    project's consent of that kind but sends nothing. A session holder can
-    already delete the project, so this is no new power.
-  - **Out of scope: recovering a row already at or past C.** The
-    2026-12-06 count (see Status) found none, and the two bounds stop any
-    honest write from getting there. If a later count ever finds a consent row
-    at or above C, or close enough below it that a lockout is near, the
-    operator treats it as an incident and brings it to the owner. This
-    amendment designs no recovery for it.
-- **Records and migration:** none. No format, route or D1 change; two
-  Worker checks.
+    exists that one side admits and the other refuses. Below C, every
+    device can always write a successor to the stored row, whatever its
+    pin. Honest writes rise by one per choice and never reach C.
+  - **Reaching C is an accepted residual** (failure case 6). A malicious
+    server, or anyone holding the account's session (who can store records
+    the Worker cannot check), can put a row at C in one write. Consent on
+    that project, of that kind, can then no longer change.
+  - **Out of scope: recovering a row at or past C.** The 2026-12-06 count
+    (see Status) found none, and no honest write gets there. If a later
+    count ever finds a consent row at or above C, or close enough below it
+    that a lockout is near, the operator treats it as an incident and
+    brings it to the owner. Recovery is the operator deleting the row; see
+    failure case 6 for what devices then need.
+- **Records and migration:** none. No format, route or D1 change; one
+  Worker check.
 - **Round trips:** none added. Adoption writes nothing, and a new Allow
   writes one record, as today.
 - **User-visible:** the local agent asks once per project on each device,
@@ -5734,7 +5743,7 @@ is safe whatever the server serves.
 
 **Candidate 3.** It is the only candidate whose anchor exists on every
 first-seen browser: the user at that browser. It adds no record, route or
-migration, and two Worker checks. It costs one question per project on each device for local
+migration, and one Worker check. It costs one question per project on each device for local
 agents, which the assistant already asks.
 
 The failure cases it still has:
@@ -5760,6 +5769,34 @@ The failure cases it still has:
 5. **#2740's open cross-tab findings** are unchanged by this and remain
    that PR's: an Allow ordered just before another tab's Revoke flag, and
    the first-use ordering of the room and settled keys.
+6. **Exhausting a project's consent sequence (accepted by the owner,
+   2026-12-06).** Anyone holding the account's session, or a malicious
+   server, can put the stored consent row for a project and kind at the
+   ceiling C in one write. From then on that consent can no longer be
+   changed. It fails closed: nothing is sent that was not sent before, an
+   allowance still needs this device's grant, and no device can sign a
+   successor.
+   - **Recovery** is an operator deleting the row, handled as an incident
+     and brought to the owner. With no row stored, the Worker admits any
+     first write up to C.
+   - **What devices then need** depends on what the row was. Only a
+     record whose MAC verifies raises a device's pin and floor
+     (`pins.write`, which also raises the grant floor, runs only after
+     the record opens and its checks pass, in `verify`). A row the session
+     holder wrote cannot carry a valid MAC, so it raised no device's pin.
+     Once it is deleted, every device writes again at one past its own
+     pin.
+   - **A genuine record at C is worse.** A device signs at C when it is
+     served a stored sequence of C − 1 (a forged row a session holder
+     wrote, or a malicious server's answer) and the user then allows or
+     revokes. Every device that verifies that record is pinned at C.
+     After the row is deleted, such a device would sign C + 1, which it
+     refuses, and it reads the missing row as a rollback, so it cannot
+     write again on its own. The operator must also have each such device
+     forget its consent state for that project: the pin, the remembered
+     record and the floor keys in its localStorage. No in-app control does
+     that today. Clearing the site's stored data does, but it also removes
+     the device's key, so the device must unlock again.
 
 ### Acceptance criteria
 
@@ -5790,18 +5827,21 @@ These match #2746's, with the substitute named under Status for its
   gate refuses the next request.
 - A result whose sealing is pending when Settings verifies a revocation
   never reaches the socket.
-- For both kinds, the Worker refuses a write more than
-  `SEALED_SEQUENCE_STEP` past the stored row. An unverifiable stored row
-  ahead of what a device verified, including one a session-only attacker
-  stepped forward twice, does not stop that device's Allow or Revoke: it
-  signs one past the stored row, and the Worker stores it.
+- For both kinds, an unverifiable stored row ahead of what a device
+  verified, however far below 2^31 − 1, does not stop that device's Allow
+  or Revoke: it signs one past the stored row, and the Worker stores it.
 - The boundary, for both kinds: the Worker stores a write at exactly
-  2^31 − 1 and refuses one at 2^31. A browser accepts a record at
-  2^31 − 1 and refuses one above it. It does not sign 2^31, whether its
-  pin, a verified record or an unverified stored row put it there.
-- A device whose pin is above `SEALED_SEQUENCE_STEP` writes its next
-  choice once membership removal has deleted the row and the owner has
-  added the account back.
+  2^31 − 1 and refuses one at 2^31, and refuses any write not above the
+  stored row. A browser accepts a record at 2^31 − 1 and refuses one above
+  it. It does not sign 2^31, whether its pin, a verified record or an
+  unverified stored row put it there.
+- A device with a high pin writes its next choice after membership
+  removal deleted the row and the owner added the account back, even when
+  a device with no pin wrote sequence 1 first.
+- Failure case 6: after a forged row at 2^31 − 1 is deleted, every device
+  writes again. After a genuine record there is deleted, a device pinned
+  at it refuses to write until its consent state for the project is
+  cleared.
 - A test pins what a re-MAC after a rotation does: it asks again, or, if
   the optional carry is accepted, it does not.
 - Regression tests cover both kinds:
@@ -5832,9 +5872,10 @@ None of these slices needs a D1 migration.
    its floor is written before any refusal, a different record at the
    pinned sequence is refused, the Settings label, and the replay
    regression tests.
-3. **A sequence bound for both kinds:** the client signs nothing above
-   the ceiling and refuses a record above it; the Worker enforces the step
-   and the ceiling. Includes the boundary tests above. No migration.
+3. **A sequence ceiling for both kinds:** the client signs nothing above
+   the ceiling and refuses a record above it; the Worker admits only a
+   rising sequence at most the ceiling. Includes the boundary tests above.
+   No migration.
 4. **Documentation:** the "AI assistant" section, the settled-decision
    row and `docs/ai-assistant.md` updated to the shipped behaviour, and the
    roadmap evidence fragment.
@@ -5911,3 +5952,13 @@ device verified, and a first-write limit of one step.
 Both limits are removed. The client now follows the stored sequence up to
 the ceiling, and the Worker admits a first write up to the ceiling. The
 ceiling is the one hard bound, enforced the same way on both sides.
+
+A re-check of that fix on `gpt-6.2-sol` was declined by the model's
+cybersecurity safeguards. The same brief, unchanged, was rerun on
+`gpt-daybreak-blue-latest` (high effort), which reported one blocking
+finding. The step bound could still lock out a device below the ceiling:
+after membership removal deleted the row, a device with no pin wrote
+sequence 1 first, and a device whose pin a forged row had pushed up then
+signed more than one step ahead. The owner chose option (a) on
+2026-12-06: no step bound, and the ceiling as the only bound (see Status
+and failure case 6).
