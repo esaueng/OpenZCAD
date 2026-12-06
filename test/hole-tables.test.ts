@@ -1594,6 +1594,40 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
       }
     });
   }, 180_000);
+  it('keeps a modeled tap’s callout down a chain of nested copies (#2496)', async () => {
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length: 5 }
+    });
+    // Each Move with Copy copies the newest plate.
+    for (let copy = 1; copy <= 6; copy += 1)
+      document = transformBody(document, {
+        name: `Copy ${copy}`,
+        targetBodyId: last(document),
+        translation: { x: 0, y: 60, z: 0 },
+        copy: true
+      }).document;
+    const derived = await adapter.syncDocument(document);
+    const resolved = resolveDrawingAnnotation(
+      table(TOP),
+      view(TOP, last(document)),
+      derived.bodyRepresentations,
+      'mm',
+      calloutsOf(document, derived)
+    );
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU']]
+      }
+    });
+    expect(
+      resolved.ok && resolved.resolved.kind === 'hole-table'
+        ? (resolved.resolved.unread ?? 0)
+        : resolved
+    ).toBe(0);
+  }, 180_000);
+
   it('keeps each bore’s thread hand where a plate and its mirror are joined (round 5)', async () => {
     // Two 1/4-20 taps through a 12 plate, threaded 5 deep at x 15 and 8
     // deep at x 40; the plate mirrored in x = 55, so the two overlap from
@@ -1667,6 +1701,108 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         unplaced
       )
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
+  }, 180_000);
+
+  it('tells equal taps of a plate joined to its mirror apart by hand alone (#2496)', async () => {
+    // One 1/4-20 tap threaded 5 deep at x 15 through a 12 plate, the plate
+    // mirrored in x = 55 and joined to its mirror: two bores of one hole,
+    // one size and one depth, told apart only by the hand of their thread.
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length: 5 }
+    });
+    const plate = last(document);
+    document = mirrorBody(document, {
+      name: 'Mirror',
+      targetBodyId: plate,
+      plane: {
+        origin: { x: 55, y: 0, z: 0 },
+        normal: { x: 1, y: 0, z: 0 }
+      }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    const joined = last(document);
+    const derived = await adapter.syncDocument(document);
+    expect(derived.bodyRepresentations[joined]?.consumed).toBe(false);
+    const holes = calloutsOf(document, derived);
+    expect(
+      holes
+        .holePlacement!(holes.holeIds!()[0]!, joined)
+        .bores.map((bore) => bore.mirrored)
+        .sort()
+    ).toEqual([false, true]);
+    const resolved = resolveDrawingAnnotation(
+      table(TOP),
+      view(TOP, joined),
+      derived.bodyRepresentations,
+      'mm',
+      holes
+    );
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [
+          ['A1', '95', '22', '1/4-20 UNC LH × 5 DEEP, Ø5.11 THRU'],
+          ['B1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU']
+        ]
+      }
+    });
+    // With no axis to hold them by, the hands are all that is left to tell
+    // them apart, and they differ: both bores unread, neither guessed.
+    const unplaced: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => holes(id),
+      {
+        holeIds: holes.holeIds,
+        holePlacement: (id: FeatureId, bodyId: BodyId) => {
+          const placement = holes.holePlacement!(id, bodyId);
+          return {
+            ...placement,
+            bores: placement.bores.map((bore) => ({ ...bore, axis: null }))
+          };
+        }
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, joined),
+        derived.bodyRepresentations,
+        'mm',
+        unplaced
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
+    // And were both placements right-handed, the fallback would list them:
+    // the assertion above is what tells the hands apart.
+    const oneHand: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => holes(id),
+      {
+        holeIds: holes.holeIds,
+        holePlacement: (id: FeatureId, bodyId: BodyId) => {
+          const placement = holes.holePlacement!(id, bodyId);
+          return {
+            ...placement,
+            bores: placement.bores.map((bore) => ({
+              ...bore,
+              axis: null,
+              mirrored: false
+            }))
+          };
+        }
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, joined),
+        derived.bodyRepresentations,
+        'mm',
+        oneHand
+      )
+    ).toMatchObject({ ok: true });
   }, 180_000);
 });
 

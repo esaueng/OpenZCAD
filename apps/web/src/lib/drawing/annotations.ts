@@ -456,13 +456,20 @@ function documentHolePlacements(
    * The material `origin` made, followed to the end: through the history
    * after it (`bodyPiecesAfter`), and on into the bodies a Mirror or a
    * Move's copy makes of it, each with the matrices that placed it there.
+   *
+   * Down the whole lineage (#2496), not a fixed number of copies: a copy
+   * always comes later in the history than what it copies, so the walk
+   * cannot come back on itself. Copies joined back and copied again
+   * multiply, so a budget bounds the walk; a bore past it is left with no
+   * placement, which reads as unread, never as another hole's.
    */
+  let budget = HOLE_LINEAGE_WALK_LIMIT;
   const follow = (
     origin: FeatureNode,
     before: (number[] | null)[],
-    mirrored: boolean,
-    depth: number
+    mirrored: boolean
   ) => {
+    budget -= 1;
     const pieces = piecesOf(document, origin).filter((piece) => piece.live);
     for (const piece of pieces) {
       const bodyId = piece.bodyId;
@@ -496,7 +503,7 @@ function documentHolePlacements(
       known.bores.push({ axis, mirrored });
       placements.set(bodyId, known);
     }
-    if (depth >= 4) return;
+    if (budget <= 0) return;
     // A Mirror or a Move's copy of a body that holds it then.
     const at = order.indexOf(origin.featureId);
     for (const copy of features) {
@@ -540,14 +547,21 @@ function documentHolePlacements(
             ? mirrorMatrix(document, data, scope)
             : moveMatrix(document, data, scope)
         ],
-        mirror ? !mirrored : mirrored,
-        depth + 1
+        mirror ? !mirrored : mirrored
       );
     }
   };
-  follow(node, [], false, 0);
+  follow(node, [], false);
   return placements;
 }
+
+/**
+ * The most bodies one hole's walk down its copies visits (#2496): a chain
+ * of copies takes one each, so this is far past any real one, while a
+ * history that copies, joins and copies again (doubling every time) stops
+ * long before it slows a drawing.
+ */
+const HOLE_LINEAGE_WALK_LIMIT = 256;
 
 /** Not a hole of the body asked about. */
 const NOT_HERE: HolePlacement = { owned: false, bores: [] };
