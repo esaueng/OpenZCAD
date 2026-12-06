@@ -10542,7 +10542,7 @@ export function App() {
               // Only a 401 is signed out. A rate limit or server error is
               // retried and otherwise left as "unreachable", never shown as
               // a signed-out device-only shelf.
-              const read = await readAccountSession(() => api.session(), {
+              const read = await readAccountSession((signal) => api.session({ signal }), {
                 isCurrent: () => !cancelled
               });
               if (!cancelled)
@@ -18174,7 +18174,7 @@ export function App() {
         .authConfig()
         .then((config) => ({ config, status: 'ready' as const }))
         .catch(() => ({ config: null, status: 'unavailable' as const })),
-      readAccountSession(() => api.session(), { isCurrent })
+      readAccountSession((signal) => api.session({ signal }), { isCurrent })
     ]);
     if (!isCurrent()) {
       return;

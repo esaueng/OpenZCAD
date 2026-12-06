@@ -193,6 +193,53 @@ test('canceling a pending creation keeps a late response from opening the worksp
   }
 });
 
+// #2408: a session request that never settled kept New project disabled for
+// as long as it stayed open, though a device-only project needs no account.
+test(
+  'a session request that never answers still lets a local project start',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    const never = new Promise<void>(() => undefined);
+    let sessionRequests = 0;
+    await page.route('**/api/session', async (route) => {
+      sessionRequests++;
+      await never;
+      await route.fallback();
+    });
+    let createdInAccount = false;
+    page.on('request', (request) => {
+      if (
+        request.method() === 'POST' &&
+        new URL(request.url()).pathname === '/api/projects'
+      )
+        createdInAccount = true;
+    });
+    try {
+      await page.goto('/');
+      await expect.poll(() => sessionRequests).toBeGreaterThan(0);
+      // Past the session check's deadline (8 s) the shelf treats the account
+      // as unreachable, never as signed out, and local work can start.
+      await expect(
+        page.getByRole('button', { name: 'New project', exact: true })
+      ).toBeEnabled({ timeout: 20_000 });
+      await page.getByLabel('Project name').fill('Stalled session part');
+      await page
+        .getByRole('button', { name: 'New project', exact: true })
+        .click();
+      await expect(page.locator('.workspace-reveal')).toHaveClass(/is-ready/, {
+        timeout: 30_000
+      });
+      await expect(page.locator('.breadcrumb')).toContainText(
+        'Stalled session part'
+      );
+      expect(createdInAccount).toBe(false);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  }
+);
+
 test('a signed-out blank project opens locally without account creation', async ({
   page
 }) => {

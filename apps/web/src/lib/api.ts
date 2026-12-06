@@ -2279,7 +2279,8 @@ async function loadPlaintextRevision(
 export const api = {
   health: () => requestJson<HealthResponse>('/api/health'),
   authConfig: () => requestJson<AuthConfigResponse>('/api/auth/config'),
-  session: () => requestJson<AuthSession>('/api/session'),
+  session: (init?: { signal?: AbortSignal }) =>
+    requestJson<AuthSession>('/api/session', init),
   collaborationCapabilities: () =>
     requestJson<ProjectCollaborationCapabilitiesResponse>(
       '/api/collaboration/config'

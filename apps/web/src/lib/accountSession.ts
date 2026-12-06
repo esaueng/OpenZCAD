@@ -28,9 +28,7 @@ function isAbort(error: unknown): boolean {
 export function isTransientSessionFailure(error: unknown): boolean {
   if (isAbort(error)) return false;
   if (error instanceof ApiError)
-    return (
-      error.status === 408 || error.status === 429 || error.status >= 500
-    );
+    return error.status === 408 || error.status === 429 || error.status >= 500;
   // fetch rejects with a TypeError when the connection itself failed.
   return error instanceof TypeError;
 }
@@ -39,36 +37,81 @@ const wait = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
+ * How long one session check may take in all, retries included, before it
+ * is reported unavailable (#2408). A request that never settles (a stalled
+ * network, a captive portal, a hung Worker) otherwise held startup, and New
+ * project with it, for as long as the request stayed open — and local,
+ * device-only work needs no account. An unavailable check is asked again on
+ * the shelf's own schedule, so a late network still signs the user in.
+ */
+export const SESSION_READ_DEADLINE_MS = 8000;
+
+/** The error an unavailable read carries when its deadline passed. */
+export function sessionReadTimeout(): DOMException {
+  return new DOMException(
+    'The account session check did not answer in time.',
+    'TimeoutError'
+  );
+}
+
+/**
  * Reads the session, retrying transient failures, and tells signed out
  * apart from unreachable. `isCurrent` stops the retries once the caller no
- * longer wants the answer.
+ * longer wants the answer. The whole read is bounded by `deadlineMs`: past
+ * it, the read in flight is aborted through `read`'s signal and the answer
+ * is `unavailable`, never signed out.
  */
 export async function readAccountSession(
-  read: () => Promise<AuthSession>,
+  read: (signal: AbortSignal) => Promise<AuthSession>,
   options: {
     isCurrent?: () => boolean;
     delays?: readonly number[];
     sleep?: (ms: number) => Promise<void>;
+    deadlineMs?: number;
   } = {}
+): Promise<AccountSessionRead> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<AccountSessionRead>((resolve) => {
+    timer = setTimeout(() => {
+      const error = sessionReadTimeout();
+      controller.abort(error);
+      resolve({ state: 'unavailable', error });
+    }, options.deadlineMs ?? SESSION_READ_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([
+      readWithRetries(read, controller.signal, options),
+      expired
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readWithRetries(
+  read: (signal: AbortSignal) => Promise<AuthSession>,
+  signal: AbortSignal,
+  options: {
+    isCurrent?: () => boolean;
+    delays?: readonly number[];
+    sleep?: (ms: number) => Promise<void>;
+  }
 ): Promise<AccountSessionRead> {
   const delays = options.delays ?? SESSION_RETRY_DELAYS_MS;
   const sleep = options.sleep ?? wait;
+  const stopped = () => signal.aborted || options.isCurrent?.() === false;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return { state: 'signed-in', session: await read() };
+      return { state: 'signed-in', session: await read(signal) };
     } catch (error) {
       if (error instanceof ApiError && error.status === 401)
         return { state: 'signed-out' };
       const delay = delays[attempt];
-      if (
-        delay === undefined ||
-        !isTransientSessionFailure(error) ||
-        options.isCurrent?.() === false
-      )
+      if (delay === undefined || !isTransientSessionFailure(error) || stopped())
         return { state: 'unavailable', error };
       await sleep(delay);
-      if (options.isCurrent?.() === false)
-        return { state: 'unavailable', error };
+      if (stopped()) return { state: 'unavailable', error };
     }
   }
 }
