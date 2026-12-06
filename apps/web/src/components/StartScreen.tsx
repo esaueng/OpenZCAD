@@ -1455,16 +1455,9 @@ export function StartScreen({
   const projectNames = new Map(
     projects.map((project) => [project.projectId as string, project.name])
   );
-  /**
-   * The id a recovery copy's original is listed under: the one recorded with
-   * the copy, or one it moved to (saved to the account); the recorded one
-   * when neither is listed. Null for an ordinary project.
-   */
-  const recoveryOriginalId = (project: ProjectSummary): string | null => {
-    const sources = recoveryCopies.get(project.projectId);
-    if (!sources?.length) return null;
-    return sources.find((id) => projectNames.has(id)) ?? sources[0]!;
-  };
+  /** The id a recovery copy was made from; null for an ordinary project. */
+  const recoveryOriginalId = (project: ProjectSummary): string | null =>
+    recoveryCopies.get(project.projectId) ?? null;
   // Keyed by the original's project id, as recorded when the copy was made:
   // a title never makes a project a recovery copy (#2148).
   const recoveryCounts = new Map<string, number>();

@@ -1499,7 +1499,7 @@ describe('StartScreen shelf filters, order and layout', () => {
     })
   });
   // project_r is the recovery copy this device recorded of project_b.
-  const recoveryCopies = new Map([['project_r', ['project_b']]]);
+  const recoveryCopies = new Map([['project_r', 'project_b']]);
   const renderShelf = (
     overrides: Partial<ComponentProps<typeof StartScreen>> = {}
   ) => renderStartScreen({ recoveryCopies, ...overrides });
@@ -1611,7 +1611,7 @@ describe('StartScreen shelf filters, order and layout', () => {
         part('project_x', 'Main Spindle notes', '2026-08-03T00:00:00.000Z'),
         part('project_y', 'Gear', '2026-08-04T00:00:00.000Z')
       ],
-      recoveryCopies: new Map([['project_kept', ['project_orig']]])
+      recoveryCopies: new Map([['project_kept', 'project_orig']])
     });
     fireEvent.click(
       screen.getByRole('button', {
@@ -1624,27 +1624,36 @@ describe('StartScreen shelf filters, order and layout', () => {
     expect(tileNames()).not.toContain('Gear');
   });
 
-  // Review of #2792: an original saved to the account is listed under its
-  // account id, which the copy's record reaches through the move.
-  it('links a copy to its original listed under a moved id', () => {
+  // Saving to the account gives a project a new id, and the link recorded
+  // under the old ids is deliberately not carried over (owner decision
+  // 2026-12-06). It is lost quietly: no badge, no count, nothing to attend
+  // to, and both projects still open.
+  it('drops the recovery badge quietly once the pair is saved to the account', () => {
+    const onOpen = vi.fn();
     renderStartScreen({
+      onOpen,
       projects: [
-        part('account_orig', 'Moved part', '2026-08-01T00:00:00.000Z'),
-        part('project_kept', 'Moved part (copy)', '2026-08-02T00:00:00.000Z')
+        part('account_orig', 'Saved part', '2026-08-01T00:00:00.000Z'),
+        part('account_kept', 'Saved part (copy)', '2026-08-02T00:00:00.000Z')
       ],
-      recoveryCopies: new Map([
-        ['project_kept', ['device_orig', 'account_orig']]
-      ])
+      recoveryCopies: new Map([['device_kept', 'device_orig']])
     });
-    expect(screen.getByRole('img', { name: 'Recovery copy' })).toHaveAttribute(
-      'title',
-      'Recovery copy of Moved part'
-    );
+    expect(screen.queryByRole('img', { name: 'Recovery copy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /recovery cop/ })).toBeNull();
     expect(
-      screen.getByRole('button', {
-        name: 'Show Moved part with its 1 recovery copy'
-      })
-    ).toBeVisible();
+      within(screen.getByRole('group', { name: 'Show projects' })).queryByRole(
+        'button',
+        { name: /Needs attention/ }
+      )
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', { name: /^Saved part \(copy\)/ })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Saved part(?! \()/ }));
+    expect(onOpen.mock.calls).toEqual([
+      [toProjectId('account_kept')],
+      [toProjectId('account_orig')]
+    ]);
   });
 
   // #2148: a title is not provenance. A project renamed to look like a
@@ -1680,7 +1689,7 @@ describe('StartScreen shelf filters, order and layout', () => {
         part('project_dup', 'Other part (copy)', '2026-08-03T00:00:00.000Z'),
         part('project_other', 'Other part', '2026-08-04T00:00:00.000Z')
       ],
-      recoveryCopies: new Map([['project_kept', ['project_orig']]])
+      recoveryCopies: new Map([['project_kept', 'project_orig']])
     });
     const marks = screen.getAllByRole('img', { name: 'Recovery copy' });
     expect(marks).toHaveLength(1);

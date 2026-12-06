@@ -19064,7 +19064,6 @@ export function App() {
       remoteVersions: remoteVersionsRef.current,
       setProjects,
       setArtifacts,
-      setRecoveryCopies,
       setCloudProjectIds,
       cloudProjectIds,
       setStatus,
