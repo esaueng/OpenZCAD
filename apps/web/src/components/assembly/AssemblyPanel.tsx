@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { commandFactories } from '@openzcad/command-system';
 import {
+  assemblyBomRowChecking,
   assemblyBomTable,
   assemblyBomToCsv,
   deriveAssemblyBom,
@@ -1082,9 +1083,7 @@ function AssemblyLists({
                   picked.length === row.componentIds.length &&
                   selectedComponentIds.length === picked.length;
                 // Every part it counts waits for its own row's build.
-                const checking =
-                  row.status === 'missing' &&
-                  row.componentIds.every((id) => checkingParts?.has(id));
+                const checking = assemblyBomRowChecking(row, checkingParts);
                 return (
                   <li
                     key={row.item}

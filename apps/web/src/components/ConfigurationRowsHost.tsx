@@ -37,11 +37,17 @@ export type RowSketchSolve = (
 export interface ConfigurationRowsHostProps {
   /** The model; null while no project is open. */
   document: ProjectDocument | null;
-  /** Whether a workspace draws from other rows (View or Assemble). */
+  /**
+   * Whether a workspace draws from other rows (View, Assemble, or Draw
+   * while a sheet lists the assembly's parts).
+   */
   shown: boolean;
   /** The row View shows in place of the active one, if any. */
   viewRowId: string | null;
-  /** Whether Assemble is open: each part's own row is drawn. */
+  /**
+   * Whether each assembly part's own row is built and read: Assemble draws
+   * from it, and (#2805) Draw's parts lists and balloons list from it.
+   */
   assemble: boolean;
   build: BuildRowGeometry;
   solve: RowSketchSolve;

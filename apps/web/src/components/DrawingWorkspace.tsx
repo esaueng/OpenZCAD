@@ -244,6 +244,7 @@ import {
   markHiddenLeaders,
   markBrokenHosts,
   sheetBom,
+  type SheetBomRows,
   sheetPictures,
   balloonComponent,
   previewAnnotationLayer,
@@ -262,6 +263,7 @@ import {
   type AnnotationBox,
   type AnnotationResolution
 } from '../lib/drawing/annotations';
+import { sheetListsParts } from '../lib/drawing/sheetParts';
 import { viewCosmeticThreads } from '../lib/drawing/cosmeticThreads';
 import {
   auditDrawingDimensions,
@@ -532,6 +534,14 @@ export interface DrawingWorkspaceProps {
    * `failedBodies` and `failedFeatures` do the active row's.
    */
   requestDrawRow?: RequestDrawRow;
+  /**
+   * #2805: the assembly parts that show another configuration row, as
+   * Assemble reads them, built while a sheet has a parts list or a balloon.
+   * Parts lists and balloons list each such part as its own row shows it,
+   * the same table Assemble lists and exports. Absent: every part is read
+   * from the active row.
+   */
+  assemblyRows?: SheetBomRows;
   /**
    * Changes as a text font or an imported source lands in the geometry
    * worker: a row build that waited on one is built again.
@@ -1828,6 +1838,13 @@ function rowsUnavailableMessage(
  * #2463: why a sheet is not exported while a view is drawn from a row build
  * that waited on a font or a source: what it shows may not be the row.
  */
+/**
+ * #2805: a parts list or balloon on the sheet counts a part whose own
+ * configuration row is still being built: its line is not known yet.
+ */
+const BOM_WAITING_REASON =
+  'A part this sheet lists shows a configuration that is still being built. Export once it has.';
+
 const WAITING_ROW_REASON =
   'A configuration this sheet draws is still waiting for a font or an imported file. Export once it has built.';
 
@@ -5626,7 +5643,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // for a diameter on its bore to call it out (standard, thread). Bound to
   // this document, so a drawing kept with it keeps reading it.
   // D02 v80: the assembly's BOM table, which parts lists and balloons read.
-  const liveBomTable = useMemo(() => sheetBom(document), [document]);
+  // #2805: each part pinned to another row as that row shows it.
+  const assemblyRows = props.assemblyRows;
+  const liveBomTable = useMemo(
+    () => sheetBom(document, assemblyRows),
+    [document, assemblyRows]
+  );
   // D02 v92: the project's pictures, which sheet images show.
   const pictures = useMemo(() => sheetPictures(document), [document]);
   // D07 v98: datum letters across every sheet, which frames may name.
@@ -8589,6 +8611,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const viewsPending = sheet?.views.some(
     (view) => projections.get(view.viewId)?.state !== 'ready'
   );
+  // #2805: the parts list or a balloon reads a part not built yet.
+  const bomWaiting = bomTable?.checking === true && sheetListsParts(sheet);
   const exportReason = failureBlocks
     ? exportFailureReason
     : !sheetReady
@@ -8597,7 +8621,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         ? refusalReason
         : drawsWaiting
           ? WAITING_ROW_REASON
-          : viewsPending
+          : bomWaiting
+            ? BOM_WAITING_REASON
+            : viewsPending
             ? outdated
               ? 'Update the sheet to draw every view, then export.'
               : 'Drawing the views…'
@@ -8615,7 +8641,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         !outdated &&
         !refusalReason &&
         !drawsWaiting &&
-        viewsPending));
+        viewsPending) ||
+      // #2805: the part's row lands by itself, and the export with it.
+      (sheetReady && !refusalReason && !drawsWaiting && bomWaiting));
   const pdfBatchFailure = !pdfBatch
     ? null
     : batchChanged
