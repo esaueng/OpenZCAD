@@ -7,7 +7,8 @@ import {
   type AssemblyLoopBlock,
   type AssemblyLoopBlockReport,
   type AssemblyLoopDiagnostic,
-  type AssemblySet
+  type AssemblySet,
+  type ProjectDocument
 } from '@openzcad/shared';
 
 /**
@@ -51,6 +52,19 @@ export interface LoopDriveContext {
    * them, so a loop edit is refused until studies of loops land (slice 4).
    */
   recording?: boolean;
+}
+
+/**
+ * The document the Assemble viewport draws (`useAssemblyView`). It may
+ * build parts the model's own document does not (a pinned configuration
+ * row's), so a loop edit reads which parts are live from it.
+ */
+let shownDocument: ProjectDocument | null = null;
+export function showAssemblyDocument(document: ProjectDocument | null): void {
+  shownDocument = document;
+}
+export function shownAssemblyDocument(): ProjectDocument | null {
+  return shownDocument;
 }
 
 /** The loop block a joint's motion belongs to, or null. */

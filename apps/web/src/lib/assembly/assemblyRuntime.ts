@@ -502,7 +502,14 @@ export const assemblyRuntime = {
     drivers: readonly AssemblyCouplingEnd[] = [],
     moved: readonly AssemblyCouplingEnd[] = []
   ): void {
-    patch({ editOverrides: overrides, editDrivers: drivers, moved });
+    // A new pose (a frame, a scrub) replaces the one a loop notice was
+    // about (AS09).
+    patch({
+      editOverrides: overrides,
+      editDrivers: drivers,
+      moved,
+      loopNotice: null
+    });
   },
   setPlacementOverride(
     componentId: string,

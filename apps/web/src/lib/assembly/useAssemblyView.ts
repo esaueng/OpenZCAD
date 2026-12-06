@@ -1,6 +1,11 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
-import { useAssemblyRuntime } from './assemblyRuntime';
+import {
+  assemblyRuntime,
+  getAssemblyRuntime,
+  useAssemblyRuntime
+} from './assemblyRuntime';
+import { drivenBlock, showAssemblyDocument } from './loopDrive';
 import {
   assemblyViewParts,
   buildAssemblyView,
@@ -35,7 +40,7 @@ export function useAssemblyView(
     };
     return assemblyViewParts(document, isLive);
   }, [active, document]);
-  return useMemo(() => {
+  const model = useMemo(() => {
     if (!document || !parts) return null;
     return buildAssemblyView(
       document,
@@ -64,4 +69,22 @@ export function useAssemblyView(
     exploded,
     explodeOverrides
   ]);
+  // AS09: loop edits read the parts this view builds.
+  useEffect(() => {
+    showAssemblyDocument(model ? document : null);
+  }, [model, document]);
+  // AS09: a sweep sets one motion. When the shown joint is in a loop the
+  // solver drives (a coupling removed, a part rebuilt, a pinned row built),
+  // stop it rather than open the loop on the next frame.
+  const loops = model?.loops;
+  useEffect(() => {
+    const playback = getAssemblyRuntime().playback;
+    if (
+      loops &&
+      playback?.kind === 'joint' &&
+      drivenBlock(loops, playback.jointId)
+    )
+      assemblyRuntime.stop();
+  }, [loops]);
+  return model;
 }

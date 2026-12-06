@@ -29,13 +29,15 @@ import {
   type AssembleWorkspaceApp
 } from './assembleWorkspace';
 import { dofLabel } from './assemblyUi';
+import { useAssemblyView } from './useAssemblyView';
 import { JointDetails } from '../../components/assembly/AssemblyDetails';
 import { buildAssemblyView } from './assemblyView';
 import {
   driveLoop,
   inDrivenLoop,
   loopDragAnchored,
-  loopStatus
+  loopStatus,
+  showAssemblyDocument
 } from './loopDrive';
 import { withLiveBodies } from '../../test/assemblyFixture';
 
@@ -228,11 +230,28 @@ function expectClosedView(model: ReturnType<typeof view>) {
   }
 }
 
+function workspaceApp(document: ProjectDocument): AssembleWorkspaceApp {
+  return { document, execute: () => true, onStatus: () => {} };
+}
+
+/** The same model with the rocker's body not built (same assembly object). */
+function staleRocker(plain: ProjectDocument) {
+  const rockerBody = plain.bodyOrder[3] as BodyId;
+  const { [rockerBody]: _missing, ...rest } = plain.derived.bodyRepresentations;
+  const stale: ProjectDocument = {
+    ...plain,
+    derived: { ...plain.derived, bodyRepresentations: rest }
+  };
+  return { plain, stale };
+}
+
 const crankShown = () => getAssemblyRuntime().editOverrides.get('crank')?.[0];
 
 afterEach(() => {
   registerAssemblyLoopDriver(null);
   registerStudyPoseSink(null);
+  showAssemblyDocument(null);
+  assemblyRuntime.setActive(false);
   registerAssemblyCommitHandlers(null);
   assemblyRuntime.reset();
 });
@@ -578,58 +597,55 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
         ]
       }
     };
-    const statuses: string[] = [];
-    const app = (document: ProjectDocument): AssembleWorkspaceApp => ({
-      document,
-      execute: () => true,
-      onStatus: (message: string) => statuses.push(message)
+    assemblyRuntime.setActive(true);
+    const hook = renderHook(({ document }) => useAssemblyView(document), {
+      initialProps: { document: coupled }
     });
-    const hook = renderHook(
-      ({ document }) => useAssembleWorkspace(true, app(document)),
-      { initialProps: { document: coupled } }
-    );
     // A coupled loop is not solved: its crank still plays on its own.
     act(() => {
-      expect(toggleJointPlayback(app(coupled), 'crank')).toBe(true);
+      expect(toggleJointPlayback(workspaceApp(coupled), 'crank')).toBe(true);
     });
     expect(getAssemblyRuntime().playback).not.toBeNull();
     // Removing the coupling makes the loop solvable: the sweep stops.
     hook.rerender({ document: plain });
     expect(getAssemblyRuntime().playback).toBeNull();
-    expect(statuses).toContain(
-      'A joint of a closed loop is moved by hand for now.'
-    );
     hook.unmount();
   });
 
-  it('stops a sweep when a rebuilt part makes its loop solvable', () => {
+  it('stops a sweep when the drawn parts make its loop solvable', () => {
     const { live } = fourBarDocument(grashof, 30, 1);
-    const plain = live();
-    const rockerBody = plain.bodyOrder[3] as BodyId;
-    // The rocker's body is not built: its joints are left out, no loop.
-    const { [rockerBody]: _missing, ...rest } =
-      plain.derived.bodyRepresentations;
-    const stale: ProjectDocument = {
-      ...plain,
-      derived: { ...plain.derived, bodyRepresentations: rest }
-    };
-    expect(stale.assembly).toBe(plain.assembly);
-    const app = (document: ProjectDocument): AssembleWorkspaceApp => ({
-      document,
-      execute: () => true,
-      onStatus: () => {}
+    const { plain, stale } = staleRocker(live());
+    assemblyRuntime.setActive(true);
+    const hook = renderHook(({ document }) => useAssemblyView(document), {
+      initialProps: { document: stale }
     });
-    const hook = renderHook(
-      ({ document }) => useAssembleWorkspace(true, app(document)),
-      { initialProps: { document: stale } }
-    );
     act(() => {
-      expect(toggleJointPlayback(app(stale), 'crank')).toBe(true);
+      expect(toggleJointPlayback(workspaceApp(stale), 'crank')).toBe(true);
     });
     expect(getAssemblyRuntime().playback).not.toBeNull();
-    // The body is rebuilt; the assembly object is the same one.
+    // The rocker is built (rebuilt, or a pinned row's display document):
+    // the assembly object is the same one.
     hook.rerender({ document: plain });
     expect(getAssemblyRuntime().playback).toBeNull();
+    hook.unmount();
+  });
+
+  it('drives a loop with the parts the viewport draws', () => {
+    const { live } = fourBarDocument(grashof, 30, 1);
+    // The model's own document lacks the rocker; the drawn one (a pinned
+    // row's display document) builds it.
+    const { plain, stale } = staleRocker(live());
+    const hook = renderHook(() => {
+      useAssembleWorkspace(true, workspaceApp(stale));
+      return useAssemblyView(plain);
+    });
+    act(() => {
+      assemblyRuntime.setOverride('crank', [40], 0);
+    });
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    // The whole loop moved, not the crank alone.
+    expect(getAssemblyRuntime().editOverrides.has('tie')).toBe(true);
+    expectNear(couplerTip(view(plain), grashof[1]), oracle(grashof, 40, 1));
     hook.unmount();
   });
 

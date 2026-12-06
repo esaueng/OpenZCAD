@@ -319,8 +319,11 @@ keeps the single-joint drag it had. Driving the closing joint itself, and
 Animate sweeps, studies, positions and export of loops, remain for slice 4.
 Until then a sweep never plays a joint of a solved loop on its own: the Play
 button, the row's Play, the shortcut and Set up motion all decline it. A
-sweep already playing stops when a change makes its loop solvable, such as a
-removed coupling or a rebuilt part. While a motion study is open, a solved
+sweep already playing stops when the shown loop becomes solvable, for example
+after a coupling is removed, a part is rebuilt or a pinned configuration row
+builds a part. Loop edits also read which parts are live from the document the
+viewport draws. A drag the loop refuses partway through ends where it began
+and saves nothing. While a motion study is open, a solved
 loop's joints cannot be edited: the panel disables their controls and says
 why, and the viewport does not drag them. The runtime also refuses such an
 edit as a backstop. Study keys interpolate each joint on its own, which

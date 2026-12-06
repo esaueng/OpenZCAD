@@ -26,7 +26,12 @@ import {
   jointFromTool,
   nextJointName
 } from './assemblyView';
-import { driveLoop, inDrivenLoop, type LoopDriveContext } from './loopDrive';
+import {
+  driveLoop,
+  inDrivenLoop,
+  shownAssemblyDocument,
+  type LoopDriveContext
+} from './loopDrive';
 import {
   getAnimatePrefs,
   setAnimatePrefs,
@@ -490,8 +495,12 @@ export function useAssembleWorkspace(
       const document = latest.current.document;
       const set = document?.assembly;
       if (!document || !set) return null;
+      // Which parts are built is read from what the viewport draws: a part
+      // that only a pinned configuration row builds is live there.
+      const shown = shownAssemblyDocument();
+      const drawn = shown?.assembly === set ? shown : null;
       return driveLoop(set, overrides, driver, mode, {
-        ...loopContextOf(document),
+        ...loopContextOf(drawn ?? document),
         recording
       });
     });
@@ -500,22 +509,6 @@ export function useAssembleWorkspace(
       registerAssemblyLoopDriver(null);
     };
   }, []);
-  // AS09: a sweep sets one motion. When a change (a coupling removed, a
-  // joint added, a stale part rebuilt) puts the playing joint in a loop
-  // the solver drives, stop it rather than open the loop on the next frame.
-  // Any document change counts: a rebuilt body keeps the assembly object.
-  const shownDocument = app.document;
-  useEffect(() => {
-    const playback = getAssemblyRuntime().playback;
-    const document = latest.current.document;
-    if (playback?.kind !== 'joint' || !document?.assembly) return;
-    if (
-      inDrivenLoop(document.assembly, playback.jointId, loopContextOf(document))
-    ) {
-      assemblyRuntime.stop();
-      latest.current.onStatus(LOOP_SWEEP_REASON);
-    }
-  }, [shownDocument]);
   const shown = useAssemblyRuntime((s) => s.active);
   useAssemblyPlaybackDriver(shown ? app.document?.assembly : undefined);
 }

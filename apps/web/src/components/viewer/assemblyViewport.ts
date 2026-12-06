@@ -618,12 +618,20 @@ export class AssemblyViewport {
     if (reading) {
       const previous = drag.last;
       drag.last = reading;
-      if (!previous || previous.value !== reading.value)
-        assemblyRuntime.setOverride(
+      if (
+        (!previous || previous.value !== reading.value) &&
+        !assemblyRuntime.setOverride(
           drag.jointId,
           reading.values,
           drag.session.spec.dof
-        );
+        )
+      ) {
+        // AS09: refused outright (its loop became solvable while a study
+        // is open): the drag ends where it began, and its release saves
+        // and keys nothing.
+        this.endGesture(true);
+        return;
+      }
     }
     const shown = drag.last;
     if (shown) {

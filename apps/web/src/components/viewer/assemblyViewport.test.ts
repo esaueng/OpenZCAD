@@ -25,7 +25,9 @@ import {
 import {
   assemblyRuntime,
   getAssemblyRuntime,
-  registerAssemblyCommitHandlers
+  registerAssemblyCommitHandlers,
+  registerAssemblyLoopDriver,
+  registerStudyPoseSink
 } from '../../lib/assembly/assemblyRuntime';
 import { buildAssemblyView } from '../../lib/assembly/assemblyView';
 import { AssemblyPlayer } from '../assembly/AssemblyPlayer';
@@ -243,6 +245,8 @@ const VIEW_RUNTIME = {
 afterEach(() => {
   cleanup();
   registerAssemblyCommitHandlers(null);
+  registerAssemblyLoopDriver(null);
+  registerStudyPoseSink(null);
   assemblyRuntime.setActive(false);
   assemblyRuntime.reset();
   document.body.replaceChildren();
@@ -315,6 +319,59 @@ describe('Assemble viewport', () => {
     pointer('pointerup', 40 * Math.cos(past), 40 * Math.sin(past));
     expect(committed).toEqual([{ joint_pivot: [90] }]);
     expect(buildEvents).toEqual([]);
+    viewport.dispose();
+  });
+
+  it('ends a drag a closed loop refuses midway, saving and keying nothing (AS09)', () => {
+    const { document: doc, b } = scissors();
+    const committed: Record<string, number[]>[] = [];
+    const keyed: Record<string, number[]>[] = [];
+    registerAssemblyCommitHandlers({
+      commitPose: (values) => committed.push(values),
+      createJoint: () => undefined
+    });
+    registerStudyPoseSink((values) => {
+      keyed.push(values);
+      return true;
+    });
+    // The joint's loop turns solvable mid-drag (a coupling undone) while
+    // a study is open: the loop driver refuses from the second sample.
+    let samples = 0;
+    registerAssemblyLoopDriver((overrides, driver) => {
+      samples += 1;
+      if (samples === 1) return null;
+      return {
+        overrides: new Map(
+          [...overrides].map(([id, values]) => [id, [...values]])
+        ),
+        notice: {
+          code: 'loop:unsupported',
+          message: 'refused',
+          closures: [],
+          joints: [driver.jointId],
+          driver
+        }
+      };
+    });
+    assemblyRuntime.setActive(true);
+    assemblyRuntime.selectStudy('study');
+    const { viewport, pointer } = harness(b, () =>
+      onBlade(b, new THREE.Vector3(40, 0, 1))
+    );
+    viewport.setView(
+      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: new Map() })
+    );
+    pointer('pointerdown', 40, 0);
+    const a = THREE.MathUtils.degToRad(12.2);
+    pointer('pointermove', 40 * Math.cos(a), 40 * Math.sin(a));
+    expect(getAssemblyRuntime().editOverrides.get('joint_pivot')).toEqual([12]);
+    const b2 = THREE.MathUtils.degToRad(40);
+    pointer('pointermove', 40 * Math.cos(b2), 40 * Math.sin(b2));
+    // Refused: back where the drag began.
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    pointer('pointerup', 40 * Math.cos(b2), 40 * Math.sin(b2));
+    expect(committed).toEqual([]);
+    expect(keyed).toEqual([]);
     viewport.dispose();
   });
 
