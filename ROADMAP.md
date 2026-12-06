@@ -234,28 +234,28 @@ and D07 were Complete.
    ([#2682](https://github.com/esaueng/OpenZCAD/issues/2682),
    [#2683](https://github.com/esaueng/OpenZCAD/issues/2683),
    [#2684](https://github.com/esaueng/OpenZCAD/issues/2684)).
-   [#2767](https://github.com/esaueng/OpenZCAD/pull/2767) is armed and in CI
-   at this review. Commit and thumbnail accounting
+   [#2767](https://github.com/esaueng/OpenZCAD/pull/2767) tracks delivery of
+   those fixes. Commit and thumbnail accounting
    ([#2649](https://github.com/esaueng/OpenZCAD/issues/2649),
    [#2681](https://github.com/esaueng/OpenZCAD/issues/2681)) shipped in
    [#2765](https://github.com/esaueng/OpenZCAD/pull/2765).
 5. [L20](#l20). Resolve the six implementation entries in the
    [post-quantum release checklist](https://github.com/esaueng/OpenZCAD/issues/2618).
-   Follow the #2661 and #2662 follow-up work already in progress. The
-   checklist also requires outside-review sign-off before enabling the
-   switch or opening its canary list.
+   [#2769](https://github.com/esaueng/OpenZCAD/pull/2769) addresses the
+   tombstone follow-up. The checklist also requires outside-review sign-off
+   before enabling the switch or opening its canary list.
 6. Pick one bounded contract from Active 3 or 4, such as M02 grid total-length
    controls or S06 idle world-plane tiles, with history or browser evidence.
-7. [AS09](#as09). The first runtime slice is in progress. Qualify the planar
-   mechanism fixtures from the [solver design](docs/plans/assembly-closed-loop-solving.md),
-   then expose a loop solve with explicit diagnostics and undo/replay coverage.
+7. [AS09](#as09). Start with the planar mechanism fixtures in the
+   [solver design](docs/plans/assembly-closed-loop-solving.md), then expose
+   a loop solve with explicit diagnostics and undo/replay coverage.
 8. [I10](#i10). Build the synthetic TEST-4 fixture checks and prepare the
    offline geometry corpus described in the
    [qualification design](docs/plans/native-cad-translator-qualification.md).
    Licence and hosting decisions still gate commercial evaluation and service
-   work. The ADR-024 amendment for the shared consent prerequisite in
-   [#2746](https://github.com/esaueng/OpenZCAD/issues/2746) is in progress.
-   [L21](#l21) can take B5 through review once that prerequisite clears.
+   work. [L21](#l21) can take B5 through review once the ADR-024 amendment
+   and shared consent prerequisite in
+   [#2746](https://github.com/esaueng/OpenZCAD/issues/2746) clear.
 
 **Waiting on the owner and outside verification**
 
