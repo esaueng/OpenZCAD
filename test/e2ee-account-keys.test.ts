@@ -7015,6 +7015,11 @@ describe('passkey PRF unlock', () => {
   );
 });
 
+/**
+ * A tab whose pin write is held after it verified the list, before it
+ * takes the trust lock every pin write holds (#2660): another tab's write
+ * then lands first, and the held one meets the newer pin.
+ */
 function deferredPinWrite(store: DeviceKeyStore) {
   let start!: () => void;
   let resume!: () => void;
@@ -7029,10 +7034,10 @@ function deferredPinWrite(store: DeviceKeyStore) {
     resume,
     store: {
       ...store,
-      savePin: async (...args: Parameters<DeviceKeyStore['savePin']>) => {
+      withTrustLock: async <T>(userId: string, run: () => Promise<T>) => {
         start();
         await released;
-        return store.savePin(...args);
+        return store.withTrustLock(userId, run);
       }
     }
   };

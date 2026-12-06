@@ -62,7 +62,7 @@ export interface PqFloorMarkerStore {
    * clear it, so it may be stale against one (#2660 final re-check), and
    * the user's reset is never offered or run from it. A reload drops it.
    */
-  heldOnlyByThisPage?(userId: string): boolean;
+  heldOnlyByThisPage(userId: string): boolean;
 }
 
 const MARKER_PREFIX = realmStorageName('openzcad:e2ee-pq-floor-marker:v1');

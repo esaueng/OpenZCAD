@@ -1672,9 +1672,9 @@ describe('the user’s reset against concurrent trust writes (#2660 final re-che
       signingPublicKey: await exportPublicKey(other.publicKey)
     };
     await f.laptop.store.saveDevice(replaced);
-    await expect(
-      forgetEarlierAccountTrust(f.laptop, offer!)
-    ).rejects.toThrow('another tab');
+    await expect(forgetEarlierAccountTrust(f.laptop, offer!)).rejects.toThrow(
+      'another tab'
+    );
     expect(await f.laptop.store.loadDevice(USER)).toEqual(replaced);
     expect(markers.load(USER)).toEqual(offer!.marker);
     expect(await f.laptop.store.loadPin(USER)).toEqual(offer!.pin);

@@ -75,7 +75,8 @@ describe('Settings › Encryption › forgetting earlier keys', () => {
     expect(forget.mock.calls[0]![1]).toEqual({
       userId: 'user_forget',
       pin: null,
-      marker: null
+      marker: null,
+      device: null
     });
     await screen.findByText('Encryption is off');
   });

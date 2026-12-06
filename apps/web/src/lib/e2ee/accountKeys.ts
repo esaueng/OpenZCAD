@@ -3309,7 +3309,7 @@ export function canForgetEarlierAccountTrust(
   // A marker only this page holds may be stale against another tab's
   // reset and setup, so the reset is offered only after a reload
   // (#2660 final re-check).
-  if (pqFloorMarkers().heldOnlyByThisPage?.(userId)) return false;
+  if (pqFloorMarkers().heldOnlyByThisPage(userId)) return false;
   if (state.kind === 'fork') return true;
   return state.kind === 'not-set-up' && pqFloorMarkers().load(userId) !== null;
 }
@@ -3442,7 +3442,7 @@ export async function forgetEarlierAccountTrust(
       throw trustMoved();
     requireActiveKeyContext(ctx);
   };
-  if (pqFloorMarkers().heldOnlyByThisPage?.(ctx.userId))
+  if (pqFloorMarkers().heldOnlyByThisPage(ctx.userId))
     throw markerOnlyInThisPage();
   await unchanged();
   const state = await loadEncryption(ctx);
@@ -3459,7 +3459,7 @@ export async function forgetEarlierAccountTrust(
   // nothing under the trust lock asks for the device lock.
   await ctx.store.withDeviceLock(ctx.userId, () =>
     ctx.store.withTrustLock(ctx.userId, async () => {
-      if (pqFloorMarkers().heldOnlyByThisPage?.(ctx.userId))
+      if (pqFloorMarkers().heldOnlyByThisPage(ctx.userId))
         throw markerOnlyInThisPage();
       await unchanged();
       // A request this device left open answers to keys it no longer has.
