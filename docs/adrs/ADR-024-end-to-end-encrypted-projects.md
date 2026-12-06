@@ -5421,11 +5421,19 @@ This narrows `csf_4113490f`. It does not close it.
   outside reviewer. The owner decided on 2026-12-05 to fix this for both
   consent kinds together: the built-in assistant's and the local agent's
   that #2740 adds (roadmap L21).
-- The recommendation changes no record format, route, Worker code or D1
-  schema. If accepted, it changes the settled decision "Assistant on
+- The recommendation changes no record format, route or D1 schema. It
+  adds one Worker check (a bounded sequence step) and client changes for
+  both kinds. If accepted, it changes the settled decision "Assistant on
   encrypted projects? Ask once per project" to "once per project on each
   device", and applies that to local agents too. The assistant already
-  behaves that way; see below.
+  asks on each device; see below.
+- **It reinterprets one line of #2746.** The issue asks for "a way for a
+  fresh browser to learn of a revocation without trusting the server". The
+  recommendation does not give a fresh browser that knowledge: it makes
+  the browser refuse to act on any allowance until the user allows again
+  there. A user who then allows has allowed afresh, and the browser never
+  learns of the earlier revocation. Accepting the recommendation means
+  accepting that substitute for the issue's requirement.
 
 ### The threat, exactly
 
@@ -5594,8 +5602,13 @@ Extend the rule the assistant has followed since #1577 to local agents,
 and state it for both kinds. A browser honours an allowance only under its
 own grant. Only an Allow clicked in that browser makes a grant, and only
 for exactly the verified record it then holds. No account read ever makes
-a grant. Any newer record this browser verifies, for that account, project
-and kind, ends it.
+a grant. A verified revocation ends every grant at or below its sequence,
+and a verified allowance ends every grant below its own, for that account,
+project and kind. A verified record that differs from the one this browser
+already verified at the same sequence is refused, as #2740 does for the
+local agent, so a server holding two records written at one sequence by
+two devices (an allowance and a revocation) cannot show each to a
+different part of the page.
 
 - **Local agent:** `checkLiveAgentConsent` answers `ask` unless this
   device's grant matches the verified record. The connect card then shows
@@ -5612,8 +5625,31 @@ and kind, ends it.
   follow-up cases: a connection check waiting on the lock reads the floor
   only after it holds the lock, and a lock or rotation that drops the
   queued pin write leaves the floor already written.
-- **Assistant:** no code change. Regression tests pin the replay cases.
-- **Records and migration:** none. No format, route, Worker or D1 change.
+- **Active sessions check before every message.** A connected agent's
+  session checks this device's grant and floors synchronously before it
+  forwards each message, and ends as soon as either changes: through the
+  storage event for another tab's write, and directly for this tab's. The
+  60-second re-verification against the account stays, but it is no longer
+  what ends a session after Settings verifies a revocation.
+- **Assistant:** the grant rule above changes in two ways: a revocation at
+  the grant's own sequence ends it, and a different record at the pinned
+  sequence is refused. Today a floor ends only grants below it, and the
+  assistant accepts any record at the pinned sequence.
+- **Sequences an attacker can push.** Today a write starts past the
+  stored record's sequence even when that record failed verification, and
+  the consent tables only require the sequence to rise. A server can
+  therefore serve an unverifiable record near the format's maximum
+  (2^32 − 1). A device that revokes then MACs a genuine record there, and
+  no device can write a successor, even after the server is honest again.
+  For both kinds:
+  - the client takes an unverified record's sequence only within
+    `SEALED_SEQUENCE_STEP` of what it has itself verified, and past that
+    refuses to write, saying why;
+  - the Worker refuses a consent write that moves the sequence more than
+    `SEALED_SEQUENCE_STEP` past the stored one, as `sealedSuccessorAllowed`
+    does for sealed records. That is Worker code, not a migration.
+- **Records and migration:** none. No format, route or D1 change; one
+  Worker check.
 - **Round trips:** none added. Adoption writes nothing, and a new Allow
   writes one record, as today.
 - **User-visible:** the local agent asks once per project on each device,
@@ -5622,9 +5658,13 @@ and kind, ends it.
   an account allowance this device has not granted as "Allowed on another
   device" rather than "Allowed".
 - **Rotation and post-quantum switch:** a rotation re-MACs each consent at
-  the next sequence (#2661). As the code reads, that raises the floor past
-  every device's grant, so each device asks once more after a rotation,
-  and the post-quantum switch is one. That fails closed. Carrying a grant
+  the next sequence (#2661). Once that re-MAC lands and this device
+  verifies it, the floor passes every older grant, so each device asks once
+  more after a rotation, and the post-quantum switch is one. That fails
+  closed. It is not guaranteed: a server that refuses the re-MAC and keeps
+  serving the exact record this device last verified, under the replaced
+  key, leaves that device's grant matching, so it keeps sending. That is
+  failure case 1, on the device's own last record. Carrying a grant
   across a re-MAC of exactly its record is an optional later slice and
   needs its own review.
 
@@ -5632,7 +5672,7 @@ and kind, ends it.
 
 **Candidate 3.** It is the only candidate whose anchor exists on every
 first-seen browser: the user at that browser. It adds no record, route or
-migration. It costs one question per project on each device for local
+migration, and one Worker check. It costs one question per project on each device for local
 agents, which the assistant already asks.
 
 The failure cases it still has:
@@ -5645,7 +5685,8 @@ The failure cases it still has:
    revocation reaches each device when that device next reads the account,
    and to revoke on any device within reach. Asking again after a set time
    (say 30 days) would bound this window. That is an owner option, not
-   part of the recommendation.
+   part of the recommendation. A rotation does not end the window either,
+   when the server refuses the re-MAC (above).
 2. **The user is the anchor.** A user who clicks Allow on a new device
    after revoking elsewhere has allowed again. The dialog must say nothing
    the server supplies about an earlier choice, and Settings must not show
@@ -5660,7 +5701,8 @@ The failure cases it still has:
 
 ### Acceptance criteria
 
-These match #2746's:
+These match #2746's, with the substitute named under Status for its
+"learn of a revocation" line:
 
 - A browser with no pin, floor, grant or stop for an account, project and
   kind is served an allowance that verifies under the current key and that
@@ -5674,6 +5716,16 @@ These match #2746's:
 - The follow-up cases, for the local agent: a connection check queued on
   the lock while Settings verifies the revocation refuses, and so does one
   after a lock or key rotation drops Settings' queued write.
+- A connected agent's next message after Settings verifies a revocation on
+  that browser is not forwarded, without waiting for the 60-second
+  re-verification.
+- Two verified records at one sequence, an allowance granted here and a
+  revocation from another device: once this browser has verified the
+  revocation, neither the assistant panel nor its send gate sends, and the
+  agent asks.
+- An unverifiable stored record near the sequence maximum does not make a
+  device MAC a record past `SEALED_SEQUENCE_STEP` above what it verified,
+  and the Worker refuses such a jump, for both kinds.
 - A test pins what a re-MAC after a rotation does: it asks again, or, if
   the optional carry is accepted, it does not.
 - Regression tests cover both kinds:
@@ -5698,12 +5750,41 @@ None of these slices needs a D1 migration.
    - Allow adopts or writes, and grants under the lock;
    - Settings writes floors when it verifies;
    - the unit and Playwright tests above.
-2. **Assistant:** regression tests and the Settings label. No change to
-   the send path.
-3. **Documentation:** this amendment marked accepted, the "AI assistant"
+   - active sessions check the grant and floors before each message.
+2. **Assistant grant rule:** a revocation at the grant's sequence ends it,
+   a different record at the pinned sequence is refused, the Settings
+   label, and the replay regression tests.
+3. **Sequence bound, both kinds:** the client's cap on an unverified
+   sequence and the Worker's step check, with tests. No migration.
+4. **Documentation:** this amendment marked accepted, the "AI assistant"
    section and `docs/ai-assistant.md` updated, and the roadmap evidence
    fragment.
-4. **Optional:** carry a grant across a re-MAC of exactly its record.
+5. **Optional:** carry a grant across a re-MAC of exactly its record.
 
 Candidate 1, if chosen instead, needs a D1 migration (a sealed ledger
 column or table), and that needs the owner's approval.
+
+### Review
+
+Independent review of this amendment: `gpt-6.2-sol`, medium effort,
+default tier, read-only, asked for an attack or lockout the recommended
+design still allows. It reported three blocking and two non-blocking
+findings. All five were verified against the code and are taken into the
+text above:
+
+1. A connected agent kept receiving results for up to 60 seconds after
+   Settings verified a revocation, since its session re-verifies on a timer
+   and listens only for stop marks. Sessions now check the grant and floors
+   before every message.
+2. A grant at sequence n+1 survived a revocation at the same sequence that
+   a forking server kept from another device, and the assistant accepts a
+   different record at the pinned sequence. Both are now part of the grant
+   rule.
+3. An unverifiable record's sequence could drive a device to MAC a record
+   at the format's maximum, a lasting lockout. The client and Worker now
+   bound the step.
+4. (Non-blocking) A rotation asks again only once the re-MAC lands. The
+   text now says so.
+5. (Non-blocking) Candidate 3 substitutes fresh local consent for #2746's
+   "learn of a revocation" line. Status now names that as part of the
+   owner's decision.
