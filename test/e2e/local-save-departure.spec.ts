@@ -491,9 +491,7 @@ async function takeOverFromSilentOwner(
   const confirm = second.getByRole('alertdialog', {
     name: 'Take over editing in this tab?'
   });
-  await expect(confirm).toContainText(
-    "edits it hasn't saved yet may be lost"
-  );
+  await expect(confirm).toContainText("edits it hasn't saved yet may be lost");
   await confirm
     .getByRole('button', { name: 'Take over editing', exact: true })
     .click();
@@ -628,6 +626,73 @@ test('keeps an unsaved edit apart when another tab takes the project over', asyn
     await second.close();
   }
 });
+
+// #2151: an owner whose edit could not be written to this device kept the
+// project, and the asking tab said it was finishing a save and to try again.
+test(
+  'sends the user back to the owner tab when its device save failed',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    const name = 'Handoff after a failed save';
+    await prepareLocalBox(page, name);
+    const original = (await storedProject(page, name))!;
+    const second = await page.context().newPage();
+    try {
+      await openSameProject(second, original, false, true);
+      // Editing moved to the second tab on open; take it back, then make
+      // this tab's next device save of the project fail.
+      await page.keyboard.press('Shift');
+      await expect(
+        page.getByRole('button', { name: /^Box \(B\)/ })
+      ).toBeEnabled();
+      await page.evaluate((projectId) => {
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (
+          this: IDBObjectStore,
+          value: unknown,
+          key?: IDBValidKey
+        ) {
+          if (
+            this.name === 'projects' &&
+            (value as ProjectDocument).projectId === projectId
+          ) {
+            throw new DOMException(
+              'Test device storage is full.',
+              'QuotaExceededError'
+            );
+          }
+          return key === undefined
+            ? put.call(this, value)
+            : put.call(this, value, key);
+        };
+      }, original.projectId);
+      await createPrimitiveInPlace(page, 'sphere');
+      await expect(
+        page.getByRole('status', { name: 'Not saved', exact: true })
+      ).toBeVisible({ timeout: SAVE_BUDGET_MS });
+
+      await second
+        .getByRole('button', { name: /^Box.*open in another tab/ })
+        .click({ force: true });
+      const status = second.locator('.workspace-toast-body [role="status"]');
+      await expect(status).toContainText(
+        'couldn’t save its latest edits to this device. Go back to that tab to keep them.',
+        { timeout: 15_000 }
+      );
+      await expect(status).not.toContainText('finishing a save');
+      // The edit stays in the tab that has it, which keeps editing.
+      await expect(
+        second.getByRole('button', { name: /^Box.*open in another tab/ })
+      ).toBeDisabled();
+      await expect(
+        page.getByRole('button', { name: /^Box \(B\)/ })
+      ).toBeEnabled();
+      await expectBodyCount(page, 2);
+    } finally {
+      await second.close();
+    }
+  }
+);
 
 test('keeps the previous owner’s copy when the storage read on promotion fails', async ({
   page

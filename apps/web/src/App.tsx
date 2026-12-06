@@ -2892,6 +2892,13 @@ const PROJECT_EDITING_MOVING_NOTICE =
 const PROJECT_EDITING_DECLINED_NOTICE =
   'Editing is locked: the other tab is finishing a save. Click here to try again.';
 /**
+ * The owner tab kept the project because its latest edits could not be
+ * written to this device (#2151): they exist only in that tab, so the user
+ * is sent back there rather than told to wait for a save that failed.
+ */
+const PROJECT_EDITING_SAVE_FAILED_NOTICE =
+  'Editing is locked: the other tab couldn’t save its latest edits to this device. Go back to that tab to keep them.';
+/**
  * The tab editing the project never answered: it is frozen, or it loaded
  * before tabs could hand editing over. Neither ever will. Taking the project
  * anyway (Take over editing, beside this notice) loses whatever that tab
@@ -2910,6 +2917,7 @@ const PROJECT_HANDOFF_NOTICES: ReadonlySet<string> = new Set([
   PROJECT_OPEN_ELSEWHERE_NOTICE,
   PROJECT_EDITING_MOVING_NOTICE,
   PROJECT_EDITING_DECLINED_NOTICE,
+  PROJECT_EDITING_SAVE_FAILED_NOTICE,
   PROJECT_EDITING_UNANSWERED_NOTICE,
   PROJECT_EDITING_MOVED_NOTICE,
   PROJECT_EDITING_TAKEN_NOTICE
@@ -9715,7 +9723,9 @@ export function App() {
       setStatus(
         result === 'declined'
           ? PROJECT_EDITING_DECLINED_NOTICE
-          : result === 'timeout'
+          : result === 'save-failed'
+            ? PROJECT_EDITING_SAVE_FAILED_NOTICE
+            : result === 'timeout'
             ? PROJECT_EDITING_UNANSWERED_NOTICE
             : PROJECT_OPEN_ELSEWHERE_NOTICE,
         { sticky: true }
@@ -9729,9 +9739,11 @@ export function App() {
   /**
    * The owner was asked for the project: stop taking edits, write everything
    * pending here and to the account, and become a read-only tab. False, with
-   * the tab left editing, when it is busy or a write did not land.
+   * the tab left editing, when it is busy or a write did not land;
+   * `save-failed` when its edits could not be written to this device, so
+   * the asking tab sends the user back here instead of saying to wait.
    */
-  async function prepareProjectYield(): Promise<boolean> {
+  async function prepareProjectYield(): Promise<boolean | 'save-failed'> {
     if (
       projectYieldBlockedRef.current ||
       projectYieldingRef.current ||
@@ -9767,9 +9779,9 @@ export function App() {
         resume();
         return false;
       }
-    } catch {
+    } catch (error) {
       resume();
-      return false;
+      return error instanceof LocalProjectSaveError ? 'save-failed' : false;
     }
     const manager = managerRef.current;
     if (manager) openedDocumentRef.current = manager.document;
