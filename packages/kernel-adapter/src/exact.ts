@@ -3712,6 +3712,12 @@ export interface StepExportReport {
    * kept (a part whose pinned row hides one drops it), counted once each.
    */
   bodyCount: number;
+  /**
+   * #2206: the chosen colour of each of those bodies (null for the
+   * default), in the order they are first written, as the file colours
+   * them: a part pinned to a row in that row.
+   */
+  bodyColors: (string | null)[];
 }
 
 /** An IGES file and what is said of the shells it holds. */
@@ -4037,7 +4043,16 @@ function writeStepBodies(
         metadata
       )
   );
-  return { text, warnings, shellWarnings, bodyCount: writtenBodyCount(bodies) };
+  const distinct = [...new Set(bodies.map((body) => body.bodyId))].map(
+    (bodyId) => ({ bodyId })
+  );
+  return {
+    text,
+    warnings,
+    shellWarnings,
+    bodyCount: distinct.length,
+    bodyColors: exportChosenColors(document, distinct, rowSolids)
+  };
 }
 
 export type {

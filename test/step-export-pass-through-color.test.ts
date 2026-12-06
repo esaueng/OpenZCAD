@@ -188,8 +188,10 @@ describe(
           componentId: 'c_fitting',
           configurationId: 'recovered'
         });
-        const step = await adapter.exportStep(document, [offset]);
-        expect(stepColours(step)).toEqual(['#75a8c9']);
+        const step = await adapter.exportStepReport(document, [offset]);
+        expect(stepColours(step.text)).toEqual(['#75a8c9']);
+        // What frozen share reads for the body (`bodyColors`).
+        expect(step.bodyColors).toEqual(['#75a8c9']);
         const bodies = await adapter.exportStepBodies(document);
         expect(bodies.bodies.map((body) => body.bodyId)).toEqual([offset]);
         expect(bodies.colors).toEqual(['#75a8c9']);

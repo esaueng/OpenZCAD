@@ -1260,8 +1260,11 @@ describe('passThroughChosenBodyColor', () => {
       metadata: reset
     });
     expect(colour(after, second)).toBe(DEFAULT_BODY_COLOR);
-    // Where nothing would be inherited, reset clears both keys as before.
-    expect(bodyColorMetadata(document, second, null)).toEqual({
+    // Running here, but a configuration row may suppress it: the same.
+    expect(bodyColorMetadata(document, second, null)).toEqual(reset);
+    // A body made from nothing never inherits: reset clears both keys.
+    const fitting = document.bodyOrder[0] as BodyId;
+    expect(bodyColorMetadata(document, fitting, null)).toEqual({
       color: null,
       colorChosen: null
     });

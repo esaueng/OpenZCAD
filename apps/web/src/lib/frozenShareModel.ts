@@ -61,13 +61,16 @@ export async function freezeModelForSharing(
     bodies.push({
       name,
       stepText: written.text,
-      color: node
-        ? passThroughChosenBodyColor(
-            node,
-            (featureId) => features.get(featureId),
-            (bodyId) => nodes.get(bodyId)
-          )
-        : null,
+      // As its file colours it: a part pinned to a row in that row.
+      color: written.bodyColors
+        ? (written.bodyColors[0] ?? null)
+        : node
+          ? passThroughChosenBodyColor(
+              node,
+              (featureId) => features.get(featureId),
+              (bodyId) => nodes.get(bodyId)
+            )
+          : null,
       opacity: typeof opacity === 'number' ? opacity : null,
       ...(hiddenBodyIds.has(bodyId) ? { hidden: true } : {})
     });

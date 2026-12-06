@@ -160,10 +160,13 @@ export function passThroughChosenBodyColor(
 
 /**
  * The body metadata that sets `bodyId`'s colour to `color`, marked as
- * chosen, or for null returns it to the default. #2206: a body that would
- * inherit its input's colour once its own is cleared
- * ({@link passThroughChosenBodyColor}) records the default as its chosen
- * colour instead, so "Reset to default" still shows the default.
+ * chosen, or for null returns it to the default. #2206: the result body of
+ * a step that replaces its input inherits that input's colour wherever the
+ * step is suppressed ({@link passThroughChosenBodyColor}), in this document
+ * or in any configuration row that suppresses it, so clearing its colour
+ * would not show the default there. Such a body records the default as
+ * its chosen colour instead, so "Reset to default" shows the default in
+ * every row; any other body has both keys cleared, as before.
  */
 export function bodyColorMetadata(
   document: ProjectDocument,
@@ -176,17 +179,8 @@ export function bodyColorMetadata(
       [BODY_COLOR_CHOSEN_METADATA_KEY]: true
     };
   const body = findBodyNode(document, bodyId);
-  const metadata = { ...body?.metadata };
-  delete metadata[BODY_COLOR_METADATA_KEY];
-  delete metadata[BODY_COLOR_CHOSEN_METADATA_KEY];
-  const inherits =
-    body !== undefined &&
-    passThroughChosenBodyColor(
-      { ...body, metadata },
-      (featureId) => findFeature(document, featureId),
-      (id) => findBodyNode(document, id)
-    ) !== null;
-  return inherits
+  const feature = body ? findFeature(document, body.featureId) : undefined;
+  return feature && featureReplacedInputBody(feature) !== null
     ? {
         [BODY_COLOR_METADATA_KEY]: DEFAULT_BODY_COLOR,
         [BODY_COLOR_CHOSEN_METADATA_KEY]: true
