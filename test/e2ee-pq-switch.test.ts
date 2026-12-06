@@ -3315,9 +3315,7 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
       if (shown.kind !== 'identity-changed') throw new Error(shown.kind);
       const request = await requestApproval(r.phone, shown.account, 'Phone');
       expect(request.step).toBe('waiting');
-      expect((await r.phone.store.loadDevice(USER))?.awaitingGrant).toBe(
-        false
-      );
+      expect((await r.phone.store.loadDevice(USER))?.awaitingGrant).toBe(false);
       await cancelApprovalRequest(r.phone);
       const cancelled = (await r.phone.store.loadDevice(USER))!;
       expect(cancelled.approval).toBeNull();
