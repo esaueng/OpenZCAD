@@ -1,5 +1,9 @@
 import type { FeatureId, FeatureWarning } from '@openzcad/shared';
-import { blockedByLabel, type BlockedFailure } from './featureRepair';
+import {
+  blockedByLabel,
+  isStalePickWarning,
+  type BlockedFailure
+} from './featureRepair';
 import {
   blendSizesWithUnit,
   withoutFeatureLead,
@@ -131,17 +135,27 @@ export function presentedDiagnostics(
   const rowFeatures: (FeatureId | undefined)[] = [];
   const blockedBy = new Map<
     FeatureId,
-    { root: BlockedFailure; count: number }
+    { root: BlockedFailure; steps: Set<FeatureId> }
   >();
   const rows: DiagnosticRow[] = [];
   for (const warning of warnings) {
     const record = records.get(warning)?.shift();
     if (suppressed.has(warning)) continue;
-    const root = record ? blocked?.get(record.featureId) : undefined;
-    if (root) {
+    // Only the blocked step's missing-pick warning folds: any other
+    // warning of the same step (a history fork, say) is its own problem
+    // and keeps its row (review of #2803).
+    const root =
+      record && isStalePickWarning(record)
+        ? blocked?.get(record.featureId)
+        : undefined;
+    if (root && record) {
       const group = blockedBy.get(root.root.featureId);
-      if (group) group.count += 1;
-      else blockedBy.set(root.root.featureId, { root, count: 1 });
+      if (group) group.steps.add(record.featureId);
+      else
+        blockedBy.set(root.root.featureId, {
+          root,
+          steps: new Set([record.featureId])
+        });
       continue;
     }
     rowFeatures[rows.length] = record?.featureId;
@@ -197,7 +211,8 @@ export function presentedDiagnostics(
   // when that failure has no row here.
   const after = new Map<number, DiagnosticRow[]>();
   const unplaced: DiagnosticRow[] = [];
-  for (const [rootId, { root, count }] of blockedBy) {
+  for (const [rootId, { root, steps }] of blockedBy) {
+    const count = steps.size;
     const label = blockedByLabel(root);
     const row: DiagnosticRow = {
       key: `blocked:${rootId}`,

@@ -371,6 +371,47 @@ describe('blockedFailures', () => {
     ).toBe(false);
   });
 
+  it('leaves an ambiguous pick on its own', () => {
+    // Review of #2803: the adapter's ambiguous pick shares the "face is
+    // stale:" lead; an earlier failure does not explain it.
+    const { document, warn } = history();
+    expect(
+      blockedFailures(document, [
+        warn('Root', REFUSED, 'refusal'),
+        warn(
+          'Lineage',
+          'Direct-edit face is stale: The selected face lineage resolves to multiple compatible candidates.'
+        )
+      ]).size
+    ).toBe(0);
+  });
+
+  it('leaves a kind that may pick on another body on its own', () => {
+    // Review of #2803: an extrude cutting the block from a start plane on a
+    // second body reports that plane missing with the typed code; blaming
+    // the block's earlier failure would send the user to the wrong step.
+    const { document, id, warn } = history();
+    const stale = listFeaturesInOrder(document).find(
+      (node) => node.featureId === id('Stale')
+    )!;
+    const extrude = {
+      ...document,
+      nodes: {
+        ...document.nodes,
+        [stale.id]: { ...stale, featureKind: 'extrude' as const }
+      }
+    } as ProjectDocument;
+    expect(
+      blockedFailures(extrude, [
+        warn('Root', REFUSED, 'refusal'),
+        warn('Stale', STALE, 'build-failed', {
+          family: 'reference',
+          code: 'reference_missing'
+        } as FeatureWarning['kernelRefusal'])
+      ]).size
+    ).toBe(0);
+  });
+
   it('does not reach across to another body', () => {
     const { document, warn } = history();
     expect(

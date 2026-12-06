@@ -322,6 +322,32 @@ describe('a size in a diagnostics row, whatever the feature is called', () => {
       );
     });
 
+    it('keeps a blocked step’s other warning, and counts steps once', () => {
+      // Review of #2803: a blocked step's history-fork warning folded into
+      // the summary, which then read "2 later steps" for one step.
+      const fork: FeatureWarning = {
+        ...record(
+          'a',
+          'Offset face',
+          'Builds on a body an earlier step replaced.'
+        ),
+        kind: 'history-fork'
+      };
+      const both = [records[1]!, records[2]!, fork];
+      const rows = presentedDiagnostics(
+        both.map((entry) => entry.message),
+        both,
+        null,
+        new Map([[id('a'), { root, position: 28 }]])
+      );
+      expect(rows.map((row) => row.message)).toEqual([
+        'The offset would drag a rounded boss.',
+        '1 later step is blocked by Offset face (#28): its pick was made on the model it built. Repair Offset face (#28) first.',
+        'Builds on a body an earlier step replaced.'
+      ]);
+      expect(rows[1]).toMatchObject({ blockedCount: 1 });
+    });
+
     it('lists every row as before without a blocked map', () => {
       expect(
         presentedDiagnostics(

@@ -225,6 +225,31 @@ const STALE_PICK_WARNINGS: readonly RegExp[] = [
   /\b(?:face|edge) is stale:/
 ];
 
+/**
+ * A stale pick that resolves to several candidates, or whose lineage split
+ * or merged, is ambiguous rather than missing: "…is stale: The selected face
+ * lineage resolves to multiple compatible candidates". An earlier failure
+ * does not explain it, so it keeps its own row (review of #2803).
+ */
+const AMBIGUOUS_PICK = /\b(?:ambiguous|multiple|split|merged)\b/i;
+
+/**
+ * Feature kinds whose every stored face or edge pick lies on their own
+ * `targetBodyId`, so a missing pick is a missing face of that body. Kinds
+ * that may pick on another body (an extrude's start plane on a second
+ * body, a pattern's or mirror's references) are left out: blaming the
+ * target body's earlier failure would send the user to the wrong step
+ * (review of #2803).
+ */
+const TARGET_BODY_PICK_KINDS: ReadonlySet<string> = new Set([
+  'direct-edit',
+  'fillet',
+  'chamfer',
+  'shell',
+  'draft',
+  'hole'
+]);
+
 export function isStalePickWarning(warning: FeatureWarning): boolean {
   if (warning.kind !== 'build-failed' && warning.kind !== 'refusal') {
     return false;
@@ -235,7 +260,10 @@ export function isStalePickWarning(warning: FeatureWarning): boolean {
   ) {
     return true;
   }
-  return STALE_PICK_WARNINGS.some((pattern) => pattern.test(warning.message));
+  return (
+    STALE_PICK_WARNINGS.some((pattern) => pattern.test(warning.message)) &&
+    !AMBIGUOUS_PICK.test(warning.message)
+  );
 }
 
 /**
@@ -271,7 +299,8 @@ export function blockedFailures(
     if (isFeatureSuppressed(feature) || !failed.has(feature.featureId)) return;
     const data = feature.data as { targetBodyId?: unknown };
     const target =
-      typeof data.targetBodyId === 'string'
+      typeof data.targetBodyId === 'string' &&
+      TARGET_BODY_PICK_KINDS.has(feature.featureKind)
         ? (data.targetBodyId as BodyId)
         : undefined;
     const root = target === undefined ? undefined : firstFailure.get(target);
