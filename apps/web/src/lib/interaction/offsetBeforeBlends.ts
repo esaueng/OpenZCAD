@@ -319,21 +319,23 @@ export function offsetBeforeBlends(
     sourceBodyId,
     ...blends.flatMap((blend) => (blend.bodyId ? [blend.bodyId] : []))
   ]);
-  if (
-    features
-      .slice(toIndex)
-      .some(
-        (feature) =>
-          !isFeatureSuppressed(feature) &&
-          !blends.includes(feature as BlendFeature) &&
-          reads(feature) &&
-          !(
-            feature.data.featureKind === 'direct-edit' &&
-            feature.data.targetBodyId === bodyId
-          )
-      )
-  )
-    return null;
+  // A row that does not build today is not replayed either: on the moved
+  // face its stale pick could start to resolve, and its change would ride
+  // along with this one.
+  const failing = failed(document.derived.featureWarnings);
+  const unattributed =
+    !document.derived.featureWarnings && document.derived.warnings.length > 0;
+  for (const feature of features.slice(toIndex)) {
+    if (isFeatureSuppressed(feature)) continue;
+    const replayed =
+      blends.some((blend) => blend.featureId === feature.featureId) ||
+      (feature.data.featureKind === 'direct-edit' &&
+        feature.data.targetBodyId === bodyId);
+    if (
+      replayed ? unattributed || failing.has(feature.featureId) : reads(feature)
+    )
+      return null;
+  }
   const sourceFaces = ownEntry(
     document.derived.bodyRepresentations,
     sourceBodyId

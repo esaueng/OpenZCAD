@@ -555,6 +555,63 @@ describe('offsetBeforeBlends', () => {
         'Fillet 1'
       );
     });
+
+    it('gives no route while a row it would replay does not build', () => {
+      // A later edit whose pick is stale today could find its face again on
+      // the moved body, and its change would ride along with this one.
+      const model = twiceFilleted();
+      const edited = directEditBody(model.document, {
+        name: 'Later offset',
+        targetBodyId: model.bodyId,
+        operation: {
+          kind: 'offset-face',
+          faceHash: 999,
+          sourceSurfaceType: 'plane',
+          sourceArea: 100,
+          sourceCenter: { x: 5, y: 5, z: 5 },
+          sourceNormal: Z,
+          offset: 1
+        }
+      }).document;
+      const later = listFeaturesInOrder(edited).at(-1)!;
+      const fillet = listFeaturesInOrder(edited)[1]!;
+      const warned = (
+        featureId: FeatureId,
+        kind: FeatureWarning['kind']
+      ): ProjectDocument => {
+        const message = `Feature "${featureId}": ${kind}.`;
+        return {
+          ...edited,
+          derived: {
+            ...model.document.derived,
+            warnings: [message],
+            featureWarnings: [{ featureId, featureName: 'Row', message, kind }]
+          }
+        };
+      };
+      expect(
+        build(model, model.picked[0]!, warned(later.featureId, 'build-failed'))
+      ).toBeNull();
+      expect(
+        build(model, model.picked[0]!, warned(fillet.featureId, 'refusal'))
+      ).toBeNull();
+      // An approximation is a row that built; a row before the new one is
+      // not replayed.
+      expect(
+        build(model, model.picked[0]!, warned(later.featureId, 'advisory'))
+      ).not.toBeNull();
+      expect(
+        build(
+          model,
+          model.picked[0]!,
+          warned(listFeaturesInOrder(edited)[0]!.featureId, 'build-failed')
+        )
+      ).not.toBeNull();
+      // Warnings no one is named for could be any row's.
+      const unattributed = warned(later.featureId, 'build-failed');
+      delete unattributed.derived.featureWarnings;
+      expect(build(model, model.picked[0]!, unattributed)).toBeNull();
+    });
   });
 
   it('takes the row ids and picks of an earlier value of the same drag', () => {
