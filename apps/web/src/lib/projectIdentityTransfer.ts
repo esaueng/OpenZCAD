@@ -36,7 +36,11 @@ import {
 } from './conflictRecovery';
 import type { BackupFile } from './projectBackup';
 import type { StoredMeasurementRecord } from './measurementRecord';
-import { rekeyRecoveryCopies, type RecoveryCopies } from './recoveryCopies';
+import {
+  readRecoveryCopies,
+  recordRecoveryProjectMove,
+  type RecoveryCopies
+} from './recoveryCopies';
 import {
   LOCAL_PROJECT_CHECKPOINT_STORE as CHECKPOINT_STORE_NAME,
   LOCAL_PROJECT_DOCUMENT_STORE as STORE_NAME
@@ -386,6 +390,9 @@ async function transferAdoptedProjectIdentity(
   if (local.projectId === remote.projectId) return local;
   const sourceId = local.projectId;
   const current = app.manager()?.document;
+  // Before the move: a recovery copy, or the original of some, is known by
+  // both ids from here on, so a move cut short loses nothing.
+  recordRecoveryProjectMove(sourceId, remote.projectId);
   const transferred = await rekeyLocalProject(
     withAccountOwner(
       current?.projectId === sourceId ? current : local,
@@ -428,8 +435,7 @@ async function transferAdoptedProjectIdentity(
   const retainedSource =
     (await loadLocalProject(sourceId))?.projectId === sourceId;
   rekeyWorkspaceProject(sourceId, remote.projectId, undefined, retainedSource);
-  // A recovery copy, or the original of some, stays one under its new id.
-  app.setRecoveryCopies?.(rekeyRecoveryCopies(sourceId, remote.projectId));
+  app.setRecoveryCopies?.(readRecoveryCopies());
   app.remoteVersions.delete(sourceId);
   app.setProjects((projects) =>
     projects.map((project) =>

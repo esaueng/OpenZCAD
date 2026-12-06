@@ -1452,26 +1452,37 @@ export function StartScreen({
   // trash like any other), but each original says how many it has, and the
   // Needs attention filter gathers them with the projects that diverged or
   // failed to save.
+  const projectNames = new Map(
+    projects.map((project) => [project.projectId as string, project.name])
+  );
+  /**
+   * The id a recovery copy's original is listed under: the one recorded with
+   * the copy, or one it moved to (saved to the account); the recorded one
+   * when neither is listed. Null for an ordinary project.
+   */
+  const recoveryOriginalId = (project: ProjectSummary): string | null => {
+    const sources = recoveryCopies.get(project.projectId);
+    if (!sources?.length) return null;
+    return sources.find((id) => projectNames.has(id)) ?? sources[0]!;
+  };
   // Keyed by the original's project id, as recorded when the copy was made:
   // a title never makes a project a recovery copy (#2148).
   const recoveryCounts = new Map<string, number>();
   for (const project of shelfProjects) {
-    const original = recoveryCopies.get(project.projectId);
-    if (original !== undefined) {
+    const original = recoveryOriginalId(project);
+    if (original !== null) {
       recoveryCounts.set(original, (recoveryCounts.get(original) ?? 0) + 1);
     }
   }
-  const projectNames = new Map(
-    projects.map((project) => [project.projectId as string, project.name])
-  );
   /**
    * A recovery copy's original, by its current name ('' when it is no longer
    * listed); null for an ordinary project.
    */
   const recoveryCopyOf = (project: ProjectSummary): string | null => {
-    const original = recoveryCopies.get(project.projectId);
-    return original === undefined ? null : (projectNames.get(original) ?? '');
+    const original = recoveryOriginalId(project);
+    return original === null ? null : (projectNames.get(original) ?? '');
   };
+
   const needsDecision = (project: ProjectSummary) =>
     conflictedProjectIds.has(project.projectId) ||
     syncEntryById.get(project.projectId)?.state === 'failed';

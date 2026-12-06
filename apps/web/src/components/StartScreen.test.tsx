@@ -814,7 +814,7 @@ describe('StartScreen library discovery', () => {
       ];
       const { unmount } = renderStartScreen({
         projects,
-        recoveryCopies: new Map([['recovery', pinned.projectId]])
+        recoveryCopies: new Map([['recovery', [pinned.projectId]]])
       });
       unmount();
       const { container } = renderStartScreen({
@@ -999,7 +999,7 @@ describe('StartScreen cloud project status', () => {
       updatedAt: '2026-10-05T05:00:00Z'
     };
     // Its original is no longer listed.
-    const recoveryCopies = new Map([[project.projectId, 'project_gone']]);
+    const recoveryCopies = new Map([[project.projectId, ['project_gone']]]);
     const { unmount } = renderStartScreen({
       projects: [project],
       recoveryCopies
@@ -1033,7 +1033,7 @@ describe('StartScreen cloud project status', () => {
         'button',
         { name: /^Needs attention/ }
       );
-    const recoveryCopies = new Map([['copy', localProject.projectId]]);
+    const recoveryCopies = new Map([['copy', [localProject.projectId]]]);
     const { unmount } = renderStartScreen({
       projects: [localProject, copy],
       recoveryCopies
@@ -1499,7 +1499,7 @@ describe('StartScreen shelf filters, order and layout', () => {
     })
   });
   // project_r is the recovery copy this device recorded of project_b.
-  const recoveryCopies = new Map([['project_r', 'project_b']]);
+  const recoveryCopies = new Map([['project_r', ['project_b']]]);
   const renderShelf = (
     overrides: Partial<ComponentProps<typeof StartScreen>> = {}
   ) => renderStartScreen({ recoveryCopies, ...overrides });
@@ -1611,7 +1611,7 @@ describe('StartScreen shelf filters, order and layout', () => {
         part('project_x', 'Main Spindle notes', '2026-08-03T00:00:00.000Z'),
         part('project_y', 'Gear', '2026-08-04T00:00:00.000Z')
       ],
-      recoveryCopies: new Map([['project_kept', 'project_orig']])
+      recoveryCopies: new Map([['project_kept', ['project_orig']]])
     });
     fireEvent.click(
       screen.getByRole('button', {
@@ -1622,6 +1622,29 @@ describe('StartScreen shelf filters, order and layout', () => {
       expect.arrayContaining(['Main Spindle', 'Alpha Spindle (copy)'])
     );
     expect(tileNames()).not.toContain('Gear');
+  });
+
+  // Review of #2792: an original saved to the account is listed under its
+  // account id, which the copy's record reaches through the move.
+  it('links a copy to its original listed under a moved id', () => {
+    renderStartScreen({
+      projects: [
+        part('account_orig', 'Moved part', '2026-08-01T00:00:00.000Z'),
+        part('project_kept', 'Moved part (copy)', '2026-08-02T00:00:00.000Z')
+      ],
+      recoveryCopies: new Map([
+        ['project_kept', ['device_orig', 'account_orig']]
+      ])
+    });
+    expect(screen.getByRole('img', { name: 'Recovery copy' })).toHaveAttribute(
+      'title',
+      'Recovery copy of Moved part'
+    );
+    expect(
+      screen.getByRole('button', {
+        name: 'Show Moved part with its 1 recovery copy'
+      })
+    ).toBeVisible();
   });
 
   // #2148: a title is not provenance. A project renamed to look like a
@@ -1657,7 +1680,7 @@ describe('StartScreen shelf filters, order and layout', () => {
         part('project_dup', 'Other part (copy)', '2026-08-03T00:00:00.000Z'),
         part('project_other', 'Other part', '2026-08-04T00:00:00.000Z')
       ],
-      recoveryCopies: new Map([['project_kept', 'project_orig']])
+      recoveryCopies: new Map([['project_kept', ['project_orig']]])
     });
     const marks = screen.getAllByRole('img', { name: 'Recovery copy' });
     expect(marks).toHaveLength(1);
