@@ -1,5 +1,0 @@
----
-row: AS08
----
-
-The Assemble timeline exports one pass of the current study as animated GIF or, where canvas recording supports it, WebM video. Choose the viewport dimensions, 720p or 1080p and 10–30 fps. The export solves the assembly at samples taken at the chosen playback cadence, and draws the posed solids from the current camera without changing the live playhead or saved document. GIF encodes the frames in order in a worker, rounds delays to centiseconds and uses a fixed 256-colour palette. A looping study repeats the forward pass as a GIF. The GIF minimum is two 20 ms frames. WebM requests the same ordered samples from a viewport capture canvas. MediaRecorder clocks the stream in real time, so duration and frame delivery depend on browser recording throughput. The export downloads as project name plus study name, shows frame progress and supports cancellation. The encoder loads from the export dialog. No schema or dependency changes. Coverage includes the frame schedule, GIF decoding, and the two-body download in `test/e2e/compact-assemble.spec.ts`.
