@@ -639,8 +639,15 @@ test(
     const second = await page.context().newPage();
     try {
       await openSameProject(second, original, false, true);
-      // Editing moved to the second tab on open; take it back, then make
-      // this tab's next device save of the project fail.
+      // Editing moves to the second tab on open: wait for it to land, so the
+      // first tab is not mid-yield, then take it back and make this tab's
+      // next device save of the project fail.
+      await expect(
+        second.getByRole('button', { name: /^Box \(B\)/ })
+      ).toBeEnabled();
+      await expect(
+        page.getByRole('button', { name: /^Box.*open in another tab/ })
+      ).toBeDisabled();
       await page.keyboard.press('Shift');
       await expect(
         page.getByRole('button', { name: /^Box \(B\)/ })
