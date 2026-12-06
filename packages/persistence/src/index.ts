@@ -222,6 +222,8 @@ export interface CreateProjectInvitationInput {
   tokenHash: string;
   createdAt: number;
   expiresAt: number;
+  /** Admitting session, checked in the statement that stores the invitation. */
+  sessionGuard?: ProjectWriteOptions['sessionGuard'];
 }
 
 export interface CreateProjectShareLinkInput {
@@ -234,6 +236,8 @@ export interface CreateProjectShareLinkInput {
    */
   tokenHash: string;
   createdAt: number;
+  /** Admitting session, checked in the statement that stores the link. */
+  sessionGuard?: ProjectWriteOptions['sessionGuard'];
   /** Already normalized (normalizeShareLinkLabel); absent or null when unnamed. */
   label?: string | null;
   /** L08: a commenter link. */
