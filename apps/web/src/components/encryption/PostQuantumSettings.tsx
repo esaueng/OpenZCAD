@@ -24,10 +24,6 @@ import type {
 import { Group, Meter, Notice, SettingRow, Status } from '../settingsControls';
 import { preSwitchDeletion } from '../../lib/e2ee/pqDeletionGate';
 import { realmStorageName } from '../../lib/deploymentRealm';
-import {
-  getKeySessionRevision,
-  subscribeKeySession
-} from '../../lib/e2ee/keySession';
 import { EncryptionDialog } from './EncryptionDialog';
 import {
   isWrongRecoveryKey,
@@ -119,59 +115,76 @@ const isListConflict = (error: unknown) =>
   (error as { code?: unknown }).code === 'E2EE_DEVICE_LIST_CONFLICT';
 
 /**
- * A switch's append in flight (`sending`), or sent with an outcome nothing
- * settled yet (`unknown`). `slot` is where the last sent append's entry
- * goes (`onAppend`), or null when nothing of this page's can still land.
+ * One switch attempt whose append was sent (`onAppend`): in flight
+ * (`sending`), or sent with an outcome nothing settled yet (`unknown`).
+ * `slot` is where its entry goes.
  *
  * The Worker stores an append's entry in one statement, only while the
  * head is the one it extends (`MAX(sequence)` is `slot.sequence - 1`) in
  * the same identity generation. So after a lost answer only a verified
- * read-back settles the switch: a floor means switched; another head or
+ * read-back settles an attempt: a floor means switched; another head or
  * generation without a floor means that append can never land. A refusal
  * of a later attempt, elapsed time, or a read-back of the same head
  * proves nothing: the first append may be stalled past the Worker's
  * checks and commit later.
  */
-export interface PendingSwitch {
-  readonly kind: 'sending' | 'unknown';
-  readonly slot: PqFloorSlot | null;
-  /** The key session it belongs to: a sign-out or account change ends it. */
-  readonly revision: number;
-  /**
-   * This write's own id. A later write that settles what one attempt saw
-   * replaces the entry only while it is still that one (compare-and-set,
-   * #2662 re-check): a stale read-back never overwrites a newer switch.
-   */
+interface PendingAttempt {
   readonly id: string;
+  /**
+   * `refused`: the Worker refused it because the list moved (409), so it
+   * can never land, but another device's floor may be on the list: it
+   * keeps the switch pending until a read-back settles that, and never
+   * counts as an append that may still land.
+   */
+  readonly kind: 'sending' | 'unknown' | 'refused';
+  readonly slot: PqFloorSlot;
+  /** The page load that sent it: another page's `sending` may be orphaned. */
+  readonly page: string;
 }
 
-/** What a write gives; the store adds the id. */
-type PendingWrite = Omit<PendingSwitch, 'id'>;
+/**
+ * The account's pending switch as a panel shows it: `sending` while an
+ * attempt of this page's is in flight, otherwise `unknown`; `attempts` are
+ * every attempt that may still land.
+ */
+export interface PendingSwitch {
+  readonly kind: 'sending' | 'unknown';
+  readonly attempts: readonly PendingAttempt[];
+}
 
 /**
- * Pending switches by account. Every mounted panel subscribes, so one that
- * opened while another's append was in flight shows it and its outcome,
- * and none offers a new switch meanwhile.
+ * Pending switch attempts by account, one entry per attempt (#2662
+ * re-check). Every mounted panel subscribes, so one that opened while
+ * another's append was in flight shows it and its outcome, and none offers
+ * a new switch meanwhile.
  *
- * Kept in device storage too (#2662 re-check): a reload or another tab
- * would otherwise start from the same classical head with nothing pending,
- * and call a refusal of its own attempt "not switched" while the first
- * append can still land. Storage holds only the slot (an identity
- * generation and a sequence), never a key. A `sending` entry another page
- * wrote reads as `unknown` here: that page may be gone, and its answer
- * with it. A sign-out or account change clears it, as before; a browser
- * that refuses device storage keeps this page's copy only.
+ * They are kept in device storage, so a reload or another tab does not
+ * start from the same classical head with nothing pending and call a
+ * refusal of its own attempt "not switched" while an earlier append can
+ * still land. Storage holds only slots (an identity generation and a
+ * sequence), never a key. Each attempt writes and removes only its own
+ * entry, and a read-back removes only the entries whose slots it found
+ * closed, so no tab's or attempt's write can drop another's (storage has
+ * no compare-and-set across tabs). Only a verified floor clears them all.
+ *
+ * An attempt stays until a read-back settles it, through a sign-out too:
+ * its append can still land meanwhile, and the next read-back after its
+ * head moves settles it. A browser that refuses device storage keeps this
+ * page's own attempts.
  */
-const pendingSwitches = new Map<string, PendingSwitch>();
-const pendingListeners = new Set<() => void>();
-let unsubscribeKeySession: (() => void) | null = null;
-let storageListening = false;
-
-const PENDING_PREFIX = `${realmStorageName('openzcad.e2ee.pqPendingSwitch.v1')}:`;
+const PENDING_PREFIX = `${realmStorageName('openzcad.e2ee.pqPendingSwitch.v2')}:`;
 /** This page load, so a reload or another tab knows a `sending` is not its own. */
 let pageId = randomId();
-/** Device storage failed a write: this page keeps its own copy from then on. */
+/** This page's own attempts; all there is once device storage failed. */
+const ownAttempts = new Map<string, Map<string, PendingAttempt>>();
 let storageFailed = false;
+const pendingListeners = new Set<() => void>();
+let storageListening = false;
+/** The last answer per account, so an unchanged one is the same object. */
+const snapshots = new Map<
+  string,
+  { readonly key: string; readonly value: PendingSwitch | null }
+>();
 
 function randomId(): string {
   const bytes = new Uint8Array(16);
@@ -181,39 +194,38 @@ function randomId(): string {
   );
 }
 
-interface StoredPending {
-  readonly kind: PendingSwitch['kind'];
-  readonly slot: PqFloorSlot | null;
-  readonly id: string;
-  readonly page: string;
-}
+const userPrefix = (userId: string) =>
+  `${PENDING_PREFIX}${encodeURIComponent(userId)}:`;
 
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
-function parseStored(text: string | null): StoredPending | null {
+function parseAttempt(id: string, text: string | null): PendingAttempt | null {
   if (!text) return null;
   try {
-    const value = JSON.parse(text) as Partial<StoredPending> | null;
-    if (!value || typeof value !== 'object') return null;
-    const slot = value.slot as Partial<PqFloorSlot> | null | undefined;
+    const value = JSON.parse(text) as {
+      kind?: unknown;
+      slot?: { generation?: unknown; sequence?: unknown } | null;
+      page?: unknown;
+    } | null;
     if (
-      (value.kind !== 'sending' && value.kind !== 'unknown') ||
-      typeof value.id !== 'string' ||
+      !value ||
+      (value.kind !== 'sending' &&
+        value.kind !== 'unknown' &&
+        value.kind !== 'refused') ||
       typeof value.page !== 'string' ||
-      (slot !== null &&
-        (!slot ||
-          typeof slot !== 'object' ||
-          !isCount(slot.generation) ||
-          !isCount(slot.sequence)))
+      !value.slot ||
+      !isCount(value.slot.generation) ||
+      !isCount(value.slot.sequence)
     )
       return null;
     return {
+      id,
       kind: value.kind,
-      slot: slot
-        ? { generation: slot.generation!, sequence: slot.sequence! }
-        : null,
-      id: value.id,
+      slot: {
+        generation: value.slot.generation,
+        sequence: value.slot.sequence
+      },
       page: value.page
     };
   } catch {
@@ -221,53 +233,33 @@ function parseStored(text: string | null): StoredPending | null {
   }
 }
 
-/** The stored entry; undefined when device storage cannot be used here. */
-function readStored(userId: string): StoredPending | null | undefined {
-  if (storageFailed) return undefined;
+function storage(): Storage | null {
+  if (storageFailed) return null;
   try {
-    const storage = globalThis.localStorage;
-    if (!storage) return undefined;
-    return parseStored(storage.getItem(PENDING_PREFIX + userId));
+    return globalThis.localStorage ?? null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
-function writeStored(userId: string, value: PendingSwitch | null): void {
-  if (storageFailed) return;
+/** Every pending attempt of the account, here and in other tabs. */
+function listAttempts(userId: string): PendingAttempt[] {
+  const own = [...(ownAttempts.get(userId)?.values() ?? [])];
+  const store = storage();
+  if (!store) return own;
   try {
-    const storage = globalThis.localStorage;
-    if (!storage) return;
-    if (value)
-      storage.setItem(
-        PENDING_PREFIX + userId,
-        JSON.stringify({
-          kind: value.kind,
-          slot: value.slot,
-          id: value.id,
-          page: pageId
-        } satisfies StoredPending)
-      );
-    else storage.removeItem(PENDING_PREFIX + userId);
-  } catch {
-    // Quota or a revoked permission: this page's copy from now on, so
-    // what it reads is what it wrote.
-    storageFailed = true;
-  }
-}
-
-function clearStored(): void {
-  try {
-    const storage = globalThis.localStorage;
-    if (!storage) return;
-    const keys: string[] = [];
-    for (let i = 0; i < storage.length; i++) {
-      const key = storage.key(i);
-      if (key?.startsWith(PENDING_PREFIX)) keys.push(key);
+    const prefix = userPrefix(userId);
+    const found: PendingAttempt[] = [];
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i);
+      if (!key?.startsWith(prefix)) continue;
+      const id = key.slice(prefix.length);
+      const attempt = parseAttempt(id, store.getItem(key));
+      if (attempt) found.push(attempt);
     }
-    for (const key of keys) storage.removeItem(key);
+    return found.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   } catch {
-    // Nothing stored to clear.
+    return own;
   }
 }
 
@@ -275,73 +267,73 @@ function notifyPending(): void {
   for (const listener of pendingListeners) listener();
 }
 
-/**
- * Records the account's pending switch, or none. With `expected`, only
- * while the entry is still that one (or, for null, still none): a write
- * settling what an older attempt saw leaves a newer one in place. Returns
- * whether it wrote, and the entry now recorded. A write for a key session
- * that has ended records nothing.
- */
-function setPendingSwitch(
+/** Records this attempt (its own entry only). */
+function putAttempt(
   userId: string,
-  value: PendingWrite | PendingSwitch | null,
-  expected?: PendingSwitch | null
-): { readonly written: boolean; readonly entry: PendingSwitch | null } {
-  const current = pendingSwitchOf(userId);
-  if (
-    expected !== undefined &&
-    (current?.id ?? null) !== (expected?.id ?? null)
-  )
-    return { written: false, entry: current };
-  if (value && value.revision !== getKeySessionRevision())
-    return { written: false, entry: current };
-  const entry: PendingSwitch | null = value
-    ? { ...value, id: 'id' in value ? value.id : randomId() }
-    : null;
-  if (entry) pendingSwitches.set(userId, entry);
-  else pendingSwitches.delete(userId);
-  writeStored(userId, entry);
+  attempt: Omit<PendingAttempt, 'page'>
+): void {
+  const entry: PendingAttempt = { ...attempt, page: pageId };
+  const own = ownAttempts.get(userId) ?? new Map<string, PendingAttempt>();
+  own.set(entry.id, entry);
+  ownAttempts.set(userId, own);
+  const store = storage();
+  try {
+    store?.setItem(
+      userPrefix(userId) + entry.id,
+      JSON.stringify({ kind: entry.kind, slot: entry.slot, page: entry.page })
+    );
+  } catch {
+    // Quota or a revoked permission: this page's own attempts from now on.
+    storageFailed = true;
+  }
   notifyPending();
-  return { written: true, entry };
 }
 
-/** The account's pending switch in this key session, if any. */
+/** Removes these attempts: each one settled, or never sent. */
+function removeAttempts(userId: string, ids: readonly string[]): void {
+  const own = ownAttempts.get(userId);
+  const store = storage();
+  for (const id of ids) {
+    own?.delete(id);
+    try {
+      store?.removeItem(userPrefix(userId) + id);
+    } catch {
+      // Nothing stored to remove.
+    }
+  }
+  notifyPending();
+}
+
+/** A verified floor settles every attempt of the account. */
+function clearAttempts(userId: string): void {
+  removeAttempts(
+    userId,
+    listAttempts(userId).map((attempt) => attempt.id)
+  );
+}
+
+/** The account's pending switch, if any. */
 function pendingSwitchOf(userId: string): PendingSwitch | null {
-  const revision = getKeySessionRevision();
-  const stored = readStored(userId);
-  if (stored === undefined) {
-    const entry = pendingSwitches.get(userId);
-    return entry && entry.revision === revision ? entry : null;
-  }
-  if (!stored) {
-    pendingSwitches.delete(userId);
-    return null;
-  }
-  const cached = pendingSwitches.get(userId);
+  const attempts = listAttempts(userId);
+  const kind = attempts.some(
+    (attempt) => attempt.kind === 'sending' && attempt.page === pageId
+  )
+    ? 'sending'
+    : 'unknown';
+  const key = attempts.length ? `${kind}:${JSON.stringify(attempts)}` : '';
+  const cached = snapshots.get(userId);
   // The same object while nothing changed (`useSyncExternalStore`).
-  if (cached && cached.id === stored.id && cached.revision === revision)
-    return cached;
-  const entry: PendingSwitch = {
-    kind: stored.page === pageId ? stored.kind : 'unknown',
-    slot: stored.slot,
-    id: stored.id,
-    revision
-  };
-  pendingSwitches.set(userId, entry);
-  return entry;
+  if (cached?.key === key) return cached.value;
+  const value: PendingSwitch | null = attempts.length
+    ? { kind, attempts }
+    : null;
+  snapshots.set(userId, { key, value });
+  return value;
 }
 
 function subscribePendingSwitches(listener: () => void): () => void {
   pendingListeners.add(listener);
-  // A sign-out, erasure or account change starts a new key session: its
-  // panels show none of the last one's pending switches. Other key-session
-  // notices only move the revision; the stored switch carries over.
-  unsubscribeKeySession ??= subscribeKeySession((event) => {
-    pendingSwitches.clear();
-    if (event.phase === 'ended' || event.phase === 'changed') clearStored();
-    notifyPending();
-  });
-  // Another tab's switch, as it records it.
+  // Another tab's attempts, as it records them.
   if (!storageListening && typeof window !== 'undefined') {
     storageListening = true;
     window.addEventListener('storage', (event) => {
@@ -365,16 +357,28 @@ function usePendingSwitch(userId: string): PendingSwitch | null {
  * only what device storage kept.
  */
 export function reloadPendingSwitches(): void {
-  pendingSwitches.clear();
+  ownAttempts.clear();
+  snapshots.clear();
   pageId = randomId();
   notifyPending();
 }
 
 /** For tests: forget every pending switch, here and in device storage. */
 export function resetPendingSwitches(): void {
-  pendingSwitches.clear();
-  clearStored();
+  ownAttempts.clear();
+  snapshots.clear();
   storageFailed = false;
+  try {
+    const store = globalThis.localStorage;
+    const keys: string[] = [];
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i);
+      if (key?.startsWith(PENDING_PREFIX)) keys.push(key);
+    }
+    for (const key of keys) store.removeItem(key);
+  } catch {
+    // Nothing stored.
+  }
   notifyPending();
 }
 
@@ -383,16 +387,19 @@ type SwitchOutcome =
   | { kind: 'not-switched'; state: EncryptionState }
   | { kind: 'unknown'; message: string };
 
+const STILL_FINISHING =
+  'No switch is stored yet, but it may still be finishing. Refresh in a moment, or try again.';
+
 /**
- * Reads the account back. A verified floor settles it as switched. No
- * floor settles it as not switched only when no append of this page's can
- * still land: `slot` is null, or the verified head or generation is no
- * longer the one that append extends.
+ * Reads the account back against `attempts`. A verified floor settles it
+ * as switched. No floor settles it as not switched only when none of them
+ * can still land: the verified head or generation is no longer the one
+ * any of them extends.
  */
 async function readOutcome(
   actions: PqSwitchActions,
   account: AccountView,
-  slot: PqFloorSlot | null
+  attempts: readonly PendingAttempt[]
 ): Promise<SwitchOutcome> {
   let state: Extract<EncryptionState, { kind: 'ready' }>;
   try {
@@ -405,45 +412,42 @@ async function readOutcome(
     };
   }
   if (hasFloor(state.account)) return { kind: 'switched', state };
-  const open =
-    slot !== null &&
-    state.account.generation === slot.generation &&
-    state.account.list.head.sequence === slot.sequence - 1;
+  const open = attempts.some(
+    ({ kind, slot }) =>
+      kind !== 'refused' &&
+      state.account.generation === slot.generation &&
+      state.account.list.head.sequence === slot.sequence - 1
+  );
   if (!open) return { kind: 'not-switched', state };
   return { kind: 'unknown', message: STILL_FINISHING };
 }
 
-const STILL_FINISHING =
-  'No switch is stored yet, but it may still be finishing. Refresh in a moment, or try again.';
-
 /**
- * Records what a read-back for `expected` (the entry it read with) found.
- * A floor settles every pending switch. Otherwise only while `expected` is
- * still the entry (#2662 re-check): a newer switch sent meanwhile may still
- * land, so its slot stays, and "not switched" for the older one's slot
- * becomes unknown.
+ * Reads the account back against every pending attempt, and records what
+ * it found: a floor settles them all; "not switched" removes only the
+ * attempts it read against (all closed), and becomes unknown when another
+ * attempt was recorded meanwhile, here or in another tab, since that one
+ * may still land (#2662 re-check).
  */
-function recordOutcome(
-  userId: string,
-  outcome: SwitchOutcome,
-  expected: PendingSwitch | null,
-  pending: Omit<PendingWrite, 'kind'>
-): SwitchOutcome {
+async function checkPending(
+  actions: PqSwitchActions,
+  account: AccountView
+): Promise<SwitchOutcome> {
+  const userId = account.userId;
+  const attempts = listAttempts(userId);
+  const outcome = await readOutcome(actions, account, attempts);
   if (outcome.kind === 'switched') {
-    setPendingSwitch(userId, null);
+    clearAttempts(userId);
     return outcome;
   }
-  if (outcome.kind === 'unknown') {
-    if (
-      expected?.kind !== 'unknown' ||
-      expected.slot !== pending.slot ||
-      expected.revision !== pending.revision
-    )
-      setPendingSwitch(userId, { ...pending, kind: 'unknown' }, expected);
-    return outcome;
-  }
-  if (setPendingSwitch(userId, null, expected).written) return outcome;
-  return { kind: 'unknown', message: STILL_FINISHING };
+  if (outcome.kind === 'unknown') return outcome;
+  removeAttempts(
+    userId,
+    attempts.map((attempt) => attempt.id)
+  );
+  return listAttempts(userId).length
+    ? { kind: 'unknown', message: STILL_FINISHING }
+    : outcome;
 }
 
 type PqDialog =
@@ -486,9 +490,26 @@ export function PostQuantumSettings({
   const switchedList = hasFloor(account);
   useEffect(() => {
     // A verified floor settles a pending switch.
-    if (switchedList && pendingSwitchOf(account.userId))
-      setPendingSwitch(account.userId, null);
-  }, [account.userId, switchedList]);
+    if (switchedList) {
+      if (pendingSwitchOf(account.userId)) clearAttempts(account.userId);
+      return;
+    }
+    // So does a verified list already past an attempt's head without a
+    // floor: the Worker stores that append only on its own head, so it can
+    // never land (an attempt from before a sign-out or an erasure, say).
+    // Only past it: an older view proves nothing.
+    const closed = listAttempts(account.userId).filter(
+      ({ slot }) =>
+        account.generation > slot.generation ||
+        (account.generation === slot.generation &&
+          account.list.head.sequence >= slot.sequence)
+    );
+    if (closed.length)
+      removeAttempts(
+        account.userId,
+        closed.map((attempt) => attempt.id)
+      );
+  }, [account, switchedList]);
 
   const unsettled = pending !== null && !switchedList;
   useEffect(() => {
@@ -519,15 +540,7 @@ export function PostQuantumSettings({
   if (!status.switched && !canSwitch && !unsettled && dialog?.kind !== 'switch')
     return null;
   /** Reads back a pending switch, and clears it once that settles it. */
-  const refreshOutcome = async (): Promise<SwitchOutcome> => {
-    const expected = pendingSwitchOf(account.userId);
-    return recordOutcome(
-      account.userId,
-      await readOutcome(actions, account, expected?.slot ?? null),
-      expected,
-      expected ?? { slot: null, revision: getKeySessionRevision() }
-    );
-  };
+  const refreshOutcome = () => checkPending(actions, account);
   const passkeys = account.list.unlockTargets.filter(
     (target) => target.kind === 'passkey'
   );
@@ -945,12 +958,7 @@ function PqSwitchDialog({
         void run(
           async () => {
             setStep({ kind: 'checking' });
-            return settle(
-              await readOutcome(actions, account, pending.slot),
-              caught,
-              pending,
-              pending
-            );
+            return settle(await checkPending(actions, account), caught);
           },
           { onError: setError }
         );
@@ -1001,19 +1009,14 @@ function PqSwitchDialog({
     })();
 
   /**
-   * Shows what a read-back found: switched or not switched hands the page
-   * the reloaded state; unknown keeps the switch pending for every panel
-   * (with `pending`'s slot and key session), with Refresh and Try again.
-   * `expected` is the entry the read-back was for: what it found is
-   * recorded only while that is still the entry (`recordOutcome`).
+   * Shows what a read-back (`checkPending`, which records it) found:
+   * switched or not switched hands the page the reloaded state; unknown
+   * keeps the switch pending for every panel, with Refresh and Try again.
    */
   const settle = (
-    found: SwitchOutcome,
-    original: unknown,
-    pending: Omit<PendingWrite, 'kind'>,
-    expected: PendingSwitch | null
+    outcome: SwitchOutcome,
+    original: unknown
   ): EncryptionState | void => {
-    const outcome = recordOutcome(userId, found, expected, pending);
     if (outcome.kind === 'switched') {
       forget();
       setStep({ kind: 'done' });
@@ -1021,8 +1024,7 @@ function PqSwitchDialog({
     }
     if (outcome.kind === 'unknown') {
       setStep({ kind: 'unknown', message: outcome.message });
-      // A newer switch kept its place: the read-back still reloaded.
-      return found.kind === 'not-switched' ? found.state : undefined;
+      return;
     }
     setStep({
       kind: 'failed',
@@ -1038,14 +1040,8 @@ function PqSwitchDialog({
   const checkAgain = () =>
     void run(
       async () => {
-        const pending = pendingSwitchOf(userId);
         setStep({ kind: 'checking' });
-        return settle(
-          await readOutcome(actions, account, pending?.slot ?? null),
-          null,
-          pending ?? { slot: null, revision: getKeySessionRevision() },
-          pending
-        );
+        return settle(await checkPending(actions, account), null);
       },
       { onError: setError }
     );
@@ -1065,13 +1061,9 @@ function PqSwitchDialog({
             secret: value.slice()
           }))
         ];
-        const revision = getKeySessionRevision();
-        // `unknown` when this is a Try again after an unanswered switch.
-        const prior = pendingSwitchOf(userId);
-        const priorSlot = prior?.kind === 'unknown' ? prior.slot : null;
-        const sent: { slot: PqFloorSlot | null } = { slot: null };
-        /** The entry this attempt last saw or wrote: its later writes replace only that. */
-        let mine: PendingSwitch | null = prior;
+        /** This attempt's own entry: it writes and removes only that one. */
+        const attempt = randomId();
+        let sent = false;
         try {
           const next = await actions.commit(account, prepared, {
             credentials,
@@ -1079,13 +1071,9 @@ function PqSwitchDialog({
             onAppend: (slot) => {
               // Before the request leaves: a panel that opens meanwhile,
               // here, after a reload or in another tab, offers no new
-              // switch. This append is now the newest that may land.
-              sent.slot = slot;
-              mine = setPendingSwitch(userId, {
-                kind: 'sending',
-                slot,
-                revision
-              }).entry;
+              // switch.
+              sent = true;
+              putAttempt(userId, { id: attempt, kind: 'sending', slot });
             },
             recoveryTest: (staged) =>
               new Promise<PqCredential>((resolve, reject) => {
@@ -1095,58 +1083,43 @@ function PqSwitchDialog({
                 setStep({ kind: 'recovery-test', staged });
               })
           });
-          setPendingSwitch(userId, null);
+          clearAttempts(userId);
           forget();
           setStep({ kind: 'done' });
           return next;
         } catch (caught) {
+          const mine = listAttempts(userId).find((a) => a.id === attempt);
           if (isUnanswered(caught)) {
-            // Recorded first: closing the dialog keeps it pending. The
-            // last append sent is the one that may still land (any earlier
-            // one extends an older head).
-            const pending = { slot: sent.slot ?? priorSlot, revision };
-            const recorded = setPendingSwitch(
-              userId,
-              { ...pending, kind: 'unknown' },
-              mine
-            );
-            if (recorded.written) mine = recorded.entry;
+            // Recorded first: closing the dialog keeps it pending.
+            if (mine) putAttempt(userId, { ...mine, kind: 'unknown' });
             // A lock after the send: keep no recovery key or passkey here.
             if (isCancelled((caught as { cause?: unknown }).cause)) forget();
             setStep({ kind: 'checking' });
-            return settle(
-              await readOutcome(actions, account, pending.slot),
-              caught,
-              pending,
-              mine
-            );
+            return settle(await checkPending(actions, account), caught);
           }
           if (isCancelled(caught)) {
-            // Stopped before it was sent: nothing changed.
-            if (mine !== prior) setPendingSwitch(userId, prior, mine);
+            // Stopped before it was sent: nothing changed. (A stop after
+            // the send comes back unanswered, above.)
+            if (mine) putAttempt(userId, { ...mine, kind: 'unknown' });
             return;
           }
-          // This attempt was refused, by the Worker or before it was sent:
-          // it is not stored. An earlier unanswered one may still land, and
-          // a moved list may carry another device's floor, so read back.
-          if (prior?.kind === 'unknown' || isListConflict(caught)) {
-            const pending = { slot: priorSlot, revision };
-            // Out of `sending` now: the answer has come.
-            const recorded = setPendingSwitch(
-              userId,
-              { ...pending, kind: 'unknown' },
-              mine
-            );
-            if (recorded.written) mine = recorded.entry;
-            setStep({ kind: 'checking' });
-            return settle(
-              await readOutcome(actions, account, pending.slot),
-              caught,
-              pending,
-              mine
-            );
+          if (isListConflict(caught) && mine) {
+            // The list moved, so this append can never land, but another
+            // device's floor may be on it: pending until a read-back
+            // settles that.
+            putAttempt(userId, { ...mine, kind: 'refused' });
+          } else if (sent) {
+            // This attempt was refused: it is not stored and never will be.
+            removeAttempts(userId, [attempt]);
           }
-          setPendingSwitch(userId, null, mine);
+          // An earlier attempt (this page's, a reloaded one's or another
+          // tab's, even one sent while this one waited its turn) may still
+          // land, and a moved list may carry another device's floor, so
+          // read back.
+          if (listAttempts(userId).length > 0 || isListConflict(caught)) {
+            setStep({ kind: 'checking' });
+            return settle(await checkPending(actions, account), caught);
+          }
           setStep({
             kind: 'failed',
             message: pqMessageFor(caught),
