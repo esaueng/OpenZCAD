@@ -38,6 +38,7 @@ import type { DxfFaceSelector, ExactShape } from './exact-types';
 import { topologyCandidatesForSolid } from './exact-lineage-builders';
 import {
   blendCarrierSnapshot,
+  classifySolidPoint,
   classifyThroughHoleFace,
   measureBlendRegion,
   measureFaceGeometry,
@@ -394,12 +395,124 @@ export function resolveFaceByFingerprint(
  * identically on either kernel.
  */
 /**
+ * Which ends of a bore a wider cutter may run past.
+ *
+ * The cutter overtravels an exposed exit so its cap does not sit on the
+ * face the bore opens through. At an internal step the same overtravel
+ * cuts into the material beyond the wall: the shoulder of a counterbore
+ * moved by the overtravel (#2135), and a bore widened past the counterbore
+ * above it gained a groove. Such an end is a hard axial boundary.
+ *
+ * An end is a boundary when material lies just past it: inside the old
+ * radius (a shoulder ring, at any end) or, when the wall ends on a planar
+ * face square to the axis, anywhere the wider cutter would reach. Past a
+ * slanted or conical mouth the body beside the bore is material the new
+ * bore has to run through, so only the inner probe applies there. The test
+ * samples points (an approximation of "the overtravel is empty"): four
+ * bearings, three depths across the overtravel and, at a flat end, radii
+ * across the new annulus.
+ */
+function throughHoleOvertravel(
+  kernel: RemusKernel,
+  solid: number,
+  face: number,
+  geometry: ThroughHoleGeometry,
+  radius: number,
+  extension: number,
+  tolerance: number
+): { start: number; end: number } {
+  const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
+  if (!axis) throw new Error('The selected face has a degenerate axis.');
+  const reference =
+    Math.abs(axis.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+  const bearingU = normalized(cross(reference, axis))!;
+  const bearingV = cross(axis, bearingU);
+  const radialProbe = Math.max(
+    DIRECT_EDIT_TOLERANCE * 100,
+    geometry.radius * 1e-3
+  );
+  const rims = Array.from(kernel.getFaceEdges(face)).flatMap((edge) => {
+    const circle = coaxialEdgeCircle(
+      kernel,
+      edge,
+      geometry.axisStart,
+      axis,
+      tolerance
+    );
+    return circle && Math.abs(circle.radius - geometry.radius) <= tolerance
+      ? [{ edge, at: circle.at }]
+      : [];
+  });
+  const neighbours = Array.from(kernel.getSolidFaces(solid)).filter(
+    (candidate) => candidate !== face
+  );
+  // Flat: the wall ends on a circle whose faces across it are all planes
+  // square to the axis. A cone across the rim is a mouth to run through.
+  const flatEnd = (at: number) => {
+    const edges = new Set(
+      rims
+        .filter((rim) => Math.abs(rim.at - at) <= tolerance)
+        .map((rim) => rim.edge)
+    );
+    if (edges.size === 0) return false;
+    return neighbours
+      .filter((candidate) =>
+        Array.from(kernel.getFaceEdges(candidate)).some((edge) =>
+          edges.has(edge)
+        )
+      )
+      .every((candidate) => {
+        const measured = measureFaceGeometry(kernel, candidate);
+        return (
+          measured?.surfaceType === 'plane' &&
+          measured.normal !== undefined &&
+          Math.abs(Math.abs(dot(measured.normal, axis)) - 1) <= 1e-9
+        );
+      });
+  };
+  const reach = (at: number, outward: number) => {
+    const flat = flatEnd(at);
+    const radii = [geometry.radius - radialProbe];
+    if (flat && radius > geometry.radius) {
+      radii.push(
+        geometry.radius + radialProbe,
+        (geometry.radius + radius) / 2,
+        radius - radialProbe
+      );
+    }
+    for (const depth of [0.1, 0.5, 0.95]) {
+      const station = add(
+        geometry.axisStart,
+        scale(axis, at + outward * extension * depth)
+      );
+      for (const probe of radii) {
+        if (probe <= 0) continue;
+        for (const turn of [0, 0.25, 0.5, 0.75]) {
+          const angle = turn * 2 * Math.PI;
+          const point = add(
+            station,
+            add(
+              scale(bearingU, Math.cos(angle) * probe),
+              scale(bearingV, Math.sin(angle) * probe)
+            )
+          );
+          if (classifySolidPoint(kernel, solid, point) !== 'outside') return 0;
+        }
+      }
+    }
+    return extension;
+  };
+  return { start: reach(0, -1), end: reach(geometry.axialLength, 1) };
+}
+
+/**
  * Cut the wider bore. At a chamfered mouth the cutter must clear the body's
  * whole extent along the axis, not just the straight wall. A short cutter can
  * succeed while leaving its end cap inside the cone: a shelf and a hidden
  * pocket beneath the unchanged chamfer. Run through the mouth so the cone
  * meets the new bore, keeping its carrier until the bore consumes it.
  * Other holes retain the bounded cut and its existing full-depth fallback.
+ * Neither cut passes an end that `throughHoleOvertravel` holds as a step.
  */
 function enlargeThroughHole(
   kernel: RemusKernel,
@@ -407,8 +520,10 @@ function enlargeThroughHole(
   face: number,
   geometry: ThroughHoleGeometry,
   radius: number,
-  newBore: number
+  overtravel: { start: number; end: number }
 ): { solid: number; boundedCutter: boolean } {
+  const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
+  if (!axis) throw new Error('The selected face has a degenerate axis.');
   const boreEdges = new Set(kernel.getFaceEdges(face));
   const hasConicalMouth = [...kernel.getSolidFaces(solid)].some(
     (candidate) =>
@@ -416,8 +531,6 @@ function enlargeThroughHole(
       [...kernel.getFaceEdges(candidate)].some((edge) => boreEdges.has(edge))
   );
   const fullDepthCut = () => {
-    const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
-    if (!axis) throw new Error('The selected face has a degenerate axis.');
     const bounds = kernel.boundingBox(solid);
     if (bounds.length !== 6 || !bounds.every(Number.isFinite))
       throw new Error('The through-hole’s full depth could not be measured.');
@@ -429,13 +542,17 @@ function enlargeThroughHole(
       dot(subtract(point, geometry.axisStart), axis);
     const reach = corners.map(along);
     const margin = Math.max(1, radius);
+    // A step end stops the cutter on its own plane; an exit runs clear.
     const start = add(
       geometry.axisStart,
-      scale(axis, Math.min(...reach) - margin)
+      scale(axis, overtravel.start > 0 ? Math.min(...reach) - margin : 0)
     );
     const end = add(
       geometry.axisStart,
-      scale(axis, Math.max(...reach) + margin)
+      scale(
+        axis,
+        overtravel.end > 0 ? Math.max(...reach) + margin : geometry.axialLength
+      )
     );
     const output = exactCut(
       kernel,
@@ -448,6 +565,12 @@ function enlargeThroughHole(
     };
   };
   if (hasConicalMouth) return fullDepthCut();
+  const newBore = cylinderAlongAxis(
+    kernel,
+    subtract(geometry.axisStart, scale(axis, overtravel.start)),
+    add(geometry.axisEnd, scale(axis, overtravel.end)),
+    radius
+  );
   try {
     return { solid: exactCut(kernel, solid, newBore), boundedCutter: true };
   } catch {
@@ -761,13 +884,6 @@ export function resizeThroughHole(
       rimTolerance
     );
   } else {
-    const newBore = cylinderAlongAxis(
-      kernel,
-      geometry.axisStart,
-      geometry.axisEnd,
-      radius,
-      extension
-    );
     try {
       let chamfered: number | null = null;
       try {
@@ -793,11 +909,21 @@ export function resizeThroughHole(
           face,
           geometry,
           radius,
-          newBore
+          throughHoleOvertravel(
+            kernel,
+            solid,
+            face,
+            geometry,
+            radius,
+            extension,
+            rimTolerance
+          )
         );
         output = cut.solid;
         boundedCutter = cut.boundedCutter;
       } else {
+        // The annulus is trimmed to the old wall's span, so the new bore's
+        // overtravel only clears the coincident caps and adds nothing.
         output = exactFuse(
           kernel,
           solid,
@@ -809,7 +935,13 @@ export function resizeThroughHole(
               geometry.axisEnd,
               geometry.radius
             ),
-            newBore
+            cylinderAlongAxis(
+              kernel,
+              geometry.axisStart,
+              geometry.axisEnd,
+              radius,
+              extension
+            )
           )
         );
       }

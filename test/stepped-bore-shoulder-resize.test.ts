@@ -1,0 +1,444 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
+import {
+  addPrimitiveFeature,
+  createProjectDocument,
+  holeBody,
+  importStepBody
+} from '@openzcad/document-core';
+import {
+  createExactKernelAdapter,
+  type ExactKernelAdapter
+} from '@openzcad/kernel-adapter/exact';
+import {
+  toUserId,
+  type BodyId,
+  type BodyRepresentation,
+  type DirectEditOperation,
+  type FeatureId,
+  type ProjectDocument
+} from '@openzcad/shared';
+import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
+import { resizeThroughHole } from '../packages/kernel-adapter/src/exact-direct-edit-ops';
+import {
+  measureFaceGeometry,
+  requireThroughHole
+} from '../packages/kernel-adapter/src/exact-measure';
+
+// The part from #2135: a Ø26 × 16 stock with a coaxial Ø7.5 through outlet
+// and a Ø10.9 recess cut from the top face down to a planar shoulder at Z=4.
+// Resizing the recess wall used to run the new bore 2% of the wall's length
+// past each end, so the shoulder sank to Z=3.76 (Z=3.70 on 19 mm stock).
+const STOCK = { radius: 13, height: 16 };
+const OUTLET = 7.5;
+const RECESS = 10.9;
+const SHOULDER = 4;
+
+function at(z: number) {
+  return new Float64Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, z, 0, 0, 0, 1]);
+}
+
+function cylinder(
+  kernel: RemusKernel,
+  diameter: number,
+  z0: number,
+  z1: number
+) {
+  return kernel.copyAndTransformSolid(
+    kernel.makeCylinder(diameter / 2, z1 - z0),
+    at(z0)
+  );
+}
+
+/** Bores as [diameter, from, to] from the bottom up; Z below 0 runs through. */
+function bored(
+  kernel: RemusKernel,
+  bores: [number, number, number][],
+  height = STOCK.height
+) {
+  let solid = kernel.makeCylinder(STOCK.radius, height);
+  for (const [diameter, from, to] of bores)
+    solid = kernel.cut(solid, cylinder(kernel, diameter, from, to));
+  return solid;
+}
+
+const steppedBore = (kernel: RemusKernel, height = STOCK.height) =>
+  bored(
+    kernel,
+    [
+      [OUTLET, -1, height + 1],
+      [RECESS, SHOULDER, height + 1]
+    ],
+    height
+  );
+
+function wallOf(kernel: RemusKernel, solid: number, diameter: number) {
+  const faces = Array.from(kernel.getSolidFaces(solid)).filter((candidate) => {
+    const g = measureFaceGeometry(kernel, candidate);
+    return (
+      g?.surfaceType === 'cylinder' && Math.abs(g.diameter! - diameter) < 1e-6
+    );
+  });
+  expect(faces).toHaveLength(1);
+  return faces[0]!;
+}
+
+function resize(
+  kernel: RemusKernel,
+  solid: number,
+  diameter: number,
+  to: number
+) {
+  const face = wallOf(kernel, solid, diameter);
+  const source = requireThroughHole(kernel, solid, face);
+  const resized = resizeThroughHole(
+    kernel,
+    solid,
+    face,
+    {
+      kind: 'resize-through-hole',
+      faceHash: 0,
+      sourceDiameter: source.diameter,
+      sourceAxisStart: source.axisStart,
+      sourceAxisEnd: source.axisEnd,
+      diameter: to
+    },
+    {}
+  );
+  expect(resized.changed).toBe(true);
+  expect(kernel.validateSolid(resized.solid)).toBe(0);
+  return resized.solid;
+}
+
+interface Profile {
+  /** Heights of the planar faces square to the axis. */
+  planes: number[];
+  /** Each bore wall's diameter and axial span, bottom up. */
+  bores: [number, number, number][];
+}
+
+function profileOf(
+  faces: { surfaceType?: string; geometry?: unknown }[]
+): Profile {
+  const planes: number[] = [];
+  const bores: [number, number, number][] = [];
+  for (const g of faces as NonNullable<
+    BodyRepresentation['topology']
+  >['faces'][number]['geometry'][]) {
+    if (!g) continue;
+    if (g.surfaceType === 'plane' && Math.abs(Math.abs(g.normal!.z) - 1) < 1e-9)
+      planes.push(round(g.center.z));
+    if (g.surfaceType === 'cylinder' && g.diameter! < 2 * STOCK.radius - 1e-6) {
+      const [from, to] = [g.axisStart!.z, g.axisEnd!.z].sort((a, b) => a - b);
+      bores.push([round(g.diameter!), round(from!), round(to!)]);
+    }
+  }
+  return {
+    planes: planes.sort((a, b) => a - b),
+    bores: bores.sort((a, b) => a[1] - b[1])
+  };
+}
+
+/** Exact to 1e-9 mm, so a sunk shoulder cannot round back to its plane. */
+const round = (value: number) => Math.round(value * 1e9) / 1e9;
+
+const kernelProfile = (kernel: RemusKernel, solid: number) =>
+  profileOf(
+    Array.from(kernel.getSolidFaces(solid)).map((face) =>
+      measureFaceGeometry(kernel, face)
+    )
+  );
+
+const bodyProfile = (body: BodyRepresentation) =>
+  profileOf(body.topology!.faces.map((face) => face.geometry));
+
+/** Stock less each bore, exactly. */
+function boredVolume(bores: [number, number, number][], height: number) {
+  return (
+    Math.PI * STOCK.radius ** 2 * height -
+    bores.reduce(
+      (sum, [diameter, from, to]) =>
+        sum + Math.PI * (diameter / 2) ** 2 * (to - from),
+      0
+    )
+  );
+}
+
+function expectBores(
+  kernel: RemusKernel,
+  solid: number,
+  bores: [number, number, number][],
+  height = STOCK.height
+) {
+  const planes = new Set([0, height]);
+  for (const [, from, to] of bores) {
+    if (from > 0) planes.add(from);
+    if (to < height) planes.add(to);
+  }
+  expect(kernelProfile(kernel, solid)).toEqual({
+    planes: [...planes].sort((a, b) => a - b),
+    bores
+  });
+  expect(kernel.volume(solid, 1e-5)).toBeCloseTo(boredVolume(bores, height), 6);
+}
+
+describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () => {
+  it.each([
+    ['widens', 12.5, 16],
+    ['widens', 12.5, 19],
+    ['narrows', 9, 16],
+    ['narrows below the outlet', 6, 16]
+  ])(
+    '%s the recess to Ø%s on %s mm stock with the shoulder on Z=4',
+    (_verb, diameter, height) => {
+      const kernel = new RemusKernel();
+      try {
+        const solid = steppedBore(kernel, height);
+        expectBores(
+          kernel,
+          resize(kernel, solid, RECESS, diameter),
+          [
+            [OUTLET, 0, SHOULDER],
+            [diameter, SHOULDER, height]
+          ],
+          height
+        );
+      } finally {
+        kernel.free();
+      }
+    }
+  );
+
+  it('keeps the shoulder through a second resize of the same wall', () => {
+    const kernel = new RemusKernel();
+    try {
+      const once = resize(kernel, steppedBore(kernel), RECESS, 12.5);
+      expectBores(kernel, resize(kernel, once, 12.5, 14), [
+        [OUTLET, 0, SHOULDER],
+        [14, SHOULDER, STOCK.height]
+      ]);
+    } finally {
+      kernel.free();
+    }
+  });
+
+  it.each([
+    ['inside the recess', 9],
+    ['past the recess', 12.5]
+  ])(
+    'widens the outlet %s without grooving the recess above it',
+    (_where, diameter) => {
+      const kernel = new RemusKernel();
+      try {
+        // The outlet's top end opens onto the shoulder. Widened past the
+        // recess, the shoulder turns over; the recess wall must not move.
+        expectBores(
+          kernel,
+          resize(kernel, steppedBore(kernel), OUTLET, diameter),
+          [
+            [diameter, 0, SHOULDER],
+            [RECESS, SHOULDER, STOCK.height]
+          ]
+        );
+      } finally {
+        kernel.free();
+      }
+    }
+  );
+
+  it('keeps the shoulder and the floor of a blind stepped bore', () => {
+    const kernel = new RemusKernel();
+    try {
+      // The outlet stops at Z=2: the recess wall still opens at both ends
+      // along its axis, so it resizes as a through bore over a blind pocket.
+      const solid = bored(kernel, [
+        [OUTLET, 2, SHOULDER + 1],
+        [RECESS, SHOULDER, STOCK.height + 1]
+      ]);
+      expectBores(kernel, resize(kernel, solid, RECESS, 12.5), [
+        [OUTLET, 2, SHOULDER],
+        [12.5, SHOULDER, STOCK.height]
+      ]);
+    } finally {
+      kernel.free();
+    }
+  });
+
+  it('keeps the shoulder under a countersunk recess mouth', () => {
+    const kernel = new RemusKernel();
+    try {
+      // A 90° countersink at the recess mouth sends the widening through the
+      // full-depth cut, which used to run on through the shoulder and the
+      // outlet beneath it.
+      let solid = steppedBore(kernel);
+      const sink = kernel.copyAndTransformSolid(
+        kernel.makeCone(RECESS / 2 - 1, RECESS / 2 + 2, 3),
+        at(STOCK.height - 2)
+      );
+      // The sink meets the recess wall at Z=15.
+      solid = kernel.cut(solid, sink);
+      const widened = resize(kernel, solid, RECESS, 12.5);
+      const profile = kernelProfile(kernel, widened);
+      expect(profile.planes).toEqual([0, SHOULDER, STOCK.height]);
+      expect(profile.bores).toEqual([
+        [OUTLET, 0, SHOULDER],
+        [12.5, SHOULDER, expect.any(Number)]
+      ]);
+      // The 45° cone reaches the new Ø12.5 wall 1.8 above its Ø8.9 start.
+      expect(profile.bores[1]![2]).toBeCloseTo(15.8, 9);
+    } finally {
+      kernel.free();
+    }
+  });
+});
+
+describe(
+  'a counterbore recess resized in the document (#2135)',
+  { timeout: 120_000 },
+  () => {
+    let adapter: ExactKernelAdapter;
+    beforeAll(async () => {
+      adapter = await createExactKernelAdapter();
+    });
+    afterAll(() => adapter.dispose());
+
+    async function counterbore() {
+      let document = createProjectDocument(
+        'Stepped bore resize',
+        toUserId('local')
+      );
+      document = addPrimitiveFeature(document, {
+        name: 'Stock',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: STOCK.radius, height: STOCK.height }
+      });
+      const blank = document.bodyOrder[0]!;
+      const cap = (await adapter.syncDocument(document)).bodyRepresentations[
+        blank
+      ]!.topology!.faces.find(
+        (f) => f.reference?.lineageName === 'primitive.cylinder.face.cap.end'
+      )!;
+      return holeBody(document, {
+        name: 'Stepped bore',
+        targetBodyId: blank,
+        faceHash: cap.hash,
+        faceReference: cap.reference,
+        style: 'counterbore',
+        diameter: OUTLET,
+        depthMode: 'through',
+        counterboreDiameter: RECESS,
+        counterboreDepth: STOCK.height - SHOULDER,
+        position: { u: 0, v: 0 },
+        positionAnchor: 'centroid'
+      });
+    }
+
+    const stepped = (diameter: number): Profile => ({
+      planes: [0, SHOULDER, STOCK.height],
+      bores: [
+        [OUTLET, 0, SHOULDER],
+        [diameter, SHOULDER, STOCK.height]
+      ]
+    });
+
+    async function profile(document: ProjectDocument, id: BodyId) {
+      const derived = await adapter.syncDocument(document);
+      expect(derived.warnings).toEqual([]);
+      return bodyProfile(derived.bodyRepresentations[id]!);
+    }
+
+    it('keeps the shoulder through Apply, a second resize, undo, redo, reopen and STEP', async () => {
+      const { document, bodyId } = await counterbore();
+      expect(await profile(document, bodyId)).toEqual(stepped(RECESS));
+      const wall = (await adapter.syncDocument(document)).bodyRepresentations[
+        bodyId
+      ]!.topology!.faces.find(
+        (f) =>
+          f.geometry?.surfaceType === 'cylinder' &&
+          Math.abs(f.geometry.diameter! - RECESS) < 1e-6
+      )!;
+      expect(wall.geometry!.featureType).toBe('through-hole');
+      const operation: Extract<
+        DirectEditOperation,
+        { kind: 'resize-through-hole' }
+      > = {
+        kind: 'resize-through-hole',
+        faceHash: wall.hash,
+        ...(wall.reference ? { faceReference: wall.reference } : {}),
+        sourceDiameter: wall.geometry!.diameter!,
+        sourceAxisStart: wall.geometry!.axisStart!,
+        sourceAxisEnd: wall.geometry!.axisEnd!,
+        diameter: 12.5
+      };
+      const manager = new CommandManager(document);
+      manager.execute(
+        commandFactories.directEditBody({
+          name: 'Resize Through Hole',
+          targetBodyId: bodyId,
+          operation
+        })
+      );
+      expect(await profile(manager.document, bodyId)).toEqual(stepped(12.5));
+
+      // A second drag of the same wall rewrites the feature in place.
+      const featureId = manager.document.featureOrder.at(-1) as FeatureId;
+      manager.execute(
+        commandFactories.updateFeature(
+          {
+            featureId,
+            data: {
+              featureKind: 'direct-edit',
+              operation: { ...operation, diameter: 14 }
+            }
+          },
+          'Resize Through Hole'
+        )
+      );
+      expect(await profile(manager.document, bodyId)).toEqual(stepped(14));
+
+      manager.undo();
+      expect(await profile(manager.document, bodyId)).toEqual(stepped(12.5));
+      manager.undo();
+      expect(await profile(manager.document, bodyId)).toEqual(stepped(RECESS));
+      manager.redo();
+      manager.redo();
+      expect(await profile(manager.document, bodyId)).toEqual(stepped(14));
+
+      const fresh = await createExactKernelAdapter();
+      try {
+        const reopened = JSON.parse(
+          JSON.stringify(manager.document)
+        ) as ProjectDocument;
+        const replay = await fresh.syncDocument(reopened);
+        expect(replay.warnings).toEqual([]);
+        expect(bodyProfile(replay.bodyRepresentations[bodyId]!)).toEqual(
+          stepped(14)
+        );
+        const step = await fresh.exportStep(reopened, [bodyId]);
+        const imported = importStepBody(
+          createProjectDocument('Round trip', toUserId('local')),
+          {
+            name: 'Stepped bore',
+            artifactId: 'stepped-bore-step',
+            sourceName: 'stepped-bore.step',
+            stepText: step
+          }
+        );
+        const roundTrip = await fresh.syncDocument(imported.document);
+        expect(roundTrip.warnings).toEqual([]);
+        const exported = bodyProfile(
+          roundTrip.bodyRepresentations[imported.bodyId]!
+        );
+        // STEP carries the geometry in text, so it is held to 1e-6 mm.
+        expect(exported.planes).toHaveLength(3);
+        expect(exported.planes[1]).toBeCloseTo(SHOULDER, 6);
+        expect(exported.bores).toHaveLength(2);
+        expect(exported.bores[0]![2]).toBeCloseTo(SHOULDER, 6);
+        expect(exported.bores[1]![0]).toBeCloseTo(14, 6);
+        expect(exported.bores[1]![1]).toBeCloseTo(SHOULDER, 6);
+      } finally {
+        fresh.dispose();
+      }
+    });
+  }
+);
