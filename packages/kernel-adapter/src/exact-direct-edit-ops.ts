@@ -656,8 +656,8 @@ function enlargeThroughHole(
   throw new HeldEndCutRefused(
     `Through-hole diameter ${formatSize(radius * 2)} could not be cut exactly ` +
       'where the hole steps to another diameter. Cutting past that step would ' +
-      'move it, so the resize was not applied. A larger change in diameter ' +
-      'may succeed.'
+      'move it, so the resize was not applied. A different diameter may ' +
+      'succeed.'
   );
 }
 

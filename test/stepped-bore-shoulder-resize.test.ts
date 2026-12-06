@@ -616,6 +616,50 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
     }
   );
 
+  it('refuses, rather than cut both counterbores away, where no staged cut is accepted', () => {
+    const kernel = new RemusKernel();
+    try {
+      // The Ø8/Ø7.99 pair again, with the lower counterbore's seam turned
+      // 90°. The kernel declines every staged cut; main would run Ø9.1
+      // through the whole part and erase both shoulders (#2814).
+      const turned = new Float64Array([
+        0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, -1, 0, 0, 0, 1
+      ]);
+      let solid = bored(kernel, [
+        [4, -1, STOCK.height + 1],
+        [7.99, 12, STOCK.height + 1]
+      ]);
+      solid = kernel.cut(
+        solid,
+        kernel.copyAndTransformSolid(kernel.makeCylinder(4, 5), turned)
+      );
+      const face = wallOf(kernel, solid, 4);
+      const source = requireThroughHole(kernel, solid, face);
+      expect(() =>
+        resizeThroughHole(
+          kernel,
+          solid,
+          face,
+          {
+            kind: 'resize-through-hole',
+            faceHash: 0,
+            sourceDiameter: source.diameter,
+            sourceAxisStart: source.axisStart,
+            sourceAxisEnd: source.axisEnd,
+            diameter: 9.1
+          },
+          {}
+        )
+      ).toThrow(
+        'Through-hole diameter 9.1 could not be cut exactly where the hole ' +
+          'steps to another diameter. Cutting past that step would move it, ' +
+          'so the resize was not applied. A different diameter may succeed.'
+      );
+    } finally {
+      kernel.free();
+    }
+  });
+
   it('cuts away a raised pad beside the mouth as main does', () => {
     const kernel = new RemusKernel();
     try {
