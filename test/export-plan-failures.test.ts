@@ -825,13 +825,17 @@ describe('a pinned or named row whose feature fails (#2463)', () => {
     return { model, pinned, cylinder, plate };
   }
 
-  /** Writes `target` as STEP and IGES; returns the STEP file's solids. */
+  /**
+   * Writes `target` as STEP and IGES, reads each file back, and returns the
+   * bounds ([minX, minY, minZ, maxX, maxY, maxZ]) of every solid in it.
+   */
   async function writeBoth(
     document: ProjectDocument,
     target: Parameters<ExactKernelAdapter['exportExact']>[2],
     plan: Awaited<ReturnType<ExactKernelAdapter['planExactExport']>>
   ) {
-    let solids = -1;
+    const io = await loadRemusTranslators();
+    const files: Record<'step' | 'iges', number[][]> = { step: [], iges: [] };
     for (const format of ['step', 'iges'] as const) {
       const written = await adapter.exportExact(
         format,
@@ -841,10 +845,26 @@ describe('a pinned or named row whose feature fails (#2463)', () => {
       );
       expect(written.plan).toEqual(plan);
       expect(written.report.bodyCount).toBe(1);
-      if (written.format === 'step')
-        solids = await stepSolids(written.report.text);
+      const bytes = new TextEncoder().encode(written.report.text);
+      files[format] = [
+        ...kernel.deserializeSolids(
+          format === 'step' ? io.importStep(bytes) : io.importIgesBrep(bytes)
+        )
+      ].map((solid) => Array.from(kernel.boundingBox(solid)));
     }
-    return solids;
+    return files;
+  }
+
+  /** Each file holds the Plate alone: 40 mm across, 2 mm thick, at z 30. */
+  function expectPlateAlone(files: Record<'step' | 'iges', number[][]>) {
+    for (const solids of Object.values(files)) {
+      expect(solids).toHaveLength(1);
+      const [minX, minY, minZ, maxX, maxY, maxZ] = solids[0]!;
+      expect(maxX! - minX!).toBeCloseTo(40, 3);
+      expect(maxY! - minY!).toBeCloseTo(40, 3);
+      expect(maxZ! - minZ!).toBeCloseTo(2, 3);
+      expect(minZ!).toBeGreaterThanOrEqual(29);
+    }
   }
 
   it('writes the Plate and names the Cylinder its pinned row failed to build', async () => {
@@ -860,7 +880,7 @@ describe('a pinned or named row whose feature fails (#2463)', () => {
       expect(plan.refusal).toBeNull();
       expect(plan.bodyIds).toEqual([plate]);
       expect(plan.failures).toEqual({ heldOut: 1, stale: 0, note });
-      expect(await writeBoth(pinned, target, plan)).toBe(1);
+      expectPlateAlone(await writeBoth(pinned, target, plan));
     }
     // The Cylinder alone: nothing to write, and the export says why.
     const alone = { rowId: null, bodyIds: [cylinder] };
@@ -908,7 +928,7 @@ describe('a pinned or named row whose feature fails (#2463)', () => {
       expect(plan.rowName).toBe('Wide');
       expect(plan.bodyIds).toEqual([plate]);
       expect(plan.failures).toEqual({ heldOut: 1, stale: 0, note });
-      expect(await writeBoth(document, { rowId: 'wide' }, plan)).toBe(1);
+      expectPlateAlone(await writeBoth(document, { rowId: 'wide' }, plan));
     }
     // The row's mesh file reads the same build and says the same.
     const row = documentForConfiguration(model, 'wide');
