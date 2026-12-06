@@ -5667,7 +5667,11 @@ is safe whatever the server serves.
   fits the format, so neither a re-MAC after a rotation nor a fresh Allow
   can replace it. Sealed records recover through the key reset, but a
   consent record names no key the Worker can read, so consents need their
-  own path. Above `SEALED_SEQUENCE_RESET_CEILING` (2^31 − 1), which no
+  own path. A session-only attacker gains nothing from the restart below,
+  since honest writes never produce such a row. Before the bound is
+  deployed, a read-only count of rows above the ceiling in both consent
+  tables, run with the owner's authorization, shows whether any account
+  needs it. Above `SEALED_SEQUENCE_RESET_CEILING` (2^31 − 1), which no
   honest write reaches once the bound is in place:
   - the client refuses a record (it is never honoured, so refusing sends
     nothing), and ignores pins, floors and grants for that account,
@@ -5675,10 +5679,6 @@ is safe whatever the server serves.
   - the Worker accepts, for a stored row above the ceiling only, a
     successor at any sequence from 1 to the ceiling, as
     `sealedSuccessorAllowed` does when it restarts the floor.
-    A session-only attacker gains nothing from that restart, since honest
-    writes never produce such a row. Before the bound is deployed, a
-    read-only count of rows above the ceiling in both consent tables, run
-    with the owner's authorization, shows whether any account needs it.
 - **Records and migration:** none. No format, route or D1 change; one
   Worker check.
 - **Round trips:** none added. Adoption writes nothing, and a new Allow
