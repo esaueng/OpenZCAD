@@ -4708,3 +4708,48 @@ describe('a lock at every primitive of a migration or historical unlock (#2618)'
     forgetHistoricalAccount(USER);
   });
 });
+
+describe('key work that continues after a lock (#2646 final re-check)', () => {
+  class Locked extends Error {}
+  class Blocked extends Error {}
+  /** The error, or the one a refused commit reports as its cause. */
+  const is =
+    (type: new (...args: never[]) => Error) =>
+    (error: unknown): boolean =>
+      error instanceof type ||
+      (error instanceof Error && error.cause instanceof type);
+
+  it('1. the switch stages no key after a lock: locked at each primitive before the append', async () => {
+    const f = await fixture();
+    let locked = false;
+    const api = Object.create(f.laptop.api, {
+      appendDeviceList: {
+        value: async () => {
+          throw new Blocked('The test blocks the append.');
+        }
+      }
+    }) as E2eeApi;
+    const report = await everyLockPoint({
+      lock: () => {
+        locked = true;
+      },
+      reset: () => {
+        locked = false;
+      },
+      isLockError: is(Locked),
+      isBoundary: is(Blocked),
+      run: () =>
+        commit(f, {
+          ctx: {
+            ...f.laptop,
+            api,
+            assertActive: () => {
+              if (locked) throw new Locked('The encryption session ended.');
+            }
+          }
+        })
+    });
+    expect(report.primitives.length).toBeGreaterThan(0);
+    expect(f.srv.appends).toHaveLength(0);
+  });
+});
