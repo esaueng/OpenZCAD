@@ -584,6 +584,38 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
     }
   );
 
+  it.each([
+    [7.99, 8, 8.05],
+    [7.99, 8, 8.2],
+    [7.99, 8, 9.1],
+    [7.99, 8, 10],
+    [7.9, 8.1, 8.2],
+    [7.9, 8.1, 9.1],
+    [7.9, 8.1, 10]
+  ])(
+    'widens a bore between Ø%s and Ø%s counterbores to Ø%s and keeps both shoulders',
+    (lower, upper, diameter) => {
+      const kernel = new RemusKernel();
+      try {
+        // Counterbores of two sizes. A cut staged through the wider one's
+        // radius alone was refused; it is staged through each held pocket's
+        // radius, then through all of them, until the kernel accepts it.
+        const solid = bored(kernel, [
+          [4, -1, STOCK.height + 1],
+          [lower, -1, 4],
+          [upper, 12, STOCK.height + 1]
+        ]);
+        expectBores(kernel, resize(kernel, solid, 4, diameter), [
+          [lower, 0, 4],
+          [diameter, 4, 12],
+          [upper, 12, STOCK.height]
+        ]);
+      } finally {
+        kernel.free();
+      }
+    }
+  );
+
   it('cuts away a raised pad beside the mouth as main does', () => {
     const kernel = new RemusKernel();
     try {

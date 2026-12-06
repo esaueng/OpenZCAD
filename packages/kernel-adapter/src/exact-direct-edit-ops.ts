@@ -545,9 +545,9 @@ class HeldEndCutRefused extends Error {}
  * is refused, the annulus between the two radii over the wall's span is cut
  * instead: the same solid, since the old bore is empty, and one the kernel
  * accepts where the new wall lies close to the old one (#2790). A wall
- * widened past a held pocket's radius is cut in two stages, first to that
- * radius and then the annulus beyond it, which the kernel accepts where the
- * new wall lies close to the pocket's.
+ * widened past held pockets' radii is cut in stages, first to a pocket's
+ * radius (or through each in turn) and then the annulus beyond it, which the
+ * kernel accepts where the new wall lies close to a pocket's.
  */
 function enlargeThroughHole(
   kernel: RemusKernel,
@@ -597,27 +597,36 @@ function enlargeThroughHole(
     );
   const cut = (span: [number, number]) =>
     exactCut(kernel, solid, cylinder(span, radius));
-  // The ring from `inner` out to the new radius; the bore inside is empty.
-  const ring = (from: number, span: [number, number], inner: number) =>
-    exactCut(
-      kernel,
-      from,
-      exactCut(
+  // Cut through each of `radii` in turn, then the ring from the last (or
+  // the old wall) out to the new radius; the bore inside is empty.
+  const staged =
+    (radii: number[]) =>
+    (span: [number, number]): number => {
+      let current = solid;
+      for (const r of radii)
+        current = exactCut(kernel, current, cylinder(span, r));
+      const inner = radii[radii.length - 1] ?? geometry.radius;
+      return exactCut(
         kernel,
-        cylinder(span, radius),
-        cylinder([span[0] - 1, span[1] + 1], inner)
-      )
-    );
-  const annulus = (span: [number, number]) =>
-    ring(solid, span, geometry.radius);
-  const step = Math.max(
-    0,
-    ...held.steps.filter((r) => r < radius - DIRECT_EDIT_TOLERANCE)
-  );
-  const staged = (span: [number, number]) => {
-    if (step === 0) throw new Error('No step to stage the cut through.');
-    return ring(exactCut(kernel, solid, cylinder(span, step)), span, step);
-  };
+        current,
+        exactCut(
+          kernel,
+          cylinder(span, radius),
+          cylinder([span[0] - 1, span[1] + 1], inner)
+        )
+      );
+    };
+  const steps = [...new Set(held.steps)]
+    .filter((r) => r < radius - DIRECT_EDIT_TOLERANCE)
+    .sort((x, y) => y - x);
+  // The plain cut; the annulus; staged through each held pocket's radius
+  // alone, widest first; then through all of them, narrowest first.
+  const attempts = [
+    cut,
+    staged([]),
+    ...steps.map((r) => staged([r])),
+    ...(steps.length > 1 ? [staged([...steps].reverse())] : [])
+  ];
   if (!held.start && !held.end) {
     // Neither end is a step: exactly the cut this function always made.
     const fullDepthCut = () => ({
@@ -633,7 +642,7 @@ function enlargeThroughHole(
   }
   const spans = hasConicalMouth ? [fullDepth()] : [bounded(), fullDepth()];
   for (const span of spans) {
-    for (const attempt of [cut, annulus, staged]) {
+    for (const attempt of attempts) {
       try {
         return {
           solid: attempt(span),
