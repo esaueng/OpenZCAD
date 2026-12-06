@@ -223,7 +223,12 @@ test(
     const chunkHeld = new Promise<void>((resolve) => {
       releaseChunk = resolve;
     });
+    let chunkRequested!: () => void;
+    const chunkSeen = new Promise<void>((resolve) => {
+      chunkRequested = resolve;
+    });
     await page.route('**/assets/importProjectName-*.js', async (route) => {
+      chunkRequested();
       await chunkHeld;
       return route.fallback();
     });
@@ -247,6 +252,8 @@ test(
     await expect(
       page.getByRole('button', { name: 'Rename project simple-block' })
     ).toBeVisible();
+    // The import has started and is waiting on the held helper.
+    await chunkSeen;
     await page.getByTitle('Back to projects').click();
     await page
       .locator('.start-tile-project', { hasText: 'Existing part' })
@@ -257,7 +264,10 @@ test(
       page.getByRole('button', { name: 'Rename project Existing part' })
     ).toBeVisible();
     releaseChunk();
-    await page.waitForTimeout(1_500);
+    // The import says it stopped, rather than asking for units here.
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'simple-block.stl was not imported: another project was opened.'
+    );
     await expect(
       page.getByRole('dialog', { name: 'Units for simple-block.stl' })
     ).toHaveCount(0);

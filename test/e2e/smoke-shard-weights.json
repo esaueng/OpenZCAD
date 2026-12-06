@@ -132,6 +132,7 @@
   "hole-table.spec.ts": 7,
   "iges-exchange.spec.ts": 7,
   "import-formats.spec.ts": 3,
+  "import-project-switch.spec.ts": 10,
   "imported-box-shell.spec.ts": 8,
   "in-place-fillet-refused-radius.spec.ts": 11,
   "in-place-primitives.spec.ts": 31,

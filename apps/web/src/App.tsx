@@ -4317,6 +4317,14 @@ export function App() {
   } | null>(null);
   // Named `doc` (not `document`) so the global DOM document is never shadowed.
   const [doc, setDoc] = useState<ProjectDocument | null>(null);
+  // A Shapr3D preview is of the project it was started in: leaving that
+  // project drops it, so it can never be applied to the next one opened.
+  const shaprPreviewProjectId = doc?.projectId ?? null;
+  useEffect(() => {
+    shaprPreviewAbortRef.current?.abort();
+    shaprPreviewAbortRef.current = null;
+    setPendingShaprImport(null);
+  }, [shaprPreviewProjectId]);
   // Counts Undo and Redo steps. A commit replaces `doc` too, so the rail's
   // held pick tells a rewind from a commit settling by this, not by `doc`.
   const [historyStep, setHistoryStep] = useState(0);
@@ -10373,6 +10381,8 @@ export function App() {
   // comes back.
   const importQuestionHosted =
     libraryShown && sharePage === null && openingProject === null;
+  const importQuestionHostedRef = useRef(importQuestionHosted);
+  importQuestionHostedRef.current = importQuestionHosted;
   useEffect(() => {
     if (importQuestionHosted) return;
     const settle = importStorageSettleRef.current;
@@ -23262,6 +23272,7 @@ export function App() {
     }
 
     const { runCadFileImport } = await stepImportRun();
+    if (!importStillBelongs(importManager.document.projectId, [file])) return;
     const abort = startImportAbort();
     // I06: an IGES B-rep is imported as the exact STEP it restates to.
     await runCadFileImport({
@@ -23488,6 +23499,8 @@ export function App() {
    */
   async function handleStartScreenFiles(files: File[], units: UnitSystem) {
     const { planStartScreenImport } = await import('./lib/startScreenImport');
+    // The Library may have been left while the planner loaded.
+    if (!importQuestionHostedRef.current) return;
     const plan = planStartScreenImport(files);
     if (plan.kind === 'refuse') {
       setStatus(plan.message, { refusal: true });
@@ -23566,15 +23579,35 @@ export function App() {
     await handleImportProject(backups[0]!);
   }
 
+  /**
+   * After an await that a project switch can outlast: false, and says so,
+   * once another project is on screen, so a file never lands in a project it
+   * was not imported into.
+   */
+  function importStillBelongs(
+    projectId: string | null,
+    files: ReadonlyArray<File>
+  ): boolean {
+    if ((managerRef.current?.document.projectId ?? null) === projectId)
+      return true;
+    const what =
+      files.length === 1
+        ? files[0]!.name
+        : countLabel(files.length, 'file', 'files');
+    setStatus(`${what} was not imported: another project was opened.`);
+    return false;
+  }
+
   async function handleImportFiles(files: File[]) {
     // The files belong to the project on screen now. Loading the naming
     // helper can outlast a switch to another project, whose manager the
-    // import below would otherwise read and write.
-    const origin = managerRef.current;
+    // import below would otherwise read and write. A newer revision of the
+    // same project (a collaborator's edit) is still the right one.
+    const originProjectId = managerRef.current?.document.projectId ?? null;
     importNamingRef.current = doc
       ? (await import('./lib/importProjectName')).watchImportNaming(doc, files)
       : null;
-    if (managerRef.current !== origin) {
+    if (!importStillBelongs(originProjectId, files)) {
       importNamingRef.current = null;
       return;
     }
@@ -23680,6 +23713,8 @@ export function App() {
     ) {
       return;
     }
+    const applyProjectId = doc.projectId;
+    const shaprFiles = [pending.shaprFile, pending.sourceStepFile];
     const importId = toShaprImportId(`shapr_${crypto.randomUUID()}`);
     setPendingShaprImport((current) =>
       current
@@ -23715,8 +23750,13 @@ export function App() {
       stepFileName: pending.sourceStepFile.name,
       stepChecksumSha256: pending.inspection.stepChecksumSha256
     });
+    if (!importStillBelongs(applyProjectId, shaprFiles)) return;
     const shaprAbort = startImportAbort();
     const { runStepImport } = await stepImportRun();
+    if (!importStillBelongs(applyProjectId, shaprFiles)) {
+      finishImportAbort(shaprAbort);
+      return;
+    }
     const result = await runStepImport({
       file: pending.inspection.sanitizedStepFile,
       contentType:
