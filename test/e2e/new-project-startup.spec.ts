@@ -240,12 +240,11 @@ test(
   }
 );
 
-// The startup check's deadline must not undo an account another read
-// confirmed while it waited (closing Settings refreshes the connection): not
-// its session, not its shelf, and not by waiting on an account request of
-// its own.
+// Opening Settings checks the connection. While startup's own check hangs,
+// that check waits for startup to publish: a confirmation that landed first
+// was overwritten by startup's deadline, which knows nothing of the account.
 test(
-  'a session confirmed while the startup check hangs stays signed in past its deadline',
+  'opening Settings while the startup check hangs ends signed in, with the account shelf',
   { tag: '@ci-smoke' },
   async ({ page }) => {
     await stubApi(page);
@@ -256,7 +255,7 @@ test(
       if (sessionRequests === 1) await never;
       await route.fallback();
     });
-    // The confirming read lists the account; any later listing stalls.
+    // One listing is answered; any further one stalls.
     let listings = 0;
     await page.route('**/api/projects', async (route) => {
       if (route.request().method() !== 'GET') return route.fallback();
@@ -284,15 +283,15 @@ test(
       await page
         .getByRole('button', { name: /Back to workspace|Close settings/ })
         .click();
-      await expect.poll(() => sessionRequests).toBeGreaterThan(1);
-      await expect.poll(() => listings).toBe(1);
-      // Past the first check's deadline (8 s) the Library is ready, still
-      // signed in, and still shows the account's projects.
+      // Past the first check's deadline (8 s) the Library is ready, and the
+      // check Settings asked for then signs the account in.
       await expect(
         page.getByRole('button', { name: 'New project', exact: true })
       ).toBeEnabled({ timeout: 20_000 });
-      await page.waitForTimeout(500);
-      await expect(page.getByText('Account only part')).toBeVisible();
+      await expect(page.getByText('Account only part')).toBeVisible({
+        timeout: 10_000
+      });
+      expect(sessionRequests).toBeGreaterThan(1);
       await expect(
         page.getByText('Cloud unavailable', { exact: true })
       ).toHaveCount(0);

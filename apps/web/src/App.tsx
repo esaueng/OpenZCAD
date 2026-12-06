@@ -10443,7 +10443,19 @@ export function App() {
   // A session check that could not be answered is asked again on the
   // shelf's own schedule (focus, visibility, the slow timer), so a rate
   // limit or server blip at load clears without the user doing anything.
-  const recheckSessionRef = useRef<() => Promise<void>>(async () => {});
+  const recheckSessionRef = useRef<
+    (reuseProjectList?: boolean) => Promise<void>
+  >(async () => {});
+  /**
+   * The startup run still deciding the session (0 once none is). Opening
+   * Settings meanwhile asks for its connection check only after startup has
+   * published: a check that confirmed the account while startup's own went
+   * unanswered (#2408's deadline) was overwritten by startup's answer, which
+   * says nothing about the account.
+   */
+  const startupRunningRef = useRef(0);
+  const startupRunsRef = useRef(0);
+  const refreshAfterStartupRef = useRef(false);
   useEffect(() => {
     if (
       !libraryShown ||
@@ -10471,6 +10483,8 @@ export function App() {
     let cancelled = false;
     let metadataTimer: ReturnType<typeof setTimeout> | undefined;
     mark('startup.begin', { rememberedProject: Boolean(startupProjectId) });
+    const startupRun = ++startupRunsRef.current;
+    startupRunningRef.current = startupRun;
     const accountResolution = bootCloudFunctionsEnabledRef.current
       ? beginAccountResolution()
       : null;
@@ -10537,15 +10551,6 @@ export function App() {
           }
         });
         let sessionLookupFailed = false;
-        // The check could not be answered (an error, or no answer before its
-        // deadline): it says nothing about the account.
-        let sessionReadUnavailable = false;
-        // That check went unanswered, and another read (closing Settings, the
-        // shelf's recheck) has confirmed the account since. That read
-        // publishes the session and its listing; startup, which knows nothing
-        // about the account, must not replace them with a device-only shelf.
-        const sessionSuperseded = () =>
-          sessionReadUnavailable && sessionRef.current !== null;
         const sessionPromise = bootCloudFunctionsEnabledRef.current
           ? timedAsync('startup.session', async () => {
               // Only a 401 is signed out. A rate limit or server error is
@@ -10553,15 +10558,13 @@ export function App() {
               // a signed-out device-only shelf.
               const read = await readAccountSession(
                 (signal) => api.session({ signal }),
-                { isCurrent: () => !cancelled }
+                {
+                  isCurrent: () => !cancelled
+                }
               );
-              if (read.state === 'signed-in') {
-                if (!cancelled) setSessionUnavailable(false);
-                return read.session;
-              }
-              sessionReadUnavailable = read.state === 'unavailable';
-              if (!cancelled && !sessionSuperseded())
-                setSessionUnavailable(sessionReadUnavailable);
+              if (!cancelled)
+                setSessionUnavailable(read.state === 'unavailable');
+              if (read.state === 'signed-in') return read.session;
               sessionLookupFailed = true;
               return null;
             })
@@ -10584,7 +10587,7 @@ export function App() {
           .then(async (projects) => {
             if (startupProjectId) return;
             await prepareLibrary(projects, activeSession?.userId ?? null);
-            if (!isCurrent() || listingPublished || sessionSuperseded()) return;
+            if (!isCurrent() || listingPublished) return;
             setStartupLibraryAccountId(activeSession?.userId ?? null);
             setProjects(projects);
             mark('startup.localLibrary.ready');
@@ -10734,25 +10737,19 @@ export function App() {
           if (!isCurrent()) return;
         }
         listingPublished = true;
-        const superseded = sessionSuperseded();
-        if (!superseded) {
-          setStartupLibraryAccountId(activeSession?.userId ?? null);
-          // The session this startup installs just below is the shelf's.
-          const kept = keepingLandedCopies(
-            listed,
-            activeSession?.userId ?? null
-          );
-          if (!kept) return;
-          setProjects(kept.projects(merged));
-          setCloudProjectIds(kept.cloudProjectIds());
-          setAccountProjectListReached(listed.remoteReached);
-          setCloudAvailable(canUseCloud);
-          if (getKeySessionRevision() === keySessionRevision) {
-            if (activeSession) allowKeySession(keySessionRevision);
-            else blockKeySession();
-            sessionRef.current = activeSession;
-            setSession(activeSession);
-          }
+        setStartupLibraryAccountId(activeSession?.userId ?? null);
+        // The session this startup installs just below is the shelf's.
+        const kept = keepingLandedCopies(listed, activeSession?.userId ?? null);
+        if (!kept) return;
+        setProjects(kept.projects(merged));
+        setCloudProjectIds(kept.cloudProjectIds());
+        setAccountProjectListReached(listed.remoteReached);
+        setCloudAvailable(canUseCloud);
+        if (getKeySessionRevision() === keySessionRevision) {
+          if (activeSession) allowKeySession(keySessionRevision);
+          else blockKeySession();
+          sessionRef.current = activeSession;
+          setSession(activeSession);
         }
         void collaborationPromise.then((capabilities) => {
           if (
@@ -10878,7 +10875,7 @@ export function App() {
             ? LIBRARY_MODE_STATUS.offlineMode
             : activeSession && listed.remoteReached
               ? LIBRARY_MODE_STATUS.cloudReady
-              : sessionLookupFailed && !superseded
+              : sessionLookupFailed
                 ? LIBRARY_MODE_STATUS.offline
                 : LIBRARY_MODE_STATUS.local
         );
@@ -10900,6 +10897,14 @@ export function App() {
           measure('startup.total', 'bundle.evaluated', 'startup.ready');
           setStartupState('ready');
           window.dispatchEvent(new Event('openzcad:startup-ready'));
+        }
+        if (startupRunningRef.current === startupRun) {
+          startupRunningRef.current = 0;
+          if (refreshAfterStartupRef.current) {
+            refreshAfterStartupRef.current = false;
+            // As Settings would have asked: a signed-in shelf keeps its rows.
+            void recheckSessionRef.current(true);
+          }
         }
       }
     })();
@@ -18296,6 +18301,11 @@ export function App() {
       return;
     }
     setSettingsMessage('');
+    // Startup publishes the session first; the check follows it.
+    if (startupRunningRef.current !== 0) {
+      refreshAfterStartupRef.current = true;
+      return;
+    }
     // The shelf watcher refreshes when Settings closes.
     void refreshCloudConnection(true);
   }
