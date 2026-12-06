@@ -2985,7 +2985,15 @@ interface OffsetPreviewCandidate {
 type RadiusPreviewCandidate = Omit<
   OffsetPreviewCandidate,
   'offset' | 'successMessage'
-> & { radius: number };
+> & {
+  radius: number;
+  /**
+   * The committed model shown as the drag's frame at its starting size
+   * (`LivePreview.present`): no edit was built, so it judges nothing and a
+   * release never reuses it.
+   */
+  startFrame?: true;
+};
 
 type BlendCommand = ReturnType<
   | typeof commandFactories.filletEdges
@@ -7073,7 +7081,15 @@ export function App() {
     new LivePreview<RadiusPreviewCandidate, GeometryReadyState>({
       ...cylinderRadiusExact,
       publish: (preview) => {
-        if (preview) {
+        const startFrame = preview?.document.startFrame === true;
+        if (preview && startFrame) {
+          // The starting size is no edit: nothing was checked, and the hand
+          // is back where no refusal can apply (the caller says so).
+          setPreviewVerdict({
+            value: preview.document.radius,
+            status: 'unchecked'
+          });
+        } else if (preview) {
           traceFaceDragPublish(preview.document.radius, preview.document);
           setPreviewVerdict({
             value: preview.document.radius,
@@ -7088,9 +7104,8 @@ export function App() {
             )
           );
         }
-        reusableRadiusPreview.current = preview
-          ? { candidate: preview.document }
-          : null;
+        reusableRadiusPreview.current =
+          preview && !startFrame ? { candidate: preview.document } : null;
         setPreviewDoc(null);
         setFaceGeometryPreview(
           preview
@@ -35295,12 +35310,47 @@ export function App() {
     // kernel to rebuild it there is refused ("must differ from its current
     // diameter"), which flagged a drag that merely passed its start as
     // Failed, turned the chip amber and left the refusal in the status line.
-    const edit = buildCylinderRadiusCommand(radius)?.edit;
+    const plan = buildCylinderRadiusCommand(radius);
+    const edit = plan?.edit;
     if (
       edit &&
       isUnchangedCylinderRadius(radius, current.target.radius, edit)
     ) {
-      cylinderRadiusPreview.clear();
+      // A drag passing back through its start shows the committed model as
+      // the preview's own frame, until the next size's rebuild replaces it.
+      // Clearing the preview here drew the committed mesh in its selected
+      // style (outline and all) for a whole rebuild while the handle and
+      // label had already moved on: four flashes in one user's drag.
+      const base = managerRef.current?.document;
+      if (plan && base && cylinderRadiusPreview.showing) {
+        cylinderRadiusPreview.present(
+          radius,
+          {
+            selectionKey: `${current.op}:${current.target.bodyId}:${current.target.topologyId}:${Boolean(current.target.localFaceOffset)}`,
+            document: base,
+            command: plan.command,
+            radius,
+            bodyId: current.target.bodyId as BodyId,
+            label: plan.command.label,
+            baseProjectId: base.projectId,
+            baseVersion: base.version,
+            startFrame: true
+          },
+          {
+            bodyRepresentations: base.derived.bodyRepresentations,
+            warnings: base.derived.warnings,
+            ...(base.derived.featureWarnings
+              ? { featureWarnings: base.derived.featureWarnings }
+              : {}),
+            updatedAt: base.derived.updatedAt,
+            // A display frame, as every drag frame is: nothing reads its
+            // quantities, and the committed model keeps its own.
+            analysis: 'pending'
+          }
+        );
+      } else {
+        cylinderRadiusPreview.clear();
+      }
       setLastValidPreview(null);
       setPreviewVerdict({ value: radius, status: 'unchecked' });
       recoverPreviewInteraction();
