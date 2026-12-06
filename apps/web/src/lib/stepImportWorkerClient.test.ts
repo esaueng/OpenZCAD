@@ -55,7 +55,9 @@ it('returns the flat product labels alongside their accepted indices', async () 
   const inspection = {
     solidIndices: [1, 3],
     structureRefusal: 'unsupported entity MAPPED_ITEM',
-    flatProductNames: ['Pin', null]
+    flatProductNames: ['Pin', null],
+    // #2264: what the file's PMI was, for the import to name.
+    semanticPmi: { datumFeatures: 2, geometricTolerances: 1, dimensions: 0 }
   };
   FakeWorker.latest.onmessage?.({
     data: { ok: true, ...inspection }

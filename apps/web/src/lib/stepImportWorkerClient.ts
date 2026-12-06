@@ -1,5 +1,6 @@
 import { observeWorker } from './diagnosticSignal';
 import type { StepStructure } from '@openzcad/kernel-adapter/exact';
+import type { StepSemanticPmi } from '@openzcad/io-step';
 import type {
   StepImportInspectionResult,
   StepImportInspectionStored
@@ -12,6 +13,8 @@ export interface StepInspection {
   structure?: StepStructure;
   structureRefusal?: string;
   flatProductNames?: (string | null)[];
+  /** #2264: the semantic PMI the file declares, which no import carries. */
+  semanticPmi?: StepSemanticPmi;
 }
 
 /**
@@ -135,6 +138,9 @@ export function inspectStepInWorker(
               ...(result.structure ? { structure: result.structure } : {}),
               ...(result.structureRefusal !== undefined
                 ? { structureRefusal: result.structureRefusal }
+                : {}),
+              ...(result.semanticPmi
+                ? { semanticPmi: result.semanticPmi }
                 : {}),
               ...(result.flatProductNames
                 ? { flatProductNames: result.flatProductNames }

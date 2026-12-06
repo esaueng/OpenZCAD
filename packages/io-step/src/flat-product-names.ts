@@ -78,7 +78,7 @@ function reference(slot: string | undefined): number | undefined {
 }
 
 /** Read only top-level partial entities of a complex instance. */
-function complexComponents(text: string): Map<string, string> {
+export function complexComponents(text: string): Map<string, string> {
   const components = new Map<string, string>();
   const marks = /['()]|!?[A-Z_][A-Z_0-9]*/gi;
   let depth = 0;

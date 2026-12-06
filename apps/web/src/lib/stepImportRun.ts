@@ -42,7 +42,8 @@ import {
 } from '@openzcad/document-core';
 import {
   parseStepMetadata,
-  sanitizeStepHeaderPrivacy
+  sanitizeStepHeaderPrivacy,
+  stepSemanticPmiNotice
 } from '@openzcad/io-step';
 import type {
   ImportedSourceReference,
@@ -787,6 +788,10 @@ export async function runStepImport(
     assertStepImportBodyBudget(solidIndices.length);
     const structure = structureInspection?.structure;
     const structureRefusal = structureInspection?.structureRefusal;
+    // #2264: the reader carries no PMI; say what the file had, not nothing.
+    const pmiNotice = stepSemanticPmiNotice(
+      structureInspection?.semanticPmi ?? null
+    );
     stopIfCancelled();
     // Empty discovery still runs the ordinary validator so its precise refusal
     // and source-cleanup behavior are preserved. Never infer solid count/order
@@ -992,11 +997,13 @@ export async function runStepImport(
         }) +
           (structureRefusal !== undefined
             ? ' Its assembly structure could not be read. Imported flat solids. See Diagnostics for details.'
-            : ''),
+            : '') +
+          pmiNotice,
       // Imported, but without the structure the file declared: news to read.
       successTone: () =>
         deps.successTone?.() ??
-        (deps.successMessage === undefined && structureRefusal !== undefined
+        (deps.successMessage === undefined &&
+        (structureRefusal !== undefined || pmiNotice !== '')
           ? 'warning'
           : 'ready'),
       onFailure: (message) => {
