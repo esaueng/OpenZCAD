@@ -308,7 +308,6 @@ describe('AssemblyPanel (one left sidebar)', () => {
             ]
           ])
         : new Map(),
-      errors: new Map(),
       contentKey: 'k'
     });
     const displayDocument: ProjectDocument = {
