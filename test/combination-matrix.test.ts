@@ -296,13 +296,18 @@ describe('K10 oracles agree with closed forms', () => {
         env: {
           ...process.env,
           K10_CELL: cell,
+          // CI forces colour, which splits the summary with escape codes.
+          FORCE_COLOR: undefined,
+          NO_COLOR: '1',
           OPENZCAD_UNIT_SUITE: 'full',
           OPENZCAD_UNIT_FILES: undefined
         }
       }
     );
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    expect(result.stdout).toMatch(/Tests\s+2 passed \(2\)/);
+    // eslint-disable-next-line no-control-regex
+    const summary = result.stdout.replace(/\u001b\[[0-9;]*m/g, '');
+    expect(summary).toMatch(/Tests\s+2 passed \(2\)/);
   }, 120_000);
 });
 
