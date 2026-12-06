@@ -128,16 +128,12 @@ async function recordOrientation(canvas: Locator) {
   await canvas.evaluate((element) => {
     const camera = element as HTMLCanvasElement & {
       __orientations?: number[][];
-      __frameTimes?: number[];
     };
     camera.__orientations = [];
-    camera.__frameTimes = [];
     element.addEventListener('openzcad:e2e-camera-frame', (event) => {
-      const { orientation, at } = (
-        event as CustomEvent<{ orientation: number[]; at: number }>
-      ).detail;
-      camera.__orientations!.push(orientation);
-      camera.__frameTimes!.push(at);
+      camera.__orientations!.push(
+        (event as CustomEvent<{ orientation: number[] }>).detail.orientation
+      );
     });
   });
 }
@@ -146,12 +142,10 @@ async function cameraState(canvas: Locator) {
   return canvas.evaluate((element) => {
     const camera = element as HTMLCanvasElement & {
       __orientations?: number[][];
-      __frameTimes?: number[];
     };
     return {
       distance: Number(element.dataset.e2eCameraDistance),
-      orientations: [...(camera.__orientations ?? [])],
-      frameTimes: [...(camera.__frameTimes ?? [])]
+      orientations: [...(camera.__orientations ?? [])]
     };
   });
 }
@@ -235,11 +229,13 @@ test.describe('3D mouse', () => {
           { timeout: 15_000 }
         )
         .toBe(true);
-      // Let go, reading the page clock in the same call, so a stall in the
-      // runner cannot put frames between the reading and the release.
-      const releasedAt = await page.evaluate(() => {
+      // Let go, counting the frames so far in the same call: the neutral
+      // report replaces the held axes at once, so no frame recorded after
+      // it may turn the view, however fast or slow the runner draws.
+      const held = await canvas.evaluate((element) => {
         window.__spaceMouse!.report(2, [0, 0, 0]);
-        return performance.now();
+        return (element as HTMLCanvasElement & { __orientations: number[][] })
+          .__orientations.length;
       });
       await expect
         .poll(() => stillFor(page, canvas, 400), { timeout: 15_000 })
@@ -248,22 +244,12 @@ test.describe('3D mouse', () => {
       const frames = turned.orientations;
       expect(frames.length).toBeGreaterThan(5);
       expect(angleBetween(frames[0]!, frames.at(-1)!)).toBeGreaterThan(0.3);
-      // The camera stops at release: the first frame drawn after it may
-      // still finish the turn, no later one moves it, at any frame rate.
-      const afterRelease = turned.frameTimes.findIndex((at) => at > releasedAt);
-      if (afterRelease >= 0) {
-        for (let index = afterRelease + 1; index < frames.length; index += 1) {
-          expect(angleBetween(frames[index - 1]!, frames[index]!)).toBeLessThan(
-            1e-6
-          );
-        }
-      }
       // A turn about the orbit target keeps the viewing distance.
       expect(turned.distance).toBeCloseTo(before.distance, 1);
 
       // Still released a while later. The loop may sleep while nothing
       // moves, so draw fresh frames with a small pull (a zoom, which does
-      // not turn the view) and read the orientation from those.
+      // not turn the view) after 800 ms.
       await page.waitForTimeout(800);
       const seen = (await cameraState(canvas)).orientations.length;
       await sendReport(page, 1, [0, 60, 0]);
@@ -273,9 +259,12 @@ test.describe('3D mouse', () => {
         })
         .toBeGreaterThan(seen + 1);
       await sendReport(page, 1, [0, 0, 0]);
-      const fresh = (await cameraState(canvas)).orientations.slice(seen);
-      for (const frame of fresh) {
-        expect(angleBetween(frames.at(-1)!, frame)).toBeLessThan(1e-6);
+      // Every frame since the release, through the fresh ones, faces as the
+      // last frame before it did.
+      const all = (await cameraState(canvas)).orientations;
+      const atRelease = all[held - 1]!;
+      for (const frame of all.slice(held)) {
+        expect(angleBetween(atRelease, frame)).toBeLessThan(1e-6);
       }
     }
   );
