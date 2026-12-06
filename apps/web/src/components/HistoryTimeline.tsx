@@ -264,6 +264,11 @@ export interface HistoryTimelineProps {
   /** Whether a pending rebuild is announced; defaults to `geometryPending`. */
   geometryPendingShown?: boolean;
   /**
+   * The pending analysis is only a live preview's: rows keep the problem
+   * status they last settled on until it commits (`statuses`).
+   */
+  previewPending?: boolean;
+  /**
    * A file on its way into the project: an empty history says it is coming
    * instead of "pick a tool".
    */
@@ -1069,6 +1074,7 @@ export function HistoryTimeline({
   relatedFeatureIds = null,
   geometryPending = false,
   geometryPendingShown = geometryPending,
+  previewPending = false,
   incoming = null,
   selectedFeatureNodeId,
   hiddenBodyIds,
@@ -1285,11 +1291,13 @@ export function HistoryTimeline({
   // filter keeps exactly the rows that show a problem.
   //
   // A pending rebuild has no verdict of its own. One held long enough to
-  // announce says so on every row ("preparing"). Until then, and for a live
-  // preview's analysis, which never announces, a row that last settled on a
-  // problem keeps it: dropping every warning glyph and dot for the length of
-  // a face drag, then restoring them all at the commit, read as the model
-  // fixing itself and breaking again (beta recording, 2026-12).
+  // announce says so on every row ("preparing"). A live preview's analysis
+  // never announces, and changes nothing in the history until it commits,
+  // so a row that last settled on a problem keeps it: dropping every warning
+  // glyph and dot for the length of a face drag, then restoring them all at
+  // the commit, read as the model fixing itself and breaking again (beta
+  // recording, 2026-12). Other unannounced gaps (a step just added) show
+  // nothing, as before.
   const settled = settledStatusRef.current;
   const statuses = features.map((feature, index): HistoryRowStatus => {
     if (isFeatureManuallySuppressed(feature)) return 'suppressed';
@@ -1303,7 +1311,9 @@ export function HistoryTimeline({
     if (geometryPending)
       return geometryPendingShown
         ? 'preparing'
-        : (settled.get(feature.featureId) ?? null);
+        : previewPending
+          ? (settled.get(feature.featureId) ?? null)
+          : null;
     const tier = historyFailureTier(
       feature.featureId,
       featureNeedsRepair(feature, representations, failedFeatureIds),

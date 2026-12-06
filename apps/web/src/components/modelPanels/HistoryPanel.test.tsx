@@ -48,6 +48,7 @@ function Harness({
     representations,
     failedFeatureIds: overrides.failedFeatureIds,
     geometryPending: overrides.geometryPending,
+    previewPending: overrides.previewPending,
     document: overrides.document
   });
   const select = (id: string) => {
@@ -254,11 +255,12 @@ describe('HistoryPanel', () => {
 
     // Beta recording, 2026-12: a face drag's preview left geometry pending
     // for seconds, and the chip went with it until the commit.
-    it('keeps the last settled count until a pending rebuild settles', () => {
+    it("keeps the last settled count while a live preview's analysis is pending", () => {
       const { document, features, representations, id } = history();
       const shown = (
         failed: ReadonlySet<FeatureId>,
-        geometryPending: boolean
+        geometryPending: boolean,
+        previewPending = geometryPending
       ) => (
         <Harness
           document={document}
@@ -266,6 +268,7 @@ describe('HistoryPanel', () => {
           representations={representations}
           failedFeatureIds={failed}
           geometryPending={geometryPending}
+          previewPending={previewPending}
         />
       );
       const { rerender } = render(shown(new Set([id('Fillet')]), false));
@@ -273,6 +276,11 @@ describe('HistoryPanel', () => {
       expect(screen.getByRole('button', chip)).toBeInTheDocument();
       rerender(shown(new Set(), true));
       expect(screen.getByRole('button', chip)).toBeInTheDocument();
+      // Other pending analysis (a step just added) holds nothing.
+      rerender(shown(new Set(), true, false));
+      expect(
+        screen.queryByRole('button', { name: /need(s)? repair/ })
+      ).toBeNull();
       // The new result decides.
       rerender(shown(new Set(), false));
       expect(

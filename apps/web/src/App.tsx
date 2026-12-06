@@ -1270,6 +1270,8 @@ import {
 import {
   edgeLabel,
   edgeLengthMeasurement,
+  labelWithDiameter,
+  resizedFaceNameDiameter,
   sizingFaceName,
   textLabelSegments,
   topologySelectionLabel,
@@ -12390,6 +12392,11 @@ export function App() {
     interaction.mode === 'face' && interaction.op === 'offset-face';
   const resizingCylinder =
     interaction.mode === 'face' && interaction.op === 'resize-cylinder-radius';
+  // The size is the hand's, not the model's: mid-drag, or held at a size
+  // the kernel refused (the drag's own failed phase). A boolean, as above.
+  const cylinderSizeLive =
+    resizingCylinder &&
+    (interaction.phase === 'dragging' || interaction.phase === 'failed');
   // A rim the boolean split into arcs is one closed edge to the user, in
   // the readout, the prompt and the assistant's placeholder alike.
   const edgeSelectionNaming = useMemo(() => {
@@ -12535,10 +12542,32 @@ export function App() {
         namingBody,
         namingTopology
       );
-      // Named from the committed face, measured from the preview: while a
-      // preview resizes the face, its name carries no number at all
-      // (`sizingFaceName`). The value beside it is the one live figure.
-      const label = fromSource ? sizingFaceName(namedLabel) : namedLabel;
+      // Named from the committed face, measured from the preview: the name's
+      // diameter is the measured one, as the line beside it reads, never
+      // the committed size the edit is replacing. While the hand drags a
+      // cylinder's handle the name carries no number at all
+      // (`sizingFaceName`): the value beside it is the one live figure, and
+      // a name that followed the hand rewrote itself on every frame and lost
+      // its number whenever the hand outran the preview.
+      const measuredDiameter =
+        geometry?.surfaceType === 'cylinder' ? geometry.diameter : undefined;
+      const label =
+        resizingCylinder && cylinderSizeLive
+          ? sizingFaceName(namedLabel)
+          : fromSource
+            ? labelWithDiameter(
+                namedLabel,
+                // Released, until the preview answers for the size the hand
+                // left it at (`resizedFaceNameDiameter`).
+                resizingCylinder
+                  ? resizedFaceNameDiameter(
+                      measuredDiameter,
+                      currentFaceGeometryPreview?.radius,
+                      cylinderRadiusHandValue.current
+                    )
+                  : measuredDiameter
+              )
+            : namedLabel;
       if (
         geometry?.featureType === 'blend' &&
         geometry.blendRadius !== undefined
@@ -12601,6 +12630,7 @@ export function App() {
     representations,
     offsettingFace,
     resizingCylinder,
+    cylinderSizeLive,
     edgeSelectionNaming
   ]);
 

@@ -120,7 +120,53 @@ export function textLabelSegments(text: string): readonly LabelSegment[] {
 }
 
 /**
- * The name of a face a live preview is resizing: its diameter dropped.
+ * A name whose diameter is the one measured beside it. A pick named from
+ * the committed face but measured from a live preview — a cylinder radius
+ * drag — kept the committed size in its name ("Cylindrical face Ø12 ·
+ * Ø 23 mm"). The diameter node takes the measured value instead; with no
+ * measured value, the name drops its number rather than show a stale one.
+ */
+export function labelWithDiameter(
+  segments: readonly LabelSegment[],
+  diameter: number | undefined
+): readonly LabelSegment[] {
+  if (!segments.some((segment) => segment.kind === 'diameter')) {
+    return segments;
+  }
+  if (diameter !== undefined && Number.isFinite(diameter)) {
+    return segments.map((segment) =>
+      segment.kind === 'diameter' ? { kind: 'diameter', diameter } : segment
+    );
+  }
+  const kept = segments.filter((segment) => segment.kind === 'text');
+  const last = kept.at(-1);
+  // The space that stood before the number goes with it.
+  return last?.kind === 'text'
+    ? [...kept.slice(0, -1), { kind: 'text', text: last.text.trimEnd() }]
+    : kept;
+}
+
+/**
+ * The diameter a resizing cylinder's name carries: the preview's measured
+ * one, but only while that preview answers for the radius the hand holds.
+ * The drag rewrites the name's number in place as the hand moves, and the
+ * card is rebuilt from the preview whenever the interaction steps; a
+ * refused or pending value rebuilt it with the last frame that built, so a
+ * drag held at a refused Ø42 read "Cylindrical face Ø24 · Ø 42 mm". With
+ * the hand elsewhere the name drops its number, and the measured line
+ * beside it, which follows the hand, is the one figure shown.
+ */
+export function resizedFaceNameDiameter(
+  measuredDiameter: number | undefined,
+  previewRadius: number | undefined,
+  handRadius: number | null
+): number | undefined {
+  if (handRadius === null) return measuredDiameter;
+  return previewRadius === handRadius ? measuredDiameter : undefined;
+}
+
+/**
+ * The name of a face the hand is resizing: its diameter dropped.
  *
  * The name once followed the drag (a "Cylindrical face Ø85" chip read Ø95,
  * Ø100, … beside the "Ø 95 mm" value), so the chip rewrote its own name on
@@ -128,8 +174,9 @@ export function textLabelSegments(text: string): readonly LabelSegment[] {
  * yet, lost the number for a frame and put it back (beta recording,
  * 2026-12). Before that it kept the committed size, which contradicted the
  * value beside it ("Cylindrical face Ø12 · Ø 23 mm"). The value beside the
- * name is the one live figure, so for as long as the preview lasts the name
- * says only what the face is.
+ * name is the one live figure, so for as long as the hand holds the handle
+ * the name says only what the face is; released, it is measured again
+ * ({@link labelWithDiameter}).
  */
 export function sizingFaceName(
   segments: readonly LabelSegment[]

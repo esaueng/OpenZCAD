@@ -90,6 +90,7 @@ export function useHistoryRepair({
   representations,
   failedFeatureIds,
   geometryPending = false,
+  previewPending = false,
   document
 }: Pick<
   ModelPanelSource,
@@ -97,6 +98,7 @@ export function useHistoryRepair({
   | 'representations'
   | 'failedFeatureIds'
   | 'geometryPending'
+  | 'previewPending'
   | 'document'
 >): HistoryRepair {
   const [reveal, setReveal] = useState<HistoryRevealRequest | null>(null);
@@ -105,13 +107,15 @@ export function useHistoryRepair({
       setReveal((current) => ({ nodeId, seq: (current?.seq ?? 0) + 1 })),
     []
   );
-  // The last settled verdict, for while a rebuild is in flight. Pending
+  // The last settled verdict, for while a live preview is up. Pending
   // geometry has no verdict of its own, and calling nothing broken then
   // dropped the chip and every row's warning for the length of a face drag,
-  // only for them all to return at the commit (beta recording, 2026-12).
-  // Until the new result arrives the panel keeps saying what it last knew,
-  // narrowed to the steps still in the history; with nothing settled yet (a
-  // first load) nothing is called broken, as before.
+  // only for them all to return at the commit (beta recording, 2026-12). A
+  // preview changes nothing in the history until it commits, so the panel
+  // keeps saying what it last knew, narrowed to the steps still there.
+  // Other pending analysis (a step just added, an import) says nothing is
+  // broken, as before: the render before it can judge a step whose mesh has
+  // not arrived yet, and holding that would show a failure that is not one.
   const settledRef = useRef<{
     projectId: string | undefined;
     needsRepair: ReadonlySet<FeatureId>;
@@ -122,7 +126,7 @@ export function useHistoryRepair({
       settledRef.current?.projectId === projectId ? settledRef.current : null;
     const needsRepair = new Set<FeatureId>(
       geometryPending
-        ? features
+        ? (previewPending ? features : [])
             .filter((feature) => settled?.needsRepair.has(feature.featureId))
             .map((feature) => feature.featureId)
         : features
@@ -150,6 +154,7 @@ export function useHistoryRepair({
     representations,
     failedFeatureIds,
     geometryPending,
+    previewPending,
     document,
     projectId
   ]);
@@ -289,6 +294,7 @@ export function HistoryPanel({
         relatedFeatureIds={relatedFeatureIds}
         geometryPending={geometryPending}
         geometryPendingShown={geometryPendingShown && !previewPending}
+        previewPending={previewPending}
         incoming={incoming}
         selectedFeatureNodeId={selectedFeatureNodeId}
         hiddenBodyIds={hiddenBodyIds}

@@ -726,7 +726,7 @@ describe('HistoryTimeline', () => {
   // Beta recording, 2026-12: for the length of a face drag (a live preview,
   // whose pending analysis never announces) every warning glyph and dot left
   // History, and all came back at the commit.
-  it('keeps a problem row while an unannounced rebuild is pending', () => {
+  it("keeps a problem row while a live preview's analysis is pending", () => {
     const failing = feature(2);
     failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
     const features = [feature(1), failing, feature(3)];
@@ -740,6 +740,7 @@ describe('HistoryTimeline', () => {
         {...props}
         geometryPending
         geometryPendingShown={false}
+        previewPending
       />
     );
     expect(row('Feature 2')).toHaveTextContent(/^Feature 2 needs repair/);
@@ -747,6 +748,15 @@ describe('HistoryTimeline', () => {
       row('Feature 2').querySelector('.feature-flag.error')
     ).not.toBeNull();
     expect(row('Feature 1')).not.toHaveTextContent(/repair|preparing/);
+    // Any other unannounced gap (a step just added) holds nothing.
+    rerender(
+      <HistoryTimeline
+        {...props}
+        geometryPending
+        geometryPendingShown={false}
+      />
+    );
+    expect(row('Feature 2')).not.toHaveTextContent(/repair/);
     // The new result decides: here the step built.
     rerender(
       <HistoryTimeline
