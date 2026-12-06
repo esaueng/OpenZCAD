@@ -5422,17 +5422,29 @@ This narrows `csf_4113490f`. It does not close it.
 
 ### Status
 
-- **PROPOSED (2026-12-06), issue #2746.** Not accepted and not
-  implemented. Accepting it is the owner's decision, and it goes to the L11
-  outside reviewer. The owner decided on 2026-12-05 to fix this for both
-  consent kinds together: the built-in assistant's and the local agent's
-  that #2740 adds (roadmap L21).
-- The recommendation changes no record format, route or D1 schema. It
-  adds one Worker check (a bounded sequence step) and client changes for
-  both kinds. If accepted, it changes the settled decision "Assistant on
+- **DECIDED (owner, 2026-12-06), issue #2746: candidate 3, the
+  per-device consent rule, is accepted** ("once per project on each
+  device"), with the substitute for #2746's line described below. Not yet
+  implemented; the slices are under
+  [Implementation outline](#implementation-outline). It also goes to the
+  L11 outside reviewer. The owner decided on 2026-12-05 to fix this for
+  both consent kinds together: the built-in assistant's and the local
+  agent's that #2740 adds (roadmap L21).
+- It changes no record format, route or D1 schema. It adds two Worker
+  checks on consent writes (a bounded step and an upper bound) and client
+  changes for both kinds. It changes the settled decision "Assistant on
   encrypted projects? Ask once per project" to "once per project on each
   device", and applies that to local agents too. The assistant already
-  asks on each device; see below.
+  asks on each device; see below. The "AI assistant" section and the
+  settled-decision row change with slice 4, once the local agent's
+  behaviour ships.
+- **No consent row is near the sequence ceiling (owner-authorized count,
+  2026-12-06).** One aggregate read of `e2ee_assistant_consents` per
+  database: beta held 8 rows, highest sequence 2; stable held 1 row,
+  highest sequence 1; none at or above 2^31 − 1.
+  `e2ee_live_agent_consents` does not exist yet (migration 0086 arrives
+  with #2740). Recovering a row already pushed past the ceiling is
+  therefore out of scope; see "Sequences an attacker can push" below.
 - **It reinterprets one line of #2746.** The issue asks for "a way for a
   fresh browser to learn of a revocation without trusting the server". The
   recommendation does not give a fresh browser that knowledge: it makes
@@ -5661,32 +5673,36 @@ is safe whatever the server serves.
   therefore serve an unverifiable record near the format's maximum
   (2^32 − 1). A device that revokes then MACs a genuine record there, and
   no device can write a successor, even after the server is honest again.
-  For both kinds:
-  - the client takes an unverified record's sequence only within
-    `SEALED_SEQUENCE_STEP` of what it has itself verified, and past that
-    refuses to write, saying why;
-  - the Worker refuses a consent write that moves the sequence more than
-    `SEALED_SEQUENCE_STEP` past the stored one, as `sealedSuccessorAllowed`
-    does for sealed records. That is Worker code, not a migration.
-- **Rows already pushed high.** The bound stops new exhaustion but cannot
-  free a row the old write path already took to 2^32 − 1: no successor
-  fits the format, so neither a re-MAC after a rotation nor a fresh Allow
-  can replace it. Sealed records recover through the key reset, but a
-  consent record names no key the Worker can read, so consents need their
-  own path. A session-only attacker gains nothing from the restart below,
-  since honest writes never produce such a row. Before the bound is
-  deployed, a read-only count of rows above the ceiling in both consent
-  tables, run with the owner's authorization, shows whether any account
-  needs it. Above `SEALED_SEQUENCE_RESET_CEILING` (2^31 − 1), which no
-  honest write reaches once the bound is in place:
-  - the client refuses a record (it is never honoured, so refusing sends
-    nothing), and ignores pins, floors and grants for that account,
-    project and kind, so a floor stuck there cannot end every later grant;
-  - the Worker accepts, for a stored row above the ceiling only, a
-    successor at any sequence from 1 to the ceiling, as
-    `sealedSuccessorAllowed` does when it restarts the floor.
-- **Records and migration:** none. No format, route or D1 change; one
-  Worker check.
+  Both kinds use two constants of `sealedRecordSequence.ts`: the step
+  S = `SEALED_SEQUENCE_STEP` (65,536) and the ceiling
+  C = `SEALED_SEQUENCE_RESET_CEILING` (2^31 − 1).
+  - **The Worker** admits a consent write at sequence n only when
+    1 ≤ n ≤ C and, with a row stored at s, s < n ≤ s + S, or, with no row
+    stored, n ≤ S. Anything above C is refused, so every sequence the
+    Worker admits is one every browser accepts. This is Worker code, not a
+    migration: the existing triggers still require the sequence to rise.
+  - **The client** writes one past the highest of its pin, the records it
+    verified, and an unverified stored record's sequence when that is
+    within S of what it verified. Past that, or when the result would
+    exceed C, it MACs nothing and says why. It treats a record above C as
+    unverified: no Worker admits one, so only a server that bypasses its
+    own Worker could serve it, and refusing sends nothing.
+  - **At the boundary:** a record at exactly C is admitted by the Worker
+    and accepted by every browser. Its successor would be C + 1, which the
+    client refuses to MAC and the Worker refuses to store, so no record
+    exists that one side admits and the other refuses. Consent for that
+    project and kind can then no longer change. Honest writes rise by one
+    per choice and never get there. A session-only attacker, who can store
+    records the Worker cannot check, would need about 32,768 maximum steps
+    to reach it. That denies the change but sends nothing.
+  - **Out of scope: recovering a row already at or past C.** The
+    2026-12-06 count (see Status) found none, and the two bounds stop any
+    new row from getting there. If a later count ever finds a consent row
+    at or above C, or close enough below it that a lockout is near, the
+    operator treats it as an incident and brings it to the owner. This
+    amendment designs no recovery for it.
+- **Records and migration:** none. No format, route or D1 change; two
+  Worker checks.
 - **Round trips:** none added. Adoption writes nothing, and a new Allow
   writes one record, as today.
 - **User-visible:** the local agent asks once per project on each device,
@@ -5709,7 +5725,7 @@ is safe whatever the server serves.
 
 **Candidate 3.** It is the only candidate whose anchor exists on every
 first-seen browser: the user at that browser. It adds no record, route or
-migration, and one Worker check. It costs one question per project on each device for local
+migration, and two Worker checks. It costs one question per project on each device for local
 agents, which the assistant already asks.
 
 The failure cases it still has:
@@ -5765,12 +5781,13 @@ These match #2746's, with the substitute named under Status for its
   gate refuses the next request.
 - A result whose sealing is pending when Settings verifies a revocation
   never reaches the socket.
-- An unverifiable stored record near the sequence maximum does not make a
-  device MAC a record past `SEALED_SEQUENCE_STEP` above what it verified,
-  and the Worker refuses such a jump, for both kinds.
-- A row stored at 2^32 − 1 is replaced by an honest Allow or revocation
-  below the ceiling, and a device pinned there asks instead of refusing
-  forever.
+- For both kinds, an unverifiable stored record near the sequence maximum
+  does not make a device MAC a record more than `SEALED_SEQUENCE_STEP`
+  past what it verified, and the Worker refuses such a jump.
+- The boundary, for both kinds: the Worker stores a write at exactly
+  2^31 − 1 and refuses one at 2^31; a first write above
+  `SEALED_SEQUENCE_STEP` is refused; a browser accepts a record at
+  2^31 − 1, refuses one above it, and does not MAC its successor.
 - A test pins what a re-MAC after a rotation does: it asks again, or, if
   the optional carry is accepted, it does not.
 - Regression tests cover both kinds:
@@ -5780,9 +5797,9 @@ These match #2746's, with the substitute named under Status for its
   - Playwright cases in `live-agent-connect.spec.ts` and
     `encrypted-assistant-consent.spec.ts` that replay the older record
     from a mocked route.
-- ADR-024 is updated: this amendment accepted, and the "AI assistant"
-  section and the settled-decision row changed to "once per project on
-  each device".
+- ADR-024 is updated: this amendment (accepted 2026-12-06), and, with
+  slice 4, the "AI assistant" section and the settled-decision row changed
+  to "once per project on each device".
 
 ### Implementation outline
 
@@ -5794,20 +5811,20 @@ None of these slices needs a D1 migration.
    - the card shows the consent dialog when no grant matches;
    - Allow adopts or writes, and grants under the lock;
    - Settings writes floors when it verifies;
-   - the unit and Playwright tests above.
    - active sessions check the grant and floors before each incoming
-     message and after sealing each outgoing result.
+     message and after sealing each outgoing result;
+   - the unit and Playwright tests above.
 2. **Assistant grant rule:** a revocation at the grant's sequence ends it,
    its floor is written before any refusal, a different record at the
    pinned sequence is refused, the Settings label, and the replay
    regression tests.
-3. **Sequence bound, both kinds:** the client's cap on an unverified
-   sequence, the Worker's step check, and the recovery above the ceiling,
-   with tests. No migration; the read-only count of high rows needs the
-   owner's authorization.
-4. **Documentation:** this amendment marked accepted, the "AI assistant"
-   section and `docs/ai-assistant.md` updated, and the roadmap evidence
-   fragment.
+3. **A sequence bound for both kinds:** the client's cap (an unverified
+   sequence only within the step, nothing MAC'd above the ceiling, a
+   record above it refused), and the Worker's step and upper bounds, with
+   the boundary tests above. No migration.
+4. **Documentation:** the "AI assistant" section, the settled-decision
+   row and `docs/ai-assistant.md` updated to the shipped behaviour, and the
+   roadmap evidence fragment.
 5. **Optional:** carry a grant across a re-MAC of exactly its record.
 
 Candidate 1, if chosen instead, needs a D1 migration (a sealed ledger
@@ -5852,6 +5869,14 @@ above:
    `close()` waits for a pending send, which then reaches `link.send`. A
    result checked before a revocation could leave after it. The session
    now checks after sealing, before the socket send.
-3. The step bound left rows already at 2^32 − 1 locked for good. Rows
-   above the reset ceiling now restart, with the client ignoring state
-   there, and a read-only count shows whether any exist.
+3. The step bound left rows already at 2^32 − 1 locked for good. A
+   recovery path above the reset ceiling was added.
+
+A final scoped re-check (`gpt-6.2-sol`, medium effort) found three
+blocking problems in that recovery path: the update triggers refuse a
+reset, a reset under the same key revives older records, and a row at
+exactly the ceiling could take a successor every browser refuses. The
+owner then authorized the read-only count (see Status), which found no row
+near the ceiling. The recovery was removed as out of scope, which retires
+the first two problems. The third is answered by the Worker's upper bound,
+so every sequence the Worker admits is one every browser accepts.
