@@ -706,6 +706,7 @@ async function openStore(
         api,
         local: invitationStore(),
         currentKey: () => unlockedAccount(userId)?.accountKey.slice() ?? null,
+        keyEpoch: () => unlockedAccount(userId)?.commitment ?? null,
         keyFor: (commitment) => accountKeyByCommitment(userId, commitment)
       })
     }))(createE2eeInvitationsApi(desktopFetch))

@@ -5318,7 +5318,8 @@ describe('the Worker entry point', () => {
     const open = devEnv({ E2EE_KEYS_ENABLED: 'true' });
     expect(await (await workerFetch(open, '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: false
+      projectsEnabled: false,
+      invitationTombstones: true
     });
     expect(await (await workerFetch(open, '/api/e2ee/account')).json()).toEqual(
       { current: null, previous: [] }
