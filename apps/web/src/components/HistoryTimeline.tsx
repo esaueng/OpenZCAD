@@ -70,8 +70,10 @@ import type {
 import { useArrivals } from '../hooks/useArrivals';
 import { WindowedRow, WINDOWED_ROW_THRESHOLD } from './WindowedRow';
 import {
+  blockedByLabel,
   featureNeedsRepair,
   historyFailureTier,
+  type BlockedFailure,
   type HistoryFailureTier
 } from '../lib/featureRepair';
 import { featureValueSummary } from '../lib/featureSummary';
@@ -249,6 +251,12 @@ export interface HistoryTimelineProps {
    * stands on a failed step.
    */
   failureLineage?: ReadonlyMap<FeatureId, FeatureNode>;
+  /**
+   * Failed steps whose missing or stale pick an earlier failure on the same
+   * body explains (`blockedFailures`). Their row says which step blocks them
+   * and takes you to it, instead of reading as a failure of its own.
+   */
+  blockedFailures?: ReadonlyMap<FeatureId, BlockedFailure>;
   /**
    * Brings a row into view from outside the list (the header's repair
    * chip). A filter that hides the row is cleared first. A new `seq` asks
@@ -463,6 +471,8 @@ interface HistoryRowContext {
   extendBatch(feature: FeatureNode, range: boolean): void;
   clearBatch(): void;
   selectHistoryFeature(id: string): void;
+  /** Selects the step that blocks a row, and brings it into view. */
+  showBlockingStep(id: string): void;
   activateRow(feature: FeatureNode, event: ReactMouseEvent<HTMLElement>): void;
   rollBackAfter(feature: FeatureNode): void;
   onFeatureContextMenu: HistoryTimelineProps['onFeatureContextMenu'];
@@ -516,8 +526,12 @@ const STATUS_CLASSES: Record<NonNullable<HistoryRowStatus>, string> = {
 /** The status as the row's tooltip says it, after the value. */
 function statusNote(
   status: HistoryRowStatus,
-  failureRoot: string | null
+  failureRoot: string | null,
+  blockedBy: string | null = null
 ): string {
+  if (status === 'downstream' && blockedBy !== null) {
+    return `, blocked by ${blockedBy}: its pick was made on the model that step built, so repair that step first`;
+  }
   switch (status) {
     case 'suppressed':
       return ', suppressed';
@@ -551,6 +565,14 @@ interface HistoryRowProps {
   status: HistoryRowStatus;
   /** The first failure this row's failure or build follows from, or null. */
   failureRoot: string | null;
+  /**
+   * The earlier failed step that explains this row's missing pick, as
+   * "Offset face (#28)", and its node id to go to; null when not blocked.
+   */
+  blockedBy: string | null;
+  blockedByNodeId: string | null;
+  /** The blocking step's 1-based position, for the row's short badge. */
+  blockedByStep: number | null;
   selected: boolean;
   inBatch: boolean;
   consumed: boolean;
@@ -650,6 +672,9 @@ const HistoryRow = memo(function HistoryRow({
   value,
   status,
   failureRoot,
+  blockedBy,
+  blockedByNodeId,
+  blockedByStep,
   selected,
   inBatch,
   consumed,
@@ -846,7 +871,7 @@ const HistoryRow = memo(function HistoryRow({
               // The value beside the name can be cut short in a narrow
               // panel, and fades for the row's actions on hover: the
               // tooltip carries it whole, and the status with its cause.
-              title={`${feature.name} — ${FEATURE_KIND_LABELS[feature.featureKind]}${value ? ` (${value})` : ''}${consumed ? ', combined into a later feature' : ''}${statusNote(status, failureRoot)}, click to edit`}
+              title={`${feature.name} — ${FEATURE_KIND_LABELS[feature.featureKind]}${value ? ` (${value})` : ''}${consumed ? ', combined into a later feature' : ''}${statusNote(status, failureRoot, blockedBy)}, click to edit`}
             >
               <span className="feature-name">
                 {markedName(feature.name, needle)}
@@ -857,7 +882,11 @@ const HistoryRow = memo(function HistoryRow({
                 <span className="visually-hidden">
                   {' '}
                   <span>{spoken.word}</span>
-                  {spoken.qualifier ? `, ${spoken.qualifier}` : ''}
+                  {status === 'downstream' && blockedBy !== null
+                    ? `, blocked by ${blockedBy}`
+                    : spoken.qualifier
+                      ? `, ${spoken.qualifier}`
+                      : ''}
                 </span>
               )}
               {refusalTitle !== null && !refusalReopens && (
@@ -888,6 +917,27 @@ const HistoryRow = memo(function HistoryRow({
               <span>edit not applied</span>
             </button>
           )}
+          {expanded &&
+            blockedBy !== null &&
+            blockedByNodeId !== null &&
+            !renaming && (
+              // Beside the row's own button, as the reopen badge is: the
+              // step that failed first, one press away. Many later picks on
+              // one body can hang on a single failure; each says so here
+              // rather than asking to be re-picked on its own.
+              <button
+                type="button"
+                className="history-row-blocked"
+                data-own-enter=""
+                title={`Blocked by ${blockedBy}. Its pick was made on the model that step built: repair that step first.`}
+                aria-label={`Blocked by ${blockedBy}. Show it`}
+                onClick={() =>
+                  context.current!.showBlockingStep(blockedByNodeId)
+                }
+              >
+                blocked by #{blockedByStep}
+              </button>
+            )}
           {expanded && (
             <span className="history-row-tail">
               <span className="history-row-value mono">{value}</span>
@@ -1070,6 +1120,7 @@ export function HistoryTimeline({
   representations,
   failedFeatureIds,
   failureLineage,
+  blockedFailures,
   revealRequest = null,
   relatedFeatureIds = null,
   geometryPending = false,
@@ -1215,6 +1266,21 @@ export function HistoryTimeline({
   function selectHistoryFeature(id: string) {
     following.current = id === features.at(-1)?.id;
     onSelectFeature(id);
+  }
+
+  function showBlockingStep(id: string) {
+    // Selecting the selected step would clear it: only bring it into view.
+    if (id !== selectedFeatureNodeId) {
+      selectHistoryFeature(id);
+      return;
+    }
+    const row = listRef.current?.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(id)}"]`
+    );
+    if (row) {
+      markProgrammaticScroll();
+      row.scrollIntoView?.({ block: 'nearest' });
+    }
   }
 
   /** A pointer press on a row's name or its icon. */
@@ -1871,6 +1937,7 @@ export function HistoryTimeline({
     extendBatch,
     clearBatch,
     selectHistoryFeature,
+    showBlockingStep,
     activateRow,
     rollBackAfter,
     onFeatureContextMenu,
@@ -2063,6 +2130,10 @@ export function HistoryTimeline({
             status === 'downstream' || status === 'built-on-failed'
               ? (failureLineage?.get(feature.featureId)?.name ?? null)
               : null;
+          const blocked =
+            status === 'downstream'
+              ? blockedFailures?.get(feature.featureId)
+              : undefined;
           const selected = selectedFeatureNodeId === feature.id;
           const editing = editingFeatureId === feature.featureId;
           const refusedEdit = editing && pendingStep !== null;
@@ -2082,6 +2153,9 @@ export function HistoryTimeline({
               value={summaries[index] ?? ''}
               status={status}
               failureRoot={failureRoot}
+              blockedBy={blocked ? blockedByLabel(blocked) : null}
+              blockedByNodeId={blocked?.root.id ?? null}
+              blockedByStep={blocked?.position ?? null}
               selected={selected}
               inBatch={inBatch}
               consumed={consumed}

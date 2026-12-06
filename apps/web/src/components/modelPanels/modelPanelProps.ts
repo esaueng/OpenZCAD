@@ -12,6 +12,7 @@ export interface PatchSource {
   baseVersion: number;
 }
 import type { LocalHistoryAppend } from '../../lib/localHistoryAppend';
+import type { BlockedFailure } from '../../lib/featureRepair';
 import type { ReactNode } from 'react';
 import type {
   BodyId,
@@ -66,6 +67,11 @@ export interface ModelPanelSource {
    */
   pickOnlyBodyIds?: ReadonlySet<string>;
   failedFeatureIds?: ReadonlySet<FeatureId>;
+  /**
+   * Failed steps whose missing or stale pick an earlier failure on the same
+   * body explains (`blockedFailures`), each with that failure. Session-only.
+   */
+  blockedFailures?: ReadonlyMap<FeatureId, BlockedFailure>;
   relatedFeatureIds?: ReadonlySet<FeatureId> | null;
   geometryPending?: boolean;
   /**

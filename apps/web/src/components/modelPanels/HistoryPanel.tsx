@@ -9,7 +9,8 @@ import { sketchesWithBrokenProjections } from '../../lib/sketch/projection';
 import {
   failedStepsInRepairOrder,
   failureLineage,
-  featureNeedsRepair
+  featureNeedsRepair,
+  type BlockedFailure
 } from '../../lib/featureRepair';
 
 /** The header's Find toggle, shown while the list has something to find. */
@@ -81,6 +82,11 @@ export interface HistoryRepair {
   order: readonly FeatureNode[];
   /** Steps that built, but on a failed step's unchanged input. */
   builtOnFailedCount: number;
+  /**
+   * Steps in `order` whose missing pick an earlier failure on the same body
+   * explains, each with that failure (`blockedFailures`).
+   */
+  blocked: ReadonlyMap<FeatureId, BlockedFailure>;
   reveal: HistoryRevealRequest | null;
   requestReveal(nodeId: string): void;
 }
@@ -89,6 +95,7 @@ export function useHistoryRepair({
   features,
   representations,
   failedFeatureIds,
+  blockedFailures,
   geometryPending = false,
   previewPending = false,
   document
@@ -97,6 +104,7 @@ export function useHistoryRepair({
   | 'features'
   | 'representations'
   | 'failedFeatureIds'
+  | 'blockedFailures'
   | 'geometryPending'
   | 'previewPending'
   | 'document'
@@ -119,6 +127,7 @@ export function useHistoryRepair({
   const settledRef = useRef<{
     projectId: string | undefined;
     needsRepair: ReadonlySet<FeatureId>;
+    blocked: ReadonlyMap<FeatureId, BlockedFailure>;
   } | null>(null);
   const projectId = document?.projectId;
   const verdict = useMemo(() => {
@@ -135,13 +144,22 @@ export function useHistoryRepair({
             )
             .map((feature) => feature.featureId)
     );
-    if (!geometryPending) settledRef.current = { projectId, needsRepair };
+    // Only a step still needing repair is blocked; held like the verdict
+    // while a preview is up.
+    const blocked = new Map(
+      [
+        ...((geometryPending ? settled?.blocked : blockedFailures) ?? [])
+      ].filter(([featureId]) => needsRepair.has(featureId))
+    );
+    if (!geometryPending)
+      settledRef.current = { projectId, needsRepair, blocked };
     const lineage = document
       ? failureLineage(document, needsRepair)
       : new Map<FeatureId, FeatureNode>();
     return {
       lineage,
-      order: failedStepsInRepairOrder(features, needsRepair, lineage),
+      blocked,
+      order: failedStepsInRepairOrder(features, needsRepair, lineage, blocked),
       builtOnFailedCount: features.filter(
         (feature) =>
           lineage.has(feature.featureId) &&
@@ -153,6 +171,7 @@ export function useHistoryRepair({
     features,
     representations,
     failedFeatureIds,
+    blockedFailures,
     geometryPending,
     previewPending,
     document,
@@ -182,11 +201,15 @@ export function HistoryRepairChip({
   selectedFeatureNodeId: string | null;
   onSelectFeature(nodeId: string): void;
 }) {
-  const { order, builtOnFailedCount } = repair;
+  const { order, builtOnFailedCount, blocked } = repair;
   if (order.length === 0) return null;
   const at = order.findIndex((feature) => feature.id === selectedFeatureNodeId);
   const next = order[(at + 1) % order.length]!;
   const summary = stepsNeedRepair(order.length);
+  const blockedNote =
+    blocked.size === 0
+      ? ''
+      : ` ${blocked.size} ${blocked.size === 1 ? 'is' : 'are'} blocked by an earlier failed step: fix that first.`;
   const builtOn =
     builtOnFailedCount === 0
       ? ''
@@ -196,7 +219,7 @@ export function HistoryRepairChip({
       type="button"
       className="history-repair-chip"
       aria-label={`${summary}. Show ${next.name}`}
-      title={`${summary}.${builtOn} Show ${next.name}.`}
+      title={`${summary}.${blockedNote}${builtOn} Show ${next.name}.`}
       onClick={() => {
         // Selecting the selected step would clear it: only bring it back
         // into view.
@@ -290,6 +313,7 @@ export function HistoryPanel({
         representations={representations}
         failedFeatureIds={failedFeatureIds}
         failureLineage={repair.lineage}
+        blockedFailures={repair.blocked}
         revealRequest={repair.reveal}
         relatedFeatureIds={relatedFeatureIds}
         geometryPending={geometryPending}
