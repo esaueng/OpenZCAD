@@ -73,6 +73,18 @@ afterEach(() => {
 
 const accounts = () => [owner, other, third];
 
+function fillAccessHistory(srv: Server, projectId: string) {
+  srv.db
+    .prepare(
+      `WITH RECURSIVE history(n) AS (
+       SELECT 1 UNION ALL SELECT n + 1 FROM history WHERE n < 1000
+     )
+     INSERT INTO project_access_events (project_id, event_type, created_at)
+     SELECT ?, 'member-role-changed', n FROM history`
+    )
+    .run(projectId);
+}
+
 const mirrored = (srv: Server, projectId: string) =>
   rows<{ user_id: string; role: string }>(
     srv,
@@ -200,6 +212,38 @@ async function leavesByUser(d: Device, projectId: string) {
 }
 
 describe('the owner removes a member (slice 5-5)', { timeout: 60_000 }, () => {
+  it('acknowledges demotion and removal Commits when access history is full', async () => {
+    const { srv, laptop, projectId } = await sharedProject(
+      accounts(),
+      owner,
+      other,
+      'editor'
+    );
+    fillAccessHistory(srv, projectId);
+    const before = serverKeyEpoch(srv, projectId);
+
+    const demoted = await changeMemberRole(
+      laptop.groups,
+      projectId,
+      OTHER,
+      'viewer'
+    );
+    expect(demoted.keyEpoch).toBe(before + 1);
+    expect(mirrored(srv, projectId)).toEqual([
+      { user_id: OTHER, role: 'viewer' }
+    ]);
+    const removed = await removeMember(laptop.groups, projectId, OTHER);
+    expect(removed.keyEpoch).toBe(before + 2);
+    expect(mirrored(srv, projectId)).toEqual([]);
+    expect(
+      rows(
+        srv,
+        'SELECT COUNT(*) AS n FROM project_access_events WHERE project_id = ?',
+        projectId
+      )
+    ).toEqual([{ n: 1000 }]);
+  });
+
   it.each([2, 4])(
     'never reports removal success after two staggered SelfRemoves (round budget %s)',
     async (attempts) => {
@@ -437,6 +481,7 @@ describe('the owner removes a member (slice 5-5)', { timeout: 60_000 }, () => {
 describe('a member leaves (slice 5-5)', { timeout: 60_000 }, () => {
   it('loses access at the proposal; a viewer commits the departure with a new dedupe secret; the owner then drops the identity', async () => {
     const { srv, laptop, member, viewer, projectId } = await threeMembers();
+    fillAccessHistory(srv, projectId);
     consentRow(srv, projectId, OTHER);
     const heardByViewer = listen(viewer);
     const heardByOwner = listen(laptop);

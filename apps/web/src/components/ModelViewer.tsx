@@ -20155,6 +20155,13 @@ export function ModelViewer({
       finishEntry,
       { ease: sketchGlideEase, durationMs: SKETCH_GLIDE_MS }
     );
+    if (E2E_CANVAS_HOOKS_ENABLED) {
+      context.renderer.domElement.dispatchEvent(
+        new CustomEvent('openzcad:e2e-sketch-entry-started', {
+          detail: { projection: context.projection }
+        })
+      );
+    }
     context.requestRender();
     return () => {
       finishSketchEntryRef.current = null;

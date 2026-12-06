@@ -3175,7 +3175,8 @@ export class D1R2PersistenceService implements PersistenceService {
     )
       .bind(revokedAt, shareLinkId, projectId)
       .run();
-    if (result.meta?.changes !== 1) {
+    // Revocation can also prune earlier links through the retention trigger.
+    if ((result.meta?.changes ?? 0) < 1) {
       throw new ProjectSharingError(
         'SHARE_LINK_NOT_FOUND',
         'Project share link not found.'
@@ -6943,7 +6944,8 @@ export class D1R2PersistenceService implements PersistenceService {
     } finally {
       await claim.release();
     }
-    if (results[1]?.meta?.changes === 1) return true;
+    // Deleting the session can also release usage through its triggers.
+    if ((results[1]?.meta?.changes ?? 0) >= 1) return true;
     return (await this.loadUploadSession(upload.uploadSessionId)) === null;
   }
 
@@ -8018,7 +8020,8 @@ export class D1R2PersistenceService implements PersistenceService {
       }
       throw mapped;
     }
-    if (results[insertIndex]?.meta?.changes !== 1) {
+    // The insert can update usage and clear the pending object record.
+    if ((results[insertIndex]?.meta?.changes ?? 0) < 1) {
       const raced = await this.committedEncryptedBlob(
         request.projectId,
         request.blobId
@@ -8289,7 +8292,8 @@ export class D1R2PersistenceService implements PersistenceService {
       }
       throw mapped;
     }
-    if (results[artifactInsertIndex]?.meta?.changes !== 1) {
+    // A successful insert also updates storage accounting through triggers.
+    if ((results[artifactInsertIndex]?.meta?.changes ?? 0) < 1) {
       if (
         isMeshImportArchiveKind(artifact.kind) &&
         (await this.meshDiscardClaim(artifact.artifactId))

@@ -1,5 +1,0 @@
----
-row: L20
----
-
-Worker enrolment after an account's PQ floor (stage (b) wave 6A, migration 0075). A device approval request may carry the new device's ML-KEM-768 and ML-DSA-65 public keys, which the Worker checks and relays. Such a hybrid exchange takes only a certified version 3 grant, hybrid signed by a live approver with post-quantum keys and naming the account's floor. K₂ reaches the new device only by Seal 2, in the append that certifies it. A switched account takes no classical request, read-only copy or uncertified grant. A switched identity is replaced only under a version 2 identity transition to a version 4 genesis; a first setup may start at one. The replaced chain and its PQ key records are served for a marked client's check. Migrated targets receive the identity's ML-DSA seed (`identity-pq-key`). A first v4 genesis or classical account's v4 replacement passes the switch gate (`requirePqSwitchOpen`). Every new path answers 503 until the migration is applied (`apps/web/worker/e2eePqIdentity.ts`, `test/e2ee-pq-approvals.test.ts`, `test/migration-0075-pq-approvals-transitions.test.ts`).

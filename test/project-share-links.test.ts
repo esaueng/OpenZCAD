@@ -60,6 +60,50 @@ async function createProjectViaRoute(
 }
 
 describe('project share links (persistence)', () => {
+  it('records a D1 revocation that prunes the oldest revoked link', async () => {
+    const owner = toUserId('user_share_retention_owner');
+    const document = createProjectDocument('Shared', owner);
+    const db = sharedProjectD1(document);
+    db.prepare(
+      `WITH RECURSIVE history(n) AS (
+         SELECT 1 UNION ALL SELECT n + 1 FROM history WHERE n < 100
+       )
+       INSERT INTO project_share_links
+         (id, project_id, mode, token_hash, created_by_user_id, created_at, revoked_at)
+       SELECT 'old-' || n, ?, 'view', 'hash-' || n, ?, n, n FROM history`
+    ).run(document.projectId, owner);
+    const service = new D1R2PersistenceService({
+      ...routeEnv,
+      DB: sqliteD1(db)
+    });
+    const now = Math.floor(Date.now() / 1000);
+
+    await service.revokeProjectShareLink(
+      owner,
+      document.projectId,
+      'share_projection',
+      now
+    );
+
+    expect(
+      db.prepare("SELECT id FROM project_share_links WHERE id = 'old-1'").get()
+    ).toBeUndefined();
+    expect(
+      db
+        .prepare(
+          "SELECT revoked_at FROM project_share_links WHERE id = 'share_projection'"
+        )
+        .get()
+    ).toEqual({ revoked_at: now });
+    expect(
+      db
+        .prepare(
+          "SELECT share_link_id FROM project_access_events WHERE event_type = 'share-link-revoked'"
+        )
+        .get()
+    ).toEqual({ share_link_id: 'share_projection' });
+  });
+
   it('mints owner-only links, lists them without hashes, and revokes', async () => {
     const service = new InMemoryPersistenceService();
     const owner = toUserId('user_share_owner');
