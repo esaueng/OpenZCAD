@@ -113,6 +113,8 @@ const BRANCH_JUMP = 1;
 const PREDICT_RADIUS = 0.25;
 /** A stop this close to singular is reported as a singular stop. */
 const SINGULAR_NEAR = 0.05;
+/** A passive coordinate this close to its bound (scaled units) rests on it. */
+const LIMIT_CONTACT = 1e-9;
 const DEG = Math.PI / 180;
 
 export type AssemblyLoopDiagnosticCode =
@@ -956,6 +958,15 @@ function quality(
  * projection is diag(σ) > 0; a step across a toggle (a rank-k fold in those
  * directions) changes its sign. For a square block this agrees with the
  * absolute witness; it also guards a rectangular one, which has none.
+ *
+ * Each direction must also keep its own sign (a positive diagonal). Two
+ * directions that cross zero together leave the determinant's sign as it
+ * was, so a step jumping over such a point would pass the determinant
+ * test: a scissor lift driven from its pin through zero span, where both
+ * links line up, is one. The diagonal is σ_i plus the change of the
+ * Jacobian along that direction, so it turns negative only when the step
+ * changes the Jacobian by as much as σ_i; far from a singularity it stays
+ * positive, and a step it refuses is halved and retried.
  */
 function keepsOrientation(
   before: Matrix,
@@ -974,6 +985,7 @@ function keepsOrientation(
           sum += at(basis.u, i, a) * at(after, i, j) * at(basis.v, j, b);
       put(w, a, b, sum);
     }
+  for (let a = 0; a < k; a += 1) if (!(at(w, a, a) > 0)) return false;
   return determinant(w) > 0;
 }
 
@@ -1311,6 +1323,10 @@ function solveBlock(input: {
     );
   if (
     startQuality.passiveRank < startQuality.rank ||
+    // The closure rows should fix every passive coordinate, but they do not
+    // here: a singular seed (a scissor lift saved at zero span) where the
+    // driver would leave a second branch to chance.
+    (rows >= passive.length && startQuality.passiveRank < passive.length) ||
     startQuality.singularity < LOOP_SINGULAR_BAND
   )
     return refuse(
@@ -1330,6 +1346,9 @@ function solveBlock(input: {
     coordinate.unit === 'deg' ? LOOP_MAX_STEP_DEG * DEG : LOOP_MAX_STEP_LENGTHS;
   let step = Math.min(maxStep, Math.abs(target - from));
   let accepted = { x, values: current, quality: startQuality };
+  // The best-conditioned pose the request passed, for telling a stop that
+  // ran into a fold from one that ran out of steps leaving it.
+  let peak = startQuality.singularity;
   let moved = false;
   let lastBound: AssemblyLoopBound | null = null;
   let taken = 0;
@@ -1390,6 +1409,7 @@ function solveBlock(input: {
     }
     if (ok && q && values) {
       accepted = { x: corrected.x, values, quality: q };
+      peak = Math.max(peak, q.singularity);
       moved = true;
       taken += 1;
       continue;
@@ -1412,15 +1432,40 @@ function solveBlock(input: {
     coordinate.unit
   );
   const reached = moved ? accepted.values : null;
-  // A singular stop is one the motion ran into: near the band and no
-  // further from it than where the request began. A request that moves
-  // away from a fold (leaving a stop in reverse) and runs out of steps
-  // stopped on its budget, however small the ratio still is; the ratio's
-  // scale differs between mechanisms (a scissor lift's sits near 0.04 at a
-  // regular pose).
+  const limitStop = (bound: AssemblyLoopBound) =>
+    refuse(
+      describe(
+        'loop:over-constrained',
+        `The loop stops at ${driverName} ${stopped}: ${joints.get(bound.jointId)?.name ?? 'a joint'} is at its limit.`,
+        { bound }
+      ),
+      reached,
+      accepted.values,
+      accepted.quality
+    );
+  // A passive coordinate resting on its limit at the stop names the stop,
+  // even where the pose is also close to a fold.
+  if (lastBound) {
+    const bound = lastBound;
+    const index = model.coordinates.findIndex(
+      (c) => c.jointId === bound.jointId && c.dof === bound.dof
+    );
+    if (index >= 0 && index !== driverIndex) {
+      const [lo, hi] = bounds(ctx, index);
+      const xi = accepted.x[index] as number;
+      if (Math.abs(xi - (bound.side === 'min' ? lo : hi)) <= LIMIT_CONTACT)
+        return limitStop(bound);
+    }
+  }
+  // A singular stop is one the motion ran into: near the band and either
+  // past the best-conditioned pose the request reached, or unable to move at
+  // all. A request that leaves a fold (a stop driven back in reverse) and
+  // runs out of steps while still conditioning better stopped on its
+  // budget, however small the ratio still is: its scale differs between
+  // mechanisms (a scissor lift's sits near 0.04 at a regular pose).
   if (
     accepted.quality.singularity < SINGULAR_NEAR &&
-    accepted.quality.singularity <= startQuality.singularity
+    (accepted.quality.singularity < peak || !moved)
   )
     return refuse(
       describe(
@@ -1431,19 +1476,7 @@ function solveBlock(input: {
       accepted.values,
       accepted.quality
     );
-  if (lastBound) {
-    const limited = joints.get(lastBound.jointId)?.name ?? 'a joint';
-    return refuse(
-      describe(
-        'loop:over-constrained',
-        `The loop stops at ${driverName} ${stopped}: ${limited} is at its limit.`,
-        { bound: lastBound }
-      ),
-      reached,
-      accepted.values,
-      accepted.quality
-    );
-  }
+  if (lastBound) return limitStop(lastBound);
   return refuse(
     describe(
       'loop:budget',

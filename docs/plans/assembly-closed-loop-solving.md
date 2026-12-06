@@ -357,12 +357,28 @@ past the links' reach stops on its own side short of flat with
 `apps/web/src/lib/assembly/loopDrive.test.ts` drives the lift from the base
 slide in Assemble and commits all seven joints as one undo step.
 
-One solver change came out of this. A stop is now `loop:singular` only when
-the motion ran into the fold: its singular-value ratio is below 0.05 and no
-larger than at the start of the request. The scissor's ratio sits near 0.04
-even at regular poses, so a short step back from its flat stop used to be
-reported as "cannot pass without flipping". It is now a budget stop, and the
-next sample continues.
+The scissor lift led to these solver changes:
+
+- **Singular stops.** A stop is `loop:singular` only when the motion ran into
+  the fold: the singular-value ratio is below 0.05, and it either fell from
+  the best-conditioned pose the request reached or nothing could move. The
+  scissor's ratio sits near 0.04 even at regular poses, so a short step back
+  from its flat stop was misreported as "cannot pass without flipping". It
+  is now a budget stop, and the next sample continues. A fold reached after
+  leaving the opposite fold stays singular.
+- **Mode check.** Each kept singular direction of the passive Jacobian must
+  keep its sign across a step, not only their determinant. Driven from the
+  pin, a scissor lift's zero span (both links in line) loses two directions
+  at once, so the determinant keeps its sign there. The lift now stops short
+  of zero span instead of jumping over it in one step.
+- **Singular seeds.** A seed whose closure rows should fix every passive
+  coordinate but do not is refused before any motion. An example is a lift
+  saved at zero span, where the driver would leave a second branch to
+  chance.
+- **Limit stops.** A passive coordinate resting on its limit at the stop
+  names that limit (`loop:over-constrained`), even close to a fold. A
+  clamped pose closes to the 0.001 mm acceptance target rather than the
+  polished one.
 
 The rest of slice 3 is still open: a proven redundant constraint,
 conflicting constraints, a locked but valid pose shown in the panel, and
