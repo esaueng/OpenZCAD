@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CLOUD_FUNCTIONS_STORAGE_KEY,
   CloudFunctionsDisabledError,
   assertCloudFunctionsEnabled,
   cloudFunctionsAreEnabled,
+  anySignal,
   cloudRequestSignal,
   setCloudFunctionsEnabled
 } from './cloudMode';
@@ -46,5 +47,45 @@ describe('cloud functions master switch', () => {
     const restored = cloudRequestSignal();
     expect(previous.aborted).toBe(true);
     expect(restored.aborted).toBe(false);
+  });
+});
+
+// Safari before 17.4 has no `AbortSignal.any`; a caller's signal threw there
+// before the request was sent (the startup session check, #2408).
+describe('cloud request signal without AbortSignal.any', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function withoutAny() {
+    vi.stubGlobal(
+      'AbortSignal',
+      new Proxy(AbortSignal, {
+        get: (target, key) =>
+          key === 'any' ? undefined : (Reflect.get(target, key) as unknown)
+      })
+    );
+  }
+
+  it('follows the caller’s signal', () => {
+    withoutAny();
+    const caller = new AbortController();
+    const signal = cloudRequestSignal(caller.signal);
+    expect(signal.aborted).toBe(false);
+    caller.abort(new Error('deadline'));
+    expect(signal.aborted).toBe(true);
+    expect((signal.reason as Error).message).toBe('deadline');
+  });
+
+  it('follows the offline switch', () => {
+    withoutAny();
+    const signal = cloudRequestSignal(new AbortController().signal);
+    setCloudFunctionsEnabled(false);
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('starts aborted when a signal already is', () => {
+    withoutAny();
+    const caller = new AbortController();
+    caller.abort();
+    expect(anySignal([caller.signal]).aborted).toBe(true);
   });
 });

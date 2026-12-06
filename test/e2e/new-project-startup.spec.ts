@@ -240,6 +240,48 @@ test(
   }
 );
 
+// The startup check's deadline must not undo an account another read
+// confirmed while it waited (closing Settings refreshes the connection).
+test(
+  'a session confirmed while the startup check hangs stays signed in past its deadline',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    const never = new Promise<void>(() => undefined);
+    let sessionRequests = 0;
+    await page.route('**/api/session', async (route) => {
+      sessionRequests++;
+      if (sessionRequests === 1) await never;
+      await route.fallback();
+    });
+    try {
+      await page.goto('/');
+      await expect.poll(() => sessionRequests).toBe(1);
+      await page
+        .getByRole('button', { name: 'Open settings', exact: true })
+        .click();
+      await page
+        .getByRole('button', { name: /Back to workspace|Close settings/ })
+        .click();
+      await expect.poll(() => sessionRequests).toBeGreaterThan(1);
+      // Past the first check's deadline (8 s) the Library is ready and still
+      // signed in.
+      await expect(
+        page.getByRole('button', { name: 'New project', exact: true })
+      ).toBeEnabled({ timeout: 20_000 });
+      await page.waitForTimeout(500);
+      await expect(
+        page.getByText('Cloud unavailable', { exact: true })
+      ).toHaveCount(0);
+      await expect(
+        page.getByText('On this device only', { exact: true })
+      ).toHaveCount(0);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  }
+);
+
 test('a signed-out blank project opens locally without account creation', async ({
   page
 }) => {

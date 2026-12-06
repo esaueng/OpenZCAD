@@ -10537,17 +10537,30 @@ export function App() {
           }
         });
         let sessionLookupFailed = false;
+        // The check could not be answered (an error, or no answer before its
+        // deadline): it says nothing about the account.
+        let sessionReadUnavailable = false;
         const sessionPromise = bootCloudFunctionsEnabledRef.current
           ? timedAsync('startup.session', async () => {
               // Only a 401 is signed out. A rate limit or server error is
               // retried and otherwise left as "unreachable", never shown as
               // a signed-out device-only shelf.
-              const read = await readAccountSession((signal) => api.session({ signal }), {
-                isCurrent: () => !cancelled
-              });
+              const read = await readAccountSession(
+                (signal) => api.session({ signal }),
+                { isCurrent: () => !cancelled }
+              );
+              if (read.state === 'signed-in') {
+                if (!cancelled) setSessionUnavailable(false);
+                return read.session;
+              }
+              // Another read (closing Settings, the shelf's recheck) may
+              // have confirmed the account while this one went unanswered:
+              // startup continues with that session rather than replace it.
+              if (read.state === 'unavailable' && sessionRef.current)
+                return sessionRef.current;
               if (!cancelled)
                 setSessionUnavailable(read.state === 'unavailable');
-              if (read.state === 'signed-in') return read.session;
+              sessionReadUnavailable = read.state === 'unavailable';
               sessionLookupFailed = true;
               return null;
             })
@@ -10720,19 +10733,30 @@ export function App() {
           if (!isCurrent()) return;
         }
         listingPublished = true;
-        setStartupLibraryAccountId(activeSession?.userId ?? null);
-        // The session this startup installs just below is the shelf's.
-        const kept = keepingLandedCopies(listed, activeSession?.userId ?? null);
-        if (!kept) return;
-        setProjects(kept.projects(merged));
-        setCloudProjectIds(kept.cloudProjectIds());
-        setAccountProjectListReached(listed.remoteReached);
-        setCloudAvailable(canUseCloud);
-        if (getKeySessionRevision() === keySessionRevision) {
-          if (activeSession) allowKeySession(keySessionRevision);
-          else blockKeySession();
-          sessionRef.current = activeSession;
-          setSession(activeSession);
+        // This check went unanswered, and another read has confirmed the
+        // account since: that read published the session and its listing,
+        // which an answer that says nothing about the account must not
+        // replace with a signed-out, device-only shelf.
+        const sessionSuperseded =
+          sessionReadUnavailable && sessionRef.current !== null;
+        if (!sessionSuperseded) {
+          setStartupLibraryAccountId(activeSession?.userId ?? null);
+          // The session this startup installs just below is the shelf's.
+          const kept = keepingLandedCopies(
+            listed,
+            activeSession?.userId ?? null
+          );
+          if (!kept) return;
+          setProjects(kept.projects(merged));
+          setCloudProjectIds(kept.cloudProjectIds());
+          setAccountProjectListReached(listed.remoteReached);
+          setCloudAvailable(canUseCloud);
+          if (getKeySessionRevision() === keySessionRevision) {
+            if (activeSession) allowKeySession(keySessionRevision);
+            else blockKeySession();
+            sessionRef.current = activeSession;
+            setSession(activeSession);
+          }
         }
         void collaborationPromise.then((capabilities) => {
           if (
@@ -10858,7 +10882,7 @@ export function App() {
             ? LIBRARY_MODE_STATUS.offlineMode
             : activeSession && listed.remoteReached
               ? LIBRARY_MODE_STATUS.cloudReady
-              : sessionLookupFailed
+              : sessionLookupFailed && !sessionSuperseded
                 ? LIBRARY_MODE_STATUS.offline
                 : LIBRARY_MODE_STATUS.local
         );

@@ -152,7 +152,7 @@
   "model-pmi.spec.ts": 25,
   "modeling.spec.ts": 189,
   "multi-region-extrude.spec.ts": 20,
-  "new-project-startup.spec.ts": 13,
+  "new-project-startup.spec.ts": 23,
   "objects-folders.spec.ts": 8,
   "offline-startup.spec.ts": 2,
   "offset-face-section-note.spec.ts": 106,
