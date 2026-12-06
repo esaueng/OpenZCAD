@@ -59,6 +59,7 @@ import {
 } from '../lib/projectMenuGates';
 import type { WorkspaceSaveState } from '../lib/cloudProjectAutosave';
 import { WORKSPACE_SAVE_STATE_PRESENTATION } from '../lib/workspaceSaveStatePresentation';
+import { warningCountText } from '../lib/diagnosticsRows';
 import { StableLabel } from './StableLabel';
 import { Tooltip } from './Tooltip';
 import {
@@ -157,6 +158,8 @@ export interface TopBarProps {
    * instrument rail carries the same number.
    */
   warningCount?: number;
+  /** How many of `warningCount` are advisory notes (`warningNoteCount`). */
+  warningNoteCount?: number;
   onShowWarnings?(): void;
   /**
    * Import sources that exist only in this browser because their cloud
@@ -402,6 +405,19 @@ function placeModeThumb(topbar: HTMLElement, snap = false) {
   }
 }
 
+/**
+ * The labels one ordinary edit cycles the save chip through: Checking while
+ * the edit's exact check runs, then Saving or Syncing, then Saved. The chip
+ * reserves the widest so the cycle never resizes it and never shoves the
+ * warning count beside it back and forth (beta recording, 2026-12). Other
+ * states (a conflict, a repair) are rare enough to take their own width.
+ */
+const ROUTINE_SAVE_LABELS = [
+  'Checking',
+  WORKSPACE_SAVE_STATE_PRESENTATION.saving.topBarLabel,
+  WORKSPACE_SAVE_STATE_PRESENTATION.syncing.topBarLabel,
+  WORKSPACE_SAVE_STATE_PRESENTATION.synced.topBarLabel
+] as const;
 export function TopBar({
   projectName,
   units,
@@ -421,6 +437,7 @@ export function TopBar({
   onReviewEditFailure,
   onReviewConflict,
   warningCount = 0,
+  warningNoteCount = 0,
   onShowWarnings,
   reloadPrompt = null,
   localOnlySourceCount,
@@ -750,7 +767,7 @@ export function TopBar({
       : `${presentation.title}${geometryPending ? (geometryFailed ? ' Exact geometry is unavailable; see the activity log.' : ' Preparing exact geometry. Face and edge edits wait for it.') : ''}`;
   const saveChipContent = (
     <>
-      <StableLabel reserve={[saveText]}>
+      <StableLabel reserve={[saveText, ...ROUTINE_SAVE_LABELS]}>
         {/* Keyed by the glyph, not the state: saving → syncing keeps the
             same ring turning, and only a change of kind pops. */}
         <span
@@ -1065,8 +1082,8 @@ export function TopBar({
             className="topbar-warnings topbar-action"
             type="button"
             onClick={onShowWarnings}
-            aria-label={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'}: show Diagnostics`}
-            title={`${warningCount} ${warningCount === 1 ? 'warning' : 'warnings'} on this model. Show Diagnostics.`}
+            aria-label={warningCountText(warningCount, warningNoteCount).label}
+            title={warningCountText(warningCount, warningNoteCount).title}
           >
             <TriangleAlert size={14} aria-hidden="true" />
             <span aria-hidden="true">

@@ -177,10 +177,10 @@ test('resizes a cylinder wall concentrically with one undoable radius edit', { t
   await expect(page.getByTestId('direct-manipulation-value')).toHaveText(
     'Ø 36 mm'
   );
-  // The bar names the pick, live diameter included.
-  await expect(page.locator('.selection-readout')).toContainText(
-    'Cylindrical face Ø36'
-  );
+  // The bar names the pick; mid-drag its size is the value's alone.
+  await expect(
+    page.locator('.selection-readout .selection-callout-name')
+  ).toHaveText(/Cylindrical face$/);
   await expect(canvas).toHaveAttribute('data-e2e-cylinder-proxy-radius', '18');
   await page.mouse.up();
 

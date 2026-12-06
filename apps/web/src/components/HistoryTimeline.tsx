@@ -1108,6 +1108,10 @@ export function HistoryTimeline({
   // keyboard, before that position is committed to the document.
   const [previewEnd, setPreviewEnd] = useState<number | null>(null);
   const [draggingHandle, setDraggingHandle] = useState(false);
+  /** Each problem row's last settled status (see `statuses`). */
+  const settledStatusRef = useRef<ReadonlyMap<FeatureId, HistoryRowStatus>>(
+    new Map()
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const commitTimer = useRef<number | null>(null);
   const refocusFrame = useRef<number | null>(null);
@@ -1279,6 +1283,14 @@ export function HistoryTimeline({
   );
   // Each row's one status, decided before any filter so the Problems
   // filter keeps exactly the rows that show a problem.
+  //
+  // A pending rebuild has no verdict of its own. One held long enough to
+  // announce says so on every row ("preparing"). Until then, and for a live
+  // preview's analysis, which never announces, a row that last settled on a
+  // problem keeps it: dropping every warning glyph and dot for the length of
+  // a face drag, then restoring them all at the commit, read as the model
+  // fixing itself and breaking again (beta recording, 2026-12).
+  const settled = settledStatusRef.current;
   const statuses = features.map((feature, index): HistoryRowStatus => {
     if (isFeatureManuallySuppressed(feature)) return 'suppressed';
     // At rest a row is paused by its own metadata, not its position: a
@@ -1288,7 +1300,10 @@ export function HistoryTimeline({
       previewEnd === null ? isFeatureRollbackSuppressed(feature) : index > end
     )
       return 'paused';
-    if (geometryPending) return geometryPendingShown ? 'preparing' : null;
+    if (geometryPending)
+      return geometryPendingShown
+        ? 'preparing'
+        : (settled.get(feature.featureId) ?? null);
     const tier = historyFailureTier(
       feature.featureId,
       featureNeedsRepair(feature, representations, failedFeatureIds),
@@ -1308,6 +1323,16 @@ export function HistoryTimeline({
     status === 'downstream' ||
     status === 'built-on-failed' ||
     status === 'broken-projection';
+  if (!geometryPending) {
+    // Written during render, but only ever as a function of this render's
+    // settled props, so a repeated render writes the same thing.
+    settledStatusRef.current = new Map(
+      features.flatMap((feature, index) => {
+        const status = statuses[index]!;
+        return isProblem(status) ? [[feature.featureId, status] as const] : [];
+      })
+    );
+  }
   const problemCount = statuses.filter(isProblem).length;
   const problems = findOpen && problemsOnly && problemCount > 0;
   const visible = features

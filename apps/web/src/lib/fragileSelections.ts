@@ -145,3 +145,23 @@ export function fragileSelectionAdvisory(
     ? `“${names[0]}”: this selection has no stable name, so it may need re-picking if earlier steps change.`
     : `${names.length} steps store selections with no stable name, so they may need re-picking if earlier steps change.`;
 }
+
+/**
+ * Whether a commit's {@link fragileSelectionAdvisory} is raised as a toast or
+ * only logged, and records the project as told.
+ *
+ * Every direct edit on a face with no lineage name stores a hash-only pick,
+ * so the toast fired after each one, the same sentence with a new step name,
+ * and stood over the next drag (beta recording, 2026-12). The fact is a
+ * standing property of the project that Diagnostics already lists step by
+ * step, so it is said once per project per session; later advisories go to
+ * the activity log alone.
+ */
+export function fragileAdvisoryDelivery(
+  told: Set<string>,
+  projectId: string
+): 'toast' | 'log' {
+  if (told.has(projectId)) return 'log';
+  told.add(projectId);
+  return 'toast';
+}

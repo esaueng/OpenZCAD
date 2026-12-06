@@ -190,9 +190,12 @@ async function refusePreviewsFrom(page: Page, radius: number) {
 // Beta recording, 2026-11: dragging a Union's cylinder Ø12→Ø23 read
 // "Union 1 · Cylindrical face Ø12 · Ø 23 mm". PR #2048's browser check then
 // held the drag at a size the kernel refused and read "Cylindrical face Ø24
-// · Ø 42 mm": the card's name kept the last frame that built.
+// · Ø 42 mm": the card's name kept the last frame that built. Beta
+// recording, 2026-12: a name that followed the drag churned on every frame
+// and lost its number whenever the hand outran the preview. While the drag
+// lasts the name carries no size; the line beside it is the live figure.
 test(
-  "names a Union's resized cylinder by the live diameter, never the stale one",
+  "names a Union's resized cylinder without a size while it is dragged",
   { tag: '@ci-smoke' },
   async ({ page }) => {
     test.setTimeout(150_000);
@@ -265,11 +268,12 @@ test(
 
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
-    // Out to Ø28, which builds: the name reads the live size.
+    // Out to Ø28, which builds: the line reads the live size, the name
+    // only what the face is.
     await moveTo(2);
     await expect(value).toHaveText('Ø 28 mm');
-    await expect(name).toHaveText(/Cylindrical face Ø28$/);
     await expect(detail).toHaveText('Ø 28 mm');
+    await expect(name).toHaveText(/Cylindrical face$/);
 
     // Out to Ø42, which is refused: the frame on screen is the last that
     // built, and the name must not carry its size beside the hand's.
@@ -279,14 +283,13 @@ test(
       .poll(() => page.evaluate(() => (window as RefusalScope).forcedRefusals))
       .toBeGreaterThan(0);
     await expect(value).toHaveAttribute('data-state', 'warning');
-    // The line measures the frame on screen; the name, rebuilt with it,
-    // drops its number rather than repeat a size the hand has left.
+    // The line measures the frame on screen; the name stays as it was.
     await expect(name).toHaveText(/Cylindrical face$/);
 
     // Back to Ø30, which builds, and released there.
     await moveTo(3);
     await expect(value).toHaveText('Ø 30 mm');
-    await expect(name).toHaveText(/Cylindrical face Ø30$/);
+    await expect(name).toHaveText(/Cylindrical face$/);
     await page.mouse.up();
     await expect(page.getByRole('contentinfo')).toContainText(
       'Adjusted cylinder diameter to Ø 30 mm.'

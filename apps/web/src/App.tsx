@@ -118,7 +118,10 @@ import {
   topologyReferenceRepairCommand,
   withCarriedSelections
 } from './lib/topologyReferenceRepairs';
-import { fragileSelectionAdvisory } from './lib/fragileSelections';
+import {
+  fragileAdvisoryDelivery,
+  fragileSelectionAdvisory
+} from './lib/fragileSelections';
 import {
   parameterMinimums,
   parameterInputError,
@@ -602,7 +605,8 @@ import {
 } from './lib/inPlace/faceAlign';
 import {
   presentedDiagnostics,
-  shownFeatureWarnings
+  shownFeatureWarnings,
+  warningNoteCount
 } from './lib/diagnosticsRows';
 import { sweepFacetingAdvisories } from './lib/sweepFaceting';
 import { loftFacetingAdvisories } from './lib/loftFaceting';
@@ -1266,8 +1270,7 @@ import {
 import {
   edgeLabel,
   edgeLengthMeasurement,
-  labelWithDiameter,
-  resizedFaceNameDiameter,
+  sizingFaceName,
   textLabelSegments,
   topologySelectionLabel,
   topologySelectionLabelSegments,
@@ -2590,6 +2593,7 @@ import {
   deleteFeatureToastMessage,
   deleteFeaturesToastMessage,
   statusRepeatedByToast,
+  toastOnDragStart,
   UNDO_FLOOR_TRIMMED_NOTICE,
   UNDO_FLOOR_TRIMMED_REASON,
   type ToastAction,
@@ -5605,6 +5609,16 @@ export function App() {
   // `idle` render it was constructed during.
   const interactionRef = useRef(interaction);
   interactionRef.current = interaction;
+  // A viewport drag clears a text-only notice about the last edit: it is
+  // not about this drag, and it stood over the drag's value bar
+  // (`toastOnDragStart`). The activity log keeps it.
+  const operationDragging =
+    isOperationState(interaction) && interaction.phase === 'dragging';
+  useEffect(() => {
+    if (operationDragging) setToast(toastOnDragStart);
+  }, [operationDragging]);
+  /** Projects told this session that a pick has no stable name. */
+  const fragileAdvisoryToldRef = useRef(new Set<string>());
   // S08: which sketch session this is. Leaving sketch mode starts a new
   // generation, so work planned in one session never lands in the next one,
   // even on the same plane. Counted here, with `interactionRef`, so async
@@ -12521,25 +12535,10 @@ export function App() {
         namingBody,
         namingTopology
       );
-      // Named from the committed face, measured from the preview: the name's
-      // diameter is the measured one, as the line beside it reads, never
-      // the committed size the drag is replacing.
-      // While a drag holds a size the preview has not built (refused, or
-      // still on its way), the name drops its number instead.
-      const measuredDiameter =
-        geometry?.surfaceType === 'cylinder' ? geometry.diameter : undefined;
-      const label = fromSource
-        ? labelWithDiameter(
-            namedLabel,
-            resizingCylinder
-              ? resizedFaceNameDiameter(
-                  measuredDiameter,
-                  currentFaceGeometryPreview?.radius,
-                  cylinderRadiusHandValue.current
-                )
-              : measuredDiameter
-          )
-        : namedLabel;
+      // Named from the committed face, measured from the preview: while a
+      // preview resizes the face, its name carries no number at all
+      // (`sizingFaceName`). The value beside it is the one live figure.
+      const label = fromSource ? sizingFaceName(namedLabel) : namedLabel;
       if (
         geometry?.featureType === 'blend' &&
         geometry.blendRadius !== undefined
@@ -13868,7 +13867,19 @@ export function App() {
     } catch {
       // Advice only: the commit has already landed.
     }
-    if (advisory) announce(advisory);
+    if (advisory) {
+      // Once per project per session (`fragileAdvisoryDelivery`); after
+      // that the log alone, and Diagnostics lists the steps.
+      if (
+        fragileAdvisoryDelivery(
+          fragileAdvisoryToldRef.current,
+          after.projectId
+        ) === 'toast'
+      )
+        announce(advisory);
+      else
+        recordActivity({ level: 'ready', source: 'notice', message: advisory });
+    }
     const manager = managerRef.current;
     if (!derived || !manager) return;
     // The check lands a moment later. It speaks only about this commit, so
@@ -44695,6 +44706,7 @@ export function App() {
         <TopBar
           // The model panels (Diagnostics among them) exist while modeling.
           warningCount={modelingLocked ? 0 : diagnostics.length}
+          warningNoteCount={modelingLocked ? 0 : warningNoteCount(diagnostics)}
           onShowWarnings={() => showModelPanel('diagnostics')}
           reloadPrompt={reloadPrompt}
           editPending={

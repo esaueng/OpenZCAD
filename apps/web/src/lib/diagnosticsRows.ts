@@ -20,6 +20,50 @@ export interface DiagnosticRow {
    * matching the sentence.
    */
   category?: string;
+  /**
+   * The rebuild typed it `advisory`: the result is real and usable, only
+   * approximate (a fillet fitted as a NURBS surface). Counted and listed like
+   * any warning, but no step needs repair for it, so the header says how
+   * many of its count are such notes (`warningNoteCount`).
+   */
+  advisory?: true;
+}
+
+/** How many of `rows` are advisory notes rather than problems. */
+export function warningNoteCount(rows: readonly DiagnosticRow[]): number {
+  return rows.filter((row) => row.advisory).length;
+}
+
+/**
+ * The header warning count's name and tooltip.
+ *
+ * The count is every Diagnostics row, advisory notes included, while the
+ * History header counts steps that need repair: a model with 64 broken steps
+ * and one approximate fillet read ⚠65 in the header and ⚠64 in History, with
+ * nothing to say why (beta recording, 2026-12). The notes are named here.
+ */
+export function warningCountText(
+  count: number,
+  notes: number
+): { label: string; title: string } {
+  const warnings = `${count} ${count === 1 ? 'warning' : 'warnings'}`;
+  if (notes <= 0) {
+    return {
+      label: `${warnings}: show Diagnostics`,
+      title: `${warnings} on this model. Show Diagnostics.`
+    };
+  }
+  const shown = Math.min(notes, count);
+  const noteWords =
+    shown === count
+      ? count === 1
+        ? 'It is a note'
+        : 'All are notes'
+      : `${shown} ${shown === 1 ? 'is a note' : 'are notes'}`;
+  return {
+    label: `${warnings}, ${shown} ${shown === 1 ? 'note' : 'notes'}: show Diagnostics`,
+    title: `${warnings} on this model. ${noteWords} on a usable, approximate result, not a step that needs repair. Show Diagnostics.`
+  };
 }
 
 const FEATURE_PREFIX = /^Feature "([^"]+)":\s*/;
@@ -102,6 +146,11 @@ export function presentedDiagnostics(
       entry.kernelRefusal ? [[entry.message, entry.kernelRefusal] as const] : []
     )
   );
+  const advisories = new Set(
+    (featureWarnings ?? [])
+      .filter((entry) => entry.kind === 'advisory')
+      .map((entry) => entry.message)
+  );
   const attributed = new Map(
     (featureWarnings ?? []).map(
       (entry) => [entry.message, entry.featureName] as const
@@ -126,7 +175,10 @@ export function presentedDiagnostics(
     ).trim();
     const refusal = refusals.get(warning);
     const category = refusal?.category;
-    const classified = category ? { category } : {};
+    const classified = {
+      ...(category ? { category } : {}),
+      ...(advisories.has(warning) ? { advisory: true as const } : {})
+    };
     const rewrite = REWRITES.find(({ pattern }) => pattern.test(body));
     if (rewrite) {
       rows.push({

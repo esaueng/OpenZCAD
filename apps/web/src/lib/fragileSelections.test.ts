@@ -18,6 +18,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  fragileAdvisoryDelivery,
   fragileSelectionAdvisory,
   fragileSelectionSteps,
   fragileSelectionSummary,
@@ -217,5 +218,17 @@ describe('the advisory a commit earns', () => {
         }
       })
     ).not.toBeNull();
+  });
+});
+
+// Beta recording, 2026-12: every direct edit raised the same notice again,
+// "Offset face" and then "Resize Cylinder", over the next drag.
+describe('fragileAdvisoryDelivery', () => {
+  it('raises the toast once per project, then only logs', () => {
+    const told = new Set<string>();
+    expect(fragileAdvisoryDelivery(told, 'project-a')).toBe('toast');
+    expect(fragileAdvisoryDelivery(told, 'project-a')).toBe('log');
+    expect(fragileAdvisoryDelivery(told, 'project-a')).toBe('log');
+    expect(fragileAdvisoryDelivery(told, 'project-b')).toBe('toast');
   });
 });

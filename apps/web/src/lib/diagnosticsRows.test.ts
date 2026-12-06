@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { FeatureWarning } from '@openzcad/shared';
-import { presentedDiagnostics, shownFeatureWarnings } from './diagnosticsRows';
+import {
+  presentedDiagnostics,
+  shownFeatureWarnings,
+  warningCountText,
+  warningNoteCount
+} from './diagnosticsRows';
 
 const featureId = 'feat_1' as FeatureWarning['featureId'];
 
@@ -263,5 +268,51 @@ describe('a size in a diagnostics row, whatever the feature is called', () => {
       { units: 'mm', displayUnits: 'inch' }
     );
     expect(row?.message).not.toMatch(/\bin\b/);
+  });
+});
+
+// Beta recording, 2026-12: the header read ⚠65 and History ⚠64 for one
+// model — 64 steps needing repair and one approximate fillet — with nothing
+// to say why the two differ.
+describe('warning notes', () => {
+  const failed = 'Feature "Offset face 3": A selected face no longer exists.';
+  const approximate =
+    'Feature "Fillet 1": This fillet is approximate: its blend surface is a NURBS fit within modeling tolerance.';
+  const rows = presentedDiagnostics(
+    [failed, approximate],
+    [
+      {
+        featureId,
+        featureName: 'Offset face 3',
+        message: failed,
+        kind: 'build-failed'
+      },
+      {
+        featureId,
+        featureName: 'Fillet 1',
+        message: approximate,
+        kind: 'advisory'
+      }
+    ]
+  );
+
+  it('marks the advisory rows and counts them', () => {
+    expect(rows.map((row) => row.advisory ?? false)).toEqual([false, true]);
+    expect(warningNoteCount(rows)).toBe(1);
+  });
+
+  it('says in the header count how many are notes', () => {
+    expect(warningCountText(65, 1)).toEqual({
+      label: '65 warnings, 1 note: show Diagnostics',
+      title:
+        '65 warnings on this model. 1 is a note on a usable, approximate result, not a step that needs repair. Show Diagnostics.'
+    });
+    expect(warningCountText(1, 1).title).toBe(
+      '1 warning on this model. It is a note on a usable, approximate result, not a step that needs repair. Show Diagnostics.'
+    );
+    expect(warningCountText(3, 0)).toEqual({
+      label: '3 warnings: show Diagnostics',
+      title: '3 warnings on this model. Show Diagnostics.'
+    });
   });
 });

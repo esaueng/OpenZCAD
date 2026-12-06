@@ -723,6 +723,40 @@ describe('HistoryTimeline', () => {
     expect(row('Feature 2')).toHaveClass('is-preparing');
   });
 
+  // Beta recording, 2026-12: for the length of a face drag (a live preview,
+  // whose pending analysis never announces) every warning glyph and dot left
+  // History, and all came back at the commit.
+  it('keeps a problem row while an unannounced rebuild is pending', () => {
+    const failing = feature(2);
+    failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
+    const features = [feature(1), failing, feature(3)];
+    const { rerender, props } = renderTimeline({ features });
+    expect(row('Feature 2')).toHaveTextContent(/^Feature 2 needs repair/);
+    expect(
+      row('Feature 2').querySelector('.feature-flag.error')
+    ).not.toBeNull();
+    rerender(
+      <HistoryTimeline
+        {...props}
+        geometryPending
+        geometryPendingShown={false}
+      />
+    );
+    expect(row('Feature 2')).toHaveTextContent(/^Feature 2 needs repair/);
+    expect(
+      row('Feature 2').querySelector('.feature-flag.error')
+    ).not.toBeNull();
+    expect(row('Feature 1')).not.toHaveTextContent(/repair|preparing/);
+    // The new result decides: here the step built.
+    rerender(
+      <HistoryTimeline
+        {...props}
+        features={[features[0]!, feature(2), features[2]!]}
+      />
+    );
+    expect(row('Feature 2')).not.toHaveTextContent(/repair/);
+  });
+
   it('wears the icon of the command that made each step', () => {
     renderTimeline({
       features: [

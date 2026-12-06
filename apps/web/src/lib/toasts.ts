@@ -107,3 +107,16 @@ export const UNDO_FLOOR_TRIMMED_REASON = 'No older undo steps kept';
  */
 export const UNDO_FLOOR_TRIMMED_NOTICE =
   'Oldest undo step kept · save points go further back';
+
+/**
+ * The toast left on screen when a viewport drag starts: an action-bearing
+ * one (Undo) stays in reach, a text-only notice goes. A notice about the
+ * last edit is not about the drag now under way, and it stood over the
+ * drag's own value bar for the whole of the next drag (beta recording,
+ * 2026-12). It stays in the activity log, where `announce` put it.
+ */
+export function toastOnDragStart(
+  current: ToastModel | null
+): ToastModel | null {
+  return current?.action ? current : null;
+}
