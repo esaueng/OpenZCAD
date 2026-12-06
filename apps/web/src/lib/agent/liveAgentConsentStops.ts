@@ -215,24 +215,27 @@ export function createLiveAgentConsentStops(
     if (!store) throw new Error('No storage on this page.');
     return store;
   };
+  /** Reads that throw where storage cannot be read, instead of `null`. */
+  const strict = (key: string): string | null => writable().getItem(key);
   /** The room's value: a token, or a Revoke's flag. */
-  const room = (key: string): string | null =>
-    read(LIVE_AGENT_ROOM_PREFIX + key);
+  const room = (key: string, get = read): string | null =>
+    get(LIVE_AGENT_ROOM_PREFIX + key);
   /** The Revoke marks storage holds now: its pending key's and flag's. */
-  const seen = (key: string): Settled => {
-    const flag = room(key);
+  const seen = (key: string, get = read): Settled => {
+    const flag = room(key, get);
     return [
-      read(PENDING_PREFIX + key) ?? '',
+      get(PENDING_PREFIX + key) ?? '',
       flag?.startsWith(REVOKING_ROOM)
         ? flag.slice(REVOKING_ROOM.length).replace(/-+$/, '')
         : ''
     ];
   };
-  const stop = (key: string) => parseStop(read(LIVE_AGENT_STOP_PREFIX + key));
+  const stop = (key: string, get = read) =>
+    parseStop(get(LIVE_AGENT_STOP_PREFIX + key));
   /** A Revoke under way, from any tab: its mark, or null. */
-  const revoking = (key: string): string | null => {
-    const [pending, flag] = seen(key);
-    const [donePending, doneFlag] = stop(key).settled;
+  const revoking = (key: string, get = read): string | null => {
+    const [pending, flag] = seen(key, get);
+    const [donePending, doneFlag] = stop(key, get).settled;
     if (pending !== '' && pending !== donePending) return pending;
     if (flag !== '' && flag !== doneFlag) return flag;
     return null;
@@ -413,13 +416,18 @@ export function createLiveAgentConsentStops(
           // the check above, and it stays to win.
           if (stop(key).stop) writeStop(key, ALLOWED);
         } catch {
-          // A mark left behind only asks again (below).
+          // The mark still stands: nothing starts, and the user is asked
+          // again.
+          return false;
         }
-        // A mark still standing means this device still stops the project:
-        // nothing starts, and the user is asked again. A Revoke whose
-        // pending key landed since the read above wins here too, before
-        // this tab starts anything.
-        return !stop(key).stop && revoking(key) === null;
+        // A Revoke whose pending key or flag landed since the read above
+        // wins here too, before this tab starts anything. Read strictly:
+        // storage that cannot be read now may hide a mark, so it refuses.
+        try {
+          return !stop(key, strict).stop && revoking(key, strict) === null;
+        } catch {
+          return false;
+        }
       });
     },
 

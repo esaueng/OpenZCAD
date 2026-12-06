@@ -1307,6 +1307,78 @@ describe('the live agent consent', () => {
       expect(tab.stopped(USER, PROJECT)).toBe(true);
     });
 
+    it('an Allow that cannot read storage after its last write starts nothing', async () => {
+      const { deps } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      await liveAgentConsentStops().revoke(USER, PROJECT, () =>
+        Promise.resolve()
+      );
+      // Tab B revokes the moment tab A replaces its stop mark, and closes
+      // before it takes the lock; from then on tab A's storage cannot be
+      // read (site data blocked, say).
+      const b = createLiveAgentConsentStops({
+        storage: () => localStorage,
+        locks: () => ({ request: () => new Promise<never>(() => undefined) }),
+        dispatch: () => undefined
+      });
+      let unreadable = false;
+      const a = createLiveAgentConsentStops({
+        storage: () => ({
+          getItem: (key) => {
+            if (unreadable) throw new DOMException('blocked', 'SecurityError');
+            return localStorage.getItem(key);
+          },
+          setItem: (key, value) => {
+            localStorage.setItem(key, value);
+            if (key === stopKey && value.startsWith('allowed')) {
+              void b.revoke(USER, PROJECT, failing).catch(() => undefined);
+              unreadable = true;
+            }
+          },
+          removeItem: (key) => localStorage.removeItem(key)
+        }),
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: a })
+      ).resolves.toBe(false);
+      expect(unreadable).toBe(true);
+      expect(b.stopped(USER, PROJECT)).toBe(true);
+    });
+
+    it('an Allow whose stop mark could not be replaced starts nothing, even once storage cannot be read', async () => {
+      const { deps } = account();
+      await allowLiveAgentConsent(USER, PROJECT, 0, deps);
+      await liveAgentConsentStops().revoke(USER, PROJECT, () =>
+        Promise.resolve()
+      );
+      let unreadable = false;
+      const tab = createLiveAgentConsentStops({
+        storage: () => ({
+          getItem: (key) => {
+            if (unreadable) throw new DOMException('blocked', 'SecurityError');
+            return localStorage.getItem(key);
+          },
+          setItem: (key, value) => {
+            if (key === stopKey && value.startsWith('allowed')) {
+              unreadable = true;
+              throw new DOMException('blocked', 'SecurityError');
+            }
+            localStorage.setItem(key, value);
+          },
+          removeItem: (key) => localStorage.removeItem(key)
+        }),
+        locks: () => new FakeLockManager(),
+        dispatch: () => undefined
+      });
+      await expect(
+        allowLiveAgentConsent(USER, PROJECT, 1, { ...deps, stops: tab })
+      ).resolves.toBe(false);
+      expect(unreadable).toBe(true);
+      expect(localStorage.getItem(stopKey)).not.toMatch(/^allowed/);
+    });
+
     it('a check refuses once a Revoke took the room while it read', async () => {
       const { deps, agent } = account();
       await allowLiveAgentConsent(USER, PROJECT, 0, deps);
