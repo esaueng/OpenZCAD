@@ -211,6 +211,60 @@ test(
   }
 );
 
+// Re-check of #2099: the import read the live project after loading its
+// naming helper, so switching projects during that load imported the file
+// into the project switched to.
+test(
+  'an import started in its project does not follow a switch to another',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    let releaseChunk!: () => void;
+    const chunkHeld = new Promise<void>((resolve) => {
+      releaseChunk = resolve;
+    });
+    await page.route('**/assets/importProjectName-*.js', async (route) => {
+      await chunkHeld;
+      return route.fallback();
+    });
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Existing part');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    await page.getByTitle('Back to projects').click();
+    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+      1
+    );
+
+    expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+    await page
+      .getByRole('dialog', { name: 'Where should simple-block be kept?' })
+      .getByRole('button', { name: 'On this device only' })
+      .click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project simple-block' })
+    ).toBeVisible();
+    await page.getByTitle('Back to projects').click();
+    await page
+      .locator('.start-tile-project', { hasText: 'Existing part' })
+      .locator('.start-tile-open')
+      .first()
+      .click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    releaseChunk();
+    await page.waitForTimeout(1_500);
+    await expect(
+      page.getByRole('dialog', { name: 'Units for simple-block.stl' })
+    ).toHaveCount(0);
+    await expectBodyCount(page, 0);
+  }
+);
+
 test('a file the import cannot take makes no project', async ({ page }) => {
   await stubApi(page);
   await page.goto('/');

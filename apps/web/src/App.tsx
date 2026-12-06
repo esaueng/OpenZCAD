@@ -10367,16 +10367,19 @@ export function App() {
    * over a navigation; the next one picks the change up instead.
    */
   const libraryShown = doc === null && !shareSession;
-  // The import question belongs to the Library: a project or a share link
-  // opening over it cancels the import rather than leaving it to reappear
-  // when the Library comes back.
+  // The import question belongs to the Library: a project, a project being
+  // opened or a share page (loading, or the link's error) replacing it
+  // cancels the import rather than leaving it to reappear when the Library
+  // comes back.
+  const importQuestionHosted =
+    libraryShown && sharePage === null && openingProject === null;
   useEffect(() => {
-    if (libraryShown) return;
+    if (importQuestionHosted) return;
     const settle = importStorageSettleRef.current;
     importStorageSettleRef.current = null;
     setImportStorageName(null);
     settle?.(null);
-  }, [libraryShown]);
+  }, [importQuestionHosted]);
   /**
    * The shelf's re-list, for the account card's Retry: true when the
    * account answered, false when it still could not be reached, null when
@@ -23564,9 +23567,17 @@ export function App() {
   }
 
   async function handleImportFiles(files: File[]) {
+    // The files belong to the project on screen now. Loading the naming
+    // helper can outlast a switch to another project, whose manager the
+    // import below would otherwise read and write.
+    const origin = managerRef.current;
     importNamingRef.current = doc
       ? (await import('./lib/importProjectName')).watchImportNaming(doc, files)
       : null;
+    if (managerRef.current !== origin) {
+      importNamingRef.current = null;
+      return;
+    }
     const shaprFiles = files.filter((file) => /\.shapr$/i.test(file.name));
     if (shaprFiles.length === 0) {
       if (files.length !== 1) {
