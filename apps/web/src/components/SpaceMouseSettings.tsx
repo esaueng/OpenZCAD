@@ -134,10 +134,7 @@ export function SpaceMousePreferenceRows({
   const reversed = new Set(value.reversed);
   return (
     <>
-      <SettingRow
-        title="Pan and zoom speed"
-        hint="How fast pushing, pulling and lifting the cap moves the view."
-      >
+      <SettingRow title="Pan and zoom speed" hint="Push, pull and lift.">
         <NumberSetting
           label="Pan and zoom speed"
           value={value.panZoomSpeed}
@@ -149,10 +146,7 @@ export function SpaceMousePreferenceRows({
           onCommit={(panZoomSpeed) => onChange({ ...value, panZoomSpeed })}
         />
       </SettingRow>
-      <SettingRow
-        title="Rotation speed"
-        hint="How fast tilting, spinning and rolling the cap turns the view."
-      >
+      <SettingRow title="Rotation speed" hint="Tilt, spin and roll.">
         <NumberSetting
           label="Rotation speed"
           value={value.rotationSpeed}
@@ -166,7 +160,11 @@ export function SpaceMousePreferenceRows({
       </SettingRow>
       <SettingRow
         title="Dead zone"
-        hint="Ignored cap travel near rest. Raise if pushes also turn."
+        hint="Raise it if pushes also turn."
+        details={{
+          summary: 'More',
+          body: 'How far the cap can move near rest before the view moves.'
+        }}
       >
         <NumberSetting
           label="Dead zone"
@@ -180,7 +178,7 @@ export function SpaceMousePreferenceRows({
       </SettingRow>
       <SettingRow
         title="One motion at a time"
-        hint="Only the direction you push hardest moves the view."
+        hint="Only the strongest push moves the view."
       >
         <Toggle
           checked={value.dominantAxis}
@@ -190,7 +188,7 @@ export function SpaceMousePreferenceRows({
       </SettingRow>
       <SettingRow
         title="Rotate around"
-        hint="Model turns the selection, or the whole model, in place."
+        hint="Model: the selection, or the whole model."
       >
         <Segmented
           label="Rotate around"
@@ -199,20 +197,14 @@ export function SpaceMousePreferenceRows({
           onChange={(rotateAbout) => onChange({ ...value, rotateAbout })}
         />
       </SettingRow>
-      <SettingRow
-        title="Roll"
-        hint="Rolling the cap sideways rolls the view, except in turntable."
-      >
+      <SettingRow title="Roll" hint="Not in turntable orbit.">
         <Toggle
           checked={value.roll}
           label="Roll"
           onChange={(roll) => onChange({ ...value, roll })}
         />
       </SettingRow>
-      <SettingRow
-        title="Reverse"
-        hint="Selected directions move the view the other way."
-      >
+      <SettingRow title="Reverse" hint="Selected directions run the other way.">
         <div
           className="space-mouse-axis-filter"
           role="group"

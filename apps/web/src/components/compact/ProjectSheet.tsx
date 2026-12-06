@@ -70,52 +70,84 @@ const DRAWN_ELSEWHERE = new Set([
   'file-display-units-inch'
 ]);
 
+/**
+ * A row's words under its group's title: "Export STEP" reads "STEP" under
+ * Export, where the title already says the verb. Its accessible name keeps
+ * the whole label.
+ */
+function underTitle(label: string, title: string | undefined): string {
+  if (!title || !label.startsWith(`${title} `)) return label;
+  const rest = label.slice(title.length + 1);
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
+}
+
 function SheetRows({
   label,
   rows,
-  done
+  done,
+  title
 }: {
   label: string;
   rows: readonly ProjectSheetRow[];
   done(): void;
+  /** The group's title, which the rows' own words then leave out. */
+  title?: string;
 }) {
   const baseId = useId();
   if (rows.length === 0) return null;
+  // A reason several rows share ("Create a body before exporting." under
+  // each export) is said once over them, not repeated on every row.
+  const reasons = rows.map((row) => row.disabledReason);
+  const shared =
+    reasons.find(
+      (reason, at) => reason && reasons.indexOf(reason, at + 1) !== -1
+    ) ?? null;
+  const sharedId = `${baseId}-shared`;
   return (
-    <ul className="compact-menu" aria-label={label}>
-      {rows.map((row, index) => {
-        const note = row.disabledReason ?? row.detail;
-        // Named by its label; its format, size or reason is its description.
-        const noteId = `${baseId}-${index}`;
-        return (
-          <li key={row.id}>
-            <button
-              type="button"
-              className="compact-menu-row"
-              data-sheet-row={row.id}
-              disabled={Boolean(row.disabledReason)}
-              title={row.disabledReason ?? undefined}
-              aria-label={row.label}
-              aria-describedby={note ? noteId : undefined}
-              onClick={() => {
-                done();
-                row.run();
-              }}
-            >
-              <span className="compact-menu-icon" aria-hidden="true">
-                {row.icon ?? <FileText size={18} />}
-              </span>
-              <span className="compact-menu-label">{row.label}</span>
-              {note ? (
-                <small id={noteId} className="compact-menu-detail">
-                  {note}
-                </small>
-              ) : null}
-            </button>
-          </li>
-        );
-      })}
-    </ul>
+    <>
+      {shared ? (
+        <p id={sharedId} className="compact-menu-shared-reason">
+          {shared}
+        </p>
+      ) : null}
+      <ul className="compact-menu" aria-label={label}>
+        {rows.map((row, index) => {
+          const sharesReason = shared !== null && row.disabledReason === shared;
+          const note = sharesReason ? null : (row.disabledReason ?? row.detail);
+          // Named by its label; its format, size or reason is its description.
+          const noteId = sharesReason ? sharedId : `${baseId}-${index}`;
+          return (
+            <li key={row.id}>
+              <button
+                type="button"
+                className="compact-menu-row"
+                data-sheet-row={row.id}
+                disabled={Boolean(row.disabledReason)}
+                title={row.disabledReason ?? undefined}
+                aria-label={row.label}
+                aria-describedby={note || sharesReason ? noteId : undefined}
+                onClick={() => {
+                  done();
+                  row.run();
+                }}
+              >
+                <span className="compact-menu-icon" aria-hidden="true">
+                  {row.icon ?? <FileText size={18} />}
+                </span>
+                <span className="compact-menu-label">
+                  {underTitle(row.label, title)}
+                </span>
+                {note ? (
+                  <small id={noteId} className="compact-menu-detail">
+                    {note}
+                  </small>
+                ) : null}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </>
   );
 }
 
@@ -332,7 +364,7 @@ export function ProjectSheet({
       {groups.map(({ title, rows }) =>
         rows.length > 0 ? (
           <Group key={title} title={title}>
-            <SheetRows label={title} rows={rows} done={done} />
+            <SheetRows label={title} rows={rows} done={done} title={title} />
           </Group>
         ) : null
       )}
@@ -341,6 +373,7 @@ export function ProjectSheet({
           <div className="compact-units">
             <DisplayUnitsRow
               {...project.displayUnits}
+              omitPlainNote
               {...(project.displayUnits.onConvertStored
                 ? {
                     onConvertStored: () => {
@@ -358,21 +391,21 @@ export function ProjectSheet({
           <SheetRows label="Other" rows={other} done={done} />
         </Group>
       ) : null}
-      <Group title="Stored files">
-        {storage.length > 0 ? (
+      {/* Left out while it has nothing to list or clean up: an empty
+          group's "No files yet" was one more line to read past. */}
+      {storage.length > 0 || project?.meshCleanup ? (
+        <Group title="Stored files">
           <SheetRows label="Stored files" rows={storage} done={done} />
-        ) : (
-          <p className="compact-sheet-empty">No files yet</p>
-        )}
-        {project?.meshCleanup ? (
-          <Suspense fallback={null}>
-            <UnusedMeshPayloads
-              key={project.meshCleanup.document.projectId}
-              {...project.meshCleanup}
-            />
-          </Suspense>
-        ) : null}
-      </Group>
+          {project?.meshCleanup ? (
+            <Suspense fallback={null}>
+              <UnusedMeshPayloads
+                key={project.meshCleanup.document.projectId}
+                {...project.meshCleanup}
+              />
+            </Suspense>
+          ) : null}
+        </Group>
+      ) : null}
     </div>
   );
 }

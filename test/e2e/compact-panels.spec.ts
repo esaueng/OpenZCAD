@@ -1,5 +1,12 @@
+import {
+  addPrimitiveFeature,
+  addSketchFeature,
+  createProjectDocument
+} from '@openzcad/document-core';
+import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
+  chooseCompactMode,
   dropTapAfterFling,
   expectReachable,
   openCompactSearch,
@@ -40,8 +47,30 @@ async function preferCompact(page: Page) {
   }, LAYOUT_KEY);
 }
 
-async function openCompactProject(page: Page) {
+async function openCompactProject(
+  page: Page,
+  document: ProjectDocument | null = null
+) {
   await stubApi(page);
+  if (document) {
+    // A stubbed create opens this document.
+    await page.route('**/api/projects', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({
+            status: 201,
+            json: {
+              project: {
+                projectId: document.projectId,
+                name: document.name,
+                revisionCount: 1,
+                updatedAt: new Date().toISOString()
+              },
+              document
+            }
+          })
+        : route.fallback()
+    );
+  }
   await preferCompact(page);
   await page.goto('/');
   await newCompactProject(page);
@@ -286,15 +315,16 @@ async function openPanelsFromMore(page: Page) {
  * What a finger lands on across the bottom panel bar once the panel's rows
  * have scrolled to their end: at its corners and its middle. Null where it
  * lands on the bar (or anything else outside the panel); a row's class
- * where a row shows through.
+ * where a row shows through. `scroll: false` reads the list where the
+ * user's own scrolling left it instead of setting it to its end.
  */
-function aroundTabs(page: Page) {
-  return page.evaluate(() => {
+function aroundTabs(page: Page, { scroll = true } = {}) {
+  return page.evaluate((scrollToEnd) => {
     const tabs = document.querySelector('.compact-tabs[aria-label="Panels"]')!;
     const body = document
       .querySelector('.compact-sheet .compact-panel-body')!
       .closest<HTMLElement>('.compact-sheet-body')!;
-    body.scrollTop = body.scrollHeight;
+    if (scrollToEnd) body.scrollTop = body.scrollHeight;
     const box = tabs.getBoundingClientRect();
     const hits = [
       [box.left + 3, box.top + 3],
@@ -304,8 +334,15 @@ function aroundTabs(page: Page) {
       const hit = document.elementFromPoint(x!, y!);
       return hit?.closest('.compact-panel-body') ? hit.className : null;
     });
-    return { scrolled: body.scrollTop, hits };
-  });
+    const rows = body.querySelectorAll('.compact-row');
+    return {
+      scrolled: body.scrollTop,
+      end: body.scrollHeight - body.clientHeight,
+      lastRowBottom: rows[rows.length - 1]?.getBoundingClientRect().bottom,
+      barTop: box.top,
+      hits
+    };
+  }, scroll);
 }
 
 async function closeSheet(page: Page) {
@@ -442,10 +479,12 @@ test.describe('the compact workspace panels', () => {
       await expect(rows).toHaveCount(3);
       // Scrolled to their end, the rows stay in the sheet: none shows
       // through the panel bar under it. The page lost its segment strip to
-      // the bar, so three rows scroll a few pixels, not the strip's 20-odd:
-      // what counts is that they scrolled and nothing shows through.
+      // the bar, and History as text its row to the page's head, so three
+      // rows may no longer scroll at all: what counts is that the list is
+      // at its end, its last row above the bar, and nothing shows through.
       const around = await aroundTabs(page);
-      expect(around.scrolled).toBeGreaterThan(0);
+      expect(around.scrolled).toBeGreaterThanOrEqual(around.end - 1);
+      expect(around.lastRowBottom).toBeLessThanOrEqual(around.barTop);
       expect(around.hits).toEqual([null, null, null]);
       await page.evaluate(() => {
         document
@@ -547,6 +586,118 @@ test.describe('the compact workspace panels', () => {
       reached('feature-edit');
     }
   );
+
+  // Review of #2712: three steps no longer overflow the sheet, so the
+  // case above stopped proving the list scrolls. Enough of them must, and
+  // the last is then reached and taken by a finger above the panel bar.
+  test('scrolls a long History to its last step, above the bar and tappable', async ({
+    page
+  }) => {
+    test.setTimeout(240_000);
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openCompactProject(page);
+    const steps = 9;
+    for (let step = 0; step < steps; step += 1) await placeBox(page);
+    await openPanelsFromMore(page);
+    const rows = sheet(page).locator('.compact-row');
+    await expect(rows).toHaveCount(steps);
+    // Scrolled by input, as a hand would (review of #2712): the list, not
+    // the viewport behind it, takes it.
+    const list = sheet(page)
+      .locator('.compact-sheet-body')
+      .filter({
+        has: page.locator('.compact-panel-body')
+      });
+    const box = (await rows.first().boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(async () => {
+      await page.mouse.wheel(0, 400);
+      expect(
+        await list.evaluate(
+          (body) => body.scrollHeight - body.clientHeight - body.scrollTop
+        )
+      ).toBeLessThanOrEqual(1);
+    }).toPass();
+    const around = await aroundTabs(page, { scroll: false });
+    // It had to scroll, by more than a row, to reach its end.
+    expect(around.end).toBeGreaterThan(44);
+    expect(around.scrolled).toBeGreaterThanOrEqual(around.end - 1);
+    expect(around.lastRowBottom).toBeLessThanOrEqual(around.barTop);
+    expect(around.hits).toEqual([null, null, null]);
+    const last = rows.nth(steps - 1);
+    const lastName = (await last
+      .locator('.compact-row-name')
+      .textContent())!.trim();
+    const face = last.locator('.compact-row-main');
+    await expectReachable(face);
+    await face.tap();
+    const inspector = sheet(page).getByRole('region', {
+      name: 'Feature inspector'
+    });
+    await expect(inspector).toBeVisible();
+    await expect(
+      inspector.getByRole('heading', { name: lastName })
+    ).toBeVisible();
+  });
+
+  // Review of #2712: held landscape on a 360pt-wide phone, with Comments in
+  // the bar each tab is about 70px, and "Parameters" beside its icon ran
+  // past its button. Names give way to icons alone; each keeps its name.
+  test('keeps every panel’s name inside its tab, landscape at 360 × 320', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 360, height: 320 });
+    await openCompactProject(page);
+    const tabs = panelBar(page);
+    await expect(tabs.getByRole('button')).toHaveCount(BAR_PANELS.length);
+    for (const title of BAR_PANELS) {
+      await expect(panelButton(page, title)).toBeVisible();
+    }
+    const spills = await tabs.getByRole('button').evaluateAll((all) =>
+      all.flatMap((button) => {
+        const box = button.getBoundingClientRect();
+        const label = button.querySelector<HTMLElement>('.compact-tab-label');
+        const parts = [
+          ...button.querySelectorAll<HTMLElement | SVGElement>('svg'),
+          ...(label && getComputedStyle(label).display !== 'none'
+            ? [label]
+            : [])
+        ];
+        const out = parts.filter((part) => {
+          const inner = part.getBoundingClientRect();
+          return inner.left < box.left - 0.5 || inner.right > box.right + 0.5;
+        });
+        const cut =
+          label !== null &&
+          getComputedStyle(label).display !== 'none' &&
+          label.scrollWidth > label.clientWidth + 1;
+        return out.length > 0 || cut || box.width < 44 || box.height < 44
+          ? [
+              `${button.getAttribute('aria-label')} ${Math.round(box.width)}×${Math.round(box.height)}`
+            ]
+          : [];
+      })
+    );
+    expect(spills).toEqual([]);
+    expect(
+      await tabs
+        .getByRole('button')
+        .evaluateAll((all) =>
+          all.every(
+            (button) =>
+              button.scrollWidth <= button.clientWidth + 1 &&
+              button.parentElement!.scrollWidth <=
+                button.parentElement!.clientWidth + 1
+          )
+        )
+    ).toBe(true);
+    // Wide enough, the names stand beside their icons again.
+    await page.setViewportSize({ width: 956, height: 440 });
+    await expect(
+      panelButton(page, 'Parameters').locator('.compact-tab-label')
+    ).toBeVisible();
+  });
 
   test('takes a finger in Parameters and Revisions at 360px, with whole names and values', async ({
     page
@@ -658,6 +809,57 @@ test.describe('the compact workspace panels', () => {
     await remove.tap();
     await expect(actions).toHaveCount(0);
     await expect(sheet(page).locator('.compact-row')).toHaveCount(0);
+  });
+
+  test('cuts the section on a sketch’s plane from its row’s long press', async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    // A 40 mm cube, and an empty sketch on a plane through it.
+    let document = createProjectDocument(
+      'Compact Sketch Section',
+      toUserId('user_e2e')
+    );
+    document = addPrimitiveFeature(document, {
+      name: 'Cube',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 40, depth: 40 }
+    });
+    document = addSketchFeature(document, {
+      name: 'Rib sketch',
+      planeRef: { type: 'canonical', plane: 'YZ', offset: 10 }
+    }).document;
+    await openCompactProject(page, document);
+    await expect(page.locator('.viewer-host canvas')).toHaveAttribute(
+      'data-e2e-rendered-bodies',
+      '1',
+      { timeout: 60_000 }
+    );
+    await openPanelsFromMore(page);
+    const row = sheet(page).locator('.compact-row', { hasText: 'Rib sketch' });
+    const actions = await holdRow(page, row);
+    const item = actions.getByRole('menuitem', {
+      name: /^Section on this plane/
+    });
+    await expect(item).toBeEnabled({ timeout: 30_000 });
+    await item.tap();
+    await expect(actions).toHaveCount(0);
+    reached('view-section-on-plane');
+
+    // The cut is on, named by the sketch, on View's Section page.
+    await closeSheet(page);
+    await chooseCompactMode(page, 'View', { tap: true });
+    await page
+      .getByRole('toolbar', { name: 'View tools' })
+      .getByRole('button', { name: 'Section view', exact: true })
+      .tap();
+    await expect(sheet(page).locator('.rail-section-source strong')).toHaveText(
+      'Rib sketch'
+    );
+    await expect(
+      sheet(page).getByRole('switch', { name: 'Section cut' })
+    ).toHaveAttribute('aria-checked', 'true');
   });
 
   test('opens the selection sheet from the chip and the model’s long press as action sheets', async ({

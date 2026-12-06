@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { RemusKernel } from './remus-runtime';
-import { censusOfSolids } from './boolean-result-validation';
+import {
+  censusOfSolids,
+  countFaceConnectedComponents
+} from './boolean-result-validation';
 import {
   ExactBooleanRefusal,
   exactBooleanOutcome,
@@ -53,9 +56,10 @@ function sliverContact(kernel: RemusKernel): [number, number] {
 /**
  * Remus B21 refuses severing booleans instead of silently approximating them.
  * The e2e STEP export test previously asserted the old faceted-cut warning
- * for an r=14 cylinder severing an 18-deep box; the kernel now declines that
- * cut outright, so the happy-path test uses the clean r=6 tool and this unit
- * pins both sides of the contract.
+ * for an r=14 cylinder severing an 18-deep box; the kernel then declined
+ * that cut outright (through Remus 8d9ff1a), so the happy-path test uses the
+ * clean r=6 tool. From Remus 2b99337 the exact pipeline builds the r=14 cut,
+ * and this unit holds it to its closed form: never faceted, never refused.
  */
 describe('exact-only severing boolean refusal', () => {
   it('cuts cleanly with the default r=6 tool', () => {
@@ -70,14 +74,79 @@ describe('exact-only severing boolean refusal', () => {
     expect(censusOfSolids(kernel, [cut]).curvedFaces).toBeGreaterThan(0);
   });
 
-  it('refuses the r=14 severing cut instead of faceting', () => {
+  it('cuts the r=14 severing tool exactly, leaving the two ends apart', () => {
     const kernel = new RemusKernel();
     const box = kernel.makeBox(60, 18, 24);
     const tool = kernel.copyAndTransformSolid(
       kernel.makeCylinder(14, 28),
       translation(30, 9, 0)
     );
-    expect(() => kernel.cut(box, tool)).toThrowError(/exact/i);
+    const cut = kernel.cut(box, tool);
+    expect(kernel.validateSolid(cut)).toBe(0);
+    // The disc r=14 about (30, 9) clipped to the box's 18 mm, |t| <= 9 of
+    // its centre, times the 24 mm height, out of the 60 x 18 x 24 box.
+    const segment = (t: number) =>
+      (t * Math.sqrt(196 - t * t) + 196 * Math.asin(t / 14)) / 2;
+    expect(kernel.volume(cut, 0.0005)).toBeCloseTo(
+      60 * 18 * 24 - 24 * 2 * (segment(9) - segment(-9)),
+      6
+    );
+    // Exact cylinder walls, not facets: every curved face is the tool's
+    // r=14 cylinder, and together they are both walls whole, each the arc
+    // across the box's 18 mm (2 asin(9/14) of the circle) times 24 mm. Every
+    // flat face is one of the box's six planes.
+    expect(censusOfSolids(kernel, [cut]).curvedFaces).toBeGreaterThan(0);
+    let wall = 0;
+    for (const face of kernel.getSolidFaces(cut)) {
+      const surface = JSON.parse(kernel.getAnalyticSurfaceParams(face)) as {
+        type: string;
+        radius?: number;
+        axis?: number[];
+        origin?: number[];
+        normal?: number[];
+        d?: number;
+      };
+      if (surface.type === 'cylinder') {
+        expect(surface.radius).toBeCloseTo(14, 9);
+        expect(Math.abs(surface.axis![2]!)).toBeCloseTo(1, 9);
+        expect(surface.origin![0]).toBeCloseTo(30, 9);
+        expect(surface.origin![1]).toBeCloseTo(9, 9);
+        wall += kernel.faceArea(face, 0.0005);
+      } else {
+        expect(surface.type).toBe('plane');
+        const axis = surface.normal!.findIndex((n) => Math.abs(n) > 0.999);
+        expect(axis).toBeGreaterThanOrEqual(0);
+        expect([0, [60, 18, 24][axis]]).toContainEqual(
+          Math.round(Math.abs(surface.d!) * 1e9) / 1e9
+        );
+      }
+    }
+    expect(wall).toBeCloseTo(2 * 24 * 14 * 2 * Math.asin(9 / 14), 3);
+    // Two separate ends: the tool is wider than the box is deep.
+    expect(
+      countFaceConnectedComponents(
+        kernel.getSolidFaces(cut),
+        JSON.parse(kernel.edgeToFaceMap(cut)) as Record<string, number[]>
+      )
+    ).toBe(2);
+    const material = (x: number, y: number) =>
+      kernel.classifyPoint(cut, x, y, 12, 1e-7);
+    expect(material(5, 9)).toBe('inside');
+    expect(material(55, 9)).toBe('inside');
+    expect(material(15.5, 9)).toBe('inside');
+    expect(material(44.5, 9)).toBe('inside');
+    expect(material(30, 9)).toBe('outside');
+    expect(material(16.5, 9)).toBe('outside');
+    expect(material(19.5, 0.2)).toBe('outside');
+    expect(material(40.5, 17.8)).toBe('outside');
+    // Either side of each wall, 0.05 mm off the circle, across the strip.
+    for (const y of [0.5, 4, 9, 14, 17.5]) {
+      const half = Math.sqrt(196 - (y - 9) ** 2);
+      for (const side of [-1, 1]) {
+        expect(material(30 + side * (half + 0.05), y)).toBe('inside');
+        expect(material(30 + side * (half - 0.05), y)).toBe('outside');
+      }
+    }
   });
 });
 

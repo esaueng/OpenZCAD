@@ -147,14 +147,14 @@ async function projected(
 async function commandHandle(
   canvas: Locator,
   valueId: string
-): Promise<{ x: number; y: number; value: number } | null> {
+): Promise<{ x: number; y: number; value: number; text?: string } | null> {
   return canvas.evaluate(
     (element, id) =>
       element.dataset.e2eCommandHandles
         ? ((
             JSON.parse(element.dataset.e2eCommandHandles) as Record<
               string,
-              { x: number; y: number; value: number }
+              { x: number; y: number; value: number; text?: string }
             >
           )[id] ?? null)
         : null,
@@ -238,6 +238,82 @@ test(
       page.locator('.feature-row', { hasText: 'M6×1 tapped' })
     ).toBeVisible();
     // The thread built: only print advice, no refusal.
+    await expect(page.getByRole('contentinfo')).not.toContainText(
+      'build failed'
+    );
+  }
+);
+
+test(
+  'a tapped M8 through the 20 mm block: its thread arrow reads the whole bore, not the blind depth',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    await stubApi(page, { panelLayout: MODEL_ONLY });
+    const canvas = await openBlock(page);
+
+    const moreTools = page.getByRole('button', { name: /^More tools/ });
+    if ((await moreTools.getAttribute('aria-expanded')) !== 'true') {
+      await moreTools.click();
+    }
+    await page.getByRole('button', { name: /^Hole/ }).click();
+    const bar = page.getByRole('group', { name: 'Hole command' });
+    await expect(bar).toBeVisible();
+    if ((await moreTools.getAttribute('aria-expanded')) === 'true') {
+      await moreTools.click();
+    }
+    await expect.poll(() => pickTop(canvas), { timeout: 60_000 }).toBe(true);
+
+    // Depth stays Through all: the blind depth (10 mm) is inactive.
+    await bar.locator('summary').click();
+    await choose(bar, 'Standard', 'ISO metric');
+    await choose(bar, 'Screw', 'M8');
+    await choose(bar, 'For', 'Tap drill');
+    await choose(bar, 'Thread', 'Tapped');
+    await bar.locator('summary').click();
+    await expect(bar).toContainText('M8×1.25 tap drill ⌀ 6.8');
+
+    // U01: the arrow reaches the block's far side and its chip shows no
+    // number until one is set: Done threads the whole bore.
+    await expect
+      .poll(async () => (await commandHandle(canvas, 'tapLength'))?.text)
+      .toBe('Thread whole bore');
+    const thread = (await commandHandle(canvas, 'tapLength'))!;
+    expect(thread.value).toBeCloseTo(BLOCK.z, 6);
+    expect(await commandHandle(canvas, 'depth')).toBeNull();
+    // Its keypad opens empty, so Enter cannot store the arrow's estimate;
+    // Escape leaves the thread untouched.
+    await page.getByTestId('command-handle-tapLength').click();
+    const keypad = page.locator('.numeric-keypad');
+    await expect(keypad).toBeVisible();
+    await expect(keypad.locator('input')).toHaveValue('');
+    await keypad.locator('input').press('Escape');
+    await expect(keypad).toHaveCount(0);
+    await expect(bar).toBeVisible();
+    await expect
+      .poll(async () => (await commandHandle(canvas, 'tapLength'))?.text)
+      .toBe('Thread whole bore');
+
+    await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
+      timeout: 60_000
+    });
+    await finishInPlaceCommand(page, 'Hole');
+    await expectBodyCount(page, 1);
+
+    const saved = await exportedDocument(page);
+    const hole = listFeaturesInOrder(saved).find(
+      (feature) => feature.data.featureKind === 'hole'
+    );
+    expect(hole?.data).toMatchObject({
+      depthMode: 'through',
+      standard: { system: 'iso', size: 'M8', kind: 'tap-drill' },
+      tapped: {}
+    });
+    // The whole bore, which test/tapped-holes.test.ts proves is the 20 mm
+    // plate's thickness on the exact build.
+    expect(
+      (hole!.data as { tapped?: { length?: unknown } }).tapped
+    ).not.toHaveProperty('length');
     await expect(page.getByRole('contentinfo')).not.toContainText(
       'build failed'
     );

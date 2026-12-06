@@ -24,6 +24,7 @@ import {
   createProjectDocument
 } from '@openzcad/document-core';
 import {
+  createDrawingSheetId,
   drawingPaperPerModelUnit,
   formatDrawingScale,
   toUserId,
@@ -77,10 +78,12 @@ import { COMPACT_PANEL_ORDER } from './compact/panelSheet';
 
 // A drawing export is saved here, not downloaded.
 const saved = vi.hoisted(() => [] as { name: string; text: string }[]);
+const savePdf = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('../lib/desktopBridge', async (importOriginal) => {
   const actual = await importOriginal<typeof DesktopBridge>();
   return {
     ...actual,
+    saveCadBinaryFile: savePdf,
     saveCadTextFile: vi.fn((name: string, _format: string, text: string) => {
       saved.push({ name, text });
       return Promise.resolve(true);
@@ -223,6 +226,7 @@ function CUBE_PLANES(s: number) {
 function setup(
   options: {
     sheet?: DrawingSheet;
+    additionalSheets?: DrawingSheet[];
     size?: number;
     exactFaces?: boolean;
     /** v73: the cube's edges published as straight lines. */
@@ -241,7 +245,13 @@ function setup(
   const document: ProjectDocument = {
     ...base,
     bodyOrder: [bodyId],
-    ...(options.sheet ? { drawings: { sheets: [options.sheet] } } : {})
+    ...(options.sheet
+      ? {
+          drawings: {
+            sheets: [options.sheet, ...(options.additionalSheets ?? [])]
+          }
+        }
+      : {})
   };
   const body = options.straightEdges
     ? straightCube()
@@ -347,6 +357,38 @@ function rowBuildOf(
 }
 
 describe('DrawingWorkspace', () => {
+  it('refuses an entire PDF set when an inactive sheet runs off the paper', async () => {
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const sheet = starter(fingerprint);
+    const later = {
+      ...starter(fingerprint),
+      sheetId: createDrawingSheetId(),
+      name: 'Out of bounds'
+    };
+    later.views[0]!.scale = { numerator: 50, denominator: 1 };
+    const { onStatus } = setup({ sheet, additionalSheets: [later] });
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Export PDF' })
+      ).toBeEnabled()
+    );
+    savePdf.mockClear();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.stringMatching(/Out of bounds:.*runs off the paper/)
+      )
+    );
+    expect(savePdf).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('tab', { name: 'Sheet 1', selected: true })
+    ).toBeInTheDocument();
+  });
+
   it('offers a new sheet on the stage only outside the phone', () => {
     // On the phone the tray's New sheet is the one way to start: the
     // stage's own button asked for the same thing twice (N12).

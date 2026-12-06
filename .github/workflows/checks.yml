@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.8.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -75,7 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.8.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -93,7 +93,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.8.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -150,13 +150,15 @@ jobs:
           OPENZCAD_BUNDLE_GITHUB_SUMMARY: '1'
           OPENZCAD_BUNDLE_REPORT_PATH: ${{ runner.temp }}/bundle-size-report.json
         run: pnpm build
-      # Exercise the distributable once, outside the three root partitions.
-      - name: Build and exercise the offline agent server
+      # Exercise the distributable once, outside the three root partitions:
+      # file mode offline, and live mode against the relay.
+      - name: Build and exercise the agent server
         env:
           OPENZCAD_TEST_AGENT_BUNDLE: '1'
         run: |
           pnpm --filter @openzcad/agent-bridge build
-          pnpm exec vitest run --config vitest.full.config.ts test/agent-bridge-e2e.test.ts
+          node apps/agent-bridge/pack-release.mjs "$RUNNER_TEMP/agent-bridge-release"
+          pnpm exec vitest run --config vitest.full.config.ts test/agent-bridge-e2e.test.ts test/agent-bridge-live-e2e.test.ts
       - name: Upload bundle size report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -167,20 +169,23 @@ jobs:
           retention-days: ${{ job.status == 'success' && 7 || 14 }}
 
   # The root Vitest project (packages and `test/`): the other half of
-  # `pnpm test`, partitioned across three duration-balanced runners so it
+  # `pnpm test`, partitioned across four duration-balanced runners so it
   # runs beside the web project, parity and build instead of ahead of them.
+  # Three full-suite shards ran 8.5-17.5 minutes in December 2026 and were the
+  # queue's critical path; four come out near the `validation` job. Refresh
+  # `test/unit-root-weights.json` with `run-ci-units.mjs --update-weights`.
   unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.8.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -198,7 +203,7 @@ jobs:
           OPENZCAD_UNIT_SUITE: ${{ steps.select.outputs.unit }}
           CI_BASE_SHA: ${{ steps.select.outputs.base }}
           CI_UNIT_REPORT: ${{ runner.temp }}/unit-unit.json
-        run: node scripts/run-ci-units.mjs root --shard=${{ matrix.shard }}/3
+        run: node scripts/run-ci-units.mjs root --shard=${{ matrix.shard }}/${{ strategy.job-total }}
       - name: Upload root unit selection and timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -239,21 +244,22 @@ jobs:
     timeout-minutes: 45
     strategy: &e2e-strategy
       fail-fast: false
-      # The suite is ~80 runner-minutes of browser work at Playwright's two
-      # workers per hosted runner, so it runs as parallel shards. Each shard
-      # takes the spec files `scripts/e2e-shards.mjs` assigns it by recorded
-      # duration rather than Playwright's `--shard`, which slices the
-      # alphabetical test list into equal counts: that put the slow c* and g*
-      # specs on one shard, which then ran 19.7 minutes while the others ran
-      # 6 to 8. Six file-balanced shards come out near 7 minutes each; the
-      # count is mirrored in `test/e2e-shards.test.ts`.
+      # The smoke suite is ~117 test-minutes of browser work (December 2026)
+      # at Playwright's two workers per hosted runner, so it runs as parallel
+      # shards. Each shard takes the spec files `scripts/e2e-shards.mjs`
+      # assigns it by recorded duration rather than Playwright's `--shard`,
+      # which slices the alphabetical test list into equal counts: that put
+      # the slow c* and g* specs on one shard, which then ran 19.7 minutes
+      # while the others ran 6 to 8. Seven file-balanced shards come out near
+      # 8 minutes of tests each; the count is mirrored in
+      # `test/e2e-shards.test.ts`.
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     steps: &e2e-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.8.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -332,7 +338,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
         with:
           version: 10.8.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1

@@ -11,7 +11,6 @@ import {
   drawingViewFrame,
   drawingAnnotationEdges,
   drawingPaperMm,
-  drawingPaperPerModelUnit,
   formatDrawingScale,
   projectToView,
   type BodyId,
@@ -32,7 +31,12 @@ import {
   type AnnotationResolution
 } from './annotations';
 import { auditDrawingDimensions } from './dimensionAudit';
-import type { ComposedView } from './sheetPage';
+import {
+  differingViewScale,
+  viewPageBox,
+  viewPaperPerModelUnit,
+  type ComposedView
+} from './sheetPage';
 
 /**
  * D06 slice E: what the assistant is told about the Draw sheet the user is
@@ -158,14 +162,16 @@ export function drawingAssistantDigest(input: {
   resolutions?: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>;
 }): CadDigestDrawing {
   const { sheet, bodies, units, ready } = input;
-  const k = drawingPaperPerModelUnit(sheet.scale, units);
   const drawn = ready ? input.views : [];
   const listed = listedEdges(drawn, sheet, bodies);
   const views: CadDigestDrawingView[] = sheet.views.map((view) => {
     const composed = drawn.find((entry) => entry.view.viewId === view.viewId);
     const bounds = composed?.projection.bounds ?? null;
-    const cu = bounds ? (bounds.minU + bounds.maxU) / 2 : 0;
-    const cv = bounds ? (bounds.minV + bounds.maxV) / 2 : 0;
+    const k = viewPaperPerModelUnit(view, sheet, units);
+    const cu =
+      view.detail?.center.u ?? (bounds ? (bounds.minU + bounds.maxU) / 2 : 0);
+    const cv =
+      view.detail?.center.v ?? (bounds ? (bounds.minV + bounds.maxV) / 2 : 0);
     const page = (u: number, v: number): XY => [
       roundMm((u - cu) * k),
       roundMm((v - cv) * k)
@@ -195,13 +201,17 @@ export function drawingAssistantDigest(input: {
         };
       }
     );
+    const scale = differingViewScale(view, sheet);
+    const box = bounds ? viewPageBox(view, bounds, sheet, units) : null;
     return {
       viewId: view.viewId,
       orientation: view.orientation,
+      ...(view.customFrame ? { custom: true as const } : {}),
+      ...(scale ? { scale } : {}),
       parentViewId: view.parentViewId ?? null,
       centerMm: { x: roundMm(view.centerMm.x), y: roundMm(view.centerMm.y) },
-      widthMm: bounds ? roundMm((bounds.maxU - bounds.minU) * k) : 0,
-      heightMm: bounds ? roundMm((bounds.maxV - bounds.minV) * k) : 0,
+      widthMm: roundMm(box?.width ?? 0),
+      heightMm: roundMm(box?.height ?? 0),
       bodyIds: [...view.bodyIds],
       edgeInventoryComplete: ready && entry !== undefined && entry.complete,
       edges

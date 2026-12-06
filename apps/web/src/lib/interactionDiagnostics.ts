@@ -505,3 +505,24 @@ export function createInteractionDiagnosticBundle(
     fixtures: ordered.map((entry) => entry.fixture)
   };
 }
+
+/**
+ * Settings' "Export interaction log": the device's direct-edit attempts as
+ * a JSON file and the sentence that reports it, or null when none were
+ * recorded. Built here, in this lazily loaded module, so the entry chunk
+ * carries only the download.
+ */
+export async function interactionLogFile(
+  kernel: { adapter: 'remus'; packageVersion: string; sourceCommit: string },
+  factory?: IDBFactory
+): Promise<{ fileName: string; text: string; message: string } | null> {
+  const entries = await listInteractionDiagnostics(factory);
+  if (entries.length === 0) return null;
+  const bundle = createInteractionDiagnosticBundle(entries, kernel);
+  const fileName = `openzcad-interaction-log-${bundle.capturedAt.slice(0, 10)}.json`;
+  return {
+    fileName,
+    text: `${JSON.stringify(bundle, null, 2)}\n`,
+    message: `Exported ${bundle.summary.total} recorded direct-edit attempts (${bundle.summary.byOutcome.refused} refused) to ${fileName}.`
+  };
+}

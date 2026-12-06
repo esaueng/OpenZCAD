@@ -28,6 +28,8 @@ import {
   type ConfigurationRowHealthView
 } from '../lib/configurationRowHealthWords';
 import { Tooltip } from './Tooltip';
+import { MoreText } from './MoreText';
+import { useInCompactShell } from './compact/compactSlots';
 
 /**
  * What the table can do. Each action answers with a refusal, or null when
@@ -231,6 +233,8 @@ export function ConfigurationTable({
   rowHealth,
   onRevealRowIssue
 }: ConfigurationTableProps) {
+  // The phone keeps what configurations are one tap away (4 Dec 2026).
+  const compactShell = useInCompactShell();
   const [error, setError] = useState<string | null>(null);
   // The export selectors open now, by row, each with what closes it.
   const shownExports = useRef(new Map<string, () => void>());
@@ -285,9 +289,17 @@ export function ConfigurationTable({
             </button>
           )}
         </div>
-        <p className="muted sidebar-hint">
-          Named variants: parameters, suppressed features, bodies and material.
-        </p>
+        {compactShell ? (
+          <MoreText className="muted sidebar-hint">
+            Named variants: parameters, suppressed features, bodies and
+            material.
+          </MoreText>
+        ) : (
+          <p className="muted sidebar-hint">
+            Named variants: parameters, suppressed features, bodies and
+            material.
+          </p>
+        )}
         {error && (
           <p className="parameter-feedback error" role="alert">
             {error}

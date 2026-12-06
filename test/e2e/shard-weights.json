@@ -156,6 +156,7 @@
   "sketch-face-orientation.spec.ts": 22,
   "sketch-legacy-conversion.spec.ts": 70,
   "sketch-modify-tools.spec.ts": 58,
+  "sketch-drag-relations.spec.ts": 30,
   "sketch-move.spec.ts": 99,
   "sketch-selection-move.spec.ts": 20,
   "sketch-projection-constraints.spec.ts": 28,
@@ -209,5 +210,8 @@
   "offset-face-set.spec.ts": 205,
   "selected-face-hole.spec.ts": 15,
   "history-text-layout.spec.ts": 16,
-  "sketch-arc-tangency.spec.ts": 30
+  "sketch-arc-tangency.spec.ts": 30,
+  "live-agent-workspace.spec.ts": 50,
+  "touch-tile-reorder.spec.ts": 15,
+  "compact-tray-labels.spec.ts": 22
 }

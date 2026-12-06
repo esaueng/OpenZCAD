@@ -161,7 +161,7 @@ describe('a backup of a project this device keeps encrypted, restored here', () 
   it('carries the requirement across the worker to the copy before the page saves it', async () => {
     const source = nextId('backup_pinned');
     rememberEncryptedProject(source);
-    const restored = await restoreProjectInWorker(
+    const { backup: restored } = await restoreProjectInWorker(
       backupFile(projectNamed(source)),
       ACCOUNT
     );
@@ -178,7 +178,7 @@ describe('a backup of a project this device keeps encrypted, restored here', () 
   });
 
   it('restores a backup of a project this device holds nothing for as any device project', async () => {
-    const restored = await restoreProjectInWorker(
+    const { backup: restored } = await restoreProjectInWorker(
       backupFile(projectNamed(nextId('backup_plain'))),
       ACCOUNT
     );

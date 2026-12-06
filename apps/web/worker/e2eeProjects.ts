@@ -1051,7 +1051,10 @@ export async function runBatch(
 
 export const allChanged = (results: readonly BatchResult[], count: number) =>
   results.length === count &&
-  results.every((result) => (result.meta?.changes ?? 0) === 1);
+  // These single-row writes can also run triggers, such as access-event
+  // retention. D1 counts those writes here. CHAINED uses SQLite changes(),
+  // which counts only the direct write.
+  results.every((result) => (result.meta?.changes ?? 0) >= 1);
 
 async function createGroup(
   db: D1Database,

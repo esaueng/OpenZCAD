@@ -74,7 +74,7 @@ differently from its body keeps only the body's colour. A file whose structure
 cannot be read (mapped-item assemblies, for one) is still imported with the
 flat reader, at each part's own origin, and the import says so.
 
-**STEP protocol:** Settings → General → _STEP protocol_ picks what File ›
+**STEP protocol:** Settings → Advanced → _STEP protocol_ picks what File ›
 STEP states: AP214 (automotive design, the default and what every STEP export
 wrote before the choice existed) or AP242 edition 1 (managed model-based 3D
 engineering). Both files hold the same geometry and presentation entities

@@ -307,7 +307,74 @@ describe('the compact project sheet', () => {
     ]) {
       expect(page.queryByRole('button', { name: label }), label).toBeNull();
     }
-    expect(page.getByText('No files yet')).toBeVisible();
+    // Nothing to list or clean up: no Stored files group, empty or not.
+    expect(page.queryByRole('heading', { name: 'Stored files' })).toBeNull();
+    expect(page.queryByText('No files yet')).toBeNull();
+  });
+
+  it('says a reason the export rows share once, over them', async () => {
+    const reason = 'Create a body before exporting.';
+    render(
+      shell(
+        chrome({
+          fileCommands: FILE_COMMANDS.map((entry) =>
+            entry.id === 'file-export-step' || entry.id === 'file-export-mesh'
+              ? { ...entry, disabledReason: reason }
+              : entry
+          ),
+          project: project({
+            exportIges: { disabledReason: reason, run: vi.fn() }
+          })
+        })
+      )
+    );
+    const page = within(await openProjectSheet());
+    expect(page.getAllByText(reason)).toHaveLength(1);
+    for (const label of ['Export STEP', 'Export IGES', 'Export mesh']) {
+      const row = page.getByRole('button', { name: label });
+      expect(row, label).toBeDisabled();
+      expect(row, label).toHaveAccessibleDescription(reason);
+    }
+    // A row the reason does not hold stays as it was.
+    expect(page.getByRole('button', { name: 'Export project' })).toBeEnabled();
+  });
+
+  it('drops the group title from its rows, keeping their whole names', async () => {
+    render(shell(chrome()));
+    const page = within(await openProjectSheet());
+    for (const [name, shown] of [
+      ['Export STEP', 'STEP'],
+      ['Export mesh', 'Mesh'],
+      ['Export project', 'Project'],
+      ['Import CAD', 'CAD'],
+      ['Import project', 'Project'],
+      // Not the group's word: as it was.
+      ['Save as', 'Save as']
+    ] as const) {
+      expect(page.getByRole('button', { name }), name).toHaveTextContent(
+        new RegExp(`^${shown}$`)
+      );
+    }
+  });
+
+  it('shows units without the note the chosen unit already says', async () => {
+    const { unmount } = render(shell(chrome()));
+    let page = within(await openProjectSheet());
+    expect(page.getByRole('radio', { name: /millimet/i })).toBeChecked();
+    expect(page.queryByText(/Lengths are shown and typed in/)).toBeNull();
+    unmount();
+    // Shown in one unit and stored in another: that still needs saying.
+    render(
+      shell(
+        chrome({
+          project: project({
+            displayUnits: { ...project().displayUnits!, shown: 'inch' }
+          })
+        })
+      )
+    );
+    page = within(await openProjectSheet());
+    expect(page.getByText(/Shown in in, stored in mm/)).toBeVisible();
   });
 
   it('reaches the project sheet from More, beside the File drill-in', async () => {

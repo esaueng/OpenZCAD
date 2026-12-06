@@ -20,6 +20,7 @@ export function isStoredSectionView(
     SECTION_PLANES.includes(value.plane) &&
     isFiniteNumber(value.offset) &&
     (value.flipped === undefined || typeof value.flipped === 'boolean') &&
+    (value.datumFaceNormal === undefined || isTuple(value.datumFaceNormal)) &&
     isSourceAndBasis(value.plane, value.source, value.basis, value.offset)
   );
 }

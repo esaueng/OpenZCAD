@@ -131,3 +131,27 @@ export {
   type VerifyContactsListHybridOptions,
   type VerifySealedContactsListHybridOptions
 } from './contacts-hybrid';
+export {
+  AGENT_CHANNEL_MAX_FRAME_BYTES,
+  AGENT_CHANNEL_MAX_PAYLOAD_BYTES,
+  AGENT_CHANNEL_SECRET_BYTES,
+  AGENT_CHANNEL_SLOT_ID_BYTES,
+  AGENT_CHANNEL_VERSION,
+  AgentChannelError,
+  acceptAgentChannelTab,
+  deriveAgentChannelFallbackPairing,
+  formatAgentChannelFragment,
+  generateAgentChannelPairing,
+  isAgentChannelError,
+  parseAgentChannelFragment,
+  startAgentChannelShim,
+  type AgentChannelMessage,
+  type AgentChannelPairing,
+  type AgentChannelRefusal,
+  type AgentChannelRole,
+  type AgentChannelSession,
+  type AgentChannelShimHandshake,
+  type AgentChannelShimStart,
+  type AgentChannelTabAccept,
+  type AgentChannelTabHandshake
+} from './agent-channel';

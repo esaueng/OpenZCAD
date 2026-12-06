@@ -124,8 +124,8 @@ function swipe(
     pointerType,
     clientX: at.clientX + dx
   });
-  // The click a released press makes.
-  if (clicks) fireEvent.click(target);
+  // The click a released press makes (a pointer's: `detail` 1).
+  if (clicks) fireEvent.click(target, { detail: 1 });
 }
 
 describe('the compact library', () => {
@@ -606,6 +606,29 @@ describe('the compact library', () => {
     expect(screen.getByText('No projects yet')).toBeVisible();
   });
 
+  it('keeps each empty shelf to its title, with Trash still saying when it deletes', async () => {
+    await renderCompact({ projects: [] });
+    expect(screen.getByText('No projects yet')).toBeVisible();
+    expect(screen.queryByText(/Start fresh/)).toBeNull();
+    // The way in stays.
+    expect(
+      screen.getByRole('button', { name: 'Create a project' })
+    ).toBeEnabled();
+    const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
+    fireEvent.click(shelves.getByRole('button', { name: 'Shared' }));
+    expect(screen.queryByText(/show up here/)).toBeNull();
+    fireEvent.click(shelves.getByRole('button', { name: 'Archive' }));
+    expect(screen.getByText('Nothing archived.')).toBeVisible();
+    expect(screen.queryByText(/out of the grid/)).toBeNull();
+    fireEvent.click(shelves.getByRole('button', { name: 'Trash' }));
+    expect(screen.getByText('Nothing in the trash.')).toBeVisible();
+    expect(
+      screen.getByText(
+        'Deleted projects are kept at least 30 days, then destroyed.'
+      )
+    ).toBeVisible();
+  });
+
   it('says what Shared holds when every project is archived', async () => {
     await renderCompact({ projects: [old] });
     const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
@@ -676,6 +699,7 @@ describe('the compact library', () => {
     // Where the click does come, it lands on the row slid back under the
     // finger: it opens nothing and archives nothing twice.
     fireEvent.click(row.querySelector('.start-tile-open')!, {
+      detail: 1,
       clientX: 323,
       clientY: 210
     });
@@ -825,8 +849,292 @@ describe('the compact library', () => {
       vi.advanceTimersByTime(600);
     });
     fireEvent.pointerUp(window, { pointerType: 'touch', pointerId: 9 });
-    fireEvent.click(open);
+    fireEvent.click(open, { detail: 1 });
     expect(shown.onOpen).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bracket' })
+    ).toHaveAttribute('aria-checked', 'true');
+  });
+});
+
+describe('the compact library by touch drag', () => {
+  // Each card 100px wide in one row at y 200–300, drawn from its place on
+  // screen (happy-dom lays nothing out); the dragged card lets the finger
+  // through to the card beneath, as `pointer-events: none` does.
+  const ROW_Y = 250;
+  const slot = (tile: Element) =>
+    [
+      ...tile.parentElement!.querySelectorAll(':scope > [data-tile-id]')
+    ].indexOf(tile);
+  let restore: () => void = () => undefined;
+
+  function layOut() {
+    const rect = Element.prototype.getBoundingClientRect;
+    const hit = document.elementFromPoint;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this instanceof HTMLElement && this.dataset.tileId) {
+        return DOMRect.fromRect({
+          x: slot(this) * 100,
+          y: 200,
+          width: 100,
+          height: 100
+        });
+      }
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+    };
+    document.elementFromPoint = (x: number, y: number) => {
+      if (y < 200 || y >= 300) return null;
+      const under = [
+        ...document.querySelectorAll<HTMLElement>(
+          '.start-tile-project[data-tile-id]'
+        )
+      ].find(
+        (tile) =>
+          !tile.classList.contains('is-dragging') &&
+          Math.floor(x / 100) === slot(tile)
+      );
+      return under?.querySelector('.start-tile-open') ?? null;
+    };
+    restore = () => {
+      Element.prototype.getBoundingClientRect = rect;
+      document.elementFromPoint = hit;
+    };
+  }
+
+  afterEach(() => {
+    restore();
+    // A folder made here is kept on this device.
+    localStorage.clear();
+  });
+
+  const finger = (clientX: number) => ({
+    pointerType: 'touch',
+    isPrimary: true,
+    pointerId: 21,
+    button: 0,
+    clientX,
+    clientY: ROW_Y
+  });
+
+  /** Holds a finger on Bracket (the first card) until it lifts. */
+  function holdBracket() {
+    fireEvent.pointerDown(
+      tileOf('Bracket').querySelector('.start-tile-open')!,
+      finger(50)
+    );
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+  }
+
+  function moveTo(clientX: number) {
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', finger(clientX)));
+    });
+  }
+
+  function release(clientX: number) {
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', finger(clientX)));
+    });
+  }
+
+  it('lifts a held card and picks it; dragged off its spot, the pick gives way and the order saves', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    holdBracket();
+    // The hold does both: the card rises, and the selection bar shows.
+    expect(tileOf('Bracket')).toHaveClass('is-dragging');
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bracket' })
+    ).toHaveAttribute('aria-checked', 'true');
+    expect(
+      await screen.findByRole('toolbar', { name: '1 project selected' })
+    ).toBeVisible();
+
+    // Over Gear's far side: the cards trade places, and the pick is taken
+    // back, as moving a held icon puts its menu away.
+    moveTo(190);
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bracket' })
+    ).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByRole('toolbar', { name: /selected/ })).toBeNull();
+    release(190);
+    expect(shown.onReorder).toHaveBeenCalledWith([
+      gear.projectId,
+      bracket.projectId
+    ]);
+    // The drop is not a tap: nothing opens.
+    fireEvent.click(tileOf('Bracket').querySelector('.start-tile-open')!, {
+      detail: 1
+    });
+    expect(shown.onOpen).not.toHaveBeenCalled();
+  });
+
+  it('makes a folder of a card held to rest on another', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    holdBracket();
+    // Onto Gear's middle, then a rest there arms the merge.
+    moveTo(150);
+    expect(tileOf('Gear')).toHaveClass('is-drop-pending');
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(tileOf('Gear')).toHaveClass('is-drop-target');
+    release(150);
+    expect(
+      await screen.findByRole('textbox', { name: 'Folder name' })
+    ).toBeVisible();
+    expect(shown.onReorder).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole('checkbox', { name: 'Select Bracket' })
+    ).toBeNull();
+  });
+
+  for (const [label, status] of [
+    ['Archive', 'archived'],
+    ['Trash', 'deleted']
+  ] as const) {
+    it(`sends a card dropped on the ${label} segment to that shelf`, async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { props: shown } = await renderCompact();
+      layOut();
+      // The shelves stand above the cards, pinned at the screen's top.
+      const segment = screen.getByRole('button', { name: label });
+      const rowHit = document.elementFromPoint;
+      document.elementFromPoint = (x: number, y: number) =>
+        y < 100 ? segment : rowHit(x, y);
+      holdBracket();
+      const up = { ...finger(150), clientY: 50 };
+      act(() => {
+        window.dispatchEvent(new PointerEvent('pointermove', finger(150)));
+        window.dispatchEvent(new PointerEvent('pointermove', up));
+      });
+      expect(segment).toHaveClass('is-drop-target');
+      act(() => {
+        window.dispatchEvent(new PointerEvent('pointerup', up));
+      });
+      expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, status);
+      expect(shown.onReorder).not.toHaveBeenCalled();
+    });
+  }
+
+  it('trashes only the unpicked card dropped fast on Trash, not the picked one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    // Gear is picked by a hold let go where it was.
+    const gearFinger = { ...finger(150), pointerId: 22 };
+    fireEvent.pointerDown(
+      tileOf('Gear').querySelector('.start-tile-open')!,
+      gearFinger
+    );
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', gearFinger));
+      vi.advanceTimersByTime(700);
+    });
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Gear' })
+    ).toHaveAttribute('aria-checked', 'true');
+    const trash = screen.getByRole('button', { name: 'Trash' });
+    const rowHit = document.elementFromPoint;
+    document.elementFromPoint = (x: number, y: number) =>
+      y < 100 ? trash : rowHit(x, y);
+    // Bracket, not picked when pressed, is held (the hold picks it too)
+    // and flicked onto Trash: the move and the lift come before React
+    // draws the move's taking back of that pick.
+    holdBracket();
+    const up = { ...finger(150), clientY: 50 };
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', up));
+      window.dispatchEvent(new PointerEvent('pointerup', up));
+    });
+    expect(shown.onMoveToShelf).toHaveBeenCalledTimes(1);
+    expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, 'deleted');
+  });
+
+  it("keeps a mouse drag's project when a finger taps another card meanwhile", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    const trash = screen.getByRole('button', { name: 'Trash' });
+    const rowHit = document.elementFromPoint;
+    document.elementFromPoint = (x: number, y: number) =>
+      y < 100 ? trash : rowHit(x, y);
+    // A mouse drags Bracket off its spot...
+    const mouse = { ...finger(50), pointerType: 'mouse', pointerId: 31 };
+    fireEvent.pointerDown(
+      tileOf('Bracket').querySelector('.start-tile-open')!,
+      mouse
+    );
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { ...mouse, clientX: 60 })
+      );
+    });
+    expect(tileOf('Bracket')).toHaveClass('is-dragging');
+    // ...a finger on the touchscreen taps Gear, which the drag under way
+    // does not take...
+    const tap = { ...finger(150), pointerId: 32 };
+    fireEvent.pointerDown(
+      tileOf('Gear').querySelector('.start-tile-open')!,
+      tap
+    );
+    fireEvent.pointerUp(window, tap);
+    // ...and the mouse lets go over Trash: Bracket goes, and only Bracket.
+    const over = { ...mouse, clientX: 150, clientY: 50 };
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', over));
+      window.dispatchEvent(new PointerEvent('pointerup', over));
+    });
+    expect(shown.onMoveToShelf).toHaveBeenCalledTimes(1);
+    expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, 'deleted');
+    // The mouse's drop click is swallowed for one task; let that pass.
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+  });
+
+  it('lets a key press a shelf segment after a hold that sent no click', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderCompact();
+    layOut();
+    holdBracket();
+    // Let go where it was, and the browser sends no click for it.
+    release(50);
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    const archive = within(
+      screen.getByRole('group', { name: 'Shelves' })
+    ).getByRole('button', { name: 'Archive' });
+    // Enter on Archive clicks it, with no pointer (`detail` 0).
+    fireEvent.click(archive, { detail: 0 });
+    expect(archive).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('only picks under a search, where the shelf cannot be reordered', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Search projects' }),
+      {
+        target: { value: 'r' }
+      }
+    );
+    layOut();
+    holdBracket();
+    expect(tileOf('Bracket')).not.toHaveClass('is-dragging');
+    expect(document.documentElement).not.toHaveClass('is-tile-lifted');
+    moveTo(190);
+    release(190);
+    expect(shown.onReorder).not.toHaveBeenCalled();
     expect(
       screen.getByRole('checkbox', { name: 'Select Bracket' })
     ).toHaveAttribute('aria-checked', 'true');

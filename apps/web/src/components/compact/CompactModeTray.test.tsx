@@ -180,6 +180,36 @@ async function trayButton(tray: string, name: string) {
 }
 
 describe('the compact tray', () => {
+  it('shows a short word under each icon, its full name for assistive tech', async () => {
+    const { unmount } = render(
+      shell('view', <CompactModeTray mode="view" {...viewProps()} />)
+    );
+    const words = (tray: string) =>
+      screen.findByRole('toolbar', { name: tray }).then((toolbar) =>
+        within(toolbar)
+          .getAllByRole('button')
+          .map((button) => [
+            button.getAttribute('aria-label'),
+            button.querySelector('.compact-tray-caption[aria-hidden="true"]')
+              ?.textContent
+          ])
+      );
+    expect(await words('View tools')).toEqual([
+      ['Measure', 'Measure'],
+      ['Section view', 'Section'],
+      ['Display mode', 'Display'],
+      ['Standard views', 'Views'],
+      ['Parts', 'Parts']
+    ]);
+    unmount();
+    render(shell('tweak', <CompactModeTray mode="tweak" {...tweakProps()} />));
+    expect(await words('Tweak tools')).toEqual([
+      ['Parameters', 'Parameters'],
+      ['Configuration', 'Config'],
+      ['Export', 'Export']
+    ]);
+  });
+
   it('rests at peek and opens each page over it, Back returning', async () => {
     render(shell('view', <CompactModeTray mode="view" {...viewProps()} />));
     const views = await trayButton('View tools', 'Standard views');
@@ -386,6 +416,137 @@ describe('the compact tray', () => {
         .getByRole('button', { name: 'Pick a face or plane to cut on' })
         .getAttribute('aria-pressed')
     ).toBe('false');
+  });
+
+  it('says the armed prompt once, also on the Section page opened while armed', async () => {
+    render(
+      shell(
+        'view',
+        <CompactModeTray
+          mode="view"
+          {...viewProps({
+            section: {
+              ...viewProps().section,
+              current: { plane: 'XZ', offset: 50 },
+              picking: true,
+              onPick: vi.fn()
+            }
+          })}
+        />
+      )
+    );
+    const prompts = () =>
+      screen
+        .queryAllByRole('status')
+        .filter((line) => /a face or a plane/i.test(line.textContent ?? ''));
+    expect(
+      await screen.findByText('Tap a face or a plane to cut on')
+    ).toBeVisible();
+    expect(prompts()).toHaveLength(1);
+    // The page again, mid-pick: Pick shows armed, the prompt stays the
+    // stage's alone.
+    fireEvent.click(await trayButton('View tools', 'Section view'));
+    const pick = await screen.findByRole('button', {
+      name: 'Pick a face or plane to cut on'
+    });
+    expect(pick.getAttribute('aria-pressed')).toBe('true');
+    expect(prompts()).toHaveLength(1);
+    expect(screen.queryByText(/Esc cancels/)).toBeNull();
+  });
+
+  it('shows a lost source’s note and Re-pick, the slider out to the kept cut', async () => {
+    const note = 'Face 2 · Plate is gone · the cut stays where it was.';
+    function Lost() {
+      const [picking, setPicking] = useState(false);
+      return shell(
+        'view',
+        <CompactModeTray
+          mode="view"
+          {...viewProps({
+            section: {
+              ...viewProps().section,
+              // The face was 30 up; the body left is 20 tall.
+              current: {
+                plane: 'XY',
+                offset: -0.1,
+                source: {
+                  kind: 'reference',
+                  ref: {
+                    type: 'frame',
+                    frame: {
+                      origin: { x: 0, y: 0, z: 30 },
+                      xAxis: { x: 1, y: 0, z: 0 },
+                      yAxis: { x: 0, y: 1, z: 0 },
+                      zAxis: { x: 0, y: 0, z: 1 }
+                    }
+                  },
+                  label: 'Face 2 · Plate'
+                },
+                basis: { origin: [0, 0, 30], normal: [0, 0, 1] }
+              },
+              rangeFor: () => ({ min: -30, max: -10 }),
+              sourceLost: note,
+              picking,
+              onPick: () => setPicking((armed) => !armed)
+            }
+          })}
+        />
+      );
+    }
+    render(<Lost />);
+    fireEvent.click(await trayButton('View tools', 'Section view'));
+    expect(await screen.findByText(note)).toBeVisible();
+    expect(screen.getByText('Face 2 · Plate')).toBeVisible();
+    // The thumb stands at the kept cut, not pinned at the model's end.
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    expect(slider.getAttribute('max')).toBe('-0.1');
+    // Back down toward the model is a step; forward is past the cut.
+    expect(
+      screen.getByRole('button', { name: 'Move the cut forward' })
+    ).toHaveProperty('disabled', true);
+    expect(
+      screen.getByRole('button', { name: 'Move the cut back' })
+    ).toHaveProperty('disabled', false);
+    // Re-pick arms Pick: the page lowers to the stage's prompt.
+    fireEvent.click(screen.getByRole('button', { name: 'Re-pick' }));
+    expect(
+      await screen.findByText('Tap a face or a plane to cut on')
+    ).toBeVisible();
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'Section' })).toBeNull()
+    );
+  });
+
+  it('moves a kept cut back by the model’s step, not the run-out span’s', async () => {
+    // An eighth of a millimetre of model 100 under its lost face: the run-out
+    // span's 1 mm grid rounded the 0.01 tap back to where the cut was.
+    const onOffset = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      shell(
+        'view',
+        <CompactModeTray
+          mode="view"
+          {...viewProps({
+            section: {
+              ...viewProps().section,
+              current: { plane: 'XY', offset: 0 },
+              rangeFor: () => ({ min: -100.125, max: -100 }),
+              sourceLost:
+                'Face 2 · Plate is gone · the cut stays where it was.',
+              onOffset,
+              onCommit
+            }
+          })}
+        />
+      )
+    );
+    fireEvent.click(await trayButton('View tools', 'Section view'));
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Move the cut back' })
+    );
+    expect(onOffset).toHaveBeenCalledExactlyOnceWith(-0.01);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(-0.01);
   });
 
   it('keeps an analysis left on in reach, with Off, away from Display', async () => {

@@ -59,6 +59,7 @@ import {
   saveProjectMeasurements
 } from './localProjectStore';
 import * as localProjectStore from './localProjectStore';
+import { readSourceBodies } from './projectBackupWorkerClient';
 
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
@@ -255,6 +256,80 @@ it('fits a gzip STEP source into a smaller bulk-export budget and still enforces
   await expect(
     parseProjectBackup(JSON.stringify({ ...backup, version: 1 }))
   ).rejects.toThrow('Invalid source blob.');
+});
+
+it('stores the sources a restore already decoded without decoding them on the page again', async () => {
+  const bytes = new TextEncoder().encode(
+    `ISO-10303-21;\n/* ${'decoded once '.repeat(512)} */\nEND-ISO-10303-21;`
+  );
+  const ref = await putSourceBlob(bytes);
+  const document = importStepBody(
+    createProjectDocument('Decoded once', toUserId('owner')),
+    {
+      name: 'STEP source',
+      sourceName: 'part.step',
+      artifactId: 'decoded_source',
+      stepSourceRef: ref
+    }
+  ).document;
+  const text = await createProjectBackup(document, false, undefined, {
+    localOnly: true
+  });
+  // Validation hands over each source's verified bytes.
+  const decodedSources = new Map<string, Uint8Array<ArrayBuffer>>();
+  const backup = await parseProjectBackup(text, { decodedSources });
+  expect([...decodedSources.keys()]).toEqual([ref.checksumSha256]);
+  expect(decodedSources.get(ref.checksumSha256)).toEqual(bytes);
+
+  // Base64 that cannot even be decoded: only the handed-over bytes can be
+  // what gets stored.
+  const copy = importProjectCopy(backup, toUserId('new-owner'));
+  copy.sources = copy.sources!.map((source) => ({ ...source, base64: '!' }));
+  // As the worker client hands them over: recorded as verified.
+  const handedOver = readSourceBodies([
+    {
+      sha256: ref.checksumSha256,
+      body: new Blob([decodedSources.get(ref.checksumSha256)!])
+    }
+  ]);
+  globalThis.indexedDB = new IDBFactory();
+  await saveImportedProject(copy, handedOver);
+  expect(await loadSourceBlob(ref.checksumSha256)).toEqual(bytes);
+
+  // Bytes of the right length the worker never verified, or verified under
+  // another checksum, are not taken either: they would overwrite the shared
+  // source record with the wrong content.
+  const forged = new Uint8Array(bytes.length).fill(7);
+  const otherChecksum = readSourceBodies([
+    { sha256: 'f'.repeat(64), body: new Blob([forged]) }
+  ]).get('f'.repeat(64))!;
+  for (const body of [new Blob([forged]), otherChecksum]) {
+    globalThis.indexedDB = new IDBFactory();
+    await expect(
+      saveImportedProject(copy, new Map([[ref.checksumSha256, body]]))
+    ).rejects.toThrow('invalid base64');
+    globalThis.indexedDB = new IDBFactory();
+    await saveImportedProject(
+      importProjectCopy(backup, toUserId('new-owner')),
+      new Map([[ref.checksumSha256, body]])
+    );
+    expect(await loadSourceBlob(ref.checksumSha256)).toEqual(bytes);
+  }
+
+  // Bytes of another length are not taken: the page decodes the backup's own.
+  globalThis.indexedDB = new IDBFactory();
+  await expect(
+    saveImportedProject(
+      copy,
+      new Map([[ref.checksumSha256, new Blob([bytes.subarray(1)])]])
+    )
+  ).rejects.toThrow('invalid base64');
+  globalThis.indexedDB = new IDBFactory();
+  await saveImportedProject(
+    importProjectCopy(backup, toUserId('new-owner')),
+    new Map([[ref.checksumSha256, new Blob([bytes.subarray(1)])]])
+  );
+  expect(await loadSourceBlob(ref.checksumSha256)).toEqual(bytes);
 });
 
 it.each([undefined, 12000])(

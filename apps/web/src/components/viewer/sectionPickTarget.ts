@@ -44,3 +44,17 @@ export function sectionPickTarget(hits: {
   if (sketchDistance < Infinity) return 'sketch';
   return 'face';
 }
+
+/**
+ * An extrude's drag handles while a section pick may be armed: none then,
+ * since the pick reads the next click on the model, and a drag on a selected
+ * profile's arrow (or its command's other handles) changed the extrude's
+ * preview under it. App stands the face, edge and radius handles down the
+ * same way.
+ */
+export function extrudeHandlesWhilePicking<Region, Command>(
+  handles: { region: Region | null; command: Command | undefined },
+  sectionPlanePick: boolean
+): { region: Region | null; command: Command | undefined } {
+  return sectionPlanePick ? { region: null, command: undefined } : handles;
+}

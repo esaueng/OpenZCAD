@@ -9,7 +9,9 @@ import {
 import type {
   BodyId,
   ExtrudeEndCondition,
+  ExtrudeStartPlane,
   ExtrudeToFaceTarget,
+  FeatureId,
   ExtrudeToSurfaceTarget,
   ParamValue,
   SketchId,
@@ -57,6 +59,11 @@ export interface ExtrudeFormValue {
    * through all and when it starts on the sketch plane (a typed 0).
    */
   startOffset?: ParamValue;
+  /**
+   * F01 (v172): the datum plane or planar face the extrusion starts at, in
+   * place of a start offset; absent through all and on the sketch plane.
+   */
+  startPlane?: ExtrudeStartPlane;
   /** F01 (v29): absent for straight walls (a typed 0 is sent as absent). */
   draftAngleDeg?: ParamValue;
   /**
@@ -102,6 +109,33 @@ export interface ExtrudeToFacePicking {
   setterRef: MutableRefObject<((target: ExtrudeFaceTarget) => void) | null>;
 }
 
+/** How a start plane reads, and where it puts the start (null: tilted). */
+export interface ExtrudeStartPlaneInfo {
+  label: string;
+  /** The start offset it stands for, or null when it is not parallel. */
+  offset: number | null;
+  /** Why it cannot be read here (an unresolved datum or face). */
+  problem?: string;
+}
+
+/**
+ * F01 (v172): the host's side of the start plane: the datum planes on
+ * offer, a viewport pick for a planar face, and how a plane reads.
+ */
+export interface ExtrudeStartPicking {
+  /** True while the viewport is waiting for this editor's start face. */
+  armed: boolean;
+  /** Arms (or, when armed, cancels) the viewport start-face pick. */
+  onPick(): void;
+  /** Withdraws this editor's armed start pick, if any. */
+  cancel(): void;
+  /** The datum planes the extrusion may start at, in history order. */
+  datums: readonly { datumFeatureId: FeatureId; name: string }[];
+  describe(plane: ExtrudeStartPlane): ExtrudeStartPlaneInfo;
+  /** Receives the planar face the viewport pick produced. */
+  setterRef: MutableRefObject<((target: ExtrudeToFaceTarget) => void) | null>;
+}
+
 /**
  * The face a to-face extrude reaches, as the editor holds it: a planar face
  * (stored as `toFace`) or, from v131, a curved one (stored as `toSurface`).
@@ -122,6 +156,8 @@ export interface ExtrudeDraft {
   faceOffset: string;
   /** F01 (v121): the start offset, as typed; read except through all. */
   startOffset: string;
+  /** F01 (v172): the plane it starts at instead; read except through all. */
+  startPlane?: ExtrudeStartPlane;
   draftAngle: string;
   /** F01 (v126): the back side's draft, as typed. */
   backDraftAngle: string;
@@ -141,6 +177,7 @@ export interface ExtrudeDraftInitial {
   toFace?: ExtrudeFaceTarget;
   toFaceOffset?: ParamValue;
   startOffset?: ParamValue;
+  startPlane?: ExtrudeStartPlane;
   draftAngleDeg?: ParamValue;
   backDraftAngleDeg?: ParamValue;
 }
@@ -153,6 +190,8 @@ export interface ExtrudeDraftContext {
   bodies: readonly { bodyId: BodyId; name: string }[];
   /** Absent: To face is not offered (no host to pick the face with). */
   toFacePicking?: ExtrudeToFacePicking;
+  /** Absent: no start plane is offered. */
+  startPicking?: ExtrudeStartPicking;
 }
 
 /** The steepest draft an extrude takes; the schema's own bound. */
@@ -176,6 +215,7 @@ export function initialExtrudeDraft(
     ...(initial.toFace ? { toFace: initial.toFace } : {}),
     faceOffset: paramValueText(initial.toFaceOffset ?? 0),
     startOffset: paramValueText(initial.startOffset ?? 0),
+    ...(initial.startPlane ? { startPlane: initial.startPlane } : {}),
     draftAngle: paramValueText(initial.draftAngleDeg ?? 0),
     backDraftAngle: paramValueText(initial.backDraftAngleDeg ?? 0)
   };
@@ -187,6 +227,21 @@ function lengthOf(ctx: ExtrudeDraftContext) {
 
 function angleOf(ctx: ExtrudeDraftContext) {
   return { documentUnits: ctx.units, dimension: 'angle' } as const;
+}
+
+/**
+ * F01 (v121, v172): where the draft starts along the sketch normal: its
+ * start plane's offset when it has one (null while that cannot be read
+ * here), else its typed start offset.
+ */
+export function extrudeDraftStart(
+  draft: ExtrudeDraft,
+  ctx: ExtrudeDraftContext
+): number | null {
+  if (draft.startPlane) {
+    return ctx.startPicking?.describe(draft.startPlane).offset ?? null;
+  }
+  return extrudeDraftNumber(draft.startOffset, 'length', ctx);
 }
 
 /** A field's text as a number, or null when it does not evaluate. */
@@ -264,7 +319,7 @@ export function extrudeToFaceProblem(
   // Where a slanted face is reached is the build's to judge.
   if (info.slanted && info.distance !== null) return null;
   if (info.distance === 0) {
-    const start = extrudeDraftNumber(draft.startOffset, 'length', ctx);
+    const start = extrudeDraftStart(draft, ctx);
     return start === 0
       ? 'This face lies on the sketch plane; give a start offset or pick another face.'
       : null;
@@ -290,7 +345,7 @@ function extrudeToFaceExtentRefusal(
 ): { start: boolean; message: string } | null {
   if (!extrudeIsToFace(draft, ctx) || !draft.toFace) return null;
   const offset = extrudeDraftNumber(draft.faceOffset, 'length', ctx);
-  const start = extrudeDraftNumber(draft.startOffset, 'length', ctx);
+  const start = extrudeDraftStart(draft, ctx);
   if (offset === null || start === null) return null;
   const info = ctx.toFacePicking!.describe(draft.toFace);
   const reach = info.distance;
@@ -479,9 +534,11 @@ export function extrudeFormValue(
     ...(toFace && toFaceOffset !== 0 && toFaceOffset !== '0'
       ? { toFaceOffset }
       : {}),
-    ...(!throughAll && startOffset !== 0 && startOffset !== '0'
-      ? { startOffset }
-      : {}),
+    ...(!throughAll && draft.startPlane
+      ? { startPlane: draft.startPlane }
+      : !throughAll && startOffset !== 0 && startOffset !== '0'
+        ? { startOffset }
+        : {}),
     ...(!throughAll && draftAngleDeg !== 0 && draftAngleDeg !== '0'
       ? { draftAngleDeg }
       : {}),
@@ -524,7 +581,7 @@ export function extrudeDraftRefusal(
     // unresolved; a start offset typed now reaches it without a re-pick.
     const reachable =
       ctx.toFacePicking!.describe(draft.toFace).distance === 0 &&
-      (extrudeDraftNumber(draft.startOffset, 'length', ctx) ?? 0) !== 0;
+      (extrudeDraftStart(draft, ctx) ?? 0) !== 0;
     if (extrudeToFaceUnresolved(draft, ctx) && !reachable) {
       return 'The target face no longer exists here; pick a face again.';
     }
@@ -540,6 +597,13 @@ export function extrudeDraftRefusal(
     }
     const offsetProblem = extrudeToFaceOffsetProblem(draft, ctx);
     if (offsetProblem) return offsetProblem;
+  }
+  if (!throughAll && draft.startPlane) {
+    const info = ctx.startPicking?.describe(draft.startPlane);
+    if (info?.problem) return info.problem;
+    if (info && info.offset === null) {
+      return 'The start plane is not parallel to the sketch; pick a plane parallel to it.';
+    }
   }
   if (!throughAll) {
     const start = previewExpression(

@@ -50,6 +50,7 @@ import type {
   ExactExportTarget,
   PersistedHistorySession,
   RebuildProgress,
+  SectionBoundaryReport,
   SectionOutlineReport,
   SheetMetalFlatPattern,
   SketchPlanarOperation,
@@ -97,8 +98,9 @@ import { solvedConfigurationRow } from '../lib/sketch/parameterResolve';
 import { exportFailureReader, rowExportScope } from '../lib/rowExportScope';
 import {
   kernelSessionIdentity,
-  rejectKernelSession,
   loadKernelSession,
+  MAX_KERNEL_SESSION_BYTES,
+  noteKernelSessionRestoreFailure,
   saveKernelSession,
   touchKernelSession
 } from '../lib/kernelSessionStore';
@@ -244,6 +246,12 @@ export type GeometryWorkerRequest =
        * neither, and a broadcast without it drops any scheduled capture.
        */
       persistSession?: boolean;
+      /**
+       * The session offered to this broadcast may be shown body by body
+       * (`progressiveRestore` on the adapter): its viewer opens on a
+       * remembered camera. Unset shows only the complete model.
+       */
+      progressiveRestore?: boolean;
     }
   | {
       type: 'export';
@@ -335,6 +343,23 @@ export type GeometryWorkerRequest =
        * and would section a body the viewport is not showing.
        */
       bodyIds?: BodyId[];
+      /**
+       * Answer with the outline before its boundary is checked: regions
+       * with curved faces come back `approximate` and `boundaryPending`,
+       * and a `section-boundary` request with the report's token settles
+       * them.
+       */
+      deferBoundaryCheck?: boolean;
+    }
+  | {
+      /**
+       * Settles the boundary check a `deferBoundaryCheck` section left
+       * pending, on the same document.
+       */
+      type: 'section-boundary';
+      requestId: string;
+      document: ProjectDocument;
+      token: string;
     }
   | {
       type: 'mesh-quality';
@@ -749,7 +774,14 @@ export type GeometrySectionResult =
       requestId: string;
       report: SectionOutlineReport;
     }
-  | { type: 'section'; ok: false; requestId: string; error: string };
+  | { type: 'section'; ok: false; requestId: string; error: string }
+  | {
+      type: 'section-boundary';
+      ok: true;
+      requestId: string;
+      report: SectionBoundaryReport;
+    }
+  | { type: 'section-boundary'; ok: false; requestId: string; error: string };
 
 export type GeometryAssemblyInterferenceResult =
   | {
@@ -913,6 +945,12 @@ export type GeometryWorkerResult =
       projectId: ProjectId;
       version: number;
       transient?: boolean;
+      /**
+       * Display geometry of a stored session restored body by body
+       * (`progressiveRestore`): shown only while the project still opens on
+       * a remembered camera (see `useGeometryWorker`).
+       */
+      restore?: true;
       analysisCompletion?: true;
       packet: ProjectionPacket;
     }
@@ -920,6 +958,8 @@ export type GeometryWorkerResult =
       type: 'geometry-ready';
       projectId: string;
       version: number;
+      /** See the `projection-delta` field. */
+      restore?: true;
       geometry: GeometryReadyState;
     }
   | {
@@ -1138,12 +1178,13 @@ const kernelSessions = new KernelSessionPersistence({
         }),
   load: loadKernelSession,
   save: saveKernelSession,
-  reject: rejectKernelSession,
+  noteRestoreFailure: noteKernelSessionRestoreFailure,
   touch: touchKernelSession,
   isSession: (value): value is PersistedHistorySession =>
     sessionModule?.isPersistedHistorySession(value) ?? false,
   estimateBytes: (session) =>
     sessionModule?.estimateStructuredBytes(session) ?? Number.POSITIVE_INFINITY,
+  maxBytes: MAX_KERNEL_SESSION_BYTES,
   workSerial: () => workRequestSerial,
   yieldControl: () => geometryYield(),
   now: () => performance.now(),
@@ -1784,6 +1825,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       request.type === 'mesh-quality' ||
       request.type === 'drawing-tessellation' ||
       request.type === 'section' ||
+      request.type === 'section-boundary' ||
       request.type === 'solve-sketch' ||
       request.type === 'sketch-entity-freedom' ||
       request.type === 'assembly-interference' ||
@@ -1960,13 +2002,44 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         return;
       }
       if (request.type === 'section') {
+        // A newer release withdraws this one (`cancel`): it stops between
+        // solids rather than holding the worker for the whole model.
         const report = await exact.sectionOutline(
           document,
           request.plane,
-          request.bodyIds
+          request.bodyIds,
+          {
+            cancellation: {
+              isCancelled: () => cancelledRequests.has(request.requestId)
+            },
+            yieldControl: geometryYield(),
+            ...(request.deferBoundaryCheck ? { deferBoundaryCheck: true } : {})
+          }
         );
         post({
           type: 'section',
+          ok: true,
+          requestId: request.requestId,
+          report
+        });
+        post(stateFor('ready', request, { stale: false }));
+        return;
+      }
+      if (request.type === 'section-boundary') {
+        // Yields between probes, so a newer cut or an edit withdraws it
+        // (`cancel`) without waiting for every curved edge to be checked.
+        const report = await exact.checkSectionBoundary(
+          document,
+          request.token,
+          {
+            cancellation: {
+              isCancelled: () => cancelledRequests.has(request.requestId)
+            },
+            yieldControl: geometryYield()
+          }
+        );
+        post({
+          type: 'section-boundary',
           ok: true,
           requestId: request.requestId,
           report
@@ -2317,6 +2390,12 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
               !request.proposeCarry
                 ? await kernelSessions.offer(exact, document, contentKey!)
                 : undefined;
+            // Shown body by body only when the app asked; its packets are
+            // tagged so the app can still hold them (`restore`).
+            const progressiveRestore =
+              persistedSession !== undefined &&
+              request.type === 'sync' &&
+              request.progressiveRestore === true;
             lastSessionRestore = undefined;
             post(stateFor('rebuilding', request, { stale: true }));
             // A superseded rebuild stops at the next feature boundary (a
@@ -2390,6 +2469,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                             type: 'projection-delta',
                             projectId: document.projectId,
                             version: document.version,
+                            ...(progressiveRestore ? { restore: true } : {}),
                             packet
                           },
                           projectionTransferables(packet)
@@ -2405,6 +2485,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                   ? { proposeCarry: true }
                   : {}),
                 ...(persistedSession ? { persistedSession } : {}),
+                ...(progressiveRestore ? { progressiveRestore: true } : {}),
                 ...(defersAnalysis(request) ? { deferAnalysis: true } : {})
               }
             );
@@ -2630,6 +2711,13 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     } else if (request.type === 'section') {
       post({
         type: 'section',
+        ok: false,
+        requestId: request.requestId,
+        error: message
+      });
+    } else if (request.type === 'section-boundary') {
+      post({
+        type: 'section-boundary',
         ok: false,
         requestId: request.requestId,
         error: message
@@ -3094,11 +3182,21 @@ interface PendingAnalysisCompletion {
   heldUntilMs: number;
   /** Non-cancellation failures since the current round of attempts began. */
   failures: number;
+  /** Rounds parked so far; a demand reopens at most `MAX_ANALYSIS_ROUNDS`. */
+  parkedRounds: number;
 }
 let pendingAnalysisCompletion: PendingAnalysisCompletion | null = null;
 /** Analysis per idle run before its progress is published. */
 const ANALYSIS_COMPLETION_BUDGET_MS = 1_500;
 const MAX_IDLE_ANALYSIS_FAILURES = 2;
+/**
+ * Rounds of attempts one content's analysis gets in all. An Inspector
+ * demands again after every presentation edit (each is a new version of
+ * the same content), and a demand reopens a parked round: without a cap a
+ * persistently failing analysis reran twice per drawing or rename edit.
+ * New content starts again.
+ */
+const MAX_ANALYSIS_ROUNDS = 3;
 /** Counts demands, so a run without the newest demand stops for it. */
 let analysisDemandSerial = 0;
 
@@ -3125,7 +3223,8 @@ function notePendingAnalysis(
           )
         : [],
     heldUntilMs: 0,
-    failures: 0
+    failures: 0,
+    parkedRounds: 0
   };
 }
 
@@ -3191,7 +3290,10 @@ function noteAnalysisDemand(
     pending.liveVersion !== demand.version
   )
     return;
-  const retry = pending.failures >= MAX_IDLE_ANALYSIS_FAILURES;
+  const parked = pending.failures >= MAX_IDLE_ANALYSIS_FAILURES;
+  // Its last round is spent: this content's analysis is not run again.
+  if (parked && pending.parkedRounds >= MAX_ANALYSIS_ROUNDS) return;
+  const retry = parked;
   const prioritized = retry
     ? demand.bodyIds
     : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
@@ -3318,7 +3420,9 @@ async function completePendingAnalysis(
     // A failure here is outside edit validation. Allow one automatic retry,
     // then park this broadcast's analysis until another explicit demand.
     pending.failures += 1;
-    return pending.failures < MAX_IDLE_ANALYSIS_FAILURES;
+    if (pending.failures < MAX_IDLE_ANALYSIS_FAILURES) return true;
+    pending.parkedRounds += 1;
+    return false;
   }
 }
 
@@ -3451,6 +3555,9 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
   // may write, and nothing of this one is captured.
   if (isBroadcast) {
     if (request.persistSession !== true) kernelSessions.forget();
+    // Another project's capture or warm-up still waiting for idle is
+    // dropped: it would otherwise run, and write, after the switch.
+    else kernelSessions.retain(request.document.projectId);
     // Its own result is what a later `session-policy` would capture.
     liveCapturable = null;
     liveSessionPolicy = {

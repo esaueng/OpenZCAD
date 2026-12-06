@@ -8,6 +8,7 @@ import {
   drawnOffsetReporter,
   type DrawnBounds
 } from '../lib/drawnOffsetReport';
+import { sketchReentryId } from '../lib/sketchStart';
 import type * as AnalysisOverlayTypes from '@openzcad/viewport/analysis-overlay';
 import type { ParameterVisualPreview } from '../lib/parameterVisualPreview';
 import {
@@ -63,6 +64,7 @@ import { mark, measure, timed } from '../lib/perf';
 import { trackGpuLost } from '../lib/diagnosticSignal';
 import { InteractionShaderWarmup } from './viewer/interactionShaderWarmup';
 import { usePreparedBodies } from './viewer/usePreparedBodies';
+import { meshBoundsStandIn } from './viewer/meshBoundsStandIn';
 import { SelectionRecede } from './viewer/selectionRecede';
 import { faceAheadOfLeadEdge, facesAheadOfEdges } from './viewer/faceSetPick';
 import { releasePreparedBodyGeometry } from '../../../../packages/viewport/src/render/preparedBody';
@@ -366,8 +368,15 @@ import {
   SELECTION_CALLOUT_CHIP_CLASS
 } from '../lib/selectionCalloutView';
 import {
+  autoCameraMove,
+  latestClearStageId,
+  pendingClearStage,
+  type ClearStageRequest
+} from '../lib/autoCamera';
+import {
   cornersClearOfStage,
   cornersWithinFrame,
+  liftAboveFoot,
   measureClearStage,
   measureClearStageRequestFrame,
   measureCreationFrame,
@@ -476,6 +485,14 @@ import {
   type UnreferencedSnap
 } from '../lib/sketch/session';
 import {
+  nearestSketchCurveSnap,
+  SKETCH_DRAG_RELATION_NAMES,
+  sketchDragGrab,
+  sketchDragRelation,
+  type SketchDragGrab,
+  type SketchDragRelation
+} from '../lib/sketch/dragRelations';
+import {
   canPlaceTextDraft,
   textDraftPlaceable,
   textObjectFromPoint
@@ -534,7 +551,12 @@ type SketchMoveEvent = Extract<
   { type: 'sketch-move-start' | 'sketch-move-commit' | 'sketch-move-cancel' }
 >;
 import type { PlaneBasis } from '@openzcad/geometry';
-import type { PlaneId, SketchObjectData, Vector3 } from '@openzcad/shared';
+import type {
+  PlaneId,
+  SketchConstraintData,
+  SketchObjectData,
+  Vector3
+} from '@openzcad/shared';
 import {
   buildPlanePickerRig,
   ghostPlaneTakesPick,
@@ -864,6 +886,19 @@ interface SketchMoveDrag {
    * one object is dragged.
    */
   group: SketchMoveMember[];
+  /**
+   * S07: the entity's own point the press took (an end, a centre or a line's
+   * midpoint), which relates to what it is dropped on; null for a press
+   * between points, a rotation or a multi-selection.
+   */
+  grabRef: SketchDragGrab | null;
+  /** S07: the relation a release here would add, previewed at the snap. */
+  relation: SketchDragRelation | null;
+  /**
+   * S07: whether the curve snap is offered: false once the sketch is over
+   * its snap limits and only the origin snaps (`SketchSnapLimitError`).
+   */
+  curveSnap: boolean;
   /** False until the press travels past the click threshold. */
   active: boolean;
 }
@@ -1325,6 +1360,12 @@ export interface NormalToFaceRequest {
   topologyId: string;
   /** Makes pressing Space again replay the camera action for the same face. */
   nonce: number;
+  /**
+   * When the user asked for it (`performance.now()` as they acted); the
+   * moment the viewer saw it when absent. An automatic camera move wanted at
+   * or before it yields to it, though its glide waits for the face.
+   */
+  requestedAt?: number;
 }
 
 /**
@@ -1453,6 +1494,12 @@ export interface ModelViewerProps {
   /** Increment to re-fit the camera to the current geometry. */
   fitSignal: number;
   /**
+   * When the user asked for the latest Fit (`performance.now()` as they
+   * acted); the moment the viewer saw it when absent. An automatic camera
+   * move wanted at or before it yields to it (`autoCameraMove`).
+   */
+  fitRequestedAt?: number;
+  /**
    * Increment to finish the spline being placed, open, through its points
    * so far: Enter's job, for a hand with no keyboard (U12 slice 6).
    */
@@ -1469,14 +1516,21 @@ export interface ModelViewerProps {
    */
   creationFrame?: AutoFrameRequest | null;
   /**
-   * Bumped when something has just opened over the stage (the section
+   * Added to when something has just opened over the stage (the section
    * controls, an assistant proposal's preview): the model, previews
    * included, is reframed into the clear stage if any of it now stands
    * outside it. The view keeps its direction; a model already clear stays.
+   * A request taken back before it ran (its sheet closed) is no longer
+   * listed, and one the user's own camera request followed is dropped.
    */
-  clearStageRequest?: number;
+  clearStageRequests?: readonly ClearStageRequest[];
   /** Set to move the camera to a view target; nonce forces re-runs. */
-  viewRequest: { view: ViewRequestTarget; nonce: number } | null;
+  viewRequest: {
+    view: ViewRequestTarget;
+    nonce: number;
+    /** When the user asked for it, as for `fitRequestedAt`. */
+    requestedAt?: number;
+  } | null;
   /** Set to centre and frame an exact planar face; nonce forces re-runs. */
   normalToFaceRequest: NormalToFaceRequest | null;
   units: string;
@@ -1738,8 +1792,16 @@ export interface ModelViewerProps {
   onOpenEdgeKeypad(currentSize: number): boolean;
   /** The edge tag tapped: switch the armed edges between fillet and chamfer. */
   onToggleEdgeOp?(): void;
-  /** Semantic lifecycle signal for direct-manipulation drags. */
-  onDirectManipulationChange(dragging: boolean, source?: 'move'): void;
+  /**
+   * Semantic lifecycle signal for direct-manipulation drags: every handle
+   * drag that holds the pointer reports its start and end here. `source`:
+   * the Move gizmo, a primitive face's resize (which no operation owns), or
+   * `teardown`, the scene going away under a drag still held.
+   */
+  onDirectManipulationChange(
+    dragging: boolean,
+    source?: 'move' | 'face' | 'teardown'
+  ): void;
   /** Region-detected sketch rendering (curves + orange hover fills). */
   sketchViews: SketchViewData[];
   /** Stable ids of persistently selected bounded cells. */
@@ -2004,7 +2066,12 @@ export interface ModelViewerProps {
   onSketchMoveCommit?(
     objectId: string,
     data: SketchObjectData,
-    verb: 'Move' | 'Rotate'
+    verb: 'Move' | 'Rotate',
+    /**
+     * S07: the relation the drag was released onto (coincident, midpoint or
+     * point on curve), to add in the same edit; absent for a free drop.
+     */
+    relation?: SketchConstraintData
   ): Promise<boolean> | boolean;
   /**
    * S05: a multi-selection drag released: commit every member's moved data
@@ -2052,6 +2119,17 @@ export interface ModelViewerProps {
    */
   onSketchBoxSelect?(objectIds: string[], additive: boolean): void;
   onSelectSketchProfile(sketchId: string): void;
+  /**
+   * S06: a double-click on a finished sketch's curves or regions. True when
+   * the host re-opened the sketch; false keeps the double-click's meaning.
+   */
+  onEditSketch?(sketchId: string): boolean;
+  /**
+   * Whether a double-click may re-open a sketch now. Read at each press, so
+   * a pair whose first click ended a pick (a section plane, the plane
+   * prompt, a Move) is judged by the state it started in.
+   */
+  canEditSketch?(): boolean;
   onResizePrimitiveFace(commit: FaceResizeCommit): void;
   /**
    * Fired when a move-gizmo drag settles; values are already snapped. Not
@@ -2132,8 +2210,14 @@ export interface SceneContext {
   readonly activeCamera: THREE.Camera;
   readonly projection: ProjectionMode;
   readonly controls: OrbitControls<THREE.Camera>;
-  /** Switches projection, rebinding controls and syncing camera poses. */
-  applyProjection(mode: ProjectionMode): void;
+  /**
+   * Switches projection, rebinding controls and syncing camera poses. A
+   * switch the user asked for counts as the user choosing the view.
+   */
+  applyProjection(
+    mode: ProjectionMode,
+    options?: { userInput?: boolean }
+  ): void;
   /** Widens or narrows the perspective view, keeping the framing. */
   setFieldOfView(degrees: number): void;
   /** Mirrors the perspective pose onto the ortho camera and its frustum. */
@@ -2200,6 +2284,26 @@ export interface SceneContext {
   hasFitCamera: boolean;
   /** Whether an orbit, pan or zoom is held on the camera. */
   cameraGestureHeld(): boolean;
+  /** Whether a camera glide (a view, Fit, a clearance pan) is running. */
+  cameraTweenActive(): boolean;
+  /**
+   * Counts the user taking the camera: a wheel or trackpad pan or zoom, a
+   * held orbit, pan or pinch, or anything else that cuts a glide short.
+   */
+  cameraInputSerial(): number;
+  /**
+   * When `cameraInputSerial` last moved (`performance.now()`), or
+   * `-Infinity`: automatic moves wanted at or before it yield to it
+   * (`autoCameraMove`).
+   */
+  cameraInputAt(): number;
+  /**
+   * When the user last asked the app for a camera move of their own (Fit,
+   * double-click Fit, a view, normal-to, the roll key), stamped as they
+   * asked, not when its glide starts (`performance.now()`); automatic moves
+   * wanted at or before it yield to it (`autoCameraMove`).
+   */
+  cameraRequestedAt: number;
   /** Viewport size in CSS pixels, the unit fat-line widths are given in. */
   fatLineResolution(): FatLineResolution;
   dimensionLabels: Set<DimensionLabelBinding>;
@@ -2713,6 +2817,12 @@ function compactSideSheetRect(canvas: HTMLElement): DOMRect | null {
 /** Air kept between a push/pull's arrow or value and the side sheet. */
 const SIDE_SHEET_HANDLE_MARGIN_PX = 16;
 
+/** Air kept between a handle and the controls riding a phone's sheet. */
+const FOOT_SHEET_HANDLE_MARGIN_PX = 12;
+
+/** The stage's top band a lifted handle stays under: the status line. */
+const FOOT_SHEET_STATUS_CLEAR_PX = 56;
+
 /**
  * What a handle's value chip and its tag come out from under, besides the
  * right lane: the model panels, the tool column's rail at the stage's left
@@ -2870,6 +2980,18 @@ function spaceMousePivot(
   return box.isEmpty() ? null : box.getCenter(new THREE.Vector3());
 }
 
+/**
+ * Records the user's own request for a camera move, made at `requestedAt`
+ * (`performance.now()` as they acted; now when not given), for
+ * `autoCameraMove`. Never moves the stamp back.
+ */
+function noteCameraRequest(
+  context: Pick<SceneContext, 'cameraRequestedAt'>,
+  requestedAt = performance.now()
+) {
+  context.cameraRequestedAt = Math.max(context.cameraRequestedAt, requestedAt);
+}
+
 export function startRequestedView(
   context: Pick<
     SceneContext,
@@ -2880,6 +3002,7 @@ export function startRequestedView(
     | 'restoreView'
     | 'cancelCameraTween'
     | 'requestRender'
+    | 'cameraRequestedAt'
   >,
   request: ViewRequest,
   handled: MutableRefObject<{ context: object; nonce: number } | null>
@@ -2894,6 +3017,8 @@ export function startRequestedView(
   // An explicit view selection owns the camera even if it arrives before the
   // first body. Otherwise that body's automatic fit can cancel this glide.
   context.hasFitCamera = true;
+  // Nor may a clearance asked for before it replace it (`autoCameraMove`).
+  noteCameraRequest(context, request.requestedAt);
   const { camera, controls } = context;
   const target = request.view;
   if (typeof target === 'object' && 'pose' in target && target.instant) {
@@ -2940,6 +3065,7 @@ export function startRequestedView(
 }
 
 const NO_PMI_LABELS: readonly ViewerPmiLabel[] = [];
+const NO_CLEAR_STAGE_REQUESTS: readonly ClearStageRequest[] = [];
 
 export function ModelViewer({
   bodies: suppliedBodies,
@@ -2962,10 +3088,11 @@ export function ModelViewer({
   settings,
   exactSection,
   fitSignal,
+  fitRequestedAt,
   finishSketchCurveSignal = 0,
   autoFrame = null,
   creationFrame = null,
-  clearStageRequest = 0,
+  clearStageRequests = NO_CLEAR_STAGE_REQUESTS,
   viewRequest,
   normalToFaceRequest,
   units,
@@ -3097,6 +3224,8 @@ export function ModelViewer({
   onSketchSelectionMoveCommit,
   onSketchSelectObject,
   onSelectSketchProfile,
+  onEditSketch,
+  canEditSketch,
   onResizePrimitiveFace,
   onMovePreviewChange,
   moveValuesSetterRef,
@@ -3119,7 +3248,8 @@ export function ModelViewer({
   const {
     bodies: preparedBodies,
     preparing,
-    presentation
+    presentation,
+    waiting: waitingBodies
   } = usePreparedBodies(
     renderBodies,
     {
@@ -3163,6 +3293,9 @@ export function ModelViewer({
   /** M11 (D2): whether a command holds edges drawn as picked lines. */
   const holdsPickedEdgeLines = (pickedEdgeLines?.length ?? 0) > 0;
   const geometryTrace = preparing ? undefined : incomingGeometryTrace;
+  // Bodies shown as their preparation returns: the opening fit frames them too.
+  const waitingBodiesRef = useRef(waitingBodies);
+  waitingBodiesRef.current = waitingBodies;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const contextRef = useRef<SceneContext | null>(null);
   /** The opening fit following the stage under the cover (see its use). */
@@ -3260,6 +3393,10 @@ export function ModelViewer({
   const hoverDwellRef = useRef(new HoverDwell<PickCandidate>(hoverKeyOf));
   const onSelectSketchProfileRef = useRef(onSelectSketchProfile);
   onSelectSketchProfileRef.current = onSelectSketchProfile;
+  const onEditSketchRef = useRef(onEditSketch);
+  onEditSketchRef.current = onEditSketch;
+  const canEditSketchRef = useRef(canEditSketch);
+  canEditSketchRef.current = canEditSketch;
   const movePreviewRef = useRef(movePreview);
   movePreviewRef.current = movePreview;
   const moveCommitHoldRef = useRef(moveCommitHold);
@@ -3359,6 +3496,11 @@ export function ModelViewer({
    * drag, a preview, a commit) glided the camera back to that face.
    */
   const handledNormalToFaceRef = useRef<{
+    context: SceneContext;
+    nonce: number;
+  } | null>(null);
+  /** The normal-to-face request last stamped as the user's own move. */
+  const stampedNormalToFaceRef = useRef<{
     context: SceneContext;
     nonce: number;
   } | null>(null);
@@ -4109,7 +4251,10 @@ export function ModelViewer({
     // Its roll key turns the camera itself; the workspace runs the rest.
     const stopSpaceMouseKeys = spaceMouse.subscribeButtons((event) => {
       const action = spaceMouseAction(event);
-      if (action?.kind === 'roll') cameraRig.rollView(action.direction);
+      if (action?.kind !== 'roll') return;
+      // The user's own camera move (`autoCameraMove`).
+      noteCameraRequest(context);
+      cameraRig.rollView(action.direction);
     });
 
     // A dim sky/floor fill beside the environment; without an environment map
@@ -4506,7 +4651,8 @@ export function ModelViewer({
       get controls() {
         return cameraRig.controls;
       },
-      applyProjection: (mode) => cameraRig.applyProjection(mode),
+      applyProjection: (mode, options) =>
+        cameraRig.applyProjection(mode, options),
       setFieldOfView: (degrees) => cameraRig.setFieldOfView(degrees),
       syncOrthographic: (resetZoom) => cameraRig.syncOrthographic(resetZoom),
       refreshNavigation: () => cameraRig.refreshNavigationPreferences(),
@@ -4540,6 +4686,10 @@ export function ModelViewer({
       renderedBodies: null,
       hasFitCamera: false,
       cameraGestureHeld: () => cameraRig.gestureHeld,
+      cameraTweenActive: () => cameraRig.hasActiveTween,
+      cameraInputSerial: () => cameraRig.inputSerial,
+      cameraInputAt: () => cameraRig.inputAt,
+      cameraRequestedAt: -Infinity,
       get hoveredBodyId() {
         return selection.hoveredBodyId;
       },
@@ -5512,13 +5662,19 @@ export function ModelViewer({
         onEdgeCancelRef.current();
         cancelled = true;
       }
+      let faceCancelled = false;
       if (faceDrag) {
         restoreFaceDrag();
         faceDrag = null;
-        cancelled = true;
+        faceCancelled = true;
       }
       if (cancelled) {
         onDirectManipulationChangeRef.current(false);
+      }
+      // A face's resize reports its own end: App holds Pick on it alone.
+      if (faceCancelled) {
+        onDirectManipulationChangeRef.current(false, 'face');
+        cancelled = true;
       }
       dragHud.hidden = true;
       renderer.domElement.style.cursor = 'default';
@@ -6228,6 +6384,8 @@ export function ModelViewer({
           value: number;
           /** A linear arrow's way on screen, a unit step in page pixels. */
           axis?: { x: number; y: number };
+          /** What its chip reads. */
+          text?: string;
         }
       > = {};
       // Reads before the writes below, as `updateOffsetChip` does: the chips
@@ -6504,7 +6662,8 @@ export function ModelViewer({
             ...at,
             // Where the rig stands, which a refused value is not.
             value: entry.rig ? entry.rig.value() : value,
-            ...(axis ? { axis } : {})
+            ...(axis ? { axis } : {}),
+            text: entry.chip.textContent ?? ''
           };
         }
       }
@@ -8173,6 +8332,7 @@ export function ModelViewer({
             controlsEnabled: boolean;
             controlState: number | null;
             mouseButtons: OrbitControls<THREE.Camera>['mouseButtons'];
+            tweenActive: boolean;
           }) => void;
         }>
       ).detail;
@@ -8186,7 +8346,8 @@ export function ModelViewer({
         camera: cameraRig.capture(),
         controlsEnabled: controls.enabled,
         controlState: controls.state ?? null,
-        mouseButtons: { ...controls.mouseButtons }
+        mouseButtons: { ...controls.mouseButtons },
+        tweenActive: cameraRig.hasActiveTween
       });
     };
     /** Force a high-DPI backing store when a hosted Mac exposes a 1x display. */
@@ -8716,6 +8877,8 @@ export function ModelViewer({
 
     /** M10: when the last point pick landed, so its double click is ignored. */
     let lastPointPickAt: number | null = null;
+    /** S06: whether the last two presses could re-open a sketch. */
+    let sketchReentryPresses: [boolean, boolean] = [false, false];
 
     function selectAtPointer(event: PointerEvent) {
       // The release that got here was a click, not the end of a gesture.
@@ -10707,9 +10870,16 @@ export function ModelViewer({
     function positionSketchSnapMarker(
       event: PointerEvent,
       kind: SnapTargetKind,
-      label = SKETCH_SNAP_LABELS[kind]
+      label = SKETCH_SNAP_LABELS[kind],
+      /** S07: the relation a drag released here adds, marked on the glyph. */
+      relation?: string
     ) {
       sketchSnapMarker.dataset.kind = kind;
+      if (relation) {
+        sketchSnapMarker.dataset.relation = relation;
+      } else {
+        delete sketchSnapMarker.dataset.relation;
+      }
       // S08: the text hint naming the snap is optional; the glyph stays.
       if (kind === 'grid' || sketchModeRef.current?.snapHints === false) {
         delete sketchSnapMarker.dataset.label;
@@ -12004,6 +12174,7 @@ export function ModelViewer({
       let handle: SketchMoveHandle | null = null;
       let grab: SketchPoint | null = null;
       let anchored = false;
+      let grabRef: SketchDragGrab | null = null;
       if (grabPoint) {
         // Hit-test where the dot and ring are drawn, in screen pixels.
         const basis = mode.basis;
@@ -12031,6 +12202,16 @@ export function ModelViewer({
           handle = 'translate';
           grab = grabPoint;
           anchored = true;
+          // A circle, ellipse or point is held by its centre, which relates.
+          grabRef = sketchDragGrab(
+            data,
+            snapTargetsForObject(data, resolve, id).find(
+              (target) =>
+                target.pointRef === 'center' &&
+                target.x === grabPoint.x &&
+                target.y === grabPoint.y
+            )
+          );
         } else if (hit === 'rotate') {
           handle = 'rotate';
           grab = press;
@@ -12058,12 +12239,14 @@ export function ModelViewer({
           );
           handle = 'translate';
           grab = own ? { x: own.target.x, y: own.target.y } : press;
+          grabRef = sketchDragGrab(data, own?.target);
         }
       }
       if (!handle || !grab) {
         return false;
       }
       let targets: SnapTarget[];
+      let curveSnap = true;
       try {
         targets = collectSketchSnapTargets(
           mode.objects.filter((object) => object.id !== id),
@@ -12073,6 +12256,7 @@ export function ModelViewer({
         );
       } catch {
         targets = [{ id: 'sketch-origin', x: 0, y: 0, kind: 'origin' }];
+        curveSnap = false;
       }
       sketchMoveRef.current = {
         pointerId: event.pointerId,
@@ -12087,6 +12271,9 @@ export function ModelViewer({
         targets,
         preview: null,
         group: [],
+        grabRef,
+        relation: null,
+        curveSnap,
         active: false
       };
       gestures.capture(event, 'grabbing');
@@ -12216,6 +12403,10 @@ export function ModelViewer({
             original: member.data,
             preview: null
           })),
+        // A multi-selection relates nothing: its snap only places the move.
+        grabRef: null,
+        relation: null,
+        curveSnap: false,
         active: false
       };
       gestures.capture(event, 'grabbing');
@@ -12266,6 +12457,50 @@ export function ModelViewer({
         }
         let point = snapped;
         const raw = rawSketchPointAt(event);
+        // S07: a point the drag holds lands on a curve near it when no
+        // point snap took it, so it can be released onto the curve.
+        if (
+          drag.grabRef &&
+          drag.grabRef !== 'midpoint' &&
+          drag.curveSnap &&
+          !activeSketchSnap &&
+          mode.geometrySnapEnabled &&
+          !freeValue(event) &&
+          raw
+        ) {
+          const onCurve = nearestSketchCurveSnap(
+            raw,
+            mode.objects,
+            resolve,
+            mode.snapTolerancePx *
+              pointerSlack(event) *
+              sketchWorldPerPixel(mode.basis.origin),
+            new Set([drag.objectId])
+          );
+          if (onCurve) {
+            activeSketchSnap = onCurve;
+            point = { x: onCurve.x, y: onCurve.y };
+          }
+        }
+        // S07: what a release here relates, named beside the snap glyph.
+        drag.relation = sketchDragRelation(
+          drag.objectId,
+          drag.grabRef,
+          activeSketchSnap,
+          mode.objects
+        );
+        if (activeSketchSnap) {
+          const label =
+            activeSketchSnap.label ?? SKETCH_SNAP_LABELS[activeSketchSnap.kind];
+          positionSketchSnapMarker(
+            event,
+            activeSketchSnap.kind,
+            drag.relation
+              ? `${label} · ${SKETCH_DRAG_RELATION_NAMES[drag.relation.kind]}`
+              : label,
+            drag.relation?.kind
+          );
+        }
         if (
           !drag.anchored &&
           !activeSketchSnap &&
@@ -12444,7 +12679,8 @@ export function ModelViewer({
               : onSketchMoveCommitRef.current?.(
                   drag.objectId,
                   rebased,
-                  drag.handle === 'rotate' ? 'Rotate' : 'Move'
+                  drag.handle === 'rotate' ? 'Rotate' : 'Move',
+                  drag.relation?.data
                 );
         if (result instanceof Promise) {
           result.then(settle, () => settle(false));
@@ -13334,6 +13570,12 @@ export function ModelViewer({
     };
 
     const handlePointerDown = (event: PointerEvent) => {
+      sketchReentryPresses = [
+        sketchReentryPresses[1],
+        event.button === 0 &&
+          !sketchModeRef.current &&
+          (canEditSketchRef.current?.() ?? false)
+      ];
       if (
         sketchMovePointerGate.press(
           sketchMoveRef.current?.pointerId,
@@ -13865,6 +14107,7 @@ export function ModelViewer({
         initialScale: object.scale.clone()
       };
       gestures.capture(event, null);
+      onDirectManipulationChangeRef.current(true, 'face');
       positionDragHud(event, initialValue, direction.axis);
       event.preventDefault();
     };
@@ -14617,6 +14860,7 @@ export function ModelViewer({
         );
         restoreFaceDrag();
         faceDrag = null;
+        onDirectManipulationChangeRef.current(false, 'face');
         if (moved < 4) {
           selectAtPointer(event);
           return;
@@ -14762,6 +15006,7 @@ export function ModelViewer({
       if (faceDrag && event.pointerId === faceDrag.pointerId) {
         restoreFaceDrag();
         faceDrag = null;
+        onDirectManipulationChangeRef.current(false, 'face');
       }
       rightClickGesture.cancel(event.pointerId);
       rightPanStartTarget = null;
@@ -14806,6 +15051,16 @@ export function ModelViewer({
       // Rounding a lip means selecting every edge around it, and a filleted
       // rim is a run of lines and arcs rather than one edge.
       const picked = picker.pick(event);
+      // S06: a finished sketch's curve or region re-opens that sketch, as
+      // its History row's double-click does.
+      const reentry = sketchReentryId(picked, Boolean(sketchModeRef.current));
+      if (
+        reentry &&
+        sketchReentryPresses[0] &&
+        sketchReentryPresses[1] &&
+        onEditSketchRef.current?.(reentry)
+      )
+        return;
       if (picked?.selection?.kind === 'edge' && picked.selection.topologyId) {
         const body = bodiesRef.current.find(
           (candidate) => candidate.bodyId === picked.selection?.bodyId
@@ -14833,6 +15088,9 @@ export function ModelViewer({
         );
         return;
       }
+      // Like F, the user's own camera move (`autoCameraMove`), asked for
+      // even with nothing yet to frame.
+      noteCameraRequest(context);
       if (bodyGroup.children.length === 0) {
         return;
       }
@@ -15055,6 +15313,16 @@ export function ModelViewer({
         lastTouchEndAt = performance.now();
       }
     };
+    // A face resize that loses its capture with no pointerup or cancel
+    // (the canvas left the page, say) ends where a cancel would: put back.
+    // After an ordinary release this follows the pointerup and finds no drag.
+    const handleLostPointerCapture = (event: PointerEvent) => {
+      if (!faceDrag || event.pointerId !== faceDrag.pointerId) return;
+      restoreFaceDrag();
+      faceDrag = null;
+      onDirectManipulationChangeRef.current(false, 'face');
+      requestRender();
+    };
     const routePointerCancel = (event: PointerEvent) => {
       if (releaseRejected(event)) return;
       if (!touchNavigation.cancel(event)) {
@@ -15099,6 +15367,10 @@ export function ModelViewer({
       'pointercancel',
       routePointerCancel,
       true
+    );
+    renderer.domElement.addEventListener(
+      'lostpointercapture',
+      handleLostPointerCapture
     );
     document.addEventListener(
       'pointerup',
@@ -15906,6 +16178,19 @@ export function ModelViewer({
       observer.disconnect();
       panelObserver.disconnect();
       activityObserver.disconnect();
+      // A drag still held goes with this scene: let go of it, or App would
+      // keep refusing what waits for the hand (Section Pick) until a reload.
+      if (
+        faceDrag ||
+        moveDrag ||
+        offsetDrag ||
+        edgeDrag ||
+        cylinderRadiusDrag ||
+        commandDragRef.current
+      ) {
+        faceDrag = null;
+        onDirectManipulationChangeRef.current(false, 'teardown');
+      }
       retireCommandDragRef.current = null;
       areaObserver.disconnect();
       stopWatchingTheme();
@@ -15947,6 +16232,10 @@ export function ModelViewer({
         'pointercancel',
         routePointerCancel,
         true
+      );
+      renderer.domElement.removeEventListener(
+        'lostpointercapture',
+        handleLostPointerCapture
       );
       document.removeEventListener(
         'pointerup',
@@ -17237,7 +17526,10 @@ export function ModelViewer({
         fitCameraToObjects(
           context.camera,
           context.controls.target,
-          context.bodyGroup.children,
+          [
+            ...context.bodyGroup.children,
+            ...waitingBodiesRef.current.map(meshBoundsStandIn)
+          ],
           frame
         );
         if (context.projection === 'orthographic') {
@@ -17659,7 +17951,9 @@ export function ModelViewer({
   }, [movePreview, moveCommitHold, bodies, sketchViews]);
 
   useEffect(() => {
-    contextRef.current?.applyProjection(projection);
+    // The toolbar's projection toggle: the user choosing the view, so a
+    // lift waiting on the rising sheet stands down (re-check on #2710).
+    contextRef.current?.applyProjection(projection, { userInput: true });
   }, [projection]);
 
   useEffect(() => {
@@ -18722,6 +19016,192 @@ export function ModelViewer({
     return () => cancelAnimationFrame(frame);
   }, [regionClearanceKey, modelPanelsHidden]);
 
+  // Upright, the compact workspace's sheet stands along the stage's foot
+  // and rises over it: a value's keypad brings it to half, which put a
+  // region's extrude arrow and a face's push/pull arrow under it and their
+  // value under the undo pair riding its edge (the iPhone review). Once the
+  // sheet settles higher than it last stood for this handle, glide the view
+  // up (no orbit, no zoom) just far enough to stand the arrow and its value
+  // clear above those controls. A handle already clear, a lowered sheet and
+  // every other layout leave the view alone.
+  //
+  // Only a settled sheet counts: not one a finger is still dragging (a pause
+  // mid-drag reads as settled, and the drag may come back down), nor one
+  // still gliding to its detent. The camera is the user's first: a rise
+  // during which they took it (held an orbit, pan or zoom, or swiped a
+  // trackpad or turned a wheel, which hold nothing) lifts nothing, even
+  // after they let go, since the view they left is the one they chose; and
+  // a glide already running (a View Cube face, Fit, a clearance pan) runs to
+  // its end before the handle is measured again from where it left the
+  // view, so the lift composes after it instead of cutting it short. The
+  // user cutting that glide short is the user taking the camera.
+  //
+  // A face re-armed by a commit (`movedFrom`) is watched too, so reopening
+  // its value lifts it, but the sheet it is re-armed under only sets where
+  // the sheet stood: the view is not moved off where a drag left its arrow.
+  const footClearanceKey =
+    regionClearanceKey ??
+    (offsetHandle
+      ? `${offsetHandle.movedFrom ? 'rearmed' : 'picked'}|${
+          offsetHandle.bodyId
+        }|${offsetHandle.topologyId}`
+      : null);
+  useEffect(() => {
+    const context = contextRef.current;
+    if (!context || !footClearanceKey) return;
+    const canvas = context.renderer.domElement;
+    const shell = canvas.closest('.app-shell[data-shell="compact"]');
+    const sheet = shell?.querySelector<HTMLElement>('.compact-sheet');
+    if (!shell || !sheet) return;
+    let frame = 0;
+    let lastTop = Infinity;
+    let stable = '';
+    // The first settled sheet a re-armed face sees is only where it stands.
+    let baselineOnly = footClearanceKey.startsWith('rearmed|');
+    // Whether a hand took the camera (or held a handle) while the sheet
+    // moved and settled: the camera's input count moved from where it stood
+    // when the sheet started to (whatever the input was), or a handle drag
+    // was seen. What the hand did while the sheet stood still came before.
+    let tookCamera = false;
+    let watching = true;
+    let inputSerial = context.cameraInputSerial();
+    const settle = () => {
+      if (!watching) {
+        watching = true;
+        inputSerial = context.cameraInputSerial();
+      }
+      cancelAnimationFrame(frame);
+      stable = '';
+      frame = requestAnimationFrame(check);
+    };
+    function check() {
+      if (
+        context!.cameraGestureHeld() ||
+        context!.cameraInputSerial() !== inputSerial ||
+        offsetDragActiveRef.current
+      ) {
+        tookCamera = true;
+      }
+      const rect = sheet!.getBoundingClientRect();
+      const moving =
+        sheet!.classList.contains('is-dragging') ||
+        sheet!
+          .getAnimations()
+          .some((animation) => animation.playState === 'running');
+      const read = `${rect.top.toFixed(1)},${rect.height.toFixed(1)}`;
+      if (moving || read !== stable || context!.cameraTweenActive()) {
+        stable = moving ? '' : read;
+        frame = requestAnimationFrame(check);
+        return;
+      }
+      lift(rect);
+    }
+    function lift(sheetRect: DOMRect) {
+      // Only a sheet newly risen above where it last stood for this handle,
+      // with the camera left to it while it rose.
+      const risen = !baselineOnly && sheetRect.top < lastTop - 0.5;
+      const handsOff =
+        !tookCamera &&
+        !context!.cameraGestureHeld() &&
+        !offsetDragActiveRef.current;
+      lastTop = sheetRect.top;
+      baselineOnly = false;
+      tookCamera = false;
+      watching = false;
+      if (!context || !risen || !handsOff) return;
+      if (sheet!.hidden || sheet!.dataset.detent === 'full') return;
+      // Held landscape the sheet stands beside the stage instead.
+      if (compactSideSheetRect(canvas)) return;
+      const rigs = [
+        regionRigRef.current,
+        ...regionFollowerRigsRef.current,
+        offsetRigRef.current?.kind === 'offset-face'
+          ? offsetRigRef.current
+          : null
+      ].filter((rig): rig is DragRig => rig !== null);
+      const handle = new THREE.Box3();
+      for (const rig of rigs) handle.expandByObject(rig.group);
+      if (handle.isEmpty()) return;
+      const bounds = canvas.getBoundingClientRect();
+      if (!(bounds.height > 0)) return;
+      const camera = context.activeCamera;
+      const reach = { top: Infinity, bottom: -Infinity };
+      const corner = new THREE.Vector3();
+      for (let index = 0; index < 8; index += 1) {
+        corner
+          .set(
+            index & 1 ? handle.max.x : handle.min.x,
+            index & 2 ? handle.max.y : handle.min.y,
+            index & 4 ? handle.max.z : handle.min.z
+          )
+          .project(camera);
+        const y = bounds.top + ((1 - corner.y) / 2) * bounds.height;
+        reach.top = Math.min(reach.top, y);
+        reach.bottom = Math.max(reach.bottom, y);
+      }
+      const chip = offsetChipRef.current;
+      const chipRect =
+        chip && !chip.hidden ? chip.getBoundingClientRect() : null;
+      if (chipRect && chipRect.height > 0) {
+        reach.top = Math.min(reach.top, chipRect.top);
+        reach.bottom = Math.max(reach.bottom, chipRect.bottom);
+      }
+      // The floor: the controls riding the sheet's edge (the undo pair,
+      // the pick's chip), or the sheet itself.
+      const riding = [
+        ...shell!.querySelectorAll<HTMLElement>('.compact-stage-controls > *')
+      ]
+        .map((element) => element.getBoundingClientRect())
+        .filter((rect) => rect.width > 0 && rect.height > 0)
+        .map((rect) => rect.top);
+      const floor =
+        Math.min(sheetRect.top, ...riding) - FOOT_SHEET_HANDLE_MARGIN_PX;
+      const header = shell!
+        .querySelector('.compact-header')
+        ?.getBoundingClientRect();
+      const ceiling =
+        Math.max(bounds.top, header?.bottom ?? bounds.top) +
+        FOOT_SHEET_STATUS_CLEAR_PX;
+      const shift = liftAboveFoot(reach, floor, ceiling);
+      if (shift > -1) return;
+      const anchor = handle.getCenter(new THREE.Vector3());
+      const moved = anchor.clone().project(camera);
+      moved.y -= (shift / bounds.height) * 2;
+      moved.unproject(camera);
+      const travel = anchor.sub(moved);
+      const perspective = context.camera;
+      const heldUp = perspective.up.clone();
+      context.startCameraTween(
+        {
+          position: perspective.position.clone().add(travel),
+          target: context.controls.target.clone().add(travel),
+          near: perspective.near,
+          far: perspective.far,
+          // A held roll (a face view) stays as it is.
+          ...(heldUp.z === 1 ? {} : { up: heldUp })
+        },
+        () => {
+          if (context.projection === 'orthographic') {
+            context.syncOrthographic(false);
+          }
+        },
+        { ease: viewJumpEase }
+      );
+    }
+    // Two frames first: the rig is scaled to the screen and the sheet laid
+    // out. The sheet standing where it is counts as its first height.
+    frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(check);
+    });
+    const observer =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(settle);
+    observer?.observe(sheet);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer?.disconnect();
+    };
+  }, [footClearanceKey]);
+
   // Ghost planes while the Sketch tool waits for one. Installed and torn
   // down with the armed state; the render loop keeps their screen size.
   useEffect(() => {
@@ -19379,6 +19859,7 @@ export function ModelViewer({
         camera.position.distanceTo(target)
       );
       const finishEntry = finishSketchEntryRef.current;
+      noteCameraRequest(context);
       context.startCameraTween(
         {
           position: new THREE.Vector3(position.x, position.y, position.z),
@@ -19674,6 +20155,13 @@ export function ModelViewer({
       finishEntry,
       { ease: sketchGlideEase, durationMs: SKETCH_GLIDE_MS }
     );
+    if (E2E_CANVAS_HOOKS_ENABLED) {
+      context.renderer.domElement.dispatchEvent(
+        new CustomEvent('openzcad:e2e-sketch-entry-started', {
+          detail: { projection: context.projection }
+        })
+      );
+    }
     context.requestRender();
     return () => {
       finishSketchEntryRef.current = null;
@@ -20108,6 +20596,10 @@ export function ModelViewer({
 
     if (
       bodies.length === 0 &&
+      // Solids still in the preparation worker own the opening fit: the
+      // bodies pass makes it, with stand-ins for those not drawn yet, once
+      // the first one is drawn.
+      waitingBodies.length === 0 &&
       !context.hasFitCamera &&
       context.sketchGroup.children.length > 0
     ) {
@@ -20123,7 +20615,7 @@ export function ModelViewer({
       onViewSettledRef.current(view);
     }
     context.requestRender();
-  }, [bodies.length, sketches, sketchViews]);
+  }, [bodies.length, waitingBodies.length, sketches, sketchViews]);
 
   useEffect(() => {
     const context = contextRef.current;
@@ -20255,6 +20747,8 @@ export function ModelViewer({
   // drawn, and the camera that move took ended its opening fit (the preview
   // check on #2451), so the Mounting Bracket opened behind History.
   const fitSignalAtMount = useRef(fitSignal);
+  const fitRequestedAtRef = useRef(fitRequestedAt);
+  fitRequestedAtRef.current = fitRequestedAt;
   useEffect(() => {
     const context = contextRef.current;
     // Fit has to include the sketch layer, not just the solids. While a
@@ -20265,6 +20759,9 @@ export function ModelViewer({
     if (!context || fitSignal === fitSignalAtMount.current) {
       return;
     }
+    // Asked for as the user acted, even with nothing to frame: a clearance
+    // wanted at or before then is dropped (`autoCameraMove`).
+    noteCameraRequest(context, fitRequestedAtRef.current);
     const fitTargets = [
       ...context.bodyGroup.children,
       ...(parameterPreviewController.current?.group.children ?? []),
@@ -20425,51 +20922,76 @@ export function ModelViewer({
   // over an empty project) is kept, and honoured once when the first bodies
   // arrive: the box the guide then asks to be tapped stood under it.
   // Requests made before this viewer mounted (another project's) are not
-  // its own to replay.
-  const handledClearStageRef = useRef(clearStageRequest);
-  const clearStagePendingRef = useRef(false);
+  // its own to replay. One withdrawn before it ran (its sheet closed, or
+  // stopped standing over the stage) is no longer listed and never runs.
+  const handledClearStageRef = useRef(latestClearStageId(clearStageRequests));
   useEffect(() => {
     const context = contextRef.current;
-    const fresh = clearStageRequest !== handledClearStageRef.current;
-    if (!fresh && !clearStagePendingRef.current) {
+    if (
+      !context ||
+      !context.hasFitCamera ||
+      !pendingClearStage(clearStageRequests, handledClearStageRef.current)
+    ) {
       return;
     }
-    if (!clearStageRequest || !context || !context.hasFitCamera) {
-      return;
-    }
+    const latest = latestClearStageId(clearStageRequests);
     // Two frames: whatever opened, and any preview it brought, are laid out.
     // Marked handled only once they have run: a body change in between
     // cancels them, and the request must still be there for the next run.
     let frame = 0;
     const run = () => {
+      // Read again as each frame runs: one taken back since (its sheet
+      // turned upright or closed) is marked at once, before the list
+      // without it renders and this effect is cleaned up (review of #2712).
+      const pending = pendingClearStage(
+        clearStageRequests,
+        handledClearStageRef.current
+      );
+      if (!pending) return;
       // A hand on a handle, a footprint or the camera itself (an orbit or
       // a pan held while the guide expands) owns the camera: the request
       // waits for it to let go, looked at again each frame, so a release
-      // that changes nothing still brings it (preview check on #1969).
-      if (
-        context.cameraGestureHeld() ||
-        commandDragRef.current ||
-        moveDragActiveRef.current ||
-        edgeDragActiveRef.current ||
-        offsetDragActiveRef.current ||
-        cylinderRadiusDragActiveRef.current ||
-        footprintDragActiveRef.current
-      ) {
+      // that changes nothing still brings it (preview check on #1969). So
+      // does a glide under way, which it never cuts short. The user taking
+      // the camera at or after the moment it was wanted (a wheel, a
+      // trackpad, an orbit while the sheet rose), or asking for a view of
+      // their own (Fit), drops it: the view they chose is the one they
+      // meant to see (review of #2712).
+      const verdict = autoCameraMove(
+        {
+          inputHeld:
+            context.cameraGestureHeld() ||
+            commandDragRef.current !== null ||
+            moveDragActiveRef.current ||
+            edgeDragActiveRef.current ||
+            offsetDragActiveRef.current ||
+            cylinderRadiusDragActiveRef.current ||
+            footprintDragActiveRef.current,
+          tweenActive: context.cameraTweenActive(),
+          cameraRequestedAt: context.cameraRequestedAt,
+          cameraInputAt: context.cameraInputAt()
+        },
+        pending.since
+      );
+      if (verdict === 'wait') {
         frame = requestAnimationFrame(run);
         return;
       }
-      handledClearStageRef.current = clearStageRequest;
+      if (verdict === 'drop') {
+        handledClearStageRef.current = latest;
+        return;
+      }
       const targets = [
         ...context.bodyGroup.children,
         ...(parameterPreviewController.current?.group.children ?? [])
       ].filter((child) => child.visible);
       const reached = new THREE.Box3();
       for (const object of targets) reached.expandByObject(object);
+      // Nothing to frame yet: still owed, looked at again as bodies arrive.
       if (reached.isEmpty()) {
-        clearStagePendingRef.current = true;
         return;
       }
-      clearStagePendingRef.current = false;
+      handledClearStageRef.current = latest;
       const stage = measureClearStageRequestFrame(context.renderer.domElement);
       if (!stage) {
         return;
@@ -20508,7 +21030,7 @@ export function ModelViewer({
       frame = requestAnimationFrame(run);
     });
     return () => cancelAnimationFrame(frame);
-  }, [clearStageRequest, bodies]);
+  }, [clearStageRequests, bodies]);
   // View requests keep the current zoom and glide the camera to the axis —
   // named standard views and the cube's corner diagonals alike.
   useEffect(() => {
@@ -20535,6 +21057,20 @@ export function ModelViewer({
       handled.nonce === normalToFaceRequest.nonce
     ) {
       return;
+    }
+    // Stamped as it is asked for, not when its glide starts: one that
+    // waits for its face's geometry drops a clearance wanted before it was
+    // asked for, never one wanted while it waited (review of #2712).
+    const stamped = stampedNormalToFaceRef.current;
+    if (
+      stamped?.context !== context ||
+      stamped.nonce !== normalToFaceRequest.nonce
+    ) {
+      stampedNormalToFaceRef.current = {
+        context,
+        nonce: normalToFaceRequest.nonce
+      };
+      noteCameraRequest(context, normalToFaceRequest.requestedAt);
     }
     const body = bodies.find(
       (candidate) => candidate.bodyId === normalToFaceRequest.bodyId

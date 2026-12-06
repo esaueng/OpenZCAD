@@ -70,6 +70,7 @@ import type {
   ExportBodySummary,
   ExactExportPlan,
   ExactExportTarget,
+  SectionBoundaryReport,
   SectionOutlineReport,
   SheetMetalFlatPattern,
   SketchPlanarOperation,
@@ -166,7 +167,8 @@ function postSync(
   armed: { current: boolean },
   // Sorted and unique, as `useLineageDemand` hands it over.
   lineageDemand: readonly BodyId[] = [],
-  persistSession = false
+  persistSession = false,
+  progressiveRestore = false
 ): boolean {
   const syncKey = broadcastSyncKey(document, lineageDemand);
   if (lastSyncedKey.current === syncKey) {
@@ -183,7 +185,10 @@ function postSync(
     type: 'sync',
     document: input,
     lineageDemand: [...lineageDemand],
-    ...(persistSession ? { persistSession: true } : {})
+    ...(persistSession ? { persistSession: true } : {}),
+    ...(persistSession && progressiveRestore
+      ? { progressiveRestore: true }
+      : {})
   });
   return true;
 }
@@ -232,6 +237,14 @@ export interface GeometryWorkerHost {
     projectId: string,
     version: number
   ): void;
+  /**
+   * Whether a restored session's display geometry may be shown body by
+   * body now, as it arrives: the project still opens on a remembered
+   * camera, which arriving bodies never move. Asked at receipt, so a view
+   * reset during the restore holds the rest. Unset or false shows only the
+   * complete model.
+   */
+  showRestoreProgressively?(projectId: string): boolean;
   /** A rebuild failed; the message is already human-readable. */
   onError(message: string): void;
 }
@@ -273,6 +286,13 @@ export interface GeometryWorkerApi {
   releasePreparedImport(signal: AbortSignal): void;
   isReadyFor(document: ProjectDocument | null): boolean;
   /**
+   * Takes back the display geometry a restore has shown body by body, and
+   * holds the rest of it until the complete model: for a view reset during
+   * the restore, before the viewer opens without a camera and would frame
+   * the part shown. Does nothing when no such geometry is on screen.
+   */
+  withholdRestoreDisplay(): void;
+  /**
    * Posts a rebuild for the live document, at most once per model version
    * (+ lineage demand). Derived-state commits keep the same version, which
    * is what breaks the otherwise infinite post -> derive -> commit -> post
@@ -290,6 +310,12 @@ export interface GeometryWorkerApi {
        * someone else's project. Unset means false.
        */
       persistSession?: boolean;
+      /**
+       * A stored session the worker restores for this broadcast may be
+       * shown body by body: the viewer opens on a remembered camera, which
+       * arriving bodies never move. Unset shows only the complete model.
+       */
+      progressiveRestore?: boolean;
     }
   ): void;
   /**
@@ -488,14 +514,31 @@ export interface GeometryWorkerApi {
    * leaving it out sections bodies that are not on screen.
    *
    * `signal` withdraws the request: one still queued in the worker is
-   * skipped, one already running finishes unread, and the promise rejects.
+   * skipped, one already running stops at its next safe point (a source
+   * read or a feature of its build, or the next solid), and the promise
+   * rejects.
+   *
+   * `deferBoundaryCheck` answers before the boundary is checked: regions
+   * with curved faces come back `approximate` and `boundaryPending`, and
+   * {@link sectionBoundary} settles them with the report's token.
    */
   sectionOutline(
     document: ProjectDocument,
     plane: ExactSectionPlane,
     bodyIds: BodyId[],
-    options?: { signal?: AbortSignal }
+    options?: { signal?: AbortSignal; deferBoundaryCheck?: boolean }
   ): Promise<SectionOutlineReport>;
+  /**
+   * The boundary verdicts a `deferBoundaryCheck` section left pending, in
+   * its regions' order; `null` when they can no longer be settled (a newer
+   * section, a changed model). `signal` withdraws it as above; one already
+   * running stops between two of its probes.
+   */
+  sectionBoundary(
+    document: ProjectDocument,
+    token: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<SectionBoundaryReport>;
   /**
    * Solves one sketch's persisted constraints via the kernel's GCS and
    * returns solved geometry plus classification and DOF diagnostics.
@@ -669,8 +712,12 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   const surfaceAnalysisRequests = useRef(
     new Map<string, PendingRequest<SurfaceAnalysisReport>>()
   );
+  // Sections and their deferred boundary checks share one map and handler.
   const sectionRequests = useRef(
-    new Map<string, PendingRequest<SectionOutlineReport>>()
+    new Map<
+      string,
+      PendingRequest<SectionOutlineReport | SectionBoundaryReport>
+    >()
   );
   const sketchPlanarRequests = useRef(
     new Map<string, PendingRequest<SketchPlanarResult>>()
@@ -756,6 +803,34 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   // through a ref keeps the worker from being torn down and rebuilt.
   const hostRef = useRef(host);
   hostRef.current = host;
+  // The restore whose geometry is on screen body by body, if any.
+  const restoreOnScreen = useRef<{
+    projectId: string;
+    version: number;
+  } | null>(null);
+  /** Withdraws {@link restoreOnScreen}, as a refused restore does. */
+  const withdrawRestoreDisplay = useCallback(() => {
+    const shown = restoreOnScreen.current;
+    restoreOnScreen.current = null;
+    const document = hostRef.current.manager()?.document;
+    if (
+      !shown ||
+      document?.projectId !== shown.projectId ||
+      document.version !== shown.version
+    )
+      return;
+    hostRef.current.onGeometryReady?.(
+      {
+        bodyRepresentations: {},
+        warnings: [],
+        featureWarnings: [],
+        updatedAt: new Date().toISOString(),
+        analysis: 'pending'
+      },
+      shown.projectId,
+      shown.version
+    );
+  }, []);
 
   const pendingRequests = useCallback(
     (): Map<string, PendingRequest<never>>[] => [
@@ -870,6 +945,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       if (failed && workerRef.current !== failed) {
         return; // A stale handler from an already-replaced worker.
       }
+      // The failed worker's restore will not complete: what it showed body
+      // by body is taken back, so no partial model stands while a
+      // replacement starts (or waits for the connection) and rebuilds it.
+      withdrawRestoreDisplay();
       rejectOutstanding(workerOutage(message, true));
       lastSyncedKey.current = null;
       readyDocument.current = null;
@@ -1041,6 +1120,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             ).reduce((sum, buffer) => sum + buffer.byteLength, 0)
           });
           if (!projection) {
+            // The rebuild asked for below replaces this one; a restore it
+            // was showing body by body is abandoned with it.
+            withdrawRestoreDisplay();
             const document = hostRef.current.manager()?.document;
             if (
               document &&
@@ -1091,6 +1173,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
                   type: 'geometry-ready',
                   projectId: message.projectId,
                   version: message.version,
+                  ...(message.restore ? { restore: true } : {}),
                   geometry: projection
                 }
               : {
@@ -1108,6 +1191,9 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
                     : projection
                 };
         }
+        // A broadcast's result replaces whatever a restore showed of it.
+        if (message.type === 'sync' && !message.requestId)
+          restoreOnScreen.current = null;
         lastWorkerMessageAt = Date.now();
         if (message.type === 'display-refined') {
           // The full-quality display of a draft result (see
@@ -1144,6 +1230,23 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
             document?.projectId === message.projectId &&
             document.version === message.version
           ) {
+            if (message.restore) {
+              // A restore shown body by body: only while its project still
+              // opens on a remembered camera. Otherwise what it showed is
+              // taken back and the rest waits for the complete model.
+              if (
+                hostRef.current.showRestoreProgressively?.(
+                  message.projectId
+                ) !== true
+              ) {
+                withdrawRestoreDisplay();
+                return;
+              }
+              restoreOnScreen.current = {
+                projectId: message.projectId,
+                version: message.version
+              };
+            } else restoreOnScreen.current = null;
             recordEditPhase(message, 'geometry-ready');
             hostRef.current.onGeometryReady?.(
               message.geometry,
@@ -1379,7 +1482,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           else pending.reject(new Error(message.error));
           return;
         }
-        if (message.type === 'section') {
+        if (message.type === 'section' || message.type === 'section-boundary') {
           const pending = sectionRequests.current.get(message.requestId);
           if (!pending) {
             return;
@@ -1649,7 +1752,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       workerRef.current?.terminate();
       workerRef.current = null;
     };
-  }, [pendingRequests]);
+  }, [pendingRequests, withdrawRestoreDisplay]);
 
   /**
    * One-off request boilerplate shared by syncOnce, mesh-quality,
@@ -1705,6 +1808,26 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     });
   };
 
+  /**
+   * A section or section-boundary request on the shared section map: skipped
+   * once `signal` has aborted, withdrawn with {@link dropOnAbort} after.
+   */
+  const sectionRequest = (
+    document: ProjectDocument,
+    message: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    cancelled: string
+  ): Promise<SectionOutlineReport | SectionBoundaryReport> => {
+    if (signal?.aborted) return Promise.reject(abortError(cancelled));
+    const posted = postRequest(sectionRequests.current, {
+      ...message,
+      document: documentForWorker(document)
+    });
+    return posted.ok
+      ? dropOnAbort(sectionRequests.current, posted, signal, cancelled)
+      : Promise.reject(new Error('Geometry worker is unavailable.'));
+  };
+
   /** One drawing-tessellation request, cut by `section` when given (D03). */
   const drawingRequest = (
     document: ProjectDocument,
@@ -1747,6 +1870,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       kernelPreparedFor.current = worker;
       worker.postMessage({ type: 'prepare-kernel' });
     },
+    withholdRestoreDisplay: withdrawRestoreDisplay,
     isReadyFor(document) {
       // A worker status reports its own progress, not receipt of its result.
       // Until the live projection is accepted, the displayed model may still
@@ -1806,7 +1930,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         lastSyncedKey,
         armedRef,
         lastDemandRef.current ?? undefined,
-        persistSession
+        persistSession,
+        options?.progressiveRestore === true
       );
       // The geometry is already live (or on its way): a policy change alone
       // must not rebuild it, so it travels as its own message.
@@ -2118,42 +2243,25 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       return posted.promise;
     },
     sectionOutline(document, plane, bodyIds, options) {
-      const worker = workerRef.current;
-      if (!worker) {
-        return Promise.reject(new Error('Geometry worker is unavailable.'));
-      }
-      const signal = options?.signal;
-      if (signal?.aborted) {
-        return Promise.reject(abortError('Section cancelled.'));
-      }
-      const requestId = crypto.randomUUID();
-      return new Promise((resolve, reject) => {
-        const onAbort = () => {
-          if (!sectionRequests.current.delete(requestId)) return;
-          armedRef.current = true;
-          workerRef.current?.postMessage({ type: 'cancel', requestId });
-          reject(abortError('Section cancelled.'));
-        };
-        sectionRequests.current.set(requestId, {
-          resolve: (report) => {
-            signal?.removeEventListener('abort', onAbort);
-            resolve(report);
-          },
-          reject: (error) => {
-            signal?.removeEventListener('abort', onAbort);
-            reject(error);
-          }
-        });
-        signal?.addEventListener('abort', onAbort, { once: true });
-        watchRequest(requestId);
-        worker.postMessage({
+      return sectionRequest(
+        document,
+        {
           type: 'section',
-          requestId,
-          document: documentForWorker(document),
           plane,
-          bodyIds
-        });
-      });
+          bodyIds,
+          ...(options?.deferBoundaryCheck ? { deferBoundaryCheck: true } : {})
+        },
+        options?.signal,
+        'Section cancelled.'
+      ) as Promise<SectionOutlineReport>;
+    },
+    sectionBoundary(document, token, options) {
+      return sectionRequest(
+        document,
+        { type: 'section-boundary', token },
+        options?.signal,
+        'Section check cancelled.'
+      ) as Promise<SectionBoundaryReport>;
     },
     solveSketch(document, sketchId, options) {
       const signal = options?.signal;

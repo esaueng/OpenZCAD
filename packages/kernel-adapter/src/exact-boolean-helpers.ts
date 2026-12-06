@@ -83,7 +83,9 @@ function tessellateAndCheckSolidMesh(
   kernel: RemusKernel,
   solid: number,
   retainForMeasurement: boolean,
-  heldLinearDeflection?: number
+  heldLinearDeflection?: number,
+  /** One millimetre in document units; see display-tessellation.ts. */
+  millimetre = 1
 ): { closed: boolean; displayMesh?: UnionDisplayMeshPayload } {
   try {
     const bounds = kernel.boundingBox(solid);
@@ -93,7 +95,8 @@ function tessellateAndCheckSolidMesh(
       displayTessellationForExtents(
         bounds[3]! - bounds[0]!,
         bounds[4]! - bounds[1]!,
-        bounds[5]! - bounds[2]!
+        bounds[5]! - bounds[2]!,
+        millimetre
       ),
       heldLinearDeflection
     );
@@ -432,7 +435,9 @@ export function unifyUnionFacesChecked(
   rawSolid: number,
   onAccepted?: (solid: number) => void,
   retainDisplayMesh = false,
-  heldLinearDeflection?: number
+  heldLinearDeflection?: number,
+  /** One millimetre in document units; see display-tessellation.ts. */
+  millimetre = 1
 ): UnifiedUnion {
   const unified = unifyCopyChecked(kernel, rawSolid);
   if (unified === null) {
@@ -444,7 +449,8 @@ export function unifyUnionFacesChecked(
       rawSolid,
       validationReport(kernel, rawSolid).errorCount,
       retainDisplayMesh,
-      heldLinearDeflection
+      heldLinearDeflection,
+      millimetre
     );
   }
   return unifyUnionFacesWithVerdict(
@@ -454,7 +460,8 @@ export function unifyUnionFacesChecked(
     unified.candidate,
     onAccepted,
     retainDisplayMesh,
-    heldLinearDeflection
+    heldLinearDeflection,
+    millimetre
   );
 }
 
@@ -471,14 +478,17 @@ export function unifyUnionFacesWithVerdict(
   healedCopy: number,
   onAccepted?: (solid: number) => void,
   retainDisplayMesh = false,
-  heldLinearDeflection?: number
+  heldLinearDeflection?: number,
+  /** One millimetre in document units; see display-tessellation.ts. */
+  millimetre = 1
 ): UnifiedUnion {
   if (!report.reverted && report.facesMerged > 0 && report.resultErrors === 0) {
     const closure = tessellateAndCheckSolidMesh(
       kernel,
       healedCopy,
       retainDisplayMesh,
-      heldLinearDeflection
+      heldLinearDeflection,
+      millimetre
     );
     if (closure.closed) {
       onAccepted?.(healedCopy);
@@ -499,7 +509,8 @@ export function unifyUnionFacesWithVerdict(
     rawSolid,
     report.inputErrors,
     retainDisplayMesh,
-    heldLinearDeflection
+    heldLinearDeflection,
+    millimetre
   );
 }
 
@@ -509,7 +520,8 @@ function rawUnionWithVerdict(
   rawSolid: number,
   strictErrors: number,
   retainDisplayMesh: boolean,
-  heldLinearDeflection?: number
+  heldLinearDeflection?: number,
+  millimetre = 1
 ): UnifiedUnion {
   const closure =
     strictErrors === 0
@@ -517,7 +529,8 @@ function rawUnionWithVerdict(
           kernel,
           rawSolid,
           retainDisplayMesh,
-          heldLinearDeflection
+          heldLinearDeflection,
+          millimetre
         )
       : undefined;
   return {
@@ -541,7 +554,9 @@ export function fuseUniformSolidChecked(
   labels?: readonly string[],
   onAccepted?: (solid: number) => void,
   retainDisplayMesh = false,
-  heldLinearDeflection?: number
+  heldLinearDeflection?: number,
+  /** One millimetre in document units; see display-tessellation.ts. */
+  millimetre = 1
 ): UnifiedUnion {
   return unifyUnionFacesChecked(
     kernel,
@@ -550,7 +565,8 @@ export function fuseUniformSolidChecked(
     fuseAllMergingFaceContacts(kernel, solids, labels),
     onAccepted,
     retainDisplayMesh,
-    heldLinearDeflection
+    heldLinearDeflection,
+    millimetre
   );
 }
 

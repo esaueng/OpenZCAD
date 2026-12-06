@@ -75,6 +75,7 @@ function fixture(inline = false) {
   let id = 0;
   const hooks: {
     put?: () => Promise<void>;
+    uploadPart?: () => void;
     head?: () => Promise<void>;
     complete?: () => Promise<void>;
     delete?: () => Promise<void>;
@@ -85,6 +86,7 @@ function fixture(inline = false) {
     key,
     uploadId,
     uploadPart: async (partNumber: number, body: ArrayBuffer) => {
+      hooks.uploadPart?.();
       const parts = multipart.get(uploadId);
       if (!parts) throw new Error('NoSuchUpload');
       parts.set(partNumber, new Uint8Array(body.slice(0)));
@@ -222,6 +224,37 @@ async function finalized(
   if (!artifact) throw new Error('Fixture upload did not finalize.');
   return { ...state, artifact };
 }
+
+it('deletes the superseded thumbnail object when D1 accounts for the replacement', async () => {
+  const { service, objects, usage } = fixture();
+  const { document } = await service.createProject(owner, {
+    name: 'Thumbnail replacement'
+  });
+  const projectId = document.projectId;
+  const publish = async () => {
+    const { session } = await service.createUploadSession(owner, {
+      projectId,
+      fileName: 'thumbnail.webp',
+      kind: 'thumbnail',
+      contentType: 'image/webp'
+    });
+    await service.putUpload(owner, session.uploadSessionId, bytes.buffer);
+    const artifact = await service.finalizeArtifact(owner, {
+      projectId,
+      uploadSessionId: session.uploadSessionId,
+      artifactId: session.artifactId
+    });
+    expect(artifact).toMatchObject({ artifactId: session.artifactId });
+    return session.objectKey;
+  };
+
+  const oldKey = await publish();
+  expect(objects.has(oldKey)).toBe(true);
+  const newKey = await publish();
+  expect(objects.has(newKey)).toBe(true);
+  expect(objects.has(oldKey)).toBe(false);
+  expect(usage()).toMatchObject({ finalized_bytes: bytes.byteLength });
+});
 
 function imported(document: ProjectDocument, artifactId: string) {
   const manager = new CommandManager(document);
@@ -695,6 +728,72 @@ describe.each(['memory', 'D1/R2'] as const)(
 );
 
 describe('D1/R2 mesh discard races and accounting', () => {
+  it.each(['part', 'completion'] as const)(
+    'refuses an editor’s multipart %s after deployment sharing is switched off',
+    async (phase) => {
+      const { service, db, env, hooks } = fixture();
+      const { document } = await service.createProject(owner, {
+        name: 'Editor upload'
+      });
+      db.prepare(
+        `INSERT INTO project_members (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+         VALUES (?, ?, 'editor', ?, 0, 0)`
+      ).run(document.projectId, outsider, owner);
+      const { session } = await service.createUploadSession(outsider, {
+        projectId: document.projectId,
+        fileName: 'scan.ozmesh',
+        kind: 'mesh-payload',
+        contentType: 'application/vnd.openzcad.mesh-payload'
+      });
+      const { uploadSessionId } = session;
+      const { uploadId } = await service.createMultipartUpload(
+        outsider,
+        uploadSessionId
+      );
+      const putPart = () =>
+        service.putUploadPart(
+          outsider,
+          uploadSessionId,
+          uploadId,
+          1,
+          bytes.buffer
+        );
+      const disableSharing = () => {
+        env.PROJECT_SHARING_ENABLED = 'false';
+      };
+
+      if (phase === 'part') {
+        hooks.uploadPart = disableSharing;
+        await expect(putPart()).rejects.toMatchObject({
+          name: 'ProjectNotFoundError'
+        });
+        expect(
+          db
+            .prepare(
+              'SELECT etag FROM artifact_upload_parts WHERE upload_session_id = ?'
+            )
+            .get(uploadSessionId)
+        ).toEqual({ etag: null });
+      } else {
+        const part = await putPart();
+        hooks.complete = async () => disableSharing();
+        await expect(
+          service.completeMultipartUpload(outsider, uploadSessionId, {
+            uploadId,
+            parts: [part]
+          })
+        ).rejects.toMatchObject({ name: 'ProjectNotFoundError' });
+        expect(
+          db
+            .prepare(
+              'SELECT reservation_state FROM upload_sessions WHERE id = ?'
+            )
+            .get(uploadSessionId)
+        ).toEqual({ reservation_state: 'completing' });
+      }
+    }
+  );
+
   it('atomically fences a foreign source discarded while adoption stores its localized document', async () => {
     const { service, hooks, db } = fixture();
     const { document, artifact } = await finalized(service);

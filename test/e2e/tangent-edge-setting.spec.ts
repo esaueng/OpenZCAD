@@ -98,9 +98,13 @@ test(
     test.setTimeout(180_000);
     await openFilletedCylinder(page);
 
-    // Faint by default: drawn, quieter than the sharp ink.
+    // Faint by default: drawn, quieter than the sharp ink. The status line
+    // counts the body before its prepared mesh reaches the scene, so wait
+    // for the batch rather than reading it once.
+    await expect
+      .poll(() => tangentBatch(page))
+      .toMatchObject({ visible: true, materialVisible: true });
     const faint = await tangentBatch(page);
-    expect(faint).toMatchObject({ visible: true, materialVisible: true });
     expect(faint!.opacity).toBeLessThan(1);
 
     await chooseTangentEdges(page, 'Hide');

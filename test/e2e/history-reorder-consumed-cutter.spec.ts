@@ -555,11 +555,13 @@ test(
       .getByRole('button', { name: 'Why?', exact: true })
       .press('Enter');
     await expect(notice).toBeVisible();
-    // Settled: the notice's glide and the fade have run.
+    // The expanded refusal starts hidden while the notice makes room.
     await expect
       .poll(async () => {
-        const boxes = await noticeBoxes(page);
-        return boxes.notice!.bottom <= boxes.refusal!.top + 0.5;
+        const { notice: undo, refusal } = await noticeBoxes(page);
+        return (
+          undo !== null && refusal !== null && undo.bottom <= refusal.top + 0.5
+        );
       })
       .toBe(true);
     await page.waitForTimeout(400);

@@ -120,7 +120,9 @@ import type { ProjectThumbnailRecord } from '../lib/localProjectStore';
 import type { ThumbnailCloudTransport } from '../lib/cloudThumbnail';
 import type { DimensionMode } from '../lib/keypad';
 import { createLazyPanel } from './LazyPanel';
+import { extrudeHandlesWhilePicking } from './viewer/sectionPickTarget';
 import type { AnalysisPanel as AnalysisPanelComponent } from './AnalysisPanel';
+import type { ClearStageRequest } from '../lib/autoCamera';
 import {
   analysisRuntime,
   useAnalysisRuntime
@@ -193,13 +195,19 @@ interface ViewerShellProps {
   onCloseFrameRateOverlay?: () => void;
   settings: ViewerSettings;
   fitSignal: number;
+  /** When the user last asked for Fit (ModelViewer). */
+  fitRequestedAt?: number;
   /** Increment to finish a spline through the points placed so far. */
   finishSketchCurveSignal?: number;
   autoFrame?: AutoFrameRequest | null;
   creationFrame?: AutoFrameRequest | null;
-  /** Bumped to keep the model in the clear stage (ModelViewer). */
-  clearStageRequest?: number;
-  viewRequest: { view: ViewRequestTarget; nonce: number } | null;
+  /** Asks to keep the model in the clear stage (ModelViewer). */
+  clearStageRequests?: readonly ClearStageRequest[];
+  viewRequest: {
+    view: ViewRequestTarget;
+    nonce: number;
+    requestedAt?: number;
+  } | null;
   normalToFaceRequest: NormalToFaceRequest | null;
   units: string;
   editableBodyIds: string[];
@@ -463,6 +471,9 @@ interface ViewerShellProps {
   /** A running command takes faces and no edges (ModelViewer). */
   facePickOverEdges?: boolean;
   onSelectSketchProfile(sketchId: string): void;
+  /** S06: a double-clicked finished sketch; true when it was re-opened. */
+  onEditSketch?(sketchId: string): boolean;
+  canEditSketch?(): boolean;
   onResizePrimitiveFace(commit: FaceResizeCommit): void;
   onMovePreviewChange(
     translation: MovePreview['translation'],
@@ -522,6 +533,8 @@ interface ViewerShellProps {
   onSectionPick?(): void;
   /** A section face pick is armed. */
   sectionPicking?: boolean;
+  /** The cut's face, datum or sketch no longer resolves: the panel's note. */
+  sectionSourceLost?: string | null;
   onExportSectionDxf(): void;
   /**
    * What the section view is showing. The viewport's kernel geometry is
@@ -564,10 +577,11 @@ export function ViewerShell({
   onCloseFrameRateOverlay,
   settings,
   fitSignal,
+  fitRequestedAt,
   finishSketchCurveSignal = 0,
   autoFrame = null,
   creationFrame = null,
-  clearStageRequest = 0,
+  clearStageRequests,
   viewRequest,
   normalToFaceRequest,
   units,
@@ -710,6 +724,8 @@ export function ViewerShell({
   faceSetPickBodyId = null,
   facePickOverEdges = false,
   onSelectSketchProfile,
+  onEditSketch,
+  canEditSketch,
   onResizePrimitiveFace,
   onMovePreviewChange,
   onContextMenu,
@@ -739,6 +755,7 @@ export function ViewerShell({
   onSectionFlip,
   onSectionPick,
   sectionPicking = false,
+  sectionSourceLost = null,
   onExportSectionDxf,
   sectionOutline,
   runSurfaceAnalysis
@@ -749,6 +766,10 @@ export function ViewerShell({
     [comments, activeCommentId]
   );
   const { bodies, standIns: parameterVisualPreview } = view;
+  const extrudeHandles = extrudeHandlesWhilePicking(
+    { region: regionHandle, command: commandHandles },
+    sectionPlanePick === true
+  );
   // M09 analysis overlays: the analysis the Display menu switched on, run on
   // the bodies drawn as built. A stand-in or a body drawn somewhere else
   // than the build put it withholds the overlay rather than paint the
@@ -1006,6 +1027,7 @@ export function ViewerShell({
       onSectionFlip={onSectionFlip}
       {...(onSectionPick ? { onSectionPick } : {})}
       sectionPicking={sectionPicking}
+      sectionSourceLost={sectionSourceLost}
       onExportSectionDxf={onExportSectionDxf}
       sectionOutline={drawnSection}
       sectionOverlap={sectionOverlap}
@@ -1071,10 +1093,11 @@ export function ViewerShell({
         sectionMoving={sectionMoving}
         analysisOverlay={analysis.overlay}
         fitSignal={fitSignal}
+        fitRequestedAt={fitRequestedAt}
         finishSketchCurveSignal={finishSketchCurveSignal}
         autoFrame={autoFrame}
         creationFrame={creationFrame}
-        clearStageRequest={clearStageRequest}
+        clearStageRequests={clearStageRequests}
         viewRequest={viewRequest}
         normalToFaceRequest={normalToFaceRequest}
         units={units}
@@ -1218,7 +1241,7 @@ export function ViewerShell({
         planePickerOffset={planePickerOffset}
         axisPicker={axisPicker}
         onPickAxis={onPickAxis}
-        commandHandles={commandHandles}
+        commandHandles={extrudeHandles.command}
         curvePicker={curvePicker}
         onPickCurve={onPickCurve}
         onCommandHandlePreview={onCommandHandlePreview}
@@ -1277,7 +1300,7 @@ export function ViewerShell({
         onMeasurePreview={onMeasurePreview}
         measureSnapKinds={measureSnapKinds}
         onPointPick={onPointPick}
-        regionHandle={regionHandle}
+        regionHandle={extrudeHandles.region}
         modelPanelsHidden={modelPanelsHidden}
         {...(facePickOnly ? { facePickOnly } : {})}
         {...(sectionPlanePick ? { sectionPlanePick } : {})}
@@ -1285,6 +1308,8 @@ export function ViewerShell({
         faceSetPickBodyId={faceSetPickBodyId}
         facePickOverEdges={facePickOverEdges}
         onSelectSketchProfile={onSelectSketchProfile}
+        onEditSketch={onEditSketch}
+        canEditSketch={canEditSketch}
         onResizePrimitiveFace={onResizePrimitiveFace}
         onMovePreviewChange={onMovePreviewChange}
         onContextMenu={onContextMenu}

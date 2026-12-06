@@ -156,29 +156,62 @@ AES-256-GCM.
    Session keys exist only in memory on both ends, and no long-lived token is
    written to disk (a Phase 2 requirement in the design note).
 6. **Fallback when the opener fails** (headless, remote or sandboxed host).
-   The app's Agent menu shows a short connect code, and the user gives it to
-   the agent. That code does pass through the model provider, so this path
-   also requires the user to confirm a comparison code
-   (`formatComparisonCode` over the transcript) in the app before any tool
-   is listed. The pattern is the same as device approval.
+   `connect_workspace` answers with a short connect code (the slot id), the
+   agent shows it, and the user enters it in the app's **Connect with a
+   code**. That code passes through the model provider, so both ends derive
+   a public pairing secret from the slot, and the user confirms a comparison
+   code (`formatComparisonCode` over the transcript) in the app and in the
+   agent host's own prompt (MCP elicitation) before any tool is listed. The
+   protocol note's "Fallback pairing" section is normative. The pattern is
+   the same as device approval.
 
 After pairing, the shim sends `notifications/tools/list_changed`, and
 `tools/list` returns the tools the user's chosen scope allows.
 
 ### Relay (Durable Object)
 
-- **Unpaired slots** need no account. They are rate-limited per client
-  address with the existing API limiter, live at most 5 minutes, and are bound
-  to the first shim socket. A second shim connection is refused.
-- **The claim** needs the app session and the slot id from the fragment. One
-  tab per slot.
-- **Forwarding only.** Hibernatable WebSockets, no frame storage, a 4 MiB
-  frame cap (the `get_document` limit plus overhead), and per-account
-  concurrent-session and byte budgets under [L10](../../ROADMAP.md#l10). The
-  session ends on disconnect, after 30 minutes idle, or when either end
-  closes.
-- **Visible to the server:** the account that claimed the slot, connection
-  times, and frame sizes and timing. The privacy copy says so.
+Implemented in B3 (`apps/web/worker/agentRelay.ts`): an `AgentRelay` object
+per slot and an `AgentRelayAccount` object per account, both in Durable
+Object storage (no D1 migration).
+
+- **Unpaired slots** need no account. The shim draws the 128-bit slot id
+  with the pairing (B2) and opens `GET /api/agent-relay/slots/<slot>/shim`
+  as a WebSocket. Opening is rate-limited per client address with the
+  existing API limiter (10 slots a minute) and refused to any request that
+  carries `Origin`, so a web page cannot open a slot. A slot lives at most
+  5 minutes unclaimed and is bound to the first shim socket. A second shim
+  connection is refused, and an ended slot id stays refused for 24 hours so
+  a leaked link cannot be replayed through a new shim.
+- **The claim** (`GET /api/agent-relay/slots/<slot>/tab`) needs the app
+  session from the app's own origin and the slot id from the fragment.
+  Signed-out, cross-site and erasing-account requests are refused. One tab
+  per slot. The relay then tells the shim `{"type":"paired"}` (the only text
+  message it sends); the shim sends its `hello` only after that. Viewer and
+  scope checks stay in the tab, which alone knows the project.
+- **Forwarding only.** Hibernatable WebSockets. Binary messages go to the
+  other end unchanged and in order; a text message or a frame before the
+  claim ends the slot. No frame is stored or logged: storage holds the slot's
+  lifecycle record and the account's live slot ids and monthly byte count.
+  The frame cap is `AGENT_CHANNEL_MAX_FRAME_BYTES`, 4 194 331 bytes (the
+  4 MiB payload cap plus the 27-byte header and tag), and a message shorter
+  than the protocol's smallest (27 bytes) ends the slot. The session ends when
+  either end closes, after 30 minutes without a frame, when the claiming
+  sign-in ends (re-checked every 2 minutes) or when a budget runs out. The
+  relay's close codes: 1000 peer closed, 4400 protocol, 4401 signed out,
+  4408 expired or idle, 4413 frame too large, 4429 byte budget spent, 4503
+  overloaded.
+- **Budgets under [L10](../../ROADMAP.md#l10)** (D5), from the account tier:
+  one concurrent session on Free and three on Premium, and a relay byte
+  budget per UTC calendar month of 1 GiB on Free and 10 GiB on Premium, both
+  directions counted, each frame at least 1 KiB so tiny frames are not free.
+  A session reserves bytes from its account 8 MiB at a time and returns what
+  it did not use when it ends. A reservation is never refunded into a month
+  that has closed. If the runtime resets the slot's object and the tab
+  socket's state is lost with it, that session's unspent reservation (at
+  most 8 MiB plus one frame) stays charged.
+- **Visible to the server:** the slot id, the address that opened the slot,
+  the account that claimed it, connection times, and frame sizes and timing.
+  The pairing secret never reaches the server. The privacy copy says so.
 
 ### In the app
 
@@ -205,12 +238,12 @@ After pairing, the shim sends `notifications/tools/list_changed`, and
 
 Each of these needs the open workspace, so file mode does not get it:
 
-| Tool                | Scope     | Does                                                                                                                               |
-| ------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `get_selection`     | read      | The active selection as the digest's stable face and edge fingerprints, so the agent can resolve "these edges".                    |
-| `get_view_image`    | read      | The current viewport as a bounded PNG (MCP image content). An encrypted project's consent copy lists it.                           |
-| `undo_agent_change` | edit      | Undoes the agent's own last transaction, and only while it is still the newest history entry. Otherwise refuses with `conflict`.   |
-| Drawing operations  | preflight | The drawing-sheet proposals Phase 1 refuses. They run through `preflightDrawingPatch` with the Draw workspace state the tab holds. |
+| Tool                | Scope     | Does                                                                                                                                                                                    |
+| ------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_selection`     | read      | The active selection as the digest's stable face and edge fingerprints, so the agent can resolve "these edges".                                                                         |
+| `get_view_image`    | read      | The current viewport as a bounded PNG (MCP image content): longer side at most 1024 px, at most 2 MiB, refused rather than exceeded (B6). An encrypted project's consent copy lists it. |
+| `undo_agent_change` | edit      | Undoes the agent's own last transaction, and only while it is still the newest history entry. Otherwise refuses with `conflict`.                                                        |
+| Drawing operations  | preflight | The drawing-sheet proposals Phase 1 refuses. They run through `preflightDrawingPatch` with the Draw workspace state the tab holds.                                                      |
 
 ### Threat model
 
@@ -286,4 +319,7 @@ under L14 as evidence fragments, without a new row.
   existing tab. This depends on which browser is the user's default. In the
   iPad and macOS shells, a universal link may be needed instead.
 - How large `get_view_image` can be before hosts reject it, and whether a
-  fixed 1024 px long edge is enough for models to read the geometry.
+  fixed 1024 px long edge is enough for models to read the geometry. B6
+  fixed the bound at a 1024 px longer side and 2 MiB of PNG (about 2.7 MiB
+  as base64, inside the relay's 4 MiB frame); what hosts accept is still to
+  be checked in B4's end-to-end test.

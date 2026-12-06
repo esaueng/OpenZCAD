@@ -48,6 +48,7 @@ import {
 import {
   SectionToolbox,
   sectionCutKey,
+  sectionShownRange,
   sectionSliderStep,
   snapSectionOffset
 } from '../SectionToolbox';
@@ -90,6 +91,8 @@ export interface CompactViewTrayProps {
     onPick?(): void;
     /** A face pick is armed: the next tap on the model is the plane. */
     picking?: boolean;
+    /** The cut's face, datum or sketch no longer resolves: the note. */
+    sourceLost?: string | null;
   };
   display: {
     settings: ViewerSettings;
@@ -187,8 +190,8 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
   if (current) lastCut.current = current;
   const cut = current ?? lastCut.current ?? { plane: 'XZ' as const };
   const { plane } = cut;
-  const range = section.rangeFor(cut);
-  if (!range) {
+  const modelRange = section.rangeFor(cut);
+  if (!modelRange) {
     return (
       <p className="compact-page-note">
         Nothing to cut yet. Add or show a body first.
@@ -196,15 +199,28 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
     );
   }
   const shown = current ??
-    lastCut.current ?? { plane, offset: (range.min + range.max) / 2 };
+    lastCut.current ?? {
+      plane,
+      offset: (modelRange.min + modelRange.max) / 2
+    };
+  // The slider's span: out to a cut its lost source left outside the model.
+  const range = sectionShownRange(
+    modelRange,
+    shown.offset,
+    current !== null && Boolean(section.sourceLost)
+  );
   // Five per cent of the model a tap: the slider's own step is two hundred
-  // to the model, too fine for a thumb.
-  const nudgeStep = sectionSliderStep(range) * 10;
+  // to the model, too fine for a thumb. A tap lands on the slider's grid,
+  // the model's: a run-out span's coarser one rounded a tap on a thin model
+  // back to where the cut was.
+  const step = sectionSliderStep(modelRange);
+  const nudgeStep = step * 10;
   const nudge = (direction: 1 | -1) => {
     if (!current) return;
     const next = snapSectionOffset(
       current.offset + direction * nudgeStep,
-      range
+      range,
+      step
     );
     if (next === current.offset) return;
     section.onOffset(next);
@@ -216,7 +232,7 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
         inline
         key={sectionCutKey(shown)}
         section={shown}
-        range={range}
+        range={modelRange}
         active={current !== null}
         outline={section.outline}
         units={section.units}
@@ -228,6 +244,7 @@ function SectionPage({ section }: Pick<CompactViewTrayProps, 'section'>) {
         {...(section.onPick
           ? { onPick: section.onPick, picking: section.picking === true }
           : {})}
+        sourceLost={section.sourceLost ?? null}
         onExport={section.onExport}
       />
       <div

@@ -6,7 +6,12 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import type { PersistedHistorySession } from '@openzcad/kernel-adapter/exact';
-import { toBodyId, toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  toBodyId,
+  toUserId,
+  type GeometryReadyState,
+  type ProjectDocument
+} from '@openzcad/shared';
 import { geometryContentKey } from './exactRebuildCache';
 import type {
   GeometryWorkerRequest,
@@ -28,16 +33,23 @@ import {
 const SESSION = { stored: true } as unknown as PersistedHistorySession;
 
 const store = vi.hoisted(() => ({
-  load: vi.fn(async (): Promise<unknown> => null),
+  load: vi.fn(
+    async (
+      _projectId: string,
+      _contentKey: string,
+      _identity: string
+    ): Promise<unknown> => null
+  ),
   save: vi.fn(async () => true),
-  reject: vi.fn(async () => undefined),
+  noteRestoreFailure: vi.fn(async (): Promise<'rejected' | 'retry'> => 'retry'),
   touch: vi.fn(async () => undefined)
 }));
 vi.mock('../lib/kernelSessionStore', () => ({
   kernelSessionIdentity: () => 'identity',
+  MAX_KERNEL_SESSION_BYTES: 48 * 1024 * 1024,
   loadKernelSession: store.load,
   saveKernelSession: store.save,
-  rejectKernelSession: store.reject,
+  noteKernelSessionRestoreFailure: store.noteRestoreFailure,
   touchKernelSession: store.touch
 }));
 
@@ -81,6 +93,11 @@ async function installWorker(
   ) => Promise<ProjectDocument['derived']> = async () => derived()
 ) {
   const scope: FakeWorkerScope = { postMessage: vi.fn(), onmessage: null };
+  const created: {
+    options?: {
+      onRebuildCacheEvent?: (event: Record<string, unknown>) => void;
+    };
+  } = {};
   const adapter = {
     syncDocument: vi.fn(syncDocument),
     currentMassPropertiesEpoch: vi.fn(() => 1),
@@ -99,13 +116,16 @@ async function installWorker(
   };
   vi.stubGlobal('self', scope);
   vi.doMock('@openzcad/kernel-adapter/exact', () => ({
-    createExactKernelAdapter: vi.fn(async () => adapter),
+    createExactKernelAdapter: vi.fn(async (options: typeof created.options) => {
+      created.options = options;
+      return adapter;
+    }),
     estimateStructuredBytes: () => 10,
     isPersistedHistorySession: (value: unknown) => value === SESSION,
     kernelSnapshotBuildId: () => 'kernel-build'
   }));
   await import('./geometryWorker');
-  return { scope, adapter };
+  return { scope, adapter, created };
 }
 
 function post(scope: FakeWorkerScope, request: GeometryWorkerRequest): void {
@@ -257,6 +277,86 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
         type: 'projection-delta',
         analysisCompletion: true
       });
+    } finally {
+      post(scope, { type: 'cancel' });
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps the rounds presentation edits reopen for a failing analysis', async () => {
+    const exact = derived();
+    const body = Object.values(exact.bodyRepresentations)[0]!;
+    if (body.analysis === 'pending') throw new Error('Expected an exact body');
+    const { volume, ...geometry } = body;
+    const provisional: ProjectDocument['derived'] = {
+      ...exact,
+      bodyRepresentations: {
+        [body.bodyId]: {
+          ...geometry,
+          analysis: 'pending',
+          volumeEstimate: volume
+        }
+      }
+    };
+    let attempts = 0;
+    const { scope } = await installWorker(async (...args) => {
+      if (!(args[4] as { analysisBudgetMs?: number }).analysisBudgetMs)
+        return provisional;
+      attempts += 1;
+      throw new Error('Persistent analysis failure');
+    });
+    vi.useFakeTimers();
+    try {
+      post(scope, { type: 'sync', document });
+      await vi.waitFor(() =>
+        expect(published(scope, document.version)).toBe(true)
+      );
+      let version = document.version;
+      // A drawing or rename edit: the same geometry at a new version, and
+      // the Inspector asks for the body again.
+      const edit = async () => {
+        version += 1;
+        post(scope, {
+          type: 'live-content',
+          projectId: document.projectId,
+          contentKey: geometryContentKey(document),
+          version
+        });
+        post(scope, {
+          type: 'analysis-demand',
+          projectId: document.projectId,
+          version,
+          bodyIds: [body.bodyId]
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+      };
+      await edit();
+      expect(attempts).toBe(2);
+      // Two more rounds reopen on demand, then no edit runs it again.
+      await edit();
+      expect(attempts).toBe(4);
+      await edit();
+      expect(attempts).toBe(6);
+      for (let i = 0; i < 10; i += 1) await edit();
+      expect(attempts).toBe(6);
+      // New content starts again.
+      const edited = addPrimitiveFeature(document, {
+        name: 'Second plate',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
+      });
+      post(scope, { type: 'sync', document: edited });
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(attempts).toBe(8);
+      // ...with its own rounds: a demand reopens its parked analysis.
+      post(scope, {
+        type: 'analysis-demand',
+        projectId: edited.projectId,
+        version: edited.version,
+        bodyIds: [body.bodyId]
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attempts).toBe(10);
     } finally {
       post(scope, { type: 'cancel' });
       vi.useRealTimers();
@@ -466,6 +566,176 @@ describe('geometry worker persisted sessions', { timeout: 15_000 }, () => {
         session: SESSION
       })
     );
+  });
+
+  /**
+   * A worker whose adapter fails to restore the offered session (any reason
+   * but cancellation) and replays: the cache event reports `rejected`.
+   */
+  async function failedRestore() {
+    const worker = await installWorker(async (...args) => {
+      const options = args[4] as { persistedSession?: unknown };
+      if (options.persistedSession)
+        worker.created.options?.onRebuildCacheEvent?.({
+          kind: 'full-rebuild',
+          restored: 0,
+          replayed: 1,
+          remeasured: 1,
+          reusedMeasurements: 0,
+          sessionRestore: 'rejected'
+        });
+      return derived();
+    });
+    return worker;
+  }
+
+  it('overwrites a session that failed to restore with its replay', async () => {
+    store.load.mockResolvedValueOnce(SESSION);
+    const { scope, adapter } = await failedRestore();
+    post(scope, {
+      type: 'sync',
+      document,
+      lineageDemand: [],
+      persistSession: true
+    });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    expect(adapter.syncDocument.mock.calls[0]?.[4]).toEqual(
+      expect.objectContaining({ persistedSession: SESSION })
+    );
+    // The store holds this content, but its record failed: the store
+    // counts the failure, and the replay is captured over it.
+    await vi.waitFor(() => expect(store.save).toHaveBeenCalledOnce(), {
+      timeout: KERNEL_SESSION_IDLE_MS + 2_000
+    });
+    expect(store.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: document.projectId,
+        contentKey: store.load.mock.calls[0]?.[1],
+        identity: 'identity',
+        session: SESSION
+      })
+    );
+    expect(store.noteRestoreFailure).toHaveBeenCalledWith(
+      document.projectId,
+      store.load.mock.calls[0]?.[1],
+      'identity'
+    );
+    expect(store.touch).not.toHaveBeenCalled();
+  });
+
+  it('captures nothing more of content the store rejected', async () => {
+    store.load.mockResolvedValueOnce(SESSION);
+    // Its second failure without a restore between them.
+    store.noteRestoreFailure.mockResolvedValueOnce('rejected');
+    const { scope } = await failedRestore();
+    post(scope, {
+      type: 'sync',
+      document,
+      lineageDemand: [],
+      persistSession: true
+    });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    await settle();
+    expect(store.noteRestoreFailure).toHaveBeenCalledWith(
+      document.projectId,
+      store.load.mock.calls[0]?.[1],
+      'identity'
+    );
+    expect(store.save).not.toHaveBeenCalled();
+  });
+
+  it('never captures a project after another one went live', async () => {
+    // A's restore failed and replayed; its replacement waits for idle.
+    store.load.mockResolvedValueOnce(SESSION);
+    const { scope, adapter } = await failedRestore();
+    post(scope, {
+      type: 'sync',
+      document,
+      lineageDemand: [],
+      persistSession: true
+    });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    // Before it, the user opens another of their own projects, an empty
+    // one: nothing of it is built or captured.
+    const other = createProjectDocument('Empty', owner);
+    post(scope, {
+      type: 'sync',
+      document: other,
+      lineageDemand: [],
+      persistSession: true
+    });
+    await vi.waitFor(() =>
+      expect(
+        scope.postMessage.mock.calls.some(
+          ([message]) =>
+            (message as { version?: number; projectId?: string }).version ===
+              other.version && JSON.stringify(message).includes(other.projectId)
+        )
+      ).toBe(true)
+    );
+    // The switch re-arms A's idle wait: past it twice over.
+    await settle();
+    await settle();
+    expect(adapter.captureHistorySession).not.toHaveBeenCalledWith(document);
+    expect(store.save).not.toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: document.projectId })
+    );
+  });
+
+  it.each([
+    ['shows a restore body by body only when asked', true],
+    ['shows a restore whole by default', false]
+  ])('%s', async (_case, progressive) => {
+    store.load.mockResolvedValueOnce(SESSION);
+    // The adapter shows one body before its complete projection.
+    const { scope, adapter } = await installWorker(async (...args) => {
+      const options = args[4] as {
+        onGeometryReady?: (geometry: GeometryReadyState) => void;
+      };
+      const complete = derived();
+      options.onGeometryReady?.({
+        bodyRepresentations: complete.bodyRepresentations,
+        warnings: [],
+        updatedAt: complete.updatedAt,
+        analysis: 'pending'
+      });
+      return complete;
+    });
+    post(scope, {
+      type: 'sync',
+      document,
+      lineageDemand: [],
+      persistSession: true,
+      ...(progressive ? { progressiveRestore: true } : {})
+    });
+    await vi.waitFor(() =>
+      expect(published(scope, document.version)).toBe(true)
+    );
+    const options = adapter.syncDocument.mock.calls[0]?.[4];
+    expect(options).toEqual(
+      expect.objectContaining({ persistedSession: SESSION })
+    );
+    if (progressive)
+      expect(options).toEqual(
+        expect.objectContaining({ progressiveRestore: true })
+      );
+    else expect(options).not.toHaveProperty('progressiveRestore');
+    // Its early display is tagged as a restore's, for the app to hold when
+    // the camera it was shown under is gone; the complete projection never.
+    const deltas = scope.postMessage.mock.calls
+      .map(([message]) => message as Record<string, unknown>)
+      .filter((message) => message.type === 'projection-delta');
+    expect(deltas).toHaveLength(2);
+    expect(deltas.map((message) => message.restore)).toEqual(
+      progressive ? [true, undefined] : [undefined, undefined]
+    );
+    await settle();
   });
 
   it.each([

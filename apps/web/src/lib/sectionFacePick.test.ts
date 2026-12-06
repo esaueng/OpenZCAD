@@ -8,7 +8,16 @@ import type {
 } from '@openzcad/shared';
 import type { SectionViewSettings } from '@openzcad/viewport/types';
 import { sectionRangeForBodies } from './sectionAxisRange';
-import { SECTION_PICK_REFUSAL, sectionCutOnFace } from './sectionFacePick';
+import {
+  SECTION_PICK_DRAGGING,
+  SECTION_PICK_NOTHING,
+  SECTION_PICK_PROMPT,
+  SECTION_PICK_REFUSAL,
+  sectionCutOnFace,
+  sectionPickRefusal,
+  sectionPickStatus,
+  faceResizeHeld
+} from './sectionFacePick';
 
 const bodyId = 'body_box' as BodyId;
 
@@ -207,5 +216,80 @@ describe('sectionCutOnFace', () => {
         range
       ).ok
     ).toBe(false);
+  });
+});
+
+describe('sectionPickRefusal', () => {
+  const idle = {
+    cuttable: true,
+    assemble: false,
+    dragging: false,
+    busy: false
+  };
+
+  it('arms for an idle model, a selected profile included', () => {
+    expect(sectionPickRefusal(idle)).toBeNull();
+  });
+
+  it('waits for a held handle to be let go', () => {
+    // Held on a profile's extrude arrow, arming stood the arrow down under
+    // the pointer, which kept the drag, moved the preview and wrote a new
+    // distance on release.
+    expect(sectionPickRefusal({ ...idle, dragging: true })).toBe(
+      SECTION_PICK_DRAGGING
+    );
+  });
+
+  it('says why with nothing to cut, in Assemble, or with a tool open', () => {
+    expect(sectionPickRefusal({ ...idle, cuttable: false })).toBe(
+      SECTION_PICK_NOTHING
+    );
+    expect(sectionPickRefusal({ ...idle, assemble: true })).toBe(
+      'Pick a section plane in Build or View.'
+    );
+    expect(sectionPickRefusal({ ...idle, busy: true })).toBe(
+      'Finish or cancel what is open, then pick the section plane.'
+    );
+  });
+});
+
+describe('sectionPickStatus', () => {
+  it('prompts on the status line on the regular stage', () => {
+    expect(sectionPickStatus(false, false)).toBe(SECTION_PICK_PROMPT);
+    expect(sectionPickStatus(false, true)).toBe(SECTION_PICK_PROMPT);
+  });
+
+  it('clears the line on arming in the compact tray, whose stage prompts', () => {
+    expect(sectionPickStatus(true, false)).toBe('');
+  });
+
+  it('leaves a compact refusal standing through a tap on nothing', () => {
+    // A curved face's refusal, then a quick tap on empty space: the miss
+    // wrote an empty line and took the refusal down before its dwell.
+    expect(sectionPickStatus(true, true)).toBeNull();
+  });
+});
+
+describe('faceResizeHeld', () => {
+  it('holds from a face resize starting until it ends', () => {
+    expect(faceResizeHeld(false, true, 'face')).toBe(true);
+    expect(faceResizeHeld(true, false, 'face')).toBe(false);
+  });
+
+  it('keeps a held face resize through another drag ending', () => {
+    // A finger holds a box face; the mouse lets go of a radius handle.
+    expect(faceResizeHeld(true, false)).toBe(true);
+    expect(faceResizeHeld(true, false, 'move')).toBe(true);
+  });
+
+  it('is not held by a Move drag, which can end without reporting', () => {
+    // Left released under a held right button skips Move's own release:
+    // a Move that set it would leave Pick refused after both are up.
+    expect(faceResizeHeld(false, true, 'move')).toBe(false);
+    expect(faceResizeHeld(false, true)).toBe(false);
+  });
+
+  it('lets go when the scene goes away under a held drag', () => {
+    expect(faceResizeHeld(true, false, 'teardown')).toBe(false);
   });
 });

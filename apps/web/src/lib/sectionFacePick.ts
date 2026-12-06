@@ -16,8 +16,81 @@ import { sectionSliderStep, snapSectionOffset } from './sectionAxisRange';
 export const SECTION_PICK_PROMPT =
   'Section: click a flat face or a plane · Esc cancels';
 
+/** Why a pick cannot arm with no body on screen to cut. */
+export const SECTION_PICK_NOTHING =
+  'Nothing to cut yet · add or show a body first.';
+
 /** The status line for a pick that has no plane to cut on. */
 export const SECTION_PICK_REFUSAL = 'Pick a flat face or a plane';
+
+/** Why a pick cannot arm while the hand holds a handle mid-drag. */
+export const SECTION_PICK_DRAGGING =
+  'Let go of the handle, then pick the section plane.';
+
+/** What decides whether Pick can arm, as App reads it. */
+export interface SectionPickState {
+  /** A body on screen to cut. */
+  cuttable: boolean;
+  /** Assemble's viewport, which takes every primary click for its picks. */
+  assemble: boolean;
+  /** A handle's drag under way (the interaction's `dragging` phase). */
+  dragging: boolean;
+  /**
+   * Something else owns the model's clicks: a tool, a command, Measure, a
+   * sketch, a re-pick, a Move or a comment being placed.
+   */
+  busy: boolean;
+}
+
+/**
+ * Why Pick cannot arm now, or null. The panel's Pick, the compact tray's and
+ * the palette's row all give this reason.
+ */
+export function sectionPickRefusal(state: SectionPickState): string | null {
+  if (!state.cuttable) return SECTION_PICK_NOTHING;
+  if (state.assemble) return 'Pick a section plane in Build or View.';
+  // Arming stands the extrude's arrow and the face, edge and radius handles
+  // down, but not one the hand holds: its drag kept the pointer, changed
+  // the preview under the pick and wrote a value on release.
+  if (state.dragging) return SECTION_PICK_DRAGGING;
+  return state.busy
+    ? 'Finish or cancel what is open, then pick the section plane.'
+    : null;
+}
+
+/**
+ * Whether a primitive face's resize holds the pointer, after the viewer
+ * reports a drag starting or ending. Only the face's resize counts: every
+ * other handle's drag shows as its operation's `dragging` phase, and a
+ * Move's as the open Move, so another pointer's drag ending (a radius
+ * handle let go with a finger still on a face) cannot clear it. `teardown`:
+ * the scene went away under a drag still held, which lets go of it.
+ */
+export function faceResizeHeld(
+  held: boolean,
+  dragging: boolean,
+  source?: 'move' | 'face' | 'teardown'
+): boolean {
+  if (source === 'face') return dragging;
+  if (source === 'teardown') return false;
+  return held;
+}
+
+/**
+ * The status line's text for an armed pick, or null to leave the line as
+ * it is. `miss`: a click that hit nothing, which keeps the pick armed.
+ * In the compact View tray the stage stands its own prompt, with Cancel,
+ * so arming clears the line rather than say it twice, and a miss leaves
+ * the line alone: a tap on nothing took the last tap's refusal down
+ * before its dwell.
+ */
+export function sectionPickStatus(
+  compactStage: boolean,
+  miss: boolean
+): string | null {
+  if (!compactStage) return SECTION_PICK_PROMPT;
+  return miss ? null : '';
+}
 
 type PickedBody = Pick<
   GeometryBodyRepresentation,

@@ -488,6 +488,17 @@ export const SAMPLE_FEATURES: FeatureData[] = [
     transform: { translation: p3, rotationDeg: p3, scale: n, pivot: p3 },
     axisRotation: { axis: id, angleDeg: n }
   },
+  {
+    featureKind: 'transform',
+    targetBodyId: id,
+    transform: { translation: p3, rotationDeg: p3 },
+    referenceAlign: {
+      kind: 'plane',
+      moving: { type: 'datum', datumFeatureId: id },
+      target: { type: 'datum', datumFeatureId: id },
+      offset: n
+    }
+  },
   ...modelingPlanes.map((plane): FeatureData => ({
     featureKind: 'mirror',
     targetBodyId: id,

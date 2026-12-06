@@ -1037,13 +1037,27 @@ function NumericKeypadControl({
       ?.click();
   };
 
+  // A value opened to be replaced is selected, so the first key replaces
+  // it. In the compact workspace's sheet on a touch screen that selection
+  // is held here instead of in the field: a programmatic selection there
+  // draws the system's drag handles around the value (WebKit on a phone),
+  // which the pad's keys never use. The field marks it (`data-replace`) and
+  // the caret waits at the end. The stage's keypad (the regular layout,
+  // touch included) keeps the field's own selection.
+  const [replacePending, setReplacePending] = useState(
+    () => selectInitial.current && coarsePointer && overlayHost !== null
+  );
+  const replacePendingRef = useRef(replacePending);
+  replacePendingRef.current = replacePending;
+  const endReplace = () => {
+    replacePendingRef.current = false;
+    setReplacePending(false);
+  };
   useLayoutEffect(() => {
     inputRef.current?.focus();
-    if (selectInitial.current) inputRef.current?.select();
-    else {
-      const input = inputRef.current;
-      input?.setSelectionRange(input.value.length, input.value.length);
-    }
+    const input = inputRef.current;
+    if (selectInitial.current && !replacePendingRef.current) input?.select();
+    else input?.setSelectionRange(input.value.length, input.value.length);
   }, []);
 
   useEffect(() => {
@@ -1100,6 +1114,7 @@ function NumericKeypadControl({
   // 455 (the phone review).
   const fieldSelection = () => {
     const input = inputRef.current;
+    if (replacePendingRef.current) return { start: 0, end: value.length };
     return input &&
       input.selectionStart !== null &&
       input.selectionEnd !== null &&
@@ -1114,6 +1129,7 @@ function NumericKeypadControl({
   // 0 read 0, not 50.
   const typePadKey = (key: string) => {
     const next = appendKeypadKey(value, key, fieldSelection());
+    endReplace();
     previewIfValid(next);
     const input = inputRef.current;
     if (input && input.value === next) {
@@ -1124,6 +1140,7 @@ function NumericKeypadControl({
   const previewIfValid = (next: string, requestedMode = dimensionMode) => {
     if (next !== value) {
       untouchedPrefill.current = false;
+      if (replacePendingRef.current) endReplace();
     }
     const typedMode = dimensionModeForInput(next, scope);
     const nextMode = typedMode ?? requestedMode;
@@ -1147,6 +1164,59 @@ function NumericKeypadControl({
     // keys out from under the finger.
     inputRef.current?.focus({ preventScroll: asSheetRef.current });
   };
+
+  // Whatever the field itself would write over a held value (a key its
+  // `keydown` did not already select the value for, a paste, a drop, an
+  // autocorrection, a deletion) replaces it, as it would a selected one: a
+  // held value has no selection in the field, so the browser's own edit
+  // would land at the caret (45, then a pasted 7, read 457). The edit is
+  // taken here instead; an IME's composition, which cannot be cancelled,
+  // starts over the field selected.
+  const previewIfValidRef = useRef(previewIfValid);
+  previewIfValidRef.current = previewIfValid;
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const release = () => {
+      replacePendingRef.current = false;
+      setReplacePending(false);
+    };
+    const onBeforeInput = (event: InputEvent) => {
+      if (!replacePendingRef.current) return;
+      const { inputType } = event;
+      const inserts = inputType.startsWith('insert');
+      if (!inserts && !inputType.startsWith('delete')) return;
+      if (inputType === 'insertLineBreak' || inputType === 'insertParagraph') {
+        return;
+      }
+      release();
+      const text = inserts
+        ? (event.data ?? event.dataTransfer?.getData('text/plain') ?? null)
+        : '';
+      if (
+        !event.cancelable ||
+        event.isComposing ||
+        inputType === 'insertCompositionText' ||
+        text === null
+      ) {
+        input.select();
+        return;
+      }
+      event.preventDefault();
+      previewIfValidRef.current(text.replace(/[\r\n]+/g, ''));
+    };
+    const onCompositionStart = () => {
+      if (!replacePendingRef.current) return;
+      release();
+      input.select();
+    };
+    input.addEventListener('beforeinput', onBeforeInput);
+    input.addEventListener('compositionstart', onCompositionStart);
+    return () => {
+      input.removeEventListener('beforeinput', onBeforeInput);
+      input.removeEventListener('compositionstart', onCompositionStart);
+    };
+  }, []);
 
   // The missing name defined (here or anywhere else), the entry evaluates
   // against the new scope: it previews then, so Apply and Enter take it
@@ -1404,7 +1474,49 @@ function NumericKeypadControl({
                 ? 'none'
                 : 'decimal'
           }
+          data-replace={replacePending || undefined}
+          onKeyDown={(event) => {
+            // A key that moves the caret lets go of a held value: the
+            // caret goes where it says. A key that edits replaces it; a
+            // modifier keeps it.
+            if (!replacePendingRef.current) return;
+            const { nativeEvent } = event;
+            // A deletion with a modifier (Option+Backspace's word, Cmd's
+            // line, Ctrl's word on Windows) deletes the selection too.
+            const deletion =
+              event.key === 'Backspace' || event.key === 'Delete';
+            if (
+              (deletion ||
+                (event.key.length === 1 &&
+                  !event.ctrlKey &&
+                  !event.metaKey &&
+                  !event.altKey)) &&
+              !nativeEvent.isComposing
+            ) {
+              // A typed key or a deletion: the value is selected for the
+              // moment the key takes, so the browser's own edit replaces it
+              // and Cmd/Ctrl+Z brings it back (review on #2710: one written
+              // here left no undo step). The selection lasts only until the
+              // key lands, so no drag handles are drawn around it. What the
+              // field writes without a key (a paste, a drop, an emoji or an
+              // autocorrection) is replaced in `beforeinput` above.
+              endReplace();
+              event.currentTarget.select();
+              return;
+            }
+            if (
+              event.key.startsWith('Arrow') ||
+              event.key === 'Home' ||
+              event.key === 'End' ||
+              event.key === 'PageUp' ||
+              event.key === 'PageDown'
+            ) {
+              endReplace();
+            }
+          }}
           onPointerDown={(event) => {
+            // A touch on the field places its own caret.
+            if (replacePendingRef.current) endReplace();
             if (
               coarsePointer &&
               !systemKeyboard &&

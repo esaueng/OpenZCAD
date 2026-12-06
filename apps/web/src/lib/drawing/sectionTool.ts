@@ -1,7 +1,6 @@
 import {
   drawingViewFrame,
   DRAWING_VIEW_FRAMES,
-  drawingPaperPerModelUnit,
   drawingSectionOrientations,
   nextDrawingSectionLabel,
   projectedViewSide,
@@ -15,7 +14,11 @@ import {
   type Vector3
 } from '@openzcad/shared';
 import { annotationBody, type AnnotationBodies } from './annotations';
-import { viewPageTransform, type ComposedView } from './sheetPage';
+import {
+  viewPageTransform,
+  viewPaperPerModelUnit,
+  type ComposedView
+} from './sheetPage';
 
 /**
  * D03 section tool: from a line drawn across a view to the section view it
@@ -176,7 +179,7 @@ export function sectionLineFromDrag(
   const length = Math.hypot(dx, dy);
   if (length < minDragMm) return null;
   const axis = Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical';
-  const k = drawingPaperPerModelUnit(sheet.scale, units);
+  const k = viewPaperPerModelUnit(source.view, sheet, units);
   const centre: XY = [
     (bounds.minU + bounds.maxU) / 2,
     (bounds.minV + bounds.maxV) / 2

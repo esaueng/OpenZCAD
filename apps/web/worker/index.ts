@@ -60,6 +60,13 @@ import {
 } from './e2eeReverseStaging';
 import { collaborationRoomHeaders, notifyEncryptedRoom } from './e2eeRoom';
 import {
+  AGENT_RELAY_ROUTE,
+  claimAgentRelaySlot,
+  openAgentRelaySlot,
+  type AgentRelay,
+  type AgentRelayAccount
+} from './agentRelay';
+import {
   assertApiRateLimitAvailable,
   enforceAccountReadRateLimit,
   enforceAccountWriteRateLimit,
@@ -363,6 +370,8 @@ type Env = CloudflareEnv &
   RequestLimiterEnv & {
     ASSETS?: { fetch(request: Request): Promise<Response> };
     PROJECT_ROOM?: DurableObjectNamespace<ProjectCollaborationRoom>;
+    AGENT_RELAY?: DurableObjectNamespace<AgentRelay>;
+    AGENT_RELAY_ACCOUNTS?: DurableObjectNamespace<AgentRelayAccount>;
   };
 
 // The proposal parser can retain several copies of a large attachment body.
@@ -1337,6 +1346,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         projectMeasurementStorageReady &&
         isCloudflareFeatureEnabled(env, 'PROJECT_PERSONAL_SYNC_ENABLED')
     });
+  }
+
+  // The live agent bridge relay (L21 B3). The shim opens its slot without
+  // an account; the tab's claim below needs the app session.
+  const agentRelayMatch = AGENT_RELAY_ROUTE.exec(pathname);
+  if (request.method === 'GET' && agentRelayMatch?.[2] === 'shim') {
+    return openAgentRelaySlot(request, env, agentRelayMatch[1]!);
   }
 
   if (request.method === 'GET' && pathname === '/api/auth/config') {
@@ -2535,6 +2551,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   ) {
     await enforceAccountReadRateLimit(env, userId);
   }
+  if (request.method === 'GET' && agentRelayMatch?.[2] === 'tab') {
+    // A WebSocket upgrade carries the session cookie but skips the
+    // mutation-only origin check: refuse another site's page here.
+    assertSameOrigin(request);
+    await assertAccountNotErasing(env.DB, userId);
+    return claimAgentRelaySlot(request, env, agentRelayMatch[1]!, session);
+  }
   if (pathname.startsWith('/api/e2ee/')) {
     try {
       if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
@@ -3174,12 +3197,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       throw new ProjectNotFoundError(projectId);
     }
     const emailConfig = projectInvitationEmailConfig(env);
-    const created = await createInvitation(
-      persistence,
-      userId,
-      projectId,
-      payload,
-      now
+    const created = await sessionGuardedWrite((sessionGuard) =>
+      createInvitation(
+        persistence,
+        userId,
+        projectId,
+        payload,
+        now,
+        sessionGuard
+      )
     );
     try {
       await sendProjectInvitationEmail(
@@ -3236,13 +3262,20 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
       assertPlaintextSharingAllowed(env, session);
     }
+    const payload = await readJsonBody(
+      request,
+      MAX_FROZEN_SHARE_DOCUMENT_BYTES + 4096
+    );
     return json(
-      await createShareLink(
-        persistence,
-        userId,
-        shareLinksMatch[1]!,
-        await readJsonBody(request, MAX_FROZEN_SHARE_DOCUMENT_BYTES + 4096),
-        now
+      await sessionGuardedWrite((sessionGuard) =>
+        createShareLink(
+          persistence,
+          userId,
+          shareLinksMatch[1]!,
+          payload,
+          now,
+          sessionGuard
+        )
       ),
       201
     );
@@ -4473,3 +4506,4 @@ async function dispatchApiRequest(
 
 // The adapters' room, given the encrypted account seam (ADR-024 slice 4-9).
 export { ProjectCollaborationRoom } from './e2eeRoom';
+export { AgentRelay, AgentRelayAccount } from './agentRelay';

@@ -224,6 +224,16 @@
       {
         "name": "PROJECT_ROOM",
         "class_name": "ProjectCollaborationRoom"
+      },
+      // The live agent bridge relay (L21): one object per pairing slot, and
+      // one per account for its concurrent-session and monthly byte budgets.
+      {
+        "name": "AGENT_RELAY",
+        "class_name": "AgentRelay"
+      },
+      {
+        "name": "AGENT_RELAY_ACCOUNTS",
+        "class_name": "AgentRelayAccount"
       }
     ]
   },
@@ -231,6 +241,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["ProjectCollaborationRoom"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["AgentRelay", "AgentRelayAccount"]
     }
   ],
   // Keep the beta Worker free of shared Preview bindings and variables.

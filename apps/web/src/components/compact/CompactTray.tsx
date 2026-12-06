@@ -7,8 +7,12 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useCompactTray, useCompactTrayHost } from './compactSlots';
+import { trayLabel } from './shortLabels';
 
-/** One verb in a mode's tray: a 44 px icon with its name for assistive tech. */
+/**
+ * One verb in a mode's tray: a 44 px icon, its short word under it, and its
+ * full name for assistive tech.
+ */
 export interface TrayItem {
   /** The page it opens, or its own id for a verb that opens none. */
   key: string;
@@ -23,8 +27,9 @@ export interface TrayItem {
 }
 
 /**
- * A mode's tray (U12 slice 7): the sheet's row at peek, icons only. Each
- * verb opens its page over the tray, where the sheet's Back returns.
+ * A mode's tray (U12 slice 7): the sheet's row at peek, each icon with a
+ * short word under it (`trayLabel`). Each verb opens its page over the
+ * tray, where the sheet's Back returns.
  */
 export function TrayRow({
   label,
@@ -35,26 +40,61 @@ export function TrayRow({
   items: readonly TrayItem[];
   page: string | null;
 }) {
+  const trailing = useCompactTray()?.trailing ?? null;
   return (
     <div className="compact-tray is-mode" role="toolbar" aria-label={label}>
-      {items.map((item) => (
-        <button
-          key={item.key}
-          type="button"
-          className={`compact-tray-button${item.on ? ' is-on' : ''}`}
-          aria-label={item.label}
-          title={item.disabledReason ?? item.label}
-          disabled={Boolean(item.disabledReason)}
-          {...(item.pressed === undefined
-            ? { 'aria-expanded': page === item.key }
-            : { 'aria-pressed': item.pressed })}
-          data-tray-item={item.key}
-          onClick={item.onPress}
-        >
-          {item.icon}
-        </button>
-      ))}
+      <div className="compact-tray-tools">
+        {items.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className={`compact-tray-button${item.on ? ' is-on' : ''}`}
+            aria-label={item.label}
+            title={item.disabledReason ?? item.label}
+            disabled={Boolean(item.disabledReason)}
+            {...(item.pressed === undefined
+              ? { 'aria-expanded': page === item.key }
+              : { 'aria-pressed': item.pressed })}
+            data-tray-item={item.key}
+            onClick={item.onPress}
+          >
+            {item.icon}
+            <TrayCaption label={trayLabel(item.label)} />
+          </button>
+        ))}
+      </div>
+      <TrayTrailing>{trailing}</TrayTrailing>
     </div>
+  );
+}
+
+/**
+ * The short word under a tray icon. The button's accessible name is the
+ * full name, so the word is hidden from assistive tech rather than read
+ * twice; its colour is the button's, whatever its state.
+ */
+export function TrayCaption({ label }: { label: string }) {
+  return (
+    <span className="compact-tray-caption" aria-hidden="true">
+      {label}
+    </span>
+  );
+}
+
+/**
+ * What a tray's row ends with (the Comments chip, `CompactTraySlot`'s
+ * `trailing`): pushed to the row's trailing end, where Build has All
+ * tools, after a thin rule that sets it apart from the mode's own verbs.
+ */
+export function TrayTrailing({ children }: { children: ReactNode }) {
+  if (children === null || children === undefined || children === false) {
+    return null;
+  }
+  return (
+    <>
+      <span className="compact-tray-divider" aria-hidden="true" />
+      {children}
+    </>
   );
 }
 

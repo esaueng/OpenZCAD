@@ -19,6 +19,7 @@ import {
   type RefObject
 } from 'react';
 import { createPortal } from 'react-dom';
+import { TOUCH_HOLD_MS } from '../../hooks/useTileReorder';
 import { useMenuKeyboard } from '../../lib/useMenuKeyboard';
 import { BrandMark } from '../BrandMark';
 import { ProjectImportInput } from '../ProjectImportButton';
@@ -80,19 +81,33 @@ export interface CompactLibraryProps {
   swipeActions(projectId: string): readonly CompactSwipeAction[];
   /** A press held on a row: picks it, as the hover checkbox does. */
   onHold(projectId: string): void;
+  /**
+   * A card can be dragged onto Archive and Trash (the shelf can be
+   * reordered), and the drag's target (`shelf:<status>` over one).
+   */
+  dropShelves?: boolean;
+  dropTarget?: string | null;
 }
 
-const SHELVES: readonly { shelf: CompactShelf; label: string }[] = [
+/** `drop`: takes a card dragged onto it, as the regular shelf tab does. */
+const SHELVES: readonly {
+  shelf: CompactShelf;
+  label: string;
+  drop?: true;
+}[] = [
   { shelf: 'active', label: 'Projects' },
   { shelf: 'shared', label: 'Shared' },
-  { shelf: 'archived', label: 'Archive' },
-  { shelf: 'deleted', label: 'Trash' }
+  { shelf: 'archived', label: 'Archive', drop: true },
+  { shelf: 'deleted', label: 'Trash', drop: true }
 ];
 
 /** How far a finger moves before a press becomes a swipe or a scroll. */
 const SLOP_PX = 10;
-/** How long a still press is held before it picks the row. */
-const HOLD_MS = 500;
+/**
+ * How long a still press is held before it picks the row: the time the same
+ * hold lifts the card to drag (useTileReorder), so the two come together.
+ */
+const HOLD_MS = TOUCH_HOLD_MS;
 /** Each revealed action's width. */
 const ACTION_PX = 84;
 
@@ -116,7 +131,9 @@ interface Press {
  * Swipe and hold on the library's rows (U12 slice 10). A finger dragged
  * left across a project reveals its shelf actions (Archive and Trash on
  * Projects); a still press held on it picks it for the selection bar.
- * Touch and pen only: a mouse keeps the regular drag to reorder.
+ * Where the shelf can be reordered, the same hold also lifts the card, and
+ * a lifted card dragged off its spot takes the pick back (see heldPick in
+ * StartScreen). Touch and pen only: a mouse keeps the regular drag.
  */
 function SwipeLayer({
   rootRef,
@@ -284,6 +301,9 @@ function SwipeLayer({
     };
 
     const onClick = (event: MouseEvent) => {
+      // A key's click (Enter on a control, `detail` 0) is no end of a swipe
+      // or a hold: it passes, and leaves the swallow for the finger's.
+      if (event.detail === 0) return;
       const target = event.target instanceof Element ? event.target : null;
       const onActions = Boolean(target?.closest('.compact-swipe-actions'));
       if (!taps.takeClick(onActions)) return;
@@ -555,7 +575,9 @@ export default function CompactLibrary({
   onLayout,
   onOpenSettings,
   swipeActions,
-  onHold
+  onHold,
+  dropShelves = false,
+  dropTarget = null
 }: CompactLibraryProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
@@ -673,7 +695,12 @@ export default function CompactLibrary({
             <button
               key={entry.shelf}
               type="button"
-              className="compact-segment oz-segment"
+              className={`compact-segment oz-segment${
+                dropTarget === `shelf:${entry.shelf}` ? ' is-drop-target' : ''
+              }`}
+              data-drop-shelf={
+                dropShelves && entry.drop ? entry.shelf : undefined
+              }
               aria-pressed={shelf === entry.shelf}
               aria-label={entry.label}
               onClick={() => onShelf(entry.shelf)}

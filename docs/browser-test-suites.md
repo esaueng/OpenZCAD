@@ -92,16 +92,17 @@ and records whether the worker reused the validated result. Each run attaches
 
 ## Sharding and timing
 
-Both suites use the existing six shards and required E2E completion gate.
+Both suites use the same seven shards and required E2E completion gate.
 The sharder selects files containing the smoke tag, and Playwright selects
 tagged cases within those files. An empty shard fails rather than publishing
 an empty success. Merge candidates run five tagged save/history canaries
-against the combined tree instead of the six shards.
+against the combined tree instead of the seven shards.
 
 Full measurements live in `test/e2e/shard-weights.json`; smoke measurements
 live in `test/e2e/smoke-shard-weights.json`. Initial smoke weights sum the
 selected cases from a successful hosted full-suite run. Refresh them from
-completed reports:
+completed reports; pass the reports of several runs and each file takes its
+median across them:
 
 ```bash
 node scripts/e2e-shards.mjs --suite smoke --update /path/to/e2e-report-*.json

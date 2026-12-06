@@ -670,6 +670,13 @@
   display: none;
 }
 
+/* S07: releasing a drag here adds a relation, named in the hint; the ring
+   says so even with snap hints off. */
+.sketch-snap-marker[data-relation] {
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
 /* L02: the magnifier above a finger that is drawing or moving sketch
    geometry (viewer/touchLoupe.ts). Its canvas is a copy of the frame, so the
    ring and label are the only chrome; it never takes the pointer. */

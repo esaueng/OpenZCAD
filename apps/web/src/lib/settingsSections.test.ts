@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { SETTINGS_SECTION_IDS } from './settingsSectionIds';
-import { SETTINGS_SECTIONS, visibleSettingsSections } from './settingsSections';
+import { CONTROL_REFERENCE_SEARCH_TERMS } from './controlReference';
+import {
+  FIXED_REFERENCE_SEARCH_TERMS,
+  REMAPPABLE_REFERENCE_SEARCH_TERMS,
+  SETTINGS_SECTIONS,
+  settingsFoldForQuery,
+  visibleSettingsSections,
+  type SettingRowContext
+} from './settingsSections';
 
 function matches(query: string): string[] {
   return visibleSettingsSections({ query }).map((section) => section.id);
@@ -116,5 +124,121 @@ describe('section ids', () => {
     expect([...SETTINGS_SECTION_IDS].sort()).toEqual(
       SETTINGS_SECTIONS.map((section) => section.id).sort()
     );
+  });
+});
+
+describe('closed groups in the search index', () => {
+  const section = (id: string) =>
+    SETTINGS_SECTIONS.find((candidate) => candidate.id === id)!;
+  const context: SettingRowContext = {
+    signedIn: false,
+    profileShown: false,
+    assistant: {
+      credentialSource: 'deployment' as const,
+      provider: 'openrouter' as const
+    }
+  };
+
+  it('holds only rows its section lists', () => {
+    for (const meta of SETTINGS_SECTIONS) {
+      for (const fold of meta.folds ?? []) {
+        for (const title of fold.settings) {
+          expect(meta.settings, `${meta.id} › ${fold.title}`).toContain(title);
+        }
+      }
+    }
+  });
+
+  it('splits the control reference without losing a word', () => {
+    expect(
+      new Set([
+        ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
+        ...FIXED_REFERENCE_SEARCH_TERMS
+      ])
+    ).toEqual(new Set(CONTROL_REFERENCE_SEARCH_TERMS));
+  });
+
+  it('finds each drawn fold by its own title', () => {
+    const ids = (query: string, rowContext = context) =>
+      visibleSettingsSections({ query, rowContext }).map((meta) => meta.id);
+    expect(ids('3D mouse and key reference')).toEqual(['controls']);
+    expect(
+      settingsFoldForQuery(
+        section('controls'),
+        '3D mouse and key reference',
+        context
+      )
+    ).toEqual({ fold: '3D mouse and key reference', title: null });
+    const personal = {
+      ...context,
+      assistant: {
+        credentialSource: 'personal' as const,
+        provider: 'openrouter' as const
+      }
+    };
+    expect(ids('Limits', personal)).toContain('assistant');
+    expect(
+      settingsFoldForQuery(section('assistant'), 'Limits', personal)
+    ).toEqual({ fold: 'Limits', title: null });
+    // The built-in assistant draws no Limits, so neither its title nor its
+    // rows find the assistant.
+    expect(ids('Limits')).not.toContain('assistant');
+    expect(ids('Output budget')).toEqual([]);
+    expect(
+      settingsFoldForQuery(section('assistant'), 'Limits', context)
+    ).toBeNull();
+  });
+
+  it('matches only drawn rows when given the row context, as compact does', () => {
+    // Without a context every indexed row still matches.
+    expect(
+      visibleSettingsSections({ query: 'Output budget' }).map((meta) => meta.id)
+    ).toEqual(['assistant']);
+    expect(
+      visibleSettingsSections({ query: 'Membership', rowContext: context })
+    ).toEqual([]);
+    expect(
+      visibleSettingsSections({
+        query: 'Membership',
+        rowContext: { ...context, signedIn: true, profileShown: true }
+      }).map((meta) => meta.id)
+    ).toEqual(['account']);
+    // Re-check on #2716: the Mac and iPhone apps draw no cloud statistics
+    // consent, so signed in there it finds nothing.
+    const signedIn = { ...context, signedIn: true, profileShown: true };
+    const find = (rowContext: typeof signedIn) =>
+      visibleSettingsSections({
+        query: 'Cloud account statistics',
+        rowContext
+      }).map((meta) => meta.id);
+    expect(find(signedIn)).toEqual(['privacy']);
+    expect(find({ ...signedIn, nativeApp: true })).toEqual([]);
+  });
+
+  it('lands inside a fold only when the first match is there', () => {
+    const controls = section('controls');
+    expect(settingsFoldForQuery(controls, 'dead zone', context)).toEqual({
+      fold: '3D mouse and key reference',
+      title: 'Dead zone'
+    });
+    expect(settingsFoldForQuery(controls, 'space mouse', context)).toEqual({
+      fold: '3D mouse and key reference',
+      title: null
+    });
+    // A row in plain view, the section's own words, or a remappable command.
+    for (const query of ['scroll wheel', 'controls', 'fillet', 'keyboard']) {
+      expect(settingsFoldForQuery(controls, query, context), query).toBeNull();
+    }
+    // A row the section does not draw now opens nothing.
+    const assistant = section('assistant');
+    expect(
+      settingsFoldForQuery(assistant, 'output budget', context)
+    ).toBeNull();
+    expect(
+      settingsFoldForQuery(assistant, 'output budget', {
+        ...context,
+        assistant: { credentialSource: 'personal', provider: 'openrouter' }
+      })
+    ).toEqual({ fold: 'Limits', title: 'Output budget' });
   });
 });

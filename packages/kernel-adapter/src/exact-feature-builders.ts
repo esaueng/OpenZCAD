@@ -18,6 +18,11 @@ import {
 } from './exact-thread';
 import { drillFeatureBores } from './exact-point-hole-cuts';
 import { splitRefusalReason } from './exact-split-contact';
+import {
+  cutBySplitTools,
+  splitPiecesChanged,
+  type SplitToolPlane
+} from './exact-split-tools';
 import { requireValidSolid } from './kernel-validation';
 import { descendsFromMultiToolSubtract } from './exact-legacy-repair-guard';
 import {
@@ -42,13 +47,17 @@ import { type FaceEvolutionPayloadV1, type RemusKernel } from './remus-runtime';
 import {
   booleanConsumedBodyIds,
   documentPrintClearance,
+  featureWrittenBodyIds,
   featureReadsPrintClearance,
   findSketch,
   listFeaturesInOrder,
   resolveParamValue,
   validateExtrudeExtent,
   extrudeParamResolver,
-  validateKeepOriginals
+  validateKeepOriginals,
+  EXTRUDE_START_PLANE_NOT_PARALLEL,
+  EXTRUDE_START_PLANE_UNRESOLVED,
+  extrudeStartPlaneOffset
 } from '@openzcad/document-core';
 import { throughAllSpan, unionBounds } from './through-all';
 import { resolveToFaceTarget, toFaceSweepFeature } from './extrude-options';
@@ -72,6 +81,8 @@ import {
   pathStationAt,
   pathTurnDeg,
   csysAlignMatrix,
+  referenceAlignMatrix,
+  type ReferenceAlignGeometry,
   csysDatumAxis,
   offsetDatumPoint,
   placementDatumCsys,
@@ -105,15 +116,19 @@ import {
   millimetresPerUnit,
   isDatumPlaneRef,
   transformStampBodyIds,
+  splitPiecesProblem,
   filletVertexRadiiProblem,
   filletRadiusStationsProblem,
   type BodyId,
   type DatumPlaneSource,
   type DatumPointSource,
   type FaceReferenceRepair,
+  type FeatureId,
   type FeatureNode,
   type ModelingPlaneReference,
-  type ParamValue
+  type ParamValue,
+  type TransformReferenceAlign,
+  type Vector3
 } from '@openzcad/shared';
 import type {
   ExactBuildResult,
@@ -186,6 +201,7 @@ import {
   targetBodyUnavailable
 } from './adapter-refusal';
 import type { BlendRefusal } from './exact-blend-refusal';
+import { resolveTopologyReference } from './topology-lineage';
 import {
   resolveEdgeModifierEdges,
   resolveFeatureFaces
@@ -193,6 +209,7 @@ import {
 import {
   bodyName,
   copyShapeWithVerifiedLineage,
+  faceAttachmentCandidatesForShape,
   formatMeasuredVolume,
   importMeshSolid,
   inheritMeshOrigin,
@@ -1102,17 +1119,78 @@ function exactAddSpan(
   };
 }
 
-function buildExtrudeFeature(
+/**
+ * F01 (v172): the extrude a start plane stands for at this history
+ * position: the plane, re-found here (a datum plane as its own feature
+ * resolved it, a face through its verified lineage), becomes the start
+ * offset it puts the start at, and every extent after this is measured from
+ * it as from that offset. A plane that no longer resolves, or is no longer
+ * parallel to the sketch, refuses by name. The stored feature is never
+ * rewritten.
+ */
+function startPlaneFeature(
   ctx: FeatureBuildContext,
   feature: FeatureNode,
   data: FeatureDataOf<'extrude'>
+): { feature: FeatureNode; data: FeatureDataOf<'extrude'> } {
+  const { kernel, document, scope, result } = ctx;
+  const { startPlane, ...rest } = data;
+  if (!startPlane) return { feature, data };
+  const sketch = result.sketchBases.get(data.sketchId);
+  if (!sketch) {
+    throw new Error(
+      'Referenced sketch is unavailable at this point in history.'
+    );
+  }
+  let plane;
+  try {
+    plane = resolvePlaneRefAtHistory(
+      kernel,
+      document,
+      startPlane,
+      { kind: 'Extrude', name: feature.name },
+      result,
+      scope
+    );
+  } catch (error) {
+    throw new Error(
+      `${EXTRUDE_START_PLANE_UNRESOLVED} ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    );
+  }
+  const offset = extrudeStartPlaneOffset(sketch, plane);
+  if (offset === null) {
+    const cosine = Math.min(
+      1,
+      Math.abs(
+        plane.normal.x * sketch.normal.x +
+          plane.normal.y * sketch.normal.y +
+          plane.normal.z * sketch.normal.z
+      )
+    );
+    const degrees =
+      Math.round(((Math.acos(cosine) * 180) / Math.PI) * 100) / 100;
+    throw new Error(
+      `${EXTRUDE_START_PLANE_NOT_PARALLEL} it leans ${degrees}° off the sketch plane; pick a plane parallel to the sketch.`
+    );
+  }
+  const started = { ...rest, ...(offset === 0 ? {} : { startOffset: offset }) };
+  return { feature: { ...feature, data: started }, data: started };
+}
+
+function buildExtrudeFeature(
+  ctx: FeatureBuildContext,
+  stored: FeatureNode,
+  storedData: FeatureDataOf<'extrude'>
 ): void {
   const { kernel, document, scope, result } = ctx;
   // Every stored extent, blind included: an unknown end condition or a
   // stray side must fail closed, not rebuild at the dormant distance. Zeroes
   // resolve as at entry, so a draft whose parameter has since left 0 beside
   // a back distance refuses here by name.
-  validateExtrudeExtent(data, extrudeParamResolver(document, scope));
+  validateExtrudeExtent(storedData, extrudeParamResolver(document, scope));
+  // F01 (v172): from here a start plane is the start offset it resolves to.
+  const { feature, data } = startPlaneFeature(ctx, stored, storedData);
   if (feature.bodyId) {
     // A through-all cut sweeps a derived blind span; everything after this
     // point (the overlap check, the boolean, the coplanar retry) treats it as
@@ -1219,12 +1297,13 @@ function buildExtrudeFeature(
     if (operation === 'new-body') {
       // Recorded so a later boolean can rebuild this exact tool with pierce
       // travel (`exact-pierce-tool.ts`) while these handles are still it.
-      // Not for a to-face extrude: that rebuild reads the stored feature,
+      // Not for a to-face extrude, or one that starts from a plane (v172):
+      // that rebuild reads the stored feature,
       // whose distance is dormant, and the face it derives one from need not
       // be where it was by the boolean's position.
       result.shapes.set(
         feature.bodyId,
-        data.endCondition === 'to-face'
+        data.endCondition === 'to-face' || storedData.startPlane
           ? extrusion
           : {
               ...extrusion,
@@ -1360,7 +1439,13 @@ function buildProfileBoolean(
               ...tool.solids.map(() => extrusionBody.name)
             ],
             undefined,
-            ctx.strictVerdicts !== undefined
+            ctx.strictVerdicts !== undefined,
+            // The result is published as the feature's body: mesh the gate at
+            // its held chord, so measurement reuses this mesh after an edit.
+            feature.bodyId === undefined
+              ? undefined
+              : ctx.heldDisplayDeflection?.(feature.bodyId),
+            1 / millimetresPerUnit(ctx.document.units)
           )
         : null;
     const solid = union
@@ -1716,6 +1801,131 @@ function buildHelicalSweepFeature(
   }
 }
 
+/**
+ * M10 (schema v168): the numbers a Move's reference Align brings together,
+ * each datum as its own feature resolved it earlier in this build. One that
+ * failed, is suppressed or comes later refuses the Move by name; nothing
+ * stands in for it.
+ */
+function resolveReferenceAlign(
+  ctx: FeatureBuildContext,
+  feature: FeatureNode,
+  data: FeatureDataOf<'transform'>,
+  align: TransformReferenceAlign
+): ReferenceAlignGeometry {
+  const { document, scope, result } = ctx;
+  const owner = `Move "${feature.name}"`;
+  const order = listFeaturesInOrder(document);
+  const nameOf = (id: FeatureId) =>
+    order.find((candidate) => candidate.featureId === id)?.name ?? id;
+  const unavailable = (kind: string, id: FeatureId): Error =>
+    new Error(
+      `${owner} cannot align by ${kind} "${nameOf(id)}" because it is unavailable at this point in history.`
+    );
+  const moveAt = order.findIndex(
+    (candidate) => candidate.featureId === feature.featureId
+  );
+  // A feature whose build failed passed its input through unchanged, and a
+  // suppressed one was skipped: neither changed the body.
+  const unbuilt = new Set(
+    result.featureWarnings
+      .filter(
+        (warning) =>
+          warning.kind === 'build-failed' || warning.kind === 'suppressed'
+      )
+      .map((warning) => warning.featureId)
+  );
+  /** The first feature between a datum and this Move that changes `bodyId`. */
+  const writtenBetween = (datumId: FeatureId, bodyId: BodyId) => {
+    const datumAt = order.findIndex(
+      (candidate) => candidate.featureId === datumId
+    );
+    if (datumAt < 0 || moveAt <= datumAt) return undefined;
+    return order
+      .slice(datumAt + 1, moveAt)
+      .find(
+        (candidate) =>
+          !unbuilt.has(candidate.featureId) &&
+          featureWrittenBodyIds(candidate).includes(bodyId)
+      );
+  };
+  // The moving datum read the body where it stood at the datum's own
+  // position; a feature between the two that changes the body would leave
+  // the datum somewhere the body no longer is, so the Align refuses rather
+  // than place the body by a stale datum.
+  const between = writtenBetween(
+    align.moving.datumFeatureId,
+    data.targetBodyId
+  );
+  if (between) {
+    throw new Error(
+      `${owner} cannot align by "${nameOf(align.moving.datumFeatureId)}": "${between.name}" changes the body after that datum reads it. Move "${between.name}" after the Align, or align again.`
+    );
+  }
+  /**
+   * Face to face means the faces' outward sides: a face datum's normal is
+   * taken with the sense its face had where the datum resolved (see
+   * `recordDatumFaceOutward`); any other datum plane with its own.
+   */
+  const outward = (id: FeatureId, normal: Vector3): Vector3 =>
+    result.datumFaceOutward?.get(id) === -1
+      ? { x: -normal.x, y: -normal.y, z: -normal.z }
+      : normal;
+  switch (align.kind) {
+    case 'plane': {
+      const plane = (id: FeatureId) => {
+        const frame = result.datumFrames.get(id);
+        if (!frame) throw unavailable('datum plane', id);
+        return { origin: frame.origin, normal: outward(id, frame.normal) };
+      };
+      return {
+        kind: 'plane',
+        moving: plane(align.moving.datumFeatureId),
+        target: plane(align.target.datumFeatureId),
+        flip: align.flip === true,
+        offset:
+          align.offset === undefined
+            ? 0
+            : resolveParamValue(
+                align.offset,
+                scope,
+                'Align offset',
+                document.units
+              )
+      };
+    }
+    case 'axis':
+      return {
+        kind: 'axis',
+        moving: resolveDatumAxisRefAtHistory(
+          document,
+          align.moving,
+          owner,
+          result
+        ),
+        target: resolveDatumAxisRefAtHistory(
+          document,
+          align.target,
+          owner,
+          result
+        ),
+        flip: align.flip === true
+      };
+    case 'point': {
+      const point = (id: FeatureId) => {
+        const at = result.datumPoints?.get(id);
+        if (!at) throw unavailable('datum point', id);
+        return at;
+      };
+      return {
+        kind: 'point',
+        moving: point(align.moving.datumFeatureId),
+        target: point(align.target.datumFeatureId)
+      };
+    }
+  }
+}
+
 /** The ordinary and prepared paths must project the same authored transform. */
 function resolveTransformFeature(
   ctx: FeatureBuildContext,
@@ -1803,8 +2013,18 @@ function resolveTransformFeature(
         )
       )
     );
+  // M10 (schema v168): the reference Align places the body first, from the
+  // datums as they resolved earlier in this build.
+  const placed =
+    data.referenceAlign &&
+    affineMatrix(
+      referenceAlignMatrix(
+        resolveReferenceAlign(ctx, feature, data, data.referenceAlign)
+      )
+    );
   const turned = axisTurn ? composeAffine(authored, axisTurn) : authored;
-  const matrix = align ? composeAffine(turned, align) : turned;
+  const aligned = align ? composeAffine(turned, align) : turned;
+  const matrix = placed ? composeAffine(aligned, placed) : aligned;
   // Both primitive planners convert world-space drags through uniform scale.
   const allowUniformScale = ['cylinder', 'box'].includes(
     modifierChainRootPrimitive(document, data.targetBodyId) ?? ''
@@ -1844,7 +2064,12 @@ function buildTransformFeature(
   }
   try {
     // The alternate view follows one result body per transform.
-    if (data.axisRotation || data.csysAlign || stamps.length)
+    if (
+      data.axisRotation ||
+      data.csysAlign ||
+      data.referenceAlign ||
+      stamps.length
+    )
       ctx.idleLineageView?.abandon();
     else
       ctx.idleLineageView?.transform(
@@ -1872,7 +2097,8 @@ export function completePreparedFeatureLineage(
   try {
     const data = feature.data;
     if (data.featureKind === 'transform') {
-      if (data.axisRotation || data.csysAlign) return view.abandon();
+      if (data.axisRotation || data.csysAlign || data.referenceAlign)
+        return view.abandon();
       const { resultBodyId, matrix, allowUniformScale } =
         resolveTransformFeature(ctx, feature, data);
       const transformed = ctx.result.shapes.get(resultBodyId);
@@ -1935,6 +2161,43 @@ function resolveOperationPlane(
  * R01: resolves a datum plane's frame once at its history position, for every
  * later sketch, Mirror and Split to read. It makes no body.
  */
+/**
+ * M10 (schema v168): for a datum plane offset from a face, which way the
+ * face's outward side lies against the datum's normal, read here, where the
+ * datum resolved. A face datum keeps the sense it was picked with as the
+ * face turns upstream, so its normal can point into the body; an Align by
+ * references takes the outward side (the inward one for a reversed datum)
+ * from this, never from the body as a later step left it.
+ */
+function recordDatumFaceOutward(
+  ctx: FeatureBuildContext,
+  featureId: FeatureId,
+  source: DatumPlaneSource,
+  frame: PlaneBasis,
+  reversed: boolean
+): void {
+  if (source.type !== 'face' || !source.faceReference) return;
+  const shape = ctx.result.shapes.get(source.bodyId);
+  if (!shape) return;
+  const resolution = resolveTopologyReference(
+    source.faceReference,
+    faceAttachmentCandidatesForShape(ctx.kernel, shape)
+  );
+  const plane =
+    resolution.status === 'resolved' && resolution.via === 'lineage'
+      ? (resolution.candidate as { plane?: { normal: Vector3 } | null }).plane
+      : null;
+  if (!plane) return;
+  const along =
+    frame.normal.x * plane.normal.x +
+    frame.normal.y * plane.normal.y +
+    frame.normal.z * plane.normal.z;
+  (ctx.result.datumFaceOutward ??= new Map()).set(
+    featureId,
+    along < 0 !== reversed ? -1 : 1
+  );
+}
+
 function buildDatumPlaneFeature(
   ctx: FeatureBuildContext,
   feature: FeatureNode,
@@ -2034,6 +2297,14 @@ function buildDatumPlaneFeature(
       break;
   }
   ctx.result.datumFrames.set(feature.featureId, frame);
+  if (definition.kind === 'offset')
+    recordDatumFaceOutward(
+      ctx,
+      feature.featureId,
+      definition.source,
+      frame,
+      definition.reverseNormal === true
+    );
 }
 
 /**
@@ -2787,6 +3058,10 @@ function buildSplitFeature(
   if (!target) {
     throw targetBodyUnavailable('Split target is unavailable.');
   }
+  if (data.tools !== undefined || data.pieces !== undefined) {
+    buildMultiToolSplit(ctx, feature, data, target);
+    return;
+  }
   const { planePoint, planeNormal } = resolveOperationPlane(
     ctx,
     data.plane,
@@ -2848,6 +3123,70 @@ function buildSplitFeature(
   if (data.keepOriginal !== true) result.consumed.add(data.targetBodyId);
   inheritMeshOrigin(result, data.targetBodyId, feature.bodyId);
   inheritMeshOrigin(result, data.targetBodyId, data.secondBodyId);
+}
+
+/**
+ * M11 (schema v170): a Split by several tools. Every tool cuts each piece
+ * the ones before it made (`exact-split-tools.ts`); the pieces found must be
+ * exactly the ones the feature stores, by their sides, or the Split is
+ * refused, so no piece appears or vanishes on a rebuild unseen.
+ */
+function buildMultiToolSplit(
+  ctx: FeatureBuildContext,
+  feature: FeatureNode,
+  data: FeatureDataOf<'split'>,
+  target: ExactShape
+): void {
+  const { kernel, result } = ctx;
+  const problem =
+    splitPiecesProblem(data) ??
+    (data.pieces?.[0]?.bodyId !== feature.bodyId
+      ? "A Split's first piece must be its own body."
+      : null);
+  if (problem || !data.pieces) {
+    throw new Error(problem ?? 'A Split by several tools lists its pieces.');
+  }
+  const planes = [data.plane, ...(data.tools ?? [])];
+  const tools: SplitToolPlane[] = planes.map((plane, index) => {
+    const datum = isDatumPlaneRef(plane)
+      ? listFeaturesInOrder(ctx.document).find(
+          (candidate) => candidate.featureId === plane.datumFeatureId
+        )
+      : undefined;
+    const label = datum
+      ? `Tool ${index + 1} (${datum.name})`
+      : `Tool ${index + 1}`;
+    const { planePoint, planeNormal } = resolveOperationPlane(
+      ctx,
+      plane,
+      'split'
+    );
+    if (!planeNormal) {
+      throw new Error(`${label}: its normal must be finite and non-zero.`);
+    }
+    return { point: planePoint, normal: planeNormal, label };
+  });
+  const found = cutBySplitTools(kernel, collapseShape(kernel, target), tools);
+  const stored = data.pieces.map((piece) => piece.sides);
+  if (
+    found.length !== stored.length ||
+    found.some((piece, index) => piece.sides !== stored[index])
+  ) {
+    throw splitPiecesChanged(
+      stored,
+      found.map((piece) => piece.sides)
+    );
+  }
+  const lineageNote =
+    'The kernel split does not report face ancestry across the cut.';
+  data.pieces.forEach((piece, index) => {
+    result.shapes.set(piece.bodyId, {
+      solids: [found[index]!.solid],
+      lineage: remusHashOnlyLineage('split', lineageNote)
+    });
+    inheritMeshOrigin(result, data.targetBodyId, piece.bodyId);
+  });
+  if (data.keepOriginal !== true) result.consumed.add(data.targetBodyId);
 }
 
 /** A lineage worth publishing: it names at least one face or edge. */
@@ -3402,7 +3741,8 @@ function combineBooleanOperands(
       ctx.strictVerdicts !== undefined,
       feature.bodyId === undefined
         ? undefined
-        : ctx.heldDisplayDeflection?.(feature.bodyId)
+        : ctx.heldDisplayDeflection?.(feature.bodyId),
+      1 / millimetresPerUnit(ctx.document.units)
     );
     solid = unified.solid;
     unionVerdict = unified.verdict;

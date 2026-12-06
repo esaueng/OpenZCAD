@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Vector3 } from '@openzcad/shared';
+import { MAX_DRAFT_DEG } from '../extrudeDraft';
 import {
+  DRAFT_DRAG_LIMIT_DEG,
   extrudeBackArrowOrigin,
   extrudeDraftHinge,
   extrudeHandles,
@@ -248,5 +250,13 @@ describe('in-place Extrude handles', () => {
     expect(
       extrudeDraftHinge([outline[0]!, outline[0]!, outline[0]!], up)
     ).toBeNull();
+  });
+});
+
+describe('the draft drag limit', () => {
+  it("stops one degree short of the Extrude card's own bound", () => {
+    // The handles read the schema's bound directly, so the card's module
+    // stays in its lazy chunk; the two must still agree.
+    expect(DRAFT_DRAG_LIMIT_DEG).toBe(MAX_DRAFT_DEG - 1);
   });
 });

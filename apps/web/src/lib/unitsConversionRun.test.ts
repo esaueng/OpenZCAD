@@ -1,0 +1,247 @@
+import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  addPrimitiveFeature,
+  convertDocumentUnits,
+  createCheckpoint,
+  createProjectDocument,
+  estimateUnitsConvertUndo,
+  unitsConvertFactor
+} from '@openzcad/document-core';
+import { CommandManager } from '@openzcad/command-system';
+import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import type { PreparedConversion } from '../components/ConvertUnitsDialog';
+import { saveLocalProject } from './localProjectStore';
+import { withLockManager } from '../test/fakeLockManager';
+import { workspaceStorageClaim } from '../test/workspaceStorageClaim';
+import {
+  convertStoredUnitsCopy,
+  convertStoredUnitsInPlace,
+  prepareStoredUnitsConversion,
+  type UnitsConversionCopyHost,
+  type UnitsConversionHost
+} from './unitsConversionRun';
+
+beforeEach(() => {
+  globalThis.indexedDB = new IDBFactory();
+});
+
+const USER = toUserId('user_units_run');
+
+function boxDocument(name = 'Bracket'): ProjectDocument {
+  return createCheckpoint(
+    addPrimitiveFeature(createProjectDocument(name, USER, 'mm'), {
+      name: 'Box',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 10, depth: 20 }
+    }),
+    'First save'
+  );
+}
+
+/** What the worker would return for `document` → inches. */
+function preparedFor(document: ProjectDocument): PreparedConversion {
+  const converted = convertDocumentUnits(document, 'inch');
+  if (!converted.ok) throw new Error('refused');
+  const payload = {
+    from: 'mm' as const,
+    to: 'inch' as const,
+    factor: unitsConvertFactor('mm', 'inch'),
+    references: {}
+  };
+  return {
+    ok: true,
+    payload,
+    sourceVersion: document.version,
+    report: converted.report,
+    references: {
+      factor: 1 / 25.4,
+      sites: { topology: 0, hash: 0, profileId: 0, edgeEnd: 0 },
+      geometry: {
+        bodies: 1,
+        volumes: 1,
+        areas: 1,
+        datums: 0,
+        faces: 0,
+        sampledFaces: 0
+      },
+      timings: { source: 0, translate: 0, verify: 0 }
+    },
+    undo: estimateUnitsConvertUndo(document, payload, USER)
+  };
+}
+
+function host(
+  manager: CommandManager | null,
+  overrides: Partial<UnitsConversionHost> = {}
+) {
+  return {
+    manager: () => manager,
+    sources: new WeakMap<PreparedConversion, ProjectDocument>(),
+    editRefusal: () => null,
+    ownership: () => null,
+    openElsewhereNotice: 'Open in another tab.',
+    deviceOnlyHistory: () => false,
+    collaboration: () => null,
+    showConverted: vi.fn(),
+    setStatus: vi.fn<(message: string) => void>(),
+    ...overrides
+  } satisfies UnitsConversionHost;
+}
+
+describe('Convert units after its run module loads', () => {
+  it('refuses a check for another project, and a check with nothing open', async () => {
+    const source = boxDocument();
+    const run = host(new CommandManager(source, USER));
+    const preparation = await prepareStoredUnitsConversion(
+      run,
+      'inch',
+      undefined,
+      'some-other-project'
+    );
+    expect(preparation.ok).toBe(false);
+    expect(!preparation.ok && preparation.refusals[0]?.code).toBe('stale');
+    await expect(
+      prepareStoredUnitsConversion(host(null), 'inch')
+    ).rejects.toThrow('No project is open to convert.');
+  });
+
+  it('refuses a result it did not check, and a workspace that cannot edit, before writing', async () => {
+    const source = boxDocument();
+    const manager = new CommandManager(source, USER);
+    const prepared = preparedFor(source);
+
+    const unknown = host(manager);
+    const stale = await convertStoredUnitsInPlace(unknown, prepared);
+    expect(!stale.ok && stale.refusals[0]?.code).toBe('stale');
+
+    const locked = host(manager, {
+      editRefusal: () => 'Cannot convert stored units: read only.'
+    });
+    locked.sources.set(prepared, source);
+    const refused = await convertStoredUnitsInPlace(locked, prepared);
+    expect(!refused.ok && refused.refusals[0]?.message).toBe(
+      'Cannot convert stored units: read only.'
+    );
+
+    for (const run of [unknown, locked]) {
+      expect(run.showConverted).not.toHaveBeenCalled();
+      expect(run.setStatus).not.toHaveBeenCalled();
+    }
+    expect(manager.document.units).toBe('mm');
+  });
+
+  it('converts in place once the claim is confirmed, then puts it on screen', async () => {
+    withLockManager();
+    const source = boxDocument();
+    await saveLocalProject(source);
+    const manager = new CommandManager(source, USER);
+    const tab = await workspaceStorageClaim(source.projectId);
+    const prepared = preparedFor(source);
+    const showConverted = vi.fn<UnitsConversionHost['showConverted']>();
+    const run = host(manager, { ownership: tab.read, showConverted });
+    run.sources.set(prepared, source);
+
+    const outcome = await convertStoredUnitsInPlace(run, prepared);
+
+    const message =
+      'Converted stored units to inches. “Before unit conversion (mm → in)” was saved first: restore it from Revisions to go back.';
+    expect(outcome).toEqual({ ok: true, message });
+    expect(manager.document.units).toBe('inch');
+    expect(showConverted).toHaveBeenCalledOnce();
+    expect(showConverted.mock.calls[0]![0].document).toBe(manager.document);
+    expect(run.setStatus).toHaveBeenCalledWith(message);
+    tab.giveUp();
+  });
+});
+
+describe('Convert a copy after its run module loads', () => {
+  function copyHost(overrides: Partial<UnitsConversionCopyHost> = {}) {
+    const original = boxDocument();
+    const copy = boxDocument('Bracket (copy)');
+    let open: ProjectDocument | undefined = original;
+    const run = {
+      openDocument: () => open,
+      listed: () => undefined,
+      duplicate: vi.fn(
+        async (
+          _project: Parameters<UnitsConversionCopyHost['duplicate']>[0],
+          _reason: string,
+          onWarning: (warning: string) => void
+        ) => {
+          onWarning('Its kept measurements could not be copied.');
+          return copy.projectId;
+        }
+      ),
+      openProject: vi.fn(async () => {
+        open = copy;
+      }),
+      prepare: vi.fn(async () => preparedFor(copy)),
+      convert: vi.fn(async (): Promise<{ ok: true; message: string }> => ({
+        ok: true,
+        message: 'converted'
+      })),
+      setStatus: vi.fn<(message: string) => void>(),
+      ...overrides
+    } satisfies UnitsConversionCopyHost;
+    return { run, original, copy };
+  }
+
+  it('copies, opens the copy, then checks and converts the copy only', async () => {
+    const { run, original, copy } = copyHost();
+    const steps: string[] = [];
+    const outcome = await convertStoredUnitsCopy(run, 'inch', (step) =>
+      steps.push(step)
+    );
+
+    expect(steps).toEqual(['copying', 'checking', 'converting']);
+    expect(run.duplicate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: original.projectId,
+        name: 'Bracket'
+      }),
+      'Copied to convert to inches',
+      expect.any(Function)
+    );
+    expect(run.openProject).toHaveBeenCalledWith(copy.projectId);
+    expect(run.prepare).toHaveBeenCalledWith('inch', copy.projectId);
+    expect(outcome.ok).toBe(true);
+    const message = outcome.ok ? outcome.message : '';
+    expect(message).toMatch(
+      /^Made “Bracket \(copy\)” and converted it to inches\. Bracket is unchanged\. “Before unit conversion \(mm → in\)” was saved in the copy first\./
+    );
+    expect(message).toMatch(/ Its kept measurements could not be copied\.$/);
+    expect(run.setStatus).toHaveBeenCalledWith(message);
+  });
+
+  it('says how far it got when the copy is not made, or does not open', async () => {
+    const none = copyHost({ openDocument: () => undefined }).run;
+    expect(await convertStoredUnitsCopy(none, 'inch', vi.fn())).toEqual({
+      ok: false,
+      refusals: [
+        expect.objectContaining({ message: 'No project is open to convert.' })
+      ]
+    });
+
+    const uncopied = copyHost({ duplicate: vi.fn(async () => null) }).run;
+    const notCopied = await convertStoredUnitsCopy(uncopied, 'inch', vi.fn());
+    expect(!notCopied.ok && notCopied.refusals[0]?.message).toBe(
+      'Bracket could not be copied, so nothing was converted.'
+    );
+
+    const unopened = copyHost({ openProject: vi.fn(async () => undefined) });
+    const notOpened = await convertStoredUnitsCopy(
+      unopened.run,
+      'inch',
+      vi.fn()
+    );
+    expect(!notOpened.ok && notOpened.refusals[0]?.message).toBe(
+      'The copy was made but did not open. Open it from the project list and convert it there. Its kept measurements could not be copied.'
+    );
+    for (const run of [none, uncopied, unopened.run]) {
+      expect(run.prepare).not.toHaveBeenCalled();
+      expect(run.convert).not.toHaveBeenCalled();
+    }
+  });
+});

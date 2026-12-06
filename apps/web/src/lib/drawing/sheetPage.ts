@@ -16,7 +16,8 @@ import {
   type DrawingView,
   type DrawingViewId,
   type DrawingViewOrientation,
-  type UnitSystem
+  type UnitSystem,
+  drawingViewOrientationLabel
 } from '@openzcad/shared';
 import {
   HIDDEN_CURVE_CIRCLE,
@@ -110,6 +111,8 @@ export interface SheetPage {
    * Absent when every note has a place of its own.
    */
   crowdedSectionNotes?: { viewId: DrawingViewId; label: string }[];
+  /** Views whose scale note found no clear place on the paper. */
+  crowdedScaleNotes?: string[];
   /**
    * #2463: the views this page draws using the active configuration in
    * place of a pinned row that cannot be built, as the export the user
@@ -354,13 +357,13 @@ export function projectedExtent(
  * v78) is centred on its circle and drawn at its own scale.
  */
 export function viewPageTransform(
-  view: Pick<DrawingView, 'centerMm' | 'detail'>,
+  view: Pick<DrawingView, 'centerMm' | 'detail' | 'scale'>,
   extent: ViewExtent,
   sheet: Pick<DrawingSheet, 'scale'>,
   units: UnitSystem
 ): (u: number, v: number) => [number, number] {
   const detail = view.detail;
-  const k = drawingPaperPerModelUnit(detail?.scale ?? sheet.scale, units);
+  const k = viewPaperPerModelUnit(view, sheet, units);
   const cu = detail ? detail.center.u : (extent.minU + extent.maxU) / 2;
   const cv = detail ? detail.center.v : (extent.minV + extent.maxV) / 2;
   return (u, v) => [
@@ -369,18 +372,36 @@ export function viewPageTransform(
   ];
 }
 
-/** Paper millimetres per model unit in `view`: a detail's own scale (v78), else the sheet's. */
+export function effectiveViewScale(
+  view: Pick<DrawingView, 'detail' | 'scale'>,
+  sheet: Pick<DrawingSheet, 'scale'>
+): DrawingSheet['scale'] {
+  return view.detail?.scale ?? view.scale ?? sheet.scale;
+}
+
+/** The effective ratio's label when it differs from the sheet's ratio. */
+export function differingViewScale(
+  view: Pick<DrawingView, 'detail' | 'scale'>,
+  sheet: Pick<DrawingSheet, 'scale'>
+): string | null {
+  const scale = effectiveViewScale(view, sheet);
+  return scale.numerator * sheet.scale.denominator ===
+    sheet.scale.numerator * scale.denominator
+    ? null
+    : formatDrawingScale(scale);
+}
+
 export function viewPaperPerModelUnit(
-  view: Pick<DrawingView, 'detail'>,
+  view: Pick<DrawingView, 'detail' | 'scale'>,
   sheet: Pick<DrawingSheet, 'scale'>,
   units: UnitSystem
 ): number {
-  return drawingPaperPerModelUnit(view.detail?.scale ?? sheet.scale, units);
+  return drawingPaperPerModelUnit(effectiveViewScale(view, sheet), units);
 }
 
 /** A view's footprint on paper, in millimetres: a detail's is its circle's square. */
 export function viewPageBox(
-  view: Pick<DrawingView, 'centerMm' | 'detail'>,
+  view: Pick<DrawingView, 'centerMm' | 'detail' | 'scale'>,
   extent: ViewExtent,
   sheet: Pick<DrawingSheet, 'scale'>,
   units: UnitSystem
@@ -395,7 +416,7 @@ export function viewPageBox(
       height: 2 * r
     };
   }
-  const k = drawingPaperPerModelUnit(sheet.scale, units);
+  const k = viewPaperPerModelUnit(view, sheet, units);
   const width = (extent.maxU - extent.minU) * k;
   const height = (extent.maxV - extent.minV) * k;
   return {
@@ -2537,7 +2558,30 @@ export function composeSheetPage(
   // view, text, line and picture the page prints, of the title block, and
   // of the border's line as it prints, at its pen (#2439).
   const crowded: NonNullable<SheetPage['crowdedSectionNotes']> = [];
-  if (marks.notes.length > 0) {
+  const crowdedScales: string[] = [];
+  const scaleNotes = views.flatMap(({ view, projection }) => {
+    // A detail's printed caption already states its scale.
+    const scale = !view.detail && differingViewScale(view, sheet);
+    if (!scale || !projection.bounds) return [];
+    const box = viewPageBox(view, projection.bounds, sheet, context.units);
+    const name = view.section
+      ? sectionCaption(view.section.label)
+      : view.auxiliary
+        ? auxiliaryCaption(view.auxiliary.label)
+        : drawingViewOrientationLabel(view);
+    return [
+      {
+        box,
+        name,
+        text: `SCALE ${scale}`,
+        centerX: view.centerMm.x,
+        captionY: box.y - SECTION_CAPTION_GAP_MM,
+        below: true
+      }
+    ];
+  });
+  const scaleTexts: SheetText[] = [];
+  if (marks.notes.length > 0 || scaleNotes.length > 0) {
     const pen =
       (sheet.format?.lineWidthsMm?.border ?? SHEET_STROKE_WIDTH_MM.border) / 2;
     const [left, bottom, right, top] = [
@@ -2612,7 +2656,13 @@ export function composeSheetPage(
       ]
     );
     for (const note of marks.notes) {
-      const placed = sectionNotePlacement(note, paper, frame, obstacles);
+      const placed = viewNotePlacement(
+        note,
+        SECTION_APPROXIMATE_NOTE,
+        paper,
+        frame,
+        obstacles
+      );
       marks.texts.push({
         x: placed.x,
         y: placed.y,
@@ -2622,6 +2672,23 @@ export function composeSheetPage(
       });
       if (placed.crowded)
         crowded.push({ viewId: note.viewId, label: note.label });
+    }
+    for (const note of scaleNotes) {
+      const placed = viewNotePlacement(
+        note,
+        note.text,
+        paper,
+        frame,
+        obstacles
+      );
+      scaleTexts.push({
+        x: placed.x,
+        y: placed.y,
+        sizeMm: SECTION_NOTE_MM,
+        text: note.text,
+        align: 'middle'
+      });
+      if (placed.crowded) crowdedScales.push(note.name);
     }
   }
   // Views and annotations can be placed past the paper's edge (a smaller
@@ -2655,6 +2722,7 @@ export function composeSheetPage(
       : {}),
     ...(images.length > 0 ? { images } : {}),
     ...(crowded.length > 0 ? { crowdedSectionNotes: crowded } : {}),
+    ...(crowdedScales.length > 0 ? { crowdedScaleNotes: crowdedScales } : {}),
     ...(context.substitution?.length
       ? { substitution: context.substitution }
       : {}),
@@ -2675,6 +2743,7 @@ export function composeSheetPage(
       ...marks.texts,
       ...details.texts,
       ...auxiliaries.texts,
+      ...scaleTexts,
       ...(annotations?.texts ?? []),
       ...block.texts,
       ...(context.substitution?.length
@@ -2765,8 +2834,9 @@ interface SectionNoteRequest {
  * nothing else on the page, for the sheet on screen to keep saying so, and
  * the export is refused (`sectionNoteRefusal`).
  */
-function sectionNotePlacement(
-  note: SectionNoteRequest,
+function viewNotePlacement(
+  note: Pick<SectionNoteRequest, 'centerX' | 'box' | 'captionY' | 'below'>,
+  text: string,
   paper: { width: number; height: number },
   frame: { minX: number; maxX: number },
   obstacles: PageObstacles
@@ -2786,7 +2856,7 @@ function sectionNotePlacement(
         box.y - SECTION_NOTE_MM - 1.5
       ];
   const top = paper.height - inset - SECTION_NOTE_MM;
-  const half = textWidthMm(SECTION_APPROXIMATE_NOTE, SECTION_NOTE_MM) / 2;
+  const half = textWidthMm(text, SECTION_NOTE_MM) / 2;
   const within = (low: number, high: number) =>
     Math.min(Math.max(note.centerX, low), Math.max(high, low));
   const wide = frame.maxX - frame.minX >= 2 * (half + inset);
@@ -2862,6 +2932,15 @@ export function sectionNoteRefusal(
     ? names[0]!
     : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
   return `The ${one ? 'note' : 'notes'} that ${list} ${one ? 'is' : 'are'} approximate ${one ? 'has' : 'have'} no clear place by the ${one ? 'section' : 'sections'}: views, annotations or the title block take every one. Move the ${one ? 'section' : 'sections'}, or what is beside ${one ? 'it' : 'them'}, to export.`;
+}
+
+/** Export refuses a scale change whose printed label has no clear place. */
+export function sheetPrintNoteRefusal(page: SheetPage): string | null {
+  const approximation = sectionNoteRefusal(page);
+  if (approximation) return approximation;
+  return page.crowdedScaleNotes?.length
+    ? `No clear place to print the scale for ${page.crowdedScaleNotes.join(', ')}. Move the view or what is beside it to export.`
+    : null;
 }
 
 /**
@@ -3196,7 +3275,7 @@ export function composeSectionMarks(
       });
       // #2110: on the caption's far side from the view, so it reads with
       // it, unless that is off the paper or taken: the page places it once
-      // everything else it prints is known (`sectionNotePlacement`).
+      // everything else it prints is known (`viewNotePlacement`).
       if (own.projection.sectionApproximate)
         notes.push({
           viewId: view.viewId,
@@ -3216,7 +3295,7 @@ export function composeSectionMarks(
  * view. What the view draws, picks and points leaders at is cut to it.
  */
 export function viewClipCircle(
-  view: Pick<DrawingView, 'centerMm' | 'detail'>,
+  view: Pick<DrawingView, 'centerMm' | 'detail' | 'scale'>,
   units: UnitSystem
 ): { center: [number, number]; radius: number } | null {
   if (!view.detail) return null;
@@ -3337,11 +3416,7 @@ export function composeDetailMarks(
       );
       const center = toPage(detail.center.u, detail.center.v);
       const radius =
-        detail.radius *
-        drawingPaperPerModelUnit(
-          source.view.detail?.scale ?? sheet.scale,
-          units
-        );
+        detail.radius * viewPaperPerModelUnit(source.view, sheet, units);
       strokes.push({
         kind: 'thin',
         closed: true,
@@ -3542,40 +3617,51 @@ export function fitViewsToSheet(
     centerMm: { x: number; y: number };
   }[];
 } | null {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const view of sheet.views) {
-    const extent = extents.get(view.viewId);
-    if (!extent) continue;
-    const box = viewPageBox(view, extent, sheet, units);
-    minX = Math.min(minX, box.x);
-    minY = Math.min(minY, box.y);
-    maxX = Math.max(maxX, box.x + box.width);
-    maxY = Math.max(maxY, box.y + box.height);
-  }
-  if (!Number.isFinite(minX)) return null;
   const area = sheetViewArea(sheet);
   const width = area.width - 2 * FIT_INSET_MM;
   const height = area.height - 2 * FIT_INSET_MM;
   const current = drawingPaperPerModelUnit(sheet.scale, units);
-  const fits = (ratio: number) =>
-    (maxX - minX) * ratio <= width + PLACEMENT_TOLERANCE_MM &&
-    (maxY - minY) * ratio <= height + PLACEMENT_TOLERANCE_MM;
-  let scale = sheet.scale;
-  let ratio = 1;
-  if (!fits(1)) {
-    // Presets run from the largest scale down; take the first that fits.
-    const preset = DRAWING_SCALE_PRESETS.find((candidate) => {
-      const r = drawingPaperPerModelUnit(candidate, units) / current;
-      return r < 1 && fits(r);
-    });
-    if (!preset) return null;
-    scale = preset;
-    ratio = drawingPaperPerModelUnit(preset, units) / current;
+  const measure = (scale: DrawingSheet['scale']) => {
+    const ratio = drawingPaperPerModelUnit(scale, units) / current;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const view of sheet.views) {
+      const extent = extents.get(view.viewId);
+      if (!extent) continue;
+      const box = viewPageBox(
+        {
+          ...view,
+          centerMm: { x: view.centerMm.x * ratio, y: view.centerMm.y * ratio }
+        },
+        extent,
+        { scale },
+        units
+      );
+      minX = Math.min(minX, box.x);
+      minY = Math.min(minY, box.y);
+      maxX = Math.max(maxX, box.x + box.width);
+      maxY = Math.max(maxY, box.y + box.height);
+    }
+    if (
+      !Number.isFinite(minX) ||
+      maxX - minX > width + PLACEMENT_TOLERANCE_MM ||
+      maxY - minY > height + PLACEMENT_TOLERANCE_MM
+    )
+      return null;
+    return { scale, ratio, x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  };
+  let fit = measure(sheet.scale);
+  if (!fit) {
+    for (const scale of DRAWING_SCALE_PRESETS) {
+      if (drawingPaperPerModelUnit(scale, units) >= current) continue;
+      fit = measure(scale);
+      if (fit) break;
+    }
   }
-  const from = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  if (!fit) return null;
+  const { scale, ratio, x, y } = fit;
   const to = {
     x: area.x + area.width / 2,
     y: area.y + area.height / 2
@@ -3586,8 +3672,8 @@ export function fitViewsToSheet(
     centers: sheet.views.map((view) => ({
       viewId: view.viewId,
       centerMm: {
-        x: round(to.x + (view.centerMm.x - from.x) * ratio),
-        y: round(to.y + (view.centerMm.y - from.y) * ratio)
+        x: round(to.x + view.centerMm.x * ratio - x),
+        y: round(to.y + view.centerMm.y * ratio - y)
       }
     }))
   };
@@ -3604,7 +3690,8 @@ export function nextViewOrientation(
 ): DrawingViewOrientation {
   const shown = new Set(
     sheet.views
-      .filter((view) => view.section === undefined)
+      // v171: a custom view keeps the iso orientation but is not one.
+      .filter((view) => view.section === undefined && !view.customFrame)
       .map((view) => view.orientation)
   );
   return (
@@ -3689,70 +3776,72 @@ export function autoScaleSheet(
     centerMm: { x: number; y: number };
   }[];
 } | null {
-  const placed = sheet.views.flatMap((view) => {
-    const extent = extents.get(view.viewId);
-    return extent
-      ? [
-          {
-            view,
-            width: extent.maxU - extent.minU,
-            height: extent.maxV - extent.minV
-          }
-        ]
-      : [];
-  });
+  const placed = sheet.views.filter((view) => extents.has(view.viewId));
   if (placed.length === 0) return null;
-  // Track index per view along one axis, and each track's model size.
-  const tracks = (axis: 'x' | 'y', size: 'width' | 'height') => {
+
+  const tracks = (axis: 'x' | 'y') => {
     const order = [...placed].sort(
-      (a, b) => a.view.centerMm[axis] - b.view.centerMm[axis]
+      (a, b) => a.centerMm[axis] - b.centerMm[axis]
     );
     const index = new Map<DrawingView['viewId'], number>();
-    const sizes: number[] = [];
+    let count = 0;
     let last = -Infinity;
-    for (const entry of order) {
-      if (entry.view.centerMm[axis] - last > AUTO_SCALE_ALIGN_MM) sizes.push(0);
-      last = entry.view.centerMm[axis];
-      index.set(entry.view.viewId, sizes.length - 1);
-      sizes[sizes.length - 1] = Math.max(sizes.at(-1)!, entry[size]);
+    for (const view of order) {
+      if (view.centerMm[axis] - last > AUTO_SCALE_ALIGN_MM) count += 1;
+      last = view.centerMm[axis];
+      index.set(view.viewId, count - 1);
     }
-    return { index, sizes };
+    return { index, count };
   };
-  const columns = tracks('x', 'width');
-  const rows = tracks('y', 'height');
+  const columns = tracks('x');
+  const rows = tracks('y');
   const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
-  const needU = sum(columns.sizes);
-  const needV = sum(rows.sizes);
   const area = sheetViewArea(sheet);
-  // Presets run from the largest scale down; take the first that fits.
+  const measure = (scale: DrawingSheet['scale']) => {
+    const widths = Array<number>(columns.count).fill(0);
+    const heights = Array<number>(rows.count).fill(0);
+    for (const view of placed) {
+      const box = viewPageBox(
+        view,
+        extents.get(view.viewId)!,
+        { scale },
+        units
+      );
+      const col = columns.index.get(view.viewId)!;
+      const row = rows.index.get(view.viewId)!;
+      widths[col] = Math.max(widths[col]!, box.width);
+      heights[row] = Math.max(heights[row]!, box.height);
+    }
+    return { widths, heights };
+  };
   const scale = DRAWING_SCALE_PRESETS.find((candidate) => {
-    const k = drawingPaperPerModelUnit(candidate, units);
+    const { widths, heights } = measure(candidate);
     return (
-      needU * k + (columns.sizes.length + 1) * AUTO_SCALE_GAP_MM <=
+      sum(widths) + (columns.count + 1) * AUTO_SCALE_GAP_MM <=
         area.width + PLACEMENT_TOLERANCE_MM &&
-      needV * k + (rows.sizes.length + 1) * AUTO_SCALE_GAP_MM <=
+      sum(heights) + (rows.count + 1) * AUTO_SCALE_GAP_MM <=
         area.height + PLACEMENT_TOLERANCE_MM
     );
   });
   if (!scale) return null;
-  const k = drawingPaperPerModelUnit(scale, units);
+  const { widths, heights } = measure(scale);
   // Leftover paper is shared evenly between the gaps, as in the starter.
   const trackCenters = (sizes: number[], start: number, span: number) => {
-    const gap = (span - sum(sizes) * k) / (sizes.length + 1);
+    const gap = (span - sum(sizes)) / (sizes.length + 1);
     let at = start;
     return sizes.map((size) => {
       at += gap;
-      const center = at + (size * k) / 2;
-      at += size * k;
+      const center = at + size / 2;
+      at += size;
       return center;
     });
   };
-  const xs = trackCenters(columns.sizes, area.x, area.width);
-  const ys = trackCenters(rows.sizes, area.y, area.height);
+  const xs = trackCenters(widths, area.x, area.width);
+  const ys = trackCenters(heights, area.y, area.height);
   const round = (value: number) => Math.round(value * 10) / 10;
   return {
     scale,
-    centers: placed.map(({ view }) => ({
+    centers: placed.map((view) => ({
       viewId: view.viewId,
       centerMm: {
         x: round(xs[columns.index.get(view.viewId)!]!),

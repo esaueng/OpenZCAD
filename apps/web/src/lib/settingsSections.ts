@@ -1,7 +1,50 @@
-import { CONTROL_REFERENCE_SEARCH_TERMS } from './controlReference';
+import {
+  KEYBOARD_CONTROL_GROUPS,
+  POINTER_CONTROL_GROUPS,
+  type ControlReferenceItem
+} from './controlReference';
 import { KEYMAP_COMMANDS } from './keymap';
 import type { AppSettings } from '@openzcad/shared';
 import type { SettingsSectionId } from './settingsSectionIds';
+
+// The reference's words, split as Settings shows them. Kept here, in the
+// lazy Settings chunk, not beside the reference: computed there they sat in
+// the entry chunk (spaceMouseActions loads the reference at boot).
+function itemSearchTerms(item: ControlReferenceItem): string[] {
+  return [...item.keys, item.action, item.detail];
+}
+
+/**
+ * The remappable items' words. Settings lists these in the keymap editor,
+ * which is never folded away.
+ */
+export const REMAPPABLE_REFERENCE_SEARCH_TERMS =
+  KEYBOARD_CONTROL_GROUPS.flatMap((group): string[] =>
+    group.items.flatMap((item: ControlReferenceItem) =>
+      item.commands ? itemSearchTerms(item) : []
+    )
+  );
+
+/**
+ * The rest of the reference: the fixed keys and the pointer, which Settings
+ * folds under Controls' "3D mouse and key reference". With
+ * `REMAPPABLE_REFERENCE_SEARCH_TERMS` it covers every
+ * `CONTROL_REFERENCE_SEARCH_TERMS` word.
+ */
+export const FIXED_REFERENCE_SEARCH_TERMS = [
+  ...KEYBOARD_CONTROL_GROUPS.flatMap((group): string[] => [
+    group.title,
+    group.description,
+    ...group.items.flatMap((item: ControlReferenceItem) =>
+      item.commands ? [] : itemSearchTerms(item)
+    )
+  ]),
+  ...POINTER_CONTROL_GROUPS.flatMap((group): string[] => [
+    group.title,
+    group.description,
+    ...group.items.flatMap(itemSearchTerms)
+  ])
+];
 
 /**
  * Settings navigation metadata and search rules.
@@ -38,12 +81,43 @@ export interface SettingsSectionMeta {
    * drawn (`shownSettingTitles`).
    */
   shownWhen?: Readonly<Record<string, (context: SettingRowContext) => boolean>>;
+  /**
+   * The closed groups at the section's foot (`MoreGroups`), each by the
+   * title its summary shows. A search that finds something inside one opens
+   * it (`settingsFoldForQuery`, `settingsFoldOfSetting`).
+   */
+  folds?: readonly SettingsFoldMeta[];
+}
+
+/** A section's closed group and what it holds. */
+export interface SettingsFoldMeta {
+  /** The summary line the page draws for it. */
+  title: string;
+  /** Of the section's `settings`, the rows inside it. */
+  settings: readonly string[];
+  /**
+   * Words for what it holds besides those rows (the 3D mouse's makers, the
+   * fixed keys). They find the section like its own `searchTerms` do.
+   */
+  searchTerms?: readonly string[];
+}
+
+/** Where a search lands inside a closed group: the group, and its row. */
+export interface SettingsFoldTarget {
+  fold: string;
+  /** The row to bring into view, or null for the group itself. */
+  title: string | null;
 }
 
 /** What decides whether a section draws one of its conditional rows. */
 export interface SettingRowContext {
   /** A signed-in session (Privacy's account rows). */
   signedIn: boolean;
+  /**
+   * The Mac or iPhone/iPad app, which draws no cloud statistics consent of
+   * its own (Privacy). Left out, a browser.
+   */
+  nativeApp?: boolean;
   /**
    * Account draws its profile rows: signed in, or restoring a profile this
    * device last saw signed in.
@@ -90,20 +164,10 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Default units',
       'Unitless imports',
       'Export units',
-      'STEP protocol',
       'Reopen the last project',
       'Confirm destructive actions'
     ],
-    searchTerms: [
-      'import',
-      'export',
-      'stl',
-      'inches',
-      'millimeters',
-      'step',
-      'ap214',
-      'ap242'
-    ]
+    searchTerms: ['import', 'export', 'stl', 'inches', 'millimeters', 'step']
   },
   {
     id: 'appearance',
@@ -188,11 +252,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'free orbit',
       'rotate',
       'upside down',
-      'spacemouse pro',
-      'space mouse',
-      '3dconnexion',
-      '6dof',
-      ...CONTROL_REFERENCE_SEARCH_TERMS,
+      ...REMAPPABLE_REFERENCE_SEARCH_TERMS,
       // Every remappable command by name, so "fillet" finds where to give
       // Fillet a key, and the words people use for remapping.
       ...KEYMAP_COMMANDS.map((command) => command.label),
@@ -202,6 +262,31 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'hotkey',
       'customize shortcuts',
       'Reset all shortcuts'
+    ],
+    folds: [
+      {
+        title: '3D mouse and key reference',
+        settings: [
+          '3D mouse',
+          'Pan and zoom speed',
+          'Rotation speed',
+          'Dead zone',
+          'One motion at a time',
+          'Rotate around',
+          'Roll',
+          'Reverse'
+        ],
+        searchTerms: [
+          'spacemouse pro',
+          'space mouse',
+          '3dconnexion',
+          '6dof',
+          'SpaceMouse keys',
+          'Fixed keys',
+          'Mouse & pointer',
+          ...FIXED_REFERENCE_SEARCH_TERMS
+        ]
+      }
     ]
   },
   {
@@ -228,26 +313,23 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     label: 'Saving',
     detail: 'Autosave and revisions',
     group: 'Cloud and data',
-    settings: [
-      'Local autosave',
-      'Cloud autosave',
-      'Cloud autosave delay',
-      'Cloud revisions'
-    ],
-    searchTerms: ['files', 'autosave', 'save', 'recovery', 'checkpoint']
+    settings: ['Local autosave', 'Cloud autosave', 'Cloud autosave delay'],
+    // Cloud revisions was a read-only row; its words still find Saving.
+    searchTerms: [
+      'files',
+      'autosave',
+      'save',
+      'recovery',
+      'checkpoint',
+      'cloud revisions'
+    ]
   },
   {
     id: 'account',
     label: 'Account',
     detail: 'Cloud, profile, sharing, and storage',
     group: 'Cloud and data',
-    settings: [
-      'Cloud features',
-      'Membership',
-      'Preference synchronization',
-      'Project sharing',
-      'Storage'
-    ],
+    settings: ['Cloud features', 'Membership', 'Project sharing', 'Storage'],
     // Membership and the storage meter belong to a signed-in profile.
     shownWhen: {
       Membership: ({ profileShown }) => profileShown,
@@ -265,6 +347,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'login',
       'password',
       'sync preferences',
+      'preference synchronization',
       'collaboration',
       'storage usage',
       'storage used',
@@ -353,6 +436,9 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Output budget': personalAssistantRow,
       'Request timeout': personalAssistantRow
     },
+    folds: [
+      { title: 'Limits', settings: ['Output budget', 'Request timeout'] }
+    ],
     searchTerms: [
       'api key',
       'deployment',
@@ -386,10 +472,11 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
       'Local project data',
       'Cloud data'
     ],
-    // Signed in, the account's statistics consent shows; signed out, a
-    // Cloud data row says to sign in.
+    // Signed in, the account's statistics consent shows (in a browser: the
+    // native apps draw none); signed out, a Cloud data row says to sign in.
     shownWhen: {
-      'Cloud account statistics': ({ signedIn }) => signedIn,
+      'Cloud account statistics': ({ signedIn, nativeApp }) =>
+        signedIn && !nativeApp,
       'Cloud data': ({ signedIn }) => !signedIn
     },
     searchTerms: [
@@ -428,24 +515,28 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
   {
     id: 'advanced',
     label: 'Advanced',
-    detail: 'Editing mode, diagnostics, and reset',
+    detail: 'Editing, files, diagnostics, and reset',
     settings: [
       'Direct manipulation',
+      'STEP protocol',
       'Regenerate project thumbnails',
       'Frame rate overlay',
       'Export diagnostics',
       'Export interaction log',
       'About OpenZCAD',
       'App version',
-      'Geometry kernel',
       'Kernel version',
-      'Document authority',
-      'Exports',
-      'Settings schema',
-      'Cloud project storage',
       'Reset application settings'
     ],
     searchTerms: [
+      'ap214',
+      'ap242',
+      // The build rows that were removed; their words still find Advanced.
+      'geometry kernel',
+      'document authority',
+      'settings schema',
+      'cloud project storage',
+      'exports',
       'thumbnails',
       'previews',
       'project cards',
@@ -487,6 +578,12 @@ export interface SettingsSectionVisibility {
   encryptionAvailable?: boolean;
   /** Raw "Find a setting" query; blank matches everything. */
   query?: string;
+  /**
+   * What decides the conditional rows. Given, a search matches only rows
+   * (and closed groups) the page draws now, as compact results do; left
+   * out, every row in the index matches.
+   */
+  rowContext?: SettingRowContext;
 }
 
 /**
@@ -507,7 +604,8 @@ function offlineAccount(section: SettingsSectionMeta): SettingsSectionMeta {
 export function visibleSettingsSections({
   cloudFunctionsEnabled = true,
   encryptionAvailable = false,
-  query = ''
+  query = '',
+  rowContext
 }: SettingsSectionVisibility): SettingsSectionMeta[] {
   const available = (
     cloudFunctionsEnabled
@@ -523,12 +621,92 @@ export function visibleSettingsSections({
   );
   const normalized = query.trim().toLowerCase();
   return normalized
-    ? available.filter((section) =>
-        `${section.label} ${section.detail} ${section.settings.join(' ')} ${section.searchTerms?.join(' ') ?? ''}`
+    ? available.filter((section) => {
+        const titles = rowContext
+          ? shownSettingTitles(section, rowContext)
+          : section.settings;
+        return `${section.label} ${section.detail} ${titles.join(' ')} ${allSearchTerms(section, rowContext).join(' ')}`
           .toLowerCase()
-          .includes(normalized)
-      )
+          .includes(normalized);
+      })
     : available;
+}
+
+/**
+ * The closed groups the page draws now: each that holds a row drawn in
+ * this context (AI Assistant's Limits only for a personal key), or that
+ * lists no rows of its own. Without a context, every group.
+ */
+function drawnFolds(
+  section: SettingsSectionMeta,
+  context?: SettingRowContext
+): readonly SettingsFoldMeta[] {
+  const folds = section.folds ?? [];
+  if (!context) return folds;
+  const shown = shownSettingTitles(section, context);
+  return folds.filter(
+    (fold) =>
+      fold.settings.length === 0 ||
+      fold.settings.some((title) => shown.includes(title))
+  );
+}
+
+/** The words a drawn closed group is found by: its title and its own. */
+function foldSearchTerms(fold: SettingsFoldMeta): string[] {
+  return [fold.title, ...(fold.searchTerms ?? [])];
+}
+
+/** A section's own words and those of its drawn closed groups. */
+function allSearchTerms(
+  section: SettingsSectionMeta,
+  context?: SettingRowContext
+): string[] {
+  return [
+    ...(section.searchTerms ?? []),
+    ...drawnFolds(section, context).flatMap(foldSearchTerms)
+  ];
+}
+
+/** The closed group a row sits in, if any. */
+export function settingsFoldOfSetting(
+  section: SettingsSectionMeta,
+  title: string
+): string | null {
+  return (
+    section.folds?.find((fold) => fold.settings.includes(title))?.title ?? null
+  );
+}
+
+/**
+ * Where a search for `query` lands in `section` when the match is inside a
+ * closed group, or null when the first thing it finds is in plain view.
+ * A row's name beats any other words: a drawn row outside the groups, then
+ * one inside. Then the section's own words, which leave the groups shut,
+ * and last a group's own words, which open it at its top.
+ */
+export function settingsFoldForQuery(
+  section: SettingsSectionMeta,
+  query: string,
+  context: SettingRowContext
+): SettingsFoldTarget | null {
+  const wanted = query.trim().toLowerCase();
+  if (!wanted || !section.folds?.length) return null;
+  const has = (text: string) => text.toLowerCase().includes(wanted);
+  const titles = shownSettingTitles(section, context).filter(has);
+  const first = titles[0];
+  if (first === undefined) {
+    const own = [section.label, section.detail, ...(section.searchTerms ?? [])];
+    if (own.some(has)) return null;
+    const fold = drawnFolds(section, context).find((candidate) =>
+      foldSearchTerms(candidate).some(has)
+    );
+    return fold ? { fold: fold.title, title: null } : null;
+  }
+  if (titles.some((title) => !settingsFoldOfSetting(section, title))) {
+    return null;
+  }
+  const fold = settingsFoldOfSetting(section, first);
+  return fold ? { fold, title: first } : null;
 }
 
 /**
@@ -571,9 +749,10 @@ export function compactSettingMatches(
     if (titles.length > 0) {
       return titles.map((title) => ({ section, title }));
     }
-    const own = `${section.label} ${section.detail} ${
-      section.searchTerms?.join(' ') ?? ''
-    }`.toLowerCase();
+    const own = `${section.label} ${section.detail} ${allSearchTerms(
+      section,
+      context
+    ).join(' ')}`.toLowerCase();
     return own.includes(wanted) ? [{ section, title: null }] : [];
   });
 }

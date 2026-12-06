@@ -243,6 +243,11 @@ test('rounded cylinder rapid bottom, top, and radius edits survive reload', asyn
   await expect(page.locator('.feature-row')).toHaveCount(3);
   await page.reload();
   await expect(page.locator('.feature-row')).toHaveCount(3);
+  // The rows come back before the reloaded viewer listens and draws the
+  // body; until then a render probe would wait forever (#2756).
+  await expect
+    .poll(() => renderedOnceReady(canvas), { timeout: 30_000 })
+    .not.toBeNull();
   await expect
     .poll(async () => (await rendered(canvas)).min[2]!)
     .toBeCloseTo(-10, 2);
@@ -694,6 +699,28 @@ const rendered = (canvas: ReturnType<Page['locator']>) =>
               resolve: (state: {
                 bodyFaces: { bounds: { min: number[]; max: number[] } }[];
               }) => resolve(state.bodyFaces[0]!.bounds)
+            }
+          })
+        );
+      })
+  );
+
+/**
+ * The first body's bounds, or null while the viewer has not yet attached its
+ * render probe or drawn a body: the probe event then has no listener, so
+ * this gives up after a short wait instead of hanging a poll.
+ */
+const renderedOnceReady = (canvas: ReturnType<Page['locator']>) =>
+  canvas.evaluate(
+    (element) =>
+      new Promise<{ min: number[]; max: number[] } | null>((resolve) => {
+        setTimeout(() => resolve(null), 500);
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-render-policy', {
+            detail: {
+              resolve: (state: {
+                bodyFaces: { bounds: { min: number[]; max: number[] } }[];
+              }) => resolve(state.bodyFaces[0]?.bounds ?? null)
             }
           })
         );

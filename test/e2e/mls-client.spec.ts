@@ -34,14 +34,25 @@ async function prepare(page: Page): Promise<string[]> {
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.startsWith('/api/')) return route.fallback();
-    const response = await route.fetch();
-    await route.fulfill({
-      response,
-      headers: {
-        ...response.headers(),
-        'content-security-policy': strictCsp
-      }
-    });
+    try {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        headers: {
+          ...response.headers(),
+          'content-security-policy': strictCsp
+        }
+      });
+    } catch (error) {
+      // The reload in smoke() can land while a prefetched chunk of the old
+      // page is still in flight; Playwright then disposes its response and
+      // fulfilling it throws. Abort the request rather than leave it
+      // hanging: a cancelled one is gone already, and a live one fails its
+      // load at once, which the assertions below catch. Anything else is
+      // rethrown.
+      if (!/disposed|has been closed/i.test(String(error))) throw error;
+      await route.abort().catch(() => undefined);
+    }
   });
   return errors;
 }

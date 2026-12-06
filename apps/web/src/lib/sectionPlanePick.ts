@@ -4,7 +4,10 @@ import {
   getParameterScope,
   listFeaturesInOrder
 } from '@openzcad/document-core';
+import type { PlaneBasis } from '@openzcad/geometry';
+import { datumPlaneSources } from '@openzcad/shared';
 import type {
+  DatumPlaneDefinition,
   FeatureId,
   ParamValue,
   PlaneId,
@@ -19,6 +22,7 @@ import {
 import type {
   SectionPlaneId,
   SectionPlaneSource,
+  SectionVector3,
   SectionViewSettings
 } from '@openzcad/viewport/types';
 import {
@@ -81,8 +85,43 @@ export function sectionCutOnDatum(
       label: feature.name
     },
     frame,
-    bodies
+    bodies,
+    datumFaceNormal(document, feature.data.definition, frame)
   );
+}
+
+/** The face direction a datum inherited, before its authored angle or Reverse. */
+export function datumFaceNormal(
+  document: ProjectDocument,
+  definition: DatumPlaneDefinition,
+  frame: PlaneBasis
+): SectionVector3 | undefined {
+  // A midplane takes its normal from source A. B only sets the separation.
+  const [source] = datumPlaneSources(definition);
+  if (source?.type !== 'face' || !source.faceReference) return undefined;
+  const { normal, v } = frame;
+  const sign = definition.reverseNormal ? -1 : 1;
+  if (definition.kind !== 'edge-angle') {
+    return [normal.x * sign, normal.y * sign, normal.z * sign];
+  }
+  try {
+    const angle =
+      typeof definition.angleDeg === 'number'
+        ? definition.angleDeg
+        : strictPlaneOffset(document)(definition.angleDeg);
+    const radians = (angle * Math.PI) / 180;
+    // Undo the turn about u. A right-handed frame has v = normal × u.
+    const cos = Math.cos(radians) * sign;
+    const sin = Math.sin(radians) * sign;
+    return [
+      normal.x * cos + v.x * sin,
+      normal.y * cos + v.y * sin,
+      normal.z * cos + v.z * sin
+    ];
+  } catch {
+    // If the angle is unavailable, the already-built frame still cuts.
+    return undefined;
+  }
 }
 
 /**
@@ -100,13 +139,7 @@ export function sectionCutOnSketch(
   if (!sketch) {
     return { ok: false, reason: 'That sketch is no longer in History.' };
   }
-  // The History row's name: renaming the step renames the feature.
-  const name =
-    listFeaturesInOrder(document).find(
-      (feature) =>
-        feature.data.featureKind === 'sketch' &&
-        feature.data.sketchId === sketchId
-    )?.name ?? sketch.name;
+  const name = sketchHistoryName(document, sketchId, sketch.name);
   let basis: { origin: Vector3; normal: Vector3 };
   try {
     basis = resolvedSketchPlaneBasis(
@@ -155,12 +188,27 @@ export function sectionCutOnPlaneTarget(
     : sectionCutOnSketch(document, target.sketchId, bodies);
 }
 
+/** A sketch's name as its History row shows it: renaming the step renames the feature. */
+export function sketchHistoryName(
+  document: ProjectDocument,
+  sketchId: SketchId,
+  fallback: string
+): string {
+  return (
+    listFeaturesInOrder(document).find(
+      (feature) =>
+        feature.data.featureKind === 'sketch' &&
+        feature.data.sketchId === sketchId
+    )?.name ?? fallback
+  );
+}
+
 /**
  * A sketch plane's offset, refused rather than read as 0 when its expression
  * does not evaluate (a parameter it names is gone): the sketch would be cut
  * on a plane it does not stand on.
  */
-function strictPlaneOffset(document: ProjectDocument) {
+export function strictPlaneOffset(document: ProjectDocument) {
   const resolve = requiredValueResolver(
     getParameterScope(document).scope,
     document.units
@@ -184,12 +232,14 @@ function strictPlaneOffset(document: ProjectDocument) {
 function sectionCutOnPlane(
   source: Exclude<SectionPlaneSource, { kind: 'axis' }>,
   plane: { origin: Vector3; normal: Vector3 },
-  bodies: DisplayedBodies
+  bodies: DisplayedBodies,
+  datumFaceNormal?: SectionVector3
 ): SectionFacePick {
   const { origin, normal } = plane;
   const atPlane: SectionViewSettings = {
     plane: nearestSectionAxis([normal.x, normal.y, normal.z]),
     source,
+    ...(datumFaceNormal ? { datumFaceNormal } : {}),
     basis: {
       origin: [origin.x, origin.y, origin.z],
       normal: [normal.x, normal.y, normal.z]
@@ -204,13 +254,7 @@ function sectionCutOnPlane(
   }
   const span = sectionRangeForBodies(atPlane, bodies);
   if (!span) return { ok: false, reason: SECTION_NOTHING_TO_CUT };
-  // Each body on its own: the span of them all runs across any gap.
-  const ranges = bodies.flatMap((body) => {
-    const own = sectionRangeForBodies(atPlane, [body]);
-    return own ? [own] : [];
-  });
-  // Bodies flat along the normal (an imported sheet seen edge on) span the
-  // model between them, yet none has a thickness a cut could pass through.
+  const ranges = sectionBodyRanges(atPlane, bodies);
   if (ranges.length === 0) return { ok: false, reason: SECTION_NOTHING_TO_CUT };
   const cuts = (offset: number) =>
     ranges.some((own) => own.min < offset && offset < own.max);
@@ -218,6 +262,22 @@ function sectionCutOnPlane(
     ok: true,
     section: { ...atPlane, offset: firstCut(ranges, span, cuts) }
   };
+}
+
+/**
+ * Each body's own range along a cut's normal: the span of them all runs
+ * across any gap between them. Bodies flat along the normal (an imported
+ * sheet seen edge on) span the model between them, yet none has a
+ * thickness a cut could pass through, and none has a range here.
+ */
+export function sectionBodyRanges(
+  section: SectionViewSettings,
+  bodies: DisplayedBodies
+): { min: number; max: number }[] {
+  return bodies.flatMap((body) => {
+    const own = sectionRangeForBodies(section, [body]);
+    return own ? [own] : [];
+  });
 }
 
 /** Where {@link sectionCutOnPlane} starts: see there. */

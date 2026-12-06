@@ -5,8 +5,11 @@ import {
   createProjectDocument,
   filletEdges
 } from '@openzcad/document-core';
-import { toUserId } from '@openzcad/shared';
-import type { DiagnosticRow } from '../../lib/diagnosticsRows';
+import { toFeatureId, toUserId } from '@openzcad/shared';
+import {
+  presentedDiagnostics,
+  type DiagnosticRow
+} from '../../lib/diagnosticsRows';
 import { DiagnosticsPanel, diagnosticCount } from './DiagnosticsPanel';
 
 describe('DiagnosticsPanel', () => {
@@ -38,6 +41,26 @@ describe('DiagnosticsPanel', () => {
     expect(rows[0]).toHaveAttribute('title', 'BRepFilletAPI failed');
     expect(rows[1]?.querySelector('strong')).toBeNull();
     expect(screen.getByText('A sketch is open.')).toBeInTheDocument();
+  });
+
+  it('counts one STEP fallback diagnostic for 25 body advisories', () => {
+    const reason =
+      'The assembly structure could not be read. Imported flat solids. Unsupported entity MAPPED_ITEM.';
+    const advisories = Array.from({ length: 25 }, (_, i) => {
+      const featureName = `Box ${i + 1}`;
+      return {
+        featureId: toFeatureId(`feature_box_${i + 1}`),
+        featureName,
+        message: `Feature "${featureName}": ${reason}`,
+        kind: 'advisory' as const
+      };
+    });
+    const warnings = presentedDiagnostics([advisories[0]!.message], advisories);
+    const { container } = render(<DiagnosticsPanel warnings={warnings} />);
+    expect(diagnosticCount(warnings)).toBe(1);
+    const rows = container.querySelectorAll('.diagnostic-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent(`Box 1: ${reason}`);
   });
 
   it('notes steps with fragile selections without counting them as warnings', () => {

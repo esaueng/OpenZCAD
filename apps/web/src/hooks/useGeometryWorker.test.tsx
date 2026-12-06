@@ -6,7 +6,12 @@ import {
   importStepBody,
   booleanBodies
 } from '@openzcad/document-core';
-import { toArtifactId, toBodyId, toUserId } from '@openzcad/shared';
+import {
+  toArtifactId,
+  toBodyId,
+  toUserId,
+  type GeometryReadyState
+} from '@openzcad/shared';
 import { CommandManager } from '@openzcad/command-system';
 import type { GeometryWorkerResult } from '../worker/geometryWorker';
 import { useGeometryWorker } from './useGeometryWorker';
@@ -1376,6 +1381,140 @@ describe('useGeometryWorker', () => {
     }
   });
 
+  it.each([
+    ['offline, waiting for the connection', false],
+    ['online, respawning', true]
+  ])(
+    'takes back a restore shown body by body when its worker crashes (%s)',
+    async (_case, online) => {
+      // The crashed job's restore will not complete; a partial model must
+      // not stand while the replacement starts (or waits to).
+      installWorker();
+      vi.stubEnv('OZ_BUILD_COMMIT', '');
+      const onLine = vi
+        .spyOn(navigator, 'onLine', 'get')
+        .mockReturnValue(online);
+      try {
+        const document = createProjectDocument(
+          'Restore crash',
+          toUserId('user')
+        );
+        const host = {
+          manager: () => ({ document }) as CommandManager,
+          onDerived: vi.fn(),
+          onGeometryReady: vi.fn<(geometry: GeometryReadyState) => void>(),
+          onError: vi.fn(),
+          showRestoreProgressively: () => true
+        };
+        const { result } = renderHook(() => useGeometryWorker(host));
+        const worker = FakeWorker.instances[0]!;
+        const body = {
+          bodyId: 'first',
+          mesh: {
+            vertices: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0),
+            indices: Uint32Array.of(0, 1, 2)
+          }
+        };
+        act(() => {
+          result.current.sync(document, [], {
+            persistSession: true,
+            progressiveRestore: true
+          });
+          worker.emit({
+            type: 'projection-delta',
+            projectId: document.projectId,
+            version: document.version,
+            restore: true,
+            packet: new ProjectionSender('restore-crash').encode(
+              document.projectId,
+              {
+                bodyRepresentations: { first: body },
+                warnings: [],
+                updatedAt: document.derived.updatedAt,
+                analysis: 'pending'
+              } as never
+            )
+          });
+        });
+        expect(
+          Object.keys(
+            host.onGeometryReady.mock.calls.at(-1)![0].bodyRepresentations
+          )
+        ).toEqual(['first']);
+        await act(async () => {
+          worker.onerror?.({} as ErrorEvent);
+        });
+        await vi.waitFor(() =>
+          expect(
+            host.onGeometryReady.mock.calls.at(-1)![0].bodyRepresentations
+          ).toEqual({})
+        );
+        expect(host.onGeometryReady).toHaveBeenCalledTimes(2);
+      } finally {
+        onLine.mockRestore();
+      }
+    }
+  );
+
+  it('takes back a restore shown body by body when its stream is rebuilt', () => {
+    installWorker();
+    const document = createProjectDocument('Restore resend', toUserId('user'));
+    const host = {
+      manager: () => ({ document }) as CommandManager,
+      onDerived: vi.fn(),
+      onGeometryReady: vi.fn<(geometry: GeometryReadyState) => void>(),
+      onError: vi.fn(),
+      showRestoreProgressively: () => true
+    };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    const sender = new ProjectionSender('restore-resend');
+    const shown = (bodyIds: string[]) =>
+      sender.encode(document.projectId, {
+        bodyRepresentations: Object.fromEntries(
+          bodyIds.map((bodyId) => [
+            bodyId,
+            {
+              bodyId,
+              mesh: {
+                vertices: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0),
+                indices: Uint32Array.of(0, 1, 2)
+              }
+            }
+          ])
+        ),
+        warnings: [],
+        updatedAt: document.derived.updatedAt,
+        analysis: 'pending'
+      } as never);
+    const emit = (packet: ReturnType<typeof shown>) =>
+      worker.emit({
+        type: 'projection-delta',
+        projectId: document.projectId,
+        version: document.version,
+        restore: true,
+        packet
+      });
+    act(() => {
+      result.current.sync(document, [], {
+        persistSession: true,
+        progressiveRestore: true
+      });
+      emit(shown(['first']));
+      shown(['first', 'second']); // A publication was dropped.
+      emit(shown(['first', 'second', 'third']));
+    });
+    // The whole projection is asked for again, without the restore shown.
+    expect(worker.postMessage.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: 'sync',
+      forceFull: true
+    });
+    expect(host.onGeometryReady).toHaveBeenCalledTimes(2);
+    expect(
+      host.onGeometryReady.mock.calls.at(-1)![0].bodyRepresentations
+    ).toEqual({});
+  });
+
   it('respawns a crashed worker so later requests still settle', async () => {
     installWorker();
     const document = createProjectDocument('Respawn', toUserId('user'));
@@ -2204,6 +2343,77 @@ describe('useGeometryWorker', () => {
           [],
           { signal: controller.signal }
         )
+      ).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    it('settles and withdraws a boundary check beside the sections', async () => {
+      installWorker();
+      const document = createProjectDocument('Curved cut', toUserId('user'));
+      const { result } = renderHook(() =>
+        useGeometryWorker({
+          manager: () => null,
+          onDerived: vi.fn(),
+          onError: vi.fn()
+        })
+      );
+      const worker = FakeWorker.instances[0]!;
+      const lastPosted = () =>
+        worker.postMessage.mock.calls.at(-1)![0] as {
+          type: string;
+          requestId: string;
+          token?: string;
+        };
+      const settled = result.current.sectionBoundary(document, 'cut-1');
+      const checkId = lastPosted().requestId;
+      expect(lastPosted()).toMatchObject({
+        type: 'section-boundary',
+        token: 'cut-1'
+      });
+      // A section reply for another request does not answer the check.
+      const section = result.current.sectionOutline(
+        document,
+        { origin: [0, 0, 0], normal: [0, 0, 1] },
+        []
+      );
+      const sectionId = lastPosted().requestId;
+      act(() => {
+        worker.emit({
+          type: 'section-boundary',
+          ok: true,
+          requestId: checkId,
+          report: ['exact', 'approximate']
+        });
+        worker.emit({
+          type: 'section',
+          ok: false,
+          requestId: sectionId,
+          error: 'No cut.'
+        });
+      });
+      await expect(settled).resolves.toEqual(['exact', 'approximate']);
+      await expect(section).rejects.toThrow('No cut.');
+
+      const controller = new AbortController();
+      const withdrawn = result.current.sectionBoundary(document, 'cut-2', {
+        signal: controller.signal
+      });
+      const withdrawnId = lastPosted().requestId;
+      controller.abort();
+      await expect(withdrawn).rejects.toMatchObject({ name: 'AbortError' });
+      expect(lastPosted()).toEqual({ type: 'cancel', requestId: withdrawnId });
+      // A late verdict finds nothing waiting for it.
+      act(() => {
+        worker.emit({
+          type: 'section-boundary',
+          ok: true,
+          requestId: withdrawnId,
+          report: ['exact']
+        });
+      });
+      await expect(
+        result.current.sectionBoundary(document, 'cut-3', {
+          signal: controller.signal
+        })
       ).rejects.toMatchObject({ name: 'AbortError' });
     });
 

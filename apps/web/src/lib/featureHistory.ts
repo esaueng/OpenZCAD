@@ -1,5 +1,6 @@
 import { findSketch, listFeaturesInOrder } from '@openzcad/document-core';
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   datumAxisPlaneSources,
   datumAxisPointSources,
@@ -12,6 +13,7 @@ import {
   featureDatumAxisRefs,
   featureDatumCsysRefs,
   featureDatumPointRefs,
+  featureDatumPlaneRefs,
   isDatumPlaneRef,
   isInPlaceTransform
 } from '@openzcad/shared';
@@ -36,7 +38,7 @@ export function featureResultBodyIds(feature: FeatureNode): BodyId[] {
   return [
     ...new Set([
       ...(primary ? [primary] : []),
-      ...(data.featureKind === 'split' ? [data.secondBodyId] : []),
+      ...splitOtherBodyIds(data),
       ...transformStampBodyIds(data)
     ])
   ];
@@ -78,7 +80,9 @@ export function featureHistory(document: ProjectDocument) {
     // reference, whatever feature holds them.
     for (const id of [
       ...featureDatumPointRefs(feature.data),
-      ...featureDatumCsysRefs(feature.data)
+      ...featureDatumCsysRefs(feature.data),
+      // M10 (schema v168): the datum planes a Move aligns by.
+      ...featureDatumPlaneRefs(feature.data)
     ])
       datum(id);
     const data = feature.data;
@@ -136,6 +140,9 @@ export function featureHistory(document: ProjectDocument) {
         if (data.toFace) planeSource(data.toFace);
         // F01 (v131): so does a curved one.
         if (data.toSurface) body(data.toSurface.bodyId);
+        // F01 (v172): so does a start face (a start datum plane is read
+        // through `featureDatumPlaneRefs`).
+        if (data.startPlane?.type === 'face') planeSource(data.startPlane);
         break;
       case 'revolve':
         body(data.targetBodyId);
@@ -236,8 +243,8 @@ export function featureHistory(document: ProjectDocument) {
     // own body, recorded above, and leaves the source with its producer.
     if (isInPlaceTransform(data) || data.featureKind === 'direct-edit')
       bodyOwners.set(data.targetBodyId, feature.featureId);
-    if (data.featureKind === 'split')
-      bodyOwners.set(data.secondBodyId, feature.featureId);
+    for (const bodyId of splitOtherBodyIds(data))
+      bodyOwners.set(bodyId, feature.featureId);
     for (const bodyId of transformStampBodyIds(data))
       bodyOwners.set(bodyId, feature.featureId);
   }

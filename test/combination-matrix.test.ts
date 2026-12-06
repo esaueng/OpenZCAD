@@ -1,3 +1,15 @@
+import { spawnSync } from 'node:child_process';
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   allCells,
@@ -13,7 +25,12 @@ import {
   place,
   vec
 } from './support/combination-oracle';
-import { defineLedgerSuite } from './support/combination-matrix-suite';
+import {
+  defineLedgerSuite,
+  partCells,
+  writeLedger
+} from './support/combination-matrix-suite';
+import { CAMPAIGN_PARTS } from './support/combination-matrix-campaign';
 import {
   convexCircleChange,
   expectedVolume,
@@ -30,7 +47,7 @@ import {
  * K10 CI slice: the sphere × cylinder first slice plus one representative
  * per family, boolean, modifier and follow-up, against
  * `combination-matrix.ledger.json`. The rest of the campaign runs in
- * `combination-matrix.full.test.ts` (full suite only). See
+ * `combination-matrix.full-<n>.test.ts` (full suite only). See
  * docs/plans/kernel-robustness-plan-2026-11-05.md (WS1).
  */
 describe('K10 oracles agree with closed forms', () => {
@@ -173,6 +190,125 @@ describe('K10 oracles agree with closed forms', () => {
       twins.length
     );
   });
+
+  it('spreads the full campaign over its part files, each cell in exactly one', () => {
+    // A part file missing from disk would silently drop its cells from the
+    // full suite; an extra one would run cells twice.
+    const files = readdirSync(new URL('.', import.meta.url)).filter((name) =>
+      /^combination-matrix\.full.*\.test\.ts$/.test(name)
+    );
+    expect(files.sort()).toEqual(
+      Array.from(
+        { length: CAMPAIGN_PARTS },
+        (_, i) => `combination-matrix.full-${i + 1}.test.ts`
+      ).sort()
+    );
+    const campaigns: ReadonlyArray<readonly { id: string }[]> = [
+      campaignCells(),
+      twinCampaignCells()
+    ];
+    for (const cells of campaigns) {
+      const ids = cells.map((cell) => cell.id);
+      const parts = Array.from({ length: CAMPAIGN_PARTS }, (_, i) =>
+        partCells(cells, { index: i + 1, total: CAMPAIGN_PARTS }).map(
+          (cell) => cell.id
+        )
+      );
+      expect(parts.flat().sort()).toEqual([...ids].sort());
+      for (const part of parts)
+        expect(part.length).toBeGreaterThanOrEqual(
+          Math.floor(ids.length / CAMPAIGN_PARTS)
+        );
+    }
+    expect(partCells(['a', 'b'])).toEqual(['a', 'b']);
+    for (const [index, total] of [
+      [0, 4],
+      [5, 4],
+      [1, 0],
+      [1.5, 4]
+    ])
+      expect(() => partCells(['a'], { index: index!, total: total! })).toThrow(
+        'Invalid ledger part'
+      );
+  });
+
+  it('merges a recorded part into the shared ledger by atomic replacement', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'k10-ledger-'));
+    try {
+      const path = join(dir, 'ledger.json');
+      writeFileSync(
+        path,
+        JSON.stringify({
+          summary: {},
+          cells: { a: 'qualified', b: 'qualified', gone: 'qualified' }
+        })
+      );
+      const cells = ['a', 'b', 'c'].map((id) => ({ id }));
+      const before = statSync(path).ino;
+      writeLedger(
+        pathToFileURL(path),
+        cells,
+        { b: 'typed-refusal', c: 'typed-refusal' },
+        true
+      );
+      const ledger = JSON.parse(readFileSync(path, 'utf8')) as {
+        summary: Record<string, number>;
+        cells: Record<string, string>;
+      };
+      // Generated order, this part's states over the rest, retired ids gone.
+      expect(Object.entries(ledger.cells)).toEqual([
+        ['a', 'qualified'],
+        ['b', 'typed-refusal'],
+        ['c', 'typed-refusal']
+      ]);
+      expect(ledger.summary).toMatchObject({
+        qualified: 1,
+        'typed-refusal': 2
+      });
+      // Replaced by rename, never rewritten in place: a sibling worker
+      // reading the ledger sees the old file or the new one, not a partial.
+      expect(statSync(path).ino).not.toBe(before);
+      // No temporary or lock file is left beside the ledger.
+      expect(readdirSync(dir)).toEqual(['ledger.json']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs a part whose cells a K10_CELL selection excludes without an empty suite', () => {
+    // Regression: parts without their own inventory check registered empty
+    // suites under `K10_CELL`, which Vitest fails.
+    const cell = partCells(campaignCells(), {
+      index: 1,
+      total: CAMPAIGN_PARTS
+    })[0]!.id;
+    const result = spawnSync(
+      process.execPath,
+      [
+        'node_modules/vitest/vitest.mjs',
+        'run',
+        '--config',
+        'vitest.full.config.ts',
+        'test/combination-matrix.full-2.test.ts'
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          K10_CELL: cell,
+          // CI forces colour, which splits the summary with escape codes.
+          FORCE_COLOR: undefined,
+          NO_COLOR: '1',
+          OPENZCAD_UNIT_SUITE: 'full',
+          OPENZCAD_UNIT_FILES: undefined
+        }
+      }
+    );
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    // eslint-disable-next-line no-control-regex
+    const summary = result.stdout.replace(/\u001b\[[0-9;]*m/g, '');
+    expect(summary).toMatch(/Tests\s+2 passed \(2\)/);
+  }, 120_000);
 });
 
 defineLedgerSuite(

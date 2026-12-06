@@ -20,6 +20,7 @@ import {
 } from './build/remusArtifactGate';
 import { remusTranslatorRetry } from './build/remusTranslatorRetry';
 import { lazyChunkPrefetch } from './build/lazyChunkPrefetch';
+import { expandIsSelectors } from './build/expandIsSelectors';
 import {
   FONT_ASSET_BASE,
   FONT_FAMILIES
@@ -57,7 +58,8 @@ const WORKSPACE_PACKAGES = [
   'persistence',
   'crypto',
   'mls',
-  'scripting'
+  'scripting',
+  'agent-api'
 ] as const;
 
 const workspaceAliases = {
@@ -379,6 +381,13 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
     // URLs keep workers, WASM, fonts, and pdf.js data inside that bundle.
     base: isBundled ? './' : '/',
     plugins,
+    css: {
+      postcss: {
+        // Long `:is()` host lists become selectors the browser can index;
+        // matching and specificity stay as written (see the module).
+        plugins: [expandIsSelectors()]
+      }
+    },
     define: {
       'import.meta.env.VITE_E2E': JSON.stringify(process.env.VITE_E2E ?? ''),
       'import.meta.env.OZ_FONT_DIGESTS': JSON.stringify(fontDigests),
@@ -451,9 +460,15 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
                 // exact chunk, and the barrel's re-export then makes every
                 // worker load that chunk (and its mesh-payload split) at
                 // startup. Its own leaf chunk keeps the exact boundary lazy.
+                // The same holds for its curve and outline helpers (I01,
+                // v169): projected B-splines and curved-face outlines.
                 name: 'geometry-sketch-projection',
                 test: (id: string) =>
-                  id.includes('/packages/geometry/src/sketch-projection.ts'),
+                  id.includes('/packages/geometry/src/sketch-projection.ts') ||
+                  id.includes(
+                    '/packages/geometry/src/sketch-projection-curves.ts'
+                  ) ||
+                  id.includes('/packages/geometry/src/sketch-silhouette.ts'),
                 includeDependenciesRecursively: false
               }
             ]
