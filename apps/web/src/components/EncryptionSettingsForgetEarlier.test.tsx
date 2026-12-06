@@ -16,7 +16,7 @@ vi.mock('../lib/e2ee/accountKeys', async (original) => {
   offerFor.mockImplementation(
     async (ctx: { userId: string }, state: EncryptionState) =>
       actual.canForgetEarlierAccountTrust(ctx.userId, state)
-        ? { userId: ctx.userId, pin: null, marker: null }
+        ? { userId: ctx.userId, pin: null, marker: null, device: null }
         : null
   );
   return {
@@ -81,7 +81,14 @@ describe('Settings › Encryption › forgetting earlier keys', () => {
   });
 
   it('offers it with encryption off only while this browser holds a floor', async () => {
-    const markers = localStoragePqFloorMarkers(null);
+    // Storage that holds the marker: a marker only this page held would
+    // offer nothing until a reload (#2660).
+    const items = new Map<string, string>();
+    const markers = localStoragePqFloorMarkers({
+      getItem: (name) => items.get(name) ?? null,
+      setItem: (name, value) => void items.set(name, value),
+      removeItem: (name) => void items.delete(name)
+    });
     setPqFloorMarkersForTesting(markers);
     load.mockResolvedValue(notSetUp);
     const { unmount } = render(<EncryptionSettings userId="user_forget" />);

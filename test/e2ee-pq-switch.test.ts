@@ -225,7 +225,9 @@ let markers: PqFloorMarkerStore;
 beforeEach(() => {
   allowKeySession(getKeySessionRevision());
   forgetHistoricalAccount(USER);
-  markers = localStoragePqFloorMarkers(null);
+  // localStorage that holds what is written: a marker only this page holds
+  // offers no reset (#2660).
+  markers = localStoragePqFloorMarkers(sharedStorage());
   setPqFloorMarkersForTesting(markers);
 });
 
@@ -1320,8 +1322,13 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
     expect(offer).toBeNull();
     const marker = markers.load(USER);
     const pin = await f.laptop.store.loadPin(USER);
+    const stored = (await f.laptop.store.loadDevice(USER))!;
+    const device = {
+      deviceId: stored.deviceId,
+      signingPublicKey: stored.signingPublicKey
+    };
     await expect(
-      forgetEarlierAccountTrust(f.laptop, { userId: USER, pin, marker })
+      forgetEarlierAccountTrust(f.laptop, { userId: USER, pin, marker, device })
     ).rejects.toThrow('still match');
     expect(markers.load(USER)).toEqual(marker);
     expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
@@ -1546,6 +1553,159 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
     );
     expect(markers.load(USER)).toEqual(marker);
     expect(await f.laptop.store.loadPin(USER)).toEqual(offer!.pin);
+  });
+});
+
+/** A fork in which the pin is the pre-floor list's, beside the floor marker. */
+async function prePinFork() {
+  const f = await preFloorFork();
+  const switchedPin = await f.laptop.store.loadPin(USER);
+  expect(await f.laptop.store.forgetPinIfCurrent(USER, switchedPin)).toBe(true);
+  await f.laptop.store.savePin(USER, f.preFloorList);
+  return { ...f, switchedPin };
+}
+
+const turns = async (n = 20) => {
+  for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+describe('the user’s reset against concurrent trust writes (#2660 final re-check)', () => {
+  // Sub-item 1: a marker whose write failed lives only in this page, so
+  // another tab's reset cannot clear it, and its setup replaces the pin
+  // and device every tab shares.
+  it('offers no reset, and runs none, from a marker only this page holds', async () => {
+    const storage = sharedStorage();
+    const fullTab = localStoragePqFloorMarkers({
+      ...storage,
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+    });
+    const resetTab = localStoragePqFloorMarkers(storage);
+    markers = fullTab;
+    setPqFloorMarkersForTesting(fullTab);
+    const f = await switched();
+    const stale = fullTab.load(USER);
+    expect(stale).not.toBeNull();
+    expect(resetTab.load(USER)).toBeNull();
+    await eraseWith(f, () => workerErasure(f));
+    allowKeySession(getKeySessionRevision());
+
+    // In another tab the user resets and sets the account up again.
+    setPqFloorMarkersForTesting(resetTab);
+    const { offer } = await offerNow(f.laptop);
+    await forgetEarlierAccountTrust(f.laptop, offer!);
+    const recovery = await generateRecoveryKey();
+    ready(
+      await setUpEncryption(f.laptop, {
+        recoverySecret: recovery.secret,
+        label: 'Same browser'
+      })
+    );
+    const pin = await f.laptop.store.loadPin(USER);
+    const device = (await f.laptop.store.loadDevice(USER))!;
+
+    // Back in the full tab, its own old marker still refuses the account,
+    // and no reset is offered or run from it.
+    setPqFloorMarkersForTesting(fullTab);
+    lockAccount(USER);
+    const now = await offerNow(f.laptop);
+    expect(now.state.kind).toBe('fork');
+    expect(now.offer).toBeNull();
+    await expect(
+      forgetEarlierAccountTrust(f.laptop, {
+        userId: USER,
+        pin,
+        marker: stale,
+        device: {
+          deviceId: device.deviceId,
+          signingPublicKey: device.signingPublicKey
+        }
+      })
+    ).rejects.toThrow('Reload');
+    expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
+    expect(await f.laptop.store.loadDevice(USER)).toEqual(device);
+  });
+
+  // Sub-item 2: an ordinary refresh in another tab advances the pin while
+  // the reset deletes this device's keys.
+  it('never deletes the device and then refuses because a refresh moved the pin', async () => {
+    const f = await prePinFork();
+    const { state, offer } = await offerNow(f.laptop);
+    expect(state.kind).toBe('fork');
+    const marker = markers.load(USER);
+    expect(offer).toMatchObject({ marker });
+    let refresh: Promise<EncryptionState> | undefined;
+    const racing: E2eeContext = {
+      ...f.laptop,
+      store: {
+        ...f.laptop.store,
+        deleteDevice: async (userId) => {
+          // The server stops replaying, and another tab's refresh verifies
+          // the switched list against the pre-floor pin.
+          f.srv.replay = null;
+          refresh = loadEncryption(f.laptop);
+          await turns();
+          return f.laptop.store.deleteDevice(userId);
+        }
+      }
+    };
+    const reset = await forgetEarlierAccountTrust(racing, offer!);
+    expect(reset.kind).toBe('ready');
+    expect(await f.laptop.store.loadDevice(USER)).toBeNull();
+    // The refresh waited for the reset and then adopted the list it had
+    // verified, with its floor.
+    expect((await refresh!).kind).toBe('ready');
+    expect(await f.laptop.store.loadPin(USER)).toEqual(f.switchedPin);
+    expect(markers.load(USER)).toEqual(marker);
+  });
+
+  // Sub-item 2: the offer remembers the device it would delete.
+  it('keeps a device set up since the offer was shown', async () => {
+    const f = await preFloorFork();
+    const { offer } = await offerNow(f.laptop);
+    const old = (await f.laptop.store.loadDevice(USER))!;
+    const other = await generateSigningKeyPair(true);
+    const replaced = {
+      ...old,
+      deviceId: 'dev_set_up_since',
+      signingPublicKey: await exportPublicKey(other.publicKey)
+    };
+    await f.laptop.store.saveDevice(replaced);
+    await expect(
+      forgetEarlierAccountTrust(f.laptop, offer!)
+    ).rejects.toThrow('another tab');
+    expect(await f.laptop.store.loadDevice(USER)).toEqual(replaced);
+    expect(markers.load(USER)).toEqual(offer!.marker);
+    expect(await f.laptop.store.loadPin(USER)).toEqual(offer!.pin);
+  });
+
+  // Sub-item 3: the pin transaction aborts after the marker went.
+  it('puts the marker back when the pin transaction fails, and a retry completes', async () => {
+    const f = await preFloorFork();
+    const { offer } = await offerNow(f.laptop);
+    const marker = markers.load(USER);
+    const aborting: E2eeContext = {
+      ...f.laptop,
+      store: {
+        ...f.laptop.store,
+        forgetPinIfCurrent: async () => {
+          throw new DOMException('Transaction aborted', 'AbortError');
+        }
+      }
+    };
+    await expect(forgetEarlierAccountTrust(aborting, offer!)).rejects.toThrow(
+      'Transaction aborted'
+    );
+    expect(markers.load(USER)).toEqual(marker);
+    expect(await f.laptop.store.loadPin(USER)).toEqual(offer!.pin);
+    const again = await offerNow(f.laptop);
+    expect(again.state.kind).toBe('fork');
+    expect(again.offer).toMatchObject({ marker, device: null });
+    expect((await forgetEarlierAccountTrust(f.laptop, again.offer!)).kind).toBe(
+      'ready'
+    );
+    expect(markers.load(USER)).toBeNull();
   });
 });
 

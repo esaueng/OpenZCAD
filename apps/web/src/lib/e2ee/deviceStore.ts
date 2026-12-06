@@ -134,6 +134,18 @@ export interface DeviceKeyStore {
   getOrCreateDevice(candidate: StoredDevice): Promise<StoredDevice>;
   /** Serialize setup, enrollment, approval and teardown through their server boundary. */
   withDeviceLock<T>(userId: string, run: () => Promise<T>): Promise<T>;
+  /**
+   * Runs `run` holding the account's trust lock (#2660), across tabs: every
+   * write of the device-list pin with its post-quantum floor marker, and
+   * the user's reset (`forgetEarlierAccountTrust`), which checks, deletes
+   * and forgets under it, so a list adopted in another tab never lands
+   * between the reset's check and its deletion.
+   *
+   * Separate from `withDeviceLock`, which is not reentrant and which many
+   * pin writers already hold: a holder of the trust lock never asks for the
+   * device lock, so the two never wait on each other in a cycle.
+   */
+  withTrustLock<T>(userId: string, run: () => Promise<T>): Promise<T>;
   /** Refuse to overwrite keys or approval state changed by another context. */
   replaceDeviceIfCurrent(
     expected: StoredDevice | null,
@@ -179,10 +191,13 @@ export interface DeviceKeyStore {
 
 /**
  * The stored pin record. `erasedIdentities` is what an account erasure
- * retired before #2618; an erasure answer no longer retires anything (only
- * the user's reset forgets trust), so a pin write leaves the list empty and
- * an identity it named is no longer refused: a false erasure answer must not
- * keep the live account out of this browser for good.
+ * retired before #2618. An erasure answer no longer retires anything, and
+ * nothing a server answers clears what was retired: a list of a retired
+ * identity is still refused (as a fork, `DeviceListPinConflict('chain')`),
+ * so a stale signed list of an erased identity is never pinned silently
+ * (#2660 final re-check). Only the user's reset (`forgetPinIfCurrent`)
+ * drops the record, retired identities included, so a false erasure answer
+ * never keeps the live account out of this browser for good.
  */
 interface StoredPin {
   pin: DeviceListPin | null;
@@ -199,8 +214,19 @@ function acceptPin(
   current: StoredPin,
   next: ReturnType<typeof pinUpdate>
 ): StoredPin {
+  if (
+    current.erasedIdentities.some((hash) =>
+      sameBytes(hash, next.pin.identityKeyHash)
+    )
+  )
+    throw new DeviceListPinConflict('chain');
   checkPinUpdate(current.pin, next);
-  return { pin: next.pin, erasedIdentities: [] };
+  return {
+    pin: next.pin,
+    erasedIdentities: current.erasedIdentities.map(
+      (hash) => new Uint8Array(hash)
+    )
+  };
 }
 
 export interface PinUpdateOptions {
@@ -330,10 +356,27 @@ function checkPinUpdate(
   }
 }
 
+/** An exclusive per-account lock within one page: each run after the last. */
+function pageLock() {
+  const locks = new Map<string, Promise<void>>();
+  return <T>(userId: string, run: () => Promise<T>): Promise<T> => {
+    const active = (locks.get(userId) ?? Promise.resolve()).then(run);
+    const settled = active.then(
+      () => {},
+      () => {}
+    );
+    locks.set(userId, settled);
+    return active.finally(() => {
+      if (locks.get(userId) === settled) locks.delete(userId);
+    });
+  };
+}
+
 export function memoryDeviceStore(): DeviceKeyStore {
   const devices = new Map<string, StoredDevice>();
   const pins = new Map<string, StoredPin>();
   const locks = new Map<string, Promise<void>>();
+  const trustLock = pageLock();
   return {
     loadDevice: async (userId) => devices.get(userId) ?? null,
     saveDevice: async (device) => {
@@ -356,6 +399,7 @@ export function memoryDeviceStore(): DeviceKeyStore {
         if (locks.get(userId) === settled) locks.delete(userId);
       });
     },
+    withTrustLock: trustLock,
     replaceDeviceIfCurrent: async (expected, candidate) => {
       if (!sameDeviceState(devices.get(candidate.userId) ?? null, expected))
         return false;
@@ -463,6 +507,9 @@ async function settleWithin(work: Promise<unknown>, ms: number): Promise<void> {
   clearTimeout(timer);
 }
 
+/** This page's stand-in where the browser has no Web Locks. */
+const pageTrustLock = pageLock();
+
 export function indexedDbDeviceStore(): DeviceKeyStore {
   return {
     loadDevice: async (userId) =>
@@ -494,6 +541,17 @@ export function indexedDbDeviceStore(): DeviceKeyStore {
         );
       return navigator.locks.request(
         `openzcad-e2ee-device:${userId}`,
+        { mode: 'exclusive' },
+        async () => run()
+      );
+    },
+    withTrustLock: async (userId, run) => {
+      // Without Web Locks the reset cannot run at all (`withDeviceLock`
+      // refuses), so a pin write only needs this page's own order.
+      if (typeof navigator === 'undefined' || !navigator.locks)
+        return pageTrustLock(userId, run);
+      return navigator.locks.request(
+        `openzcad-e2ee-trust:${userId}`,
         { mode: 'exclusive' },
         async () => run()
       );

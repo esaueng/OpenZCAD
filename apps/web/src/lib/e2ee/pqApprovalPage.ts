@@ -252,7 +252,10 @@ export async function appendHybridEntry(
     );
   }
   ctx.assertActive?.();
-  await ctx.store.savePin(ctx.userId, accepted);
-  recordPqFloorMarker(accepted);
+  // Under the trust lock, so the user's reset never runs between them.
+  await ctx.store.withTrustLock(ctx.userId, async () => {
+    await ctx.store.savePin(ctx.userId, accepted);
+    recordPqFloorMarker(accepted);
+  });
   return accepted;
 }

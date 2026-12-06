@@ -56,6 +56,13 @@ export interface PqFloorMarkerStore {
    * kept. The restored marker was in force a moment before.
    */
   restoreIfAbsent(marker: StoredPqFloorMarker): void;
+  /**
+   * Whether the account's marker is one only this page holds: its write
+   * never reached storage (a full quota). No other tab's reset can see or
+   * clear it, so it may be stale against one (#2660 final re-check), and
+   * the user's reset is never offered or run from it. A reload drops it.
+   */
+  heldOnlyByThisPage?(userId: string): boolean;
 }
 
 const MARKER_PREFIX = realmStorageName('openzcad:e2ee-pq-floor-marker:v1');
@@ -101,8 +108,11 @@ function parseMarker(
  * removes the marker there; so whenever storage can be read it is the
  * only source. This page's own copy stands in only for a marker storage
  * cannot hold: storage blocked or absent, or this page's write of it
- * refused (a full quota). Another tab never saw such a copy, so it cannot
- * be stale against another tab's reset.
+ * refused (a full quota). Another tab never saw such a copy, so its reset
+ * cannot clear it, while that reset and a new setup do replace the pin and
+ * device every tab shares: the copy may be stale. It still refuses an old
+ * list here, but the user's reset is never offered or run from it
+ * (`heldOnlyByThisPage`, #2660 final re-check); a reload drops it.
  */
 export function localStoragePqFloorMarkers(
   storage: Pick<
@@ -148,6 +158,9 @@ export function localStoragePqFloorMarkers(
     },
     restoreIfAbsent(marker) {
       if (load(marker.userId) === null) save(marker);
+    },
+    heldOnlyByThisPage(userId) {
+      return read(userId) === null && pageOnly.has(userId);
     }
   };
 }
