@@ -1557,10 +1557,15 @@ export function StartScreen({
       : baseProjects.filter(filterMatches[activeFilter]);
 
   const search = query.trim().toLowerCase();
+  // A recovery copy also answers to its original's current name, which is
+  // what "Show … with its recovery copies" searches for: the copy keeps the
+  // name it was given even after the original is renamed.
   const searchedProjects = search
-    ? filteredProjects.filter((project) =>
-        project.name.toLowerCase().includes(search)
-      )
+    ? filteredProjects.filter((project) => {
+        if (project.name.toLowerCase().includes(search)) return true;
+        const original = recoveryCopyOf(project);
+        return Boolean(original?.toLowerCase().includes(search));
+      })
     : filteredProjects;
   // Pinned projects stay at the front whatever the order: pinning is the one
   // ordering a person chose on purpose.

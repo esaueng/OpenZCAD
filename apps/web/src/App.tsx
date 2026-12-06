@@ -2620,7 +2620,7 @@ import {
   type DepartureRecoveryHost
 } from './lib/departureRecoveryCopy';
 import {
-  RECOVERY_COPIES_STORAGE_KEY,
+  isRecoveryCopyKey,
   readRecoveryCopies,
   recordRecoveryCopy
 } from './lib/recoveryCopies';
@@ -6789,8 +6789,7 @@ export function App() {
   );
   useEffect(() => {
     const changed = (event: StorageEvent) => {
-      if (event.key === null || event.key === RECOVERY_COPIES_STORAGE_KEY)
-        setRecoveryCopies(readRecoveryCopies());
+      if (isRecoveryCopyKey(event.key)) setRecoveryCopies(readRecoveryCopies());
     };
     window.addEventListener('storage', changed);
     return () => window.removeEventListener('storage', changed);
@@ -19065,6 +19064,7 @@ export function App() {
       remoteVersions: remoteVersionsRef.current,
       setProjects,
       setArtifacts,
+      setRecoveryCopies,
       setCloudProjectIds,
       cloudProjectIds,
       setStatus,

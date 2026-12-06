@@ -1597,6 +1597,33 @@ describe('StartScreen shelf filters, order and layout', () => {
     );
   });
 
+  // Review of #2792: the copy keeps the name it was made with, so searching
+  // for a renamed original's name must still bring its copies up.
+  it('shows a renamed original with its recovery copy', () => {
+    renderStartScreen({
+      projects: [
+        part('project_orig', 'Main Spindle', '2026-08-01T00:00:00.000Z'),
+        part(
+          'project_kept',
+          'Alpha Spindle (copy)',
+          '2026-08-02T00:00:00.000Z'
+        ),
+        part('project_x', 'Main Spindle notes', '2026-08-03T00:00:00.000Z'),
+        part('project_y', 'Gear', '2026-08-04T00:00:00.000Z')
+      ],
+      recoveryCopies: new Map([['project_kept', 'project_orig']])
+    });
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Show Main Spindle with its 1 recovery copy'
+      })
+    );
+    expect(tileNames()).toEqual(
+      expect.arrayContaining(['Main Spindle', 'Alpha Spindle (copy)'])
+    );
+    expect(tileNames()).not.toContain('Gear');
+  });
+
   // #2148: a title is not provenance. A project renamed to look like a
   // recovery copy stays an ordinary project, and its namesake gains no copy.
   it('ignores a recovery-style name on an unrelated project', () => {

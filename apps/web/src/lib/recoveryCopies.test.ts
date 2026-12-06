@@ -3,13 +3,14 @@ import { toUserId } from '@openzcad/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { departureRecoveryHost } from './departureRecoveryCopy';
 import {
-  RECOVERY_COPIES_LIMIT,
-  RECOVERY_COPIES_STORAGE_KEY,
+  RECOVERY_COPY_KEY_PREFIX,
+  isRecoveryCopyKey,
   readRecoveryCopies,
-  recordRecoveryCopy
+  recordRecoveryCopy,
+  rekeyRecoveryCopies
 } from './recoveryCopies';
 
-afterEach(() => localStorage.removeItem(RECOVERY_COPIES_STORAGE_KEY));
+afterEach(() => localStorage.clear());
 
 describe('recovery copies', () => {
   it('remembers which project a recovery copy was made from', () => {
@@ -18,35 +19,62 @@ describe('recovery copies', () => {
     expect(readRecoveryCopies().get('proj_copy')).toBe('proj_original');
   });
 
-  it('reads damaged or foreign records as none', () => {
-    localStorage.setItem(RECOVERY_COPIES_STORAGE_KEY, '{not json');
-    expect(readRecoveryCopies().size).toBe(0);
-    localStorage.setItem(
-      RECOVERY_COPIES_STORAGE_KEY,
-      JSON.stringify([['a', 'b'], ['c'], [1, 'd'], ['e', 'e']])
-    );
+  it('reads only its own, well-formed records', () => {
+    localStorage.setItem('openzcad:other', 'x');
+    localStorage.setItem(`${RECOVERY_COPY_KEY_PREFIX}a`, 'b');
+    localStorage.setItem(`${RECOVERY_COPY_KEY_PREFIX}e`, 'e');
+    localStorage.setItem(`${RECOVERY_COPY_KEY_PREFIX}f`, '');
     expect([...readRecoveryCopies()]).toEqual([['a', 'b']]);
+    expect(isRecoveryCopyKey(`${RECOVERY_COPY_KEY_PREFIX}a`)).toBe(true);
+    expect(isRecoveryCopyKey('openzcad:other')).toBe(false);
   });
 
-  it('forgets the oldest copies past its limit', () => {
-    for (let index = 0; index <= RECOVERY_COPIES_LIMIT; index += 1)
-      recordRecoveryCopy(`copy_${index}`, 'original');
-    const copies = readRecoveryCopies();
-    expect(copies.size).toBe(RECOVERY_COPIES_LIMIT);
-    expect(copies.has('copy_0')).toBe(false);
-    expect(copies.has(`copy_${RECOVERY_COPIES_LIMIT}`)).toBe(true);
+  // Review of #2792: two tabs each read one shared list, added their copy
+  // and wrote it back, so the later write dropped the earlier record.
+  it('keeps both records when two tabs record from stale reads', () => {
+    const staleA = readRecoveryCopies();
+    const staleB = readRecoveryCopies();
+    expect(staleA.size + staleB.size).toBe(0);
+    recordRecoveryCopy('copy_a', 'original_a');
+    recordRecoveryCopy('copy_b', 'original_b');
+    expect(readRecoveryCopies()).toEqual(
+      new Map([
+        ['copy_a', 'original_a'],
+        ['copy_b', 'original_b']
+      ])
+    );
+  });
+
+  // Review of #2792: saving to the account gives a project a new id.
+  it('follows a copy and an original to their account ids', () => {
+    recordRecoveryCopy('device_copy', 'device_original');
+    recordRecoveryCopy('device_copy_2', 'device_original');
+    rekeyRecoveryCopies('device_copy', 'account_copy');
+    expect(readRecoveryCopies()).toEqual(
+      new Map([
+        ['account_copy', 'device_original'],
+        ['device_copy_2', 'device_original']
+      ])
+    );
+    rekeyRecoveryCopies('device_original', 'account_original');
+    expect(readRecoveryCopies()).toEqual(
+      new Map([
+        ['account_copy', 'account_original'],
+        ['device_copy_2', 'account_original']
+      ])
+    );
   });
 
   it('keeps working when storage refuses the write', () => {
     const store = {
+      length: 0,
+      key: () => null,
       getItem: () => null,
       setItem: () => {
         throw new DOMException('full', 'QuotaExceededError');
       }
     } as unknown as Storage;
-    expect(recordRecoveryCopy('copy', 'original', store).get('copy')).toBe(
-      'original'
-    );
+    expect(recordRecoveryCopy('copy', 'original', store).size).toBe(0);
   });
 
   // #2152: the copy a takeover keeps was listed as an ordinary duplicate.

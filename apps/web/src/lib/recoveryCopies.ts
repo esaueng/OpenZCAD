@@ -12,12 +12,13 @@
  * name: a project the user calls "Bracket (Recovery)" is an ordinary
  * project, and a copy named "Bracket (copy)" may be one (#2148). Only
  * project ids are kept, on this device, like the shelf's other local state.
+ *
+ * Each copy has a key of its own, so two tabs recording copies at once never
+ * overwrite each other's record (one shared list was read, changed and
+ * written back by each).
  */
 
-export const RECOVERY_COPIES_STORAGE_KEY = 'openzcad:recovery-copies:v1';
-
-/** Copies remembered at most; the oldest are forgotten first. */
-export const RECOVERY_COPIES_LIMIT = 500;
+export const RECOVERY_COPY_KEY_PREFIX = 'openzcad:recovery-copy:v1:';
 
 /** Recovery copy project id → the project id it was made from. */
 export type RecoveryCopies = ReadonlyMap<string, string>;
@@ -30,34 +31,27 @@ function storage(): Storage | null {
   }
 }
 
+/** Whether a `storage` event's key is one of these records (null: cleared). */
+export function isRecoveryCopyKey(key: string | null): boolean {
+  return key === null || key.startsWith(RECOVERY_COPY_KEY_PREFIX);
+}
+
 /** The recorded copies; empty when nothing is recorded or storage is unreadable. */
 export function readRecoveryCopies(
   store: Storage | null = storage()
 ): RecoveryCopies {
-  let raw: string | null;
-  try {
-    raw = store?.getItem(RECOVERY_COPIES_STORAGE_KEY) ?? null;
-  } catch {
-    return new Map();
-  }
-  if (!raw) return new Map();
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return new Map();
-  }
   const copies = new Map<string, string>();
-  if (!Array.isArray(parsed)) return copies;
-  for (const entry of parsed) {
-    if (
-      Array.isArray(entry) &&
-      entry.length === 2 &&
-      typeof entry[0] === 'string' &&
-      typeof entry[1] === 'string' &&
-      entry[0] !== entry[1]
-    )
-      copies.set(entry[0], entry[1]);
+  if (!store) return copies;
+  try {
+    for (let index = 0; index < store.length; index += 1) {
+      const key = store.key(index);
+      if (!key?.startsWith(RECOVERY_COPY_KEY_PREFIX)) continue;
+      const copy = key.slice(RECOVERY_COPY_KEY_PREFIX.length);
+      const source = store.getItem(key);
+      if (copy && source && source !== copy) copies.set(copy, source);
+    }
+  } catch {
+    return new Map();
   }
   return copies;
 }
@@ -73,19 +67,39 @@ export function recordRecoveryCopy(
   sourceProjectId: string,
   store: Storage | null = storage()
 ): RecoveryCopies {
-  const copies = new Map(readRecoveryCopies(store));
-  if (copyProjectId === sourceProjectId) return copies;
-  copies.delete(copyProjectId);
-  copies.set(copyProjectId, sourceProjectId);
-  while (copies.size > RECOVERY_COPIES_LIMIT) {
-    const oldest = copies.keys().next().value;
-    if (oldest === undefined) break;
-    copies.delete(oldest);
+  if (copyProjectId !== sourceProjectId) {
+    try {
+      store?.setItem(RECOVERY_COPY_KEY_PREFIX + copyProjectId, sourceProjectId);
+    } catch {
+      // Unrecorded, the copy is shown as an ordinary project.
+    }
   }
+  return readRecoveryCopies(store);
+}
+
+/**
+ * Follows a project to a new id (saving it to the account gives it the
+ * account's id): as a recovery copy, and as the original of its copies.
+ */
+export function rekeyRecoveryCopies(
+  fromProjectId: string,
+  toProjectId: string,
+  store: Storage | null = storage()
+): RecoveryCopies {
+  if (fromProjectId === toProjectId) return readRecoveryCopies(store);
   try {
-    store?.setItem(RECOVERY_COPIES_STORAGE_KEY, JSON.stringify([...copies]));
+    if (store) {
+      const own = store.getItem(RECOVERY_COPY_KEY_PREFIX + fromProjectId);
+      if (own !== null) {
+        store.setItem(RECOVERY_COPY_KEY_PREFIX + toProjectId, own);
+        store.removeItem(RECOVERY_COPY_KEY_PREFIX + fromProjectId);
+      }
+      for (const [copy, source] of readRecoveryCopies(store))
+        if (source === fromProjectId)
+          store.setItem(RECOVERY_COPY_KEY_PREFIX + copy, toProjectId);
+    }
   } catch {
-    // Unrecorded, the copy is shown as an ordinary project.
+    // Best effort, as when recording.
   }
-  return copies;
+  return readRecoveryCopies(store);
 }
