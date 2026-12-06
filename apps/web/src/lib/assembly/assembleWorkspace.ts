@@ -500,6 +500,21 @@ export function useAssembleWorkspace(
       registerAssemblyLoopDriver(null);
     };
   }, []);
+  // AS09: a sweep sets one motion. When an edit (a coupling removed, a
+  // joint added) puts the playing joint in a loop the solver drives, stop
+  // it rather than open the loop on the next frame.
+  const assembly = app.document?.assembly;
+  useEffect(() => {
+    const playback = getAssemblyRuntime().playback;
+    const document = latest.current.document;
+    if (playback?.kind !== 'joint' || !document?.assembly) return;
+    if (
+      inDrivenLoop(document.assembly, playback.jointId, loopContextOf(document))
+    ) {
+      assemblyRuntime.stop();
+      latest.current.onStatus(LOOP_SWEEP_REASON);
+    }
+  }, [assembly]);
   const shown = useAssemblyRuntime((s) => s.active);
   useAssemblyPlaybackDriver(shown ? app.document?.assembly : undefined);
 }

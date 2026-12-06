@@ -502,7 +502,13 @@ export const assemblyRuntime = {
     drivers: readonly AssemblyCouplingEnd[] = [],
     moved: readonly AssemblyCouplingEnd[] = []
   ): void {
-    patch({ editOverrides: overrides, editDrivers: drivers, moved });
+    // A new pose replaces whatever a loop refused before it (AS09).
+    patch({
+      editOverrides: overrides,
+      editDrivers: drivers,
+      moved,
+      loopNotice: null
+    });
   },
   setPlacementOverride(
     componentId: string,
@@ -538,6 +544,10 @@ export const assemblyRuntime = {
   commitOverrides(): void {
     if (state.editOverrides.size === 0 && state.placementOverrides.size === 0)
       return;
+    // AS09: while a study records, a loop notice means the gesture being
+    // released was refused; its release keys nothing (not even a sweep's
+    // last frame left under it).
+    if (studyPoseSink && state.selectedStudyId && state.loopNotice) return;
     const values = Object.fromEntries(
       [...state.editOverrides].map(([id, v]) => [id, [...v]])
     );

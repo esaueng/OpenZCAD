@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import { createProjectDocument } from '@openzcad/document-core';
@@ -21,7 +23,13 @@ import {
   registerAssemblyLoopDriver,
   registerStudyPoseSink
 } from './assemblyRuntime';
-import { toggleJointPlayback } from './assembleWorkspace';
+import {
+  toggleJointPlayback,
+  useAssembleWorkspace,
+  type AssembleWorkspaceApp
+} from './assembleWorkspace';
+import { dofLabel } from './assemblyUi';
+import { JointDetails } from '../../components/assembly/AssemblyDetails';
 import { buildAssemblyView } from './assemblyView';
 import {
   driveLoop,
@@ -436,6 +444,38 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     expect(inDrivenLoop(set, 'crank', { millimetresPerUnit: 1 })).toBe(false);
   });
 
+  it('saves nothing when the joint field types a value the loop refuses', () => {
+    const { live } = fourBarDocument(triple, 80, 1);
+    const document = live();
+    const commits = attach(() => document);
+    // A transient pose left in the edit layer (a sweep's last frame).
+    act(() => {
+      assemblyRuntime.setOverrides(new Map([['crank', [84]]]));
+    });
+    const model = view(document);
+    const crank = model.set.joints.find((j) => j.id === 'crank');
+    if (!crank) throw new Error('no crank');
+    render(
+      createElement(JointDetails, {
+        document,
+        execute: () => true,
+        onStatus: () => {},
+        model,
+        joint: crank
+      })
+    );
+    const field = screen.getByRole('textbox', {
+      name: dofLabel('revolute', 0)
+    });
+    act(() => {
+      fireEvent.change(field, { target: { value: '130' } });
+      fireEvent.keyDown(field, { key: 'Enter' });
+    });
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
+    expect(commits).toEqual([]);
+    expect(getAssemblyRuntime().editOverrides.get('crank')).toEqual([84]);
+  });
+
   it('reports a refused typed value so nothing else is committed with it', () => {
     const { live } = fourBarDocument(triple, 80, 1);
     const document = live();
@@ -469,10 +509,63 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     assemblyRuntime.commitOverrides();
     expect(keyed).toEqual([]);
     expect(commits).toEqual([]);
+    // A refused gesture over a pose a sweep left: its release keys nothing.
+    assemblyRuntime.setOverrides(new Map([['crank', [5]]]));
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    expect(assemblyRuntime.setOverride('crank', [120], 0)).toBe(false);
+    assemblyRuntime.commitOverrides();
+    expect(keyed).toEqual([]);
+    expect(commits).toEqual([]);
+    assemblyRuntime.clearOverrides();
     // With the study closed the loop moves again.
     assemblyRuntime.selectStudy(null);
     expect(assemblyRuntime.setOverride('crank', [20], 0)).toBe(true);
     expectNear(couplerTip(view(document), grashof[1]), oracle(grashof, 20, 1));
+  });
+
+  it('stops a sweep when an edit puts its joint in a solved loop', () => {
+    const { live } = fourBarDocument(grashof, 30, 1);
+    const plain = live();
+    const saved = plain.assembly;
+    if (!saved) throw new Error('no assembly');
+    const coupled: ProjectDocument = {
+      ...plain,
+      assembly: {
+        ...saved,
+        couplings: [
+          {
+            id: 'gear',
+            name: 'gear',
+            driver: { jointId: 'crank', dof: 0 },
+            driven: { jointId: 'rocker', dof: 0 },
+            ratio: 1,
+            offset: 0
+          }
+        ]
+      }
+    };
+    const statuses: string[] = [];
+    const app = (document: ProjectDocument): AssembleWorkspaceApp => ({
+      document,
+      execute: () => true,
+      onStatus: (message: string) => statuses.push(message)
+    });
+    const hook = renderHook(
+      ({ document }) => useAssembleWorkspace(true, app(document)),
+      { initialProps: { document: coupled } }
+    );
+    // A coupled loop is not solved: its crank still plays on its own.
+    act(() => {
+      expect(toggleJointPlayback(app(coupled), 'crank')).toBe(true);
+    });
+    expect(getAssemblyRuntime().playback).not.toBeNull();
+    // Removing the coupling makes the loop solvable: the sweep stops.
+    hook.rerender({ document: plain });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(statuses).toContain(
+      'A joint of a closed loop is moved by hand for now.'
+    );
+    hook.unmount();
   });
 
   it('does not play a loop joint on its own from the row or the shortcut', () => {
