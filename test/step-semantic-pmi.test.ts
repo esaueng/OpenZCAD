@@ -211,7 +211,7 @@ describe('STEP semantic PMI scan (#2264)', () => {
     for (const octet of [0x7f, 0xf5, 0xff]) {
       const raw = bytes(file(record), split, octet);
       expect(mayHoldStepSemanticPmi(raw)).toBe(true);
-      expect(stepSemanticPmi(new TextDecoder().decode(raw))).toEqual({
+      expect(stepSemanticPmi(raw)).toEqual({
         datumFeatures: 0,
         geometricTolerances: 1,
         dimensions: 0
@@ -228,6 +228,28 @@ describe('STEP semantic PMI scan (#2264)', () => {
       "#1 = PRODUCT('it'\u007f's; #10004 = FLATNESS_TOLERANCE(', '', '', ());"
     );
     expect(stepSemanticPmi(quoted)).toBeNull();
+  });
+
+  it('keeps a literal U+FFFD in a comment apart from an ignored octet', () => {
+    const tolerance = "#10 = FLATNESS_TOLERANCE('', '', #30, #11);";
+    // "*\uFFFD/" is no comment terminator: U+FFFD is a character there ...
+    expect(stepSemanticPmi(file("/* *\uFFFD/ ' */", tolerance))).toEqual({
+      datumFeatures: 0,
+      geometricTolerances: 1,
+      dimensions: 0
+    });
+    expect(stepSemanticPmi(file(`/* *\uFFFD/ ; ${tolerance} */`))).toBeNull();
+    // ... while an ignored 0xF5 inside a character in a comment is skipped.
+    const encoded = new TextEncoder().encode(
+      file("/* caf\u00e9 ' */", tolerance)
+    );
+    const e = encoded.indexOf(0xc3);
+    const split = Uint8Array.from([
+      ...encoded.subarray(0, e + 1),
+      0xf5,
+      ...encoded.subarray(e + 1)
+    ]);
+    expect(stepSemanticPmi(split)?.geometricTolerances).toBe(1);
   });
 
   it('pre-checks names in any case, like the reader', () => {

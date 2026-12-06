@@ -77,17 +77,19 @@ self.onmessage = async (
       }
     );
     assertStepImportBodyBudget(layout.solidIndices.length);
-    const view = new Uint8Array(bytes);
-    let text: string | undefined;
-    const decoded = () => (text ??= new TextDecoder().decode(view));
     const flatProductNames =
       flatSolidCount !== undefined && layout.solidIndices.length > 0
-        ? flatStepProductNames(decoded(), flatSolidCount, layout.solidIndices)
+        ? flatStepProductNames(
+            new TextDecoder().decode(bytes),
+            flatSolidCount,
+            layout.solidIndices
+          )
         : undefined;
+    const view = new Uint8Array(bytes);
     // #2264: an ordinary import says what tolerancing it left behind.
     const semanticPmi =
       request.structure && mayHoldStepSemanticPmi(view)
-        ? stepSemanticPmi(decoded())
+        ? stepSemanticPmi(view)
         : null;
     const result: StepImportInspectionResult = {
       ok: true,

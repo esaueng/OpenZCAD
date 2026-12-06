@@ -107,7 +107,7 @@ async function importThroughTheRun(
             );
       // As the import worker does (#2264).
       const semanticPmi = mayHoldStepSemanticPmi(bytes)
-        ? stepSemanticPmi(new TextDecoder().decode(bytes))
+        ? stepSemanticPmi(bytes)
         : null;
       return {
         ...layout,

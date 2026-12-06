@@ -183,7 +183,8 @@ const AUTOMATON = needleAutomaton([...PMI_TYPES.keys(), ...SHORT_NAMES.keys()]);
 
 /**
  * False when the file certainly declares no semantic PMI, so a large file
- * without any is never decoded to text for {@link stepSemanticPmi}. One
+ * without any is never scanned statement by statement by
+ * {@link stepSemanticPmi}. One
  * pass that, like a Part 21 reader, ignores the octets outside the exchange
  * alphabet (a line break inside a keyword) and reads names in any case; a
  * name inside a string or comment is a false alarm, which only costs the
@@ -200,15 +201,17 @@ export function mayHoldStepSemanticPmi(bytes: Uint8Array): boolean {
 }
 
 /**
- * A character Part 21 ignores: control characters and DEL (§5.2, §5.6),
- * and U+FFFD, which a UTF-8 decoder gives for the octets 0xF5–0xFF that
- * §5.2 also ignores. Outside strings the exchange alphabet is ASCII, so
- * dropping U+FFFD cannot change what a statement declares.
+ * An octet Part 21 ignores (§5.2, §5.6): control characters, DEL and
+ * 0xF5–0xFF. Read from the bytes, not decoded text: a decoder turns 0xF5–0xFF
+ * into U+FFFD, which a file may also carry as a character in a comment.
  */
-const ignorable = (code: number) =>
-  code < 0x20 || code === 0x7f || code === 0xfffd;
+const ignorable = (byte: number) =>
+  byte < 0x20 || byte === 0x7f || byte >= 0xf5;
+/** The same octets in a statement decoded one byte per character. */
 // eslint-disable-next-line no-control-regex
-const IGNORABLE = /[\u0000-\u001f\u007f\ufffd]+/g;
+const IGNORABLE = /[\u0000-\u001f\u007f\u00f5-\u00ff]+/g;
+/** One character per byte (0xF5–0xFF stay U+00F5–U+00FF): names are ASCII. */
+const BYTEWISE = new TextDecoder('latin1');
 
 const NORMAL = 0;
 const STRING = 1;
@@ -218,25 +221,36 @@ const BINARY = 3;
 const COMMENT = 4;
 
 /**
- * Each statement of the DATA section, its comments and ignored characters
- * removed. One pass over `text` that reads delimiters (`'`, `''`, `"`, `/*`,
- * `*\/`, `;`) across ignored characters, copying only one statement at a
- * time, so a large file is never duplicated whole.
+ * Each statement of the DATA section that may declare PMI, its comments
+ * and ignored octets removed. One pass over the bytes that reads delimiters
+ * (`'`, `''`, `"`, `/*`, `*\/`, `;`) across ignored octets. A statement is
+ * decoded only when a PMI type name appears in it outside its strings and
+ * comments (or when it is short enough to be `DATA` or `ENDSEC`), so a large
+ * file is never decoded or copied whole. Statements are decoded a byte per
+ * character: type names are ASCII, and what a string or comment says does
+ * not matter here.
  */
-function* dataSectionStatements(text: string): Generator<string> {
+function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
+  const { step, matched } = AUTOMATON;
   let mode = NORMAL;
   let inData = false;
-  /** The last significant character in this mode, and where it was. */
+  /** The last significant octet in this mode, and where it was. */
   let last = -1;
   let lastAt = -1;
   /** Where the statement's current uncommented stretch begins. */
   let from = 0;
-  let pieces: string[] = [];
-  for (let at = 0; at < text.length; at += 1) {
-    const code = text.charCodeAt(at);
-    if (ignorable(code)) continue;
+  /** The statement's uncommented stretches, as [from, to) pairs. */
+  let stretches: number[] = [];
+  /** The name automaton over the statement's own (unquoted) octets. */
+  let state = 0;
+  let named = false;
+  /** Its significant octets other than spaces, to spot `DATA`/`ENDSEC`. */
+  let size = 0;
+  for (let at = 0; at < bytes.length; at += 1) {
+    const byte = bytes[at]!;
+    if (ignorable(byte)) continue;
     if (mode === STRING_QUOTE) {
-      if (code === 0x27) {
+      if (byte === 0x27) {
         mode = STRING;
         continue;
       }
@@ -245,56 +259,80 @@ function* dataSectionStatements(text: string): Generator<string> {
     }
     switch (mode) {
       case NORMAL:
-        if (code === 0x27) mode = STRING;
-        else if (code === 0x22) mode = BINARY;
-        else if (code === 0x2a && last === 0x2f) {
-          pieces.push(text.slice(from, lastAt), ' ');
+        if (byte === 0x27) mode = STRING;
+        else if (byte === 0x22) mode = BINARY;
+        else if (byte === 0x2a && last === 0x2f) {
+          stretches.push(from, lastAt);
           mode = COMMENT;
           last = -1;
           continue;
-        } else if (code === 0x3b) {
-          pieces.push(text.slice(from, at));
-          const statement = pieces.join('').replace(IGNORABLE, '').trim();
-          pieces = [];
+        } else if (byte === 0x3b) {
+          stretches.push(from, at);
+          if (named || size <= 6) {
+            const text: string[] = [];
+            for (let edge = 0; edge < stretches.length; edge += 2) {
+              text.push(
+                BYTEWISE.decode(
+                  bytes.subarray(stretches[edge], stretches[edge + 1])
+                )
+              );
+            }
+            const statement = text.join(' ').replace(IGNORABLE, '').trim();
+            if (!inData) inData = /^DATA$/i.test(statement);
+            else if (/^ENDSEC$/i.test(statement)) return;
+            else if (named) yield statement;
+          }
+          stretches = [];
           from = at + 1;
-          if (!inData) inData = /^DATA$/i.test(statement);
-          else if (/^ENDSEC$/i.test(statement)) return;
-          else if (statement) yield statement;
+          state = 0;
+          named = false;
+          size = 0;
+          last = byte;
+          lastAt = at;
+          break;
         }
-        last = code;
+        if (byte !== 0x20) size += 1;
+        state = step[state * 256 + byte]!;
+        if (matched[state]) named = true;
+        last = byte;
         lastAt = at;
         break;
       case STRING:
-        if (code === 0x27) mode = STRING_QUOTE;
+        if (byte === 0x27) mode = STRING_QUOTE;
         break;
       case BINARY:
-        if (code === 0x22) {
+        if (byte === 0x22) {
           mode = NORMAL;
-          last = code;
+          last = byte;
         }
         break;
       case COMMENT:
-        if (code === 0x2f && last === 0x2a) {
+        if (byte === 0x2f && last === 0x2a) {
           mode = NORMAL;
           from = at + 1;
           last = -1;
-        } else last = code;
+        } else last = byte;
         break;
     }
   }
 }
 
 /**
- * The semantic PMI `text` declares, or null when it declares none. A file
- * that is not valid Part 21 is scanned as far as it reads.
+ * The semantic PMI a STEP file declares, or null when it declares none,
+ * read from its bytes (a string is read as its UTF-8 encoding). A file that
+ * is not valid Part 21 is scanned as far as it reads.
  */
-export function stepSemanticPmi(text: string): StepSemanticPmi | null {
+export function stepSemanticPmi(
+  source: Uint8Array | string
+): StepSemanticPmi | null {
+  const bytes =
+    typeof source === 'string' ? new TextEncoder().encode(source) : source;
   const counts: StepSemanticPmi = {
     datumFeatures: 0,
     geometricTolerances: 0,
     dimensions: 0
   };
-  for (const statement of dataSectionStatements(text)) {
+  for (const statement of dataSectionStatements(bytes)) {
     const entity = /^#\d+\s*=\s*(!?[A-Z_][A-Z_0-9]*\s*)?\(([\s\S]*)\)$/i.exec(
       statement
     );
