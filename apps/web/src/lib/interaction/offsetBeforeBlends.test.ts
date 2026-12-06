@@ -3,6 +3,7 @@ import { CommandManager } from '@openzcad/command-system';
 import {
   addDatumPlane,
   addPrimitiveFeature,
+  addSketchFeature,
   createProjectDocument,
   directEditBody,
   filletEdges,
@@ -362,8 +363,8 @@ describe('offsetBeforeBlends', () => {
         })
       );
       expect(moved.unnamed).toBeNull();
-      // A name is still an answer.
-      expect(moved.named).not.toBeNull();
+      // Nor by name: only direct edits replay as the same edit (below).
+      expect(moved.named).toBeNull();
     });
 
     it('is not looked for after a later offset facing the same way', () => {
@@ -393,6 +394,166 @@ describe('offsetBeforeBlends', () => {
         derived: model.document.derived
       };
       expect(build(model, model.picked[1]!, document)).not.toBeNull();
+    });
+  });
+
+  describe('something else reading the bodies it rebuilds', () => {
+    // From the new row on, history replays on the moved face. A move made
+    // at the end of history leaves all of this where it is.
+    function sketchOn(
+      document: ProjectDocument,
+      bodyId: BodyId,
+      on: FaceTopology
+    ) {
+      return addSketchFeature(document, {
+        name: 'Sketch',
+        planeRef: {
+          type: 'face',
+          bodyId,
+          faceHash: on.hash,
+          sourceArea: 100,
+          sourceCenter: on.geometry!.center,
+          sourceNormal: on.geometry!.normal!,
+          frame: {
+            origin: on.geometry!.center,
+            xAxis: { x: 0, y: 1, z: 0 },
+            yAxis: { x: 0, y: 0, z: 1 },
+            zAxis: on.geometry!.normal!
+          }
+        }
+      }).document;
+    }
+    const facesOf = (model: ReturnType<typeof twiceFilleted>, id: BodyId) =>
+      model.document.derived.bodyRepresentations[id]!.topology!.faces;
+
+    it('lands after a sketch drawn on a face between two fillets', () => {
+      // The row that uses the sketch stores only its id; the face it stands
+      // on is on the sketch. Under the first fillet, the offset would carry
+      // the sketch and all drawn on it along with the face.
+      const model = twiceFilleted();
+      const sketched = sketchOn(
+        model.document,
+        model.midBodyId,
+        facesOf(model, model.midBodyId)[0]!
+      );
+      const order = sketched.featureOrder;
+      const document: ProjectDocument = {
+        ...sketched,
+        featureOrder: [order[0]!, order[1]!, order[3]!, order[2]!],
+        derived: model.document.derived
+      };
+      expect(
+        listFeaturesInOrder(document).map((feature) => feature.name)
+      ).toEqual(['Box', 'Fillet 1', 'Sketch', 'Fillet 2']);
+      const route = build(model, model.picked[0]!, document);
+      expect(route?.before.name).toBe('Fillet 2');
+      expect(
+        listFeaturesInOrder(route!.command.apply(document)).map(
+          (feature) => feature.name
+        )
+      ).toEqual(['Box', 'Fillet 1', 'Sketch', 'Offset face', 'Fillet 2']);
+    });
+
+    it.each([
+      [
+        'the picked body',
+        (model: ReturnType<typeof twiceFilleted>) => model.bodyId
+      ],
+      [
+        'a body between the fillets',
+        (model: ReturnType<typeof twiceFilleted>) => model.midBodyId
+      ],
+      [
+        'the body the fillets were cut from',
+        (model: ReturnType<typeof twiceFilleted>) => model.boxBodyId
+      ]
+    ])('gives no route under a later sketch on %s', (_, body) => {
+      const model = twiceFilleted();
+      const bodyId = body(model);
+      const document: ProjectDocument = {
+        ...sketchOn(model.document, bodyId, facesOf(model, bodyId)[0]!),
+        derived: model.document.derived
+      };
+      expect(build(model, model.picked[0]!, document)).toBeNull();
+    });
+
+    it('gives no route under a later sketch that projects one of their edges', () => {
+      const model = twiceFilleted();
+      const sketched = addSketchFeature(model.document, {
+        name: 'Sketch',
+        plane: 'XY',
+        offset: 0
+      });
+      const sketch = Object.values(sketched.document.nodes).find(
+        (node) => node.kind === 'sketch'
+      )!;
+      const objectId = 'ent_projected';
+      const document = {
+        ...sketched.document,
+        nodes: {
+          ...sketched.document.nodes,
+          [sketch.id]: { ...sketch, objectIds: [objectId] },
+          [objectId]: {
+            id: objectId,
+            kind: 'sketch-object',
+            data: {
+              projection: {
+                mode: 'linked',
+                source: { bodyId: model.bodyId }
+              }
+            }
+          }
+        },
+        derived: model.document.derived
+      } as unknown as ProjectDocument;
+      expect(build(model, model.picked[0]!, document)).toBeNull();
+      // A sketch that reads none of them is no one's business.
+      expect(
+        build(model, model.picked[0]!, {
+          ...sketched.document,
+          derived: model.document.derived
+        })
+      ).not.toBeNull();
+    });
+
+    it('gives no route once the body the fillets were cut from was moved again', () => {
+      // The body as last built is then not the body the fillets read: its
+      // faces lie elsewhere, and one of them can lie on the picked plane.
+      const model = twiceFilleted();
+      const document: ProjectDocument = {
+        ...transformBody(model.document, {
+          name: 'Move',
+          targetBodyId: model.boxBodyId,
+          translation: { x: 0, y: 0, z: 0 },
+          rotationDeg: { x: 0, y: 0, z: 180 }
+        }).document,
+        derived: model.document.derived
+      };
+      expect(build(model, model.picked[0]!, document)).toBeNull();
+      expect(build(model, model.picked[1]!, document)).toBeNull();
+    });
+
+    it('still replays direct edits made on the picked body after its fillets', () => {
+      const model = twiceFilleted();
+      const document: ProjectDocument = {
+        ...directEditBody(model.document, {
+          name: 'Later offset',
+          targetBodyId: model.bodyId,
+          operation: {
+            kind: 'offset-face',
+            faceHash: 301,
+            sourceSurfaceType: 'plane',
+            sourceArea: 100,
+            sourceCenter: { x: 5, y: 5, z: 5 },
+            sourceNormal: Z,
+            offset: 1
+          }
+        }).document,
+        derived: model.document.derived
+      };
+      expect(build(model, model.picked[0]!, document)?.before.name).toBe(
+        'Fillet 1'
+      );
     });
   });
 

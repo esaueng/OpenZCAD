@@ -116,12 +116,32 @@ const isBlend = (feature: FeatureNode | undefined): feature is BlendFeature =>
     feature.data.featureKind === 'chamfer');
 
 /**
- * Whether a feature names a body anywhere in its data: as the body it edits,
- * as one of several, or inside a reference it holds (a datum on one of the
- * body's faces, a sketch plane, a pattern source).
+ * Tells whether a feature reads one of `bodies`: names it anywhere in its
+ * data (the body it edits, one of several, a datum on one of its faces, a
+ * pattern source), or names a sketch that stands on one of its faces or
+ * holds a projection of its edges. A sketch's plane and projections are
+ * stored on the sketch, not on the rows that use it.
  */
-const mentionsBody = (feature: FeatureNode, bodyId: BodyId): boolean =>
-  JSON.stringify(feature.data).includes(JSON.stringify(bodyId));
+function readersOf(
+  document: ProjectDocument,
+  bodies: readonly BodyId[]
+): (feature: FeatureNode) => boolean {
+  const ids = bodies.map((bodyId) => JSON.stringify(bodyId));
+  const names = (value: unknown, quoted: readonly string[]): boolean => {
+    const text = JSON.stringify(value) ?? '';
+    return quoted.some((id) => text.includes(id));
+  };
+  const sketches = Object.values(document.nodes).flatMap((node) =>
+    node.kind === 'sketch' &&
+    (names(node, ids) ||
+      node.objectIds.some((objectId) =>
+        names(ownEntry(document.nodes, objectId), ids)
+      ))
+      ? [JSON.stringify(node.sketchId)]
+      : []
+  );
+  return (feature) => names(feature.data, [...ids, ...sketches]);
+}
 
 type PlanarFace = FaceTopology & {
   geometry: NonNullable<FaceTopology['geometry']> & {
@@ -161,13 +181,12 @@ const samePlane = (a: PlanarFace, b: PlanarFace): boolean =>
 function planesStandStill(
   features: readonly FeatureNode[],
   last: FeatureNode,
-  bodyId: BodyId,
+  reads: (feature: FeatureNode) => boolean,
   picked: PlanarFace
 ): boolean {
   const n = picked.geometry.normal;
   return features.slice(features.indexOf(last) + 1).every((feature) => {
-    if (isFeatureSuppressed(feature) || !mentionsBody(feature, bodyId))
-      return true;
+    if (isFeatureSuppressed(feature) || !reads(feature)) return true;
     const data = feature.data;
     if (
       data.featureKind !== 'direct-edit' ||
@@ -269,19 +288,18 @@ export function offsetBeforeBlends(
   const blends: BlendFeature[] = [last];
   let before: BlendFeature = last;
   // Walk back through blends cut one straight after another. A body that
-  // anything else names between two blends (a direct edit, a pattern, a
-  // datum on one of its faces) ends the run: the offset must land after
-  // that feature, not under it.
+  // anything else reads between two blends (a direct edit, a pattern, a
+  // datum or a sketch on one of its faces) ends the run: the offset must
+  // land after that feature, not under it.
   for (;;) {
     const sourceBodyId = before.data.targetBodyId;
     const earlier = producerOf.get(sourceBodyId);
+    const reads = readersOf(document, [sourceBodyId]);
     if (
       !isBlend(earlier) ||
       features.some(
         (feature) =>
-          feature !== before &&
-          !isFeatureSuppressed(feature) &&
-          mentionsBody(feature, sourceBodyId)
+          feature !== before && !isFeatureSuppressed(feature) && reads(feature)
       )
     )
       break;
@@ -289,6 +307,33 @@ export function offsetBeforeBlends(
     blends.unshift(earlier);
   }
   const sourceBodyId = before.data.targetBodyId;
+  const toIndex = features.indexOf(before);
+  // From the new row on, history replays on the moved face. That is the same
+  // edit only for the blends themselves and for the direct edits made on the
+  // picked body after them. Anything else that reads one of these bodies
+  // from there on (a sketch on a face, a datum, a move of the body the
+  // blends were cut from, a cut) would be rebuilt somewhere a move made at
+  // the end of history leaves it alone, and the bodies as last built would
+  // no longer be the bodies the blends read.
+  const reads = readersOf(document, [
+    sourceBodyId,
+    ...blends.flatMap((blend) => (blend.bodyId ? [blend.bodyId] : []))
+  ]);
+  if (
+    features
+      .slice(toIndex)
+      .some(
+        (feature) =>
+          !isFeatureSuppressed(feature) &&
+          !blends.includes(feature as BlendFeature) &&
+          reads(feature) &&
+          !(
+            feature.data.featureKind === 'direct-edit' &&
+            feature.data.targetBodyId === bodyId
+          )
+      )
+  )
+    return null;
   const sourceFaces = ownEntry(
     document.derived.bodyRepresentations,
     sourceBodyId
@@ -300,10 +345,9 @@ export function offsetBeforeBlends(
     face,
     pickedFaces,
     sourceFaces,
-    planesStandStill(features, last, bodyId, face)
+    planesStandStill(features, last, readersOf(document, [bodyId]), face)
   );
   if (!source) return null;
-  const toIndex = features.indexOf(before);
   const add = commandFactories.directEditBody({
     name: input.name,
     targetBodyId: sourceBodyId,

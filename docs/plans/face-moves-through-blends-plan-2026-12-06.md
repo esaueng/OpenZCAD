@@ -77,9 +77,15 @@ new warning. The boss resize is still refused; its fix is kernel work
 
 ### What it does not cover
 
-1. **The blends must be the ones at the end.** A blend followed by a direct
-   edit ends the walk back, so a move that an earlier blend refuses (the
-   junction fillet under later edits) is not rerouted.
+1. **The blends must be the ones at the end, and nothing else may read the
+   bodies they rebuild.** A blend followed by a direct edit ends the walk
+   back, so a move that an earlier blend refuses (the junction fillet under
+   later edits) is not rerouted. From the new row on, only the blends
+   themselves and direct edits made on the picked body after them may read
+   the bodies involved. A sketch or datum on one of their faces, a projection
+   of one of their edges, a cut, or a later move of the body the blends were
+   cut from gives no second route: a move made at the end of history leaves
+   those where they are, and the rerouted one would not.
 2. **A followed pick depends on the new row.** The fillet now names its edge
    as that row published it. Deleting or suppressing the row later leaves the
    fillet with a stale edge, reported by name for a re-pick. Not every pick

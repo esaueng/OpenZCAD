@@ -36848,6 +36848,8 @@ export function App() {
     // canceled gesture left it latched until the next one of those.
     setPreviewDeferred(false);
     offsetPreviewValueRef.current = null;
+    // A canceled drag leaves nothing for the next one to start from.
+    offsetBeforeBlendsRef.current = null;
     const current = interactionRef.current;
     if (current.mode === 'face' && current.op === 'offset-face') {
       // Re-selecting the same semantic target resets the existing lifecycle
