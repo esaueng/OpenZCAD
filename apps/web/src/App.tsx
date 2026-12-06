@@ -21844,10 +21844,18 @@ export function App() {
    * `reason` is what the history panel shows for it ever after, which is why
    * naming is worth a gesture of its own — see {@link SaveRevisionDialog}. The
    * default keeps Ctrl+S a reflex.
+   *
+   * `toAccount` is set only by the top bar's labelled "Save to my account".
+   * Every other save — Ctrl+S, File › Save revision and the naming dialog —
+   * keeps a device-only project on this device: sending it to the account is
+   * the user's choice to make, never a side effect of saving (#2084).
    */
   const accountSavePendingRef = useRef(false);
 
-  async function handleSave(reason: string = DEFAULT_SAVE_REASON) {
+  async function handleSave(
+    reason: string = DEFAULT_SAVE_REASON,
+    { toAccount = false }: { toAccount?: boolean } = {}
+  ) {
     if (accountSavePendingRef.current) return;
     const savingManager = managerRef.current;
     if (!doc || !savingManager) {
@@ -21993,9 +22001,19 @@ export function App() {
           );
         return;
       }
+      // Signed in, and the account does not hold this project: only the
+      // explicit account action adopts it; any other save stays here.
+      const keepOnDevice = Boolean(
+        cloudFunctionsEnabled &&
+        session &&
+        !toAccount &&
+        !cloudProjectIds.has(savingDocument.projectId) &&
+        !remoteVersionsRef.current.has(savingDocument.projectId)
+      );
       if (
         cloudFunctionsEnabled &&
         session &&
+        toAccount &&
         !cloudProjectIds.has(savingDocument.projectId)
       ) {
         const marked = createSavePoint(savingDocument, reason, author);
@@ -22027,6 +22045,7 @@ export function App() {
       if (
         cloudFunctionsEnabled &&
         session &&
+        !keepOnDevice &&
         listLocalOnlyImportSources(savingDocument).length > 0
       ) {
         accountWriteStarted = true;
@@ -22038,7 +22057,7 @@ export function App() {
       const expectedVersion = remoteVersionsRef.current.get(
         savingDocument.projectId
       );
-      if (!session || expectedVersion === undefined) {
+      if (!session || keepOnDevice || expectedVersion === undefined) {
         // No account will checkpoint this one, so the save point is made here.
         // Without it a device-only project could never gain a save beyond the
         // one it was born with — which would leave restore and branch with
@@ -44824,6 +44843,9 @@ export function App() {
           onWorkspaceMode={handleWorkspaceMode}
           onWorkspaceModeIntent={preloadWorkspaceMode}
           onSave={() => void handleSave()}
+          onSaveToAccount={() =>
+            void handleSave(DEFAULT_SAVE_REASON, { toAccount: true })
+          }
           onSaveAs={openSaveNameDialog}
           onImportFiles={(files) => void handleImportFiles(files)}
           onExportStep={() => void handleExportStep()}
@@ -48142,6 +48164,15 @@ export function App() {
           {namingSave && doc && (
             <SaveRevisionDialog
               projectName={doc.name}
+              destination={
+                sharedAccountProject
+                  ? 'shared'
+                  : !session || !cloudFunctionsEnabled
+                    ? 'device'
+                    : activeProjectIsCloud
+                      ? 'account'
+                      : 'device-only'
+              }
               onCancel={() => setNamingSave(false)}
               onSave={(name) => {
                 setNamingSave(false);

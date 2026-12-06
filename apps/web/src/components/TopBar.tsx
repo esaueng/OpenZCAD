@@ -224,6 +224,11 @@ export interface TopBarProps {
   knownDeviceOnly?: boolean;
   /** Saves a revision: File › Save revision and the save chip's actions. */
   onSave(): void;
+  /**
+   * The chip's "Save to my account": the one save that sends a device-only
+   * project to the account. Without it the chip falls back to `onSave`.
+   */
+  onSaveToAccount?(): void;
   /** Opens the naming dialog: File › Save revision as…. */
   onSaveAs(): void;
   onImportFiles(files: File[]): void;
@@ -445,6 +450,7 @@ export function TopBar({
   saveToAccount = false,
   knownDeviceOnly = false,
   onSave,
+  onSaveToAccount,
   onSaveAs,
   onImportFiles,
   projectTransferBusy,
@@ -1022,7 +1028,9 @@ export function TopBar({
                 ? onReviewEditFailure
                 : reviewConflict
                   ? onReviewConflict
-                  : onSave
+                  : saveToAccount && !editRefusal
+                    ? (onSaveToAccount ?? onSave)
+                    : onSave
             }
             aria-label={
               reviewConflict ? `${saveLabel}: choose a version` : saveLabel

@@ -60,6 +60,7 @@ function renderTopBar(
 ) {
   const handlers = {
     onSave: vi.fn(),
+    onSaveToAccount: vi.fn(),
     onSaveAs: vi.fn(),
     onOpenSharing: vi.fn(),
     onSignIn: vi.fn(),
@@ -404,9 +405,28 @@ describe('TopBar save chip', () => {
   });
 
   it('stays a button to save a local project to the account', () => {
-    const { onSave } = renderTopBar({ signedIn: true, saveToAccount: true });
+    const { onSave, onSaveToAccount } = renderTopBar({
+      signedIn: true,
+      saveToAccount: true
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Save to my account' }));
+    expect(onSaveToAccount).toHaveBeenCalledOnce();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  // #2084: only the labelled action sends a device-only project to the
+  // account; File › Save revision is a save on this device.
+  it('keeps File › Save revision a device save beside Save to my account', () => {
+    const { onSave, onSaveToAccount } = renderTopBar({
+      signedIn: true,
+      saveToAccount: true
+    });
+    fireEvent.click(screen.getByText('File'));
+    fireEvent.click(
+      screen.getByRole('button', { name: /^Save revision(?! as)/ })
+    );
     expect(onSave).toHaveBeenCalledOnce();
+    expect(onSaveToAccount).not.toHaveBeenCalled();
   });
 
   it('moves saving to the File menu', () => {
