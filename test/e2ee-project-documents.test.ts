@@ -1892,7 +1892,8 @@ describe('without migration 0033', () => {
     ).toBe(200);
     expect(await (await srv.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: false
+      projectsEnabled: false,
+      invitationTombstones: true
     });
     expectOnlyProbes(srv.statements);
   });

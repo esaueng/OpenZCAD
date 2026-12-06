@@ -229,3 +229,62 @@ current accepted result. Keep the existing fast forest path for open chains.
    follower values do not become motion keys. Exercise positions, assembly
    export and the interference sweep with both successful and refused solves.
    Qualify further joint kinds and spatial loops in subsequent slices.
+
+## Slice 1 record: shared forest and caller audit
+
+[`assemblyJointForest`](../../packages/shared/src/assembly-forest.ts) now
+owns the ordered forest. `unsolvedAssemblyJoints` and `solveAssembly` read
+it, so the saved and unsolved behavior is unchanged: the same joints close
+loops, the same links place each component and poses come out in the same
+order. Each `loop` joint carries its fundamental cycle (the forest path from
+its parent end to its child end, each step in its joint's sense), the
+anchor where the cycle hangs from the rest of the forest, and whether it is
+`physical` or `ground-induced` (the path hops between two grounded
+components). `grounded-both` and `stale-source` joints are not closures.
+Closures are grouped into blocks that share a moving joint or a coupling
+group, including a coupling chain through an open-chain joint.
+
+Callers that assume every component's pose is the tree solve's, and that a
+loop joint never moves, are listed here for the later slices:
+
+| Call site | Tree assumption | Slice |
+| --- | --- | --- |
+| `freezePlacements`, `settleJointValues`, `setAssemblyPose` (`packages/document-core/src/assembly.ts`) | Values settle through limits and couplings only; freezing reads tree poses. | 3, 4 |
+| `keyPoseAt` (`apps/web/src/lib/assembly/motionStudy.ts`), `MotionStudyTimeline` | A key is any pose's driver value; followers are not distinguished. | 4 |
+| `assemblyViewModel` (`apps/web/src/lib/assembly/assemblyView.ts`), viewport drag (`dragSpecFor`) | Preview poses from the tree solve; drag axis from the upstream tree link. | 3 |
+| `chainOf` in `assembly-interference-sweep.ts`, `assemblySweepPoses`, `assemblyInterference` | Rigid carriers found by walking tree links; poses from the tree solve. | 4 |
+| Export (`kernel-adapter` `exact.ts` placements), `animationExport`, exploded view | Write or draw tree poses as authoritative. | 4 |
+| `movingJointOf` (`gearCoupling.ts`), `motionSetup.ts`, `gearMeshJoint.ts`, `AssemblyPanel`/`AssemblyDetails` `links` | Walk links to the nearest moving joint; refuse a new joint the tree reports unsolved. | 3 |
+| `couplingAddError` / `couplingsError` | A coupling may not name an unsolved joint (`coupling:joint-not-solved`). | 4 |
+
+## Slice 2 record: pure planar solver
+
+[`solveAssemblyLoops`](../../packages/shared/src/assembly-loop-solver.ts)
+solves qualified planar blocks (revolute, slider and rigid joints; parallel
+revolute axes and in-plane slider directions; at most four closing joints and
+16 joint motions; no couplings; no ground-induced closure) from a driver value.
+It is not yet wired to preview, commit or any other caller. The implementation
+follows the formulation above, with these choices recorded for review:
+
+- The mode witness is the sign of the passive Jacobian's determinant when it is
+  square. For the planar four-bar and slider-crank it has the sign of the
+  signed triangle area and connecting-rod projection named above, which the
+  oracle tests check across full sweeps. Every step, square or not, must also
+  keep a positive determinant of the new passive Jacobian projected on the
+  accepted pose's kept singular directions, so a step across a toggle is
+  refused even where no absolute witness exists.
+- The singularity band is the passive Jacobian's smallest kept singular value
+  over its largest, `1e-3` on the scaled Jacobian. The rank cutoff is `1e-8`.
+- Work caps per request: eight corrector iterations per step, four accepted
+  continuation steps and eight rejected (halved) attempts. The design proposed
+  only the first two. The extra cap lets a stop approach within 1/256 of a step
+  of a fold, and the work stays bounded without timing.
+- The tangent predictor limits each step so that no passive coordinate is
+  predicted to move more than 0.25 scaled units (radians or characteristic
+  lengths). Steps therefore shorten toward a fold and lengthen when leaving it.
+- A passive limit that blocks motion reports `loop:over-constrained` and names
+  the bound. `loop:redundant` is not emitted yet.
+- A driver outside a loop still moves while another loop stays open. The
+  result then says `closed: false` and lists that loop's closing joints in
+  `open`. Export, interference and other callers that treat poses as
+  authoritative must require `closed`.

@@ -1,4 +1,5 @@
 import type { BodyId, Vector3 } from './index';
+import { assemblyJointForest } from './assembly-forest';
 
 /**
  * AS01/AS02/AS06/AS07 assemblies (schema v54). Canonical user content: which
@@ -257,51 +258,14 @@ export type AssemblyUnsolvedReason =
  * (Kruskal over a ground super-node, every grounded component counting as
  * one fixed body), so the joint that closes a loop is the one added last,
  * whatever the traversal order. Graph only: no frames, no values. A joint
- * naming a missing component is left out.
+ * naming a missing component is left out. See {@link assemblyJointForest}
+ * for the forest itself and each loop's cycle.
  */
 export function unsolvedAssemblyJoints(
   set: Pick<AssemblySet, 'components' | 'joints'>,
   staleComponents?: ReadonlySet<string>
 ): Map<string, AssemblyUnsolvedReason> {
-  const unsolved = new Map<string, AssemblyUnsolvedReason>();
-  const GROUND = '\u0000ground';
-  const grounded = new Set<string>();
-  const parentOf = new Map<string, string>();
-  for (const c of set.components) {
-    if (c.grounded) grounded.add(c.id);
-    parentOf.set(c.id, c.grounded ? GROUND : c.id);
-  }
-  parentOf.set(GROUND, GROUND);
-  const find = (id: string): string => {
-    let root = id;
-    for (;;) {
-      const next = parentOf.get(root);
-      if (next === undefined || next === root) break;
-      root = next;
-    }
-    parentOf.set(id, root);
-    return root;
-  };
-  for (const joint of set.joints) {
-    const a = joint.parent.componentId;
-    const b = joint.child.componentId;
-    if (!parentOf.has(a) || !parentOf.has(b)) continue;
-    if (staleComponents?.has(a) || staleComponents?.has(b)) {
-      unsolved.set(joint.id, 'stale-source');
-      continue;
-    }
-    const ra = find(a);
-    const rb = find(b);
-    if (ra === rb) {
-      unsolved.set(
-        joint.id,
-        grounded.has(a) && grounded.has(b) ? 'grounded-both' : 'loop'
-      );
-      continue;
-    }
-    parentOf.set(ra === GROUND ? rb : ra, ra === GROUND ? ra : rb);
-  }
-  return unsolved;
+  return assemblyJointForest(set, staleComponents).unsolved;
 }
 
 export const MAX_ASSEMBLY_COMPONENTS = 500;

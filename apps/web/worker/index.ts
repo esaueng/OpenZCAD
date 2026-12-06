@@ -3197,12 +3197,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       throw new ProjectNotFoundError(projectId);
     }
     const emailConfig = projectInvitationEmailConfig(env);
-    const created = await createInvitation(
-      persistence,
-      userId,
-      projectId,
-      payload,
-      now
+    const created = await sessionGuardedWrite((sessionGuard) =>
+      createInvitation(
+        persistence,
+        userId,
+        projectId,
+        payload,
+        now,
+        sessionGuard
+      )
     );
     try {
       await sendProjectInvitationEmail(
@@ -3259,13 +3262,20 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
       assertPlaintextSharingAllowed(env, session);
     }
+    const payload = await readJsonBody(
+      request,
+      MAX_FROZEN_SHARE_DOCUMENT_BYTES + 4096
+    );
     return json(
-      await createShareLink(
-        persistence,
-        userId,
-        shareLinksMatch[1]!,
-        await readJsonBody(request, MAX_FROZEN_SHARE_DOCUMENT_BYTES + 4096),
-        now
+      await sessionGuardedWrite((sessionGuard) =>
+        createShareLink(
+          persistence,
+          userId,
+          shareLinksMatch[1]!,
+          payload,
+          now,
+          sessionGuard
+        )
       ),
       201
     );

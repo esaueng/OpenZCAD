@@ -626,6 +626,7 @@ describe('the owner’s own record of what it cancelled', () => {
         local: memoryInvitationStore(),
         pins,
         currentKey: () => owner.accountKey.slice(),
+        keyEpoch: () => commitment,
         keyFor: async (key) =>
           toHex(key) === commitment ? owner.accountKey.slice() : null
       });
@@ -771,6 +772,7 @@ describe('cancellations this device knows of', () => {
         };
       })(),
       currentKey: () => owner.accountKey.slice(),
+      keyEpoch: () => commitment,
       keyFor: async (key) =>
         toHex(key) === commitment ? owner.accountKey.slice() : null
     });

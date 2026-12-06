@@ -225,7 +225,9 @@ let markers: PqFloorMarkerStore;
 beforeEach(() => {
   allowKeySession(getKeySessionRevision());
   forgetHistoricalAccount(USER);
-  markers = localStoragePqFloorMarkers(null);
+  // localStorage that holds what is written: a marker only this page holds
+  // offers no reset (#2660).
+  markers = localStoragePqFloorMarkers(sharedStorage());
   setPqFloorMarkersForTesting(markers);
 });
 
@@ -1320,8 +1322,13 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
     expect(offer).toBeNull();
     const marker = markers.load(USER);
     const pin = await f.laptop.store.loadPin(USER);
+    const stored = (await f.laptop.store.loadDevice(USER))!;
+    const device = {
+      deviceId: stored.deviceId,
+      signingPublicKey: stored.signingPublicKey
+    };
     await expect(
-      forgetEarlierAccountTrust(f.laptop, { userId: USER, pin, marker })
+      forgetEarlierAccountTrust(f.laptop, { userId: USER, pin, marker, device })
     ).rejects.toThrow('still match');
     expect(markers.load(USER)).toEqual(marker);
     expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
@@ -1546,6 +1553,214 @@ describe('forgetting an earlier version of the account on this browser (#2618)',
     );
     expect(markers.load(USER)).toEqual(marker);
     expect(await f.laptop.store.loadPin(USER)).toEqual(offer!.pin);
+  });
+});
+
+/** A fork in which the pin is the pre-floor list's, beside the floor marker. */
+async function prePinFork() {
+  const f = await preFloorFork();
+  const switchedPin = await f.laptop.store.loadPin(USER);
+  expect(await f.laptop.store.forgetPinIfCurrent(USER, switchedPin)).toBe(true);
+  await f.laptop.store.savePin(USER, f.preFloorList);
+  return { ...f, switchedPin };
+}
+
+const turns = async (n = 20) => {
+  for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+describe('the user’s reset against concurrent trust writes (#2660 final re-check)', () => {
+  // Sub-item 1: a marker whose write failed lives only in this page, so
+  // another tab's reset cannot clear it, and its setup replaces the pin
+  // and device every tab shares.
+  it('offers no reset, and runs none, from a marker only this page holds', async () => {
+    const storage = sharedStorage();
+    const fullTab = localStoragePqFloorMarkers({
+      ...storage,
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+    });
+    const resetTab = localStoragePqFloorMarkers(storage);
+    markers = fullTab;
+    setPqFloorMarkersForTesting(fullTab);
+    const f = await switched();
+    const stale = fullTab.load(USER);
+    expect(stale).not.toBeNull();
+    expect(resetTab.load(USER)).toBeNull();
+    await eraseWith(f, () => workerErasure(f));
+    allowKeySession(getKeySessionRevision());
+
+    // In another tab the user resets and sets the account up again.
+    setPqFloorMarkersForTesting(resetTab);
+    const { offer } = await offerNow(f.laptop);
+    await forgetEarlierAccountTrust(f.laptop, offer!);
+    const recovery = await generateRecoveryKey();
+    ready(
+      await setUpEncryption(f.laptop, {
+        recoverySecret: recovery.secret,
+        label: 'Same browser'
+      })
+    );
+    const pin = await f.laptop.store.loadPin(USER);
+    const device = (await f.laptop.store.loadDevice(USER))!;
+
+    // Back in the full tab, its own old marker still refuses the account,
+    // and no reset is offered or run from it.
+    setPqFloorMarkersForTesting(fullTab);
+    lockAccount(USER);
+    const now = await offerNow(f.laptop);
+    expect(now.state.kind).toBe('fork');
+    expect(now.offer).toBeNull();
+    await expect(
+      forgetEarlierAccountTrust(f.laptop, {
+        userId: USER,
+        pin,
+        marker: stale,
+        device: {
+          deviceId: device.deviceId,
+          signingPublicKey: device.signingPublicKey
+        }
+      })
+    ).rejects.toThrow('Reload');
+    expect(await f.laptop.store.loadPin(USER)).toEqual(pin);
+    expect(await f.laptop.store.loadDevice(USER)).toEqual(device);
+  });
+
+  // Sub-item 2: an ordinary refresh in another tab advances the pin while
+  // the reset deletes this device's keys.
+  it('never deletes the device and then refuses because a refresh moved the pin, and the refresh does not undo the reset', async () => {
+    const f = await prePinFork();
+    const { state, offer } = await offerNow(f.laptop);
+    expect(state.kind).toBe('fork');
+    const marker = markers.load(USER);
+    expect(offer).toMatchObject({ marker });
+    let refresh: Promise<EncryptionState> | undefined;
+    const racing: E2eeContext = {
+      ...f.laptop,
+      store: {
+        ...f.laptop.store,
+        deleteDevice: async (userId) => {
+          // The server stops replaying, and another tab's refresh verifies
+          // the switched list against the pre-floor pin.
+          f.srv.replay = null;
+          refresh = loadEncryption(f.laptop);
+          await turns();
+          return f.laptop.store.deleteDevice(userId);
+        }
+      }
+    };
+    const reset = await forgetEarlierAccountTrust(racing, offer!);
+    expect(reset.kind).toBe('ready');
+    expect(await f.laptop.store.loadDevice(USER)).toBeNull();
+    // The refresh waited for the reset, and the pin it verified against is
+    // gone: it reads as a fork and pins nothing. Only the reset's own read
+    // afterwards trusts the server on first sight, as the user chose.
+    expect((await refresh!).kind).toBe('fork');
+    expect(await f.laptop.store.loadPin(USER)).toEqual(f.switchedPin);
+    expect(markers.load(USER)).toEqual(marker);
+  });
+
+  // Review finding: a list verified against the trust the user forgot
+  // must not put it back once the reset releases its lock.
+  it('refuses a list verified before the reset against the pin it forgot', async () => {
+    const f = await preFloorFork();
+    const { offer } = await offerNow(f.laptop);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reached!: () => void;
+    const atLock = new Promise<void>((resolve) => (reached = resolve));
+    // Another tab verifies the old account's list against the old pin, and
+    // reaches its pin write only after the reset.
+    f.srv.replay = null;
+    const refresh = loadEncryption({
+      ...f.laptop,
+      store: {
+        ...f.laptop.store,
+        withTrustLock: async (userId, run) => {
+          reached();
+          await held;
+          return f.laptop.store.withTrustLock(userId, run);
+        }
+      }
+    });
+    await atLock;
+    f.srv.replay = f.preFloor;
+    // The reset completes; its own read afterwards never reaches the server.
+    let reads = 0;
+    const resetting: E2eeContext = {
+      ...f.laptop,
+      api: {
+        ...f.laptop.api,
+        account: async () => {
+          if (++reads > 1) throw new TypeError('Failed to fetch');
+          return f.laptop.api.account();
+        }
+      }
+    };
+    await expect(forgetEarlierAccountTrust(resetting, offer!)).rejects.toThrow(
+      'Failed to fetch'
+    );
+    expect(await f.laptop.store.loadDevice(USER)).toBeNull();
+    expect(await f.laptop.store.loadPin(USER)).toBeNull();
+    expect(markers.load(USER)).toBeNull();
+    release();
+    // Refused (in this one page the reset's lock also ends the read, so the
+    // refusal is thrown rather than reported as a fork).
+    await expect(refresh).rejects.toHaveProperty(
+      'name',
+      'DeviceListPinConflict'
+    );
+    expect(await f.laptop.store.loadPin(USER)).toBeNull();
+    expect(markers.load(USER)).toBeNull();
+  });
+
+  // Sub-item 2: the offer remembers the device it would delete.
+  it('keeps a device set up since the offer was shown', async () => {
+    const f = await preFloorFork();
+    const { offer } = await offerNow(f.laptop);
+    const old = (await f.laptop.store.loadDevice(USER))!;
+    const other = await generateSigningKeyPair(true);
+    const replaced = {
+      ...old,
+      deviceId: 'dev_set_up_since',
+      signingPublicKey: await exportPublicKey(other.publicKey)
+    };
+    await f.laptop.store.saveDevice(replaced);
+    await expect(forgetEarlierAccountTrust(f.laptop, offer!)).rejects.toThrow(
+      'another tab'
+    );
+    expect(await f.laptop.store.loadDevice(USER)).toEqual(replaced);
+    expect(markers.load(USER)).toEqual(offer!.marker);
+    expect(await f.laptop.store.loadPin(USER)).toEqual(offer!.pin);
+  });
+
+  // Sub-item 3: the pin transaction aborts after the marker went.
+  it('puts the marker back when the pin transaction fails, and a retry completes', async () => {
+    const f = await preFloorFork();
+    const { offer } = await offerNow(f.laptop);
+    const marker = markers.load(USER);
+    const aborting: E2eeContext = {
+      ...f.laptop,
+      store: {
+        ...f.laptop.store,
+        forgetPinIfCurrent: async () => {
+          throw new DOMException('Transaction aborted', 'AbortError');
+        }
+      }
+    };
+    await expect(forgetEarlierAccountTrust(aborting, offer!)).rejects.toThrow(
+      'Transaction aborted'
+    );
+    expect(markers.load(USER)).toEqual(marker);
+    expect(await f.laptop.store.loadPin(USER)).toEqual(offer!.pin);
+    const again = await offerNow(f.laptop);
+    expect(again.state.kind).toBe('fork');
+    expect(again.offer).toMatchObject({ marker, device: null });
+    expect((await forgetEarlierAccountTrust(f.laptop, again.offer!)).kind).toBe(
+      'ready'
+    );
+    expect(markers.load(USER)).toBeNull();
   });
 });
 
@@ -3162,7 +3377,7 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
    * recovery key without the old one, so a device of A signed the
    * transition to identity B.
    */
-  async function replacedWhilePhoneHeldA() {
+  async function phoneHeldAThenReplaced() {
     const f = await switchedByPage();
     const phoneMarkers = localStoragePqFloorMarkers(null);
     const as = async <T>(
@@ -3206,6 +3421,7 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
     );
 
     // The new recovery key, without the old one: the laptop signs.
+    const accountA = await f.srv.real.account();
     const fresh = await generateRecoveryKey();
     const laptopBefore = ready(
       await as('laptop', () => loadEncryption(f.laptop))
@@ -3223,7 +3439,12 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
     ).toBe('device');
     expect(toHex(replaced.list.identityKeyHash)).not.toBe(identityA);
     lockAccount(USER);
+    return { f, phone, phoneMarkers, as, identityA, accountA, fresh };
+  }
 
+  async function replacedWhilePhoneHeldA() {
+    const { f, phone, phoneMarkers, as, identityA, fresh } =
+      await phoneHeldAThenReplaced();
     const before = await as('phone', () => loadEncryption(phone));
     if (before.kind !== 'identity-changed') throw new Error(before.kind);
     // A read that only found identity B records nothing of it.
@@ -3295,6 +3516,36 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
     expect(toHex((await r.phone.store.loadPin(USER))!.identityKeyHash)).toBe(
       r.identityA
     );
+  });
+
+  it('keeps a certified phone unmarked when it lost its floor marker and asks under an unpinned identity (#2664 final re-check)', async () => {
+    const r = await phoneHeldAThenReplaced();
+    expect((await r.phone.store.loadDevice(USER))?.awaitingGrant).toBe(false);
+    // localStorage cleared on the phone: the pin of identity A stays, the
+    // marker that would check a transition from A is gone, so identity B's
+    // list verifies on its own word.
+    setPqFloorMarkersForTesting(localStoragePqFloorMarkers(null));
+    try {
+      const shown = await loadEncryption(r.phone);
+      if (shown.kind !== 'identity-changed') throw new Error(shown.kind);
+      const request = await requestApproval(r.phone, shown.account, 'Phone');
+      expect(request.step).toBe('waiting');
+      expect((await r.phone.store.loadDevice(USER))?.awaitingGrant).toBe(false);
+      await cancelApprovalRequest(r.phone);
+      const cancelled = (await r.phone.store.loadDevice(USER))!;
+      expect(cancelled.approval).toBeNull();
+      expect(cancelled.awaitingGrant).toBe(false);
+      // The server shows identity A again (identity B was its word alone):
+      // the phone is certified there as before, not relocked.
+      r.f.srv.replay = r.accountA;
+      lockAccount(USER);
+      expect(ready(await loadEncryption(r.phone)).deviceStatus).toBe(
+        'certified'
+      );
+    } finally {
+      r.f.srv.replay = null;
+      setPqFloorMarkersForTesting(markers);
+    }
   });
 
   it('keeps identity A’s pin and floor when the compared grant is rejected', async () => {
@@ -4551,6 +4802,53 @@ describe('re-check fixes on #2664 (#2618)', () => {
   });
 });
 
+describe('a certified device asking to confirm its contacts head (#2664 final re-check)', () => {
+  /** The laptop, certified, has its device unlocking and no request open. */
+  async function certified() {
+    const f = await switchedByPage();
+    const view = ready(await loadEncryption(f.laptop));
+    const before = (await f.laptop.store.loadDevice(USER))!;
+    expect(before.awaitingGrant).not.toBe(true);
+    expect(before.approval).toBeNull();
+    return { f, view, before };
+  }
+
+  async function stillUnlocks(f: Awaited<ReturnType<typeof switchedByPage>>) {
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(f.laptop));
+    expect(reloaded.deviceStatus).toBe('certified');
+    expect(reloaded.unlocked).toBe(true);
+  }
+
+  it('refuses the request when the account read omits the current identity, leaving the mark alone', async () => {
+    const { f, view, before } = await certified();
+    f.srv.rewrite = (response) => ({ ...response, current: null });
+    await expect(requestApproval(f.laptop, view, 'Laptop')).rejects.toThrow(
+      'The server showed no device list'
+    );
+    expect(await f.laptop.store.loadDevice(USER)).toEqual(before);
+    expect((await f.laptop.api.listApprovals()).approvals).toHaveLength(0);
+    f.srv.rewrite = null;
+    await stillUnlocks(f);
+  });
+
+  it('keeps the mark when this browser kept its pin but lost its floor marker', async () => {
+    const { f, view } = await certified();
+    // localStorage cleared: the marker is gone, the IndexedDB pin stays.
+    const pin = await f.laptop.store.loadPin(USER);
+    expect(pin).not.toBeNull();
+    setPqFloorMarkersForTesting(localStoragePqFloorMarkers(null));
+    const asking = await requestApproval(f.laptop, view, 'Laptop');
+    expect(asking.step).toBe('waiting');
+    const after = (await f.laptop.store.loadDevice(USER))!;
+    expect(after.awaitingGrant).toBe(false);
+    // Cancelling the request keeps it unmarked too.
+    await cancelApprovalRequest(f.laptop);
+    expect((await f.laptop.store.loadDevice(USER))?.awaitingGrant).toBe(false);
+    await stillUnlocks(f);
+  });
+});
+
 describe('a lock at every primitive of a migration or historical unlock (#2618)', () => {
   class Locked extends Error {}
   class Blocked extends Error {}
@@ -4623,5 +4921,233 @@ describe('a lock at every primitive of a migration or historical unlock (#2618)'
     // import, the Seal 1 open and the commitment.
     expect(report.primitives).toHaveLength(14);
     forgetHistoricalAccount(USER);
+  });
+});
+
+describe('key work that continues after a lock (#2646 final re-check)', () => {
+  class Locked extends Error {}
+  class Blocked extends Error {}
+  /** The error, or the one a refused commit reports as its cause. */
+  const is =
+    (type: new (...args: never[]) => Error) =>
+    (error: unknown): boolean =>
+      error instanceof type ||
+      (error instanceof Error && error.cause instanceof type);
+
+  it('1. the switch stages no key after a lock: locked at each primitive before the append', async () => {
+    // No device announced, and none served: the device announcements'
+    // signatures (public data, verified without the guard) are not read,
+    // so every primitive counted opens, makes or uses a key.
+    const f = await fixture({ announce: false });
+    f.srv.rewrite = (response) => {
+      const { pq: _, ...current } = response.current! as NonNullable<
+        E2eeAccountResponse['current']
+      > & { pq?: unknown };
+      return { ...response, current };
+    };
+    let locked = false;
+    const api = Object.create(f.laptop.api, {
+      appendDeviceList: {
+        value: async () => {
+          throw new Blocked('The test blocks the append.');
+        }
+      }
+    }) as E2eeApi;
+    const report = await everyLockPoint({
+      lock: () => {
+        locked = true;
+      },
+      reset: () => {
+        locked = false;
+      },
+      isLockError: is(Locked),
+      isBoundary: is(Blocked),
+      run: () =>
+        commit(f, {
+          ctx: {
+            ...f.laptop,
+            api,
+            assertActive: () => {
+              if (locked) throw new Locked('The encryption session ended.');
+            }
+          }
+        })
+    });
+    expect(report.primitives.length).toBeGreaterThan(0);
+    expect(f.srv.appends).toHaveLength(0);
+  });
+
+  it('2. copies no K₁ and opens no older key once the account locks during the history read', async () => {
+    const f = await switched();
+    const historical = await openHistoricalAccount(f.laptop, f.account, {
+      kind: 'passkey',
+      targetId: OLD,
+      secret: passkeySecret(OLD)
+    });
+    // An older account key, wrapped under K₁ in the identity generation
+    // before this one: the history walk opens it with a copy of K₁.
+    const k1 = await openHistoricalAccountKey(f.laptop, historical, historical);
+    const older = generateSymmetricKey();
+    const id = { generation: historical.generation - 1, keySequence: 0 };
+    const row = {
+      ...id,
+      wrapped: toBase64Url(
+        await wrapKey(k1, older, {
+          purpose: 'previous-account-key',
+          userId: USER,
+          ...id
+        })
+      )
+    };
+    k1.fill(0);
+    let lockOnRead = false;
+    const ctx: E2eeContext = {
+      ...f.laptop,
+      api: Object.create(f.laptop.api, {
+        accountKeyHistory: {
+          value: async () => {
+            if (lockOnRead) lockAccount(USER);
+            return { history: [row] };
+          }
+        }
+      }) as E2eeApi
+    };
+    // Unlocked, the walk reaches it.
+    expect(toHex(await openHistoricalAccountKey(ctx, historical, id))).toBe(
+      toHex(older)
+    );
+    // The account locks while the history is read.
+    lockOnRead = true;
+    const decrypts = vi.spyOn(crypto.subtle, 'decrypt');
+    const imports = vi.spyOn(crypto.subtle, 'importKey');
+    try {
+      await expect(
+        openHistoricalAccountKey(ctx, historical, id)
+      ).rejects.toThrow(/session ended/);
+      expect(decrypts).not.toHaveBeenCalled();
+      expect(imports).not.toHaveBeenCalled();
+    } finally {
+      decrypts.mockRestore();
+      imports.mockRestore();
+    }
+    expect(heldHistoricalKey(USER)).toBeUndefined();
+  });
+
+  it('3. a desktop requester asks its host for no post-quantum keys after a sign-out', async () => {
+    const keychain = fakeKeychainHost({ pq: true });
+    const f = await fixture({ announce: false, keychain: keychain.host });
+    await commit(f);
+    lockAccount(USER);
+    // A second Mac of the account, which has seen the floor.
+    const pqKeys = memoryPqKeyStore();
+    const mac: E2eeContext = {
+      ...f.laptop,
+      store: keychainDeviceStore(memoryDeviceStore(), keychain.host),
+      contactPins: memoryContactPins(),
+      pqKeys: {
+        ...pqKeys,
+        loadKeys: async (userId) => {
+          const record = await pqKeys.loadKeys(userId);
+          // Sign-out starts while the PQ key cache is read.
+          beginKeySessionTeardown();
+          return record;
+        }
+      }
+    };
+    const created = keychain.calls.createPq;
+    await expect(requestApproval(mac, null, 'Mac')).rejects.toThrow(
+      /session ended/
+    );
+    expect(keychain.calls.createPq).toBe(created);
+    expect(await pqKeys.loadKeys(USER)).toBeNull();
+    expect((await f.laptop.api.listApprovals()).approvals).toHaveLength(0);
+  });
+
+  it('3. a requester makes no second device key, and keeps no Keychain keys, once the session ends (#2776 review 1)', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    // A browser: the session ends while its ECDSA pair is generated.
+    const browser: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      pqKeys: memoryPqKeyStore(),
+      contactPins: memoryContactPins()
+    };
+    const subtle = crypto.subtle;
+    const generateKey = subtle.generateKey.bind(subtle) as (
+      ...args: unknown[]
+    ) => Promise<unknown>;
+    const generated = vi.spyOn(subtle, 'generateKey').mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      beginKeySessionTeardown();
+      return generateKey(...args);
+    }) as typeof subtle.generateKey);
+    try {
+      await expect(requestApproval(browser, null, 'Phone')).rejects.toThrow(
+        /session ended/
+      );
+      // The unlock pair was never started.
+      expect(generated).toHaveBeenCalledTimes(1);
+    } finally {
+      generated.mockRestore();
+    }
+    expect(await browser.store.loadDevice(USER)).toBeNull();
+
+    // A Mac: no command is dispatched once the guard fails, and keys the
+    // host made as the session ended are removed again.
+    allowKeySession(getKeySessionRevision());
+    const keychain = fakeKeychainHost();
+    const create = vi.spyOn(keychain.host, 'create');
+    const remove = vi.spyOn(keychain.host, 'remove');
+    const make = createKeychainDeviceKeys(keychain.host);
+    await expect(
+      make({
+        assertActive: () => {
+          throw new Error('The encryption session ended.');
+        }
+      })
+    ).rejects.toThrow('session ended');
+    expect(create).not.toHaveBeenCalled();
+    let ended = false;
+    create.mockImplementation(async (guard) => {
+      guard?.();
+      const made = await fakeKeychainHost().host.create();
+      ended = true;
+      return made;
+    });
+    await expect(
+      make({
+        assertActive: () => {
+          if (ended) throw new Error('The encryption session ended.');
+        }
+      })
+    ).rejects.toThrow('session ended');
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('3. a requester stores no post-quantum key record once the session ends as it writes (#2776 review 2)', async () => {
+    const f = await switched();
+    lockAccount(USER);
+    const pqKeys = memoryPqKeyStore();
+    const phone: E2eeContext = {
+      ...f.laptop,
+      store: memoryDeviceStore(),
+      contactPins: memoryContactPins(),
+      pqKeys: {
+        ...pqKeys,
+        replaceKeysIfCurrent: (expected, next, assertActive) => {
+          // Sign-out starts while the write waits for its read.
+          beginKeySessionTeardown();
+          return pqKeys.replaceKeysIfCurrent(expected, next, assertActive);
+        }
+      }
+    };
+    await expect(requestApproval(phone, null, 'Phone')).rejects.toThrow(
+      /session ended/
+    );
+    expect(await pqKeys.loadKeys(USER)).toBeNull();
+    expect((await f.laptop.api.listApprovals()).approvals).toHaveLength(0);
   });
 });

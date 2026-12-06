@@ -72,6 +72,7 @@ describe('PQ floor markers', () => {
   it('has no way to delete a marker but the user’s compare-and-clear reset', () => {
     expect(Object.keys(localStoragePqFloorMarkers(null)).sort()).toEqual([
       'forgetIfCurrent',
+      'heldOnlyByThisPage',
       'load',
       'restoreIfAbsent',
       'save'
@@ -104,9 +105,13 @@ describe('PQ floor markers', () => {
     store.save(marker('user_a'));
     expect(store.load('user_a')).toEqual(marker('user_a'));
     expect(localStoragePqFloorMarkers(storage).load('user_a')).toBeNull();
+    // Another tab's reset never saw it, so no reset runs from it (#2660).
+    expect(store.heldOnlyByThisPage('user_a')).toBe(true);
+    expect(store.heldOnlyByThisPage('user_b')).toBe(false);
     // Once a write lands, storage is the only source again.
     full = false;
     store.save(marker('user_a', 5));
+    expect(store.heldOnlyByThisPage('user_a')).toBe(false);
     storage.removeItem([...storage.items.keys()][0]!);
     expect(store.load('user_a')).toBeNull();
   });

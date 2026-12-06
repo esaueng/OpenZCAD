@@ -187,21 +187,31 @@ describe('/api/e2ee/config defaultOn', () => {
       enabled: true,
       projectsEnabled: true,
       migrationEnabled: true,
-      defaultOn: true
+      defaultOn: true,
+      invitationTombstones: true
     });
     // The flag off: exactly as before.
     expect(await config(MIGRATION_OPEN)).toEqual({
       enabled: true,
       projectsEnabled: true,
-      migrationEnabled: true
+      migrationEnabled: true,
+      invitationTombstones: true
     });
     // Each dependency missing withholds it.
     expect(
       await config({ ...DEFAULT_ON, E2EE_MIGRATION_ENABLED: 'false' })
-    ).toEqual({ enabled: true, projectsEnabled: true });
+    ).toEqual({
+      enabled: true,
+      projectsEnabled: true,
+      invitationTombstones: true
+    });
     expect(
       await config({ ...DEFAULT_ON, E2EE_PROJECTS_ENABLED: 'false' })
-    ).toEqual({ enabled: true, projectsEnabled: false });
+    ).toEqual({
+      enabled: true,
+      projectsEnabled: false,
+      invitationTombstones: true
+    });
     expect(await config({ ...DEFAULT_ON, E2EE_KEYS_ENABLED: 'false' })).toEqual(
       { enabled: false, projectsEnabled: false }
     );
@@ -219,7 +229,8 @@ describe('/api/e2ee/config defaultOn', () => {
       enabled: true,
       projectsEnabled: true,
       migrationEnabled: true,
-      defaultOn: true
+      defaultOn: true,
+      invitationTombstones: true
     });
   });
 
@@ -228,7 +239,8 @@ describe('/api/e2ee/config defaultOn', () => {
     srv.db.exec('DROP TABLE e2ee_project_migrations');
     expect(await (await srv.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: true
+      projectsEnabled: true,
+      invitationTombstones: true
     });
   });
 });

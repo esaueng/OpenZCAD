@@ -2885,7 +2885,8 @@ describe('with the reverse path closed', () => {
     expect(await (await srv.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
       projectsEnabled: true,
-      migrationEnabled: true
+      migrationEnabled: true,
+      invitationTombstones: true
     });
     // A staging row left from when it was on changes nothing: no plaintext
     // write lands under its lease and encrypted writes are not refused.
@@ -2942,7 +2943,8 @@ describe('with the reverse path closed', () => {
     expect(await (await srv.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
       projectsEnabled: true,
-      migrationEnabled: true
+      migrationEnabled: true,
+      invitationTombstones: true
     });
     // Ordinary plaintext traffic and storage usage are unchanged.
     const plain = await srv.call('POST', '/api/projects', {
@@ -2973,7 +2975,8 @@ describe('with the reverse path closed', () => {
       enabled: true,
       projectsEnabled: true,
       migrationEnabled: true,
-      reverseEnabled: true
+      reverseEnabled: true,
+      invitationTombstones: true
     });
     await worker.scheduled({}, srv.env);
   });

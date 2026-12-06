@@ -15,11 +15,18 @@ const kinds = vi.hoisted(() => ({
     previousKey?: Uint8Array | null;
     currentKey(): Uint8Array | null;
     keyEpoch?(): string | null;
+    api?: { tombstones(): Promise<unknown> };
   }[],
   consents: vi.fn(async (..._args: unknown[]) => true),
   agentConsents: vi.fn(async (..._args: unknown[]) => true),
-  config: { enabled: true, projectsEnabled: true },
-  configFails: false
+  config: ((): {
+    enabled: boolean;
+    projectsEnabled: boolean;
+    invitationTombstones?: boolean;
+  } => ({ enabled: true, projectsEnabled: true }))(),
+  configFails: false,
+  /** When set, the config read waits on it. */
+  configGate: null as Promise<void> | null
 }));
 vi.mock('../api', () => ({ carryOverAccountSettings: kinds.settings }));
 vi.mock('./sealedShareLinkNames', () => ({
@@ -37,6 +44,7 @@ vi.mock('./invitationStore', () => ({
 vi.mock('./e2eeApi', () => ({
   createE2eeApi: () => ({
     config: async () => {
+      if (kinds.configGate) await kinds.configGate;
       if (kinds.configFails) throw new Error('offline');
       return { ...kinds.config };
     }
@@ -85,6 +93,7 @@ beforeEach(async () => {
   kinds.tombstoneDeps = [];
   kinds.config = { enabled: true, projectsEnabled: true };
   kinds.configFails = false;
+  kinds.configGate = null;
   for (const kind of allKinds()) kind.mockClear();
 });
 
@@ -204,6 +213,78 @@ describe('carrying account records over to a new account key', () => {
       Object.assign(new Error('unavailable'), { status: 503 })
     );
     expect(await rotation.carryOverAccountRecords(USER)).toBe(false);
+  });
+
+  it('takes a 404 as "no route" only when the deployment says it has none (#2661 re-check)', async () => {
+    const { rotation } = await modules();
+    const notFound = () =>
+      kinds.tombstones.mockRejectedValueOnce(
+        Object.assign(new Error('not found'), { status: 404 })
+      );
+    // This Worker serves the route (it answers a missing record with
+    // `200 record: null`): a 404 from it is a failure, tried again.
+    kinds.config = {
+      enabled: true,
+      projectsEnabled: true,
+      invitationTombstones: true
+    };
+    notFound();
+    expect(await rotation.carryOverAccountRecords(USER)).toBe(false);
+    // Encrypted projects closed for now changes nothing about the route.
+    kinds.config = {
+      enabled: true,
+      projectsEnabled: false,
+      invitationTombstones: true
+    };
+    notFound();
+    expect(await rotation.carryOverAccountRecords(USER)).toBe(false);
+    // A Worker from before the config field, whose route answered the
+    // read: a 404 on the write is a failure, not a missing route.
+    kinds.config = { enabled: true, projectsEnabled: true };
+    const { desktopFetch } = await import('../desktopBridge');
+    vi.mocked(desktopFetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          revision: 1,
+          sequence: 1,
+          record: null,
+          updatedAt: null
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    kinds.tombstones.mockImplementationOnce(async () => {
+      await kinds.tombstoneDeps.at(-1)!.api!.tombstones();
+      throw Object.assign(new Error('not found'), { status: 404 });
+    });
+    expect(await rotation.carryOverAccountRecords(USER)).toBe(false);
+    // The same Worker without the route: no record to carry.
+    notFound();
+    expect(await rotation.carryOverAccountRecords(USER)).toBe(true);
+  });
+
+  it('reads cancelled invitations before a rotation while the config hangs (#2661 re-check)', async () => {
+    // `/api/e2ee/config` hangs past the rotation's wait. Link names and
+    // consents wait on it; the cancelled-invitations read, which needs no
+    // flag, must not wait behind them, or the rotation commits first.
+    vi.useFakeTimers();
+    try {
+      kinds.configGate = new Promise<void>(() => undefined);
+      const { rotation, keys } = await modules();
+      const uninstall = rotation.installAccountRecordRotation();
+      keys.rememberUnlockedAccount(USER, account(1, 'k1'));
+      const before = keys.beforeAccountKeyRotation(USER);
+      await vi.advanceTimersByTimeAsync(keys.BEFORE_ROTATION_MS);
+      await before;
+      expect(kinds.tombstones).toHaveBeenCalledTimes(1);
+      expect(kinds.tombstoneDeps[0]!.keyEpoch!()).toBe('k1');
+      expect(kinds.settings).toHaveBeenCalledTimes(1);
+      expect(kinds.names).not.toHaveBeenCalled();
+      expect(kinds.consents).not.toHaveBeenCalled();
+      uninstall();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('reads cancelled invitations before a rotation whatever this device holds of them, and only under the key it replaces (#2618 re-check)', async () => {

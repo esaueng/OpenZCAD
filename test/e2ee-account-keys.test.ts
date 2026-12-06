@@ -5318,7 +5318,8 @@ describe('the Worker entry point', () => {
     const open = devEnv({ E2EE_KEYS_ENABLED: 'true' });
     expect(await (await workerFetch(open, '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: false
+      projectsEnabled: false,
+      invitationTombstones: true
     });
     expect(await (await workerFetch(open, '/api/e2ee/account')).json()).toEqual(
       { current: null, previous: [] }
@@ -5852,22 +5853,34 @@ describe('profile deletion', () => {
 describe.each(['development', 'browser', 'desktop'] as const)(
   '%s mutation authority',
   (backend) => {
-    describe.each(['revoked', 'erasing'] as const)('%s authority', (phase) => {
-      it.each([
-        'setup',
-        'replace',
-        'append',
-        'rotate',
+    const phases =
+      backend === 'development'
+        ? (['revoked', 'erasing'] as const)
+        : (['revoked', 'erasing', 'expired'] as const);
+    describe.each(phases)('%s authority', (phase) => {
+      const approvalOperations = [
         'create',
         'prune',
         'respond',
         'reveal',
         'complete',
         'cancel'
-      ] as const)(
-        'does not commit %s after its admitted authority is revoked',
+      ] as const;
+      it.each(
+        phase === 'expired'
+          ? approvalOperations
+          : ([
+              'setup',
+              'replace',
+              'append',
+              'rotate',
+              ...approvalOperations
+            ] as const)
+      )(
+        'does not commit %s after the admitting authority ends',
         async (operation) => {
           const srv = server();
+          const expiresAt = Math.floor(Date.now() / 1000) + 3600;
           if (backend !== 'development') {
             const token = 'a'.repeat(43);
             const tokenHash = Buffer.from(
@@ -5880,7 +5893,7 @@ describe.each(['development', 'browser', 'desktop'] as const)(
             if (backend === 'browser') {
               srv.db
                 .prepare('INSERT INTO auth_sessions VALUES (?, ?, ?, ?)')
-                .run(tokenHash, USER, 0, 9_999_999_999);
+                .run(tokenHash, USER, 0, expiresAt);
             } else {
               srv.db
                 .prepare(
@@ -5895,7 +5908,7 @@ describe.each(['development', 'browser', 'desktop'] as const)(
                   USER,
                   'openzcad-macos',
                   0,
-                  9_999_999_999
+                  expiresAt
                 );
             }
           }
@@ -6001,6 +6014,10 @@ describe.each(['development', 'browser', 'desktop'] as const)(
             if (!sql.includes(target)) return;
             raced = true;
             srv.beforeWrite = undefined;
+            if (phase === 'expired') {
+              srv.db.function('unixepoch', () => expiresAt + 1);
+              return;
+            }
             if (phase === 'erasing') {
               srv.db
                 .prepare(
@@ -6015,7 +6032,7 @@ describe.each(['development', 'browser', 'desktop'] as const)(
             // New authority must not authorize this already-admitted operation.
             srv.db
               .prepare('INSERT INTO auth_sessions VALUES (?, ?, ?, ?)')
-              .run('fresh-login', USER, 0, 9_999_999_999);
+              .run('fresh-login', USER, 0, expiresAt);
           };
           if (operation === 'cancel')
             await action(); // Cancellation remains idempotent.
@@ -7015,6 +7032,11 @@ describe('passkey PRF unlock', () => {
   );
 });
 
+/**
+ * A tab whose pin write is held after it verified the list, before it
+ * takes the trust lock every pin write holds (#2660): another tab's write
+ * then lands first, and the held one meets the newer pin.
+ */
 function deferredPinWrite(store: DeviceKeyStore) {
   let start!: () => void;
   let resume!: () => void;
@@ -7029,10 +7051,10 @@ function deferredPinWrite(store: DeviceKeyStore) {
     resume,
     store: {
       ...store,
-      savePin: async (...args: Parameters<DeviceKeyStore['savePin']>) => {
+      withTrustLock: async <T>(userId: string, run: () => Promise<T>) => {
         start();
         await released;
-        return store.savePin(...args);
+        return store.withTrustLock(userId, run);
       }
     }
   };

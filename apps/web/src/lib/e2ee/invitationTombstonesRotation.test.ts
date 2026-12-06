@@ -97,10 +97,19 @@ function deps(
     local?: Record<string, number>;
     /** The page's current account key; CURRENT unless given. */
     current?: () => Uint8Array;
-    /** Which key is current, read at once (`keyEpoch`). */
+    /**
+     * Which key is current, read at once (`keyEpoch`); unless given, the
+     * current key's bytes, read synchronously.
+     */
     epoch?: () => string;
     /** Runs inside the awaited key lookup, before it answers. */
     duringLookup?: () => void;
+    /** The history also holds NEWER (this page caught up with it). */
+    knowsNewer?: () => boolean;
+    /** Told of every pin and digest write. */
+    onAccept?: () => void;
+    /** Runs as this device's own copy is read. */
+    duringLocal?: () => void;
   } = {}
 ) {
   let pinned = options.pin ?? 0;
@@ -112,8 +121,14 @@ function deps(
       return CURRENT.slice();
     if (hex === toHex(await accountKeyCommitment(REPLACED)))
       return REPLACED.slice();
+    if (
+      options.knowsNewer?.() &&
+      hex === toHex(await accountKeyCommitment(NEWER))
+    )
+      return NEWER.slice();
     return null;
   });
+  const currentKey = () => (options.current ? options.current() : CURRENT);
   const local = memoryInvitationStore();
   const seeded = Promise.all(
     Object.entries(options.local ?? {}).map(([invitationId, cancelledAt]) =>
@@ -123,23 +138,32 @@ function deps(
   const tombstones = sealedInvitationTombstones({
     userId: USER,
     api,
-    local,
+    local: {
+      rememberCancelled: (userId, entry) =>
+        local.rememberCancelled(userId, entry),
+      cancelledHere: (userId) => {
+        options.duringLocal?.();
+        return local.cancelledHere(userId);
+      }
+    },
     pins: {
       read: () => pinned,
       write: (sequence: number) => {
+        options.onAccept?.();
         pinned = Math.max(pinned, sequence);
       }
     },
     accepted: {
       read: () => accepted,
       write: (digest: string) => {
+        options.onAccept?.();
         accepted = digest;
       }
     },
-    currentKey: () => (options.current ? options.current() : CURRENT).slice(),
+    currentKey: () => currentKey().slice(),
+    keyEpoch: options.epoch ?? (() => toHex(currentKey())),
     keyFor,
     now: () => 1_000,
-    ...(options.epoch ? { keyEpoch: options.epoch } : {}),
     ...(options.previousKey ? { previousKey: options.previousKey } : {})
   });
   return {
@@ -379,6 +403,119 @@ describe('cancelled invitations across an account-key rotation', () => {
       expect([...(await device.tombstones.cancelled())]).toEqual([]);
       expect(api.saves).toBe(0);
     }
+  });
+
+  it('accepts nothing once the key it classified against is replaced, however late in the read (#2661 re-check)', async () => {
+    // The production reader once checked by copying the current key and
+    // hashing it again: K₂ could arrive during that last await, and the
+    // record was accepted under K₁ with K₂ already current. Here K₂
+    // arrives right after the read's second look at which key is current
+    // (the old check's own copy), so it lands during an await.
+    const record = await sealedBook(REPLACED, 3, { inv_a: 500 });
+    for (const rotates of [false, true]) {
+      const api = memoryApi({
+        revision: 2,
+        sequence: 3,
+        record,
+        updatedAt: null
+      });
+      let current = REPLACED;
+      let looks = 0;
+      const atAccept: Uint8Array[] = [];
+      const look = () => {
+        const key = current;
+        if (rotates && ++looks === 2)
+          queueMicrotask(() => {
+            current = CURRENT;
+          });
+        return key;
+      };
+      const device = deps(api, {
+        current: look,
+        epoch: () => toHex(look()),
+        onAccept: () => atAccept.push(current)
+      });
+      if (!rotates) {
+        // No rotation: the record is accepted, pin and digest under K₁.
+        await device.tombstones.carryOver();
+        expect(device.pin()).toBe(3);
+        expect(device.accepted()).toBe(await recordDigest(record));
+        expect(atAccept).toEqual([REPLACED, REPLACED]);
+        continue;
+      }
+      await expect(device.tombstones.carryOver()).rejects.toBeInstanceOf(
+        InvitationTombstonesUnavailable
+      );
+      // Nothing written once K₂ was current, and nothing kept here.
+      for (const key of atAccept) expect(key).toBe(REPLACED);
+      expect(device.pin()).toBe(0);
+      expect(device.accepted()).toBeNull();
+    }
+  });
+
+  it('answers nothing when the key changes while it reads its own copy, record or none (#2661 re-check)', async () => {
+    // The record (or no record) was read under K₁; the cache moves to K₂
+    // while this device's own copy is read, and another device may have
+    // sealed a cancellation under K₂ meanwhile. A renewal must not go on
+    // with the K₁ answer.
+    for (const stored of [
+      null,
+      await sealedBook(REPLACED, 3, { inv_a: 500 })
+    ]) {
+      const api = memoryApi({
+        revision: stored ? 2 : 0,
+        sequence: stored ? 3 : 0,
+        record: stored,
+        updatedAt: null
+      });
+      let current = REPLACED;
+      const device = deps(api, {
+        current: () => current,
+        duringLocal: () => {
+          current = CURRENT;
+        }
+      });
+      await expect(device.tombstones.cancelled()).rejects.toBeInstanceOf(
+        InvitationTombstonesUnavailable
+      );
+      // Unchanged keys: the same read answers.
+      const steady = deps(api);
+      expect([...(await steady.tombstones.cancelled())]).toEqual([]);
+    }
+  });
+
+  it('answers nothing for a record it took as replaced once the key changed during the lookup (#2661 re-check)', async () => {
+    // Another device rotated to K₂ and sealed a cancellation under it; this
+    // device's copy lacks it, and its own revocation request failed, so
+    // the Worker still lists the invitation as pending. A renewal here
+    // classifies the record against K₁, still current in this page; the
+    // cache moves to K₂ while the history lookup awaits, which then finds
+    // K₂. The record is not superseded: it is the new key's own.
+    const record = await sealedBook(NEWER, 4, { inv_cancelled: 500 });
+    const api = memoryApi({
+      revision: 2,
+      sequence: 4,
+      record,
+      updatedAt: null
+    });
+    let current = REPLACED;
+    const device = deps(api, {
+      current: () => current,
+      knowsNewer: () => current === NEWER,
+      duringLookup: () => {
+        current = NEWER;
+      }
+    });
+    // Not an empty answer that renews it: the read fails closed.
+    await expect(device.tombstones.cancelled()).rejects.toBeInstanceOf(
+      InvitationTombstonesUnavailable
+    );
+    expect(device.pin()).toBe(0);
+    expect(api.saves).toBe(0);
+    // Read again under K₂: the cancellation is there.
+    expect([...(await device.tombstones.cancelled())]).toEqual([
+      'inv_cancelled'
+    ]);
   });
 
   it('fails closed on a record under a key this device cannot reach', async () => {

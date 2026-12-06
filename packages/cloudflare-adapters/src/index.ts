@@ -1980,17 +1980,6 @@ export function projectNotMigratingSql(projectIdSql: string): string {
           AND migrating.state IN ('cutover', 'purging'))))`;
 }
 
-// Match the edit access resolver at the write boundary so a membership or
-// sharing change after the pre-read cannot advance the upload.
-const UPLOAD_PROJECT_EDIT_SQL = `(projects.user_id = ? OR (
-  projects.status != 'deleted'
-  AND ${projectSharingPreferenceEnabledSql('projects')}
-  AND EXISTS (
-    SELECT 1 FROM project_members
-    WHERE project_id = projects.id AND user_id = ? AND role = 'editor'
-  )
-))`;
-
 // The initiating editor's grant is independent of the caller's current
 // access. A re-added editor, or the owner, cannot finish a revoked session.
 const UPLOAD_GRANT_LIVE_SQL = `NOT EXISTS (
@@ -2001,18 +1990,25 @@ function uploadGrantFence(session: DurableUploadSession): string {
   return session.collaboratorInitiated ? ` AND ${UPLOAD_GRANT_LIVE_SQL}` : '';
 }
 
-const UPLOAD_SESSION_EDIT_SQL = `
-  AND EXISTS (
-    SELECT 1 FROM projects
-    WHERE id = upload_sessions.project_id AND user_id = upload_sessions.owner_user_id
-      AND ${UPLOAD_PROJECT_EDIT_SQL}
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id
-  )`;
-
-const LIVE_UPLOAD_SESSION_EDIT_SQL = `
-  AND upload_sessions.expires_at >= ?${UPLOAD_SESSION_EDIT_SQL}`;
+function uploadSessionEditSql(
+  env: CloudflareEnv,
+  userId: UserId,
+  liveAt?: string
+): ProjectLiveAccessPredicate {
+  const editor = projectLiveAccessSql(env, 'projects', userId, 'edit');
+  return {
+    sql: `${liveAt ? ' AND upload_sessions.expires_at >= ?' : ''}
+      AND EXISTS (
+        SELECT 1 FROM projects
+        WHERE id = upload_sessions.project_id AND user_id = upload_sessions.owner_user_id
+          AND ${editor.sql}
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id
+      )`,
+    bindings: [...(liveAt ? [liveAt] : []), ...editor.bindings]
+  };
+}
 
 /**
  * The upload-session metadata key that names the decrypt lease a decrypt
@@ -2485,9 +2481,10 @@ export class D1R2PersistenceService implements PersistenceService {
     const windowStart =
       Math.floor(input.createdAt / PROJECT_INVITATION_RATE_WINDOW_SECONDS) *
       PROJECT_INVITATION_RATE_WINDOW_SECONDS;
+    const { sessionGuard } = input;
     const rate = await this.env.DB.prepare(
       `INSERT INTO auth_rate_limits (bucket, window_start, request_count)
-       VALUES (?, ?, 1)
+       ${sessionGuard ? `SELECT ?, ?, 1 WHERE ${sessionGuard.sql}` : 'VALUES (?, ?, 1)'}
        ON CONFLICT(bucket) DO UPDATE SET
          request_count = CASE
            WHEN auth_rate_limits.window_start = excluded.window_start
@@ -2497,7 +2494,11 @@ export class D1R2PersistenceService implements PersistenceService {
          window_start = excluded.window_start
        RETURNING request_count`
     )
-      .bind(`project-invite-account:${ownerUserId}`, windowStart)
+      .bind(
+        `project-invite-account:${ownerUserId}`,
+        windowStart,
+        ...(sessionGuard?.bindings ?? [])
+      )
       .first<{ request_count: number }>();
     if (!rate || rate.request_count > PROJECT_INVITATION_RATE_LIMIT) {
       throw new ProjectSharingError(
@@ -2523,7 +2524,7 @@ export class D1R2PersistenceService implements PersistenceService {
        AND EXISTS (
          SELECT 1 FROM projects
          WHERE id = ? AND user_id = ? AND status != 'deleted'
-       )`
+       )${sessionGuard ? ` AND ${sessionGuard.sql}` : ''}`
     )
       .bind(
         input.invitationId,
@@ -2541,7 +2542,8 @@ export class D1R2PersistenceService implements PersistenceService {
         input.createdAt,
         PROJECT_ACTIVE_INVITATION_CAP,
         projectId,
-        ownerUserId
+        ownerUserId,
+        ...(sessionGuard?.bindings ?? [])
       )
       .run();
     if (inserted.meta?.changes !== 1) {
@@ -2570,15 +2572,10 @@ export class D1R2PersistenceService implements PersistenceService {
     await this.env.DB.prepare(
       `INSERT INTO project_access_events
          (project_id, actor_user_id, invitation_id, event_type, next_role, created_at)
-       VALUES (?, ?, ?, 'invitation-created', ?, ?)`
+       SELECT project_id, invited_by_user_id, id, 'invitation-created', role, created_at
+       FROM project_invitations WHERE id = ? AND project_id = ?`
     )
-      .bind(
-        projectId,
-        ownerUserId,
-        input.invitationId,
-        input.role,
-        input.createdAt
-      )
+      .bind(input.invitationId, projectId)
       .run();
     return {
       invitationId: input.invitationId,
@@ -2927,6 +2924,7 @@ export class D1R2PersistenceService implements PersistenceService {
       ['created_at', input.createdAt]
     ];
     if (label !== null) columns.push(['label', label]);
+    if (comments) columns.push(['allow_comments', 1]);
     if (frozen)
       columns.push(
         ['history', 0],
@@ -2937,15 +2935,20 @@ export class D1R2PersistenceService implements PersistenceService {
     // The check above ran before the model was compressed; a cutover that
     // encrypted the project since then revoked the links it found, and a
     // link stored after it would hold plaintext geometry no purge removes.
+    const { sessionGuard } = input;
     let stored;
     try {
       stored = await this.env.DB.prepare(
         `INSERT INTO project_share_links
            (${columns.map(([name]) => name).join(', ')})
          SELECT ${columns.map(() => '?').join(', ')}
-         WHERE ${await this.shareableProjectFence()}`
+         WHERE ${await this.shareableProjectFence()}${sessionGuard ? ` AND ${sessionGuard.sql}` : ''}`
       )
-        .bind(...columns.map(([, value]) => value), projectId)
+        .bind(
+          ...columns.map(([, value]) => value),
+          projectId,
+          ...(sessionGuard?.bindings ?? [])
+        )
         .run();
     } catch (error) {
       if (
@@ -2966,28 +2969,21 @@ export class D1R2PersistenceService implements PersistenceService {
       );
       throw new EncryptedProjectSharingError(projectId);
     }
-    if (comments)
-      await this.env.DB.prepare(
-        'UPDATE project_share_links SET allow_comments = 1 WHERE id = ?'
-      )
-        .bind(input.shareLinkId)
-        .run();
     await this.env.DB.prepare(
       `INSERT INTO project_access_events
          (project_id, actor_user_id, share_link_id, event_type, created_at,
           metadata_json)
-       VALUES (?, ?, ?, 'share-link-created', ?, ?)`
+       SELECT project_id, created_by_user_id, id, 'share-link-created', created_at, ?
+       FROM project_share_links WHERE id = ? AND project_id = ?`
     )
       .bind(
-        projectId,
-        ownerUserId,
-        input.shareLinkId,
-        input.createdAt,
         JSON.stringify({
           mode,
           ...(comments ? { comments } : {}),
           ...(frozen ? { history: false } : {})
-        })
+        }),
+        input.shareLinkId,
+        projectId
       )
       .run();
     return {
@@ -6208,7 +6204,6 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE EXISTS (
            SELECT 1 FROM projects
            WHERE id = ? AND user_id = ?
-             AND ${UPLOAD_PROJECT_EDIT_SQL}
              AND ${liveEditor.sql}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${notMigrating}
          )${staging ? ` AND ${staging.sql}` : ''}`
@@ -6227,8 +6222,6 @@ export class D1R2PersistenceService implements PersistenceService {
           ...initiator,
           request.projectId,
           access.ownerUserId,
-          userId,
-          userId,
           ...liveEditor.bindings,
           ...(staging?.binds ?? [])
         )
@@ -6369,6 +6362,7 @@ export class D1R2PersistenceService implements PersistenceService {
         'upload_sessions.project_id',
         upload
       );
+      const editor = uploadSessionEditSql(this.env, userId, nowIso());
       try {
         const result = await this.env.DB.prepare(
           `UPDATE upload_sessions
@@ -6377,9 +6371,9 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE id = ? AND reservation_state = 'open'
            AND multipart_upload_id IS NULL AND reserved_bytes = 0
            AND single_part = 0
-           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}${this.stagingLeaseFence(upload)}`
+           ${editor.sql}${uploadGrantFence(upload)}${notMigrating}${this.stagingLeaseFence(upload)}`
         )
-          .bind(multipart.uploadId, uploadSessionId, nowIso(), userId, userId)
+          .bind(multipart.uploadId, uploadSessionId, ...editor.bindings)
           .run();
         claimed = result.meta?.changes;
       } catch (error) {
@@ -7031,6 +7025,7 @@ export class D1R2PersistenceService implements PersistenceService {
       'upload_sessions.project_id',
       session
     );
+    const editor = uploadSessionEditSql(this.env, userId, nowIso());
     try {
       const result = await this.env.DB.prepare(
         `UPDATE upload_sessions
@@ -7038,9 +7033,9 @@ export class D1R2PersistenceService implements PersistenceService {
              completion_started_at = NULL
          WHERE id = ? AND reservation_state = 'open'
            AND multipart_upload_id IS NULL AND reserved_bytes = 0
-           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
+           ${editor.sql}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
       )
-        .bind(upload.uploadId, uploadSessionId, nowIso(), userId, userId)
+        .bind(upload.uploadId, uploadSessionId, ...editor.bindings)
         .run();
       changes = result.meta?.changes;
     } catch (error) {
@@ -7150,6 +7145,7 @@ export class D1R2PersistenceService implements PersistenceService {
       session
     );
     let reserved: string | undefined;
+    const reservationEditor = uploadSessionEditSql(this.env, userId, nowIso());
     try {
       const result = await this.env.DB.prepare(
         `INSERT INTO artifact_upload_parts
@@ -7157,7 +7153,7 @@ export class D1R2PersistenceService implements PersistenceService {
          SELECT ?, ?, ?, NULL, ?
          WHERE EXISTS (SELECT 1 FROM upload_sessions
                        WHERE id = ? AND reservation_state = 'uploading'
-                         AND multipart_upload_id = ?${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${leaseFence})
+                         AND multipart_upload_id = ?${reservationEditor.sql}${uploadGrantFence(session)}${notMigrating}${leaseFence})
          ON CONFLICT(upload_session_id, part_number) DO UPDATE SET
            bytes = excluded.bytes,
            etag = NULL,
@@ -7171,9 +7167,7 @@ export class D1R2PersistenceService implements PersistenceService {
           reservationToken,
           uploadSessionId,
           uploadId,
-          nowIso(),
-          userId,
-          userId
+          ...reservationEditor.bindings
         )
         .first<{ reservation_token: string }>();
       // Reservation triggers also update the session and account totals.
@@ -7195,6 +7189,7 @@ export class D1R2PersistenceService implements PersistenceService {
     );
     const part = await upload.uploadPart(partNumber, body);
     let recorded: number | undefined;
+    const recordingEditor = uploadSessionEditSql(this.env, userId, nowIso());
     try {
       const result = await this.env.DB.prepare(
         `UPDATE artifact_upload_parts
@@ -7204,7 +7199,7 @@ export class D1R2PersistenceService implements PersistenceService {
            AND EXISTS (
              SELECT 1 FROM upload_sessions
              WHERE id = ? AND reservation_state = 'uploading'
-               AND multipart_upload_id = ?${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.uploadLeaseFence(session)}
+               AND multipart_upload_id = ?${recordingEditor.sql}${uploadGrantFence(session)}${notMigrating}${this.uploadLeaseFence(session)}
            )`
       )
         .bind(
@@ -7215,9 +7210,7 @@ export class D1R2PersistenceService implements PersistenceService {
           reservationToken,
           uploadSessionId,
           uploadId,
-          nowIso(),
-          userId,
-          userId
+          ...recordingEditor.bindings
         )
         .run();
       recorded = result.meta?.changes;
@@ -7283,21 +7276,15 @@ export class D1R2PersistenceService implements PersistenceService {
         'upload_sessions.project_id',
         session
       );
+      const editor = uploadSessionEditSql(this.env, userId, nowIso());
       const frozen = await this.env.DB.prepare(
         `UPDATE upload_sessions
          SET reservation_state = 'completing', completion_started_at = ?
          WHERE id = ? AND reservation_state = 'uploading'
            AND multipart_upload_id = ?
-           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
+           ${editor.sql}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
       )
-        .bind(
-          Date.now(),
-          uploadSessionId,
-          request.uploadId,
-          nowIso(),
-          userId,
-          userId
-        )
+        .bind(Date.now(), uploadSessionId, request.uploadId, ...editor.bindings)
         .run();
       frozeCompletion = frozen.meta?.changes === 1;
       session = await this.requireUploadSession(userId, uploadSessionId);
@@ -7313,18 +7300,18 @@ export class D1R2PersistenceService implements PersistenceService {
     if (session.reservationState === 'completing' && !frozeCompletion) {
       const stored = await this.env.ARTIFACTS!.head(session.objectKey);
       if (stored?.size === session.reservedBytes) {
+        const editor = uploadSessionEditSql(this.env, userId);
         const reconciled = await this.env.DB.prepare(
           `UPDATE upload_sessions
            SET reservation_state = 'completed', completion_started_at = NULL
            WHERE id = ? AND reservation_state = 'completing'
-             AND multipart_upload_id = ? AND reserved_bytes = ?${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${this.uploadLeaseFence(session)}`
+             AND multipart_upload_id = ? AND reserved_bytes = ?${editor.sql}${uploadGrantFence(session)}${this.uploadLeaseFence(session)}`
         )
           .bind(
             uploadSessionId,
             request.uploadId,
             session.reservedBytes,
-            userId,
-            userId
+            ...editor.bindings
           )
           .run();
         if (reconciled.meta?.changes !== 1) {
@@ -7418,18 +7405,18 @@ export class D1R2PersistenceService implements PersistenceService {
     // and reservation even if the session expired during R2 completion.
     // Project access and the staging lease still fence this transition.
     // Publishing the artifact or retrying the upload requires a live session.
+    const editor = uploadSessionEditSql(this.env, userId);
     const completed = await this.env.DB.prepare(
       `UPDATE upload_sessions
        SET reservation_state = 'completed', completion_started_at = NULL
        WHERE id = ? AND reservation_state = 'completing'
-         AND multipart_upload_id = ? AND reserved_bytes = ?${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${this.uploadLeaseFence(session)}`
+         AND multipart_upload_id = ? AND reserved_bytes = ?${editor.sql}${uploadGrantFence(session)}${this.uploadLeaseFence(session)}`
     )
       .bind(
         uploadSessionId,
         request.uploadId,
         session.reservedBytes,
-        userId,
-        userId
+        ...editor.bindings
       )
       .run();
     if (completed.meta?.changes !== 1) {
@@ -8188,33 +8175,22 @@ export class D1R2PersistenceService implements PersistenceService {
       'upload_sessions.project_id',
       upload
     );
+    const editor = uploadSessionEditSql(this.env, userId, artifact.createdAt);
     const validSessionSql = `EXISTS (
       SELECT 1 FROM upload_sessions
       WHERE id = ? AND artifact_id = ? AND project_id = ?
         AND owner_user_id = ?
         AND reservation_state = 'completed' AND reserved_bytes = ?
         AND multipart_upload_id IS NOT NULL
-        AND completion_started_at IS NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}
+        AND completion_started_at IS NULL${editor.sql}${uploadGrantFence(upload)}${notMigrating}
     )`;
-    // The upload ran across many requests; the rows land only while the
-    // uploader still edits the project.
-    const liveEditor = projectLiveAccessSql(
-      this.env,
-      'projects',
-      userId,
-      'edit'
-    );
     const statements =
       artifact.kind === 'thumbnail'
         ? [
             this.env.DB.prepare(
               `DELETE FROM artifacts
              WHERE project_id = ? AND kind = 'thumbnail'
-               AND ${validSessionSql}
-               AND EXISTS (
-                 SELECT 1 FROM projects
-                 WHERE id = ? AND ${liveEditor.sql}
-               )`
+               AND ${validSessionSql}`
             ).bind(
               artifact.projectId,
               request.uploadSessionId,
@@ -8222,11 +8198,7 @@ export class D1R2PersistenceService implements PersistenceService {
               request.projectId,
               upload.ownerUserId,
               artifact.bytes,
-              artifact.createdAt,
-              userId,
-              userId,
-              request.projectId,
-              ...liveEditor.bindings
+              ...editor.bindings
             )
           ]
         : [];
@@ -8244,12 +8216,7 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE id = ? AND artifact_id = ? AND project_id = ?
            AND owner_user_id = ?
            AND reservation_state = 'completed' AND reserved_bytes = ?
-           AND multipart_upload_id IS NOT NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}
-           AND EXISTS (
-             SELECT 1 FROM projects
-             WHERE id = upload_sessions.project_id
-               AND ${liveEditor.sql}
-           )${discardGuard}`
+           AND multipart_upload_id IS NOT NULL${editor.sql}${uploadGrantFence(upload)}${notMigrating}${discardGuard}`
       ).bind(
         artifact.artifactId,
         artifact.kind,
@@ -8262,10 +8229,7 @@ export class D1R2PersistenceService implements PersistenceService {
         request.projectId,
         upload.ownerUserId,
         artifact.bytes,
-        artifact.createdAt,
-        userId,
-        userId,
-        ...liveEditor.bindings,
+        ...editor.bindings,
         ...(discardGuard ? [artifact.artifactId] : [])
       ),
       this.env.DB.prepare(

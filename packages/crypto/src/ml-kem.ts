@@ -175,6 +175,8 @@ export interface MlKem768KeyPair {
 export async function generateMlKem768KeyPair(
   options?: GuardOptions
 ): Promise<MlKem768KeyPair> {
+  // No seed is drawn once the operation ended.
+  primitivesFor(options).check();
   const seed = systemRandom(ML_KEM_768_SEED_BYTES);
   try {
     return { seed, publicKey: await mlKem768PublicKey(seed, options) };

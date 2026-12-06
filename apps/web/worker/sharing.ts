@@ -9,7 +9,8 @@ import type {
 import { normalizeShareLinkLabel } from '@openzcad/shared';
 import {
   FROZEN_SHARE_LINK_TOKEN_HASH_PREFIX,
-  type PersistenceService
+  type PersistenceService,
+  type ProjectWriteOptions
 } from '@openzcad/persistence';
 import { normalizeEmail } from './auth';
 
@@ -282,7 +283,8 @@ export async function createInvitation(
   ownerUserId: UserId,
   projectId: string,
   value: unknown,
-  now = Math.floor(Date.now() / 1000)
+  now = Math.floor(Date.now() / 1000),
+  sessionGuard?: ProjectWriteOptions['sessionGuard']
 ): Promise<CreateProjectInvitationResponse> {
   const request = parseCreateInvitation(value);
   const token = createProjectInvitationToken();
@@ -295,7 +297,8 @@ export async function createInvitation(
       role: request.role,
       tokenHash: await hashProjectInvitationToken(token),
       createdAt: now,
-      expiresAt: now + PROJECT_INVITATION_TTL_SECONDS
+      expiresAt: now + PROJECT_INVITATION_TTL_SECONDS,
+      ...(sessionGuard ? { sessionGuard } : {})
     }
   );
   return { invitation, token };
@@ -422,7 +425,8 @@ export async function createShareLink(
   ownerUserId: UserId,
   projectId: string,
   value: unknown,
-  now = Math.floor(Date.now() / 1000)
+  now = Math.floor(Date.now() / 1000),
+  sessionGuard?: ProjectWriteOptions['sessionGuard']
 ): Promise<CreateProjectShareLinkResponse> {
   const request = parseCreateShareLink(value);
   const token = createProjectInvitationToken();
@@ -440,6 +444,7 @@ export async function createShareLink(
           : await hashProjectInvitationToken(token),
       createdAt: now,
       label: request.label,
+      ...(sessionGuard ? { sessionGuard } : {}),
       ...(request.comments ? { comments: true } : {}),
       // Persistence stores it only if it is a frozen model of this project
       // (`frozenShareSnapshot`); anything else refuses the whole link.

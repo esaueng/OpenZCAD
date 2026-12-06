@@ -81,6 +81,7 @@ import {
 } from './e2eeAssistantConsents';
 import {
   RouteError,
+  executionAuthorization,
   handleE2eeProjectRequest,
   isE2eeProjectPath
 } from './e2eeProjects';
@@ -2887,6 +2888,7 @@ async function handleCreateApproval(
   if (!pqKeys && (await accountPastFloor(db, userId))) {
     refuseClassicalApprovalRequest();
   }
+  const authorization = executionAuthorization(db.authorization);
   const nowMs = Date.now();
   const now = new Date(nowMs).toISOString();
   await db
@@ -2905,12 +2907,12 @@ async function handleCreateApproval(
              AND (newer.created_at > e2ee_device_approvals.created_at
                OR (newer.created_at = e2ee_device_approvals.created_at
                  AND newer.id > e2ee_device_approvals.id))
-         )) AND ${db.authorization.sql}`
+         )) AND ${authorization.sql}`
     )
     .bind(
       userId,
       new Date(nowMs - APPROVAL_RETENTION_MS).toISOString(),
-      ...db.authorization.binds
+      ...authorization.binds
     )
     .run();
   const counts = await db
@@ -2951,7 +2953,7 @@ async function handleCreateApproval(
          (id, user_id, device_id, label, signing_key, unlock_key, commitment,
           state, created_at, expires_at${pqKeys ? ', ml_kem_key, ml_dsa_key' : ''})
        SELECT ?, ?, ?, ?, ?, ?, ?, 'requested', ?, ?${pqKeys ? ', ?, ?' : ''}
-       WHERE ${db.authorization.sql} AND ${floorFence.sql}
+       WHERE ${authorization.sql} AND ${floorFence.sql}
          AND (SELECT COUNT(*) FROM e2ee_device_approvals
               WHERE user_id = ? AND state <> 'completed' AND expires_at > ?) < ?
          AND (SELECT COUNT(*) FROM e2ee_device_approvals
@@ -2968,7 +2970,7 @@ async function handleCreateApproval(
       now,
       new Date(nowMs + APPROVAL_TTL_MS).toISOString(),
       ...(pqKeys ? [pqKeys.mlKemKey, pqKeys.mlDsaKey] : []),
-      ...db.authorization.binds,
+      ...authorization.binds,
       ...floorFence.binds,
       userId,
       now,
@@ -2998,12 +3000,13 @@ async function moveApproval(
   update: { set: string; binds: unknown[]; from: E2eeApprovalState[] },
   extraWhere = ''
 ): Promise<E2eeApprovalRecord> {
+  const authorization = executionAuthorization(db.authorization);
   const now = new Date().toISOString();
   const result = await db
     .prepare(
       `UPDATE e2ee_device_approvals SET ${update.set}
        WHERE id = ? AND user_id = ? AND expires_at > ?
-         AND state IN (${update.from.map(() => '?').join(', ')}) ${extraWhere} AND ${db.authorization.sql}`
+         AND state IN (${update.from.map(() => '?').join(', ')}) ${extraWhere} AND ${authorization.sql}`
     )
     .bind(
       ...update.binds,
@@ -3011,7 +3014,7 @@ async function moveApproval(
       userId,
       now,
       ...update.from,
-      ...db.authorization.binds
+      ...authorization.binds
     )
     .run();
   if ((result.meta?.changes ?? 0) !== 1) {
@@ -3295,6 +3298,8 @@ async function handleCompleteApproval(
            ORDER BY generation DESC, sequence DESC LIMIT 1) = ?`,
     binds: [userId, current.generation, userId, toHex(list.headHash)]
   };
+  // The UPDATE gates the wrap insert through changes().
+  const authorization = executionAuthorization(db.authorization);
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
@@ -3304,7 +3309,7 @@ async function handleCompleteApproval(
            AND state IN ('requested', 'revealed')
            AND ((state = 'revealed' AND approver_key = ?)
                 OR (state = 'requested' AND (commitment IS NULL OR approver_key IS NULL)))
-           AND ${headGuard.sql} AND ${readOnlyGuard.sql} AND ${db.authorization.sql}`
+           AND ${headGuard.sql} AND ${readOnlyGuard.sql} AND ${authorization.sql}`
       )
       .bind(
         statementText,
@@ -3315,7 +3320,7 @@ async function handleCompleteApproval(
         responderKey,
         ...headGuard.binds,
         ...readOnlyGuard.binds,
-        ...db.authorization.binds
+        ...authorization.binds
       )
   ];
   if (sealed) {
@@ -3537,7 +3542,10 @@ export async function handleE2eeRequest(
         ...(plaintextFrozen ? { plaintextFrozen: true } : {}),
         // The switch's rollout gate, for the client: `requirePqSwitchOpen`
         // enforces the same value on every write that would start it.
-        ...(keysReady && pqSwitchEnabled ? { pqSwitchEnabled: true } : {})
+        ...(keysReady && pqSwitchEnabled ? { pqSwitchEnabled: true } : {}),
+        // The cancelled-invitations route exists here: a client tells an
+        // older Worker without it apart from a 404 by this, not the 404.
+        ...(keysReady ? { invitationTombstones: true } : {})
       });
     }
     if (!enabled) {
@@ -3981,12 +3989,13 @@ export async function handleE2eeRequest(
       if (method === 'DELETE') {
         // Cancellation hides the request immediately but cannot refund the
         // hourly attempt budget. Normal retention pruning removes the receipt.
+        const authorization = executionAuthorization(db.authorization);
         await db
           .prepare(
             `UPDATE e2ee_device_approvals SET expires_at = MIN(expires_at, ?)
-             WHERE id = ? AND user_id = ? AND ${db.authorization.sql}`
+             WHERE id = ? AND user_id = ? AND ${authorization.sql}`
           )
-          .bind(new Date().toISOString(), id, userId, ...db.authorization.binds)
+          .bind(new Date().toISOString(), id, userId, ...authorization.binds)
           .run();
         return json({ ok: true });
       }

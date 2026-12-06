@@ -32,6 +32,7 @@
  *   there. Cancelled invitations are readable whatever the flags; only
  *   their write waits for sharing.
  */
+import type { E2eeConfigResponse } from '@openzcad/shared';
 import { realmStorageName } from '../deploymentRealm';
 import {
   onAccountKeyRemembered,
@@ -71,9 +72,14 @@ function closedRoute(error: unknown): boolean {
   return (error as { status?: unknown } | null)?.status === 501;
 }
 
-/** A route this deployment does not have at all (an older Worker). */
-function absentRoute(error: unknown): boolean {
+/** A 404: on its own it says nothing about whether the route exists. */
+function notFound(error: unknown): boolean {
   return (error as { status?: unknown } | null)?.status === 404;
+}
+
+async function readConfig(): Promise<E2eeConfigResponse> {
+  const { createE2eeApi } = await import('./e2eeApi');
+  return createE2eeApi().config();
 }
 
 /**
@@ -82,11 +88,18 @@ function absentRoute(error: unknown): boolean {
  * rollout flag, so a closed route may open again over records that are
  * already there: closed means "not now", never "nothing to carry".
  */
-async function projectsOpen(): Promise<boolean> {
-  const { createE2eeApi } = await import('./e2eeApi');
-  const config = await createE2eeApi().config();
-  return config.enabled && config.projectsEnabled === true;
-}
+const projectsOpen = (config: E2eeConfigResponse): boolean =>
+  config.enabled && config.projectsEnabled === true;
+
+/**
+ * This deployment has no cancelled-invitations route at all (a Worker from
+ * before it): one that has it says so in its config. A 404 alone is not
+ * enough (#2661 re-check): the route answers an account with no record
+ * `200 record: null`, so a 404 from a deployment that has it is a failure
+ * to retry, not "nothing to carry".
+ */
+const tombstoneRouteAbsent = (config: E2eeConfigResponse): boolean =>
+  config.invitationTombstones !== true;
 
 /**
  * Carries every record kind over to the current key, opening one under a
@@ -108,15 +121,15 @@ export async function carryOverAccountRecords(
   replacing?: string | null
 ): Promise<boolean> {
   const accountApi = import('../api');
-  // Only link names and consents wait on it; a failure leaves those
-  // pending, not the others.
-  const projects = projectsOpen();
-  projects.catch(() => undefined);
+  // Only link names and consents wait on it, and a cancelled-invitations
+  // 404; a failure leaves those pending, not the others.
+  const config = readConfig();
+  config.catch(() => undefined);
   let complete = true;
   /** Only while encrypted projects are open; closed, or a 501, is pending. */
   const projectRecord =
     (carry: () => Promise<unknown>) => async (): Promise<unknown> => {
-      if (!(await projects)) {
+      if (!projectsOpen(await config)) {
         complete = false;
         return;
       }
@@ -168,10 +181,20 @@ export async function carryOverAccountRecords(
         import('./invitationStore'),
         import('./sealedSettings')
       ]);
+      const api = createE2eeInvitationsApi(desktopFetch);
+      /** The route answered here: a later 404 is a failure, whatever the config. */
+      let reached = false;
       try {
         await sealedInvitationTombstones({
           userId,
-          api: createE2eeInvitationsApi(desktopFetch),
+          api: {
+            tombstones: async () => {
+              const snapshot = await api.tombstones();
+              reached = true;
+              return snapshot;
+            },
+            saveTombstones: (request) => api.saveTombstones(request)
+          },
           local: invitationStore(),
           currentKey: () => current()?.accountKey.slice() ?? null,
           keyEpoch: () => current()?.commitment ?? null,
@@ -179,8 +202,11 @@ export async function carryOverAccountRecords(
           previousKey
         }).carryOver();
       } catch (error) {
-        // No such route on this deployment: no record to carry.
-        if (absentRoute(error)) return;
+        // No such route on this deployment: no record to carry. Its config
+        // decides that, never the 404 alone, and never once the route has
+        // answered (a Worker from before the config field still serves it).
+        if (notFound(error) && !reached && tombstoneRouteAbsent(await config))
+          return;
         // A write while sharing is closed: pending until it opens.
         if (closedRoute(error)) {
           complete = false;
@@ -205,15 +231,17 @@ export async function carryOverAccountRecords(
         throw new Error('A live agent consent is still to be carried over.');
     })
   ];
-  // One after another: each reads and writes the account, and a rotation
-  // is rare enough that the time does not matter.
-  for (const kind of kinds) {
-    try {
-      await kind();
-    } catch {
-      complete = false;
-    }
-  }
+  // All at once: each reads and writes a record of its own. Before a
+  // rotation the time does matter (`BEFORE_ROTATION_MS`): one kind that
+  // waits, on the config or a slow route, must not hold back another's
+  // read until the rotation has committed without it (#2661 re-check).
+  await Promise.all(
+    kinds.map((kind) =>
+      kind().catch(() => {
+        complete = false;
+      })
+    )
+  );
   return complete;
 }
 

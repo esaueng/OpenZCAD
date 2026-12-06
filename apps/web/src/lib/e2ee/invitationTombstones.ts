@@ -106,13 +106,16 @@ export interface SealedTombstonesDeps {
   /** A copy of the current account key, or null while locked. */
   currentKey(): Uint8Array | null;
   /**
-   * Which account key is current now (its commitment), read at once. A
-   * read that classified the record against one key accepts nothing when
-   * another became current while it awaited (#2618): the record it took as
-   * current-key content may be under the key a rotation just replaced.
-   * Without it, the read hashes the current key again before accepting.
+   * Which account key is current now (its commitment), read at once, or
+   * null while locked. A read that classified the record against one key
+   * accepts nothing, and answers nothing, when another became current while
+   * it awaited (#2618): the record it took as current-key content may be
+   * under the key a rotation just replaced, and one it took as under a
+   * replaced key may be the new key's own. It is synchronous on purpose: a
+   * check that awaits (hashing the key again) leaves the same gap open
+   * (#2661 re-check).
    */
-  keyEpoch?(): string | null;
+  keyEpoch(): string | null;
   /**
    * An account key of this account by its commitment
    * (`accountKeyByCommitment`, every identity generation): null for a key
@@ -187,6 +190,11 @@ export function sealedInvitationTombstones(
   async function read(): Promise<
     ReadRecord & { union: Record<string, number> }
   > {
+    // The answer stands only while the key it was read under is still
+    // current, through the local copy's awaits too, and with no record
+    // (#2661 re-check): a newer key may come with a cancellation sealed
+    // under it.
+    const epoch = deps.keyEpoch();
     const record = await readRecord();
     const union: Record<string, number> = {};
     for (const { invitationId, cancelledAt } of await deps.local.cancelledHere(
@@ -202,6 +210,8 @@ export function sealedInvitationTombstones(
           .catch(() => undefined);
       } else union[id] = Math.min(union[id], at);
     }
+    if (deps.keyEpoch() !== epoch)
+      unavailable('your account key changed while it was read.');
     return { ...record, union };
   }
 
@@ -246,9 +256,20 @@ export function sealedInvitationTombstones(
       unavailable('the server answered with an older record.');
     }
     const commitment = toHex(header.commitment);
-    const epoch = deps.keyEpoch?.();
+    // Read together, before any await: `current` is the key `epoch` names.
+    const epoch = deps.keyEpoch();
     const current = await currentCommitment();
-    if (current === null) return unavailable('unlock encryption first.');
+    if (epoch === null || current === null)
+      return unavailable('unlock encryption first.');
+    /**
+     * Whatever this read concluded holds only while the key it classified
+     * the record against is still the current one. Checked with no await
+     * between it and what the read then does.
+     */
+    const keyChanged = () =>
+      deps.keyEpoch() !== epoch
+        ? unavailable('your account key changed while it was read.')
+        : undefined;
     const digest = await recordDigest(snapshot.record);
     const replaced = commitment !== current;
     let key: Uint8Array | null;
@@ -272,8 +293,12 @@ export function sealedInvitationTombstones(
       // accepted: whatever it says may come from a removed device, or from
       // a K₁ recovered from a Seal 1 copy (#2618). This device answers from
       // its own copy, which holds every record it did accept, as the server
-      // could already make it by serving the last of those.
+      // could already make it by serving the last of those. Only while the
+      // key it was classified against is still current: after a rotation
+      // during the lookup it may be the new key's record, which this
+      // device would otherwise answer without (#2661 re-check).
       key.fill(0);
+      keyChanged();
       return {
         snapshot,
         book: { version: 1, invitations: {} },
@@ -302,13 +327,7 @@ export function sealedInvitationTombstones(
     if (!book) return unavailable('it is not a tombstones record.');
     // Classified against `current` before every await above: accept only
     // while that key is still the current one.
-    if (
-      deps.keyEpoch
-        ? deps.keyEpoch() !== epoch
-        : (await currentCommitment()) !== current
-    ) {
-      return unavailable('your account key changed while it was read.');
-    }
+    keyChanged();
     pins.write(header.sequence);
     accepted.write(digest);
     return {
