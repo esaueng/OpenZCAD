@@ -34,7 +34,9 @@ describe('ImportStorageDialog', () => {
 
   it('reports each destination', () => {
     const { onChoose } = renderDialog();
-    fireEvent.click(screen.getByRole('button', { name: 'On this device only' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: 'On this device only' })
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Save to my account' }));
     expect(onChoose.mock.calls).toEqual([['device'], ['account']]);
   });

@@ -55,8 +55,8 @@ export function ImportStorageDialog({
         </h2>
         <div id={`${id}-body`} className="confirm-dialog-body">
           <p>
-            The import makes a new project. Keep it on this device only, or
-            save it to your account to open it on other devices.
+            The import makes a new project. Keep it on this device only, or save
+            it to your account to open it on other devices.
           </p>
         </div>
         <div className="confirm-dialog-actions">

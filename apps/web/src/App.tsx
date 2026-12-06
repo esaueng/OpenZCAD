@@ -4320,14 +4320,14 @@ export function App() {
   // The question belongs to the Library: a project opening under it (another
   // tab's link, a restore) cancels the import rather than leaving it to
   // reappear later.
-  const libraryShown = doc === null;
+  const projectOpen = doc !== null;
   useEffect(() => {
-    if (libraryShown) return;
+    if (!projectOpen) return;
     const settle = importStorageSettleRef.current;
     importStorageSettleRef.current = null;
     setImportStorageName(null);
     settle?.(null);
-  }, [libraryShown]);
+  }, [projectOpen]);
   // Counts Undo and Redo steps. A commit replaces `doc` too, so the rail's
   // held pick tells a rewind from a commit settling by this, not by `doc`.
   const [historyStep, setHistoryStep] = useState(0);

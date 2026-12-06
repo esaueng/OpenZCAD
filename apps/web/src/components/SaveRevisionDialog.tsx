@@ -10,10 +10,7 @@ import { useModalFocus } from '../lib/useModalFocus';
  * `shared` when the project is another account's, shared with this one.
  */
 export type SaveRevisionDestination =
-  | 'account'
-  | 'shared'
-  | 'device'
-  | 'device-only';
+  'account' | 'shared' | 'device' | 'device-only';
 
 const DESTINATION_TEXT: Record<SaveRevisionDestination, string> = {
   account: 'Saved with this project in your account.',
