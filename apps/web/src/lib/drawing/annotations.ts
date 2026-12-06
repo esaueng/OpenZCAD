@@ -228,6 +228,12 @@ export type HoleCalloutLookup = ((
 export interface HolePlacement {
   owned: boolean;
   bores: HoleBorePlacement[];
+  /**
+   * #2496 (review): the walk down the hole's copies stopped at its budget,
+   * so which bodies hold it, and where, is not all known: a bore it may be
+   * is unread, never matched to what was found.
+   */
+  incomplete?: true;
 }
 
 /** One place a hole's bore stands in a body (see {@link HolePlacement}). */
@@ -402,12 +408,15 @@ function mirrorMatrix(
   }
 }
 
-/** Where hole `featureId` of `document` ends up: its placement per body. */
+/**
+ * Where hole `featureId` of `document` ends up: its placement per body, or
+ * null where the walk down its copies stopped at its budget.
+ */
 function documentHolePlacements(
   document: ProjectDocument,
   featureId: FeatureId,
   scope: Record<string, number>
-): ReadonlyMap<BodyId, HolePlacement> {
+): ReadonlyMap<BodyId, HolePlacement> | null {
   const placements = new Map<BodyId, HolePlacement>();
   const node = Object.values(document.nodes).find(
     (candidate): candidate is FeatureNode =>
@@ -460,10 +469,12 @@ function documentHolePlacements(
    * Down the whole lineage (#2496), not a fixed number of copies: a copy
    * always comes later in the history than what it copies, so the walk
    * cannot come back on itself. Copies joined back and copied again
-   * multiply, so a budget bounds the walk; a bore past it is left with no
-   * placement, which reads as unread, never as another hole's.
+   * multiply, so a budget bounds the walk; one that stops at it says so,
+   * and every bore the hole may be reads as unread (review), never as what
+   * the walk found before it stopped.
    */
   let budget = HOLE_LINEAGE_WALK_LIMIT;
+  let stopped = false;
   const follow = (
     origin: FeatureNode,
     before: (number[] | null)[],
@@ -503,7 +514,10 @@ function documentHolePlacements(
       known.bores.push({ axis, mirrored });
       placements.set(bodyId, known);
     }
-    if (budget <= 0) return;
+    if (budget <= 0) {
+      stopped = true;
+      return;
+    }
     // A Mirror or a Move's copy of a body that holds it then.
     const at = order.indexOf(origin.featureId);
     for (const copy of features) {
@@ -552,7 +566,7 @@ function documentHolePlacements(
     }
   };
   follow(node, [], false);
-  return placements;
+  return stopped ? null : placements;
 }
 
 /**
@@ -565,6 +579,9 @@ const HOLE_LINEAGE_WALK_LIMIT = 256;
 
 /** Not a hole of the body asked about. */
 const NOT_HERE: HolePlacement = { owned: false, bores: [] };
+
+/** A hole whose walk down its copies stopped at its budget, for any body. */
+const INCOMPLETE: HolePlacement = { owned: false, bores: [], incomplete: true };
 
 /** The holes of `document`, in history order. */
 function documentHoleIds(document: ProjectDocument): FeatureId[] {
@@ -593,11 +610,15 @@ export function holeCalloutLookup(
     return read.get(featureId)!;
   };
   lookup.holeIds = () => holeIds;
-  const placed = new Map<FeatureId, ReadonlyMap<BodyId, HolePlacement>>();
+  const placed = new Map<
+    FeatureId,
+    ReadonlyMap<BodyId, HolePlacement> | null
+  >();
   lookup.holePlacement = (featureId, bodyId) => {
     if (!placed.has(featureId))
       placed.set(featureId, documentHolePlacements(document, featureId, scope));
-    return placed.get(featureId)!.get(bodyId) ?? NOT_HERE;
+    const found = placed.get(featureId)!;
+    return found === null ? INCOMPLETE : (found.get(bodyId) ?? NOT_HERE);
   };
   return lookup;
 }
@@ -613,15 +634,20 @@ export function holeCalloutSnapshot(
   const scope = getParameterScope(document).scope;
   const read = new Map<FeatureId, HoleCallout | null>();
   const holeIds = documentHoleIds(document);
-  const placed = new Map<FeatureId, ReadonlyMap<BodyId, HolePlacement>>();
+  const placed = new Map<
+    FeatureId,
+    ReadonlyMap<BodyId, HolePlacement> | null
+  >();
   for (const featureId of holeIds) {
     read.set(featureId, holeCallout(document, featureId, scope));
     placed.set(featureId, documentHolePlacements(document, featureId, scope));
   }
   const lookup: HoleCalloutLookup = (featureId) => read.get(featureId) ?? null;
   lookup.holeIds = () => holeIds;
-  lookup.holePlacement = (featureId, bodyId) =>
-    placed.get(featureId)?.get(bodyId) ?? NOT_HERE;
+  lookup.holePlacement = (featureId, bodyId) => {
+    const found = placed.get(featureId);
+    return found === null ? INCOMPLETE : (found?.get(bodyId) ?? NOT_HERE);
+  };
   return lookup;
 }
 
@@ -4999,7 +5025,7 @@ function holeTable(
             Math.abs(other.geometry.halfAngle - g.halfAngle) <= 1e-9 &&
             norm(sub(other.geometry.apex, g.apex!)) <= tolerance(radius);
           const patches = new Set([face.hash]);
-          for (let grew = true; grew; ) {
+          for (let grew = true; grew;) {
             grew = false;
             for (const edge of bodyEdges) {
               const faces = edge.adjacentFaceHashes ?? [];
@@ -5211,12 +5237,14 @@ function holeTable(
         // holes of these sizes when they all call it out alike. A bore no
         // hole of its body explains takes no other body's callout.
         const axisPoint = onAxis(entry);
+        let incomplete = false;
         const own = tapped.flatMap((match) => {
           const placement = holes.holePlacement?.(
             match.holeId,
             bodyId,
             view.viewId
           );
+          if (placement?.incomplete) incomplete = true;
           if (!placement?.owned) return [];
           // Each place its bore stands, a thread a mirror made turned the
           // other way (round-5 review): one hole can stand right- and
@@ -5240,6 +5268,12 @@ function holeTable(
             axis
           }));
         });
+        // A hole of its sizes whose copies were not all followed may be
+        // this bore, wherever the rest are (review): unread, not guessed.
+        if (incomplete) {
+          unread += 1;
+          continue;
+        }
         const located = own.filter(({ axis }) => {
           if (!axis) return false;
           const direction = scale(axis.direction, 1 / norm(axis.direction));
@@ -5250,13 +5284,17 @@ function holeTable(
           return norm(across) <= tolerance(norm(axisPoint));
         });
         // Of those on its axis, the ones that enter where it does, going in
-        // the way it goes (#2496): a tap and its mirror in the opposite
-        // face stand on one axis, each its own bore.
-        const entering = located.filter(({ axis }) => {
+        // the way it goes, to the depth the solid has (#2496): a tap and its
+        // mirror in the opposite face stand on one axis, each its own bore.
+        // One whose depth the solid no longer has (a later cut deepened
+        // it) is not taken for it (review).
+        const entering = located.filter(({ axis, callout }) => {
           const direction = scale(axis!.direction, 1 / norm(axis!.direction));
           return (
             dot(direction, frame.direction) * inward > 0 &&
-            Math.abs(along(axis!.point) - entry) <= tolerance(entry)
+            Math.abs(along(axis!.point) - entry) <= tolerance(entry) &&
+            (callout.depth === null ||
+              Math.abs(callout.depth - coreEnd) <= tolerance(coreEnd))
           );
         });
         const choices =

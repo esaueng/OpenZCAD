@@ -1691,6 +1691,73 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         ? (resolved.resolved.unread ?? 0)
         : resolved
     ).toBe(0);
+    // A walk stopped at its budget knows not every place the hole is: a
+    // bore it may be reads unread, never matched to what was found (review).
+    const holes = calloutsOf(document, derived);
+    const stopped: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => holes(id),
+      {
+        holeIds: holes.holeIds,
+        holePlacement: (id: FeatureId, bodyId: BodyId) => ({
+          ...holes.holePlacement!(id, bodyId),
+          incomplete: true as const
+        })
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, last(document)),
+        derived.bodyRepresentations,
+        'mm',
+        stopped
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
+  }, 180_000);
+
+  it('says a walk past its budget of copies is incomplete (#2496 review)', async () => {
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length: 5 }
+    });
+    const plate = last(document);
+    const derived = await adapter.syncDocument(document);
+    const hole = lastFeature(document);
+    // Past the budget of 256: the walk says it stopped.
+    for (let copy = 1; copy <= 270; copy += 1)
+      document = transformBody(document, {
+        name: `Copy ${copy}`,
+        targetBodyId: plate,
+        translation: { x: 0, y: 60 * copy, z: 0 },
+        copy: true
+      }).document;
+    // Read from the plate as built, which places the hole; the copies need
+    // no build to be followed.
+    const holes = holeCalloutLookup({ ...document, derived });
+    expect(holes.holePlacement!(hole, plate)).toEqual({
+      owned: false,
+      bores: [],
+      incomplete: true
+    });
+    expect(holes.holePlacement!(hole, last(document)).incomplete).toBe(true);
+    // Without the last 70 copies, within it: every body placed, and said so.
+    const withinBudget = holeCalloutLookup({
+      ...document,
+      derived,
+      featureOrder: document.featureOrder.slice(0, -70),
+      nodes: Object.fromEntries(
+        Object.entries(document.nodes).filter(
+          ([, node]) =>
+            node.kind !== 'feature' ||
+            document.featureOrder.slice(0, -70).includes(node.featureId)
+        )
+      )
+    });
+    expect(withinBudget.holePlacement!(hole, plate)).toMatchObject({
+      owned: true,
+      bores: [{ mirrored: false }]
+    });
+    expect(withinBudget.holePlacement!(hole, plate).incomplete).toBeUndefined();
   }, 180_000);
 
   it('keeps each bore’s thread hand where a plate and its mirror are joined (round 5)', async () => {
@@ -1808,6 +1875,27 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     expect(sizes(read('bottom'))).toEqual([
       '1/4-20 UNC LH × 5 DEEP, Ø5.11 × 8 DEEP'
     ]);
+
+    // A callout whose depth the solid no longer has (a later cut deepened
+    // the bore; Remus refuses to build that coaxial cut exactly, so the
+    // callout says 9 here instead): its entry and hand still match, but it
+    // is not taken for the 8 deep bore (review).
+    const stale: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => {
+        const callout = holes(id);
+        return callout ? { ...callout, depth: 9 } : callout;
+      },
+      { holeIds: holes.holeIds, holePlacement: holes.holePlacement }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, joined),
+        derived.bodyRepresentations,
+        'mm',
+        stale
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
   }, 180_000);
 
   it('tells equal taps of a plate joined to its mirror apart by hand alone (#2496)', async () => {
