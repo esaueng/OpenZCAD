@@ -217,6 +217,37 @@ describe('the sketch entities a feature reads (#2255)', () => {
     ).toBeNull();
   });
 
+  it('never reads a custom feature’s input as a sketch, whatever its key (#2541)', () => {
+    // A scripted feature on the Block whose input is keyed `sketchId`, its
+    // expression text the Outline's id: a value the script reads, not a
+    // reference to the sketch.
+    const { document, sketchId, projection, rectangle, line } = sketched();
+    const sketch = findSketch(document, sketchId)!;
+    const feature = {
+      data: {
+        featureKind: 'custom-feature',
+        targetBodyId: document.bodyOrder[0]!,
+        script: {
+          id: 'openzcad.test/round',
+          version: '1.0.0',
+          api: 1,
+          source: '',
+          digest: ''
+        },
+        inputs: { sketchId }
+      }
+    } as unknown as FeatureNode;
+    expect(featureSketchReads(feature, sketch)).toBeNull();
+    expect(
+      featureReadsStaleSketch(
+        document,
+        feature,
+        sketch,
+        new Set([projection, rectangle, line])
+      )
+    ).toBe(false);
+  });
+
   it('is stale only for a feature that reads a stale entity', () => {
     const { document, sketchId, projection, rectangle, line } = sketched();
     const pad = extrudeSketch(document, {

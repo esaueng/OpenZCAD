@@ -7,6 +7,7 @@ import {
 } from '@openzcad/shared';
 import type {
   BodyId,
+  FeatureData,
   FeatureNode,
   ProjectDocument,
   SketchNode
@@ -150,6 +151,19 @@ export function sketchEntitiesFollowing(
 }
 
 /**
+ * The part of a feature's data that can name the model (#2541). A custom
+ * feature's inputs are values its script reads, whatever their keys: an
+ * input called `sketchId` holds a number or an expression, never a
+ * reference, even when its text matches a sketch's id. The walks that find
+ * the sketches a feature reads read this, not the data as a whole.
+ */
+export function featureReferenceData(data: FeatureData): object {
+  if (data.featureKind !== 'custom-feature') return data;
+  const { inputs: _values, ...references } = data;
+  return references;
+}
+
+/**
  * The entities of `sketch` a feature's stored references name: a profile's
  * source entities and boundary, a path's or guide's curves, a pattern's or
  * hole's points, a bend line. `'all'` when one of its references reads the
@@ -230,7 +244,7 @@ export function featureSketchReads(
     const own: Reference = { named: 1 };
     for (const [key, entry] of Object.entries(feature.data))
       if (key !== 'sketchId') visit(entry, own);
-  } else visit(feature.data, null);
+  } else visit(featureReferenceData(feature.data), null);
   if (!reads) return null;
   return unnamed ? 'all' : named;
 }

@@ -10,6 +10,7 @@ import {
   addConfigurationRow,
   attachDerivedState,
   bodyDependents,
+  createSketchFeatureIds,
   booleanBodies,
   buildConfigurationRowWith,
   createConfigurations,
@@ -21,6 +22,7 @@ import {
   extrudeSketch,
   listNodesByKind,
   mirrorBody,
+  setParameter,
   updateAssemblyComponent,
   updateSketchObjects
 } from '@openzcad/document-core';
@@ -37,6 +39,7 @@ import {
 } from '@openzcad/kernel-adapter/exact';
 import {
   IDENTITY_PLACEMENT,
+  toSketchId,
   toUserId,
   type AssemblyInterferencePair,
   type BodyClashVerdict,
@@ -2109,6 +2112,125 @@ describe(
       expect(
         bodyDependents(document, plate).bodies.has(trayFeature.bodyId!)
       ).toBe(true);
+    });
+
+    it('exports a plate whose scripted input is keyed sketchId, though its text names a sketch projecting a failing pin (#2541)', async () => {
+      // Boss shows Large, which fails. A sketch projects Boss's top rim,
+      // linked, so what reads that sketch depends on Boss. A scripted
+      // round on a separate plate has an input keyed `sketchId` whose
+      // expression, the parameter `rim_round` (5 mm), is that sketch's id
+      // as text: a value, never a reference to the sketch.
+      const { document: model, boss } = fixture({
+        pinned: false,
+        conflict: true
+      });
+      const derived = await adapter.syncDocument(model);
+      const rim = (
+        derived.bodyRepresentations[boss]?.topology?.edges ?? []
+      ).find((edge) => {
+        const zs = edge.points.filter((_value, index) => index % 3 === 2);
+        return zs.length > 3 && zs.every((z) => Math.abs(z - 5) < 1e-6);
+      });
+      if (!rim?.reference) throw new Error('no top rim of Boss');
+      const plane = { type: 'canonical', plane: 'XY', offset: 10 } as const;
+      const projected = projectEdgeToSketch(
+        projectableCurveFromTopology(rim),
+        frameForPlaneRef(plane, (value) => Number(value))
+      );
+      if (projected.status !== 'projected') throw new Error(projected.reason);
+      const sketched = addSketchFeature(model, {
+        name: 'Traced rim',
+        planeRef: plane,
+        ids: {
+          ...createSketchFeatureIds(1),
+          sketchId: toSketchId('rim_round')
+        },
+        objects: [
+          {
+            ...projected.data,
+            projection: {
+              mode: 'linked',
+              source: { bodyId: boss, edgeReference: rim.reference }
+            }
+          }
+        ]
+      });
+      expect(sketched.sketchId).toBe('rim_round');
+      let document = setParameter(sketched.document, {
+        name: 'rim_round',
+        expression: '5 mm',
+        quantity: 'length'
+      });
+      document = addPrimitiveFeature(document, {
+        name: 'Plate',
+        bodyName: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 40, height: 30, depth: 20 }
+      });
+      const plate = document.bodyOrder.at(-1)!;
+      const published = publishScript(
+        [
+          'script "openzcad.test/rounded-plate" "1.0.0" api 1 {',
+          '  input sketchId: length = `2 mm`',
+          '  pick corners: edges 4 = edges().type("line").axis("z")',
+          '  step fillet { edges: #corners, radius: `sketchId` }',
+          '}'
+        ].join('\n')
+      );
+      expect(
+        published.diagnostics.filter((entry) => entry.severity === 'error')
+      ).toEqual([]);
+      const round = commandFactories.customFeature({
+        name: 'Round',
+        targetBodyId: plate,
+        script: published.script!,
+        inputs: { sketchId: 'rim_round' }
+      });
+      round.validate(document);
+      document = updateAssemblyComponent(round.apply(document), {
+        componentId: 'c_boss',
+        configurationId: 'row_large'
+      });
+      const rounded = listNodesByKind(document, 'feature').find(
+        (node) => node.data.featureKind === 'custom-feature'
+      )!.bodyId!;
+      // The round builds at 5 mm in the active row.
+      const built = await adapter.syncDocument(document);
+      expect(
+        (built.featureWarnings ?? []).filter(
+          (warning) => warning.featureName === 'Round'
+        )
+      ).toEqual([]);
+      expect(bodyDependents(document, boss).bodies.has(rounded)).toBe(false);
+      const plan = await adapter.planExactExport(
+        document,
+        { rowId: null, bodyIds: [rounded] },
+        { failures: exportFailureReader }
+      );
+      expect(plan).toMatchObject({
+        refusal: null,
+        bodyIds: [rounded],
+        failures: { heldOut: 0, stale: 0, note: null }
+      });
+      const step = await adapter.exportExact(
+        'step',
+        document,
+        { rowId: null, bodyIds: [rounded] },
+        { failures: exportFailureReader }
+      );
+      expect(step.report.bodyCount).toBe(1);
+      const solids = await stepBounds(step.report.text);
+      expect(solids).toHaveLength(1);
+      expect(solids[0]![3]! - solids[0]![0]!).toBeCloseTo(40, 6);
+      // Boss itself still refuses.
+      await expect(
+        adapter.planExactExport(document, { rowId: null, bodyIds: [boss] })
+      ).resolves.toMatchObject({
+        bodyIds: [],
+        refusal: expect.stringMatching(
+          /^Export refused: Boss is shown in configuration “Large”/
+        ) as unknown
+      });
     });
   }
 );

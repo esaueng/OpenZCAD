@@ -31,13 +31,15 @@ import {
 } from '@openzcad/shared';
 import {
   featureReadsStaleSketch,
+  featureReferenceData,
   sketchEntitiesFollowing
 } from './sketch-read-provenance';
 
 /**
  * Every sketch id named anywhere in `data` (a record's `sketchId`): the
  * only sketches the feature can read, since a reference to a sketch always
- * names it.
+ * names it. A custom feature's inputs are values, not references
+ * (`featureReferenceData`, #2541).
  */
 function namedSketchIds(data: FeatureData): Set<SketchId> {
   const ids = new Set<SketchId>();
@@ -50,7 +52,7 @@ function namedSketchIds(data: FeatureData): Set<SketchId> {
       Object.values(record).forEach(visit);
     }
   };
-  visit(data);
+  visit(featureReferenceData(data));
   return ids;
 }
 
