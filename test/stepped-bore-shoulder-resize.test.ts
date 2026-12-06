@@ -269,11 +269,13 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
   });
 
   // The pinned Remus declines a cutter whose cap lies on the shoulder plane
-  // when the new wall is close to the old one (#2790). Such a resize must
-  // then refuse by name; it may never fall back to moving the shoulder or
-  // grooving the wall beyond it, which is what the overtravel used to do.
+  // when the new wall is close to the old one (#2790). The annulus between
+  // the two walls is cut instead, which it accepts: still exact, and never a
+  // moved shoulder or a grooved wall beyond it.
   it.each([
-    ['widens the recess slightly', RECESS, 11, [OUTLET, 11]],
+    ['widens the recess by 0.01', RECESS, 10.91, [OUTLET, 10.91]],
+    ['widens the recess by 0.1', RECESS, 11, [OUTLET, 11]],
+    ['widens the recess by 0.6', RECESS, 11.5, [OUTLET, 11.5]],
     [
       'widens the outlet just past the recess',
       OUTLET,
@@ -281,82 +283,12 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
       [10.904, RECESS]
     ],
     ['widens the outlet a little past the recess', OUTLET, 11, [11, RECESS]]
-  ] as const)(
-    '%s exactly or refuses by name',
-    (_case, from, to, [lower, upper]) => {
-      const kernel = new RemusKernel();
-      try {
-        const solid = steppedBore(kernel);
-        let widened: number;
-        try {
-          widened = resize(kernel, solid, from, to);
-        } catch (error) {
-          expect(String(error)).toContain(
-            `Through-hole diameter ${to} does not fit this body`
-          );
-          return;
-        }
-        expectBores(kernel, widened, [
-          [lower, 0, SHOULDER],
-          [upper, SHOULDER, STOCK.height]
-        ]);
-      } finally {
-        kernel.free();
-      }
-    }
-  );
-
-  it('stops at a round that bulges back into the bore', () => {
+  ] as const)('%s exactly', (_case, from, to, [lower, upper]) => {
     const kernel = new RemusKernel();
     try {
-      // A Ø10.9 through bore with an R1 bead around it at Z=4: both of the
-      // bead's rims are Ø10.9, so nothing but the round itself marks the
-      // step. The upper wall is resized; the bead and the lower wall stay.
-      let solid = bored(kernel, [[RECESS, -1, STOCK.height + 1]]);
-      solid = kernel.fuse(
-        solid,
-        kernel.copyAndTransformSolid(
-          kernel.makeTorus(RECESS / 2, 1, 32),
-          at(SHOULDER)
-        )
-      );
-      const before = kernelProfile(kernel, solid);
-      expect(before.bores).toEqual([
-        [RECESS, 0, SHOULDER - 1],
-        [RECESS, SHOULDER + 1, STOCK.height]
-      ]);
-      const upper = Array.from(kernel.getSolidFaces(solid)).find((f) => {
-        const g = measureFaceGeometry(kernel, f);
-        return (
-          g?.surfaceType === 'cylinder' &&
-          Math.abs(g.diameter! - RECESS) < 1e-6 &&
-          g.center.z > SHOULDER + 1
-        );
-      })!;
-      const source = requireThroughHole(kernel, solid, upper);
-      let widened: number;
-      try {
-        widened = resizeThroughHole(
-          kernel,
-          solid,
-          upper,
-          {
-            kind: 'resize-through-hole',
-            faceHash: 0,
-            sourceDiameter: source.diameter,
-            sourceAxisStart: source.axisStart,
-            sourceAxisEnd: source.axisEnd,
-            diameter: 12.5
-          },
-          {}
-        ).solid;
-      } catch (error) {
-        expect(String(error)).toContain('does not fit this body');
-        return;
-      }
-      expect(kernelProfile(kernel, widened).bores).toEqual([
-        [RECESS, 0, SHOULDER - 1],
-        [12.5, SHOULDER + 1, STOCK.height]
+      expectBores(kernel, resize(kernel, steppedBore(kernel), from, to), [
+        [lower, 0, SHOULDER],
+        [upper, SHOULDER, STOCK.height]
       ]);
     } finally {
       kernel.free();
@@ -390,99 +322,99 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
     }
   });
 
-  it('runs a breakout past mouths whose bosses stand clear of the cutter', () => {
-    const kernel = new RemusKernel();
-    try {
-      // The breakout block again, with Ø5 × 2 bosses at (18, 13) on its top
-      // and bottom. Their walls run past both mouth planes but stand 3 mm
-      // outside the new Ø13 wall, so the mouths are still open.
-      const place = (x: number, y: number, z: number) =>
-        new Float64Array([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1]);
-      let solid = kernel.makeBox(26, 26, 16);
-      for (const z of [16, -2])
-        solid = kernel.fuse(
+  it.each([2, 0.2])(
+    'runs a breakout past mouths whose %s mm bosses stand clear of the cutter, as main does',
+    (boss) => {
+      const kernel = new RemusKernel();
+      try {
+        // The breakout block again, with Ø5 bosses at (18, 13) on its top and
+        // bottom. They stand 3 mm outside the new Ø13 wall: neither mouth is a
+        // step, so the cut runs past both, as main's always has.
+        const place = (x: number, y: number, z: number) =>
+          new Float64Array([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1]);
+        let solid = kernel.makeBox(26, 26, 16);
+        for (const z of [16, -boss])
+          solid = kernel.fuse(
+            solid,
+            kernel.copyAndTransformSolid(
+              kernel.makeCylinder(2.5, boss),
+              place(18, 13, z)
+            )
+          );
+        solid = kernel.cut(
           solid,
           kernel.copyAndTransformSolid(
-            kernel.makeCylinder(2.5, 2),
-            place(18, 13, z)
+            kernel.makeCylinder(2, 18),
+            place(6, 13, -1)
           )
         );
-      solid = kernel.cut(
-        solid,
-        kernel.copyAndTransformSolid(
-          kernel.makeCylinder(2, 18),
-          place(6, 13, -1)
-        )
-      );
-      const widened = resize(kernel, solid, 4, 13);
-      const r = 6.5;
-      const segment = r * r * Math.acos(-6 / r) + 6 * Math.sqrt(r * r - 36);
-      expect(kernel.volume(widened, 1e-5)).toBeCloseTo(
-        26 * 26 * 16 - segment * 16 + 2 * Math.PI * 2.5 ** 2 * 2,
-        6
-      );
-    } finally {
-      kernel.free();
-    }
-  });
-
-  it('keeps a countersunk widening out of a second bore across a gap', () => {
-    const kernel = new RemusKernel();
-    try {
-      // Two plates joined by an outboard bracket, 4 mm apart along the axis:
-      // a Ø10.9 bore countersunk from below in the lower plate, a coaxial
-      // Ø7.5 bore in the upper one. The countersink used to send the cut
-      // across the body's whole extent, through the upper plate as well.
-      const place = (x: number, y: number, z: number) =>
-        new Float64Array([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1]);
-      // The bracket meets the lower plate's side below its top face, so no
-      // face bounding the lower mouth runs on past it.
-      let solid = kernel.makeBox(40, 40, 16);
-      for (const [box, x, z] of [
-        [kernel.makeBox(5, 40, 10), 40, 0],
-        [kernel.makeBox(3, 40, 24), 42, 0],
-        [kernel.makeBox(45, 40, 4), 0, 20]
-      ] as const)
-        solid = kernel.fuse(
-          solid,
-          kernel.copyAndTransformSolid(box, place(x, 0, z))
+        const widened = resize(kernel, solid, 4, 13);
+        const r = 6.5;
+        const segment = r * r * Math.acos(-6 / r) + 6 * Math.sqrt(r * r - 36);
+        expect(kernel.volume(widened, 1e-5)).toBeCloseTo(
+          26 * 26 * 16 - segment * 16 + 2 * Math.PI * 2.5 ** 2 * boss,
+          6
         );
-      solid = kernel.cut(
-        solid,
-        kernel.copyAndTransformSolid(
-          kernel.makeCylinder(RECESS / 2, 18),
-          place(15, 20, -1)
-        )
-      );
-      solid = kernel.cut(
-        solid,
-        kernel.copyAndTransformSolid(
-          kernel.makeCylinder(OUTLET / 2, 6),
-          place(15, 20, 19)
-        )
-      );
-      solid = kernel.cut(
-        solid,
-        kernel.copyAndTransformSolid(
-          kernel.makeCone(RECESS / 2 + 3, RECESS / 2 - 1, 4),
-          place(15, 20, -1)
-        )
-      );
-      const widened = resize(kernel, solid, RECESS, 12.5);
-      const bores = Array.from(kernel.getSolidFaces(widened))
-        .map((f) => measureFaceGeometry(kernel, f)!)
-        .filter((g) => g.surfaceType === 'cylinder')
-        .map((g) => [
-          round(g.diameter!),
-          ...[g.axisStart!.z, g.axisEnd!.z].sort((a, b) => a - b).map(round)
-        ]);
-      expect(bores).toContainEqual([OUTLET, 20, 24]);
-      expect(bores).toContainEqual([12.5, expect.any(Number), 16]);
-      expect(bores.filter(([d]) => d === 12.5)).toHaveLength(1);
-    } finally {
-      kernel.free();
+      } finally {
+        kernel.free();
+      }
     }
-  });
+  );
+
+  it.each([45, 67])(
+    'widens a bore slanted %s° through a plate as main does',
+    (degrees) => {
+      const kernel = new RemusKernel();
+      try {
+        // Slanted mouths have no circular rim, so neither end is a step and
+        // the cut is main's. Main's result is the plate less the whole
+        // slanted Ø13 cylinder.
+        const angle = (degrees * Math.PI) / 180;
+        const [c, s] = [Math.cos(angle), Math.sin(angle)];
+        const slanted = (r: number) =>
+          kernel.copyAndTransformSolid(
+            kernel.makeCylinder(r, 60),
+            new Float64Array([
+              c,
+              0,
+              s,
+              50 - s * 30,
+              0,
+              1,
+              0,
+              30,
+              -s,
+              0,
+              c,
+              5 - c * 30,
+              0,
+              0,
+              0,
+              1
+            ])
+          );
+        const plate = kernel.makeBox(100, 60, 10);
+        const widened = resize(kernel, kernel.cut(plate, slanted(2)), 4, 13);
+        const expected = kernel.cut(plate, slanted(6.5));
+        expect(kernel.volume(widened, 1e-5)).toBeCloseTo(
+          kernel.volume(expected, 1e-5),
+          6
+        );
+        const bores = (solid: number) =>
+          Array.from(kernel.getSolidFaces(solid))
+            .map((f) => measureFaceGeometry(kernel, f)!)
+            .filter((g) => g.surfaceType === 'cylinder')
+            .map((g) => [
+              round(g.diameter!),
+              round(Math.abs((g.axisEnd!.x - g.axisStart!.x) / g.axialLength!))
+            ]);
+        expect(bores(widened)).toEqual(bores(expected));
+        expect(bores(widened)).toEqual([[13, round(s)]]);
+      } finally {
+        kernel.free();
+      }
+    }
+  );
 
   it('keeps a shoulder thinner than the old overtravel', () => {
     const kernel = new RemusKernel();
