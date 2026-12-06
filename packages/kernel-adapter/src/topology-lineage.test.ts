@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 
 import { fingerprintOfSignature } from './topology-fingerprint';
 import {
-  boundaryEdgeLineageName,
   inspectTopologyWitness,
   lineageAvailabilityFor,
   resolveTopologyReference,
@@ -614,119 +613,5 @@ describe('ADR-013 resolution order', () => {
       status: 'failed',
       reason: 'lineage-not-found'
     });
-  });
-});
-
-describe('ADR-013 boundary edges (2026-12-06 amendment)', () => {
-  const EDIT = 'feat_edit' as FeatureId;
-  const INSERTED = 'feat_inserted' as FeatureId;
-  const faceIdentity = (name: string) => JSON.stringify([FEATURE_ID, name]);
-  const BOUNDARY = boundaryEdgeLineageName(
-    faceIdentity('box.face.top'),
-    faceIdentity('box.face.side')
-  );
-  const MOVED_EDGE: EdgeWitnessV1 = {
-    ...OPEN_EDGE,
-    endpoints: [
-      [0, 3, 0],
-      [10, 3, 0]
-    ],
-    midpoint: [5, 3, 0]
-  };
-
-  function edgeReference(
-    producingFeatureId: FeatureId,
-    lineageName: string
-  ): EdgeTopologyReferenceV5 {
-    return {
-      kind: 'edge',
-      producingFeatureId,
-      lineageName,
-      currentHash: topologyHashOfWitness('edge', OPEN_EDGE),
-      witnessVersion: 1,
-      witness: OPEN_EDGE
-    };
-  }
-
-  function edgeCandidate(
-    producingFeatureId: FeatureId,
-    lineageName: string,
-    witness: EdgeWitnessV1 = MOVED_EDGE
-  ): EdgeTopologyResolutionCandidate {
-    return {
-      kind: 'edge',
-      currentHash: topologyHashOfWitness('edge', witness),
-      witnessVersion: 1,
-      witness,
-      lineage: {
-        source: 'semantic',
-        identity: { producingFeatureId, lineageName }
-      }
-    };
-  }
-
-  it('names a boundary by its two face identities, in either order', () => {
-    expect(BOUNDARY).toBe(
-      boundaryEdgeLineageName(
-        faceIdentity('box.face.side'),
-        faceIdentity('box.face.top')
-      )
-    );
-    expect(BOUNDARY.startsWith('boundary.edge.')).toBe(true);
-  });
-
-  it('finds a boundary edge another direct edit republished', () => {
-    // An edit inserted before the fillet moved the edge and published the
-    // same boundary under its own id.
-    const republished = edgeCandidate(INSERTED, BOUNDARY);
-    expect(
-      resolveTopologyReference(edgeReference(EDIT, BOUNDARY), [republished])
-    ).toEqual({ status: 'resolved', via: 'lineage', candidate: republished });
-  });
-
-  it('prefers the stored publisher while it still names the edge', () => {
-    const own = edgeCandidate(EDIT, BOUNDARY);
-    expect(
-      resolveTopologyReference(edgeReference(EDIT, BOUNDARY), [
-        edgeCandidate(INSERTED, BOUNDARY, OPEN_EDGE),
-        own
-      ])
-    ).toEqual({ status: 'resolved', via: 'lineage', candidate: own });
-  });
-
-  it('refuses a boundary name two edges carry', () => {
-    expect(
-      resolveTopologyReference(edgeReference(EDIT, BOUNDARY), [
-        edgeCandidate(INSERTED, BOUNDARY),
-        edgeCandidate(FEATURE_ID, BOUNDARY, OPEN_EDGE)
-      ])
-    ).toMatchObject({ status: 'failed', reason: 'ambiguous-lineage' });
-  });
-
-  it('never crosses to another boundary, a face, or an operation role', () => {
-    const other = boundaryEdgeLineageName(
-      faceIdentity('box.face.top'),
-      faceIdentity('box.face.front')
-    );
-    expect(
-      resolveTopologyReference(edgeReference(EDIT, BOUNDARY), [
-        edgeCandidate(INSERTED, other)
-      ])
-    ).toMatchObject({ status: 'failed', reason: 'lineage-not-found' });
-    expect(
-      resolveTopologyReference(edgeReference(EDIT, BOUNDARY), [
-        faceCandidate(SOURCE_FACE, {
-          source: 'semantic',
-          identity: { producingFeatureId: INSERTED, lineageName: BOUNDARY }
-        })
-      ])
-    ).toMatchObject({ status: 'failed', reason: 'lineage-not-found' });
-    // A role an operation gives is qualified by its feature, and only that
-    // feature's edge answers for it.
-    expect(
-      resolveTopologyReference(edgeReference(EDIT, 'box.edge.x.y-min.z-max'), [
-        edgeCandidate(INSERTED, 'box.edge.x.y-min.z-max')
-      ])
-    ).toMatchObject({ status: 'failed', reason: 'lineage-not-found' });
   });
 });

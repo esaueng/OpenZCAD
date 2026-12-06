@@ -2,7 +2,10 @@ import { useRef } from 'react';
 import { refusalOfWorkerError } from '../lib/workerRefusal';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import type { AnyCommand, CommandManager } from '@openzcad/command-system';
-import { directEditVerdict } from '../lib/directEditVerdict';
+import {
+  directEditVerdict,
+  introducesBuildFailure
+} from '../lib/directEditVerdict';
 import { errorMessage } from '../lib/errors';
 import type { CommandDiagnostic } from '../lib/interaction/machine';
 import { splitRefusal } from '../lib/featureValidation';
@@ -84,14 +87,25 @@ export interface DirectEditFallback {
   /** Whether the first refusal is one the second route may answer. */
   applies(rejection: CommandDiagnostic): boolean;
   /** The second route, built only once it is wanted; null when none exists. */
-  build(): {
-    command: AnyCommand;
-    successMessage: string;
-    validationTargets?: readonly ValidatedFeatureTarget[];
-  } | null;
+  build(): DirectEditRoute | null;
   /** The second route committed. */
   onUsed?(): void;
 }
+
+export interface DirectEditRoute {
+  command: AnyCommand;
+  successMessage: string;
+  validationTargets?: readonly ValidatedFeatureTarget[];
+  /**
+   * The same route amended by what its refused rebuild showed (edge picks
+   * that follow the edges it moved), for one more rebuild; null when the
+   * rebuild shows nothing to amend.
+   */
+  retry?(refused: ProjectDocument['derived']): DirectEditRoute | null;
+}
+
+/** More rebuilds than any run of blends needs; a bound, not a budget. */
+const SECOND_ROUTE_REBUILDS = 8;
 
 export interface SupersededDirectEdit {
   command: AnyCommand;
@@ -303,11 +317,17 @@ export function useDirectEditCommit(
           let second: typeof landing | null = null;
           if (!documentMoved && fallback?.applies(rejection)) {
             try {
-              const route = fallback.build();
-              if (route) {
+              let route = fallback.build();
+              for (
+                let rebuilds = 0;
+                route && rebuilds < SECOND_ROUTE_REBUILDS;
+                rebuilds += 1
+              ) {
                 route.command.validate(current);
                 const routed = await host.derive(route.command.apply(current));
                 if (!owned()) return false;
+                // Placed earlier in history, the route replays features the
+                // first never touched: none of them may stop building.
                 if (
                   !directEditVerdict({
                     command: route.command,
@@ -318,13 +338,17 @@ export function useDirectEditCommit(
                     ...(route.validationTargets
                       ? { validationTargets: route.validationTargets }
                       : {})
-                  })
-                )
+                  }) &&
+                  !introducesBuildFailure(current.derived, routed)
+                ) {
                   second = {
                     command: route.command,
                     derived: routed,
                     successMessage: route.successMessage
                   };
+                  break;
+                }
+                route = moved() ? null : (route.retry?.(routed) ?? null);
               }
             } catch {
               if (!owned()) return false;

@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { CommandManager } from '@openzcad/command-system';
 import {
+  addDatumPlane,
   addPrimitiveFeature,
   createProjectDocument,
   directEditBody,
   filletEdges,
   listFeaturesInOrder,
-  setNodeMetadata
+  setNodeMetadata,
+  transformBody
 } from '@openzcad/document-core';
 import {
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
@@ -14,17 +16,28 @@ import {
   toUserId,
   type BodyId,
   type BodyRepresentation,
+  type DatumPlaneDefinition,
+  type EdgeTopology,
+  type EdgeTopologyReferenceV5,
+  type EdgeWitnessV1,
   type FaceTopology,
   type FaceTopologyReferenceV5,
   type FaceWitnessV1,
   type FeatureId,
+  type FeatureWarning,
   type ProjectDocument,
   type Vector3
 } from '@openzcad/shared';
 import { planFaceOffset } from './faceOffsetPlan';
 import {
+  followMovedEdges,
   offsetBeforeBlends,
-  refusalInvitesOffsetBeforeBlends
+  previewsOffsetBeforeBlendsFirst,
+  refusalInvitesOffsetBeforeBlends,
+  rememberOffsetBeforeBlends,
+  rememberedOffsetBeforeBlends,
+  type OffsetBeforeBlends,
+  type RebuiltForFollowing
 } from './offsetBeforeBlends';
 
 /**
@@ -64,7 +77,8 @@ function face(
 
 function representation(
   bodyId: BodyId,
-  faces: FaceTopology[]
+  faces: FaceTopology[],
+  edges: EdgeTopology[] = []
 ): BodyRepresentation {
   return {
     bodyId,
@@ -81,7 +95,7 @@ function representation(
     faceCount: faces.length,
     volume: 1,
     bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 10, y: 10, z: 10 } },
-    topology: { faces, edges: [] }
+    topology: { faces, edges }
   };
 }
 
@@ -263,6 +277,158 @@ describe('offsetBeforeBlends', () => {
     ).toEqual(['Box', 'Fillet 1', 'Earlier offset', 'Offset face', 'Fillet 2']);
   });
 
+  it('stops at a body a datum between two fillets stands on', () => {
+    // The datum names the body only inside its face source; nothing lists it
+    // as an input. A row placed above the first fillet would move the face
+    // out from under it.
+    const model = twiceFilleted();
+    const mid = model.document.derived.bodyRepresentations[model.midBodyId]!;
+    const on = mid.topology!.faces[0]!;
+    const definition = {
+      kind: 'offset',
+      source: {
+        type: 'face',
+        bodyId: model.midBodyId,
+        faceHash: on.hash,
+        faceReference: on.reference!,
+        sourceCentroid: on.geometry!.center
+      },
+      offset: 0
+    } as unknown as DatumPlaneDefinition;
+    const withDatum = addDatumPlane(model.document, {
+      name: 'Datum',
+      definition
+    }).document;
+    const order = withDatum.featureOrder;
+    const document: ProjectDocument = {
+      ...withDatum,
+      // Between the two fillets, where it was picked.
+      featureOrder: [order[0]!, order[1]!, order[3]!, order[2]!],
+      derived: model.document.derived
+    };
+    expect(
+      listFeaturesInOrder(document).map((feature) => feature.name)
+    ).toEqual(['Box', 'Fillet 1', 'Datum', 'Fillet 2']);
+    const route = build(model, model.picked[0]!, document);
+    expect(route?.before.name).toBe('Fillet 2');
+    expect(route?.sourceBodyId).toBe(model.midBodyId);
+  });
+
+  describe('an unnamed face, found by its plane', () => {
+    // Fillets never move a plane, so the picked plane is the same face on
+    // the body they were cut from. What follows the fillets can move one.
+    function after(
+      edit: (
+        document: ProjectDocument,
+        bodyId: BodyId
+      ) => { document: ProjectDocument }
+    ) {
+      const model = twiceFilleted();
+      const document: ProjectDocument = {
+        ...edit(model.document, model.bodyId).document,
+        derived: model.document.derived
+      };
+      return {
+        unnamed: build(model, model.picked[1]!, document),
+        named: build(model, model.picked[0]!, document)
+      };
+    }
+    const offsetAlong = (sourceNormal: Vector3) =>
+      after((document, targetBodyId) =>
+        directEditBody(document, {
+          name: 'Later offset',
+          targetBodyId,
+          operation: {
+            kind: 'offset-face',
+            faceHash: 301,
+            sourceSurfaceType: 'plane',
+            sourceArea: 100,
+            sourceCenter: { x: 5, y: 5, z: 5 },
+            sourceNormal,
+            offset: 1
+          }
+        })
+      );
+
+    it('is not looked for once the body was moved after its fillets', () => {
+      // A stepped part slid down by its own step puts the upper ledge on the
+      // plane the lower one had before the fillets: the one face on that
+      // plane there is the wrong face.
+      const moved = after((document, targetBodyId) =>
+        transformBody(document, {
+          name: 'Move',
+          targetBodyId,
+          translation: { x: 0, y: 0, z: -10 }
+        })
+      );
+      expect(moved.unnamed).toBeNull();
+      // A name is still an answer.
+      expect(moved.named).not.toBeNull();
+    });
+
+    it('is not looked for after a later offset facing the same way', () => {
+      const pushed = offsetAlong(Z);
+      expect(pushed.unnamed).toBeNull();
+      expect(pushed.named).not.toBeNull();
+    });
+
+    it('is still found after later offsets facing another way', () => {
+      expect(offsetAlong(X).unnamed?.sourceBodyId).toBeDefined();
+      expect(offsetAlong({ x: 0, y: 0, z: -1 }).unnamed).not.toBeNull();
+    });
+
+    it('ignores a later edit that is suppressed', () => {
+      const model = twiceFilleted();
+      const moved = transformBody(model.document, {
+        name: 'Move',
+        targetBodyId: model.bodyId,
+        translation: { x: 0, y: 0, z: -10 }
+      }).document;
+      const move = listFeaturesInOrder(moved).at(-1)!;
+      const document: ProjectDocument = {
+        ...setNodeMetadata(moved, {
+          nodeId: move.id,
+          metadata: { [FEATURE_SUPPRESSED_METADATA_KEY]: true }
+        }),
+        derived: model.document.derived
+      };
+      expect(build(model, model.picked[1]!, document)).not.toBeNull();
+    });
+  });
+
+  it('takes the row ids and picks of an earlier value of the same drag', () => {
+    const model = twiceFilleted();
+    const first = build(model, model.picked[0]!)!;
+    const filletId = listFeaturesInOrder(model.document)[1]!.featureId;
+    const picks = new Map([
+      [filletId, { edgeReferences: [], edgeHashes: [] }],
+      // A blend this body's history does not hold is nobody's to rewrite.
+      ['feat_elsewhere' as FeatureId, { edgeReferences: [], edgeHashes: [] }]
+    ]);
+    const next = offsetBeforeBlends({
+      document: model.document,
+      bodyId: model.bodyId,
+      face: model.picked[0]!,
+      offset: 4,
+      name: 'Offset face',
+      reuse: { ids: first.ids, picks }
+    });
+    expect(next?.featureId).toBe(first.featureId);
+    expect([...next!.picks.keys()]).toEqual([filletId]);
+    // Once that row is in the document its ids are spent.
+    const committed = first.command.apply(model.document);
+    expect(
+      offsetBeforeBlends({
+        document: { ...committed, derived: model.document.derived },
+        bodyId: model.bodyId,
+        face: model.picked[0]!,
+        offset: 4,
+        name: 'Offset face',
+        reuse: { ids: first.ids, picks: new Map() }
+      })
+    ).toBeNull();
+  });
+
   it('walks no further back than a suppressed fillet', () => {
     const model = twiceFilleted();
     const first = listFeaturesInOrder(model.document)[1]!;
@@ -340,6 +506,352 @@ describe('planFaceOffset on a body that ends in fillets', () => {
   });
 });
 
+describe('followMovedEdges', () => {
+  const Y = { x: 0, y: 1, z: 0 };
+
+  function edge(
+    hash: number,
+    adjacentFaceHashes: number[],
+    name?: { featureId: FeatureId; lineageName: string }
+  ): EdgeTopology {
+    const reference: EdgeTopologyReferenceV5 | undefined = name
+      ? {
+          kind: 'edge',
+          producingFeatureId: name.featureId,
+          lineageName: name.lineageName,
+          currentHash: hash,
+          witnessVersion: 1,
+          witness: {} as EdgeWitnessV1
+        }
+      : undefined;
+    return {
+      topologyId: `edge:${hash}`,
+      hash,
+      adjacentFaceHashes,
+      ...(reference ? { reference } : {})
+    } as EdgeTopology;
+  }
+
+  /**
+   * A box and one fillet on the edge between its right and top faces. The
+   * offset of the right face republishes that edge: `rebuilt` is the box as
+   * the route's rebuild shows it, with the fillet failed for its lost edge.
+   */
+  function filleted(size: { endRadius?: number } = {}) {
+    let document = addPrimitiveFeature(createProjectDocument('Part', user), {
+      name: 'Box',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const boxBodyId = document.bodyOrder[0]!;
+    const boxId = listFeaturesInOrder(document)[0]!.featureId;
+    const right = { featureId: boxId, lineageName: 'primitive.box.face.x-max' };
+    const top = { featureId: boxId, lineageName: 'primitive.box.face.z-max' };
+    const back = { featureId: boxId, lineageName: 'primitive.box.face.y-max' };
+    const corner = { featureId: boxId, lineageName: 'primitive.box.edge.y' };
+    const stored = edge(11, [101, 102], corner);
+    const rounded = filletEdges(document, {
+      name: 'Fillet',
+      targetBodyId: boxBodyId,
+      edgeHashes: [11],
+      edgeReferences: [stored.reference!],
+      size: 1,
+      ...size
+    });
+    document = rounded.document;
+    const filletId = listFeaturesInOrder(document)[1]!.featureId;
+    const faces = (seed: number) => [
+      face(seed + 1, X, { x: 10, y: 5, z: 5 }, right),
+      face(seed + 2, Z, { x: 5, y: 5, z: 10 }, top),
+      face(103, Y, { x: 5, y: 10, z: 5 }, back)
+    ];
+    const was = [stored, edge(12, [102, 103]), edge(13, [101, 103])];
+    document = {
+      ...document,
+      derived: {
+        ...document.derived,
+        featureWarnings: [],
+        bodyRepresentations: {
+          [boxBodyId]: representation(boxBodyId, faces(100), was),
+          [rounded.bodyId]: representation(rounded.bodyId, faces(300))
+        }
+      }
+    };
+    const route = offsetBeforeBlends({
+      document,
+      bodyId: rounded.bodyId,
+      face: document.derived.bodyRepresentations[rounded.bodyId]!.topology!
+        .faces[0]!,
+      offset: 2,
+      name: 'Offset face'
+    })!;
+    const lost: FeatureWarning = {
+      featureId: filletId,
+      featureName: 'Fillet',
+      message:
+        'Feature "Fillet": Edge modifier edge is stale: The selected edge lineage no longer exists.',
+      kind: 'build-failed'
+    };
+    const moved = edge(21, [201, 202], {
+      featureId: route.featureId,
+      lineageName: 'boundary.edge.["right","top"]'
+    });
+    const rebuilt = (
+      edges: EdgeTopology[] = [
+        moved,
+        edge(12, [202, 103]),
+        edge(13, [201, 103])
+      ],
+      rebuiltFaces: FaceTopology[] = faces(200),
+      featureWarnings: FeatureWarning[] = [lost]
+    ): RebuiltForFollowing => ({
+      featureWarnings,
+      bodyRepresentations: {
+        [boxBodyId]: { topology: { faces: rebuiltFaces, edges } }
+      }
+    });
+    return {
+      document,
+      boxBodyId,
+      boxId,
+      filletId,
+      route,
+      rebuilt,
+      moved,
+      stored,
+      corner,
+      lost,
+      faces
+    };
+  }
+
+  const followed = (
+    model: ReturnType<typeof filleted>,
+    rebuilt: RebuiltForFollowing = model.rebuilt(),
+    document: ProjectDocument = model.document
+  ) => followMovedEdges(model.route, document, rebuilt);
+
+  it('rewrites a pick to the one edge between the same two named faces', () => {
+    const model = filleted();
+    const next = followed(model) as OffsetBeforeBlends;
+    expect(next.featureId).toBe(model.route.featureId);
+    expect(next.picks.get(model.filletId)).toEqual({
+      edgeReferences: [model.moved.reference],
+      edgeHashes: [21]
+    });
+    const manager = new CommandManager(model.document);
+    manager.execute(next.command);
+    const features = listFeaturesInOrder(manager.document);
+    expect(features.map((feature) => feature.name)).toEqual([
+      'Box',
+      'Offset face',
+      'Fillet'
+    ]);
+    expect(features[2]!.data).toMatchObject({
+      edgeHashes: [21],
+      edgeReferences: [model.moved.reference],
+      radius: 1
+    });
+    // One step: the row, its placement and the pick go back together.
+    manager.undo();
+    expect(listFeaturesInOrder(manager.document)[1]!.data).toEqual(
+      listFeaturesInOrder(model.document)[1]!.data
+    );
+    // The same proof a second time is no further step.
+    expect(followMovedEdges(next, model.document, model.rebuilt())).toBeNull();
+  });
+
+  it('never follows a name alone', () => {
+    // Two edges ran between the same two faces when the pick was made (a
+    // boundary a slot cut in two), each with the picked name's shape. One
+    // is gone; the survivor is not shown to be the picked one.
+    const model = filleted();
+    const twin = edge(14, [101, 102], {
+      featureId: 'feat_other' as FeatureId,
+      lineageName: model.corner.lineageName
+    });
+    const box = model.document.derived.bodyRepresentations[model.boxBodyId]!;
+    const document: ProjectDocument = {
+      ...model.document,
+      derived: {
+        ...model.document.derived,
+        bodyRepresentations: {
+          ...model.document.derived.bodyRepresentations,
+          [model.boxBodyId]: representation(
+            model.boxBodyId,
+            box.topology!.faces,
+            [...box.topology!.edges, twin]
+          )
+        }
+      }
+    };
+    expect(followed(model, model.rebuilt(), document)).toBeNull();
+    // Nor when the rebuilt body holds two.
+    expect(
+      followed(
+        model,
+        model.rebuilt([
+          model.moved,
+          edge(22, [201, 202], {
+            featureId: model.route.featureId,
+            lineageName: model.moved.reference!.lineageName
+          })
+        ])
+      )
+    ).toBeNull();
+  });
+
+  it('follows only an edge the new row published', () => {
+    const model = filleted();
+    expect(
+      followed(
+        model,
+        model.rebuilt([
+          edge(21, [201, 202], {
+            featureId: model.boxId,
+            lineageName: 'primitive.box.edge.z'
+          })
+        ])
+      )
+    ).toBeNull();
+    expect(followed(model, model.rebuilt([edge(21, [201, 202])]))).toBeNull();
+  });
+
+  it('needs both faces named, once, on both bodies', () => {
+    const model = filleted();
+    const [right, top, back] = model.faces(200);
+    const unnamed = face(202, Z, { x: 5, y: 5, z: 10 });
+    expect(
+      followed(model, model.rebuilt(undefined, [right!, unnamed, back!]))
+    ).toBeNull();
+    expect(
+      followed(
+        model,
+        model.rebuilt(undefined, [
+          right!,
+          top!,
+          back!,
+          { ...top!, hash: 299, topologyId: 'face:299' }
+        ])
+      )
+    ).toBeNull();
+  });
+
+  it('leaves a failure that is not a lost edge of these fillets alone', () => {
+    const model = filleted();
+    // The stored pick still resolves: the fillet failed for something else.
+    expect(
+      followed(
+        model,
+        model.rebuilt([model.stored, edge(12, [102, 103])], model.faces(100))
+      )
+    ).toBeNull();
+    // The new row itself failed.
+    expect(
+      followed(
+        model,
+        model.rebuilt(undefined, undefined, [
+          { ...model.lost, featureId: model.route.featureId },
+          model.lost
+        ])
+      )
+    ).toBeNull();
+    // Nothing failed that built before.
+    expect(followed(model, model.rebuilt(undefined, undefined, []))).toBeNull();
+    expect(
+      followed(model, model.rebuilt(), {
+        ...model.document,
+        derived: { ...model.document.derived, featureWarnings: [model.lost] }
+      })
+    ).toBeNull();
+  });
+
+  it('leaves a fillet sized along its edge alone', () => {
+    // A radius that runs from one end of the edge to the other reads the
+    // edge's own direction, which the proof says nothing about.
+    const model = filleted({ endRadius: 2 });
+    expect(followed(model)).toBeNull();
+  });
+
+  it('asks for the topology a drag frame deferred', () => {
+    const model = filleted();
+    expect(
+      followed(model, {
+        featureWarnings: [model.lost],
+        bodyRepresentations: { [model.boxBodyId]: {} }
+      })
+    ).toBe('needs-topology');
+  });
+});
+
+describe('what a drag remembers of the route', () => {
+  const model = twiceFilleted();
+  const route = build(model, model.picked[0]!)!;
+  const at = {
+    key: 'offset-face:body:face:7:false',
+    projectId: model.document.projectId,
+    version: model.document.version
+  };
+  const remembered = rememberOffsetBeforeBlends(
+    null,
+    { ...at, offset: 6 },
+    route
+  );
+
+  it('keeps the row ids and picks for the next frame', () => {
+    expect(remembered.reuse).toEqual({ ids: route.ids, picks: route.picks });
+  });
+
+  it('is of one pick on one document', () => {
+    expect(rememberedOffsetBeforeBlends(remembered, at)).toBe(remembered);
+    expect(
+      rememberedOffsetBeforeBlends(remembered, { ...at, key: 'another pick' })
+    ).toBeNull();
+    // Anything committed since, this route included, is another document.
+    expect(
+      rememberedOffsetBeforeBlends(remembered, {
+        ...at,
+        version: at.version + 1
+      })
+    ).toBeNull();
+    expect(rememberedOffsetBeforeBlends(null, at)).toBeNull();
+  });
+
+  it('puts the route first only at that value or beyond, the same way', () => {
+    expect(previewsOffsetBeforeBlendsFirst(remembered, 6)).toBe(true);
+    expect(previewsOffsetBeforeBlendsFirst(remembered, 9)).toBe(true);
+    // A smaller move, or one the other way, may be one the local move can
+    // make: it is tried first again.
+    expect(previewsOffsetBeforeBlendsFirst(remembered, 2)).toBe(false);
+    expect(previewsOffsetBeforeBlendsFirst(remembered, -9)).toBe(false);
+    expect(previewsOffsetBeforeBlendsFirst(remembered, 0)).toBe(false);
+    expect(previewsOffsetBeforeBlendsFirst(null, 9)).toBe(false);
+  });
+
+  it('keeps the smallest value the route was needed at', () => {
+    // Built first at 9 says nothing about 6: 6 stands.
+    expect(
+      rememberOffsetBeforeBlends(remembered, { ...at, offset: 9 }, route).offset
+    ).toBe(6);
+    // Needed at 4 after the local move was tried and refused there.
+    expect(
+      rememberOffsetBeforeBlends(remembered, { ...at, offset: 4 }, route).offset
+    ).toBe(4);
+    // The other way, another pick or another document start over.
+    expect(
+      rememberOffsetBeforeBlends(remembered, { ...at, offset: -9 }, route)
+        .offset
+    ).toBe(-9);
+    expect(
+      rememberOffsetBeforeBlends(
+        remembered,
+        { ...at, key: 'another pick', offset: 9 },
+        route
+      ).offset
+    ).toBe(9);
+  });
+});
+
 describe('refusalInvitesOffsetBeforeBlends', () => {
   // The kernel's own words for the three refusals of the report.
   const PARTIAL_SUPPORT =
@@ -376,6 +888,26 @@ describe('refusalInvitesOffsetBeforeBlends', () => {
     expect(
       refusalInvitesOffsetBeforeBlends({ message: 'Refused.', detail })
     ).toBe(false);
+  });
+
+  it('leaves a measured limit alone, however the kernel wraps it', () => {
+    // The blend path reports the same travel limit a plain move does, inside
+    // its own refusal. The limit is the answer; a smaller move is the fix.
+    const WRAPPED_LIMIT =
+      'resize blend: exact reconstruction refused: remove/rebuild failed (offset: move-face would change topology at face Some(Id(12)), edge None: face 14 would collapse: a move of 12 against a fixed-to-moving extent of 9.5)';
+    for (const detail of [
+      WRAPPED_LIMIT,
+      WRAPPED_LIMIT.replace('would collapse', 'would reverse')
+    ]) {
+      expect(
+        refusalInvitesOffsetBeforeBlends({ message: 'Refused.', detail })
+      ).toBe(false);
+      expect(
+        refusalInvitesOffsetBeforeBlends({
+          message: `Feature "Offset face": ${detail}`
+        })
+      ).toBe(false);
+    }
   });
 
   it('leaves a question the user must answer alone', () => {

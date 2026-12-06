@@ -1311,27 +1311,6 @@ export type TopologyResolutionResult =
       readonly message: string;
     };
 
-/** Prefix of the role {@link boundaryEdgeLineageName} writes. */
-const BOUNDARY_EDGE_LINEAGE_PREFIX = 'boundary.edge.';
-
-/**
- * The role of the one edge between two named faces: their identities, each
- * `[producingFeatureId, lineageName]` as JSON, sorted.
- */
-export function boundaryEdgeLineageName(
-  firstFaceIdentity: string,
-  secondFaceIdentity: string
-): string {
-  return `${BOUNDARY_EDGE_LINEAGE_PREFIX}${JSON.stringify(
-    [firstFaceIdentity, secondFaceIdentity].sort()
-  )}`;
-}
-
-/** Whether a role names the boundary between two named faces. */
-export function isBoundaryEdgeLineageName(lineageName: string): boolean {
-  return lineageName.startsWith(BOUNDARY_EDGE_LINEAGE_PREFIX);
-}
-
 function isTopologyReferenceV5(
   reference: TopologyReferenceV5 | LegacyTopologyHashReference
 ): reference is TopologyReferenceV5 {
@@ -1518,28 +1497,12 @@ function resolveTopologyReferenceDirect(
   }
 
   const identity: TopologyLineageIdentity = reference;
-  const exactlyNamed = candidates.filter(
+  const namedCandidates = candidates.filter(
     (candidate) =>
       candidate.kind === reference.kind &&
       candidate.lineage &&
       sameLineageIdentity(candidate.lineage.identity, identity)
   );
-  // A boundary edge's name is the pair of face identities it lies between,
-  // each with its own producing feature, so the name alone says which edge
-  // it is. Its publisher is only the direct edit that last re-read the
-  // body, and a later or inserted edit publishes the same boundary again
-  // under its own id (ADR-013, 2026-12-06 amendment). The same uniqueness
-  // and witness rules apply below.
-  const namedCandidates =
-    exactlyNamed.length === 0 &&
-    reference.kind === 'edge' &&
-    isBoundaryEdgeLineageName(identity.lineageName)
-      ? candidates.filter(
-          (candidate) =>
-            candidate.kind === 'edge' &&
-            candidate.lineage?.identity.lineageName === identity.lineageName
-        )
-      : exactlyNamed;
   const compatible = namedCandidates.filter((candidate) => {
     if (candidateInspection(candidate).status !== 'supported') {
       return false;

@@ -18,9 +18,17 @@ import type {
   FaceTopology,
   ProjectDocument
 } from '@openzcad/shared';
-import { directEditVerdict } from '../apps/web/src/lib/directEditVerdict';
+import {
+  directEditVerdict,
+  introducesBuildFailure
+} from '../apps/web/src/lib/directEditVerdict';
 import { planFaceOffset } from '../apps/web/src/lib/interaction/faceOffsetPlan';
-import { refusalInvitesOffsetBeforeBlends } from '../apps/web/src/lib/interaction/offsetBeforeBlends';
+import {
+  followMovedEdges,
+  offsetBeforeBlends,
+  refusalInvitesOffsetBeforeBlends,
+  type OffsetBeforeBlends
+} from '../apps/web/src/lib/interaction/offsetBeforeBlends';
 import { filletedUnion } from './support/filleted-union';
 
 /**
@@ -31,11 +39,11 @@ import { filletedUnion } from './support/filleted-union';
  * height edit, two single-edge fillets picked on the edited body, and height
  * edits after them.
  *
- * The fillets' edges were picked after a direct edit, so they are stored
- * under that edit's id as `boundary.edge.[…]`. The inserted offset moves them
- * and publishes the same boundaries under its own id; they resolve only
- * because a boundary edge is found by its name whoever published it
- * (ADR-013, 2026-12-06 amendment).
+ * The inserted offset moves the edge the first of those fillets picked and
+ * publishes it under its own id, so the stored pick no longer finds it and
+ * the route is refused as it stands. `followMovedEdges` rewrites that pick
+ * from what the rebuilt body proves, and the route builds on the next
+ * rebuild.
  */
 
 const BOX_FACE = 'boolean.face.operand.1.primitive.box.face.';
@@ -156,6 +164,35 @@ describe(
       };
     }
 
+    /** Whether a route commits, judged as the release judges it. */
+    async function built(before: OffsetBeforeBlends) {
+      before.command.validate(document);
+      const candidate = before.command.apply(document);
+      const derived = await adapter.syncDocument(candidate);
+      const sound =
+        !directEditVerdict({
+          command: before.command,
+          targetBodyId: bodyId,
+          derived,
+          base: document,
+          documentMoved: false,
+          validationTargets: affectedFeatureTargets(candidate, before.featureId)
+        }) && !introducesBuildFailure(document.derived, derived);
+      return { candidate, derived, sound };
+    }
+
+    /** The route as the release settles it: rebuilt, then followed. */
+    async function settled(first: OffsetBeforeBlends) {
+      let before = first;
+      for (let rebuilds = 1; ; rebuilds += 1) {
+        const attempt = await built(before);
+        if (attempt.sound) return { ...attempt, before, rebuilds };
+        const next = followMovedEdges(before, document, attempt.derived);
+        if (!next || next === 'needs-topology') return null;
+        before = next;
+      }
+    }
+
     it('rebuilds both fillets and the later edits on the moved face', async () => {
       const names = listFeaturesInOrder(document).map(
         (feature) => feature.name
@@ -171,9 +208,9 @@ describe(
         'Raise top 4',
         'Raise top 3'
       ]);
-      const before = route('x-max', 3).beforeBlends?.();
-      expect(before?.before.name).toBe('Side fillet');
-      if (!before) return;
+      const first = route('x-max', 3).beforeBlends?.();
+      expect(first?.before.name).toBe('Side fillet');
+      if (!first) return;
 
       const side = listFeaturesInOrder(document)[5]!;
       const picked =
@@ -182,36 +219,38 @@ describe(
           : null;
       expect(picked?.lineageName.startsWith('boundary.edge.')).toBe(true);
 
-      before.command.validate(document);
-      const candidate = before.command.apply(document);
+      // As it stands the route is refused: the offset republished the edge
+      // the side fillet picked, and a pick is never found by its name alone.
+      const unfollowed = await built(first);
+      expect(unfollowed.sound).toBe(false);
+      expect(unfollowed.derived.warnings.join('\n')).toMatch(
+        /"Side fillet": Edge modifier edge is stale/
+      );
+
+      const route2 = await settled(first);
+      expect(route2?.rebuilds).toBe(2);
+      if (!route2) return;
+      const { before, candidate, derived } = route2;
+      expect(before.featureId).toBe(first.featureId);
       expect(
         listFeaturesInOrder(candidate).map((feature) => feature.name)
       ).toEqual([...names.slice(0, 5), 'Offset face', ...names.slice(5)]);
-      const targets = affectedFeatureTargets(candidate, before.featureId);
-      expect(targets.map((target) => target.featureName)).toEqual(
-        expect.arrayContaining(['Side fillet', 'Back fillet', 'Raise top 3'])
-      );
-
-      const derived = await adapter.syncDocument(candidate);
       expect(derived.warnings).toEqual(document.derived.warnings);
-      expect(
-        directEditVerdict({
-          command: before.command,
-          targetBodyId: bodyId,
-          derived,
-          base: document,
-          documentMoved: false,
-          validationTargets: targets
-        })
-      ).toBeNull();
 
-      // The fillet's edge was moved by the inserted edit, which republished
-      // the same boundary under its own id; the stored pick still found it.
+      // Only the side fillet's pick was rewritten, to the edge between the
+      // same two faces on the rebuilt body, which the new row published.
+      expect([...before.picks.keys()]).toEqual([side.featureId]);
       const source = derived.bodyRepresentations[before.sourceBodyId]!;
-      const moved = edgeBetween(source, 'x-max', 'z-max').reference;
-      expect(moved?.lineageName).toBe(picked?.lineageName);
-      expect(moved?.producingFeatureId).toBe(before.featureId);
-      expect(moved?.producingFeatureId).not.toBe(picked?.producingFeatureId);
+      const moved = edgeBetween(source, 'x-max', 'z-max');
+      expect(moved.reference?.producingFeatureId).toBe(before.featureId);
+      const rewritten = listFeaturesInOrder(candidate)[6]!.data;
+      expect(rewritten).toMatchObject({
+        featureKind: 'fillet',
+        edgeHashes: [moved.hash],
+        edgeReferences: [moved.reference]
+      });
+      const back = listFeaturesInOrder(candidate)[7]!;
+      expect(back.data).toEqual(listFeaturesInOrder(document)[6]!.data);
 
       const changed = derived.bodyRepresentations[bodyId]!;
       expect(changed.topology!.faces).toHaveLength(body.topology!.faces.length);
@@ -229,10 +268,46 @@ describe(
           )
           .sort();
       expect(radii(changed)).toEqual(radii(body));
+
+      // The next value of the same drag takes the row's ids and the followed
+      // pick with it, and builds on its first rebuild.
+      const next = route('x-max', 5).beforeBlends?.({
+        ids: before.ids,
+        picks: before.picks
+      });
+      expect(next?.featureId).toBe(before.featureId);
+      const again = next && (await settled(next));
+      expect(again?.rebuilds).toBe(1);
+      expect(
+        again?.derived.bodyRepresentations[bodyId]!.bbox.max.x
+      ).toBeCloseTo(body.bbox.max.x + 5, 7);
+    });
+
+    it('asks a drag frame for the topology it deferred', async () => {
+      const first = route('x-max', 3).beforeBlends!()!;
+      const candidate = first.command.apply(document);
+      const frame = await adapter.previewGeometry(candidate, {
+        deferTopology: true,
+        proposeCarry: true
+      });
+      expect(followMovedEdges(first, document, frame)).toBe('needs-topology');
+      const whole = await adapter.previewGeometry(candidate, {
+        proposeCarry: true
+      });
+      const followed = followMovedEdges(first, document, whole);
+      expect(followed).not.toBe('needs-topology');
+      expect(
+        followed && followed !== 'needs-topology' && followed.picks.size
+      ).toBe(1);
     });
 
     it('is one undo step and survives reopening', async () => {
-      const before = route('y-max', -2).beforeBlends!()!;
+      const route2 = await settled(route('y-max', -2).beforeBlends!()!);
+      expect(route2).not.toBeNull();
+      const before = route2!.before;
+      const stored = listFeaturesInOrder(document).map(
+        (feature) => feature.data
+      );
       const manager = new CommandManager(document);
       manager.execute(before.command);
       expect(listFeaturesInOrder(manager.document)[5]!.featureId).toBe(
@@ -243,8 +318,11 @@ describe(
       const expected = built.bodyRepresentations[bodyId]!;
       expect(expected.bbox.max.y).toBeCloseTo(body.bbox.max.y - 2, 7);
 
+      // Undo takes the row and the rewritten picks back together.
       manager.undo();
-      expect(listFeaturesInOrder(manager.document)).toHaveLength(9);
+      expect(
+        listFeaturesInOrder(manager.document).map((feature) => feature.data)
+      ).toEqual(stored);
       manager.redo();
       const reopened = normalizeDocument(
         JSON.parse(
@@ -264,6 +342,63 @@ describe(
       }
     });
 
+    it('follows picks the union named', async () => {
+      // The junction fillet was picked straight after the union, so its
+      // edges carry the union's own names, which the first edit to move one
+      // replaces with a boundary name. The proof is the two faces the edge
+      // runs between, not either name.
+      const model = await filletedUnion(adapter, { heightEdit: false });
+      const junction = listFeaturesInOrder(model.document).at(-1)!;
+      const stored =
+        junction.data.featureKind === 'fillet'
+          ? (junction.data.edgeReferences ?? [])
+          : [];
+      expect(stored).toHaveLength(5);
+      for (const reference of stored)
+        expect(reference.lineageName).toMatch(/^boolean\.edge\./);
+
+      // Built directly: on this part the box's own width answers the push
+      // before any local move is planned.
+      const first = offsetBeforeBlends({
+        document: model.document,
+        bodyId: model.bodyId,
+        face: boxFace(model.body, 'x-max'),
+        offset: 3,
+        name: 'Offset face'
+      });
+      expect(first?.before.name).toBe('Junction fillet');
+      if (!first) return;
+      const refused = await adapter.syncDocument(
+        first.command.apply(model.document)
+      );
+      expect(refused.warnings.join('\n')).toMatch(
+        /"Junction fillet": Edge modifier edge is stale/
+      );
+      const followed = followMovedEdges(first, model.document, refused);
+      expect(followed).not.toBeNull();
+      if (!followed || followed === 'needs-topology') return;
+      const candidate = followed.command.apply(model.document);
+      const rebuilt = await adapter.syncDocument(candidate);
+      expect(rebuilt.warnings).toEqual(model.document.derived.warnings);
+      const changed = rebuilt.bodyRepresentations[model.bodyId]!;
+      expect(changed.bbox.max.x).toBeCloseTo(model.body.bbox.max.x + 3, 7);
+      expect(changed.topology!.faces).toHaveLength(
+        model.body.topology!.faces.length
+      );
+      // Only the picks the move republished were rewritten; the rest are
+      // the union's names still, in their stored order.
+      const after = listFeaturesInOrder(candidate).at(-1)!.data;
+      const names =
+        after.featureKind === 'fillet'
+          ? (after.edgeReferences ?? []).map((reference) =>
+              reference.lineageName.replace(/\..*$/, '')
+            )
+          : [];
+      expect(names).toHaveLength(5);
+      expect(names).toContain('boundary');
+      expect(names).toContain('boolean');
+    });
+
     it('is invited by the refusal to carry a blend, and never hides it', async () => {
       // Twelve past the front face swallows the cylinder's junction: the
       // local move cannot carry the junction blend, and the same move before
@@ -275,19 +410,7 @@ describe(
       expect(
         local.verdict && refusalInvitesOffsetBeforeBlends(local.verdict)
       ).toBe(true);
-      const before = plan.beforeBlends!()!;
-      const candidate = before.command.apply(document);
-      const derived = await adapter.syncDocument(candidate);
-      expect(
-        directEditVerdict({
-          command: before.command,
-          targetBodyId: bodyId,
-          derived,
-          base: document,
-          documentMoved: false,
-          validationTargets: affectedFeatureTargets(candidate, before.featureId)
-        })
-      ).not.toBeNull();
+      expect(await settled(plan.beforeBlends!()!)).toBeNull();
     });
 
     it('is not invited by a collision', async () => {

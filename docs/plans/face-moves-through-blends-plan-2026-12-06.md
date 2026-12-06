@@ -56,9 +56,16 @@ Two findings sit behind those:
   move itself (a collision, a collapsed face, a stale pick) is not retried.
   This is step 2 of the WS6 ladder, limited to planar faces and the blends at
   the end of history.
-- **Boundary edges resolve by name.** A fillet's edge picked on a direct-edited
-  body no longer goes stale when another edit republishes it
-  (ADR-013, 2026-12-06 amendment). Without it the second route fails.
+- **Fillet picks follow the edges the offset moves.** The new row publishes
+  every edge it moves under its own id, so a fillet that picked one no longer
+  finds it. The second route rewrites that pick in the same command
+  (`followMovedEdges`), only on topological proof: on the body as it stood
+  the picked edge was the one edge between two faces that each carry a name;
+  on the rebuilt body those two faces are still there, exactly one edge runs
+  between them, and the new row published it. A pick is never followed by its
+  name alone, and the resolver of
+  [ADR-013](../adrs/ADR-013-persistent-topology-lineage.md) is unchanged. It
+  works the same for an edge the union named and one a direct edit named.
 - **A refusal sentence that names the cause.** The three-route `resize blend`
   refusal read as "failed internally" or as whichever word its last clause
   held; it now says the blends beside the face cannot follow the move.
@@ -73,20 +80,31 @@ new warning. The boss resize is still refused; its fix is kernel work
 1. **The blends must be the ones at the end.** A blend followed by a direct
    edit ends the walk back, so a move that an earlier blend refuses (the
    junction fillet under later edits) is not rerouted.
-2. **The fillet's edges must already carry boundary names.** An edge named by
-   its operation (`boolean.edge.between.…`) is renamed by the first direct
-   edit that changes it. A fillet picked before any direct edit stores the
-   operation's name and goes stale when an edit is placed before it. The same
-   gap breaks "roll back in History and edit there" on such parts today.
-   `test/offset-before-blends.test.ts` builds on a part shaped to avoid it;
-   an authored box ∪ cylinder with the fillet picked straight after the union
-   reproduces it.
-3. **No authored part reproduces the full success path yet.** The exact-kernel
+2. **A followed pick depends on the new row.** The fillet now names its edge
+   as that row published it. Deleting or suppressing the row later leaves the
+   fillet with a stale edge, reported by name for a re-pick. Not every pick
+   can be followed: an edge that is one of several between the same two
+   faces, an edge beside a face with no name, and a blend sized along its
+   edge (a variable radius, a two-distance or angled chamfer) are left alone,
+   and the first refusal stands.
+3. **Only the second route follows edges.** An edit placed before a fillet by
+   hand (roll back in History and edit there, or reorder a row) still leaves
+   the fillet stale when it moves the picked edge. Item A1 below moves the
+   proof into the adapter, where it serves every route and needs no rewrite.
+4. **An unnamed face is found by its plane only while nothing can have moved
+   one.** After the last fillet, only planar offsets facing another way are
+   allowed; a body moved, or pushed the same way, after its fillets gives no
+   second route for a face without a name.
+5. **No authored part reproduces the full success path yet.** The exact-kernel
    test proves the route rebuilds the fillets and the refusal is recognised,
    and the commit hook's tests prove the retry. A refused move that the second
    route then builds has been observed only on the reported part, replayed
    locally. Finding the authored minimal history is item C1 below.
-4. **Curved faces.** The boss wall has no second route.
+6. **Curved faces.** The boss wall has no second route.
+7. **Cost.** A release always tries the local move first, so a rerouted
+   release is at least two exact rebuilds and three when a pick is followed.
+   A drag pays that once: later frames at that value or beyond, the same way,
+   start with the route and reuse the followed picks.
 
 ## Why nothing caught it
 
@@ -173,8 +191,9 @@ A small matrix over each chain's final document, run on the slice:
 Every case must end in a body that builds with the same face census, or in a
 typed re-pick refusal that names the feature. "The selected edge lineage no
 longer exists" on an edge that is still between the same two named faces is a
-failure. The authored part of gap 2 above is the first failing cell and the
-acceptance test for A1.
+failure. Rolling back above the junction fillet of the authored box ∪
+cylinder and offsetting a box side there (gap 3 above) is the first failing
+cell and the acceptance test for A1.
 
 ### C5. Production refusals become cases
 
@@ -341,9 +360,15 @@ ordinary pin bumps.
   name and the operation's name is dropped. Both names have stored references
   in saved documents, so the fix must resolve either: carry the source
   identity and let a boundary-named reference find the edge by the pair of
-  face identities at resolution time. This removes gap 2, and it needs its
-  own ADR-013 amendment and the C4 cells as its tests. No name-string parsing
-  and no proximity.
+  face identities at resolution time. `followMovedEdges` is the same proof
+  made by the app for one command; in the adapter it serves every route,
+  needs no rewrite of the fillet's picks and survives deleting the row. A
+  first attempt at resolving a boundary edge by its name alone, whoever
+  published it, was withdrawn in review: two edges between one pair of faces
+  share that name, so the survivor of the pair could take the place of a
+  deleted pick. The adapter change must carry the same uniqueness proof. This
+  removes gaps 2 and 3, and it needs its own ADR-013 amendment and the C4
+  cells as its tests. No name-string parsing and no proximity.
 - **A2. The rest of the WS6 ladder.** Walk the second route past direct edits
   whose picks are named (after A1 and R1 most are), so a move an early blend
   refuses can land before it. Offer it for face sets. For a boss wall, the
@@ -353,11 +378,11 @@ ordinary pin bumps.
 
 ## Checkpoints
 
-| When                     | Evidence                                                                                                  |
-| ------------------------ | --------------------------------------------------------------------------------------------------------- |
-| This PR                  | Second route, boundary-edge resolution, wording; tests named above.                                       |
-| C1 and C3 merged         | Chain slice with blends; name-retention ledger with the boss-resize count pinned to R1.                   |
-| C2 and C4 merged         | Dead-end class ratcheted; placement cells with gap 2 as a pinned failure.                                 |
-| A1 merged                | Gap 2's cell qualified; the second route builds on a fillet picked before any direct edit.                |
-| Remus R1 pin bump        | Withheld-name count zero on the blended union; reported part keeps eight named faces through its resizes. |
-| Remus R2 to R4 pin bumps | The three reported edits build locally, or refuse as measured limits.                                     |
+| When                     | Evidence                                                                                                   |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| This PR                  | Second route with followed picks, wording; tests named above.                                              |
+| C1 and C3 merged         | Chain slice with blends; name-retention ledger with the boss-resize count pinned to R1.                    |
+| C2 and C4 merged         | Dead-end class ratcheted; placement cells with gap 3 as a pinned failure.                                  |
+| A1 merged                | Gap 3's cell qualified; the second route no longer rewrites picks, and deleting its row keeps the fillets. |
+| Remus R1 pin bump        | Withheld-name count zero on the blended union; reported part keeps eight named faces through its resizes.  |
+| Remus R2 to R4 pin bumps | The three reported edits build locally, or refuse as measured limits.                                      |

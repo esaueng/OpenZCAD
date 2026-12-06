@@ -31,7 +31,8 @@ import { planarFaceSweepClear, planarFaceTravel } from './planarFaceTravel';
 import { gearCapAncestor } from './gearCapAncestry';
 import {
   offsetBeforeBlends,
-  type OffsetBeforeBlends
+  type OffsetBeforeBlends,
+  type OffsetBeforeBlendsReuse
 } from './offsetBeforeBlends';
 
 /**
@@ -85,7 +86,9 @@ export type FaceOffsetPlan =
        * through the local move (`offsetBeforeBlends`). Absent when the body
        * does not end in blends or the face cannot be found before them.
        */
-      beforeBlends?: () => OffsetBeforeBlends | null;
+      beforeBlends?: (
+        reuse?: OffsetBeforeBlendsReuse
+      ) => OffsetBeforeBlends | null;
     };
 
 /** What the handle's "Total" readout adds the drag to, and in which sense. */
@@ -502,13 +505,14 @@ export function planFaceOffset(
     ...(input.localOnly
       ? {}
       : {
-          beforeBlends: () =>
+          beforeBlends: (reuse?: OffsetBeforeBlendsReuse) =>
             offsetBeforeBlends({
               document,
               bodyId,
               face,
               offset: storedOffset,
               name: DIRECT_EDIT_NAME,
+              ...(reuse ? { reuse } : {}),
               ...(input.ambiguousRim
                 ? { ambiguousRim: input.ambiguousRim }
                 : {})
