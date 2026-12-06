@@ -14,7 +14,7 @@ function afterString(text: string, start: number): number {
 }
 
 /** Scan Part 21 statements without tokenizing or retaining their geometry. */
-function* dataStatements(text: string): Generator<string> {
+export function* dataStatements(text: string): Generator<string> {
   const markers = /['";/]/g;
   let start = 0;
   let parts: string[] | undefined;
@@ -78,7 +78,7 @@ function reference(slot: string | undefined): number | undefined {
 }
 
 /** Read only top-level partial entities of a complex instance. */
-function complexComponents(text: string): Map<string, string> {
+export function complexComponents(text: string): Map<string, string> {
   const components = new Map<string, string>();
   const marks = /['()]|!?[A-Z_][A-Z_0-9]*/gi;
   let depth = 0;

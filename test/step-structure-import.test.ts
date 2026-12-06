@@ -24,6 +24,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import { flatStepProductNames } from '../packages/io-step/src/flat-product-names';
+import { mayHoldStepSemanticPmi, stepSemanticPmi } from '@openzcad/io-step';
 import {
   BODY_COLOR_CHOSEN_METADATA_KEY,
   BODY_COLOR_METADATA_KEY,
@@ -32,8 +33,11 @@ import {
   toUserId,
   transformToMatrix4,
   type BodyId,
+  type ModelPmiAnnotation,
+  type ModelPmiId,
   type ProjectDocument
 } from '@openzcad/shared';
+import { pmiFaceRef } from '../apps/web/src/lib/pmi/modelPmi';
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import { buildDocumentHistory } from '../packages/kernel-adapter/src/exact-build-loop';
 import {
@@ -86,6 +90,7 @@ async function importThroughTheRun(
 ) {
   const manager = new CommandManager(initial);
   let status = '';
+  let tone: string | undefined;
   let warnings: string[] = [];
   const deps: StepImportRunDeps = {
     file: new File([Uint8Array.from(bytes)], fileName),
@@ -100,7 +105,15 @@ async function importThroughTheRun(
               layout.flatSolidCount,
               layout.solidIndices
             );
-      return { ...layout, ...(flatProductNames ? { flatProductNames } : {}) };
+      // As the import worker does (#2264).
+      const semanticPmi = mayHoldStepSemanticPmi(bytes)
+        ? stepSemanticPmi(new TextDecoder().decode(bytes))
+        : null;
+      return {
+        ...layout,
+        ...(flatProductNames ? { flatProductNames } : {}),
+        ...(semanticPmi ? { semanticPmi } : {})
+      };
     },
     store: {
       ...localStepImportSourceStore,
@@ -125,6 +138,8 @@ async function importThroughTheRun(
             ? options.successMessage()
             : options.successMessage;
         if (message) status = message;
+        const successTone = options.successTone;
+        tone = typeof successTone === 'function' ? successTone() : successTone;
         return 'committed';
       }
     },
@@ -139,7 +154,7 @@ async function importThroughTheRun(
   };
   const result = await runStepImport(deps);
   expect(result.outcome).toBe('committed');
-  return { manager, status, warnings };
+  return { manager, status, tone, warnings };
 }
 
 function bodies(document: ProjectDocument) {
@@ -708,6 +723,161 @@ it('places a body two parts resolve to at the later part’s pose, as Assemble d
     expect(stepOccurrenceFrames(exported)).toEqual([
       { origin: [0, -80, 0], x: [1, 0, 0] }
     ]);
+  } finally {
+    adapter.dispose();
+  }
+}, 120_000);
+
+it('says an AP242 import left its semantic PMI out, on two parts (#2264)', async () => {
+  const adapter = await createExactKernelAdapter();
+  try {
+    // A box and a pin, each its own part (Objects folders), each with a
+    // datum and a frame to it on its own faces.
+    let document = createProjectDocument('Bracket', toUserId('user_i02'));
+    document = addPrimitiveFeature(document, {
+      name: 'Box',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 6 }
+    });
+    document = addPrimitiveFeature(document, {
+      name: 'Pin',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 4, height: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Move',
+      targetBodyId: document.bodyOrder[1]!,
+      translation: { x: 40, y: 0, z: 0 },
+      rotationDeg: { x: 0, y: 0, z: 0 }
+    }).document;
+    const [box, pin] = document.bodyOrder as [BodyId, BodyId];
+    document = createObjectFolder(document, {
+      folderId: 'fold_parts',
+      name: 'Parts',
+      parentId: null,
+      bodyIds: [box, pin]
+    });
+    const shown = (await adapter.syncDocument(document)).bodyRepresentations;
+    const face = (
+      bodyId: BodyId,
+      test: (geometry: {
+        surfaceType?: string;
+        normal?: { z: number; x: number };
+      }) => boolean
+    ) =>
+      pmiFaceRef(
+        shown,
+        bodyId,
+        shown[bodyId]!.topology!.faces.find((candidate) =>
+          test(
+            (candidate.geometry ?? {}) as {
+              surfaceType?: string;
+              normal?: { z: number; x: number };
+            }
+          )
+        )!.hash
+      )!;
+    const plane =
+      (axis: 'x' | 'z', sign: number) =>
+      (geometry: { surfaceType?: string; normal?: { z: number; x: number } }) =>
+        geometry.surfaceType === 'plane' &&
+        sign * (geometry.normal?.[axis] ?? 0) > 0.999;
+    const annotations: ModelPmiAnnotation[] = [
+      {
+        pmiId: 'pmi_a' as ModelPmiId,
+        kind: 'datum-feature',
+        face: face(box, plane('z', -1)),
+        anchor: { x: 0, y: 0, z: 0 },
+        letter: 'A'
+      },
+      {
+        pmiId: 'pmi_perp' as ModelPmiId,
+        kind: 'feature-control-frame',
+        face: face(box, plane('x', 1)),
+        anchor: { x: 10, y: 0, z: 5 },
+        characteristic: 'perpendicularity',
+        amount: 0.05,
+        datums: [{ letter: 'A' }]
+      },
+      {
+        pmiId: 'pmi_b' as ModelPmiId,
+        kind: 'datum-feature',
+        face: face(pin, plane('z', -1)),
+        anchor: { x: 40, y: 0, z: 0 },
+        letter: 'B'
+      },
+      {
+        pmiId: 'pmi_pos' as ModelPmiId,
+        kind: 'feature-control-frame',
+        face: face(pin, (geometry) => geometry.surfaceType === 'cylinder'),
+        anchor: { x: 44, y: 0, z: 6 },
+        characteristic: 'position',
+        amount: 0.1,
+        diameterZone: true,
+        datums: [{ letter: 'B' }]
+      }
+    ];
+    document = { ...document, pmi: { annotations } };
+    const exported = await adapter.exportStep(document, [box, pin], {
+      protocol: 'ap242',
+      timestamp: '2026-12-06T00:00:00'
+    });
+    const usages = (text: string) =>
+      text.match(/GEOMETRIC_ITEM_SPECIFIC_USAGE\(/g)?.length ?? 0;
+    expect(usages(exported)).toBe(4);
+    expect(exported).toMatch(/PERPENDICULARITY_TOLERANCE\(/);
+    expect(exported).toMatch(/POSITION_TOLERANCE\(\)/);
+
+    const bytes = new TextEncoder().encode(exported);
+    const sourceAdapter = await createExactKernelAdapter({
+      resolveSourceBytes: async () => bytes
+    });
+    try {
+      const { manager, status, tone } = await importThroughTheRun(
+        sourceAdapter,
+        bytes,
+        'Bracket.step',
+        createProjectDocument('Receiver', toUserId('user_i02'))
+      );
+      // The geometry came through: both parts, in their folders.
+      expect(bodies(manager.document).map((body) => body.name)).toEqual([
+        'Box Body',
+        'Pin Body'
+      ]);
+      // Its tolerancing did not, and the import says so.
+      expect(manager.document.pmi?.annotations ?? []).toEqual([]);
+      expect(status).toContain(
+        'Its semantic PMI was not imported: 2 datum features and 2 geometric tolerances remain only in the stored source.'
+      );
+      expect(tone).toBe('warning');
+      const derived = await sourceAdapter.syncDocument(manager.document);
+      const reexported = await sourceAdapter.exportStep(
+        { ...manager.document, derived },
+        [...derived.exportableBodyIds],
+        { protocol: 'ap242', timestamp: '2026-12-06T00:00:00' }
+      );
+      expect(usages(reexported)).toBe(0);
+    } finally {
+      sourceAdapter.dispose();
+    }
+  } finally {
+    adapter.dispose();
+  }
+}, 120_000);
+
+it('adds no PMI sentence to an import whose file has none', async () => {
+  const adapter = await createExactKernelAdapter({
+    resolveSourceBytes: async () => ASSEMBLY
+  });
+  try {
+    const { status, tone } = await importThroughTheRun(
+      adapter,
+      ASSEMBLY,
+      'fixture.step',
+      createProjectDocument('Fixture import', toUserId('user_i02'))
+    );
+    expect(status).not.toContain('PMI');
+    expect(tone).toBe('ready');
   } finally {
     adapter.dispose();
   }

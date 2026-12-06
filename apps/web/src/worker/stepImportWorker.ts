@@ -3,7 +3,12 @@ import {
   MAX_SOURCE_IMPORT_BYTES
 } from '@openzcad/shared';
 import type { StepStructure } from '@openzcad/kernel-adapter/exact';
-import { flatStepProductNames } from '@openzcad/io-step';
+import {
+  flatStepProductNames,
+  mayHoldStepSemanticPmi,
+  stepSemanticPmi,
+  type StepSemanticPmi
+} from '@openzcad/io-step';
 
 import {
   deviceStepTranslationStore,
@@ -20,6 +25,8 @@ export type StepImportInspectionResult =
       structureRefusal?: string;
       /** Product names paired with solidIndices, only for a flat fallback. */
       flatProductNames?: (string | null)[];
+      /** #2264: the semantic PMI the file declares and the import leaves out. */
+      semanticPmi?: StepSemanticPmi;
     }
   | { ok: false; error: string };
 
@@ -70,18 +77,23 @@ self.onmessage = async (
       }
     );
     assertStepImportBodyBudget(layout.solidIndices.length);
+    const view = new Uint8Array(bytes);
+    let text: string | undefined;
+    const decoded = () => (text ??= new TextDecoder().decode(view));
     const flatProductNames =
       flatSolidCount !== undefined && layout.solidIndices.length > 0
-        ? flatStepProductNames(
-            new TextDecoder().decode(bytes),
-            flatSolidCount,
-            layout.solidIndices
-          )
+        ? flatStepProductNames(decoded(), flatSolidCount, layout.solidIndices)
         : undefined;
+    // #2264: an ordinary import says what tolerancing it left behind.
+    const semanticPmi =
+      request.structure && mayHoldStepSemanticPmi(view)
+        ? stepSemanticPmi(decoded())
+        : null;
     const result: StepImportInspectionResult = {
       ok: true,
       ...layout,
-      ...(flatProductNames ? { flatProductNames } : {})
+      ...(flatProductNames ? { flatProductNames } : {}),
+      ...(semanticPmi ? { semanticPmi } : {})
     };
     self.postMessage(result);
     // W01: the answer is out, so a slow write never costs the inspection
