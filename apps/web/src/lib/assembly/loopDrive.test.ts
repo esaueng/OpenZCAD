@@ -509,14 +509,48 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     assemblyRuntime.commitOverrides();
     expect(keyed).toEqual([]);
     expect(commits).toEqual([]);
-    // A refused gesture over a pose a sweep left: its release keys nothing.
-    assemblyRuntime.setOverrides(new Map([['crank', [5]]]));
-    expect(getAssemblyRuntime().loopNotice).toBeNull();
-    expect(assemblyRuntime.setOverride('crank', [120], 0)).toBe(false);
-    assemblyRuntime.commitOverrides();
-    expect(keyed).toEqual([]);
-    expect(commits).toEqual([]);
+    // The panel offers no loop gesture to refuse: with a study open, the
+    // loop joint's slider and field are off and say why.
     assemblyRuntime.clearOverrides();
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    const model = view(document);
+    const crank = model.set.joints.find((j) => j.id === 'crank');
+    if (!crank) throw new Error('no crank');
+    const studyDocument: ProjectDocument = {
+      ...document,
+      assembly: {
+        ...model.set,
+        studies: [
+          ...model.set.studies,
+          {
+            id: 'study',
+            name: 'Study',
+            durationS: 2,
+            playback: 'once',
+            tracks: []
+          }
+        ]
+      }
+    };
+    const panel = render(
+      createElement(JointDetails, {
+        document: studyDocument,
+        execute: () => true,
+        onStatus: () => {},
+        model: { ...model, set: studyDocument.assembly ?? model.set },
+        joint: crank
+      })
+    );
+    const label = dofLabel('revolute', 0);
+    expect(screen.getByRole('textbox', { name: label })).toHaveProperty(
+      'disabled',
+      true
+    );
+    expect(
+      screen.getByRole('slider', { name: `${label} slider` })
+    ).toHaveProperty('disabled', true);
+    expect(screen.getByText(/can’t be keyed in a motion study/)).toBeTruthy();
+    panel.unmount();
     // With the study closed the loop moves again.
     assemblyRuntime.selectStudy(null);
     expect(assemblyRuntime.setOverride('crank', [20], 0)).toBe(true);
@@ -565,6 +599,37 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     expect(statuses).toContain(
       'A joint of a closed loop is moved by hand for now.'
     );
+    hook.unmount();
+  });
+
+  it('stops a sweep when a rebuilt part makes its loop solvable', () => {
+    const { live } = fourBarDocument(grashof, 30, 1);
+    const plain = live();
+    const rockerBody = plain.bodyOrder[3] as BodyId;
+    // The rocker's body is not built: its joints are left out, no loop.
+    const { [rockerBody]: _missing, ...rest } =
+      plain.derived.bodyRepresentations;
+    const stale: ProjectDocument = {
+      ...plain,
+      derived: { ...plain.derived, bodyRepresentations: rest }
+    };
+    expect(stale.assembly).toBe(plain.assembly);
+    const app = (document: ProjectDocument): AssembleWorkspaceApp => ({
+      document,
+      execute: () => true,
+      onStatus: () => {}
+    });
+    const hook = renderHook(
+      ({ document }) => useAssembleWorkspace(true, app(document)),
+      { initialProps: { document: stale } }
+    );
+    act(() => {
+      expect(toggleJointPlayback(app(stale), 'crank')).toBe(true);
+    });
+    expect(getAssemblyRuntime().playback).not.toBeNull();
+    // The body is rebuilt; the assembly object is the same one.
+    hook.rerender({ document: plain });
+    expect(getAssemblyRuntime().playback).toBeNull();
     hook.unmount();
   });
 

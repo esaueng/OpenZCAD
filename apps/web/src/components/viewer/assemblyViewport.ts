@@ -35,7 +35,10 @@ import {
   type FramePickResult
 } from '../../lib/assembly/framePick';
 import { assemblyLengthScale } from '../../lib/assembly/assemblyUi';
-import { loopDragAnchored } from '../../lib/assembly/loopDrive';
+import {
+  drivenBlock,
+  loopDragAnchored
+} from '../../lib/assembly/loopDrive';
 import {
   beginExplodeDrag,
   formatExplodeDragValue,
@@ -556,6 +559,12 @@ export class AssemblyViewport {
         ? joint.parent.componentId
         : joint.child.componentId
       : null;
+    // A study keys each joint on its own (it would open the loop between
+    // keys), so a driven loop does not drag while one is open (slice 4).
+    if (runtime.selectedStudyId && drivenBlock(view.loops, joint.id)) {
+      press.blocked = true;
+      return;
+    }
     if (
       upstreamId &&
       !loopDragAnchored(

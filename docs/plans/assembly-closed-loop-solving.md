@@ -318,10 +318,13 @@ its details. A loop the solver declines (coupled, spatial, ground-induced)
 keeps the single-joint drag it had. Driving the closing joint itself, and
 Animate sweeps, studies, positions and export of loops, remain for slice 4.
 Until then a sweep never plays a joint of a solved loop on its own: the Play
-button, the row's Play, the shortcut and Set up motion all decline it. A loop
-edit made while a motion study is open is refused, with a notice, and no key
-is written. Study keys interpolate each joint on its own, which would open
-the loop between keys.
+button, the row's Play, the shortcut and Set up motion all decline it. A
+sweep already playing stops when a change makes its loop solvable, such as a
+removed coupling or a rebuilt part. While a motion study is open, a solved
+loop's joints cannot be edited: the panel disables their controls and says
+why, and the viewport does not drag them. The runtime also refuses such an
+edit as a backstop. Study keys interpolate each joint on its own, which
+would open the loop between keys.
 
 The rest of slice 3 is still open. It covers the one-stage scissor lift
 (several closures in one block), a proven redundant constraint, conflicting

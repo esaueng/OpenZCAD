@@ -500,10 +500,11 @@ export function useAssembleWorkspace(
       registerAssemblyLoopDriver(null);
     };
   }, []);
-  // AS09: a sweep sets one motion. When an edit (a coupling removed, a
-  // joint added) puts the playing joint in a loop the solver drives, stop
-  // it rather than open the loop on the next frame.
-  const assembly = app.document?.assembly;
+  // AS09: a sweep sets one motion. When a change (a coupling removed, a
+  // joint added, a stale part rebuilt) puts the playing joint in a loop
+  // the solver drives, stop it rather than open the loop on the next frame.
+  // Any document change counts: a rebuilt body keeps the assembly object.
+  const shownDocument = app.document;
   useEffect(() => {
     const playback = getAssemblyRuntime().playback;
     const document = latest.current.document;
@@ -514,7 +515,7 @@ export function useAssembleWorkspace(
       assemblyRuntime.stop();
       latest.current.onStatus(LOOP_SWEEP_REASON);
     }
-  }, [assembly]);
+  }, [shownDocument]);
   const shown = useAssemblyRuntime((s) => s.active);
   useAssemblyPlaybackDriver(shown ? app.document?.assembly : undefined);
 }

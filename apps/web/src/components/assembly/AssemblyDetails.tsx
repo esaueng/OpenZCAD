@@ -63,6 +63,7 @@ import { PlaybackControl } from './PlaybackControl';
 import { gearMeshCardContext } from './gearMeshEntry';
 import { JointCouplingEditor } from './JointCouplingEditor';
 import { couplingTargets } from '../../lib/assembly/jointCoupling';
+import { drivenBlock } from '../../lib/assembly/loopDrive';
 
 export interface AssemblyDetailsProps {
   document: ProjectDocument;
@@ -209,11 +210,10 @@ export function JointDetails({
   const fixed = unsolved !== null || followsLoop;
   // A joint of a loop this slice solves: playback would skip the loop, so
   // it is driven by hand only (studies and sweeps of loops come later).
-  const inSolvedLoop = model.loops.blocks.some(
-    (block) =>
-      block.joints.includes(joint.id) &&
-      block.diagnostic?.code !== 'loop:unsupported'
-  );
+  const inSolvedLoop = drivenBlock(model.loops, joint.id) !== null;
+  // A study keys each joint on its own, which would open the loop between
+  // keys: a loop joint is not edited while one is open (slice 4).
+  const studyLocksLoop = study !== undefined && inSolvedLoop;
   const playing = playback?.kind === 'joint' && playback.jointId === joint.id;
   const couplings = couplingsOfJoint(model.set, joint.id);
   // AS08: the inline form that couples this joint, or edits one coupling.
@@ -286,6 +286,14 @@ export function JointDetails({
           </span>
         </p>
       ) : null}
+      {studyLocksLoop ? (
+        <p className="assembly-recording" role="note">
+          <span>
+            A closed loop can’t be keyed in a motion study yet: close the
+            study to move it.
+          </span>
+        </p>
+      ) : null}
       {notice ? (
         <p className="assembly-banner" role="status">
           <TriangleAlert size={14} aria-hidden="true" />
@@ -326,7 +334,7 @@ export function JointDetails({
                 max={range.max}
                 step={unit === 'deg' ? 0.5 : lengthScale.step}
                 value={value}
-                disabled={fixed}
+                disabled={fixed || studyLocksLoop}
                 onChange={(event) =>
                   preview(dof, Number(event.currentTarget.value))
                 }
@@ -339,7 +347,7 @@ export function JointDetails({
                 unit={unit}
                 lengthUnit={lengthUnit}
                 label={label}
-                disabled={followsLoop}
+                disabled={followsLoop || studyLocksLoop}
                 onCommit={(next) => {
                   // A value a closed loop refused saves nothing (AS09).
                   if (preview(dof, next, 'typed')) commit();

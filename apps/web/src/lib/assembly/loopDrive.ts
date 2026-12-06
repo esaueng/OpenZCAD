@@ -165,7 +165,7 @@ export interface LoopStatus {
 }
 
 /** The report of the loop a joint is in, when the solver drives that loop. */
-function drivenBlock(
+export function drivenBlock(
   loops: LoopStatus,
   jointId: string
 ): AssemblyLoopBlockReport | null {
