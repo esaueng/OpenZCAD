@@ -390,6 +390,100 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
     }
   });
 
+  it('runs a breakout past mouths whose bosses stand clear of the cutter', () => {
+    const kernel = new RemusKernel();
+    try {
+      // The breakout block again, with Ø5 × 2 bosses at (18, 13) on its top
+      // and bottom. Their walls run past both mouth planes but stand 3 mm
+      // outside the new Ø13 wall, so the mouths are still open.
+      const place = (x: number, y: number, z: number) =>
+        new Float64Array([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1]);
+      let solid = kernel.makeBox(26, 26, 16);
+      for (const z of [16, -2])
+        solid = kernel.fuse(
+          solid,
+          kernel.copyAndTransformSolid(
+            kernel.makeCylinder(2.5, 2),
+            place(18, 13, z)
+          )
+        );
+      solid = kernel.cut(
+        solid,
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(2, 18),
+          place(6, 13, -1)
+        )
+      );
+      const widened = resize(kernel, solid, 4, 13);
+      const r = 6.5;
+      const segment = r * r * Math.acos(-6 / r) + 6 * Math.sqrt(r * r - 36);
+      expect(kernel.volume(widened, 1e-5)).toBeCloseTo(
+        26 * 26 * 16 - segment * 16 + 2 * Math.PI * 2.5 ** 2 * 2,
+        6
+      );
+    } finally {
+      kernel.free();
+    }
+  });
+
+  it('keeps a countersunk widening out of a second bore across a gap', () => {
+    const kernel = new RemusKernel();
+    try {
+      // Two plates joined by an outboard bracket, 4 mm apart along the axis:
+      // a Ø10.9 bore countersunk from below in the lower plate, a coaxial
+      // Ø7.5 bore in the upper one. The countersink used to send the cut
+      // across the body's whole extent, through the upper plate as well.
+      const place = (x: number, y: number, z: number) =>
+        new Float64Array([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1]);
+      // The bracket meets the lower plate's side below its top face, so no
+      // face bounding the lower mouth runs on past it.
+      let solid = kernel.makeBox(40, 40, 16);
+      for (const [box, x, z] of [
+        [kernel.makeBox(5, 40, 10), 40, 0],
+        [kernel.makeBox(3, 40, 24), 42, 0],
+        [kernel.makeBox(45, 40, 4), 0, 20]
+      ] as const)
+        solid = kernel.fuse(
+          solid,
+          kernel.copyAndTransformSolid(box, place(x, 0, z))
+        );
+      solid = kernel.cut(
+        solid,
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(RECESS / 2, 18),
+          place(15, 20, -1)
+        )
+      );
+      solid = kernel.cut(
+        solid,
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(OUTLET / 2, 6),
+          place(15, 20, 19)
+        )
+      );
+      solid = kernel.cut(
+        solid,
+        kernel.copyAndTransformSolid(
+          kernel.makeCone(RECESS / 2 + 3, RECESS / 2 - 1, 4),
+          place(15, 20, -1)
+        )
+      );
+      const widened = resize(kernel, solid, RECESS, 12.5);
+      const bores = Array.from(kernel.getSolidFaces(widened))
+        .map((f) => measureFaceGeometry(kernel, f)!)
+        .filter((g) => g.surfaceType === 'cylinder')
+        .map((g) => [
+          round(g.diameter!),
+          ...[g.axisStart!.z, g.axisEnd!.z].sort((a, b) => a - b).map(round)
+        ]);
+      expect(bores).toContainEqual([OUTLET, 20, 24]);
+      expect(bores).toContainEqual([12.5, expect.any(Number), 16]);
+      expect(bores.filter(([d]) => d === 12.5)).toHaveLength(1);
+    } finally {
+      kernel.free();
+    }
+  });
+
   it('keeps a shoulder thinner than the old overtravel', () => {
     const kernel = new RemusKernel();
     try {
@@ -497,7 +591,10 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
     }
   });
 
-  it('stops the countersunk full-depth cut at a pocket ceiling', () => {
+  it.each([
+    ['a pocket ceiling', 2],
+    ['the ceiling of a pocket thinner than the margin', 4.49995]
+  ])('stops the countersunk cut at %s', (_where, floor) => {
     const kernel = new RemusKernel();
     try {
       // Under the countersunk wall a Ø14 pocket opens wider than the new
@@ -505,7 +602,7 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
       // still stop on the pocket's ceiling and leave the outlet alone.
       let solid = bored(kernel, [
         [OUTLET, -1, STOCK.height + 1],
-        [14, 2, 4.5],
+        [14, floor, 4.5],
         [RECESS, 4.5, STOCK.height + 1]
       ]);
       solid = kernel.cut(
@@ -519,10 +616,10 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
         kernel,
         resize(kernel, solid, RECESS, 12.5)
       );
-      expect(profile.planes).toEqual([0, 2, 4.5, STOCK.height]);
+      expect(profile.planes).toEqual([0, floor, 4.5, STOCK.height]);
       expect(profile.bores).toEqual([
-        [OUTLET, 0, 2],
-        [14, 2, 4.5],
+        [OUTLET, 0, floor],
+        [14, floor, 4.5],
         [12.5, 4.5, expect.any(Number)]
       ]);
       expect(profile.bores[2]![2]).toBeCloseTo(15.8, 9);

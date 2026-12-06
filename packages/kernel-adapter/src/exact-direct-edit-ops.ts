@@ -397,100 +397,137 @@ export function resolveFaceByFingerprint(
  * identically on either kernel.
  */
 /**
- * Which ends of a bore a wider cutter may run past.
+ * How far past each end of a bore a wider cutter may run: 0 holds the end,
+ * so the cutter's cap lies on that end's plane.
  *
- * The cutter used to overtravel both ends of the wall. Past an internal step
- * that overtravel cuts the material beyond the wall: a counterbore's shoulder
- * sank by it (#2135), and a bore widened past the counterbore above it gained
- * a groove. The faces across each end's rim decide, read from the exact
- * topology:
+ * The cutter used to overtravel both ends by a short margin, and through a
+ * countersunk mouth to the body's whole extent. Past an internal step either
+ * one cut the material beyond the wall: a counterbore's shoulder sank by the
+ * margin (#2135), a bore widened past the counterbore above it gained a
+ * groove, and the countersunk cut ran on through shoulders, pockets and
+ * separate bores further along the axis. The faces across each end's rim
+ * decide, read from the exact topology:
  * - a widening coaxial cone (a countersink) is a mouth the new bore runs
- *   through, so the end keeps its overtravel;
+ *   through: the cutter runs to the cone's far rim and the margin beyond;
  * - a plane square to the axis facing into the wall's span is a shoulder,
  *   and holds the end;
  * - a plane square to the axis facing away is a mouth or a pocket's
- *   ceiling. It holds the end when a face bounding it runs on past its
- *   plane (a pocket's wall), whose material the overtravel, or the
- *   full-depth cut through a countersink, would reach. An open mouth, whose
- *   bounding faces all turn back toward the wall, keeps the overtravel,
- *   which lets a widened bore break out through a side wall;
+ *   ceiling. A face bounding it that runs on past its plane (a pocket's
+ *   wall) holds the end when it lies within the new radius or runs past by
+ *   no more than the margin, so the margin could reach the material it
+ *   bounds. Anything else is an open mouth, which keeps the margin and lets
+ *   a widened bore break out through a side wall;
  * - any other face (a round, a conical step down, a face bulging back
  *   inside the bore) holds the end.
- * An end with no circular rim (a slanted mouth) keeps the overtravel. A held
- * end puts the cutter's cap on that end's plane: exact, but see #2790.
- * Edge positions are read from the kernel's tessellation of each boundary
- * edge, at a fraction of the tolerance.
+ * An end with no circular rim (a slanted mouth) keeps the margin. Edge
+ * positions are read from 64 kernel samples per edge, an approximation for
+ * curved edges that are not circles or lines. See #2790 for the coplanar
+ * cap a held end can be refused on.
  */
-function throughHoleOvertravel(
+function throughHoleReach(
   kernel: RemusKernel,
   solid: number,
   face: number,
   geometry: ThroughHoleGeometry,
-  extension: number,
+  radius: number,
+  margin: number,
   tolerance: number
 ): { start: number; end: number } {
   const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
   if (!axis) throw new Error('The selected face has a degenerate axis.');
-  const circleOf = (edge: number) =>
-    coaxialEdgeCircle(kernel, edge, geometry.axisStart, axis, tolerance);
-  const faces = Array.from(kernel.getSolidFaces(solid));
-  const facesOf = (edge: number, except: number) =>
-    faces.filter(
-      (candidate) =>
-        candidate !== except && kernel.getFaceEdges(candidate).includes(edge)
-    );
+  const facesOfEdge = new Map<number, number[]>();
+  for (const candidate of kernel.getSolidFaces(solid))
+    for (const edge of kernel.getFaceEdges(candidate)) {
+      const owners = facesOfEdge.get(edge);
+      if (owners) owners.push(candidate);
+      else facesOfEdge.set(edge, [candidate]);
+    }
+  const across = (edge: number, except: number) =>
+    (facesOfEdge.get(edge) ?? []).filter((owner) => owner !== except);
+  const samples = new Map<number, Vec3[]>();
   const pointsOf = (edge: number) => {
-    const values = Array.from(kernel.tessellateEdge(edge, tolerance * 0.1));
-    const points: Vec3[] = [];
-    for (let index = 0; index + 2 < values.length; index += 3)
-      points.push({
-        x: values[index]!,
-        y: values[index + 1]!,
-        z: values[index + 2]!
-      });
+    let points = samples.get(edge);
+    if (!points) {
+      const values = Array.from(kernel.tessellateEdge(edge, 64));
+      points = [];
+      for (let index = 0; index + 2 < values.length; index += 3)
+        points.push({
+          x: values[index]!,
+          y: values[index + 1]!,
+          z: values[index + 2]!
+        });
+      samples.set(edge, points);
+    }
     return points;
   };
   const along = (point: Vec3) => dot(subtract(point, geometry.axisStart), axis);
+  const offAxis = (point: Vec3) => {
+    const offset = subtract(point, geometry.axisStart);
+    return length(subtract(offset, scale(axis, dot(offset, axis))));
+  };
+  // How far a face runs past the plane at `at`, outward; 0 when it does not.
+  const beyond = (candidate: number, at: number, outward: number) =>
+    Math.max(
+      0,
+      ...Array.from(kernel.getFaceEdges(candidate)).flatMap((edge) =>
+        pointsOf(edge).map((p) => (along(p) - at) * outward)
+      )
+    );
   const rims = Array.from(kernel.getFaceEdges(face)).flatMap((edge) => {
-    const circle = circleOf(edge);
+    const circle = coaxialEdgeCircle(
+      kernel,
+      edge,
+      geometry.axisStart,
+      axis,
+      tolerance
+    );
     return circle && Math.abs(circle.radius - geometry.radius) <= tolerance
       ? [{ edge, at: circle.at }]
       : [];
   });
-  const opensAt = (
+  // How far past the end the cutter may run across this face, or null.
+  const runsThrough = (
     candidate: number,
     rim: Set<number>,
     at: number,
     outward: number
-  ) => {
+  ): number | null => {
     const measured = measureFaceGeometry(kernel, candidate);
     if (measured?.surfaceType === 'cone') {
-      return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
+      const widens = Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
         if (rim.has(edge)) return false;
-        const circle = circleOf(edge);
+        const circle = coaxialEdgeCircle(
+          kernel,
+          edge,
+          geometry.axisStart,
+          axis,
+          tolerance
+        );
         return (
           circle !== null &&
           circle.radius > geometry.radius + tolerance &&
           (circle.at - at) * outward > tolerance
         );
       });
+      return widens ? beyond(candidate, at, outward) + margin : null;
     }
     if (
       measured?.surfaceType !== 'plane' ||
       measured.normal === undefined ||
-      Math.abs(Math.abs(dot(measured.normal, axis)) - 1) > 1e-9
+      Math.abs(Math.abs(dot(measured.normal, axis)) - 1) > 1e-9 ||
+      dot(measured.normal, axis) * outward < 0
     ) {
-      return false;
+      return null;
     }
-    if (dot(measured.normal, axis) * outward < 0) return false;
-    return !Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
+    const bounded = Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
       if (rim.has(edge)) return false;
-      return facesOf(edge, candidate).some((beyond) =>
-        Array.from(kernel.getFaceEdges(beyond)).some((boundary) =>
-          pointsOf(boundary).some((p) => (along(p) - at) * outward > tolerance)
-        )
-      );
+      const near = pointsOf(edge).some((p) => offAxis(p) <= radius + tolerance);
+      return across(edge, candidate).some((owner) => {
+        const past = beyond(owner, at, outward);
+        return past > DIRECT_EDIT_TOLERANCE && (near || past <= margin);
+      });
     });
+    return bounded ? null : margin;
   };
   const reach = (at: number, outward: number) => {
     const rim = new Set(
@@ -498,12 +535,15 @@ function throughHoleOvertravel(
         .filter((entry) => Math.abs(entry.at - at) <= tolerance)
         .map((entry) => entry.edge)
     );
-    if (rim.size === 0) return extension;
-    const across = new Set([...rim].flatMap((edge) => facesOf(edge, face)));
-    return across.size > 0 &&
-      [...across].every((candidate) => opensAt(candidate, rim, at, outward))
-      ? extension
-      : 0;
+    if (rim.size === 0) return margin;
+    const faces = new Set([...rim].flatMap((edge) => across(edge, face)));
+    let farthest = 0;
+    for (const candidate of faces) {
+      const run = runsThrough(candidate, rim, at, outward);
+      if (run === null) return 0;
+      farthest = Math.max(farthest, run);
+    }
+    return faces.size > 0 ? farthest : 0;
   };
   return {
     start: reach(0, -1),
@@ -512,74 +552,41 @@ function throughHoleOvertravel(
 }
 
 /**
- * Cut the wider bore. At a chamfered mouth the cutter must clear the body's
- * whole extent along the axis, not just the straight wall. A short cutter can
- * succeed while leaving its end cap inside the cone: a shelf and a hidden
- * pocket beneath the unchanged chamfer. Run through the mouth so the cone
- * meets the new bore, keeping its carrier until the bore consumes it.
- * Other holes retain the bounded cut and its existing full-depth fallback.
- * Neither cut passes an end that `throughHoleOvertravel` holds as a step.
+ * Cut the wider bore, running past each end by its `throughHoleReach`. At a
+ * countersunk mouth that reach clears the cone's far rim: a cutter ending
+ * inside the cone can succeed while leaving its cap there, a shelf and a
+ * hidden pocket beneath the unchanged chamfer. When the cut is refused and
+ * both ends are open, a longer cutter is tried once, as before.
  */
 function enlargeThroughHole(
   kernel: RemusKernel,
   solid: number,
-  face: number,
   geometry: ThroughHoleGeometry,
   radius: number,
-  overtravel: { start: number; end: number }
+  reach: { start: number; end: number }
 ): number {
   const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
   if (!axis) throw new Error('The selected face has a degenerate axis.');
-  const boreEdges = new Set(kernel.getFaceEdges(face));
-  const hasConicalMouth = [...kernel.getSolidFaces(solid)].some(
-    (candidate) =>
-      surfaceTypeOf(kernel, candidate) === 'cone' &&
-      [...kernel.getFaceEdges(candidate)].some((edge) => boreEdges.has(edge))
-  );
-  const fullDepthCut = () => {
-    const bounds = kernel.boundingBox(solid);
-    if (bounds.length !== 6 || !bounds.every(Number.isFinite))
-      throw new Error('The through-hole’s full depth could not be measured.');
-    const corners: Vec3[] = [];
-    for (const x of [bounds[0]!, bounds[3]!])
-      for (const y of [bounds[1]!, bounds[4]!])
-        for (const z of [bounds[2]!, bounds[5]!]) corners.push({ x, y, z });
-    const along = (point: Vec3) =>
-      dot(subtract(point, geometry.axisStart), axis);
-    const reach = corners.map(along);
-    const margin = Math.max(1, radius);
-    // A step end stops the cutter on its own plane; an exit runs clear.
-    const start = add(
-      geometry.axisStart,
-      scale(axis, overtravel.start > 0 ? Math.min(...reach) - margin : 0)
-    );
-    const end = add(
-      geometry.axisStart,
-      scale(
-        axis,
-        overtravel.end > 0 ? Math.max(...reach) + margin : geometry.axialLength
-      )
-    );
-    return exactCut(
+  const cut = (start: number, end: number) =>
+    exactCut(
       kernel,
       solid,
-      cylinderAlongAxis(kernel, start, end, radius)
+      cylinderAlongAxis(
+        kernel,
+        subtract(geometry.axisStart, scale(axis, start)),
+        add(geometry.axisEnd, scale(axis, end)),
+        radius
+      )
     );
-  };
-  if (hasConicalMouth) return fullDepthCut();
-  const newBore = cylinderAlongAxis(
-    kernel,
-    subtract(geometry.axisStart, scale(axis, overtravel.start)),
-    add(geometry.axisEnd, scale(axis, overtravel.end)),
-    radius
-  );
   try {
-    return exactCut(kernel, solid, newBore);
-  } catch {
+    return cut(reach.start, reach.end);
+  } catch (error) {
     // A held end puts the cutter's cap on that end's plane. Remus can decline
     // that cut when the new wall lies close to the old one (#2790); the
     // refusal then reaches the user by name instead of a moved shoulder.
-    return fullDepthCut();
+    if (reach.start === 0 || reach.end === 0) throw error;
+    const longer = Math.max(1, radius);
+    return cut(reach.start + longer, reach.end + longer);
   }
 }
 
@@ -910,14 +917,14 @@ export function resizeThroughHole(
         output = enlargeThroughHole(
           kernel,
           solid,
-          face,
           geometry,
           radius,
-          throughHoleOvertravel(
+          throughHoleReach(
             kernel,
             solid,
             face,
             geometry,
+            radius,
             extension,
             rimTolerance
           )
