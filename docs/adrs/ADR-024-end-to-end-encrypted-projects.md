@@ -5699,8 +5699,12 @@ is safe whatever the server serves.
     already require the sequence to rise.
   - **The client** signs one past the higher of its pin and the stored
     record's sequence, whether that record verified or not. A grant floor
-    never sets the sequence it signs (as today: `saveAssistantConsent`
-    signs one past the pin and the sequence the caller read). It follows
+    never sets the sequence it signs. The stored sequence is what the
+    latest read reports: the row's sequence, or, when a record opens under
+    the account key but disagrees with the row's columns, the higher of
+    the row's and the record's (as `verify` reports it today), and never
+    a record's sequence above C, since such a record is refused before it
+    counts. It follows
     an unverified sequence because the Worker requires a successor to
     whatever it stores; refusing to follow would let one forged row lock
     every device out. When the sequence it would sign exceeds C, it MACs
@@ -5734,9 +5738,9 @@ is safe whatever the server serves.
   Worker check.
 - **Round trips:** none added on an ordinary write. Adoption writes
   nothing, and a new Allow writes one record, as today. The one addition:
-  a view acting on a cached read that would put its write above C (only
-  after a row at C was deleted while it stayed open) reads once more
-  first.
+  a view whose cached read would put its write above C (a row at C,
+  whether or not it has since been deleted) reads once more first, and
+  refuses only if that read still does.
 - **User-visible:** the local agent asks once per project on each device,
   and again after any newer record, as the assistant does. It asks on the
   connect card the user is already answering. Settings › Encryption shows
@@ -5822,9 +5826,11 @@ The failure cases it still has:
      replays it over a later post-recovery revocation, and its old grant
      would match. The state lives in open tabs as well as in storage:
      when a floor cannot be stored, the assistant keeps it in that tab's
-     memory and checks it at send time. So every tab of the app on that
-     device must be closed or reloaded after the stored state is cleared.
-     No in-app control clears this state today. Clearing the site's stored
+     memory and checks it at send time, and an open tab can still finish
+     verifying an answer it read before the row was deleted and write the
+     pin at C again. So the order is: delete the row, close every tab of
+     the app on that device, clear the stored state, then open the app
+     again. No in-app control clears this state today. Clearing the site's stored
      data does, but it also removes the device's key, so the device must
      unlock again.
 
@@ -5874,8 +5880,8 @@ These match #2746's, with the substitute named under Status for its
   writes again, including an assistant panel or connect card left open
   while the row was there. After a genuine record there is deleted, a
   device holding its pin or floor at it cannot write a usable consent
-  until all of its consent state for the project is cleared and its tabs
-  are reloaded, and once that is done, a replay of the old allowance at
+  until its tabs are closed and all of its consent state for the project
+  is cleared, and once that is done, a replay of the old allowance at
   2^31 − 1 asks rather than sends. A device whose floor alone is at
   2^31 − 1 still writes its next choice at one past its pin.
 - A test pins what a re-MAC after a rotation does: it asks again, or, if
@@ -5909,10 +5915,12 @@ None of these slices needs a D1 migration.
    pinned sequence is refused, the Settings label, and the replay
    regression tests.
 
-   Slices 1 and 2 each refuse a record above the ceiling before writing
-   its floor, in the same change as the floor-first rule. Otherwise a
-   genuine revocation above C, served before slice 3 ships, could leave a
-   floor that no admissible grant passes.
+   Slice 3 ships before slices 1 and 2, or in the same change, for each
+   kind: its signing cap, its Worker bound and its refusal of a record
+   above C land no later than that kind's floor-first rule. Otherwise a
+   client could still store a genuine revocation above C, which a browser
+   with the refusal discards without ending its grant, or a browser
+   without it could write a floor no admissible grant passes.
 
 3. **A sequence ceiling for both kinds:** the client signs nothing above
    the ceiling, refuses a record above it before writing any floor, and
@@ -6034,8 +6042,25 @@ the text, and all were fixed:
    sets the signing sequence.
 2. The assistant keeps a floor it could not store in the tab's memory, so
    clearing storage alone left an open tab unable to use a grant below C.
-   Recovery now includes closing or reloading every tab.
+   Recovery now includes closing every tab.
 3. The ceiling refusal now ships with the floor-first rule in slices 1 and
    2, not later in slice 3.
 4. The round-trip claim now counts the extra read a view makes when its
    cached read would put a write above C.
+
+A re-check of those fixes (`gpt-6.2-sol`, high effort, default tier)
+reported two blocking and two non-blocking findings, all errors in the
+text, and all were fixed:
+
+1. With the ceiling refusal in slices 1 and 2 but the signing cap and
+   Worker bound in slice 3, a client could store a genuine revocation
+   above C that a browser with the refusal discards without ending its
+   grant. Slice 3 now ships first, or with them, for each kind.
+2. Clearing storage before closing tabs let an open tab finish a
+   verification it read before the row was deleted and write the pin at C
+   again. Tabs are now closed before the state is cleared.
+3. The extra read also happens while the row is still at C. The
+   round-trip text says so.
+4. "As today" overstated the current signing input: `verify` reports a
+   mismatched record's own sequence as the write floor. The text now says
+   what the stored sequence is.
