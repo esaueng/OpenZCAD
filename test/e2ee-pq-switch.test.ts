@@ -3162,7 +3162,7 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
    * recovery key without the old one, so a device of A signed the
    * transition to identity B.
    */
-  async function replacedWhilePhoneHeldA() {
+  async function phoneHeldAThenReplaced() {
     const f = await switchedByPage();
     const phoneMarkers = localStoragePqFloorMarkers(null);
     const as = async <T>(
@@ -3206,6 +3206,7 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
     );
 
     // The new recovery key, without the old one: the laptop signs.
+    const accountA = await f.srv.real.account();
     const fresh = await generateRecoveryKey();
     const laptopBefore = ready(
       await as('laptop', () => loadEncryption(f.laptop))
@@ -3223,7 +3224,12 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
     ).toBe('device');
     expect(toHex(replaced.list.identityKeyHash)).not.toBe(identityA);
     lockAccount(USER);
+    return { f, phone, phoneMarkers, as, identityA, accountA, fresh };
+  }
 
+  async function replacedWhilePhoneHeldA() {
+    const { f, phone, phoneMarkers, as, identityA, fresh } =
+      await phoneHeldAThenReplaced();
     const before = await as('phone', () => loadEncryption(phone));
     if (before.kind !== 'identity-changed') throw new Error(before.kind);
     // A read that only found identity B records nothing of it.
@@ -3295,6 +3301,38 @@ describe('a compared re-approval after a device-signed recovery-key replacement 
     expect(toHex((await r.phone.store.loadPin(USER))!.identityKeyHash)).toBe(
       r.identityA
     );
+  });
+
+  it('keeps a certified phone unmarked when it lost its floor marker and asks under an unpinned identity (#2664 final re-check)', async () => {
+    const r = await phoneHeldAThenReplaced();
+    expect((await r.phone.store.loadDevice(USER))?.awaitingGrant).toBe(false);
+    // localStorage cleared on the phone: the pin of identity A stays, the
+    // marker that would check a transition from A is gone, so identity B's
+    // list verifies on its own word.
+    setPqFloorMarkersForTesting(localStoragePqFloorMarkers(null));
+    try {
+      const shown = await loadEncryption(r.phone);
+      if (shown.kind !== 'identity-changed') throw new Error(shown.kind);
+      const request = await requestApproval(r.phone, shown.account, 'Phone');
+      expect(request.step).toBe('waiting');
+      expect((await r.phone.store.loadDevice(USER))?.awaitingGrant).toBe(
+        false
+      );
+      await cancelApprovalRequest(r.phone);
+      const cancelled = (await r.phone.store.loadDevice(USER))!;
+      expect(cancelled.approval).toBeNull();
+      expect(cancelled.awaitingGrant).toBe(false);
+      // The server shows identity A again (identity B was its word alone):
+      // the phone is certified there as before, not relocked.
+      r.f.srv.replay = r.accountA;
+      lockAccount(USER);
+      expect(ready(await loadEncryption(r.phone)).deviceStatus).toBe(
+        'certified'
+      );
+    } finally {
+      r.f.srv.replay = null;
+      setPqFloorMarkersForTesting(markers);
+    }
   });
 
   it('keeps identity A’s pin and floor when the compared grant is rejected', async () => {
@@ -4548,6 +4586,53 @@ describe('re-check fixes on #2664 (#2618)', () => {
     const reloaded = ready(await loadEncryption(f.laptop));
     expect(reloaded.deviceStatus).toBe('certified');
     expect(reloaded.unlocked).toBe(true);
+  });
+});
+
+describe('a certified device asking to confirm its contacts head (#2664 final re-check)', () => {
+  /** The laptop, certified, has its device unlocking and no request open. */
+  async function certified() {
+    const f = await switchedByPage();
+    const view = ready(await loadEncryption(f.laptop));
+    const before = (await f.laptop.store.loadDevice(USER))!;
+    expect(before.awaitingGrant).not.toBe(true);
+    expect(before.approval).toBeNull();
+    return { f, view, before };
+  }
+
+  async function stillUnlocks(f: Awaited<ReturnType<typeof switchedByPage>>) {
+    lockAccount(USER);
+    const reloaded = ready(await loadEncryption(f.laptop));
+    expect(reloaded.deviceStatus).toBe('certified');
+    expect(reloaded.unlocked).toBe(true);
+  }
+
+  it('refuses the request when the account read omits the current identity, leaving the mark alone', async () => {
+    const { f, view, before } = await certified();
+    f.srv.rewrite = (response) => ({ ...response, current: null });
+    await expect(requestApproval(f.laptop, view, 'Laptop')).rejects.toThrow(
+      'The server showed no device list'
+    );
+    expect(await f.laptop.store.loadDevice(USER)).toEqual(before);
+    expect((await f.laptop.api.listApprovals()).approvals).toHaveLength(0);
+    f.srv.rewrite = null;
+    await stillUnlocks(f);
+  });
+
+  it('keeps the mark when this browser kept its pin but lost its floor marker', async () => {
+    const { f, view } = await certified();
+    // localStorage cleared: the marker is gone, the IndexedDB pin stays.
+    const pin = await f.laptop.store.loadPin(USER);
+    expect(pin).not.toBeNull();
+    setPqFloorMarkersForTesting(localStoragePqFloorMarkers(null));
+    const asking = await requestApproval(f.laptop, view, 'Laptop');
+    expect(asking.step).toBe('waiting');
+    const after = (await f.laptop.store.loadDevice(USER))!;
+    expect(after.awaitingGrant).toBe(false);
+    // Cancelling the request keeps it unmarked too.
+    await cancelApprovalRequest(f.laptop);
+    expect((await f.laptop.store.loadDevice(USER))?.awaitingGrant).toBe(false);
+    await stillUnlocks(f);
   });
 });
 
