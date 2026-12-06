@@ -240,6 +240,54 @@ test(
   }
 );
 
+test(
+  'Settings shows a session request that never answers as unreachable, not signed out',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    await stubApi(page);
+    await page.addInitScript(() =>
+      localStorage.setItem(
+        'openzcad-settings-view:v1',
+        JSON.stringify({
+          open: true,
+          activeSection: 'account',
+          query: '',
+          scrollTop: 0,
+          sectionRequested: true
+        })
+      )
+    );
+    // Sign-in is offered on this server, so a signed-out answer would show
+    // the email form.
+    await page.route('**/api/auth/config', (route) =>
+      route.fulfill({
+        json: {
+          mode: 'email-code',
+          emailCodeEnabled: true,
+          turnstileSiteKey: '1x00000000000000000000AA'
+        }
+      })
+    );
+    const never = new Promise<void>(() => undefined);
+    await page.route('**/api/session', async (route) => {
+      await never;
+      await route.fallback();
+    });
+    try {
+      await page.goto('/');
+      // Past the session check's deadline (8 s), Account says the cloud
+      // could not be reached and offers Retry; it never offers to sign in.
+      await expect(
+        page.getByText('Cloud unavailable: sign-in could not be reached.')
+      ).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+      await expect(page.getByLabel('Email address')).toHaveCount(0);
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+    }
+  }
+);
+
 test('a signed-out blank project opens locally without account creation', async ({
   page
 }) => {

@@ -5136,6 +5136,10 @@ export function App() {
     DISABLED_COLLABORATION_ROLLOUT
   );
   const [session, setSession] = useState<AuthSession | null>(null);
+  // Settings reads an unanswered account check as an unreachable cloud, the
+  // way the Library does, never as a sign-in form for a signed-out device.
+  const settingsSessionUnavailable =
+    cloudFunctionsEnabled && sessionUnavailable && session === null;
   // The signed-in account's own answer to the built-in assistant's opt-in,
   // from its server record: never carried in settings, so another account
   // signing in on this device starts unasked.
@@ -41867,7 +41871,13 @@ export function App() {
           cloudFunctionsEnabled={cloudFunctionsEnabled}
           accountState={accountSettings}
           authConfig={authConfig}
-          authConfigStatus={authConfigStatus}
+          // An account check that went unanswered (a server error, or the
+          // startup deadline) says nothing about the account, so Settings
+          // shows the cloud as unreachable rather than a sign-in form, as
+          // the Library does.
+          authConfigStatus={
+            settingsSessionUnavailable ? 'unavailable' : authConfigStatus
+          }
           accountResolving={accountResolving}
           preferencesSave={preferencesSave}
           health={deploymentHealth}
@@ -41898,7 +41908,11 @@ export function App() {
           onTestAssistant={() => void handleTestAssistantConnection()}
           onRequestLoginCode={handleRequestLoginCode}
           onVerifyLoginCode={handleVerifyLoginCode}
-          onRefreshAuthConfig={handleRefreshAuthConfig}
+          onRefreshAuthConfig={
+            settingsSessionUnavailable
+              ? () => refreshCloudConnection()
+              : handleRefreshAuthConfig
+          }
           onStartDesktopLogin={handleStartDesktopLogin}
           onApproveDesktopLogin={handleApproveDesktopLogin}
           onLogout={handleLogout}
