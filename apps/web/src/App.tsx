@@ -26,6 +26,7 @@ import {
   type LocalHistoryAppend
 } from './lib/localHistoryAppend';
 import {
+  bodyColorMetadata,
   documentPrintClearance,
   effectiveConfigurationRow,
   documentForConfigurationExport,
@@ -437,8 +438,6 @@ import type {
 } from '@openzcad/shared';
 import {
   applyOrganizationUpdate,
-  BODY_COLOR_CHOSEN_METADATA_KEY,
-  BODY_COLOR_METADATA_KEY,
   BODY_OPACITY_METADATA_KEY,
   compareProjectSummaries,
   DEFAULT_PROJECT_ORGANIZATION,
@@ -18038,10 +18037,9 @@ export function App() {
     const metadata: Record<string, string | number | boolean | null> = {};
     if (appearance.color !== undefined) {
       // Marked as chosen, so it is drawn even when it equals the stamp the
-      // body's feature wrote; null clears both and the default returns.
-      metadata[BODY_COLOR_METADATA_KEY] = appearance.color;
-      metadata[BODY_COLOR_CHOSEN_METADATA_KEY] =
-        appearance.color === null ? null : true;
+      // body's feature wrote; null returns the default (`bodyColorMetadata`:
+      // as a chosen default where clearing would inherit a colour).
+      Object.assign(metadata, bodyColorMetadata(doc, bodyId, appearance.color));
     }
     if (appearance.opacity !== undefined) {
       // null deletes the key, returning the body to fully opaque.

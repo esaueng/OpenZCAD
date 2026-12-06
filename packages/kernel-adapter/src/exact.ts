@@ -101,6 +101,7 @@ export type {
 } from './sketch-2d-ops';
 import {
   assemblyComponentBodies,
+  passThroughChosenBodyColor,
   sharedAssemblySourceNames,
   staleAssemblyComponents,
   assemblyExportRowEntries,
@@ -258,13 +259,16 @@ import {
   MAX_MESH_SOLID_CONVERSION_TRIANGLES,
   millimetresPerUnit,
   bodyDisplayColor,
+  DEFAULT_BODY_COLOR,
   importedSourceReferenceOf,
   isFeatureSuppressed,
   isReadOnlyRecognizedImportedFeature,
   nowIso,
   type ArtifactId,
   type BodyId,
+  type BodyNode,
   type FeatureId,
+  type FeatureNode,
   type BodyMassProperties,
   type BodyRepresentation,
   type GeometryBodyRepresentation,
@@ -2099,10 +2103,7 @@ function failedPinError(
   const parts = failedPinParts(document, build, rows, scope).filter(
     ({ component, rowId, bodies }) => {
       const row = rows.failed.get(rowId)!;
-      if (
-        isTransientRowFailure(row) ||
-        override.get(component.id) !== rowId
-      )
+      if (isTransientRowFailure(row) || override.get(component.id) !== rowId)
         return true;
       substituted.push({
         part: rowSubstitution(document, component, rowId, row.failure),
@@ -2133,9 +2134,7 @@ function failedPinError(
         const row = rows.failed.get(rowId)!;
         return isTransientRowFailure(row)
           ? []
-          : [
-              rowSubstitution(document, component, rowId, row.failure)
-            ];
+          : [rowSubstitution(document, component, rowId, row.failure)];
       }),
       { cause: rows.failed.get(parts[0]!.rowId)!.failure.error }
     ),
@@ -2567,32 +2566,87 @@ function carryProposalSalt(
 
 /**
  * Each export solid's body name and display colour, in writer order: every
- * solid of a body carries that body's label.
+ * solid of a body carries that body's label. A body written from its part's
+ * own row (F06) takes the colour resolved in that row, as Assemble draws it.
  */
 function exportSolidLabels(
   document: ProjectDocument,
-  bodies: readonly { bodyId: BodyId; solids: number[] }[]
+  bodies: readonly { bodyId: BodyId; solids: number[] }[],
+  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
 ): { name: string; color: string }[] {
-  const bodyNodes = new Map(
-    listNodesByKind(document, 'body').map((body) => [body.bodyId, body])
+  const names = new Map(
+    listNodesByKind(document, 'body').map((body) => [body.bodyId, body.name])
   );
-  const featureKinds = new Map(
-    listNodesByKind(document, 'feature').map((feature) => [
-      feature.featureId,
-      feature.featureKind
-    ])
-  );
-  return bodies.flatMap(({ bodyId, solids }) => {
-    const body = bodyNodes.get(bodyId);
+  const colors = exportChosenColors(document, bodies, rowSolids);
+  return bodies.flatMap(({ bodyId, solids }, index) => {
     const label = {
-      name: body?.name ?? '',
-      color: bodyDisplayColor(
-        body?.metadata,
-        body ? featureKinds.get(body.featureId) : undefined
-      )
+      name: names.get(bodyId) ?? '',
+      color: colors[index] ?? DEFAULT_BODY_COLOR
     };
     return solids.map(() => label);
   });
+}
+
+/**
+ * Each written body's chosen colour (`passThroughChosenBodyColor`), or null
+ * for the default: resolved in the document, or for a body written from its
+ * part's own row, in that row (`RowWrittenBody.chosenColor`).
+ */
+function exportChosenColors(
+  document: ProjectDocument,
+  bodies: readonly { bodyId: BodyId }[],
+  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
+): (string | null)[] {
+  const resolve = chosenColorResolver(document);
+  return bodies.map(({ bodyId }) => {
+    const row = rowSolids.get(bodyId);
+    return row ? row.chosenColor : resolve(bodyId);
+  });
+}
+
+/** `passThroughChosenBodyColor` by body id, over one document's nodes. */
+function chosenColorResolver(
+  document: ProjectDocument
+): (bodyId: BodyId) => string | null {
+  const bodyNodes = new Map(
+    listNodesByKind(document, 'body').map((body) => [body.bodyId, body])
+  );
+  const features = new Map(
+    listNodesByKind(document, 'feature').map((feature) => [
+      feature.featureId,
+      feature
+    ])
+  );
+  return (bodyId) => {
+    const body = bodyNodes.get(bodyId);
+    return body
+      ? passThroughChosenBodyColor(
+          body,
+          (featureId) => features.get(featureId),
+          (id) => bodyNodes.get(id)
+        )
+      : null;
+  };
+}
+
+/**
+ * The colour a body is drawn and exported in: its own chosen colour, or for
+ * the result of a suppressed step its input's (#2206,
+ * `passThroughChosenBodyColor`), or the neutral default. The viewport and
+ * every STEP writer read this one rule, so an export is coloured as shown.
+ */
+function shownBodyColor(
+  body: BodyNode,
+  features: ReadonlyMap<FeatureId, FeatureNode>,
+  bodies: ReadonlyMap<BodyId, BodyNode>
+): string {
+  return (
+    passThroughChosenBodyColor(
+      body,
+      (featureId) => features.get(featureId),
+      (bodyId) => bodies.get(bodyId)
+    ) ?? DEFAULT_BODY_COLOR
+  );
 }
 
 /**
@@ -2800,6 +2854,11 @@ interface AssemblyExportRows {
 interface RowWrittenBody {
   solids: Uint8Array;
   componentId: string;
+  /**
+   * #2206: the body's chosen colour as its row resolves it (that row's
+   * suppressions included), or null for the default.
+   */
+  chosenColor: string | null;
 }
 
 interface RowWrittenParts {
@@ -2826,6 +2885,7 @@ function rowWrittenParts(
   const meshes = new Map<BodyId, AssemblyRowDrawnPart>();
   const unwritable: AssemblyRowDrawnPart[] = [];
   const unfinished: AssemblyRowDrawnPart[] = [];
+  const colorIn = new Map<string, (bodyId: BodyId) => string | null>();
   for (const [bodyId, part] of assemblyExportRowEntries(draw, scope)) {
     const row = rows.built.get(part.rowId);
     const ids = [bodyId, part.componentBodyId, part.liveBodyId].filter(
@@ -2846,9 +2906,15 @@ function rowWrittenParts(
       unfinished.push(part);
       continue;
     }
+    let resolve = colorIn.get(part.rowId);
+    if (!resolve) {
+      resolve = chosenColorResolver(row.document);
+      colorIn.set(part.rowId, resolve);
+    }
     solids.set(part.liveBodyId, {
       solids: bytes,
-      componentId: part.componentId
+      componentId: part.componentId,
+      chosenColor: resolve(part.rowBodyId!)
     });
     for (const id of ids) writtenAs.set(id, part.liveBodyId);
   }
@@ -2915,7 +2981,11 @@ function assemblyExportBodyIds(
   override: RowOverrideSet = NO_ROW_OVERRIDE
 ): ExportBodies {
   if (!rows)
-    return { bodyIds: [...bodyIds], rowSolids: NO_ROW_SOLIDS, substitutions: [] };
+    return {
+      bodyIds: [...bodyIds],
+      rowSolids: NO_ROW_SOLIDS,
+      substitutions: []
+    };
   const { draw, substituted, standInSubstitutable } = pinnedRowGate(
     document,
     build,
@@ -3004,9 +3074,7 @@ function assemblyExportDraw(
               : null;
           }
         : undefined
-    ).filter(
-      (part) => !part.pending && !substituted?.has(part.componentId)
-    )
+    ).filter((part) => !part.pending && !substituted?.has(part.componentId))
   );
 }
 
@@ -3644,6 +3712,12 @@ export interface StepExportReport {
    * kept (a part whose pinned row hides one drops it), counted once each.
    */
   bodyCount: number;
+  /**
+   * #2206: the chosen colour of each of those bodies (null for the
+   * default), in the order they are first written, as the file colours
+   * them: a part pinned to a row in that row.
+   */
+  bodyColors: (string | null)[];
 }
 
 /** An IGES file and what is said of the shells it holds. */
@@ -3908,13 +3982,11 @@ function writeStepBodies(
     productName: document.name,
     fileName: options.fileName ?? `${document.name}.step`,
     timestamp: options.timestamp ?? stepTimestamp(new Date()),
-    solids: exportSolidLabels(document, bodies),
+    solids: exportSolidLabels(document, bodies, rowSolids),
     ...(options.protocol ? { protocol: options.protocol } : {}),
     // #2463: each part written using the active configuration, named in
     // the header's file description.
-    ...(options.description?.length
-      ? { description: options.description }
-      : {})
+    ...(options.description?.length ? { description: options.description } : {})
   };
   const assembly = exportAssembly(
     document,
@@ -3971,7 +4043,16 @@ function writeStepBodies(
         metadata
       )
   );
-  return { text, warnings, shellWarnings, bodyCount: writtenBodyCount(bodies) };
+  const distinct = [...new Set(bodies.map((body) => body.bodyId))].map(
+    (bodyId) => ({ bodyId })
+  );
+  return {
+    text,
+    warnings,
+    shellWarnings,
+    bodyCount: distinct.length,
+    bodyColors: exportChosenColors(document, distinct, rowSolids)
+  };
 }
 
 export type {
@@ -4980,8 +5061,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       entry.key.analysisKey !== key.analysisKey ||
       entry.key.solidKey !== key.solidKey ||
       entry.key.strict !== key.strict ||
-      entry.key.recognizedImportedFeatures !==
-        key.recognizedImportedFeatures ||
+      entry.key.recognizedImportedFeatures !== key.recognizedImportedFeatures ||
       entry.key.measuredOpening !== key.measuredOpening ||
       !sameMeasurementProvenance(entry.key.provenanceKey, key.provenanceKey)
     ) {
@@ -4991,8 +5071,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     try {
       const witness = measurementWitness(kernel, shape, key.strict);
       if (
-        witness.solids.reduce((count, solid) => count + solid.faces.length, 0) !==
-          entry.key.faceHandleCount ||
+        witness.solids.reduce(
+          (count, solid) => count + solid.faces.length,
+          0
+        ) !== entry.key.faceHandleCount ||
         JSON.stringify(witness) !== JSON.stringify(entry.key.witness)
       )
         throw new HistoryCacheIntegrityError('Measurement witness disagrees.');
@@ -7610,9 +7692,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           feature
         ])
       );
+      const bodyNodes = new Map(bodies.map((body) => [body.bodyId, body]));
       const importedBodyIds = importedExactBodyIds(document);
-      const bodyRepresentations: Record<BodyId, DerivedBodyRepresentation> =
-        {};
+      const bodyRepresentations: Record<BodyId, DerivedBodyRepresentation> = {};
       const geometryRepresentations: Record<
         BodyId,
         GeometryBodyRepresentation
@@ -7740,8 +7822,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ) {
           const reason = feature.metadata?.[STEP_STRUCTURE_REFUSAL_KEY];
           if (typeof reason === 'string') {
-            const message =
-              `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${reason}`;
+            const message = `Feature "${feature.name}": The assembly structure could not be read. Imported flat solids. ${reason}`;
             build.featureWarnings.push({
               featureId: feature.featureId,
               featureName: feature.name,
@@ -7773,7 +7854,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             source: feature?.featureKind ?? 'imported-mesh',
             ...display,
             faceCount: 0,
-            color: bodyDisplayColor(body.metadata, feature?.featureKind),
+            color: shownBodyColor(body, features, bodyNodes),
             opacity: bodyOpacityFromMetadata(
               body.metadata?.[BODY_OPACITY_METADATA_KEY]
             ),
@@ -7845,7 +7926,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 name: body.name,
                 source: feature?.featureKind ?? 'primitive',
                 faceCount: reused.faceCount,
-                color: bodyDisplayColor(body.metadata, feature?.featureKind),
+                color: shownBodyColor(body, features, bodyNodes),
                 opacity: bodyOpacityFromMetadata(
                   body.metadata?.[BODY_OPACITY_METADATA_KEY]
                 ),
@@ -7883,7 +7964,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               (count, solid) => count + kernel.getSolidFaces(solid).length,
               0
             ),
-            color: bodyDisplayColor(body.metadata, feature?.featureKind),
+            color: shownBodyColor(body, features, bodyNodes),
             opacity: bodyOpacityFromMetadata(
               body.metadata?.[BODY_OPACITY_METADATA_KEY]
             ),
@@ -8536,7 +8617,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           faceCount: measured.faceCount,
           // G2: one neutral colour unless someone chose one; the stamp the
           // feature wrote is its legend colour, not the body's.
-          color: bodyDisplayColor(body.metadata, feature?.featureKind),
+          color: shownBodyColor(body, features, bodyNodes),
           opacity: bodyOpacityFromMetadata(
             body.metadata?.[BODY_OPACITY_METADATA_KEY]
           ),
@@ -10218,6 +10299,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           bodyId,
           solidCount: solids.length
         })),
+        colors: exportChosenColors(document, bodies, written.rowSolids),
         skipped,
         shellWarnings: report.shellWarnings
       };
@@ -10273,6 +10355,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             bodyId,
             solidCount: solids.length
           })),
+          colors: exportChosenColors(written, bodies, selection.rowSolids),
           skipped: plannedSkips(
             shownExportBodies(written, build).skipped,
             selection,
@@ -11305,7 +11388,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       if (format === 'glb' || format === 'obj') {
         const labels = exportSolidLabels(
           document,
-          grouped.map(({ bodyId }) => ({ bodyId, solids: [0] }))
+          grouped.map(({ bodyId }) => ({ bodyId, solids: [0] })),
+          rowSolids
         );
         const parts = grouped.map(({ solids }, index) => {
           const document = kernel.serializeSolids(new Uint32Array(solids));
@@ -11356,13 +11440,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               ? records.recordThreeMfRowSubstitution(
                   labelThreeMfObjects(
                     declareThreeMfUnit(sanitizeThreeMfModel(model), units),
-                    exportSolidLabels(document, grouped)
+                    exportSolidLabels(document, grouped, rowSolids)
                   ),
                   records.rowSubstitutionLines(substitutions)
                 )
               : labelThreeMfObjects(
                   declareThreeMfUnit(sanitizeThreeMfModel(model), units),
-                  exportSolidLabels(document, grouped)
+                  exportSolidLabels(document, grouped, rowSolids)
                 )
           )
         : format === 'stl-binary'
