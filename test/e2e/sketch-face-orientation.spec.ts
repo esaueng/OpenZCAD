@@ -242,9 +242,16 @@ test(
     expectRightAndUp(returned);
     expect(returned.u.x).toBeCloseTo(panned.u.x, 0);
     expect(returned.v.y).toBeCloseTo(panned.v.y, 0);
-    expect((await projectPlanePoints(canvas, []))?.target).toEqual(
-      beforeReturn?.target
-    );
+    const afterReturn = await projectPlanePoints(canvas, []);
+    expect(afterReturn?.target).toHaveLength(3);
+    // OrbitControls normalizes and rescales the target on each update, even
+    // within its radius limits. Allow a few floating-point rounding steps.
+    for (const [axis, coordinate] of beforeReturn!.target.entries()) {
+      const roundoff = 4 * Number.EPSILON * Math.max(1, Math.abs(coordinate));
+      expect(
+        Math.abs(afterReturn!.target[axis]! - coordinate)
+      ).toBeLessThanOrEqual(roundoff);
+    }
     await expect(circle).toHaveAttribute('aria-pressed', 'true');
     await page.mouse.click(center.x + 35, center.y);
     await expect
