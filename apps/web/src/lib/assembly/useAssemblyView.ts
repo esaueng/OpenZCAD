@@ -72,6 +72,7 @@ export function useAssemblyView(
   // AS09: loop edits read the parts this view builds.
   useEffect(() => {
     showAssemblyDocument(model ? document : null);
+    return () => showAssemblyDocument(null);
   }, [model, document]);
   // AS09: a sweep sets one motion. When the shown joint is in a loop the
   // solver drives (a coupling removed, a part rebuilt, a pinned row built),

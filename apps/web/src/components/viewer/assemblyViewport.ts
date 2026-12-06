@@ -453,7 +453,14 @@ export class AssemblyViewport {
       const moved =
         drag.last !== null &&
         Math.abs(drag.last.value - drag.startValue) > 1e-12;
-      if (moved) assemblyRuntime.commitOverrides();
+      // AS09: a study keys each joint on its own, so a drag whose loop
+      // turned solvable while it was held (a coupling undone) keys nothing,
+      // even released without another sample.
+      const loopLocked =
+        getAssemblyRuntime().selectedStudyId !== null &&
+        this.view !== null &&
+        drivenBlock(this.view.loops, drag.jointId) !== null;
+      if (moved && !loopLocked) assemblyRuntime.commitOverrides();
       else this.restoreDrag(drag);
     } else if (!press.componentId && !press.blocked) {
       // A click on empty space (or a body outside the assembly) clears.

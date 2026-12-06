@@ -375,6 +375,60 @@ describe('Assemble viewport', () => {
     viewport.dispose();
   });
 
+  it('keys nothing when a held drag’s loop turns solvable before release (AS09)', () => {
+    const { document: doc, b } = scissors();
+    const committed: Record<string, number[]>[] = [];
+    const keyed: Record<string, number[]>[] = [];
+    registerAssemblyCommitHandlers({
+      commitPose: (values) => committed.push(values),
+      createJoint: () => undefined
+    });
+    registerStudyPoseSink((values) => {
+      keyed.push(values);
+      return true;
+    });
+    assemblyRuntime.setActive(true);
+    assemblyRuntime.selectStudy('study');
+    const { viewport, pointer } = harness(b, () =>
+      onBlade(b, new THREE.Vector3(40, 0, 1))
+    );
+    const view = buildAssemblyView(doc, {
+      ...VIEW_RUNTIME,
+      overrides: new Map()
+    })!;
+    viewport.setView(view);
+    pointer('pointerdown', 40, 0);
+    const a = THREE.MathUtils.degToRad(12.2);
+    pointer('pointermove', 40 * Math.cos(a), 40 * Math.sin(a));
+    expect(getAssemblyRuntime().editOverrides.get('joint_pivot')).toEqual([12]);
+    // An undo while the pointer is held makes the joint's loop solvable.
+    viewport.setView({
+      ...view,
+      loops: {
+        solved: new Set(),
+        blocks: [
+          {
+            closures: [],
+            joints: ['joint_pivot'],
+            closed: false,
+            diagnostic: null,
+            mobility: 1,
+            witness: null,
+            singularity: null,
+            linearResidual: 0,
+            angularResidual: 0
+          }
+        ]
+      }
+    });
+    // Released without another sample.
+    pointer('pointerup', 40 * Math.cos(a), 40 * Math.sin(a));
+    expect(committed).toEqual([]);
+    expect(keyed).toEqual([]);
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    viewport.dispose();
+  });
+
   it('drags from rest past the player’s preview, saving only the dragged joint (AS06)', () => {
     const { document: doc, b } = twoJoints();
     const committed: Record<string, number[]>[] = [];
