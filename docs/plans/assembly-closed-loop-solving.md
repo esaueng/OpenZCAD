@@ -329,6 +329,41 @@ why, and the viewport does not drag them. The runtime also refuses such an
 edit as a backstop. Study keys interpolate each joint on its own, which
 would open the loop between keys.
 
-The rest of slice 3 is still open. It covers the one-stage scissor lift
-(several closures in one block), a proven redundant constraint, conflicting
-constraints, and a locked but valid pose shown in the panel.
+## Slice 3 record, second part: the one-stage scissor lift
+
+The slice-1 grouping already puts both closures of a one-stage scissor lift
+into one block, because the two cycles share moving joints. The slice-2
+solver closes it without new code paths. The joint kinds are revolute, slider
+and rigid, so each pin-in-slot end is a slide block: a slider on the base or
+top plus a revolute to the link. That gives six parts, seven joints, two
+closures and a measured mobility of one.
+
+[`test/assembly-loop-solver.test.ts`](../../test/assembly-loop-solver.test.ts)
+reads every point from the tree solve's poses and checks the following:
+- `height² + span² = linkLength²` at the end pivots;
+- both slides travel the same span;
+- both centre pivots meet at (span/2, height/2);
+- each link's far end lies on its top pivot;
+- the top stays level.
+
+These hold to 1e-4 mm across the lift's travel for 100 mm and 7.5 mm links,
+for a lift raised above or lowered below the base, and in inches and metres.
+Driven from the base slide, flat (span = linkLength) is a fold between those
+two assembly modes, and they carry opposite witnesses. Driven from the base
+pin, flat is not a fold: the pin turns through it continuously, so the
+raised and lowered lifts form one branch for that driver. A slide pushed
+past the links' reach stops on its own side short of flat with
+`loop:singular`. Reversing from that stop recovers without a new gesture.
+`apps/web/src/lib/assembly/loopDrive.test.ts` drives the lift from the base
+slide in Assemble and commits all seven joints as one undo step.
+
+One solver change came out of this. A stop is now `loop:singular` only when
+the motion ran into the fold: its singular-value ratio is below 0.05 and no
+larger than at the start of the request. The scissor's ratio sits near 0.04
+even at regular poses, so a short step back from its flat stop used to be
+reported as "cannot pass without flipping". It is now a budget stop, and the
+next sample continues.
+
+The rest of slice 3 is still open: a proven redundant constraint,
+conflicting constraints, a locked but valid pose shown in the panel, and
+driving a loop from its closing joint.

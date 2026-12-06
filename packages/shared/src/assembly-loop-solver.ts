@@ -1412,7 +1412,16 @@ function solveBlock(input: {
     coordinate.unit
   );
   const reached = moved ? accepted.values : null;
-  if (accepted.quality.singularity < SINGULAR_NEAR)
+  // A singular stop is one the motion ran into: near the band and no
+  // further from it than where the request began. A request that moves
+  // away from a fold (leaving a stop in reverse) and runs out of steps
+  // stopped on its budget, however small the ratio still is; the ratio's
+  // scale differs between mechanisms (a scissor lift's sits near 0.04 at a
+  // regular pose).
+  if (
+    accepted.quality.singularity < SINGULAR_NEAR &&
+    accepted.quality.singularity <= startQuality.singularity
+  )
     return refuse(
       describe(
         'loop:singular',

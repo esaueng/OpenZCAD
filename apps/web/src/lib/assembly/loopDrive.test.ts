@@ -1,5 +1,11 @@
 import { createElement } from 'react';
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen
+} from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import { createProjectDocument } from '@openzcad/document-core';
@@ -502,9 +508,7 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     // A transient pose left in the edit layer (a sweep's last frame).
     expect(assemblyRuntime.setOverride('crank', [84], 0)).toBe(true);
     const before = new Map(getAssemblyRuntime().editOverrides);
-    expect(assemblyRuntime.setOverride('crank', [130], 0, 'typed')).toBe(
-      false
-    );
+    expect(assemblyRuntime.setOverride('crank', [130], 0, 'typed')).toBe(false);
     expect(getAssemblyRuntime().editOverrides).toEqual(before);
     expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
     expect(commits).toEqual([]);
@@ -663,5 +667,204 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     expect(statuses).toEqual([
       'A joint of a closed loop is moved by hand for now.'
     ]);
+  });
+});
+
+/**
+ * AS09 slice 3: the one-stage scissor lift (two closures in one block)
+ * driven from Assemble. Links of length L cross at their midpoints; the
+ * base slide sets the span s and the lift height is √(L² − s²). Lengths mm.
+ */
+describe('driving a scissor lift from Assemble (AS09 slice 3)', () => {
+  const L = 100;
+  const slideFrame = (origin: Vector3): AssemblyFrame => ({
+    origin,
+    zAxis: v(1, 0, 0),
+    xAxis: v(0, 1, 0)
+  });
+
+  function scissorDocument(phiDeg: number) {
+    const s = L * Math.cos(phiDeg * DEG);
+    const manager = new CommandManager(
+      createProjectDocument('Scissor lift', toUserId('user_loop'))
+    );
+    const ids = ['base', 'linkA', 'slideBase', 'linkB', 'top', 'slideTop'];
+    for (const name of ids)
+      manager.execute(
+        commandFactories.addPrimitive({
+          name,
+          primitiveKind: 'box',
+          dimensions: { width: 2, height: 2, depth: 2 }
+        })
+      );
+    const bodies = manager.document.bodyOrder;
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: ids.map((id, i) => ({
+          componentId: id,
+          name: id,
+          bodyId: bodies[i] as BodyId,
+          grounded: id === 'base'
+        }))
+      })
+    );
+    const joint = (
+      id: string,
+      kind: 'revolute' | 'slider',
+      parent: [string, AssemblyFrame],
+      child: [string, AssemblyFrame],
+      value: number
+    ): AssemblyJoint => ({
+      id,
+      name: id,
+      kind,
+      parent: { componentId: parent[0], frame: parent[1] },
+      child: { componentId: child[0], frame: child[1] },
+      values: [value],
+      limits: [null]
+    });
+    for (const j of [
+      joint(
+        'pinA',
+        'revolute',
+        ['base', frame(v(0, 0))],
+        ['linkA', frame(v(0, 0))],
+        phiDeg
+      ),
+      joint(
+        'slideB',
+        'slider',
+        ['base', slideFrame(v(0, 0))],
+        ['slideBase', slideFrame(v(0, 0))],
+        s
+      ),
+      joint(
+        'footB',
+        'revolute',
+        ['slideBase', frame(v(0, 0))],
+        ['linkB', frame(v(0, 0))],
+        180 - phiDeg
+      ),
+      joint(
+        'center',
+        'revolute',
+        ['linkA', frame(v(L / 2, 0))],
+        ['linkB', frame(v(L / 2, 0))],
+        180 - 2 * phiDeg
+      ),
+      joint(
+        'pinTop',
+        'revolute',
+        ['linkB', frame(v(L, 0))],
+        ['top', frame(v(0, 0))],
+        phiDeg - 180
+      ),
+      joint(
+        'slideT',
+        'slider',
+        ['top', slideFrame(v(0, 0))],
+        ['slideTop', slideFrame(v(0, 0))],
+        s
+      ),
+      joint(
+        'footA',
+        'revolute',
+        ['linkA', frame(v(L, 0))],
+        ['slideTop', frame(v(0, 0))],
+        -phiDeg
+      )
+    ])
+      manager.execute(commandFactories.addAssemblyJoint({ joint: j }));
+    const live = () =>
+      withLiveBodies(
+        manager.document,
+        Object.fromEntries(bodies.map((id, i) => [id, ids[i] as string]))
+      );
+    return { manager, live };
+  }
+
+  function lift(model: ReturnType<typeof view>) {
+    const pose = (id: string) =>
+      model.solution.poses.get(id) as NonNullable<
+        ReturnType<typeof model.solution.poses.get>
+      >;
+    const Q0 = transformPoint(pose('top'), v(0, 0));
+    const R0 = transformPoint(pose('slideBase'), v(0, 0));
+    return { h: Q0.y, s: R0.x };
+  }
+
+  it('lifts as one block from the base slide and commits as one undo step', () => {
+    const { manager, live } = scissorDocument(20);
+    const before = structuredClone(manager.document.assembly?.joints);
+    attach(() => live(), manager);
+    const document = live();
+    const model = view(document);
+    expect([...model.loops.solved].sort()).toEqual(['center', 'footA']);
+    // The base slide's axis is fixed; the follower foot rides the slide.
+    const set = model.set;
+    expect(loopDragAnchored(set, 'slideB', 'base', model.loops)).toBe(true);
+    expect(loopDragAnchored(set, 'footB', 'slideBase', model.loops)).toBe(
+      false
+    );
+    for (let s = 90; s >= 30; s -= 2) {
+      assemblyRuntime.setOverride('slideB', [s], 0);
+      expect(getAssemblyRuntime().loopNotice).toBeNull();
+      const shown = view(live());
+      expect([...shown.loops.solved].sort()).toEqual(['center', 'footA']);
+      const { h, s: span } = lift(shown);
+      expect(Math.abs(span - s)).toBeLessThanOrEqual(ORACLE_MM);
+      expect(Math.abs(h - Math.sqrt(L * L - s * s))).toBeLessThanOrEqual(
+        ORACLE_MM
+      );
+      // Both slides agree.
+      expect(
+        Math.abs(
+          (getAssemblyRuntime().editOverrides.get('slideT')?.[0] ?? NaN) - s
+        )
+      ).toBeLessThanOrEqual(ORACLE_MM);
+    }
+    // Every joint of the lift is in the edit layer, saved in one step.
+    expect([...getAssemblyRuntime().editOverrides.keys()].sort()).toEqual([
+      'center',
+      'footA',
+      'footB',
+      'pinA',
+      'pinTop',
+      'slideB',
+      'slideT'
+    ]);
+    assemblyRuntime.commitOverrides();
+    const reopened = JSON.parse(JSON.stringify(live())) as ProjectDocument;
+    assemblyRuntime.reset();
+    const saved = view(reopened);
+    expect([...saved.loops.solved].sort()).toEqual(['center', 'footA']);
+    expect(
+      Math.abs(lift(saved).h - Math.sqrt(L * L - 30 * 30))
+    ).toBeLessThanOrEqual(ORACLE_MM);
+    manager.undo();
+    expect(manager.document.assembly?.joints.map((j) => j.values)).toEqual(
+      before?.map((j) => j.values)
+    );
+  });
+
+  it('holds the lift short of flat when the slide is pushed past reach', () => {
+    const { live } = scissorDocument(30);
+    const document = live();
+    attach(() => document);
+    for (const s of [90, 96, 99, 104, 110])
+      assemblyRuntime.setOverride('slideB', [s], 0);
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
+    const { h, s } = lift(view(document));
+    expect(h).toBeGreaterThan(0);
+    expect(s).toBeLessThan(L);
+    expect(Math.abs(h - Math.sqrt(L * L - s * s))).toBeLessThanOrEqual(
+      ORACLE_MM
+    );
+    // A typed span past reach changes nothing.
+    assemblyRuntime.clearOverrides();
+    expect(assemblyRuntime.setOverride('slideB', [120], 0, 'typed')).toBe(
+      false
+    );
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
   });
 });
