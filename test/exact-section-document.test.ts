@@ -430,14 +430,83 @@ describe('exportSectionDxf', () => {
 
   it('refuses to write a drawing the kernel cannot section correctly', async () => {
     const exact = await kernel();
-    // The kernel refuses this bore-parallel section without cap-clipping evidence.
+    // A 30 x 10 x 10 block with a slot through it from z = 4 to 10, cut at
+    // z = 7: two prongs, one plane, two disjoint regions, which the kernel
+    // declines to assemble (as in exact-section.test.ts).
+    let fork = createProjectDocument('Fork', toUserId('user_section'));
+    fork = addPrimitiveFeature(fork, {
+      name: 'base',
+      primitiveKind: 'box',
+      dimensions: { width: 30, height: 10, depth: 10 }
+    });
+    const baseId = fork.bodyOrder.at(-1)!;
+    fork = addPrimitiveFeature(fork, {
+      name: 'slot',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 12, depth: 6 }
+    });
+    const slotId = fork.bodyOrder.at(-1)!;
+    fork = transformBody(fork, {
+      name: 'Place slot',
+      targetBodyId: slotId,
+      translation: { x: 10, y: -1, z: 4 }
+    }).document;
+    fork = booleanBodies(fork, {
+      name: 'Slot',
+      operation: 'subtract',
+      targetBodyIds: [baseId, slotId]
+    }).document;
     await expect(
-      exact.exportSectionDxf(boredBar(), {
-        origin: [0, 5, 0],
-        normal: [0, 1, 0]
-      })
-    ).rejects.toThrow(
-      /cylindrical section parallel to axis requires authoritative cap clipping/
+      exact.exportSectionDxf(fork, { origin: [0, 0, 7], normal: [0, 0, 1] })
+    ).rejects.toThrow(/could not section this body/);
+  }, 120_000);
+
+  it('draws the section down the bore as two rectangles either side of it', async () => {
+    const exact = await kernel();
+    // Refused through Remus 8d9ff1a ("cylindrical section parallel to axis
+    // requires authoritative cap clipping"); cut exactly from 2b99337. The
+    // bar's 20 x 6 section at y = 5 less the bore's 4 mm slot: two 8 x 6
+    // rectangles, eight lines, at 0, 8, 12 and 20 mm across.
+    const text = await exact.exportSectionDxf(boredBar(), {
+      origin: [0, 5, 0],
+      normal: [0, 1, 0]
+    });
+    expect(extent(text, 10)).toBeCloseTo(20, 6);
+    expect(extent(text, 20)).toBeCloseTo(6, 6);
+    // Every edge of both rectangles once, as unordered endpoint pairs, read
+    // from the drawing's own corner (its frame may mirror the bar's x).
+    const lines: number[][] = [];
+    let entity: Map<number, number> | null = null;
+    const flush = () => {
+      if (entity)
+        lines.push([10, 20, 11, 21].map((code) => entity!.get(code)!));
+    };
+    for (const [code, value] of groups(text)) {
+      if (code === 0) {
+        flush();
+        entity = value === 'LINE' ? new Map() : null;
+      } else if (entity) {
+        entity.set(code, Number(value));
+      }
+    }
+    flush();
+    expect(lines).toHaveLength(8);
+    const u0 = Math.min(...lines.flatMap(([u1, , u2]) => [u1!, u2!]));
+    const v0 = Math.min(...lines.flatMap(([, v1, , v2]) => [v1!, v2!]));
+    const point = (u: number, v: number) =>
+      `${Math.round(Math.abs(u - u0) * 1e6) / 1e6},${Math.round((v - v0) * 1e6) / 1e6}`;
+    const segment = ([u1, v1, u2, v2]: number[]) =>
+      [point(u1!, v1!), point(u2!, v2!)].sort().join(' ');
+    const rectangle = (a: number, b: number) => [
+      `${a},0 ${b},0`,
+      `${b},0 ${b},6`,
+      `${a},6 ${b},6`,
+      `${a},0 ${a},6`
+    ];
+    expect(lines.map(segment).sort()).toEqual(
+      [...rectangle(0, 8), ...rectangle(12, 20)]
+        .map((pair) => pair.split(' ').sort().join(' '))
+        .sort()
     );
   }, 120_000);
 });

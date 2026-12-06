@@ -16,6 +16,10 @@ import {
   FREEFORM_FACE_CROSSED_REASON,
   kernelRefusalOf
 } from './kernel-refusal';
+import {
+  inspectTriangleMeshClosure,
+  isClosedConsistentlyOrientedMesh
+} from './boolean-result-validation';
 import { proveStraightSection } from './opening-recognition';
 import {
   cutGainedMaterialRefusalFor,
@@ -25,7 +29,9 @@ import {
 
 /**
  * Issues #2333, #2075, #2161 and #2175 on the real kernel: exact Subtracts
- * of valid geometry that the pinned kernel (Remus 2026.1.173) refuses.
+ * of valid geometry that the pinned kernel (Remus 2026.1.173) refuses. From
+ * Remus 2b99337 the kernel builds the #2075 side-opening groove, which is
+ * held here to its closed forms and to the material at points through it.
  *
  * The rule under test: such a boolean builds the correct body, or refuses
  * for a cause it can stand behind. It never refuses with advice about an
@@ -667,6 +673,165 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
         alongX(-53, y, 18)
       );
     const built = { shells: [11], bounds: [0, 0, 0, 96, 36, 56] };
+    /**
+     * What the bore and the groove each take out of the groove's wall: two
+     * patches of the Ø12 cylinder inside the Ø8 one, whose axes cross. With
+     * sin φ = (2/3) sin t the patch is ∫∫ 6 dφ dx = 6 ∫ (16/3) cos² t /
+     * √(1 − (4/9) sin² t) dt over t in [−π/2, π/2], smooth everywhere.
+     */
+    const HOLES =
+      2 *
+      6 *
+      integrate(
+        (t) =>
+          ((16 / 3) * Math.cos(t) ** 2) /
+          Math.sqrt(1 - (4 / 9) * Math.sin(t) ** 2),
+        -Math.PI / 2,
+        Math.PI / 2
+      );
+    /** The groove's wall inside the block, its axis `y` from the side. */
+    const grooveWall = (y: number) =>
+      6 * 53 * (2 * Math.PI - (y >= 6 ? 0 : 2 * Math.acos(y / 6))) - HOLES;
+
+    /**
+     * Whether a point is material of `bored(y)` cut by (or intersected
+     * with) `groove(y)` in stock `width` wide, from the closed forms: null
+     * within a micrometre of a boundary, where no answer is asked for.
+     */
+    const material =
+      (y0: number, width: number, operation: 'cut' | 'intersect') =>
+      (x: number, y: number, z: number): boolean | null => {
+        const bore = Math.hypot(x - 12, y - y0);
+        const tube = Math.hypot(y - y0, z - 18);
+        const e = 1e-3;
+        if (
+          [x, x - 96, y, y - width, z, z - 56, z - 38, x - 53].some(
+            (d) => Math.abs(d) < e
+          ) ||
+          Math.abs(bore - 4) < e ||
+          Math.abs(tube - 6) < e
+        )
+          return null;
+        const inBlock =
+          x > 0 && x < 96 && y > 0 && y < width && z > 0 && z < 56;
+        const inBore = bore < 4 && z < 38;
+        const inGroove = tube < 6 && x < 53;
+        return (
+          inBlock && !inBore && (operation === 'cut' ? !inGroove : inGroove)
+        );
+      };
+
+    /**
+     * A built groove body held to its closed forms: a valid solid of
+     * `volume`, a closed mesh exactly filling `bounds`, and the material at
+     * a lattice of 6,000 points through the bore and the groove, the bore
+     * above the groove included, where earlier kernels filled it back in.
+     * The kernel's own `boundingBox` is not asked: it bounds an arc by its
+     * whole circle, so for a groove breaking out of y = 0 it reaches y = −1.
+     */
+    function expectGrooveBody(
+      solid: number,
+      y0: number,
+      width: number,
+      operation: 'cut' | 'intersect',
+      volumeExpected: number,
+      bounds: number[]
+    ): void {
+      expect(kernel.validateSolid(solid)).toBe(0);
+      expect(volume(solid)).toBeCloseTo(volumeExpected, 3);
+      const mesh = kernel.tessellateSolid(solid, 0.01);
+      const positions = mesh.positions;
+      const indices = mesh.indices;
+      mesh.free();
+      expect(
+        isClosedConsistentlyOrientedMesh(
+          inspectTriangleMeshClosure(positions, indices)
+        )
+      ).toBe(true);
+      // Off the triangles: the mesh also lists vertices no triangle uses.
+      const low = [Infinity, Infinity, Infinity];
+      const high = [-Infinity, -Infinity, -Infinity];
+      for (const vertex of indices) {
+        for (let axis = 0; axis < 3; axis += 1) {
+          low[axis] = Math.min(low[axis]!, positions[vertex * 3 + axis]!);
+          high[axis] = Math.max(high[axis]!, positions[vertex * 3 + axis]!);
+        }
+      }
+      [...low, ...high].forEach((value, index) =>
+        expect(value).toBeCloseTo(bounds[index]!, 6)
+      );
+      const inside = material(y0, width, operation);
+      const wrong: string[] = [];
+      let asked = 0;
+      for (let i = 0; i < 25; i += 1) {
+        for (let j = 0; j < 12; j += 1) {
+          for (let k = 0; k < 20; k += 1) {
+            const [x, y, z] = [
+              0.31 + i * 2.3,
+              y0 - 6.2 + j * 1.03,
+              0.35 + k * 2.83
+            ];
+            const expected = inside(x, y, z);
+            if (expected === null) continue;
+            asked += 1;
+            const found = kernel.classifyPoint(solid, x, y, z, 1e-7);
+            if ((found === 'inside') !== expected || found === 'on') {
+              wrong.push(`(${x}, ${y}, ${z}) ${found}`);
+            }
+          }
+        }
+      }
+      expect(asked).toBeGreaterThan(5_900);
+      expect(wrong).toEqual([]);
+      // The bore above and below the groove is empty in either operation.
+      for (const z of [5, 30, 36]) {
+        expect(kernel.classifyPoint(solid, 12, y0, z, 1e-7)).toBe('outside');
+      }
+      // Either side of the bore's wall, 0.05 mm off it, all the way round,
+      // below, through and above the groove: the lattice alone would miss
+      // the bore a tenth of a millimetre out of place.
+      for (const z of [3, 14, 18, 22, 33]) {
+        for (let step = 0; step < 16; step += 1) {
+          const angle = (step * Math.PI) / 8 + 0.1;
+          for (const r of [3.95, 4.05]) {
+            const [x, y] = [12 + r * Math.cos(angle), y0 + r * Math.sin(angle)];
+            const expected = inside(x, y, z);
+            if (expected === null) continue;
+            const found = kernel.classifyPoint(solid, x, y, z, 1e-7);
+            if ((found === 'inside') !== expected || found === 'on') {
+              wrong.push(`bore wall (${x}, ${y}, ${z}) ${found}`);
+            }
+          }
+        }
+      }
+      expect(wrong).toEqual([]);
+    }
+
+    /**
+     * The face census of the built cut: the eleven faces of the crossing
+     * inside the block, except that the groove's wall comes out as two faces
+     * of its one cylinder. Together they are the whole wall, less the slot
+     * it opens in y = 0 and the two patches the bore takes out of it.
+     */
+    function expectGrooveFaces(solid: number, y0: number): void {
+      expect(shells(solid)).toEqual([12]);
+      const faces = Array.from(kernel.getSolidFaces(solid));
+      const types = faces.map((face) => kernel.getSurfaceType(face));
+      expect(types.filter((type) => type === 'plane')).toHaveLength(8);
+      expect(types.filter((type) => type === 'cylinder')).toHaveLength(4);
+      const wall = faces.filter((face) => {
+        if (kernel.getSurfaceType(face) !== 'cylinder') return false;
+        const surface = JSON.parse(kernel.getAnalyticSurfaceParams(face)) as {
+          axis: number[];
+          radius: number;
+        };
+        return Math.abs(surface.axis[0]!) > 0.999 && surface.radius === 6;
+      });
+      expect(wall).toHaveLength(2);
+      expect(
+        wall.reduce((sum, face) => sum + kernel.faceArea(face, DEFLECTION), 0)
+      ).toBeCloseTo(grooveWall(y0), 2);
+    }
 
     it('builds the crossing while the groove stays inside the block', () => {
       for (const y of [16, 6.9]) {
@@ -681,48 +846,81 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 60_000);
 
+    it('measures the closed-form wall on the crossing inside the block', () => {
+      // The control for `grooveWall`: inside the block the wall is one face,
+      // the whole cylinder less the two patches the bore takes out.
+      const solid = exactCut(kernel, bored(16), groove(16));
+      const wall = Array.from(kernel.getSolidFaces(solid)).filter(
+        (face) =>
+          kernel.getSurfaceType(face) === 'cylinder' &&
+          Math.abs(kernel.faceArea(face, DEFLECTION) - grooveWall(16)) < 0.01
+      );
+      expect(wall).toHaveLength(1);
+      expect(grooveWall(16)).toBeCloseTo(1_890.706, 3);
+    }, 60_000);
+
     it('builds the breakout where it does not cross the bore', () => {
       const solid = exactCut(kernel, bored(16), groove(5));
       expect(kernel.validateSolid(solid)).toBe(0);
       expect(volume(solid)).toBeCloseTo(STOCK - BORE - 53 * grooveArea(5), 3);
     }, 60_000);
 
-    it('refuses the side-opening groove across the bore, with no cause it cannot prove', () => {
+    it('builds the side-opening groove across the bore, to its closed forms', () => {
+      // Refused with no established cause up to Remus 8d9ff1a; built from
+      // Remus 2b99337 (esaueng/remus#2173, rulings placed in the face
+      // splitter's chart rescues).
       for (const y of [5, 5.5]) {
+        const solid = exactCut(kernel, bored(y), groove(y));
+        expectGrooveBody(solid, y, 36, 'cut', expected(y), built.bounds);
+        expectGrooveFaces(solid, y);
         expect(
-          settle(
-            kernel,
-            () => exactCut(kernel, bored(y), groove(y)),
-            { ...built, volume: expected(y) },
-            undefined
-          )
-        ).toBe('refuses');
+          cutGainedMaterialWitness(kernel, bored(y), groove(y), solid)
+        ).toBeNull();
       }
     }, 60_000);
 
-    it('refuses the same cut with the bore turned about its axis', () => {
+    it('builds the same body with the bore turned about its axis', () => {
       // Turning a cylinder about its own axis moves no point of it, so the
       // body asked for is the same. Kernels up to Remus 83f47a4 reported
       // this one built, with the bore above the groove (14 mm of it,
-      // 703.7 mm³) filled back in. From Remus a69a37a the kernel refuses
-      // it, as it does the unturned bore.
+      // 703.7 mm³) filled back in; a69a37a to 8d9ff1a refused it. From
+      // Remus 2b99337 it builds the same body as the unturned bore.
       const target = bored(5, 90);
       expect(volume(target)).toBeCloseTo(STOCK - BORE, 3);
+      const solid = exactCut(kernel, target, groove(5));
+      expectGrooveBody(solid, 5, 36, 'cut', expected(5), built.bounds);
+      expectGrooveFaces(solid, 5);
       expect(
-        settle(
-          kernel,
-          () => exactCut(kernel, target, groove(5)),
-          { ...built, volume: expected(5) },
-          undefined
-        )
-      ).toBe('refuses');
+        cutGainedMaterialWitness(kernel, target, groove(5), solid)
+      ).toBeNull();
     }, 60_000);
 
-    it("finds gained bore material in stock 2,100 mm wide, at the bore's own size", () => {
-      // Only the block's width changes. The kernel now refuses this cut
-      // too, so the gate is checked against a stand-in that keeps the whole
-      // Ø8 bore filled: the unbored block. A search scaled to the whole
-      // block once looked past the bore.
+    it('builds the Intersect of the same pair, without the bore', () => {
+      // Kernels up to Remus 83f47a4 returned the groove's whole section,
+      // 5,755.576 mm³, with the bore's 567.489 mm³ still in it.
+      const solid = exactBooleanOutcome(
+        kernel,
+        'intersect',
+        bored(5),
+        groove(5)
+      );
+      if (solid.status !== 'ok') throw solid.refusal;
+      expectGrooveBody(
+        solid.solid,
+        5,
+        36,
+        'intersect',
+        53 * grooveArea(5) - CROSSING,
+        [0, 0, 12, 53, 11, 24]
+      );
+    }, 60_000);
+
+    it("builds the cut in stock 2,100 mm wide, and finds gained bore material at the bore's own size", () => {
+      // Only the block's width changes. The kernel now builds this cut, and
+      // the result is held to the same closed forms. The gate is still
+      // checked against a stand-in that keeps the whole Ø8 bore filled: the
+      // unbored block. A search scaled to the whole block once looked past
+      // the bore.
       const target = exactCut(
         kernel,
         kernel.makeBox(96, 2_100, 56),
@@ -732,9 +930,19 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
         )
       );
       const tool = groove(5);
-      expect(exactBooleanOutcome(kernel, 'cut', target, tool).status).toBe(
-        'refused'
+      const outcome = exactBooleanOutcome(kernel, 'cut', target, tool);
+      if (outcome.status !== 'ok') throw outcome.refusal;
+      expectGrooveBody(
+        outcome.solid,
+        5,
+        2_100,
+        'cut',
+        96 * 2_100 * 56 - BORE - 53 * grooveArea(5) + CROSSING,
+        [0, 0, 0, 96, 2_100, 56]
       );
+      expect(
+        cutGainedMaterialWitness(kernel, target, tool, outcome.solid)
+      ).toBeNull();
       const filled = kernel.makeBox(96, 2_100, 56);
       const witness = cutGainedMaterialWitness(kernel, target, tool, filled);
       expect(witness).not.toBeNull();
