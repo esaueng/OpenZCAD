@@ -3534,7 +3534,10 @@ export async function handleE2eeRequest(
         ...(plaintextFrozen ? { plaintextFrozen: true } : {}),
         // The switch's rollout gate, for the client: `requirePqSwitchOpen`
         // enforces the same value on every write that would start it.
-        ...(keysReady && pqSwitchEnabled ? { pqSwitchEnabled: true } : {})
+        ...(keysReady && pqSwitchEnabled ? { pqSwitchEnabled: true } : {}),
+        // The cancelled-invitations route exists here: a client tells an
+        // older Worker without it apart from a 404 by this, not the 404.
+        ...(keysReady ? { invitationTombstones: true } : {})
       });
     }
     if (!enabled) {
