@@ -137,6 +137,15 @@ describe('readAccountSession deadline', () => {
     }
   });
 
+  it('releases the read’s signal once it has answered', async () => {
+    let signal: AbortSignal | undefined;
+    await readAccountSession(async (given) => {
+      signal = given;
+      return session;
+    });
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('keeps an answer that arrives before the deadline', async () => {
     vi.useFakeTimers();
     try {

@@ -86,6 +86,10 @@ export async function readAccountSession(
     ]);
   } finally {
     clearTimeout(timer);
+    // Settled either way: release what the read's signal holds (a fallback
+    // for `AbortSignal.any` listens on the offline switch until it aborts).
+    // The read has finished, so this cancels nothing.
+    controller.abort();
   }
 }
 

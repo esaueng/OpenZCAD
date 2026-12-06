@@ -10540,6 +10540,12 @@ export function App() {
         // The check could not be answered (an error, or no answer before its
         // deadline): it says nothing about the account.
         let sessionReadUnavailable = false;
+        // That check went unanswered, and another read (closing Settings, the
+        // shelf's recheck) has confirmed the account since. That read
+        // publishes the session and its listing; startup, which knows nothing
+        // about the account, must not replace them with a device-only shelf.
+        const sessionSuperseded = () =>
+          sessionReadUnavailable && sessionRef.current !== null;
         const sessionPromise = bootCloudFunctionsEnabledRef.current
           ? timedAsync('startup.session', async () => {
               // Only a 401 is signed out. A rate limit or server error is
@@ -10553,14 +10559,9 @@ export function App() {
                 if (!cancelled) setSessionUnavailable(false);
                 return read.session;
               }
-              // Another read (closing Settings, the shelf's recheck) may
-              // have confirmed the account while this one went unanswered:
-              // startup continues with that session rather than replace it.
-              if (read.state === 'unavailable' && sessionRef.current)
-                return sessionRef.current;
-              if (!cancelled)
-                setSessionUnavailable(read.state === 'unavailable');
               sessionReadUnavailable = read.state === 'unavailable';
+              if (!cancelled && !sessionSuperseded())
+                setSessionUnavailable(sessionReadUnavailable);
               sessionLookupFailed = true;
               return null;
             })
@@ -10583,7 +10584,7 @@ export function App() {
           .then(async (projects) => {
             if (startupProjectId) return;
             await prepareLibrary(projects, activeSession?.userId ?? null);
-            if (!isCurrent() || listingPublished) return;
+            if (!isCurrent() || listingPublished || sessionSuperseded()) return;
             setStartupLibraryAccountId(activeSession?.userId ?? null);
             setProjects(projects);
             mark('startup.localLibrary.ready');
@@ -10733,13 +10734,8 @@ export function App() {
           if (!isCurrent()) return;
         }
         listingPublished = true;
-        // This check went unanswered, and another read has confirmed the
-        // account since: that read published the session and its listing,
-        // which an answer that says nothing about the account must not
-        // replace with a signed-out, device-only shelf.
-        const sessionSuperseded =
-          sessionReadUnavailable && sessionRef.current !== null;
-        if (!sessionSuperseded) {
+        const superseded = sessionSuperseded();
+        if (!superseded) {
           setStartupLibraryAccountId(activeSession?.userId ?? null);
           // The session this startup installs just below is the shelf's.
           const kept = keepingLandedCopies(
@@ -10882,7 +10878,7 @@ export function App() {
             ? LIBRARY_MODE_STATUS.offlineMode
             : activeSession && listed.remoteReached
               ? LIBRARY_MODE_STATUS.cloudReady
-              : sessionLookupFailed && !sessionSuperseded
+              : sessionLookupFailed && !superseded
                 ? LIBRARY_MODE_STATUS.offline
                 : LIBRARY_MODE_STATUS.local
         );

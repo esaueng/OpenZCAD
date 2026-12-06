@@ -241,7 +241,9 @@ test(
 );
 
 // The startup check's deadline must not undo an account another read
-// confirmed while it waited (closing Settings refreshes the connection).
+// confirmed while it waited (closing Settings refreshes the connection): not
+// its session, not its shelf, and not by waiting on an account request of
+// its own.
 test(
   'a session confirmed while the startup check hangs stays signed in past its deadline',
   { tag: '@ci-smoke' },
@@ -254,6 +256,25 @@ test(
       if (sessionRequests === 1) await never;
       await route.fallback();
     });
+    // The confirming read lists the account; any later listing stalls.
+    let listings = 0;
+    await page.route('**/api/projects', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      listings++;
+      if (listings > 1) await never;
+      await route.fulfill({
+        json: {
+          projects: [
+            {
+              projectId: 'proj_account_only',
+              name: 'Account only part',
+              revisionCount: 1,
+              updatedAt: new Date().toISOString()
+            }
+          ]
+        }
+      });
+    });
     try {
       await page.goto('/');
       await expect.poll(() => sessionRequests).toBe(1);
@@ -264,12 +285,14 @@ test(
         .getByRole('button', { name: /Back to workspace|Close settings/ })
         .click();
       await expect.poll(() => sessionRequests).toBeGreaterThan(1);
-      // Past the first check's deadline (8 s) the Library is ready and still
-      // signed in.
+      await expect.poll(() => listings).toBe(1);
+      // Past the first check's deadline (8 s) the Library is ready, still
+      // signed in, and still shows the account's projects.
       await expect(
         page.getByRole('button', { name: 'New project', exact: true })
       ).toBeEnabled({ timeout: 20_000 });
       await page.waitForTimeout(500);
+      await expect(page.getByText('Account only part')).toBeVisible();
       await expect(
         page.getByText('Cloud unavailable', { exact: true })
       ).toHaveCount(0);
