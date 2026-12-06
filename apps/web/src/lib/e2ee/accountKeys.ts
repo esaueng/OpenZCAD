@@ -3713,11 +3713,11 @@ export async function requestApproval(
     // entry lists it (#2618). One already enrolled is only asking to have
     // its contacts head confirmed, or to upgrade. Decided from the stored
     // record this request replaces (compare-and-set below) and the list
-    // read under this lock, never from the view.
+    // read under this lock (`readShownDevice`), never from the view.
     const requested: StoredDevice = {
       ...device,
       label: normalizeDeviceLabel(label),
-      awaitingGrant: !shown?.enrolled,
+      awaitingGrant: shown?.awaitingGrant ?? true,
       approval: {
         id: approval.id,
         nonce,
@@ -3751,26 +3751,38 @@ export async function requestApproval(
 
 /**
  * The account's current device list as the server shows it, for a request
- * by `device` (#2618), without persisting anything, and whether `device` is
- * already enrolled: not waiting for a grant, and listed with its keys in
- * the list verified under this browser's pin. Nothing unverified counts
- * (an `account-key-approval` wrap is the server's word only).
+ * by `device` (#2618), without persisting anything, and whether the
+ * request leaves `device` waiting for a grant.
  *
- * A list that fails the pin refuses the request, as `loadEncryption` shows
- * a fork: an older or forked list must not reopen a device's enrolment.
- * The one exception is an identity this browser has not pinned yet
- * (`context-mismatch`): the re-approval that follows compares codes, and
- * the device counts as not enrolled under the new identity.
+ * Only a list verified under this browser's pin that lacks `device` (its
+ * id with both keys) marks it waiting; one marked already stays so.
+ * Nothing unverified counts (an `account-key-approval` wrap is the
+ * server's word only), so nothing the server omits or shows unpinned
+ * relocks a certified device (#2664 final re-check):
+ * - a read without the current identity refuses the request;
+ * - a list that fails the pin refuses it, as `loadEncryption` shows a
+ *   fork: an older or forked list must not reopen a device's enrolment;
+ * - an identity this browser has not pinned yet (`context-mismatch`) is
+ *   verified through the marked-identity path and the request goes on (the
+ *   re-approval that follows compares codes), keeping the stored mark. That
+ *   list may be the server's word alone (this browser lost its floor
+ *   marker, so no transition is checked); and until a verified grant moves
+ *   the pin, the device loads as an identity change and stays locked
+ *   whatever its mark.
  */
 async function readShownDevice(
   ctx: E2eeContext,
   device: StoredDevice
 ): Promise<{
-  readonly list: VerifiedDeviceList | null;
-  readonly enrolled: boolean;
+  readonly list: VerifiedDeviceList;
+  readonly awaitingGrant: boolean;
 }> {
   const current = (await ctx.api.account()).current;
-  if (!current) return { list: null, enrolled: false };
+  if (!current)
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'The server showed no device list for this account. Reload before asking for approval.'
+    );
   const identityKey = fromBase64Url(current.identityKey);
   const pin = (await ctx.store.loadPin(ctx.userId)) ?? undefined;
   const verify = async (
@@ -3800,7 +3812,10 @@ async function readShownDevice(
       (pin && isE2eeError(error, 'context-mismatch')) ||
       (error instanceof DeviceListPinConflict && error.reason === 'identity')
     )
-      return { list: await verify(undefined, pin), enrolled: false };
+      return {
+        list: await verify(undefined, pin),
+        awaitingGrant: deviceAwaitsGrant(device)
+      };
     if (
       error instanceof PqDowngradeError ||
       error instanceof EncryptionFlowError
@@ -3811,15 +3826,16 @@ async function readShownDevice(
       'The server showed this device an older or different device list than it has already seen. Reload before asking for approval.'
     );
   }
-  const enrolled =
-    !deviceAwaitsGrant(device) &&
-    pinned.devices.some(
-      (d) =>
-        d.deviceId === device.deviceId &&
-        sameBytes(d.signingKey, device.signingPublicKey) &&
-        sameBytes(d.unlockKey, device.unlockPublicKey)
-    );
-  return { list: pinned, enrolled };
+  const listed = pinned.devices.some(
+    (d) =>
+      d.deviceId === device.deviceId &&
+      sameBytes(d.signingKey, device.signingPublicKey) &&
+      sameBytes(d.unlockKey, device.unlockPublicKey)
+  );
+  return {
+    list: pinned,
+    awaitingGrant: deviceAwaitsGrant(device) || !listed
+  };
 }
 
 /**
