@@ -422,7 +422,8 @@ export async function postProposal(
 
 const allLanded = (results: readonly BatchResult[], count: number) =>
   results.length >= count &&
-  results.slice(0, count).every((result) => (result.meta?.changes ?? 0) === 1);
+  // The access-event insert can also prune history in its retention trigger.
+  results.slice(0, count).every((result) => (result.meta?.changes ?? 0) >= 1);
 
 // --- Settling pending proposals in a Commit ----------------------------------
 
