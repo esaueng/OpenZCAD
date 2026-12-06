@@ -110,6 +110,11 @@ describe('CloudDataDeletionDialog', () => {
       )
     ).toBeVisible();
     expect(
+      screen.getByText(
+        'Assistant usage linked to your account will be deleted. We keep only anonymous monthly assistant costs.'
+      )
+    ).toBeVisible();
+    expect(
       screen.getByText(/Your projects will stay anonymously owned/)
     ).toBeVisible();
     expect(
@@ -465,5 +470,15 @@ describe('CloudDataDeletionDialog', () => {
         new ApiError(400, 'Type your email address exactly to continue.')
       )
     ).toBe('Type your email address exactly to continue.');
+  });
+
+  it('does not say deletion stopped partway when its module never loaded', () => {
+    const message = deletionFailureMessage(
+      new TypeError(
+        'Failed to fetch dynamically imported module: /assets/cloudDataDeletionRun-x.js'
+      )
+    );
+    expect(message).not.toMatch(/stopped partway/);
+    expect(message).not.toMatch(/cloudDataDeletionRun/);
   });
 });

@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import * as fs from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -10,10 +12,11 @@ import {
   symlink,
   writeFile
 } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CommandManager, commandFactories } from '@openzcad/command-system';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
   createProjectDocument,
@@ -21,6 +24,8 @@ import {
   withoutDerivedProjection
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import type { CadPatchProposal } from '@openzcad/ai-contracts';
+import type { AgentCommitPlan } from '@openzcad/agent-api';
 import { parseBridgeArguments } from '../apps/agent-bridge/src/args';
 import {
   FileWorkspace,
@@ -30,6 +35,12 @@ import {
 import { installNetworkGuard } from '../apps/agent-bridge/src/main';
 
 const posix = typeof process.getuid === 'function';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof fs>();
+  // Native constants are read-only. Use a copy to model a missing flag.
+  return { ...original, constants: { ...original.constants } };
+});
 
 function blockDocument(): ProjectDocument {
   return addPrimitiveFeature(
@@ -51,6 +62,41 @@ const backupText = (document: ProjectDocument) =>
   });
 
 const noKernel = () => Promise.reject(new Error('no kernel in this test'));
+
+const unavailableControls = [
+  { target: process, key: 'getuid', value: undefined },
+  ...(posix ? [{ target: fs.constants, key: 'O_NOFOLLOW', value: 0 }] : [])
+];
+
+it.each(unavailableControls)(
+  'refuses project grants without $key',
+  async ({ target, key, value }) => {
+    const directory = await mkdtemp(
+      join(tmpdir(), 'openzcad-unsupported-grant-')
+    );
+    const path = join(directory, 'block.openzcad');
+    const saved = Object.getOwnPropertyDescriptor(target, key);
+    try {
+      await writeFile(path, backupText(blockDocument()), { mode: 0o600 });
+      Object.defineProperty(target, key, {
+        configurable: true,
+        value
+      });
+      const refusal = {
+        code: 'refused',
+        message:
+          'Project grants require POSIX ownership, permissions and no-follow file access.'
+      };
+      await expect(openGrants([path])).rejects.toMatchObject(refusal);
+      const workspace = new FileWorkspace([{ alias: 'block', path }], noKernel);
+      await expect(workspace.load('block')).rejects.toMatchObject(refusal);
+    } finally {
+      if (saved) Object.defineProperty(target, key, saved);
+      else Reflect.deleteProperty(target, key);
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+);
 
 describe('openzcad-mcp arguments', () => {
   it('requires a project grant and defaults to preflight scope', () => {
@@ -100,7 +146,7 @@ describe('openzcad-mcp arguments', () => {
   });
 });
 
-describe('openzcad-mcp file grants', () => {
+describe.runIf(posix)('openzcad-mcp file grants', () => {
   let directory: string;
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'openzcad-grants-'));
@@ -113,6 +159,43 @@ describe('openzcad-mcp file grants', () => {
     await chmod(path, 0o600);
     return path;
   }
+
+  it('checks the backup structure while reading and rejects extra fields', async () => {
+    const nesting = '['.repeat(73) + 'null' + ']'.repeat(73);
+    const path = await project('bounded.openzcad', `{"document":${nesting}}`);
+    const workspace = new FileWorkspace(await openGrants([path]), noKernel);
+    await expect(workspace.load('bounded')).rejects.toThrow(/structural limit/);
+    await writeFile(
+      path,
+      backupText(blockDocument()).replace(/}$/, ',"extra":true}')
+    );
+    await expect(workspace.load('bounded')).rejects.toThrow(/unknown field/);
+  });
+
+  it('shares an in-flight read across list and load, then sees subsequent file changes', async () => {
+    const path = await project('same.openzcad');
+    const workspace = new FileWorkspace(await openGrants([path]), noKernel);
+    const hashes = vi.spyOn(crypto, 'createHash');
+    syncBuiltinESMExports();
+    try {
+      const [summaries, loaded] = await Promise.all([
+        workspace.projects(),
+        workspace.load('same')
+      ]);
+      expect(summaries[0]?.projectId).toBe(loaded.document.projectId);
+      expect(
+        hashes.mock.calls.filter(([algorithm]) => algorithm === 'sha256')
+      ).toHaveLength(1);
+      await writeFile(
+        path,
+        backupText({ ...blockDocument(), name: 'Updated' })
+      );
+      expect((await workspace.load('same')).document.name).toBe('Updated');
+    } finally {
+      hashes.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
 
   it('resolves symlinks once and gives each file a distinct alias', async () => {
     const first = await project('My Bracket.openzcad');
@@ -250,7 +333,7 @@ describe('openzcad-mcp file grants', () => {
   it('refuses ciphertext and other non-backup files by shape', async () => {
     const encrypted = await project(
       'sealed.openzcad',
-      'OZE2\u0000\u0001binary-envelope'
+      'OZE2\u0000\u0001' + '['.repeat(80) + 'encrypted-content'.repeat(65_536)
     );
     const workspace = new FileWorkspace(
       await openGrants([encrypted]),
@@ -291,21 +374,39 @@ describe('openzcad-mcp file grants', () => {
     const workspace = new FileWorkspace(await openGrants([path]), noKernel);
     const loaded = await workspace.load('block');
     const featureNode = listFeaturesInOrder(loaded.document)[0]!;
-    const renamed = new CommandManager(loaded.document).runTransaction(
-      'Apply agent patch',
-      [
+    const renamed: AgentCommitPlan = {
+      base: loaded.document,
+      proposal: {
+        proposalId: 'rename',
+        summary: 'Rename the block',
+        assumptions: [],
+        operations: [
+          {
+            kind: 'rename_feature',
+            featureId: featureNode.featureId,
+            name: 'Renamed block'
+          }
+        ]
+      } as unknown as CadPatchProposal,
+      commands: [
         commandFactories.renameNode({
           nodeId: featureNode.id,
           name: 'Renamed block'
         })
-      ]
-    );
+      ],
+      label: 'Apply agent patch',
+      derived: loaded.document.derived
+    };
     const committed = await workspace.commit('block', loaded.revision, renamed);
     expect(committed.revision).not.toBe(loaded.revision);
     const written = JSON.parse(await readFile(path, 'utf8')) as {
       document: ProjectDocument;
     };
     expect(written.document.nodes[featureNode.id]?.name).toBe('Renamed block');
+    // The file workspace ran the plan as the one transaction it describes.
+    expect(written.document.editHistory?.entries.at(-1)?.label).toBe(
+      'Apply agent patch'
+    );
     expect((await stat(path)).mode & 0o777).toBe(0o640);
     expect(
       (await readdir(directory)).filter((name) => name.endsWith('.tmp'))

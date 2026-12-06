@@ -3,6 +3,7 @@ export const WEIGHTS_PATH: string;
 export const SMOKE_WEIGHTS_PATH: string;
 export const SMOKE_TAG: string;
 export const SPEC_PATTERN: RegExp;
+export const CI_SHARDS: number;
 export const DEFAULT_WEIGHT_SECONDS: number;
 
 export interface ShardPlan {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Link2,
   Pause,
@@ -15,9 +15,12 @@ import { listNodesByKind } from '@openzcad/document-core';
 import {
   ownEntry,
   ASSEMBLY_JOINT_DOFS,
+  MAX_ASSEMBLY_MAGNITUDE,
+  MAX_ASSEMBLY_NAME_LENGTH,
   coupledJointLimits,
   couplingsOfJoint,
   createId,
+  screwOfCoupling,
   type AssemblyComponent,
   type AssemblyCoupling,
   type AssemblyDofLimit,
@@ -58,6 +61,8 @@ import { formatStudyTime } from '../../lib/assembly/motionStudy';
 import { AssemblyNameField } from './AssemblyNameField';
 import { PlaybackControl } from './PlaybackControl';
 import { gearMeshCardContext } from './gearMeshEntry';
+import { JointCouplingEditor } from './JointCouplingEditor';
+import { couplingTargets } from '../../lib/assembly/jointCoupling';
 
 export interface AssemblyDetailsProps {
   document: ProjectDocument;
@@ -112,8 +117,10 @@ function NumberField({
 }
 
 /**
- * A coupling in a few words: "0.5 turns per turn, the other way" for two
- * turns, "12.57 mm per turn" when one side slides (a rack and its pinion).
+ * A coupling in a few words. A gear pair: "0.5 turns per turn, the other
+ * way" for two gears, "12.57 mm per turn" for a rack and its pinion. AS08:
+ * "screw, 2 mm lead, right-hand" for a screw, and a ratio set by hand as it
+ * was typed, "-0.1 mm per °".
  */
 export function couplingSummary(
   set: Pick<AssemblySet, 'joints'>,
@@ -129,6 +136,16 @@ export function couplingSummary(
   const to = unitOf(coupling.driven);
   const size = Math.abs(coupling.ratio);
   const number = (value: number) => String(Number(value.toFixed(4)));
+  const screw = screwOfCoupling(set, coupling);
+  if (screw)
+    return `screw, ${number(screw.lead)} ${length} lead, ${screw.hand}-hand`;
+  // A ratio set by hand (AS08) reads as it was typed: signed, in the units
+  // the form showed beside it, to six significant digits.
+  if (!coupling.gears && from && to)
+    return `${String(Number(coupling.ratio.toPrecision(6)))} ${unitSymbol(
+      to,
+      lengthUnit
+    )} per ${unitSymbol(from, lengthUnit)}`;
   if (from === 'deg' && to === 'deg')
     return `${number(size)} turns per turn, ${
       coupling.ratio < 0 ? 'the other way' : 'the same way'
@@ -137,6 +154,10 @@ export function couplingSummary(
     return `${number(size * 360)} ${length} per turn`;
   if (from === 'mm' && to === 'deg')
     return `${number(360 / size)} ${length} per turn`;
+  if (from === 'mm' && to === 'mm')
+    return `${number(size)} ${length} per ${length}, ${
+      coupling.ratio < 0 ? 'the other way' : 'the same way'
+    }`;
   return `ratio ${number(size)}`;
 }
 
@@ -176,6 +197,19 @@ export function JointDetails({
   const unsolved = model.solution.unsolved.get(joint.id) ?? null;
   const playing = playback?.kind === 'joint' && playback.jointId === joint.id;
   const couplings = couplingsOfJoint(model.set, joint.id);
+  // AS08: the inline form that couples this joint, or edits one coupling.
+  const [couplingForm, setCouplingForm] = useState<
+    null | { mode: 'new' } | { mode: 'edit'; couplingId: string }
+  >(null);
+  const editedCoupling =
+    couplingForm?.mode === 'edit'
+      ? couplings.find((c) => c.id === couplingForm.couplingId)
+      : undefined;
+  const canCouple =
+    joint.kind !== 'ball' &&
+    units.length > 0 &&
+    unsolved === null &&
+    couplingTargets(model.set, joint, model.solution.unsolved).length > 0;
   // Read the gears only for a joint that is coupled.
   const coupled = couplings.length > 0;
   const gears = useMemo(
@@ -348,6 +382,19 @@ export function JointDetails({
               {coupling.name}: moves with {other?.name ?? 'another joint'} ·{' '}
               {couplingSummary(model.set, coupling, lengthUnit)}
             </span>
+            {coupling.gears ? null : (
+              <button
+                type="button"
+                className="assembly-link-button"
+                aria-label={`Edit ${coupling.name}`}
+                title="Change the ratio; the joints keep their saved pose"
+                onClick={() =>
+                  setCouplingForm({ mode: 'edit', couplingId: coupling.id })
+                }
+              >
+                Edit
+              </button>
+            )}
             <button
               type="button"
               className="assembly-link-button"
@@ -366,6 +413,34 @@ export function JointDetails({
           </p>
         );
       })}
+
+      {couplingForm && (couplingForm.mode === 'new' || editedCoupling) ? (
+        <JointCouplingEditor
+          key={couplingForm.mode === 'edit' ? couplingForm.couplingId : 'new'}
+          set={model.set}
+          unsolved={model.solution.unsolved}
+          joint={joint}
+          {...(editedCoupling ? { coupling: editedCoupling } : {})}
+          lengthUnit={lengthUnit}
+          onApply={(command, done) => {
+            if (!execute(command)) return false;
+            setCouplingForm(null);
+            onStatus(done);
+            return true;
+          }}
+          onCancel={() => setCouplingForm(null)}
+        />
+      ) : canCouple ? (
+        <button
+          type="button"
+          className="assembly-link-button"
+          title="Make another joint move with this one: by a ratio, or as a screw"
+          onClick={() => setCouplingForm({ mode: 'new' })}
+        >
+          <Link2 size={12} aria-hidden="true" />
+          Couple with another joint
+        </button>
+      ) : null}
 
       {units.length > 0 ? (
         <div className="assembly-animate" role="group" aria-label="Animate">
@@ -463,9 +538,11 @@ export function ComponentDetails({
   model,
   component,
   unavailable,
+  onInstanceAdded,
   onRename
 }: AssemblyDetailsProps & {
   component: AssemblyComponent;
+  onInstanceAdded(componentId: string): void;
   /**
    * F06 (#2463): the part's own configuration row failed to build, so the
    * view leaves it out rather than draw the active row in its place.
@@ -484,12 +561,44 @@ export function ComponentDetails({
   const bodyName = bodyId
     ? (ownEntry(document.derived.bodyRepresentations, bodyId)?.name ?? bodyId)
     : null;
+  const sameSource = model.set.components.filter(
+    (part) => part.bodyId === component.bodyId
+  );
+  const addInstance = () => {
+    const names = new Set(model.set.components.map((part) => part.name));
+    const base = bodyName ?? component.name;
+    let name: string;
+    for (let index = 2; ; index += 1) {
+      const suffix = ` ${index}`;
+      name = `${base.slice(0, MAX_ASSEMBLY_NAME_LENGTH - suffix.length).trimEnd()}${suffix}`;
+      if (!names.has(name)) break;
+    }
+    const componentId = createId<'AssemblyComponent'>('comp');
+    if (
+      execute(
+        commandFactories.addAssemblyComponents({
+          components: [
+            { componentId, bodyId: component.bodyId, name, grounded: false }
+          ]
+        })
+      )
+    ) {
+      onInstanceAdded(componentId);
+      onStatus(`Added ${name}.`);
+    }
+  };
+  const { placement } = component;
+  const placementForm = useRef<HTMLFormElement>(null);
+  const { x, y, z } = placement.translation;
+  // Restore defaults on undo or an outside placement edit without removing
+  // the focused field or submit button.
+  useEffect(() => placementForm.current?.reset(), [x, y, z]);
   const roleText =
     role === 'grounded'
-      ? 'Fixed — stays where you modelled it.'
+      ? 'Fixed at its saved placement.'
       : role === 'driven'
         ? `Moves with ${via ?? 'its joint'}. Drag it in the view to try.`
-        : 'Not joined yet — press J to connect it to another part.';
+        : 'Free to place. Press J to connect it to another part.';
   return (
     <div
       id={`assembly-details-${component.id}`}
@@ -500,7 +609,9 @@ export function ComponentDetails({
       {bodyName === null ? (
         <p className="assembly-banner" role="status">
           <TriangleAlert size={14} aria-hidden="true" />
-          <span>Its body was deleted in Build.</span>
+          <span>
+            {component.name} has a stale source. Its body no longer resolves.
+          </span>
         </p>
       ) : unavailable ? (
         <p className="assembly-banner" role="status">
@@ -510,10 +621,70 @@ export function ComponentDetails({
             {unavailableDetail(document, unavailable)}
           </span>
         </p>
-      ) : bodyName !== component.name ? (
-        <p className="assembly-muted">Body: {bodyName}</p>
+      ) : (
+        <p className="assembly-muted">Source body: {bodyName}</p>
+      )}
+      {bodyName !== null &&
+      !unavailable &&
+      sameSource.every((part) => !part.configurationId) ? (
+        <button
+          type="button"
+          className="assembly-link-button"
+          onClick={addInstance}
+        >
+          <Plus size={12} aria-hidden="true" />
+          Add another instance
+        </button>
       ) : null}
-      {document.configurations ? (
+      {bodyName !== null && !unavailable && role === 'free' ? (
+        <form
+          ref={placementForm}
+          className="assembly-placement"
+          aria-label={`Placement of ${component.name}`}
+          onSubmit={(event) => {
+            event.preventDefault();
+            const values = new FormData(event.currentTarget);
+            const translation = {
+              x: Number(values.get('x')),
+              y: Number(values.get('y')),
+              z: Number(values.get('z'))
+            };
+            execute(
+              commandFactories.updateAssemblyComponent(
+                {
+                  componentId: component.id,
+                  placement: { ...placement, translation }
+                },
+                'Move assembly instance'
+              )
+            );
+          }}
+        >
+          <p className="assembly-muted">
+            Placement ({unitSymbol('mm', document.units)})
+          </p>
+          <div className="assembly-placement-fields">
+            {(['x', 'y', 'z'] as const).map((axis) => (
+              <label key={axis} className="assembly-number">
+                <span>{axis.toUpperCase()}</span>
+                <input
+                  type="number"
+                  name={axis}
+                  step="any"
+                  min={-MAX_ASSEMBLY_MAGNITUDE}
+                  max={MAX_ASSEMBLY_MAGNITUDE}
+                  required
+                  defaultValue={placement.translation[axis]}
+                />
+              </label>
+            ))}
+          </div>
+          <button type="submit" className="assembly-link-button">
+            Set placement
+          </button>
+        </form>
+      ) : null}
+      {document.configurations && sameSource.length === 1 ? (
         <label className="assembly-configuration">
           <span>Configuration</span>
           <select

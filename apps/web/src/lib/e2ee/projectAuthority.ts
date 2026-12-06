@@ -35,6 +35,7 @@ import {
   projectAuthorityStore,
   withProjectAuthorityLock,
   type ProjectAuthorityLocalState,
+  type ProjectAuthorityStore,
   type ExpectedProjectOwner
 } from './projectAuthorityStore';
 
@@ -203,6 +204,31 @@ export async function cachedProjectAuthorityState(
   return local.accepted
     ? decodeMlsAuthorityTrust(fromBase64Url(local.accepted.authority.record))
     : null;
+}
+/**
+ * The project's owner as this device pinned it: the owner it recorded on
+ * creating the project or accepting a verified owner invitation, else the
+ * owner its accepted authority record names. Null when it pinned none.
+ * Ownership never moves on an encrypted project (`memberships.ts`), so a
+ * pinned owner is final. Local only: no request.
+ */
+export async function pinnedProjectOwner(
+  ctx: ProjectGroupContext,
+  projectId: string
+): Promise<string | null> {
+  return storedProjectOwner(ctx.account.userId, projectId, storeFor(ctx));
+}
+/**
+ * {@link pinnedProjectOwner} for `userId` straight from this device's
+ * store, before any session or key is opened: the page reads its own
+ * project's owner this way offline.
+ */
+export async function storedProjectOwner(
+  userId: string,
+  projectId: string,
+  store: ProjectAuthorityStore = projectAuthorityStore()
+): Promise<string | null> {
+  return pinnedOwner(await store.read(userId, projectId))?.userId ?? null;
 }
 /**
  * Whether a withdrawn authority belongs to an owner identity this account

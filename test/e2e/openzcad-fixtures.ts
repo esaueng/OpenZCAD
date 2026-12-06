@@ -1738,6 +1738,19 @@ export async function clickGhostPlane(
   page: Page,
   plane: 'XY' | 'XZ' | 'YZ'
 ): Promise<[number, number, number]> {
+  const point = await ghostPlanePoint(page, plane);
+  await clickWorldPoint(page, point);
+  return point;
+}
+
+/**
+ * A world point on an armed ghost plane where no other ghost plane is in
+ * front of it (see clickGhostPlane).
+ */
+export async function ghostPlanePoint(
+  page: Page,
+  plane: 'XY' | 'XZ' | 'YZ'
+): Promise<[number, number, number]> {
   const canvas = page.locator('.viewer-host canvas');
   let at: number[] | null = null;
   await expect
@@ -1761,9 +1774,7 @@ export async function clickGhostPlane(
       return at !== null;
     })
     .toBe(true);
-  const point = at! as unknown as [number, number, number];
-  await clickWorldPoint(page, point);
-  return point;
+  return at! as unknown as [number, number, number];
 }
 
 /** Picks a datum plane for an in-place Mirror or Split from its Objects row. */

@@ -11,6 +11,7 @@ import {
 } from '@openzcad/document-core';
 import {
   toBodyId,
+  toFeatureId,
   toSketchId,
   toUserId,
   type ExtrudeToFaceTarget,
@@ -27,6 +28,7 @@ import {
 import type {
   ExtrudeFaceTarget,
   ExtrudeFormValue,
+  ExtrudeStartPicking,
   ExtrudeToFacePicking
 } from '../lib/extrudeDraft';
 
@@ -65,7 +67,7 @@ function setup(overrides: Partial<Parameters<typeof ExtrudeCommand>[0]> = {}) {
 }
 
 async function openOptions(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByLabelText('Extrude options'));
+  await user.click(screen.getByLabelText(/^Extrude options, /));
 }
 
 function choice(group: string, label: string) {
@@ -698,6 +700,98 @@ describe('in-place Extrude bar', () => {
     );
   });
 
+  describe('start plane (F01, v172)', () => {
+    const datumId = toFeatureId('datum_start');
+    function startPicking(
+      offset: number | null = 5,
+      overrides: Partial<ExtrudeStartPicking> = {}
+    ): ExtrudeStartPicking {
+      return {
+        armed: false,
+        onPick: vi.fn(),
+        cancel: vi.fn(),
+        datums: [{ datumFeatureId: datumId, name: 'Shelf plane' }],
+        describe: (plane) => ({
+          label: plane.type === 'datum' ? 'Shelf plane' : 'Block · face',
+          offset
+        }),
+        setterRef: createRef<(target: ExtrudeToFaceTarget) => void>(),
+        ...overrides
+      };
+    }
+
+    it('starts at a datum plane in place of a start offset, standing the handles on it', async () => {
+      const user = userEvent.setup();
+      const { distanceSetterRef, onSubmit, onDraft } = setup({
+        startPicking: startPicking()
+      });
+      act(() => distanceSetterRef.current?.(10));
+      await openOptions(user);
+      expect(choice('Start', 'Sketch plane')).toBeChecked();
+      await user.click(choice('Start', 'Shelf plane'));
+      // The start offset's chip gives way to the plane, and the handles
+      // stand where the plane puts the start.
+      expect(screen.queryByRole('button', { name: 'Start offset' })).toBeNull();
+      expect(onDraft).toHaveBeenLastCalledWith(
+        expect.objectContaining({ startOffset: 5 })
+      );
+      expect(screen.getByText(/from Shelf plane/)).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Done' }));
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startPlane: { type: 'datum', datumFeatureId: datumId }
+        })
+      );
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          startOffset: expect.anything() as unknown
+        })
+      );
+    });
+
+    it('arms a face pick for a start face and creates from the picked face', async () => {
+      const user = userEvent.setup();
+      const picking = startPicking(8);
+      const target = { type: 'face', bodyId: plate } as ExtrudeToFaceTarget;
+      const { distanceSetterRef, onSubmit } = setup({ startPicking: picking });
+      act(() => distanceSetterRef.current?.(10));
+      await openOptions(user);
+      await user.click(choice('Start', 'Face…'));
+      expect(picking.onPick).toHaveBeenCalledOnce();
+      act(() => picking.setterRef.current?.(target));
+      expect(choice('Start', 'Block · face')).toBeChecked();
+      await user.click(screen.getByRole('button', { name: 'Done' }));
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ startPlane: target })
+      );
+    });
+
+    it('refuses a start plane that is not parallel before Done', async () => {
+      const user = userEvent.setup();
+      const { distanceSetterRef, onSubmit } = setup({
+        startPicking: startPicking(null)
+      });
+      act(() => distanceSetterRef.current?.(10));
+      await openOptions(user);
+      await user.click(choice('Start', 'Shelf plane'));
+      expect(
+        screen.getByText(/The start plane is not parallel to the sketch/)
+      ).toBeVisible();
+      await user.click(screen.getByRole('button', { name: 'Done' }));
+      expect(onSubmit).not.toHaveBeenCalled();
+    });
+
+    it('offers no start plane through all', async () => {
+      const user = userEvent.setup();
+      const { distanceSetterRef } = setup({ startPicking: startPicking() });
+      act(() => distanceSetterRef.current?.(10));
+      await openOptions(user);
+      await user.click(choice('Operation', 'Cut'));
+      await user.click(choice('Extent', 'Through all'));
+      expect(screen.queryByRole('radiogroup', { name: 'Start' })).toBeNull();
+    });
+  });
+
   it('locks the draft a Done is checking: nothing but Cancel changes it', async () => {
     const user = userEvent.setup();
     const distanceSetterRef = createRef<
@@ -807,7 +901,7 @@ describe('in-place Extrude bar', () => {
     expect(
       screen.getByText('Base corner fillets: a selected edge no longer exists.')
     ).toBeVisible();
-    await user.click(screen.getByLabelText('Edit Post options'));
+    await user.click(screen.getByLabelText('Edit Post options, Cut'));
     expect(choice('Operation', 'Cut')).toHaveAttribute('aria-checked', 'true');
     expect(
       within(screen.getByRole('radiogroup', { name: 'Operation' })).queryByRole(

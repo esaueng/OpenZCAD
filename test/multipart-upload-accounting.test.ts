@@ -198,7 +198,11 @@ class FakeR2 {
     get: async (key: string) => {
       const body = this.objects.get(key);
       return body
-        ? { key, size: body.byteLength, arrayBuffer: async () => body.slice().buffer }
+        ? {
+            key,
+            size: body.byteLength,
+            arrayBuffer: async () => body.slice().buffer
+          }
         : null;
     },
     put: async (key: string, body: unknown) => {
@@ -386,6 +390,59 @@ describe('durable multipart quota accounting', () => {
         kind: 'snapshot'
       })
     ).resolves.toHaveProperty('session');
+  });
+
+  it('fences the real D1 artifact insert against a trash race after an editor completes an upload', async () => {
+    applyMigrations(sqlite, 83, 27);
+    sqlite
+      .prepare(
+        `INSERT INTO project_members
+       (project_id, user_id, role, added_by_user_id, created_at, updated_at)
+       VALUES (?, ?, 'editor', ?, 1, 1)`
+      )
+      .run(PROJECT, OTHER_OWNER, OWNER);
+    const sharingService = new D1R2PersistenceService({
+      DB: d1.database,
+      ARTIFACTS: r2.bucket,
+      PROJECT_SHARING_ENABLED: 'true'
+    });
+    const { session } = await sharingService.createUploadSession(OTHER_OWNER, {
+      projectId: PROJECT,
+      fileName: 'blocked.step',
+      contentType: 'model/step',
+      kind: 'snapshot'
+    });
+    await sharingService.putUpload(
+      OTHER_OWNER,
+      session.uploadSessionId,
+      new ArrayBuffer(7)
+    );
+    let reachedInsert = false;
+    d1.beforeRun = (query) => {
+      if (query.includes('INSERT INTO artifacts')) {
+        reachedInsert = true;
+        sqlite
+          .prepare(`UPDATE projects SET status = 'deleted' WHERE id = ?`)
+          .run(PROJECT);
+      }
+    };
+    await expect(
+      sharingService.finalizeArtifact(OTHER_OWNER, {
+        projectId: PROJECT,
+        uploadSessionId: session.uploadSessionId,
+        artifactId: session.artifactId
+      })
+    ).rejects.toThrow(ProjectNotFoundError);
+    expect(reachedInsert).toBe(true);
+    expect(
+      sqlite
+        .prepare('SELECT id FROM artifacts WHERE id = ?')
+        .get(session.artifactId)
+    ).toBeUndefined();
+    expect(uploadRow(sqlite, session.uploadSessionId)).toMatchObject({
+      reservation_state: 'completed',
+      reserved_bytes: 7
+    });
   });
 
   it('resumes a single PUT after a transient R2 part failure without double reservation', async () => {
@@ -662,6 +719,20 @@ describe('durable multipart quota accounting', () => {
     release.resolve();
     await pending;
     expect(r2.objects.size).toBe(1);
+    expect(uploadRow(sqlite, session.uploadSessionId)).toMatchObject({
+      reservation_state: 'completed',
+      reserved_bytes: 7
+    });
+    await expect(
+      service.putUpload(OWNER, session.uploadSessionId, new ArrayBuffer(7))
+    ).rejects.toThrow(UploadSessionExpiredError);
+    await expect(
+      service.finalizeArtifact(OWNER, {
+        projectId: PROJECT,
+        uploadSessionId: session.uploadSessionId,
+        artifactId: session.artifactId
+      })
+    ).rejects.toThrow(UploadSessionExpiredError);
     await expect(service.purgeExpiredUploadSessions()).resolves.toBe(1);
     expect(r2.objects.size).toBe(0);
     expect(usage(sqlite)).toMatchObject({ reserved_bytes: 0, active_sessions: 0 });
@@ -947,6 +1018,54 @@ describe('durable multipart quota accounting', () => {
       )
     ).rejects.toThrow('out of range');
   });
+
+  it.each([
+    [8193, 8193, 'image/png', false],
+    [640, 641, 'image/png', false],
+    [640, 640, 'image/jpeg', false],
+    [640, 640, 'image/png', true]
+  ])(
+    'checks reference image bytes and metadata at finalization (%d, %d, %s)',
+    async (width, pixelWidth, contentType, valid) => {
+      const bytes = new Uint8Array(33);
+      bytes.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+      const view = new DataView(bytes.buffer);
+      view.setUint32(16, width);
+      view.setUint32(20, 480);
+      const { session } = await service.createUploadSession(OWNER, {
+        projectId: PROJECT,
+        fileName: 'reference',
+        kind: 'reference-image',
+        contentType,
+        metadata: { pixelWidth, pixelHeight: 480 }
+      });
+      const { uploadId } = await service.createMultipartUpload(
+        OWNER,
+        session.uploadSessionId
+      );
+      const part = await service.putUploadPart(
+        OWNER,
+        session.uploadSessionId,
+        uploadId,
+        1,
+        bytes.buffer
+      );
+      await service.completeMultipartUpload(OWNER, session.uploadSessionId, {
+        uploadId,
+        parts: [part]
+      });
+      const finalized = service.finalizeArtifact(OWNER, {
+        projectId: PROJECT,
+        uploadSessionId: session.uploadSessionId,
+        artifactId: session.artifactId
+      });
+      if (valid)
+        await expect(finalized).resolves.toMatchObject({
+          bytes: bytes.byteLength
+        });
+      else await expect(finalized).rejects.toThrow(/Reference image artifact/);
+    }
+  );
 
   it('atomically converts a completed reservation and makes finalize retryable', async () => {
     const { session, uploadId } = await createMultipart(service);

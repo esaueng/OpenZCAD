@@ -8,7 +8,7 @@ import {
   normalizeDocument
 } from '@openzcad/document-core';
 import {
-  jointWorldFrames,
+  requireExactBody, jointWorldFrames,
   solveAssembly,
   toUserId,
   transformPoint,
@@ -50,7 +50,7 @@ describe('shared scissors sample', () => {
       const body = document.derived.bodyRepresentations[id]!;
       expect(body.exportableStep).toBe(true);
       expect(body.meshReference).toBeUndefined();
-      expect(body.volume).toBeGreaterThan(0);
+      expect(requireExactBody(body).volume).toBeGreaterThan(0);
     }
     expect(normalizeDocument(document).assembly).toEqual(document.assembly);
   });

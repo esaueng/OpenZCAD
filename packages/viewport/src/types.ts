@@ -6,7 +6,11 @@
  * below into commands.
  */
 
-import type { BoundaryProvenance } from '@openzcad/shared';
+import type {
+  BoundaryProvenance,
+  SketchId,
+  SketchPlaneRef
+} from '@openzcad/shared';
 import type { ViewportCameraState } from './camera/CameraController';
 import type { SnapKind, SnapSource } from './snap/SnapEngine';
 
@@ -88,14 +92,53 @@ export interface AxisProjection {
 /** Canonical cutting planes the section view can cycle through. */
 export type SectionPlaneId = 'XY' | 'XZ' | 'YZ';
 
+/** A point or direction a section setting stores, as `[x, y, z]`. */
+export type SectionVector3 = readonly [number, number, number];
+
 /**
- * Display-only cutaway: geometry on the positive side of the chosen canonical
- * plane (above `offset` along its axis) is clipped from rendering. Never a
+ * What a section plane was taken from. `axis` is a canonical plane through
+ * the world origin; `reference` a picked face (a schema-v5 face or a frame),
+ * a datum or an offset canonical plane, by the same ref a sketch plane uses;
+ * `sketch` the plane a sketch draws on, found through its `planeRef`. The
+ * label names the cut in the chip and menus, as the pick showed it.
+ */
+export type SectionPlaneSource =
+  | { kind: 'axis'; plane: SectionPlaneId }
+  | { kind: 'reference'; ref: SketchPlaneRef; label: string }
+  | { kind: 'sketch'; sketchId: SketchId; label: string };
+
+/**
+ * The plane a non-axis source last resolved to, in project units: the cut
+ * sits at `origin + offset * normal` with the normal made unit length. Kept
+ * so the cut stays where it was when its source can no longer be resolved.
+ */
+export interface SectionPlaneBasis {
+  origin: SectionVector3;
+  normal: SectionVector3;
+}
+
+/**
+ * Display-only cutaway: geometry on the positive side of the chosen plane
+ * (above `offset` along its normal) is clipped from rendering. Never a
  * document mutation — the model is untouched, only its rasterization.
  */
 export interface SectionViewSettings {
+  /**
+   * The canonical plane cut on. For a cut on a `source` other than an axis,
+   * the axis nearest its normal, so a client that reads only `plane` still
+   * shows a cut.
+   */
   plane: SectionPlaneId;
-  /** Plane position along its axis, in model units. */
+  /** Where the plane came from; absent is the `plane` axis. */
+  source?: SectionPlaneSource;
+  /**
+   * The last resolved plane of a non-axis `source`, in project units. The
+   * cut is placed on it; absent or degenerate falls back to the `plane` axis.
+   */
+  basis?: SectionPlaneBasis;
+  /** Unreversed face normal last used to orient a followed datum. */
+  datumFaceNormal?: SectionVector3;
+  /** Plane position along its normal, in model units. */
   offset: number;
   /** Keep the positive side instead; absent preserves the original direction. */
   flipped?: boolean;

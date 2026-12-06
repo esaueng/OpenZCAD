@@ -40,6 +40,9 @@ import {
   assertCopiedSourcesArchived,
   importArtifactIds,
   isMeshImportArchiveKind,
+  logicalArtifactDownload,
+  STEP_SOURCE_GZIP_ENCODING,
+  stepSourceArchiveMetadataProblem,
   meshDiscardCommitGuard,
   getInMemoryPersistence,
   ProjectAdoptionError,
@@ -50,7 +53,10 @@ import {
   PROJECT_INVITATION_RATE_WINDOW_SECONDS,
   PROJECT_MEMBER_CAP,
   EncryptedProjectsRequiredError,
+  PqEncryptionRequiredError,
+  ProjectOwnerGoneError,
   PlaintextProjectFrozenError,
+  ProjectFormatUnsupportedError,
   ProjectMigratingError,
   ProjectNotFoundError,
   ProjectSharingError,
@@ -102,6 +108,7 @@ import {
   MAX_CHECKPOINT_REASON_LENGTH,
   THUMBNAIL_CONTENT_TYPE,
   isAcceptableReferenceImageArtifact,
+  validateReferenceImageBytes,
   nowIso,
   isProjectCheckpoint,
   isRevisionRecord,
@@ -212,7 +219,10 @@ import {
   encodeFrozenShareDocument
 } from './frozen-share-storage';
 
-export { MAX_FROZEN_SHARE_STORED_CHARS } from './frozen-share-storage';
+export {
+  MAX_FROZEN_SHARE_DOCUMENT_BYTES,
+  MAX_FROZEN_SHARE_STORED_CHARS
+} from './frozen-share-storage';
 
 export {
   decodeProjectStorageBody,
@@ -303,6 +313,14 @@ export interface CloudflareEnv {
    * off until all five of the ADR's open issues for stage (b) are closed.
    */
   E2EE_PQ_SWITCH_ENABLED?: string;
+  /**
+   * The post-quantum switch's canary allowlist (a Worker secret, never a
+   * var that lists accounts): comma-separated authenticated emails, or the
+   * whole value `*` for every account. It narrows E2EE_PQ_SWITCH_ENABLED
+   * and never widens it; missing, empty, or `*` mixed with anything else
+   * opens the switch to nobody.
+   */
+  E2EE_PQ_SWITCH_CANARY_EMAILS?: string;
   AI_PATCH_DIRECT_EDIT_ENABLED?: string;
   AI_PATCH_GROWING_HOLDER_ENABLED?: string;
   AI_PATCH_HOLE_CONTROL_ENABLED?: string;
@@ -380,6 +398,8 @@ export interface CloudflareEnv {
   AI_ZDR_FALLBACK_PROVIDER_ORDER?: string;
   /** Per-request OpenRouter price ceilings, US dollars per million tokens. */
   AI_ZDR_MAX_PROMPT_PRICE?: string;
+  /** Upper bound on either pinned endpoint's prompt context, including images. */
+  AI_ZDR_MAX_INPUT_TOKENS?: string;
   AI_ZDR_MAX_COMPLETION_PRICE?: string;
   /**
    * Older names of the `AI_ZDR_*` route (#2519, when only Premium took it).
@@ -542,6 +562,105 @@ export function projectSharingPreferenceEnabledSql(
 }
 
 /**
+ * What an actor must still hold on a plaintext project when a statement
+ * lands: any membership (`read`), the editor role (`edit`), or ownership.
+ */
+export type ProjectLiveAccessNeed = 'read' | 'edit' | 'owner';
+
+/** A SQL boolean and the values its placeholders bind, in order. */
+export interface ProjectLiveAccessPredicate {
+  sql: string;
+  bindings: unknown[];
+}
+
+/**
+ * SQL predicate that holds while `actorUserId` still has `need` on the
+ * project row aliased `projectAlias`, with the same rules as the Worker's
+ * route check (`requireProjectRead` / `requireProjectEdit`): the owner, or —
+ * with sharing on for this deployment or account — a current member of the
+ * required role on a project that is not trashed, whose owner has not
+ * switched sharing off.
+ *
+ * A route checks access before it awaits a caller-paced body or a slow
+ * storage call; repeating this predicate inside the final statement means a
+ * removal, a demotion or the owner's sharing switch that commits in that gap
+ * refuses the write instead of letting the stale decision through. Pass the
+ * environment the request's persistence service was built with (the
+ * collaboration rollout), so both checks read the same switch.
+ */
+export function projectLiveAccessSql(
+  env: CloudflareEnv,
+  projectAlias: string,
+  actorUserId: string,
+  need: ProjectLiveAccessNeed
+): ProjectLiveAccessPredicate {
+  const sharingPreference = projectSharingPreferenceEnabledSql(projectAlias);
+  const owner = `${projectAlias}.user_id = ?`;
+  if (
+    need === 'owner' ||
+    !isCloudflareFeatureEnabled(env, 'PROJECT_SHARING_ENABLED')
+  ) {
+    return { sql: owner, bindings: [actorUserId] };
+  }
+  const roles = need === 'edit' ? `('editor')` : `('editor', 'viewer')`;
+  return {
+    sql: `(${owner} OR (
+      ${projectAlias}.status != 'deleted'
+      AND EXISTS (
+        SELECT 1 FROM project_members live_member
+        WHERE live_member.project_id = ${projectAlias}.id
+          AND live_member.user_id = ?
+          AND live_member.role IN ${roles}
+      )
+      AND ${sharingPreference}
+    ))`,
+    bindings: [actorUserId, actorUserId]
+  };
+}
+
+/**
+ * `access` and, when the caller passes one, the condition that the session
+ * which admitted the write is still live (`ProjectWriteOptions.sessionGuard`).
+ */
+function withWriteSessionGuard(
+  access: ProjectLiveAccessPredicate,
+  session: { sql: string; bindings: readonly unknown[] } | undefined
+): ProjectLiveAccessPredicate {
+  return session
+    ? {
+        sql: `(${access.sql} AND ${session.sql})`,
+        bindings: [...access.bindings, ...session.bindings]
+      }
+    : access;
+}
+
+/**
+ * `EXISTS (...)` over one project by id with {@link projectLiveAccessSql}:
+ * for a statement that does not already select from `projects`. With
+ * `plaintext`, the project must also still be stored in plaintext (format 1,
+ * migration 0031), for rows an encrypted project must never hold.
+ */
+export function projectLiveAccessExistsSql(
+  env: CloudflareEnv,
+  projectId: string,
+  actorUserId: string,
+  need: ProjectLiveAccessNeed,
+  options: { plaintext?: boolean } = {}
+): ProjectLiveAccessPredicate {
+  const access = projectLiveAccessSql(env, 'live_project', actorUserId, need);
+  const plaintext = options.plaintext
+    ? ' AND COALESCE(live_project.storage_format, 1) = 1'
+    : '';
+  return {
+    sql: `EXISTS (
+      SELECT 1 FROM projects live_project
+      WHERE live_project.id = ? AND ${access.sql}${plaintext}
+    )`,
+    bindings: [projectId, ...access.bindings]
+  };
+}
+
+/**
  * Resolves the collaboration gates for one authenticated account. Global
  * flags remain available for later rollout, while the secret email allowlist
  * opens the complete viewer/editor/lease canary only for named accounts.
@@ -657,10 +776,42 @@ export function isE2eeDefaultOn(env: CloudflareEnv, email?: string): boolean {
 }
 
 /**
- * Whether one authenticated account may run the post-quantum switch
+ * Whether E2EE_PQ_SWITCH_CANARY_EMAILS names this account. The whole value
+ * `*` (after trimming) names every account; otherwise it is a comma list of
+ * emails, compared trimmed and lower-cased. Missing or empty names nobody,
+ * so turning the global flag on without the secret opens the switch to no
+ * one. A list with `*` anywhere else in it (`*, a@x.test`, `*,`) is a
+ * misconfiguration and names nobody: narrowing an all-account rollout by
+ * adding a name must never leave it open to everyone, because a switch
+ * cannot be undone. The deployment preflight refuses such a list in vars.
+ */
+export function isE2eePqSwitchCanary(
+  env: CloudflareEnv,
+  email?: string
+): boolean {
+  const value = (env.E2EE_PQ_SWITCH_CANARY_EMAILS ?? '').trim();
+  if (value === '*') return true;
+  if (value.includes('*')) return false;
+  const entries = value
+    .split(',')
+    .map((candidate) => candidate.trim().toLowerCase())
+    .filter(Boolean);
+  const normalizedEmail = email?.trim().toLowerCase();
+  return Boolean(normalizedEmail && entries.includes(normalizedEmail));
+}
+
+/**
+ * Whether one authenticated account may start the post-quantum switch
  * (ADR-024 stage b): the key routes must be open to it
- * (`isE2eeKeysEnabled`) and E2EE_PQ_SWITCH_ENABLED itself must be on. Both
- * default closed.
+ * (`isE2eeKeysEnabled`), E2EE_PQ_SWITCH_ENABLED must be on, and
+ * E2EE_PQ_SWITCH_CANARY_EMAILS must name it (or be exactly `*`). All three default
+ * closed, and the canary list only narrows the flag: unlike
+ * E2EE_CANARY_EMAILS it never opens anything while the flag is off.
+ *
+ * This decides new switches only. An account that already wrote its PQ
+ * floor keeps every hybrid path whatever this answers (the switch is one
+ * way): the Worker refuses only a write that would create a floor
+ * (`requirePqSwitchOpen` in `apps/web/worker/e2eePqSwitchGate.ts`).
  */
 export function isE2eePqSwitchEnabled(
   env: CloudflareEnv,
@@ -668,7 +819,8 @@ export function isE2eePqSwitchEnabled(
 ): boolean {
   return (
     isCloudflareFeatureEnabled(env, 'E2EE_PQ_SWITCH_ENABLED') &&
-    isE2eeKeysEnabled(env, email)
+    isE2eeKeysEnabled(env, email) &&
+    isE2eePqSwitchCanary(env, email)
   );
 }
 
@@ -1519,6 +1671,29 @@ export const isE2eeProjectVersionStorageReady = cachedSchemaProbe(
   (row) => row?.ready === E2EE_PROJECT_VERSION_TABLES.length
 );
 
+/** Detects collaborator accounting without hiding an incomplete migration. */
+const isUploadSessionAdmissionReady = cachedSchemaProbe(
+  `SELECT (SELECT COUNT(*) FROM pragma_table_info('upload_sessions')
+     WHERE name IN ('initiator_user_id', 'initiator_membership_event_id'))
+   + (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger'
+      AND name IN ('artifact_upload_collaborator_before_insert',
+        'artifact_upload_capture_membership'))
+   + (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'view'
+      AND name IN ('artifact_upload_membership_events',
+        'revoked_collaborator_upload_sessions')) AS ready`,
+  (row) => {
+    if (row && row.ready !== 0 && row.ready !== 6) {
+      throw new ArtifactStorageError(
+        'Upload session admission schema is incomplete.'
+      );
+    }
+    return row?.ready === 6;
+  },
+  // Keep legacy uploads available until 0083 lands. Only cache readiness
+  // once present so the new caps apply as soon as the migration is visible.
+  0
+);
+
 /** The tables migration 0034 adds (encrypted content blobs), children first. */
 export const E2EE_CONTENT_BLOB_TABLES = Object.freeze([
   'e2ee_version_blobs',
@@ -1540,6 +1715,56 @@ export const isE2eeContentBlobStorageReady = cachedSchemaProbe(
       WHERE name = 'e2ee_blob_kind') AS ready`,
   (row) => row?.ready === E2EE_CONTENT_BLOB_TABLES.length + 1
 );
+
+/** Whether migration 0085 can attribute uploads and run the hourly sweep. */
+export const isE2eePendingBlobBudgetReady = cachedSchemaProbe(
+  `SELECT COUNT(*) AS ready FROM sqlite_master
+   WHERE type = 'table' AND name = 'e2ee_blob_collection_cursor'`,
+  (row) => row?.ready === 1,
+  0
+);
+
+/** SQL for a blob named by a retained version or an indexed live envelope. */
+export function e2eeBlobReferencedSql(blob: string, indexed = true): string {
+  return `(EXISTS (
+    SELECT 1 FROM e2ee_version_blobs refs
+    JOIN e2ee_project_versions versions
+      ON versions.project_id = refs.project_id
+     AND versions.version_hash = refs.version_hash
+    WHERE refs.project_id = ${blob}.project_id AND refs.blob_id = ${blob}.blob_id
+      AND (versions.envelope_key IS NOT NULL OR versions.envelope_inline IS NOT NULL)
+  )${
+    indexed
+      ? ` OR EXISTS (
+    SELECT 1 FROM e2ee_project_envelopes e, json_each(e.blob_references, '$.ids') named
+    WHERE e.project_id = ${blob}.project_id AND e.kind = 'project-info' AND e.scope = ''
+      AND json_extract(e.blob_references, '$.sequence') = e.sequence
+      AND named.value = ${blob}.blob_id
+  ) OR EXISTS (
+    SELECT 1 FROM e2ee_share_snapshots s, json_each(s.blob_references, '$.ids') named
+    WHERE s.project_id = ${blob}.project_id
+      AND json_extract(s.blob_references, '$.hash') = s.snapshot_hash
+      AND named.value = ${blob}.blob_id
+  )`
+      : ''
+  })`;
+}
+
+/** Unknown references must be indexed before deleting from a project. */
+export function e2eeBlobReferencesUnindexedSql(projectId: string): string {
+  return `(EXISTS (
+    SELECT 1 FROM e2ee_project_envelopes e
+    WHERE e.project_id = ${projectId} AND e.kind = 'project-info' AND e.scope = ''
+      AND json_extract(e.blob_references, '$.sequence') IS NOT e.sequence
+  ) OR EXISTS (
+    SELECT 1 FROM e2ee_share_snapshots s
+    WHERE s.project_id = ${projectId}
+      AND json_extract(s.blob_references, '$.hash') IS NOT s.snapshot_hash
+  ))`;
+}
+
+/** Enough for several maximum-size (128 MiB plus framing) encrypted imports. */
+export const E2EE_EDITOR_PENDING_BLOB_BYTES = 1024 * 1024 * 1024;
 
 /**
  * Whether migration 0036 is installed: identity-signed revocation cutoffs
@@ -1742,6 +1967,40 @@ export function projectNotMigratingSql(projectIdSql: string): string {
           AND migrating.state IN ('cutover', 'purging'))))`;
 }
 
+// Match the edit access resolver at the write boundary so a membership or
+// sharing change after the pre-read cannot advance the upload.
+const UPLOAD_PROJECT_EDIT_SQL = `(projects.user_id = ? OR (
+  projects.status != 'deleted'
+  AND ${projectSharingPreferenceEnabledSql('projects')}
+  AND EXISTS (
+    SELECT 1 FROM project_members
+    WHERE project_id = projects.id AND user_id = ? AND role = 'editor'
+  )
+))`;
+
+// The initiating editor's grant is independent of the caller's current
+// access. A re-added editor, or the owner, cannot finish a revoked session.
+const UPLOAD_GRANT_LIVE_SQL = `NOT EXISTS (
+  SELECT 1 FROM revoked_collaborator_upload_sessions r WHERE r.id = upload_sessions.id
+)`;
+
+function uploadGrantFence(session: DurableUploadSession): string {
+  return session.collaboratorInitiated ? ` AND ${UPLOAD_GRANT_LIVE_SQL}` : '';
+}
+
+const UPLOAD_SESSION_EDIT_SQL = `
+  AND EXISTS (
+    SELECT 1 FROM projects
+    WHERE id = upload_sessions.project_id AND user_id = upload_sessions.owner_user_id
+      AND ${UPLOAD_PROJECT_EDIT_SQL}
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id
+  )`;
+
+const LIVE_UPLOAD_SESSION_EDIT_SQL = `
+  AND upload_sessions.expires_at >= ?${UPLOAD_SESSION_EDIT_SQL}`;
+
 /**
  * The upload-session metadata key that names the decrypt lease a decrypt
  * staging's file session was opened under (slice 7-3). Only the server
@@ -1906,6 +2165,9 @@ interface DurableUploadSession {
   uploadProtocolVersion: number;
   completionStartedAt: number | null;
   expiresAt: string;
+  initiatorUserId: string | null;
+  collaboratorInitiated: boolean;
+  grantRevoked: boolean;
   /**
    * Migration 0034: the content blob kind of an encrypted blob's session,
    * null for an ordinary artifact upload (and for every session before it).
@@ -1998,6 +2260,18 @@ interface DestroyTarget {
   instance?: string;
 }
 
+// The copy journal names already-verified logical bytes. Quota queries still
+// use artifacts.bytes, the size of the stored object.
+export const archiveLogicalBytesSql = `CASE
+  WHEN artifacts.kind = 'step-import' AND json_valid(artifacts.metadata_json) THEN
+    CASE
+      WHEN json_extract(artifacts.metadata_json, '$.stepSourceEncoding') IS NULL THEN artifacts.bytes
+      WHEN json_extract(artifacts.metadata_json, '$.stepSourceEncoding') = '${STEP_SOURCE_GZIP_ENCODING}'
+        THEN json_extract(artifacts.metadata_json, '$.logicalBytes')
+    END
+  ELSE artifacts.bytes
+END`;
+
 export class D1R2PersistenceService implements PersistenceService {
   constructor(private readonly env: CloudflareEnv) {}
 
@@ -2076,6 +2350,23 @@ export class D1R2PersistenceService implements PersistenceService {
       .bind(projectId)
       .first<{ claimed: number }>();
     return row?.claimed === 1;
+  }
+
+  /**
+   * After a write whose live access rule (`projectLiveAccessSql`) may have
+   * refused it: a caller no longer an editor (removed, demoted, or the owner
+   * switched sharing off) gets the not-found a new request would, before any
+   * conflict reports the project's state. Unlike `requireProjectEdit` it
+   * leaves a copy cleanup claim to the caller's own conflict handling.
+   */
+  private async requireLiveEditRole(
+    userId: UserId,
+    projectId: string
+  ): Promise<void> {
+    const { access } = await this.resolveProjectAccess(userId, projectId);
+    if (access.role === 'viewer') {
+      throw new ProjectNotFoundError(projectId);
+    }
   }
 
   private async requireRestProjectWrite(
@@ -3170,11 +3461,7 @@ export class D1R2PersistenceService implements PersistenceService {
     }
     const stored = await this.env.ARTIFACTS.get(row.object_key);
     return stored
-      ? {
-          contentType: row.content_type,
-          bytes: row.bytes ?? undefined,
-          body: stored.body
-        }
+      ? logicalArtifactDownload(artifactFromRow(row), stored.body)
       : null;
   }
 
@@ -3275,7 +3562,8 @@ export class D1R2PersistenceService implements PersistenceService {
           undefined,
           request.document,
           request.sourceArtifactIds,
-          options?.storage
+          options?.storage,
+          options?.plaintextInsertGuard
         ),
         document
       };
@@ -3458,7 +3746,8 @@ export class D1R2PersistenceService implements PersistenceService {
       },
       undefined,
       undefined,
-      request.document ? options?.storage : undefined
+      request.document ? options?.storage : undefined,
+      options?.plaintextInsertGuard
     );
     if (!initialHead.value)
       throw new ArtifactStorageError('The project copy could not be created.');
@@ -3752,7 +4041,7 @@ export class D1R2PersistenceService implements PersistenceService {
        (project_id, kind, checksum_sha256, logical_bytes, artifact_id)
        SELECT ?, ?, ?, ?, artifacts.id FROM artifacts JOIN projects ON projects.id = artifacts.project_id
        WHERE artifacts.id = ? AND artifacts.project_id = ? AND projects.user_id = ?
-         AND artifacts.kind = ? AND artifacts.bytes = ?
+         AND artifacts.kind = ? AND (${archiveLogicalBytesSql}) = ?
          AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = artifacts.id)
          AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
        ON CONFLICT(project_id, kind, checksum_sha256, logical_bytes) DO NOTHING`
@@ -3799,7 +4088,7 @@ export class D1R2PersistenceService implements PersistenceService {
         `SELECT source.kind, source.checksum_sha256, source.logical_bytes, source.artifact_id
        FROM project_copy_source_archives source JOIN artifacts ON artifacts.id = source.artifact_id
        WHERE source.project_id = ? AND artifacts.project_id = source.project_id
-         AND artifacts.kind = source.kind AND artifacts.bytes = source.logical_bytes
+         AND artifacts.kind = source.kind AND (${archiveLogicalBytesSql}) = source.logical_bytes
          AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = source.artifact_id)`
       )
       .bind(projectId)
@@ -4209,11 +4498,14 @@ export class D1R2PersistenceService implements PersistenceService {
       throw error;
     }
     assertPlaintextProject(access);
+    // The content query repeats the live access rule, so a member removed
+    // after the check above reads nothing.
+    const live = projectLiveAccessSql(this.env, 'projects', userId, 'read');
     const row = await this.env.DB.prepare(
       `SELECT document_json, document_object_id FROM projects
-       WHERE id = ? AND (user_id = ? OR status != 'deleted')${await this.plaintextOnly('')}`
+       WHERE id = ? AND ${live.sql}${await this.plaintextOnly('')}`
     )
-      .bind(projectId, userId)
+      .bind(projectId, ...live.bindings)
       .first<{ document_json: string; document_object_id: string | null }>();
     if (!row) {
       return null;
@@ -4221,7 +4513,37 @@ export class D1R2PersistenceService implements PersistenceService {
     const document = row.document_object_id
       ? await this.loadProjectObject(projectId, row.document_object_id)
       : normalizedForLoad(JSON.parse(row.document_json) as ProjectDocument);
-    return this.hydrateCopiedSourceAliases(document, projectId);
+    const hydrated = await this.hydrateCopiedSourceAliases(document, projectId);
+    // An object-backed head arrives after further awaits: check again
+    // before any byte of it leaves.
+    return (await this.stillReadable(userId, access)) ? hydrated : null;
+  }
+
+  /**
+   * Whether a read admitted as `access` may still return what it fetched:
+   * the check after its last await, so a member removed or demoted, or a
+   * project whose owner switched sharing off, while a D1 or R2 read was in
+   * flight gets nothing. An owner's access cannot be revoked.
+   */
+  private async stillReadable(
+    userId: UserId,
+    access: ProjectAccess
+  ): Promise<boolean> {
+    if (access.role === 'owner') return true;
+    try {
+      assertPlaintextProject(
+        await this.requireProjectRead(userId, access.projectId)
+      );
+      return true;
+    } catch (error) {
+      if (
+        error instanceof ProjectNotFoundError ||
+        error instanceof ProjectFormatUnsupportedError
+      ) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   async listRevisions(
@@ -4231,7 +4553,8 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.DB) {
       return getInMemoryPersistence().listRevisions(userId, projectId);
     }
-    assertPlaintextProject(await this.requireProjectRead(userId, projectId));
+    const access = await this.requireProjectRead(userId, projectId);
+    assertPlaintextProject(access);
     const rows = await this.env.DB.prepare(
       `SELECT id, reason, created_at, author_user_id, document_bytes
        FROM revisions
@@ -4241,6 +4564,9 @@ export class D1R2PersistenceService implements PersistenceService {
     )
       .bind(projectId, MAX_PROJECT_REVISIONS)
       .all<RevisionRow>();
+    if (!(await this.stillReadable(userId, access))) {
+      throw new ProjectNotFoundError(projectId);
+    }
     return {
       revisions: (rows.results ?? []).map((row) => ({
         revisionId: toRevisionId(row.id),
@@ -4270,7 +4596,8 @@ export class D1R2PersistenceService implements PersistenceService {
         revisionId
       );
     }
-    assertPlaintextProject(await this.requireProjectRead(userId, projectId));
+    const access = await this.requireProjectRead(userId, projectId);
+    assertPlaintextProject(access);
     const row = await this.env.DB.prepare(
       `SELECT document_json, document_object_id
        FROM revisions
@@ -4287,7 +4614,11 @@ export class D1R2PersistenceService implements PersistenceService {
     const document = row.document_object_id
       ? await this.loadProjectObject(projectId, row.document_object_id)
       : normalizedForLoad(JSON.parse(row.document_json) as ProjectDocument);
-    return this.hydrateCopiedSourceAliases(document, projectId);
+    const hydrated = await this.hydrateCopiedSourceAliases(document, projectId);
+    if (!(await this.stillReadable(userId, access))) {
+      throw new ProjectNotFoundError(projectId);
+    }
+    return hydrated;
   }
 
   async saveRevision(
@@ -4302,6 +4633,13 @@ export class D1R2PersistenceService implements PersistenceService {
     const access = await this.requireRestProjectWrite(
       userId,
       request.projectId
+    );
+    // Quota, archive and storage work follow; the final UPDATE repeats the
+    // access rule so a removal, demotion or sharing switch in between
+    // refuses the save.
+    const liveEditor = withWriteSessionGuard(
+      projectLiveAccessSql(this.env, 'projects', userId, 'edit'),
+      options?.sessionGuard
     );
     // The UPDATE's expected-version predicate binds this bound to the stored head.
     if (
@@ -4380,7 +4718,7 @@ export class D1R2PersistenceService implements PersistenceService {
                document_bytes = ?, updated_at = ?, name = ?,
                last_revision_id = ?, revision_count = ?
            WHERE id = ? AND user_id = ? AND document_version = ?
-             AND (user_id = ? OR status != 'deleted')${discardGuard.sql}
+             AND ${liveEditor.sql}${discardGuard.sql}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
         ).bind(
           envelope,
@@ -4394,7 +4732,7 @@ export class D1R2PersistenceService implements PersistenceService {
           request.projectId,
           access.ownerUserId,
           request.expectedVersion,
-          userId,
+          ...liveEditor.bindings,
           ...discardGuard.bindings
         ),
         this.env.DB.prepare(
@@ -4447,7 +4785,7 @@ export class D1R2PersistenceService implements PersistenceService {
             if (resolution.currentVersion === null) {
               throw new ProjectNotFoundError(request.projectId);
             }
-            await this.requireProjectRead(userId, request.projectId);
+            await this.requireLiveEditRole(userId, request.projectId);
             throw new RevisionConflictError(
               request.projectId,
               resolution.currentVersion
@@ -4480,7 +4818,7 @@ export class D1R2PersistenceService implements PersistenceService {
         if (resolution.currentVersion === null) {
           throw new ProjectNotFoundError(request.projectId);
         }
-        await this.requireProjectRead(userId, request.projectId);
+        await this.requireLiveEditRole(userId, request.projectId);
         throw new RevisionConflictError(
           request.projectId,
           resolution.currentVersion
@@ -4495,7 +4833,7 @@ export class D1R2PersistenceService implements PersistenceService {
     try {
       results = await this.env.DB.batch([
         this.env.DB.prepare(
-          `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND (user_id = ? OR status != 'deleted')${discardGuard.sql}
+          `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND ${liveEditor.sql}${discardGuard.sql}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
         ).bind(
           documentJson,
@@ -4506,7 +4844,7 @@ export class D1R2PersistenceService implements PersistenceService {
           request.projectId,
           access.ownerUserId,
           request.expectedVersion,
-          userId,
+          ...liveEditor.bindings,
           ...discardGuard.bindings
         ),
         this.env.DB.prepare(
@@ -4528,7 +4866,7 @@ export class D1R2PersistenceService implements PersistenceService {
       );
     }
     if (results[0]?.meta?.changes === 0) {
-      await this.requireProjectRead(userId, request.projectId);
+      await this.requireLiveEditRole(userId, request.projectId);
       const current = await this.env.DB.prepare(
         `SELECT document_version FROM projects WHERE id = ? AND user_id = ?`
       )
@@ -5561,6 +5899,13 @@ export class D1R2PersistenceService implements PersistenceService {
       userId,
       request.projectId
     );
+    // Quota, archive and storage work follow; the final UPDATE repeats the
+    // access rule so a removal, demotion or sharing switch in between
+    // refuses the save.
+    const liveEditor = withWriteSessionGuard(
+      projectLiveAccessSql(this.env, 'projects', userId, 'edit'),
+      options?.sessionGuard
+    );
     // The UPDATE's expected-version predicate binds this bound to the stored head.
     if (
       !documentVersionCanAdvance(
@@ -5622,7 +5967,7 @@ export class D1R2PersistenceService implements PersistenceService {
                document_bytes = ?, updated_at = ?, name = ?,
                last_revision_id = ?, revision_count = ?
            WHERE id = ? AND user_id = ? AND document_version = ?
-             AND (user_id = ? OR status != 'deleted')${discardGuard.sql}${headGuard}
+             AND ${liveEditor.sql}${discardGuard.sql}${headGuard}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
         ).bind(
           envelope,
@@ -5636,7 +5981,7 @@ export class D1R2PersistenceService implements PersistenceService {
           request.projectId,
           access.ownerUserId,
           request.expectedVersion,
-          userId,
+          ...liveEditor.bindings,
           ...discardGuard.bindings,
           ...headBindings
         ),
@@ -5669,7 +6014,7 @@ export class D1R2PersistenceService implements PersistenceService {
             if (resolution.currentVersion === null) {
               throw new ProjectNotFoundError(request.projectId);
             }
-            await this.requireProjectRead(userId, request.projectId);
+            await this.requireLiveEditRole(userId, request.projectId);
             throw new RevisionConflictError(
               request.projectId,
               resolution.currentVersion
@@ -5705,7 +6050,7 @@ export class D1R2PersistenceService implements PersistenceService {
         if (resolution.currentVersion === null) {
           throw new ProjectNotFoundError(request.projectId);
         }
-        await this.requireProjectRead(userId, request.projectId);
+        await this.requireLiveEditRole(userId, request.projectId);
         throw new RevisionConflictError(
           request.projectId,
           resolution.currentVersion
@@ -5722,7 +6067,7 @@ export class D1R2PersistenceService implements PersistenceService {
     let result: Awaited<ReturnType<D1PreparedStatement['run']>>;
     try {
       result = await this.env.DB.prepare(
-        `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND (user_id = ? OR status != 'deleted')${discardGuard.sql}${headGuard}
+        `UPDATE projects SET document_json = ?, document_version = ?, document_bytes = ?, updated_at = ?, name = ? WHERE id = ? AND user_id = ? AND document_version = ? AND ${liveEditor.sql}${discardGuard.sql}${headGuard}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)`
       )
         .bind(
@@ -5734,7 +6079,7 @@ export class D1R2PersistenceService implements PersistenceService {
           request.projectId,
           access.ownerUserId,
           request.expectedVersion,
-          userId,
+          ...liveEditor.bindings,
           ...discardGuard.bindings,
           ...headBindings
         )
@@ -5746,7 +6091,7 @@ export class D1R2PersistenceService implements PersistenceService {
       );
     }
     if (result.meta?.changes === 0) {
-      await this.requireProjectRead(userId, request.projectId);
+      await this.requireLiveEditRole(userId, request.projectId);
       const current = await this.env.DB.prepare(
         `SELECT document_version FROM projects WHERE id = ? AND user_id = ?`
       )
@@ -5808,8 +6153,11 @@ export class D1R2PersistenceService implements PersistenceService {
     // takes: it carries the decrypt lease instead of the not-migrating
     // fence, which would refuse it.
     if (!staging) await this.refuseIfMigrating(request.projectId);
-    // Expired cross-account uploads are reclaimed by the scheduled sweeper.
-    await this.purgeExpiredUploadSessionsForOwner(userId);
+    const initiator = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? [userId]
+      : [];
+    // Admission is charged to the project owner, including cleanup.
+    await this.purgeExpiredUploadSessionsForOwner(access.ownerUserId);
     await this.refreshAccountQuota(access.ownerUserId);
     if (staging) {
       await this.assertDecryptStagingFileCapacity(
@@ -5829,17 +6177,25 @@ export class D1R2PersistenceService implements PersistenceService {
     const notMigrating = staging
       ? ''
       : await this.plaintextUploadFence('projects.id');
+    const liveEditor = projectLiveAccessSql(
+      this.env,
+      'projects',
+      userId,
+      'edit'
+    );
     try {
       const inserted = await this.env.DB.prepare(
         `INSERT INTO upload_sessions
          (id, artifact_id, project_id, object_key, file_name, content_type,
           kind, metadata_json, expires_at, owner_user_id, reserved_bytes,
           reservation_state, multipart_upload_id, completion_started_at,
-          upload_protocol_version)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'open', NULL, NULL, 1
+          upload_protocol_version${initiator.length ? ', initiator_user_id' : ''})
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'open', NULL, NULL, 1${initiator.length ? ', ?' : ''}
          WHERE EXISTS (
            SELECT 1 FROM projects
-           WHERE id = ? AND (user_id = ? OR status != 'deleted')
+           WHERE id = ? AND user_id = ?
+             AND ${UPLOAD_PROJECT_EDIT_SQL}
+             AND ${liveEditor.sql}
              AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)${notMigrating}
          )${staging ? ` AND ${staging.sql}` : ''}`
       )
@@ -5854,8 +6210,12 @@ export class D1R2PersistenceService implements PersistenceService {
           JSON.stringify(storedMetadata),
           session.expiresAt,
           access.ownerUserId,
+          ...initiator,
           request.projectId,
+          access.ownerUserId,
           userId,
+          userId,
+          ...liveEditor.bindings,
           ...(staging?.binds ?? [])
         )
         .run();
@@ -5873,6 +6233,49 @@ export class D1R2PersistenceService implements PersistenceService {
     return { session };
   }
 
+  async preflightUploadBody(
+    userId: UserId,
+    uploadSessionId: string,
+    part?: { uploadId: string; partNumber: number }
+  ): Promise<void> {
+    if (!this.env.DB) {
+      return getInMemoryPersistence().preflightUploadBody(
+        userId,
+        uploadSessionId,
+        part
+      );
+    }
+    const upload = await this.requireUploadSession(
+      userId,
+      uploadSessionId,
+      false
+    );
+    if (part) {
+      this.assertUploadPartTarget(
+        upload,
+        part.uploadId,
+        part.partNumber,
+        false
+      );
+    } else {
+      this.assertSingleUploadTarget(upload);
+    }
+  }
+
+  private assertSingleUploadTarget(upload: CheckedUploadSession): void {
+    if (
+      upload.reservationState !== 'open' &&
+      !(
+        upload.singlePart &&
+        ['uploading', 'completing', 'completed'].includes(
+          upload.reservationState
+        )
+      )
+    ) {
+      throw new ArtifactStorageError('Upload session is already in use.');
+    }
+  }
+
   async putUpload(
     userId: UserId,
     uploadSessionId: string,
@@ -5886,6 +6289,7 @@ export class D1R2PersistenceService implements PersistenceService {
       throw new ArtifactStorageError('Artifact is empty or too large.');
     }
     const upload = await this.requireUploadSession(userId, uploadSessionId);
+    this.assertSingleUploadTarget(upload);
     if (
       upload.reservationState === 'completed' &&
       upload.singlePart &&
@@ -5959,9 +6363,9 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE id = ? AND reservation_state = 'open'
            AND multipart_upload_id IS NULL AND reserved_bytes = 0
            AND single_part = 0
-           AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id)${notMigrating}${this.stagingLeaseFence(upload)}`
+           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}${this.stagingLeaseFence(upload)}`
         )
-          .bind(multipart.uploadId, uploadSessionId)
+          .bind(multipart.uploadId, uploadSessionId, nowIso(), userId, userId)
           .run();
         claimed = result.meta?.changes;
       } catch (error) {
@@ -6007,13 +6411,17 @@ export class D1R2PersistenceService implements PersistenceService {
     const blobKind = (await isE2eeContentBlobStorageReady(this.env.DB))
       ? ', e2ee_blob_kind'
       : '';
+    const initiator = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? `, initiator_user_id, COALESCE(initiator_user_id <> owner_user_id, 0) AS collaborator_initiated,
+          NOT (${UPLOAD_GRANT_LIVE_SQL}) AS grant_revoked`
+      : '';
     const upload = await this.env
       .DB!.prepare(
         `SELECT id, artifact_id, project_id, object_key, file_name,
                 content_type, kind, metadata_json, expires_at, owner_user_id,
                 reserved_bytes, reservation_state, multipart_upload_id,
                 single_part, upload_protocol_version,
-                completion_started_at${blobKind}
+                completion_started_at${blobKind}${initiator}
          FROM upload_sessions WHERE id = ?`
       )
       .bind(uploadSessionId)
@@ -6035,6 +6443,9 @@ export class D1R2PersistenceService implements PersistenceService {
         upload_protocol_version: number;
         completion_started_at: number | null;
         e2ee_blob_kind?: string | null;
+        initiator_user_id?: string | null;
+        collaborator_initiated?: number;
+        grant_revoked?: number;
       }>();
     if (!upload) return null;
     if (
@@ -6089,6 +6500,9 @@ export class D1R2PersistenceService implements PersistenceService {
       uploadProtocolVersion: upload.upload_protocol_version,
       completionStartedAt: upload.completion_started_at,
       expiresAt: upload.expires_at,
+      initiatorUserId: upload.initiator_user_id ?? null,
+      collaboratorInitiated: upload.collaborator_initiated === 1,
+      grantRevoked: upload.grant_revoked === 1,
       e2eeBlobKind: upload.e2ee_blob_kind ?? null,
       stagingLease: typeof stagingLease === 'string' ? stagingLease : null,
       decryptLease: typeof decryptLease === 'string' ? decryptLease : null
@@ -6097,12 +6511,18 @@ export class D1R2PersistenceService implements PersistenceService {
 
   private async requireUploadSession(
     userId: UserId,
-    uploadSessionId: string
+    uploadSessionId: string,
+    refreshQuota = true
   ): Promise<CheckedUploadSession> {
     const upload = await this.loadUploadSession(uploadSessionId);
     if (!upload?.e2eeBlobKind) assertPlaintextWritesAllowed(this.env);
     const expiresAt = upload ? Date.parse(upload.expiresAt) : Number.NaN;
-    if (!upload || !Number.isFinite(expiresAt) || expiresAt < Date.now()) {
+    if (
+      !upload ||
+      upload.grantRevoked ||
+      !Number.isFinite(expiresAt) ||
+      expiresAt < Date.now()
+    ) {
       throw new UploadSessionExpiredError();
     }
     const access = await this.requireProjectEdit(userId, upload.projectId);
@@ -6153,7 +6573,7 @@ export class D1R2PersistenceService implements PersistenceService {
         'Upload session predates the current upload protocol; start a new upload.'
       );
     }
-    await this.refreshAccountQuota(access.ownerUserId);
+    if (refreshQuota) await this.refreshAccountQuota(access.ownerUserId);
     return { ...upload, decryptStaged };
   }
 
@@ -6603,9 +7023,9 @@ export class D1R2PersistenceService implements PersistenceService {
              completion_started_at = NULL
          WHERE id = ? AND reservation_state = 'open'
            AND multipart_upload_id IS NULL AND reserved_bytes = 0
-           AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id)${notMigrating}${this.stagingLeaseFence(session)}`
+           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
       )
-        .bind(upload.uploadId, uploadSessionId)
+        .bind(upload.uploadId, uploadSessionId, nowIso(), userId, userId)
         .run();
       changes = result.meta?.changes;
     } catch (error) {
@@ -6650,24 +7070,12 @@ export class D1R2PersistenceService implements PersistenceService {
     );
   }
 
-  private async putUploadPartInternal(
-    userId: UserId,
-    uploadSessionId: string,
+  private assertUploadPartTarget(
+    session: CheckedUploadSession,
     uploadId: string,
     partNumber: number,
-    body: ArrayBuffer,
     allowSingle: boolean
-  ): Promise<UploadedArtifactPart> {
-    if (!this.env.DB) {
-      return getInMemoryPersistence().putUploadPart(
-        userId,
-        uploadSessionId,
-        uploadId,
-        partNumber,
-        body
-      );
-    }
-    const session = await this.requireUploadSession(userId, uploadSessionId);
+  ): void {
     if (
       (session.singlePart && !allowSingle) ||
       session.multipartUploadId !== uploadId
@@ -6694,6 +7102,27 @@ export class D1R2PersistenceService implements PersistenceService {
     ) {
       throw new ArtifactStorageError('Upload part number is out of range.');
     }
+  }
+
+  private async putUploadPartInternal(
+    userId: UserId,
+    uploadSessionId: string,
+    uploadId: string,
+    partNumber: number,
+    body: ArrayBuffer,
+    allowSingle: boolean
+  ): Promise<UploadedArtifactPart> {
+    if (!this.env.DB) {
+      return getInMemoryPersistence().putUploadPart(
+        userId,
+        uploadSessionId,
+        uploadId,
+        partNumber,
+        body
+      );
+    }
+    const session = await this.requireUploadSession(userId, uploadSessionId);
+    this.assertUploadPartTarget(session, uploadId, partNumber, allowSingle);
     if (body.byteLength < 1 || body.byteLength > MAX_ARTIFACT_PART_BYTES) {
       throw new ArtifactStorageError('Upload part is invalid or too large.');
     }
@@ -6701,18 +7130,19 @@ export class D1R2PersistenceService implements PersistenceService {
     // A staged session reserves the part only under its live lease, of
     // either direction (#925 follow-up: a decrypt staging's session too).
     const leaseFence = this.uploadLeaseFence(session);
+    const notMigrating = await this.plaintextUploadFence(
+      'upload_sessions.project_id',
+      session
+    );
     let reserved: string | undefined;
     try {
       const result = await this.env.DB.prepare(
         `INSERT INTO artifact_upload_parts
          (upload_session_id, part_number, bytes, etag, reservation_token)
-         ${
-           leaseFence
-             ? `SELECT ?, ?, ?, NULL, ?
+         SELECT ?, ?, ?, NULL, ?
          WHERE EXISTS (SELECT 1 FROM upload_sessions
-                       WHERE id = ?${leaseFence})`
-             : 'VALUES (?, ?, ?, NULL, ?)'
-         }
+                       WHERE id = ? AND reservation_state = 'uploading'
+                         AND multipart_upload_id = ?${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${leaseFence})
          ON CONFLICT(upload_session_id, part_number) DO UPDATE SET
            bytes = excluded.bytes,
            etag = NULL,
@@ -6724,7 +7154,11 @@ export class D1R2PersistenceService implements PersistenceService {
           partNumber,
           body.byteLength,
           reservationToken,
-          ...(leaseFence ? [uploadSessionId] : [])
+          uploadSessionId,
+          uploadId,
+          nowIso(),
+          userId,
+          userId
         )
         .first<{ reservation_token: string }>();
       // Reservation triggers also update the session and account totals.
@@ -6736,8 +7170,8 @@ export class D1R2PersistenceService implements PersistenceService {
         (await this.ownerEntitlements(session.ownerUserId)).storageLimitBytes
       );
     }
-    if (leaseFence && reserved !== reservationToken) {
-      await this.refuseIfUploadLeaseLost(session);
+    if (reserved !== reservationToken) {
+      await this.requireUploadSession(userId, uploadSessionId, false);
       throw new ArtifactStorageError('Upload part could not be reserved.');
     }
     const upload = this.env.ARTIFACTS!.resumeMultipartUpload(
@@ -6746,10 +7180,6 @@ export class D1R2PersistenceService implements PersistenceService {
     );
     const part = await upload.uploadPart(partNumber, body);
     let recorded: number | undefined;
-    const notMigrating = await this.plaintextUploadFence(
-      'upload_sessions.project_id',
-      session
-    );
     try {
       const result = await this.env.DB.prepare(
         `UPDATE artifact_upload_parts
@@ -6759,7 +7189,7 @@ export class D1R2PersistenceService implements PersistenceService {
            AND EXISTS (
              SELECT 1 FROM upload_sessions
              WHERE id = ? AND reservation_state = 'uploading'
-               AND multipart_upload_id = ?${notMigrating}${this.stagingLeaseFence(session)}
+               AND multipart_upload_id = ?${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.uploadLeaseFence(session)}
            )`
       )
         .bind(
@@ -6769,7 +7199,10 @@ export class D1R2PersistenceService implements PersistenceService {
           body.byteLength,
           reservationToken,
           uploadSessionId,
-          uploadId
+          uploadId,
+          nowIso(),
+          userId,
+          userId
         )
         .run();
       recorded = result.meta?.changes;
@@ -6780,8 +7213,7 @@ export class D1R2PersistenceService implements PersistenceService {
       );
     }
     if (recorded !== 1) {
-      await this.refuseIfMigrating(session.projectId, session);
-      await this.refuseIfStagingLeaseLost(session);
+      await this.requireUploadSession(userId, uploadSessionId, false);
       throw new ArtifactStorageError(
         'Upload part was replaced concurrently; retry the part.'
       );
@@ -6841,9 +7273,16 @@ export class D1R2PersistenceService implements PersistenceService {
          SET reservation_state = 'completing', completion_started_at = ?
          WHERE id = ? AND reservation_state = 'uploading'
            AND multipart_upload_id = ?
-           AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id)${notMigrating}${this.stagingLeaseFence(session)}`
+           ${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${notMigrating}${this.stagingLeaseFence(session)}`
       )
-        .bind(Date.now(), uploadSessionId, request.uploadId)
+        .bind(
+          Date.now(),
+          uploadSessionId,
+          request.uploadId,
+          nowIso(),
+          userId,
+          userId
+        )
         .run();
       frozeCompletion = frozen.meta?.changes === 1;
       session = await this.requireUploadSession(userId, uploadSessionId);
@@ -6863,12 +7302,19 @@ export class D1R2PersistenceService implements PersistenceService {
           `UPDATE upload_sessions
            SET reservation_state = 'completed', completion_started_at = NULL
            WHERE id = ? AND reservation_state = 'completing'
-             AND multipart_upload_id = ? AND reserved_bytes = ?${this.uploadLeaseFence(session)}`
+             AND multipart_upload_id = ? AND reserved_bytes = ?${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${this.uploadLeaseFence(session)}`
         )
-          .bind(uploadSessionId, request.uploadId, session.reservedBytes)
+          .bind(
+            uploadSessionId,
+            request.uploadId,
+            session.reservedBytes,
+            userId,
+            userId
+          )
           .run();
         if (reconciled.meta?.changes !== 1) {
           await this.refuseIfCompletionLeaseLost(uploadSessionId, session);
+          await this.requireUploadSession(userId, uploadSessionId, false);
         }
         await this.cleanupClaimedUpload(uploadSessionId, session);
         return;
@@ -6953,16 +7399,23 @@ export class D1R2PersistenceService implements PersistenceService {
         throw error;
       }
     }
-    // The last move carries the lease fence too (#918 follow-up): a
-    // takeover while R2 completed the object lets the stale holder finish
-    // nothing, and releases the session for the new holder.
+    // Record the settled R2 object so the sweeper can reclaim its index
+    // and reservation even if the session expired during R2 completion.
+    // Project access and the staging lease still fence this transition.
+    // Publishing the artifact or retrying the upload requires a live session.
     const completed = await this.env.DB.prepare(
       `UPDATE upload_sessions
        SET reservation_state = 'completed', completion_started_at = NULL
        WHERE id = ? AND reservation_state = 'completing'
-         AND multipart_upload_id = ? AND reserved_bytes = ?${this.uploadLeaseFence(session)}`
+         AND multipart_upload_id = ? AND reserved_bytes = ?${UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(session)}${this.uploadLeaseFence(session)}`
     )
-      .bind(uploadSessionId, request.uploadId, session.reservedBytes)
+      .bind(
+        uploadSessionId,
+        request.uploadId,
+        session.reservedBytes,
+        userId,
+        userId
+      )
       .run();
     if (completed.meta?.changes !== 1) {
       await this.refuseIfCompletionLeaseLost(uploadSessionId, session);
@@ -7212,7 +7665,10 @@ export class D1R2PersistenceService implements PersistenceService {
       // lapsed or moved here, or a staging since cut over) can no longer
       // advance; its upload and reservation are dropped and this caller
       // starts afresh (#914 review).
-      if (session.stagingLease !== (staging?.leaseId ?? null)) {
+      if (
+        session.grantRevoked ||
+        session.stagingLease !== (staging?.leaseId ?? null)
+      ) {
         if (!(await this.cleanupUploadSession(session))) {
           throw new ArtifactStorageError(
             'An earlier upload of this file is still finishing. Try again shortly.'
@@ -7232,6 +7688,9 @@ export class D1R2PersistenceService implements PersistenceService {
     };
     const existing = await reuse();
     if (existing) return existing;
+    const initiator = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? [userId]
+      : [];
     await this.purgeExpiredUploadSessionsForOwner(access.ownerUserId);
     await this.refreshAccountQuota(access.ownerUserId);
     const uploadSessionId = toUploadSessionId(`upload_${crypto.randomUUID()}`);
@@ -7245,9 +7704,9 @@ export class D1R2PersistenceService implements PersistenceService {
          (id, artifact_id, project_id, object_key, file_name, content_type,
           kind, metadata_json, expires_at, owner_user_id, reserved_bytes,
           reservation_state, multipart_upload_id, completion_started_at,
-          upload_protocol_version, e2ee_blob_kind)
+          upload_protocol_version, e2ee_blob_kind${initiator.length ? ', initiator_user_id' : ''})
          SELECT ?, ?, ?, ?, ?, 'application/octet-stream', 'e2ee-blob', ?,
-                ?, ?, 0, 'open', NULL, NULL, 1, ?
+                ?, ?, 0, 'open', NULL, NULL, 1, ?${initiator.length ? ', ?' : ''}
          WHERE ${authorization.sql}
            AND EXISTS (
              SELECT 1 FROM projects
@@ -7276,6 +7735,7 @@ export class D1R2PersistenceService implements PersistenceService {
           expiresAt,
           access.ownerUserId,
           request.kind,
+          ...initiator,
           ...authorization.binds,
           request.projectId,
           access.ownerUserId,
@@ -7407,14 +7867,42 @@ export class D1R2PersistenceService implements PersistenceService {
       }
       throw error;
     }
+    // Sessions opened by migration-0083-aware Workers name their initiating
+    // actor even when another member completes them. Legacy sessions use the
+    // authenticated finalizer. Owners still use their ordinary account quota.
+    const budgetReady = await isE2eePendingBlobBudgetReady(this.env.DB);
+    const uploader = upload.initiatorUserId ?? userId;
+    const limitEditor = uploader !== access.ownerUserId;
+    if (limitEditor && !budgetReady) {
+      await this.cleanupUploadSession(upload).catch(() => false);
+      throw new EncryptedBlobError(
+        503,
+        'E2EE_UNAVAILABLE',
+        'Editor uploads are unavailable until the database is updated.'
+      );
+    }
+    const budget = limitEditor
+      ? {
+          sql: `? + (SELECT COALESCE(SUM(b.ciphertext_bytes), 0)
+                 FROM e2ee_content_blobs b JOIN projects p ON p.id = b.project_id
+                 WHERE b.uploader_user_id = ? AND p.user_id <> ?
+                   AND NOT ${e2eeBlobReferencedSql('b')}) <= ?`,
+          binds: [
+            stored.size,
+            uploader,
+            uploader,
+            E2EE_EDITOR_PENDING_BLOB_BYTES
+          ]
+        }
+      : { sql: '1', binds: [] };
     const sessionFence = `EXISTS (
       SELECT 1 FROM upload_sessions
       WHERE id = ? AND artifact_id = ? AND project_id = ?
-        AND owner_user_id = ? AND e2ee_blob_kind = ?
+        AND owner_user_id = ? AND e2ee_blob_kind = ? AND expires_at >= ?
         AND reservation_state = 'completed' AND reserved_bytes = ?
         AND multipart_upload_id IS NOT NULL
         AND completion_started_at IS NULL
-        AND json_extract(metadata_json, '$.${STAGING_LEASE_METADATA_KEY}') IS ?
+        AND json_extract(metadata_json, '$.${STAGING_LEASE_METADATA_KEY}') IS ?${uploadGrantFence(upload)}
     ) AND EXISTS (
       SELECT 1 FROM projects
       WHERE id = ? AND user_id = ? AND ${format.sql}
@@ -7426,13 +7914,14 @@ export class D1R2PersistenceService implements PersistenceService {
             SELECT 1 FROM project_members m
             WHERE m.project_id = projects.id AND m.user_id = ?
               AND m.role = 'editor')))
-    ) AND ${authorization.sql}`;
+    ) AND ${authorization.sql} AND (${budget.sql})`;
     const fenceBinds = [
       request.uploadSessionId,
       request.blobId,
       request.projectId,
       access.ownerUserId,
       kind,
+      nowIso(),
       stored.size,
       staging?.leaseId ?? null,
       request.projectId,
@@ -7440,10 +7929,17 @@ export class D1R2PersistenceService implements PersistenceService {
       ...format.binds,
       userId,
       userId,
-      ...authorization.binds
+      ...authorization.binds,
+      ...budget.binds
     ];
     const createdAt = nowIso();
-    const statements: D1PreparedStatement[] = [];
+    // Read the same budget in the transaction for the refusal reason. Both
+    // writes carry it so a competing upload cannot commit or displace a tag.
+    const statements: D1PreparedStatement[] = [
+      this.env
+        .DB!.prepare(`SELECT (${budget.sql}) AS allowed`)
+        .bind(...budget.binds)
+    ];
     if (request.dedupeTag !== null) {
       statements.push(
         this.env
@@ -7460,8 +7956,8 @@ export class D1R2PersistenceService implements PersistenceService {
         .DB!.prepare(
           `INSERT INTO e2ee_content_blobs
              (project_id, blob_id, kind, object_key, ciphertext_bytes,
-              dedupe_tag, state, created_at)
-           SELECT ?, ?, ?, ?, ?, ?, 'committed', ? WHERE ${sessionFence}`
+              dedupe_tag, state, created_at${budgetReady ? ', uploader_user_id' : ''})
+           SELECT ?, ?, ?, ?, ?, ?, 'committed', ?${budgetReady ? ', ?' : ''} WHERE ${sessionFence}`
         )
         .bind(
           request.projectId,
@@ -7471,6 +7967,7 @@ export class D1R2PersistenceService implements PersistenceService {
           stored.size,
           request.dedupeTag,
           createdAt,
+          ...(budgetReady ? [uploader] : []),
           ...fenceBinds
         ),
       this.env
@@ -7515,6 +8012,17 @@ export class D1R2PersistenceService implements PersistenceService {
       );
       if (raced) return raced;
       await this.requireEncryptedBlobWriter(userId, request.projectId, staging);
+      if (
+        (results[0]?.results?.[0] as { allowed: number } | undefined)
+          ?.allowed === 0
+      ) {
+        await this.cleanupUploadSession(upload).catch(() => false);
+        throw new EncryptedBlobError(
+          413,
+          'E2EE_PENDING_BLOB_QUOTA_EXCEEDED',
+          'Save your pending encrypted files before uploading more.'
+        );
+      }
       throw new EncryptedBlobError(
         401,
         'E2EE_SESSION_REQUIRED',
@@ -7617,14 +8125,37 @@ export class D1R2PersistenceService implements PersistenceService {
         'Thumbnail artifact is invalid or too large.'
       );
     }
-    if (
-      artifact.kind === 'reference-image' &&
-      !isAcceptableReferenceImageArtifact(artifact.contentType, stored.size)
-    ) {
-      throw new ArtifactStorageError(
-        'Reference image artifact is not a PNG or JPEG within the size limit.'
-      );
+    if (artifact.kind === 'reference-image') {
+      const invalidPicture = () =>
+        new ArtifactStorageError(
+          'Reference image artifact is not a PNG or JPEG within the size and pixel limits, or its metadata does not match.'
+        );
+      if (
+        !isAcceptableReferenceImageArtifact(artifact.contentType, stored.size)
+      )
+        throw invalidPicture();
+      const object = await this.env.ARTIFACTS!.get(upload.objectKey);
+      if (!object || object.size !== stored.size) throw invalidPicture();
+      const { pixelWidth, pixelHeight } = artifact.metadata ?? {};
+      const expected =
+        pixelWidth === undefined && pixelHeight === undefined
+          ? undefined
+          : { pixelWidth, pixelHeight };
+      if (
+        !validateReferenceImageBytes(
+          new Uint8Array(await object.arrayBuffer()),
+          artifact.contentType,
+          expected
+        )
+      )
+        throw invalidPicture();
     }
+    const encodingProblem = stepSourceArchiveMetadataProblem(
+      artifact.kind,
+      artifact.metadata,
+      stored.size
+    );
+    if (encodingProblem) throw new ArtifactStorageError(encodingProblem);
 
     const supersededThumbnails =
       artifact.kind === 'thumbnail'
@@ -7647,8 +8178,16 @@ export class D1R2PersistenceService implements PersistenceService {
         AND owner_user_id = ?
         AND reservation_state = 'completed' AND reserved_bytes = ?
         AND multipart_upload_id IS NOT NULL
-        AND completion_started_at IS NULL${notMigrating}
+        AND completion_started_at IS NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}
     )`;
+    // The upload ran across many requests; the rows land only while the
+    // uploader still edits the project.
+    const liveEditor = projectLiveAccessSql(
+      this.env,
+      'projects',
+      userId,
+      'edit'
+    );
     const statements =
       artifact.kind === 'thumbnail'
         ? [
@@ -7658,7 +8197,7 @@ export class D1R2PersistenceService implements PersistenceService {
                AND ${validSessionSql}
                AND EXISTS (
                  SELECT 1 FROM projects
-                 WHERE id = ? AND (user_id = ? OR status != 'deleted')
+                 WHERE id = ? AND ${liveEditor.sql}
                )`
             ).bind(
               artifact.projectId,
@@ -7667,8 +8206,11 @@ export class D1R2PersistenceService implements PersistenceService {
               request.projectId,
               upload.ownerUserId,
               artifact.bytes,
+              artifact.createdAt,
+              userId,
+              userId,
               request.projectId,
-              userId
+              ...liveEditor.bindings
             )
           ]
         : [];
@@ -7686,12 +8228,11 @@ export class D1R2PersistenceService implements PersistenceService {
          WHERE id = ? AND artifact_id = ? AND project_id = ?
            AND owner_user_id = ?
            AND reservation_state = 'completed' AND reserved_bytes = ?
-           AND multipart_upload_id IS NOT NULL${notMigrating}
+           AND multipart_upload_id IS NOT NULL${LIVE_UPLOAD_SESSION_EDIT_SQL}${uploadGrantFence(upload)}${notMigrating}
            AND EXISTS (
              SELECT 1 FROM projects
              WHERE id = upload_sessions.project_id
-               AND (user_id = ? OR status != 'deleted')
-               AND NOT EXISTS (SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = projects.id)
+               AND ${liveEditor.sql}
            )${discardGuard}`
       ).bind(
         artifact.artifactId,
@@ -7705,7 +8246,10 @@ export class D1R2PersistenceService implements PersistenceService {
         request.projectId,
         upload.ownerUserId,
         artifact.bytes,
+        artifact.createdAt,
         userId,
+        userId,
+        ...liveEditor.bindings,
         ...(discardGuard ? [artifact.artifactId] : [])
       ),
       this.env.DB.prepare(
@@ -7741,7 +8285,7 @@ export class D1R2PersistenceService implements PersistenceService {
         if (current) await this.cleanupUploadSession(current);
         return null;
       }
-      await this.requireProjectRead(userId, request.projectId);
+      await this.requireLiveEditRole(userId, request.projectId);
       const existing = await this.env.DB.prepare(
         `SELECT id, project_id, kind, name, object_key, content_type, bytes,
                 metadata_json, created_at
@@ -7991,12 +8535,16 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.DB) {
       return getInMemoryPersistence().listArtifacts(userId, projectId);
     }
-    assertPlaintextProject(await this.requireProjectRead(userId, projectId));
+    const access = await this.requireProjectRead(userId, projectId);
+    assertPlaintextProject(access);
     const rows = await this.env.DB.prepare(
       `SELECT id, project_id, kind, name, object_key, content_type, bytes, metadata_json, created_at FROM artifacts WHERE project_id = ? ORDER BY created_at DESC`
     )
       .bind(projectId)
       .all<ArtifactRow>();
+    if (!(await this.stillReadable(userId, access))) {
+      throw new ProjectNotFoundError(projectId);
+    }
     return { artifacts: (rows.results ?? []).map(artifactFromRow) };
   }
 
@@ -8007,20 +8555,34 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.DB) {
       return getInMemoryPersistence().getArtifactMetadata(userId, artifactId);
     }
-    const row = await this.env.DB.prepare(
-      `SELECT id, project_id, kind, name, object_key, content_type, bytes, metadata_json, created_at FROM artifacts WHERE id = ?`
-    )
+    return {
+      artifact:
+        (await this.readableArtifact(userId, artifactId))?.artifact ?? null
+    };
+  }
+
+  /**
+   * An artifact and the access its project grants, checked after the row is
+   * read (the check comes after that await by design).
+   */
+  private async readableArtifact(
+    userId: UserId,
+    artifactId: string
+  ): Promise<{ artifact: ArtifactRecord; access: ProjectAccess } | null> {
+    const row = await this.env
+      .DB!.prepare(
+        `SELECT id, project_id, kind, name, object_key, content_type, bytes, metadata_json, created_at FROM artifacts WHERE id = ?`
+      )
       .bind(artifactId)
       .first<ArtifactRow>();
     if (!row) {
-      return { artifact: null };
+      return null;
     }
     // Reached by artifact id, outside /api/projects/:id: a retained id must
     // not read an encrypted project's earlier plaintext artifacts.
-    assertPlaintextProject(
-      await this.requireProjectRead(userId, row.project_id)
-    );
-    return { artifact: artifactFromRow(row) };
+    const access = await this.requireProjectRead(userId, row.project_id);
+    assertPlaintextProject(access);
+    return { artifact: artifactFromRow(row), access };
   }
 
   async downloadArtifact(
@@ -8030,17 +8592,31 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.DB) {
       return getInMemoryPersistence().downloadArtifact(userId, artifactId);
     }
-    const { artifact } = await this.getArtifactMetadata(userId, artifactId);
-    if (!artifact) {
+    const readable = await this.readableArtifact(userId, artifactId);
+    if (!readable) {
       return null;
     }
+    const { artifact, access } = readable;
     if (!this.env.ARTIFACTS) {
       throw new ArtifactStorageError();
     }
     const stored = await this.env.ARTIFACTS.get(artifact.objectKey);
+    if (!stored) {
+      return null;
+    }
+    // The object lookup is the last await before the stream leaves: a
+    // member removed while it ran gets nothing.
+    if (!(await this.stillReadable(userId, access))) {
+      try {
+        await stored.body.cancel();
+      } catch {
+        // Already closed: nothing left to release.
+      }
+      throw new ProjectNotFoundError(artifact.projectId);
+    }
     // Stream rather than buffer: artifacts can be hundreds of MB, and a
     // Worker isolate has 128 MB for everything it does.
-    return stored ? { artifact, body: stored.body } : null;
+    return { artifact, body: stored.body };
   }
 
   /**
@@ -8139,6 +8715,13 @@ export class D1R2PersistenceService implements PersistenceService {
        * it, so its admission credits that head (migration 0049).
        */
       replacesHead?: boolean;
+      /**
+       * Runs once the objects to put are known and admitted, before the
+       * first put: it may record them, or refuse the write (#2622).
+       */
+      beforePut?: (
+        objects: readonly { key: string; bytes: number }[]
+      ) => Promise<void>;
     }
   ): Promise<ProjectStorageWrite> {
     const bucket = this.projectStorageBucket();
@@ -8251,7 +8834,16 @@ export class D1R2PersistenceService implements PersistenceService {
       }
     }
 
-    await Promise.all(
+    await options?.beforePut?.([
+      { key: objectKey, bytes: prepared.storedBytes },
+      ...missingAssets.map((asset) => ({
+        key: asset.objectKey,
+        bytes: asset.storedBytes
+      }))
+    ]);
+    // Every put settles before a failure is thrown (#2622): a caller's
+    // cleanup must not run while a sibling put may still land its bytes.
+    const assetPuts = await Promise.allSettled(
       missingAssets.map((asset) =>
         bucket.put(asset.objectKey, Uint8Array.from(asset.storedBody).buffer, {
           httpMetadata: {
@@ -8260,6 +8852,10 @@ export class D1R2PersistenceService implements PersistenceService {
         })
       )
     );
+    const failedPut = assetPuts.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    );
+    if (failedPut) throw failedPut.reason;
     await bucket.put(objectKey, Uint8Array.from(prepared.storedBody).buffer, {
       httpMetadata: {
         contentType: 'application/json'
@@ -8525,6 +9121,39 @@ export class D1R2PersistenceService implements PersistenceService {
   }
 
   /**
+   * Records an uncommitted write's document object, whose R2 delete failed,
+   * as pending (migration 0055), so the scheduled sweep deletes it once no
+   * write can still need it (`drainPendingObjects` claims only a key no row
+   * names). Best effort: without the table, or when the record is refused
+   * (the account's pending allowance, a cleanup claim on the key), the
+   * object stays as it did before this record existed.
+   */
+  private async trackUnreferencedDocumentObject(
+    projectId: string,
+    ownerUserId: UserId,
+    write: ProjectStorageWrite
+  ): Promise<void> {
+    const db = this.env.DB!;
+    try {
+      if (!(await isPendingObjectStorageReady(db))) return;
+      await recordPendingObject(db, {
+        key: write.objectKey,
+        // As `plaintextUploadRecords` names its attempts (at most 64).
+        attempt: `plaintext_${crypto.randomUUID()}`,
+        projectId,
+        ownerUserId,
+        bytes: write.prepared.storedBytes,
+        bucket: 'project-storage'
+      });
+    } catch (error) {
+      console.warn('Could not record an unreferenced project object.', {
+        projectId,
+        errorName: error instanceof Error ? error.name : typeof error
+      });
+    }
+  }
+
+  /**
    * Resolves a D1 response whose outcome cannot be trusted from the response
    * alone. The database pointer is authoritative: an R2 object is removed only
    * after D1 proves that neither a project nor a revision references it.
@@ -8606,13 +9235,24 @@ export class D1R2PersistenceService implements PersistenceService {
           this.env.DB!,
           write.missingAssets.map((asset) => asset.objectKey)
         );
+        let documentDelete: PromiseSettledResult<unknown>;
         try {
-          await Promise.allSettled([
+          [documentDelete] = await Promise.allSettled([
             bucket.delete(write.objectKey),
             claim.deleteObjects(bucket)
           ]);
         } finally {
           await claim.release();
+        }
+        // Its metadata is gone, so nothing names the object any more: a
+        // failed delete is handed to the pending-object sweep (migration
+        // 0055) instead of leaving the plaintext untracked in R2.
+        if (documentDelete.status === 'rejected') {
+          await this.trackUnreferencedDocumentObject(
+            projectId,
+            ownerUserId,
+            write
+          );
         }
       }
       return { state: 'uncommitted', currentVersion };
@@ -8683,6 +9323,139 @@ export class D1R2PersistenceService implements PersistenceService {
     }
   }
 
+  /**
+   * ADR-024 stage (b), #2622: the objects of a guarded plaintext insert,
+   * recorded as pending (migration 0055) before each is put, each record
+   * admitted only while `guard` (the insert's own condition) holds. A
+   * switch that committed after the Worker's check refuses the write here,
+   * before anything readable reaches R2. One that commits during the
+   * upload refuses the insert, and the records left behind make the
+   * write's own cleanup (`discard`) or, failing that, the scheduled sweep
+   * remove the objects; `settle` requires them still attached and drops
+   * them in the insert's batch, so only a committed insert clears them and
+   * none commits once the sweep took its record. An account with no users
+   * row (erased meanwhile) uploads nothing. Null while migration 0055 is
+   * not installed: the insert guard alone then refuses the row.
+   */
+  private async plaintextUploadRecords(
+    userId: UserId,
+    document: ProjectDocument,
+    guard: { sql: string; bindings: readonly unknown[] }
+  ): Promise<{
+    record(objects: readonly { key: string; bytes: number }[]): Promise<void>;
+    settle(): D1PreparedStatement[];
+    discard(): Promise<void>;
+  } | null> {
+    const db = this.env.DB!;
+    if (!(await isPendingObjectStorageReady(db))) return null;
+    const attempt = `plaintext_${crypto.randomUUID()}`;
+    const recorded: string[] = [];
+    return {
+      record: async (objects) => {
+        for (const object of objects) {
+          const admission = await recordPendingObject(db, {
+            key: object.key,
+            attempt,
+            projectId: document.projectId,
+            ownerUserId: userId,
+            bytes: object.bytes,
+            bucket: 'project-storage',
+            authority: { sql: guard.sql, binds: guard.bindings }
+          });
+          if (admission === 'recorded') {
+            recorded.push(object.key);
+            continue;
+          }
+          await forgetPendingObjects(db, attempt, recorded);
+          recorded.length = 0;
+          if (admission === 'revoked') {
+            throw new PqEncryptionRequiredError();
+          }
+          // No users row (migration 0055 charges each record to one): a
+          // full account erasure finished after this request was
+          // authenticated. Nothing is put untracked (#2622).
+          if (admission === 'owner-gone') {
+            throw new ProjectOwnerGoneError();
+          }
+          throw new ProjectStorageCleanupPendingError();
+        }
+      },
+      settle: () =>
+        recorded.length
+          ? [
+              // Every record still this write's own and attached (#2622),
+              // as the encrypted commits require theirs: once a sweep has
+              // reclaimed an object and settled its record, the batch
+              // aborts (r2_object_not_pending) instead of committing a
+              // head on missing bytes. A commit between the sweep's delete
+              // and its settle is the shared stalled-write race (#2628).
+              db
+                .prepare(
+                  `INSERT INTO r2_pending_objects_required (object_key, attempt)
+                   SELECT value, ? FROM json_each(?)`
+                )
+                .bind(attempt, JSON.stringify(recorded)),
+              db
+                .prepare(
+                  `DELETE FROM r2_pending_objects WHERE attempt = ?
+                     AND object_key IN (SELECT value FROM json_each(?))`
+                )
+                .bind(attempt, JSON.stringify(recorded))
+            ]
+          : [],
+      discard: async () => {
+        const bucket = this.projectStorageBucket();
+        if (!recorded.length || !bucket) return;
+        try {
+          // Under a claim: a row naming a key (a committed write of the
+          // same content-addressed asset) keeps it.
+          const claim = await claimObjectKeysForDelete(db, recorded, {
+            pending: [attempt]
+          });
+          try {
+            const outcome = await claim.deleteObjects(bucket);
+            await forgetPendingObjects(db, attempt, [...outcome.deleted]);
+          } finally {
+            await claim.release();
+          }
+        } catch {
+          // Left pending: the scheduled sweep removes them.
+        }
+      }
+    };
+  }
+
+  /**
+   * What a refused `insertProject` answers. Its plaintext guard writes
+   * storage format 0 for a missing owner as for a closed floor: an account
+   * with no users row was erased meanwhile (401, as its session is gone).
+   * A cleanup claiming one of its asset keys (migration 0050) is the
+   * retryable cleanup answer the client waits out (#2622).
+   */
+  private async insertRefusal(
+    error: unknown,
+    userId: UserId
+  ): Promise<unknown> {
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.includes('r2_key_deleting')) {
+      return new ProjectStorageCleanupPendingError();
+    }
+    const mapped = projectQuotaError(
+      error,
+      await this.ownerEntitlements(userId)
+    );
+    if (
+      mapped instanceof PqEncryptionRequiredError &&
+      !(await this.env
+        .DB!.prepare('SELECT 1 AS present FROM users WHERE id = ?')
+        .bind(userId)
+        .first<{ present: number }>())
+    ) {
+      return new ProjectOwnerGoneError();
+    }
+    return mapped;
+  }
+
   /** Writes a freshly built document into `projects` and summarizes the row. */
   private async insertProject(
     userId: UserId,
@@ -8692,9 +9465,26 @@ export class D1R2PersistenceService implements PersistenceService {
     captureInitialHead?: (head: ProjectCopyStoredHead) => void,
     adoptionSource?: ProjectDocument,
     adoptionSourceArtifactIds: readonly string[] = [],
-    storage?: ClientProjectStorage
+    storage?: ClientProjectStorage,
+    plaintextGuard?: { sql: string; bindings: readonly unknown[] }
   ): Promise<ProjectSummary> {
     this.assertDocumentCanBeStored(document);
+    // ADR-024 stage (b), #2618: the caller's condition rides in the insert
+    // itself. When it fails the row's storage format is 0, which its CHECK
+    // refuses, so the statement and its whole batch abort
+    // (`projectQuotaError` names it); a plain WHERE would insert nothing
+    // and leave the batch's other rows behind.
+    const format = plaintextGuard
+      ? {
+          column: ', storage_format',
+          // The owner still exists too (#2622): an erasure that finished
+          // after the request authenticated stores nothing, on every path.
+          value: `, CASE WHEN (${plaintextGuard.sql})
+                   AND EXISTS (SELECT 1 FROM users WHERE id = ?)
+                 THEN 1 ELSE 0 END`,
+          bindings: [...plaintextGuard.bindings, userId]
+        }
+      : { column: '', value: '', bindings: [] as readonly unknown[] };
     // Keep the pre-localization IDs in the atomic insert guard: a discard may
     // win while R2 stores this adoption's new account document. A browser
     // that localized them itself lists them alongside.
@@ -8721,7 +9511,19 @@ export class D1R2PersistenceService implements PersistenceService {
         ]
       : [];
     if (this.projectStorageBucket()) {
-      const write = await this.putProjectStorageObjects(document, { storage });
+      const pending = plaintextGuard
+        ? await this.plaintextUploadRecords(userId, document, plaintextGuard)
+        : null;
+      let write: ProjectStorageWrite;
+      try {
+        write = await this.putProjectStorageObjects(document, {
+          storage,
+          ...(pending ? { beforePut: pending.record } : {})
+        });
+      } catch (error) {
+        await pending?.discard();
+        throw error;
+      }
       const envelope = projectObjectEnvelope(document, write.objectId);
       captureInitialHead?.({
         documentJson: envelope,
@@ -8734,8 +9536,8 @@ export class D1R2PersistenceService implements PersistenceService {
               `INSERT INTO projects
                (id, user_id, name, document_json, document_object_id,
                 document_version, document_bytes, updated_at, status, pinned,
-                sort_order, last_revision_id, revision_count)
-             ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${insertGuard ? '' : ')'}${insertGuard}`
+                sort_order, last_revision_id, revision_count${format.column})
+             ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
             )
             .bind(
               document.projectId,
@@ -8751,11 +9553,14 @@ export class D1R2PersistenceService implements PersistenceService {
               organization.sortOrder,
               document.revisions.at(-1)?.revisionId ?? null,
               document.revisions.length,
+              ...format.bindings,
               ...discardGuard.bindings
             ),
           this.documentObjectInsert(document.projectId, write, 'committed'),
           ...this.projectAssetStatements(document.projectId, write),
-          ...adoptionStatements
+          ...adoptionStatements,
+          // Committed: its rows name the objects now (#2622).
+          ...(pending?.settle() ?? [])
         ]);
         // At least one: D1 counts trigger writes too (the project's
         // instance, migration 0056), and a refused guard inserts nothing.
@@ -8773,12 +9578,13 @@ export class D1R2PersistenceService implements PersistenceService {
           write
         );
         if (resolution.state !== 'committed') {
+          await pending?.discard();
           if (resolution.state === 'unknown') {
             throw new ProjectObjectStorageError(
               'Cloud project save outcome could not be verified.'
             );
           }
-          throw projectQuotaError(error, await this.ownerEntitlements(userId));
+          throw await this.insertRefusal(error, userId);
         }
       }
       await this.ensureWrittenAssets(write);
@@ -8799,7 +9605,7 @@ export class D1R2PersistenceService implements PersistenceService {
     try {
       const insert = this.env
         .DB!.prepare(
-          `INSERT INTO projects (id, user_id, name, document_json, document_version, document_bytes, updated_at, status, pinned, sort_order) ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?${insertGuard ? '' : ')'}${insertGuard}`
+          `INSERT INTO projects (id, user_id, name, document_json, document_version, document_bytes, updated_at, status, pinned, sort_order${format.column}) ${insertGuard ? 'SELECT' : 'VALUES'} ${insertGuard ? '' : '('}?, ?, ?, ?, ?, ?, ?, ?, ?, ?${format.value}${insertGuard ? '' : ')'}${insertGuard}`
         )
         .bind(
           document.projectId,
@@ -8812,6 +9618,7 @@ export class D1R2PersistenceService implements PersistenceService {
           organization.status,
           organization.pinned ? 1 : 0,
           organization.sortOrder,
+          ...format.bindings,
           ...discardGuard.bindings
         );
       if (adoptionStatements.length) {
@@ -8834,7 +9641,7 @@ export class D1R2PersistenceService implements PersistenceService {
           );
       }
     } catch (error) {
-      throw projectQuotaError(error, await this.ownerEntitlements(userId));
+      throw await this.insertRefusal(error, userId);
     }
     return {
       projectId: document.projectId,
@@ -9421,13 +10228,18 @@ export class D1R2PersistenceService implements PersistenceService {
     if (!this.env.ARTIFACTS) {
       return 0;
     }
+    // Revoked grants cannot advance. Use the same R2-first cleanup as
+    // expiry, so reservation accounting survives a partial cleanup.
+    const revoked = (await isUploadSessionAdmissionReady(this.env.DB))
+      ? ` OR NOT (${UPLOAD_GRANT_LIVE_SQL})`
+      : '';
     const expired = await this.env.DB.prepare(
       `SELECT id FROM upload_sessions
        WHERE (expires_at < ? OR EXISTS (
          SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = upload_sessions.artifact_id
        ) OR EXISTS (
          SELECT 1 FROM project_copy_cleanup_claims WHERE project_id = upload_sessions.project_id
-       ))${ownerUserId === undefined ? '' : ' AND owner_user_id = ?'}
+       )${revoked})${ownerUserId === undefined ? '' : ' AND owner_user_id = ?'}
        ORDER BY expires_at LIMIT ${ownerUserId === undefined ? 100 : MAX_ACTIVE_ARTIFACT_UPLOAD_SESSIONS}`
     )
       .bind(
@@ -9560,6 +10372,16 @@ function projectQuotaError(
   if (message.includes('ENCRYPTED_PROJECTS_REQUIRED')) {
     return new EncryptedProjectsRequiredError();
   }
+  // Migration 0055: the write's pending records were reclaimed by the
+  // sweep before its batch (#2622): nothing committed, a retry uploads anew.
+  if (message.includes('r2_object_not_pending')) {
+    return new ProjectStorageCleanupPendingError();
+  }
+  // #2618: the insert's plaintext guard failed, so it wrote storage format
+  // 0, which no other write does (`insertProject`).
+  if (/CHECK constraint failed:[^\n]*storage_format/.test(message)) {
+    return new PqEncryptionRequiredError();
+  }
   if (message.includes('project_account_count_quota')) {
     return new ProjectQuotaError(
       'count',
@@ -9605,6 +10427,11 @@ function artifactAccountingError(
     message.includes('artifact_reserved_byte_limit')
   ) {
     return new ArtifactQuotaError(limitBytes);
+  }
+  if (message.includes('artifact_upload_collaborator_limit')) {
+    return new ArtifactStorageError(
+      'Too many active collaborator uploads. Finish an upload or try again later.'
+    );
   }
   if (message.includes('artifact_upload_session_limit')) {
     return new ArtifactStorageError(
@@ -10021,7 +10848,17 @@ const ROOM_SOURCE_ARCHIVES_KEY = 'room:source-archives';
 const LEGACY_ROOM_STATE_KEY = 'room-state';
 const ROOM_STORAGE_SCHEMA = 1;
 const MAX_ROOM_HISTORY = 20;
+/**
+ * The room-wide ceiling on pending socket tickets. Tickets are partitioned
+ * by the identity they were issued to: one identity's requests only ever
+ * replace that identity's own oldest tickets
+ * ({@link MAX_PENDING_SOCKET_TICKETS_PER_USER}), never another member's,
+ * and a room full of other identities' tickets refuses the issue (429)
+ * rather than evicting one.
+ */
 const MAX_PENDING_SOCKET_TICKETS = 32;
+/** Pending tickets one identity holds in a room (tabs, retries). */
+const MAX_PENDING_SOCKET_TICKETS_PER_USER = 4;
 const SOCKET_TICKET_TTL_MS = 30_000;
 /**
  * How long an open socket's session stays trusted before the room asks the
@@ -10031,6 +10868,71 @@ const SOCKET_TICKET_TTL_MS = 30_000;
  * per interval.
  */
 const SOCKET_SESSION_RECHECK_MS = 20_000;
+// A normal control frame has only ids and a status. Large frames are
+// reserved for document writers and retain the existing document limit.
+const MAX_ROOM_CONTROL_CHARS = 4_096;
+const MAX_ROOM_DOCUMENT_CHARS = 950_000;
+const MAX_ROOM_ACTOR_FRAME_BYTES = 6 * 1024 * 1024;
+const ROOM_FRAME_TYPES = new Set([
+  'hello',
+  'document',
+  'e2ee-document',
+  'presence',
+  'lease-acquire',
+  'lease-renew',
+  'lease-release'
+]);
+
+/**
+ * Inspect only the top-level type of a size-bounded frame. Skip strings and
+ * nested values in place so a document may precede its type without parsing
+ * the document just to decide whether it is admissible.
+ */
+function largeRoomFrameType(raw: string): unknown {
+  const value = /\s*:\s*("(?:[^"\\]|\\.){1,78}")/y;
+  let depth = 0;
+  let readKey = false;
+  for (let index = 0; index < raw.length; index++) {
+    const char = raw[index];
+    if (char === '"') {
+      const start = index;
+      while (++index < raw.length) {
+        if (raw[index] === '\\') index++;
+        else if (raw[index] === '"') break;
+      }
+      if (index >= raw.length) return undefined;
+      if (depth !== 1 || !readKey) continue;
+      readKey = false;
+      // A four-character key needs at most 24 characters when escaped.
+      if (index - start > 25) continue;
+      const key = raw.slice(start, index + 1);
+      try {
+        if (
+          key !== '"type"' &&
+          (!key.includes('\\') || JSON.parse(key) !== 'type')
+        )
+          continue;
+        value.lastIndex = index + 1;
+        const tag = value.exec(raw)?.[1];
+        return tag === undefined ? undefined : (JSON.parse(tag) as unknown);
+      } catch {
+        return undefined;
+      }
+    } else if (char === '{' || char === '[') {
+      depth++;
+      if (depth === 1) {
+        if (char !== '{') return undefined;
+        readKey = true;
+      }
+    } else if (char === '}' || char === ']') {
+      if (--depth <= 0) return undefined;
+    } else if (char === ',' && depth === 1) {
+      readKey = true;
+    }
+  }
+  return undefined;
+}
+
 /** Sessions whose last live verdict the room remembers, at most. */
 const MAX_SOCKET_SESSION_VERDICTS = 256;
 
@@ -10323,6 +11225,14 @@ export class ProjectCollaborationRoom extends DurableObject {
     WebSocket,
     { start: number; count: number }
   >();
+  private actorFrames = new Map<UserId, { count: number; bytes: number }>();
+  private actorFrameWindow = 0;
+  private actorPresence = new Map<UserId, number>();
+  private presenceWindow = 0;
+  private roomPresenceWork = 0;
+  private pendingPresence?: Promise<void>;
+  private presenceChanged = false;
+  private deferredPresence?: ReturnType<typeof setTimeout>;
   /**
    * Each admitting session's last live verdict (`checkedAt`, when that check
    * began) or its check in flight, by user and token hash, so sockets that
@@ -10689,6 +11599,7 @@ export class ProjectCollaborationRoom extends DurableObject {
       socket.close(1008, 'Collaboration identity is unavailable.');
       return;
     }
+    if (!this.admitSocketFrame(socket, raw, identity.userId)) return;
     if (!(await this.socketSessionLive(socket, identity))) {
       this.removeSocket(socket);
       return;
@@ -11167,12 +12078,37 @@ export class ProjectCollaborationRoom extends DurableObject {
         (await this.roomContext.storage.get<CollaborationSocketTickets>(
           ROOM_SOCKET_TICKETS_KEY
         )) ?? {};
-      const pending = Object.fromEntries(
-        Object.entries(stored)
-          .filter(([, claim]) => claim.expiresAt > now)
-          .sort((left, right) => right[1].expiresAt - left[1].expiresAt)
-          .slice(0, MAX_PENDING_SOCKET_TICKETS - 1)
+      const live = Object.entries(stored).filter(
+        ([, claim]) => claim.expiresAt > now
       );
+      // Another member's pending ticket is never evicted for this one: a
+      // viewer issuing in a burst would otherwise make an editor's or the
+      // owner's upgrade fail. Only this identity's own oldest tickets make
+      // room, within its own cap and what the room has left.
+      const others = live.filter(([, claim]) => claim.userId !== userId);
+      const room = MAX_PENDING_SOCKET_TICKETS - 1 - others.length;
+      if (room < 0) {
+        return new Response(
+          'Too many collaboration tickets are pending. Try again shortly.',
+          {
+            status: 429,
+            headers: {
+              'cache-control': 'no-store',
+              'retry-after': String(Math.ceil(SOCKET_TICKET_TTL_MS / 1000))
+            }
+          }
+        );
+      }
+      // Oldest first: by expiry, and among equal expiries (tickets issued
+      // within one clock tick) by issue order, which the stored map keeps
+      // as its insertion order. The newest `keep` stay.
+      const keep = Math.min(MAX_PENDING_SOCKET_TICKETS_PER_USER - 1, room);
+      const ownOldestFirst = live
+        .filter(([, claim]) => claim.userId === userId)
+        .sort((left, right) => left[1].expiresAt - right[1].expiresAt);
+      const own =
+        keep > 0 ? ownOldestFirst.slice(-keep) : ([] as typeof ownOldestFirst);
+      const pending = Object.fromEntries([...others, ...own]);
       const expiresAt = now + SOCKET_TICKET_TTL_MS;
       pending[ticketHash] = {
         projectId,
@@ -11324,9 +12260,98 @@ export class ProjectCollaborationRoom extends DurableObject {
     return role ? { ...claim, role } : null;
   }
 
-  private async handleSocketMessage(
+  private admitSocketFrame(
     socket: WebSocket,
     raw: string | ArrayBuffer,
+    userId: UserId
+  ): raw is string {
+    const now = Date.now();
+    let frameWindow = this.socketFrameTimes.get(socket);
+    if (!frameWindow || now - frameWindow.start >= 1_000) {
+      frameWindow = { start: now, count: 0 };
+      this.socketFrameTimes.set(socket, frameWindow);
+    }
+    if (++frameWindow.count > 30) {
+      socket.close(1008, 'Collaboration message rate limit reached.');
+      this.removeRateLimitedSocket(socket, userId);
+      return false;
+    }
+    if (typeof raw !== 'string' || raw.length > MAX_ROOM_DOCUMENT_CHARS) {
+      socket.close(1009, 'Collaboration message is too large.');
+      this.removeRateLimitedSocket(socket, userId);
+      return false;
+    }
+    const window = Math.floor(now / 1_000);
+    if (this.actorFrameWindow !== window) {
+      this.actorFrames.clear();
+      this.actorFrameWindow = window;
+    }
+    const actor = this.actorFrames.get(userId) ?? { count: 0, bytes: 0 };
+    // A UTF-16 code unit occupies at most three UTF-8 bytes, including
+    // surrogate pairs. Charge the upper bound without encoding the frame.
+    const bytes = raw.length * 3;
+    if (
+      (!this.actorFrames.has(userId) && this.actorFrames.size >= 128) ||
+      actor.count >= 30 ||
+      actor.bytes + bytes > MAX_ROOM_ACTOR_FRAME_BYTES
+    ) {
+      socket.close(1008, 'Collaboration message rate limit reached.');
+      this.removeRateLimitedSocket(socket, userId);
+      return false;
+    }
+    actor.count++;
+    actor.bytes += bytes;
+    this.actorFrames.set(userId, actor);
+    return true;
+  }
+
+  private removeRateLimitedSocket(socket: WebSocket, userId: UserId): void {
+    if (!this.sockets.has(socket)) return;
+    if (this.admitPresence(userId)) {
+      this.removeSocket(socket);
+    } else {
+      this.removeSocket(socket, false);
+      this.deferPresenceBroadcast();
+    }
+  }
+
+  private deferPresenceBroadcast(): void {
+    if (this.deferredPresence !== undefined) return;
+    // This single coalesced fan-out uses the room work reserved for it
+    // in the next window. A pending timer keeps the object awake.
+    this.deferredPresence = setTimeout(
+      () => {
+        this.deferredPresence = undefined;
+        void this.broadcastPresence().catch(() => {
+          console.error('Collaboration presence broadcast failed.');
+        });
+      },
+      1_000 - (Date.now() % 1_000)
+    );
+  }
+
+  private admitPresence(userId: UserId): boolean {
+    const window = Math.floor(Date.now() / 1_000);
+    if (this.presenceWindow !== window) {
+      this.actorPresence.clear();
+      this.presenceWindow = window;
+      this.roomPresenceWork = 0;
+    }
+    // Charge a base unit plus the recipients the event can make us
+    // revalidate and notify. All sockets of one user spend from one budget.
+    const cost = Math.max(16, this.sockets.size + 1);
+    const actorWork = this.actorPresence.get(userId) ?? 0;
+    // Leave room for one deferred refresh of up to 64 sockets.
+    if (actorWork + cost > 130 || this.roomPresenceWork + cost > 520 - 65)
+      return false;
+    this.actorPresence.set(userId, actorWork + cost);
+    this.roomPresenceWork += cost;
+    return true;
+  }
+
+  private async handleSocketMessage(
+    socket: WebSocket,
+    raw: string,
     userId: UserId,
     displayName: string,
     role: SharedProjectAccessRole,
@@ -11337,20 +12362,24 @@ export class ProjectCollaborationRoom extends DurableObject {
       socket.close(4001, 'Cloud project was permanently deleted.');
       return;
     }
-    const now = Date.now();
-    let frameWindow = this.socketFrameTimes.get(socket);
-    if (!frameWindow || now - frameWindow.start >= 1_000) {
-      frameWindow = { start: now, count: 0 };
-      this.socketFrameTimes.set(socket, frameWindow);
-    }
-    if (++frameWindow.count > 30) {
-      socket.close(1008, 'Collaboration message rate limit reached.');
-      this.removeSocket(socket);
-      return;
-    }
-    if (typeof raw !== 'string' || raw.length > 950_000) {
-      socket.close(1009, 'Collaboration message is too large.');
-      return;
+    let largeType: unknown;
+    if (raw.length > MAX_ROOM_CONTROL_CHARS) {
+      if (role !== 'viewer') largeType = largeRoomFrameType(raw);
+      const permittedType =
+        encrypted.format === 2
+          ? largeType === 'e2ee-document'
+          : largeType === 'document' || largeType === 'hello';
+      const connection = this.sockets.get(socket);
+      const currentRole = permittedType
+        ? await this.currentConnectionRole(
+            connection ?? { userId, role, email }
+          )
+        : null;
+      if (!currentRole || currentRole === 'viewer') {
+        socket.close(1009, 'Collaboration message is too large.');
+        this.removeSocket(socket);
+        return;
+      }
     }
     let message: CollaborationClientMessage | E2eeCollaborationClientMessage;
     try {
@@ -11358,6 +12387,12 @@ export class ProjectCollaborationRoom extends DurableObject {
         CollaborationClientMessage | E2eeCollaborationClientMessage;
     } catch {
       socket.close(1003, 'Invalid collaboration message.');
+      return;
+    }
+    if (!message || !ROOM_FRAME_TYPES.has(message.type)) return;
+    if (largeType !== undefined && message.type !== largeType) {
+      socket.close(1003, 'Invalid collaboration message.');
+      this.removeSocket(socket);
       return;
     }
     if (
@@ -11455,6 +12490,14 @@ export class ProjectCollaborationRoom extends DurableObject {
     }
     if (message.type === 'presence') {
       if (message.status !== 'active' && message.status !== 'idle') return;
+      const statusChanged =
+        this.presence.get(message.clientId) !== message.status;
+      if (statusChanged)
+        this.rememberSocket(socket, connection, message.status);
+      if (!this.admitPresence(userId)) {
+        if (statusChanged) this.deferPresenceBroadcast();
+        return;
+      }
       const currentRole = await this.currentConnectionRole(connection);
       if (!currentRole) {
         socket.close(
@@ -11466,14 +12509,14 @@ export class ProjectCollaborationRoom extends DurableObject {
         this.removeSocket(socket);
         return;
       }
-      const statusChanged =
-        this.presence.get(message.clientId) !== message.status;
+      if (this.sockets.get(socket) !== connection) return;
       const roleChanged = connection.role !== currentRole;
-      connection.role = currentRole;
-      if (statusChanged || roleChanged) {
-        this.rememberSocket(socket, connection, message.status);
+      if (roleChanged) {
+        connection.role = currentRole;
+        this.rememberSocket(socket, connection);
       }
-      if (statusChanged || roleChanged) await this.broadcastPresence();
+      if (statusChanged || roleChanged)
+        await this.broadcastPresence(new Map([[userId, currentRole]]));
       return;
     }
     if (message.type === 'lease-acquire') {
@@ -13417,10 +14460,11 @@ export class ProjectCollaborationRoom extends DurableObject {
 
   private async broadcast(
     message: CollaborationServerMessage | E2eeCollaborationServerMessage,
-    except?: WebSocket
+    except?: WebSocket,
+    roles = new Map<UserId, SharedProjectAccessRole | null>()
   ): Promise<void> {
     let removed = false;
-    const roles = new Map<UserId, SharedProjectAccessRole | null>();
+    let encoded: string | undefined;
     for (const [socket, connection] of Array.from(this.sockets.entries())) {
       let role = roles.get(connection.userId);
       if (role === undefined) {
@@ -13434,6 +14478,7 @@ export class ProjectCollaborationRoom extends DurableObject {
         );
         this.removeSocket(socket, false);
         removed = true;
+        if (message.type === 'presence') encoded = undefined;
         continue;
       }
       if (connection.role !== role) {
@@ -13445,14 +14490,16 @@ export class ProjectCollaborationRoom extends DurableObject {
       if (!(await this.socketSessionLive(socket, connection))) {
         this.removeSocket(socket, false);
         removed = true;
+        if (message.type === 'presence') encoded = undefined;
         continue;
       }
-      if (socket !== except) {
-        const outgoing =
+      if (socket !== except && socket.readyState === WebSocket.OPEN) {
+        encoded ??= JSON.stringify(
           message.type === 'presence'
-            ? ({ type: 'presence', members: this.members() } as const)
-            : message;
-        this.send(socket, outgoing);
+            ? { type: 'presence', members: this.members() }
+            : message
+        );
+        socket.send(encoded);
       }
     }
     if (removed && message.type !== 'presence') {
@@ -13460,8 +14507,30 @@ export class ProjectCollaborationRoom extends DurableObject {
     }
   }
 
-  private async broadcastPresence(): Promise<void> {
-    await this.broadcast({ type: 'presence', members: this.members() });
+  private async broadcastPresence(
+    roles?: Map<UserId, SharedProjectAccessRole | null>
+  ): Promise<void> {
+    this.presenceChanged = true;
+    if (this.pendingPresence) {
+      await this.pendingPresence;
+      return;
+    }
+    this.pendingPresence = (async () => {
+      while (this.presenceChanged) {
+        this.presenceChanged = false;
+        await this.broadcast(
+          { type: 'presence', members: [] },
+          undefined,
+          roles
+        );
+        roles = undefined;
+      }
+    })();
+    try {
+      await this.pendingPresence;
+    } finally {
+      this.pendingPresence = undefined;
+    }
   }
 
   private removeSocket(socket: WebSocket, broadcast = true): void {

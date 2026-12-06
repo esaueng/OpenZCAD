@@ -261,6 +261,12 @@
   min-height: 0;
 }
 
+.project-properties-cleanup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .project-properties-actions {
   display: flex;
   align-items: center;
@@ -2394,11 +2400,15 @@
   cursor: pointer;
 }
 
-.sharing-link-mode-option:not(:has(input:checked)):hover {
+.sharing-link-mode-option:not(label.is-checked):hover {
   color: var(--color-text);
 }
 
-.sharing-link-mode-option:has(input:checked) {
+/* The chosen option wears .is-checked (ShareLinkModePicker) rather than
+   being found with :has(input:checked), which the on-state lists repeat
+   above descendant rules (test/has-invalidation-scope.test.ts). `label`
+   keeps the weight the :has() gave it. */
+label.sharing-link-mode-option.is-checked {
   color: var(--color-on-accent);
   background: var(--color-accent);
 }
@@ -2411,7 +2421,7 @@
 /* Contrast themes flatten the fill and text colour that mark the choice,
    and the radios themselves are hidden: the system highlight marks it. */
 @media (forced-colors: active) {
-  .sharing-link-mode-option:has(input:checked) {
+  label.sharing-link-mode-option.is-checked {
     color: HighlightText;
     background: Highlight;
   }

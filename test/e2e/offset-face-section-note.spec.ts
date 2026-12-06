@@ -103,7 +103,8 @@ async function handleGrab(canvas: Locator) {
 
 async function openBlock(
   page: Page,
-  dimensions = { width: 40, height: 20, depth: 10 }
+  dimensions = { width: 40, height: 20, depth: 10 },
+  { compact = false }: { compact?: boolean } = {}
 ) {
   const document = addPrimitiveFeature(
     createProjectDocument('Section note block', toUserId('user_e2e')),
@@ -115,7 +116,10 @@ async function openBlock(
     }
   );
   await page.goto('/');
-  await page.getByRole('button', { name: 'Import project' }).click();
+  // A phone's library keeps Import in its ⋯ sheet; the file goes straight
+  // to the same input there.
+  if (!compact)
+    await page.getByRole('button', { name: 'Import project' }).click();
   await page.getByLabel('Import project backup').setInputFiles({
     name: 'block.openzcad',
     mimeType: 'application/json',
@@ -683,7 +687,7 @@ test.describe('in the compact workspace', () => {
         }
       });
       await page.setViewportSize({ width: 390, height: 844 });
-      await openBlock(page);
+      await openBlock(page, undefined, { compact: true });
       await expect(
         page.locator('.app-shell[data-shell="compact"]')
       ).toBeVisible(ready);

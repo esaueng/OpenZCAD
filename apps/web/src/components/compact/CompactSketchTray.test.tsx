@@ -412,6 +412,44 @@ describe('the compact sketch', () => {
     expect(within(palette).queryByText(/Tab cycles overlaps/)).toBeNull();
   });
 
+  it('lays the Modify tools out as All tools’ tiles', async () => {
+    // The page drew filled cards where All tools draws an icon over its
+    // name (N7); an armed tool is the solid accent tile (N6).
+    const p = props({ pendingEdit: { kind: 'offset', picks: [] } });
+    render(shell(<CompactModeTray mode="sketch" {...p} />));
+    await openAllSketchTools();
+    const modify = screen.getByRole('region', { name: 'Modify' });
+    // The armed Offset's options follow the tiles, in the same section.
+    const tiles = within(within(modify).getByRole('list')).getAllByRole(
+      'button'
+    );
+    expect(tiles.map((tile) => tile.getAttribute('aria-label'))).toEqual([
+      'Fillet',
+      'Chamfer',
+      'Offset',
+      'Trim',
+      'Extend',
+      'Mirror',
+      'Linear pattern',
+      'Circular pattern'
+    ]);
+    for (const tile of tiles) {
+      expect(tile).toHaveClass('compact-tool-tile');
+      expect(tile).not.toHaveClass('compact-choice');
+      expect(tile.closest('ul')).toHaveClass('compact-tool-grid');
+      expect(tile.querySelector('.compact-tool-icon svg')).not.toBeNull();
+      expect(tile.querySelector('.compact-tool-label')?.textContent).toBe(
+        tile.getAttribute('aria-label')
+      );
+    }
+    const offset = within(modify).getByRole('button', { name: 'Offset' });
+    expect(offset).toHaveClass('active');
+    expect(offset).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      tiles.filter((tile) => tile.classList.contains('active'))
+    ).toHaveLength(1);
+  });
+
   it('keeps an armed Offset’s page up for its options', async () => {
     const p = props({ pendingEdit: { kind: 'offset', picks: [] } });
     render(shell(<CompactModeTray mode="sketch" {...p} />));

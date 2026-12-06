@@ -2,16 +2,24 @@ import {
   importEncryptionPublicKey,
   importSigningPublicKey,
   type ExternalAgreementKey,
-  type ExternalSigningKey
+  type ExternalDecapsulationKey,
+  type ExternalMlDsaSigningKey,
+  type ExternalSigningKey,
+  type HostGuard
 } from '@openzcad/crypto';
 import {
   createNativeDeviceKeys,
+  createNativeDevicePqKeys,
+  decapsulateWithNativeDeviceKey,
   deleteNativeDeviceKeys,
   deriveWithNativeDeviceKey,
   isDesktopApp,
+  nativeDevicePqPublicKeys,
   NativeDeviceKeysError,
+  signPqWithNativeDeviceKey,
   signWithNativeDeviceKey,
-  type NativeDeviceKeys
+  type NativeDeviceKeys,
+  type NativeDevicePqKeys
 } from '../desktopBridge';
 import type { DeviceKeyPairs } from './accountKeys';
 import {
@@ -28,19 +36,67 @@ import {
  * with them; the WebView holds only public keys and a key id. IndexedDB keeps
  * the device record as in a browser, with each private key replaced by its
  * Keychain key id, and the store rebuilds the native handles on load.
+ *
+ * A key operation's methods take the operation's guard (`HostGuard`) last;
+ * the host calls it immediately before it dispatches the command.
  */
 export interface KeychainHost {
   create(): Promise<NativeDeviceKeys>;
-  sign(keyId: string, message: Uint8Array): Promise<Uint8Array>;
-  derive(keyId: string, peer: Uint8Array): Promise<Uint8Array>;
+  sign(
+    keyId: string,
+    message: Uint8Array,
+    guard?: HostGuard
+  ): Promise<Uint8Array>;
+  derive(
+    keyId: string,
+    peer: Uint8Array,
+    guard?: HostGuard
+  ): Promise<Uint8Array>;
   remove(keyId: string): Promise<void>;
+  /**
+   * Gives `keyId` its ML-KEM-768 and ML-DSA-65 seeds (ADR-024, post-quantum
+   * migration, stage (b)) and returns their public keys; seeds it already
+   * has are kept. Optional: hosts built before PR #2585 lack it.
+   */
+  createPq?(keyId: string, guard?: HostGuard): Promise<NativeDevicePqKeys>;
+  /**
+   * ML-KEM-768 decapsulation with `keyId`'s Keychain seed: the 32-byte
+   * shared secret of a 1088-byte ciphertext. Optional, as `createPq`.
+   */
+  decapsulate?(
+    keyId: string,
+    ciphertext: Uint8Array,
+    guard?: HostGuard
+  ): Promise<Uint8Array>;
+  /**
+   * A hedged ML-DSA-65 signature (3309 bytes) with `keyId`'s Keychain seed
+   * under the FIPS 204 `context` string. Optional, as `createPq`.
+   */
+  signPq?(
+    keyId: string,
+    message: Uint8Array,
+    context: Uint8Array,
+    guard?: HostGuard
+  ): Promise<Uint8Array>;
+  /**
+   * The post-quantum public keys `keyId`'s Keychain seeds expand to, or
+   * null when it has none. Optional, as `createPq`.
+   */
+  pqPublicKeys?(
+    keyId: string,
+    guard?: HostGuard
+  ): Promise<NativeDevicePqKeys | null>;
 }
 
 export const tauriKeychainHost: KeychainHost = {
   create: createNativeDeviceKeys,
   sign: signWithNativeDeviceKey,
   derive: deriveWithNativeDeviceKey,
-  remove: deleteNativeDeviceKeys
+  remove: deleteNativeDeviceKeys,
+  createPq: createNativeDevicePqKeys,
+  decapsulate: decapsulateWithNativeDeviceKey,
+  signPq: signPqWithNativeDeviceKey,
+  pqPublicKeys: nativeDevicePqPublicKeys
 };
 
 interface KeychainSigningKey extends ExternalSigningKey {
@@ -49,6 +105,62 @@ interface KeychainSigningKey extends ExternalSigningKey {
 
 interface KeychainAgreementKey extends ExternalAgreementKey {
   readonly keychainKeyId: string;
+}
+
+/**
+ * The post-quantum halves of a Keychain device key, as the external keys
+ * `@openzcad/crypto` opens Seal 2 and signs hybrid statements with. The
+ * seeds stay in the Keychain: the host decapsulates and signs, and the
+ * WebView receives only the shared secret or the signature.
+ */
+export interface KeychainPqKeys {
+  readonly decapsulation: ExternalDecapsulationKey & {
+    readonly keychainKeyId: string;
+  };
+  readonly mlDsa: ExternalMlDsaSigningKey & { readonly keychainKeyId: string };
+}
+
+/**
+ * The PQ handles for `keyId`, each naming the public key the host reports
+ * for it, so `@openzcad/crypto` refuses a handle paired with another key's
+ * public half. Null for a host built before it could decapsulate and sign
+ * with them (it then unlocks and approves as a device without PQ keys
+ * would), or when the Keychain holds no PQ keys under `keyId`.
+ */
+export async function keychainPqKeys(
+  host: KeychainHost,
+  keyId: string,
+  /** The operation's guard, for the public-key lookup (`HostGuard`). */
+  guard?: HostGuard
+): Promise<KeychainPqKeys | null> {
+  const { decapsulate, signPq, pqPublicKeys } = host;
+  if (!decapsulate || !signPq || !pqPublicKeys) return null;
+  const publics = await pqPublicKeys.call(host, keyId, guard);
+  if (!publics) return null;
+  return {
+    decapsulation: {
+      external: 'ml-kem-768',
+      publicKey: new Uint8Array(publics.mlKemPublicKey),
+      keychainKeyId: keyId,
+      // No copy: `@openzcad/crypto` copies the secret and wipes this one.
+      decapsulate: async (ciphertext, guard) =>
+        toBytes(await decapsulate.call(host, keyId, ciphertext, guard))
+    },
+    mlDsa: {
+      external: 'ml-dsa-65',
+      publicKey: new Uint8Array(publics.mlDsaPublicKey),
+      keychainKeyId: keyId,
+      sign: async (message, context, guard) =>
+        toBytes(await signPq.call(host, keyId, message, context, guard))
+    }
+  };
+}
+
+/** The host's own buffer when it is a plain one, else a copy. */
+function toBytes(value: Uint8Array): Uint8Array<ArrayBuffer> {
+  return value.buffer instanceof ArrayBuffer
+    ? (value as Uint8Array<ArrayBuffer>)
+    : new Uint8Array(value);
 }
 
 /** What IndexedDB stores in place of a Keychain private key. */
@@ -65,7 +177,8 @@ function signingHandle(host: KeychainHost, keyId: string): KeychainSigningKey {
   return {
     external: 'ecdsa-p256-sha256',
     keychainKeyId: keyId,
-    sign: async (message) => new Uint8Array(await host.sign(keyId, message))
+    sign: async (message, guard) =>
+      new Uint8Array(await host.sign(keyId, message, guard))
   };
 }
 
@@ -76,7 +189,8 @@ function agreementHandle(
   return {
     external: 'ecdh-p256',
     keychainKeyId: keyId,
-    deriveBits: async (peer) => new Uint8Array(await host.derive(keyId, peer))
+    deriveBits: async (peer, guard) =>
+      new Uint8Array(await host.derive(keyId, peer, guard))
   };
 }
 
@@ -154,6 +268,12 @@ export function createKeychainDeviceKeys(
 function deviceKeyId(device: DeviceCandidateKeys | null): string | null {
   return device ? keychainKeyId(device.signing.privateKey) : null;
 }
+
+/**
+ * The Keychain key id behind a desktop device's private keys, or null for
+ * a browser device whose keys are WebCrypto `CryptoKey`s.
+ */
+export const keychainKeyIdOf = deviceKeyId;
 
 /** The device record as IndexedDB can hold it: no native handles. */
 function storable(device: StoredDevice): StoredDevice {
@@ -249,7 +369,7 @@ export function keychainDeviceStore(
         )
       )!,
     withDeviceLock: (userId, run) => inner.withDeviceLock(userId, run),
-    replaceDeviceIfCurrent: async (expected, candidate) => {
+    replaceDeviceIfCurrent: async (expected, candidate, options) => {
       const replaced = await settle(candidate, () =>
         inner.replaceDeviceIfCurrent(
           expected && storable(expected),
@@ -257,7 +377,11 @@ export function keychainDeviceStore(
         )
       );
       const previous = deviceKeyId(expected);
-      if (replaced && previous !== deviceKeyId(candidate))
+      if (
+        replaced &&
+        !options?.keepReplacedKeys &&
+        previous !== deviceKeyId(candidate)
+      )
         await forget(host, previous);
       return replaced;
     },
@@ -265,7 +389,12 @@ export function keychainDeviceStore(
       // An explicit removal: the keys go first, and a Keychain failure
       // rejects with the record kept, so the caller can retry. Deleting the
       // record first would lose the only key id while the keys remain.
-      const previous = deviceKeyId(await inner.loadDevice(userId));
+      const stored = await inner.loadDevice(userId);
+      // Keys of a device this one replaced (#2618), kept until the old
+      // entry left the list: unused from here on, so best effort.
+      const replaced = stored?.replacedKeychainKeyId ?? null;
+      const previous = deviceKeyId(stored);
+      if (replaced !== previous) await forget(host, replaced);
       if (previous !== null) await host.remove(previous);
       await inner.deleteDevice(userId);
     },
@@ -274,8 +403,8 @@ export function keychainDeviceStore(
       inner.clearApprovalIfCurrent(userId, approvalId),
     loadPin: (userId) => inner.loadPin(userId),
     savePin: (userId, list, options) => inner.savePin(userId, list, options),
-    forgetErasedIdentity: (userId, expected) =>
-      inner.forgetErasedIdentity(userId, expected)
+    forgetPinIfCurrent: (userId, expected) =>
+      inner.forgetPinIfCurrent(userId, expected)
   };
 }
 

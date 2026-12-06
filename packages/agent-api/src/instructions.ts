@@ -11,3 +11,16 @@ Workflow:
 Or edit the history as text: get_history_text returns the whole feature history as OpenZCAD history text; change values, names and order, delete steps or add primitives, and send the whole text to preflight_history_text or apply_history_text with the version it came from. Problems come back with their line and column.
 
 A refusal is final for that proposal: fix the cause it names instead of retrying unchanged. Calls are rate limited, and the exact kernel runs one call at a time.`;
+
+/**
+ * Sent by a live session (the project open in the app tab, L21): the file
+ * workflow plus what only the open workspace can answer.
+ */
+export const AGENT_API_LIVE_INSTRUCTIONS = `${AGENT_API_INSTRUCTIONS}
+
+This is a live session: you work on the one project open in the user's OpenZCAD tab (alias "open"), beside the user. Preflight shows your candidate in their viewport, and an applied change is one undo step in their history.
+- get_selection returns what the user has selected, by the ids and hashes the digest and patch operations use: resolve "these edges" or "this face" with it.
+- get_view_image returns the user's current view as a PNG image.
+- undo_agent_change (edit scope) undoes your own newest change while it is still the newest step in the history; after the user has edited since, it refuses with conflict.
+- Drawing-sheet operations work while the user has the sheet open in Draw; get_digest then includes the sheet's views and edges as "drawing".
+The user comes first: while they are working, calls answer busy with retryAfterMs. If the user opens another project the session answers paused for good.`;

@@ -651,6 +651,41 @@ test('refuses an invalid project name instead of working locally', async ({
   );
 });
 
+// PR #2716 re-check: a search from another section opened the closed group
+// and scrolled to the row, then the switch's own scroll restore (run once
+// fonts settled) put the pane back at its top, the row out of sight.
+test('a search from another section shows the setting inside a closed group', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await stubApi(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open settings' }).click();
+  await page.getByRole('button', { name: 'General', exact: true }).click();
+
+  await page.getByLabel('Find a setting').fill('Dead zone');
+  await expect(
+    page.getByRole('button', { name: 'Controls', exact: true })
+  ).toHaveAttribute('aria-current', 'page');
+  const fold = page.locator(
+    'details.settings-more[data-fold="3D mouse and key reference"]'
+  );
+  await expect(fold).toHaveAttribute('open', '');
+  // After fonts settle, and a few frames on, the row is still in view.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    for (let frame = 0; frame < 5; frame++)
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+  });
+  const row = page
+    .locator('.setting-row')
+    .filter({ has: page.getByText('Dead zone', { exact: true }) });
+  await expect(row).toBeInViewport();
+  expect(
+    await page.locator('.settings-content').evaluate((el) => el.scrollTop)
+  ).toBeGreaterThan(0);
+});
+
 test('settings name their sections and search individual settings', async ({
   page
 }) => {

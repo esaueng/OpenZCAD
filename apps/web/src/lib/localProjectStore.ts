@@ -894,7 +894,7 @@ export async function putSourceBlob(
 
 export async function loadSourceBlob(
   checksumSha256: string
-): Promise<Uint8Array | null> {
+): Promise<Uint8Array<ArrayBuffer> | null> {
   const record = await transaction<SourceBlobRecord | undefined>(
     'readonly',
     (store) =>
@@ -2632,17 +2632,36 @@ export function loadProjectBackupFiles(
   ).then((files) => files ?? []);
 }
 
-/** All companion data commits with the new document so a failed import has no partial project. */
+/**
+ * All companion data commits with the new document so a failed import has no
+ * partial project. `decodedSources` holds source bytes the restore worker
+ * already decoded and verified, by checksum: those are stored as they are,
+ * and a source missing there, of another length, or not recorded by the
+ * worker client as verified under that checksum is decoded here.
+ */
 export async function saveImportedProject(
-  backup: ProjectBackup
+  backup: ProjectBackup,
+  decodedSources: ReadonlyMap<string, Blob> = new Map()
 ): Promise<void> {
-  const { backupFileBytes } = await import('./projectBackup');
-  const sources = (backup.sources ?? []).map((source) => ({
-    checksumSha256: source.sha256,
-    logicalBytes: source.logicalBytes,
-    body: new Blob([backupFileBytes(source)]),
-    createdAt: new Date().toISOString()
-  }));
+  const [{ backupSourceBytes }, { isVerifiedSourceBody }] = await Promise.all([
+    import('./projectBackup'),
+    import('./verifiedSourceBodies')
+  ]);
+  const sources: SourceBlobRecord[] = [];
+  for (const source of backup.sources ?? []) {
+    const decoded = decodedSources.get(source.sha256);
+    sources.push({
+      checksumSha256: source.sha256,
+      logicalBytes: source.logicalBytes,
+      body:
+        decoded &&
+        decoded.size === source.logicalBytes &&
+        isVerifiedSourceBody(decoded, source.sha256)
+          ? decoded
+          : new Blob([await backupSourceBytes(source)]),
+      createdAt: new Date().toISOString()
+    });
+  }
   await scopedTransaction(
     'readwrite',
     [

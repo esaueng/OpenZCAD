@@ -431,7 +431,16 @@ const PICKED_FACE = {
 } as const;
 
 const PROJECTION: QuantityMap<SketchProjection> = {
-  source: { edgeReference: EDGE_REFERENCE }
+  source: {
+    edgeReference: EDGE_REFERENCE,
+    // I01 (schema v169): a face outline's source.
+    faceReference: FACE_REFERENCE,
+    silhouettePart: literal('index')
+  },
+  approximation: {
+    tolerance: literal('length'),
+    maxDeviation: literal('length')
+  }
 };
 
 // ---------------------------------------------------------------------------
@@ -622,6 +631,8 @@ export const FEATURE_QUANTITY_CASES: QuantityCases<FeatureData, 'featureKind'> =
       backDraftAngleDeg: 'angle',
       toFace: FACE_PLANE_SOURCE,
       toSurface: SURFACE_TARGET,
+      // F01 (v172): a datum plane by reference holds no quantity.
+      startPlane: FACE_PLANE_SOURCE,
       profile: PROFILE,
       profiles: PROFILE
     },
@@ -655,7 +666,10 @@ export const FEATURE_QUANTITY_CASES: QuantityCases<FeatureData, 'featureKind'> =
         rotationDeg: vector('angle'),
         pivot: POSITION
       },
-      axisRotation: { angleDeg: 'angle' }
+      axisRotation: { angleDeg: 'angle' },
+      // M10 (schema v168): the gap a plane Align leaves; the datums it reads
+      // carry no numbers of their own.
+      referenceAlign: { offset: 'length' }
     },
     // A datum reference carries no numbers of its own; the datum's feature is
     // classified where it stands in history.
@@ -739,7 +753,7 @@ export const FEATURE_QUANTITY_CASES: QuantityCases<FeatureData, 'featureKind'> =
       // A sketch-local point inside the fixed region.
       fixedPoint: literal('position')
     },
-    split: { plane: MODELING_PLANE },
+    split: { plane: MODELING_PLANE, tools: MODELING_PLANE },
     shell: {
       thickness: 'length',
       openingFaceHashes: literal('hash'),
@@ -788,8 +802,10 @@ export const FEATURE_QUANTITY_CASES: QuantityCases<FeatureData, 'featureKind'> =
     pattern: {
       count: 'number',
       count2: 'number',
+      count3: 'number',
       spacing: 'length',
       spacing2: 'length',
+      spacing3: 'length',
       angleDeg: 'angle',
       direction: DIRECTION,
       // M02 (schema v119): a mirror pattern's plane, as Mirror's.

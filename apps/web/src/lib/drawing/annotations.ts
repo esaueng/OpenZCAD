@@ -28,7 +28,7 @@ import {
   type DrawingAnnotationId,
   type DrawingViewId,
   type DrawingSheet,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type DrawingAnnotation,
   type DrawingEdgeRef,
   type DrawingExtremeSide,
@@ -61,7 +61,8 @@ import {
   type GeometryBodyRepresentation,
   type ProjectDocument,
   type UnitSystem,
-  type Vector3
+  type Vector3,
+  isIsometricDrawingView
 } from '@openzcad/shared';
 import {
   inspectTopologyWitness,
@@ -136,7 +137,7 @@ import {
  * is ever measured from a substitute.
  */
 
-type SourceBody = BodyRepresentation | GeometryBodyRepresentation;
+type SourceBody = DerivedBodyRepresentation | GeometryBodyRepresentation;
 export type AnnotationBodies = Readonly<Record<string, SourceBody | undefined>>;
 
 /** AS03 (v114): the key an exploded view's placed copy of a body is under. */
@@ -303,7 +304,12 @@ function moveMatrix(
   data: FeatureData,
   scope: Record<string, number>
 ): number[] | null {
-  if (data.featureKind !== 'transform' || data.axisRotation || data.csysAlign)
+  if (
+    data.featureKind !== 'transform' ||
+    data.axisRotation ||
+    data.csysAlign ||
+    data.referenceAlign
+  )
     return null;
   try {
     const value = (stored: Parameters<typeof resolveParamValue>[0]) =>
@@ -2600,8 +2606,9 @@ export function resolveDrawingAnnotation(
   // An isometric projection shortens every length by a direction-dependent
   // factor, so a span or angle read off it is not the part's. A circle seen
   // face-on there is true size and may still be dimensioned.
+  // A custom view (v171) is held to the per-reference rules below instead.
   if (
-    view.orientation === 'iso' &&
+    isIsometricDrawingView(view) &&
     (annotation.kind === 'linear' ||
       annotation.kind === 'angle' ||
       annotation.kind === 'three-point-angle' ||
@@ -2762,6 +2769,19 @@ export function resolveDrawingAnnotation(
       // a principal view, true whatever the depths. An aligned span is the
       // points' true distance only when they lie in one plane parallel to
       // the view.
+      // A custom view's (v171) page axes are no model axes: there a
+      // horizontal or vertical span is true only between points in one
+      // plane parallel to the view, as an aligned one is.
+      if (
+        view.customFrame &&
+        annotation.direction !== 'aligned' &&
+        !parallelToView(
+          from.point,
+          to.point,
+          Math.max(Math.abs(du), Math.abs(dv))
+        )
+      )
+        return failure('foreshortened');
       if (annotation.direction === 'horizontal') axis = [1, 0];
       else if (annotation.direction === 'vertical') axis = [0, 1];
       else {

@@ -307,8 +307,6 @@ describe('token reach', () => {
         'a status tag on a reading (its words come lower case from the model)',
       'viewer.css: .topology-pick-list-row small':
         'a face, edge or vertex tag, lower case in the model',
-      "compact-surfaces.css: .start-screen[data-shell='compact'] .start-learn-head .start-section-note::first-letter":
-        'starts a sentence with a capital',
       'direct-manipulation.css: .sketch-entity-editor header > div > strong::first-letter':
         "starts the entity's kind with a capital"
     };

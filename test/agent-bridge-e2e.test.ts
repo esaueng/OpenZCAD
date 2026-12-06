@@ -5,8 +5,12 @@
  * exact kernel afterwards. A network tripwire preloaded into the server
  * proves the whole session stayed off the network.
  */
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  execFileSync,
+  spawn,
+  type ChildProcessWithoutNullStreams
+} from 'node:child_process';
+import { chmod, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,10 +32,15 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { parseProjectBackup } from '../apps/web/src/lib/projectBackup';
+import { buildAppVersion } from '../scripts/app-version.mjs';
 
-const BIN = fileURLToPath(
+const SOURCE_BIN = fileURLToPath(
   new URL('../apps/agent-bridge/bin/openzcad-mcp.mjs', import.meta.url)
 );
+const DIST = fileURLToPath(
+  new URL('../apps/agent-bridge/dist', import.meta.url)
+);
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const TRIPWIRE = fileURLToPath(
   new URL('./fixtures/network-tripwire.mjs', import.meta.url)
 );
@@ -51,9 +60,10 @@ class StdioClient {
   private readonly waiting = new Map<number, (response: Response) => void>();
   readonly exited: Promise<number | null>;
 
-  constructor(args: string[]) {
-    this.child = spawn(process.execPath, ['--import', TRIPWIRE, BIN, ...args], {
-      stdio: ['pipe', 'pipe', 'pipe']
+  constructor(bin: string, cwd: string, args: string[]) {
+    this.child = spawn(process.execPath, ['--import', TRIPWIRE, bin, ...args], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      cwd
     });
     this.child.stderr.setEncoding('utf8');
     this.child.stderr.on('data', (text: string) => (this.stderr += text));
@@ -70,7 +80,7 @@ class StdioClient {
         this.waiting.delete(response.id as number);
       }
     });
-    this.exited = new Promise((resolve) => this.child.on('exit', resolve));
+    this.exited = new Promise((resolve) => this.child.on('close', resolve));
   }
 
   request(method: string, params?: unknown): Promise<Response> {
@@ -81,7 +91,12 @@ class StdioClient {
     this.child.stdin.write(
       `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`
     );
-    return answer;
+    return Promise.race([
+      answer,
+      this.exited.then((code) => {
+        throw new Error(`openzcad-mcp exited (${code}): ${this.stderr}`);
+      })
+    ]);
   }
 
   notify(method: string) {
@@ -128,12 +143,18 @@ const width = (document: ProjectDocument) =>
   (listFeaturesInOrder(document)[0]!.data as unknown as BoxData).dimensions
     .width;
 
-describe('openzcad-mcp over stdio', { timeout: 180_000 }, () => {
+const packaged = process.env.OPENZCAD_TEST_AGENT_BUNDLE === '1';
+const suite = `openzcad-mcp over stdio (${packaged ? 'packaged' : 'source'})`;
+const describePosix = describe.runIf(typeof process.getuid === 'function');
+
+describePosix(suite, { timeout: 180_000 }, () => {
   let directory: string;
   let projectPath: string;
   let original: Buffer;
   let adapter: ExactKernelAdapter;
   let featureId: string;
+  let bin: string;
+  let appVersion: string;
 
   const proposal = (value: number) => ({
     proposalId: `width-${value}`,
@@ -156,6 +177,13 @@ describe('openzcad-mcp over stdio', { timeout: 180_000 }, () => {
     );
     featureId = listFeaturesInOrder(document)[0]!.featureId;
     directory = await mkdtemp(join(tmpdir(), 'openzcad-mcp-'));
+    bin = SOURCE_BIN;
+    if (packaged) {
+      const install = join(directory, 'openzcad-mcp');
+      await cp(DIST, install, { recursive: true });
+      bin = join(install, 'openzcad-mcp.mjs');
+    }
+    appVersion = buildAppVersion(REPO_ROOT, { required: packaged }).version;
     projectPath = join(directory, 'Block.openzcad');
     await writeFile(
       projectPath,
@@ -171,12 +199,24 @@ describe('openzcad-mcp over stdio', { timeout: 180_000 }, () => {
   });
 
   afterAll(async () => {
-    adapter.dispose();
-    await rm(directory, { recursive: true, force: true });
+    adapter?.dispose();
+    if (directory) await rm(directory, { recursive: true, force: true });
+  });
+
+  it('reports the app version without a project grant', () => {
+    const stdout = execFileSync(
+      process.execPath,
+      ['--import', TRIPWIRE, bin, '--version'],
+      {
+        cwd: directory,
+        encoding: 'utf8'
+      }
+    );
+    expect(stdout).toBe(`${appVersion}\n`);
   });
 
   it('drives a real edit: digest, exact preflight, one undoable apply', async () => {
-    const client = new StdioClient([
+    const client = new StdioClient(bin, directory, [
       '--project',
       projectPath,
       '--scope',
@@ -186,7 +226,7 @@ describe('openzcad-mcp over stdio', { timeout: 180_000 }, () => {
       const init = await client.initialize();
       expect(init.result).toMatchObject({
         protocolVersion: '2025-06-18',
-        serverInfo: { name: 'openzcad' },
+        serverInfo: { name: 'openzcad', version: appVersion },
         capabilities: { tools: {} }
       });
       const tools = (await client.request('tools/list')).result as {
@@ -219,7 +259,9 @@ describe('openzcad-mcp over stdio', { timeout: 180_000 }, () => {
       const version = project!.version;
 
       // The canonical document and the exact digest.
-      const document = await client.call('get_document', { project: 'block' });
+      const document = await client.call('get_document', {
+        project: 'block'
+      });
       expect(
         (document.document as { projectId: string }).projectId
       ).toBeTruthy();
@@ -315,14 +357,14 @@ describe('openzcad-mcp over stdio', { timeout: 180_000 }, () => {
       });
       expect(again).toMatchObject({ error: 'conflict' });
     } finally {
-      expect(await client.close()).toBe(0);
+      expect(await client.close(), client.stderr).toBe(0);
     }
     expect(client.stderr).not.toContain('NETWORK-TRIPWIRE');
   });
 
   it('enforces the granted scope and project', async () => {
     const before = await readFile(projectPath);
-    const client = new StdioClient([
+    const client = new StdioClient(bin, directory, [
       '--project',
       projectPath,
       '--scope',
@@ -347,7 +389,7 @@ describe('openzcad-mcp over stdio', { timeout: 180_000 }, () => {
       });
       expect(elsewhere).toMatchObject({ ok: false, error: 'not_found' });
     } finally {
-      expect(await client.close()).toBe(0);
+      expect(await client.close(), client.stderr).toBe(0);
     }
     expect(await readFile(projectPath)).toEqual(before);
     expect(client.stderr).not.toContain('NETWORK-TRIPWIRE');

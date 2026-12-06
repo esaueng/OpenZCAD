@@ -763,6 +763,36 @@ function MergeHint({ armed }: { armed: boolean }) {
   );
 }
 
+function matchesFocusVisible(element: Element): boolean {
+  try {
+    return element.matches(':focus-visible');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The control in a remounted tile that stands where `previous` stood in
+ * the tile it replaced: the same kind of element, and among several (a
+ * menu's items), the one with the same name. A name that changed with the
+ * move (the Open button's says "pinned") still finds a control of a kind
+ * the tile has only one of.
+ */
+function sameTileControl(
+  tile: HTMLElement,
+  previous: HTMLElement
+): HTMLElement | null {
+  const kind = [...tile.querySelectorAll<HTMLElement>(previous.tagName)].filter(
+    (control) =>
+      control.className === previous.className &&
+      control.getAttribute('role') === previous.getAttribute('role')
+  );
+  if (kind.length === 1) return kind[0]!;
+  const name = (control: HTMLElement) =>
+    control.getAttribute('aria-label') ?? control.textContent?.trim() ?? '';
+  return kind.find((control) => name(control) === name(previous)) ?? null;
+}
+
 function tileMenuOpener(tile: HTMLElement | undefined) {
   return (
     tile?.querySelector<HTMLButtonElement>('.start-tile-menu-button') ?? null
@@ -956,6 +986,10 @@ export function StartScreen({
   const [query, setQuery] = useState(initialView.query);
   const [shelf, setShelf] = useState<ProjectStatus>(initialView.shelf);
   const [filter, setFilter] = useState<ShelfFilter>(initialView.filter);
+  // A phone offers no Pinned filter (its Pinned group heads the shelf), so
+  // a Pinned view stored earlier, or by a wider window, reads as All before
+  // it keys the scroll memory or the loading skeleton's saved layout.
+  if (compact && filter === 'pinned') setFilter('all');
   const [sort, setSort] = useState<ShelfSort>(initialView.sort);
   const [openFolderId, setOpenFolderId] = useState<string | null>(
     initialView.folder
@@ -998,6 +1032,14 @@ export function StartScreen({
     () => new Set()
   );
   const selectionAnchor = useRef<string | null>(null);
+  // The card a phone's hold just picked (or unpicked): the same hold lifts
+  // it, and dragging it takes the pick back, as moving a held icon puts its
+  // menu away. Cleared by the next press on a card.
+  const heldPick = useRef<string | null>(null);
+  // The projects a card's drag carries, read at its press: the picked set
+  // when the card is picked, else that card alone. A drop reads this, not
+  // the selection a pending render (a hold's pick taken back) may change.
+  const draggedAtPress = useRef<string[]>([]);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
   // A short line about a folder change, which the App's status never hears.
   const [notice, setNotice] = useState('');
@@ -1051,6 +1093,85 @@ export function StartScreen({
   const [propertiesProject, setPropertiesProject] =
     useState<ProjectSummary | null>(null);
   const tileRefs = useRef(new Map<string, HTMLElement>());
+  // A phone's tile can be remounted under the focus it holds: a project
+  // pinned from its ⋯ sheet moves to the Pinned group once the write lands,
+  // which can be frames later, and the first pin draws the Pinned and Others
+  // groups, which remounts every tile. The focused control unmounts with
+  // its tile and focus falls to the page; it comes back to the same control
+  // in the tile's new element, wherever focus last was among the tiles. A
+  // press outside that tile forgets it.
+  const tileFocus = useRef<{
+    projectId: string;
+    element: HTMLElement;
+    /** Put there by the keyboard, so it follows the tile into view. */
+    visible: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (!compact) return;
+    const doc = globalThis.document;
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target;
+      const tile =
+        target instanceof HTMLElement
+          ? target.closest<HTMLElement>('.start-tile-project[data-tile-id]')
+          : null;
+      tileFocus.current =
+        tile && target instanceof HTMLElement
+          ? {
+              projectId: tile.dataset.tileId!,
+              element: target,
+              visible: matchesFocusVisible(target)
+            }
+          : null;
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const tile = tileFocus.current?.element.closest('.start-tile-project');
+      if (!(event.target instanceof Node && tile?.contains(event.target)))
+        tileFocus.current = null;
+    };
+    // Scrolling the shelf away says the place is somewhere else now;
+    // scrolling an open sheet's items does not.
+    const onWheel = (event: WheelEvent) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest('.start-tile-menu')
+      )
+        return;
+      tileFocus.current = null;
+    };
+    doc.addEventListener('focusin', onFocusIn);
+    doc.addEventListener('pointerdown', onPointerDown, true);
+    doc.addEventListener('wheel', onWheel, { capture: true, passive: true });
+    return () => {
+      doc.removeEventListener('focusin', onFocusIn);
+      doc.removeEventListener('pointerdown', onPointerDown, true);
+      doc.removeEventListener('wheel', onWheel, { capture: true });
+    };
+  }, [compact]);
+  useLayoutEffect(() => {
+    const last = tileFocus.current;
+    if (!last || last.element.isConnected) return;
+    const doc = globalThis.document;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && active.isConnected) return;
+    tileFocus.current = null;
+    const tile = tileRefs.current.get(last.projectId);
+    if (!tile) return;
+    const opener = tileMenuOpener(tile);
+    const control = sameTileControl(tile, last.element);
+    // A control the new tile does not draw (its checkbox shows only while
+    // the tile holds keyboard focus) takes no focus: its ⋯ does instead.
+    for (const candidate of [control, opener]) {
+      if (!candidate) continue;
+      candidate.focus({ preventScroll: true });
+      if (doc.activeElement === candidate) {
+        // The keyboard's place follows the tile out of view; a pointer's
+        // does not pull the shelf after it.
+        if (last.visible) candidate.scrollIntoView?.({ block: 'nearest' });
+        return;
+      }
+    }
+  });
   // Which end of a menu takes focus as it opens: ArrowUp on the opener asks
   // for the last item, everything else for the first.
   const menuFocusEnd = useRef<'first' | 'last'>('first');
@@ -1120,7 +1241,12 @@ export function StartScreen({
   const nameTooLong = trimmedName.length > MAX_PROJECT_NAME_LENGTH;
   // Names may repeat; a second "Bracket A" is allowed, but not unannounced.
   const nameTaken = sameNamedProject(trimmedName, projects);
-  const canCreate = !busy && trimmedName.length > 0 && !nameTooLong;
+  // A phone shows no name or units (4 Dec 2026 review), so it creates under
+  // the current suggestion and the default units, never a draft typed in the
+  // regular layout: one it could neither show nor fix, a blank one least.
+  const canCreate = compact
+    ? !busy
+    : !busy && trimmedName.length > 0 && !nameTooLong;
   // The library may arrive after the first suggestion was made; a suggestion
   // nobody has typed over moves off a name already in use.
   useEffect(() => {
@@ -1392,8 +1518,9 @@ export function StartScreen({
   // every project in it, so it repeated All, and the folder lists its
   // projects in its own order with no pinned group. The tab is not offered
   // there, and a Pinned filter chosen on the shelf waits until the folder
-  // closes.
-  const pinnedFilterShown = !openFolder;
+  // closes. A phone never offers it (4 Dec 2026 review): its Pinned group
+  // already heads the shelf, and the All / Pinned row only took space.
+  const pinnedFilterShown = !openFolder && !compact;
   const activeFilter: ShelfFilter =
     !filterable ||
     (filter === 'local' && !(signedIn && accountProjectListReached)) ||
@@ -1679,7 +1806,7 @@ export function StartScreen({
         : null;
     },
     onDropInto: (dragged, target) => {
-      const moving = draggedProjectIds(dragged);
+      const moving = draggedAtPress.current;
       if (target.startsWith('shelf:')) {
         sendToShelf(moving, target.slice('shelf:'.length) as ProjectStatus);
         return;
@@ -1700,7 +1827,11 @@ export function StartScreen({
       );
       setNotice(FOLDER_MADE_NOTICE);
     },
-    onCommit: (ids, moved) => commitOrder(ids, moved)
+    onCommit: (ids, moved) => commitOrder(ids, moved),
+    onTouchDrag: (id) => {
+      if (heldPick.current === id) toggleSelected(id);
+      heldPick.current = null;
+    }
   });
   // The column's folder list is dragged on its own, up and down. It saves
   // the same stored order the shelf shows its folders in under Custom order.
@@ -1819,11 +1950,34 @@ export function StartScreen({
     }
     if (event.shiftKey) return;
     if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+    // A phone draws a project's checkbox only once something is picked; the
+    // keyboard's walk along the row draws it too, until focus leaves the
+    // row. A mark, not a focus selector: moving focus between two of the
+    // row's controls leaves the row unfocused for a moment, which undrew
+    // the box as it was being focused and dropped focus to the page.
+    if (compact && tile.dataset.walk === undefined) {
+      tile.dataset.walk = '';
+      const leave = (focus: FocusEvent) => {
+        if (
+          focus.relatedTarget instanceof Node &&
+          tile.contains(focus.relatedTarget)
+        )
+          return;
+        delete tile.dataset.walk;
+        tile.removeEventListener('focusout', leave);
+      };
+      tile.addEventListener('focusout', leave);
+    }
     const ring = Array.from(
       tile.querySelectorAll<HTMLElement>(
         ':scope > .start-tile-open, :scope > .start-tile-select, :scope > .start-tile-actions > button'
       )
-    ).filter((control) => !(control as HTMLButtonElement).disabled);
+    ).filter(
+      (control) =>
+        !(control as HTMLButtonElement).disabled &&
+        // Not drawn: a phone's unpinned pin (compact-surfaces.css).
+        control.getClientRects().length > 0
+    );
     const at = ring.indexOf(event.currentTarget);
     const next = at + (event.key === 'ArrowRight' ? 1 : -1);
     if (at < 0 || next < 0 || next >= ring.length) return;
@@ -2262,6 +2416,7 @@ export function StartScreen({
           .filter(Boolean)
           .join(' ')}
         onPointerDown={(event) => {
+          heldPick.current = null;
           if (!renaming) reorder.onPointerDown(key, event);
         }}
         onDragStart={(event) => event.preventDefault()}
@@ -2882,8 +3037,14 @@ export function StartScreen({
           .filter(Boolean)
           .join(' ')}
         onPointerDown={(event) => {
-          if (renamingProject?.projectId !== project.projectId)
-            reorder.onPointerDown(project.projectId, event);
+          heldPick.current = null;
+          // Only the press the drag takes says what it carries: a second
+          // pointer (a finger beside a mouse's drag) changes nothing.
+          if (
+            renamingProject?.projectId !== project.projectId &&
+            reorder.onPointerDown(project.projectId, event)
+          )
+            draggedAtPress.current = draggedProjectIds(project.projectId);
         }}
         // The preview picture is an image, which the browser would otherwise
         // drag out on its own instead of moving the card.
@@ -3075,6 +3236,28 @@ export function StartScreen({
               >
                 <Info size={13} aria-hidden="true" />
                 Properties
+              </button>
+            )}
+            {/* A phone shows a tile's pin only once it is pinned, so the
+                sheet is where a project is pinned from. */}
+            {compact && shelf === 'active' && (
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                disabled={busy}
+                onClick={() => {
+                  // Focus follows the tile to its new group (`tileFocus`).
+                  closeMenu(project.projectId);
+                  onTogglePin(project);
+                }}
+              >
+                <Pin
+                  size={13}
+                  fill={pinnedNow ? 'currentColor' : 'none'}
+                  aria-hidden="true"
+                />
+                {pinnedNow ? 'Unpin' : 'Pin'}
               </button>
             )}
             {trashed ? (
@@ -3312,18 +3495,23 @@ export function StartScreen({
     loading && previousLayout ? previousLayout : filterCounts;
   const shownFilters = SHELF_FILTERS.filter(
     (entry) =>
-      entry.id === 'all' ||
-      entry.id === activeFilter ||
-      ((layoutCounts[entry.id] ?? 0) > 0 &&
-        (entry.id !== 'pinned' || pinnedFilterShown))
+      // A phone's Shared is a shelf segment of its own; a tab for it under
+      // the segments said the same thing twice.
+      !(compact && entry.id === 'shared') &&
+      (entry.id === 'all' ||
+        entry.id === activeFilter ||
+        ((layoutCounts[entry.id] ?? 0) > 0 &&
+          (entry.id !== 'pinned' || pinnedFilterShown)))
   );
   // 14 Nov 2026: a folder with nothing pinned showed one "All 2" tab beside
   // its name, a control with nothing to choose; the note says the count
   // instead. The shelf itself keeps its tabs, which hold the toolbar's line.
+  // A phone drops the lone "All" everywhere (4 Dec 2026 review): the
+  // shelf's segment already carries the count, and the tab took a row.
   const showFilters =
     filterable &&
     (loading || shelfProjects.length > 0) &&
-    (!openFolder || shownFilters.length > 1);
+    ((!openFolder && !compact) || shownFilters.length > 1);
   // Pinned projects and folders head the shelf as their own group when the
   // whole shelf is on screen. Partitioned by the flag, not sliced by count: a
   // project created this session is prepended to the listing ahead of pinned
@@ -3464,7 +3652,17 @@ export function StartScreen({
       } catch {
         /* optional */
       }
-      onCreate(trimmedName, units);
+      if (!compact) onCreate(trimmedName, units);
+      else if (nameSuggested.current && trimmedName && !nameTooLong)
+        onCreate(trimmedName, defaultUnits);
+      else
+        onCreate(
+          generateCutePartName(
+            undefined,
+            projects.map((project) => project.name)
+          ),
+          defaultUnits
+        );
     }
   }
 
@@ -3724,6 +3922,16 @@ export function StartScreen({
         >
           <CompactLibrary
             rootRef={screenRef}
+            onCreate={createPart}
+            canCreate={canCreate}
+            sort={sort}
+            sortable={layoutCounts.all > 1}
+            onSort={setSort}
+            {...(onImportProject && { onImport: onImportProject })}
+            {...(onImportFiles && {
+              onImportFiles: (files: File[]) => onImportFiles(files, units)
+            })}
+            importDisabled={busy}
             shelf={
               shelf === 'active' && activeFilter === 'shared' ? 'shared' : shelf
             }
@@ -3750,7 +3958,10 @@ export function StartScreen({
             onLayout={selectLayout}
             onOpenSettings={onOpenSettings}
             swipeActions={compactSwipeActions}
+            dropShelves={canReorder}
+            dropTarget={reorder.dropTarget?.target}
             onHold={(projectId) => {
+              heldPick.current = projectId;
               selectionAnchor.current = projectId;
               toggleSelected(projectId);
             }}
@@ -3768,135 +3979,142 @@ export function StartScreen({
         </h1>
       </header>
 
-      <section className="start-launch" aria-label="New project">
-        <form
-          className="start-launch-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            createPart();
-          }}
-          onKeyDown={(event) => {
-            // The Enter that commits an IME composition (CJK input) is not
-            // a request to create the project from a half-typed name. Safari
-            // reports that keystroke with isComposing already false.
-            if (event.nativeEvent.isComposing || event.keyCode === 229) {
-              return;
-            }
-            // Enter creates from any field, including the units select.
-            if (
-              event.key === 'Enter' &&
-              !(event.target instanceof HTMLButtonElement)
-            ) {
+      {/* A phone names nothing up front: the head's New project takes the
+          suggested name and the default units, both changed later in the
+          project sheet (the 4 Dec 2026 start page review). */}
+      {!compact && (
+        <section className="start-launch" aria-label="New project">
+          <form
+            className="start-launch-form"
+            onSubmit={(event) => {
               event.preventDefault();
               createPart();
-            }
-          }}
-        >
-          {/* The two ways to start: a new project, or a backup brought in.
+            }}
+            onKeyDown={(event) => {
+              // The Enter that commits an IME composition (CJK input) is not
+              // a request to create the project from a half-typed name. Safari
+              // reports that keystroke with isComposing already false.
+              if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                return;
+              }
+              // Enter creates from any field, including the units select.
+              if (
+                event.key === 'Enter' &&
+                !(event.target instanceof HTMLButtonElement)
+              ) {
+                event.preventDefault();
+                createPart();
+              }
+            }}
+          >
+            {/* The two ways to start: a new project, or a backup brought in.
               New project is the form's one submit, so the card needs no
               separate Create button under its fields. */}
-          <div className="start-launch-head">
-            <button
-              type="submit"
-              // One primary on the page: while the empty shelf offers
-              // "Create a project", that is it, and this steps
-              // down beside it rather than compete.
-              className={`${firstProjectPrompt ? 'secondary' : 'primary'} start-launch-create`}
-              disabled={!canCreate}
-            >
-              <Plus size={14} aria-hidden="true" />
-              New project
-            </button>
-            {onImportProject && (
-              <ProjectImportButton
-                onImport={onImportProject}
-                {...(onImportFiles && {
-                  onImportFiles: (files: File[]) => onImportFiles(files, units)
-                })}
-                disabled={busy}
-                className="start-launch-import"
-                shortLabel="Import"
-                title={
-                  onImportFiles
-                    ? 'Import an .openzcad project backup, or CAD files as a new project'
-                    : 'Import an .openzcad project backup'
-                }
-              />
-            )}
-          </div>
-          {/* No visible Name and Units captions: the fields sit under New
+            <div className="start-launch-head">
+              <button
+                type="submit"
+                // One primary on the page: while the empty shelf offers
+                // "Create a project", that is it, and this steps
+                // down beside it rather than compete.
+                className={`${firstProjectPrompt ? 'secondary' : 'primary'} start-launch-create`}
+                disabled={!canCreate}
+              >
+                <Plus size={14} aria-hidden="true" />
+                New project
+              </button>
+              {onImportProject && (
+                <ProjectImportButton
+                  onImport={onImportProject}
+                  {...(onImportFiles && {
+                    onImportFiles: (files: File[]) =>
+                      onImportFiles(files, units)
+                  })}
+                  disabled={busy}
+                  className="start-launch-import"
+                  shortLabel="Import"
+                  title={
+                    onImportFiles
+                      ? 'Import an .openzcad project backup, or CAD files as a new project'
+                      : 'Import an .openzcad project backup'
+                  }
+                />
+              )}
+            </div>
+            {/* No visible Name and Units captions: the fields sit under New
               project, and "mm" names its own field. The captions read as
               form chrome over a one-click action. Name and units share one
               box, the units as its suffix: two boxes side by side read as
               two separate questions. */}
-          <div className="start-launch-field">
-            <label className="start-field start-field-name">
-              <input
-                ref={nameInputRef}
-                value={name}
-                aria-label="Project name"
-                placeholder="Project name"
-                aria-invalid={nameTooLong || undefined}
-                aria-describedby={
-                  nameTooLong ? 'project-name-error' : undefined
-                }
-                onFocus={(event) => {
-                  if (!nameSuggested.current) return;
-                  event.currentTarget.select();
-                  keepSuggestionSelected.current = true;
-                }}
-                // The click that focused the field would otherwise collapse
-                // the selection to a caret where it landed.
-                onMouseUp={(event) => {
-                  if (keepSuggestionSelected.current) event.preventDefault();
-                  keepSuggestionSelected.current = false;
-                }}
-                onBlur={() => {
-                  keepSuggestionSelected.current = false;
-                }}
-                onChange={(event) => {
-                  nameSuggested.current = false;
-                  keepSuggestionSelected.current = false;
-                  setName(event.target.value);
-                }}
-              />
-            </label>
-            <label className="start-field start-field-units">
-              <select
-                value={units}
-                aria-label="Units"
-                onChange={(event) => {
-                  unitsEdited.current = true;
-                  setUnits(event.target.value as UnitSystem);
-                }}
+            <div className="start-launch-field">
+              <label className="start-field start-field-name">
+                <input
+                  ref={nameInputRef}
+                  value={name}
+                  aria-label="Project name"
+                  placeholder="Project name"
+                  aria-invalid={nameTooLong || undefined}
+                  aria-describedby={
+                    nameTooLong ? 'project-name-error' : undefined
+                  }
+                  onFocus={(event) => {
+                    if (!nameSuggested.current) return;
+                    event.currentTarget.select();
+                    keepSuggestionSelected.current = true;
+                  }}
+                  // The click that focused the field would otherwise collapse
+                  // the selection to a caret where it landed.
+                  onMouseUp={(event) => {
+                    if (keepSuggestionSelected.current) event.preventDefault();
+                    keepSuggestionSelected.current = false;
+                  }}
+                  onBlur={() => {
+                    keepSuggestionSelected.current = false;
+                  }}
+                  onChange={(event) => {
+                    nameSuggested.current = false;
+                    keepSuggestionSelected.current = false;
+                    setName(event.target.value);
+                  }}
+                />
+              </label>
+              <label className="start-field start-field-units">
+                <select
+                  value={units}
+                  aria-label="Units"
+                  onChange={(event) => {
+                    unitsEdited.current = true;
+                    setUnits(event.target.value as UnitSystem);
+                  }}
+                >
+                  <option value="mm">mm</option>
+                  <option value="cm">cm</option>
+                  <option value="m">m</option>
+                  <option value="inch">in</option>
+                </select>
+              </label>
+            </div>
+            {nameTooLong ? (
+              <small
+                id="project-name-error"
+                className="field-error start-launch-error"
+                role="alert"
               >
-                <option value="mm">mm</option>
-                <option value="cm">cm</option>
-                <option value="m">m</option>
-                <option value="inch">in</option>
-              </select>
-            </label>
-          </div>
-          {nameTooLong ? (
-            <small
-              id="project-name-error"
-              className="field-error start-launch-error"
-              role="alert"
-            >
-              Project name must be at most {MAX_PROJECT_NAME_LENGTH} characters.
-            </small>
-          ) : nameTaken ? (
-            <small className="start-launch-hint is-taken" role="status">
-              You already have a project called “{nameTaken}”. The new one is
-              kept separately.
-            </small>
-          ) : (
-            <small className="start-launch-hint">
-              Name and units can be changed later.
-            </small>
-          )}
-        </form>
-      </section>
+                Project name must be at most {MAX_PROJECT_NAME_LENGTH}{' '}
+                characters.
+              </small>
+            ) : nameTaken ? (
+              <small className="start-launch-hint is-taken" role="status">
+                You already have a project called “{nameTaken}”. The new one is
+                kept separately.
+              </small>
+            ) : (
+              <small className="start-launch-hint">
+                Name and units can be changed later.
+              </small>
+            )}
+          </form>
+        </section>
+      )}
 
       <nav className="start-library" aria-label="Library">
         <span className="start-eyebrow">Library</span>
@@ -4122,24 +4340,30 @@ export function StartScreen({
                 {openFolder ? openFolder.name : shelfLabel.label}
               </h2>
               {/* The filters carry the count once they show; the note keeps
-                  the empty, loading and search states. */}
-              {!(showFilters && !search) && (
-                <span className="start-section-note">
-                  {loading
-                    ? 'Loading projects…'
-                    : openFolder && baseProjects.length === 0
-                      ? 'empty'
-                      : shelfProjects.length === 0
-                        ? shelf === 'active' && partsElsewhere
-                          ? 'none on this shelf'
-                          : shelfLabel.empty
-                        : search
-                          ? `${matchingProjects.length} of ${filteredProjects.length} match`
-                          : `${baseProjects.length} ${
-                              baseProjects.length === 1 ? 'project' : 'projects'
-                            }`}
-                </span>
-              )}
+                  the empty, loading and search states. On a phone the
+                  shelf's segment carries the count and the empty shelf says
+                  it is empty, so the note speaks only while loading,
+                  searching or in a folder. */}
+              {!(showFilters && !search) &&
+                (!compact || loading || Boolean(search) || openFolder) && (
+                  <span className="start-section-note">
+                    {loading
+                      ? 'Loading projects…'
+                      : openFolder && baseProjects.length === 0
+                        ? 'empty'
+                        : shelfProjects.length === 0
+                          ? shelf === 'active' && partsElsewhere
+                            ? 'none on this shelf'
+                            : shelfLabel.empty
+                          : search
+                            ? `${matchingProjects.length} of ${filteredProjects.length} match`
+                            : `${baseProjects.length} ${
+                                baseProjects.length === 1
+                                  ? 'project'
+                                  : 'projects'
+                              }`}
+                  </span>
+                )}
             </div>
 
             {showFilters && (
@@ -4189,7 +4413,9 @@ export function StartScreen({
               </div>
             )}
 
-            {(loading || userProjects.length > 0) && (
+            {/* A phone's search, order and layout are the head's and its
+                ⋯ sheet's (CompactLibrary). */}
+            {!compact && (loading || userProjects.length > 0) && (
               <div className="start-toolbar-tools">
                 <div className="start-search">
                   <Search size={13} aria-hidden="true" />
@@ -4477,7 +4703,10 @@ export function StartScreen({
                   // tab is about sharing, whatever else is on the shelves.
                   <>
                     <strong>Nothing shared yet</strong>
-                    <span>Shared projects show up here.</span>
+                    {/* The phone's title says it all (4 Dec 2026 review). */}
+                    {compact ? null : (
+                      <span>Shared projects show up here.</span>
+                    )}
                   </>
                 ) : shelf === 'active' && partsElsewhere ? (
                   <>
@@ -4487,7 +4716,9 @@ export function StartScreen({
                 ) : firstProjectPrompt ? (
                   <>
                     <strong>No projects yet</strong>
-                    <span>Start fresh, or try a demo below.</span>
+                    {compact ? null : (
+                      <span>Start fresh, or try a demo below.</span>
+                    )}
                     <div className="start-empty-actions">
                       <button
                         type="button"
@@ -4503,14 +4734,19 @@ export function StartScreen({
                 ) : shelf === 'archived' ? (
                   <>
                     <strong>Nothing archived.</strong>
-                    <span>Archive projects to keep them out of the grid.</span>
+                    {compact ? null : (
+                      <span>
+                        Archive projects to keep them out of the grid.
+                      </span>
+                    )}
                   </>
                 ) : (
                   <>
                     <strong>Nothing in the trash.</strong>
                     <span>
-                      Deleted projects wait here for {TRASH_RETENTION_DAYS} days
-                      before they are destroyed.
+                      {compact
+                        ? `Deleted projects are kept at least ${TRASH_RETENTION_DAYS} days, then destroyed.`
+                        : `Deleted projects wait here for ${TRASH_RETENTION_DAYS} days before they are destroyed.`}
                     </span>
                   </>
                 )}
@@ -4604,7 +4840,8 @@ export function StartScreen({
               </button>
             </h2>
           )}
-          {showExamples && (
+          {/* A phone's heading says what the rows are on its own. */}
+          {showExamples && !compact && (
             <span className="start-section-note">
               working parts and assemblies to try
             </span>

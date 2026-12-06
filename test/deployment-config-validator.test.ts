@@ -171,135 +171,34 @@ describe('deployment configuration preflight', () => {
   });
 
   describe('Worker Previews', () => {
-    type Previews = {
-      vars: Record<string, unknown>;
-      d1_databases: { binding: string; database_name: string; database_id: string; migrations_dir: string }[];
-      r2_buckets: { binding: string; bucket_name: string }[];
-      services?: { binding: string; service: string }[];
-      ratelimits: { name: string; namespace_id: string }[];
-    };
-    function withPreviews(change: (previews: Previews) => void) {
-      const config = officialConfig() as ReturnType<typeof hostedConfig> & {
-        previews?: Previews;
-      };
-      change(config.previews!);
-      return validateDeploymentConfig(config, officialOptions);
-    }
-
-    it('requires a previews block on the official deployment', () => {
+    it('ships an empty Preview base and no enabled Preview URLs', () => {
       const config = officialConfig() as Record<string, unknown>;
-      delete config.previews;
-      expect(validateDeploymentConfig(config, officialOptions)).toEqual([
-        'previews is required: without it Worker Previews run with no D1, R2 or Durable Object bindings'
-      ]);
+      expect(config.previews).toEqual({});
+      expect(config.preview_urls).toBe(false);
+      expect(validateDeploymentConfig(config, officialOptions)).toEqual([]);
     });
 
-    it('refuses production D1, R2 and rate-limit namespaces', () => {
-      expect(
-        withPreviews((previews) => {
-          previews.d1_databases[0]!.database_id = OFFICIAL.databaseId;
-          previews.r2_buckets[0]!.bucket_name = OFFICIAL.bucketName;
-          previews.ratelimits[0]!.namespace_id = '2026101501';
-        })
-      ).toEqual([
-        'previews D1 binding DB uses the production database',
-        'previews R2 binding ARTIFACTS uses the production bucket',
-        'previews rate limit GLIMPSE_USAGE_LIMITER shares production namespace 2026101501'
-      ]);
-    });
-
-    it('refuses production analytics, invitation links and weakened auth', () => {
-      expect(
-        withPreviews((previews) => {
-          previews.services = [{ binding: 'GLIMPSE', service: 'glimpse' }];
-          previews.vars.GLIMPSE_USAGE_ENABLED = 'true';
-          previews.vars.PUBLIC_APP_ORIGIN = OFFICIAL.publicOrigin;
-          previews.vars.AUTH_MODE = 'development';
-          previews.vars.AUTH_OTP_PEPPER = 'committed';
-        })
-      ).toEqual([
-        'previews service binding GLIMPSE would call a production Worker',
-        'previews.vars.AUTH_MODE must be email-code',
-        'previews.vars.PUBLIC_APP_ORIGIN must not send invitation links to production',
-        'previews.vars.GLIMPSE_USAGE_ENABLED must be off',
-        'previews.vars.AUTH_OTP_PEPPER must not contain a secret; set it with wrangler preview base-config secret put'
-      ]);
-    });
-
-    it('refuses a Durable Object binding to another Worker, production included', () => {
-      expect(
-        withPreviews((previews) => {
-          (
-            previews as unknown as {
-              durable_objects: { bindings: Record<string, string>[] };
-            }
-          ).durable_objects.bindings[0]!.script_name = OFFICIAL.workerName;
-        })
-      ).toEqual([
-        'previews Durable Object binding PROJECT_ROOM must not set script_name'
-      ]);
-    });
-
-    it('refuses production invitation links written another way', () => {
-      for (const origin of ['https://zcad.app/', ' https://ZCAD.app ', 'https://zcad.app:443/invite', 'https://beta.zcad.app/', 'https://stable.zcad.app']) {
-        expect(
-          withPreviews((previews) => {
-            previews.vars.PUBLIC_APP_ORIGIN = origin;
-          })
-        ).toEqual([
-          'previews.vars.PUBLIC_APP_ORIGIN must not send invitation links to production'
-        ]);
-      }
-      expect(
-        withPreviews((previews) => {
-          previews.vars.PUBLIC_APP_ORIGIN = 'https://staging.zcad.app';
-        })
-      ).toEqual([]);
-    });
-
-    it('lets a Preview try a flag production has not turned on', () => {
-      expect(
-        withPreviews((previews) => {
-          previews.vars.E2EE_DEFAULT_ON = 'true';
-        })
-      ).toEqual([]);
-      expect(
-        withPreviews((previews) => {
-          previews.vars.E2EE_MIGRATION_ENABLED = 'false';
-          previews.vars.E2EE_DEFAULT_ON = 'true';
-        })
-      ).toContain(
-        'previews.vars.E2EE_DEFAULT_ON requires previews.vars.E2EE_MIGRATION_ENABLED to be "true"'
+    it.each([
+      undefined,
+      [],
+      { d1_databases: [{ binding: 'DB', database_name: 'shared-staging' }] },
+      { r2_buckets: [{ binding: 'ARTIFACTS', bucket_name: 'shared-staging' }] },
+      { send_email: [{ name: 'EMAIL' }] },
+      { vars: { SAMPLE_PROVIDER_KEY: 'fixture' } }
+    ])('refuses a missing or populated beta Preview base (%j)', (previews) => {
+      const config = { ...officialConfig(), previews };
+      expect(validateDeploymentConfig(config, officialOptions)).toContain(
+        'beta previews must be an empty object so branch builds cannot inherit shared configuration'
       );
     });
 
-    it('migrates the database the Previews bind', () => {
-      const migrations = ts.parseConfigFileTextToJson(
-        'wrangler.preview-migrations.jsonc',
-        readFileSync('wrangler.preview-migrations.jsonc', 'utf8')
-      ).config as { d1_databases: Previews['d1_databases'] };
-      const previews = (officialConfig() as unknown as { previews: Previews })
-        .previews;
-      expect(migrations.d1_databases).toEqual(previews.d1_databases);
-    });
-
-    it('keeps Preview limits aligned except for the beta account-read override', () => {
-      const config = officialConfig() as unknown as {
-        ratelimits: { name: string; simple: unknown }[];
-        previews: { ratelimits: { name: string; simple: unknown }[] };
-      };
-      const shape = (limits: { name: string; simple: unknown }[]) =>
-        limits.map(({ name, simple }) => ({ name, simple }));
-      expect(
-        config.ratelimits.find(({ name }) => name === 'ACCOUNT_READ_LIMITER')
-          ?.simple
-      ).toEqual({ limit: 3000, period: 60 });
-      expect(shape(config.previews.ratelimits)).toEqual(
-        shape(config.ratelimits).map((entry) =>
-          entry.name === 'ACCOUNT_READ_LIMITER'
-            ? { ...entry, simple: { limit: 1200, period: 60 } }
-            : entry
-        )
+    it.each([
+      { preview_urls: true },
+      { routes: [{ pattern: 'preview.example.test', previews_enabled: true }] }
+    ])('refuses a Preview-enabled URL (%j)', (settings) => {
+      const config = { ...officialConfig(), ...settings };
+      expect(validateDeploymentConfig(config, officialOptions)).toContain(
+        'beta preview URLs and preview-enabled routes must be disabled'
       );
     });
   });
@@ -357,6 +256,29 @@ describe('deployment configuration preflight', () => {
         E2EE_DEFAULT_ON: 'false'
       });
       expect(config.vars).not.toHaveProperty('E2EE_REVERSE_ENABLED');
+    });
+
+    // Invocation logs record request URLs and headers, and a native app's
+    // one-use collaboration ticket travels in its socket URL: every
+    // committed config that serves sharing keeps them off.
+    it.each([
+      'wrangler.jsonc',
+      'wrangler.stable.jsonc',
+      'wrangler.selfhost.example.jsonc'
+    ])('%s keeps invocation logs off while sharing is on', (file) => {
+      const config = ts.parseConfigFileTextToJson(
+        file,
+        readFileSync(file, 'utf8')
+      ).config as {
+        vars?: Record<string, string>;
+        observability?: {
+          enabled?: boolean;
+          logs?: { invocation_logs?: boolean };
+        };
+      };
+      expect(config.vars?.PROJECT_SHARING_ENABLED).toBe('true');
+      expect(config.observability?.enabled).toBe(true);
+      expect(config.observability?.logs?.invocation_logs).toBe(false);
     });
 
     it('rejects a flag whose prerequisite is off', () => {
@@ -477,10 +399,15 @@ describe('deployment configuration preflight', () => {
     it('accepts the plaintext freeze only with global keys and default-on prerequisites', () => {
       const official = officialConfig();
       Object.assign(official.vars, {
-        E2EE_KEYS_ENABLED: 'false', E2EE_PROJECTS_ENABLED: 'true', E2EE_MIGRATION_ENABLED: 'true',
-        E2EE_DEFAULT_ON: 'true', E2EE_PLAINTEXT_FROZEN: 'true'
+        E2EE_KEYS_ENABLED: 'false',
+        E2EE_PROJECTS_ENABLED: 'true',
+        E2EE_MIGRATION_ENABLED: 'true',
+        E2EE_DEFAULT_ON: 'true',
+        E2EE_PLAINTEXT_FROZEN: 'true'
       });
-      expect(validateDeploymentConfig(official, officialOptions)).toContain('vars.E2EE_PLAINTEXT_FROZEN requires vars.E2EE_KEYS_ENABLED to be "true"');
+      expect(validateDeploymentConfig(official, officialOptions)).toContain(
+        'vars.E2EE_PLAINTEXT_FROZEN requires vars.E2EE_KEYS_ENABLED to be "true"'
+      );
       expect(
         validateDeploymentConfig(
           withFlags({
@@ -530,6 +457,31 @@ describe('deployment configuration preflight', () => {
       );
     });
 
+    it('keeps post-quantum switch canary accounts out of vars but accepts "*"', () => {
+      for (const value of [
+        'someone@example.test',
+        // A mixed wildcard is refused too: the Worker admits nobody for it.
+        '*, someone@example.test',
+        '*,',
+        true
+      ]) {
+        expect(
+          validateDeploymentConfig(
+            withFlags({ E2EE_PQ_SWITCH_CANARY_EMAILS: value }),
+            { target: 'selfhost' }
+          )
+        ).toContain(
+          'vars.E2EE_PQ_SWITCH_CANARY_EMAILS may only be "*" in the config; set an account list with wrangler secret put'
+        );
+      }
+      expect(
+        validateDeploymentConfig(
+          withFlags({ E2EE_PQ_SWITCH_CANARY_EMAILS: ' * ' }),
+          { target: 'selfhost' }
+        )
+      ).toEqual([]);
+    });
+
     it('lets the official deployment run the canary but keeps the rest of the order', () => {
       const canary = officialConfig();
       Object.assign(canary.vars, {
@@ -545,7 +497,8 @@ describe('deployment configuration preflight', () => {
 
       const migration = officialConfig();
       Object.assign(migration.vars, {
-        E2EE_PROJECTS_ENABLED: 'false', E2EE_MIGRATION_ENABLED: 'true'
+        E2EE_PROJECTS_ENABLED: 'false',
+        E2EE_MIGRATION_ENABLED: 'true'
       });
       expect(validateDeploymentConfig(migration, officialOptions)).toEqual([
         'vars.E2EE_MIGRATION_ENABLED requires vars.E2EE_PROJECTS_ENABLED to be "true"'

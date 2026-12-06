@@ -8,6 +8,17 @@
  * is refused, and the assistant then sends nothing. A server-forged consent
  * therefore never makes this browser send. Loaded on demand (it brings the
  * crypto package), only for an encrypted project.
+ *
+ * The record names no account key. When a rotation replaces the account
+ * key (a device or passkey removal, a recovery-key replacement, the
+ * post-quantum switch) a record that verifies only under a replaced key is
+ * used, and MAC'd again under the current one, only when it is exactly the
+ * record this device last verified (`ConsentPinStore.seen`): a removed
+ * device, or a K₁ recovered from a Seal 1 copy, could MAC any other one, at
+ * any sequence (#2618). Each device carries its own over when it next
+ * unlocks (`resealConsentsAfterRotation`, `accountRecordRotation.ts`); a
+ * consent no device vouches for reads as unverified, and choosing again
+ * writes a fresh one.
  */
 import {
   encodeAssistantConsent,
@@ -16,6 +27,7 @@ import {
   openAssistantConsent,
   toBase64Url
 } from '@openzcad/crypto';
+import { attachSendCheck } from '../sendChecks';
 import {
   ASSISTANT_CONSENT_COPY_VERSION,
   type E2eeAssistantConsentListResponse,
@@ -56,12 +68,14 @@ async function call<T>(
   method = 'GET',
   body?: unknown
 ): Promise<T> {
-  const response = await fetcher(path, {
+  // Built before the first await: a send check in effect goes with it.
+  const init = attachSendCheck<RequestInit>({
     method,
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
+  const response = await fetcher(path, init);
   const text = await response.text();
   let payload: unknown = null;
   try {
@@ -102,10 +116,45 @@ export function createAssistantConsentApi(
 export interface ConsentPinStore {
   read(userId: string, projectId: string): Promise<number | null>;
   write(userId: string, projectId: string, sequence: number): Promise<void>;
+  /**
+   * The record (base64url) this device last verified, with its sequence:
+   * the one record a replaced account key may still vouch for. Optional:
+   * without it no record under a replaced key is used.
+   */
+  seen?(
+    userId: string,
+    projectId: string
+  ): Promise<{ readonly sequence: number; readonly record: string } | null>;
+  remember?(
+    userId: string,
+    projectId: string,
+    sequence: number,
+    record: string
+  ): Promise<void>;
 }
 
 const PIN_KEY = (userId: string, projectId: string) =>
   `openzcad:e2ee-assistant-consent-pin:v1:${userId}:${projectId}`;
+const SEEN_KEY = (userId: string, projectId: string) =>
+  `openzcad:e2ee-assistant-consent-seen:v1:${userId}:${projectId}`;
+
+function parseSeen(
+  raw: string | null | undefined
+): { sequence: number; record: string } | null {
+  try {
+    const value = raw ? (JSON.parse(raw) as unknown) : null;
+    if (!value || typeof value !== 'object') return null;
+    const { sequence, record } = value as Record<string, unknown>;
+    return typeof sequence === 'number' &&
+      Number.isSafeInteger(sequence) &&
+      sequence >= 1 &&
+      typeof record === 'string'
+      ? { sequence, record }
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Pins in localStorage. Storage that is blocked or cleared loses the pin,
@@ -142,18 +191,48 @@ export function localStorageConsentPins(
       } catch {
         /* Best effort: see above. */
       }
+    },
+    async seen(userId, projectId) {
+      try {
+        return parseSeen(storage?.getItem(SEEN_KEY(userId, projectId)));
+      } catch {
+        return null;
+      }
+    },
+    async remember(userId, projectId, sequence, record) {
+      try {
+        const current = parseSeen(
+          storage?.getItem(SEEN_KEY(userId, projectId))
+        );
+        if (current === null || sequence >= current.sequence) {
+          storage?.setItem(
+            SEEN_KEY(userId, projectId),
+            JSON.stringify({ sequence, record })
+          );
+        }
+      } catch {
+        /* Best effort: without it a replaced key vouches for nothing. */
+      }
     }
   };
 }
 
 export function memoryConsentPins(): ConsentPinStore {
   const pins = new Map<string, number>();
+  const seen = new Map<string, { sequence: number; record: string }>();
   return {
     read: async (userId, projectId) =>
       pins.get(PIN_KEY(userId, projectId)) ?? null,
     write: async (userId, projectId, sequence) => {
       const key = PIN_KEY(userId, projectId);
       if (sequence > (pins.get(key) ?? 0)) pins.set(key, sequence);
+    },
+    seen: async (userId, projectId) =>
+      seen.get(SEEN_KEY(userId, projectId)) ?? null,
+    remember: async (userId, projectId, sequence, record) => {
+      const key = SEEN_KEY(userId, projectId);
+      if (sequence >= (seen.get(key)?.sequence ?? 0))
+        seen.set(key, { sequence, record });
     }
   };
 }
@@ -164,7 +243,31 @@ export interface AssistantConsentContext {
   readonly accountKey: Uint8Array;
   readonly api: AssistantConsentApi;
   readonly pins: ConsentPinStore;
+  /**
+   * The account key as this page holds it now, as a copy the caller owns,
+   * or null once it no longer holds the key `accountKey` was (a lock, a
+   * rotation, a sign-out). Each operation takes its key from it when it
+   * starts: the cached buffer `accountKey` names is zeroed in place, and a
+   * context kept across an await (a load, then a save) would otherwise MAC
+   * under zeros (#2618). Without it, a copy of `accountKey`.
+   */
+  readonly currentKey?: () => Uint8Array | null;
+  /**
+   * This account's replaced keys, newest first (`olderAccountKeys`); the
+   * caller zeroes each. Tried only for the record this device last
+   * verified, which is then MAC'd again under `accountKey`.
+   */
+  readonly olderAccountKeys?: () => AsyncIterable<Uint8Array>;
+  /**
+   * The key this page held until a rotation, tried before the history for
+   * the record this device last verified. A key source only: it vouches
+   * for no other record.
+   */
+  readonly previousKey?: Uint8Array;
 }
+
+/** The context's key changed since it was made: choose again. */
+export const ASSISTANT_CONSENT_KEY_CHANGED_CODE = 'E2EE_ACCOUNT_KEY_CHANGED';
 
 export type AssistantConsentState =
   /** Never answered (and this device saw no answer either). */
@@ -191,23 +294,77 @@ const UNVERIFIED_MESSAGE =
 const ROLLBACK_MESSAGE =
   'The account returned an older assistant choice for this project than this device has seen, so it is not trusted and nothing is sent.';
 
+type OpenedConsent = Awaited<ReturnType<typeof openAssistantConsent>>;
+
+/**
+ * The record opened under the current key, or, when it is exactly the record
+ * this device last verified, under the replaced key that MAC'd it (the
+ * page's key until a rotation, else one from the history). A replaced key
+ * vouches for nothing else, whatever its sequence. Throws when no key may
+ * open it.
+ */
+async function openUnderAllowedKey(
+  ctx: AssistantConsentContext,
+  projectId: string,
+  stored: E2eeAssistantConsentRecord
+): Promise<{ opened: OpenedConsent; underOlderKey: boolean }> {
+  const record = fromBase64Url(stored.record);
+  const mac = fromBase64Url(stored.recordMac);
+  try {
+    return {
+      opened: await openAssistantConsent(ctx.accountKey, record, mac),
+      underOlderKey: false
+    };
+  } catch (error) {
+    const seen = await ctx.pins.seen?.(ctx.userId, projectId);
+    if (!seen || seen.record !== stored.record) throw error;
+    if (ctx.previousKey) {
+      try {
+        return {
+          opened: await openAssistantConsent(ctx.previousKey, record, mac),
+          underOlderKey: true
+        };
+      } catch {
+        // MAC'd under an earlier key still: the history below.
+      }
+    }
+    if (!ctx.olderAccountKeys) throw error;
+    for await (const key of ctx.olderAccountKeys()) {
+      try {
+        return {
+          opened: await openAssistantConsent(key, record, mac),
+          underOlderKey: true
+        };
+      } catch {
+        // The next older key may have MAC'd it.
+      } finally {
+        key.fill(0);
+      }
+    }
+    throw error;
+  }
+}
+
 async function verify(
   ctx: AssistantConsentContext,
   projectId: string,
   stored: E2eeAssistantConsentRecord,
-  pinned: number | null
+  pinned: number | null,
+  /** Throw when a record under a replaced key could not be MAC'd again. */
+  requireCurrentKey = false
 ): Promise<AssistantConsentState> {
   const floor = Math.max(
     pinned ?? 0,
     Number.isSafeInteger(stored.sequence) ? stored.sequence : 0
   );
-  let opened;
+  let opened: OpenedConsent;
+  let underOlderKey: boolean;
   try {
-    opened = await openAssistantConsent(
-      ctx.accountKey,
-      fromBase64Url(stored.record),
-      fromBase64Url(stored.recordMac)
-    );
+    ({ opened, underOlderKey } = await openUnderAllowedKey(
+      ctx,
+      projectId,
+      stored
+    ));
   } catch {
     return {
       kind: 'refused',
@@ -239,7 +396,7 @@ async function verify(
     };
   }
   await ctx.pins.write(ctx.userId, projectId, opened.sequence);
-  return {
+  const verified: AssistantConsentState = {
     kind: 'verified',
     allowed: opened.allowed,
     copyVersion: opened.copyVersion,
@@ -247,6 +404,69 @@ async function verify(
     sequence: opened.sequence,
     updatedAt: stored.updatedAt
   };
+  if (!underOlderKey) {
+    await ctx.pins.remember?.(
+      ctx.userId,
+      projectId,
+      opened.sequence,
+      stored.record
+    );
+    return verified;
+  }
+  // Verified under a replaced key: MAC the same choice under the current
+  // one now. A write that fails (offline, the project gone) keeps the
+  // verified answer, and the next load tries again.
+  try {
+    const remaced = await writeConsent(ctx, projectId, {
+      allowed: opened.allowed,
+      copyVersion: opened.copyVersion,
+      route: opened.route,
+      sequence: Math.max(opened.sequence, pinned ?? 0) + 1
+    });
+    if (remaced.kind === 'verified') return remaced;
+    if (requireCurrentKey) throw new Error('The consent was not MAC’d again.');
+    return verified;
+  } catch (error) {
+    if (requireCurrentKey) throw error;
+    return verified;
+  }
+}
+
+function keyChanged(): E2eeApiError {
+  return new E2eeApiError(
+    409,
+    'Your encryption keys changed while this was open. Try again.',
+    ASSISTANT_CONSENT_KEY_CHANGED_CODE
+  );
+}
+
+/**
+ * Runs `work` with a copy of the context's account key that it owns: the
+ * page's cached buffer is zeroed in place by a lock or a key rotation, and
+ * a MAC computed from it after an await would be one under zeros (#2618).
+ */
+async function withOwnedKey<T>(
+  ctx: AssistantConsentContext,
+  work: (ctx: AssistantConsentContext) => Promise<T>
+): Promise<T> {
+  // Taken now, from the key the page holds now: a context made before a
+  // rotation (a load, then a save) names a buffer the rotation zeroed.
+  const accountKey = ctx.currentKey ? ctx.currentKey() : ctx.accountKey.slice();
+  if (!accountKey || accountKey.every((byte) => byte === 0)) {
+    accountKey?.fill(0);
+    throw keyChanged();
+  }
+  const previousKey = ctx.previousKey?.slice();
+  try {
+    return await work({
+      ...ctx,
+      accountKey,
+      ...(previousKey ? { previousKey } : {})
+    });
+  } finally {
+    accountKey.fill(0);
+    previousKey?.fill(0);
+  }
 }
 
 /** Reads, verifies and pins this account's consent for one project. */
@@ -254,23 +474,25 @@ export async function loadAssistantConsent(
   ctx: AssistantConsentContext,
   projectId: string
 ): Promise<AssistantConsentState> {
-  const [{ consent }, pinned] = await Promise.all([
-    ctx.api.load(projectId),
-    ctx.pins.read(ctx.userId, projectId)
-  ]);
-  if (!consent) {
-    // A record this device saw that the account no longer has is a
-    // rollback; refusing it costs nothing, since refusing sends nothing.
-    return pinned === null
-      ? { kind: 'none', floor: 0 }
-      : {
-          kind: 'refused',
-          reason: 'rollback',
-          message: ROLLBACK_MESSAGE,
-          floor: pinned
-        };
-  }
-  return verify(ctx, projectId, consent, pinned);
+  return withOwnedKey(ctx, async (ctx) => {
+    const [{ consent }, pinned] = await Promise.all([
+      ctx.api.load(projectId),
+      ctx.pins.read(ctx.userId, projectId)
+    ]);
+    if (!consent) {
+      // A record this device saw that the account no longer has is a
+      // rollback; refusing it costs nothing, since refusing sends nothing.
+      return pinned === null
+        ? { kind: 'none', floor: 0 }
+        : {
+            kind: 'refused',
+            reason: 'rollback',
+            message: ROLLBACK_MESSAGE,
+            floor: pinned
+          };
+    }
+    return verify(ctx, projectId, consent, pinned);
+  });
 }
 
 /**
@@ -281,11 +503,13 @@ export async function verifyListedConsent(
   ctx: AssistantConsentContext,
   stored: E2eeAssistantConsentRecord
 ): Promise<AssistantConsentState> {
-  return verify(
-    ctx,
-    stored.projectId,
-    stored,
-    await ctx.pins.read(ctx.userId, stored.projectId)
+  return withOwnedKey(ctx, async (ctx) =>
+    verify(
+      ctx,
+      stored.projectId,
+      stored,
+      await ctx.pins.read(ctx.userId, stored.projectId)
+    )
   );
 }
 
@@ -300,15 +524,35 @@ export async function saveAssistantConsent(
   choice: { allowed: boolean; route: string },
   floor: number
 ): Promise<AssistantConsentState> {
-  const pinned = await ctx.pins.read(ctx.userId, projectId);
-  const sequence = Math.max(pinned ?? 0, floor) + 1;
+  return withOwnedKey(ctx, async (ctx) => {
+    const pinned = await ctx.pins.read(ctx.userId, projectId);
+    return writeConsent(ctx, projectId, {
+      allowed: choice.allowed,
+      copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
+      route: choice.allowed ? choice.route : '',
+      sequence: Math.max(pinned ?? 0, floor) + 1
+    });
+  });
+}
+
+/** MACs and stores one record under `ctx.accountKey`, which the caller owns. */
+async function writeConsent(
+  ctx: AssistantConsentContext,
+  projectId: string,
+  choice: {
+    allowed: boolean;
+    copyVersion: number;
+    route: string;
+    sequence: number;
+  }
+): Promise<AssistantConsentState> {
   const record = encodeAssistantConsent({
     userId: ctx.userId,
     projectId,
     allowed: choice.allowed,
-    copyVersion: ASSISTANT_CONSENT_COPY_VERSION,
-    route: choice.allowed ? choice.route : '',
-    sequence
+    copyVersion: choice.copyVersion,
+    route: choice.route,
+    sequence: choice.sequence
   });
   const mac = await macAssistantConsent(ctx.accountKey, record);
   const { consent } = await ctx.api.save(projectId, {
@@ -321,12 +565,60 @@ export async function saveAssistantConsent(
       'The account did not store this choice as sent. Try again.'
     );
   }
+  // The record just written is under the current key: no replaced key and
+  // no second re-MAC on its way back.
+  const current: AssistantConsentContext = {
+    userId: ctx.userId,
+    accountKey: ctx.accountKey,
+    api: ctx.api,
+    pins: ctx.pins
+  };
   return verify(
-    ctx,
+    current,
     projectId,
     consent,
     await ctx.pins.read(ctx.userId, projectId)
   );
+}
+
+/**
+ * MACs this account's consents again under the current key after a
+ * rotation (`accountRecordRotation.ts`): each one that is exactly the record
+ * this device last verified, opened under `previousKey` (the key the page
+ * held until then, when it saw the rotation) or the history. Any other
+ * record under a replaced key is left alone: this device cannot vouch for
+ * it. Resolves true once every consent was handled, false when one should
+ * be tried again (offline, a refused write).
+ */
+export async function resealConsentsAfterRotation(
+  ctx: AssistantConsentContext,
+  previousKey?: Uint8Array | null
+): Promise<boolean> {
+  let consents: readonly E2eeAssistantConsentRecord[];
+  try {
+    ({ consents } = await ctx.api.list());
+  } catch {
+    return false;
+  }
+  let complete = true;
+  for (const stored of consents) {
+    try {
+      await withOwnedKey(
+        previousKey ? { ...ctx, previousKey } : ctx,
+        async (owned) =>
+          verify(
+            owned,
+            stored.projectId,
+            stored,
+            await owned.pins.read(owned.userId, stored.projectId),
+            true
+          )
+      );
+    } catch {
+      complete = false;
+    }
+  }
+  return complete;
 }
 
 /** What a write must exceed, from any state. */
@@ -373,5 +665,26 @@ export function assistantConsentContext(
   pins: ConsentPinStore = localStorageConsentPins()
 ): AssistantConsentContext | null {
   const account = unlockedAccount(userId);
-  return account ? { userId, accountKey: account.accountKey, api, pins } : null;
+  return account
+    ? {
+        userId,
+        accountKey: account.accountKey,
+        // The same unlock only: after a rotation the next action makes a
+        // new context, rather than MAC under a key it did not read with.
+        currentKey: () => {
+          const now = unlockedAccount(userId);
+          return now &&
+            now.commitment === account.commitment &&
+            now.generation === account.generation
+            ? now.accountKey.slice()
+            : null;
+        },
+        api,
+        pins,
+        olderAccountKeys: async function* () {
+          const { olderAccountKeys } = await import('./projectPreferences');
+          for await (const { key } of olderAccountKeys(userId)) yield key;
+        }
+      }
+    : null;
 }

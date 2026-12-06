@@ -6,12 +6,9 @@
  * identity transition, device approval grant and revocation cutoffs),
  * hybrid contacts lists under an account's PQ floor, the
  * `unlock-target-key` version 2 wrap and the historical account-key check.
- * A separate entry,
- * not the package index, because no application code writes Seal 2 or a
- * hybrid signature yet and the web app imports the index as a whole
- * namespace in places, which would bundle the ML-KEM and ML-DSA
- * implementations into every crypto chunk. Move these exports into the
- * index when the application adopts them.
+ * The web client's switch, post-floor and hybrid approval modules use
+ * this entry. Keeping it separate from the package index keeps ML-KEM
+ * and ML-DSA out of chunks that only need the classical formats.
  */
 export {
   ML_KEM_768_CIPHERTEXT_BYTES,
@@ -43,6 +40,8 @@ export {
   SEAL_VERSION_2,
   openSealedKeyV2,
   sealKeyV2,
+  type OpenSealV2Options,
+  type SealV2Options,
   type SealV2PublicKeys,
   type SealV2Recipient
 } from './seal-v2';
@@ -103,6 +102,14 @@ export {
   type VerifiedPqDeviceList,
   type VerifyPqDeviceListOptions
 } from './devices-pq';
+export {
+  signHybridAccountRecordWrite,
+  verifyHybridAccountRecordWrite
+} from './account-record-writes-hybrid';
+export {
+  identityFingerprintV2,
+  identityFingerprintV2FromHashes
+} from './fingerprint-v2';
 export type { SealV2Context } from './wrap';
 export {
   checkHistoricalAccountKey,
@@ -124,3 +131,27 @@ export {
   type VerifyContactsListHybridOptions,
   type VerifySealedContactsListHybridOptions
 } from './contacts-hybrid';
+export {
+  AGENT_CHANNEL_MAX_FRAME_BYTES,
+  AGENT_CHANNEL_MAX_PAYLOAD_BYTES,
+  AGENT_CHANNEL_SECRET_BYTES,
+  AGENT_CHANNEL_SLOT_ID_BYTES,
+  AGENT_CHANNEL_VERSION,
+  AgentChannelError,
+  acceptAgentChannelTab,
+  deriveAgentChannelFallbackPairing,
+  formatAgentChannelFragment,
+  generateAgentChannelPairing,
+  isAgentChannelError,
+  parseAgentChannelFragment,
+  startAgentChannelShim,
+  type AgentChannelMessage,
+  type AgentChannelPairing,
+  type AgentChannelRefusal,
+  type AgentChannelRole,
+  type AgentChannelSession,
+  type AgentChannelShimHandshake,
+  type AgentChannelShimStart,
+  type AgentChannelTabAccept,
+  type AgentChannelTabHandshake
+} from './agent-channel';

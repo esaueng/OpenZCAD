@@ -657,6 +657,77 @@ describe('codes people compare', () => {
   });
 });
 
+describe('approving a device by a precomputed pk_new', () => {
+  it('binds a 32-byte keys hash as the commitment, scan and code input', async () => {
+    const signing = await exportPublicKey(
+      (await generateSigningKeyPair(false)).publicKey
+    );
+    const unlock = await exportPublicKey(
+      (await generateEncryptionKeyPair(false)).publicKey
+    );
+    const approverPublicKey = await exportPublicKey(
+      (await generateSigningKeyPair()).publicKey
+    );
+    const keysHash = new Uint8Array(32).fill(7);
+    const other = new Uint8Array(32).fill(8);
+    expect(await verifyScannedDeviceKey({ keysHash }, keysHash)).toBe(true);
+    expect(await verifyScannedDeviceKey({ keysHash: other }, keysHash)).toBe(
+      false
+    );
+    const { nonce, commitment } = await commitDeviceApproval({ keysHash });
+    expect(
+      await verifyDeviceApprovalCommitment({ keysHash }, nonce, commitment)
+    ).toBe(true);
+    expect(
+      await verifyDeviceApprovalCommitment(
+        { keysHash: other },
+        nonce,
+        commitment
+      )
+    ).toBe(false);
+    // The classical key array is a different binding.
+    expect(
+      await verifyDeviceApprovalCommitment([signing, unlock], nonce, commitment)
+    ).toBe(false);
+    const approverNonce = createApprovalNonce();
+    const code = await deviceApprovalCode({
+      newDevicePublicKey: { keysHash },
+      approverPublicKey,
+      newDeviceNonce: nonce,
+      approverNonce
+    });
+    expect(code).toMatch(/^\d{3} \d{3}$/);
+    expect(
+      await deviceApprovalCode({
+        newDevicePublicKey: { keysHash: other },
+        approverPublicKey,
+        newDeviceNonce: nonce,
+        approverNonce
+      })
+    ).not.toBe(code);
+    // The hash is copied before the first await.
+    const mutable = new Uint8Array(32).fill(7);
+    const pending = commitDeviceApproval({ keysHash: mutable });
+    mutable.fill(9);
+    const pinned = await pending;
+    expect(
+      await verifyDeviceApprovalCommitment(
+        { keysHash },
+        pinned.nonce,
+        pinned.commitment
+      )
+    ).toBe(true);
+    await rejectsWith(
+      commitDeviceApproval({ keysHash: new Uint8Array(31) }),
+      'invalid-argument'
+    );
+    await rejectsWith(
+      commitDeviceApproval({ keysHash: 'x' as unknown as Uint8Array }),
+      'invalid-argument'
+    );
+  });
+});
+
 describe('approving a device with two keys', () => {
   it('binds the signing and unlock keys together', async () => {
     const signing = await exportPublicKey(

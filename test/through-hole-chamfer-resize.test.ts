@@ -122,7 +122,7 @@ describe('through-hole resizing extends its existing chamfer angle', () => {
   it.each(
     (['native', 'STEP'] as const).flatMap((source) =>
       ([1, 2] as const).flatMap((mouths) =>
-        [6, 7, 7.8, 8.2, 10.4].map(
+        [6, 7, 7.8, 8, 8.2, 10.4].map(
           (diameter) => [source, mouths, diameter] as const
         )
       )
@@ -192,27 +192,6 @@ describe('through-hole resizing extends its existing chamfer angle', () => {
           4
         );
         expect(kernel.serializeSolids(Uint32Array.of(shrunk))).toEqual(source);
-      } finally {
-        kernel.free();
-      }
-    }
-  );
-
-  it.each([1, 2] as const)(
-    'refuses exact outer-rim coincidence on %i mouth(s) without changing the source',
-    (mouths) => {
-      const kernel = new RemusKernel();
-      try {
-        const shrunk = resize(kernel, chamferedPlate(kernel, mouths), 4.6);
-        const before = kernel.serializeSolids(Uint32Array.of(shrunk));
-        // The pin refuses the zero-height cone at exact coincidence. Keep
-        // that explicit refusal rather than accepting the old short pocket
-        // or nudging the requested diameter/tolerance to make a cut pass.
-        expect(() => resize(kernel, shrunk, 8)).toThrow(
-          /Through-hole diameter 8 does not fit this body: .*could not be cut exactly/
-        );
-        expect(kernel.serializeSolids(Uint32Array.of(shrunk))).toEqual(before);
-        expect(kernel.validateSolid(shrunk)).toBe(0);
       } finally {
         kernel.free();
       }

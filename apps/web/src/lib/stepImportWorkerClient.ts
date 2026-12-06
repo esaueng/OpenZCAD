@@ -11,6 +11,7 @@ export interface StepInspection {
   solidIndices: number[];
   structure?: StepStructure;
   structureRefusal?: string;
+  flatProductNames?: (string | null)[];
 }
 
 /**
@@ -134,6 +135,9 @@ export function inspectStepInWorker(
               ...(result.structure ? { structure: result.structure } : {}),
               ...(result.structureRefusal !== undefined
                 ? { structureRefusal: result.structureRefusal }
+                : {}),
+              ...(result.flatProductNames
+                ? { flatProductNames: result.flatProductNames }
                 : {})
             });
           else

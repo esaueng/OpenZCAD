@@ -5,7 +5,7 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId } from '@openzcad/shared';
+import { requireExactBody, toUserId } from '@openzcad/shared';
 import { buildDemoDocument, DEMO_DEFINITIONS } from '../apps/web/src/lib/demos';
 
 describe('modeling operation exact preflight', () => {
@@ -60,7 +60,7 @@ describe('modeling operation exact preflight', () => {
       8 * (3 * 60 * 0.5) -
       4 * (1 - Math.PI / 4) * 2.5 ** 2 * 6;
     expect(closedForm).toBeCloseTo(63327.809724509614, 9);
-    expect(Math.abs(sourceBody.volume - closedForm) / closedForm).toBeLessThan(
+    expect(Math.abs(requireExactBody(sourceBody).volume - closedForm) / closedForm).toBeLessThan(
       1e-5
     );
 
@@ -85,8 +85,8 @@ describe('modeling operation exact preflight', () => {
     expect(mirrored).toBeDefined();
     // The preflight's own gate is |dv| <= max(tol^3, |v| * 1e-9); assert two
     // orders tighter than that so a regression cannot hide inside it.
-    expect(Math.abs(mirrored!.volume - sourceBody.volume)).toBeLessThan(
-      sourceBody.volume * 1e-11
+    expect(Math.abs(mirrored!.volume - requireExactBody(sourceBody).volume)).toBeLessThan(
+      requireExactBody(sourceBody).volume * 1e-11
     );
     expect(Math.abs(mirrored!.volume - closedForm) / closedForm).toBeLessThan(
       1e-5

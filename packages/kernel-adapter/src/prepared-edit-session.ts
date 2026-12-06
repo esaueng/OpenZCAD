@@ -237,6 +237,10 @@ export class PreparedEditSession {
       ) ||
       !sameMap(result.datumCsys ?? new Map(), before.datumCsys ?? new Map()) ||
       !sameMap(
+        result.datumFaceOutward ?? new Map(),
+        before.datumFaceOutward ?? new Map()
+      ) ||
+      !sameMap(
         result.sketchProjections ?? new Map(),
         before.sketchProjections ?? new Map()
       ) ||

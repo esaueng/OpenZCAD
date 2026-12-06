@@ -1,5 +1,13 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen
+} from '@testing-library/react';
+import { useState, type ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import type { SectionViewSettings } from '@openzcad/viewport';
 import {
   SECTION_COMPUTING_LABEL_DELAY_MS,
   SectionToolbox,
@@ -62,6 +70,22 @@ describe('the section slider steps on round values', () => {
     fireEvent.keyDown(slider, { key: 'End' });
     expect(onOffset).toHaveBeenLastCalledWith(20);
   });
+
+  it('keeps a pointer drag going through an unrelated key release', () => {
+    // Releasing Shift with the slider focused committed the cut mid-drag,
+    // ending the drag's hold on the settle passes while the pointer was down.
+    const { onCommit } = setup();
+    const slider = screen.getByRole('slider');
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: '5' } });
+    fireEvent.keyUp(slider, { key: 'Shift' });
+    expect(onCommit).not.toHaveBeenCalled();
+    fireEvent.pointerUp(slider);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(5);
+    // A key that is not the slider's commits nothing on its own either.
+    fireEvent.keyUp(slider, { key: 'Shift' });
+    expect(onCommit).toHaveBeenCalledOnce();
+  });
 });
 
 describe('compact section controls', () => {
@@ -78,11 +102,33 @@ describe('compact section controls', () => {
       const slider = screen.getByRole('slider');
       // Off the 0.2 mm grid a 30 mm model steps on: placed on it (I54).
       fireEvent.change(slider, { target: { value: '3.125' } });
-      fireEvent[release](slider);
+      // A key's release commits only for the slider's own keys.
+      fireEvent[release](slider, release === 'keyUp' ? { key: 'End' } : {});
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith(3.2);
       fireEvent.blur(slider);
       expect(onCommit).toHaveBeenCalledExactlyOnceWith(3.2);
     }
   );
+
+  it('moves the cut at most once a frame while the thumb follows every move', async () => {
+    // Every pointer move re-cut every body on screen; on a large model the
+    // cut fell seconds behind the thumb.
+    const { onOffset, onCommit } = setup();
+    const slider = screen.getByRole('slider');
+    for (const value of ['3', '3.4', '5.2', '7.6'])
+      fireEvent.change(slider, { target: { value } });
+    expect(slider).toHaveValue('7.6');
+    expect(onOffset).not.toHaveBeenCalled();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(onOffset).toHaveBeenCalledExactlyOnceWith(7.6);
+    fireEvent.change(slider, { target: { value: '9' } });
+    fireEvent.pointerUp(slider);
+    expect(onOffset).toHaveBeenLastCalledWith(9);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(9);
+    // Nothing is left queued to land after the commit.
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(onOffset).toHaveBeenCalledTimes(2);
+  });
 
   it('commits on blur only if the changed slider has not been released', () => {
     const { onCommit } = setup();
@@ -303,6 +349,91 @@ describe('inline in the compact sheet (U12 slice 7)', () => {
   });
 });
 
+describe('placement beside the rail', () => {
+  it('places itself again from the layout it has when only its content resizes', async () => {
+    const observers: { callback: ResizeObserverCallback }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(readonly callback: ResizeObserverCallback) {
+          observers.push(this);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    const { container, unmount } = render(
+      <div className="viewer-area">
+        <SectionToolbox
+          section={{ plane: 'XZ', offset: 5 }}
+          range={{ min: 0, max: 10 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={vi.fn()}
+          onCommit={vi.fn()}
+          onExport={vi.fn()}
+        />
+      </div>
+    );
+    const stage = container.querySelector<HTMLElement>('.viewer-area')!;
+    const panel = container.querySelector<HTMLElement>('.rail-section-panel')!;
+    // Layout puts the controls at (500, 600), height `natural`; the painted
+    // box moves with their own translate, as a browser's does.
+    let natural = 200;
+    const shift = () =>
+      (panel.style.translate || '0px 0px')
+        .split(' ')
+        .map((part) => Number.parseFloat(part));
+    panel.getBoundingClientRect = () => {
+      const [x = 0, y = 0] = shift();
+      return new DOMRect(500 + x, 600 + y, 300, natural);
+    };
+    const resize = (target: Element) =>
+      act(() =>
+        observers[0]!.callback(
+          [{ target } as ResizeObserverEntry],
+          observers[0] as unknown as ResizeObserver
+        )
+      );
+    try {
+      // Mounted before the box was stubbed: place again against it.
+      resize(stage);
+      await act(() => new Promise((done) => requestAnimationFrame(done)));
+      const bottom = window.innerHeight;
+      // Clear of the footer: the bottom edge 48 px above the window's.
+      expect(shift()).toEqual([0, bottom - 48 - 200 - 600]);
+      const probes = vi.spyOn(stage, 'appendChild');
+      const writes: MutationRecord[] = [];
+      const watch = new MutationObserver((records) => writes.push(...records));
+      watch.observe(panel, { attributes: true, attributeFilter: ['style'] });
+      // A note under the slider comes and goes mid-drag: the controls'
+      // own size changes, nothing they are placed against does. No probe
+      // in the stage, and no style written back and forth to measure.
+      resize(panel);
+      await Promise.resolve();
+      expect(probes).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+      expect(shift()).toEqual([0, bottom - 48 - 200 - 600]);
+      natural = 260;
+      resize(panel);
+      await Promise.resolve();
+      expect(probes).not.toHaveBeenCalled();
+      expect(writes).toHaveLength(1);
+      expect(shift()).toEqual([0, bottom - 48 - 260 - 600]);
+      // The stage itself moving reads its clearance again.
+      resize(stage);
+      expect(probes).toHaveBeenCalled();
+      watch.disconnect();
+    } finally {
+      unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('the state label during a quick exact section', () => {
   function toolbox(outline: SectionOutlineState) {
     return (
@@ -363,5 +494,484 @@ describe('the state label during a quick exact section', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reads "Checking…" over a drawn cut whose curves are not checked yet, never "Exact"', () => {
+    vi.useFakeTimers();
+    try {
+      const cut = (boundary: 'exact' | 'approximate' | 'checking') =>
+        ({
+          kind: 'exact',
+          regions: [],
+          area: 12,
+          boundary,
+          missed: 0,
+          unsectioned: 0
+        }) as SectionOutlineState;
+      const label = () =>
+        document.querySelector('.rail-section-state-kind')?.textContent;
+      // The previous cut was exact; the new one is drawn and still checking.
+      const view = render(toolbox(cut('exact')));
+      expect(label()).toBe('Exact');
+      view.rerender(toolbox({ kind: 'computing' }));
+      view.rerender(toolbox(cut('checking')));
+      // At once, not after the computing delay: "Exact" here would be the
+      // old cut's verdict over the new one.
+      expect(label()).toBe('Checking…');
+      act(() => {
+        vi.advanceTimersByTime(SECTION_COMPUTING_LABEL_DELAY_MS * 2);
+      });
+      expect(label()).toBe('Checking…');
+      view.rerender(toolbox(cut('exact')));
+      expect(label()).toBe('Exact');
+      view.rerender(toolbox(cut('checking')));
+      view.rerender(toolbox(cut('approximate')));
+      expect(label()).toBe('Approximate');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('a cut on a picked face', () => {
+  const onFace: SectionViewSettings = {
+    plane: 'XY',
+    source: {
+      kind: 'reference',
+      ref: {
+        type: 'frame',
+        frame: {
+          origin: { x: 10, y: 10, z: 10 },
+          xAxis: { x: 1, y: 0, z: 0 },
+          yAxis: { x: 0, y: 1, z: 0 },
+          zAxis: { x: 0, y: 0, z: 1 }
+        }
+      },
+      label: 'Face 12 · Body 1'
+    },
+    basis: { origin: [10, 10, 10], normal: [0, 0, 1] },
+    offset: -0.05
+  };
+
+  function panel(
+    section: SectionViewSettings,
+    extra: Partial<ComponentProps<typeof SectionToolbox>> = {}
+  ) {
+    const onPlane = vi.fn();
+    const onPick = vi.fn();
+    const onSwitch = vi.fn();
+    const view = render(
+      <SectionToolbox
+        section={section}
+        range={{ min: -10, max: 0 }}
+        outline={{ kind: 'clipping' }}
+        units="mm"
+        onSwitch={onSwitch}
+        onPlane={onPlane}
+        onOffset={vi.fn()}
+        onCommit={vi.fn()}
+        onExport={vi.fn()}
+        onPick={onPick}
+        {...extra}
+      />
+    );
+    return { onPlane, onPick, onSwitch, ...view };
+  }
+
+  it('offers Pick after the planes, pressed while armed', () => {
+    const { onPick, rerender } = panel({ plane: 'XZ', offset: 0 });
+    const planes = screen.getByRole('group', { name: 'Section plane' });
+    const pick = screen.getByRole('button', {
+      name: 'Pick a face or plane to cut on'
+    });
+    expect(pick.textContent).toBe('Pick');
+    // After Side, outside the plane choice.
+    expect(planes.contains(pick)).toBe(false);
+    expect(
+      planes.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(pick.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(pick);
+    expect(onPick).toHaveBeenCalledOnce();
+
+    rerender(
+      <SectionToolbox
+        section={{ plane: 'XZ', offset: 0 }}
+        range={{ min: -10, max: 0 }}
+        outline={{ kind: 'clipping' }}
+        units="mm"
+        onSwitch={vi.fn()}
+        onPlane={vi.fn()}
+        onOffset={vi.fn()}
+        onCommit={vi.fn()}
+        onExport={vi.fn()}
+        onPick={onPick}
+        picking
+      />
+    );
+    expect(
+      screen
+        .getByRole('button', { name: 'Pick a face or plane to cut on' })
+        .getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(
+      screen.getByText('Click a face or a plane · Esc cancels')
+    ).toBeTruthy();
+  });
+
+  it('offers no Pick without a handler', () => {
+    setup();
+    expect(
+      screen.queryByRole('button', { name: 'Pick a face or plane to cut on' })
+    ).toBeNull();
+  });
+
+  it('names the face it cuts on and presses no axis', () => {
+    panel(onFace);
+    expect(screen.getByText('Face 12 · Body 1')).toBeTruthy();
+    for (const name of [
+      'Top (XY plane)',
+      'Front (XZ plane)',
+      'Side (YZ plane)'
+    ]) {
+      expect(
+        screen.getByRole('button', { name }).getAttribute('aria-pressed')
+      ).toBe('false');
+    }
+  });
+
+  it('shows an axis cut pressed, with no face row', () => {
+    panel({ plane: 'XY', offset: 3 });
+    expect(
+      screen
+        .getByRole('button', { name: 'Top (XY plane)' })
+        .getAttribute('aria-pressed')
+    ).toBe('true');
+    expect(screen.queryByText('Cut on')).toBeNull();
+  });
+
+  it('replaces the face with any axis, the nearest one too', () => {
+    const { onPlane, onSwitch } = panel(onFace);
+    // XY is the axis stored beside the face: before, it was shown pressed
+    // and clicking it did nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Top (XY plane)' }));
+    expect(onPlane).toHaveBeenLastCalledWith('XY');
+    fireEvent.click(screen.getByRole('button', { name: 'Side (YZ plane)' }));
+    expect(onPlane).toHaveBeenLastCalledWith('YZ');
+    expect(onSwitch).not.toHaveBeenCalled();
+  });
+
+  it('says a lost face keeps its cut, and Re-pick arms Pick', () => {
+    const note = 'Face 12 · Body 1 is gone · the cut stays where it was.';
+    const { onPick, rerender } = panel(onFace, { sourceLost: note });
+    // In the state line's place, which the state's status describes.
+    const line = screen.getByText(note);
+    expect(line.id).toBe(
+      screen.getByRole('status').getAttribute('aria-describedby')
+    );
+    expect(screen.getByText('Face 12 · Body 1')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Re-pick' }));
+    expect(onPick).toHaveBeenCalledOnce();
+
+    // Armed, Pick itself is pressed and Re-pick steps aside.
+    const props = {
+      section: onFace,
+      range: { min: -10, max: 0 },
+      outline: { kind: 'clipping' } as const,
+      units: 'mm',
+      onSwitch: vi.fn(),
+      onPlane: vi.fn(),
+      onOffset: vi.fn(),
+      onCommit: vi.fn(),
+      onExport: vi.fn(),
+      onPick,
+      sourceLost: note
+    };
+    rerender(<SectionToolbox {...props} picking />);
+    expect(screen.queryByRole('button', { name: 'Re-pick' })).toBeNull();
+    expect(screen.getByText(note)).toBeTruthy();
+
+    // Resolved again: the state's own line is back.
+    rerender(<SectionToolbox {...props} sourceLost={null} />);
+    expect(screen.queryByText(note)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Re-pick' })).toBeNull();
+  });
+
+  it('runs the slider out to a cut its lost source left outside the model', () => {
+    // The face was 10 over what is left, and the cut stays a step under it.
+    const kept = { ...onFace, offset: 9.9 };
+    panel(kept, {
+      sourceLost: 'Face 12 · Body 1 is gone · the cut stays where it was.'
+    });
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    expect(slider.getAttribute('min')).toBe('-10');
+    expect(slider.getAttribute('max')).toBe('9.9');
+    expect(slider.style.getPropertyValue('--section-fill')).toBe('100%');
+    expect(
+      Array.from(
+        document.querySelectorAll('.rail-section-ends span'),
+        (end) => end.textContent
+      )
+    ).toEqual(['-10', '9.9']);
+    // Centre is the model's, not the run-out span's.
+    const onOffset = vi.fn();
+    cleanup();
+    panel(kept, {
+      sourceLost: 'Face 12 · Body 1 is gone · the cut stays where it was.',
+      onOffset
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Center cut' }));
+    expect(onOffset).toHaveBeenCalledWith(-5);
+  });
+
+  it('holds the run-out span still through a drag back into the model', async () => {
+    // The model is 5 deep, 30 under the face its kept cut was on. The drag's
+    // first move became the span's new end, the thumb stood pinned there,
+    // and the next small move jumped the cut another tenth of the model.
+    const onCommit = vi.fn();
+    const moves: number[] = [];
+    function Live() {
+      const [offset, setOffset] = useState(-0.2);
+      return (
+        <SectionToolbox
+          section={{ ...onFace, offset }}
+          range={{ min: -35, max: -30 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={(next) => {
+            moves.push(next);
+            setOffset(next);
+          }}
+          onCommit={onCommit}
+          onExport={vi.fn()}
+          onPick={vi.fn()}
+          sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+        />
+      );
+    }
+    render(<Live />);
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    expect(slider.getAttribute('max')).toBe('-0.2');
+    fireEvent.pointerDown(slider);
+    // Nine tenths of the way along -35 … -0.2, on the model's grid.
+    fireEvent.change(slider, { target: { value: '-3.68' } });
+    await act(() => new Promise((done) => requestAnimationFrame(done)));
+    expect(moves).toEqual([-3.675]);
+    expect(slider.getAttribute('max')).toBe('-0.2');
+    expect(slider.style.getPropertyValue('--section-fill')).not.toBe('100%');
+    // A little further lands where the hand is.
+    fireEvent.change(slider, { target: { value: '-3.5' } });
+    fireEvent.pointerUp(slider);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(-3.5);
+    // Let go, the span runs out to the cut as it now stands.
+    expect(slider.getAttribute('max')).toBe('-3.5');
+  });
+
+  it('holds the run-out span through a key pressed mid-drag', async () => {
+    // A key released while the hand still holds the thumb commits its step,
+    // but the drag goes on: its span stays put until the pointer lets go.
+    const onCommit = vi.fn();
+    const moves: number[] = [];
+    function Live() {
+      const [offset, setOffset] = useState(-0.2);
+      return (
+        <SectionToolbox
+          section={{ ...onFace, offset }}
+          range={{ min: -35, max: -30 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={(next) => {
+            moves.push(next);
+            setOffset(next);
+          }}
+          onCommit={onCommit}
+          onExport={vi.fn()}
+          onPick={vi.fn()}
+          sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+        />
+      );
+    }
+    render(<Live />);
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: '-3.68' } });
+    await act(() => new Promise((done) => requestAnimationFrame(done)));
+    expect(moves).toEqual([-3.675]);
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(onCommit).toHaveBeenLastCalledWith(-3.7);
+    // Still held: the span the drag began with.
+    expect(slider.getAttribute('max')).toBe('-0.2');
+    fireEvent.change(slider, { target: { value: '-3.5' } });
+    fireEvent.pointerUp(slider);
+    expect(onCommit).toHaveBeenLastCalledWith(-3.5);
+    expect(slider.getAttribute('max')).toBe('-3.5');
+  });
+
+  it('holds the run-out span through another pointer let go mid-drag', () => {
+    function Live() {
+      const [offset, setOffset] = useState(-0.2);
+      return (
+        <SectionToolbox
+          section={{ ...onFace, offset }}
+          range={{ min: -35, max: -30 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={setOffset}
+          onCommit={vi.fn()}
+          onExport={vi.fn()}
+          onPick={vi.fn()}
+          sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+        />
+      );
+    }
+    render(<Live />);
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    // The mouse holds the thumb; a finger taps the slider and lifts.
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    fireEvent.pointerDown(slider, { pointerId: 2 });
+    fireEvent.pointerUp(slider, { pointerId: 2 });
+    expect(slider.getAttribute('max')).toBe('-0.2');
+    fireEvent.pointerUp(slider, { pointerId: 1 });
+    expect(slider.getAttribute('max')).toBe('-0.225');
+  });
+
+  it('commits a release off the slider through the latest commit', () => {
+    const first = vi.fn();
+    const latest = vi.fn();
+    const view = (onCommit: (offset: number) => void) => (
+      <SectionToolbox
+        section={{ ...onFace, offset: -0.2 }}
+        range={{ min: -35, max: -30 }}
+        outline={{ kind: 'clipping' }}
+        units="mm"
+        onSwitch={vi.fn()}
+        onPlane={vi.fn()}
+        onOffset={vi.fn()}
+        onCommit={onCommit}
+        onExport={vi.fn()}
+        onPick={vi.fn()}
+        sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+      />
+    );
+    const { rerender } = render(view(first));
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.change(slider, { target: { value: '-3.68' } });
+    // A rebuild lands mid-drag and hands the panel a new commit.
+    rerender(view(latest));
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+    });
+    expect(first).not.toHaveBeenCalled();
+    expect(latest).toHaveBeenCalledWith(-3.675);
+  });
+
+  it('lets go of a held span on a release off the slider, not on a middle press', () => {
+    function Live() {
+      const [offset, setOffset] = useState(-0.2);
+      return (
+        <SectionToolbox
+          section={{ ...onFace, offset }}
+          range={{ min: -35, max: -30 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={setOffset}
+          onCommit={vi.fn()}
+          onExport={vi.fn()}
+          onPick={vi.fn()}
+          sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+        />
+      );
+    }
+    render(<Live />);
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    // A middle press holds nothing: a key's release lets the span go.
+    fireEvent.pointerDown(slider, { pointerId: 1, button: 1 });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('max')).toBe('-0.225');
+    // A drag let go over the page, off the slider, ends there too.
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('max')).toBe('-0.225');
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }));
+    });
+    expect(slider.getAttribute('max')).toBe('-0.25');
+    // And a later finger's drag lets go of its own span.
+    fireEvent.pointerDown(slider, { pointerId: 7 });
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('max')).toBe('-0.25');
+    fireEvent.pointerUp(slider, { pointerId: 7 });
+    expect(slider.getAttribute('max')).toBe('-0.275');
+  });
+
+  it('lets go of a held span on blur and on a canceled pointer', () => {
+    function Live() {
+      const [offset, setOffset] = useState(-0.2);
+      return (
+        <SectionToolbox
+          section={{ ...onFace, offset }}
+          range={{ min: -35, max: -30 }}
+          outline={{ kind: 'clipping' }}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={setOffset}
+          onCommit={vi.fn()}
+          onExport={vi.fn()}
+          onPick={vi.fn()}
+          sourceLost="Face 12 · Body 1 is gone · the cut stays where it was."
+        />
+      );
+    }
+    render(<Live />);
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    fireEvent.pointerDown(slider);
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.pointerCancel(slider);
+    expect(slider.getAttribute('max')).toBe('-0.225');
+    // A canceled pointer no longer holds it: a key's release lets go.
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('max')).toBe('-0.225');
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('max')).toBe('-0.25');
+    fireEvent.pointerDown(slider);
+    fireEvent.keyDown(slider, { key: 'ArrowLeft' });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(slider.getAttribute('max')).toBe('-0.25');
+    fireEvent.blur(slider);
+    expect(slider.getAttribute('max')).toBe('-0.275');
+  });
+
+  it('keeps the model’s span for a cut whose source resolves', () => {
+    panel({ ...onFace, offset: 9.9 });
+    const slider = screen.getByRole('slider', { name: 'Section plane offset' });
+    expect(slider.getAttribute('min')).toBe('-10');
+    expect(slider.getAttribute('max')).toBe('0');
+  });
+
+  it('shows no lost note while the cut is off', () => {
+    panel(onFace, {
+      sourceLost: 'Face 12 · Body 1 is gone · the cut stays where it was.',
+      active: false
+    });
+    expect(
+      screen.getByText('The cut is off. Switch it on or pick a plane.')
+    ).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Re-pick' })).toBeNull();
   });
 });

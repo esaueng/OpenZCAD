@@ -20,6 +20,11 @@ import {
   type Mock
 } from 'vitest';
 import worker from '../apps/web/worker/index';
+import { racingDb, withDb } from './support/e2ee-races';
+import {
+  shareExpiryClock,
+  shareExpiryKinds
+} from './support/e2ee-share-expiry';
 import {
   SHARE_CLOCK_SKEW_MS,
   ShareLinkError,
@@ -61,7 +66,14 @@ import type {
   AccountView,
   E2eeContext
 } from '../apps/web/src/lib/e2ee/accountKeys';
-import { renewShareDelegationAfterRemoval } from '../apps/web/src/lib/e2ee/pageDeviceRemoval';
+import {
+  keepShareDelegationRenewal,
+  renewShareDelegationAfterRemoval
+} from '../apps/web/src/lib/e2ee/pageDeviceRemoval';
+import {
+  memoryPendingShareDelegations,
+  storePendingShareDelegation
+} from '../apps/web/src/lib/e2ee/pendingShareDelegation';
 import { renewShareDelegationInPassing as renewPageShareDelegationInPassing } from '../apps/web/src/lib/e2ee/shareDelegationInPassing';
 import { sealDocumentJob } from '../apps/web/src/lib/e2ee/decodeJobs';
 import { EncryptedProjectIntegrityError } from '../apps/web/src/lib/e2ee/encryptedProjectStore';
@@ -1527,6 +1539,66 @@ describe('forgetting a link (slice 5-10)', { timeout: 120_000 }, () => {
 });
 
 describe('republishing on save (slice 5-10)', { timeout: 120_000 }, () => {
+  it.each(shareExpiryKinds)(
+    'refuses newer snapshots at the %s deadline',
+    async (kind) => {
+      const { srv, laptop, projectId } = await linkedProject();
+      await delegate(laptop);
+      const link = await createShareLink(laptop.shareLinks, projectId, 'view');
+      await Promise.all(laptop.shareWork);
+      const clock = shareExpiryClock(srv, link.shareId, kind);
+      const save = async (name: string) => {
+        const writer = reload(srv, laptop, {
+          members: othersOf(laptop.account)
+        });
+        const opened = await writer.store.loadProject(projectId);
+        const document = edited(opened, name);
+        await writer.store.saveProjectDocument({
+          projectId,
+          expectedVersion: opened.version,
+          document
+        });
+        return document;
+      };
+      const live = await sealRawSnapshot(srv, laptop, projectId, link.shareId, {
+        document: await save('Before expiry')
+      });
+      expect(
+        (await putRawSnapshot(srv, laptop, projectId, link.shareId, live))
+          .status
+      ).toBe(200);
+      const published = () =>
+        rows(
+          srv,
+          'SELECT document_version, snapshot_hash FROM e2ee_share_snapshots WHERE share_id = ?',
+          link.shareId
+        );
+      const before = published();
+      const late = await sealRawSnapshot(srv, laptop, projectId, link.shareId, {
+        document: await save('After expiry'),
+        padding: R2_PADDING
+      });
+      const objectsBefore = snapshotObjects(srv, projectId);
+      const put = () =>
+        putRawSnapshot(srv, laptop, projectId, link.shareId, late);
+      const raced = await withDb(
+        srv,
+        racingDb(srv, 'INSERT INTO e2ee_share_snapshots', clock.expire),
+        put
+      );
+      const expired = await put();
+      for (const response of [raced, expired]) {
+        expect(response.status).toBe(404);
+        expect(await response.json()).toEqual({
+          error: 'This share link does not exist.',
+          code: 'E2EE_SHARE_LINK_NOT_FOUND'
+        });
+      }
+      expect(published()).toEqual(before);
+      expect(snapshotObjects(srv, projectId)).toEqual(objectsBefore);
+    }
+  );
+
   it('an editor’s save republishes every active link’s snapshot under its own key', async () => {
     const { srv, laptop, member, projectId } = await linkedProject();
     await delegate(laptop);
@@ -2067,6 +2139,18 @@ describe('the delegation (slice 5-10)', { timeout: 120_000 }, () => {
     expect(created.pending).toEqual(['authority']);
     expect(created.needsConfirmation).toBe(true);
     expect(created.problem).toBeNull();
+    const [pending] = rows<{
+      authority_expires_at: number | null;
+      document_version: number;
+    }>(
+      srv,
+      `SELECT l.authority_expires_at, s.document_version
+       FROM e2ee_share_links l JOIN e2ee_share_snapshots s USING (project_id, share_id)
+       WHERE l.share_id = ?`,
+      created.shareId
+    );
+    expect(pending?.authority_expires_at).toBeNull();
+    expect(pending?.document_version).toBeGreaterThan(0);
     expect((await served(srv, created.fragment.token)).status).toBe(404);
     // The passkey touch when sharing opens.
     expect((await delegate(laptop)).status).toBe('valid');
@@ -2353,6 +2437,178 @@ describe('an owner device removal (slice 5-10)', { timeout: 120_000 }, () => {
       ).toBe(false);
       expect((await visit(srv, created.url)).verified.shareId).toBe(
         created.shareId
+      );
+    } finally {
+      owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
+    }
+  });
+});
+
+describe('a removal follow-up that a lock ends (#2619 final 3)', () => {
+  const ownerAccount = () =>
+    ({
+      userId: OWNER,
+      list: owner.list,
+      generation: 1,
+      deviceStatus: 'certified',
+      device: {
+        deviceId: 'owner_laptop',
+        signing: owner.devices.get('owner_laptop')!.signing
+      }
+    }) as unknown as AccountView;
+  const lockable = () => {
+    const lock = { locked: false };
+    const assertActive = () => {
+      if (lock.locked)
+        throw new DOMException('The encryption session ended.', 'AbortError');
+    };
+    return { lock, assertActive };
+  };
+
+  it('signs and stores no delegation once the account locks during its read', async () => {
+    const { srv, laptop } = await linkedProject();
+    await delegate(laptop);
+    await owner.revoke(srv.db, 'owner_desktop');
+    try {
+      const { lock, assertActive } = lockable();
+      let puts = 0;
+      const api = {
+        ...laptop.shareLinks.api,
+        delegation: async () => {
+          const answer = await laptop.shareLinks.api.delegation();
+          lock.locked = true;
+          return answer;
+        },
+        putDelegation: async (
+          d: Parameters<typeof laptop.shareLinks.api.putDelegation>[0]
+        ) => {
+          puts++;
+          return laptop.shareLinks.api.putDelegation(d);
+        }
+      };
+      await expect(
+        renewShareDelegationAfterRemoval(
+          {} as E2eeContext,
+          {
+            identityPrivateKey: owner.identityPrivateKey,
+            account: ownerAccount(),
+            assertActive
+          },
+          api
+        )
+      ).rejects.toHaveProperty('name', 'AbortError');
+      expect(puts).toBe(0);
+      expect((await shareDelegationState(laptop.shareLinks)).status).toBe(
+        'stale-devices'
+      );
+    } finally {
+      owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
+    }
+  });
+
+  it.each([
+    ['its own delegation read', 1],
+    ['the renewal’s delegation read', 2]
+  ] as const)(
+    'signs and keeps nothing in the committed-write callback once the account locks during %s (#2619 final round 2, 1)',
+    async (_, lockOnRead) => {
+      const { srv, laptop } = await linkedProject();
+      await delegate(laptop);
+      await owner.revoke(srv.db, 'owner_desktop');
+      const signs = vi.spyOn(crypto.subtle, 'sign');
+      try {
+        const { lock, assertActive } = lockable();
+        let reads = 0;
+        let puts = 0;
+        const api = {
+          ...laptop.shareLinks.api,
+          delegation: async () => {
+            const answer = await laptop.shareLinks.api.delegation();
+            if (++reads === lockOnRead) lock.locked = true;
+            return answer;
+          },
+          putDelegation: async (
+            d: Parameters<typeof laptop.shareLinks.api.putDelegation>[0]
+          ) => {
+            puts++;
+            return laptop.shareLinks.api.putDelegation(d);
+          }
+        };
+        const pending = memoryPendingShareDelegations();
+        signs.mockClear();
+        await expect(
+          keepShareDelegationRenewal(
+            {
+              identityPrivateKey: owner.identityPrivateKey,
+              userId: OWNER,
+              generation: 1,
+              list: owner.list,
+              assertActive
+            },
+            api,
+            pending
+          )
+        ).rejects.toHaveProperty('name', 'AbortError');
+        expect(reads).toBe(lockOnRead);
+        expect(signs).not.toHaveBeenCalled();
+        expect(puts).toBe(0);
+        expect(pending.read(OWNER)).toBeNull();
+        expect((await shareDelegationState(laptop.shareLinks)).status).toBe(
+          'stale-devices'
+        );
+      } finally {
+        signs.mockRestore();
+        owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
+      }
+    }
+  );
+
+  it('keeps the renewal the removal signed, and the next page open stores it', async () => {
+    const { srv, laptop } = await linkedProject();
+    await delegate(laptop);
+    await owner.revoke(srv.db, 'owner_desktop');
+    try {
+      const pending = memoryPendingShareDelegations();
+      // `written`: signed while the removal holds the identity key, kept.
+      expect(
+        await keepShareDelegationRenewal(
+          {
+            identityPrivateKey: owner.identityPrivateKey,
+            userId: OWNER,
+            generation: 1,
+            list: owner.list,
+            assertActive: () => undefined
+          },
+          laptop.shareLinks.api,
+          pending
+        )
+      ).toBe(true);
+      // The account locks before the follow-up sends it.
+      const { lock, assertActive } = lockable();
+      lock.locked = true;
+      await expect(
+        renewShareDelegationAfterRemoval(
+          {} as E2eeContext,
+          {
+            identityPrivateKey: owner.identityPrivateKey,
+            account: ownerAccount(),
+            assertActive
+          },
+          laptop.shareLinks.api,
+          pending
+        )
+      ).rejects.toHaveProperty('name', 'AbortError');
+      expect(pending.read(OWNER)).not.toBeNull();
+      expect((await shareDelegationState(laptop.shareLinks)).status).toBe(
+        'stale-devices'
+      );
+      // The next page open.
+      expect(
+        await storePendingShareDelegation(laptop.shareLinks.api, pending, OWNER)
+      ).toBe('stored');
+      expect(pending.read(OWNER)).toBeNull();
+      expect((await shareDelegationState(laptop.shareLinks)).status).toBe(
+        'valid'
       );
     } finally {
       owner = await makeAccount(OWNER, ['owner_laptop', 'owner_desktop']);
@@ -3062,7 +3318,7 @@ describe(
   () => {
     /**
      * Every migration but 0040, as a database not yet updated holds them,
-     * and so without 0066, which only adds a column to 0040's link table.
+     * and without the 0066 and 0085 changes to the 0040 tables.
      */
     function withoutShareLinks(): DatabaseSync {
       const dir = new URL('../apps/web/migrations/', import.meta.url);
@@ -3072,7 +3328,8 @@ describe(
           (name) =>
             name.endsWith('.sql') &&
             !name.startsWith('0040_') &&
-            !name.startsWith('0066_')
+            !name.startsWith('0066_') &&
+            !name.startsWith('0085_')
         )
         .sort()) {
         db.exec(readFileSync(new URL(file, dir), 'utf8'));

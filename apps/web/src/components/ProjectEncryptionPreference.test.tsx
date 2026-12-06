@@ -28,6 +28,20 @@ import {
 import { lockAccount, rememberUnlockedAccount } from '../lib/e2ee/unlockedKeys';
 import { ProjectEncryptionPreference } from './ProjectEncryptionPreference';
 
+// A certified device's signature over each sealed write (#2667 question 4);
+// the Worker stub does not verify it.
+vi.mock('../lib/e2ee/accountRecordSigning', () => ({
+  AccountRecordSignerUnavailable: class extends Error {},
+  signAccountRecordWrite: async () => ({
+    statement: 'signed-statement',
+    signature: 'signed-signature'
+  }),
+  signSealedSettingsWrite: async () => ({
+    statement: 'signed-statement',
+    signature: 'signed-signature'
+  })
+}));
+
 const USER = 'user_alice';
 const ACCOUNT_KEY = new Uint8Array(32).fill(9);
 

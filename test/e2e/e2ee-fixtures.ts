@@ -15,7 +15,10 @@ import {
 } from '@openzcad/crypto';
 import { handleE2eeRequest } from '../../apps/web/worker/e2ee';
 import type { E2eeInvitationHost } from '../../apps/web/worker/e2eeInvitations';
-import { D1R2PersistenceService } from '@openzcad/cloudflare-adapters';
+import {
+  D1R2PersistenceService,
+  isE2eePqSwitchEnabled
+} from '@openzcad/cloudflare-adapters';
 import { toUserId } from '@openzcad/shared';
 import {
   enrollWithRecoveryKey,
@@ -49,6 +52,16 @@ export interface E2eeServer {
    * members publish KeyPackages for a shared plaintext project's re-add.
    */
   migrationEnabled: boolean;
+  /**
+   * The Worker's post-quantum switch flags (ADR-024 stage b), decided per
+   * account by the real `isE2eePqSwitchEnabled`: E2EE_PQ_SWITCH_ENABLED, and
+   * the E2EE_PQ_SWITCH_CANARY_EMAILS allowlist that narrows it (`*` for
+   * every account, as the e2e Worker env sets it; empty for nobody). Off
+   * unless a spec turns it on for its own server; no official config
+   * enables it.
+   */
+  pqSwitchEnabled: boolean;
+  pqSwitchCanaryEmails: string;
   /**
    * Runs an account's key flows in Node, as another device would; the
    * signed-in account unless another one (`addE2eeUser`) is named.
@@ -155,7 +168,9 @@ function memoryBucket(objects: Map<string, Uint8Array>) {
 export function createE2eeServer({
   enabled = true,
   projectsEnabled = false,
-  migrationEnabled = false
+  migrationEnabled = false,
+  pqSwitchEnabled = false,
+  pqSwitchCanaryEmails = '*'
 } = {}): E2eeServer {
   const db = migratedDatabase();
   db.prepare(
@@ -167,6 +182,8 @@ export function createE2eeServer({
     enabled,
     projectsEnabled,
     migrationEnabled,
+    pqSwitchEnabled,
+    pqSwitchCanaryEmails,
     objects,
     mailbox: [],
     bucket: memoryBucket(objects),
@@ -206,6 +223,12 @@ async function call(
   init: RequestInit = {},
   userId = E2E_USER_ID
 ): Promise<Response> {
+  // The Worker's rollout gate, over this server's flags only.
+  const flags = {
+    E2EE_KEYS_ENABLED: String(server.enabled),
+    E2EE_PQ_SWITCH_ENABLED: String(server.pqSwitchEnabled),
+    E2EE_PQ_SWITCH_CANARY_EMAILS: server.pqSwitchCanaryEmails
+  };
   const env = {
     DB: d1Database(server.db),
     AUTH_MODE: 'development',
@@ -219,14 +242,20 @@ async function call(
   )
     await admitDevelopmentE2eeWrite(env.DB, session);
   const request = new Request(`https://zcad.test${path}`, init);
+  const host = invitationHost(server, userId);
   const response = await handleE2eeRequest(
     request,
     env,
     session,
     server.enabled,
     server.projectsEnabled,
-    invitationHost(server, userId),
-    server.migrationEnabled
+    host,
+    server.migrationEnabled,
+    false,
+    false,
+    false,
+    false,
+    isE2eePqSwitchEnabled(flags, host.email ?? undefined)
   );
   await server.afterResponse?.(request, response);
   return response;

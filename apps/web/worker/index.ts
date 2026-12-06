@@ -1,4 +1,10 @@
-import { releaseDevelopmentE2eeWrite } from './e2eeWriteAuthorization';
+/// <reference lib="ES2024.ArrayBuffer" />
+
+import {
+  ensureDevelopmentUser,
+  releaseDevelopmentE2eeWrite
+} from './e2eeWriteAuthorization';
+import { admittedSession, sessionEnded, sessionStillLive } from './liveSession';
 import { accountConsent, publishCensus } from './glimpseCensus';
 import { publishAdoption } from './glimpseAdoption';
 import {
@@ -20,17 +26,20 @@ import {
   handleEncryptedLinkComments,
   isEncryptedLinkCommentsPath
 } from './e2eeShareComments';
-import { blobBucket } from './e2eeContentBlobs';
+import { blobBucket, sweepUnreferencedContentBlobs } from './e2eeContentBlobs';
 import type { E2eeInvitationHost } from './e2eeInvitations';
 import { withEncryptedProjectInfo } from './e2eeProjectDocuments';
 import { withProjectSharing } from './projectSharingListing';
 import {
   accountRequiresEncryptedLibrary,
-  accountRequiresEncryptedProjects
+  accountRequiresEncryptedProjects,
+  isE2eeProjectPreferenceStorageReady
 } from './e2eeProjectPreferences';
+import { plaintextCreationFloor } from './e2eePqAccountKeys';
 import {
   isE2eeAssistantConsentStorageReady,
-  liveAssistantConsent
+  liveAssistantConsent,
+  liveAssistantConsentRead
 } from './e2eeAssistantConsents';
 import {
   assertProjectNotMigrating,
@@ -50,6 +59,13 @@ import {
   stagedRevisionAuthor
 } from './e2eeReverseStaging';
 import { collaborationRoomHeaders, notifyEncryptedRoom } from './e2eeRoom';
+import {
+  AGENT_RELAY_ROUTE,
+  claimAgentRelaySlot,
+  openAgentRelaySlot,
+  type AgentRelay,
+  type AgentRelayAccount
+} from './agentRelay';
 import {
   assertApiRateLimitAvailable,
   enforceAccountReadRateLimit,
@@ -77,6 +93,8 @@ import {
   assistantDataConsentConflict,
   assistantDataConsentTicketRefused,
   parseAssistantDataConsentRequest,
+  readAssistantDataConsent,
+  readAssistantDispatchConsent,
   readAssistantDataConsentWithTicket,
   writeAssistantDataConsent
 } from './assistantDataConsent';
@@ -95,6 +113,7 @@ import {
 } from './workspaceSessions';
 import type { ProjectCollaborationRoom } from '@openzcad/cloudflare-adapters';
 import {
+  MAX_FROZEN_SHARE_DOCUMENT_BYTES,
   DecryptStagingLeaseError,
   EncryptedBlobError,
   ProjectObjectStorageError,
@@ -108,19 +127,25 @@ import {
   isE2eePqSwitchEnabled,
   isProjectStorageFormatReady,
   projectCollaborationRollout,
+  projectLiveAccessExistsSql,
   type ProjectCollaborationRollout,
+  type ProjectLiveAccessNeed,
   type CloudflareEnv
 } from '@openzcad/cloudflare-adapters';
 import {
   ArtifactQuotaError,
   ArtifactStorageError,
   UploadSessionExpiredError,
+  logicalArtifactDownload,
   assertPlaintextProject,
   assertShareableProject,
   DocumentTooLargeError,
   EncryptedProjectSharingError,
   EncryptedProjectsRequiredError,
+  PqEncryptionRequiredError,
+  ProjectOwnerGoneError,
   PlaintextProjectFrozenError,
+  type ProjectWriteOptions,
   ProjectFormatUnsupportedError,
   ProjectMigratingError,
   ProjectAdoptionError,
@@ -161,6 +186,9 @@ import {
 import { exportAccountData } from './accountExport';
 import {
   assistantSafetyIdentifier,
+  AssistantDispatchRefused,
+  deploymentAssistantPriceIsZero,
+  zdrCostReservation,
   getAssistantStatus,
   HttpAssistantConfigurationError,
   maxOutputTokensFor,
@@ -196,6 +224,7 @@ import {
   authenticateBrowserSession,
   authenticateRequest,
   clearRejectedEmailSession,
+  clearSessionCookie,
   dropRenewedSessionCookie,
   takeRenewedSessionCookie,
   approveDesktopAuthorization,
@@ -204,9 +233,11 @@ import {
   destroyDesktopAuthorization,
   destroyEmailSession,
   exchangeDesktopAuthorization,
+  getAuthConfig,
   getBrowserAuthConfig,
   provisionQaTurnstileCookie,
   getDesktopAuthConfig,
+  desktopAuthFlagEnabled,
   identifyAssistantIdentity,
   refreshDesktopAuthorization,
   purgeExpiredAuthRows,
@@ -237,6 +268,7 @@ import {
   updateAppSettings,
   withRequestCustomInstructions
 } from './settings';
+import { recordSignatureOf } from './accountRecordWrites';
 import {
   acceptInvitation,
   createInvitation,
@@ -274,10 +306,10 @@ import {
   createLinkComment,
   createProjectComment,
   deleteProjectComment,
-  listLinkComments,
   parseLinkCommentRequest,
   isProjectCommentStorageReady,
-  listProjectComments,
+  listLinkComments,
+  listMemberComments,
   parseCreateProjectCommentRequest,
   parseResolveProjectCommentRequest,
   ProjectCommentRequestError,
@@ -338,7 +370,18 @@ type Env = CloudflareEnv &
   RequestLimiterEnv & {
     ASSETS?: { fetch(request: Request): Promise<Response> };
     PROJECT_ROOM?: DurableObjectNamespace<ProjectCollaborationRoom>;
+    AGENT_RELAY?: DurableObjectNamespace<AgentRelay>;
+    AGENT_RELAY_ACCOUNTS?: DurableObjectNamespace<AgentRelayAccount>;
   };
+
+// The proposal parser can retain several copies of a large attachment body.
+const activeAssistantProposals = new Set<string>();
+// Give a stalled upload a grace period, then extend its deadline in
+// proportion to the bytes it actually sends.
+const ASSISTANT_UPLOAD_GRACE_MS = 15_000;
+const ASSISTANT_UPLOAD_MIN_BYTES_PER_SECOND = 64 * 1024;
+const activeAccountExports = new Set<string>();
+const MAX_ACTIVE_ACCOUNT_EXPORTS = 2;
 
 /** Upper bound for JSON request bodies; protects against oversized payloads. */
 const MAX_JSON_BODY_BYTES = 25 * 1024 * 1024;
@@ -376,6 +419,7 @@ interface HealthReadiness {
   projectObjectStorageReady: boolean;
   projectMeasurementStorageReady: boolean;
   accountErasureReady: boolean;
+  assistantCreditStorageReady: boolean;
 }
 const healthReadinessCache = new WeakMap<
   Env,
@@ -393,20 +437,23 @@ function healthReadiness(env: Env): Promise<HealthReadiness> {
     isDocumentStorageAccountingReady(env.DB),
     isProjectObjectStorageReady(env.DB, env.PROJECT_STORAGE ?? env.ARTIFACTS),
     isProjectMeasurementStorageReady(env.DB),
-    isAccountErasureReady(env.DB)
+    isAccountErasureReady(env.DB),
+    env.DB ? creditStorageReady(env.DB) : false
   ]).then(
     ([
       artifactUploadAccountingReady,
       documentStorageAccountingReady,
       projectObjectStorageReady,
       projectMeasurementStorageReady,
-      accountErasureReady
+      accountErasureReady,
+      assistantCreditStorageReady
     ]) => ({
       artifactUploadAccountingReady,
       documentStorageAccountingReady,
       projectObjectStorageReady,
       projectMeasurementStorageReady,
-      accountErasureReady
+      accountErasureReady,
+      assistantCreditStorageReady
     })
   );
   healthReadinessCache.set(env, {
@@ -648,13 +695,24 @@ function attemptCostMicroUsd(
 ): number | undefined {
   if (usage.costUsd !== undefined) return usage.costUsd * 1_000_000;
   if (!zdr) return undefined;
-  if (usage.inputTokens === undefined && usage.outputTokens === undefined) {
+  if (usage.inputTokens === undefined || usage.outputTokens === undefined) {
     return undefined;
   }
   // USD per million tokens times tokens is millionths of a dollar.
   return (
     (usage.inputTokens ?? 0) * zdr.maxPrice.prompt +
     (usage.outputTokens ?? 0) * zdr.maxPrice.completion
+  );
+}
+
+function assistantDataConsentRequired() {
+  return json(
+    {
+      error:
+        'Choose whether to use the built-in AI first, in the assistant panel or Settings › AI Assistant. Nothing was sent to the provider.',
+      code: ASSISTANT_DATA_CONSENT_REQUIRED_CODE
+    },
+    403
   );
 }
 
@@ -671,7 +729,8 @@ function assistantNotConfigured(): Response {
 async function readJsonBody(
   request: Request,
   maxBytes = MAX_JSON_BODY_BYTES,
-  documentRequest = false
+  documentRequest = false,
+  minimumBytesPerSecond?: number
 ): Promise<unknown> {
   const contentLength = Number(request.headers.get('content-length') ?? '0');
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
@@ -689,10 +748,29 @@ async function readJsonBody(
     const decoder = new TextDecoder();
     const chunks: string[] = [];
     const structure = new JsonComplexityGuard();
+    const started = Date.now();
     let totalBytes = 0;
+    let timedOut = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const checkThroughput = () => {
+      if (minimumBytesPerSecond === undefined) return;
+      const remaining =
+        started +
+        ASSISTANT_UPLOAD_GRACE_MS +
+        (totalBytes * 1000) / minimumBytesPerSecond -
+        Date.now();
+      if (remaining > 0) {
+        timeout = setTimeout(checkThroughput, Math.ceil(remaining));
+        return;
+      }
+      timedOut = true;
+      void reader.cancel().catch(() => undefined);
+    };
+    checkThroughput();
     try {
       while (true) {
         const { done, value } = await reader.read();
+        if (timedOut) throw new HttpError(408, 'Request body timed out.');
         if (done) {
           break;
         }
@@ -720,6 +798,7 @@ async function readJsonBody(
         chunks.push(chunk);
       }
     } finally {
+      clearTimeout(timeout);
       reader.releaseLock();
     }
     chunks.push(decoder.decode());
@@ -750,7 +829,7 @@ async function readBinaryBody(
   if (!reader) {
     throw new HttpError(400, labels.empty);
   }
-  const chunks: Uint8Array[] = [];
+  const buffer = new ArrayBuffer(0, { maxByteLength: maxBytes });
   let totalBytes = 0;
   try {
     while (true) {
@@ -758,12 +837,18 @@ async function readBinaryBody(
       if (done) {
         break;
       }
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
+      const nextSize = totalBytes + value.byteLength;
+      if (nextSize > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw new HttpError(413, labels.tooLarge);
       }
-      chunks.push(value);
+      if (nextSize > buffer.byteLength) {
+        buffer.resize(
+          Math.min(maxBytes, Math.max(nextSize, buffer.byteLength * 2))
+        );
+      }
+      new Uint8Array(buffer).set(value, totalBytes);
+      totalBytes = nextSize;
     }
   } finally {
     reader.releaseLock();
@@ -771,13 +856,7 @@ async function readBinaryBody(
   if (totalBytes === 0) {
     throw new HttpError(400, labels.empty);
   }
-  const body = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body.buffer;
+  return buffer.transferToFixedLength(totalBytes);
 }
 
 async function notifyProjectRoleChange(
@@ -969,11 +1048,20 @@ function emailDeliveryErrorCode(error: unknown): string {
  *
  * ADR-024 slice 8-1: where encryption is the default (`isE2eeDefaultOn`),
  * none is stored whatever the account's preference.
+ *
+ * ADR-024 stage (b), #2618: none is stored for an account past its
+ * post-quantum floor either, unless its stored "off" names its current
+ * post-floor account key (`plaintextCreationFloor`), whatever the rollout
+ * flags say now: a browser that could not read the session or the config,
+ * decided before another tab recorded the floor, or holds a stale key
+ * would otherwise store plaintext. The answer is the guard the insert
+ * carries, so a floor committed after this check still refuses it.
+ * Classical accounts are untouched.
  */
 async function assertPlaintextCreationAllowed(
   env: Env,
   session: { userId: string; email?: string | null }
-): Promise<void> {
+): Promise<Pick<ProjectWriteOptions, 'plaintextInsertGuard'>> {
   if (isE2eeDefaultOn(env, session.email ?? undefined)) {
     throw new EncryptedProjectsRequiredError(
       'New projects are end-to-end encrypted. Update OpenZCAD to create encrypted projects.'
@@ -985,6 +1073,17 @@ async function assertPlaintextCreationAllowed(
   ) {
     throw new EncryptedProjectsRequiredError();
   }
+  if (!env.DB || !(await isE2eeProjectPreferenceStorageReady(env.DB))) {
+    return {};
+  }
+  // The insert's guard requires the owner's users row, which an email
+  // sign-in writes (#2622); development authentication writes it here.
+  if (env.AUTH_MODE === 'development' && env.ENVIRONMENT === 'development') {
+    await ensureDevelopmentUser(env.DB, session.userId);
+  }
+  const floor = await plaintextCreationFloor(env.DB, session.userId);
+  if (floor.closed) throw new PqEncryptionRequiredError();
+  return { plaintextInsertGuard: floor.guard };
 }
 
 /**
@@ -1170,6 +1269,31 @@ async function takeSharedLoadBudget(
   return usage !== null;
 }
 
+async function enforceShareCommentAddressWriteLimit(
+  env: Env,
+  format: 'plain' | 'encrypted',
+  address: string | undefined
+): Promise<void> {
+  if (address)
+    await enforceApiRateLimit(
+      env,
+      `${format}-share-comment-writes:${address}`,
+      12
+    );
+}
+
+function enforceShareCommentLinkWriteLimit(
+  env: Env,
+  format: 'plain' | 'encrypted',
+  linkId: string
+): Promise<void> {
+  return enforceApiRateLimit(
+    env,
+    `${format}-share-comment-link-writes:${linkId}`,
+    60
+  );
+}
+
 async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   // A share-link read may carry its token in a header, kept out of the URL
@@ -1189,7 +1313,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       documentStorageAccountingReady,
       projectObjectStorageReady,
       projectMeasurementStorageReady,
-      accountErasureReady
+      accountErasureReady,
+      assistantCreditStorageReady
     } = await healthReadiness(env);
     return json({
       status: 'ok',
@@ -1200,6 +1325,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       projectObjectStorageReady,
       projectMeasurementStorageReady,
       accountErasureReady,
+      assistantCreditStorageReady,
       projectErasureReady:
         projectObjectStorageReady &&
         accountErasureReady &&
@@ -1222,6 +1348,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     });
   }
 
+  // The live agent bridge relay (L21 B3). The shim opens its slot without
+  // an account; the tab's claim below needs the app session.
+  const agentRelayMatch = AGENT_RELAY_ROUTE.exec(pathname);
+  if (request.method === 'GET' && agentRelayMatch?.[2] === 'shim') {
+    return openAgentRelaySlot(request, env, agentRelayMatch[1]!);
+  }
+
   if (request.method === 'GET' && pathname === '/api/auth/config') {
     return json(await getBrowserAuthConfig(request, env), 200, {
       'cache-control': 'private, no-store'
@@ -1229,6 +1362,23 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'GET' && pathname === '/api/auth/desktop/config') {
+    if (env.DB && desktopAuthFlagEnabled(env)) {
+      try {
+        await enforcePublicRequestRateLimit(
+          request,
+          env,
+          'desktop-config',
+          'AUTH_REQUEST_LIMITER'
+        );
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status !== 429) throw error;
+        // Discovery can report deployment configuration without probing D1.
+        // Every native authorization operation still tests schema readiness.
+        return json({ ...getAuthConfig(env), desktopAuthEnabled: true }, 200, {
+          'cache-control': 'no-store'
+        });
+      }
+    }
     return json(await getDesktopAuthConfig(env));
   }
 
@@ -1372,8 +1522,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   ) {
     const notFound = () => json({ error: 'Share link not found.' }, 404);
     if (!projectCollaborationRollout(env).sharingEnabled) return notFound();
-    if (env.ENVIRONMENT !== 'development') {
-      const address = await publicRequestBucket(request, env, 'share');
+    const address =
+      env.ENVIRONMENT === 'development'
+        ? undefined
+        : await publicRequestBucket(request, env, 'share');
+    if (address) {
       await enforceWorkersCeiling(env, 'SHARE_READ_CEILING_LIMITER', address);
       await enforceRequestLimit(env, 'SHARE_LINK_LIMITER', address);
     }
@@ -1397,13 +1550,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       return json({ comments: await listLinkComments(env.DB!, link) }, 200, {
         'cache-control': 'no-store'
       });
+    await enforceShareCommentAddressWriteLimit(env, 'plain', address);
     const { name, input } = parseLinkCommentRequest(
       await readJsonBody(request, 8 * 1024)
     );
-    return json(
-      { comment: await createLinkComment(env.DB!, link, name, input) },
-      201
+    const comment = await createLinkComment(env.DB!, link, name, input, () =>
+      enforceShareCommentLinkWriteLimit(env, 'plain', link.shareLinkId)
     );
+    return json({ comment }, 201);
   }
 
   // L08 (plan decisions 2 and 3a): a commenter link's visitor reads and
@@ -1417,8 +1571,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const open =
       isCloudflareFeatureEnabled(env, 'E2EE_PROJECTS_ENABLED') &&
       projectCollaborationRollout(env).sharingEnabled;
-    if (open && env.ENVIRONMENT !== 'development') {
-      const address = await publicRequestBucket(request, env, 'share');
+    const address =
+      open && env.ENVIRONMENT !== 'development'
+        ? await publicRequestBucket(request, env, 'share')
+        : undefined;
+    if (address) {
       await enforceWorkersCeiling(env, 'SHARE_READ_CEILING_LIMITER', address);
       await enforceRequestLimit(env, 'SHARE_LINK_LIMITER', address);
     }
@@ -1427,7 +1584,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       pathname,
       env.DB,
       open,
-      shareLinkTokenHash
+      shareLinkTokenHash,
+      {
+        beforeBody: () =>
+          enforceShareCommentAddressWriteLimit(env, 'encrypted', address),
+        beforeInsert: (projectId, shareId) =>
+          enforceShareCommentLinkWriteLimit(
+            env,
+            'encrypted',
+            `${projectId}:${shareId}`
+          )
+      }
     );
   }
 
@@ -1711,6 +1878,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/auth/email/start') {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'email-start',
+      'DESKTOP_START_LIMITER'
+    );
     const payload = await readJsonBody(request, MAX_AUTH_BODY_BYTES);
     const input =
       payload && typeof payload === 'object'
@@ -1812,12 +1985,19 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/auth/desktop/approve') {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'desktop-approve',
+      'AUTH_REQUEST_LIMITER'
+    );
     const payload = await readJsonBody(request, MAX_AUTH_BODY_BYTES);
     const input =
       payload && typeof payload === 'object'
         ? (payload as Record<string, unknown>)
         : {};
     const session = await authenticateBrowserSession(request, env);
+    await enforceAccountWriteRateLimit(env, session.userId);
     return json(
       await approveDesktopAuthorization(
         { attemptId: input.attemptId, userCode: input.userCode },
@@ -1876,6 +2056,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/auth/desktop/logout') {
+    await enforcePublicRequestRateLimit(
+      request,
+      env,
+      'auth-logout',
+      'AUTH_REQUEST_LIMITER'
+    );
     await destroyDesktopAuthorization(request, env);
     return json({ ok: true });
   }
@@ -1913,9 +2099,21 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/auth/logout') {
-    return json({ ok: true }, 200, {
-      'set-cookie': await destroyEmailSession(request, env)
-    });
+    let cookie = clearSessionCookie();
+    try {
+      await enforcePublicRequestRateLimit(
+        request,
+        env,
+        'auth-logout',
+        'AUTH_REQUEST_LIMITER'
+      );
+      cookie = await destroyEmailSession(request, env);
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 429) throw error;
+      // A shared address can exhaust server-side revocation. The browser
+      // still signs out locally and drops the credential and account state.
+    }
+    return json({ ok: true }, 200, { 'set-cookie': cookie });
   }
 
   if (request.method === 'GET' && pathname === '/api/assistant/status') {
@@ -1933,10 +2131,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
       // The month's credits apply to the deployment's assistant only: a
       // personal key pays for itself.
-      const credits =
+      const funded =
         settings.effectiveAssistant.source === 'deployment' &&
-        env.ENVIRONMENT !== 'development' &&
+        env.ENVIRONMENT !== 'development';
+      const credits =
+        funded &&
         env.DB &&
+        settings.effectiveAssistant.configured &&
         (await creditStorageReady(env.DB))
           ? await readAssistantCredits(
               env.DB,
@@ -1946,6 +2147,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
           : undefined;
       return json({
         ...settings.effectiveAssistant,
+        configured:
+          settings.effectiveAssistant.configured &&
+          (!funded || Boolean(credits)),
         credential: settings.credential,
         ...(credits ? { credits } : {})
       });
@@ -1982,234 +2186,319 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     const userId = identity.userId;
-    await assertAccountNotErasing(env.DB, userId);
-    const { expectedConsent, ...payload } = parseAssistantProposalRequest(
-      await readJsonBody(request, MAX_ASSISTANT_PROPOSAL_BODY_BYTES)
-    );
-    const query = new URL(request.url).searchParams;
-    const { retryOf, retryReason, feedbackAppended } =
-      parseAssistantRetryBinding(query, payload.retryAttempt);
-    const intendedRoute = parseAssistantIntendedRoute(query);
-    const consent = await assertAssistantProjectAllowed(
-      env,
-      identity,
-      payload.digest.projectId
-    );
-    if (
-      consentedAssistant !== (consent !== null) ||
-      expectedConsent !==
-        (consent ? assistantConsentVersion(consent) : undefined)
-    ) {
-      throw new SharingRequestError(
+    if (!identity.anonymous) await enforceAccountWriteRateLimit(env, userId);
+    if (activeAssistantProposals.has(userId)) {
+      return json(
+        {
+          error:
+            'Too many modeling assistant requests are already in progress.',
+          code: 'AI_CONCURRENCY_LIMITED',
+          retryAfterSeconds: 1
+        },
+        429,
+        { 'retry-after': '1' }
+      );
+    }
+    activeAssistantProposals.add(userId);
+    let admitting = true;
+    const releaseAdmission = () => {
+      if (!admitting) return;
+      admitting = false;
+      activeAssistantProposals.delete(userId);
+    };
+    try {
+      await assertAccountNotErasing(env.DB, userId);
+      const { expectedConsent, ...payload } = parseAssistantProposalRequest(
+        await readJsonBody(
+          request,
+          MAX_ASSISTANT_PROPOSAL_BODY_BYTES,
+          false,
+          ASSISTANT_UPLOAD_MIN_BYTES_PER_SECOND
+        )
+      );
+      const query = new URL(request.url).searchParams;
+      const { retryOf, retryReason, feedbackAppended } =
+        parseAssistantRetryBinding(query, payload.retryAttempt);
+      const intendedRoute = parseAssistantIntendedRoute(query);
+      const consent = await assertAssistantProjectAllowed(
+        env,
+        identity,
+        payload.digest.projectId
+      );
+      if (
+        consentedAssistant !== (consent !== null) ||
+        expectedConsent !==
+          (consent ? assistantConsentVersion(consent) : undefined)
+      ) {
+        throw new SharingRequestError(
+          409,
+          ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
+          'Assistant consent changed for this project. Check your consent before trying again.'
+        );
+      }
+      const assistant = await resolveUserAssistant(userId, env, identity.email);
+      // The Worker decides the route, from the account's saved settings, and
+      // the client states the one it means (review round 6): a tab whose copy
+      // of the settings is out of date (another tab switched the account to
+      // or from a personal key) is refused here, before any charge or
+      // dispatch, rather than reaching a provider its own gate never asked
+      // about. A request that states none, from an older client, is held to
+      // the built-in AI's opt-in below wherever the settings send it there.
+      if (
+        intendedRoute !== undefined &&
+        intendedRoute !==
+          (assistant.effective.source === 'personal' ? 'personal' : 'builtin')
+      ) {
+        return json(
+          {
+            error:
+              'Your AI assistant settings changed in another tab or on another device. Check them before sending again. Nothing was sent to the provider.',
+            code: ASSISTANT_ROUTE_MISMATCH_CODE
+          },
+          409
+        );
+      }
+      if (!assistant.effective.configured) {
+        return assistantNotConfigured();
+      }
+      // The account's one-time opt-in to the built-in assistant: a request
+      // sends project data off the device, so nothing goes to the provider
+      // until the account has said yes, and none after it said no. This is
+      // the server's gate, not only the panel's question.
+      const deploymentFunded = assistant.effective.source === 'deployment';
+      const accountConsent = deploymentFunded
+        ? await readAssistantDataConsent(env.DB, userId)
+        : undefined;
+      if (deploymentFunded && accountConsent?.consent !== 'allowed') {
+        return assistantDataConsentRequired();
+      }
+      // An encrypted project's consent names who receives the data: another
+      // key source, provider or model needs the user's consent again.
+      if (
+        consent !== null &&
+        consent.route !== assistantConsentRoute(assistant.effective)
+      ) {
+        throw new SharingRequestError(
+          409,
+          ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
+          'The assistant provider or data policy changed. Try again to review it. If this persists, reload OpenZCAD. Nothing was sent to the provider.'
+        );
+      }
+      const providerIdentity = await assistantProviderIdentity(userId, env);
+      const maxOutputTokens =
+        assistant.runtime?.maxOutputTokens ?? maxOutputTokensFor(env);
+      // The deployment's zero-data-retention route serves every account
+      // tier: Free and Premium differ only in their allowances. A route the
+      // deployment cannot honor exactly refuses instead of falling back to
+      // one that may retain or train on the request.
+      let zdr: ZdrAssistantRoute | undefined;
+      if (deploymentFunded && !assistant.runtime) {
+        try {
+          zdr = zdrAssistantRoute(env);
+        } catch {
+          return assistantNotConfigured();
+        }
+      }
+      // The one free retry names the attempt it retries (`retryOf`, by the
+      // request id that attempt's response carried); the ledger binds it once,
+      // and only to the same request, by what the Worker hashes here.
+      const requestId = crypto.randomUUID();
+      // Failure text is read off the prompt only where the browser says it
+      // appended some (`retryFeedback=appended`), and never on an encrypted
+      // project's retry, which resends the request as it was. An unmarked
+      // retry is hashed and sent whole, so an unchanged resend still matches
+      // its first attempt however its prompt ends.
+      const readsRetryFeedback = feedbackAppended === true && consent === null;
+      // What a retry appended about the failure is the caller's own text,
+      // which can hold a model-generated name. On a marked retry it is taken
+      // off the prompt, whatever pays for the request (the ledger, a personal
+      // key or neither), and passed on bounded and quoted as untrusted error
+      // text. Every other prompt goes as the user wrote it, even one that
+      // ends like a retry's.
+      const prompt = readsRetryFeedback
+        ? retryBasePrompt(payload.prompt)
+        : payload.prompt;
+      const retryFeedback = readsRetryFeedback
+        ? retryFeedbackFrom(payload.prompt)
+        : undefined;
+      // The current consent binds the route and whether it may train.
+      const proposal = {
+        ...payload,
+        prompt,
+        ...(retryFeedback ? { retryFeedback } : {}),
+        encryptedProject: consent !== null
+      };
+      // An encrypted project's consent names one model.
+      const useFallback =
+        payload.retryAttempt === 1 &&
+        retryReason === 'provider' &&
+        consent === null;
+      let reservedCostMicroUsd = 0;
+      if (
+        deploymentFunded &&
+        env.ENVIRONMENT !== 'development' &&
+        creditAllowance(env, identity.email).costCeilingMicroUsd !== undefined
+      ) {
+        try {
+          if (zdr) {
+            reservedCostMicroUsd = zdrCostReservation(
+              env,
+              zdr,
+              proposal,
+              maxOutputTokens,
+              useFallback
+            );
+          } else if (!deploymentAssistantPriceIsZero(env)) {
+            return assistantNotConfigured();
+          }
+        } catch {
+          return assistantNotConfigured();
+        }
+      }
+      const fingerprint = deploymentFunded
+        ? await assistantMessageFingerprint(payload, {
+            retry: readsRetryFeedback
+          })
+        : undefined;
+      const permit = await acquireAssistantPermit(request, userId, env, {
+        cost: assistantQuotaCost(payload.attachments.length, maxOutputTokens),
+        leaseMs: assistant.runtime?.timeoutMs ?? timeoutFor(env),
+        deploymentFunded,
+        email: identity.email,
+        ...(fingerprint
+          ? {
+              credits: {
+                requestId,
+                cost: assistantCreditCost(payload.attachments.length),
+                fingerprint,
+                reservedCostMicroUsd,
+                ...(retryOf ? { retryOf } : {})
+              }
+            }
+          : {})
+      });
+      if (!permit.allowed) {
+        return permit.response;
+      }
+      releaseAdmission();
+      const charge = permit.charge;
+      const settle = (
+        outcome: AssistantAttemptOutcome,
+        usage?: AssistantUsage
+      ): Promise<void> => {
+        if (zdr && outcome === 'completed' && !usage) {
+          // The ledger keeps the reserved cost if usage is unavailable.
+          console.warn('AI zero-data-retention reply reported no usage.', {
+            requestId
+          });
+        }
+        return charge && env.DB
+          ? settleAssistantAttempt(env.DB, {
+              userId,
+              chargeRequestId: charge.requestId,
+              spendPeriod: charge.spendPeriod,
+              isRetry: charge.isRetry,
+              outcome,
+              reservedCostMicroUsd: charge.reservedCostMicroUsd,
+              ...(usage
+                ? { costMicroUsd: attemptCostMicroUsd(usage, zdr) }
+                : {})
+            })
+          : Promise.resolve();
+      };
+      const settlement: AssistantStreamSettlement = {};
+      const consentChanged = new SharingRequestError(
         409,
         ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
         'Assistant consent changed for this project. Check your consent before trying again.'
       );
-    }
-    const assistant = await resolveUserAssistant(userId, env, identity.email);
-    // The Worker decides the route, from the account's saved settings, and
-    // the client states the one it means (review round 6): a tab whose copy
-    // of the settings is out of date (another tab switched the account to
-    // or from a personal key) is refused here, before any charge or
-    // dispatch, rather than reaching a provider its own gate never asked
-    // about. A request that states none, from an older client, is held to
-    // the built-in AI's opt-in below wherever the settings send it there.
-    if (
-      intendedRoute !== undefined &&
-      intendedRoute !==
-        (assistant.effective.source === 'personal' ? 'personal' : 'builtin')
-    ) {
-      return json(
-        {
-          error:
-            'Your AI assistant settings changed in another tab or on another device. Check them before sending again. Nothing was sent to the provider.',
-          code: ASSISTANT_ROUTE_MISMATCH_CODE
-        },
-        409
+      const accountConsentChanged = new Error(
+        'Built-in assistant consent changed.'
       );
-    }
-    if (!assistant.effective.configured) {
-      return assistantNotConfigured();
-    }
-    // The account's one-time opt-in to the built-in assistant: a request
-    // sends project data off the device, so nothing goes to the provider
-    // until the account has said yes, and none after it said no. This is
-    // the server's gate, not only the panel's question.
-    if (
-      assistant.effective.source === 'deployment' &&
-      !assistant.builtInAllowed
-    ) {
-      return json(
-        {
-          error:
-            'Choose whether to use the built-in AI first, in the assistant panel or Settings › AI Assistant. Nothing was sent to the provider.',
-          code: ASSISTANT_DATA_CONSENT_REQUIRED_CODE
-        },
-        403
-      );
-    }
-    // An encrypted project's consent names who receives the data: another
-    // key source, provider or model needs the user's consent again.
-    if (
-      consent !== null &&
-      consent.route !== assistantConsentRoute(assistant.effective)
-    ) {
-      throw new SharingRequestError(
-        409,
-        ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
-        'The assistant provider or data policy changed. Try again to review it. If this persists, reload OpenZCAD. Nothing was sent to the provider.'
-      );
-    }
-    const providerIdentity = await assistantProviderIdentity(userId, env);
-    const maxOutputTokens =
-      assistant.runtime?.maxOutputTokens ?? maxOutputTokensFor(env);
-    const deploymentFunded = assistant.effective.source === 'deployment';
-    // The deployment's zero-data-retention route serves every account
-    // tier: Free and Premium differ only in their allowances. A route the
-    // deployment cannot honor exactly refuses instead of falling back to
-    // one that may retain or train on the request.
-    let zdr: ZdrAssistantRoute | undefined;
-    if (deploymentFunded && !assistant.runtime) {
-      try {
-        zdr = zdrAssistantRoute(env);
-      } catch {
-        return assistantNotConfigured();
-      }
-    }
-    // The one free retry names the attempt it retries (`retryOf`, by the
-    // request id that attempt's response carried); the ledger binds it once,
-    // and only to the same request, by what the Worker hashes here.
-    const requestId = crypto.randomUUID();
-    // Failure text is read off the prompt only where the browser says it
-    // appended some (`retryFeedback=appended`), and never on an encrypted
-    // project's retry, which resends the request as it was. An unmarked
-    // retry is hashed and sent whole, so an unchanged resend still matches
-    // its first attempt however its prompt ends.
-    const readsRetryFeedback = feedbackAppended === true && consent === null;
-    const fingerprint = deploymentFunded
-      ? await assistantMessageFingerprint(payload, {
-          retry: readsRetryFeedback
-        })
-      : undefined;
-    const permit = await acquireAssistantPermit(request, userId, env, {
-      cost: assistantQuotaCost(payload.attachments.length, maxOutputTokens),
-      leaseMs: assistant.runtime?.timeoutMs ?? timeoutFor(env),
-      deploymentFunded,
-      email: identity.email,
-      ...(fingerprint
-        ? {
-            credits: {
-              requestId,
-              cost: assistantCreditCost(payload.attachments.length),
-              fingerprint,
-              ...(retryOf ? { retryOf } : {})
+      const dispatch =
+        deploymentFunded || consent
+          ? async (start: () => Promise<Response>) => {
+              try {
+                const db = env.DB!;
+                const project = consent
+                  ? liveAssistantConsentRead(
+                      db,
+                      userId,
+                      payload.digest.projectId
+                    )
+                  : undefined;
+                const latest = deploymentFunded
+                  ? await readAssistantDispatchConsent(db, userId, project)
+                  : {
+                      project: await project!.first<AssistantConsentVersion>(),
+                      allowedRevision: undefined
+                    };
+                if (
+                  deploymentFunded &&
+                  latest.allowedRevision !== accountConsent!.revision
+                ) {
+                  throw accountConsentChanged;
+                }
+                const currentProject = latest.project as
+                  AssistantConsentVersion | undefined;
+                if (
+                  consent &&
+                  (!currentProject ||
+                    assistantConsentVersion(currentProject) !== expectedConsent)
+                ) {
+                  throw consentChanged;
+                }
+              } catch (error) {
+                throw new AssistantDispatchRefused(error);
+              }
+              return start();
             }
+          : undefined;
+      let response: Response;
+      try {
+        response = await streamAssistantProposal(
+          proposal,
+          env,
+          assistantSafetyIdentifier(providerIdentity, payload.retryAttempt),
+          withRequestCustomInstructions(assistant.runtime, payload),
+          {
+            requestId,
+            ...(zdr ? { zdr } : {}),
+            useFallback,
+            settlement,
+            ...(dispatch ? { dispatch } : {})
           }
-        : {})
-    });
-    if (!permit.allowed) {
-      return permit.response;
-    }
-    const charge = permit.charge;
-    const settle = (
-      outcome: AssistantAttemptOutcome,
-      usage?: AssistantUsage
-    ): Promise<void> => {
-      if (zdr && outcome === 'completed' && !usage) {
-        // The spend ceiling cannot count a reply that reported no usage.
-        console.warn('AI zero-data-retention reply reported no usage.', {
-          requestId
-        });
-      }
-      return charge && env.DB
-        ? settleAssistantAttempt(env.DB, {
-            userId,
-            chargeRequestId: charge.requestId,
-            spendPeriod: charge.spendPeriod,
-            isRetry: charge.isRetry,
-            outcome,
-            ...(usage ? { costMicroUsd: attemptCostMicroUsd(usage, zdr) } : {})
-          })
-        : Promise.resolve();
-    };
-    const settlement: AssistantStreamSettlement = {};
-    // What a retry appended about the failure is the caller's own text,
-    // which can hold a model-generated name. On a marked retry it is taken
-    // off the prompt, whatever pays for the request (the ledger, a personal
-    // key or neither), and passed on bounded and quoted as untrusted error
-    // text. Every other prompt goes as the user wrote it, even one that
-    // ends like a retry's.
-    const prompt = readsRetryFeedback
-      ? retryBasePrompt(payload.prompt)
-      : payload.prompt;
-    const retryFeedback = readsRetryFeedback
-      ? retryFeedbackFrom(payload.prompt)
-      : undefined;
-    let response: Response;
-    try {
-      if (consent) {
-        const latest = await liveAssistantConsent(
-          env.DB!,
-          userId,
-          payload.digest.projectId
         );
-        if (!latest || assistantConsentVersion(latest) !== expectedConsent) {
-          throw new SharingRequestError(
-            409,
-            ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE,
-            'Assistant consent changed for this project. Check your consent before trying again.'
-          );
-        }
+      } catch (error) {
+        // Refused before anything reached the provider: nothing to retry.
+        await settle('config_error');
+        await permit.release();
+        if (error === accountConsentChanged)
+          return assistantDataConsentRequired();
+        throw error;
       }
-      response = await streamAssistantProposal(
-        // The current consent binds the route and whether it may train.
-        {
-          ...payload,
-          prompt,
-          ...(retryFeedback ? { retryFeedback } : {}),
-          encryptedProject: consent !== null
-        },
-        env,
-        assistantSafetyIdentifier(providerIdentity, payload.retryAttempt),
-        withRequestCustomInstructions(assistant.runtime, payload),
-        {
-          requestId,
-          ...(zdr ? { zdr } : {}),
-          // A provider failure retries on the fallback model. An encrypted
-          // project's consent names one model, so it stays on that one.
-          useFallback:
-            payload.retryAttempt === 1 &&
-            retryReason === 'provider' &&
-            consent === null,
-          settlement
-        }
+      const chargeLabel = charge
+        ? charge.isRetry
+          ? ('retry' as const)
+          : ('charged' as const)
+        : undefined;
+      if (chargeLabel) {
+        response.headers.set('x-openzcad-credits', chargeLabel);
+      }
+      if (!response.ok || !response.body) {
+        await settle(await failedResponseOutcome(response), settlement.usage);
+        await permit.release();
+        return withAttemptMetadata(response, requestId, chargeLabel);
+      }
+      return permit.track(
+        await withAttemptMetadata(response, requestId, chargeLabel),
+        charge
+          ? () => settle(settlement.outcome ?? 'cancelled', settlement.usage)
+          : undefined
       );
-    } catch (error) {
-      // Refused before anything reached the provider: nothing to retry.
-      await settle('config_error');
-      await permit.release();
-      throw error;
+    } finally {
+      releaseAdmission();
     }
-    const chargeLabel = charge
-      ? charge.isRetry
-        ? ('retry' as const)
-        : ('charged' as const)
-      : undefined;
-    if (chargeLabel) {
-      // The browser asks for a refund only for a message that was charged.
-      response.headers.set('x-openzcad-credits', chargeLabel);
-    }
-    if (!response.ok || !response.body) {
-      await settle(await failedResponseOutcome(response));
-      await permit.release();
-      return withAttemptMetadata(response, requestId, chargeLabel);
-    }
-    return permit.track(
-      await withAttemptMetadata(response, requestId, chargeLabel),
-      charge
-        ? () => settle(settlement.outcome ?? 'cancelled', settlement.usage)
-        : undefined
-    );
   }
 
   if (
@@ -2245,11 +2534,11 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       requestId,
       creditAllowance(env, session.email)
     );
-    return json(
-      result.refunded
-        ? { refunded: true, credits: result.balance }
-        : { refunded: false, reason: result.reason, credits: result.balance }
-    );
+    return json({
+      refunded: result.refunded,
+      reason: result.reason,
+      credits: result.balance
+    });
   }
 
   const session = await authenticateRequest(request, env);
@@ -2261,6 +2550,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     pathname !== '/api/session'
   ) {
     await enforceAccountReadRateLimit(env, userId);
+  }
+  if (request.method === 'GET' && agentRelayMatch?.[2] === 'tab') {
+    // A WebSocket upgrade carries the session cookie but skips the
+    // mutation-only origin check: refuse another site's page here.
+    assertSameOrigin(request);
+    await assertAccountNotErasing(env.DB, userId);
+    return claimAgentRelaySlot(request, env, agentRelayMatch[1]!, session);
   }
   if (pathname.startsWith('/api/e2ee/')) {
     try {
@@ -2307,9 +2603,40 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return accountConsent(request, env, userId);
   }
   const collaborationRollout = projectCollaborationRollout(env, session.email);
-  const persistence = createPersistenceService(
-    envForCollaborationRollout(env, collaborationRollout)
-  );
+  const rolloutEnv = envForCollaborationRollout(env, collaborationRollout);
+  const persistence = createPersistenceService(rolloutEnv);
+  // The live form of the route's access check, for the final statement of a
+  // write the caller can pace (see `projectLiveAccessSql`).
+  // `plaintext` also requires the project still be stored in plaintext; it
+  // names the storage-format column, so only once migration 0031 is in.
+  const liveProjectAccess = (
+    projectId: string,
+    need: ProjectLiveAccessNeed,
+    plaintext = false
+  ) =>
+    projectLiveAccessExistsSql(rolloutEnv, projectId, userId, need, {
+      plaintext
+    });
+  // A project write's final statement also requires the session that
+  // admitted it (`admittedSession`): signing out, revoking the desktop
+  // token or deleting the profile while the body is paced stops the write,
+  // and the write answers 401 as a request begun then would.
+  const sessionGuardedWrite = async <T>(
+    write: (sessionGuard: ProjectWriteOptions['sessionGuard']) => Promise<T>
+  ): Promise<T> => {
+    const liveSession = await admittedSession(request, session, env);
+    try {
+      return await write(
+        liveSession
+          ? { sql: liveSession.sql, bindings: liveSession.binds }
+          : undefined
+      );
+    } catch (error) {
+      if (liveSession && !(await sessionStillLive(env.DB!, liveSession)))
+        throw sessionEnded();
+      throw error;
+    }
+  };
   const requiresActorSharingPreference =
     (request.method === 'POST' && Boolean(invitationsMatch)) ||
     (request.method === 'POST' && Boolean(shareLinksMatch)) ||
@@ -2505,7 +2832,9 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         keepStoredReferenceDisplayUnit:
           !libraryEncrypted && settingsRequestOmitsReferenceDisplayUnit(body),
         keepStoredViewportFields,
-        libraryEncrypted
+        libraryEncrypted,
+        liveSession: await admittedSession(request, session, env),
+        recordSignature: recordSignatureOf(body)
       }
     );
     // Only the switch turning off is news to the rooms. Settings save on every
@@ -2657,9 +2986,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   if (pathname === '/api/settings/assistant-credential') {
     if (request.method === 'PUT') {
-      const token = parseAssistantCredential(await readJsonBody(request));
+      const credential = parseAssistantCredential(await readJsonBody(request));
       return json(
-        await saveAssistantCredential(userId, token, env, session.email)
+        await saveAssistantCredential(
+          userId,
+          credential,
+          env,
+          session.email,
+          await admittedSession(request, session, env)
+        )
       );
     }
     if (request.method === 'DELETE') {
@@ -2706,10 +3041,28 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   if (request.method === 'GET' && pathname === '/api/account/export') {
     assertSameOrigin(request);
     await enforceApiRateLimit(env, `account-export:${userId}`, 6);
-    return json(await exportAccountData(session, env, persistence), 200, {
-      'cache-control': 'private, no-store',
-      vary: 'Cookie, Authorization'
-    });
+    if (
+      activeAccountExports.size >= MAX_ACTIVE_ACCOUNT_EXPORTS ||
+      activeAccountExports.has(userId)
+    ) {
+      throw new HttpError(
+        429,
+        'An account export is already in progress. Try again later.'
+      );
+    }
+    activeAccountExports.add(userId);
+    let released = false;
+    const finish = () => {
+      if (released) return;
+      released = true;
+      activeAccountExports.delete(userId);
+    };
+    try {
+      return await exportAccountData(session, env, persistence, finish);
+    } catch (error) {
+      finish();
+      throw error;
+    }
   }
 
   if (
@@ -2776,7 +3129,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (request.method === 'POST' && pathname === '/api/projects') {
-    await assertPlaintextCreationAllowed(env, session);
+    const guarded = await assertPlaintextCreationAllowed(env, session);
     const opened = await openProjectStorageRequest(
       await readJsonBody(request, MAX_CLOUD_PROJECT_WRITE_BYTES)
     );
@@ -2796,7 +3149,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     }
     return json(
       await persistence.createProject(userId, payload, {
-        storage: opened.storage
+        storage: opened.storage,
+        ...guarded
       }),
       201
     );
@@ -2910,7 +3264,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         persistence,
         userId,
         shareLinksMatch[1]!,
-        await readJsonBody(request),
+        await readJsonBody(request, MAX_FROZEN_SHARE_DOCUMENT_BYTES + 4096),
         now
       ),
       201
@@ -3120,7 +3474,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   const duplicateMatch = PROJECT_DUPLICATE_ROUTE.exec(pathname);
   if (request.method === 'POST' && duplicateMatch) {
-    await assertPlaintextCreationAllowed(env, session);
+    const guarded = await assertPlaintextCreationAllowed(env, session);
     const opened = await openProjectStorageRequest(
       await readJsonBody(request, MAX_CLOUD_PROJECT_WRITE_BYTES)
     );
@@ -3131,7 +3485,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     return json(
       await persistence.duplicateProject(userId, payload, {
         storage: opened.storage,
-        sealedShelfState: await accountSealsShelfState(env, session)
+        sealedShelfState: await accountSealsShelfState(env, session),
+        ...guarded
       }),
       201
     );
@@ -3228,7 +3583,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     assertPlaintextProject(
       await persistence.requireProjectRead(userId, projectId)
     );
-    return json(await loadProjectMeasurements(env.DB!, projectId, userId));
+    return json(
+      await loadProjectMeasurements(
+        env.DB!,
+        projectId,
+        liveProjectAccess(
+          projectId,
+          'read',
+          await isProjectStorageFormatReady(env.DB)
+        )
+      )
+    );
   }
 
   if (request.method === 'PUT' && measurementsMatch) {
@@ -3241,7 +3606,17 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       projectId
     );
     return json(
-      await saveProjectMeasurements(env.DB!, projectId, userId, input)
+      await saveProjectMeasurements(
+        env.DB!,
+        projectId,
+        liveProjectAccess(
+          projectId,
+          'edit',
+          await isProjectStorageFormatReady(env.DB)
+        ),
+        input,
+        await admittedSession(request, session, env)
+      )
     );
   }
 
@@ -3256,8 +3631,13 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     await deleteProjectMeasurements(
       env.DB!,
       projectId,
-      userId,
-      expectedRevision
+      liveProjectAccess(
+        projectId,
+        'edit',
+        await isProjectStorageFormatReady(env.DB)
+      ),
+      expectedRevision,
+      await admittedSession(request, session, env)
     );
     return new Response(null, { status: 204 });
   }
@@ -3285,10 +3665,15 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     const actor: CommentActor = {
       userId,
       name: session.displayName,
-      role: access.role
+      role: access.role,
+      liveAccess: (need) => liveProjectAccess(projectId, need),
+      // Reads check it too, after their last read (`listMemberComments`).
+      liveSession: await admittedSession(request, session, env)
     };
     if (request.method === 'GET' && !commentId)
-      return json({ comments: await listProjectComments(env.DB!, projectId) });
+      return json({
+        comments: await listMemberComments(env.DB!, projectId, actor)
+      });
     if (request.method === 'POST' && !commentId)
       return json(
         {
@@ -3394,9 +3779,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     return json(
-      await persistence.saveRevision(userId, payload, {
-        storage: opened.storage
-      })
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.saveRevision(userId, payload, {
+          storage: opened.storage,
+          sessionGuard
+        })
+      )
     );
   }
 
@@ -3455,9 +3843,12 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       );
     }
     return json(
-      await persistence.saveDocument(userId, payload, {
-        storage: opened.storage
-      })
+      await sessionGuardedWrite((sessionGuard) =>
+        persistence.saveDocument(userId, payload, {
+          storage: opened.storage,
+          sessionGuard
+        })
+      )
     );
   }
 
@@ -3500,6 +3891,7 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
 
   const uploadContentMatch = UPLOAD_CONTENT_ROUTE.exec(pathname);
   if (request.method === 'PUT' && uploadContentMatch) {
+    await persistence.preflightUploadBody(userId, uploadContentMatch[1]!);
     const body = await readBinaryBody(request, MAX_ARTIFACT_BODY_BYTES, {
       empty: 'Artifact is empty.',
       tooLarge: 'Artifact is too large.'
@@ -3541,6 +3933,10 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
         `Upload part number cannot exceed ${MAX_ARTIFACT_UPLOAD_PARTS}.`
       );
     }
+    await persistence.preflightUploadBody(userId, partMatch[1]!, {
+      uploadId,
+      partNumber
+    });
     const body = await readBinaryBody(request, MAX_ARTIFACT_PART_BYTES, {
       empty: 'Upload part is empty.',
       tooLarge: 'Upload part is too large.'
@@ -3622,18 +4018,14 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
     if (!download) {
       return json({ error: 'Artifact not found.' }, 404);
     }
-    // Streamed bodies carry no byteLength; the recorded size stands in so the
-    // client still gets a content-length for progress and integrity checks.
-    const contentLength =
-      download.body instanceof ArrayBuffer
-        ? download.body.byteLength
-        : download.artifact.bytes;
-    return new Response(download.body, {
+    const { body, bytes, contentType } = logicalArtifactDownload(
+      download.artifact,
+      download.body
+    );
+    return new Response(body, {
       headers: {
-        'content-type': download.artifact.contentType,
-        ...(contentLength !== undefined
-          ? { 'content-length': String(contentLength) }
-          : {}),
+        'content-type': contentType,
+        ...(bytes !== undefined ? { 'content-length': String(bytes) } : {}),
         'content-disposition': `attachment; filename="${download.artifact.name.replace(/["\\\r\n]/g, '_')}"`,
         'x-content-type-options': 'nosniff'
       }
@@ -3755,6 +4147,17 @@ export default {
             isE2eeDefaultOn(env, email)
         : undefined
     );
+    if (env.DB) {
+      try {
+        await sweepUnreferencedContentBlobs(
+          env.DB,
+          blobBucket(env),
+          projectBucket(env)
+        );
+      } catch (error) {
+        console.error('Encrypted file sweep failed.', error);
+      }
+    }
     await Promise.all([publishCensus(env), publishAdoption(env)]);
   },
   async fetch(
@@ -3861,6 +4264,10 @@ async function dispatchApiRequest(
         clearing ? { 'set-cookie': clearing } : undefined
       );
     }
+    if (error instanceof ProjectOwnerGoneError) {
+      // Erased while the request ran: its session went with the account.
+      return json({ error: error.message, code: 'AUTH_REQUIRED' }, 401);
+    }
     if (error instanceof AccountDeletionError) {
       return json({ error: error.message, code: error.code }, error.status);
     }
@@ -3871,6 +4278,7 @@ async function dispatchApiRequest(
       error instanceof ProjectFormatUnsupportedError ||
       error instanceof EncryptedProjectSharingError ||
       error instanceof EncryptedProjectsRequiredError ||
+      error instanceof PqEncryptionRequiredError ||
       error instanceof PlaintextProjectFrozenError ||
       error instanceof ProjectMigratingError
     ) {
@@ -4088,3 +4496,4 @@ async function dispatchApiRequest(
 
 // The adapters' room, given the encrypted account seam (ADR-024 slice 4-9).
 export { ProjectCollaborationRoom } from './e2eeRoom';
+export { AgentRelay, AgentRelayAccount } from './agentRelay';

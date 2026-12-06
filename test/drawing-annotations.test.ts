@@ -1889,3 +1889,54 @@ describe('D02 page and export', () => {
     );
   });
 });
+
+it('scales the view and dimension geometry while preserving the measured text', async () => {
+  const { document, bodies, bodyId, top } = await boxModel(20);
+  const ref = refOf(bodyId, top);
+  const sheet = sheetOf(document.bodyOrder, [
+    linear(id('w'), 'horizontal', ref, 'first', ref, 'second')
+  ]);
+  const front = sheet.views.find((entry) => entry.viewId === frontId)!;
+  const projection = projectView({
+    orientation: 'front',
+    hiddenLines: false,
+    bodies: [projectionBodyInput(bodies[bodyId]!)!]
+  });
+  const drawAt = (view: DrawingView) => {
+    const drawing = { ...sheet, views: [view] };
+    const views = [{ view, projection }];
+    const layer = composeSheetAnnotations(
+      drawing,
+      views,
+      resolveSheetAnnotations(drawing, bodies, 'mm'),
+      'mm'
+    );
+    return {
+      layer,
+      page: composeSheetPage(
+        drawing,
+        views,
+        { projectName: document.name, units: 'mm' },
+        layer
+      )
+    };
+  };
+  const original = drawAt(front);
+  const scaled = drawAt({ ...front, scale: { numerator: 3, denominator: 2 } });
+  const visibleWidth = ({ page }: typeof original) => {
+    const xs = page.strokes
+      .filter(({ kind }) => kind === 'visible')
+      .flatMap(({ points }) => points.filter((_, index) => index % 2 === 0));
+    return Math.max(...xs) - Math.min(...xs);
+  };
+  expect(visibleWidth(original)).toBeCloseTo(20);
+  expect(visibleWidth(scaled)).toBeCloseTo(30);
+  expect(original.layer.texts.map(({ text }) => text)).toEqual(['20']);
+  expect(scaled.layer.texts.map(({ text }) => text)).toEqual(['20']);
+  expect(scaled.layer.strokes).not.toEqual(original.layer.strokes);
+  expect(original.page.texts.some(({ text }) => text === 'SCALE 3:2')).toBe(
+    false
+  );
+  expect(scaled.page.texts.some(({ text }) => text === 'SCALE 3:2')).toBe(true);
+  expect(scaled.page.crowdedScaleNotes).toBeUndefined();
+});

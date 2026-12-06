@@ -6,7 +6,7 @@ import {
   MAX_DRAWING_SCALE_TERM,
   drawingPaperPerModelUnit,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type DrawingPaperSize,
   type DrawingProjectionAngle,
   type DrawingScale,
@@ -22,7 +22,7 @@ import { explodedPlacementKey } from '@openzcad/document-core';
 import type { ProjectionBodyInput } from './projectView';
 import { projectedExtent, sheetViewArea, type ViewExtent } from './sheetPage';
 
-type SourceBody = BodyRepresentation | GeometryBodyRepresentation;
+type SourceBody = DerivedBodyRepresentation | GeometryBodyRepresentation;
 type SourceBodies = Readonly<Record<string, SourceBody | undefined>>;
 
 /** Every body any view of the sheet draws, in first-use order. */

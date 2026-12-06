@@ -53,6 +53,7 @@ import {
   type E2eeContext,
   type UnlockAuthorization
 } from './accountKeys';
+import { announcePqDeviceKeysInPassing } from './pqAnnouncement';
 import { createE2eeDecoder, type E2eeDecoder } from './decodeWorker';
 import { createE2eeApi } from './e2eeApi';
 import {
@@ -385,6 +386,7 @@ async function openStore(
   )
     throw locked();
   const account = state.account;
+  announcePqDeviceKeysInPassing(e2ee, account);
   const groupAccount = account.unlocked
     ? projectGroupAccount(e2ee, account)
     : await historicalGroupAccount(e2ee);
@@ -443,6 +445,16 @@ async function openStore(
   await storePendingCutoffs(cutoffsApi, localPendingCutoffs(), userId).catch(
     () => 0
   );
+  // And a share delegation one kept (`pendingShareDelegation.ts`).
+  await import('./pendingShareDelegation')
+    .then(async (pending) =>
+      pending.storePendingShareDelegation(
+        createE2eeShareLinksApi(desktopFetch),
+        pending.localPendingShareDelegations(),
+        userId
+      )
+    )
+    .catch(() => undefined);
   const groupsApi = createProjectGroupsApi();
   const contacts = contactsContext(e2ee);
   const groups = {
@@ -947,8 +959,19 @@ export async function publishEncryptedThumbnail(
  * The page's invitations to encrypted projects (slice 5-3b): the sharing
  * dialog's encrypted branch and Settings › Encryption › Invitations.
  */
-export async function encryptedInvitations(): Promise<InvitationContext> {
-  return (await openedForSession()).invitations;
+export async function encryptedInvitations(
+  /** Refuse unless the page's session is still this account. */
+  expectedUserId?: string
+): Promise<InvitationContext> {
+  return (
+    await openedForSession(
+      expectedUserId === undefined
+        ? undefined
+        : (userId) => {
+            if (userId !== expectedUserId) throw locked();
+          }
+    )
+  ).invitations;
 }
 
 /** The page's share links of encrypted projects (slice 5-10). */

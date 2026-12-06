@@ -1,7 +1,7 @@
 import { renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { createProjectDocument } from '@openzcad/document-core';
-import { toUserId } from '@openzcad/shared';
+import { requireExactDerivedState, toUserId } from '@openzcad/shared';
 import { HARVESTER_WAIT_MS, useRefusalHarvest } from './useRefusalHarvest';
 
 // The harvester's chunk request stalls: it neither arrives nor fails.
@@ -10,7 +10,7 @@ vi.mock('../lib/refusalHarvest', () => new Promise(() => {}));
 describe('refusal harvester chunk that stalls', () => {
   it('holds one edit check for at most the wait, then stops waiting for it', async () => {
     const document = createProjectDocument('Private', toUserId('local'));
-    const rebuild = vi.fn(async () => document.derived);
+    const rebuild = vi.fn(async () => requireExactDerivedState(document.derived));
     const { result } = renderHook(() =>
       useRefusalHarvest({
         document,

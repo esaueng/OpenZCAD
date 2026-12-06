@@ -4,6 +4,14 @@ import type {
   Vector3
 } from '@openzcad/shared';
 import { eulerDegrees } from './primitives';
+import {
+  REFERENCE_ALIGN_REF_KINDS,
+  referenceAlignFromRefs,
+  referenceAlignHint,
+  referenceAlignKindOf,
+  referenceAlignPickKinds,
+  takeReferenceAlignRef
+} from './referenceAlign';
 import type { FacePick, InPlaceContext, InPlaceToolSpec } from './tools';
 
 /**
@@ -318,10 +326,21 @@ export function faceAlignFromPicks(
 
 const zeroTurn = (deg: Vector3) => deg.x === 0 && deg.y === 0 && deg.z === 0;
 
+/** M10 (schema v168): the Placement option's value that links the Align. */
+export const ALIGN_LINKED = 'linked';
+
+const linked = (options?: Record<string, string>) =>
+  options?.placement === ALIGN_LINKED;
+
 /**
  * Align (M10 slice 5b): a flat face on the body to move, then a flat face
  * on another body; Done stores the Move that puts the first flush on the
  * second. Two faces, in pick order: the first is the moving one.
+ *
+ * Placement: Follows picks (schema v168) takes a face, straight edge or
+ * corner on the body to move and a target of the same kind on another body
+ * or a datum instead, and stores the Align by references (see
+ * `referenceAlign.ts`); Once keeps the numbers-only Move above.
  */
 export const faceAlignSpec: InPlaceToolSpec = {
   id: 'align',
@@ -349,17 +368,45 @@ export const faceAlignSpec: InPlaceToolSpec = {
         {
           value: 'yes',
           label: 'Flip',
-          tip: 'The faces point the same way, flush in one plane'
+          tip: 'The faces point the same way, flush in one plane; edges run the other way'
         }
       ],
       initial: 'no'
+    },
+    {
+      // M10 (schema v168): Once stores numbers (nothing follows the picks);
+      // Follows picks stores the datums and re-solves at every rebuild.
+      id: 'placement',
+      label: 'Placement',
+      choices: [
+        {
+          value: 'once',
+          label: 'Once',
+          tip: 'Placed by numbers: later edits to either face do not move it'
+        },
+        {
+          value: ALIGN_LINKED,
+          label: 'Follows picks',
+          tip: 'Faces, edges or corners; the body follows them when they move'
+        }
+      ],
+      initial: 'once'
     }
   ],
+  refsWhen: {
+    optionId: 'placement',
+    value: ALIGN_LINKED,
+    kinds: REFERENCE_ALIGN_REF_KINDS
+  },
+  takeRef: takeReferenceAlignRef,
+  narrowRefKinds: referenceAlignPickKinds,
   refuseFace: (slots, face, ctx) => {
     const code = faceAlignFaceRefusal(slots.faces, face, ctx);
     return code ? FACE_ALIGN_REFUSALS[code] : null;
   },
-  hint(slots, _options, ctx) {
+  hint(slots, options, ctx) {
+    if (linked(options))
+      return referenceAlignHint(slots.refs, ctx?.liveBodyIds?.());
     const code = faceAlignPairRefusal(slots.faces, ctx);
     if (code) return FACE_ALIGN_REFUSALS[code];
     if (slots.faces.length === 0)
@@ -367,9 +414,29 @@ export const faceAlignSpec: InPlaceToolSpec = {
     if (slots.faces.length === 1) return 'Click a flat face on the target body';
     return 'Drag the offset, or tap it to type';
   },
-  ready: (slots, _options, ctx) =>
-    slots.faces.length === 2 && faceAlignPairRefusal(slots.faces, ctx) === null,
+  ready: (slots, options, ctx) =>
+    linked(options)
+      ? referenceAlignFromRefs(slots.refs, false, 0, ctx?.liveBodyIds?.()) !==
+        null
+      : slots.faces.length === 2 &&
+        faceAlignPairRefusal(slots.faces, ctx) === null,
   request(slots, _values, options, ctx, numbers) {
+    if (linked(options)) {
+      const placed = referenceAlignFromRefs(
+        slots.refs,
+        options.flip === 'yes',
+        numbers?.offset ?? 0,
+        ctx?.liveBodyIds?.()
+      );
+      return placed
+        ? {
+            tool: 'transform',
+            targetBodyId: placed.targetBodyId,
+            translation: { x: 0, y: 0, z: 0 },
+            referenceAlign: placed.align
+          }
+        : null;
+    }
     if (slots.faces.length !== 2) return null;
     if (faceAlignPairRefusal(slots.faces, ctx)) return null;
     const placement = faceAlignFromPicks(
@@ -388,7 +455,27 @@ export const faceAlignSpec: InPlaceToolSpec = {
         : {})
     };
   },
-  handles(slots) {
+  handles(slots, _values, _ctx, options) {
+    if (linked(options)) {
+      // The gap is measured out of the target plane, along its normal.
+      const target = slots.refs[1];
+      if (
+        slots.refs.length !== 2 ||
+        target?.kind !== 'plane' ||
+        referenceAlignKindOf(slots.refs[0]!) !== 'plane'
+      )
+        return [];
+      const direction = unit(target.normal);
+      if (!direction) return [];
+      return [
+        {
+          valueId: 'offset',
+          kind: 'linear',
+          key: `${target.key}:align-offset`,
+          params: { origin: target.origin, direction }
+        }
+      ];
+    }
     const target = slots.faces[1];
     const origin = target ? anchor(target) : null;
     if (slots.faces.length !== 2 || !target?.normal || !origin) return [];
@@ -447,7 +534,8 @@ export function previewedMove(
     data.copy ||
     data.transform.scale !== undefined ||
     data.axisRotation ||
-    data.csysAlign
+    data.csysAlign ||
+    data.referenceAlign
   )
     return null;
   const translation = numeric(data.transform.translation);

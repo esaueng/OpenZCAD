@@ -1,12 +1,28 @@
-import { LayoutGrid, List, Search, Settings, X } from 'lucide-react';
+import {
+  Check,
+  LayoutGrid,
+  List,
+  MoreHorizontal,
+  Plus,
+  Search,
+  Settings,
+  Upload,
+  X
+} from 'lucide-react';
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
+  type ReactNode,
   type RefObject
 } from 'react';
 import { createPortal } from 'react-dom';
+import { TOUCH_HOLD_MS } from '../../hooks/useTileReorder';
+import { useMenuKeyboard } from '../../lib/useMenuKeyboard';
+import { BrandMark } from '../BrandMark';
+import { ProjectImportInput } from '../ProjectImportButton';
 import { SwipeActionTaps } from './swipeActionTap';
 
 /** The compact library's shelves: the three stores, and Shared beside them. */
@@ -24,9 +40,34 @@ export interface CompactSwipeAction {
   run(): void;
 }
 
+/** The library's orders, as the regular toolbar's select offers them. */
+export type CompactLibrarySort = 'custom' | 'edited' | 'name' | 'size';
+
+const SORTS: readonly { sort: CompactLibrarySort; label: string }[] = [
+  { sort: 'custom', label: 'Custom order' },
+  { sort: 'edited', label: 'Last edited' },
+  { sort: 'name', label: 'Name' },
+  { sort: 'size', label: 'Size' }
+];
+
 export interface CompactLibraryProps {
   /** The start screen's root, where rows are swiped and held. */
   rootRef: RefObject<HTMLElement | null>;
+  /**
+   * A new project under the suggested name and the default units: a phone
+   * asks for neither up front, and both are changed later in the project
+   * sheet.
+   */
+  onCreate(): void;
+  canCreate: boolean;
+  sort: CompactLibrarySort;
+  /** False while there is nothing to order (one project or none). */
+  sortable: boolean;
+  onSort(sort: CompactLibrarySort): void;
+  /** Import project in the ⋯ sheet; absent where the app cannot import. */
+  onImport?(file: File): void;
+  onImportFiles?(files: File[]): void;
+  importDisabled?: boolean;
   shelf: CompactShelf;
   /** Each shelf's count; null while the library loads. */
   counts: Record<CompactShelf, number> | null;
@@ -40,19 +81,33 @@ export interface CompactLibraryProps {
   swipeActions(projectId: string): readonly CompactSwipeAction[];
   /** A press held on a row: picks it, as the hover checkbox does. */
   onHold(projectId: string): void;
+  /**
+   * A card can be dragged onto Archive and Trash (the shelf can be
+   * reordered), and the drag's target (`shelf:<status>` over one).
+   */
+  dropShelves?: boolean;
+  dropTarget?: string | null;
 }
 
-const SHELVES: readonly { shelf: CompactShelf; label: string }[] = [
+/** `drop`: takes a card dragged onto it, as the regular shelf tab does. */
+const SHELVES: readonly {
+  shelf: CompactShelf;
+  label: string;
+  drop?: true;
+}[] = [
   { shelf: 'active', label: 'Projects' },
   { shelf: 'shared', label: 'Shared' },
-  { shelf: 'archived', label: 'Archive' },
-  { shelf: 'deleted', label: 'Trash' }
+  { shelf: 'archived', label: 'Archive', drop: true },
+  { shelf: 'deleted', label: 'Trash', drop: true }
 ];
 
 /** How far a finger moves before a press becomes a swipe or a scroll. */
 const SLOP_PX = 10;
-/** How long a still press is held before it picks the row. */
-const HOLD_MS = 500;
+/**
+ * How long a still press is held before it picks the row: the time the same
+ * hold lifts the card to drag (useTileReorder), so the two come together.
+ */
+const HOLD_MS = TOUCH_HOLD_MS;
 /** Each revealed action's width. */
 const ACTION_PX = 84;
 
@@ -76,7 +131,9 @@ interface Press {
  * Swipe and hold on the library's rows (U12 slice 10). A finger dragged
  * left across a project reveals its shelf actions (Archive and Trash on
  * Projects); a still press held on it picks it for the selection bar.
- * Touch and pen only: a mouse keeps the regular drag to reorder.
+ * Where the shelf can be reordered, the same hold also lifts the card, and
+ * a lifted card dragged off its spot takes the pick back (see heldPick in
+ * StartScreen). Touch and pen only: a mouse keeps the regular drag.
  */
 function SwipeLayer({
   rootRef,
@@ -244,6 +301,9 @@ function SwipeLayer({
     };
 
     const onClick = (event: MouseEvent) => {
+      // A key's click (Enter on a control, `detail` 0) is no end of a swipe
+      // or a hold: it passes, and leaves the swallow for the finger's.
+      if (event.detail === 0) return;
       const target = event.target instanceof Element ? event.target : null;
       const onActions = Boolean(target?.closest('.compact-swipe-actions'));
       if (!taps.takeClick(onActions)) return;
@@ -310,8 +370,185 @@ function SwipeLayer({
 }
 
 /**
- * The compact library's head (U12 slice 10): the page's name and Settings,
- * search on top, the shelves as a segmented control and the grid or list.
+ * The library's ⋯ sheet: how the shelf is drawn and ordered, and Import
+ * project. The regular toolbar's layout buttons, order select and the
+ * launch card's Import, folded off a phone's first screen into one action
+ * sheet at its foot.
+ */
+function LibraryOptionsSheet({
+  layout,
+  onLayout,
+  sort,
+  sortable,
+  onSort,
+  showImport,
+  canImport,
+  onImport,
+  onClose
+}: {
+  layout: 'grid' | 'list';
+  onLayout(layout: 'grid' | 'list'): void;
+  sort: CompactLibrarySort;
+  sortable: boolean;
+  onSort(sort: CompactLibrarySort): void;
+  showImport: boolean;
+  canImport: boolean;
+  onImport(): void;
+  onClose(): void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const viewId = useId();
+  const sortId = useId();
+  useMenuKeyboard(ref);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [onClose]);
+
+  const choice = (
+    key: string,
+    label: string,
+    checked: boolean,
+    run: () => void,
+    icon?: ReactNode
+  ) => (
+    <button
+      key={key}
+      type="button"
+      role="menuitemradio"
+      aria-checked={checked}
+      className="compact-action-sheet-item"
+      onClick={() => {
+        run();
+        onClose();
+      }}
+    >
+      <span className="compact-action-sheet-icon" aria-hidden="true">
+        {icon}
+      </span>
+      <span className="compact-action-sheet-label">
+        <span>{label}</span>
+      </span>
+      {checked ? (
+        <Check
+          className="compact-library-option-check"
+          size={20}
+          aria-hidden="true"
+        />
+      ) : null}
+    </button>
+  );
+
+  return (
+    <div
+      className="compact-action-sheet-scrim"
+      // On the click, not the press: closing on the press let the press
+      // that followed put focus on the page under the scrim, after the
+      // sheet had handed it back to ⋯.
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={ref}
+        className="compact-action-sheet"
+        role="menu"
+        aria-label="Library options"
+        tabIndex={-1}
+        // Tab leaves the sheet, as it leaves a tile's menu: it closes, and
+        // focus goes back to ⋯ rather than on behind the scrim.
+        onKeyDown={(event) => {
+          if (event.key !== 'Tab') return;
+          event.preventDefault();
+          onClose();
+        }}
+      >
+        <div
+          className="compact-action-sheet-items"
+          // The arrows focus without scrolling; a short landscape sheet
+          // scrolls its rows, so the focused one is brought into view.
+          onFocus={(event) => {
+            if (event.target instanceof HTMLElement)
+              event.target.scrollIntoView?.({ block: 'nearest' });
+          }}
+        >
+          <div role="group" aria-labelledby={viewId}>
+            <div id={viewId} className="compact-library-option-caption">
+              View
+            </div>
+            {choice(
+              'grid',
+              'Grid',
+              layout === 'grid',
+              () => onLayout('grid'),
+              <LayoutGrid />
+            )}
+            {choice(
+              'list',
+              'List',
+              layout === 'list',
+              () => onLayout('list'),
+              <List />
+            )}
+          </div>
+          {sortable ? (
+            <div role="group" aria-labelledby={sortId}>
+              <div id={sortId} className="compact-library-option-caption">
+                Sort by
+              </div>
+              {SORTS.map((entry) =>
+                choice(entry.sort, entry.label, sort === entry.sort, () =>
+                  onSort(entry.sort)
+                )
+              )}
+            </div>
+          ) : null}
+          {showImport ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="compact-action-sheet-item is-section"
+              disabled={!canImport}
+              onClick={() => {
+                onImport();
+                onClose();
+              }}
+            >
+              <span className="compact-action-sheet-icon" aria-hidden="true">
+                <Upload />
+              </span>
+              <span className="compact-action-sheet-label">
+                <span>Import project</span>
+              </span>
+            </button>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          role="menuitem"
+          className="compact-action-sheet-item is-cancel"
+          onClick={onClose}
+        >
+          <span className="compact-action-sheet-label">
+            <span>Cancel</span>
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The compact library's head (U12 slice 10): the product, New project, the
+ * ⋯ sheet (view, order, Import) and Settings, search under them, then the
+ * shelves as a segmented control over the grid or list.
  * Loaded only where the compact layout is in force; the rest of the library
  * is the regular start screen's, drawn for a phone by `compact-library.css`.
  *
@@ -321,6 +558,14 @@ function SwipeLayer({
  */
 export default function CompactLibrary({
   rootRef,
+  onCreate,
+  canCreate,
+  sort,
+  sortable,
+  onSort,
+  onImport,
+  onImportFiles,
+  importDisabled = false,
   shelf,
   counts,
   onShelf,
@@ -330,38 +575,52 @@ export default function CompactLibrary({
   onLayout,
   onOpenSettings,
   swipeActions,
-  onHold
+  onHold,
+  dropShelves = false,
+  dropTarget = null
 }: CompactLibraryProps) {
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
   return (
     <>
       <div className="compact-library-scrim" aria-hidden="true" />
       <div className="compact-library-head">
         <div className="compact-library-top">
-          <h1 className="compact-library-title">Projects</h1>
-          <div
-            className="compact-library-layout"
-            role="group"
-            aria-label="Layout"
+          {/* The product, not the shelf: the segmented shelves under the
+              search already say Projects, Shared, Archive or Trash. */}
+          <h1 className="compact-library-title">
+            <BrandMark compact />
+            OpenZCAD
+          </h1>
+          {/* New project, the page's one primary, as a phone's nav bar
+              offers it: the name is suggested and the units are the
+              default, both changed later in the project sheet. */}
+          <button
+            type="button"
+            className="compact-icon-button compact-library-new"
+            aria-label="New project"
+            title="New project"
+            disabled={!canCreate}
+            onClick={onCreate}
           >
-            <button
-              type="button"
-              className="compact-icon-button"
-              aria-label="Grid"
-              aria-pressed={layout === 'grid'}
-              onClick={() => onLayout('grid')}
-            >
-              <LayoutGrid size={20} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="compact-icon-button"
-              aria-label="List"
-              aria-pressed={layout === 'list'}
-              onClick={() => onLayout('list')}
-            >
-              <List size={20} aria-hidden="true" />
-            </button>
-          </div>
+            <Plus size={24} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="compact-icon-button"
+            aria-label="Library options"
+            aria-haspopup="menu"
+            aria-expanded={optionsOpen}
+            onClick={(event) => {
+              // A tap does not focus a button in Safari, so the sheet would
+              // hand focus back to whatever held it before (Search, or the
+              // page): it is taken here, where the sheet returns it.
+              event.currentTarget.focus({ preventScroll: true });
+              setOptionsOpen(true);
+            }}
+          >
+            <MoreHorizontal size={22} aria-hidden="true" />
+          </button>
           <button
             type="button"
             className="compact-icon-button"
@@ -398,6 +657,28 @@ export default function CompactLibrary({
             </button>
           ) : null}
         </label>
+        {onImport ? (
+          <ProjectImportInput
+            ref={importInput}
+            onImport={onImport}
+            {...(onImportFiles && { onImportFiles })}
+          />
+        ) : null}
+        {optionsOpen ? (
+          <LibraryOptionsSheet
+            layout={layout}
+            onLayout={onLayout}
+            sort={sort}
+            sortable={sortable}
+            onSort={onSort}
+            canImport={Boolean(onImport) && !importDisabled}
+            showImport={Boolean(onImport)}
+            // Opened in the row's own click, so the picker counts as the
+            // user's gesture (WebKit drops a picker opened later).
+            onImport={() => importInput.current?.click()}
+            onClose={() => setOptionsOpen(false)}
+          />
+        ) : null}
         <SwipeLayer
           rootRef={rootRef}
           swipeActions={swipeActions}
@@ -414,7 +695,12 @@ export default function CompactLibrary({
             <button
               key={entry.shelf}
               type="button"
-              className="compact-segment oz-segment"
+              className={`compact-segment oz-segment${
+                dropTarget === `shelf:${entry.shelf}` ? ' is-drop-target' : ''
+              }`}
+              data-drop-shelf={
+                dropShelves && entry.drop ? entry.shelf : undefined
+              }
               aria-pressed={shelf === entry.shelf}
               aria-label={entry.label}
               onClick={() => onShelf(entry.shelf)}

@@ -5,6 +5,7 @@
  * erasure can forget it without loading the invitation code.
  */
 import { realmStorageName } from '../deploymentRealm';
+import { forgetAcceptedRecord } from './acceptedRecords';
 
 /** The highest sequence of the record this device opened or wrote. */
 export interface TombstoneSequencePins {
@@ -50,9 +51,10 @@ export function localStorageTombstonePins(
   };
 }
 
-/** Account erasure: this device forgets the record's pin. */
+/** Account erasure: this device forgets the record's pin and digest. */
 export function forgetInvitationTombstones(userId: string): void {
   pinFloors.delete(userId);
+  forgetAcceptedRecord('invitation-tombstones', userId);
   try {
     globalThis.localStorage?.removeItem(`${PIN_PREFIX}:${userId}`);
   } catch {

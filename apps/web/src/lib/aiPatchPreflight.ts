@@ -18,11 +18,16 @@ import {
 } from '@openzcad/ai-contracts';
 import type {
   BodyId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   FeatureId,
   ProjectDocument
 } from '@openzcad/shared';
-import { ownEntry, isFeatureSuppressed } from '@openzcad/shared';
+import {
+  ownEntry,
+  isExactDerivedState,
+  isFeatureSuppressed,
+  type ExactDerivedState
+} from '@openzcad/shared';
 import { affectedFeatureTargets } from './affectedFeatureTargets';
 import { validatedFeatureRejection } from './featureValidation';
 import {
@@ -78,6 +83,10 @@ export function exactPatchTargets(
     return [
       ids?.bodyId ?? payload.targetBodyId,
       ids?.secondBodyId,
+      // M11 (v170): and every further piece of a Split by several tools.
+      ...(Array.isArray(ids?.moreBodyIds)
+        ? (ids.moreBodyIds as unknown[])
+        : []),
       ...stamps
     ].flatMap((bodyId) =>
       typeof bodyId === 'string'
@@ -243,7 +252,7 @@ function sortedStrings(values: readonly string[]): string[] {
  * Null for a body that publishes no exact topology — an imported mesh, whose
  * stored triangles are the geometry rather than a projection of it.
  */
-function exactIdentity(body: BodyRepresentation): string | null {
+function exactIdentity(body: DerivedBodyRepresentation): string | null {
   if (!body.topology) {
     return null;
   }
@@ -256,8 +265,8 @@ function exactIdentity(body: BodyRepresentation): string | null {
 }
 
 function assertPreservedGeometry(
-  base: ProjectDocument['derived'],
-  candidate: ProjectDocument['derived']
+  base: ExactDerivedState,
+  candidate: ExactDerivedState
 ): void {
   const baseIds = sortedStrings(Object.keys(base.bodyRepresentations));
   const candidateIds = sortedStrings(
@@ -520,7 +529,7 @@ export async function preflightCadPatch(
   derive: (
     candidate: ProjectDocument,
     analysis?: EditAnalysisRequest
-  ) => Promise<ProjectDocument['derived']>,
+  ) => Promise<ExactDerivedState>,
   /**
    * Solves a sketch. A patch that changes a parameter value stores the
    * solved geometry of every sketch that value drives, in the same
@@ -540,6 +549,11 @@ export async function preflightCadPatch(
     throw new Error('Analyze and bind one selected region at a time.');
   if (uniqueAnalyses[0])
     base = { ...base, derived: await derive(base, uniqueAnalyses[0]) };
+  // W01 S3: the model on screen may still show bodies before their exact
+  // analysis. A patch is planned and checked against recognition and
+  // volumes, so it starts from the exact rebuild of the same document.
+  else if (!isExactDerivedState(base.derived))
+    base = { ...base, derived: await derive(base) };
   else base = await exactWarningBaseline(base, derive);
   const { expandEditCandidateProposal } =
     await import('@openzcad/ai-contracts');
@@ -585,7 +599,12 @@ export async function preflightCadPatch(
     );
   }
   if (proposal.preserveGeometry) {
-    assertPreservedGeometry(base.derived, derived);
+    // Volumes are compared: the model on screen may still show estimates
+    // (W01 S3), so the base is the exact rebuild of the same document.
+    assertPreservedGeometry(
+      isExactDerivedState(base.derived) ? base.derived : await derive(base),
+      derived
+    );
   }
   return {
     commands,

@@ -1265,12 +1265,24 @@ for (const colorScheme of ['light', 'dark'] as const) {
           )
         )
         .toBe(true);
-      await panel.evaluate((element) => {
-        element.scrollTop = element.scrollHeight;
+      // The panel's height settles a frame or two after the resize, so a
+      // scroll made before then can stop short of the end (#2756). Scroll
+      // again on each try, as a person would, up to three times.
+      const reverse = bar.getByRole('button', {
+        name: 'Reverse direction',
+        exact: true
       });
-      await reachable(
-        bar.getByRole('button', { name: 'Reverse direction', exact: true })
-      );
+      for (let attempt = 1; ; attempt += 1) {
+        await panel.evaluate((element) => {
+          element.scrollTop = element.scrollHeight;
+        });
+        try {
+          await reachable(reverse);
+          break;
+        } catch (error) {
+          if (attempt >= 3) throw error;
+        }
+      }
       await page.setViewportSize({ width: 844, height: 390 });
       await capture(page, testInfo, 'landscape-options');
       await bar.getByRole('button', { name: 'Distance', exact: true }).click();

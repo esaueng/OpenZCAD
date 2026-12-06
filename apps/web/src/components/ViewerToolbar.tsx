@@ -28,8 +28,15 @@ import type {
 import { AxisTriadIcon } from './ViewerRailIcons';
 import { DisplayModeMenu, isWorkspaceShortcutKey } from './DisplayModeMenu';
 import type { SectionOutlineState } from '../lib/sectionOutline';
-import { SectionToolbox, type SectionOverlapNote } from './SectionToolbox';
-import { SECTION_PLANE_LABELS } from '../lib/sectionPlaneLabels';
+import {
+  SectionToolbox,
+  sectionCutKey,
+  type SectionOverlapNote
+} from './SectionToolbox';
+import {
+  SECTION_PLANE_LABELS,
+  sectionLabel as sectionCutLabel
+} from '../lib/sectionPlaneLabels';
 import { UNDO_FLOOR_TRIMMED_REASON } from '../lib/toasts';
 import { Tooltip } from './Tooltip';
 import { labelWithKey, useKeymap, type Keymap } from '../lib/keymap';
@@ -142,6 +149,15 @@ interface ViewerToolbarProps {
   /** The section plane came to rest; the exact section can be computed. */
   onSectionCommit(offset?: number): void;
   onSectionFlip?(): void;
+  /**
+   * Arms or cancels a pick of a face or plane to cut on (the panel's Pick);
+   * absent, the panel offers none.
+   */
+  onSectionPick?(): void;
+  /** A section face pick is armed. */
+  sectionPicking?: boolean;
+  /** The cut's face, datum or sketch no longer resolves: the panel's note. */
+  sectionSourceLost?: string | null;
   /** Writes the exact section as a DXF drawing. */
   onExportSectionDxf(): void;
   /**
@@ -269,6 +285,9 @@ export function ViewerToolbar({
   onSectionOffset,
   onSectionCommit,
   onSectionFlip,
+  onSectionPick,
+  sectionPicking = false,
+  sectionSourceLost = null,
   onExportSectionDxf,
   sectionOutline,
   sectionOverlap,
@@ -429,7 +448,7 @@ export function ViewerToolbar({
   // stage (and to fit beside the cube) down to a phone's height, and another
   // 38px lifted it off centre there (I52).
   const sectionLabel = settings.sectionView
-    ? SECTION_PLANE_LABELS[settings.sectionView.plane]
+    ? sectionCutLabel(settings.sectionView)
     : 'Off';
   const projectionLabel = PROJECTION_LABELS[projection];
   // Saved views from before the preference existed carry none: free.
@@ -507,13 +526,24 @@ export function ViewerToolbar({
       }
       event.stopPropagation();
       event.preventDefault();
+      // An armed face pick is what Escape ends first: the panel stays.
+      if (sectionPicking && onSectionPick) {
+        onSectionPick();
+        return;
+      }
       if (sectionOn) setSectionPanelOpen(false);
       setHeldOff(false);
       sectionTriggerRef.current?.focus();
     }
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [sectionControlsShown, sectionOn, setSectionPanelOpen]);
+  }, [
+    sectionControlsShown,
+    sectionOn,
+    setSectionPanelOpen,
+    sectionPicking,
+    onSectionPick
+  ]);
 
   function selectView(view: StandardView) {
     onView(view);
@@ -805,7 +835,7 @@ export function ViewerToolbar({
           </Tooltip>
           {sectionPanelShown && shownCut && (
             <SectionToolbox
-              key={shownCut.section.plane}
+              key={sectionCutKey(shownCut.section)}
               section={shownCut.section}
               range={shownCut.range}
               active={sectionOn}
@@ -820,6 +850,10 @@ export function ViewerToolbar({
               onOffset={onSectionOffset}
               onCommit={onSectionCommit}
               onFlip={onSectionFlip}
+              {...(onSectionPick
+                ? { onPick: onSectionPick, picking: sectionPicking }
+                : {})}
+              sourceLost={sectionSourceLost}
               onExport={onExportSectionDxf}
             />
           )}

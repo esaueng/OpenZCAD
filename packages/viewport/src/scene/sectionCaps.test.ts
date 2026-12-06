@@ -242,6 +242,51 @@ describe('display-only solid section caps', () => {
     }
   });
 
+  it('reads the box of an unchanged mesh once across a drag, and again after its positions change', () => {
+    const geometry = new THREE.SphereGeometry(5, 32, 16);
+    const computed = vi.spyOn(geometry, 'computeBoundingBox');
+    for (const offset of [-2, -1, 0, 1, 2]) {
+      expect(sectionCapGeometry(geometry, xy(offset))).not.toBeNull();
+    }
+    expect(computed).toHaveBeenCalledTimes(1);
+    const position = geometry.getAttribute('position');
+    for (let i = 0; i < position.count; i += 1) {
+      position.setZ(i, position.getZ(i) + 20);
+    }
+    position.needsUpdate = true;
+    // The box follows the moved sphere: z = 0 now misses it, z = 20 cuts it.
+    expect(sectionCapGeometry(geometry, xy(0))).toBeNull();
+    expect(area(sectionCapGeometry(geometry, xy(20)))).toBeCloseTo(
+      (32 * 25 * Math.sin((2 * Math.PI) / 32)) / 2,
+      4
+    );
+    expect(computed).toHaveBeenCalledTimes(2);
+  });
+
+  it('cuts nothing from a mesh the plane misses without reading its triangles', () => {
+    // Interleaved positions decode through the attribute, so every read of
+    // a vertex is a call that can be counted.
+    const source = new THREE.SphereGeometry(5, 32, 16).toNonIndexed();
+    const flat = source.getAttribute('position');
+    const geometry = new THREE.BufferGeometry();
+    const buffer = new THREE.InterleavedBuffer(
+      new Float32Array(flat.array as Float32Array),
+      3
+    );
+    const position = new THREE.InterleavedBufferAttribute(buffer, 3, 0);
+    geometry.setAttribute('position', position);
+    expect(sectionCapGeometry(geometry, xy(0))).not.toBeNull();
+    const reads = vi.spyOn(position, 'getX');
+    for (const offset of [5.001, 6, 50, -5.001, -6, -50]) {
+      expect(sectionCapGeometry(geometry, xy(offset))).toBeNull();
+    }
+    expect(reads).not.toHaveBeenCalled();
+    // At the extreme vertex the plane touches the mesh; the scan still runs
+    // and, as before, finds no cut there.
+    expect(sectionCapGeometry(geometry, xy(5))).toBeNull();
+    expect(reads).toHaveBeenCalled();
+  });
+
   it('preserves a through hole without covering it with cap triangles', () => {
     const cap = sectionCapGeometry(tube(), xy())!;
     expect(area(cap)).toBeCloseTo(84);
@@ -319,22 +364,53 @@ describe('display-only solid section caps', () => {
     expect(first.material.visible).toBe(true);
     const disposeGeometry = vi.spyOn(first.geometry, 'dispose');
     const disposeMaterial = vi.spyOn(first.material, 'dispose');
+    const material = first.material;
     applySectionPlane(root, xy(1));
+    // A moved plane replaces only the cut geometry. The cap and its hatched
+    // material stay, so its shader program is not released and compiled
+    // again on every step of a slider drag.
     expect(disposeGeometry).toHaveBeenCalledOnce();
-    expect(disposeMaterial).toHaveBeenCalledOnce();
-    expect(capOf(mesh)).not.toBe(first);
-    const second = capOf(mesh)!;
+    expect(disposeMaterial).not.toHaveBeenCalled();
+    expect(capOf(mesh)).toBe(first);
+    expect(first.material).toBe(material);
+    const secondGeometry = first.geometry;
+    expect(secondGeometry.getAttribute('position').getZ(0)).toBeCloseTo(1);
     mesh.geometry.scale(2, 1, 1);
     applySectionPlane(root, xy(1));
-    expect(capOf(mesh)).not.toBe(second);
+    expect(capOf(mesh)!.geometry).not.toBe(secondGeometry);
     expect(area(capOf(mesh)!.geometry)).toBeCloseTo(200);
+    // A plane clear of the body takes its cap away with its material.
+    applySectionPlane(root, xy(50));
+    expect(capOf(mesh)).toBeUndefined();
+    expect(disposeMaterial).toHaveBeenCalledOnce();
+    applySectionPlane(root, xy(1));
+    const disposeAgain = vi.spyOn(capOf(mesh)!.material, 'dispose');
     applySectionPlane(root, null);
     expect(capOf(mesh)).toBeUndefined();
+    expect(disposeAgain).toHaveBeenCalledOnce();
     expect(mesh.material.side).toBe(THREE.FrontSide);
     applySectionPlane(root, xy());
     const finalDispose = vi.spyOn(capOf(mesh)!.geometry, 'dispose');
     clearGroup(root);
     expect(finalDispose).toHaveBeenCalledOnce();
+  });
+  it('flags materials for a new program only when the cut turns on or off', () => {
+    // A moved plane is read by three.js every frame. Flagging every material
+    // on every step of a drag made the renderer re-derive each program.
+    const mesh = new THREE.Mesh(box(), new THREE.MeshPhongMaterial());
+    const root = new THREE.Group().add(mesh);
+    const version = mesh.material.version;
+    applySectionPlane(root, xy());
+    const on = mesh.material.version;
+    expect(on).toBeGreaterThan(version);
+    expect(mesh.material.clippingPlanes).toHaveLength(1);
+    applySectionPlane(root, xy(1));
+    applySectionPlane(root, xy(2));
+    expect(mesh.material.version).toBe(on);
+    expect(mesh.material.clippingPlanes![0]!.constant).toBe(2);
+    applySectionPlane(root, null);
+    expect(mesh.material.version).toBeGreaterThan(on);
+    expect(mesh.material.clippingPlanes).toBeNull();
   });
   it('respects transformed bodies and hidden/translucent materials', () => {
     const mesh = new THREE.Mesh(

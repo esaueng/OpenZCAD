@@ -1,8 +1,22 @@
-# OpenZCAD
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/web/public/brand/logo-light.svg" />
+    <img src="apps/web/public/brand/logo.svg" alt="OpenZCAD" width="320" />
+  </picture>
+</h1>
 
-OpenZCAD is a browser-first parametric CAD workspace: exact B-rep solid modeling, a replayable feature history, and direct on-model manipulation, with no install. The canonical project document stores named parameters, sketches, and an ordered command history, and a WebAssembly solid kernel rebuilds exact geometry in a background worker. Projects live on your device first; an optional account adds cloud projects, sharing, live collaboration, and end-to-end encryption.
+<p align="center">
+  <strong>Parametric CAD in the browser — exact solids, replayable history, local-first.</strong>
+</p>
 
-Use it at [zcad.app](https://zcad.app/) (stable), or try the newest changes at [beta.zcad.app](https://beta.zcad.app/).
+<p align="center">
+  <a href="https://zcad.app/">zcad.app</a> (stable) ·
+  <a href="https://beta.zcad.app/">beta.zcad.app</a> (newest) ·
+  <a href="ROADMAP.md">Roadmap</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+OpenZCAD is a browser-first parametric CAD workspace: exact B-rep solid modeling, a replayable feature history, and direct on-model manipulation, with no install. The canonical project document stores named parameters, sketches, and an ordered command history, and a WebAssembly solid kernel rebuilds exact geometry in a background worker. Projects live on your device first; an optional account adds cloud projects, sharing, live collaboration, and end-to-end encryption. The same workspace also runs as a macOS desktop app and a native iPhone and iPad app.
 
 > [!WARNING]
 > OpenZCAD is under active development and should be used at your own risk.
@@ -13,32 +27,34 @@ Use it at [zcad.app](https://zcad.app/) (stable), or try the newest changes at [
 
 ![OpenZCAD Build workspace with the Mounting Bracket demo, the Objects panel docked left and the Parameters panel docked right](docs/design/readme-mounting-bracket.png)
 
-_Build workspace in the default Essentials panel layout, captured 20 October 2026 from the built-in demos running locally._
+_Build workspace in the default Essentials panel layout. Every screenshot here was captured on 4 December 2026 from the built-in demos in a local production build (hence the Dev tag beside the wordmark), with `test/e2e/docs-captures.spec.ts`._
 
 ## Highlights
 
-**Exact parametric modeling.** Primitives, multi-profile sketch/extrude (including through-all cuts), revolve, loft, sweep and helical sweep, ribs, booleans, transforms, mirror, shell, solid offset, draft, thicken, fillet, chamfer, holes, linear/circular patterns, wrap/emboss onto cylinders and cones, and modeled screw threads, built on the [Remus](https://github.com/esaueng/remus) exact kernel. Standard parts generate parametric ISO and ANSI screws, nuts, washers, inserts, dowel pins and bearings. Datum planes, axes, points and coordinate systems support sketches, Split and Mirror. Sketches carry lines, arcs, circles, rectangles, polygons, and text, with a full constraint set, optional auto-constraining while drawing, driving and reference dimensions, and truthful degree-of-freedom status. Parametric expressions, configurations (a variant table over parameters, suppression and visibility), ordered history with editing, suppression and rollback, deterministic replay, and undo/redo.
+**Exact parametric modeling.** Primitives, multi-profile sketch/extrude (including through-all cuts), revolve, loft, sweep and helical sweep, ribs, booleans, transforms, mirror, shell, solid offset, draft, thicken, fillet, chamfer, holes, linear/circular patterns, wrap/emboss onto cylinders and cones, and modeled screw threads, built on the [Remus](https://github.com/esaueng/remus) exact kernel. Standard parts generate parametric ISO and ANSI screws, nuts, washers, inserts, dowel pins and bearings. Datum planes, axes, points and coordinate systems support sketches, Split and Mirror. Sketches carry lines, arcs, circles, rectangles, polygons, and text, with a full constraint set, optional auto-constraining while drawing, driving and reference dimensions, and truthful degree-of-freedom status. Parametric expressions, configurations (a variant table over parameters, suppression and visibility, with each row's build health shown as you edit), ordered history with editing, suppression and rollback, deterministic replay, and undo/redo.
 
-**Direct manipulation.** Model on the geometry: drag a face to offset it, drag a sketch region into a solid, drag an edge to grow a fillet or chamfer, move/rotate bodies with a snapping gizmo — every drag pairs with exact numeric entry. Every Build tool runs as picks in the model with an exact preview. Box select, selection filters, a right-click menu, measurement, clearance and interference checks, and an Esc ladder round out the interaction model.
+**Direct manipulation.** Model on the geometry: drag a face to offset it, drag a sketch region into a solid, drag an edge to grow a fillet or chamfer, move/rotate bodies with a snapping gizmo, or align a body's face to a face on another — every drag pairs with exact numeric entry. Every Build tool runs as picks in the model with an exact preview, and Project lights the edge or face it would take as you hover. Box select, selection filters, a right-click menu, measurement, clearance and interference checks, and an Esc ladder round out the interaction model.
 
-**A viewport-first workspace.** Five modes share one document: **View** to inspect, **Tweak** to adjust exposed parameters and export, **Build** for the full modeling tools, **Assemble** for components and joints, and **Draw** for drawing sheets. Floating controls keep the model at the centre. **Objects**, **History**, **Parameters**, **Revisions**, and **Diagnostics** are independent panels that dock in columns at either edge or float as windows, with layout presets remembered per device. `Ctrl/Cmd+K` opens command search; `Ctrl/Cmd+,` opens Settings over the workspace. Phones, iPad Safari (touch and Apple Pencil) and 3Dconnexion SpaceMouse navigation (Chrome and Edge) are supported in part.
+**A viewport-first workspace.** Five modes share one document: **View** to inspect, **Tweak** to adjust exposed parameters and export, **Build** for the full modeling tools, **Assemble** for components and joints, and **Draw** for drawing sheets. Floating controls keep the model at the centre. **Objects**, **History**, **Parameters**, **Revisions**, and **Diagnostics** are independent panels that dock in columns at either edge or float as windows, with layout presets remembered per device. `Ctrl/Cmd+K` opens command search; `Ctrl/Cmd+,` opens Settings over the workspace. First-time visitors get a short welcome, and **About OpenZCAD** stays one click away on the start screen.
+
+**One design across desktop, iPad and phone.** Desktop, iPad and phone share one visual language: a softened palette, rounder cards, sentence-case headings, one icon family, and a solid accent for whatever is on (the current mode, a selected row, an active toggle). A compact phone workspace, now in preview under **Settings › Appearance › Layout**, gives a phone-sized window its own frame: one full-bleed stage, a mode menu in the header, a panel bar, and one bottom sheet for every panel, tool, menu and inspector, with undo and redo always on screen. One registry of every user-reachable action drives the keymap, command search, menus and both layouts; the compact frame becomes the phone default once every action has a tap-driven entry. iPad Safari (touch and Apple Pencil) and 3Dconnexion SpaceMouse navigation (Chrome and Edge) are supported in part.
 
 **Assemblies and drawings.** Assemble grounds, joins and moves bodies with typed joints, animates them between limits, plays keyframed motion studies, and produces a deterministic bill of materials, exploded views, and pairwise interference. Draw places associative views, sections and details, dimensions, hole callouts, notes, title blocks, geometric tolerancing (ASME Y14.5 and ISO GPS symbols), and one-click auto-dimensioning, with PDF and DXF output.
 
 **Import and export.** Editable STEP and IGES import is stored in replayable history and rebuilt exactly, honouring the file's declared units; STEP keeps names, colours and assembly structure. Imported faces support a validated direct-edit subset, and a bounded recognizer finds holes, counterbores, countersinks, bosses, pockets and tapers. STL, 3MF, OBJ, glTF binary and PLY import as mesh bodies. Export STEP, IGES, STL, 3MF, PLY, sketch DXF and SVG; send a print straight to a slicer, or lay parts flat for a CNC cut layout. **File › Units** converts a whole document's stored units. A migration path imports a [Shapr3D project paired with its STEP export](docs/shapr-import.md). All geometry and exports run in browser workers.
 
-**Local-first, optionally cloud, optionally encrypted.** IndexedDB autosave works with no account, and **File → Export project** writes a complete `.openzcad` backup at any time (see [Project backups](#project-backups)). Optional passwordless accounts add cloud projects, named save states with previews, synced settings and project shelves, live collaboration with owner/editor/viewer roles and comments pinned to the model, and share links that let anyone view or tweak a model, or download its drawings, without an account. Projects can be [end-to-end encrypted](docs/adrs/ADR-024-end-to-end-encrypted-projects.md): the browser encrypts documents, revisions, sources, names, thumbnails and exports, unlocked by a passkey or recovery key, so the server stores only ciphertext and the metadata it needs to route it. When local and cloud copies diverge, OpenZCAD preserves both and asks which to keep.
+**Local-first, optionally cloud, optionally encrypted.** IndexedDB autosave works with no account, and **File → Export project** writes a complete `.openzcad` backup at any time (see [Project backups](#project-backups)). Optional passwordless accounts add cloud projects, named save states with previews, synced settings and project shelves, live collaboration with owner/editor/viewer roles and comments pinned to the model, and share links that let anyone view or tweak a model, or download its drawings, without an account. Projects can be [end-to-end encrypted](docs/adrs/ADR-024-end-to-end-encrypted-projects.md): the browser encrypts documents, revisions, sources, names, thumbnails and exports, unlocked by a passkey or recovery key, so the server stores only ciphertext and the metadata it needs to route it. A hybrid post-quantum upgrade (ML-KEM-768 and ML-DSA-65 beside the classical keys, held in the macOS Keychain on desktop) is rolling out to a canary group first. When local and cloud copies diverge, OpenZCAD preserves both and asks which to keep.
 
-**Automation.** The optional [AI assistant](docs/ai-assistant.md) turns plain-language requests into reviewable patches you preview before applying. The local [agent API](apps/agent-bridge/README.md) lets an agent of your choice edit a project file over the Model Context Protocol, and [history text and scripts](docs/scripting.md) print the feature history as editable text and run custom features. All three go through the same validation and exact preflight as a manual edit.
+**Automation.** The optional [AI assistant](docs/ai-assistant.md) turns plain-language requests into reviewable patches you preview before applying. On the official deployments it runs on monthly credits over a zero-data-retention route, and it asks before any project data first goes to it. The local [agent API](apps/agent-bridge/README.md) lets an agent of your choice edit a project file over the Model Context Protocol, and [history text and scripts](docs/scripting.md) print the feature history as editable text and run custom features. All three go through the same validation and exact preflight as a manual edit.
 
 **One kernel, one topology language.** Remus builds every document, imported STEP included, and publishes exact topology witnesses and a safe subset of semantic lineage ([ADR-011](docs/adrs/ADR-011-unified-topology-identity.md), [ADR-013](docs/adrs/ADR-013-persistent-topology-lineage.md), [ADR-020](docs/adrs/ADR-020-remus-browser-kernel.md)). Verified lineage survives upstream edits within supported subsets; where it is not proved, references remain hash-only, and ambiguous or unsupported resolution fails closed.
 
 <p align="center">
   <img src="docs/design/readme-pipe-flange.png" width="49%" alt="Pipe Flange in Tweak mode — exposed dimensions beside a revolved flange and bolt circle" />
-  <img src="docs/design/readme-heat-sink.png" width="49%" alt="Heat Sink in View mode — extruded base and parametric fin field" />
+  <img src="docs/design/readme-scissors-assemble.png" width="49%" alt="Scissors assembly in Assemble mode — two blades joined by a revolute pivot" />
 </p>
 
-_Pipe Flange in Tweak mode (left) and Heat Sink in View mode (right)._
+_Pipe Flange in Tweak mode (left) and the Scissors assembly in Assemble mode (right)._
 
 <p align="center">
   <img src="docs/design/readme-panels-floating-window.png" width="49%" alt="Build workspace with History and Revisions stacked in a floating window over the model, beside the docked Objects and Parameters panels" />
@@ -47,6 +63,20 @@ _Pipe Flange in Tweak mode (left) and Heat Sink in View mode (right)._
 
 _Model panels: History and Revisions stacked in a floating window (left), and the Panel layout menu (right)._
 
+<p align="center">
+  <img src="docs/design/readme-compact-phone.png" width="300" alt="Mounting Bracket in the compact phone workspace — header with the mode menu, full-bleed model stage and the panel bar along the bottom" />
+</p>
+
+_The compact phone workspace (preview), with Mounting Bracket open._
+
+## Platforms
+
+| Platform              | Status                                                                                                                                |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Web                   | The primary target, with no install: [zcad.app](https://zcad.app/) and [beta.zcad.app](https://beta.zcad.app/), including iPad Safari |
+| macOS (Apple Silicon) | Tauri 2 desktop app around the same workspace, with native menus and file dialogs ([docs/macos](docs/macos/README.md))                |
+| iPhone and iPad       | Universal native app, offline-first, with one-tap sign-in to the same account; internal TestFlight ([apps/ipad](apps/ipad/README.md)) |
+
 ## Release channels
 
 | Channel | Address                                 | Deploys from                       |
@@ -54,7 +84,7 @@ _Model panels: History and Revisions stacked in a floating window (left), and th
 | Stable  | [zcad.app](https://zcad.app/)           | the `stable` branch, when promoted |
 | Beta    | [beta.zcad.app](https://beta.zcad.app/) | `main`, on every merge             |
 
-The channels share code but not accounts, projects, or sessions; the word beside the wordmark names the one you are on. See [Release channels](docs/release-channels.md). The app version (`YYYY.RELEASE.PATCH`) and the pinned kernel version are shown under **Settings → Advanced → About this build** ([App versioning](docs/versioning.md)).
+The channels share code but not accounts, projects, or sessions; the word beside the wordmark names the one you are on. See [Release channels](docs/release-channels.md). The app version (`YYYY.RELEASE.PATCH`) and the pinned kernel version are shown under **Settings → Advanced → About this build**, and Export diagnostics records both ([App versioning](docs/versioning.md)).
 
 ## Quick start
 
@@ -66,7 +96,7 @@ cp apps/web/.dev.vars.example apps/web/.dev.vars
 pnpm dev:web
 ```
 
-Open the URL Vite prints. The start screen offers three built-in demos: **Mounting Bracket**, **Pipe Flange**, and **Heat Sink**. Each includes revisions A → C so you can inspect how the model was built.
+Open the URL Vite prints. The start screen offers four built-in demos: **Mounting Bracket**, **Pipe Flange**, and **Heat Sink** each include revisions A → C so you can inspect how the model was built, and the **Scissors** assembly opens in Assemble with its pivot playing.
 
 1. Open **Mounting Bracket**: on a new device the **Parameters** panel is docked on the right with its named dimensions, and **Objects** on the left to select and hide bodies or sketches.
 2. Use the right-hand rail's **History** and **Revisions** buttons to inspect features and revisions, and **Pin** a panel to keep it docked.
@@ -132,21 +162,21 @@ See [architecture.md](architecture.md) and the decision records in [docs/adrs](d
 
 A pnpm workspace:
 
-| Path                                                    | Contents                                                                                |
-| ------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `apps/web`                                              | The React workspace, its Cloudflare Worker, and the geometry worker                     |
-| `apps/desktop`                                          | Tauri 2 shell for Apple Silicon macOS ([docs/macos](docs/macos/README.md))              |
-| `apps/ipad`                                             | Offline native iPad prototype around the same workspace ([README](apps/ipad/README.md)) |
-| `apps/agent-bridge`                                     | `openzcad-mcp`, the local agent API server ([README](apps/agent-bridge/README.md))      |
-| `packages/document-core`                                | Canonical project model and expressions                                                 |
-| `packages/command-system`                               | Commands, transactions, undo/redo                                                       |
-| `packages/geometry`                                     | Sketch regions and plane math                                                           |
-| `packages/kernel-adapter`                               | The Remus exact adapter and its pinned kernel packages                                  |
-| `packages/viewport`                                     | React-free three.js scene framework                                                     |
-| `packages/io-step`, `io-stl`, `io-dxf`, `io-shapr`      | File-format readers and writers                                                         |
-| `packages/crypto`, `packages/mls`                       | End-to-end encryption formats and the MLS group-key layer                               |
-| `packages/ai-contracts`, `agent-api`, `scripting`       | Patch schemas, the agent API, history text and scripts                                  |
-| `packages/persistence`, `cloudflare-adapters`, `shared` | Storage, Worker adapters, shared types                                                  |
+| Path                                                    | Contents                                                                                       |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `apps/web`                                              | The React workspace, its Cloudflare Worker, and the geometry worker                            |
+| `apps/desktop`                                          | Tauri 2 shell for Apple Silicon macOS ([docs/macos](docs/macos/README.md))                     |
+| `apps/ipad`                                             | Universal native iPhone and iPad app around the same workspace ([README](apps/ipad/README.md)) |
+| `apps/agent-bridge`                                     | `openzcad-mcp`, the local agent API server ([README](apps/agent-bridge/README.md))             |
+| `packages/document-core`                                | Canonical project model and expressions                                                        |
+| `packages/command-system`                               | Commands, transactions, undo/redo                                                              |
+| `packages/geometry`                                     | Sketch regions and plane math                                                                  |
+| `packages/kernel-adapter`                               | The Remus exact adapter and its pinned kernel packages                                         |
+| `packages/viewport`                                     | React-free three.js scene framework                                                            |
+| `packages/io-step`, `io-stl`, `io-dxf`, `io-shapr`      | File-format readers and writers                                                                |
+| `packages/crypto`, `packages/mls`                       | End-to-end encryption formats and the MLS group-key layer                                      |
+| `packages/ai-contracts`, `agent-api`, `scripting`       | Patch schemas, the agent API, history text and scripts                                         |
+| `packages/persistence`, `cloudflare-adapters`, `shared` | Storage, Worker adapters, shared types                                                         |
 
 ## Development
 
@@ -173,7 +203,11 @@ pnpm dev:desktop      # tauri dev against the local workspace
 pnpm build:desktop    # .app and DMG for aarch64-apple-darwin (ad-hoc signed)
 ```
 
-See [docs/macos/README.md](docs/macos/README.md) for setup, the WKWebView smoke test, and the manual desktop CI workflow. The iPad prototype builds with `pnpm dev:ipad` on macOS with Xcode ([apps/ipad](apps/ipad/README.md)).
+See [docs/macos/README.md](docs/macos/README.md) for setup, the WKWebView smoke test, and the manual desktop CI workflow.
+
+### iPhone and iPad
+
+`apps/ipad` is one universal Swift/WKWebView target that packages the same workspace and verified kernel, works fully offline, and signs in to the cloud account with App Attest. It builds and launches in a simulator with `pnpm dev:ipad` on macOS with Xcode (an iPhone with `node scripts/run-ipad-simulator.mjs --iphone`); see [apps/ipad](apps/ipad/README.md) and [TestFlight builds](docs/ios-testflight.md).
 
 ### Performance
 
@@ -205,7 +239,7 @@ OpenZCAD runs on Cloudflare Workers, D1, R2 and Durable Objects. The browser app
 
 ## Roadmap
 
-The [master roadmap](ROADMAP.md) is the single ledger of delivered capabilities, the ordered work queue, completion criteria and links to detailed specifications. Current priorities are kernel correctness and edit latency, then encryption, sketch and part-modeling depth, assembly couplings, and native-CAD exchange.
+The [master roadmap](ROADMAP.md) is the single ledger of delivered capabilities, the ordered work queue, completion criteria and links to detailed specifications. Current priorities are kernel correctness and edit latency, then end-to-end encryption, part-modeling and sketch completeness, assembly couplings, and iPad touch and Pencil. Alongside them, the unified design reaches the remaining desktop surfaces and an opt-in iPad tablet layout. Native-CAD exchange and simulation hand-off wait next.
 
 ## License
 

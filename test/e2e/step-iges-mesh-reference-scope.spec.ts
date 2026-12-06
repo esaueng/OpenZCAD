@@ -599,8 +599,11 @@ test.describe('the compact project sheet at 390 px', () => {
           : route.fulfill({ json: { projects: [] } })
       );
       await page.goto('/');
-      await page.getByLabel('Project name').first().fill(document.name);
-      await page.getByRole('button', { name: 'New project' }).tap();
+      // The stubbed create names the project after its document.
+      await page
+        .locator('.compact-library-head')
+        .getByRole('button', { name: 'New project' })
+        .tap();
       await expect(
         page.locator('.app-shell[data-shell="compact"]')
       ).toBeVisible({ timeout: 60_000 });
@@ -618,10 +621,28 @@ test.describe('the compact project sheet at 390 px', () => {
       const rows = ['file-export-step', 'file-export-iges'].map((id) =>
         sheet.locator(`[data-sheet-row="${id}"]`)
       );
-      for (const row of rows)
-        await expect(row.locator('.compact-menu-detail')).toHaveText(reason, {
-          timeout: 60_000
-        });
+      if (withBox) {
+        for (const row of rows)
+          await expect(row.locator('.compact-menu-detail')).toHaveText(reason, {
+            timeout: 60_000
+          });
+      } else {
+        // A refusal both rows share is said once, over them, and still
+        // describes each row (4 Dec 2026 phone review).
+        const shared = sheet.locator('.compact-menu-shared-reason');
+        await expect(shared).toHaveText(reason, { timeout: 60_000 });
+        await expect(shared).toHaveCount(1);
+        for (const row of rows) {
+          await expect(row.locator('.compact-menu-detail')).toHaveCount(0);
+          await expect(row).toHaveAccessibleDescription(reason);
+        }
+        const box = (await shared.boundingBox())!;
+        expect(box.x, 'shared reason left edge').toBeGreaterThanOrEqual(0);
+        expect(
+          box.x + box.width,
+          'shared reason right edge'
+        ).toBeLessThanOrEqual(390);
+      }
       await rows[0]!.scrollIntoViewIfNeeded();
       const widths = await sheet
         .locator('.compact-menu-row')

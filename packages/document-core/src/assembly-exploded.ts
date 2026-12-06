@@ -5,7 +5,7 @@ import {
   type BodyId,
   type ProjectDocument
 } from '@openzcad/shared';
-import { assemblyComponentBodies } from './assembly';
+import { assemblyComponentBodies, staleAssemblyComponents } from './assembly';
 import { isLiveAssemblyBody } from './assembly-bom';
 
 /**
@@ -15,8 +15,8 @@ import { isLiveAssemblyBody } from './assembly-bom';
  * joint values) with its stored exploded offset applied after it, the
  * translation the Assemble viewport shows exploded (`T(offset) · pose`).
  * A body no component shows is absent: it is drawn where it was modelled.
- * When lineage leaves two components on one body, the later one in display
- * order places it, as the viewport does.
+ * Distinct source lineages that converge keep the later part's placement.
+ * Drawing callers must refuse a view that would collapse a shared source.
  */
 export function assemblyExplodedMatrices(
   document: ProjectDocument,
@@ -26,8 +26,13 @@ export function assemblyExplodedMatrices(
   const matrices = new Map<BodyId, number[]>();
   const set = document.assembly;
   if (!set) return matrices;
-  const solution = solveAssembly(set);
   const bodies = assemblyComponentBodies(document, isLive);
+  const solution = solveAssembly(
+    set,
+    undefined,
+    undefined,
+    staleAssemblyComponents(bodies)
+  );
   for (const component of set.components) {
     const bodyId = bodies.get(component.id);
     const pose = solution.poses.get(component.id);

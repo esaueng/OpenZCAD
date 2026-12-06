@@ -18,6 +18,7 @@ import {
   reimportedStepSolids,
   subtractFixture
 } from './support/subtract-curved';
+import { requireExactBody } from '@openzcad/shared';
 
 /**
  * Issue #1242: Subtract of overlapping curved STEP bodies committed the
@@ -109,7 +110,7 @@ describe('Subtract of overlapping curved STEP bodies (#1242)', () => {
           expect(failures).toEqual([]);
           expect(derived.exportableBodyIds).toEqual([result]);
           const body = derived.bodyRepresentations[result]!;
-          expectVolume(body.volume, recipe.cutVolume);
+          expectVolume(requireExactBody(body).volume, recipe.cutVolume);
           expect(meshEncloses(body, recipe.witness)).toBe(false);
         } else {
           expect(failures).toHaveLength(1);
@@ -125,10 +126,10 @@ describe('Subtract of overlapping curved STEP bodies (#1242)', () => {
             [result, tool].sort()
           );
           const passedThrough = derived.bodyRepresentations[result]!;
-          expectVolume(passedThrough.volume, recipe.targetVolume);
+          expectVolume(requireExactBody(passedThrough).volume, recipe.targetVolume);
           expect(meshEncloses(passedThrough, recipe.witness)).toBe(true);
           expectVolume(
-            derived.bodyRepresentations[tool]!.volume,
+            requireExactBody(derived.bodyRepresentations[tool]!).volume,
             recipe.toolVolume
           );
         }

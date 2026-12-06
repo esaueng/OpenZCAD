@@ -29,6 +29,7 @@ import {
   type AssistantProvider,
   type EffectiveAssistantSettings,
   type UpdateAppSettingsRequest,
+  type SaveAssistantCredentialRequest,
   type UserId,
   normalizeSpaceMouseSettings
 } from '@openzcad/shared';
@@ -41,8 +42,34 @@ import {
 } from './assistant';
 import { isPrivateHostname } from './privateNetwork';
 import { HttpError } from './validation';
-import { builtInAssistantAllowedFor } from './assistantDataConsent';
 import { SharingRequestError } from './sharing';
+import {
+  currentAccountKey,
+  sealedSettingsHeader,
+  sealedSuccessorAllowed
+} from './sealedRecordSequence';
+import { admitAccountRecordWrite } from './accountRecordWrites';
+import { fromBase64Url } from '@openzcad/crypto';
+import {
+  sessionEnded,
+  sessionStillLive,
+  type SessionLiveCondition
+} from './liveSession';
+
+export type { SessionLiveCondition } from './liveSession';
+
+/**
+ * Profile deletion erases settings and the personal AI credential and ends
+ * every session. A write admitted before that, which then waited (on a body
+ * its sender paced, say), must not bring either back: each write carries the
+ * admitting session's live condition and lands only while it holds.
+ * Development authentication has no session rows and passes none.
+ */
+function sessionGuard(
+  liveSession: SessionLiveCondition | null | undefined
+): SessionLiveCondition {
+  return liveSession ?? { sql: '1', binds: [] };
+}
 
 interface SettingsRow {
   settings_json: string;
@@ -260,7 +287,9 @@ export function validateAssistantBaseUrl(
 
 /**
  * The sealed settings record a write carries, if any (ADR-024 amendment
- * 2026-11-14): base64url the Worker stores without reading.
+ * 2026-11-14): base64url the Worker stores without opening. Only its
+ * cleartext header is read, for the sequence a write must move forward
+ * (`updateAccountSettings`).
  */
 export function parseSealedSettings(body: unknown): string | undefined {
   const value =
@@ -277,6 +306,12 @@ export function parseSealedSettings(body: unknown): string | undefined {
     throw new HttpError(
       400,
       `"sealedSettings" must be base64url of at most ${MAX_SEALED_SETTINGS_CHARS} characters.`
+    );
+  }
+  if (sealedSettingsHeader(value) === null) {
+    throw new HttpError(
+      400,
+      '"sealedSettings" is not a sealed settings record.'
     );
   }
   return value;
@@ -738,18 +773,38 @@ async function readSettings(
   }
 }
 
+const isAssistantCredentialBindingReady = cachedSchemaProbe(
+  `SELECT COUNT(*) AS columns FROM pragma_table_info('user_ai_credentials')
+   WHERE name IN ('settings_revision', 'route_fingerprint')`,
+  (row) => Number(row?.columns) === 2
+);
+
+function assistantCredentialRoute(settings: AppSettings, env: CloudflareEnv) {
+  const { provider, baseUrl } = settings.assistant;
+  return JSON.stringify([
+    provider,
+    assistantEndpointIdentity(env, provider, baseUrl)
+  ]);
+}
+
 async function readCredential(
   userId: UserId,
-  env: CloudflareEnv
+  env: CloudflareEnv,
+  stored: Awaited<ReturnType<typeof readSettings>>
 ): Promise<CredentialRow | null> {
-  if (!env.DB) {
+  if (!env.DB || !(await isAssistantCredentialBindingReady(env.DB))) {
     return null;
   }
   return env.DB.prepare(
     `SELECT ciphertext, iv, key_version, token_hint, updated_at, last_validated_at
-     FROM user_ai_credentials WHERE user_id = ?`
+     FROM user_ai_credentials
+     WHERE user_id = ? AND settings_revision = ? AND route_fingerprint = ?`
   )
-    .bind(userId)
+    .bind(
+      userId,
+      stored.revision,
+      assistantCredentialRoute(stored.settings, env)
+    )
     .first<CredentialRow>();
 }
 
@@ -893,32 +948,22 @@ export async function resolveUserAssistant(
 ): Promise<{
   effective: EffectiveAssistantSettings;
   runtime: AssistantRuntimeConfig | null;
-  /**
-   * The account allowed requests to the built-in assistant, for the
-   * current opt-in copy, in its own record (`assistantDataConsent.ts`),
-   * never its settings. The proposal route refuses a built-in request
-   * without it; a personal key does not need it.
-   */
-  builtInAllowed: boolean;
 }> {
-  const { settings } = await readSettings(userId, env);
+  const stored = await readSettings(userId, env);
   const resolved = await resolveAssistantFromSettings(
-    settings,
+    stored,
     userId,
     env,
     email
   );
   return {
     ...resolved,
-    effective: withAssistantEndpoint(resolved.effective, settings, env),
-    builtInAllowed:
-      resolved.effective.source === 'deployment' &&
-      (await builtInAssistantAllowedFor(env.DB, userId))
+    effective: withAssistantEndpoint(resolved.effective, stored.settings, env)
   };
 }
 
 async function resolveAssistantFromSettings(
-  settings: AppSettings,
+  stored: Awaited<ReturnType<typeof readSettings>>,
   userId: UserId,
   env: CloudflareEnv,
   email?: string
@@ -926,6 +971,7 @@ async function resolveAssistantFromSettings(
   effective: EffectiveAssistantSettings;
   runtime: AssistantRuntimeConfig | null;
 }> {
+  const { settings } = stored;
   if (!settings.assistant.enabled) {
     return {
       effective: {
@@ -949,7 +995,7 @@ async function resolveAssistantFromSettings(
       runtime: null
     };
   }
-  const row = await readCredential(userId, env);
+  const row = await readCredential(userId, env, stored);
   const secret = env.SETTINGS_ENCRYPTION_KEY?.trim();
   if (!row || !secret) {
     return {
@@ -1024,10 +1070,8 @@ export async function getAppSettings(
   env: CloudflareEnv,
   email?: string
 ): Promise<AppSettingsResponse> {
-  const [stored, credential] = await Promise.all([
-    readSettings(userId, env),
-    readCredential(userId, env)
-  ]);
+  const stored = await readSettings(userId, env);
+  const credential = await readCredential(userId, env, stored);
   return {
     settings: stored.settings,
     revision: stored.revision,
@@ -1195,6 +1239,14 @@ export async function updateAppSettings(
      * only by a new one.
      */
     libraryEncrypted?: boolean;
+    /** The admitting session; see `sessionGuard`. */
+    liveSession?: SessionLiveCondition | null;
+    /**
+     * The request's `recordSignature`, unchecked: a sealed record without
+     * a certified device's signature is refused, and nothing of the
+     * request is stored (`admitAccountRecordWrite`, #2667 question 4).
+     */
+    recordSignature?: unknown;
   } = {}
 ): Promise<AppSettingsUpdate> {
   if (!env.DB) {
@@ -1225,10 +1277,70 @@ export async function updateAppSettings(
     );
   }
   if (current.revision !== request.expectedRevision) {
+    // Profile deletion erased the row this revision named: once the session
+    // that sent it has ended too, that is the answer, not a conflict.
+    if (!(await sessionStillLive(env.DB, options.liveSession))) {
+      throw sessionEnded();
+    }
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'
     );
+  }
+  // A new sealed record moves past the stored one's authenticated sequence:
+  // the revision is the Worker's own counter, so a session could otherwise
+  // put back any older record it once read (audit csf_6a502f01), and a
+  // device with no sequence pinned yet would open it as current. The rise
+  // is bounded, the record must be sealed under the account's current key,
+  // and a rotation starts the floor again (`sealedSuccessorAllowed`). The
+  // write below lands only at this revision, so the stored record is still
+  // the one compared here.
+  // The key's fence goes into the write itself: a rotation landing
+  // meanwhile leaves the revision as it is, and must still refuse a record
+  // under the key it retired.
+  let keyFence: { sql: string; binds: (string | number)[] } = {
+    sql: '1',
+    binds: []
+  };
+  if (request.sealedSettings !== undefined) {
+    const next = sealedSettingsHeader(request.sealedSettings);
+    if (next === null) {
+      throw new HttpError(
+        409,
+        'Settings changed elsewhere. Reload and try again.'
+      );
+    }
+    // Only a device the account's newest list certifies may store a
+    // sealed record (#2667 question 4): its signature binds the record
+    // and the revision it replaces, and its device list is fenced into the
+    // write with the key below.
+    const signed = await admitAccountRecordWrite(
+      env.DB,
+      userId,
+      options.recordSignature,
+      {
+        record: 'settings',
+        content: fromBase64Url(request.sealedSettings),
+        expectedRevision: request.expectedRevision
+      }
+    );
+    if ('refusal' in signed) {
+      const { status, code, message } = signed.refusal;
+      throw new SharingRequestError(status, code, message);
+    }
+    const stored =
+      current.sealed === null ? null : sealedSettingsHeader(current.sealed);
+    const key = await currentAccountKey(env.DB, userId);
+    keyFence = {
+      sql: `(${key.fence.sql}) AND (${signed.fence.sql})`,
+      binds: [...key.fence.binds, ...signed.fence.binds]
+    };
+    if (!sealedSuccessorAllowed(stored, next, key.commitment)) {
+      throw new HttpError(
+        409,
+        'Settings changed elsewhere. Reload and try again.'
+      );
+    }
   }
   const nextRevision = current.revision + 1;
   let settings: AppSettings = options.keepStoredKeymap
@@ -1273,21 +1385,6 @@ export async function updateAppSettings(
   }
   const serialized = JSON.stringify(settings);
   const timestamp = nowIso();
-  if (
-    current.settings.assistant.provider !== settings.assistant.provider ||
-    current.settings.assistant.baseUrl !== settings.assistant.baseUrl
-  ) {
-    // A single saved token must never follow a provider/endpoint change.
-    // Remove it before publishing the new route; failed saves fail closed.
-    await env.DB.prepare('DELETE FROM user_ai_credentials WHERE user_id = ?')
-      .bind(userId)
-      .run();
-  } else if (
-    assistantConnectionFingerprint(current.settings) !==
-    assistantConnectionFingerprint(settings)
-  ) {
-    await clearAssistantCredentialValidation(userId, env);
-  }
   // An encrypted library keeps its sealed record until a new one arrives (a
   // device with locked keys still saves the sharing switch and the
   // assistant's route); a readable account's whole settings are in
@@ -1295,46 +1392,95 @@ export async function updateAppSettings(
   const sealed = options.libraryEncrypted
     ? (request.sealedSettings ?? current.sealed)
     : null;
-  const result = !sealedReady
+  // The admitting session (`sessionGuard`) and, for a sealed record, the
+  // account key it was sealed under (`keyFence`): both hold in the write.
+  const guard = sessionGuard(options.liveSession);
+  const writeGuard = {
+    sql: `(${guard.sql}) AND (${keyFence.sql})`,
+    binds: [...guard.binds, ...keyFence.binds]
+  };
+  const write = !sealedReady
     ? current.revision === 0
-      ? await env.DB.prepare(
+      ? env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at)
-           VALUES (?, ?, ?, ?)`
-        )
-          .bind(userId, serialized, nextRevision, timestamp)
-          .run()
-      : await env.DB.prepare(
+           SELECT ?, ?, ?, ? WHERE ${writeGuard.sql}`
+        ).bind(userId, serialized, nextRevision, timestamp, ...writeGuard.binds)
+      : env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?
-           WHERE user_id = ? AND revision = ?`
+           WHERE user_id = ? AND revision = ? AND ${writeGuard.sql}`
+        ).bind(
+          serialized,
+          nextRevision,
+          timestamp,
+          userId,
+          current.revision,
+          ...writeGuard.binds
         )
-          .bind(serialized, nextRevision, timestamp, userId, current.revision)
-          .run()
     : current.revision === 0
-      ? await env.DB.prepare(
+      ? env.DB.prepare(
           `INSERT OR IGNORE INTO user_settings
              (user_id, settings_json, revision, updated_at, sealed_settings)
-           VALUES (?, ?, ?, ?, ?)`
+           SELECT ?, ?, ?, ?, ? WHERE ${writeGuard.sql}`
+        ).bind(
+          userId,
+          serialized,
+          nextRevision,
+          timestamp,
+          sealed,
+          ...writeGuard.binds
         )
-          .bind(userId, serialized, nextRevision, timestamp, sealed)
-          .run()
-      : await env.DB.prepare(
+      : env.DB.prepare(
           `UPDATE user_settings
            SET settings_json = ?, revision = ?, updated_at = ?,
                sealed_settings = ?
-           WHERE user_id = ? AND revision = ?`
-        )
-          .bind(
-            serialized,
+           WHERE user_id = ? AND revision = ? AND ${writeGuard.sql}`
+        ).bind(
+          serialized,
+          nextRevision,
+          timestamp,
+          sealed,
+          userId,
+          current.revision,
+          ...writeGuard.binds
+        );
+  const previousRoute = assistantCredentialRoute(current.settings, env);
+  const route = assistantCredentialRoute(settings, env);
+  const bindingReady = await isAssistantCredentialBindingReady(env.DB);
+  const invalidation =
+    previousRoute !== route
+      ? env.DB.prepare(
+          'DELETE FROM user_ai_credentials WHERE user_id = ? AND changes() = 1'
+        ).bind(userId)
+      : bindingReady
+        ? env.DB.prepare(
+            `UPDATE user_ai_credentials
+           SET settings_revision = ?,
+               last_validated_at = CASE WHEN ? THEN NULL ELSE last_validated_at END
+           WHERE user_id = ? AND settings_revision = ? AND route_fingerprint = ?
+             AND changes() = 1`
+          ).bind(
             nextRevision,
-            timestamp,
-            sealed,
+            Number(
+              assistantConnectionFingerprint(current.settings) !==
+                assistantConnectionFingerprint(settings)
+            ),
             userId,
-            current.revision
+            current.revision,
+            route
           )
-          .run();
-  if (result.meta?.changes !== 1) {
+        : null;
+  // changes() is scoped to the preceding settings CAS in this transaction.
+  // A losing CAS, a conflict or a write refused because its session ended,
+  // must never invalidate the winning route's credential.
+  const result = invalidation
+    ? (await env.DB.batch([write, invalidation]))[0]
+    : await write.run();
+  if (result?.meta?.changes !== 1) {
+    if (!(await sessionStillLive(env.DB, options.liveSession))) {
+      throw sessionEnded();
+    }
     throw new HttpError(
       409,
       'Settings changed elsewhere. Reload and try again.'
@@ -1358,42 +1504,122 @@ function assistantConnectionFingerprint(settings: AppSettings): string {
   ]);
 }
 
-export function parseAssistantCredential(value: unknown): string {
+export function parseAssistantCredential(
+  value: unknown
+): SaveAssistantCredentialRequest {
   const root = asRecord(value, 'Request body');
   const token = requiredString(root, 'token', MAX_TOKEN_LENGTH);
   if (token.length < 8) {
     throw new HttpError(400, 'The API token is too short.');
   }
-  return token;
+  const revision = root.expectedRevision;
+  if (
+    typeof revision !== 'number' ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0
+  ) {
+    throw new HttpError(
+      400,
+      '"expectedRevision" must identify the settings used to save the credential.'
+    );
+  }
+  return {
+    token,
+    expectedRevision: revision,
+    provider: requiredMember(root, 'provider', PROVIDERS),
+    ...(root.baseUrl === undefined
+      ? {}
+      : { baseUrl: requiredString(root, 'baseUrl', 2_048) })
+  };
 }
 
 export async function saveAssistantCredential(
   userId: UserId,
-  token: string,
+  {
+    token,
+    expectedRevision,
+    provider,
+    baseUrl
+  }: SaveAssistantCredentialRequest,
   env: CloudflareEnv,
-  email?: string
+  email?: string,
+  /** The admitting session; see `sessionGuard`. */
+  liveSession?: SessionLiveCondition | null
 ): Promise<AppSettingsResponse> {
   const secret = env.SETTINGS_ENCRYPTION_KEY?.trim();
-  if (!env.DB || !secret) {
+  if (
+    !env.DB ||
+    !secret ||
+    !(await isAssistantCredentialBindingReady(env.DB))
+  ) {
     throw new HttpError(503, 'Personal AI credential storage is unavailable.');
   }
+  const canonicalBaseUrl =
+    provider === 'responses-compatible' && baseUrl
+      ? validateAssistantBaseUrl(
+          baseUrl,
+          env.ENVIRONMENT,
+          env.AI_ALLOWED_BASE_URL_HOSTS
+        )
+      : baseUrl;
+  const stored = await readSettings(userId, env);
+  if (
+    stored.revision !== expectedRevision ||
+    stored.settings.assistant.provider !== provider ||
+    (stored.settings.assistant.baseUrl || undefined) !== canonicalBaseUrl
+  ) {
+    // Profile deletion also drops the settings row: an ended session is
+    // the answer, not a conflict.
+    if (!(await sessionStillLive(env.DB, liveSession))) throw sessionEnded();
+    throw new HttpError(
+      409,
+      'Settings changed elsewhere. Reload and try again.'
+    );
+  }
+  const route = assistantCredentialRoute(stored.settings, env);
   const encrypted = await encryptAssistantCredential(token, userId, secret);
   const timestamp = nowIso();
   const hint = `••••${token.slice(-4)}`;
-  await env.DB.prepare(
+  const guard = sessionGuard(liveSession);
+  const write = await env.DB.prepare(
     `INSERT INTO user_ai_credentials
-       (user_id, ciphertext, iv, key_version, token_hint, updated_at, last_validated_at)
-     VALUES (?, ?, ?, 1, ?, ?, NULL)
+       (user_id, ciphertext, iv, key_version, token_hint, updated_at, last_validated_at,
+        settings_revision, route_fingerprint)
+     SELECT ?, ?, ?, 1, ?, ?, NULL, ?, ?
+     WHERE COALESCE((SELECT revision FROM user_settings WHERE user_id = ?), 0) = ?
+       AND ${guard.sql}
      ON CONFLICT(user_id) DO UPDATE SET
        ciphertext = excluded.ciphertext,
        iv = excluded.iv,
        key_version = excluded.key_version,
        token_hint = excluded.token_hint,
        updated_at = excluded.updated_at,
-       last_validated_at = NULL`
+       last_validated_at = NULL,
+       settings_revision = excluded.settings_revision,
+       route_fingerprint = excluded.route_fingerprint`
   )
-    .bind(userId, encrypted.ciphertext, encrypted.iv, hint, timestamp)
+    .bind(
+      userId,
+      encrypted.ciphertext,
+      encrypted.iv,
+      hint,
+      timestamp,
+      expectedRevision,
+      route,
+      userId,
+      expectedRevision,
+      ...guard.binds
+    )
     .run();
+  if (write.meta?.changes !== 1) {
+    if (!(await sessionStillLive(env.DB, liveSession))) {
+      throw sessionEnded();
+    }
+    throw new HttpError(
+      409,
+      'Settings changed elsewhere. Reload and try again.'
+    );
+  }
   return getAppSettings(userId, env, email);
 }
 

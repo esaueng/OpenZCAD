@@ -80,7 +80,11 @@ import {
 
 const USER = 'user_pq';
 /** The rollout flag (`requirePqSwitchOpen`), open unless a test closes it. */
-const PQ_SWITCH_OPEN = { E2EE_PQ_SWITCH_ENABLED: 'true' };
+// The flag opens the switch only to accounts the canary list names; '*' is all.
+const PQ_SWITCH_OPEN = {
+  E2EE_PQ_SWITCH_ENABLED: 'true',
+  E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
+};
 const ISSUED = 1_760_000_500_000;
 
 async function expectRefused(
@@ -1199,28 +1203,34 @@ describe('the switch rollout flag (E2EE_PQ_SWITCH_ENABLED)', () => {
     });
   });
 
-  it('refuses a classical account’s version 4 replacement while closed, storing nothing', async () => {
-    const srv = newServer([], undefined, { E2EE_PQ_SWITCH_ENABLED: 'false' });
-    const pq = await seedClassicalAccount(srv.db, USER);
-    const before = stored(srv, USER);
-    const genesis = await pqGenesis(USER, {
-      replaces: pq.identityRaw,
-      device: pq.devices.get('dev_a')
-    });
-    await expectRefused(
-      await srv.call('POST', '/api/e2ee/identity', {
-        user: USER,
-        body: await replacementBody(
-          pq,
-          genesis,
-          await hybridTransition(pq, genesis, 'identity')
-        )
-      }),
-      403,
-      'E2EE_PQ_SWITCH_CLOSED'
-    );
-    expect(stored(srv, USER)).toEqual(before);
-  });
+  it.each(['true', 'false'])(
+    'refuses a classical account’s version 4 replacement with rollout flag %s',
+    async (enabled) => {
+      const srv = newServer([], undefined, {
+        ...PQ_SWITCH_OPEN,
+        E2EE_PQ_SWITCH_ENABLED: enabled
+      });
+      const pq = await seedClassicalAccount(srv.db, USER);
+      const before = stored(srv, USER);
+      const genesis = await pqGenesis(USER, {
+        replaces: pq.identityRaw,
+        device: pq.devices.get('dev_a')
+      });
+      await expectRefused(
+        await srv.call('POST', '/api/e2ee/identity', {
+          user: USER,
+          body: await replacementBody(
+            pq,
+            genesis,
+            await hybridTransition(pq, genesis, 'identity')
+          )
+        }),
+        400,
+        'E2EE_REQUEST_INVALID'
+      );
+      expect(stored(srv, USER)).toEqual(before);
+    }
+  );
 
   it('keeps a switched account’s replacement working once closed', async () => {
     const { srv, pq } = await switched();

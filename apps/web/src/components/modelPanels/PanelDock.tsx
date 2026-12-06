@@ -58,7 +58,11 @@ import {
   type Rect,
   unpinnedSlotReserves
 } from '../../lib/panelLayout';
-import { measureRailBand, railBandParts } from '../../lib/railBand';
+import {
+  measureRailBand,
+  mutationMovesIsland,
+  railBandParts
+} from '../../lib/railBand';
 import type { ContextMenuItem } from '../ContextMenu';
 import type { PanelDockControls, PanelPlacement } from './PanelFrame';
 import { PANEL_ICONS, PANEL_TITLES } from './panelMeta';
@@ -353,7 +357,8 @@ export function PanelDock({
     measure();
     resize?.observe(layer);
     // Only what can move the islands: the rail mounting or leaving, or
-    // something mounting inside it (the relations entering a sketch).
+    // something mounting inside it (the relations entering a sketch), but
+    // not a flyout's own content (mutationMovesIsland).
     const mutations =
       area && typeof MutationObserver !== 'undefined'
         ? new MutationObserver((records) => {
@@ -361,7 +366,7 @@ export function PanelDock({
             if (
               current
                 ? !current.isConnected ||
-                  records.some((record) => current.contains(record.target))
+                  records.some((record) => mutationMovesIsland(current, record))
                 : area.querySelector('.instrument-rail')
             ) {
               measure();

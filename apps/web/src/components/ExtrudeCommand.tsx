@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type {
   BodyId,
+  FeatureId,
   ParamValue,
   ThroughAllSide,
   UnitSystem
@@ -11,6 +12,7 @@ import {
   extrudeChoiceWith,
   extrudeDraftNumber,
   extrudeDraftRefusal,
+  extrudeDraftStart,
   extrudeDraftValue,
   extrudeFormValue,
   extrudeIsThroughAll,
@@ -28,6 +30,7 @@ import {
   type ExtrudeDraftInitial,
   type ExtrudeFaceTarget,
   type ExtrudeFormValue,
+  type ExtrudeStartPicking,
   type ExtrudeToFacePicking
 } from '../lib/extrudeDraft';
 import type { ExtrudeChoice, ResolvedExtrude } from '../lib/extrudeInference';
@@ -120,6 +123,8 @@ interface ExtrudeCommandProps {
   /** The edited feature's name as it is now (a rename since it opened). */
   name?: string;
   toFacePicking?: ExtrudeToFacePicking;
+  /** F01 (v172): absent, the bar offers no start plane. */
+  startPicking?: ExtrudeStartPicking;
   /**
    * The open keypad's entry for one of these values does not evaluate
    * (`Distance: …`): Done waits, or it would create the last valid value.
@@ -185,6 +190,7 @@ export function extrudeChangedInput(
   next: ExtrudeDraft
 ): string | null {
   if (next.toFace !== previous.toFace) return 'Face';
+  if (next.startPlane !== previous.startPlane) return 'Start';
   for (const valueId of [
     'distance',
     'backDistance',
@@ -227,6 +233,7 @@ export function ExtrudeCommand({
   name,
   entryRefusal = null,
   toFacePicking,
+  startPicking,
   distanceSetterRef,
   commandRef,
   onOpenValue,
@@ -264,7 +271,8 @@ export function ExtrudeCommand({
     units,
     initial,
     bodies,
-    ...(toFacePicking ? { toFacePicking } : {})
+    ...(toFacePicking ? { toFacePicking } : {}),
+    ...(startPicking ? { startPicking } : {})
   };
   const throughAll = extrudeIsThroughAll(draft);
   const toFace = extrudeIsToFace(draft, ctx);
@@ -280,7 +288,9 @@ export function ExtrudeCommand({
       distance: evaluated(next.distance, 'length'),
       backDistance: evaluated(next.backDistance, 'length'),
       faceOffset: evaluated(next.faceOffset, 'length'),
-      startOffset: evaluated(next.startOffset, 'length'),
+      // F01 (v172): a start plane stands for the offset it puts the start
+      // at, so the handles stand on it.
+      startOffset: extrudeDraftStart(next, ctx) ?? Number.NaN,
       draftAngle: evaluated(next.draftAngle, 'angle'),
       backDraftAngle: evaluated(next.backDraftAngle, 'angle'),
       texts: {
@@ -306,6 +316,7 @@ export function ExtrudeCommand({
     ) {
       toFacePicking.cancel();
     }
+    if (startPicking?.armed && 'startPlane' in patch) startPicking.cancel();
     const previous = draftRef.current;
     const next = { ...previous, ...patch };
     draftRef.current = next;
@@ -367,6 +378,22 @@ export function ExtrudeCommand({
       updateFace.current(target);
     }
   }, [toFace, draft.toFace, faceReach]);
+  // F01 (v172): a picked planar face becomes the start plane, in place of
+  // any start offset.
+  const startSetterRef = startPicking?.setterRef;
+  const cancelStartPick = useRef(() => {});
+  cancelStartPick.current = () => startPicking?.cancel();
+  useEffect(() => {
+    if (!startSetterRef) return;
+    startSetterRef.current = (target) =>
+      change({ startPlane: target, startOffset: '0' });
+    return () => {
+      startSetterRef.current = null;
+      cancelStartPick.current();
+    };
+    // `change` reads the draft through its ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startSetterRef]);
   const faceSetterRef = toFacePicking?.setterRef;
   const cancelPick = useRef(() => {});
   cancelPick.current = () => toFacePicking?.cancel();
@@ -406,7 +433,8 @@ export function ExtrudeCommand({
     } else if (valueId === 'faceOffset') {
       change({ faceOffset: text });
     } else if (valueId === 'startOffset') {
-      change({ startOffset: text });
+      // A typed start offset replaces a start plane (F01, v172).
+      change({ startOffset: text, startPlane: undefined });
     } else if (valueId === 'backDraftAngle') {
       change({ backDraftAngle: text });
     } else {
@@ -464,17 +492,24 @@ export function ExtrudeCommand({
   const toFaceInfo =
     toFace && draft.toFace ? toFacePicking!.describe(draft.toFace) : null;
   const regions = profileCount > 1 ? ` · ${profileCount} profiles` : '';
-  const guidance = toFacePicking?.armed
-    ? 'Click a face facing the sketch'
-    : toFace
-      ? toFaceInfo
-        ? `Up to ${toFaceInfo.label}${regions}`
-        : 'Pick the face to reach'
-      : throughAll
-        ? `Through all${regions}`
-        : toNext
-          ? `Up to the next face${evaluated(draft.distance, 'length') < 0 ? ', reversed' : ''}${regions}`
-          : `Drag the arrows, or tap a value${regions}`;
+  const startInfo =
+    draft.startPlane && !throughAll && startPicking
+      ? startPicking.describe(draft.startPlane)
+      : null;
+  const from = startInfo ? ` · from ${startInfo.label}` : '';
+  const guidance = startPicking?.armed
+    ? 'Click a planar face parallel to the sketch to start from'
+    : toFacePicking?.armed
+      ? 'Click a face facing the sketch'
+      : toFace
+        ? toFaceInfo
+          ? `Up to ${toFaceInfo.label}${from}${regions}`
+          : 'Pick the face to reach'
+        : throughAll
+          ? `Through all${regions}`
+          : toNext
+            ? `Up to the next face${evaluated(draft.distance, 'length') < 0 ? ', reversed' : ''}${from}${regions}`
+            : `Drag the arrows, or tap a value${from}${regions}`;
   const checking =
     previewPending &&
     !toFacePicking?.armed &&
@@ -610,6 +645,33 @@ export function ExtrudeCommand({
       }
     }
   }
+  // F01 (v172): where the extrusion starts: the sketch plane, a datum
+  // plane on offer, or a planar face picked in the model.
+  if (startPicking && !throughAll) {
+    const plane = draft.startPlane;
+    options.push({
+      id: 'start',
+      label: 'Start',
+      value: !plane
+        ? 'sketch'
+        : plane.type === 'datum'
+          ? `datum:${plane.datumFeatureId}`
+          : 'face',
+      choices: [
+        { value: 'sketch', label: 'Sketch plane' },
+        ...startPicking.datums.map((datum) => ({
+          value: `datum:${datum.datumFeatureId}`,
+          label: datum.name
+        })),
+        {
+          value: 'face',
+          label:
+            plane?.type === 'face' && startInfo ? startInfo.label : 'Face…',
+          tip: 'Follows the plane or face if it moves'
+        }
+      ]
+    });
+  }
   if (blind) {
     options.push({
       id: 'symmetric',
@@ -679,6 +741,23 @@ export function ExtrudeCommand({
       case 'symmetric':
         change({ symmetric: value === 'symmetric' });
         return;
+      case 'start':
+        if (value === 'sketch') {
+          change({ startPlane: undefined });
+        } else if (value.startsWith('datum:')) {
+          change({
+            startPlane: {
+              type: 'datum',
+              datumFeatureId: value.slice('datum:'.length) as FeatureId
+            },
+            startOffset: '0'
+          });
+        } else if (value === 'face') {
+          // The face is picked in the model; the row keeps what it has
+          // until one is.
+          startPicking?.onPick();
+        }
+        return;
     }
   }
 
@@ -692,22 +771,25 @@ export function ExtrudeCommand({
           : 'blind',
     symmetric: draft.symmetric,
     backDistance: evaluated(draft.backDistance, 'length')
-  }).map((valueId) => {
-    const text = draft[valueId];
-    const plain = Number(text.trim());
-    const unit =
-      valueId === 'draftAngle' || valueId === 'backDraftAngle'
-        ? '°'
-        : ` ${units}`;
-    const formatted = formatNumber(plain);
-    return {
-      id: valueId,
-      label: VALUE_LABELS[valueId],
-      text: Number.isFinite(plain)
-        ? `${Number(formatted) === plain ? formatted : plain}${unit}`
-        : text
-    };
-  });
+  })
+    // A start plane takes the start offset's place (F01, v172).
+    .filter((valueId) => !(valueId === 'startOffset' && draft.startPlane))
+    .map((valueId) => {
+      const text = draft[valueId];
+      const plain = Number(text.trim());
+      const unit =
+        valueId === 'draftAngle' || valueId === 'backDraftAngle'
+          ? '°'
+          : ` ${units}`;
+      const formatted = formatNumber(plain);
+      return {
+        id: valueId,
+        label: VALUE_LABELS[valueId],
+        text: Number.isFinite(plain)
+          ? `${Number(formatted) === plain ? formatted : plain}${unit}`
+          : text
+      };
+    });
 
   const actions = [
     // A curved face is reached either way from inside it: the distance's
@@ -734,7 +816,10 @@ export function ExtrudeCommand({
       title={editing ? `Edit ${name ?? initial.name}` : 'Extrude'}
       icon={TOOL_META.extrude.icon}
       hint={hint}
-      refusal={toFacePicking?.armed ? null : refusal}
+      operationLabel={
+        OPERATIONS.find((item) => item.value === choice.operation)?.label
+      }
+      refusal={toFacePicking?.armed || startPicking?.armed ? null : refusal}
       refusalInput={ownRefusal === null ? refusedInput : null}
       canFinish={canFinish}
       previewPending={checking}

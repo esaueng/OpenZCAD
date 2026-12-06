@@ -44,6 +44,8 @@ describe('crypto browser scenarios (in Node)', () => {
       /^vectors › the rejoin-psk, archived-project-key and previous-account-key wraps are fixed/,
       /^vectors › the version log record/,
       /^wrap › a hybrid Seal 2 opens only for its recipient/,
+      /^agent channel › a paired shim and tab agree on the code/,
+      /^vectors › the agent channel handshake and frames are fixed/,
       /^wrap › identity-pq-key seals the ML-DSA seed/,
       /^wrap › unlock-target-key v2 wraps both private halves/,
       /^contacts › hybrid contacts and sealed contacts enforce the signature floor/,

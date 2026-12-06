@@ -19,6 +19,12 @@ export interface UnlockedAccount {
   readonly commitment: string;
   readonly accountKey: Uint8Array;
   readonly encryptionPrivateKey: CryptoKey;
+  /**
+   * A credential opened it because this device cannot by itself after the
+   * post-quantum switch (`unlockSwitchedDevice`): the next page load asks
+   * for the credential again.
+   */
+  readonly byCredential?: true;
 }
 
 const unlockedAccounts = new Map<string, UnlockedAccount>();
@@ -73,6 +79,76 @@ export function unlockedAccount(userId: string): UnlockedAccount | undefined {
   return unlockedAccounts.get(userId);
 }
 
+/**
+ * Told whenever an account key enters this page's cache: every unlock, and
+ * every rotation (a device or passkey removal, a recovery-key replacement,
+ * the post-quantum switch). When it replaced another key of the same
+ * account, `previous` is a copy of that key, which the listener owns and
+ * zeroes. The page carries its account records over to the new key
+ * (`accountRecordRotation.ts`, #2618), and on a later unlock finishes a
+ * carry-over that a closed page left undone.
+ */
+export type AccountKeyRememberedListener = (
+  userId: string,
+  next: UnlockedAccount,
+  previous: {
+    readonly accountKey: Uint8Array;
+    readonly commitment: string;
+  } | null
+) => void;
+
+let accountKeyRemembered: AccountKeyRememberedListener | null = null;
+
+/** Installs the page's listener (one per page); returns its removal. */
+export function onAccountKeyRemembered(
+  listener: AccountKeyRememberedListener
+): () => void {
+  accountKeyRemembered = listener;
+  return () => {
+    if (accountKeyRemembered === listener) accountKeyRemembered = null;
+  };
+}
+
+/**
+ * Runs before a rotation of the account key commits, while the key it
+ * replaces is still current (`accountRecordRotation.ts`): the page reads
+ * its account records, so what it then carries over is what the account
+ * held, not only what this device last saw.
+ */
+export type BeforeAccountKeyRotation = (userId: string) => Promise<unknown>;
+
+let beforeRotation: BeforeAccountKeyRotation | null = null;
+/** At most this long: a removal must not wait on a slow network. */
+export const BEFORE_ROTATION_MS = 10_000;
+
+export function onBeforeAccountKeyRotation(
+  hook: BeforeAccountKeyRotation
+): () => void {
+  beforeRotation = hook;
+  return () => {
+    if (beforeRotation === hook) beforeRotation = null;
+  };
+}
+
+/** The rotations call it first. Best effort; never throws. */
+export async function beforeAccountKeyRotation(userId: string): Promise<void> {
+  const hook = beforeRotation;
+  if (!hook) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      hook(userId),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, BEFORE_ROTATION_MS);
+      })
+    ]);
+  } catch {
+    // The rotation goes ahead: each device still carries over what it saw.
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 export function rememberUnlockedAccount(
   userId: string,
   account: UnlockedAccount
@@ -87,8 +163,23 @@ export function rememberUnlockedAccount(
       'AbortError'
     );
   }
+  const before = unlockedAccounts.get(userId);
+  const listener = accountKeyRemembered;
+  const previous =
+    listener &&
+    before &&
+    before.commitment !== account.commitment &&
+    !before.accountKey.every((byte) => byte === 0)
+      ? { accountKey: before.accountKey.slice(), commitment: before.commitment }
+      : null;
   clearCachedAccountKeys(userId);
   unlockedAccounts.set(userId, account);
+  if (!listener) return;
+  try {
+    listener(userId, account, previous);
+  } catch {
+    previous?.accountKey.fill(0);
+  }
 }
 
 /**

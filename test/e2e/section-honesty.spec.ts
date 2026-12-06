@@ -29,16 +29,27 @@ test('the bracket says which faces stop the exact cut, and Build shows a cut lef
   await toggle.click();
   const panel = page.getByRole('group', { name: 'Section view', exact: true });
   await expect(panel).toBeVisible();
-  // The default cut runs through the boss: the paired kernel refuses a
-  // cylinder cut along its axis, and the panel names that instead of the
+  const detail = panel.locator('.rail-section-state-detail');
+  const exportDxf = panel.getByRole('button', {
+    name: 'Export the section as DXF'
+  });
+  // The default cut (XZ at y = 20) runs along both mounting holes' axes.
+  // From Remus 765728f the kernel cuts planes parallel to a cylinder's axis
+  // exactly: the 80 x 8 plate less two 6 x 8 hole slots, 640 - 96 = 544.
+  // Exact, not "About 544": a chord fallback must not pass.
+  await expect(panel.locator('.rail-section-state-kind')).toHaveText('Exact', {
+    timeout: 30_000
+  });
+  await expect(detail).toHaveText('544 mm² of material');
+  await expect(exportDxf).toBeEnabled();
+  // The side cut (YZ at x = 40) runs along the boss bore's axis, which the
+  // paired kernel still refuses; the panel names that instead of the
   // generic "can only be shown approximately".
-  await expect(panel.locator('.rail-section-state-detail')).toContainText(
-    'hole, boss or fillet',
-    { timeout: 30_000 }
-  );
-  await expect(
-    panel.getByRole('button', { name: 'Export the section as DXF' })
-  ).toBeDisabled();
+  await panel.getByRole('button', { name: 'Side (YZ plane)' }).click();
+  await expect(detail).toContainText('hole, boss or fillet', {
+    timeout: 30_000
+  });
+  await expect(exportDxf).toBeDisabled();
 
   // The slider steps on a round grid, never 1% of the range (I54).
   const slider = panel.getByRole('slider', { name: 'Section plane offset' });

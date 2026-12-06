@@ -2,8 +2,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { writeDxf } from '@openzcad/io-dxf';
 import {
   exactSolidSection,
+  sectionBoundaryVerdict,
+  sectionBoundaryVerdictCooperatively,
   sectionDxfEntities,
   sectionPlaneFrame,
+  SectionWitnessMeshCache,
   tessellatedSectionWitness,
   type ExactSectionKernel,
   type ExactSectionOutcome,
@@ -488,17 +491,50 @@ describe('a through hole in the section', () => {
     }
   });
 
-  it('refuses a bore-parallel section without authoritative cap clipping', () => {
+  it('sections parallel to the bore as two rectangles either side of its slot', () => {
+    // Refused through Remus 8d9ff1a ("cylindrical section parallel to axis
+    // requires authoritative cap clipping"); cut exactly from 2b99337
+    // (esaueng/remus#2176). At y = 5 + d the bore leaves a slot 2 sqrt(4 - d^2)
+    // wide through the bar's 6 mm, so the true section is the 20 x 6
+    // rectangle less that slot: two rectangles, x from 0 to 10 - h and from
+    // 10 + h to 20.
     const bar = boredBar();
-    // Down the bore axis. The true cross-section is 20x6 minus a 4x6 slot;
-    // The kernel refuses this configuration before producing an outline.
-    const outcome = exactSolidSection(kernel, bar, plane([0, 5, 0], [0, 1, 0]));
-    expect(outcome.status).toBe('refused');
-    if (outcome.status !== 'refused') return;
-    expect(outcome.reason).toBe('kernel-refused');
-    expect(outcome.message).toContain(
-      'cylindrical section parallel to axis requires authoritative cap clipping'
-    );
+    for (const y of [5, 4, 6.5]) {
+      const h = Math.sqrt(4 - (y - 5) ** 2);
+      const section = expectOk(
+        exactSolidSection(kernel, bar, plane([0, y, 0], [0, 1, 0]))
+      );
+      expect(section.area).toBeCloseTo(120 - 2 * h * 6, 9);
+      expect(section.boundary).toBe('exact');
+      expect(Math.abs(section.witnessArea - section.area)).toBeLessThan(
+        section.areaTolerance
+      );
+      const rectangles = section.loops
+        .map((loop) => {
+          expect(loop.kind).toBe('outer');
+          for (const point of loop.points) expect(point[1]).toBeCloseTo(y, 9);
+          const xs = loop.points.map((point) => point[0]);
+          const zs = loop.points.map((point) => point[2]);
+          expect(loop.points).toHaveLength(4);
+          return [
+            Math.min(...xs),
+            Math.max(...xs),
+            Math.min(...zs),
+            Math.max(...zs)
+          ];
+        })
+        .sort((a, b) => a[0]! - b[0]!);
+      expect(rectangles).toHaveLength(2);
+      const want = [
+        [0, 10 - h, 0, 6],
+        [10 + h, 20, 0, 6]
+      ];
+      rectangles.forEach((rectangle, index) =>
+        rectangle.forEach((value, at) =>
+          expect(value).toBeCloseTo(want[index]![at]!, 9)
+        )
+      );
+    }
   });
 
   it('independently refuses an outline that omits the bore', () => {
@@ -794,5 +830,260 @@ describe('section DXF export', () => {
     );
     // Both squares share the plane's own frame, so the 20 mm gap survives.
     expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(24, 6);
+  });
+});
+
+describe('the witness tessellation cache', () => {
+  it('meshes a solid once for every plane it is cut at', () => {
+    const bar = boredBar();
+    const cache = new SectionWitnessMeshCache();
+    const tessellate = vi.spyOn(kernel, 'tessellateSolid');
+    try {
+      const uncached = expectOk(
+        exactSolidSection(kernel, bar, plane([0, 0, 3], [0, 0, 1]))
+      );
+      expect(tessellate).toHaveBeenCalledTimes(1);
+      tessellate.mockClear();
+      const cuts = [1, 2, 3, 4, 5].map((z) =>
+        exactSolidSection(kernel, bar, plane([0, 0, z], [0, 0, 1]), {
+          witnessMeshes: cache
+        })
+      );
+      // A plane that misses the bar is answered from the same mesh.
+      const missed = exactSolidSection(
+        kernel,
+        bar,
+        plane([0, 0, 50], [0, 0, 1]),
+        { witnessMeshes: cache }
+      );
+      expect(tessellate).toHaveBeenCalledTimes(1);
+      expect(cache.hits).toBe(5);
+      expect(missed).toMatchObject({ reason: 'plane-misses-body' });
+      // The same answer as the uncached section, to the last digit.
+      const cached = expectOk(cuts[2]!);
+      expect(cached.witnessArea).toBe(uncached.witnessArea);
+      expect(cached.areaTolerance).toBe(uncached.areaTolerance);
+      expect(cached.boundary).toBe(uncached.boundary);
+    } finally {
+      tessellate.mockRestore();
+    }
+  });
+
+  it('meshes again at another tolerance, for another solid, or in another kernel', () => {
+    const bar = boredBar();
+    const cache = new SectionWitnessMeshCache();
+    const tessellate = vi.spyOn(kernel, 'tessellateSolid');
+    const cut = plane([0, 0, 3], [0, 0, 1]);
+    try {
+      exactSolidSection(kernel, bar, cut, { witnessMeshes: cache });
+      exactSolidSection(kernel, bar, cut, {
+        witnessMeshes: cache,
+        deflection: 0.01
+      });
+      // A rebuilt body is a new solid with a new handle.
+      const rebuilt = boredBar();
+      expect(rebuilt).not.toBe(bar);
+      exactSolidSection(kernel, rebuilt, cut, { witnessMeshes: cache });
+      expect(tessellate).toHaveBeenCalledTimes(3);
+      expect(cache.hits).toBe(0);
+      // Another kernel's handles mean nothing here, even the same numbers.
+      const other = new RemusKernel() as unknown as ExactSectionKernel & {
+        free?(): void;
+      };
+      try {
+        const otherTessellate = vi.spyOn(other, 'tessellateSolid');
+        const faces = Array.from(kernel.getSolidFaces(bar));
+        // Stand in a solid with the same handle and face handles in the
+        // other kernel: the cache must still not serve this kernel's mesh.
+        vi.spyOn(other, 'getSolidFaces').mockReturnValue(faces);
+        otherTessellate.mockReturnValue({
+          positions: new Float64Array(),
+          indices: new Uint32Array(),
+          free() {}
+        });
+        cache.mesh(other, bar, 0.01);
+        expect(otherTessellate).toHaveBeenCalledTimes(1);
+        // ...and nothing of the first kernel survives the switch.
+        expect(cache.size).toBe(1);
+      } finally {
+        other.free?.();
+      }
+    } finally {
+      tessellate.mockRestore();
+    }
+  });
+
+  it('drops the meshes of solids a rebuild replaced, and checks every hit', () => {
+    const bar = boredBar();
+    const kept = kernel.makeBox(4, 4, 4);
+    const cache = new SectionWitnessMeshCache();
+    cache.mesh(kernel, bar, 0.05);
+    cache.mesh(kernel, kept, 0.05);
+    expect(cache.size).toBe(2);
+    cache.retain(kernel, new Set([kept]));
+    expect(cache.size).toBe(1);
+    const tessellate = vi.spyOn(kernel, 'tessellateSolid');
+    try {
+      cache.mesh(kernel, kept, 0.05);
+      expect(tessellate).not.toHaveBeenCalled();
+      cache.mesh(kernel, bar, 0.05);
+      expect(tessellate).toHaveBeenCalledTimes(1);
+      // A handle whose faces are not the ones it was meshed with is not
+      // served from the cache.
+      const faces = vi
+        .spyOn(kernel, 'getSolidFaces')
+        .mockReturnValue(Uint32Array.of(1, 2, 3));
+      try {
+        cache.mesh(kernel, kept, 0.05);
+      } finally {
+        faces.mockRestore();
+      }
+      expect(tessellate).toHaveBeenCalledTimes(2);
+    } finally {
+      tessellate.mockRestore();
+    }
+  });
+
+  it('keeps within its byte budget', () => {
+    const cache = new SectionWitnessMeshCache(1);
+    cache.mesh(kernel, boredBar(), 0.05);
+    expect(cache.size).toBe(0);
+  });
+});
+
+describe('the deferred boundary check', () => {
+  const cut = plane([0, 0, 3], [0, 0, 1]);
+
+  it('answers with the outline first and reaches the immediate verdict later', () => {
+    const bar = boredBar();
+    const immediate = expectOk(exactSolidSection(kernel, bar, cut));
+    const distance = vi.spyOn(kernel, 'pointToSolidDistance');
+    let deferred: ExactSectionSuccess;
+    try {
+      deferred = expectOk(
+        exactSolidSection(kernel, bar, cut, { deferBoundaryCheck: true })
+      );
+      // Nothing measured yet, and nothing claimed exact before it is.
+      expect(distance).not.toHaveBeenCalled();
+    } finally {
+      distance.mockRestore();
+    }
+    expect(deferred.boundary).toBe('approximate');
+    expect(deferred.boundaryProbes?.kind).toBe('probes');
+    expect(deferred.area).toBe(immediate.area);
+    expect(immediate.boundary).toBe('exact');
+    expect(sectionBoundaryVerdict(kernel, bar, deferred.boundaryProbes!)).toBe(
+      'exact'
+    );
+  });
+
+  it('never calls a chorded outline exact', () => {
+    const bar = boredBar();
+    const chorded = chordedBoredBarCap();
+    const immediate = expectOk(
+      withSection(chorded, () => exactSolidSection(kernel, bar, cut))
+    );
+    const deferred = expectOk(
+      withSection(chorded, () =>
+        exactSolidSection(kernel, bar, cut, { deferBoundaryCheck: true })
+      )
+    );
+    expect(immediate.boundary).toBe('approximate');
+    expect(deferred.boundary).toBe('approximate');
+    expect(sectionBoundaryVerdict(kernel, bar, deferred.boundaryProbes!)).toBe(
+      'approximate'
+    );
+  });
+
+  it('gives a turn between probes, reaches the same verdict, and stops when told', async () => {
+    const bar = boredBar();
+    const deferred = expectOk(
+      exactSolidSection(kernel, bar, cut, { deferBoundaryCheck: true })
+    );
+    const probes = deferred.boundaryProbes!;
+    expect(probes.kind).toBe('probes');
+    const count = probes.kind === 'probes' ? probes.points.length / 3 : 0;
+    expect(count).toBeGreaterThan(1);
+    const distance = vi.spyOn(kernel, 'pointToSolidDistance');
+    try {
+      const turns: number[] = [];
+      const verdict = await sectionBoundaryVerdictCooperatively(
+        kernel,
+        bar,
+        probes,
+        () => {
+          turns.push(distance.mock.calls.length);
+        }
+      );
+      expect(verdict).toBe(sectionBoundaryVerdict(kernel, bar, probes));
+      // One turn before each probe.
+      expect(turns).toEqual(Array.from({ length: count }, (_, i) => i));
+      distance.mockClear();
+      const stop = new Error('superseded');
+      await expect(
+        sectionBoundaryVerdictCooperatively(kernel, bar, probes, async () => {
+          if (distance.mock.calls.length > 0) throw stop;
+        })
+      ).rejects.toBe(stop);
+      expect(distance).toHaveBeenCalledTimes(1);
+    } finally {
+      distance.mockRestore();
+    }
+  });
+
+  it('settles a solid with no curved face at once', () => {
+    const box = kernel.makeBox(20, 10, 6);
+    const deferred = expectOk(
+      exactSolidSection(kernel, box, cut, { deferBoundaryCheck: true })
+    );
+    expect(deferred.boundary).toBe('exact');
+    expect(deferred.boundaryProbes).toBeUndefined();
+  });
+
+  it('does not call a boundary exact that cannot be measured or probed', () => {
+    const bar = boredBar();
+    const deferred = expectOk(
+      exactSolidSection(kernel, bar, cut, { deferBoundaryCheck: true })
+    );
+    const distance = vi
+      .spyOn(kernel, 'pointToSolidDistance')
+      .mockImplementation(() => {
+        throw new Error('no point-to-face distance witness was found');
+      });
+    try {
+      expect(
+        sectionBoundaryVerdict(kernel, bar, deferred.boundaryProbes!)
+      ).toBe('approximate');
+    } finally {
+      distance.mockRestore();
+    }
+    const nan = vi
+      .spyOn(kernel, 'pointToSolidDistance')
+      .mockReturnValue(Float64Array.of(Number.NaN, 0, 0, 0));
+    try {
+      expect(
+        sectionBoundaryVerdict(kernel, bar, deferred.boundaryProbes!)
+      ).toBe('approximate');
+    } finally {
+      nan.mockRestore();
+    }
+    // The loops are sampled before the probes; only the probes fail here.
+    const sample = vi
+      .spyOn(kernel, 'getEdgeCurveType')
+      .mockImplementation(() => {
+        throw new Error('cannot classify');
+      });
+    try {
+      const unprobed = expectOk(
+        exactSolidSection(kernel, bar, cut, { deferBoundaryCheck: true })
+      );
+      expect(unprobed.boundary).toBe('approximate');
+      expect(unprobed.boundaryProbes).toEqual({ kind: 'unverifiable' });
+      expect(
+        sectionBoundaryVerdict(kernel, bar, unprobed.boundaryProbes!)
+      ).toBe('approximate');
+    } finally {
+      sample.mockRestore();
+    }
   });
 });

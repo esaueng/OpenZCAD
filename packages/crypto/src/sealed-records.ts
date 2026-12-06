@@ -164,25 +164,40 @@ export async function sealRecordWith(
       `The ${kind.noun} exceeds ${kind.maxPlaintextBytes} bytes`
     );
   }
-  const header = new Uint8Array(HEADER_BYTES);
-  header[0] = SEALED_RECORD_VERSION_1;
-  header.set(await accountKeyCommitment(accountKey), 1);
-  new DataView(header.buffer).setUint32(1 + COMMITMENT_BYTES, sequence);
-  // A fresh random IV per record: one derived key seals at most one record
-  // per write, far below the 2^32 random-IV bound for AES-GCM.
-  const iv = random(GCM_IV_BYTES);
-  const ciphertext = new Uint8Array(
-    await subtle().encrypt(
-      {
-        name: 'AES-GCM',
-        iv: asBytes(iv),
-        additionalData: additionalData(kind, userId, header)
-      },
-      await recordKey(kind, accountKey),
-      asBytes(plaintext)
-    )
-  );
-  return concatBytes(header, iv, ciphertext);
+  // Sealed from a copy taken before the first await: a caller's buffer may
+  // be the page's cached key, which a lock or a rotation zeroes in place.
+  // Reading it after an await sealed the record under a key derived from
+  // zeros while the header named the real one (#2618).
+  const key = copyBytes(accountKey);
+  try {
+    if (key.byteLength === 0 || key.every((byte) => byte === 0)) {
+      throw new E2eeError(
+        'invalid-argument',
+        `A sealed ${kind.noun} needs an account key, not a wiped buffer`
+      );
+    }
+    const header = new Uint8Array(HEADER_BYTES);
+    header[0] = SEALED_RECORD_VERSION_1;
+    header.set(await accountKeyCommitment(key), 1);
+    new DataView(header.buffer).setUint32(1 + COMMITMENT_BYTES, sequence);
+    // A fresh random IV per record: one derived key seals at most one record
+    // per write, far below the 2^32 random-IV bound for AES-GCM.
+    const iv = random(GCM_IV_BYTES);
+    const ciphertext = new Uint8Array(
+      await subtle().encrypt(
+        {
+          name: 'AES-GCM',
+          iv: asBytes(iv),
+          additionalData: additionalData(kind, userId, header)
+        },
+        await recordKey(kind, key),
+        asBytes(plaintext)
+      )
+    );
+    return concatBytes(header, iv, ciphertext);
+  } finally {
+    key.fill(0);
+  }
 }
 
 /** Seals `plaintext` as this kind of record for this account at `sequence`. */

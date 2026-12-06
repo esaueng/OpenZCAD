@@ -23,6 +23,7 @@ import {
   type BodyId,
   type BooleanKeepOriginals,
   type BooleanOperation,
+  type ProfileOperationData,
   type DatumAxisDefinition,
   type DatumCsysDefinition,
   type DatumPointDefinition,
@@ -101,6 +102,7 @@ import {
 import { referenceImage, type ImageSlot } from './image';
 import type { PlaneEdgePick } from './splitEdgePlane';
 import { faceAlignSpec } from './faceAlign';
+import type { InPlaceReferenceAlign } from './referenceAlign';
 import { bendSpec, sheetMetalSpec, type SheetMetalRequest } from './sheetMetal';
 import { standardPartSpec, type StandardPartRequest } from './standardPart';
 
@@ -364,6 +366,22 @@ export interface InPlaceSlots {
    * order. Absent until one is picked; a resolved pair's plane is `plane`.
    */
   planeEdges?: readonly PlaneEdgePick[];
+  /**
+   * M11 (schema v170): a Split's tools held before the plane being picked,
+   * in order. The request cuts by these, then by `plane` when one is
+   * picked. Absent (or empty) is the one-plane Split.
+   */
+  splitTools?: readonly SplitToolHold[];
+}
+
+/**
+ * M11 (schema v170): one Split tool held while the next is picked: the
+ * plane as the Split stores it (already slid by its offset) and the words
+ * the bar lists it by.
+ */
+export interface SplitToolHold {
+  fields: PlaneFieldsText & { datumFeatureId?: FeatureId };
+  label: string;
 }
 
 /** A choice too rare for a handle: it lives in the bar's Options menu. */
@@ -579,6 +597,7 @@ export type GearRequest = Omit<
 export type InPlaceRequest =
   | {
       tool: 'revolve';
+      profileOperation?: ProfileOperationData;
       sketchId: SketchId;
       /** Absent only for an edited revolve that never stored one. */
       profile?: SketchProfileReference;
@@ -595,6 +614,7 @@ export type InPlaceRequest =
     }
   | {
       tool: 'loft';
+      profileOperation?: ProfileOperationData;
       sections: SketchSectionReference[];
       mode: 'ruled' | 'smooth';
       /** Closes the last section to this point (a pointed loft). */
@@ -604,6 +624,7 @@ export type InPlaceRequest =
     }
   | {
       tool: 'sweep';
+      profileOperation?: ProfileOperationData;
       profile: SketchSectionReference;
       path: { sketchId: SketchId; entityIds: string[] };
       mode: 'standard' | 'smooth';
@@ -686,6 +707,11 @@ export type InPlaceRequest =
       scale?: ParamValue;
       pivot?: ParametricVector3;
       axisRotation?: { axis: InPlaceAxisRef; angleDeg: ParamValue };
+      /**
+       * M10 (schema v168): Align by references; App adds the datums its
+       * picks name first, in the same step.
+       */
+      referenceAlign?: InPlaceReferenceAlign;
       copy?: boolean;
     }
   | {
@@ -741,6 +767,13 @@ export type InPlaceRequest =
       mirrorPlane?: ModelingPlaneReference;
       /** M02 (schema v120): a linear pattern's spacing is its total. */
       spacingMode?: 'total';
+      /** M02 (schema v163): a circular pattern's copies keep their orientation. */
+      orientation?: 'rotated' | 'uniform';
+      /** M02 (schema v163): a grid's third direction. */
+      axis3?: 'x' | 'y' | 'z';
+      spacing3?: ParamValue;
+      count3?: ParamValue;
+      spacingMode3?: 'total';
     }
   | {
       /** An M14 gear, as the feature stores it. */
@@ -922,6 +955,12 @@ export type HandleSpec = (
    */
   label?: string;
   /**
+   * What the chip reads in place of the value, while the value is not yet
+   * what Done commits (an untouched tapped through-hole's thread, which
+   * runs the whole bore: "whole bore"). A drag or an entry clears it.
+   */
+  reading?: string;
+  /**
    * How far the handle drags when the picks bound it (a thread's length,
    * up to the face's end), in place of the value's own `max`.
    */
@@ -979,6 +1018,17 @@ export interface InPlaceToolSpec {
   planeAtClick?: boolean;
   /** The datum sources its picks may be, and how a pick joins the others. */
   refKinds?: readonly RefKind[];
+  /**
+   * M10 (schema v168): while this option has this value, the command takes
+   * these datum sources (through `takeRef`) instead of its faces: Align by
+   * references.
+   */
+  refsWhen?: { optionId: string; value: string; kinds: readonly RefKind[] };
+  /**
+   * The kinds the next click may give, given the picks so far (an Align's
+   * target is the moving pick's kind); absent is every kind it takes.
+   */
+  narrowRefKinds?(refs: readonly RefPick[]): readonly RefKind[];
   takeRef?(refs: readonly RefPick[], ref: RefPick): RefPick[];
   /**
    * Nothing for the kernel to build (a reference image): the request is
@@ -4144,12 +4194,13 @@ const hole: InPlaceToolSpec = {
       ]
     }
   ],
-  defaults: (_slots, ctx, numbers, options) => ({
+  defaults: (slots, ctx, numbers, options) => ({
     ...((options && holeStandardStepSizes(options, ctx.units)) ??
       holeStepSizes(numbers.diameter ?? 6)),
-    // A thread stands at the bore's depth until it is dragged short.
+    // A thread runs the whole bore until it is dragged short: below a
+    // counterbore or countersink, to a blind floor or out the far side.
     ...(options && holeTappedChosen(options)
-      ? { tapLength: numbers.depth ?? 10 }
+      ? { tapLength: holeWholeThreadLength(slots, ctx, numbers, options) }
       : {})
   }),
   optionCarries(optionId, value, state, ctx, slots) {
@@ -4322,20 +4373,31 @@ const hole: InPlaceToolSpec = {
     }
     // M01: a tapped hole's thread length, down beside the bore, a diameter
     // and a half off the depth's arrow so neither's chip covers the other.
+    // It starts where the build starts the thread, at the bore's end nearer
+    // the entry (under a counterbore's floor, where a countersink's cone
+    // meets the bore), so its tip stands where the thread ends.
     if (holeTappedChosen(options)) {
       const reach = -Math.max(boreDiameter * 1.5, 1e-3);
+      const down = unit(face.normal);
+      const start = -holeBoreStart(options, values, boreDiameter);
       handles.push({
         valueId: 'tapLength',
         kind: 'linear',
         key: `${key}:tapLength`,
         params: {
           origin: {
-            x: entry.x + axes.v.x * reach,
-            y: entry.y + axes.v.y * reach,
-            z: entry.z + axes.v.z * reach
+            x: entry.x + axes.v.x * reach + down.x * start,
+            y: entry.y + axes.v.y * reach + down.y * start,
+            z: entry.z + axes.v.z * reach + down.z * start
           },
-          direction: scaled(unit(face.normal), -1)
-        }
+          direction: scaled(down, -1)
+        },
+        // U01: an untouched thread through the body runs the whole bore,
+        // whose length only the exact build knows; the arrow reaches the
+        // body's far side, but no number is shown for it.
+        ...(options.depthMode !== 'blind' && !ctx.touched?.includes('tapLength')
+          ? { reading: 'whole bore' }
+          : {})
       });
     }
     const style = options.style;
@@ -4557,6 +4619,77 @@ function holeStandardStepSizes(
 /** A table diameter as stored: to a micrometre's worth of digits. */
 function formatHoleDiameter(value: number): string {
   return String(Math.round(value * 1e6) / 1e6);
+}
+
+/**
+ * M01: how far below its entry a hole's bore starts, which is where the
+ * build starts a tapped hole's thread: the counterbore's depth, or where
+ * the countersink's cone narrows to the bore (as `holeToolSolids` cuts it);
+ * 0 for a simple hole. Lengths in document units, the angle in degrees.
+ */
+export function holeBoreStart(
+  options: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, number>>,
+  boreDiameter: number
+): number {
+  if (options.style === 'counterbore') {
+    return Math.max(values.counterboreDepth ?? 0, 0);
+  }
+  if (options.style === 'countersink') {
+    const halfTangent = Math.tan(
+      ((values.countersinkAngleDeg ?? 90) * Math.PI) / 360
+    );
+    const sink =
+      ((values.countersinkDiameter ?? 0) - boreDiameter) / 2 / halfTangent;
+    return halfTangent > 0 && sink > 0 ? sink : 0;
+  }
+  return 0;
+}
+
+/**
+ * M01: the length an untouched tapped hole's thread runs, which is the
+ * whole bore: a blind bore's depth below where it starts (the build's
+ * thread length, exactly, while the bore ends inside the body; one deeper
+ * than the body stops at the body's reach), and for a through bore the
+ * body's reach past
+ * the entry plane below that start. The through reach is the bounding box
+ * the build drills to, an upper bound on the bore where the body's far
+ * side is not one plane square to it, so it only places the arrow: the
+ * chip reads "whole bore" for it, not a number.
+ */
+function holeWholeThreadLength(
+  slots: InPlaceSlots,
+  ctx: InPlaceContext,
+  numbers: Readonly<Record<string, number>>,
+  options: Readonly<Record<string, string>>
+): number {
+  const boreDiameter =
+    holeStandardChosenDiameter(options, ctx.units) ?? numbers.diameter ?? 6;
+  const start = holeBoreStart(options, numbers, boreDiameter);
+  const depth = numbers.depth ?? 10;
+  const face = slots.faces[0];
+  const on = face?.point ?? face?.centroid ?? face?.center;
+  const box = face ? ctx.bodyBounds?.(face.bodyId) : null;
+  let reach: number | null = null;
+  if (face?.normal && on && box) {
+    const n = unit(face.normal);
+    reach = 0;
+    for (const x of [box.min.x, box.max.x])
+      for (const y of [box.min.y, box.max.y])
+        for (const z of [box.min.z, box.max.z])
+          reach = Math.max(
+            reach,
+            (on.x - x) * n.x + (on.y - y) * n.y + (on.z - z) * n.z
+          );
+  }
+  if (options.depthMode === 'blind') {
+    // A blind bore deeper than the body breaks through: its bore ends
+    // where the body does, never past it.
+    return Math.max(Math.min(depth, reach ?? depth) - start, 0);
+  }
+  // With no reach to read, the arrow still starts below the step.
+  const run = reach !== null && reach > start ? reach : depth;
+  return Math.max(run - start, 0);
 }
 
 /** M01: whether the Hole's options tap its tap drill. */
@@ -5729,6 +5862,57 @@ const mirror: InPlaceToolSpec = {
   handles: planeHandles
 };
 
+/**
+ * M11 (schema v170): how the Split bar lists a tool: a datum plane, a plane
+ * square to a world axis by where it crosses it ("X = 5"), or a plane.
+ */
+export function splitToolLabel(fields: SplitToolHold['fields']): string {
+  if (fields.datumFeatureId) return 'Datum plane';
+  const normal = (['x', 'y', 'z'] as const).map((axis) =>
+    Number(fields.normal[axis])
+  );
+  if (normal.every(Number.isFinite)) {
+    const along = normal.flatMap((value, index) =>
+      Math.abs(value) > 0 ? [index] : []
+    );
+    if (along.length === 1) {
+      const axis = (['x', 'y', 'z'] as const)[along[0]!]!;
+      return `${axis.toUpperCase()} = ${fields.origin[axis]}`;
+    }
+  }
+  return 'Plane';
+}
+
+/**
+ * M11 (schema v170): the Split's current plane, slid by its offset, as a
+ * held tool, so another can be picked after it; null with no plane to hold.
+ */
+export function holdSplitTool(
+  slots: InPlaceSlots,
+  values: Record<string, ParamValue>,
+  options: Record<string, string>,
+  numbers: Record<string, number>
+): SplitToolHold | null {
+  const plane = commandPlane(slots, values, numbers, options);
+  if (!plane) return null;
+  const fields = offsetPlaneFields(plane, values.offset);
+  return { fields, label: splitToolLabel(fields) };
+}
+
+/** Every tool a Split request cuts by: the held ones, then the plane. */
+function splitRequestPlanes(
+  slots: InPlaceSlots,
+  values: Record<string, ParamValue>,
+  options: Record<string, string>,
+  numbers: Record<string, number>
+): SplitToolHold['fields'][] {
+  const plane = commandPlane(slots, values, numbers, options);
+  return [
+    ...(slots.splitTools ?? []).map((tool) => tool.fields),
+    ...(plane ? [offsetPlaneFields(plane, values.offset)] : [])
+  ];
+}
+
 const split: InPlaceToolSpec = {
   id: 'split',
   title: 'Split',
@@ -5751,17 +5935,33 @@ const split: InPlaceToolSpec = {
       initial: 'no'
     }
   ],
-  hint: (slots, options) =>
-    planeHint(slots, 'split', options, true) ??
-    'Slide the plane, or pick another',
+  hint: (slots, options) => {
+    const held = slots.splitTools?.length ?? 0;
+    if (held > 0 && slots.bodies.length > 0 && !slots.plane) {
+      return options?.planeMode === 'typed'
+        ? 'Slide the plane, or tap its chips to type'
+        : `${held} ${held === 1 ? 'tool' : 'tools'} · Pick another plane or flat face, or Done`;
+    }
+    return (
+      planeHint(slots, 'split', options, true) ??
+      'Slide the plane, or pick another'
+    );
+  },
   ready: (slots, options) =>
     slots.bodies.length > 0 &&
-    (slots.plane !== null || options?.planeMode === 'typed'),
+    (slots.plane !== null ||
+      options?.planeMode === 'typed' ||
+      (slots.splitTools?.length ?? 0) > 0),
   request(slots, values, options, _ctx, numbers) {
     const body = slots.bodies[0];
-    const plane = commandPlane(slots, values, numbers ?? {}, options);
-    if (!body || !plane) return null;
-    const fields = offsetPlaneFields(plane, values.offset);
+    // M11 (v170): the held tools first, then the plane being picked.
+    const [first, ...rest] = splitRequestPlanes(
+      slots,
+      values,
+      options,
+      numbers ?? {}
+    );
+    if (!body || !first) return null;
     return {
       tool: 'modeling',
       state: {
@@ -5769,8 +5969,9 @@ const split: InPlaceToolSpec = {
         value: {
           name: 'Split',
           targetBodyId: body.bodyId,
-          ...fields,
-          ...(options.keepOriginal === 'yes' ? { keepOriginal: true } : {})
+          ...first,
+          ...(options.keepOriginal === 'yes' ? { keepOriginal: true } : {}),
+          ...(rest.length ? { tools: rest } : {})
         }
       }
     };
@@ -6193,7 +6394,30 @@ export function inPlaceFaceMode(
 ): 'one' | 'many' | 'pair' | undefined {
   if (!spec) return undefined;
   if (takesFeatureFaces(spec, options)) return 'many';
+  if (takesRefsByOption(spec, options)) return undefined;
   return spec.faceMode;
+}
+
+function takesRefsByOption(
+  spec: InPlaceToolSpec,
+  options: Readonly<Record<string, string>> | undefined
+): boolean {
+  const rule = spec.refsWhen;
+  return rule !== undefined && options?.[rule.optionId] === rule.value;
+}
+
+/**
+ * The datum sources a command takes as its options now stand: its own list,
+ * or Align's while it aligns by references (M10). Undefined when it takes
+ * none.
+ */
+export function inPlaceRefKinds(
+  spec: InPlaceToolSpec | null | undefined,
+  options: Readonly<Record<string, string>> | undefined
+): readonly RefKind[] | undefined {
+  if (!spec) return undefined;
+  if (takesRefsByOption(spec, options)) return spec.refsWhen!.kinds;
+  return spec.refKinds;
 }
 
 const CYLINDER_SURFACES = ['cylinder'] as const;
@@ -6236,7 +6460,7 @@ export function inPlaceFacesOverEdges(
   if (!spec || !inPlaceFaceMode(spec, options)) return false;
   return (
     spec.edgeMode === undefined &&
-    spec.refKinds === undefined &&
+    inPlaceRefKinds(spec, options) === undefined &&
     !spec.axisPicks &&
     !spec.wantsAxis &&
     spec.takeDirection === undefined &&
@@ -6501,17 +6725,27 @@ function rowCopies(count: number, at: (index: number) => Vector3) {
   }));
 }
 
-/** Each copy of a grid, column-major as the build labels them. */
+/**
+ * Each copy of a grid, column-major as the build labels them, layer by
+ * layer: the first layer's copies are `c-r`, a third direction's layer `k`
+ * (k ≥ 1) adds `-k` (M02, schema v163).
+ */
 function gridCopies(
   columns: number,
   rows: number,
-  at: (column: number, row: number) => Vector3
+  at: (column: number, row: number, layer: number) => Vector3,
+  layers = 1
 ): PatternCopySpot[] {
   const copies: PatternCopySpot[] = [];
-  for (let column = 0; column < columns; column += 1) {
-    for (let row = 0; row < rows; row += 1) {
-      if (column === 0 && row === 0) continue;
-      copies.push({ label: `${column}-${row}`, point: at(column, row) });
+  for (let layer = 0; layer < layers; layer += 1) {
+    for (let column = 0; column < columns; column += 1) {
+      for (let row = 0; row < rows; row += 1) {
+        if (layer === 0 && column === 0 && row === 0) continue;
+        copies.push({
+          label: layer === 0 ? `${column}-${row}` : `${column}-${row}-${layer}`,
+          point: at(column, row, layer)
+        });
+      }
     }
   }
   return copies;
@@ -6762,6 +6996,111 @@ const linearPattern: InPlaceToolSpec = {
   }
 };
 
+/**
+ * M02 (schema v163): whether a circular pattern's copies turn with the ring
+ * or keep the original's orientation, only moved round it.
+ */
+const CIRCULAR_ORIENTATION_OPTION: OptionSpec = {
+  id: 'orientation',
+  label: 'Copies',
+  choices: [
+    {
+      value: 'rotated',
+      label: 'Turned',
+      tip: 'Each copy turns with the ring'
+    },
+    {
+      value: 'uniform',
+      label: 'Uniform',
+      tip: "Each copy keeps the original's orientation, only moved round"
+    }
+  ],
+  initial: 'rotated'
+};
+
+/** M02 (schema v163): a grid's third direction, or none. */
+const GRID_THIRD_AXIS_OPTION: OptionSpec = {
+  id: 'axis3',
+  // Under its own "Third" heading, as First's reads (preview: "Then along"
+  // ran past the box's narrow label column).
+  label: 'Along',
+  choices: [
+    { value: 'none', label: 'None', tip: 'One layer' },
+    ...AXIS_OPTION('z').choices
+  ],
+  initial: 'none'
+};
+
+/** M02 (schema v163): how a grid's third direction's depth is given. */
+const GRID_THIRD_EXTENT_OPTION: OptionSpec = {
+  id: 'extent3',
+  label: 'Spacing',
+  choices: [
+    {
+      value: 'spacing',
+      label: 'Between layers',
+      tip: 'Each layer stands this far from the last'
+    },
+    {
+      value: 'total',
+      label: 'Total depth',
+      tip: 'The layers share this depth out, first to last'
+    }
+  ],
+  initial: 'spacing',
+  when: (state) => gridHasThirdAxis(state.options)
+};
+
+function gridHasThirdAxis(options: Readonly<Record<string, string>>): boolean {
+  return (
+    options.axis3 === 'x' || options.axis3 === 'y' || options.axis3 === 'z'
+  );
+}
+
+/**
+ * The third direction a grid request stores, or null when it has none; a
+ * third direction in the plane of the other two is no request (the hint
+ * says so).
+ */
+function gridThirdAxis(
+  options: Readonly<Record<string, string>>
+): 'x' | 'y' | 'z' | null {
+  if (!gridHasThirdAxis(options)) return null;
+  return options.axis3 as 'x' | 'y' | 'z';
+}
+
+function gridThirdAxisClashes(
+  options: Readonly<Record<string, string>>,
+  /**
+   * The edited grid: a stored free first direction replaces `axis`, which
+   * the tool keeps as stored, so only the second direction can clash then
+   * (review); the build checks the free one.
+   */
+  saved?: FeatureData
+): boolean {
+  const third = gridThirdAxis(options);
+  const freeFirst =
+    saved?.featureKind === 'pattern' &&
+    saved.patternKind === 'grid' &&
+    saved.direction !== undefined;
+  return (
+    third !== null &&
+    ((!freeFirst && third === axisOf(options.axis)) ||
+      third === axisOf(options.axis2 ?? 'y'))
+  );
+}
+
+/** A grid's layer spacing, shared out over a total depth where so given. */
+function gridLayerStep(
+  options: Readonly<Record<string, string>>,
+  values: Readonly<Record<string, number | undefined>>,
+  layers: number
+): number {
+  return options.extent3 === 'total'
+    ? (values.total3 ?? 40) / Math.max(layers - 1, 1)
+    : (values.spacing3 ?? 20);
+}
+
 const circularPattern: InPlaceToolSpec = {
   id: 'circular-pattern',
   title: 'Circular pattern',
@@ -6812,7 +7151,9 @@ const circularPattern: InPlaceToolSpec = {
         }
       ],
       initial: 'equal'
-    }
+    },
+    // M02 (schema v163).
+    CIRCULAR_ORIENTATION_OPTION
   ],
   hint(slots, options) {
     const pick = patternHint(slots, options);
@@ -6844,6 +7185,9 @@ const circularPattern: InPlaceToolSpec = {
         options.spacing === 'step'
           ? stepTotal(values.step ?? 60, count)
           : (values.angle ?? 360),
+      ...(options.orientation === 'uniform'
+        ? { orientation: 'uniform' as const }
+        : {}),
       ...skipRequest(
         options,
         numbers?.count === undefined
@@ -7385,12 +7729,41 @@ const gridPattern: InPlaceToolSpec = {
       min: 2,
       max: 100,
       integer: true
+    },
+    // M02 (schema v163): the third direction's layers.
+    {
+      id: 'spacing3',
+      label: 'Spacing 3',
+      unit: 'length',
+      initial: 20,
+      when: (state) =>
+        gridHasThirdAxis(state.options) && state.options.extent3 !== 'total'
+    },
+    {
+      id: 'total3',
+      label: 'Total 3',
+      unit: 'length',
+      initial: 40,
+      when: (state) =>
+        gridHasThirdAxis(state.options) && state.options.extent3 === 'total'
+    },
+    {
+      id: 'count3',
+      label: 'Count 3',
+      unit: 'count',
+      initial: 2,
+      min: 2,
+      max: 100,
+      integer: true,
+      when: (state) => gridHasThirdAxis(state.options)
     }
   ],
   options: [
     REPEAT_OPTION,
     { ...AXIS_OPTION('x'), distinctFrom: 'axis2' },
-    { ...AXIS_OPTION('y', 'axis2', 'Then along'), distinctFrom: 'axis' }
+    { ...AXIS_OPTION('y', 'axis2', 'Then along'), distinctFrom: 'axis' },
+    GRID_THIRD_AXIS_OPTION,
+    GRID_THIRD_EXTENT_OPTION
   ],
   layout: [
     { items: ['repeat'] },
@@ -7405,10 +7778,19 @@ const gridPattern: InPlaceToolSpec = {
       boxed: true,
       compact: true,
       items: ['axis2', 'spacing2', 'count2']
+    },
+    {
+      label: 'Third',
+      boxed: true,
+      compact: true,
+      items: ['axis3', 'extent3', 'spacing3', 'total3', 'count3']
     }
   ],
-  hint: (slots, options) =>
-    patternHint(slots, options) ?? 'Drag the spacings · tap a copy to skip it',
+  hint: (slots, options, ctx) =>
+    patternHint(slots, options) ??
+    (options && gridThirdAxisClashes(options, ctx?.saved)
+      ? 'Choose a third direction off the other two'
+      : 'Drag the spacings · tap a copy to skip it'),
   // An edited grid whose second spacing or count is absent took the first's:
   // until the user sets it, it still follows the first.
   defaults(_slots, ctx, numbers) {
@@ -7425,10 +7807,13 @@ const gridPattern: InPlaceToolSpec = {
         : {})
     };
   },
-  ready: (slots, options, ctx) => patternSource(slots, options, ctx) !== null,
+  ready: (slots, options, ctx) =>
+    patternSource(slots, options, ctx) !== null &&
+    !gridThirdAxisClashes(options ?? {}, ctx?.saved),
   request(slots, values, options, ctx, numbers) {
     const source = patternSource(slots, options, ctx);
-    if (!source) return null;
+    if (!source || gridThirdAxisClashes(options, ctx.saved)) return null;
+    const third = gridThirdAxis(options);
     // A second value still following the first (an edit's absent one, not
     // set since) is left out, so the edit keeps it absent.
     const saved = ctx.saved?.featureKind === 'pattern' ? ctx.saved : undefined;
@@ -7450,14 +7835,30 @@ const gridPattern: InPlaceToolSpec = {
         ? {}
         : { spacing2: values.spacing2 ?? 20 }),
       ...(follows('count2', 'count') ? {} : { count2: values.count2 ?? 3 }),
+      // M02 (schema v163): the third direction, with its count and spacing
+      // or total depth.
+      ...(third
+        ? {
+            axis3: third,
+            count3: values.count3 ?? 2,
+            ...(options.extent3 === 'total'
+              ? {
+                  spacing3: values.total3 ?? 40,
+                  spacingMode3: 'total' as const
+                }
+              : { spacing3: values.spacing3 ?? 20 })
+          }
+        : {}),
       ...skipRequest(
         options,
-        numbers?.count === undefined
+        numbers?.count === undefined ||
+          (third !== null && numbers.count3 === undefined)
           ? null
           : gridCopies(
               wholeCount(numbers.count, 3),
               wholeCount(numbers.count2 ?? numbers.count, 3),
-              () => ORIGIN
+              () => ORIGIN,
+              third === null ? 1 : wholeCount(numbers.count3, 2)
             )
       )
     };
@@ -7467,6 +7868,11 @@ const gridPattern: InPlaceToolSpec = {
     if (!body) return [];
     const first = axisOf(options.axis);
     const second = axisOf(options.axis2 ?? 'y');
+    const third = gridThirdAxisClashes(options, ctx?.saved)
+      ? null
+      : gridThirdAxis(options);
+    const layers = third ? wholeCount(values.count3, 2) : 1;
+    const layerStep = gridLayerStep(options, values, layers);
     const origin = centre(body);
     // Each chip names its direction by the axis chosen for it: "3 count 2"
     // and "Spacing 2 20 mm" left which way the second ran to a guess (F019).
@@ -7501,21 +7907,51 @@ const gridPattern: InPlaceToolSpec = {
         label: along(second, 'count'),
         params: { anchor: body.min }
       },
+      // M02 (schema v163): the third direction's arrow and count, off the
+      // body's far corner.
+      ...(third
+        ? [
+            {
+              valueId: options.extent3 === 'total' ? 'total3' : 'spacing3',
+              kind: 'linear' as const,
+              key: `${bodyKey(body)}:${options.extent3 === 'total' ? 'total3' : 'spacing3'}:${third}`,
+              label: along(
+                third,
+                options.extent3 === 'total' ? 'total' : 'spacing'
+              ),
+              params: { origin, direction: AXIS_VECTORS[third]! }
+            },
+            {
+              valueId: 'count3',
+              kind: 'chip' as const,
+              key: `${bodyKey(body)}:count3`,
+              label: along(third, 'count'),
+              params: {
+                anchor: { x: body.min.x, y: body.max.y, z: body.max.z }
+              }
+            }
+          ]
+        : []),
       ...instanceHandles(
         body,
         gridCopies(
           wholeCount(values.count, 3),
           wholeCount(values.count2, 3),
-          (column, row) =>
+          (column, row, layer) =>
             offset(
               offset(
-                origin,
-                AXIS_VECTORS[first]!,
-                (values.spacing ?? 20) * column
+                offset(
+                  origin,
+                  AXIS_VECTORS[first]!,
+                  (values.spacing ?? 20) * column
+                ),
+                AXIS_VECTORS[second]!,
+                (values.spacing2 ?? values.spacing ?? 20) * row
               ),
-              AXIS_VECTORS[second]!,
-              (values.spacing2 ?? values.spacing ?? 20) * row
-            )
+              AXIS_VECTORS[third ?? 'z']!,
+              third ? layerStep * layer : 0
+            ),
+          layers
         ),
         options
       )

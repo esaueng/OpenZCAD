@@ -6,9 +6,16 @@ import {
   type GeometryBodyRepresentation,
   type ProjectDocument
 } from '@openzcad/shared';
+import {
+  sectionBasisGeometry,
+  sectionCutPoint,
+  sectionPlaneGeometry,
+  type SectionPlaneGeometry
+} from '@openzcad/viewport/section-plane';
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
 import type { MeasurementViewportAnnotation } from './measurements';
 import { formatMeasuredQuantity } from './model';
+import { sectionName } from './sectionPlaneLabels';
 import type {
   ExactSectionRegionDisplay,
   SectionViewSettings
@@ -53,8 +60,13 @@ export type SectionOutlineState =
        * `approximate` when any holds straight chords across a curve: the
        * outline is then a polygon and `area` a polygon's area. How far off
        * is not known: the adapter certifies no bound, so none is carried.
+       * `checking` while the outline is on screen and its curved edges are
+       * still being checked ({@link resolveSectionBoundary}): not exact yet,
+       * and never shown as exact.
        */
-      boundary: 'exact' | 'approximate';
+      boundary: 'exact' | 'approximate' | 'checking';
+      /** With `checking`: the adapter's token that settles the check. */
+      boundaryToken?: string;
       /**
        * Bodies on screen the plane passed by without cutting — counted as
        * BODIES. The kernel reports per solid, and one body can hold several
@@ -286,7 +298,7 @@ export function sectionOutlineFor(
  * never reported as `exact`.
  */
 export interface SectionOutlineStatus {
-  kind: SectionOutlineState['kind'] | 'approximate';
+  kind: SectionOutlineState['kind'] | 'approximate' | 'checking';
   detail: string;
 }
 
@@ -298,20 +310,49 @@ export interface SectionOutlineStatus {
 export function sectionPlaneSpec(
   section: SectionViewSettings
 ): ExactSectionPlane {
-  const axis: ExactSectionPlane['normal'] =
-    section.plane === 'XY'
-      ? [0, 0, 1]
-      : section.plane === 'XZ'
-        ? [0, 1, 0]
-        : [1, 0, 0];
+  return sectionPlaneSpecFor(sectionPlaneGeometry(section), section.offset);
+}
+
+/** {@link sectionPlaneSpec} for a plane given as an origin and unit normal. */
+export function sectionPlaneSpecFor(
+  geometry: SectionPlaneGeometry,
+  offset: number
+): ExactSectionPlane {
   return {
-    origin: [
-      axis[0] * section.offset,
-      axis[1] * section.offset,
-      axis[2] * section.offset
-    ],
-    normal: axis
+    origin: sectionCutPoint(geometry, offset),
+    normal: geometry.normal
   };
+}
+
+/** What the panel says of a cut left lying on the face it was picked from. */
+export const SECTION_ON_PICKED_FACE_DETAIL =
+  'The cut lies on the picked face · move it into the body.';
+
+/** What a refusal is about, beyond the kernel's report. */
+export interface SectionRefusalContext {
+  /**
+   * The cut sits on the face it was picked from (offset 0): the plane only
+   * touches the body there, so the kernel finds nothing to section.
+   */
+  onPickedFace?: boolean;
+}
+
+/**
+ * Whether `section` is a cut on a picked face, left at the face itself: its
+ * offset is zero, to the roundoff of the face's own coordinates.
+ */
+export function sectionOnPickedFace(section: SectionViewSettings): boolean {
+  const { source } = section;
+  if (
+    source?.kind !== 'reference' ||
+    (source.ref.type !== 'face' && source.ref.type !== 'frame')
+  ) {
+    return false;
+  }
+  const geometry = sectionBasisGeometry(section);
+  if (!geometry || !Number.isFinite(section.offset)) return false;
+  const scale = Math.max(1, ...geometry.origin.map((value) => Math.abs(value)));
+  return Math.abs(section.offset) <= 1e-9 * scale;
 }
 
 /**
@@ -334,8 +375,19 @@ export function sectionRefusalDetail(
   refusal:
     | (Pick<SectionOutlineReport['refusals'][number], 'reason'> &
         Partial<Pick<SectionOutlineReport['refusals'][number], 'message'>>)
-    | undefined
+    | undefined,
+  context: SectionRefusalContext = {}
 ): string {
+  // A cut left on the face it was picked from only grazes the body: say
+  // which way to move it rather than that it misses.
+  if (
+    context.onPickedFace &&
+    (refusal === undefined ||
+      refusal.reason === 'plane-misses-body' ||
+      refusal.reason === 'empty-section')
+  ) {
+    return SECTION_ON_PICKED_FACE_DETAIL;
+  }
   switch (refusal?.reason) {
     case undefined:
       return 'The section plane does not cut any body.';
@@ -384,12 +436,13 @@ function leadingRefusal(
 
 /** What the viewport should show for one kernel section report. */
 export function sectionOutlineFromReport(
-  report: SectionOutlineReport
+  report: SectionOutlineReport,
+  context: SectionRefusalContext = {}
 ): SectionOutlineState {
   if (report.regions.length === 0) {
     return {
       kind: 'refused',
-      detail: sectionRefusalDetail(leadingRefusal(report.refusals))
+      detail: sectionRefusalDetail(leadingRefusal(report.refusals), context)
     };
   }
   // A plane that simply misses a body is an ordinary section; a body it cuts
@@ -419,10 +472,22 @@ export function sectionOutlineFromReport(
       .map((refusal) => refusal.bodyId)
   );
   // Anything but a region that says `exact` is approximate — a report from
-  // an adapter that does not say is not taken for one that checked.
-  const everyBoundaryExact = report.regions.every(
-    (region) => region.boundary === 'exact'
+  // an adapter that does not say is not taken for one that checked. A region
+  // whose check was deferred is not exact YET: the section is `checking`
+  // until the check comes back, unless a settled region already makes it
+  // approximate, which no check can undo.
+  const settledApproximate = report.regions.some(
+    (region) => region.boundary !== 'exact' && !region.boundaryPending
   );
+  const pending =
+    !settledApproximate &&
+    report.boundaryCheck !== undefined &&
+    report.regions.some((region) => region.boundaryPending);
+  const boundary: 'exact' | 'approximate' | 'checking' = pending
+    ? 'checking'
+    : report.regions.every((region) => region.boundary === 'exact')
+      ? 'exact'
+      : 'approximate';
   return {
     kind: 'exact',
     regions: report.regions.map((region) => ({
@@ -432,7 +497,8 @@ export function sectionOutlineFromReport(
       loops: region.loops
     })),
     area: report.regions.reduce((total, region) => total + region.area, 0),
-    boundary: everyBoundaryExact ? 'exact' : 'approximate',
+    boundary,
+    ...(pending ? { boundaryToken: report.boundaryCheck.token } : {}),
     missed: missedBodies.size,
     unsectioned: unsectionedBodies.size
   };
@@ -493,6 +559,14 @@ export function describeSectionOutline(
       );
     }
     const area = sectionAreaText(outline, units);
+    if (outline.boundary === 'checking') {
+      // Not exact until the check says so: quoted as "about", like an
+      // approximate one, and never labelled exact meanwhile.
+      return {
+        kind: 'checking',
+        detail: `${[`About ${area}`, ...notes].join(', ')}. Checking the curved edges…`
+      };
+    }
     if (outline.boundary !== 'exact') {
       // The number is a polygon's area, so it is never quoted bare: it is
       // "about", and the sentence after it says why. No tolerance follows —
@@ -533,12 +607,14 @@ export function describeSectionOutline(
  * position, one model version and one set of visible bodies, and by the time
  * a large part has been sectioned the user may have moved on from any of
  * them. The caller holds a token across the await and drops an answer that
- * is no longer about what is on screen.
+ * is no longer about what is on screen, and aborts `signal` so a request
+ * still queued in the worker is never computed at all.
  */
 export async function resolveSectionOutline(
   geometry: Pick<GeometryWorkerApi, 'sectionOutline'>,
   view: ViewportGeometry,
-  section: SectionViewSettings
+  section: SectionViewSettings,
+  signal?: AbortSignal
 ): Promise<SectionOutlineState> {
   const source = sectionSourceOf(view);
   if (!source.document) {
@@ -549,8 +625,12 @@ export async function resolveSectionOutline(
       await geometry.sectionOutline(
         source.document,
         sectionPlaneSpec(section),
-        [...source.bodyIds]
-      )
+        [...source.bodyIds],
+        // The outline first; its curved edges are checked after it is on
+        // screen (`resolveSectionBoundary`).
+        { ...(signal ? { signal } : {}), deferBoundaryCheck: true }
+      ),
+      { onPickedFace: sectionOnPickedFace(section) }
     );
   } catch (error) {
     return {
@@ -558,6 +638,62 @@ export async function resolveSectionOutline(
       detail:
         error instanceof Error ? error.message : 'The exact section failed.'
     };
+  }
+}
+
+/**
+ * The section with its deferred boundary check settled: `exact` only when
+ * the adapter checked every region and found each one exact. A check that
+ * could not be run (a newer section, a changed model) or did not answer for
+ * every region leaves it `approximate` — an unchecked boundary is never
+ * reported exact. Any state but a `checking` one is returned as it is.
+ */
+export function sectionOutlineWithBoundary(
+  outline: SectionOutlineState,
+  boundaries: readonly ('exact' | 'approximate')[] | null
+): SectionOutlineState {
+  if (outline.kind !== 'exact' || outline.boundary !== 'checking') {
+    return outline;
+  }
+  const { boundaryToken: _settled, ...rest } = outline;
+  const exact =
+    boundaries !== null &&
+    boundaries.length === outline.regions.length &&
+    boundaries.every((boundary) => boundary === 'exact');
+  return { ...rest, boundary: exact ? 'exact' : 'approximate' };
+}
+
+/**
+ * Settle a `checking` section's curved edges on the document it was cut
+ * from, once its outline is on screen. Staleness is the caller's, exactly as
+ * for {@link resolveSectionOutline}: it holds its token across the await and
+ * aborts `signal` when the cut moves on. A failed check answers
+ * `approximate`, never `exact`.
+ */
+export async function resolveSectionBoundary(
+  geometry: Pick<GeometryWorkerApi, 'sectionBoundary'>,
+  view: ViewportGeometry,
+  outline: SectionOutlineState,
+  signal?: AbortSignal
+): Promise<SectionOutlineState> {
+  if (outline.kind !== 'exact' || outline.boundary !== 'checking') {
+    return outline;
+  }
+  const source = sectionSourceOf(view);
+  if (!source.document || outline.boundaryToken === undefined) {
+    return sectionOutlineWithBoundary(outline, null);
+  }
+  try {
+    return sectionOutlineWithBoundary(
+      outline,
+      await geometry.sectionBoundary(
+        source.document,
+        outline.boundaryToken,
+        signal ? { signal } : undefined
+      )
+    );
+  } catch {
+    return sectionOutlineWithBoundary(outline, null);
   }
 }
 
@@ -612,12 +748,14 @@ export async function writeSectionDxf(
     }
     const saved = await save(fileName, 'dxf', result.text);
     const curves =
-      outline.kind === 'exact' && outline.boundary !== 'exact'
-        ? ' Curved edges are written as straight segments.'
-        : '';
+      outline.kind !== 'exact' || outline.boundary === 'exact'
+        ? ''
+        : outline.boundary === 'checking'
+          ? ' Curved edges may be written as straight segments.'
+          : ' Curved edges are written as straight segments.';
     announce(
       saved
-        ? `Exported the ${section.plane} section to ${fileName}.${curves}`
+        ? `Exported the ${sectionName(section)} section to ${fileName}.${curves}`
         : 'DXF export cancelled.'
     );
   } catch (error) {

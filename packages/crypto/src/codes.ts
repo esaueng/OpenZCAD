@@ -16,9 +16,12 @@ import { HASH_BYTES, isEnvelopeId } from './header';
 import { P256_PUBLIC_KEY_BYTES } from './keys';
 import {
   KEY_BYTES,
+  isOperationStop,
+  primitivesFor,
   sha256,
   subtle,
   systemRandom,
+  type GuardOptions,
   type RandomSource
 } from './primitives';
 
@@ -91,9 +94,12 @@ export async function assetDedupeHash(
  */
 async function validPublicKey(
   raw: Uint8Array,
-  what = 'Public key'
+  what = 'Public key',
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   const refuse = (cause?: unknown): never => {
+    if (isOperationStop(cause)) throw cause;
     throw new E2eeError(
       'invalid-argument',
       `${what} must be a 65-byte uncompressed P-256 point`,
@@ -109,7 +115,7 @@ async function validPublicKey(
   }
   const bytes = copyBytes(raw);
   try {
-    await subtle().importKey(
+    await p.subtle.importKey(
       'raw',
       bytes,
       { name: 'ECDH', namedCurve: 'P-256' },
@@ -130,8 +136,10 @@ async function validPublicKey(
  * shortened: a truncated hash of a key the server can see invites grinding.
  */
 export async function publicKeyHash(
-  publicKeys: Uint8Array | readonly Uint8Array[]
+  publicKeys: Uint8Array | readonly Uint8Array[],
+  options?: GuardOptions
 ): Promise<Bytes> {
+  const p = primitivesFor(options);
   const keys =
     publicKeys instanceof Uint8Array ? [publicKeys] : [...publicKeys];
   if (keys.length === 0 || keys.length > 255) {
@@ -145,10 +153,12 @@ export async function publicKeyHash(
     .u8(keys.length);
   // Start every validation now: each copies its key before its first
   // await, so no key can be swapped while an earlier one is checked.
-  for (const key of await Promise.all(keys.map((key) => validPublicKey(key)))) {
+  for (const key of await Promise.all(
+    keys.map((key) => validPublicKey(key, undefined, p))
+  )) {
     writer.bytes(key);
   }
-  return sha256(writer.finish());
+  return sha256(writer.finish(), p);
 }
 
 /**
@@ -304,18 +314,52 @@ export async function epochBinding(
  * publicKeyHash([signing, unlock])`, the full 256-bit hash; a single raw key
  * is covered as itself.
  */
-export type DeviceApprovalKeys = Uint8Array | readonly Uint8Array[];
+export type DeviceApprovalKeys =
+  Uint8Array | readonly Uint8Array[] | DeviceApprovalKeysHash;
+
+/**
+ * A precomputed `pk_new` for a device whose keys are not all P-256: after
+ * the PQ floor, the version 2 `deviceKeysHash` (`deviceKeysHashV2` of
+ * `@openzcad/crypto/post-quantum`) over its signing, unlock, ML-DSA and
+ * ML-KEM public keys (ADR-024, Per-account switch and the PQ floor). It is
+ * bound exactly as the 32-byte hash of a key array is; its own domain label
+ * keeps the two from colliding.
+ */
+export interface DeviceApprovalKeysHash {
+  readonly keysHash: Uint8Array;
+}
+
+function isKeysHashForm(keys: unknown): keys is DeviceApprovalKeysHash {
+  return (
+    typeof keys === 'object' &&
+    keys !== null &&
+    !Array.isArray(keys) &&
+    !(keys instanceof Uint8Array) &&
+    'keysHash' in keys
+  );
+}
+
+/** A private copy of a precomputed 32-byte `pk_new`. */
+function validKeysHash(keys: DeviceApprovalKeysHash, what: string): Bytes {
+  const hash = keys.keysHash;
+  if (!(hash instanceof Uint8Array) || hash.byteLength !== HASH_BYTES) {
+    throw new E2eeError('invalid-argument', `${what} hash must be 32 bytes`);
+  }
+  return copyBytes(hash);
+}
 
 /**
  * The bytes an approval exchange binds for `keys`: a single raw key as
- * itself (65 bytes), or the 32-byte `publicKeyHash` of a key array. The
- * lengths differ, so the two forms never collide.
+ * itself (65 bytes), the 32-byte `publicKeyHash` of a key array, or a
+ * precomputed 32-byte `pk_new`. A raw key's length differs from a hash's,
+ * so those never collide; the two hash forms carry distinct domain labels.
  */
 async function approvalKeyBytes(
   keys: DeviceApprovalKeys,
   what: string
 ): Promise<Bytes> {
   if (keys instanceof Uint8Array) return validPublicKey(keys, what);
+  if (isKeysHashForm(keys)) return validKeysHash(keys, what);
   if (!Array.isArray(keys)) {
     throw new E2eeError(
       'invalid-argument',
@@ -331,9 +375,10 @@ async function approvalKeyBytes(
  */
 export async function deviceKeysHash(
   signingPublicKey: Uint8Array,
-  unlockPublicKey: Uint8Array
+  unlockPublicKey: Uint8Array,
+  options?: GuardOptions
 ): Promise<Bytes> {
-  return publicKeyHash([signingPublicKey, unlockPublicKey]);
+  return publicKeyHash([signingPublicKey, unlockPublicKey], options);
 }
 
 /**
@@ -355,9 +400,11 @@ export async function verifyScannedDeviceKey(
   // A scan of the wrong length can never match; copy only a real one.
   const scanned =
     scannedHash.byteLength === HASH_BYTES ? copyBytes(scannedHash) : null;
-  const hash = await publicKeyHash(
-    deviceKeys instanceof Uint8Array ? deviceKeys : [...deviceKeys]
-  );
+  const hash = isKeysHashForm(deviceKeys)
+    ? validKeysHash(deviceKeys, 'Device key')
+    : await publicKeyHash(
+        deviceKeys instanceof Uint8Array ? deviceKeys : [...deviceKeys]
+      );
   return scanned !== null && equalBytes(hash, scanned);
 }
 

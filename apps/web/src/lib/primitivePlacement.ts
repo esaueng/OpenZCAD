@@ -102,6 +102,9 @@ function isPlacement(
     // A copy (M10) is a new body, never the source's placement.
     isInPlaceTransform(candidate.data) &&
     candidate.data.targetBodyId === bodyId &&
+    // M10 (schema v168): an Align by references places the body by its
+    // datums, not by the numbers a placement edits.
+    candidate.data.referenceAlign === undefined &&
     (candidate.data.transform.scale ?? 1) === 1 &&
     (Object.values(candidate.data.transform.rotationDeg).every(
       (value) => value === 0

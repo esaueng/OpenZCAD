@@ -16,6 +16,7 @@ import type {
 } from '@openzcad/shared';
 import { splitProjectStorageUpload } from '@openzcad/persistence';
 import { ApiError } from '../api';
+import { preparePlaintextArchive } from '../archiveArtifact';
 import {
   uploadArtifactBody,
   type ArtifactUploadTransport
@@ -193,6 +194,7 @@ export function createMigrationPlaintextTarget(
       });
     },
     async stageFile(projectId, input) {
+      const { body, metadata } = await preparePlaintextArchive(input);
       const { session } = await json<CreateUploadSessionResponse>(
         '/api/uploads',
         'POST',
@@ -201,7 +203,7 @@ export function createMigrationPlaintextTarget(
           fileName: input.fileName,
           contentType: input.contentType,
           kind: input.kind,
-          ...(input.metadata ? { metadata: input.metadata } : {})
+          ...(metadata ? { metadata } : {})
         }
       );
       if (!session.uploadUrl) {
@@ -215,7 +217,7 @@ export function createMigrationPlaintextTarget(
           uploadSessionId: session.uploadSessionId,
           uploadUrl: session.uploadUrl
         },
-        input.body
+        body
       );
       const finalized = await json<{ artifactId: string | null }>(
         '/api/artifacts/finalize',

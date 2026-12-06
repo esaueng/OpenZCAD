@@ -10,7 +10,7 @@ import {
   importStepBody
 } from '@openzcad/document-core';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type ProjectDocument,
   type UnitSystem
 } from '@openzcad/shared';
@@ -146,8 +146,8 @@ describe('imported exact pocket and boss features', { timeout: 180_000 }, () => 
   });
 
   function topologyOf(document: ProjectDocument) {
-    return document.derived.bodyRepresentations[document.bodyOrder[0]!]
-      ?.topology;
+    const body = document.derived.bodyRepresentations[document.bodyOrder[0]!];
+    return requireExactBody(body)?.topology;
   }
 
   it('publishes the milled pocket as an exact proof with no edit replay', () => {

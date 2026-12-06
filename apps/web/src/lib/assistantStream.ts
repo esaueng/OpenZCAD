@@ -649,50 +649,12 @@ export function retryPrompt(prompt: string, feedback?: string): string {
   return `${prompt}${lead}${text.length > room ? `${text.slice(0, room - 1)}…` : text}${tail}`;
 }
 
-/** Failures the browser saw that the Worker cannot have refunded itself. */
-function clientObservedFailure(error: unknown): boolean {
-  return (
-    error instanceof AssistantReplyCheckError ||
-    (error instanceof AssistantStreamError &&
-      (error.code === 'AI_INVALID_JSON' ||
-        error.code === 'AI_INVALID_REPLY' ||
-        error.code === 'AI_EMPTY_REPLY'))
-  );
-}
-
-/**
- * Asks the Worker to give a message's credits back after its retry also
- * failed in this browser. The Worker decides: once per message, a capped
- * number a month. Best effort; the credits line refreshes after the turn.
- */
-export async function refundAssistantMessage(requestId: string): Promise<void> {
-  try {
-    await desktopFetch('/api/assistant/credits/refunds', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ requestId })
-    });
-  } catch {
-    // The refund is a courtesy; the charge stands if it cannot be asked for.
-  }
-}
-
 export async function streamAssistantReply(
   request: AssistantTurnRequest,
   options: AssistantStreamOptions = {}
 ): Promise<AssistantReply> {
-  // Set when the first response says the Worker charged credits for it
-  // (`x-openzcad-credits: charged`, or the same in the body for the native
-  // hosts): only such a message can be refunded.
-  const first: AttemptRecord = {};
   try {
-    return await streamAssistantReplyAttempt(
-      request,
-      options,
-      0,
-      undefined,
-      first
-    );
+    return await streamAssistantReplyAttempt(request, options, 0);
   } catch (error) {
     const found = retryPlan(error);
     if (!found || options.signal?.aborted) {
@@ -706,9 +668,9 @@ export async function streamAssistantReply(
           ...(found.requestId ? { requestId: found.requestId } : {})
         }
       : found;
-    // One retry per message, bound to the first attempt's request id so the
-    // Worker charges it nothing. The retry marker also makes the Worker vary
-    // the provider routing key, so it can reach a different provider.
+    // The Worker binds a free retry only after it recorded an eligible failure.
+    // If the browser alone refused the first reply, surface that failure so
+    // the user can decide whether to send a new message.
     try {
       return await sendBoundRetry(request, options, plan);
     } catch (retryError) {
@@ -718,14 +680,6 @@ export async function streamAssistantReply(
           retryError.code === 'AI_RETRY_PENDING')
       ) {
         throw error;
-      }
-      if (
-        plan.requestId &&
-        first.charged &&
-        clientObservedFailure(retryError) &&
-        !options.signal?.aborted
-      ) {
-        await refundAssistantMessage(plan.requestId);
       }
       throw retryError;
     }
@@ -809,10 +763,6 @@ function retryUrl(
   return query ? `${path}?${query}` : path;
 }
 
-interface AttemptRecord {
-  charged?: boolean;
-}
-
 /** Worker error codes of a provider failure, which the retry absorbs. */
 const UPSTREAM_ERROR_CODES: ReadonlySet<string> = new Set([
   'AI_UPSTREAM_ERROR',
@@ -831,8 +781,7 @@ async function streamAssistantReplyAttempt(
   request: AssistantTurnRequest,
   options: AssistantStreamOptions,
   retryAttempt: 0 | 1,
-  retry?: RetryPlan,
-  record?: AttemptRecord
+  retry?: RetryPlan
 ): Promise<AssistantReply> {
   // ADR-024 D7 and Phase 6: nothing of a project this device holds as
   // encrypted reaches the assistant, whichever entry point asked, unless
@@ -916,20 +865,14 @@ async function streamAssistantReplyAttempt(
   }
   // In headers, and in the body for the native hosts, which drop them.
   let requestId = safeRequestId(response);
-  const noteCharge = (charge: unknown) => {
-    if (record && charge === 'charged') record.charged = true;
-  };
-  noteCharge(response.headers.get('x-openzcad-credits'));
   if (!response.ok || !response.body) {
     const error = (await response.json().catch(() => null)) as {
       error?: string;
       code?: string;
       credits?: unknown;
       requestId?: unknown;
-      charge?: unknown;
     } | null;
     requestId ??= requestIdFrom(error?.requestId);
-    noteCharge(error?.charge);
     if (
       response.status === 409 &&
       error?.code === ENCRYPTED_PROJECT_ASSISTANT_CONSENT_REQUIRED_CODE
@@ -1035,7 +978,6 @@ async function streamAssistantReplyAttempt(
       event.type === WORKER_ATTEMPT_EVENT
     ) {
       requestId ??= requestIdFrom(event.requestId);
-      noteCharge(event.charge);
       return;
     }
     const next = readAssistantEvent(parsed.event, output, requestId);

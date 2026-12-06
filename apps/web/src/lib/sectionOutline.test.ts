@@ -5,14 +5,20 @@ import {
   type BodyRepresentation,
   type ProjectDocument
 } from '@openzcad/shared';
+import type { SectionViewSettings } from '@openzcad/viewport';
 import {
   describeSectionOutline,
   measurementAnnotationsOnScreen,
   resolveSectionOutline,
   sectionOutlineExportable,
   sectionOutlineFor,
+  sectionOnPickedFace,
   sectionOutlineFromReport,
+  sectionOutlineWithBoundary,
+  resolveSectionBoundary,
+  sectionRefusalDetail,
   sectionSourceOf,
+  SECTION_ON_PICKED_FACE_DETAIL,
   writeSectionDxf,
   type ViewportGeometry,
   type ViewportStandIn
@@ -87,6 +93,24 @@ const report = (
   }) as unknown as Parameters<typeof sectionOutlineFromReport>[0];
 
 describe('the exact section asks about the bodies on screen', () => {
+  it('hands the signal to the worker so a superseded cut is dropped', async () => {
+    const sectionOutline = vi.fn(async () => report([region('body_a', 540)]));
+    const visible: BodyId[] = [toBodyId('body_a')];
+    const signal = new AbortController().signal;
+    await resolveSectionOutline(
+      { sectionOutline },
+      onScreen(document, visible),
+      plane,
+      signal
+    );
+    expect(sectionOutline).toHaveBeenCalledWith(
+      document,
+      { origin: [0, 0, 3], normal: [0, 0, 1] },
+      visible,
+      { signal, deferBoundaryCheck: true }
+    );
+  });
+
   it("sends the caller's visible body list to the kernel", async () => {
     const sectionOutline = vi.fn(async () => report([region('body_a', 540)]));
     const visible: BodyId[] = [toBodyId('body_a')];
@@ -103,7 +127,8 @@ describe('the exact section asks about the bodies on screen', () => {
     expect(sectionOutline).toHaveBeenCalledWith(
       document,
       { origin: [0, 0, 3], normal: [0, 0, 1] },
-      visible
+      visible,
+      { deferBoundaryCheck: true }
     );
     expect(state.kind).toBe('exact');
     expect(state.kind === 'exact' && state.area).toBe(540);
@@ -129,10 +154,12 @@ describe('the exact section asks about the bodies on screen', () => {
     expect(sectionOutline).toHaveBeenCalledWith(
       previewDocument,
       { origin: [0, 0, 3], normal: [0, 0, 1] },
-      previewBodies
+      previewBodies,
+      { deferBoundaryCheck: true }
     );
     expect(sectionOutline).not.toHaveBeenCalledWith(
       document,
+      expect.anything(),
       expect.anything(),
       expect.anything()
     );
@@ -476,7 +503,8 @@ describe('a section is of the drawing, not of the document behind it', () => {
     expect(sectionOutline).toHaveBeenCalledWith(
       document,
       { origin: [0, 0, 3], normal: [0, 0, 1] },
-      bodies
+      bodies,
+      { deferBoundaryCheck: true }
     );
     expect(state.kind).toBe('exact');
   });
@@ -497,7 +525,8 @@ describe('a section is of the drawing, not of the document behind it', () => {
       expect(sectionOutline).toHaveBeenCalledWith(
         document,
         { origin: [0, 0, 3], normal: [0, 0, 1] },
-        bodies
+        bodies,
+        { deferBoundaryCheck: true }
       );
       expect(state.kind).toBe('exact');
     }
@@ -888,5 +917,183 @@ describe('measurement labels are placed against the drawing', () => {
       onScreen(document, [toBodyId('body_b')])
     );
     expect(hidden).not.toHaveProperty('extent');
+  });
+});
+
+describe('a cut left on the face it was picked from', () => {
+  // The top face of a 10 mm cube, picked: the cut sits on it at offset 0.
+  const onTop = (offset: number): SectionViewSettings => ({
+    plane: 'XY',
+    source: {
+      kind: 'reference',
+      ref: {
+        type: 'frame',
+        frame: {
+          origin: { x: 5, y: 5, z: 10 },
+          xAxis: { x: 1, y: 0, z: 0 },
+          yAxis: { x: 0, y: 1, z: 0 },
+          zAxis: { x: 0, y: 0, z: 1 }
+        }
+      },
+      label: 'Face 6 · Body 1'
+    },
+    basis: { origin: [5, 5, 10], normal: [0, 0, 1] },
+    offset
+  });
+
+  it('is told apart from a cut moved into the body or an axis cut', () => {
+    expect(sectionOnPickedFace(onTop(0))).toBe(true);
+    expect(sectionOnPickedFace(onTop(-0.05))).toBe(false);
+    expect(sectionOnPickedFace({ plane: 'XY', offset: 0 })).toBe(false);
+  });
+
+  it('says to move the cut into the body instead of that it misses', () => {
+    const misses = { reason: 'plane-misses-body' } as const;
+    expect(sectionRefusalDetail(misses, { onPickedFace: true })).toBe(
+      'The cut lies on the picked face · move it into the body.'
+    );
+    expect(
+      sectionRefusalDetail({ reason: 'empty-section' }, { onPickedFace: true })
+    ).toBe(SECTION_ON_PICKED_FACE_DETAIL);
+    // Any other cut keeps its own sentence.
+    expect(sectionRefusalDetail(misses)).toBe(
+      'The section plane does not pass through this body.'
+    );
+    // A refusal that is not about the plane touching keeps its own, too.
+    expect(
+      sectionRefusalDetail({ reason: 'area-mismatch' }, { onPickedFace: true })
+    ).toBe('Area is approximate for this cut.');
+  });
+
+  it('reaches the panel from the exact section of a flush cut', async () => {
+    const sectionOutline = vi.fn(async () =>
+      report(
+        [],
+        [{ bodyId: 'body_a', reason: 'plane-misses-body', message: 'misses' }]
+      )
+    );
+    const state = await resolveSectionOutline(
+      { sectionOutline },
+      onScreen(document, [toBodyId('body_a')]),
+      onTop(0)
+    );
+    expect(state).toEqual({
+      kind: 'refused',
+      detail: SECTION_ON_PICKED_FACE_DETAIL
+    });
+  });
+});
+
+describe('a section whose curved edges are checked after it is drawn', () => {
+  const pending = (bodyId: string, area: number) => ({
+    ...region(bodyId, area),
+    boundary: 'approximate' as const,
+    boundaryPending: true as const
+  });
+  const deferredReport = (regions: ReturnType<typeof region>[]) =>
+    ({
+      ...report(regions),
+      boundaryCheck: { token: 'section-boundary:3' }
+    }) as Parameters<typeof sectionOutlineFromReport>[0];
+
+  it('reads "checking", never exact, until the check comes back', () => {
+    const state = sectionOutlineFromReport(
+      deferredReport([pending('body_a', 540), region('body_b', 60)])
+    );
+    expect(state).toMatchObject({
+      kind: 'exact',
+      boundary: 'checking',
+      boundaryToken: 'section-boundary:3',
+      area: 600
+    });
+    const status = describeSectionOutline(state, 'mm');
+    expect(status.kind).toBe('checking');
+    expect(status.detail).toBe(
+      'About 600 mm² summed over 2 solids (overlapping regions count more than once). Checking the curved edges…'
+    );
+    // The outline is the kernel's whole cut: the drawing can be written.
+    expect(sectionOutlineExportable(state)).toBe(true);
+  });
+
+  it('is approximate at once when a region is already settled approximate', () => {
+    const state = sectionOutlineFromReport(
+      deferredReport([pending('body_a', 540), chorded('body_b', 60)])
+    );
+    expect(state).toMatchObject({ boundary: 'approximate' });
+    expect(state).not.toHaveProperty('boundaryToken');
+  });
+
+  it('is exact only when every region checks exact', () => {
+    const state = sectionOutlineFromReport(
+      deferredReport([pending('body_a', 540), pending('body_b', 60)])
+    );
+    expect(sectionOutlineWithBoundary(state, ['exact', 'exact'])).toMatchObject(
+      { boundary: 'exact' }
+    );
+    expect(
+      sectionOutlineWithBoundary(state, ['exact', 'exact'])
+    ).not.toHaveProperty('boundaryToken');
+    for (const boundaries of [
+      ['exact', 'approximate'],
+      ['exact'],
+      [],
+      null
+    ] as const) {
+      const settled = sectionOutlineWithBoundary(state, boundaries);
+      expect(settled).toMatchObject({ boundary: 'approximate' });
+      expect(describeSectionOutline(settled, 'mm').kind).toBe('approximate');
+    }
+  });
+
+  it('asks the worker about the same document, and takes a failure for approximate', async () => {
+    const state = sectionOutlineFromReport(
+      deferredReport([pending('body_a', 540)])
+    );
+    const visible = [toBodyId('body_a')];
+    const signal = new AbortController().signal;
+    const sectionBoundary = vi.fn(async () => ['exact' as const]);
+    expect(
+      await resolveSectionBoundary(
+        { sectionBoundary },
+        onScreen(document, visible),
+        state,
+        signal
+      )
+    ).toMatchObject({ boundary: 'exact' });
+    expect(sectionBoundary).toHaveBeenCalledWith(
+      document,
+      'section-boundary:3',
+      { signal }
+    );
+    const failing = vi.fn(async () => {
+      throw new Error('Geometry worker is unavailable.');
+    });
+    expect(
+      await resolveSectionBoundary(
+        { sectionBoundary: failing },
+        onScreen(document, visible),
+        state
+      )
+    ).toMatchObject({ boundary: 'approximate' });
+    // A stand-in went up meanwhile: nothing is asked, nothing called exact.
+    const covered = vi.fn(async () => ['exact' as const]);
+    expect(
+      await resolveSectionBoundary(
+        { sectionBoundary: covered },
+        onScreen(document, visible, [{ replaces: visible }]),
+        state
+      )
+    ).toMatchObject({ boundary: 'approximate' });
+    expect(covered).not.toHaveBeenCalled();
+    // A settled section asks nothing.
+    const settled = sectionOutlineFromReport(report([region('body_a', 540)]));
+    expect(
+      await resolveSectionBoundary(
+        { sectionBoundary: covered },
+        onScreen(document, visible),
+        settled
+      )
+    ).toBe(settled);
+    expect(covered).not.toHaveBeenCalled();
   });
 });

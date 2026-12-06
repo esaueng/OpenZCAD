@@ -9,6 +9,8 @@ import type {
 } from '@openzcad/shared';
 import { api, ApiError } from '../lib/api';
 import { useModalFocus } from '../lib/useModalFocus';
+import { errorMessage } from '../lib/errors';
+import { isChunkLoadError } from '../lib/staleChunk';
 import {
   PrivateText,
   setPersonalInfoVisible,
@@ -38,6 +40,9 @@ interface CloudDataDeletionDialogProps {
  * say so, and that trying again finishes it (design review I84).
  */
 export function deletionFailureMessage(caught: unknown): string {
+  // A deletion module that never loaded started nothing.
+  if (isChunkLoadError(caught))
+    return errorMessage(caught, 'Cloud data deletion failed.');
   const message =
     caught instanceof Error ? caught.message : 'Cloud data deletion failed.';
   if (caught instanceof ApiError && caught.status < 500) return message;
@@ -231,6 +236,12 @@ export function CloudDataDeletionDialog({
             <div className="cloud-deletion-impact">
               <strong>This cannot be undone in OpenZCAD.</strong>
               <p>{inventory(scope, preview)}</p>
+              {scope === 'profile' ? (
+                <p>
+                  Assistant usage linked to your account will be deleted. We
+                  keep only anonymous monthly assistant costs.
+                </p>
+              ) : null}
               {scope === 'profile' && plaintextProjectCount === undefined ? (
                 <p>
                   Sharing on retained unencrypted projects will be revoked:

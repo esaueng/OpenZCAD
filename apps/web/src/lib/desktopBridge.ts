@@ -5,6 +5,7 @@ import {
   SHARE_LINK_TOKEN_HEADER
 } from '@openzcad/shared';
 import { assertCloudFunctionsEnabled, cloudRequestSignal } from './cloudMode';
+import { hasSendCheck, runSendCheck } from './sendChecks';
 import {
   NATIVE_PREPARED_HEADER,
   isIosShell,
@@ -490,7 +491,8 @@ interface NativeApiRequest {
 }
 
 /**
- * A request that writes a project, through Rust. Rust would otherwise
+ * A request that writes a project, or any request with a send check,
+ * through Rust. Rust would otherwise
  * refresh an expiring credential before the send, and refresh and replay
  * the request after a 401: requests to the account of their own, each an
  * await the gate's check could not follow. So the credential is readied
@@ -502,13 +504,15 @@ interface NativeApiRequest {
  * credential (`prepared`), never the one it holds at the send, or answers
  * 401 itself when the session changed or the credential expired. A 401
  * after a credential was ready readies a fresh one and is retried once,
- * checked again immediately before that send.
+ * checked again immediately before that send: the gate and the sender's
+ * send check both, so a lock during the refresh sends nothing more.
  */
 async function sendNativeProjectRequest(
   invoke: NativeInvoke,
   native: NativeApiRequest,
   request: ResolvedProjectRequest,
-  signal: AbortSignal
+  signal: AbortSignal,
+  init: RequestInit
 ): Promise<NativeApiResponse> {
   for (let attempt = 0; ; attempt += 1) {
     // A desktop host without a credential answers its own 401 below.
@@ -522,6 +526,8 @@ async function sendNativeProjectRequest(
     // or a reset noted meanwhile sends nothing. Nothing is awaited
     // between this check and the invoke.
     checkProjectRequest(request);
+    // The sender's own check (a key operation's lock guard), likewise.
+    runSendCheck(init);
     const result = await invoke<NativeApiResponse>('desktop_api_request', {
       request: { ...native, prepared: ready ? handle : '' }
     });
@@ -580,6 +586,7 @@ async function sendCloudRequest(
     }
     // Immediately before the send: nothing is awaited in between.
     checkProjectRequest(request);
+    runSendCheck(init);
     return fetch(input, { ...init, signal });
   }
   if (signal.aborted) {
@@ -622,21 +629,35 @@ async function sendCloudRequest(
     ...(shareToken ? { shareToken } : {})
   };
   let result: NativeApiResponse;
-  // Only a request that names no project and carries none of a project's
-  // content may be refreshed and replayed by Rust; every request with a
-  // project, declared or named, is readied, checked and sent once.
+  // Only a request that names no project, carries none of a project's
+  // content and has no send check may be refreshed and replayed by Rust;
+  // every request with a project, declared or named, is readied, checked
+  // and sent once. So is a new plaintext project, a name-only create
+  // included: the account's post-quantum floor is checked after its
+  // credential is readied. So is an account write with a send check (a key
+  // operation's lock guard, `writeRequest`): Rust's own retry after a 401
+  // would send it again without the guard, after a lock meanwhile (#2618).
   if (
     request.projectId === null &&
-    declaredProjectContext(init) === undefined
+    declaredProjectContext(init) === undefined &&
+    request.newProject === undefined &&
+    !hasSendCheck(init)
   ) {
     // Immediately before the native send, after loading Tauri and reading
     // the body. Nothing is awaited between this check and the invoke.
     checkProjectRequest(request);
+    runSendCheck(init);
     result = await invoke<NativeApiResponse>('desktop_api_request', {
       request: native
     });
   } else {
-    result = await sendNativeProjectRequest(invoke, native, request, signal);
+    result = await sendNativeProjectRequest(
+      invoke,
+      native,
+      request,
+      signal,
+      init
+    );
   }
   assertCloudFunctionsEnabled();
   if (signal.aborted) {
@@ -691,6 +712,8 @@ async function sendShellRequest(
     const headers = new Headers(init.headers);
     headers.delete(NATIVE_PREPARED_HEADER);
     if (handle !== undefined) headers.set(NATIVE_PREPARED_HEADER, handle);
+    // The sender's own check, after every await before this send.
+    runSendCheck(init);
     return fetch(path, {
       ...init,
       body: body as BodyInit | undefined,
@@ -701,9 +724,13 @@ async function sendShellRequest(
     });
   };
   let response: Response;
+  // As the desktop's: a request the proxy would refresh and replay by itself
+  // after a 401 names no project and has no send check (#2618).
   if (
     request.projectId === null &&
-    declaredProjectContext(init) === undefined
+    declaredProjectContext(init) === undefined &&
+    request.newProject === undefined &&
+    !hasSendCheck(init)
   ) {
     // Immediately before the send: nothing is awaited in between.
     checkProjectRequest(request);
@@ -963,9 +990,15 @@ export interface NativeDeviceKeys {
   unlockPublicKey: Uint8Array;
 }
 
+/**
+ * Sends one Keychain command. `guard` (the calling operation's, when it has
+ * one) runs after the bridge loads and immediately before the command is
+ * dispatched: an operation that ended meanwhile sends the Keychain nothing.
+ */
 async function invokeDeviceKeys<T>(
   command: string,
-  args?: Record<string, unknown>
+  args?: Record<string, unknown>,
+  guard?: () => void
 ): Promise<T> {
   if (!isDesktopApp()) {
     throw new Error(
@@ -973,6 +1006,7 @@ async function invokeDeviceKeys<T>(
     );
   }
   const { invoke } = await import('@tauri-apps/api/core');
+  guard?.();
   return invoke<T>(command, args);
 }
 
@@ -1023,26 +1057,30 @@ export async function createNativeDeviceKeys(): Promise<NativeDeviceKeys> {
 /** ECDSA P-256/SHA-256 with the Keychain signing key: the 64-byte r || s. */
 export async function signWithNativeDeviceKey(
   keyId: string,
-  message: Uint8Array
+  message: Uint8Array,
+  guard?: () => void
 ): Promise<Uint8Array> {
   return Uint8Array.from(
-    await invokeDeviceKeys<number[]>('sign_with_device_key', {
-      keyId,
-      message: Array.from(message)
-    })
+    await invokeDeviceKeys<number[]>(
+      'sign_with_device_key',
+      { keyId, message: Array.from(message) },
+      guard
+    )
   );
 }
 
 /** The 32-byte ECDH secret between the Keychain unlock key and `peer`. */
 export async function deriveWithNativeDeviceKey(
   keyId: string,
-  peer: Uint8Array
+  peer: Uint8Array,
+  guard?: () => void
 ): Promise<Uint8Array> {
   return Uint8Array.from(
-    await invokeDeviceKeys<number[]>('derive_with_device_key', {
-      keyId,
-      peer: Array.from(peer)
-    })
+    await invokeDeviceKeys<number[]>(
+      'derive_with_device_key',
+      { keyId, peer: Array.from(peer) },
+      guard
+    )
   );
 }
 
@@ -1083,12 +1121,22 @@ function nativeByteArray(
   length: number,
   what: string
 ): Uint8Array {
-  if (
-    !Array.isArray(value) ||
-    value.length !== length ||
-    !value.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
-  ) {
+  if (!Array.isArray(value) || value.length !== length) {
     throw malformedPqReply(what);
+  }
+  // A plain loop over every index: `every` skips the holes of a sparse
+  // array, which `Uint8Array.from` would then turn into zeros.
+  for (let index = 0; index < length; index++) {
+    const byte: unknown = (value as unknown[])[index];
+    if (
+      !(index in value) ||
+      typeof byte !== 'number' ||
+      !Number.isInteger(byte) ||
+      byte < 0 ||
+      byte > 255
+    ) {
+      throw malformedPqReply(what);
+    }
   }
   return Uint8Array.from(value as number[]);
 }
@@ -1115,45 +1163,59 @@ function nativePqKeys(value: unknown): NativeDevicePqKeys {
 /**
  * Gives the Keychain device key `keyId` its ML-KEM-768 and ML-DSA-65 keys
  * and returns their public halves. Keys it already has are kept, so calling
- * this again returns the same public keys. Nothing calls it yet.
+ * this again returns the same public keys.
  */
 export async function createNativeDevicePqKeys(
-  keyId: string
+  keyId: string,
+  guard?: () => void
 ): Promise<NativeDevicePqKeys> {
   return nativePqKeys(
-    await invokeDeviceKeys<unknown>('create_device_pq_keys', { keyId })
+    await invokeDeviceKeys<unknown>('create_device_pq_keys', { keyId }, guard)
   );
 }
 
 /** The post-quantum public keys of `keyId`, or null when it has none yet. */
 export async function nativeDevicePqPublicKeys(
-  keyId: string
+  keyId: string,
+  guard?: () => void
 ): Promise<NativeDevicePqKeys | null> {
-  const keys = await invokeDeviceKeys<unknown>('device_pq_public_keys', {
-    keyId
-  });
+  const keys = await invokeDeviceKeys<unknown>(
+    'device_pq_public_keys',
+    { keyId },
+    guard
+  );
   return keys === null ? null : nativePqKeys(keys);
 }
 
 /**
  * ML-KEM-768 decapsulation with the Keychain key: the 32-byte secret. The
- * host returns it as raw bytes (an `ArrayBuffer`), not a JSON array.
+ * host returns it as raw bytes, which arrive as an `ArrayBuffer` over the
+ * custom-protocol IPC but as a JSON number array once Tauri falls back to
+ * its postMessage interface (a WebView that blocks the `ipc:` scheme). Both
+ * shapes are accepted; the array is copied and then zeroed, so the only
+ * copy of the secret this returns is the caller's.
  */
 export async function decapsulateWithNativeDeviceKey(
   keyId: string,
-  ciphertext: Uint8Array
+  ciphertext: Uint8Array,
+  guard?: () => void
 ): Promise<Uint8Array> {
   const secret = await invokeDeviceKeys<unknown>(
     'decapsulate_with_device_key',
-    { keyId, ciphertext: Array.from(ciphertext) }
+    { keyId, ciphertext: Array.from(ciphertext) },
+    guard
   );
-  if (
-    !(secret instanceof ArrayBuffer) ||
-    secret.byteLength !== ML_KEM_SECRET_BYTES
-  ) {
-    throw malformedPqReply('ML-KEM shared secret');
+  if (secret instanceof ArrayBuffer) {
+    if (secret.byteLength !== ML_KEM_SECRET_BYTES) {
+      throw malformedPqReply('ML-KEM shared secret');
+    }
+    return new Uint8Array(secret);
   }
-  return new Uint8Array(secret);
+  try {
+    return nativeByteArray(secret, ML_KEM_SECRET_BYTES, 'ML-KEM shared secret');
+  } finally {
+    if (Array.isArray(secret)) secret.fill(0);
+  }
 }
 
 /**
@@ -1163,14 +1225,19 @@ export async function decapsulateWithNativeDeviceKey(
 export async function signPqWithNativeDeviceKey(
   keyId: string,
   message: Uint8Array,
-  context: Uint8Array
+  context: Uint8Array,
+  guard?: () => void
 ): Promise<Uint8Array> {
   return nativeByteArray(
-    await invokeDeviceKeys<unknown>('sign_pq_with_device_key', {
-      keyId,
-      message: Array.from(message),
-      context: Array.from(context)
-    }),
+    await invokeDeviceKeys<unknown>(
+      'sign_pq_with_device_key',
+      {
+        keyId,
+        message: Array.from(message),
+        context: Array.from(context)
+      },
+      guard
+    ),
     ML_DSA_SIGNATURE_BYTES,
     'ML-DSA signature'
   );

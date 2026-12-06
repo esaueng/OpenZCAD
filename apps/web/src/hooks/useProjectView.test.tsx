@@ -455,6 +455,31 @@ describe('I03: a view written before it recorded its unit', () => {
     expect(workspaceSession.loadProjectView('elsewhere')?.units).toBe('inch');
   });
 
+  it('says a restore opens on a camera only for a remembered, usable one', () => {
+    workspaceSession.saveProjectView('ambiguous', legacyView);
+    const view = renderHook(() => useProjectView('ambiguous'));
+    act(() => {
+      view.result.current.restore('ambiguous', defaults, 'inch', 'unknown');
+    });
+    // Dropped as unreadable: the viewer frames the model itself.
+    expect(view.result.current.restoredCamera('ambiguous')).toBe(false);
+    workspaceSession.saveProjectView('known', legacyView);
+    act(() => {
+      view.result.current.restore('known', defaults, 'inch', 'mm');
+    });
+    expect(view.result.current.restoredCamera('known')).toBe(true);
+    expect(view.result.current.restoredCamera('ambiguous')).toBe(false);
+    act(() => {
+      view.result.current.restore('never-seen', defaults, 'mm');
+    });
+    expect(view.result.current.restoredCamera('never-seen')).toBe(false);
+    act(() => {
+      view.result.current.restore('known', defaults, 'inch', 'mm');
+    });
+    act(() => view.result.current.forget());
+    expect(view.result.current.restoredCamera('known')).toBe(false);
+  });
+
   it('drops its camera and cut when the unit it is in cannot be known', () => {
     workspaceSession.saveProjectView('ambiguous', legacyView);
     const view = renderHook(() => useProjectView('ambiguous'));

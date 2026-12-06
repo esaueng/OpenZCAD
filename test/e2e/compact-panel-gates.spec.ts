@@ -9,7 +9,8 @@ import { toUserId } from '@openzcad/shared';
 import {
   dropTapAfterFling,
   expectReachable,
-  openCompactSearch
+  openCompactSearch,
+  newCompactProject
 } from './compactHelpers';
 import { expect, stubAnonymousApi, stubApi, test } from './openzcad-fixtures';
 
@@ -25,18 +26,11 @@ async function preferCompact(page: Page) {
   }, LAYOUT_KEY);
 }
 
-async function openCompactProject(page: Page, name: string) {
+async function openCompactProject(page: Page) {
   await stubApi(page);
   await preferCompact(page);
   await page.goto('/');
-  await page.getByLabel('Project name').fill(name);
-  await page.getByRole('button', { name: 'New project' }).tap();
-  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
-    timeout: 60_000
-  });
-  await expect(page.locator('.viewer-host canvas')).toBeVisible({
-    timeout: 60_000
-  });
+  await newCompactProject(page);
 }
 
 const sheet = (page: Page) => page.locator('.compact-sheet');
@@ -64,7 +58,7 @@ async function openCompactDocument(
   await stubApi(page);
   await preferCompact(page);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Import project' }).tap();
+  // Import is in the head's ⋯ sheet; the picker is its file field.
   await page.getByLabel('Import project backup').setInputFiles({
     name: 'compact-gates.openzcad',
     mimeType: 'application/json',
@@ -290,7 +284,7 @@ test.describe('the compact workspace keeps the regular gates', () => {
     async ({ page }) => {
       test.setTimeout(120_000);
       await page.setViewportSize({ width: 390, height: 844 });
-      await openCompactProject(page, 'Panels key');
+      await openCompactProject(page);
       await searchAndTap(page, 'History', /^History/);
       const tabs = sheet(page).getByRole('tabpanel', { name: 'History' });
       await expect(tabs).toBeVisible();
@@ -376,7 +370,7 @@ test.describe('the compact workspace keeps the regular gates', () => {
     async ({ page }) => {
       test.setTimeout(150_000);
       await page.setViewportSize({ width: 390, height: 844 });
-      await openCompactProject(page, 'Full sheet keys');
+      await openCompactProject(page);
       await searchAndTap(page, 'History', /^History/);
       await sheetToFull(page);
 
@@ -435,7 +429,7 @@ test.describe('the compact workspace keeps the regular gates', () => {
     async ({ page }) => {
       test.setTimeout(150_000);
       await page.setViewportSize({ width: 390, height: 844 });
-      await openCompactProject(page, 'Tool over panel');
+      await openCompactProject(page);
 
       // Ctrl+K over History at full height: Box from the command bar.
       await openHistoryFromMore(page);
@@ -575,15 +569,23 @@ test.describe('the compact workspace keeps the regular gates', () => {
       });
       await expect(panelsRow).toBeEnabled();
       await panelsRow.tap();
-      // The bottom panel bar holds the one panel, open.
-      const bar = page.getByRole('group', { name: 'Panels' });
-      await expect(bar.getByRole('button')).toHaveCount(1);
-      await expect(panelButton(page, 'Comments')).toHaveAttribute(
-        'aria-pressed',
-        'true'
-      );
+      // No panel bar for the one panel: Comments ends View's tray, and
+      // while it is open its pressed twin in the sheet's head shuts it.
+      await expect(page.getByRole('group', { name: 'Panels' })).toHaveCount(0);
+      const open = sheet(page)
+        .locator('.compact-sheet-head')
+        .getByRole('button', { name: 'Comments', exact: true });
+      await expect(open).toHaveAttribute('aria-pressed', 'true');
       const comments = sheet(page).getByRole('tabpanel', { name: 'Comments' });
       await expect(comments).toContainText('Type your name to comment.');
+      await open.tap();
+      const chip = sheet(page)
+        .getByRole('toolbar', { name: 'View tools' })
+        .getByRole('button', { name: 'Comments', exact: true });
+      await expect(chip).toHaveAttribute('aria-pressed', 'false');
+      // The chip opens it again, one tap away.
+      await chip.tap();
+      await expect(comments).toBeVisible();
       await closeSheet(page);
 
       // Its command-bar row, as the regular workspace lists it.

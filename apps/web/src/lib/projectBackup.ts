@@ -15,6 +15,7 @@ import {
   withoutDerivedProjection
 } from '@openzcad/document-core';
 import type { StoredMeasurementRecord } from './measurementRecord';
+import { gunzipStepSource } from '@openzcad/persistence';
 import {
   PROJECT_DOCUMENT_SCHEMA_VERSION,
   toProjectId,
@@ -39,6 +40,8 @@ export interface BackupSource {
   sha256: string;
   base64: string;
   logicalBytes: number;
+  /** Version 2: base64 holds one gzip stream. Omitted for raw bytes. */
+  encoding?: 'gzip';
   /**
    * What the bytes are, for whoever reads the backup. Informational: a
    * restore resolves sources by checksum alone, and older backups omit it.
@@ -55,7 +58,7 @@ export interface BackupSource {
 
 export interface ProjectBackup {
   format: 'openzcad-project';
-  version: 1;
+  version: 1 | 2;
   document: ProjectDocument;
   files: BackupFile[];
   sources?: BackupSource[];
@@ -227,6 +230,26 @@ export function backupFileBytes(file: {
   return out;
 }
 
+export async function backupSourceBytes(
+  source: BackupSource
+): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = backupFileBytes(source);
+  if (source.encoding === undefined) return bytes;
+  return new Uint8Array(
+    await new Response(
+      gunzipStepSource(bytes.buffer, source.logicalBytes)
+    ).arrayBuffer()
+  );
+}
+
+export function backupBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let start = 0; start < bytes.length; start += 32768) {
+    binary += String.fromCharCode(...bytes.subarray(start, start + 32768));
+  }
+  return btoa(binary);
+}
+
 export async function checksum(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new Uint8Array(bytes));
   return Array.from(new Uint8Array(digest), (byte) =>
@@ -239,13 +262,12 @@ export async function packBackupFile(
   body: ArrayBuffer
 ): Promise<BackupFile> {
   const bytes = new Uint8Array(body);
-  let binary = '';
-  for (let start = 0; start < bytes.length; start += 32768) {
-    binary += String.fromCharCode(...bytes.subarray(start, start + 32768));
-  }
+  // Downloads supply logical bytes. A backup file entry stores these raw.
+  const metadata = { ...artifact.metadata };
+  if (artifact.kind === 'step-import') delete metadata.stepSourceEncoding;
   return {
-    artifact: { ...artifact, bytes: bytes.length },
-    base64: btoa(binary),
+    artifact: { ...artifact, metadata, bytes: bytes.length },
+    base64: backupBase64(bytes),
     sha256: await checksum(bytes)
   };
 }
@@ -258,35 +280,96 @@ export async function readProjectBackupText(file: Blob): Promise<string> {
   if (file.size > MAX_PROJECT_BACKUP_BYTES)
     throw new Error('Project backup exceeds the 256 MB limit.');
   const reader = file.stream().getReader();
-  const decoder = new TextDecoder();
-  const structure = new JsonComplexityGuard(72, 2_000_000);
-  const chunks: string[] = [];
-  let bytes = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > MAX_PROJECT_BACKUP_BYTES)
-        throw new Error('Project backup exceeds the 256 MB limit.');
-      const text = decoder.decode(chunk.value, { stream: true });
-      structure.consume(text);
-      chunks.push(text);
+  async function* chunks(): AsyncGenerator<Uint8Array> {
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) return;
+        yield chunk.value;
+      }
+    } finally {
+      await reader.cancel();
+      reader.releaseLock();
     }
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
   }
-  chunks.push(decoder.decode());
-  return chunks.join('');
+  return readProjectBackupChunks(chunks());
 }
 
-export async function parseProjectBackup(text: string): Promise<ProjectBackup> {
-  if (new Blob([text]).size > MAX_PROJECT_BACKUP_BYTES)
+const backupStructureGuard = () => new JsonComplexityGuard(72, 2_000_000);
+
+/** Shared by browser and native file readers. Guard each chunk before retaining it. */
+export async function readProjectBackupChunks(
+  chunks: AsyncIterable<Uint8Array>
+): Promise<string> {
+  const decoder = new TextDecoder();
+  const structure = backupStructureGuard();
+  const parts: string[] = [];
+  let bytes = 0;
+  for await (const chunk of chunks) {
+    bytes += chunk.byteLength;
+    if (bytes > MAX_PROJECT_BACKUP_BYTES)
+      throw new Error('Project backup exceeds the 256 MB limit.');
+    const text = decoder.decode(chunk, { stream: true });
+    structure.consume(text);
+    parts.push(text);
+  }
+  parts.push(decoder.decode());
+  return parts.join('');
+}
+
+const BACKUP_KEYS = new Set([
+  'format',
+  'version',
+  'document',
+  'files',
+  'sources',
+  'saveStates',
+  'measurements'
+]);
+
+export interface ParseProjectBackupOptions {
+  /**
+   * Receives each source's verified bytes by checksum. The restore worker
+   * keeps them, so the page stores them without decoding the backup's base64
+   * and gzip again on its own thread.
+   */
+  decodedSources?: Map<string, Uint8Array<ArrayBuffer>>;
+}
+
+export async function parseProjectBackup(
+  text: string,
+  options: ParseProjectBackupOptions = {}
+): Promise<ProjectBackup> {
+  if (text.length > MAX_PROJECT_BACKUP_BYTES)
     throw new Error('Project backup exceeds the 256 MB limit.');
+  backupStructureGuard().consume(text);
+  // Count in bounded slices to avoid a second backup-sized byte allocation.
+  // Text can end a slice in a surrogate pair, so keep those pairs together.
+  let bytes = 0;
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + 65536, text.length);
+    const next = text.charCodeAt(end);
+    const previous = text.charCodeAt(end - 1);
+    if (
+      previous >= 0xd800 &&
+      previous <= 0xdbff &&
+      next >= 0xdc00 &&
+      next <= 0xdfff
+    )
+      end += 1;
+    bytes += new Blob([text.slice(start, end)]).size;
+    if (bytes > MAX_PROJECT_BACKUP_BYTES)
+      throw new Error('Project backup exceeds the 256 MB limit.');
+    start = end;
+  }
   const parsed = record(JSON.parse(text));
-  if (parsed.format !== 'openzcad-project' || parsed.version !== 1)
+  if (
+    parsed.format !== 'openzcad-project' ||
+    (parsed.version !== 1 && parsed.version !== 2)
+  )
     throw new Error('Not a supported OpenZCAD project backup.');
+  if (Object.keys(parsed).some((key) => !BACKUP_KEYS.has(key)))
+    throw new Error('Project backup contains an unknown field.');
   validateDocument(parsed.document);
   if (!Array.isArray(parsed.files) || parsed.files.length > 1_000)
     throw new Error('Project backup is missing its files.');
@@ -321,6 +404,9 @@ export async function parseProjectBackup(text: string): Promise<ProjectBackup> {
   // A damaged entry is named only once the documents are validated: what
   // the user can act on is the import that reads it, not its position (#2098).
   const damagedSources: { sha256: string; index: number }[] = [];
+  // Raw archived files are bounded by the serialized backup size. Gzip
+  // sources can expand beyond it, so also cap their cumulative logical size.
+  let decodedSourceBytes = 0;
   for (const [index, value] of (
     (parsed.sources ?? []) as unknown[]
   ).entries()) {
@@ -328,15 +414,35 @@ export async function parseProjectBackup(text: string): Promise<ProjectBackup> {
     if (
       typeof source.sha256 !== 'string' ||
       typeof source.base64 !== 'string' ||
+      (source.encoding !== undefined &&
+        (parsed.version !== 2 || source.encoding !== 'gzip')) ||
       sourceIds.has(source.sha256)
     )
       throw new Error('Invalid source blob.');
-    const bytes = backupFileBytes(source as { base64: string });
+    if (parsed.version === 2) {
+      if (
+        typeof source.logicalBytes !== 'number' ||
+        !Number.isSafeInteger(source.logicalBytes) ||
+        source.logicalBytes < 0
+      )
+        throw new Error('Invalid source blob length.');
+      decodedSourceBytes += source.logicalBytes;
+      if (decodedSourceBytes > MAX_PROJECT_BACKUP_BYTES)
+        throw new Error('Decoded project sources exceed the 256 MB limit.');
+    }
+    const bytes =
+      source.encoding === 'gzip'
+        ? await backupSourceBytes(source as unknown as BackupSource).catch(
+            () => null
+          )
+        : backupFileBytes(source as { base64: string });
     if (
+      !bytes ||
       bytes.length !== source.logicalBytes ||
       (await checksum(bytes)) !== source.sha256
     )
       damagedSources.push({ sha256: source.sha256, index });
+    else options.decodedSources?.set(source.sha256, bytes);
     sourceIds.add(source.sha256);
   }
   const documents = [parsed.document];

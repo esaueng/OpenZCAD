@@ -93,6 +93,21 @@ describe('assistant consent records (ADR-024 Phase 6, 6-1)', () => {
     ).resolves.toEqual(consent);
   });
 
+  it('MACs from its own copy and refuses an all-zero key (#2618)', async () => {
+    // A page zeroes its cached key in place on a lock or a rotation: a MAC
+    // in flight must not read it afterwards, nor may one start from it.
+    const cached = ACCOUNT_KEY.slice();
+    const pending = macAssistantConsent(cached, utf8(RECORD));
+    cached.fill(0);
+    expect(toHex(await pending)).toBe(MAC_HEX);
+    await expect(
+      macAssistantConsent(new Uint8Array(32), utf8(RECORD))
+    ).rejects.toSatisfy(
+      (error: unknown) =>
+        isE2eeError(error) && error.code === 'invalid-argument'
+    );
+  });
+
   it('records a revocation without a route', async () => {
     const revoked = encodeAssistantConsent({
       ...consent,

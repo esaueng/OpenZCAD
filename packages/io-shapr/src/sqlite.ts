@@ -76,17 +76,41 @@ function configureDefensiveMode(
 }
 
 class WasmShaprDatabase implements ShaprDatabase {
-  constructor(private readonly database: Database) {}
+  constructor(
+    private readonly database: Database,
+    private readonly capi: Sqlite3Static['capi'],
+    private remainingCellBytes: number
+  ) {}
 
   all(sql: string): ShaprDatabaseRow[] {
+    return [...this.rows(sql)];
+  }
+
+  *rows(sql: string): Iterable<ShaprDatabaseRow> {
     if (new TextEncoder().encode(sql).byteLength > MAX_SQL_BYTES) {
       throw new Error('Internal SHAPR query exceeds the SQL limit.');
     }
-    return this.database.exec({
-      sql,
-      rowMode: 'object',
-      returnValue: 'resultRows'
-    });
+    const statement = this.database.prepare(sql);
+    try {
+      const { capi } = this;
+      while (statement.step()) {
+        for (let column = 0; column < statement.columnCount; column += 1) {
+          const type = capi.sqlite3_column_type(statement, column);
+          if (type === capi.SQLITE_TEXT || type === capi.SQLITE_BLOB)
+            this.remainingCellBytes -= capi.sqlite3_column_bytes(
+              statement,
+              column
+            );
+        }
+        if (this.remainingCellBytes < 0)
+          throw new Error(
+            'SHAPR workspace exceeds the cumulative cell byte limit.'
+          );
+        yield statement.get({});
+      }
+    } finally {
+      statement.finalize();
+    }
   }
 
   close(): void {
@@ -112,7 +136,7 @@ export async function openShaprDatabase(
   });
   try {
     configureDefensiveMode(sqlite3, database);
-    return new WasmShaprDatabase(database);
+    return new WasmShaprDatabase(database, sqlite3.capi, maxBytes);
   } catch (error) {
     database.close();
     throw error;

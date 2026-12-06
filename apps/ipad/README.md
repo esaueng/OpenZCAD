@@ -121,14 +121,14 @@ app's PKCE device authorization at `/api/auth/desktop/*` as client
   closes (`NativeSignIn` in `Sources/NativeBridge.swift`). An attempt
   approved this way is never redeemed without the proof, so approving a link
   someone else sent signs nobody in. The Mac app keeps its typed code.
-- **App Attest (required by the server, client staged).** The client id
-  `openzcad-ios` is public, and any app can open the approval page in its
-  own `ASWebAuthenticationSession` with the same callback scheme, so the
-  scheme and PKCE alone never showed the server it was talking to this app.
-  The server now starts an `openzcad-ios` sign-in only with an Apple App
-  Attest assertion, and signs no iOS app in until `IOS_APP_ATTEST_APP_ID`
-  (`<team ID>.app.esau.openzcad.ios`) is set on the Worker. **Builds without
-  the client side below cannot sign in.** See [App Attest](#app-attest).
+- **App Attest.** The client id `openzcad-ios` is public, and any app can
+  open the approval page in its own `ASWebAuthenticationSession` with the
+  same callback scheme, so the scheme and PKCE alone never showed the server
+  it was talking to this app. The server starts an `openzcad-ios` sign-in
+  only with an Apple App Attest assertion, and signs no iOS app in until
+  `IOS_APP_ATTEST_APP_ID` (`<team ID>.app.esau.openzcad.ios`) is set on the
+  Worker. The app attests a key once and signs every start with it
+  (`Sources/AppAttest.swift`); see [App Attest](#app-attest).
 - **Where the session lives.** The refresh token is a Keychain item
   (`ios-refresh`, after first unlock, this device only); the access token is
   in memory. Neither enters the WebView (`Sources/NativeSession.swift`).
@@ -155,8 +155,10 @@ in a signed build, so simulator runs are signed to run locally.
 ## App Attest
 
 The server side is in `apps/web/worker/appAttest.ts` (verification against
-Apple's pinned App Attestation root) and `apps/web/worker/auth.ts`. What the
-app must do, with `DCAppAttestService` (iOS 14+; the app's minimum is 18):
+Apple's pinned App Attestation root) and `apps/web/worker/auth.ts`; the client
+is `NativeAppAttest` in `Sources/AppAttest.swift`, called from
+`NativeSession.start()`. With `DCAppAttestService` (iOS 14+; the app's minimum
+is 18), the flow is:
 
 1. **Once per install**, `generateKey()` and keep the key identifier (a
    Keychain item, this device only). Fetch a challenge:
@@ -177,16 +179,23 @@ app must do, with `DCAppAttestService` (iOS 14+; the app's minimum is 18):
    challenge. Base64 is standard and padded, as `Data.base64EncodedString()`
    produces.
 
+The client retries each of those once, then fails. It saves a key only after
+the server accepts its attestation, provisions one key at a time however many
+sign-ins ask, and drops a key the server rejects. A device without App Attest
+fails closed with a message instead of starting an unattested sign-in. The
+key identifier is a Keychain item (`ios-app-attest-key`), removed on the
+first launch after a reinstall, since Keychain items outlive the app but its
+attested key does not. No key ID, challenge or assertion is logged.
+
 Release (TestFlight, App Store) builds attest in Apple's production
 environment. Debug builds use the development environment, which the
-Worker accepts only with `IOS_APP_ATTEST_ENVIRONMENT=development`. The
-target needs the App Attest capability
-(`com.apple.developer.devicecheck.appattest-environment`).
+Worker accepts only with `IOS_APP_ATTEST_ENVIRONMENT=development`.
+`OpenZCAD.entitlements` sets `com.apple.developer.devicecheck.appattest-environment`
+from the `APP_ATTEST_ENVIRONMENT` build setting, and the App ID needs the
+App Attest capability.
 
 ## Not done yet
 
-- **App Attest client.** The Swift side of [App Attest](#app-attest) and
-  its tests; until it ships, sign-in from the app fails closed.
 - **Universal-link callback.** The approval proof still returns through the
   custom scheme. A claimed HTTPS callback
   (`ASWebAuthenticationSession.Callback.https`, iOS 17.4+) needs the

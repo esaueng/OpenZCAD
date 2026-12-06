@@ -38,7 +38,7 @@ import { createProjectDocument } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import type { ExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type DerivedState,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -137,7 +137,7 @@ describe('kernel parity harness', () => {
       measured[scenario.key] = exportableBodies(derived).map(
         ({ representation }) => ({
           name: representation.name,
-          volume: representation.volume,
+          volume: requireExactBody(representation).volume,
           faceCount: representation.faceCount
         })
       );
@@ -299,7 +299,7 @@ describe('kernel parity harness', () => {
 
         const volumes = (d: DerivedState) =>
           exportableBodies(d)
-            .map(({ representation }) => representation.volume)
+            .map(({ representation }) => requireExactBody(representation).volume)
             .sort((a, b) => a - b);
         const original = volumes(derived);
         const fromReplay = volumes(replayedDerived);

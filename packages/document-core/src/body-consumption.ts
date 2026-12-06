@@ -1,4 +1,5 @@
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
@@ -21,8 +22,8 @@ import { booleanConsumedBodyIds, findBodyNode } from './index';
  * - Hole, shell, solid offset, draft, fillet, chamfer, pattern and thread
  *   consume `targetBodyId` and replace it. A suppressed pattern leaves its
  *   seed.
- * - An add, cut or intersect extrude consumes `targetBodyId`; its tool comes
- *   from a sketch, so no other body is involved. A new-body extrude has no
+ * - A profile feature that adds, cuts or intersects consumes `targetBodyId`; its tool comes
+ *   from a sketch, so no other body is involved. A new-body profile feature has no
  *   input.
  * - A boolean replaces its first operand — the target of a subtract, the
  *   first body of a union or intersect. Its tools are consumed too (see
@@ -40,7 +41,7 @@ import { booleanConsumedBodyIds, findBodyNode } from './index';
  *   standing the input in for the copy would show the same material twice.
  * - Split consumes its input but yields two halves, and neither is the
  *   input; handing the whole body to both would double it.
- * - Primitives, sketches, revolves, lofts, sweeps and imports make a body
+ * - Primitives, sketches and imports make a body
  *   from nothing, so there is nothing to pass on.
  *
  * Pass-through supplies a BODY only. Dependents still resolve their face and
@@ -66,6 +67,9 @@ export function replacedInputBodyId(data: FeatureData): BodyId | null {
       // Teeth cut into a body replace it; a new gear has no input body.
       return data.targetBodyId ?? null;
     case 'extrude':
+    case 'revolve':
+    case 'loft':
+    case 'sweep':
       return (data.operation ?? 'new-body') === 'new-body'
         ? null
         : (data.targetBodyId ?? null);
@@ -80,9 +84,6 @@ export function replacedInputBodyId(data: FeatureData): BodyId | null {
     case 'split':
     case 'primitive':
     case 'sketch':
-    case 'revolve':
-    case 'loft':
-    case 'sweep':
     case 'helical-sweep':
     case 'sheet-metal':
     case 'standard-part':
@@ -174,6 +175,15 @@ export function featureConsumedBodyIds(feature: FeatureNode): BodyId[] {
 }
 
 /**
+ * The bodies a feature node rewrites or takes out of the live set, as the
+ * build would at its history position (see {@link bodyUses}): what a later
+ * reader of one of those bodies sees changed by this feature.
+ */
+export function featureWrittenBodyIds(feature: FeatureNode): BodyId[] {
+  return bodyUses(feature).map((entry) => entry.bodyId);
+}
+
+/**
  * One piece of a body's material where the later history left it (see
  * {@link bodyPiecesAfter}).
  */
@@ -227,6 +237,9 @@ function addsOtherMaterial(
 ): boolean {
   switch (data.featureKind) {
     case 'extrude':
+    case 'revolve':
+    case 'loft':
+    case 'sweep':
       return data.operation === 'add' && data.targetBodyId !== undefined;
     case 'rib':
     case 'custom-feature':
@@ -360,13 +373,15 @@ export function bodyPiecesAfter(
         give(feature.bodyId, pieces);
       } else if (data.featureKind === 'split' && feature.bodyId) {
         give(feature.bodyId, pieces);
-        give(
-          data.secondBodyId,
-          pieces.map((piece) => ({
-            ...piece,
-            transforms: [...piece.transforms]
-          }))
-        );
+        for (const pieceBodyId of splitOtherBodyIds(data)) {
+          give(
+            pieceBodyId,
+            pieces.map((piece) => ({
+              ...piece,
+              transforms: [...piece.transforms]
+            }))
+          );
+        }
       } else if (
         data.featureKind === 'boolean' &&
         data.operation !== 'subtract' &&
@@ -525,7 +540,7 @@ function resultBodies(feature: FeatureNode): BodyId[] {
     feature.data.featureKind === 'split' &&
     !isFeatureManuallySuppressed(feature)
   )
-    results.push(feature.data.secondBodyId);
+    results.push(...splitOtherBodyIds(feature.data));
   // M10: a linked copy's further stamps are its results too.
   if (!isFeatureManuallySuppressed(feature))
     results.push(...transformStampBodyIds(feature.data));

@@ -19,14 +19,18 @@ import {
 export const TRAY_TOOL_LIMIT = 4;
 
 /**
- * The one word a tool carries under its icon in the All tools grid. Most
- * tools already have one (`short`, else a one-word label); the two whose
- * names are two words get a word of their own here, so the regular tiles
- * keep theirs.
+ * The one word a tool carries under its icon in the All tools grid and
+ * Build's tray. Most tools already have one (`short`, else a one-word
+ * label); the rest get a word of their own here, so the regular tiles keep
+ * theirs. The word is always part of the tool's name, its accessible name
+ * (WCAG 2.5.3 Label in Name): a speech-input user says what they see.
  */
 const ONE_WORD: Partial<Record<ToolId, string>> = {
-  'datum-csys': 'Frame',
-  'gear-teeth': 'Teeth'
+  'datum-csys': 'Coordinate',
+  'gear-teeth': 'Teeth',
+  // `short` is "Points", which "Point pattern" does not contain; "Point"
+  // is the datum Point's word already.
+  'point-pattern': 'Pattern'
 };
 
 export function compactToolLabel(tool: ToolId): string {
@@ -154,7 +158,20 @@ export function trayState(state: {
  * after its leading verb, up to its next clause, without articles. The
  * full hint stays the bar's status for assistive technology.
  */
-export function trayStep(hint: string): string {
+export function trayStep(hint: string, said?: string): string {
+  // A hint led by what the row already says (Extrude's "Auto · Drag the
+  // arrows…" beside its Options button, "Auto") gives its step from after
+  // that lead: the row read "Auto · Auto" (the iPhone review).
+  if (said) {
+    const segments = hint.split(' · ');
+    while (
+      segments.length > 1 &&
+      trayStep(segments[0]!).toLowerCase() === said.trim().toLowerCase()
+    ) {
+      segments.shift();
+    }
+    hint = segments.join(' · ');
+  }
   const text = hint.replace(/\s+/g, ' ').trim();
   if (text === '') return 'Pick';
   const words = text.split(' ');

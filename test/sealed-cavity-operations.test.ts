@@ -10,7 +10,7 @@ import {
   transformBody
 } from '@openzcad/document-core';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DerivedState,
   type FeatureWarning,
@@ -369,7 +369,7 @@ describe('#2384: Split of a body with a sealed cavity', () => {
         SPLIT_SEALED_CAVITY
       );
       // The refused Split leaves the housing as it was.
-      expect(derived.bodyRepresentations[body.bodyId]!.volume).toBeCloseTo(
+      expect(requireExactBody(derived.bodyRepresentations[body.bodyId]!).volume).toBeCloseTo(
         STOCK - CYLINDER,
         3
       );
@@ -594,7 +594,7 @@ describe('#2386: Draft of an exterior wall of a body with a sealed cavity', () =
       );
       expect(DRAFT_SEALED_CAVITY).not.toMatch(/angle|fewer faces/i);
       // Cancelling leaves the housing and its inner shell as they were.
-      expect(derived.bodyRepresentations[body.bodyId]!.volume).toBeCloseTo(
+      expect(requireExactBody(derived.bodyRepresentations[body.bodyId]!).volume).toBeCloseTo(
         STOCK - CYLINDER,
         3
       );
@@ -853,11 +853,16 @@ describe('an outer shell in separate parts that holds no sealed cavity', () => {
     const [body] = await built(document, [bodyId]);
     expect(body!.volume).toBeCloseTo(2, 6);
 
-    const step = await adapter.exportStepReport(document, [bodyId]);
+    // The header stamps the export time to the second, so two exports only
+    // match byte for byte when they share one fixed timestamp.
+    const metadata = { timestamp: '2026-01-01T00:00:00Z' };
+    const step = await adapter.exportStepReport(document, [bodyId], metadata);
     expect(closedShells(step.text)).toBe(1);
     expect(step.shellWarnings).toEqual([WARNING('STEP', 'Twin Cubes')]);
     expect(step.warnings).toEqual([]);
-    expect(await adapter.exportStep(document, [bodyId])).toBe(step.text);
+    expect(await adapter.exportStep(document, [bodyId], metadata)).toBe(
+      step.text
+    );
 
     const whole = await adapter.exportStepBodies(document);
     expect(whole.bodies).toEqual([{ bodyId, solidCount: 1 }]);

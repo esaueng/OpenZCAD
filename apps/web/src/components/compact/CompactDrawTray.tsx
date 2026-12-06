@@ -42,7 +42,7 @@ import { DRAWING_NO_SHEET_REASON } from '../../lib/drawing/toolActions';
 import { ANNOTATION_TOOL_ICONS } from '../drawingToolIcons';
 import { useCompactTray } from './compactSlots';
 import { SwipeActionTaps } from './swipeActionTap';
-import { TrayPage, TrayRow, type TrayItem } from './CompactTray';
+import { TrayPage, TrayRow, TrayTrailing, type TrayItem } from './CompactTray';
 
 /** A view tool (section, detail, auxiliary), as the drawing toolbar has it. */
 export interface CompactDrawToolControl {
@@ -119,6 +119,7 @@ export interface CompactDrawSheet {
     /** The Update a changed model asks for, or null. */
     update: { disabledReason: string | null; onUpdate(): void } | null;
     onExport(format: CompactDrawExportFormat): void;
+    onExportAllPdf?: () => void;
     /** Annotations that lost what they measure. */
     broken: number;
     canDeleteBroken: boolean;
@@ -632,6 +633,20 @@ function ExportPage({ sheet }: { sheet: CompactDrawSheet }) {
             </button>
           </li>
         ))}
+        {exports.onExportAllPdf && (
+          <li>
+            <button
+              type="button"
+              className="compact-menu-row"
+              onClick={exports.onExportAllPdf}
+            >
+              <span className="compact-menu-icon" aria-hidden="true">
+                <FileDown size={18} />
+              </span>
+              <span className="compact-menu-label">Export all sheets PDF</span>
+            </button>
+          </li>
+        )}
         {exports.broken > 0 ? (
           <li>
             <button
@@ -676,6 +691,7 @@ function ExportPage({ sheet }: { sheet: CompactDrawSheet }) {
  */
 function EmptyRow({ control }: { control: CompactDrawSheets }) {
   const [reasonLine, showReason] = useReason();
+  const trailing = useCompactTray()?.trailing ?? null;
   const reason = control.createDisabledReason;
   return (
     <div className="compact-draw-empty">
@@ -696,6 +712,7 @@ function EmptyRow({ control }: { control: CompactDrawSheets }) {
           <Plus size={20} aria-hidden="true" />
           New sheet
         </button>
+        <TrayTrailing>{trailing}</TrayTrailing>
       </div>
       {reasonLine}
     </div>

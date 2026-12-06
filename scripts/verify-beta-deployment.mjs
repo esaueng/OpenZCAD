@@ -15,6 +15,7 @@ export const REQUIRED_BETA_HEALTH = Object.freeze({
   projectObjectStorageReady: true,
   projectMeasurementStorageReady: true,
   accountErasureReady: true,
+  assistantCreditStorageReady: true,
   projectErasureReady: true,
   projectMeasurementSyncEnabled: true
 });

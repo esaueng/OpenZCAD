@@ -90,7 +90,7 @@ pnpm build
 
 A required `plan` job runs the kernel-pin declaration; beside it `quality`
 (lint, in two partitions), `typecheck`, `unit` (the root Vitest project in
-three duration-balanced partitions) and `validation` (the web Vitest project, the parity corpus,
+four duration-balanced partitions) and `validation` (the web Vitest project, the parity corpus,
 the build) run in parallel, each selecting its own tests. Together `unit` and `validation` are `pnpm test`.
 Root and web Vitest run the critical manifest plus the files a change affects;
 unknown inputs, dependency or configuration changes and kernel (Remus)
@@ -99,7 +99,7 @@ complete projects even with `CI` set (`test:unit:full` and `test:web:full` run
 either one). See [Unit test suites](docs/unit-test-suites.md) for the manifest,
 coverage tradeoff. The separate parity
 corpus and policy assertions remain required. The tagged Playwright smoke suite
-runs as six shards on pull requests, started beside those jobs (`e2e-tests-pr`); a newer push
+runs as seven shards on pull requests, started beside those jobs (`e2e-tests-pr`); a newer push
 cancels a superseded run's shards, and manual dispatches run the same set
 (`e2e-tests`). Merge-queue candidates run five tagged save/history canaries
 against the combined tree (`e2e-queue`), or the full shard set when the plan
@@ -112,7 +112,10 @@ per-file seconds in `test/e2e/smoke-shard-weights.json`. CI selects only
 `@ci-smoke` cases; an untagged new regression runs only in the full suite.
 Each shard uploads its Playwright JSON report as an `e2e-report-N` artifact.
 After smoke timings drift, download those and run
-`node scripts/e2e-shards.mjs --suite smoke --update <reports>` to rebalance.
+`node scripts/e2e-shards.mjs --suite smoke --update <reports>` to rebalance;
+reports from several runs give each file its median. Root unit shards
+rebalance the same way from the `unit-root-report-N` artifacts of full-suite
+runs with `node scripts/run-ci-units.mjs --update-weights <reports>`.
 `pnpm test:e2e:full` runs the complete suite even with `CI` set. Its separate
 `test/e2e/shard-weights.json` is refreshed with `--suite full`; reports from
 the wrong suite are rejected. See [Browser test suites](docs/browser-test-suites.md)
@@ -225,13 +228,8 @@ unmergeable.
   included, fix the real ones, reply with the traced reason for the rest, and
   resolve each thread. Main requires conversation resolution, so one
   unanswered bot thread blocks the merge.
-- **Previews are on request.** A branch push publishes a Worker Preview only
-  when its head commit carries the trailer `Preview: yes`; other pushes
-  stop before building. Put it on the push a preview review needs (an empty
-  commit works), not on every push. A preview review of a later head may use
-  that Preview when the commits since touch only paths the build watch paths
-  skip. A commit with no Workers Builds check was skipped by those paths, not
-  left pending. See [Worker Previews](docs/previews.md#deploying-a-preview).
+- **Beta branch previews are disabled.** See [Worker Previews](docs/previews.md)
+  for the owner cutover and requirements for isolated previews.
 - **Then arm auto-merge (see [Merge gate](#merge-gate)) as the session's last
   action.** Any later push lands once green, so finish pushing first, and
   disarm before reopening work. Instead of arming, add the `hold` label when

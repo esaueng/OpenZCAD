@@ -38,6 +38,7 @@ import {
   referencePart,
   unequalCorner
 } from './direct-edit-corpus/reference-parts';
+import { requireExactBody } from '@openzcad/shared';
 
 /**
  * Everything a release accepts, without its display: the mesh, the faces'
@@ -63,7 +64,7 @@ function accepted(derived: DerivedState) {
     bodies: Object.fromEntries(
       Object.entries(exact).map(([id, body]) => [
         id,
-        { volume: body.volume, topology: body.topology }
+        { volume: requireExactBody(body).volume, topology: body.topology }
       ])
     )
   };

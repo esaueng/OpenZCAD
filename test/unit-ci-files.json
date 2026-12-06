@@ -95,6 +95,7 @@
     "test/perf-host.test.ts",
     "test/cloudflare-version-artifact.test.ts",
     "test/testflight-artifact.test.ts",
+    "test/testflight-workflow.test.ts",
     "test/css-class-coverage.test.ts",
     "test/cylinder-radius-across-boolean.test.ts",
     "test/cylinder-resize-face-lineage.test.ts",
@@ -192,6 +193,7 @@
     "test/partial-revolve.test.ts",
     "test/mirror-pattern.test.ts",
     "test/path-pattern.test.ts",
+    "test/pattern-orientation-third-axis.test.ts",
     "test/pattern-total-length.test.ts",
     "test/persistence.test.ts",
     "test/picked-feature-deletion.test.ts",
@@ -257,7 +259,9 @@
     "test/unit-suites.test.ts",
     "test/kernel-session-snapshot.test.ts",
     "test/glimpse-census.test.ts",
-    "test/worker-public-request-limits.test.ts"
+    "test/worker-public-request-limits.test.ts",
+    "test/agent-relay-routes.test.ts",
+    "test/agent-relay.test.ts"
   ],
   "web": [
     "src/components/ConfigurationTable.test.tsx",

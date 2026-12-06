@@ -66,6 +66,8 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
     'encodePqKeyAnnouncement',
     'encodePqPublicKeyRecord',
     'historicalWrapHash',
+    'identityFingerprintV2',
+    'identityFingerprintV2FromHashes',
     'isPqDeviceListEntry',
     'pqFloorMarkerFromGrant',
     'pqPublicKeyHash',
@@ -94,9 +96,29 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
     'sealContactsEntriesHybrid',
     'verifyContactsListHybrid',
     'verifySealedContactsChainHybrid',
-    'verifySealedContactsListHybrid'
+    'verifySealedContactsListHybrid',
+    // Signed sealed-settings and preference writes (#2667 question 4).
+    'signHybridAccountRecordWrite',
+    'verifyHybridAccountRecordWrite'
+  ];
+  // The live agent bridge's channel (L21), which runs ML-KEM-768.
+  const agentChannelNames = [
+    'AGENT_CHANNEL_MAX_FRAME_BYTES',
+    'AGENT_CHANNEL_MAX_PAYLOAD_BYTES',
+    'AGENT_CHANNEL_SECRET_BYTES',
+    'AGENT_CHANNEL_SLOT_ID_BYTES',
+    'AGENT_CHANNEL_VERSION',
+    'AgentChannelError',
+    'acceptAgentChannelTab',
+    'deriveAgentChannelFallbackPairing',
+    'formatAgentChannelFragment',
+    'generateAgentChannelPairing',
+    'isAgentChannelError',
+    'parseAgentChannelFragment',
+    'startAgentChannelShim'
   ];
   const postQuantumNames = [
+    ...agentChannelNames,
     ...seal2Names,
     ...hybridSignatureNames,
     ...accountRecordNames,
@@ -105,8 +127,18 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
   expect(Object.keys(postQuantum).sort()).toEqual(postQuantumNames.sort());
   for (const name of postQuantumNames)
     expect(Object.keys(crypto)).not.toContain(name);
-  // The randomness injector stays internal here too.
+  // The randomness injectors stay internal here too.
   expect(Object.keys(postQuantum)).not.toContain('signHybridWith');
+  expect(
+    Object.keys(postQuantum).filter((name) => /With$|ForTests$/.test(name))
+  ).toEqual([]);
+  expect(postQuantum.AGENT_CHANNEL_VERSION).toBe(1);
+  expect(postQuantum.AGENT_CHANNEL_SECRET_BYTES).toBe(32);
+  expect(postQuantum.AGENT_CHANNEL_SLOT_ID_BYTES).toBe(16);
+  expect(postQuantum.AGENT_CHANNEL_MAX_PAYLOAD_BYTES).toBe(4 * 1024 * 1024);
+  expect(postQuantum.AGENT_CHANNEL_MAX_FRAME_BYTES).toBe(
+    11 + 4 * 1024 * 1024 + 16
+  );
   expect(postQuantum.HYBRID_SIGNATURE_VERSION).toBe(2);
   expect(postQuantum.HYBRID_SIGNATURE_BYTES).toBe(1 + 64 + 3309);
   expect(postQuantum.ML_DSA_65_PUBLIC_KEY_BYTES).toBe(1952);
@@ -125,7 +157,7 @@ it('keeps Seal 2, hybrid signatures, ML-KEM, ML-DSA and the post-quantum account
   expect(
     readFileSync(new URL('./index.ts', import.meta.url), 'utf8')
   ).not.toMatch(
-    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|contacts-hybrid|pq-account|devices-pq/
+    /ml-kem|ml-dsa|hybrid-signature|post-quantum|sealKeyV2|contacts-hybrid|pq-account|devices-pq|agent-channel/
   );
   // devices.ts is in the index, so it must not reach ML-DSA either: the
   // version 4 formats live in devices-pq.ts.
@@ -161,7 +193,8 @@ it('never reaches ML-KEM or ML-DSA from the index, through any module', () => {
     'contacts-hybrid',
     'pq-account',
     'devices-pq',
-    'post-quantum'
+    'post-quantum',
+    'agent-channel'
   ]) {
     expect(seen, excluded).not.toContain(excluded);
   }

@@ -19,6 +19,8 @@ interface ImportMetaEnv {
   readonly VITE_E2E?: string;
   /** Perf and capture e2e builds keep the production renderer (renderProfile.ts). */
   readonly VITE_E2E_FULL_RENDER?: string;
+  /** Official bundles require a positive encryption config on first use. */
+  readonly OZ_REQUIRE_E2EE_CONFIG?: string;
   readonly OZ_PERF?: string;
   /** The app version, `YYYY.RELEASE.PATCH` (scripts/app-version.mjs). */
   readonly OZ_APP_VERSION: string;

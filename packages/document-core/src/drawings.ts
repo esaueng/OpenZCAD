@@ -9,6 +9,7 @@ import {
   projectedViewSide,
   type BodyId,
   type DrawingSheet,
+  type DrawingCustomFrame,
   type DrawingDetail,
   type DrawingSheetFormat,
   type DrawingSheetId,
@@ -23,9 +24,11 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import {
+  assertDrawingCustomViewSchema,
   assertDrawingExplodedViewSchema,
   assertDrawingToleranceUnitsSchema,
   assertDrawingViewConfigurationSchema,
+  assertDrawingViewScaleSchema,
   hasDrawingToleranceUnits
 } from './document-content-schema';
 
@@ -93,7 +96,14 @@ export interface DrawingViewUpdateInput {
   /** Moves the view; a projected view keeps its base's shared axis. */
   centerMm?: { x: number; y: number };
   hiddenLines?: boolean;
+  /** Null restores the sheet scale. Details edit their own scale via detail. */
+  scale?: DrawingView['scale'] | null;
   bodyIds?: BodyId[];
+  /**
+   * D01 (v171): turns a custom view to look along another direction. Only a
+   * custom view takes one; it must be unit and square.
+   */
+  customFrame?: DrawingCustomFrame;
   /** D03: moves a section view's cutting plane, in model units. */
   sectionDepth?: number;
   /** D03 (v93): a section's steps; empty removes them. */
@@ -229,8 +239,13 @@ export function addDrawingSheet(
   document: ProjectDocument,
   input: DrawingSheetAddInput
 ): ProjectDocument {
-  for (const view of input.sheet.views)
+  for (const view of input.sheet.views) {
+    if (view.scale !== undefined)
+      assertDrawingViewScaleSchema(document.schemaVersion);
+    if (view.customFrame !== undefined)
+      assertDrawingCustomViewSchema(document.schemaVersion);
     assertBodiesExist(document, view.bodyIds);
+  }
   return withDrawings(document, (sheets) => {
     if (sheets.some((sheet) => sheet.sheetId === input.sheet.sheetId))
       throw new Error(`Drawing sheet ${input.sheet.sheetId} already exists.`);
@@ -404,6 +419,10 @@ export function addDrawingView(
   document: ProjectDocument,
   input: DrawingViewAddInput
 ): ProjectDocument {
+  if (input.view.scale !== undefined)
+    assertDrawingViewScaleSchema(document.schemaVersion);
+  if (input.view.customFrame !== undefined)
+    assertDrawingCustomViewSchema(document.schemaVersion);
   assertBodiesExist(document, input.view.bodyIds);
   return withDrawings(document, (sheets) => {
     const sheet = sheets[sheetIndex(sheets, input.sheetId)]!;
@@ -482,6 +501,21 @@ export function updateDrawingView(
         input.bodyIds.filter((id) => !view.bodyIds.includes(id))
       );
     if (input.hiddenLines !== undefined) view.hiddenLines = input.hiddenLines;
+    if (input.scale !== undefined) {
+      assertDrawingViewScaleSchema(document.schemaVersion);
+      if (view.detail)
+        throw new Error('Set the detail scale through its detail properties.');
+      if (input.scale === null) delete view.scale;
+      else view.scale = deepClone(input.scale);
+    }
+    if (input.customFrame !== undefined) {
+      assertDrawingCustomViewSchema(document.schemaVersion);
+      if (!view.customFrame)
+        throw new Error(
+          `Drawing view ${input.viewId} is not a custom view; add a custom view to look along another direction.`
+        );
+      view.customFrame = deepClone(input.customFrame);
+    }
     if (input.source !== undefined && input.exploded === undefined)
       throw new Error('A view edit rebinds the sheet only when exploding it.');
     if (input.exploded !== undefined) {

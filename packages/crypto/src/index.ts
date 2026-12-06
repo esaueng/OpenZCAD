@@ -25,6 +25,7 @@ export {
   type ExternalDecapsulationKey,
   type ExternalMlDsaSigningKey,
   type ExternalSigningKey,
+  type HostGuard,
   type SigningPrivateKey
 } from './external-keys';
 export {
@@ -39,7 +40,11 @@ export {
 export {
   KEY_BYTES,
   generateSymmetricKey,
-  type KeyMaterial
+  isOperationStop,
+  primitivesFor,
+  type GuardOptions,
+  type KeyMaterial,
+  type Primitives
 } from './primitives';
 export {
   COMPRESSIONS,
@@ -134,6 +139,7 @@ export {
   type ShareSnapshotKeyContext,
   type ShareSnapshotKeyWraps,
   type UnlockMethod,
+  type UnwrapKeyOptions,
   type SealContext,
   type WrapContext,
   type WrapPurpose
@@ -172,6 +178,7 @@ export {
   type DeviceApprovalCodeInput,
   type DeviceApprovalCommitment,
   type DeviceApprovalKeys,
+  type DeviceApprovalKeysHash,
   type ProjectStateInput
 } from './codes';
 export {
@@ -360,11 +367,13 @@ export {
   MAX_PROJECT_PREFERENCES_BYTES,
   PROJECT_PREFERENCES_MAC_INFO,
   PROJECT_PREFERENCES_VERSION_1,
+  PROJECT_PREFERENCES_VERSION_2,
   decodeProjectPreferences,
   encodeProjectPreferences,
   macProjectPreferences,
   openProjectPreferences,
-  type ProjectPreferences
+  type ProjectPreferences,
+  type ProjectPreferencesAccountKey
 } from './account-records';
 export {
   LIBRARY_FOLDERS_KEY_INFO,
@@ -386,6 +395,17 @@ export {
   type SealedRecordHeader,
   type SealedRecordKind
 } from './sealed-records';
+export {
+  ACCOUNT_RECORD_WRITE_VERSION_1,
+  MAX_ACCOUNT_RECORD_WRITE_BYTES,
+  accountRecordContentHash,
+  decodeAccountRecordWrite,
+  encodeAccountRecordWrite,
+  signAccountRecordWrite,
+  verifyAccountRecordWrite,
+  type AccountRecordWrite,
+  type AccountRecordWriteTarget
+} from './account-record-writes';
 export {
   MAX_DELEGATED_DEVICES,
   MAX_SHARE_AUTHORITY_BYTES,

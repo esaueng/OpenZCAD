@@ -68,7 +68,7 @@ import {
 import { planFaceOffset } from '../../apps/web/src/lib/interaction/faceOffsetPlan';
 import { sampledShoulderMove } from '../../apps/web/src/lib/interaction/sampledShoulderMove';
 import {
-  backupFileBytes,
+  backupSourceBytes,
   parseProjectBackup
 } from '../../apps/web/src/lib/projectBackup';
 import { documentFontFaces } from '../../apps/web/src/lib/textFonts';
@@ -78,6 +78,7 @@ import { resolveFaceByFingerprint } from '../../packages/kernel-adapter/src/exac
 import { blendCarrierSnapshot } from '../../packages/kernel-adapter/src/exact-measure';
 import { RemusKernel } from '../../packages/kernel-adapter/src/remus-runtime';
 import { liveBodySolid } from './exact-adapter-access';
+import { requireExactBody } from '@openzcad/shared';
 
 // ------------------------------------------------------------- edit spec
 
@@ -541,7 +542,7 @@ export async function loadProject(path: string): Promise<LoadedProject> {
   const backup = await parseProjectBackup(readFileSync(path, 'utf8'));
   const sources = new Map<string, Uint8Array>();
   for (const source of backup.sources ?? [])
-    sources.set(source.sha256, backupFileBytes(source));
+    sources.set(source.sha256, await backupSourceBytes(source));
   return { document: normalizeDocument(backup.document), sources };
 }
 
@@ -561,8 +562,8 @@ function bodyReports(derived: DerivedState): ReplayBodyReport[] {
     id,
     name: body.name,
     consumed: body.consumed === true,
-    volume: body.volume,
-    faces: census(body)
+    volume: requireExactBody(body).volume,
+    faces: census(requireExactBody(body))
   }));
 }
 

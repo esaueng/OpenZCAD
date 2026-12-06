@@ -150,6 +150,14 @@ async function cameraState(canvas: Locator) {
   });
 }
 
+/** Whether the camera's last orientation holds still for `ms`. */
+async function stillFor(page: Page, canvas: Locator, ms: number) {
+  const first = (await cameraState(canvas)).orientations.at(-1);
+  await page.waitForTimeout(ms);
+  const last = (await cameraState(canvas)).orientations.at(-1);
+  return !!first && !!last && angleBetween(first, last) < 1e-6;
+}
+
 const angleBetween = (a: number[], b: number[]) =>
   2 *
   Math.acos(
@@ -206,11 +214,32 @@ test.describe('3D mouse', () => {
       await recordOrientation(canvas);
       const before = await cameraState(canvas);
 
-      // Twist at full deflection (report 2, Z rotation), held, then let go.
+      // Twist at full deflection (report 2, Z rotation), held until the
+      // view has turned, then let go. Holding for a fixed time instead
+      // turned too little on a loaded runner, which draws fewer frames.
       await sendReport(page, 2, [0, 0, 350]);
-      await page.waitForTimeout(400);
-      await sendReport(page, 2, [0, 0, 0]);
-      await page.waitForTimeout(400);
+      await expect
+        .poll(
+          async () => {
+            const held = (await cameraState(canvas)).orientations;
+            return (
+              held.length > 5 && angleBetween(held[0]!, held.at(-1)!) > 0.3
+            );
+          },
+          { timeout: 15_000 }
+        )
+        .toBe(true);
+      // Let go, counting the frames so far in the same call: the neutral
+      // report replaces the held axes at once, so no frame recorded after
+      // it may turn the view, however fast or slow the runner draws.
+      const held = await canvas.evaluate((element) => {
+        window.__spaceMouse!.report(2, [0, 0, 0]);
+        return (element as HTMLCanvasElement & { __orientations: number[][] })
+          .__orientations.length;
+      });
+      await expect
+        .poll(() => stillFor(page, canvas, 400), { timeout: 15_000 })
+        .toBe(true);
       const turned = await cameraState(canvas);
       const frames = turned.orientations;
       expect(frames.length).toBeGreaterThan(5);
@@ -218,12 +247,25 @@ test.describe('3D mouse', () => {
       // A turn about the orbit target keeps the viewing distance.
       expect(turned.distance).toBeCloseTo(before.distance, 1);
 
-      // Released: no frame moves the camera any more.
-      await page.waitForTimeout(400);
-      const rest = await cameraState(canvas);
-      expect(
-        angleBetween(frames.at(-1)!, rest.orientations.at(-1)!)
-      ).toBeLessThan(1e-6);
+      // Still released a while later. The loop may sleep while nothing
+      // moves, so draw fresh frames with a small pull (a zoom, which does
+      // not turn the view) after 800 ms.
+      await page.waitForTimeout(800);
+      const seen = (await cameraState(canvas)).orientations.length;
+      await sendReport(page, 1, [0, 60, 0]);
+      await expect
+        .poll(async () => (await cameraState(canvas)).orientations.length, {
+          timeout: 15_000
+        })
+        .toBeGreaterThan(seen + 1);
+      await sendReport(page, 1, [0, 0, 0]);
+      // Every frame since the release, through the fresh ones, faces as the
+      // last frame before it did.
+      const all = (await cameraState(canvas)).orientations;
+      const atRelease = all[held - 1]!;
+      for (const frame of all.slice(held)) {
+        expect(angleBetween(atRelease, frame)).toBeLessThan(1e-6);
+      }
     }
   );
 
@@ -234,9 +276,14 @@ test.describe('3D mouse', () => {
     const canvas = await openBlock(page);
     const before = await cameraState(canvas);
 
-    // Pull toward you (report 1, +Y) for a moment.
+    // Pull toward you (report 1, +Y), held until the view has zoomed in
+    // (a fixed hold zoomed too little on a loaded runner), then let go.
     await sendReport(page, 1, [0, 350, 0]);
-    await page.waitForTimeout(300);
+    await expect
+      .poll(async () => (await cameraState(canvas)).distance, {
+        timeout: 15_000
+      })
+      .toBeLessThan(before.distance * 0.9);
     await sendReport(page, 1, [0, 0, 0]);
     await page.waitForTimeout(400);
     const zoomed = await cameraState(canvas);
@@ -266,9 +313,21 @@ test.describe('3D mouse', () => {
     await recordOrientation(canvas);
     const start = (await cameraState(canvas)).orientations.at(-1) ?? null;
 
-    // Roll the cap (report 2, Y rotation: about the axis toward you).
+    // Roll the cap (report 2, Y rotation: about the axis toward you), held
+    // until the picture has turned, then let go (a fixed hold turned too
+    // little on a loaded runner).
     await sendReport(page, 2, [0, 350, 0]);
-    await page.waitForTimeout(300);
+    await expect
+      .poll(
+        async () => {
+          const held = (await cameraState(canvas)).orientations;
+          const from = start ?? held[0];
+          const to = held.at(-1);
+          return from && to ? angle3(screenUp(from), screenUp(to)) : 0;
+        },
+        { timeout: 15_000 }
+      )
+      .toBeGreaterThan(0.2);
     await sendReport(page, 2, [0, 0, 0]);
     await page.waitForTimeout(400);
     const rolled = (await cameraState(canvas)).orientations;

@@ -10,7 +10,7 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import type { CadPatchProposal } from '@openzcad/ai-contracts';
-import {
+import { requireExactDerivedState, type ExactDerivedState,
   toFeatureId,
   toUserId,
   type EdgeTopologyReferenceV5,
@@ -43,7 +43,7 @@ const proposal = {
   ]
 };
 
-function exactDerived(candidate: ProjectDocument): ProjectDocument['derived'] {
+function exactDerived(candidate: ProjectDocument): ExactDerivedState {
   const bodyId = candidate.bodyOrder[0]!;
   return {
     bodyRepresentations: {
@@ -429,7 +429,7 @@ describe('AI exact patch preflight', () => {
       base,
       proposal,
       async (candidate) => ({
-        ...structuredClone(base.derived),
+        ...structuredClone(requireExactDerivedState(base.derived)),
         updatedAt: candidate.derived.updatedAt
       })
     );
@@ -674,14 +674,14 @@ describe('AI datum exact result gates', () => {
     ]);
     await expect(
       preflightCadPatch(base, patch, async (candidate) => ({
-        ...candidate.derived,
+        ...requireExactDerivedState(candidate.derived),
         warnings: [],
         featureWarnings: []
       }))
     ).rejects.toThrow('New reference did not resolve to a plane');
     expect(base.commandLog).toHaveLength(0);
     const result = await preflightCadPatch(base, patch, async (candidate) => ({
-      ...candidate.derived,
+      ...requireExactDerivedState(candidate.derived),
       datumFrames: {
         [listFeaturesInOrder(candidate)[0]!.featureId]: datumFrame
       }
@@ -707,10 +707,10 @@ describe('AI datum exact result gates', () => {
       }
     ]);
     await expect(
-      preflightCadPatch(base, patch, async (candidate) => candidate.derived)
+      preflightCadPatch(base, patch, async (candidate) => requireExactDerivedState(candidate.derived))
     ).rejects.toThrow('New axis did not resolve to an axis');
     const result = await preflightCadPatch(base, patch, async (candidate) => ({
-      ...candidate.derived,
+      ...requireExactDerivedState(candidate.derived),
       datumAxes: {
         [listFeaturesInOrder(candidate)[0]!.featureId]: {
           origin: { x: 0, y: 0, z: 0 },
@@ -747,7 +747,7 @@ describe('AI datum exact result gates', () => {
       }
     ]);
     await expect(
-      preflightCadPatch(base, patch, async (candidate) => candidate.derived)
+      preflightCadPatch(base, patch, async (candidate) => requireExactDerivedState(candidate.derived))
     ).rejects.toThrow(message);
     expect(base.commandLog).toHaveLength(0);
   });
@@ -786,12 +786,12 @@ describe('AI datum exact result gates', () => {
     ]);
     await expect(
       preflightCadPatch(base, patch, async (candidate) => ({
-        ...candidate.derived,
+        ...requireExactDerivedState(candidate.derived),
         datumFrames: { [reference.featureId]: datumFrame }
       }))
     ).rejects.toThrow('Child reference did not resolve to a plane');
     const result = await preflightCadPatch(base, patch, async (candidate) => ({
-      ...candidate.derived,
+      ...requireExactDerivedState(candidate.derived),
       datumFrames: {
         [reference.featureId]: datumFrame,
         [child.featureId]: datumFrame
@@ -833,7 +833,7 @@ describe('AI datum exact result gates', () => {
     ]);
     await expect(
       preflightCadPatch(base, patch, async (candidate) => ({
-        ...candidate.derived,
+        ...requireExactDerivedState(candidate.derived),
         bodyRepresentations: {}
       }))
     ).rejects.toThrow(/Dependent pad.*(solid|body)/);
@@ -869,7 +869,7 @@ describe('AI datum exact result gates', () => {
       { kind: 'delete_feature', featureId: child.featureId }
     ]);
     const result = await preflightCadPatch(base, patch, async (candidate) => ({
-      ...candidate.derived,
+      ...requireExactDerivedState(candidate.derived),
       datumFrames: { [reference.featureId]: datumFrame }
     }));
     expect(listFeaturesInOrder(result.candidate)).toHaveLength(1);

@@ -1,13 +1,17 @@
 import {
   DRAWING_SCALE_PRESETS,
-  drawingPaperPerModelUnit,
   nextDrawingSectionLabel,
   type DrawingScale,
   type DrawingSheet,
   type DrawingView,
   type UnitSystem
 } from '@openzcad/shared';
-import { viewPageBox, type ComposedView } from './sheetPage';
+import {
+  effectiveViewScale,
+  viewPageBox,
+  viewPaperPerModelUnit,
+  type ComposedView
+} from './sheetPage';
 
 /**
  * D03 detail view tool (schema v78): a circle dragged on a view (pressed at
@@ -37,6 +41,8 @@ export function detailSourceAt(
       view.section ||
       view.detail ||
       view.auxiliary ||
+      // D01 (v171): nor a custom view, which validation refuses too.
+      view.customFrame ||
       view.exploded
     )
       continue;
@@ -53,6 +59,34 @@ export function detailSourceAt(
 }
 
 /**
+ * D01 (v171): the custom view under `point`, if any, so a section, detail
+ * or auxiliary tool started there can say why it is refused.
+ */
+export function customViewAt(
+  sheet: Pick<DrawingSheet, 'scale'>,
+  views: readonly ComposedView[],
+  point: XY,
+  units: UnitSystem
+): ComposedView | null {
+  for (const entry of views) {
+    if (!entry.view.customFrame || !entry.projection.bounds) continue;
+    const box = viewPageBox(entry.view, entry.projection.bounds, sheet, units);
+    if (
+      point[0] >= box.x &&
+      point[0] <= box.x + box.width &&
+      point[1] >= box.y &&
+      point[1] <= box.y + box.height
+    )
+      return entry;
+  }
+  return null;
+}
+
+/** Why a section, detail or auxiliary view cannot come from a custom view. */
+export const CUSTOM_VIEW_SOURCE_REFUSAL =
+  'A custom view looks along no model axis, so sections, details and auxiliary views are not taken from it. Use a front, top, side or isometric view.';
+
+/**
  * The region a drag from `start` (the centre) to `end` (the rim) picks on
  * `source`, in its model (u, v): null when the drag is too short.
  */
@@ -67,7 +101,7 @@ export function detailRegionFromDrag(
   if (!bounds) return null;
   const dragged = Math.hypot(end[0] - start[0], end[1] - start[1]);
   if (dragged < MIN_DETAIL_RADIUS_MM) return null;
-  const k = drawingPaperPerModelUnit(sheet.scale, units);
+  const k = viewPaperPerModelUnit(source.view, sheet, units);
   const cu = (bounds.minU + bounds.maxU) / 2;
   const cv = (bounds.minV + bounds.maxV) / 2;
   const round = (value: number) => Math.round(value * 1e6) / 1e6;
@@ -87,7 +121,7 @@ function ratio(scale: DrawingScale): number {
 
 /**
  * The detail's default scale: the smallest preset at least twice the
- * sheet's, so the region is enlarged; the largest preset when none is.
+ * source view's, so the region is enlarged; the largest preset when none is.
  */
 export function defaultDetailScale(sheetScale: DrawingScale): DrawingScale {
   const wanted = 2 * ratio(sheetScale);
@@ -115,7 +149,7 @@ export function detailDraft(
       label: nextDrawingSectionLabel(sheet),
       center: { ...region.center },
       radius: region.radius,
-      scale: defaultDetailScale(sheet.scale)
+      scale: defaultDetailScale(effectiveViewScale(source, sheet))
     }
   };
 }

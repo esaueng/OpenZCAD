@@ -1,4 +1,4 @@
-import type { BodyRepresentation, ParameterNode } from '@openzcad/shared';
+import type { DerivedBodyRepresentation, ParameterNode } from '@openzcad/shared';
 import type { ModelPanelSource } from './modelPanelProps';
 import {
   AddParameterRow,
@@ -35,7 +35,7 @@ export type ParametersPanelProps = Pick<
      * Every live body, for a toggle parameter's body picker. The Objects name
      * search never narrows it.
      */
-    bodies: BodyRepresentation[];
+    bodies: DerivedBodyRepresentation[];
   };
 
 /** The Parameters header count. The panel always shows, empty or not. */

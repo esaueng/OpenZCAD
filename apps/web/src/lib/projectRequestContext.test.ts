@@ -10,6 +10,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { createProjectDocument } from '@openzcad/document-core';
 import {
   ASSISTANT_CONSENT_COPY_VERSION,
+  E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   PROJECT_STORAGE_FORMAT_E2EE_V1,
   toProjectId,
   toUserId,
@@ -41,11 +42,14 @@ import {
   stopAssistantGrant
 } from './e2ee/assistantConsentGrants';
 import { createEncryptedDocumentsApi } from './e2ee/encryptedDocumentsApi';
+import { localStoragePqFloorMarkers } from './e2ee/pqFloorMarker';
 import { projectMeasurementCloudApi } from './measurementCloudSync';
 import {
   assistantProjectRequest,
   type AssistantSendConsent,
+  contentFreeCreate,
   migrationRun,
+  newPlaintextProject,
   projectRequest,
   sendProjectFrame,
   UndeclaredProjectRequestError
@@ -55,12 +59,23 @@ import { expectDeclaredProjectContext } from '../test/projectRequestContext';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
-/** Every request the page sends; each answers success. */
+/**
+ * Every request the page sends; each answers success. The session names
+ * its account: without one nothing new is created in plaintext (#2618).
+ * The encryption config says closed: an object without `enabled` is not an
+ * answer, and would refuse a plaintext create.
+ */
 const network = vi.fn(
-  async (_input: RequestInfo | URL, _init?: RequestInit) =>
+  async (input: RequestInfo | URL, _init?: RequestInit) =>
     new Response(
       JSON.stringify({
+        ...(String(input instanceof Request ? input.url : input).endsWith(
+          '/api/e2ee/config'
+        )
+          ? { enabled: false }
+          : {}),
         ok: true,
+        userId: 'user_ctx',
         uploadId: 'mp_1',
         artifactId: 'artifact_ctx',
         artifact: null,
@@ -1154,5 +1169,202 @@ describe('a migration run’s exemption', () => {
     });
     expect(await codeOf(pending)).toBe(E2EE_PLAINTEXT_REFUSED_CODE);
     expect(nativePaths()).toEqual([]);
+  });
+});
+
+describe('a plaintext create after the account’s post-quantum floor (#2618)', () => {
+  const MARKER_PREFIX = 'openzcad:e2ee-pq-floor-marker:v1';
+
+  /** Another tab records the account's floor. */
+  function floorRecorded(userId: string): void {
+    localStoragePqFloorMarkers(window.localStorage).save({
+      userId,
+      floorSequence: 5,
+      floorEntryHash: 'ab'.repeat(32),
+      identityKeyHash: 'ab'.repeat(32),
+      identityMlDsaKeyHash: 'ab'.repeat(32)
+    });
+  }
+
+  afterEach(() => {
+    // Markers cannot be deleted through the store; tests clear their own.
+    for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+      const key = window.localStorage.key(index);
+      if (key?.includes(MARKER_PREFIX)) window.localStorage.removeItem(key);
+    }
+  });
+
+  const plaintextCreates = () =>
+    sentPaths().filter((sent) =>
+      /^POST \/api\/projects(?:\/[^/]+\/duplicate)?\/?$/.test(sent)
+    );
+
+  const document = () => freshDocument();
+
+  /** Each plaintext create route, declared as its sender declares it. */
+  const sends = (decided: { userId: string | null; afterFloor: boolean }) => {
+    const created = document();
+    return [
+      [
+        'create',
+        () =>
+          desktopFetch(
+            '/api/projects',
+            projectRequest(
+              { projectId: created.projectId, payload: 'plaintext' },
+              newPlaintextProject(decided, { method: 'POST', body: '{}' })
+            )
+          )
+      ],
+      [
+        'content-free create',
+        () =>
+          desktopFetch(
+            '/api/projects',
+            contentFreeCreate(
+              newPlaintextProject(decided, { method: 'POST', body: '{}' })
+            )
+          )
+      ],
+      [
+        'copy',
+        () =>
+          desktopFetch(
+            '/api/projects/proj_pq_source/duplicate',
+            projectRequest(
+              { projectId: 'proj_pq_source', payload: 'plaintext' },
+              newPlaintextProject(decided, { method: 'POST', body: '{}' })
+            )
+          )
+      ]
+    ] as const;
+  };
+
+  it('refuses at the send once the decided account’s floor is recorded', async () => {
+    floorRecorded('user_pq_send');
+    for (const [label, send] of sends({
+      userId: 'user_pq_send',
+      afterFloor: false
+    })) {
+      expect(await codeOf(send()), label).toBe(
+        E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+      );
+    }
+    expect(plaintextCreates()).toEqual([]);
+  });
+
+  it('refuses one that names no account, whatever this browser has seen', async () => {
+    // Review finding 3: without the session nothing says which account's
+    // floor applies; no account on this browser has switched here.
+    for (const [label, send] of sends({ userId: null, afterFloor: false })) {
+      expect(await codeOf(send()), label).toBe('E2EE_PREFERENCE_UNVERIFIED');
+    }
+    // Declaring nothing is no way around it.
+    expect(
+      await codeOf(
+        desktopFetch(
+          '/api/projects',
+          contentFreeCreate({ method: 'POST', body: '{}' })
+        )
+      )
+    ).toBe('E2EE_PREFERENCE_UNVERIFIED');
+    expect(plaintextCreates()).toEqual([]);
+  });
+
+  it('checks a desktop name-only create after its credential is readied', async () => {
+    // Review finding 4: a create that names no project used to go to Rust
+    // as a request it may refresh and replay, after the last floor check.
+    (window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ =
+      {};
+    let readying = () => undefined as void;
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === 'desktop_prepare_access') {
+        readying();
+        return 'handle-1';
+      }
+      return {
+        status: 201,
+        body: Array.from(new TextEncoder().encode('{}')),
+        contentType: 'application/json'
+      };
+    });
+    const nameOnly = () =>
+      desktopFetch(
+        '/api/projects',
+        contentFreeCreate(
+          newPlaintextProject(
+            { userId: 'user_pq_desktop', afterFloor: false },
+            { method: 'POST', body: '{"name":"Part"}' }
+          )
+        )
+      );
+    const commands = () =>
+      vi
+        .mocked(invoke)
+        .mock.calls.map(([command, args]) =>
+          command === 'desktop_api_request' &&
+          (args as { request: { prepared?: string } }).request.prepared
+            ? `${command} prepared`
+            : command
+        );
+    expect((await nameOnly()).status).toBe(201);
+    expect(commands()).toEqual([
+      'desktop_prepare_access',
+      'desktop_api_request prepared'
+    ]);
+    vi.mocked(invoke).mockClear();
+    // The floor lands while the credential is readied.
+    readying = () => floorRecorded('user_pq_desktop');
+    expect(await codeOf(nameOnly())).toBe(E2EE_PQ_ENCRYPTION_REQUIRED_CODE);
+    expect(commands()).toEqual(['desktop_prepare_access']);
+  });
+
+  it('sends a verified post-floor “off”, and a classical account’s creates, as before', async () => {
+    floorRecorded('user_pq_off');
+    for (const [label, send] of sends({
+      userId: 'user_pq_off',
+      afterFloor: true
+    })) {
+      expect(await codeOf(send()), label).toBeUndefined();
+    }
+    // Another account, never switched, on the same browser.
+    for (const [label, send] of sends({
+      userId: 'user_classical',
+      afterFloor: false
+    })) {
+      expect(await codeOf(send()), label).toBeUndefined();
+    }
+    expect(plaintextCreates()).toHaveLength(6);
+  });
+
+  it('stops a plaintext adoption when another tab records the floor after the decision', async () => {
+    // The new-project decision reads "plaintext"; the floor is recorded
+    // while the adoption still awaits the library preference.
+    const device = document();
+    const answer = network.getMockImplementation()!;
+    network.mockImplementation(async (input, init) => {
+      if (pathOf(input) === '/api/e2ee/project-preferences') {
+        floorRecorded('user_ctx');
+      }
+      return answer(input, init);
+    });
+    try {
+      await api
+        .adoptProject(device, toUserId('user_ctx'))
+        .catch(() => undefined);
+    } finally {
+      network.mockImplementation(answer);
+    }
+    expect(sentPaths()).toContain('GET /api/e2ee/project-preferences');
+    expect(plaintextCreates()).toEqual([]);
+  });
+
+  it('still adopts and creates in plaintext for a classical account', async () => {
+    const created = document();
+    await api.createProject({ name: created.name, initialDocument: created });
+    await api
+      .adoptProject(document(), toUserId('user_ctx'))
+      .catch(() => undefined);
+    expect(plaintextCreates()).toHaveLength(2);
   });
 });

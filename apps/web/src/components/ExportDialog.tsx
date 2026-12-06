@@ -1164,7 +1164,9 @@ export function ExportDialog({
             </p>
           ) : null}
           {freshReport ? null : (
-            <p className="export-dialog-hint">
+            <p
+              className={`export-dialog-hint${staleReason ? '' : ' is-optional-check'}`}
+            >
               {staleReason === 'scope'
                 ? 'The bodies changed. Check again to update.'
                 : staleReason === 'quality'

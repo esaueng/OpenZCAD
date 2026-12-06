@@ -14,10 +14,11 @@ import {
 } from '@openzcad/document-core';
 import {
   MAX_HELICAL_SWEEP_TURNS,
+  MAX_SPLIT_TOOLS,
   isDatumPlaneRef,
   type ModelingPlaneReference,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type BodyTopology,
   type FaceTopologyReferenceV5,
   type FeatureId,
@@ -40,6 +41,7 @@ import {
 } from './profileProvenance';
 import { evalParamValue, previewExpression } from './model';
 import type { FaceNamer } from './faceProducerName';
+import { knownSplitSides } from './splitPieces';
 import { faceLabel, faceNameRank, ownedTopologyName } from './topologyLabels';
 
 export type ModelingOperationKind =
@@ -89,6 +91,47 @@ export interface MirrorFormState {
   datumFeatureId?: FeatureId;
   /** Split only (M11): leave the input body live beside the halves. */
   keepOriginal?: boolean;
+  /**
+   * Split only (M11, schema v170): further tools after this plane, in
+   * order, each a plane like this one's fields.
+   */
+  tools?: PlaneFormFields[];
+}
+
+/** A Split or Mirror plane's fields: typed numbers, or a datum by id. */
+export interface PlaneFormFields {
+  origin: { x: string; y: string; z: string };
+  normal: { x: string; y: string; z: string };
+  datumFeatureId?: FeatureId;
+}
+
+/** The form fields of a stored plane. */
+function planeFormFields(plane: ModelingPlaneReference): PlaneFormFields {
+  return isDatumPlaneRef(plane)
+    ? {
+        origin: { x: '0', y: '0', z: '0' },
+        normal: { x: '0', y: '0', z: '1' },
+        datumFeatureId: plane.datumFeatureId
+      }
+    : { origin: vectorText(plane.origin), normal: vectorText(plane.normal) };
+}
+
+/** The stored plane of a form's fields. */
+function formPlane(fields: PlaneFormFields): ModelingPlaneReference {
+  return fields.datumFeatureId
+    ? { type: 'datum', datumFeatureId: fields.datumFeatureId }
+    : {
+        origin: {
+          x: coerceParamValue(fields.origin.x),
+          y: coerceParamValue(fields.origin.y),
+          z: coerceParamValue(fields.origin.z)
+        },
+        normal: {
+          x: coerceParamValue(fields.normal.x),
+          y: coerceParamValue(fields.normal.y),
+          z: coerceParamValue(fields.normal.z)
+        }
+      };
 }
 
 export interface ShellFormState {
@@ -527,6 +570,9 @@ export function modelingFormStateFromFeature(
               }),
           ...(data.featureKind === 'split' && data.keepOriginal === true
             ? { keepOriginal: true }
+            : {}),
+          ...(data.featureKind === 'split' && data.tools
+            ? { tools: data.tools.map(planeFormFields) }
             : {})
         }
       };
@@ -662,14 +708,25 @@ export function modelingFeatureUpdate(
       };
     }
     case 'split': {
-      const { name, ids: _ids, keepOriginal, ...parameters } = submission.input;
+      const {
+        name,
+        ids: _ids,
+        keepOriginal,
+        tools,
+        pieceSides: _sides,
+        ...parameters
+      } = submission.input;
+      // M11 (v170): with tools, the caller adds the pieces (their bodies
+      // are the feature's, which this patch cannot see), and clears both
+      // when a Split by several tools is cut back to one plane.
       return {
         featureId,
         name,
         data: {
           featureKind: 'split',
           ...parameters,
-          ...(keepOriginal === true ? { keepOriginal } : {})
+          ...(keepOriginal === true ? { keepOriginal } : {}),
+          ...(tools ? { tools } : {})
         },
         // Consuming the original is the absent field, never `false`.
         ...(keepOriginal === true ? {} : { clearData: ['keepOriginal'] })
@@ -790,7 +847,7 @@ function compareFacePlaces(
  */
 export function modelingFaceOptions(
   topology: BodyTopology | undefined,
-  body?: BodyRepresentation,
+  body?: DerivedBodyRepresentation,
   nameFaces?: FaceNamer
 ): ModelingFaceOption[] {
   const topologyFaces = topology?.faces ?? [];
@@ -1044,17 +1101,25 @@ export function modelingFormValidationReason(
     case 'split': {
       const label = state.operation === 'mirror' ? 'Mirror' : 'Split';
       if (state.value.targetBodyId === '') return 'Select a target body.';
-      if (state.value.datumFeatureId) return null;
-      const expressions = [
-        ...Object.values(state.value.origin),
-        ...Object.values(state.value.normal)
-      ];
-      if (!allExpressionsValid(scope, expressions)) {
-        return `${label} plane fields must be valid expressions.`;
+      const planes = [state.value, ...(state.value.tools ?? [])];
+      if (planes.length > MAX_SPLIT_TOOLS) {
+        return `Split takes at most ${MAX_SPLIT_TOOLS} tools.`;
       }
-      return nonZeroVector(scope, state.value.normal)
-        ? null
-        : `${label} plane normal must be non-zero.`;
+      for (const [index, plane] of planes.entries()) {
+        if (plane.datumFeatureId) continue;
+        const what = planes.length > 1 ? `${label} tool ${index + 1}` : label;
+        const expressions = [
+          ...Object.values(plane.origin),
+          ...Object.values(plane.normal)
+        ];
+        if (!allExpressionsValid(scope, expressions)) {
+          return `${what} plane fields must be valid expressions.`;
+        }
+        if (!nonZeroVector(scope, plane.normal)) {
+          return `${what} plane normal must be non-zero.`;
+        }
+      }
+      return null;
     }
     case 'shell':
       if (state.value.targetBodyId === '') return 'Select a target body.';
@@ -1264,31 +1329,30 @@ export function buildModelingOperationSubmission(
   const targetBodyId = state.value.targetBodyId;
   if (targetBodyId === '') throw new Error('A target body is required.');
   if (state.operation === 'mirror' || state.operation === 'split') {
-    const plane: ModelingPlaneReference = state.value.datumFeatureId
-      ? { type: 'datum', datumFeatureId: state.value.datumFeatureId }
-      : {
-          origin: {
-            x: coerceParamValue(state.value.origin.x),
-            y: coerceParamValue(state.value.origin.y),
-            z: coerceParamValue(state.value.origin.z)
-          },
-          normal: {
-            x: coerceParamValue(state.value.normal.x),
-            y: coerceParamValue(state.value.normal.y),
-            z: coerceParamValue(state.value.normal.z)
-          }
-        };
-    return state.operation === 'mirror'
-      ? { operation: 'mirror', input: { name, targetBodyId, plane } }
-      : {
-          operation: 'split',
-          input: {
-            name,
-            targetBodyId,
-            plane,
-            ...(state.value.keepOriginal ? { keepOriginal: true } : {})
-          }
-        };
+    const plane = formPlane(state.value);
+    if (state.operation === 'mirror') {
+      return { operation: 'mirror', input: { name, targetBodyId, plane } };
+    }
+    // M11 (v170): further tools, and the pieces the last build found for
+    // them (every cell, until a build has said which the body fills).
+    const tools = state.value.tools?.length
+      ? state.value.tools.map(formPlane)
+      : undefined;
+    return {
+      operation: 'split',
+      input: {
+        name,
+        targetBodyId,
+        plane,
+        ...(state.value.keepOriginal ? { keepOriginal: true } : {}),
+        ...(tools
+          ? {
+              tools,
+              pieceSides: knownSplitSides(targetBodyId, plane, tools)
+            }
+          : {})
+      }
+    };
   }
   if (state.operation === 'shell') {
     const selected = requireFaces(state.value.openingFaceHashes, faceOptions);

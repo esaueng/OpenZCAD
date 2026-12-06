@@ -17,7 +17,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type BooleanOperation,
@@ -363,7 +363,7 @@ describe('Cell 2: every Keep originals choice under each role assignment', () =>
           `${operation} ${order} ${keep}`
         );
         near(
-          derived.bodyRepresentations[result.bodyId]?.volume,
+          requireExactBody(derived.bodyRepresentations[result.bodyId])?.volume,
           volume,
           'result'
         );
@@ -375,7 +375,7 @@ describe('Cell 2: every Keep originals choice under each role assignment', () =>
           );
         }
         for (const id of kept) {
-          near(derived.bodyRepresentations[id]?.volume, ownVolume(id), id);
+          near(requireExactBody(derived.bodyRepresentations[id])?.volume, ownVolume(id), id);
         }
       });
     }
@@ -412,7 +412,7 @@ describe('D1 facts: reversing a committed Subtract in the document', () => {
       'swapped'
     );
     near(
-      swapped.bodyRepresentations[committed.bodyId]?.volume,
+      requireExactBody(swapped.bodyRepresentations[committed.bodyId])?.volume,
       ORACLE['subtract:post,block'],
       'Post − Block'
     );
@@ -422,7 +422,7 @@ describe('D1 facts: reversing a committed Subtract in the document', () => {
       'undone'
     );
     near(
-      undone.bodyRepresentations[committed.bodyId]?.volume,
+      requireExactBody(undone.bodyRepresentations[committed.bodyId])?.volume,
       ORACLE['subtract:block,post'],
       'Block − Post'
     );
@@ -479,8 +479,8 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
         'cut'
       );
       const body = built.bodyRepresentations[cut.bodyId]!;
-      near(body.volume, BLOCK - SHARED - operandVolume, 'cut');
-      expect(plusXWalls(body)).toEqual(['15:50', '20:50', ...cornerWall]);
+      near(requireExactBody(body).volume, BLOCK - SHARED - operandVolume, 'cut');
+      expect(plusXWalls(requireExactBody(body))).toEqual(['15:50', '20:50', ...cornerWall]);
       // Each named face is named for the operand it came from, and exactly
       // the faces listed in `unnamed` carry no name.
       const faces = body.topology!.faces;
@@ -502,7 +502,7 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
           .map(faceLabel)
           .sort()
       ).toEqual(unnamed);
-      const wall = postWall(body, 15);
+      const wall = postWall(requireExactBody(body), 15);
       // The wall is named for the operand that generated it, not by hash.
       expect(wall.reference?.lineageName).toBe(
         'boolean.face.operand.1.primitive.box.face.x-min'
@@ -536,11 +536,11 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
         'offset'
       );
       near(
-        offset.bodyRepresentations[resultId]?.volume,
+        requireExactBody(offset.bodyRepresentations[resultId])?.volume,
         BLOCK - SHARED - operandVolume + 100,
         'offset'
       );
-      expect(plusXWalls(offset.bodyRepresentations[resultId]!)).toEqual([
+      expect(plusXWalls(requireExactBody(offset.bodyRepresentations[resultId]!))).toEqual([
         '17:50',
         '20:50',
         ...cornerWall
@@ -573,11 +573,11 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
         )
       ).toBeNull();
       near(
-        moved.bodyRepresentations[resultId]?.volume,
+        requireExactBody(moved.bodyRepresentations[resultId])?.volume,
         BLOCK - 7 * 5 * 10 - operandVolume + 100,
         'moved'
       );
-      expect(plusXWalls(moved.bodyRepresentations[resultId]!)).toEqual([
+      expect(plusXWalls(requireExactBody(moved.bodyRepresentations[resultId]!))).toEqual([
         '15:50',
         '20:50',
         ...cornerWall
@@ -586,11 +586,11 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
       const cold = await reopened(manager.document);
       expect(refusal(cold, 'reopen')).toBeNull();
       near(
-        cold.bodyRepresentations[resultId]?.volume,
+        requireExactBody(cold.bodyRepresentations[resultId])?.volume,
         BLOCK - 7 * 5 * 10 - operandVolume + 100,
         'reopen'
       );
-      expect(plusXWalls(cold.bodyRepresentations[resultId]!)).toEqual([
+      expect(plusXWalls(requireExactBody(cold.bodyRepresentations[resultId]!))).toEqual([
         '15:50',
         '20:50',
         ...cornerWall
@@ -633,7 +633,7 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
       'offset'
     );
     near(
-      offset.bodyRepresentations[resultId]?.volume,
+      requireExactBody(offset.bodyRepresentations[resultId])?.volume,
       BLOCK - SHARED - 250 + 100,
       'offset'
     );
@@ -722,7 +722,7 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
       targetBodyIds: [fixture.block, fixture.post, fixture.core!]
     });
     const built = expectBuilt(await outcome(cut.document, [cut.bodyId]), 'cut');
-    const rim = rimEdge(built.bodyRepresentations[cut.bodyId]!, 15);
+    const rim = rimEdge(requireExactBody(built.bodyRepresentations[cut.bodyId]!), 15);
     expect(rim.reference).toBeUndefined();
     const chamfered = chamferEdges(cut.document, {
       name: 'Chamfer',
@@ -736,11 +736,11 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
       'chamfer'
     );
     near(
-      before.bodyRepresentations[chamfered.bodyId]?.volume,
+      requireExactBody(before.bodyRepresentations[chamfered.bodyId])?.volume,
       BLOCK - SHARED - 250 - 2.5,
       'chamfer'
     );
-    expect(chamferFaces(before.bodyRepresentations[chamfered.bodyId]!)).toEqual(
+    expect(chamferFaces(requireExactBody(before.bodyRepresentations[chamfered.bodyId]!))).toEqual(
       ['14.5']
     );
 
@@ -773,7 +773,7 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
       targetBodyIds: [fixture.block, fixture.post]
     });
     const built = expectBuilt(await outcome(cut.document, [cut.bodyId]), 'cut');
-    const rim = rimEdge(built.bodyRepresentations[cut.bodyId]!, 15);
+    const rim = rimEdge(requireExactBody(built.bodyRepresentations[cut.bodyId]!), 15);
     expect(rim.reference?.kind).toBe('edge');
     const chamfered = chamferEdges(cut.document, {
       name: 'Chamfer',
@@ -788,11 +788,11 @@ describe('Cells 3–4: an offset of a wall a Subtract generated, then an upstrea
       'moved'
     );
     near(
-      after.bodyRepresentations[chamfered.bodyId]?.volume,
+      requireExactBody(after.bodyRepresentations[chamfered.bodyId])?.volume,
       BLOCK - 7 * 5 * 10 - 2.5,
       'moved'
     );
-    expect(chamferFaces(after.bodyRepresentations[chamfered.bodyId]!)).toEqual([
+    expect(chamferFaces(requireExactBody(after.bodyRepresentations[chamfered.bodyId]!))).toEqual([
       '12.5'
     ]);
   });
@@ -908,8 +908,8 @@ function expectInnerLoopRefusal(
     kind: 'structural',
     cause: 'face-inner-loop'
   });
-  near(derived.bodyRepresentations[bodyId]?.volume, kept, 'kept');
-  expect(chamferFaces(derived.bodyRepresentations[bodyId]!)).toEqual([]);
+  near(requireExactBody(derived.bodyRepresentations[bodyId])?.volume, kept, 'kept');
+  expect(chamferFaces(requireExactBody(derived.bodyRepresentations[bodyId]!))).toEqual([]);
 }
 
 type InnerFeature = 'bore' | 'pocket' | 'boss';
@@ -942,7 +942,7 @@ async function expectChamferFirstBuilds(inner: InnerFeature, volume: number) {
     await outcome(notch.document, [notch.bodyId]),
     'notch'
   );
-  const rim = rimEdge(built.bodyRepresentations[notch.bodyId]!, 15);
+  const rim = rimEdge(requireExactBody(built.bodyRepresentations[notch.bodyId]!), 15);
   const chamfered = chamferEdges(notch.document, {
     name: 'Chamfer',
     targetBodyId: notch.bodyId,
@@ -959,8 +959,8 @@ async function expectChamferFirstBuilds(inner: InnerFeature, volume: number) {
     await outcome(shaped.document, [shaped.bodyId]),
     inner
   );
-  near(after.bodyRepresentations[shaped.bodyId]?.volume, volume, inner);
-  expect(chamferFaces(after.bodyRepresentations[shaped.bodyId]!)).toEqual([
+  near(requireExactBody(after.bodyRepresentations[shaped.bodyId])?.volume, volume, inner);
+  expect(chamferFaces(requireExactBody(after.bodyRepresentations[shaped.bodyId]!))).toEqual([
     '14.5'
   ]);
 }
@@ -1005,8 +1005,8 @@ describe('Cell 4b: the inner-loop refusal is typed only where its sentence holds
         await outcome(shaped.document, [shaped.bodyId]),
         inner
       );
-      near(built.bodyRepresentations[shaped.bodyId]?.volume, before, inner);
-      const rim = rimEdge(built.bodyRepresentations[shaped.bodyId]!, 15);
+      near(requireExactBody(built.bodyRepresentations[shaped.bodyId])?.volume, before, inner);
+      const rim = rimEdge(requireExactBody(built.bodyRepresentations[shaped.bodyId]!), 15);
       const chamfered = chamferEdges(shaped.document, {
         name: 'Chamfer',
         targetBodyId: shaped.bodyId,
@@ -1036,8 +1036,8 @@ describe('Cell 4b: the inner-loop refusal is typed only where its sentence holds
       name: 'Chamfer',
       targetBodyId: shaped.bodyId,
       edgeHashes: [
-        rimEdge(body, 15).hash,
-        lineEdge(body, [3, 3, 0], [3, 3, 10]).hash
+        rimEdge(requireExactBody(body), 15).hash,
+        lineEdge(requireExactBody(body), [3, 3, 0], [3, 3, 10]).hash
       ],
       size: 1
     });
@@ -1067,7 +1067,7 @@ describe('Cell 4b: the inner-loop refusal is typed only where its sentence holds
     const chamfered = chamferEdges(shaped.document, {
       name: 'Chamfer',
       targetBodyId: shaped.bodyId,
-      edgeHashes: [rimEdge(built.bodyRepresentations[shaped.bodyId]!, 15).hash],
+      edgeHashes: [rimEdge(requireExactBody(built.bodyRepresentations[shaped.bodyId]!), 15).hash],
       size: 1.5e-9
     });
     const warning = chamferWarning(
@@ -1163,7 +1163,7 @@ describe('Cell 4c: the same rim chamfer on the notch floor', () => {
 
   it('builds the notch, finds its floor rim, and the chamfer builds closed and exact', () => {
     expect(cut?.warnings).toEqual([]);
-    near(cut?.bodyRepresentations[cutBodyId!]?.volume, BLOCK - SHARED, 'cut');
+    near(requireExactBody(cut?.bodyRepresentations[cutBodyId!])?.volume, BLOCK - SHARED, 'cut');
     expect(floorRimFound).toBe(true);
     expect(floor, 'chamfer build ran').toBeDefined();
     const refused = refusal(floor!, 'floor');
@@ -1185,7 +1185,7 @@ describe('Cell 4c: the same rim chamfer on the notch floor', () => {
     // Missing setup passes here, which fails this pin loudly.
     if (!body) return;
     if (refusal(floor!, 'floor')) return;
-    near(body.volume, BLOCK - SHARED - 2.5, 'floor');
-    expect(obliqueFaces(body)).toEqual(['0.707107,0,-0.707107@14.5']);
+    near(requireExactBody(body).volume, BLOCK - SHARED - 2.5, 'floor');
+    expect(obliqueFaces(requireExactBody(body))).toEqual(['0.707107,0,-0.707107@14.5']);
   });
 });

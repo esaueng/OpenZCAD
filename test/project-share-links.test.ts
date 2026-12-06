@@ -1,4 +1,5 @@
 import type { ProjectDocument } from '@openzcad/shared';
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 import worker from '../apps/web/worker/index';
 import { D1R2PersistenceService } from '@openzcad/cloudflare-adapters';
@@ -6,7 +7,8 @@ import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   InMemoryPersistenceService,
   ProjectNotFoundError,
-  getInMemoryPersistence
+  getInMemoryPersistence,
+  STEP_SOURCE_GZIP_ENCODING
 } from '@openzcad/persistence';
 import {
   createCheckpoint,
@@ -590,9 +592,14 @@ describe('project share links (visitor snapshot)', () => {
 });
 
 describe('project share links (worker helpers)', () => {
-  it.each(['application/step', 'text/html', 'image/svg+xml'])(
-    'serves referenced sources as inert downloads even for %s',
-    async (contentType) => {
+  it.each([
+    ['application/step', false],
+    ['application/step', true],
+    ['text/html', false],
+    ['image/svg+xml', false]
+  ] as const)(
+    'serves referenced sources as inert downloads for %s (compressed=%s)',
+    async (contentType, compressed) => {
       const service = getInMemoryPersistence();
       const owner = toUserId(`user_share_source_${crypto.randomUUID()}`);
       const project = await service.createProject(owner, {
@@ -601,7 +608,7 @@ describe('project share links (worker helpers)', () => {
       const projectId = project.document.projectId;
       const source = new TextEncoder().encode(
         contentType === 'application/step'
-          ? 'ISO-10303-21;\nEND-ISO-10303-21;'
+          ? `ISO-10303-21;\n/* ${'synthetic geometry '.repeat(100)} */\nEND-ISO-10303-21;`
           : '<script>fetch("/api/account/delete-data", {method: "POST"})</script>'
       );
       const checksumSha256 = Array.from(
@@ -612,9 +619,18 @@ describe('project share links (worker helpers)', () => {
         projectId,
         fileName: 'synthetic.step',
         contentType,
-        kind: 'step-import'
+        kind: 'step-import',
+        ...(compressed
+          ? {
+              metadata: {
+                stepSourceEncoding: STEP_SOURCE_GZIP_ENCODING,
+                logicalBytes: source.byteLength
+              }
+            }
+          : {})
       });
-      await service.putUpload(owner, session.uploadSessionId, source.buffer);
+      const stored = compressed ? new Uint8Array(gzipSync(source)) : source;
+      await service.putUpload(owner, session.uploadSessionId, stored.buffer);
       await service.finalizeArtifact(owner, {
         projectId,
         uploadSessionId: session.uploadSessionId,
@@ -660,10 +676,26 @@ describe('project share links (worker helpers)', () => {
       expect(available.status).toBe(200);
       expect(available.headers.get('cache-control')).toBe('no-store');
       expect(available.headers.get('content-disposition')).toBe('attachment');
+      expect(available.headers.get('content-length')).toBe(
+        String(source.byteLength)
+      );
       expect(available.headers.get('content-security-policy')).toContain(
         "default-src 'none'; sandbox"
       );
       expect(new Uint8Array(await available.arrayBuffer())).toEqual(source);
+      const direct = await worker.fetch(
+        new Request(
+          `https://example.com/api/artifacts/${session.artifactId}/download`,
+          { headers: { 'x-openzcad-development-user': owner } }
+        ),
+        routeEnv
+      );
+      expect(direct.status).toBe(200);
+      expect(direct.headers.get('content-type')).toBe(contentType);
+      expect(direct.headers.get('content-length')).toBe(
+        String(source.byteLength)
+      );
+      expect(new Uint8Array(await direct.arrayBuffer())).toEqual(source);
       const unrelated = await worker.fetch(
         sharedRequest(token, '/sources/artifact_unrelated'),
         routeEnv

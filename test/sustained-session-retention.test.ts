@@ -37,6 +37,7 @@ import {
 import type { BodyId, DerivedState, ProjectDocument } from '@openzcad/shared';
 import { deleteFeature, patternBody } from '@openzcad/document-core';
 import { filletedUnion } from './support/filleted-union';
+import { requireExactBody } from '@openzcad/shared';
 
 const OFFSETS = [-6.28, -5.5, -4.75, -4, -3.25, -2.5];
 const RADII = [5, 4.5, 4, 3.5];
@@ -71,7 +72,7 @@ function nextEdit(document: ProjectDocument, n: number): ProjectDocument {
 function published(derived: DerivedState, bodyId: BodyId) {
   const body = derived.bodyRepresentations[bodyId]!;
   return {
-    volume: body.volume,
+    volume: requireExactBody(body).volume,
     faceCount: body.faceCount,
     bbox: body.bbox,
     faces: body.topology?.faces.map((face) => ({

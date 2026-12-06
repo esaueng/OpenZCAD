@@ -32,7 +32,7 @@ interface Config {
     database_id: string;
   }[];
   r2_buckets: { binding: string; bucket_name: string }[];
-  previews?: { ratelimits?: RateLimit[] } & Record<string, unknown>;
+  previews?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -106,9 +106,6 @@ describe('stable channel configuration', () => {
     expect(stable.vars.TURNSTILE_SITE_KEY).not.toBe(
       beta.vars.TURNSTILE_SITE_KEY
     );
-    expect(beta.previews?.vars).toMatchObject({
-      TURNSTILE_SITE_KEY: beta.vars.TURNSTILE_SITE_KEY
-    });
     expect(stable.secrets).toEqual({ required: [stableTurnstileSecret] });
 
     stable.vars.TURNSTILE_SITE_KEY = beta.vars.TURNSTILE_SITE_KEY!;
@@ -138,13 +135,6 @@ describe('stable channel configuration', () => {
         { name: 'EMAIL', allowed_sender_addresses: [sender] }
       ]);
     }
-    const previews = beta.previews as unknown as {
-      vars: Record<string, string>;
-      send_email: unknown;
-    };
-    expect(previews.vars.AUTH_EMAIL_FROM).toBe('noreply@beta.zcad.app');
-    expect(previews.send_email).toEqual(beta.send_email);
-
     const crossed = read('wrangler.stable.jsonc');
     crossed.vars.AUTH_EMAIL_FROM = 'noreply@beta.zcad.app';
     expect(validateDeploymentConfig(crossed, options)).toContain(
@@ -156,11 +146,7 @@ describe('stable channel configuration', () => {
     const beta = read('wrangler.jsonc');
     const stable = read('wrangler.stable.jsonc');
     const ids = (config: Config) =>
-      new Set(
-        [...config.ratelimits, ...(config.previews?.ratelimits ?? [])].map(
-          (limit: { namespace_id: string }) => limit.namespace_id
-        )
-      );
+      new Set(config.ratelimits.map(({ namespace_id }) => namespace_id));
     const betaIds = ids(beta);
     for (const id of ids(stable)) expect(betaIds.has(id), id).toBe(false);
     expect(stable.d1_databases[0]!.database_id).not.toBe(OFFICIAL.databaseId);

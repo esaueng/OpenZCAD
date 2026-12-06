@@ -1,9 +1,11 @@
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
   datumAxisPlaneSources,
   datumAxisPointSources,
   datumPlaneSources,
   datumPointSources,
+  projectionSourceReference,
   type BodyId,
   type FaceWitnessV1,
   type FeatureId,
@@ -668,12 +670,8 @@ function producedBodyIds(feature: FeatureNode): BodyId[] {
   if (feature.bodyId !== undefined) {
     bodies.push(feature.bodyId);
   }
-  if (
-    feature.data.featureKind === 'split' &&
-    feature.data.secondBodyId !== undefined &&
-    feature.data.secondBodyId !== feature.bodyId
-  ) {
-    bodies.push(feature.data.secondBodyId);
+  for (const bodyId of splitOtherBodyIds(feature.data)) {
+    if (bodyId !== undefined && bodyId !== feature.bodyId) bodies.push(bodyId);
   }
   bodies.push(...transformStampBodyIds(feature.data));
   return bodies;
@@ -759,7 +757,8 @@ function persistedReferenceNamesProducer(
     if (
       node.kind === 'sketch-object' &&
       node.data.projection?.mode === 'linked' &&
-      node.data.projection.source.edgeReference.producingFeatureId === producer
+      projectionSourceReference(node.data.projection.source)
+        .producingFeatureId === producer
     ) {
       return true;
     }

@@ -22,6 +22,7 @@ import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   DECRYPT_STAGED_BLOB_METADATA_KEY,
   E2EE_MIGRATION_CODES,
+  E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   PROJECT_MIGRATING_CODE,
   parseWorkspaceResumeState,
   type ArtifactRecord,
@@ -29,7 +30,17 @@ import {
   type ProjectSummary,
   type ProjectWorkspaceSession
 } from '@openzcad/shared';
-import { signShareDelegation } from '@openzcad/crypto';
+import {
+  encodeProjectPreferences,
+  importSigningPublicKey,
+  signDeviceListEntry,
+  signShareDelegation,
+  toBase64Url
+} from '@openzcad/crypto';
+import {
+  generateMlDsa65KeyPair,
+  generateMlKem768KeyPair
+} from '@openzcad/crypto/post-quantum';
 import { forgetAllProjectKeys } from '../apps/web/src/lib/e2ee/unlockedProjectKeys';
 import {
   createShareLink,
@@ -57,6 +68,10 @@ import {
 } from '../apps/web/src/lib/e2ee/projectDecryptionEngine';
 import { ProjectCollaborationRoom } from '../apps/web/worker/e2eeRoom';
 import worker from '../apps/web/worker/index';
+import {
+  signedPreference,
+  type RecordSigner
+} from './support/account-record-writes';
 import { createRoomContext } from './collaboration-room-harness';
 import {
   OTHER,
@@ -72,6 +87,15 @@ import {
   type Device,
   type Server
 } from './support/e2ee-documents';
+import {
+  announceAll,
+  appendPq,
+  contactsChain,
+  floorFor,
+  nextPqEntry,
+  pqDevice,
+  type PqAccount
+} from './support/e2ee-pq';
 
 let owner: Account;
 let other: Account;
@@ -2616,6 +2640,220 @@ describe('who may turn encryption off', () => {
       code: E2EE_MIGRATION_CODES.state
     });
   });
+});
+
+describe('reverse migration after the post-quantum floor (#2618)', () => {
+  let preferenceSigner: RecordSigner | null = null;
+
+  async function prepareSwitch(srv: Server) {
+    const head = owner.list.head;
+    const identityMlDsa = await generateMlDsa65KeyPair();
+    const devices = await Promise.all(
+      head.devices.map(
+        async (d) =>
+          [
+            d.deviceId,
+            {
+              ...(await pqDevice(d.deviceId)),
+              signing: owner.signingPairs.get(d.deviceId)!,
+              signingRaw: d.signingKey.slice(),
+              unlockRaw: d.unlockKey.slice()
+            }
+          ] as const
+      )
+    );
+    const pq: PqAccount = {
+      userId: OWNER,
+      generation: 1,
+      identity: {
+        publicKey: await importSigningPublicKey(owner.list.identityKey),
+        privateKey: owner.identityPrivateKey
+      },
+      identityRaw: owner.list.identityKey,
+      identityMlDsa,
+      hybrid: {
+        ecdsaPrivateKey: owner.identityPrivateKey,
+        mlDsaSeed: identityMlDsa.seed
+      },
+      devices: new Map(devices),
+      recoveryMlKem: await generateMlKem768KeyPair(),
+      chain: [await signDeviceListEntry(owner.identityPrivateKey, head)],
+      entries: [head]
+    };
+    // The device that signs the account's preference writes (#2667
+    // question 4), with its post-quantum keys once the floor lands.
+    preferenceSigner = devices[0]![1];
+    await announceAll(srv, pq);
+    const floor = await nextPqEntry(pq, {
+      floor: await floorFor(contactsChain())
+    });
+    return async () => {
+      const response = await appendPq(srv, pq, floor);
+      expect(response.status, await response.text()).toBe(200);
+    };
+  }
+
+  const switchableServer = () =>
+    roomServer([owner, other], {
+      ...REVERSE_ON,
+      E2EE_PQ_SWITCH_ENABLED: 'true',
+      E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
+    });
+
+  async function turnOff(srv: Server, postFloor: boolean) {
+    const head = owner.list.head.devices[0]!;
+    const signer: RecordSigner = postFloor
+      ? preferenceSigner!
+      : {
+          signing: owner.signingPairs.get(head.deviceId)!,
+          signingRaw: head.signingKey
+        };
+    const response = await srv.call('PUT', '/api/e2ee/project-preferences', {
+      body: await signedPreference(srv.db, OWNER, signer, {
+        record: toBase64Url(
+          encodeProjectPreferences({
+            userId: OWNER,
+            encryptNewProjects: false,
+            sequence: postFloor ? 2 : 1,
+            ...(postFloor
+              ? { accountKey: { generation: 1, keySequence: 1 } }
+              : {})
+          })
+        ),
+        recordMac: 'A'.repeat(43)
+      })
+    });
+    expect(response.status, await response.text()).toBe(200);
+  }
+
+  const floorRefusal = { status: 409, code: E2EE_PQ_ENCRYPTION_REQUIRED_CODE };
+
+  it.each(['missing', 'pre-floor'])(
+    'refuses start with a %s off record, then allows the current post-floor off',
+    async (off) => {
+      const srv = switchableServer();
+      const { projectId } = await encryptedProject(srv, { revisions: 1 });
+      if (off === 'pre-floor') await turnOff(srv, false);
+      const commitFloor = await prepareSwitch(srv);
+      await commitFloor();
+
+      const before = migrationRow(srv, projectId);
+      const desktop = reverseOn(srv, owner, 'owner_desktop');
+      await expect(decryptFully(desktop, projectId)).rejects.toMatchObject(
+        floorRefusal
+      );
+      expect(desktop.progress.at(-1)).toMatchObject({
+        phase: 'error',
+        error: {
+          code: E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
+          retryable: false
+        }
+      });
+      expect(desktop.progress.at(-1)?.error?.message).toContain(
+        'This project stays encrypted.'
+      );
+      expect(migrationRow(srv, projectId)).toEqual(before);
+      expect(formatOf(srv, projectId)).toBe(2);
+      expect(count(srv, 'revisions', projectId)).toBe(0);
+
+      await turnOff(srv, true);
+      await decryptFully(desktop, projectId);
+      expect(formatOf(srv, projectId)).toBe(1);
+      expect(migrationRow(srv, projectId)?.state).toBe('done');
+    }
+  );
+
+  it.each(['missing', 'pre-floor'])(
+    'refuses cutover with a %s off record when the account switches during staging',
+    async (off) => {
+      const srv = switchableServer();
+      const { projectId } = await encryptedProject(srv, { revisions: 1 });
+      if (off === 'pre-floor') await turnOff(srv, false);
+      const commitFloor = await prepareSwitch(srv);
+      const desktop = reverseOn(srv, owner, 'owner_desktop', {
+        beforeStep: async (step) => {
+          if (step === 'cutover') await commitFloor();
+        }
+      });
+      const previousUsage = usage(srv);
+      await expect(decryptFully(desktop, projectId)).rejects.toMatchObject(
+        floorRefusal
+      );
+      expect(formatOf(srv, projectId)).toBe(2);
+      expect(migrationRow(srv, projectId)).toMatchObject({
+        direction: 'decrypt',
+        state: 'staging',
+        cutover_at: null
+      });
+      expect(usage(srv)).toBe(previousUsage);
+      expect(desktop.cutover).toEqual([]);
+    }
+  );
+
+  it.each([
+    { step: 'start', change: 'floor commits' },
+    { step: 'cutover', change: 'floor commits' },
+    { step: 'cutover', change: 'off record disappears' }
+  ])(
+    'refuses the $step batch when the $change immediately before it',
+    async ({ step, change }) => {
+      const srv = switchableServer();
+      const { projectId } = await encryptedProject(srv, { revisions: 1 });
+      const commitFloor = await prepareSwitch(srv);
+      const removePreference = change === 'off record disappears';
+      if (removePreference) {
+        await commitFloor();
+        await turnOff(srv, true);
+      }
+      const write =
+        step === 'start'
+          ? /INSERT INTO e2ee_project_migrations/
+          : /SET state = 'cutover'/;
+      const db = srv.env.DB as D1Database;
+      const batch = db.batch.bind(db);
+      const projectRow = () =>
+        srv.db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+      let raced = false;
+      db.batch = async (statements) => {
+        if (
+          !raced &&
+          statements.some((statement) =>
+            write.test((statement as unknown as { sql?: string }).sql ?? '')
+          )
+        ) {
+          raced = true;
+          const project = projectRow();
+          const migration = migrationRow(srv, projectId);
+          const previousUsage = usage(srv);
+          const revisions = count(srv, 'revisions', projectId);
+          if (removePreference) {
+            // A missing off record leaves the device-list fence satisfied.
+            srv.db
+              .prepare('DELETE FROM e2ee_project_preferences WHERE user_id = ?')
+              .run(OWNER);
+          } else {
+            await commitFloor();
+          }
+          const result = await batch(statements);
+          expect(projectRow()).toEqual(project);
+          expect(migrationRow(srv, projectId)).toEqual(migration);
+          expect(usage(srv)).toBe(previousUsage);
+          expect(count(srv, 'revisions', projectId)).toBe(revisions);
+          return result;
+        }
+        return batch(statements);
+      };
+      const desktop = reverseOn(srv, owner, 'owner_desktop');
+      await expect(decryptFully(desktop, projectId)).rejects.toMatchObject(
+        floorRefusal
+      );
+      expect(raced).toBe(true);
+      expect(formatOf(srv, projectId)).toBe(2);
+      expect(migrationRow(srv, projectId)?.state).toBe(
+        step === 'start' ? 'done' : 'staging'
+      );
+    }
+  );
 });
 
 // --- Flag off and migration missing -------------------------------------------------

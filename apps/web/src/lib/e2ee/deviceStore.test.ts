@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as PqKeyStoreModule from './pqKeyStore';
 import {
   accountKeyCommitment,
   exportPublicKey,
@@ -103,81 +104,75 @@ describe.each(['memory', 'indexeddb'] as const)(
   '%s atomic device-list pins',
   (backend) => {
     if (backend === 'indexeddb')
-      it('reads and retires an existing legacy pin record', async () => {
+      it('reads legacy pin records, and no longer refuses an identity an erasure retired', async () => {
         const [left, right] = await stores(backend);
-        const a = await fixture();
-        const db = await new Promise<IDBDatabase>((resolve, reject) => {
-          const request = indexedDB.open('openzcad-e2ee', 1);
-          request.onsuccess = () => resolve(request.result);
-          request.onerror = () =>
-            reject(
-              new Error(
-                request.error?.message ?? 'Legacy pin fixture did not open'
-              )
-            );
-        });
-        try {
-          await new Promise<void>((resolve, reject) => {
-            const tx = db.transaction('pins', 'readwrite');
-            tx.objectStore('pins').put(a.list.pin, USER);
-            tx.oncomplete = () => resolve();
-            tx.onabort = tx.onerror = () =>
+        const a = await fixture(),
+          b = await fixture();
+        const put = async (value: unknown, key: string) => {
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const request = indexedDB.open('openzcad-e2ee', 1);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () =>
               reject(
                 new Error(
-                  tx.error?.message ?? 'Legacy pin fixture write failed'
+                  request.error?.message ?? 'Legacy pin fixture did not open'
                 )
               );
           });
-        } finally {
-          db.close();
-        }
+          try {
+            await new Promise<void>((resolve, reject) => {
+              const tx = db.transaction('pins', 'readwrite');
+              tx.objectStore('pins').put(value, key);
+              tx.oncomplete = () => resolve();
+              tx.onabort = tx.onerror = () =>
+                reject(
+                  new Error(
+                    tx.error?.message ?? 'Legacy pin fixture write failed'
+                  )
+                );
+            });
+          } finally {
+            db.close();
+          }
+        };
+        await put(a.list.pin, USER);
         expect(await left.loadPin(USER)).toEqual(a.list.pin);
-        await right.forgetErasedIdentity(USER, await left.loadPin(USER));
-        expect(await left.loadPin(USER)).toBeNull();
-        await expect(left.savePin(USER, a.list)).rejects.toHaveProperty(
-          'reason',
-          'identity'
+        // Before #2618 an erasure answer retired the identity; a false
+        // answer then kept the live account out of this browser for good.
+        await put(
+          {
+            pin: null,
+            erasedIdentities: [new Uint8Array(b.list.pin.identityKeyHash)]
+          },
+          USER
         );
+        expect(await right.loadPin(USER)).toBeNull();
+        await right.savePin(USER, b.list);
+        expect(await left.loadPin(USER)).toEqual(b.list.pin);
       });
-    it('retires erased trust across tabs and repeated erasures without admitting old replies', async () => {
+
+    // #2618: the user's explicit reset forgets the pin record, but only
+    // the pin it judged.
+    it('forgets only the exact pin the user’s reset judged, then trusts afresh', async () => {
       const [left, right] = await stores(backend);
-      const a = await fixture(),
-        b = await fixture(),
-        c = await fixture();
+      const a = await fixture();
       await left.savePin(USER, a.list);
       const snapshot = await left.loadPin(USER);
       const advanced = await a.extend(a.list, a.chain, 2);
       await right.savePin(USER, advanced.list);
-      await left.forgetErasedIdentity(USER, snapshot);
+      // Another tab moved the pin since: nothing is forgotten.
+      expect(await left.forgetPinIfCurrent(USER, snapshot)).toBe(false);
+      expect(await right.loadPin(USER)).toEqual(advanced.list.pin);
+      expect(await left.forgetPinIfCurrent(USER, null)).toBe(false);
+      expect(
+        await left.forgetPinIfCurrent(USER, await right.loadPin(USER))
+      ).toBe(true);
       expect(await right.loadPin(USER)).toBeNull();
-      await expect(right.savePin(USER, advanced.list)).rejects.toHaveProperty(
-        'reason',
-        'identity'
-      );
-      await right.savePin(USER, b.list, { replaceIdentityFrom: null });
-      await left.forgetErasedIdentity(USER, await left.loadPin(USER));
-      await right.savePin(USER, c.list, { replaceIdentityFrom: null });
-      for (const old of [a.list, advanced.list, b.list])
-        await expect(
-          left.savePin(USER, old, { replaceIdentityFrom: c.list.pin })
-        ).rejects.toHaveProperty('reason', 'identity');
-      expect(await left.loadPin(USER)).toEqual(c.list.pin);
+      // Afterwards any list is accepted as on first sight.
+      await left.savePin(USER, a.list);
+      expect(await right.loadPin(USER)).toEqual(a.list.pin);
     });
 
-    it('preserves a newly replaced identity when an older erasure completes', async () => {
-      const [left, right] = await stores(backend);
-      const a = await fixture(),
-        b = await fixture();
-      await left.savePin(USER, a.list);
-      const snapshot = await left.loadPin(USER);
-      await right.savePin(USER, b.list, { replaceIdentityFrom: snapshot });
-      await left.forgetErasedIdentity(USER, snapshot);
-      await left.forgetErasedIdentity(USER, null);
-      expect(await right.loadPin(USER)).toEqual(b.list.pin);
-      await expect(
-        left.savePin(USER, a.list, { replaceIdentityFrom: b.list.pin })
-      ).rejects.toHaveProperty('reason', 'identity');
-    });
     it('atomically retains one non-extractable device across connections and retries', async () => {
       const [left, right] = await stores(backend);
       const candidate = async (deviceId: string): Promise<StoredDevice> => {
@@ -225,6 +220,16 @@ describe.each(['memory', 'indexeddb'] as const)(
       expect((await right.loadDevice(USER))?.approval?.id).toBe('new_request');
       await left.clearApprovalIfCurrent(USER, 'new_request');
       expect((await right.loadDevice(USER))?.approval).toBeNull();
+      // A request from before `awaitingGrant` keeps waiting for its grant
+      // once withdrawn (#2618); a recorded answer is kept as it is.
+      expect((await right.loadDevice(USER))?.awaitingGrant).toBe(true);
+      await right.saveDevice({
+        ...stored,
+        awaitingGrant: false,
+        approval: { id: 'confirm', nonce: null }
+      });
+      await left.clearApprovalIfCurrent(USER, 'confirm');
+      expect((await right.loadDevice(USER))?.awaitingGrant).toBe(false);
       expect((await right.loadDevice(USER))?.signingPublicKey).toEqual(
         a.signingPublicKey
       );
@@ -404,3 +409,220 @@ describe.each(['memory', 'indexeddb'] as const)(
     });
   }
 );
+
+describe('deleting the device record (#2619 review 4)', () => {
+  it('deletes this account’s post-quantum keys with it, and no one else’s', async () => {
+    const { pqKeyStore } = await import('./pqKeyStore');
+    const pq = pqKeyStore();
+    const record = (userId: string) => ({
+      userId,
+      deviceId: 'dev_1',
+      signingKeyHash: 'ab'.repeat(32),
+      mlKemPublicKey: new Uint8Array(1184),
+      mlDsaPublicKey: new Uint8Array(1952),
+      secret: { kind: 'keychain' as const, keychainKeyId: 'dk_1' },
+      announcedFor: null,
+      createdAt: 1
+    });
+    expect(await pq.replaceKeysIfCurrent(null, record(USER))).toBe(true);
+    expect(await pq.replaceKeysIfCurrent(null, record('other_user'))).toBe(
+      true
+    );
+    const { indexedDbDeviceStore } = await import('./deviceStore');
+    const store = indexedDbDeviceStore();
+    // The device the keys were made for (`dev_1`).
+    await store.getOrCreateDevice(await storedDevice());
+    // Sign-out without keeping the device, account erasure and "Forget
+    // this device" all end here.
+    await store.deleteDevice(USER);
+    expect(await pq.loadKeys(USER)).toBeNull();
+    expect(await pq.loadKeys('other_user')).not.toBeNull();
+  });
+
+  it('deletes only the record made for the device it names (#2619 final round 2, 2)', async () => {
+    const { pqKeyStore } = await import('./pqKeyStore');
+    const pq = pqKeyStore();
+    const replacement = {
+      userId: USER,
+      deviceId: 'dev_2',
+      signingKeyHash: 'cd'.repeat(32),
+      mlKemPublicKey: new Uint8Array(1184),
+      mlDsaPublicKey: new Uint8Array(1952),
+      secret: { kind: 'keychain' as const, keychainKeyId: 'dk_2' },
+      announcedFor: null,
+      createdAt: 2
+    };
+    const before = await pq.loadKeys(USER);
+    expect(await pq.replaceKeysIfCurrent(before, replacement)).toBe(true);
+    // A late cleanup for the old device leaves the replacement's keys.
+    await pq.deleteKeys(USER, 'dev_1');
+    expect((await pq.loadKeys(USER))?.deviceId).toBe('dev_2');
+    await pq.deleteKeys(USER, 'dev_2');
+    expect(await pq.loadKeys(USER)).toBeNull();
+  });
+
+  const storedDevice = async (): Promise<StoredDevice> => {
+    const signing = await generateSigningKeyPair(false);
+    const unlock = await generateEncryptionKeyPair(false);
+    return {
+      userId: USER,
+      deviceId: 'dev_1',
+      label: 'Browser',
+      signing,
+      unlock,
+      signingPublicKey: await exportPublicKey(signing.publicKey),
+      unlockPublicKey: await exportPublicKey(unlock.publicKey),
+      createdAt: 1,
+      approval: null
+    };
+  };
+
+  it('deletes the record when the post-quantum database fails (#2619 re-check 5)', async () => {
+    vi.doMock('./pqKeyStore', () => ({
+      pqKeyStore: () => ({
+        deleteKeys: () => Promise.reject(new Error('The database is blocked.'))
+      })
+    }));
+    try {
+      const { indexedDbDeviceStore } = await import('./deviceStore');
+      const store = indexedDbDeviceStore();
+      await store.getOrCreateDevice(await storedDevice());
+      await store.deleteDevice(USER);
+      expect(await store.loadDevice(USER)).toBeNull();
+    } finally {
+      vi.doUnmock('./pqKeyStore');
+    }
+  });
+
+  /** Settles within `ms`, or reports that it never did. */
+  const within = <T>(promise: Promise<T>, ms = 1000) =>
+    Promise.race([
+      promise.then(() => 'settled' as const),
+      new Promise<'stalled'>((resolve) =>
+        setTimeout(() => resolve('stalled'), ms)
+      )
+    ]);
+
+  it('signs out while the post-quantum database never opens (#2619 final 4)', async () => {
+    // An upgrade blocked by another tab: the open never settles.
+    vi.doMock('./pqKeyStore', () => ({
+      pqKeyStore: () => ({ deleteKeys: () => new Promise<void>(() => {}) })
+    }));
+    try {
+      const { indexedDbDeviceStore } = await import('./deviceStore');
+      const store = indexedDbDeviceStore();
+      await store.getOrCreateDevice(await storedDevice());
+      expect(await within(store.deleteDevice(USER), 5000)).toBe('settled');
+      expect(await store.loadDevice(USER)).toBeNull();
+      const { allowKeySession, getKeySessionRevision } =
+        await import('./keySession');
+      allowKeySession(getKeySessionRevision());
+      await store.getOrCreateDevice(await storedDevice());
+      // One tab: the device lock is held for the sign-out's duration.
+      vi.stubGlobal('navigator', {
+        ...navigator,
+        locks: {
+          request: (
+            _name: string,
+            _options: unknown,
+            run: () => Promise<unknown>
+          ) => run()
+        }
+      });
+      const { signOutAfterSaving } = await import('./signOut');
+      let revoked = false;
+      expect(
+        await within(
+          signOutAfterSaving({
+            userId: USER,
+            keepDevice: false,
+            isCurrentSession: () => true,
+            savePending: async () => {},
+            revokeSession: async () => {
+              revoked = true;
+            }
+          }),
+          5000
+        )
+      ).toBe('settled');
+      expect(revoked).toBe(true);
+      expect(await store.loadDevice(USER)).toBeNull();
+    } finally {
+      vi.doUnmock('./pqKeyStore');
+    }
+  });
+
+  it('keeps a replacement device’s post-quantum keys when the old cleanup lands late (#2619 final round 2, 2)', async () => {
+    const real = await vi.importActual<typeof PqKeyStoreModule>('./pqKeyStore');
+    const keys = real.memoryPqKeyStore();
+    let release!: () => void;
+    const stalled = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const late: { cleanup: Promise<void> | null } = { cleanup: null };
+    // The open is blocked past the deletion's budget, then goes through.
+    vi.doMock('./pqKeyStore', () => ({
+      pqKeyStore: () => ({
+        ...keys,
+        deleteKeys: (...args: Parameters<typeof keys.deleteKeys>) =>
+          (late.cleanup = stalled.then(() => keys.deleteKeys(...args)))
+      })
+    }));
+    const record = (deviceId: string) => ({
+      userId: USER,
+      deviceId,
+      signingKeyHash: 'ab'.repeat(32),
+      mlKemPublicKey: new Uint8Array(1184),
+      mlDsaPublicKey: new Uint8Array(1952),
+      secret: { kind: 'keychain' as const, keychainKeyId: `dk_${deviceId}` },
+      announcedFor: null,
+      createdAt: 1
+    });
+    try {
+      const { indexedDbDeviceStore } = await import('./deviceStore');
+      const store = indexedDbDeviceStore();
+      await store.getOrCreateDevice(await storedDevice());
+      const old = record('dev_1');
+      expect(await keys.replaceKeysIfCurrent(null, old)).toBe(true);
+      // Sign-out: the record goes, the PQ cleanup outlasts its budget.
+      expect(await within(store.deleteDevice(USER), 5000)).toBe('settled');
+      expect(late.cleanup).not.toBeNull();
+      // A replacement device is provisioned in the gap; its PQ keys
+      // replace the old device's record.
+      await store.getOrCreateDevice({
+        ...(await storedDevice()),
+        deviceId: 'dev_2'
+      });
+      const replacement = record('dev_2');
+      expect(await keys.replaceKeysIfCurrent(old, replacement)).toBe(true);
+      // The old cleanup completes.
+      release();
+      await late.cleanup;
+      expect((await keys.loadKeys(USER))?.deviceId).toBe('dev_2');
+    } finally {
+      vi.doUnmock('./pqKeyStore');
+    }
+  });
+
+  it('deletes the post-quantum keys only once the record is gone (#2619 re-check 5)', async () => {
+    const seen: (StoredDevice | null)[] = [];
+    vi.doMock('./pqKeyStore', () => ({
+      pqKeyStore: () => ({
+        deleteKeys: async (userId: string) => {
+          const { indexedDbDeviceStore } = await import('./deviceStore');
+          seen.push(await indexedDbDeviceStore().loadDevice(userId));
+        }
+      })
+    }));
+    try {
+      const { indexedDbDeviceStore } = await import('./deviceStore');
+      const store = indexedDbDeviceStore();
+      await store.getOrCreateDevice(await storedDevice());
+      await store.deleteDevice(USER);
+      // A record kept by a failed deletion still has its keys.
+      expect(seen).toEqual([null]);
+    } finally {
+      vi.doUnmock('./pqKeyStore');
+    }
+  });
+});

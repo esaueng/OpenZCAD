@@ -44,7 +44,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type DerivedState,
@@ -993,11 +993,11 @@ export async function commitWithCarry(
   if (refused) return { stopped: refused };
   const shown = derived.bodyRepresentations[bodyId];
   const reopened = cold.bodyRepresentations[bodyId];
-  if (!shown || !reopened || !sameBody(shown, reopened)) {
+  if (!shown || !reopened || !sameBody(requireExactBody(shown), requireExactBody(reopened))) {
     return {
       stopped: {
         state: 'wrong',
-        evidence: `the carried edit reopens differently: ${reopened?.volume} ${reopened ? census(reopened) : ''} vs ${shown?.volume}`
+        evidence: `the carried edit reopens differently: ${requireExactBody(reopened)?.volume} ${reopened ? census(requireExactBody(reopened)) : ''} vs ${requireExactBody(shown)?.volume}`
       }
     };
   }
@@ -1208,7 +1208,7 @@ async function offsetCapStep(
 ): Promise<Stage> {
   const plane = capPlane(stage.model)!;
   const body = stage.derived.bodyRepresentations[stage.bodyId]!;
-  const face = capFace(body, plane, lengthTolerance(stage.model));
+  const face = capFace(requireExactBody(body), plane, lengthTolerance(stage.model));
   if (!face) {
     return {
       ...stage,
@@ -1314,7 +1314,7 @@ async function buildStage(session: Session, cell: Cell): Promise<Stage> {
     };
   }
   const edges = cornerEdges(
-    derived.bodyRepresentations[bodyId]!,
+    requireExactBody(derived.bodyRepresentations[bodyId]!),
     corner,
     lengthTolerance(model)
   );
@@ -1421,7 +1421,7 @@ function wallCheck(
 ): CellOutcome | null {
   if (!model.pair.directResize || !body) return null;
   const had = before.derived.bodyRepresentations[before.bodyId];
-  if (!had || !toolWall(had, before.model, lengthTolerance(before.model)))
+  if (!had || !toolWall(requireExactBody(had), before.model, lengthTolerance(before.model)))
     return null;
   const tolerance = lengthTolerance(model);
   return toolWall(body, model, tolerance)
@@ -1497,7 +1497,7 @@ async function directResize(
   radius: number
 ): Promise<{ stage: Stage; refused?: CellOutcome }> {
   const body = stage.derived.bodyRepresentations[stage.bodyId]!;
-  const wall = toolWall(body, stage.model, lengthTolerance(stage.model));
+  const wall = toolWall(requireExactBody(body), stage.model, lengthTolerance(stage.model));
   const geometry = wall?.geometry;
   if (!wall || !geometry?.axisStart || !geometry.axisEnd) {
     return {
@@ -1588,7 +1588,7 @@ async function followUp(
   const s = cell.scale;
   switch (cell.followUp) {
     case 'none': {
-      return qualify(body(), stage.model, stage.notes);
+      return qualify(requireExactBody(body()), stage.model, stage.notes);
     }
     case 'source-grow':
     case 'source-shrink': {
@@ -1598,8 +1598,8 @@ async function followUp(
       if (refused) return refused;
       const out = next.derived.bodyRepresentations[next.bodyId];
       return (
-        wallCheck(out, next.model, stage) ??
-        qualify(out, next.model, stage.notes)
+        wallCheck(requireExactBody(out), next.model, stage) ??
+        qualify(requireExactBody(out), next.model, stage.notes)
       );
     }
     case 'direct-grow':
@@ -1614,8 +1614,8 @@ async function followUp(
       if (refused) return refused;
       const out = next.derived.bodyRepresentations[next.bodyId];
       const verdict =
-        wallCheck(out, next.model, stage) ??
-        qualify(out, next.model, stage.notes);
+        wallCheck(requireExactBody(out), next.model, stage) ??
+        qualify(requireExactBody(out), next.model, stage.notes);
       if (verdict.state !== 'qualified' || !out) return verdict;
       // Route equivalence: the same radius through the source dimension.
       const viaSource = await sourceEdit(session, stage, value);
@@ -1627,8 +1627,8 @@ async function followUp(
       }
       return (
         compareRoutes(
-          out,
-          viaSource.stage.derived.bodyRepresentations[viaSource.stage.bodyId]!,
+          requireExactBody(out),
+          requireExactBody(viaSource.stage.derived.bodyRepresentations[viaSource.stage.bodyId]!),
           next.model
         ) ?? {
           ...verdict,
@@ -1645,7 +1645,7 @@ async function followUp(
       );
       if (next.stopped) return next.stopped;
       return qualify(
-        next.derived.bodyRepresentations[next.bodyId],
+        requireExactBody(next.derived.bodyRepresentations[next.bodyId]),
         next.model,
         next.notes
       );
@@ -1689,7 +1689,7 @@ async function followUp(
       if (refused) return refused;
       const plain = { ...stage.model, modifier: undefined };
       const out = derived.bodyRepresentations[bodyId];
-      const verdict = qualify(out, plain, stage.notes);
+      const verdict = qualify(requireExactBody(out), plain, stage.notes);
       if (verdict.state !== 'qualified' || !out) return verdict;
       // Route equivalence: deleting the fillet from history.
       const history = new CommandManager(stage.manager.document);
@@ -1706,8 +1706,8 @@ async function followUp(
       }
       return (
         compareRoutes(
-          out,
-          viaHistory.bodyRepresentations[historyBody]!,
+          requireExactBody(out),
+          requireExactBody(viaHistory.bodyRepresentations[historyBody]!),
           plain
         ) ?? {
           ...verdict,
@@ -1727,13 +1727,13 @@ async function followUp(
       const refused = refusal(redone, 'redo');
       if (refused) return refused;
       const after = redone.bodyRepresentations[bodyId];
-      if (!after || !sameBody(before, after)) {
+      if (!after || !sameBody(requireExactBody(before), requireExactBody(after))) {
         return {
           state: 'wrong',
-          evidence: `redo differs: ${after?.volume} ${after ? census(after) : ''} vs ${before.volume} ${census(before)}`
+          evidence: `redo differs: ${requireExactBody(after)?.volume} ${after ? census(requireExactBody(after)) : ''} vs ${requireExactBody(before).volume} ${census(requireExactBody(before))}`
         };
       }
-      return qualify(after, stage.model, [
+      return qualify(requireExactBody(after), stage.model, [
         ...stage.notes,
         'redo reproduces volume and census'
       ]);
@@ -1749,19 +1749,19 @@ async function followUp(
       const refused = refusal(derived, 'reopen');
       if (refused) return refused;
       const after = derived.bodyRepresentations[bodyId];
-      if (!after || !sameBody(before, after)) {
+      if (!after || !sameBody(requireExactBody(before), requireExactBody(after))) {
         return {
           state: 'wrong',
-          evidence: `reopened body differs: ${after?.volume} ${after ? census(after) : ''} vs ${before.volume} ${census(before)}`
+          evidence: `reopened body differs: ${requireExactBody(after)?.volume} ${after ? census(requireExactBody(after)) : ''} vs ${requireExactBody(before).volume} ${census(requireExactBody(before))}`
         };
       }
-      return qualify(after, stage.model, [
+      return qualify(requireExactBody(after), stage.model, [
         ...stage.notes,
         'reopen reproduces volume and census'
       ]);
     }
     case 'step-roundtrip': {
-      const verdict = qualify(body(), stage.model, stage.notes);
+      const verdict = qualify(requireExactBody(body()), stage.model, stage.notes);
       if (verdict.state !== 'qualified') return verdict;
       const step = await session.adapter.exportStep(
         { ...stage.manager.document, derived: stage.derived },

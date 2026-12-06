@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   exportPublicKey,
   generateEncryptionKeyPair,
+  externalDecapsulate,
+  externalMlDsaSign,
   generateSigningKeyPair,
   isExternalAgreementKey,
+  isExternalDecapsulationKey,
+  isExternalMlDsaSigningKey,
   isExternalSigningKey
 } from '@openzcad/crypto';
 import {
@@ -11,10 +15,19 @@ import {
   type DeviceKeyStore,
   type StoredDevice
 } from './deviceStore';
-import { NativeDeviceKeysError } from '../desktopBridge';
+import {
+  createNativeDevicePqKeys,
+  decapsulateWithNativeDeviceKey,
+  nativeDevicePqPublicKeys,
+  NativeDeviceKeysError,
+  signPqWithNativeDeviceKey
+} from '../desktopBridge';
 import {
   createKeychainDeviceKeys,
   keychainDeviceStore,
+  keychainKeyIdOf,
+  keychainPqKeys,
+  tauriKeychainHost,
   type KeychainHost
 } from './keychainDeviceKeys';
 
@@ -214,6 +227,29 @@ describe('Keychain device store', () => {
     expect(live.size).toBe(0);
   });
 
+  it('removes the keys of the device it replaced when the device is removed first (#2618)', async () => {
+    const { host: keychain, live } = host();
+    const store = keychainDeviceStore(cloningStore(), keychain);
+    await store.saveDevice(await device(keychain, 'dev_old'));
+    const old = (await store.loadDevice(USER))!;
+    // "Replace this device" keeps the old item until its entry is removed.
+    const replacement = {
+      ...(await device(keychain, 'dev_new')),
+      replacesDeviceId: old.deviceId,
+      replacedKeychainKeyId: keychainKeyIdOf(old)
+    };
+    expect(
+      await store.replaceDeviceIfCurrent(old, replacement, {
+        keepReplacedKeys: true
+      })
+    ).toBe(true);
+    expect(live.size).toBe(2);
+    // Signing out before that removal leaves no item behind.
+    await store.deleteDevice(USER);
+    expect(live.size).toBe(0);
+    expect(await store.loadDevice(USER)).toBeNull();
+  });
+
   it('removes freshly created keys when their public keys cannot be imported', async () => {
     const { host: keychain, live } = host();
     const create = keychain.create;
@@ -324,5 +360,120 @@ describe('Keychain device store', () => {
         .keychainKeyId
     ]);
     error.mockRestore();
+  });
+});
+
+describe('Keychain post-quantum handles', () => {
+  const keyId = `dk_${'a'.repeat(32)}`;
+
+  it('decapsulate and sign in the host under the key id, for the crypto library', async () => {
+    const { host: keychain } = host();
+    const secret = new Uint8Array(32).fill(5);
+    const signature = new Uint8Array(3309).fill(6);
+    keychain.decapsulate = vi.fn(async () => secret);
+    keychain.signPq = vi.fn(async () => signature);
+    const mlKemPublicKey = new Uint8Array(1184).fill(7);
+    const mlDsaPublicKey = new Uint8Array(1952).fill(8);
+    keychain.pqPublicKeys = vi.fn(async () => ({
+      mlKemPublicKey,
+      mlDsaPublicKey
+    }));
+    const keys = (await keychainPqKeys(keychain, keyId))!;
+    // Without an operation guard, the host gets none.
+    expect(keychain.pqPublicKeys).toHaveBeenCalledWith(keyId, undefined);
+    // Each handle names the public key the host reports for it.
+    expect(keys.decapsulation.publicKey).toEqual(mlKemPublicKey);
+    expect(keys.mlDsa.publicKey).toEqual(mlDsaPublicKey);
+    expect(isExternalDecapsulationKey(keys.decapsulation)).toBe(true);
+    expect(isExternalMlDsaSigningKey(keys.mlDsa)).toBe(true);
+    expect(keys.decapsulation.keychainKeyId).toBe(keyId);
+    expect(keys.mlDsa.keychainKeyId).toBe(keyId);
+    const ciphertext = new Uint8Array(1088).fill(1);
+    // Through the library's checks: the host's buffer is copied and wiped.
+    const opened = await externalDecapsulate(keys.decapsulation, ciphertext);
+    expect(opened).toEqual(new Uint8Array(32).fill(5));
+    expect(secret).toEqual(new Uint8Array(32));
+    expect(keychain.decapsulate).toHaveBeenCalledWith(
+      keyId,
+      ciphertext,
+      undefined
+    );
+    const message = new Uint8Array([1, 2, 3]);
+    const context = new TextEncoder().encode('OpenZCAD E2EE hybrid');
+    expect(await externalMlDsaSign(keys.mlDsa, message, context)).toEqual(
+      signature
+    );
+    expect(keychain.signPq).toHaveBeenCalledWith(
+      keyId,
+      message,
+      context,
+      undefined
+    );
+  });
+
+  it('hands the operation guard to the host, which stops before dispatch (#2618 re-check)', async () => {
+    const { host: keychain } = host();
+    let active = true;
+    const assertActive = () => {
+      if (!active) throw new DOMException('The session ended.', 'AbortError');
+    };
+    const dispatched: string[] = [];
+    // Like the bridge: await the Tauri import, check the guard, then send.
+    const native =
+      <T>(command: string, result: T) =>
+      async (...args: unknown[]): Promise<T> => {
+        await Promise.resolve();
+        const guard = args.at(-1);
+        if (typeof guard === 'function') (guard as () => void)();
+        dispatched.push(command);
+        return result;
+      };
+    keychain.decapsulate = native('decapsulate', new Uint8Array(32));
+    keychain.signPq = native('signPq', new Uint8Array(3309));
+    keychain.pqPublicKeys = native('pqPublicKeys', {
+      mlKemPublicKey: new Uint8Array(1184).fill(7),
+      mlDsaPublicKey: new Uint8Array(1952).fill(8)
+    });
+    const keys = (await keychainPqKeys(keychain, keyId, assertActive))!;
+    expect(dispatched).toEqual(['pqPublicKeys']);
+
+    const opening = externalDecapsulate(
+      keys.decapsulation,
+      new Uint8Array(1088),
+      { assertActive }
+    );
+    const signing = externalMlDsaSign(
+      keys.mlDsa,
+      new Uint8Array([1]),
+      new Uint8Array([2]),
+      { assertActive }
+    );
+    // The session ends while each host call awaits its import: the lock
+    // error comes back as itself, not as a key that "cannot decapsulate".
+    active = false;
+    await expect(opening).rejects.toHaveProperty('name', 'AbortError');
+    await expect(signing).rejects.toHaveProperty('name', 'AbortError');
+    await expect(
+      keychainPqKeys(keychain, keyId, assertActive)
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(dispatched).toEqual(['pqPublicKeys']);
+  });
+
+  it('is null for a host built before the post-quantum commands, or without keys', async () => {
+    const { host: keychain } = host();
+    expect(await keychainPqKeys(keychain, keyId)).toBeNull();
+    keychain.decapsulate = async () => new Uint8Array(32);
+    keychain.signPq = async () => new Uint8Array(3309);
+    expect(await keychainPqKeys(keychain, keyId)).toBeNull();
+    // The commands exist, but this key id has no PQ keys in the Keychain.
+    keychain.pqPublicKeys = async () => null;
+    expect(await keychainPqKeys(keychain, keyId)).toBeNull();
+  });
+
+  it('routes the app host to the bridge commands', () => {
+    expect(tauriKeychainHost.decapsulate).toBe(decapsulateWithNativeDeviceKey);
+    expect(tauriKeychainHost.signPq).toBe(signPqWithNativeDeviceKey);
+    expect(tauriKeychainHost.createPq).toBe(createNativeDevicePqKeys);
+    expect(tauriKeychainHost.pqPublicKeys).toBe(nativeDevicePqPublicKeys);
   });
 });

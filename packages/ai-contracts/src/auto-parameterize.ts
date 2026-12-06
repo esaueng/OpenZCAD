@@ -1,5 +1,7 @@
 import {
+  splitOtherBodyIds,
   transformStampBodyIds,
+  analysedTopology,
   ownEntry,
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
@@ -298,8 +300,7 @@ function featureScopeForBodies(
   const producerIndices = new Map<BodyId, number>();
   features.forEach((feature, index) => {
     const produced = [feature.bodyId];
-    if (feature.data.featureKind === 'split')
-      produced.push(feature.data.secondBodyId);
+    produced.push(...splitOtherBodyIds(feature.data));
     produced.push(...transformStampBodyIds(feature.data));
     for (const bodyId of produced) {
       if (bodyId !== undefined && !producerIndices.has(bodyId))
@@ -332,7 +333,7 @@ function featureScopeForBodies(
       (feature.bodyId !== undefined && neededBodies.has(feature.bodyId)) ||
       ((isInPlaceTransform(data) || data.featureKind === 'direct-edit') &&
         neededBodies.has(data.targetBodyId)) ||
-      (data.featureKind === 'split' && neededBodies.has(data.secondBodyId)) ||
+      splitOtherBodyIds(data).some((bodyId) => neededBodies.has(bodyId)) ||
       transformStampBodyIds(data).some((bodyId) => neededBodies.has(bodyId));
     const includedBySketch =
       data.featureKind === 'sketch' && neededSketches.has(data.sketchId);
@@ -357,6 +358,10 @@ function featureScopeForBodies(
         // F01: a to-face extent reads the face's body at this position.
         if (data.toFace) {
           neededBodies.add(data.toFace.bodyId);
+        }
+        // F01 (v172): so does a start face, which sets where it starts.
+        if (data.startPlane?.type === 'face') {
+          neededBodies.add(data.startPlane.bodyId);
         }
         break;
       case 'revolve':
@@ -723,7 +728,9 @@ function importedThroughHoleCandidates(
 
   for (const bodyId of targetBodyIds) {
     const body = ownEntry(document.derived.bodyRepresentations, bodyId);
-    if (!body?.topology || body.consumed) {
+    // W01 S3: a body shown before its analysis has no recognized features
+    // to offer yet; the exact body brings them.
+    if (!body?.topology || body.consumed || body.analysis === 'pending') {
       continue;
     }
     const scope = featureScopeForBodies(document, [bodyId]);
@@ -996,7 +1003,9 @@ function importedBlendCandidates(
 
   for (const bodyId of targetBodyIds) {
     const body = ownEntry(document.derived.bodyRepresentations, bodyId);
-    if (!body?.topology || body.consumed) {
+    // W01 S3: a body shown before its analysis has no recognized features
+    // to offer yet; the exact body brings them.
+    if (!body?.topology || body.consumed || body.analysis === 'pending') {
       continue;
     }
     const scope = featureScopeForBodies(document, [bodyId]);
@@ -1170,7 +1179,8 @@ function importedFaceDistanceCandidates(
 
   for (const bodyId of targetBodyIds) {
     const body = ownEntry(document.derived.bodyRepresentations, bodyId);
-    const topology = body?.topology;
+    // W01 S3: planar distance proofs arrive with the body's exact analysis.
+    const topology = analysedTopology(body);
     if (!body || !topology || body.consumed) {
       continue;
     }

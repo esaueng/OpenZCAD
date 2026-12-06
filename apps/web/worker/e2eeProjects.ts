@@ -31,6 +31,7 @@ import {
   verifyMlsCommitSubmission,
   MLS_COMMIT_SIGNATURE_BYTES
 } from '@openzcad/crypto';
+import { isPqDeviceListEntry } from '@openzcad/crypto/post-quantum';
 import type {
   E2eeDeviceListHead,
   E2eeKeyArchiveRecord,
@@ -59,6 +60,7 @@ import {
 } from '@openzcad/cloudflare-adapters';
 import { prepareAddCommit, type PreparedAdd } from './e2eeInvitations';
 import { prepareMembershipCommit } from './e2eeMembership';
+import { judgeViewerCommit } from './e2eeCommitAuthority';
 import {
   parseCommitFrame,
   parseGroupInfoContext,
@@ -70,7 +72,10 @@ import {
   postProposal,
   prepareProposalSettlement
 } from './e2eeProposals';
-import { E2EE_MIGRATION_CODES } from '@openzcad/shared';
+import {
+  E2EE_COMMIT_ROLE_FORBIDDEN,
+  E2EE_MIGRATION_CODES
+} from '@openzcad/shared';
 import { checkStagingLease, type StagingLease } from './e2eeMigrationLease';
 import {
   ACCOUNT_KEY_STALE_CODE,
@@ -379,6 +384,9 @@ export type EncryptedProjectRole = 'owner' | 'editor' | 'viewer';
  * owner); `write` the owner or an editor (document versions, content
  * blobs, project info and measurements); `commit` any member, since every
  * member's browser runs the MLS policy that decides what a Commit may do.
+ * A viewer's Commit is further limited to its own leaves and members'
+ * own departures (ADR-024, Amendment 2026-12-04: Commit authority by role;
+ * `submitCommit`).
  */
 export type EncryptedProjectNeed = 'read' | 'write' | 'commit';
 
@@ -679,6 +687,33 @@ export async function requireCertifiedSigner(
   });
 }
 
+/**
+ * `requireCertifiedSigner`, with what an account-scoped signature needs on
+ * top: whether the account is past its post-quantum floor (its newest
+ * entry is a version 4 one) and, if so, the signer's certified
+ * post-quantum key hashes (null for a pending device).
+ */
+export async function requireCertifiedAccountSigner(
+  db: D1Database,
+  userId: string,
+  signingKeyHash: Uint8Array
+): Promise<
+  CurrentAccountKey & {
+    postFloor: boolean;
+    pq: { mlDsaKeyHash: Uint8Array; mlKemKeyHash: Uint8Array } | null;
+    /** The newest entry's account key commitment. */
+    accountKeyCommitment: Uint8Array;
+  }
+> {
+  return certifiedDevice(db, userId, async (device) => {
+    const hash = await publicKeyHash(device.signingKey);
+    return (
+      hash.length === signingKeyHash.length &&
+      hash.every((byte, index) => byte === signingKeyHash[index])
+    );
+  });
+}
+
 async function certifiedDevice(
   db: D1Database,
   userId: string,
@@ -686,7 +721,14 @@ async function certifiedDevice(
     deviceId: string;
     signingKey: Uint8Array;
   }) => Promise<boolean>
-): Promise<CurrentAccountKey> {
+): Promise<
+  CurrentAccountKey & {
+    postFloor: boolean;
+    pq: { mlDsaKeyHash: Uint8Array; mlKemKeyHash: Uint8Array } | null;
+    /** The newest entry's account key commitment. */
+    accountKeyCommitment: Uint8Array;
+  }
+> {
   const head = await db
     .prepare(
       `SELECT e.generation, e.sequence, e.entry
@@ -698,13 +740,19 @@ async function certifiedDevice(
     .bind(userId, userId)
     .first<{ generation: number; sequence: number; entry: string }>();
   let listed: Uint8Array | null = null;
+  let postFloor = false;
+  let pq: { mlDsaKeyHash: Uint8Array; mlKemKeyHash: Uint8Array } | null = null;
+  let accountKeyCommitment: Uint8Array = new Uint8Array(0);
   if (head) {
     try {
       // A switched account's head is a version 4 entry.
-      for (const device of decodeStoredEntry(fromBase64Url(head.entry))
-        .devices) {
+      const entry = decodeStoredEntry(fromBase64Url(head.entry));
+      postFloor = isPqDeviceListEntry(entry);
+      accountKeyCommitment = entry.accountKeyCommitment;
+      for (const device of entry.devices) {
         if (await matches(device)) {
           listed = device.signingKey;
+          pq = 'pq' in device ? (device.pq ?? null) : null;
           break;
         }
       }
@@ -722,7 +770,10 @@ async function certifiedDevice(
   return {
     generation: head.generation,
     headSequence: head.sequence,
-    signingKey: listed
+    signingKey: listed,
+    postFloor,
+    pq,
+    accountKeyCommitment
   };
 }
 
@@ -843,6 +894,27 @@ async function refuseIfEpochTaken(
 export interface Authorization {
   sql: string;
   binds: readonly unknown[];
+  /**
+   * The same authority judged when a single statement executes rather than
+   * at admission (`E2eeWriteAuthorization.statement`), where available.
+   */
+  statement?: { readonly sql: string; readonly binds: readonly unknown[] };
+}
+
+/**
+ * `authorization` judged as the statement it is placed in executes (session
+ * expiry by the database's clock, `liveCredentialSql`), where the
+ * authorization carries that form; otherwise unchanged. For a write that is
+ * one statement, or the one statement that gates a batch whose other
+ * statements are chained on it (`CHAINED`): a request that stalls past its
+ * session's expiry then writes nothing, and the batch still cannot land in
+ * part. A batch of independently fenced statements keeps the admission-time
+ * `sql`, so its statements agree on one instant.
+ */
+export function executionAuthorization(
+  authorization: Authorization
+): Authorization {
+  return authorization.statement ?? authorization;
 }
 
 /** Each later statement lands only if the one before it changed one row. */
@@ -1004,6 +1076,8 @@ async function createGroup(
   // A device removed meanwhile cannot still create the group.
   const signerList = deviceListUnchanged(userId, account);
   const wrapFence = epochWrapFence(userId, wraps);
+  // The group row gates the chained leaf, wraps and archive.
+  const admitted = executionAuthorization(authorization);
   const results = await runBatch(db, [
     db
       .prepare(
@@ -1011,7 +1085,7 @@ async function createGroup(
            (project_id, group_id, generation, key_epoch_base, epoch,
             initial_group_info, group_info, group_info_epoch, updated_at)
          SELECT ?, ?, 0, 0, 0, ?, ?, 0, ?
-         WHERE ${authorization.sql} AND ${fence.sql}
+         WHERE ${admitted.sql} AND ${fence.sql}
            AND NOT EXISTS (SELECT 1 FROM e2ee_project_groups WHERE project_id = ?)
            AND ${signerList.sql} AND ${wrapFence.sql}`
       )
@@ -1021,7 +1095,7 @@ async function createGroup(
         groupInfo,
         groupInfo,
         now,
-        ...authorization.binds,
+        ...admitted.binds,
         ...fence.binds,
         projectId,
         ...signerList.binds,
@@ -1064,7 +1138,6 @@ async function submitCommit(
   body: Record<string, unknown>,
   access?: EncryptedProjectAccess
 ): Promise<Response> {
-  const fence = projectFence(access, projectId, userId, 'member');
   if (!(await isE2eeCommitSignatureStorageReady(db))) {
     refuse(
       503,
@@ -1146,6 +1219,42 @@ async function submitCommit(
     messageField.bytes,
     groupInfoField.bytes
   );
+  // Every proposal pending in this epoch, settled (slice 5-5).
+  const settlement = await prepareProposalSettlement(db, {
+    projectId,
+    epoch,
+    keyEpochBase: group.key_epoch_base,
+    kind,
+    proposals: body.proposals,
+    rejectedProposals: body.rejectedProposals
+  });
+  // Commit authority by role (ADR-024, Amendment 2026-12-04): a viewer
+  // changes only its own leaves, and those of members who left by their
+  // own signed SelfRemove, read from the Commit's and the stored
+  // proposals' bytes, and rejects no proposal. Anything more is the
+  // owner's or an editor's, and its
+  // fence requires that role when the Commit lands, so a demotion racing
+  // it wins.
+  const viewerKind = await judgeViewerCommit({
+    userId,
+    deviceId,
+    kind,
+    message: messageField.bytes,
+    storedGroupInfo: fromBase64Url(group.group_info),
+    groupInfo: groupInfoField.bytes,
+    applied: settlement.appliedProposals,
+    rejected: settlement.rejected.length
+  });
+  const role = access?.role ?? 'viewer';
+  if (role === 'viewer' && !viewerKind.allowed) {
+    refuseViewerCommit(viewerKind.reason);
+  }
+  const fence = projectFence(
+    access,
+    projectId,
+    userId,
+    viewerKind.allowed ? 'member' : 'writer'
+  );
   const wraps = wrapsField(body.wraps, keyEpoch, account);
   // A pending device makes no Commit, and nothing wraps a new epoch's keys
   // under an account key with a Seal 1 copy (ADR-024 open issue 2).
@@ -1178,15 +1287,6 @@ async function submitCommit(
     dropUsers: body.dropUsers,
     invitee: add?.invitee ?? null
   });
-  // Every proposal pending in this epoch, settled (slice 5-5).
-  const settlement = await prepareProposalSettlement(db, {
-    projectId,
-    epoch,
-    keyEpochBase: group.key_epoch_base,
-    kind,
-    proposals: body.proposals,
-    rejectedProposals: body.rejectedProposals
-  });
   const now = new Date().toISOString();
   // The device was certified in this device-list head; a removal that
   // lands first makes the Commit refuse, so a removed device cannot move
@@ -1207,7 +1307,10 @@ async function submitCommit(
     gateInputs.push(...binds);
     return result;
   };
-  const authorizationSql = packed(authorization.sql, authorization.binds);
+  // The sequencer gates every chained statement after it, so it judges the
+  // session as it executes.
+  const admitted = executionAuthorization(authorization);
+  const authorizationSql = packed(admitted.sql, admitted.binds);
   const fenceSql = packed(fence.sql, fence.binds);
   const signerSql = packed(signerList.sql, signerList.binds);
   const wrapFence = epochWrapFence(userId, wraps);
@@ -1276,6 +1379,31 @@ async function submitCommit(
     const current = await groupRow(db, projectId);
     if (current && current.epoch > epoch)
       await epochTaken(db, projectId, epoch);
+    // A session that ended meanwhile is the answer, before any refusal a
+    // change made meanwhile would explain.
+    const live = await db
+      .prepare(`SELECT 1 AS ok WHERE ${admitted.sql}`)
+      .bind(...admitted.binds)
+      .first<{ ok: number }>();
+    if (!live) {
+      refuse(
+        401,
+        'E2EE_SESSION_REQUIRED',
+        'Sign in again before changing encryption keys.'
+      );
+    }
+    if (!viewerKind.allowed && role === 'editor') {
+      // Demoted to viewer since the request was admitted.
+      const now = await requireEncryptedProjectAccess(
+        db,
+        userId,
+        projectId,
+        'commit'
+      );
+      if (now.role === 'viewer') refuseViewerCommit(viewerKind.reason);
+    }
+    // A departure stored while this Commit was in flight.
+    await settlement.explain();
     if (add) await add.explain();
     await membership.explain();
     refuse(
@@ -1288,6 +1416,18 @@ async function submitCommit(
     commit: commitRecord((await commitRow(db, projectId, epoch))!),
     group: groupRecord((await groupRow(db, projectId))!)
   } satisfies E2eeMlsCommitResponse);
+}
+
+/**
+ * A viewer's Commit beyond its own leaves (ADR-024, Amendment 2026-12-04:
+ * Commit authority by role): 403, with what made it so.
+ */
+function refuseViewerCommit(reason: string): never {
+  refuse(
+    403,
+    E2EE_COMMIT_ROLE_FORBIDDEN,
+    `Viewers can only join, update or remove their own devices, or commit a member’s own departure, in this encrypted project. ${reason}`
+  );
 }
 
 /**
@@ -1743,7 +1883,9 @@ export async function handleE2eeProjectRequest(
       );
     }
     // Any member reads the group and sends Commits; the MLS policy in every
-    // member's browser decides what a Commit may change (slice 5-2). The
+    // member's browser decides what a Commit may change (slice 5-2), and a
+    // viewer's may change only its own leaves and commit departures
+    // (`judgeViewerCommit`). The
     // owner reads a project in the recycle bin, as in plaintext (4-8).
     const access = await requireEncryptedProjectAccess(
       db,

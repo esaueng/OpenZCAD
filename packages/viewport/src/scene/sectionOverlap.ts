@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { findBodyId, type ViewerMesh } from '../pick/meshes';
-import { sectionCapGeometry } from './sectionCaps';
+import { builtSectionCap, sectionCapGeometry } from './sectionCaps';
 
 /**
  * M09 first slice: where two bodies overlap inside the section cut, drawn
@@ -55,6 +55,9 @@ type Frame = ReturnType<typeof planeFrame>;
 
 interface FlatCache {
   geometry: THREE.BufferGeometry;
+  position:
+    THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
+  index: THREE.BufferAttribute | null;
   positionVersion: number;
   indexVersion: number;
   matrix: THREE.Matrix4;
@@ -84,12 +87,18 @@ function flatCap(
   frame: Frame
 ): number[] {
   const geometry = mesh.geometry;
-  const positionVersion = attributeVersion(geometry.getAttribute('position'));
-  const indexVersion = geometry.index?.version ?? -1;
+  const position = geometry.getAttribute('position');
+  const index = geometry.index;
+  const positionVersion = attributeVersion(position);
+  const indexVersion = index?.version ?? -1;
   const cached = flatCaps.get(mesh);
+  // The attributes themselves, not only their versions: a replaced attribute
+  // starts at the same version as the one it replaced.
   if (
     cached &&
     cached.geometry === geometry &&
+    cached.position === position &&
+    cached.index === index &&
     cached.positionVersion === positionVersion &&
     cached.indexVersion === indexVersion &&
     cached.matrix.equals(mesh.matrixWorld) &&
@@ -101,7 +110,11 @@ function flatCap(
   const local = worldPlane
     .clone()
     .applyMatrix4(mesh.matrixWorld.clone().invert());
-  const cap = sectionCapGeometry(geometry, local);
+  // The section pass has just cut this mesh at this plane for its display
+  // cap; cutting it a second time here doubled the cost of the pass. Only a
+  // body the exact section replaced has no cap built.
+  const built = builtSectionCap(mesh, local);
+  const cap = built === undefined ? sectionCapGeometry(geometry, local) : built;
   if (cap) {
     const point = new THREE.Vector3();
     const positions = cap.getAttribute('position');
@@ -110,10 +123,13 @@ function flatCap(
       point.sub(frame.origin);
       coordinates.push(point.dot(frame.u), point.dot(frame.v));
     }
-    cap.dispose();
+    // A cap the section pass built is still on screen; only our own goes.
+    if (built === undefined) cap.dispose();
   }
   flatCaps.set(mesh, {
     geometry,
+    position,
+    index,
     positionVersion,
     indexVersion,
     matrix: mesh.matrixWorld.clone(),

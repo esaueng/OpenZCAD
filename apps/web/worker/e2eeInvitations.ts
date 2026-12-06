@@ -121,6 +121,7 @@ import {
   E2EE_INVITATION_TOMBSTONES_ROUTE,
   handleInvitationTombstones
 } from './e2eeInvitationTombstones';
+import { decodeStoredEntry } from './e2eePqAccountKeys';
 
 const PROJECT_ROUTE =
   /^\/api\/e2ee\/projects\/([^/]+)\/(invitations|invitations\/[^/]+|invitations\/[^/]+\/acceptance|key-packages|key-packages\/claim|welcome)$/;
@@ -1348,11 +1349,28 @@ async function readWelcome(
 ): Promise<Response> {
   await requireEncryptedProjectAccess(db, userId, projectId, 'read');
   const deviceId = idField(url.searchParams.get('deviceId'), 'deviceId');
+  // A Welcome opens the project's keys to every device its Add added: an
+  // Add of several devices stores the same Welcome bytes for each, and
+  // each device's KeyPackage key opens its own part of them. Sessions are
+  // the account's, not a device's, so a device removed since could ask
+  // for a sibling's row and read its own secrets there. So a Welcome is
+  // served only while every device it was stored for is still certified
+  // in the account's newest list (one revoked joins again through a new
+  // Add or an external rejoin), and the row and that list are read in one
+  // statement, so a removal landing meanwhile cannot slip between them.
   const row = await db
     .prepare(
-      `SELECT epoch, key_package_hash, welcome, created_at FROM e2ee_welcomes
-       WHERE project_id = ? AND user_id = ? AND device_id = ?
-       ORDER BY epoch DESC LIMIT 1`
+      `SELECT w.epoch, w.key_package_hash, w.welcome, w.created_at,
+         (SELECT json_group_array(w2.device_id) FROM e2ee_welcomes w2
+          WHERE w2.project_id = w.project_id AND w2.user_id = w.user_id
+            AND w2.epoch = w.epoch) AS devices,
+         (SELECT e.entry FROM e2ee_device_list_entries e
+          WHERE e.user_id = w.user_id AND e.generation =
+            (SELECT MAX(generation) FROM e2ee_identities WHERE user_id = w.user_id)
+          ORDER BY e.sequence DESC LIMIT 1) AS head_entry
+       FROM e2ee_welcomes w
+       WHERE w.project_id = ? AND w.user_id = ? AND w.device_id = ?
+       ORDER BY w.epoch DESC LIMIT 1`
     )
     .bind(projectId, userId, deviceId)
     .first<{
@@ -1360,8 +1378,10 @@ async function readWelcome(
       key_package_hash: string;
       welcome: string;
       created_at: string;
+      devices: string;
+      head_entry: string | null;
     }>();
-  if (!row) {
+  if (!row || !welcomeDevicesCertified(row.devices, row.head_entry)) {
     refuse(
       404,
       'E2EE_WELCOME_NOT_FOUND',
@@ -1376,6 +1396,34 @@ async function readWelcome(
       createdAt: row.created_at
     }
   } satisfies E2eeWelcomeResponse);
+}
+
+/**
+ * Whether every device a Welcome was stored for is listed in the account's
+ * newest device-list entry (`head`, base64url; null without one).
+ */
+function welcomeDevicesCertified(
+  devices: string,
+  head: string | null
+): boolean {
+  if (head === null) return false;
+  let listed: Set<string>;
+  let named: unknown;
+  try {
+    listed = new Set(
+      decodeStoredEntry(fromBase64Url(head)).devices.map(
+        (device) => device.deviceId
+      )
+    );
+    named = JSON.parse(devices);
+  } catch {
+    return false;
+  }
+  return (
+    Array.isArray(named) &&
+    named.length > 0 &&
+    named.every((id) => typeof id === 'string' && listed.has(id))
+  );
 }
 
 // --- The Add form of a Commit -----------------------------------------------
@@ -1528,19 +1576,17 @@ export async function prepareAddCommit(
   };
   const invitation = await check();
   const invitee = invitation.accepted_by_user_id!;
-  // Slice 7-4: a staged re-add's leaves are fenced on the member's device
-  // list. Nothing but the owner's lease holder commits to a staged group,
-  // so a member's device removed after its leaf landed there is refused
-  // until the cutover or an abandon (`e2ee.ts`'s staged-leaf fence); one
-  // removed before must not land a leaf either, so each added device must
-  // be certified in the member's newest list, which must still be theirs
-  // when the batch runs.
-  const inviteeList = input.staged
-    ? await certifiedInviteeList(db, invitee, stated)
-    : null;
-  const inviteeFence = inviteeList
-    ? deviceListUnchanged(invitee, inviteeList)
-    : null;
+  // Every Add's leaves are fenced on the invitee's device list. A
+  // KeyPackage is checked against the list when it is published, but its
+  // device may be removed before the owner adds it (the owner's browser
+  // may still hold the older list): such a device must not land a leaf
+  // and a Welcome that opens the project's keys. So each added device must
+  // be certified in the invitee's newest list, which must still be theirs
+  // when the batch runs. Slice 7-4: for a staged re-add this also keeps a
+  // member's device removed before its leaf landed out of the staged
+  // group (one removed after is refused by `e2ee.ts`'s staged-leaf fence).
+  const inviteeList = await certifiedInviteeList(db, invitee, stated);
+  const inviteeFence = deviceListUnchanged(invitee, inviteeList);
   const nowMs = Date.now();
   const pairs = stated
     .map(() => '(device_id = ? AND key_package_hash = ?)')
@@ -1557,12 +1603,8 @@ export async function prepareAddCommit(
     AND (SELECT COUNT(*) ${claimedRows}) = ?
     AND (SELECT COUNT(*) ${claimedRows} AND (${pairs})) = ?
     AND (EXISTS (SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?)
-      OR (SELECT COUNT(*) FROM project_members WHERE project_id = ?) < ?)${
-        inviteeFence
-          ? `
-    AND ${inviteeFence.sql}`
-          : ''
-      }`;
+      OR (SELECT COUNT(*) FROM project_members WHERE project_id = ?) < ?)
+    AND ${inviteeFence.sql}`;
   const gateBinds = [
     projectId,
     userId,
@@ -1579,7 +1621,7 @@ export async function prepareAddCommit(
     invitee,
     projectId,
     PROJECT_MEMBER_CAP,
-    ...(inviteeFence?.binds ?? [])
+    ...inviteeFence.binds
   ];
   return {
     invitee: { userId: invitee, role: invitation.role },
@@ -1683,7 +1725,7 @@ export async function prepareAddCommit(
     ],
     explain: async () => {
       await check();
-      if (inviteeList && (await deviceListMoved(db, invitee, inviteeList))) {
+      if (await deviceListMoved(db, invitee, inviteeList)) {
         refuseInviteeDevicesMoved();
       }
       refuse(
@@ -1696,8 +1738,8 @@ export async function prepareAddCommit(
 }
 
 /**
- * Slice 7-4: the member's newest device-list head, in which every device a
- * staged re-add adds is certified. Refused like any stale claim
+ * The invitee's newest device-list head, in which every device an Add (or
+ * a slice 7-4 staged re-add) adds is certified. Refused like any stale claim
  * (`E2EE_ADD_MISMATCH`), so the owner's browser drops it.
  */
 async function certifiedInviteeList(
@@ -1764,6 +1806,25 @@ export async function handleE2eeInvitationRequest(
   }
 ): Promise<Response> {
   try {
+    if (
+      request.method === 'GET' &&
+      new URL(request.url).pathname === E2EE_INVITATION_TOMBSTONES_ROUTE
+    ) {
+      // The account's own cancelled invitations are readable whatever its
+      // rollout flags (#2618): a device about to replace the account key
+      // must accept the record under the key it replaces, or a cancellation
+      // another device made reads as superseded once the flags come back.
+      // Only writes need encrypted projects and sharing open. An account
+      // that never had a record reads revision 0 and no record.
+      const snapshot = await handleInvitationTombstones(
+        db,
+        userId,
+        'GET',
+        authorization,
+        readBody
+      );
+      return json(snapshot);
+    }
     if (!projectsEnabled) {
       refuse(
         501,

@@ -13,7 +13,8 @@ import {
   additiveUnitManifest,
   browserSpecsFromChanges,
   changedPaths,
-  selectCI
+  selectCI,
+  selectSeal2
 } from '../scripts/ci-selection.mjs';
 import {
   DEFAULT_UNIT_WEIGHT_SECONDS,
@@ -368,6 +369,18 @@ describe('critical and affected CI selection', () => {
         }
       ])
     ).toEqual({ 'test/auth.test.ts': 2.6 });
+    // Several runs' reports give one sample each; the median is the weight.
+    const timed = (seconds: number) => ({
+      testResults: [
+        { name: 'test/auth.test.ts', startTime: 0, endTime: seconds * 1000 }
+      ]
+    });
+    expect(weightsFromVitestReports([timed(4), timed(40), timed(5)])).toEqual({
+      'test/auth.test.ts': 5
+    });
+    expect(weightsFromVitestReports([timed(4), timed(5)])).toEqual({
+      'test/auth.test.ts': 4.5
+    });
 
     expect(
       mergeUnitWeights(
@@ -486,4 +499,21 @@ describe('critical and affected CI selection', () => {
     // coverage and parallel files. The deadline is this case's own budget,
     // not a bound on discovery.
   }, 120_000);
+});
+
+describe('Seal 2 native vector selection', () => {
+  it('runs for missing inventory and changes to the record or its checkers', () => {
+    expect(selectSeal2([])).toBe(true);
+    for (const path of [
+      'apps/desktop/device-keys/src/seal2_vectors.txt',
+      'tools/seal2-check/seal2_test.go',
+      'packages/crypto/src/seal-v2.ts',
+      'apps/web/worker/e2eePqAccountKeys.ts',
+      'test/seal2-interop.test.ts',
+      '.github/workflows/checks.yml'
+    ]) {
+      expect(selectSeal2([path]), path).toBe(true);
+    }
+    expect(selectSeal2(['apps/web/src/components/TopBar.tsx'])).toBe(false);
+  });
 });

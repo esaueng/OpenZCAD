@@ -6,9 +6,11 @@ import type {
   E2eeCompleteApprovalRequest,
   E2eeConfigResponse,
   E2eeCreateApprovalRequest,
+  E2eePqKeyAnnouncementRequest,
   E2eeReplaceIdentityRequest,
   E2eeSetupRequest
 } from '@openzcad/shared';
+import { attachSendCheck } from '../sendChecks';
 import { desktopFetch } from '../desktopBridge';
 import { retryAfterMs } from '../rateLimit';
 
@@ -66,7 +68,22 @@ export interface E2eeApi {
     request: E2eeCompleteApprovalRequest
   ): Promise<E2eeApprovalRecord>;
   cancelApproval(id: string): Promise<{ ok: true }>;
+  /**
+   * Stores this device's PQ key announcement and the two public-key
+   * records it names (ADR-024, Per-account switch, stage a). Optional:
+   * fakes and hosts without the post-quantum routes leave it out.
+   */
+  publishPqKeyAnnouncement?(
+    request: E2eePqKeyAnnouncementRequest
+  ): Promise<unknown>;
 }
+
+/**
+ * `POST /api/e2ee/pq-key-announcements` (migration 0074): answered 201 with
+ * the account; 409 `E2EE_PQ_SWITCHED` after the floor; 503
+ * `E2EE_UNAVAILABLE` before the migration.
+ */
+export type { E2eePqKeyAnnouncementRequest };
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -76,12 +93,14 @@ async function call<T>(
   method = 'GET',
   body?: unknown
 ): Promise<T> {
-  const response = await fetcher(path, {
+  // Built before the first await: a send check in effect goes with it.
+  const init = attachSendCheck<RequestInit>({
     method,
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
+  const response = await fetcher(path, init);
   const text = await response.text();
   let payload: unknown = null;
   try {
@@ -143,7 +162,9 @@ export function createE2eeApi(fetcher: Fetch = desktopFetch): E2eeApi {
         request
       ),
     cancelApproval: (approvalId) =>
-      call(fetcher, `/api/e2ee/approvals/${id(approvalId)}`, 'DELETE')
+      call(fetcher, `/api/e2ee/approvals/${id(approvalId)}`, 'DELETE'),
+    publishPqKeyAnnouncement: (request) =>
+      call(fetcher, '/api/e2ee/pq-key-announcements', 'POST', request)
   };
 }
 

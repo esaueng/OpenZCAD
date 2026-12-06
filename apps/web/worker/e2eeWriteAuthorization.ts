@@ -20,6 +20,16 @@ export interface E2eeWriteAuthorization {
     readonly table: 'auth_sessions' | 'desktop_access_tokens';
     readonly tokenHash: string;
   };
+  /**
+   * The same authority judged at the statement's own execution time
+   * ({@link liveCredentialSql}), for a write that is a single statement: a
+   * request that stalls past its session's expiry writes nothing. A batch
+   * whose statements must agree on one instant keeps `sql`.
+   */
+  readonly statement?: {
+    readonly sql: string;
+    readonly binds: readonly unknown[];
+  };
   dispose(): Promise<void>;
 }
 
@@ -29,6 +39,40 @@ export interface E2eeWriteAuthorization {
  * statements in a batch. A later sign-in cannot revive the admitted token.
  */
 const admittedDevelopmentWrites = new WeakMap<object, E2eeWriteAuthorization>();
+
+/**
+ * Development authentication's users row, as an email sign-in writes one
+ * (#2622): a plaintext create records its uploads against it (migration
+ * 0055) and its insert refuses an account that has none. Never for an
+ * account whose erasure is pending; once an erasure has finished and
+ * cleared its marker, a later development create recreates the row, as a
+ * new development sign-in would. Development only: the create handlers
+ * call it only under development authentication (`AUTH_MODE` and
+ * `ENVIRONMENT` both `development`), never in a deployed Worker.
+ */
+export async function ensureDevelopmentUser(
+  db: D1Database,
+  userId: string
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO users
+        (id, email, created_at, artifact_limit_bytes, project_limit,
+         project_storage_limit_bytes)
+      SELECT ?, NULL, ?, ?, ?, ?
+      WHERE NOT EXISTS (SELECT 1 FROM account_erasure_requests WHERE user_id = ?)
+      ON CONFLICT(id) DO NOTHING`
+    )
+    .bind(
+      userId,
+      new Date().toISOString(),
+      MAX_ACCOUNT_STORAGE_BYTES,
+      MAX_ACCOUNT_PROJECTS,
+      MAX_ACCOUNT_STORAGE_BYTES,
+      userId
+    )
+    .run();
+}
 
 export async function admitDevelopmentE2eeWrite(
   db: D1Database,
@@ -158,6 +202,7 @@ function writeAuthorization(
         ${table === 'desktop_access_tokens' ? `AND revoked_at IS NULL AND client_id IN (${NATIVE_CLIENT_SQL_LIST})` : ''}
         ${ios.sql})`,
     binds: [userId, tokenHash, userId, admittedAt, ...ios.binds],
+    statement: liveCredentialSql({ table, tokenHash }, userId, iosPolicy),
     dispose
   };
 }

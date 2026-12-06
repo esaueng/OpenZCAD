@@ -2984,9 +2984,10 @@ test('models a parametric part and exports a true STEP file', { tag: '@ci-smoke'
 
   // Second body and a subtract that consumes both inputs. The shipped default
   // radius 6 is kept: it cuts cleanly inside the 18-deep box. Remus B21
-  // refuses severing cuts instead of silently approximating them, so the old
+  // refused severing cuts instead of silently approximating them, so the old
   // r=14 setup (28-diameter cylinder centred at y=9 spans y −5..23 and severs
-  // the box) now fails the build rather than warning about facets.
+  // the box) failed the build rather than warning about facets; from Remus
+  // 2b99337 it builds exactly, in two pieces.
   await createPrimitiveInPlace(page, 'cylinder', { sizes: { radius: '6' } });
   await expect(
     page.locator('.feature-row-main', { hasText: 'Cylinder' })
@@ -3085,6 +3086,10 @@ test('models a parametric part and exports a true STEP file', { tag: '@ci-smoke'
       packageVersion: string;
       sourceCommit: string;
     };
+    app?: {
+      version: string;
+      sourceCommit: string;
+    };
     document: {
       projectId: string;
       ownerUserId: string;
@@ -3112,6 +3117,9 @@ test('models a parametric part and exports a true STEP file', { tag: '@ci-smoke'
   });
   expect(diagnostic.kernel.packageVersion).toMatch(/^\d+\.\d+\.\d+$/);
   expect(diagnostic.kernel.sourceCommit).toMatch(/^[0-9a-f]{40}$/);
+  // The app build beside the kernel: Settings no longer has to be read off.
+  expect(diagnostic.app?.version).toMatch(/^\d{4}\.\d+\.\d+/);
+  expect(diagnostic.app?.sourceCommit).toEqual(expect.any(String));
   expect(diagnosticText).not.toContain('user_e2e');
 
   // Parametric regen: change w and confirm the box volume follows (60->80 => 80*18*24).

@@ -1,9 +1,11 @@
+import { gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import worker from '../apps/web/worker/index';
 import {
   D1R2PersistenceService,
   isE2eeShareLinkHistoryReady,
-  isShareLinkHistoryReady
+  isShareLinkHistoryReady,
+  projectLiveAccessExistsSql
 } from '@openzcad/cloudflare-adapters';
 import {
   addPrimitiveFeature,
@@ -32,7 +34,10 @@ import {
   type ProjectShareLinkSummary,
   type SharedProjectResponse
 } from '@openzcad/shared';
-import { createProjectComment } from '../apps/web/worker/projectComments';
+import {
+  createProjectComment,
+  type CommentActor
+} from '../apps/web/worker/projectComments';
 import {
   hashFrozenShareLinkToken,
   hashProjectInvitationToken
@@ -517,6 +522,33 @@ describe('a share link without history in D1 (migration 0065)', () => {
     }
   });
 
+  it('opens a legacy frozen STEP snapshot larger than 4 MiB', async () => {
+    const { db, document, env, service } = database();
+    await frozenLink(service, document, 'share_f', 'f');
+    const stepText = STEP + '/* STEP fixture */\n'.repeat(550_000);
+    const legacy = frozenShareDocument(document, [
+      { name: 'Plate', stepText, color: null, opacity: null }
+    ]);
+    const compressed = gzipSync(JSON.stringify(legacy)).toString('base64');
+    expect(compressed.length).toBeLessThan(1_900_000);
+    db.prepare(
+      "UPDATE project_share_links SET frozen_document = ? WHERE id = 'share_f'"
+    ).run(compressed);
+    const response = await worker.fetch(
+      new Request('https://example.com/api/share', {
+        headers: { 'x-openzcad-share-token': token('f') }
+      }),
+      env
+    );
+    expect(response.status).toBe(200);
+    const payload = (await response.json()) as SharedProjectResponse;
+    const [imported] = listNodesByKind(payload.document, 'feature');
+    expect(imported?.data.featureKind).toBe('imported-step');
+    if (imported?.data.featureKind !== 'imported-step')
+      throw new Error('Missing import.');
+    expect(imported.data.stepText?.length).toBe(stepText.length);
+  });
+
   it('answers the visitor route with the frozen model and its mark', async () => {
     const { document, env, service } = database();
     await frozenLink(service, document, 'share_f', 'f', { comments: true });
@@ -971,10 +1003,17 @@ describe('comments through a link without history', () => {
     const seen = async (seed: string) =>
       ((await (await visit(seed)).json()) as { comments: ProjectComment[] })
         .comments;
-    const owner = {
+    const owner: CommentActor = {
       userId: document.ownerUserId,
       name: 'Owner',
-      role: 'owner' as const
+      role: 'owner' as const,
+      liveAccess: (need) =>
+        projectLiveAccessExistsSql(
+          env,
+          document.projectId,
+          document.ownerUserId,
+          need
+        )
     };
     return { db, document, env, visit, seen, owner };
   }

@@ -43,7 +43,11 @@ import {
 } from './support/sqlite-d1';
 
 const USER = 'user_pq';
-const PQ_SWITCH_OPEN = { E2EE_PQ_SWITCH_ENABLED: 'true' };
+// The flag opens the switch only to accounts the canary list names; '*' is all.
+const PQ_SWITCH_OPEN = {
+  E2EE_PQ_SWITCH_ENABLED: 'true',
+  E2EE_PQ_SWITCH_CANARY_EMAILS: '*'
+};
 const KEY_READ = 'FROM e2ee_pq_public_keys';
 /** The longest base64url text of each record. */
 const ML_DSA_CHARS = Math.ceil((PQ_RECORD_BYTES['ML-DSA-65'] * 4) / 3);

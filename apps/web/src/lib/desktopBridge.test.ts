@@ -8,6 +8,7 @@ import {
   createNativeDeviceKeys,
   createNativeDevicePqKeys,
   decapsulateWithNativeDeviceKey,
+  deriveWithNativeDeviceKey,
   deleteNativeDeviceKeys,
   desktopCollaborationUrl,
   desktopFetch,
@@ -22,7 +23,8 @@ import {
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
-  signPqWithNativeDeviceKey
+  signPqWithNativeDeviceKey,
+  signWithNativeDeviceKey
 } from './desktopBridge';
 import {
   CLOUD_FUNCTIONS_STORAGE_KEY,
@@ -625,6 +627,19 @@ describe('desktop bridge', () => {
       ciphertext: [1, 2]
     });
 
+    // Tauri's postMessage fallback (a WebView that blocks the custom IPC
+    // scheme) delivers the same raw bytes as a JSON number array. It is
+    // accepted, copied, and the host's array zeroed.
+    const fallback = bytes(32, 11);
+    vi.mocked(invoke).mockResolvedValueOnce(fallback);
+    const fallbackSecret = await decapsulateWithNativeDeviceKey(
+      keyId,
+      new Uint8Array([1, 2])
+    );
+    expect(fallbackSecret).toBeInstanceOf(Uint8Array);
+    expect(Array.from(fallbackSecret)).toEqual(bytes(32, 11));
+    expect(fallback).toEqual(new Array<number>(32).fill(0));
+
     vi.mocked(invoke).mockResolvedValueOnce(bytes(3309, 8));
     const signature = await signPqWithNativeDeviceKey(
       keyId,
@@ -656,6 +671,15 @@ describe('desktop bridge', () => {
     const keyId = 'dk_' + 'd'.repeat(32);
     const mlKem = new Array<number>(1184).fill(1);
     const mlDsa = new Array<number>(1952).fill(2);
+    // A sparse array of the right length, one hole at `hole`: `every`
+    // would skip it, and `Uint8Array.from` would turn it into a zero.
+    const sparse = (array: number[], hole: number) => {
+      const copy = new Array<unknown>(array.length);
+      array.forEach((byte, index) => {
+        if (index !== hole) copy[index] = byte;
+      });
+      return copy;
+    };
     const withByte = (array: number[], value: unknown) => {
       const copy: unknown[] = [...array];
       copy[7] = value;
@@ -671,7 +695,8 @@ describe('desktop bridge', () => {
       { mlKemPublicKey: mlKem, mlDsaPublicKey: withByte(mlDsa, -1) },
       { mlKemPublicKey: withByte(mlKem, 1.5), mlDsaPublicKey: mlDsa },
       { mlKemPublicKey: withByte(mlKem, '7'), mlDsaPublicKey: mlDsa },
-      { mlKemPublicKey: Uint8Array.from(mlKem), mlDsaPublicKey: mlDsa }
+      { mlKemPublicKey: Uint8Array.from(mlKem), mlDsaPublicKey: mlDsa },
+      { mlKemPublicKey: new Array<number>(1184), mlDsaPublicKey: mlDsa }
     ];
     for (const reply of malformedKeys) {
       vi.mocked(invoke).mockResolvedValueOnce(reply);
@@ -686,6 +711,7 @@ describe('desktop bridge', () => {
 
     const signature = new Array<number>(3309).fill(3);
     for (const reply of [
+      sparse(signature, 100),
       signature.slice(1),
       [...signature, 0],
       withByte(signature, 256),
@@ -699,17 +725,31 @@ describe('desktop bridge', () => {
       ).rejects.toThrow(/malformed ML-DSA signature/);
     }
 
-    for (const reply of [
+    const secretBytes = new Array<number>(32).fill(1);
+    const malformedSecrets: unknown[] = [
+      sparse(secretBytes, 7),
+      new Array<number>(32),
       new ArrayBuffer(31),
       new ArrayBuffer(33),
-      new Array<number>(32).fill(1),
+      secretBytes.slice(1),
+      [...secretBytes, 0],
+      withByte(secretBytes, 256),
+      withByte(secretBytes, -1),
+      withByte(secretBytes, 1.5),
+      withByte(secretBytes, '7'),
       new Uint8Array(32),
+      '0'.repeat(32),
       null
-    ]) {
+    ];
+    for (const reply of malformedSecrets) {
       vi.mocked(invoke).mockResolvedValueOnce(reply);
       await expect(
         decapsulateWithNativeDeviceKey(keyId, new Uint8Array(1088))
       ).rejects.toThrow(/malformed ML-KEM shared secret/);
+      // A refused array reply is still wiped.
+      if (Array.isArray(reply)) {
+        expect(reply.every((byte) => byte === 0)).toBe(true);
+      }
     }
   });
 
@@ -1180,5 +1220,273 @@ describe('desktop bridge', () => {
     );
     expect(opened()).toBe(9);
     await Promise.all(later.map((each) => each.arrayBuffer()));
+  });
+});
+
+describe('an account write answered 401 by the native host (#2618)', () => {
+  const ok = {
+    status: 200,
+    contentType: 'application/json',
+    body: Array.from(new TextEncoder().encode('{}'))
+  };
+  const unauthorized = {
+    status: 401,
+    contentType: 'application/json',
+    body: Array.from(new TextEncoder().encode('{"code":"AUTH_REQUIRED"}'))
+  };
+
+  async function approvalWrite(isActive: () => boolean) {
+    const { writeRequest } = await import('./e2ee/accountKeys');
+    const { createE2eeApi } = await import('./e2ee/e2eeApi');
+    const api = createE2eeApi(desktopFetch);
+    const ctx = {
+      userId: 'user_bridge',
+      assertActive: () => {
+        if (!isActive())
+          throw new DOMException('The encryption session ended.', 'AbortError');
+      }
+    } as unknown as Parameters<typeof writeRequest>[0];
+    return writeRequest(ctx, () =>
+      api.completeApproval('approval_1', {
+        grant: { statement: 'AA', signature: 'AA' }
+      })
+    );
+  }
+
+  it('readies the credential so the host hands its 401 back, and sends nothing after a lock during the refresh', async () => {
+    markDesktopRuntime();
+    let active = true;
+    let prepares = 0;
+    const sent: unknown[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'desktop_prepare_access') {
+        prepares += 1;
+        // The renderer readies a fresh credential after the 401: the
+        // account locks while that refresh runs.
+        if (prepares === 2) active = false;
+        return `handle_${prepares}`;
+      }
+      if (command === 'desktop_api_request') {
+        sent.push(
+          (args as { request: { prepared?: string } }).request.prepared
+        );
+        return unauthorized;
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+    await expect(approvalWrite(() => active)).rejects.toHaveProperty(
+      'name',
+      'AbortError'
+    );
+    // Sent once, with the credential readied for it: the host answers its
+    // 401 instead of refreshing and replaying it past the guard.
+    expect(sent).toEqual(['handle_1']);
+    expect(prepares).toBe(2);
+  });
+
+  it('retries once from the renderer, checked again, while the account stays unlocked', async () => {
+    markDesktopRuntime();
+    let checks = 0;
+    const sent: unknown[] = [];
+    let prepares = 0;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'desktop_prepare_access') return `handle_${++prepares}`;
+      if (command === 'desktop_api_request') {
+        sent.push(
+          (args as { request: { prepared?: string } }).request.prepared
+        );
+        return sent.length === 1 ? unauthorized : ok;
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+    await approvalWrite(() => {
+      checks += 1;
+      return true;
+    });
+    expect(sent).toEqual(['handle_1', 'handle_2']);
+    // At `writeRequest`, as the request starts, then before each send.
+    expect(checks).toBeGreaterThanOrEqual(3);
+  });
+
+  /** A host that answers 401 and a lock during the renderer's refresh. */
+  function lockDuringRefresh(lock: () => void) {
+    let prepares = 0;
+    const sent: unknown[] = [];
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === 'desktop_prepare_access') {
+        prepares += 1;
+        if (prepares === 2) lock();
+        return `handle_${prepares}`;
+      }
+      if (command === 'desktop_api_request') {
+        sent.push(
+          (args as { request: { prepared?: string } }).request.prepared
+        );
+        return unauthorized;
+      }
+      throw new Error(`unexpected ${command}`);
+    });
+    return sent;
+  }
+
+  it('keeps a write’s send check through a wrapper that copies its request (#2637 review 1)', async () => {
+    markDesktopRuntime();
+    let active = true;
+    const sent = lockDuringRefresh(() => {
+      active = false;
+    });
+    const { sendingWith } = await import('./sendChecks');
+    const { createProjectPreferenceApi } =
+      await import('./e2ee/projectPreferences');
+    // As the automatic migration's fetcher did: `{ ...init, signal }`.
+    const signal = new AbortController().signal;
+    const api = createProjectPreferenceApi((path, init) =>
+      desktopFetch(path, { ...init, signal })
+    );
+    await expect(
+      sendingWith(
+        () => {
+          if (!active) throw new DOMException('ended', 'AbortError');
+        },
+        () => api.save({ record: 'AA', recordMac: 'AA' })
+      )
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(sent).toEqual(['handle_1']);
+  });
+
+  it('checks the automatic migration’s key session before a retry of its preference write (#2637 review 1)', async () => {
+    markDesktopRuntime();
+    let active = true;
+    const sent = lockDuringRefresh(() => {
+      active = false;
+    });
+    const { sessionFetcher } = await import('./e2ee/automaticMigration');
+    const { createProjectPreferenceApi } =
+      await import('./e2ee/projectPreferences');
+    const api = createProjectPreferenceApi(
+      sessionFetcher(() => active, new AbortController().signal)
+    );
+    await expect(
+      api.save({ record: 'AA', recordMac: 'AA' })
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(sent).toEqual(['handle_1']);
+  });
+
+  it('leaves an unchecked account request to the host’s own refresh', async () => {
+    markDesktopRuntime();
+    vi.mocked(invoke).mockResolvedValue(ok);
+    await desktopFetch('/api/e2ee/approvals/approval_1/complete', {
+      method: 'POST',
+      body: '{}'
+    });
+    expect(nativeCommands()).toEqual(['desktop_api_request']);
+    expect(vi.mocked(invoke).mock.calls[0]![1]).not.toHaveProperty(
+      'request.prepared'
+    );
+  });
+});
+
+describe('a credential write whose key session ends while the bridge prepares (#2619 final 2b)', () => {
+  it('re-checks the operation guard immediately before the native send', async () => {
+    markDesktopRuntime();
+    vi.mocked(invoke).mockResolvedValue({
+      status: 200,
+      contentType: 'application/json',
+      body: Array.from(new TextEncoder().encode('{}'))
+    });
+    const { writeRequest } = await import('./e2ee/accountKeys');
+    const { createE2eeApi } = await import('./e2ee/e2eeApi');
+    const api = createE2eeApi(desktopFetch);
+    let active = true;
+    const ctx = {
+      userId: 'user_bridge',
+      assertActive: () => {
+        if (!active)
+          throw new DOMException('The encryption session ended.', 'AbortError');
+      }
+    } as unknown as Parameters<typeof writeRequest>[0];
+    // The check at `writeRequest` passes; the account locks while the
+    // bridge loads Tauri and reads the body.
+    const sent = writeRequest(ctx, () =>
+      api.completeApproval('approval_1', {
+        grant: { statement: 'AA', signature: 'AA' }
+      })
+    );
+    active = false;
+    await expect(sent).rejects.toHaveProperty('name', 'AbortError');
+    expect(nativeCommands()).not.toContain('desktop_api_request');
+  });
+
+  it('re-checks the switch reseal’s guard immediately before its native send', async () => {
+    markDesktopRuntime();
+    vi.mocked(invoke).mockResolvedValue({
+      status: 200,
+      contentType: 'application/json',
+      body: Array.from(new TextEncoder().encode('{}'))
+    });
+    const { sendingWith } = await import('./sendChecks');
+    const { createProjectPreferenceApi } =
+      await import('./e2ee/projectPreferences');
+    const api = createProjectPreferenceApi(desktopFetch);
+    let active = true;
+    const sent = sendingWith(
+      () => {
+        if (!active) throw new DOMException('ended', 'AbortError');
+      },
+      () => api.save({ record: 'AA', recordMac: 'AA' })
+    );
+    active = false;
+    await expect(sent).rejects.toHaveProperty('name', 'AbortError');
+    expect(nativeCommands()).not.toContain('desktop_api_request');
+  });
+});
+
+describe('a Keychain command whose key session ends while the bridge loads Tauri (#2618 re-check)', () => {
+  const keyId = 'dk_' + 'c'.repeat(32);
+  const bytes = new Uint8Array([1, 2, 3]);
+  const calls: [string, (guard: () => void) => Promise<unknown>][] = [
+    ['sign', (guard) => signWithNativeDeviceKey(keyId, bytes, guard)],
+    ['derive', (guard) => deriveWithNativeDeviceKey(keyId, bytes, guard)],
+    ['create PQ keys', (guard) => createNativeDevicePqKeys(keyId, guard)],
+    ['read PQ public keys', (guard) => nativeDevicePqPublicKeys(keyId, guard)],
+    [
+      'decapsulate',
+      (guard) => decapsulateWithNativeDeviceKey(keyId, bytes, guard)
+    ],
+    [
+      'sign with ML-DSA',
+      (guard) => signPqWithNativeDeviceKey(keyId, bytes, bytes, guard)
+    ]
+  ];
+
+  it.each(calls)(
+    'never dispatches %s once the guard fails after the import',
+    async (_name, call) => {
+      markDesktopRuntime();
+      vi.mocked(invoke).mockResolvedValue([]);
+      let active = true;
+      const guard = vi.fn(() => {
+        if (!active) throw new DOMException('The session ended.', 'AbortError');
+      });
+      // The call starts while the session is live; it ends during the
+      // dynamic Tauri import, before the command is dispatched.
+      const sent = call(guard);
+      active = false;
+      await expect(sent).rejects.toHaveProperty('name', 'AbortError');
+      expect(guard).toHaveBeenCalledTimes(1);
+      expect(invoke).not.toHaveBeenCalled();
+    }
+  );
+
+  it('dispatches after a passing guard', async () => {
+    markDesktopRuntime();
+    vi.mocked(invoke).mockResolvedValueOnce([7, 8]);
+    const guard = vi.fn();
+    const signature = await signWithNativeDeviceKey(keyId, bytes, guard);
+    expect(Array.from(signature)).toEqual([7, 8]);
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(guard.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(invoke).mock.invocationCallOrder[0]!
+    );
   });
 });

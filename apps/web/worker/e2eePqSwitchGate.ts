@@ -3,12 +3,12 @@
  * b).
  *
  * `isE2eePqSwitchEnabled(env, email)` decides whether an account may
- * *start* the switch. Here that is the deployment-wide E2EE_PQ_SWITCH_ENABLED
- * flag (with the key routes open to the account) and nothing else: no
- * per-account canary list is read yet, so turning the flag on opens the
- * switch to every account the key routes serve. The Worker enforces it
- * here, not only in the UI: every write that would create an account's PQ
- * floor, or prepare one, calls `requirePqSwitchOpen` first.
+ * *start* the switch: the deployment-wide E2EE_PQ_SWITCH_ENABLED flag, the
+ * key routes open to the account, and the E2EE_PQ_SWITCH_CANARY_EMAILS
+ * secret naming it (or `*`; unset or empty names nobody). The Worker
+ * enforces it here, not only in the UI: every write that would create an
+ * account's PQ floor, or prepare one, calls `requirePqSwitchOpen` first
+ * (`docs/runbooks/post-quantum-switch-rollout.md`).
  *
  * Closing the gate never reaches an account that already switched. The
  * switch is one way (Anti-downgrade): once the account has a PQ floor in any
@@ -33,15 +33,14 @@ export const PQ_SWITCH_CLOSED_CODE = 'E2EE_PQ_SWITCH_CLOSED';
  * or the account has already switched. Call it before anything is stored,
  * on every route that accepts:
  *
- * - a version 4 device-list entry (`isPqEntryBytes`): a first setup, an
- *   append, or a replacement identity — the PQ floor itself, or a later
- *   version 4 entry of a switched account (which passes);
+ * - a version 4 device-list entry (`isPqEntryBytes`) in a first setup or
+ *   append: the PQ floor itself, or a later entry of a switched account;
  * - a device's post-quantum key announcement, which only exists before the
  *   floor (the switch's preparation).
  *
  * Routes that serve a switched account only (Seal 2 deliveries, hybrid
- * approvals and contacts records) need no call: they already refuse an
- * account without a floor.
+ * approvals, contacts records and version 4 identity replacements) need
+ * no call: they already refuse an account without a floor.
  */
 export async function requirePqSwitchOpen(
   db: D1Database,

@@ -196,7 +196,18 @@ export interface AssemblyCoupling {
    * coupling goes when either part leaves the assembly.
    */
   gears?: AssemblyCouplingGears;
+  /**
+   * AS08 (schema v160): what the coupling was made as, when not a gear pair
+   * or a plain ratio. `screw`: a revolute joint's turn driving a slider by a
+   * thread's lead; the ratio is ±lead / 360 and holds the thread's hand. A
+   * ratio typed between the same joints stores the same relation, so the
+   * kind is what tells them apart. Absent: a gear pair (`gears`) or a ratio.
+   */
+  kind?: AssemblyCouplingKind;
 }
+
+/** What a coupling was made as, beyond a gear pair or a plain ratio. */
+export type AssemblyCouplingKind = 'screw';
 
 /** Component ids of a coupled gear pair. */
 export interface AssemblyCouplingGears {
@@ -237,7 +248,9 @@ export type AssemblyUnsolvedReason =
   /** Both ends were already placed: the joint closes a loop (AS09). */
   | 'loop'
   /** Both ends are grounded, so the joint can never move. */
-  | 'grounded-both';
+  | 'grounded-both'
+  /** At least one instance no longer resolves its source geometry. */
+  | 'stale-source';
 
 /**
  * The joints the tree solve cannot move. A spanning forest in joint order
@@ -247,7 +260,8 @@ export type AssemblyUnsolvedReason =
  * naming a missing component is left out.
  */
 export function unsolvedAssemblyJoints(
-  set: Pick<AssemblySet, 'components' | 'joints'>
+  set: Pick<AssemblySet, 'components' | 'joints'>,
+  staleComponents?: ReadonlySet<string>
 ): Map<string, AssemblyUnsolvedReason> {
   const unsolved = new Map<string, AssemblyUnsolvedReason>();
   const GROUND = '\u0000ground';
@@ -272,6 +286,10 @@ export function unsolvedAssemblyJoints(
     const a = joint.parent.componentId;
     const b = joint.child.componentId;
     if (!parentOf.has(a) || !parentOf.has(b)) continue;
+    if (staleComponents?.has(a) || staleComponents?.has(b)) {
+      unsolved.set(joint.id, 'stale-source');
+      continue;
+    }
     const ra = find(a);
     const rb = find(b);
     if (ra === rb) {
@@ -544,7 +562,7 @@ export function assemblySetError(value: unknown): string | null {
     return `An assembly holds at most ${MAX_ASSEMBLY_STUDIES} motion studies.`;
 
   const componentIds = new Set<string>();
-  const bodies = new Set<string>();
+  const sources = new Map<string, unknown>();
   for (const component of value.components) {
     if (!isRecord(component) || !isId(component.id))
       return 'An assembly component has no id.';
@@ -553,9 +571,13 @@ export function assemblySetError(value: unknown): string | null {
     componentIds.add(id);
     if (!isName(component.name)) return `Component ${id} has no usable name.`;
     if (!isId(component.bodyId)) return `Component ${id} has no body.`;
-    if (bodies.has(component.bodyId))
-      return `Body ${component.bodyId} is in the assembly twice.`;
-    bodies.add(component.bodyId);
+    if (
+      sources.has(component.bodyId) &&
+      (sources.get(component.bodyId) !== undefined ||
+        component.configurationId !== undefined)
+    )
+      return `Instances of ${component.bodyId} must follow the active configuration.`;
+    sources.set(component.bodyId, component.configurationId);
     if (typeof component.grounded !== 'boolean')
       return `Component ${id} has no grounded state.`;
     const placement = placementError(component.placement);
@@ -728,6 +750,12 @@ function couplingsError(
       for (const componentId of [gears.driver, gears.driven])
         if (!set.components.some((c) => c.id === componentId))
           return `Coupling ${id} names gear ${componentId}, which is not in the assembly.`;
+    }
+    if (coupling.kind !== undefined) {
+      if (coupling.kind !== 'screw')
+        return `Coupling ${id} has an unknown kind.`;
+      if (coupling.gears !== undefined)
+        return `Coupling ${id} cannot be both a screw and a gear pair.`;
     }
     const a = find(couplingEndKey(driver));
     const b = find(couplingEndKey(driven));

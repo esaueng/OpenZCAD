@@ -267,6 +267,7 @@ describe('action registry', () => {
       [
         'view-measure',
         'view-section',
+        'view-section-pick',
         'view-display',
         'view-xray',
         'view-grid',

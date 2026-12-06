@@ -22,6 +22,7 @@ import {
   installRuntimeErrorCapture,
   readStoredErrors
 } from './lib/activityLog';
+import { installAccountRecordRotation } from './lib/e2ee/accountRecordRotation';
 import { mark } from './lib/perf';
 import { installRuntimeDiagnostics } from './lib/runtimeDiagnostics';
 import { loadWhenOnline } from './lib/staleChunk';
@@ -77,6 +78,8 @@ installRuntimeErrorCapture();
 installRuntimeDiagnostics();
 // A finger's hold opens context menus and help the chrome otherwise hides.
 installTouchLongPress();
+// A rotated account key reseals the account's records under the new one.
+installAccountRecordRotation();
 mark('bundle.evaluated');
 // Prefetch every on-demand chunk once the page has settled. Not in e2e
 // builds, whose specs assert which chunks a flow loads. The helper itself

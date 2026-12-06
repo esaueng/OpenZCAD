@@ -42,7 +42,7 @@ import {
 } from '@openzcad/document-core';
 import type { ExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type DerivedState,
@@ -837,9 +837,9 @@ async function buildTwin(
 
   const body = () => derived.bodyRepresentations[bodyId]!;
   if (variant.seam) {
-    const wall = postWall(body(), model);
-    const top = blockFace(body(), model, 'top');
-    const seam = edges(body()).filter(
+    const wall = postWall(requireExactBody(body()), model);
+    const top = blockFace(requireExactBody(body()), model, 'top');
+    const seam = edges(requireExactBody(body())).filter(
       (edge) =>
         edge.displayRole !== 'seam' &&
         wall !== undefined &&
@@ -856,9 +856,9 @@ async function buildTwin(
     if (blocked) return stopped(blocked, `seam ${variant.seam.kind}`);
   }
   {
-    const wall = postWall(body(), model);
-    const cap = postCap(body(), model);
-    const rim = edges(body()).filter(
+    const wall = postWall(requireExactBody(body()), model);
+    const cap = postCap(requireExactBody(body()), model);
+    const rim = edges(requireExactBody(body())).filter(
       (edge) =>
         edge.displayRole !== 'seam' &&
         wall !== undefined &&
@@ -870,7 +870,7 @@ async function buildTwin(
     if (blocked) return stopped(blocked, 'rim fillet');
   }
   {
-    const vertical = edges(body()).filter((edge) => {
+    const vertical = edges(requireExactBody(body())).filter((edge) => {
       if (edge.curve?.type !== 'LINE') return false;
       const points = edgePoints(edge);
       const first = points[0]!;
@@ -897,7 +897,7 @@ async function buildTwin(
       }
     };
   }
-  return { twin: { step, native, notes } };
+  return { twin: { step, native: requireExactBody(native), notes } };
 }
 
 function importedDocument(twin: Twin): {
@@ -1146,8 +1146,8 @@ function commandFor(
     case 'face-offset': {
       const face =
         edit.kind === 'cap-offset'
-          ? postCap(body, model)
-          : blockFace(body, model, edit.face);
+          ? postCap(requireExactBody(body), model)
+          : blockFace(requireExactBody(body), model, edit.face);
       if (!face) return pickFailure(stage, describe(edit));
       const plan = planFaceOffset({
         document: { ...stage.manager.document, derived: stage.derived },
@@ -1179,7 +1179,7 @@ function commandFor(
       return { command: plan.command, route: plan.kind };
     }
     case 'wall-radius': {
-      const wall = postWall(body, model);
+      const wall = postWall(requireExactBody(body), model);
       const g = wall?.geometry;
       if (!wall || !g?.axisStart || !g.axisEnd) {
         return pickFailure(stage, 'the post wall');
@@ -1204,7 +1204,7 @@ function commandFor(
       };
     }
     case 'blend-radius': {
-      const band = blendBand(body, model, edit.target);
+      const band = blendBand(requireExactBody(body), model, edit.target);
       const carrier = band && blendCarrierSnapshot(band.geometry);
       if (!band || !carrier) {
         return pickFailure(stage, `the ${edit.target} blend band`);
@@ -1228,7 +1228,7 @@ function commandFor(
       };
     }
     case 'blend-edges': {
-      const picked = loopEdges(body, model, edit.loop, edit.frontOnly === true);
+      const picked = loopEdges(requireExactBody(body), model, edit.loop, edit.frontOnly === true);
       if (picked.length === 0) return pickFailure(stage, describe(edit));
       const input = edgeInput(
         edit.op === 'fillet' ? 'Fillet' : 'Chamfer',
@@ -1348,10 +1348,10 @@ function refusalVerdict(
     const kept =
       derived.bodyRepresentations[after.stage.bodyId] ??
       (input && input.consumed !== true ? input : undefined);
-    if (!had || !kept || !sameBody(had, kept)) {
+    if (!had || !kept || !sameBody(requireExactBody(had), requireExactBody(kept))) {
       return {
         state: 'wrong',
-        evidence: `${evidence.join('; ')}; the last valid body was not kept (${kept ? `${kept.volume} ${census(kept)}` : 'no body'} vs ${had?.volume} ${had ? census(had) : ''})`
+        evidence: `${evidence.join('; ')}; the last valid body was not kept (${kept ? `${requireExactBody(kept).volume} ${census(requireExactBody(kept))}` : 'no body'} vs ${requireExactBody(had)?.volume} ${had ? census(requireExactBody(had)) : ''})`
       };
     }
     evidence.push('last valid body kept');
@@ -1385,10 +1385,10 @@ async function reopenMatches(
   const refused = refusal(derived, 'reopen');
   if (refused) return refused;
   const after = derived.bodyRepresentations[stage.bodyId];
-  if (!after || !sameBody(before, after)) {
+  if (!after || !sameBody(requireExactBody(before), requireExactBody(after))) {
     return {
       state: 'wrong',
-      evidence: `reopened replay differs: ${after?.volume} ${after ? census(after) : ''} vs ${before.volume} ${census(before)}`
+      evidence: `reopened replay differs: ${requireExactBody(after)?.volume} ${after ? census(requireExactBody(after)) : ''} vs ${requireExactBody(before).volume} ${census(requireExactBody(before))}`
     };
   }
   return null;
@@ -1411,7 +1411,7 @@ async function rowsVerdict(
     };
   }
   const verdict = qualify(
-    stage.derived.bodyRepresentations[stage.bodyId],
+    requireExactBody(stage.derived.bodyRepresentations[stage.bodyId]),
     stage.model,
     stage.notes
   );
@@ -1428,10 +1428,10 @@ async function rowsVerdict(
   const redoRefused = refusal(redone, 'redo');
   if (redoRefused) return redoRefused;
   const after = redone.bodyRepresentations[stage.bodyId];
-  if (!after || !sameBody(before, after)) {
+  if (!after || !sameBody(requireExactBody(before), requireExactBody(after))) {
     return {
       state: 'wrong',
-      evidence: `redo differs: ${after?.volume} vs ${before.volume}`
+      evidence: `redo differs: ${requireExactBody(after)?.volume} vs ${requireExactBody(before).volume}`
     };
   }
   return {
@@ -1446,7 +1446,7 @@ async function reResolveVerdict(
   stage: Stage
 ): Promise<CellOutcome> {
   const built = qualify(
-    stage.derived.bodyRepresentations[stage.bodyId],
+    requireExactBody(stage.derived.bodyRepresentations[stage.bodyId]),
     stage.model,
     stage.notes
   );
@@ -1494,7 +1494,7 @@ async function reResolveVerdict(
     post: { ...stage.model.post, height: POST.height + RE_RESOLVED_CAP }
   };
   const verdict = qualify(
-    derived.bodyRepresentations[stage.bodyId],
+    requireExactBody(derived.bodyRepresentations[stage.bodyId]),
     model,
     stage.notes
   );
@@ -1561,19 +1561,19 @@ async function runTwinCellIn(
       };
     }
     const body = derived.bodyRepresentations[imported.bodyId];
-    const verdict = qualify(body, stage.model, twin.notes);
+    const verdict = qualify(requireExactBody(body), stage.model, twin.notes);
     if (verdict.state !== 'qualified' || !body) return verdict;
     // Kernel-to-kernel: the STEP round trip must not change the solid.
     if (
-      Math.abs(body.volume - twin.native.volume) >
+      Math.abs(requireExactBody(body).volume - twin.native.volume) >
       1e-9 * twin.native.volume
     ) {
       return {
         state: 'wrong',
-        evidence: `imported volume ${body.volume} differs from the native twin ${twin.native.volume}`
+        evidence: `imported volume ${requireExactBody(body).volume} differs from the native twin ${twin.native.volume}`
       };
     }
-    const blends = faces(body).filter((face) =>
+    const blends = faces(requireExactBody(body)).filter((face) =>
       blendCarrierSnapshot(face.geometry)
     ).length;
     return {
@@ -1604,12 +1604,12 @@ async function runTwinCellIn(
     case 'out-of-range':
       return {
         state: 'wrong',
-        evidence: `an edit that cannot make a valid body built: ${body?.volume} ${body ? census(body) : ''}`
+        evidence: `an edit that cannot make a valid body built: ${requireExactBody(body)?.volume} ${body ? census(requireExactBody(body)) : ''}`
       };
     case 'bounds': {
       const chain = stage.model.chains.at(-1)!;
       return qualifyBounds(
-        body,
+        requireExactBody(body),
         { ...stage.model, chains: stage.model.chains.slice(0, -1) },
         chain,
         stage.notes
@@ -1620,7 +1620,7 @@ async function runTwinCellIn(
     case 're-resolve':
       return reResolveVerdict(session, stage);
     default:
-      return qualify(body, stage.model, stage.notes);
+      return qualify(requireExactBody(body), stage.model, stage.notes);
   }
 }
 

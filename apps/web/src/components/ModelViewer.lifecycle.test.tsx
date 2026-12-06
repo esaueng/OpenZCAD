@@ -117,6 +117,10 @@ vi.mock('three', async (importOriginal) => {
 const rigEvents = vi.hoisted(() => [] as string[]);
 /** Every label element the viewer made, in order, to find the pick chip. */
 const madeLabels = vi.hoisted(() => [] as HTMLElement[]);
+/** The section overlap passes the viewer ran, by when (fake-clock ms). */
+const overlapPasses = vi.hoisted(() => [] as number[]);
+/** Each section cut the viewer made: whether it found the overlap with it. */
+const sectionCuts = vi.hoisted(() => [] as boolean[]);
 vi.mock('@openzcad/viewport', async (importOriginal) => {
   const actual = await importOriginal<typeof Viewport>();
   const track = (rig: ReturnType<typeof actual.buildOffsetFaceHandle>) => {
@@ -134,6 +138,18 @@ vi.mock('@openzcad/viewport', async (importOriginal) => {
   };
   return {
     ...actual,
+    applySectionPlane: (
+      ...args: Parameters<typeof actual.applySectionPlane>
+    ) => {
+      if (args[1]) sectionCuts.push(args[3]?.overlaps !== false);
+      return actual.applySectionPlane(...args);
+    },
+    applySectionOverlaps: (
+      ...args: Parameters<typeof actual.applySectionOverlaps>
+    ) => {
+      overlapPasses.push(Date.now());
+      return actual.applySectionOverlaps(...args);
+    },
     makeLabel: (...args: Parameters<typeof actual.makeLabel>) => {
       const label = actual.makeLabel(...args);
       madeLabels.push(label.element);
@@ -157,6 +173,8 @@ const THREE = await import('three');
 
 const { ModelViewer } = await import('./ModelViewer');
 const { prepareBody } = await import('./viewer/prepareBody');
+const { preparedBodies } =
+  await import('../../../../packages/viewport/src/render/preparedBody');
 const { BODY_PREPARATION_TRIANGLES } =
   await import('./viewer/bodyPreparationPolicy');
 
@@ -194,6 +212,7 @@ const CALLBACKS = [
   'onSketchDrawingChange',
   'onSketchMoveChange',
   'onSketchMoveCommit',
+  'onSketchSelectionMoveCommit',
   'onSketchSelectObject',
   'onSelectSketchProfile',
   'onResizePrimitiveFace',
@@ -354,6 +373,8 @@ afterAll(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   madeLabels.length = 0;
+  overlapPasses.length = 0;
+  sectionCuts.length = 0;
   rigEvents.length = 0;
   gl.state.created = 0;
   gl.state.disposed = 0;
@@ -762,8 +783,24 @@ describe('ModelViewer lifecycle', () => {
       selectionCallout: chip,
       pickLabel: false
     } as unknown as ModelViewerProps;
+    // Answers the newest posted chunk, as the preparation worker would.
+    const answer = () => {
+      const { id, chunk, bodies } = workers[0]!.postMessage.mock
+        .lastCall![0] as {
+        id: number;
+        chunk: number;
+        bodies: Parameters<typeof prepareBody>[0][];
+      };
+      act(() =>
+        workers[0]!.onmessage?.({
+          data: { id, chunk, prepared: bodies.map((body) => prepareBody(body)) }
+        } as MessageEvent)
+      );
+    };
     const view = render(createElement(ModelViewer, validating));
     try {
+      // The opening frame is prepared off the main thread too.
+      answer();
       expect(chipShown()).toBe(false);
       const committed = [dense()];
       view.rerender(
@@ -779,17 +816,8 @@ describe('ModelViewer lifecycle', () => {
       // Still on the validating frame: its chip stays unlit.
       expect(workers).toHaveLength(1);
       expect(chipShown()).toBe(false);
-      const { id } = workers[0]!.postMessage.mock.lastCall![0] as {
-        id: number;
-      };
-      act(() =>
-        workers[0]!.onmessage?.({
-          data: {
-            id,
-            prepared: committed.map((body) => prepareBody(body as never))
-          }
-        } as MessageEvent)
-      );
+      expect(workers[0]!.postMessage).toHaveBeenCalledTimes(2);
+      answer();
       expect(chipShown()).toBe(false);
       // The probe does see a chip the live frame asks for.
       view.rerender(
@@ -803,6 +831,113 @@ describe('ModelViewer lifecycle', () => {
     } finally {
       view.unmount();
     }
+  });
+
+  it('opens on the solids, not a sketch, while every solid is still in the preparation worker', () => {
+    // A dense solid away from the origin and a sketch outline at it, with
+    // no remembered view: the opening camera frames the solid, as it did
+    // when the solid was prepared on the main thread and drawn at once.
+    const dense = {
+      bodyId: 'far',
+      name: 'Far',
+      source: 'primitive',
+      color: '#334455',
+      faceCount: 1,
+      consumed: false,
+      exportableStep: true,
+      bbox: { min: { x: 200, y: 200, z: 0 }, max: { x: 260, y: 240, z: 30 } },
+      // A fan of distinct triangles over the box, one more than the
+      // preparation threshold.
+      mesh: {
+        kind: 'mesh',
+        vertices: Float32Array.from(
+          { length: (BODY_PREPARATION_TRIANGLES + 1) * 9 },
+          (_, index) => {
+            const triangle = Math.floor(index / 9);
+            const corner = Math.floor(index / 3) % 3;
+            const along = triangle / BODY_PREPARATION_TRIANGLES;
+            return [
+              [200, 260, 200 + 60 * along][corner]!,
+              [200, 200, 240][corner]!,
+              [0, 0, 30 * along][corner]!
+            ][index % 3]!;
+          }
+        ),
+        indices: Uint32Array.from(
+          { length: (BODY_PREPARATION_TRIANGLES + 1) * 3 },
+          (_, index) => index
+        )
+      }
+    };
+    const square = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 10 },
+      { x: 0, y: 10 }
+    ];
+    const preparedAlready = { ...dense };
+    preparedBodies.set(
+      preparedAlready as never,
+      prepareBody(preparedAlready as never)
+    );
+    const props = (solid: typeof dense) =>
+      ({
+        ...idleProps(),
+        bodies: [solid],
+        sketches: [
+          {
+            sketchId: 'outline',
+            name: 'Outline',
+            selected: false,
+            profile: square,
+            normal: { x: 0, y: 0, z: 1 },
+            points: square.map(({ x, y }) => ({ x, y, z: 0 }))
+          }
+        ]
+      }) as unknown as ModelViewerProps;
+    const openingView = (solid: typeof dense, answer: () => void) => {
+      const opened = props(solid);
+      const view = render(createElement(ModelViewer, opened));
+      try {
+        answer();
+        const settled = vi.mocked(opened.onViewSettled);
+        expect(settled).toHaveBeenCalled();
+        return settled.mock.lastCall![0];
+      } finally {
+        view.unmount();
+      }
+    };
+    const workers: {
+      postMessage: ReturnType<typeof vi.fn>;
+      onmessage?: (event: MessageEvent) => void;
+    }[] = [];
+    vi.stubGlobal(
+      'Worker',
+      class {
+        postMessage = vi.fn();
+        terminate = vi.fn();
+        onmessage?: (event: MessageEvent) => void;
+        constructor() {
+          workers.push(this);
+        }
+      }
+    );
+    const drawnAtOnce = openingView(preparedAlready, () => undefined);
+    expect(workers).toHaveLength(0);
+    const prepared = openingView(dense, () => {
+      const { id, chunk, bodies } = workers[0]!.postMessage.mock
+        .lastCall![0] as {
+        id: number;
+        chunk: number;
+        bodies: Parameters<typeof prepareBody>[0][];
+      };
+      act(() =>
+        workers[0]!.onmessage?.({
+          data: { id, chunk, prepared: bodies.map((body) => prepareBody(body)) }
+        } as MessageEvent)
+      );
+    });
+    expect(prepared).toEqual(drawnAtOnce);
   });
 
   it('renders a high-DPI desktop without MSAA at a 2x backing store', () => {
@@ -871,6 +1006,147 @@ describe('ModelViewer lifecycle', () => {
       } else {
         delete (window as { devicePixelRatio?: number }).devicePixelRatio;
       }
+    }
+  });
+
+  it('leaves the overlap to the rest when bodies land with the first held step', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const props = idleProps();
+    const plate = {
+      bodyId: 'plate',
+      name: 'Plate',
+      source: 'primitive',
+      color: '#334455',
+      faceCount: 1,
+      consumed: false,
+      exportableStep: true,
+      bbox: { min: { x: -20, y: -20, z: -1 }, max: { x: 20, y: 20, z: 1 } },
+      mesh: {
+        kind: 'mesh',
+        vertices: Float32Array.of(-20, -20, -1, 20, -20, 1, 20, 20, 1),
+        indices: Uint32Array.of(0, 1, 2)
+      }
+    } as unknown as ModelViewerProps['bodies'][number];
+    // One settings object per position, as the app keeps it.
+    const settings = new Map<number, ModelViewerProps['settings']>();
+    const at = (
+      offset: number,
+      sectionMoving: boolean,
+      bodies: ModelViewerProps['bodies']
+    ) => {
+      if (!settings.has(offset)) {
+        settings.set(offset, {
+          ...props.settings,
+          sectionView: { plane: 'XY', offset }
+        });
+      }
+      return createElement(ModelViewer, {
+        ...props,
+        bodies,
+        settings: settings.get(offset)!,
+        sectionMoving
+      });
+    };
+    const view = render(at(0, false, []));
+    try {
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(overlapPasses).toHaveLength(1);
+      sectionCuts.length = 0;
+      // A rebuild landing in the same commit as the drag's first step: the
+      // body pass runs before the section effect sees the plane move.
+      view.rerender(at(0.5, true, [plate]));
+      expect(sectionCuts.length).toBeGreaterThan(0);
+      expect(sectionCuts).not.toContain(true);
+      act(() => {
+        vi.advanceTimersByTime(999);
+      });
+      expect(overlapPasses).toHaveLength(1);
+      view.rerender(at(0.5, false, [plate]));
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(overlapPasses).toHaveLength(2);
+      expect(sectionCuts).not.toContain(true);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('finds the section overlap once the plane rests, and not while a gesture still moves it', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const props = idleProps();
+    // One settings object per position, as the app keeps it: ending a
+    // gesture changes whether it moves, not the cut.
+    const settings = new Map<number, ModelViewerProps['settings']>();
+    const at = (offset: number, sectionMoving: boolean) => {
+      if (!settings.has(offset)) {
+        settings.set(offset, {
+          ...props.settings,
+          sectionView: { plane: 'XY', offset }
+        });
+      }
+      return createElement(ModelViewer, {
+        ...props,
+        settings: settings.get(offset)!,
+        sectionMoving
+      });
+    };
+    const view = render(at(0, false));
+    const start = Date.now();
+    const passes = () => overlapPasses.map((time) => time - start);
+    try {
+      // A plane let go of rests SECTION_OVERLAP_SETTLE_MS (150 ms).
+      act(() => {
+        vi.advanceTimersByTime(149);
+      });
+      expect(passes()).toEqual([]);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(passes()).toEqual([150]);
+      // Mid-drag: a pause past the settle time is not the plane at rest.
+      view.rerender(at(1, true));
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      view.rerender(at(2, true));
+      act(() => {
+        vi.advanceTimersByTime(900);
+      });
+      expect(passes()).toEqual([150]);
+      // The slider let go: the plane rests from now.
+      view.rerender(at(2, false));
+      act(() => {
+        vi.advanceTimersByTime(149);
+      });
+      expect(passes()).toEqual([150]);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(passes()).toEqual([150, 1700]);
+      // A gesture that never ends (the panel closed under the pointer) still
+      // settles, after SECTION_OVERLAP_HELD_MS (1 s) without a move.
+      view.rerender(at(3, true));
+      act(() => {
+        vi.advanceTimersByTime(999);
+      });
+      expect(passes()).toEqual([150, 1700]);
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(passes()).toEqual([150, 1700, 2700]);
+      // A gesture ending with no pass waiting starts none.
+      view.rerender(at(3, false));
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      expect(passes()).toEqual([150, 1700, 2700]);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
     }
   });
 

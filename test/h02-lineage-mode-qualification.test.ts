@@ -262,7 +262,7 @@ async function preparedBooleanTransformDocument(textBeforeBoolean = false) {
 }
 
 async function boundExtrusionDocument(
-  kind: 'datum-profile' | 'blind-cut' | 'through-all' | 'to-face'
+  kind: 'datum-profile' | 'blind-cut' | 'through-all' | 'to-face' | 'start-face'
 ) {
   let root = createProjectDocument('Bound extrusion', toUserId('test'));
   let datumFeatureId: FeatureId | undefined;
@@ -281,7 +281,7 @@ async function boundExtrusionDocument(
   const fused = fusedPlateDocument(root);
   let document = fused.document;
   let toFace: ExtrudeToFaceTarget | undefined;
-  if (kind === 'to-face') {
+  if (kind === 'to-face' || kind === 'start-face') {
     document = addPrimitiveFeature(document, {
       name: 'Independent ceiling',
       primitiveKind: 'box',
@@ -334,7 +334,12 @@ async function boundExtrusionDocument(
           throughAllSide: 'forward' as const
         }
       : {}),
-    ...(toFace ? { endCondition: 'to-face' as const, toFace } : {})
+    // F01 (v172): a start face is a reference-bound frame too.
+    ...(toFace && kind === 'start-face'
+      ? { startPlane: toFace }
+      : toFace
+        ? { endCondition: 'to-face' as const, toFace }
+        : {})
   }).document;
 }
 
@@ -1132,7 +1137,13 @@ describe('H02 mode-specific cached lineage', { timeout: 120_000 }, () => {
     }
   });
 
-  it.each(['datum-profile', 'blind-cut', 'through-all', 'to-face'] as const)(
+  it.each([
+    'datum-profile',
+    'blind-cut',
+    'through-all',
+    'to-face',
+    'start-face'
+  ] as const)(
     'keeps %s extrusion dependencies on the strict fresh fallback path',
     async (kind) => {
       const document = await boundExtrusionDocument(kind);

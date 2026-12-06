@@ -222,13 +222,15 @@ pub struct NativeApiRequest {
     /// A share link's capability token for a token-free share read, sent as
     /// `SHARE_TOKEN_HEADER` rather than in the URL (`share_link_destination`).
     share_token: Option<String>,
-    /// A project request (`sendNativeProjectRequest` in `desktopBridge.ts`):
-    /// the handle `desktop_prepare_access` returned for it. Sent with that
+    /// A project request, or any request with a renderer send check such as
+    /// a key operation's account write (`sendNativeProjectRequest` in
+    /// `desktopBridge.ts`): the handle `desktop_prepare_access` returned for
+    /// it. Sent with that
     /// readied credential only, or answered locally with a 401 when the
     /// handle is unknown (empty: none was readied), used, expired or from a
     /// session that has ended; a 401 is handed back to the renderer instead
     /// of being refreshed and replayed here, so the renderer checks its
-    /// project gate before every send.
+    /// project gate and the send check before every send (#2618).
     #[serde(default)]
     prepared: Option<String>,
 }
@@ -802,12 +804,12 @@ enum Authenticated<R> {
 }
 
 /// Sends a request that needs the account's credential. A `prepared` one
-/// (a project request) uses exactly the credential readied for it under its
+/// (a project request, or one with a renderer send check) uses exactly the credential readied for it under its
 /// handle, and is sent at most once here: without one (unknown, used,
 /// expired, or from a session that ended) nothing is sent, and a 401 drops
 /// that credential; either goes back to the renderer as a 401, and the
-/// renderer readies another and checks its project gate again before any
-/// retry. Any other request refreshes an expiring credential first and,
+/// renderer readies another and checks its project gate and send check
+/// again before any retry. Any other request refreshes an expiring credential first and,
 /// after a 401, refreshes it and is sent once more.
 async fn send_authenticated<A, R, F, Fut>(
     access: &A,

@@ -25,6 +25,7 @@ import {
 } from './openzcad-fixtures';
 import {
   STAGE_WORD_BUDGET,
+  TRAY_CAPTION,
   TRAY_WORD_BUDGET,
   chooseCompactMode,
   dropTapAfterFling,
@@ -512,15 +513,18 @@ test.describe('Draw in the compact sheet', () => {
         await openScissorsInDraw(page, size);
 
         // Before the first sheet, the tray at peek offers New sheet alone,
-        // and the stage's invitation takes a finger too.
+        // and it is the one: the stage's invitation says what a drawing is
+        // without a second button for the same thing (N12).
         await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
         await expect(trayButton(page, 'Annotate')).toHaveCount(0);
         const newSheet = trayButton(page, 'New sheet');
         await expectReachable(newSheet);
-        const invitation = (await drawings(page)
-          .getByRole('button', { name: 'New drawing sheet' })
-          .boundingBox())!;
-        expect(invitation.height).toBeGreaterThanOrEqual(44);
+        await expect(
+          drawings(page).getByRole('heading', { name: 'Drawings' })
+        ).toBeVisible();
+        await expect(
+          drawings(page).getByRole('button', { name: /new (drawing )?sheet/i })
+        ).toHaveCount(0);
         expect((await layoutReport(page)).smallTargets).toEqual([]);
         await newSheet.tap();
         await expect(
@@ -530,14 +534,16 @@ test.describe('Draw in the compact sheet', () => {
         await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
         await expectTidy(page);
         // At rest the stage shows no sentences: the paper is the user's
-        // own drawing, and the rest is icons.
+        // own drawing, and the rest is icons and their one-word labels
+        // (the tray's words, which the budget leaves out: `stageWords`).
         const words = await visibleWords(
           page,
           '.app-shell[data-shell="compact"]',
           [
             '.compact-project-name',
             '.compact-selection-chip',
-            '.drawing-canvas'
+            '.drawing-canvas',
+            TRAY_CAPTION
           ]
         );
         expect(words.length, words.join(' ')).toBeLessThanOrEqual(
@@ -955,9 +961,7 @@ test.describe('Draw in the compact sheet', () => {
       // round trips through a page need no motion to read.
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await openScissorsInDraw(page, SIZES[0]!);
-      await drawings(page)
-        .getByRole('button', { name: 'New drawing sheet' })
-        .tap();
+      await trayButton(page, 'New sheet').tap();
       await expect(
         canvas(page).locator('[data-view="top"]:not(.is-placeholder)')
       ).toHaveCount(1, { timeout: 60_000 });
@@ -1046,9 +1050,7 @@ test.describe('Draw in the compact sheet', () => {
         'Add a sheet first.'
       );
       await close();
-      await drawings(page)
-        .getByRole('button', { name: 'New drawing sheet' })
-        .tap();
+      await trayButton(page, 'New sheet').tap();
       await expect(
         canvas(page).locator('[data-view="top"]:not(.is-placeholder)')
       ).toHaveCount(1, { timeout: 60_000 });

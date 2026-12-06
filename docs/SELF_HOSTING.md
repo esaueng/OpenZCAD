@@ -342,6 +342,16 @@ delete` as part of an update.
 
 ## End-to-end encryption
 
+Build self-hosted web assets with `pnpm build` or use `pnpm deploy:selfhost`.
+These builds still support plaintext-only hosts where `/api/e2ee/config`
+returns 404 or a static HTML page.
+
+The hosted beta and stable deploys use `pnpm build:official`, which
+compiles `OZ_REQUIRE_E2EE_CONFIG=1` into the web client. Desktop and iOS
+bundles that use the hosted API enable the same requirement automatically
+at build time. The server and the app URL cannot change this setting.
+Local Vite development and Playwright builds use the self-hosted behavior.
+
 OpenZCAD can encrypt project data in the browser before it reaches your
 Worker ([ADR-024](adrs/ADR-024-end-to-end-encrypted-projects.md)). Every
 encryption flag ships closed in `wrangler.selfhost.example.jsonc`. (The
@@ -482,6 +492,14 @@ available as a scoped fallback if global keys are closed again. The self-host
 preflight cannot see secrets,
 so it does not accept `E2EE_PROJECTS_ENABLED` while `E2EE_KEYS_ENABLED` is off;
 try encryption on a separate test instance instead.
+
+`E2EE_PQ_SWITCH_ENABLED` (the per-account post-quantum switch, ADR-024 stage
+(b)) stays `"false"` until that stage ships. Even when it is on, an account
+may switch only if `E2EE_PQ_SWITCH_CANARY_EMAILS` names it: a secret listing
+emails, or exactly `"*"` for every account (the only value the preflight
+accepts in `vars`). While it is unset, or mixes `"*"` with emails, nobody
+can switch. Closing either stops new switches only; an account that already
+switched keeps its post-quantum keys, because the switch is one-way. See `docs/runbooks/post-quantum-switch-rollout.md`.
 
 After each deployment, sign in and open `/api/e2ee/config`. It reports
 `enabled` (the key routes) and `projectsEnabled`, and adds `migrationEnabled`,

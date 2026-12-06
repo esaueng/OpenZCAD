@@ -1,8 +1,13 @@
 /** Storage relay only: no CAD JSON parse, migration, hydration or normalization. */
-import type { CloudflareEnv } from '@openzcad/cloudflare-adapters';
+import {
+  archiveLogicalBytesSql,
+  type CloudflareEnv
+} from '@openzcad/cloudflare-adapters';
 import {
   assertPlaintextProject,
+  ProjectNotFoundError,
   ProjectObjectStorageError,
+  type ProjectAccess,
   type PersistenceService
 } from '@openzcad/persistence';
 import {
@@ -23,6 +28,35 @@ interface StorageObject {
 
 const unavailable = () =>
   new ProjectObjectStorageError('The stored project payload is unavailable.');
+/**
+ * The check after a read's last await: a member removed or demoted, or a
+ * project whose owner switched sharing off, while the D1 or R2 read ran,
+ * gets nothing, and the fetched stream is released. An owner's access cannot
+ * be revoked.
+ */
+async function assertStillReadable(
+  persistence: PersistenceService,
+  userId: UserId,
+  access: ProjectAccess,
+  fetched?: ReadableStream<Uint8Array>
+): Promise<void> {
+  if (access.role === 'owner') return;
+  try {
+    assertPlaintextProject(
+      await persistence.requireProjectRead(userId, access.projectId)
+    );
+  } catch (error) {
+    try {
+      await fetched?.cancel();
+    } catch {
+      // Already closed: nothing left to release.
+    }
+    throw error instanceof ProjectNotFoundError
+      ? error
+      : new ProjectNotFoundError(access.projectId);
+  }
+}
+
 const missing = () =>
   new Response(JSON.stringify({ error: 'Project or save state not found.' }), {
     status: 404,
@@ -38,9 +72,8 @@ export async function readLegacyProjectStorage(
   revisionId?: string
 ): Promise<Response | null> {
   if (!env.DB) return null;
-  assertPlaintextProject(
-    await persistence.requireProjectRead(userId, projectId)
-  );
+  const access = await persistence.requireProjectRead(userId, projectId);
+  assertPlaintextProject(access);
   const row =
     revisionId === undefined
       ? await env.DB.prepare(
@@ -61,7 +94,7 @@ export async function readLegacyProjectStorage(
     `SELECT source.kind, source.checksum_sha256, source.logical_bytes, source.artifact_id
      FROM project_copy_source_archives source JOIN artifacts ON artifacts.id = source.artifact_id
      WHERE source.project_id = ? AND artifacts.project_id = source.project_id
-       AND artifacts.kind = source.kind AND artifacts.bytes = source.logical_bytes
+       AND artifacts.kind = source.kind AND (${archiveLogicalBytesSql}) = source.logical_bytes
        AND NOT EXISTS (SELECT 1 FROM artifact_mesh_discards WHERE artifact_id = source.artifact_id)`
   )
     .bind(projectId)
@@ -123,6 +156,7 @@ export async function readLegacyProjectStorage(
       aliases
     };
   }
+  await assertStillReadable(persistence, userId, access, payload);
   const reader = payload.getReader();
   let prefix = true;
   return new Response(
@@ -166,9 +200,8 @@ export async function readLegacyProjectAsset(
   projectId: string,
   objectKey: string
 ): Promise<Response> {
-  assertPlaintextProject(
-    await persistence.requireProjectRead(userId, projectId)
-  );
+  const access = await persistence.requireProjectRead(userId, projectId);
+  assertPlaintextProject(access);
   if (!env.DB) return missing();
   const prefix = `project-storage/${projectId}/assets/`;
   if (
@@ -195,6 +228,7 @@ export async function readLegacyProjectAsset(
     object.object_key
   );
   if (!stored || stored.size !== object.stored_bytes) throw unavailable();
+  await assertStillReadable(persistence, userId, access, stored.body);
   return new Response(stored.body, {
     headers: {
       'content-type': 'application/octet-stream',

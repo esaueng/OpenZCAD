@@ -153,7 +153,10 @@ function untouched(
     plane: armed.seed.slots.plane,
     edges: armed.seed.slots.edges,
     refs: [],
-    image: null
+    image: null,
+    ...(armed.seed.slots.splitTools
+      ? { splitTools: armed.seed.slots.splitTools }
+      : {})
   };
   const ctx: InPlaceContext = {
     sketchViews: [],
@@ -817,6 +820,58 @@ describe('an untouched edit writes the feature back as stored', () => {
         value: {
           origin: { x: 'wall', y: '0', z: '0' },
           normal: { x: '1', y: '0', z: '0' }
+        }
+      }
+    });
+  });
+
+  // M11 (schema v170): every tool but the last is held; the last is the
+  // plane, and an untouched edit asks for the Split exactly as stored.
+  it('split: a Split by several tools reopens with its tools held, in order', () => {
+    const data: FeatureData = {
+      featureKind: 'split',
+      targetBodyId: BODY,
+      plane: {
+        origin: { x: 5, y: 0, z: 0 },
+        normal: { x: 1, y: 0, z: 0 }
+      },
+      secondBodyId: 'body_back' as BodyId,
+      tools: [
+        { type: 'datum', datumFeatureId: 'plane_1' as FeatureId },
+        {
+          origin: { x: 0, y: 0, z: 'depth / 2' },
+          normal: { x: 0, y: 0, z: 1 }
+        }
+      ],
+      pieces: []
+    };
+    const armed = inPlaceEditSeed(feature(data), {
+      ...EDIT_CTX,
+      datumPlaneUsable: () => true
+    })!;
+    expect(armed.seed.slots.splitTools?.map((tool) => tool.label)).toEqual([
+      'X = 5',
+      'Datum plane'
+    ]);
+    expect(armed.seed.options.planeMode).toBe('typed');
+    expect(
+      untouched(
+        feature(data),
+        {},
+        { ...EDIT_CTX, datumPlaneUsable: () => true }
+      )
+    ).toMatchObject({
+      state: {
+        operation: 'split',
+        value: {
+          origin: { x: '5', y: '0', z: '0' },
+          tools: [
+            { datumFeatureId: 'plane_1' },
+            {
+              origin: { x: '0', y: '0', z: 'depth / 2' },
+              normal: { x: '0', y: '0', z: '1' }
+            }
+          ]
         }
       }
     });
@@ -1560,6 +1615,125 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(update).not.toHaveProperty('clearData');
   });
 
+  it('M02 (v163) uniform ring and third grid direction: reopen, write back unchanged, or clear', () => {
+    const ctx = (data: FeatureData) => ({
+      sketchViews: [],
+      datumAxes: undefined,
+      datumLabel: () => 'Axis',
+      saved: data
+    });
+    const roundTrip = (
+      data: FeatureData,
+      change: {
+        values?: Record<string, number>;
+        options?: Record<string, string>;
+      } = {}
+    ) => {
+      const node = feature(data, 'body_t' as BodyId);
+      const armed = inPlaceEditSeed(node, EDIT_CTX)!;
+      const spec = IN_PLACE_TOOL_SPECS[armed.tool];
+      const slots = {
+        ...armed.seed.slots,
+        axis:
+          armed.tool === 'circular-pattern'
+            ? {
+                id: 'world-z',
+                label: 'Z axis',
+                origin: { x: 0, y: 0, z: 0 },
+                direction: { x: 0, y: 0, z: 1 },
+                choice: { world: 'z' as const }
+              }
+            : null,
+        refs: [],
+        image: null
+      };
+      const values = { ...armed.seed.values, ...change.values };
+      const request = spec.request(
+        slots,
+        values,
+        { ...armed.seed.options, ...change.options },
+        ctx(data),
+        values
+      ) as Extract<ResolvedInPlaceRequest, { tool: 'pattern' }>;
+      return {
+        armed,
+        update: inPlaceFeatureUpdate(
+          { featureId: node.featureId, name: node.name, data },
+          request
+        )
+      };
+    };
+    const ring = (orientation?: 'rotated' | 'uniform'): FeatureData => ({
+      featureKind: 'pattern',
+      targetBodyId: BODY,
+      patternKind: 'circular',
+      count: 4,
+      axis: 'z',
+      spacing: 10,
+      angleDeg: 360,
+      ...(orientation ? { orientation } : {})
+    });
+    const uniform = roundTrip(ring('uniform'));
+    expect(uniform.armed.seed.options.orientation).toBe('uniform');
+    expect(uniform.update?.data).toMatchObject({ orientation: 'uniform' });
+    // (A world-axis ring always clears the absent datum axis.)
+    expect(uniform.update?.clearData ?? []).not.toContain('orientation');
+    // A stored 'rotated' is kept while the copies stay turned.
+    const rotated = roundTrip(ring('rotated'));
+    expect(rotated.update?.data).toMatchObject({ orientation: 'rotated' });
+    expect(rotated.update?.clearData ?? []).not.toContain('orientation');
+    // Switched back to Turned, a uniform ring clears the field.
+    expect(
+      roundTrip(ring('uniform'), { options: { orientation: 'rotated' } }).update
+        ?.clearData
+    ).toContain('orientation');
+    expect(roundTrip(ring()).update?.data).not.toHaveProperty('orientation');
+
+    const grid: FeatureData = {
+      featureKind: 'pattern',
+      targetBodyId: BODY,
+      patternKind: 'grid',
+      count: 2,
+      axis: 'x',
+      spacing: 20,
+      angleDeg: 360,
+      axis2: 'y',
+      spacing2: 20,
+      count2: 2,
+      axis3: 'z',
+      count3: 3,
+      spacing3: 40,
+      spacingMode3: 'total',
+      skippedInstances: ['1-1-2']
+    };
+    const layered = roundTrip(grid);
+    expect(layered.armed.seed.options).toMatchObject({
+      axis3: 'z',
+      extent3: 'total'
+    });
+    expect(layered.armed.seed.values).toMatchObject({ count3: 3, total3: 40 });
+    expect(layered.update?.data).toMatchObject({
+      axis3: 'z',
+      count3: 3,
+      spacing3: 40,
+      spacingMode3: 'total',
+      skippedInstances: ['1-1-2']
+    });
+    expect(layered.update).not.toHaveProperty('clearData');
+    // Back to one layer: the four fields and the layer's skip go.
+    expect(
+      roundTrip(grid, { options: { axis3: 'none' } }).update
+    ).toMatchObject({
+      clearData: [
+        'skippedInstances',
+        'axis3',
+        'count3',
+        'spacing3',
+        'spacingMode3'
+      ]
+    });
+  });
+
   it('M02 total-length pattern: reopens as Total and writes back unchanged, or clears', () => {
     const data: FeatureData = {
       featureKind: 'pattern',
@@ -1986,6 +2160,39 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(keepAbsentHoleSteps(update, saved, []).clearData).toEqual([
       'tapped'
     ]);
+  });
+
+  it('tapped through-hole (M01, U01): an untouched thread reopens as the whole bore', () => {
+    const saved: FeatureData = {
+      featureKind: 'hole',
+      targetBodyId: BODY,
+      faceHash: 11,
+      style: 'simple',
+      diameter: 6.8,
+      depthMode: 'through',
+      depth: 10,
+      position: { u: 0, v: 0 },
+      standard: { system: 'iso', size: 'M8', kind: 'tap-drill' },
+      tapped: {}
+    };
+    const armed = inPlaceEditSeed(
+      feature(saved, 'body_h' as BodyId),
+      EDIT_CTX
+    )!;
+    // No stored length: the thread's value is not the user's, so its arrow
+    // reads the whole bore (not the inactive 10 mm depth) on reopen…
+    expect(armed.seed.touched).not.toContain('tapLength');
+    // …and an untouched Done writes the whole bore back.
+    const back = untouched(feature(saved, 'body_h' as BodyId));
+    expect(back).toMatchObject({ state: { value: { tapped: {} } } });
+    expect(back).not.toHaveProperty('state.value.tapped.length');
+    // A stored length reopens as the user's, read as its number.
+    const stopped = inPlaceEditSeed(
+      feature({ ...saved, tapped: { length: 12 } }, 'body_h' as BodyId),
+      EDIT_CTX
+    )!;
+    expect(stopped.seed.touched).toContain('tapLength');
+    expect(stopped.seed.values.tapLength).toBe(12);
   });
 
   it('boolean: its bodies, operation and kept inputs', () => {

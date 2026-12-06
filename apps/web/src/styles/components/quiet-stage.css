@@ -1418,10 +1418,27 @@
 /* Stepped aside, it takes no tap anywhere: its card and the Undo on it
    kept theirs, and in a phone's sketch, where the row stands where the
    toast does, a tap on Undo's centre landed on the unseen card and the
-   delete stood (preview check on #2605). */
+   delete stood (preview check on #2605). The card's children are named
+   rather than reached with `.workspace-toast-pill *`: what they hold
+   inherits the card's none, and a subject with no class under the
+   viewer's `:has()` made any element added anywhere restyle all ~3,400
+   elements under the viewer, about 100 ms of a 100-feature edit (W01;
+   test/has-invalidation-scope.test.ts). */
 .viewer-area:has(.toast:not(.closing))
   .workspace-toast.ready
-  :is(.workspace-toast-pill, .workspace-toast-pill *, .workspace-toast-undo) {
+  :is(
+    .workspace-toast-pill,
+    .workspace-toast-pill
+      > :is(
+        .workspace-toast-body,
+        .visually-hidden,
+        .workspace-toast-undo,
+        .workspace-toast-why,
+        .workspace-toast-detail,
+        .oz-toast-close
+      ),
+    .workspace-toast-undo
+  ) {
   pointer-events: none;
 }
 

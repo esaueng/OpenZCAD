@@ -16,7 +16,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  PROJECT_DOCUMENT_SCHEMA_VERSION,
+  requireExactBody, PROJECT_DOCUMENT_SCHEMA_VERSION,
   STANDARD_PART_KINDS,
   STANDARD_SCREW_HEADS,
   standardPartDefaultLengthMm,
@@ -413,7 +413,7 @@ describe('M17 standard parts: exact build', () => {
     const washer = await built(
       part('mm', { partKind: 'washer', system: 'iso', size: 'M6' })
     );
-    expect(washer.body.volume).toBeCloseTo(
+    expect(requireExactBody(washer.body).volume).toBeCloseTo(
       Math.PI * (6 ** 2 - 3.2 ** 2) * 1.6,
       6
     );
@@ -426,7 +426,7 @@ describe('M17 standard parts: exact build', () => {
       part('mm', { partKind: 'dowel', system: 'iso', size: '6', length: 16 })
     );
     const c = 0.75;
-    expect(dowel.body.volume).toBeCloseTo(
+    expect(requireExactBody(dowel.body).volume).toBeCloseTo(
       Math.PI * 9 * 16 - 2 * Math.PI * (3 - c / 3) * c * c,
       6
     );
@@ -453,8 +453,8 @@ describe('M17 standard parts: exact build', () => {
     // and minor diameters over its length.
     const minor = 3 - (5 / 8) * (Math.sqrt(3) / 2);
     const band = Math.PI * (9 - minor * minor) * (20 - c - 2);
-    expect(screw.body.volume).toBeLessThan(blank - 0.2 * band);
-    expect(screw.body.volume).toBeGreaterThan(blank - band);
+    expect(requireExactBody(screw.body).volume).toBeLessThan(blank - 0.2 * band);
+    expect(requireExactBody(screw.body).volume).toBeGreaterThan(blank - band);
     for (const role of ['seat', 'head.top', 'tip']) {
       expect(screw.names.has(`standard-part.face.${role}`)).toBe(true);
     }
@@ -511,7 +511,7 @@ describe('M17 standard parts: exact build', () => {
     );
     expect(nut.extent.y).toBeCloseTo(10, 6);
     expect(nut.extent.z).toBeCloseTo(5.2, 6);
-    expect(nut.body.volume).toBeLessThan(
+    expect(requireExactBody(nut.body).volume).toBeLessThan(
       (Math.sqrt(3) / 2) * 100 * 5.2 - Math.PI * 2.5 ** 2 * 5.2
     );
     expect(nut.names.has('standard-part.face.seat')).toBe(true);
@@ -525,7 +525,7 @@ describe('M17 standard parts: exact build', () => {
     expect(insert.extent.z).toBeCloseTo(5.7, 6);
     // Within the gear generator's certified fit of the knurl flanks.
     expect(Math.max(insert.extent.x, insert.extent.y)).toBeCloseTo(4.6, 2);
-    expect(insert.body.volume).toBeLessThan(
+    expect(requireExactBody(insert.body).volume).toBeLessThan(
       Math.PI * (2.3 ** 2 - 1.25 ** 2) * 5.7
     );
     // 608: 8 × 22 × 7, seven balls of 4.2 on the 15 pitch circle.
@@ -540,8 +540,8 @@ describe('M17 standard parts: exact build', () => {
       Math.PI * ((7.5 - 0.35 * ball) ** 2 - 4 ** 2) * 7;
     const balls = 7 * (Math.PI / 6) * ball ** 3;
     const torus = 2 * Math.PI ** 2 * 7.5 * (0.52 * ball) ** 2;
-    expect(bearing.body.volume).toBeLessThan(rings + balls);
-    expect(bearing.body.volume).toBeGreaterThan(rings + balls - torus);
+    expect(requireExactBody(bearing.body).volume).toBeLessThan(rings + balls);
+    expect(requireExactBody(bearing.body).volume).toBeGreaterThan(rings + balls - torus);
     expect(bearing.names.has('standard-part.face.bore')).toBe(true);
     expect(bearing.names.has('standard-part.face.outside')).toBe(true);
   }, 900_000);
@@ -561,7 +561,7 @@ describe('M17 standard parts: exact build', () => {
     const washer = await built(
       part('inch', { partKind: 'washer', system: 'ansi', size: '1/4' })
     );
-    expect(washer.body.volume).toBeCloseTo(
+    expect(requireExactBody(washer.body).volume).toBeCloseTo(
       Math.PI * (0.3125 ** 2 - 0.1405 ** 2) * 0.065,
       9
     );

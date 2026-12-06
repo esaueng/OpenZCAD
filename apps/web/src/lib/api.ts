@@ -9,6 +9,7 @@ import type {
   SaveLibraryFolderRequest
 } from './libraryFolderCloudSync';
 import type { ShareLinkNamesSnapshot } from './e2ee/sealedShareLinkNames';
+import type * as SealedSettings from './e2ee/sealedSettings';
 import type {
   AccountStorageUsage,
   AccountDeletionPreview,
@@ -30,6 +31,8 @@ import type {
   DeleteAccountDataResponse,
   DuplicateProjectRequest,
   DuplicateProjectResponse,
+  E2eeBlobCleanupResponse,
+  E2eeSignedStatementRecord,
   FinalizeArtifactRequest,
   HealthResponse,
   ListProjectsResponse,
@@ -66,9 +69,11 @@ import {
   accountServerSettings,
   createId,
   compareProjectSummaries,
+  E2EE_PQ_ENCRYPTION_REQUIRED_CODE,
   ENCRYPTED_PROJECTS_REQUIRED_CODE,
   holdsOnlyAccountServerSettings,
   SETTINGS_ENCRYPTION_REQUIRED_CODE,
+  SETTINGS_SEAL_REQUIRED_CODE,
   withAccountServerSettings,
   PROJECT_FORMAT_UNSUPPORTED_CODE,
   PROJECT_FORMAT_UNSUPPORTED_MESSAGE,
@@ -86,18 +91,24 @@ import type * as EncryptedProjectsModule from './e2ee/encryptedProjects';
 import { localStoragePreferencePins } from './e2ee/preferencePins';
 import {
   contentFreeCreate,
+  installNewProjectGate,
   installProjectWriteGate,
+  newPlaintextProject,
   projectRequest,
   type AssistantSendConsent,
+  type NewPlaintextProject,
+  type NewProjectCheck,
   type ProjectRequestContext,
   type ProjectWriteCheck
 } from './projectWriteGate';
+import { isPqSwitchedAccount, pqFloorMarkers } from './e2ee/pqFloorMarker';
 import { assistantGrantCurrent } from './e2ee/assistantConsentGrants';
 import {
   localStorageEncryptedProjectPins,
   type EncryptedProjectPinStore
 } from './e2ee/encryptedProjectPins';
 import { unlockedAccount } from './e2ee/unlockedKeys';
+import { acceptedRecords, recordDigest } from './e2ee/acceptedRecords';
 import type { EncryptedProjectStore } from './e2ee/encryptedProjectStore';
 import { getKeySessionRevision, isCurrentKeySession } from './e2ee/keySession';
 import { prioritizeShelfEntries } from './projectShelf';
@@ -766,6 +777,44 @@ const checkProjectSend: ProjectWriteCheck = ({
 installProjectWriteGate(checkProjectSend);
 
 /**
+ * Plaintext storage refused because the account is past its post-quantum
+ * floor (ADR-024 stage (b), #2618).
+ */
+export function pqEncryptionRequiredError(
+  action: 'create' | 'decrypt' = 'create'
+): ApiError {
+  const detail =
+    action === 'decrypt'
+      ? '. This project stays encrypted. Unlock encryption in Settings › Encryption and turn off “Encrypt new projects” to continue.'
+      : ', so nothing was sent without encryption. Try again to create it encrypted, or unlock encryption in Settings › Encryption.';
+  return new ApiError(
+    409,
+    `This account now uses post-quantum end-to-end encryption${detail}`,
+    E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+  );
+}
+
+/**
+ * The gate's check of a plaintext create, adoption or copy, immediately
+ * before it is sent (#2618). The account's floor may have been recorded,
+ * in this tab or another, after its sender decided (during storage
+ * preparation, or the library preference read). Only a decision that
+ * already knew the floor and verified the account's post-floor "off" sends
+ * plaintext then. A request whose sender did not name its account (the
+ * session could not be read) or declared nothing is refused outright:
+ * nothing says which account's floor applies.
+ */
+const checkNewPlaintextProject: NewProjectCheck = (decided) => {
+  if (!decided?.userId) throw preferenceUnverified();
+  if (decided.afterFloor) return;
+  if (pqFloorMarkers().load(decided.userId) !== null) {
+    throw pqEncryptionRequiredError();
+  }
+};
+
+installNewProjectGate(checkNewPlaintextProject);
+
+/**
  * A request carrying the project's content in plaintext, and that of any
  * `sources` it came from (`projectRequest`).
  */
@@ -1140,6 +1189,7 @@ export function encryptionHeldHere(
 }
 
 export const E2EE_PREFERENCE_UNVERIFIED_CODE = 'E2EE_PREFERENCE_UNVERIFIED';
+export const E2EE_CONFIG_UNAVAILABLE_CODE = 'E2EE_CONFIG_UNAVAILABLE';
 
 function preferenceUnverified(): ApiError {
   return new ApiError(
@@ -1165,6 +1215,40 @@ async function readOptionalJson(
   }
 }
 
+async function readCreationConfig() {
+  const [session, configAnswer] = await Promise.all([
+    readOptionalJson('/api/session'),
+    readJsonAnswer('/api/e2ee/config')
+  ]);
+  const config = configAnswer.kind === 'ok' ? configAnswer.body : null;
+  const userId = typeof session?.userId === 'string' ? session.userId : null;
+  const pins = localStoragePreferencePins();
+  const pinnedOptIn = userId !== null && (await pins.optedIn(userId));
+  // ADR-024 stage (b): the account floor already makes creation fail closed.
+  const switched = userId !== null && isPqSwitchedAccount(userId);
+  if (
+    import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1' &&
+    !pinnedOptIn &&
+    !switched &&
+    typeof config?.enabled !== 'boolean'
+  ) {
+    throw new ApiError(
+      409,
+      'Can’t reach the encryption service. Nothing was sent. Try again.',
+      E2EE_CONFIG_UNAVAILABLE_CODE
+    );
+  }
+  return { configAnswer, config, userId, pins, pinnedOptIn, switched };
+}
+
+/** Creation paths that already know their storage format still bootstrap. */
+async function requireOfficialCreationConfig(): Promise<void> {
+  const revision = getKeySessionRevision();
+  await readCreationConfig();
+  if (!isCurrentKeySession(revision))
+    throw new DOMException('The account session ended.', 'AbortError');
+}
+
 /**
  * Whether new projects of this account are created encrypted (decision
  * D2). A plaintext create or adoption sends the whole document, and the
@@ -1177,25 +1261,79 @@ async function readOptionalJson(
  * - otherwise the account's unverified copy can only turn encryption on,
  *   and a copy that cannot be read while encrypted projects are open
  *   refuses rather than reading as no.
- * Throws `E2EE_PREFERENCE_UNVERIFIED` when it cannot tell. A device that
- * never verified the opt-in and holds no account key still follows the
- * account's copy; an older Worker or a static host reads as no.
+ * Throws `E2EE_PREFERENCE_UNVERIFIED` when it cannot verify the preference.
+ * Official builds require a boolean `enabled` in the config before an
+ * unpinned device can follow the account's copy. Self-hosted builds can
+ * still use a host without the route.
  */
 export async function encryptsNewProjects(): Promise<boolean> {
-  const { isPqSwitchedAccount } = await import('./e2ee/pqFloorMarker');
+  return (await newProjectsAnswer()).encrypt;
+}
+
+/**
+ * `encryptsNewProjects`, with what a plaintext answer decided of the
+ * account's floor, for the send gate to check again (`NewPlaintextProject`).
+ */
+async function newProjectsAnswer(): Promise<{
+  readonly encrypt: boolean;
+  readonly decided: NewPlaintextProject;
+  readonly unverifiedOff: boolean;
+}> {
   const decision = await newProjectsDecision();
-  // ADR-024 stage (b), enforced here and only here: once this browser
-  // knows the account's post-quantum floor, nothing short of a record
-  // verified under a post-floor key saying "off" yields plaintext. Unset,
-  // unverified or anything else encrypts (or refuses, above). The floor is
-  // read again after the last await: another tab may have recorded it
-  // while the preference was read, and an "off" then counts only when the
-  // floor was known before the read (so the current key verified it).
-  const switchedNow =
-    decision.switched ||
-    (decision.userId !== null && isPqSwitchedAccount(decision.userId));
-  if (switchedNow && !(decision.switched && decision.verifiedOff)) return true;
-  return decision.encrypt;
+  const decided = {
+    userId: decision.userId,
+    afterFloor: decision.switched && decision.verifiedOff
+  };
+  const unverifiedOff = decision.unverifiedOff;
+  // ADR-024 stage (b): once this browser knows the account's post-quantum
+  // floor, nothing short of a record verified under a post-floor key
+  // saying "off" yields plaintext. Unset, unverified or anything else
+  // encrypts (or refuses, above). The floor is read again after the last
+  // await: another tab may have recorded it while the preference was read,
+  // and an "off" then counts only when the floor was known before the read
+  // (so the current key verified it). The send gate asks once more
+  // immediately before a plaintext create leaves, and the Worker refuses
+  // one for a switched account whatever this browser decided (#2618).
+  // Without the session nothing names the account whose floor to ask: a
+  // plaintext answer stays an answer for what is not a new project (a
+  // settings save), and the send gate refuses a plaintext create, adoption
+  // or copy that names no account (#2618).
+  if (decision.userId === null) {
+    return { encrypt: decision.encrypt, decided, unverifiedOff };
+  }
+  const switchedNow = decision.switched || isPqSwitchedAccount(decision.userId);
+  if (switchedNow && !decided.afterFloor) {
+    return { encrypt: true, decided, unverifiedOff: false };
+  }
+  return { encrypt: decision.encrypt, decided, unverifiedOff };
+}
+
+/**
+ * A plaintext answer for a new project (create, adoption or copy) must name
+ * the account it was decided for: without the session nothing says whether
+ * that account switched, so nothing is sent (#2618). The send gate refuses
+ * the same; `encryptsNewProjects` alone does not, so a settings save still
+ * goes out without the session (#2622).
+ *
+ * Nor does an "off" this device could not verify send a new project's
+ * content (audit csf_015639e7): the account's stored record is MAC'd under
+ * the account key, which the Worker cannot check, so any session can store
+ * an "off" there. A device that holds no account key and pinned no opt-in
+ * cannot tell a forged "off" from the account's own; it refuses until
+ * encryption is unlocked here (which verifies the record) rather than
+ * upload the document readable. An account that never stored a record
+ * still creates plaintext projects: no session can withdraw a record.
+ */
+function plaintextNamesAccount<
+  T extends {
+    readonly encrypt: boolean;
+    readonly decided: NewPlaintextProject;
+    readonly unverifiedOff: boolean;
+  }
+>(answer: T): T {
+  if (!answer.encrypt && !answer.decided.userId) throw preferenceUnverified();
+  if (!answer.encrypt && answer.unverifiedOff) throw preferenceUnverified();
+  return answer;
 }
 
 /**
@@ -1206,38 +1344,53 @@ export async function encryptsNewProjects(): Promise<boolean> {
 async function newProjectsDecision(): Promise<{
   readonly encrypt: boolean;
   readonly verifiedOff: boolean;
+  /**
+   * Plaintext that nothing here verified: "off" read from the account's
+   * copy without its MAC, or an encryption config that could not be read.
+   */
+  readonly unverifiedOff: boolean;
   readonly switched: boolean;
   readonly userId: string | null;
 }> {
-  const [session, config] = await Promise.all([
-    readOptionalJson('/api/session'),
-    readOptionalJson('/api/e2ee/config')
-  ]);
-  const userId = typeof session?.userId === 'string' ? session.userId : null;
-  const pins = localStoragePreferencePins();
-  const pinnedOptIn = userId !== null && (await pins.optedIn(userId));
-  // ADR-024 stage (b): once this browser knows the account's post-quantum
-  // floor, only a record verified under a post-floor key may say "off".
-  const switched =
-    userId !== null &&
-    (await import('./e2ee/pqFloorMarker')).isPqSwitchedAccount(userId);
+  const { configAnswer, config, userId, pins, pinnedOptIn, switched } =
+    await readCreationConfig();
   // A deployment-wide requirement overrides the beta opt-in. Choose the
   // encrypted path before any plaintext request; locked keys or inconsistent
   // availability must fail there instead of sending a document first.
-  const answer = (encrypt: boolean, verifiedOff = false) => ({
+  const answer = (
+    encrypt: boolean,
+    verifiedOff = false,
+    unverifiedOff = false
+  ) => ({
     encrypt,
     verifiedOff,
+    unverifiedOff,
     switched,
     userId
   });
   if (config?.defaultOn === true) return answer(true);
   if (config?.enabled !== true || config.projectsEnabled !== true) {
     // Unreadable or unavailable is not an answer for a switched account:
-    // refuse to create rather than create it in plaintext.
+    // refuse to create rather than create it in plaintext. Without the
+    // session the send gate refuses a plaintext new project (#2618).
     if (pinnedOptIn || switched) throw preferenceUnverified();
+    // A config that failed (unreachable, a 5xx, a body that is not an
+    // object) may be hiding a deployment that requires encryption, or an
+    // account whose "on" this device would have unlocked to read: a
+    // settings save goes on in plaintext as before, but no new project's
+    // content leaves (`plaintextNamesAccount`). So does an object without
+    // the field every Worker sends (`enabled`), which is not an answer.
+    // Only a Worker without the route (`absent`) or one answering "closed"
+    // decides plaintext.
+    if (
+      configAnswer.kind === 'unavailable' ||
+      (config !== null && typeof config.enabled !== 'boolean')
+    ) {
+      return answer(false, false, true);
+    }
     return answer(false);
   }
-  if (switched) {
+  if (switched && userId !== null) {
     // This tab may still cache K₁ from before another tab's switch, under
     // which a K₁ "off" would verify as current. Reload first: the verified
     // list names the current key, and a K₁ it no longer names is dropped.
@@ -1266,6 +1419,18 @@ async function newProjectsDecision(): Promise<{
       if (state.kind === 'verified') {
         verified = state.encryptNewProjects;
         verifiedOff = !state.encryptNewProjects;
+        // After the floor an "off" counts only when it names its key and
+        // verified under the current one (#2618): the Worker stores a
+        // plaintext project only for that one, and nothing is sent for it
+        // to refuse. Any other encrypts until it is MAC'd again.
+        if (
+          switched &&
+          verifiedOff &&
+          (state.accountKey === undefined || state.olderKey === true)
+        ) {
+          verified = true;
+          verifiedOff = false;
+        }
       }
       // No record anywhere, and none pinned (that would be a rollback).
       else if (state.kind === 'unset') verified = false;
@@ -1294,7 +1459,9 @@ async function newProjectsDecision(): Promise<{
   // account there is no pinned opt-in, floor or key to consult, so only
   // an answer that encrypts stands. Refuse rather than send plaintext.
   if (!encrypt && userId === null) throw preferenceUnverified();
-  return answer(encrypt);
+  // A stored "off" nothing here verified: an answer for what is not a new
+  // project (a settings save), never for sending one (`plaintextNamesAccount`).
+  return answer(encrypt, false, !encrypt && preference != null);
 }
 
 /**
@@ -1313,24 +1480,44 @@ async function newProjectsDecision(): Promise<{
  * reading as no.
  */
 export async function encryptsAccountLibrary(): Promise<boolean> {
-  if (await encryptsNewProjects()) return true;
+  return (await accountLibraryAnswer()).encrypt;
+}
+
+/** `encryptsAccountLibrary`, with its `newProjectsAnswer` decision. */
+async function accountLibraryAnswer(): Promise<{
+  readonly encrypt: boolean;
+  readonly decided: NewPlaintextProject;
+  readonly unverifiedOff: boolean;
+}> {
+  const answer = await newProjectsAnswer();
+  if (answer.encrypt) return answer;
+  const library = (encrypt: boolean) => ({
+    encrypt,
+    decided: answer.decided,
+    unverifiedOff: answer.unverifiedOff
+  });
   // The preferences route answers first, and a yes from it always stands:
   // the general config can only decide when that route gives no answer. The
   // Worker answers it (with the library rule) even while encrypted projects
   // are closed to the account, so asking logs no failed request.
   const stored = await readJsonAnswer('/api/e2ee/project-preferences');
-  if (stored.kind === 'ok') return stored.body.libraryEncrypted === true;
-  const config = await readJsonAnswer('/api/e2ee/config');
+  if (stored.kind === 'ok') {
+    return library(stored.body.libraryEncrypted === true);
+  }
+  const config =
+    import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1'
+      ? (await readCreationConfig()).configAnswer
+      : await readJsonAnswer('/api/e2ee/config');
   if (config.kind === 'ok') {
     if (config.body.enabled === true && config.body.projectsEnabled === true) {
       throw preferenceUnverified();
     }
-    return false;
+    return library(false);
   }
   // Only a Worker that has no encryption routes at all reads as no. One that
   // cannot be reached, errors or answers something else could be hiding an
   // encrypted library, and `encryptsNewProjects` reads it as no too.
-  if (config.kind === 'absent') return false;
+  if (config.kind === 'absent') return library(false);
   throw preferenceUnverified();
 }
 
@@ -1369,20 +1556,76 @@ async function sessionUserId(): Promise<string | null> {
   return typeof session?.userId === 'string' ? session.userId : null;
 }
 
-async function sealedSettingsKeys(userId: string | null) {
+/**
+ * This operation's keys for the account's sealed settings, or null while
+ * they are locked. The account key is a copy the operation owns (`wipe`
+ * zeroes it): the cached buffer is zeroed in place by a lock or a key
+ * rotation, and a seal that read it after an await was sealed under zeros
+ * (#2618). `current` says whether the page still holds that same key in
+ * the same session, checked again right before a sealed record is sent.
+ */
+async function sealedSettingsKeys(
+  userId: string | null,
+  options: { previousKey?: Uint8Array | null } = {}
+) {
   const account = userId === null ? undefined : unlockedAccount(userId);
   if (!userId || !account) return null;
-  const sealing = await import('./e2ee/sealedSettings');
+  const revision = getKeySessionRevision();
+  const accountKey = account.accountKey.slice();
+  let sealing: typeof SealedSettings;
+  let accepted: ReturnType<typeof acceptedRecords>;
+  try {
+    sealing = await import('./e2ee/sealedSettings');
+    accepted = await acceptedSettingsRecord(userId);
+  } catch (error) {
+    accountKey.fill(0);
+    throw error;
+  }
   return {
     sealing,
     keys: {
-      accountKey: account.accountKey,
+      accountKey,
       userId,
       pins: sealing.localStorageSettingsSequencePins(userId),
+      // Every identity generation: a recovery-key replacement keeps the
+      // old account key only in the history.
       olderKey: (commitment: Uint8Array) =>
-        sealing.olderAccountKey(userId, commitment)
-    }
+        sealing.accountKeyByCommitment(userId, commitment),
+      // Only the record this device opened (or wrote) may be opened under
+      // a replaced key, and only to be resealed under the current one.
+      accepted,
+      ...(options.previousKey ? { previousKey: options.previousKey } : {})
+    },
+    current: () =>
+      isCurrentKeySession(revision) &&
+      unlockedAccount(userId)?.commitment === account.commitment &&
+      unlockedAccount(userId)?.generation === account.generation,
+    wipe: () => accountKey.fill(0)
   };
+}
+
+/**
+ * The sealed-settings record this device last opened or wrote
+ * (`acceptedRecords.ts`). A merge state kept before the digest was kept
+ * names it as the record it opened (`theirs`), and seeds it once. Never
+ * cleared by a read that cannot open the record (keys locked): that read
+ * proves nothing about it.
+ */
+async function acceptedSettingsRecord(userId: string) {
+  const accepted = acceptedRecords('settings', userId);
+  const state = loadMergeState(userId);
+  if (!accepted.read() && state?.theirs && state.record)
+    accepted.write(await recordDigest(state.record));
+  return accepted;
+}
+
+/** A sealed save whose key was replaced or locked while it was sealed. */
+function settingsKeyChanged(): ApiError {
+  return new ApiError(
+    409,
+    'Your encryption keys changed while settings were saving. Reload and try again.',
+    'SETTINGS_REFRESH_REQUIRED'
+  );
 }
 
 /** Per visit: whether an account's library is encrypted, for reads only. */
@@ -1565,14 +1808,31 @@ export const SETTINGS_SEAL_DEFERRED_CODE = 'SETTINGS_SEAL_DEFERRED';
  * until it can open the account's sealed record. Reported as a failure so
  * the page keeps the edit pending and says it is not in the account yet.
  */
-function sealDeferred(locked: boolean): ApiError {
+function sealDeferred(reason: 'locked' | 'unopened' | 'unsigned'): ApiError {
   return new ApiError(
     423,
-    locked
+    reason === 'locked'
       ? 'Saved on this device · unlock encryption to save your private settings to your account.'
-      : 'Saved on this device · your account’s encrypted settings could not be opened here, so your private settings stay on this device.',
+      : reason === 'unsigned'
+        ? 'Saved on this device · only a device in your device list can save your private settings to your account.'
+        : 'Saved on this device · your account’s encrypted settings could not be opened here, so your private settings stay on this device.',
     SETTINGS_SEAL_DEFERRED_CODE
   );
+}
+
+/**
+ * A certified device's signature over a sealed settings write (#2667
+ * question 4), or null when this device cannot sign for the account (not
+ * in its device list, or no post-quantum keys after the switch): the
+ * Worker refuses a sealed record without one.
+ */
+async function signSettingsWrite(
+  userId: string,
+  record: string,
+  expectedRevision: number
+): Promise<E2eeSignedStatementRecord | null> {
+  const signing = await import('./e2ee/accountRecordSigning');
+  return signing.signSealedSettingsWrite(userId, record, expectedRevision);
 }
 
 /**
@@ -1583,20 +1843,46 @@ function sealDeferred(locked: boolean): ApiError {
  * it. Readable settings left from before the account encrypted are sealed
  * on the first read that can, once per visit.
  */
-async function readAccountSettings(): Promise<AppSettingsResponse> {
+async function readAccountSettings(
+  options: {
+    previousKey?: Uint8Array | null;
+    /**
+     * The carry-over after a rotation (`carryOverAccountSettings`): throw
+     * when the keys are locked or a record under a replaced key could not
+     * be resealed, so it is tried again.
+     */
+    strict?: boolean;
+  } = {}
+): Promise<AppSettingsResponse> {
   const response = await requestJson<AppSettingsResponse>('/api/settings');
   const userId = await sessionUserId();
   if (userId) dropOtherMergeStates(userId);
   if (response.sealedSettings) {
     const local = loadLocalAppSettings();
     if (!userId) return { ...response, settings: local };
-    const sealed = await sealedSettingsKeys(userId);
-    const { sealedSettingsSequence } =
-      sealed?.sealing ?? (await import('./e2ee/sealedSettings'));
-    noteAccountRecord(userId, sealedSettingsSequence(response.sealedSettings));
-    const opened = sealed
-      ? await sealed.sealing.openSettings(sealed.keys, response.sealedSettings)
-      : null;
+    // Before this read records anything over the merge state.
+    await acceptedSettingsRecord(userId);
+    const sealed = await sealedSettingsKeys(userId, options);
+    if (!sealed && options.strict)
+      throw new Error('Unlock encryption to carry your settings over.');
+    let record: SealedSettings.SettingsRecordOutcome | null;
+    try {
+      const { sealedSettingsSequence } =
+        sealed?.sealing ?? (await import('./e2ee/sealedSettings'));
+      noteAccountRecord(
+        userId,
+        sealedSettingsSequence(response.sealedSettings)
+      );
+      record = sealed
+        ? await sealed.sealing.openSettingsRecord(
+            sealed.keys,
+            response.sealedSettings
+          )
+        : null;
+    } finally {
+      sealed?.wipe();
+    }
+    const opened = record?.kind === 'opened' ? record.settings : null;
     const earlier = loadMergeState(userId);
     // Whatever this device shows in place of a record it cannot open is its
     // own, and stays the merge base until the page adopts an account copy it
@@ -1619,7 +1905,7 @@ async function readAccountSettings(): Promise<AppSettingsResponse> {
       revision: response.revision,
       readable: response.settings
     });
-    return {
+    const shown: AppSettingsResponse = {
       ...response,
       settings: withAccountServerSettings(
         opened
@@ -1630,6 +1916,21 @@ async function readAccountSettings(): Promise<AppSettingsResponse> {
         response.settings
       )
     };
+    if (record?.kind !== 'opened' || !record.underOlderKey) return shown;
+    // Opened under a replaced account key, being exactly the record this
+    // device accepted before the rotation: reseal it under the current key
+    // now, so no device needs the older key for it again (#2618). A failed
+    // write keeps what was read, and the next read (or carry-over) tries
+    // again.
+    try {
+      return await writeAccountSettings(
+        { settings: shown.settings, expectedRevision: response.revision },
+        true
+      );
+    } catch (error) {
+      if (options.strict) throw error;
+      return shown;
+    }
   }
   if (!userId) return response;
   const earlier = loadMergeState(userId);
@@ -1663,6 +1964,25 @@ async function readAccountSettings(): Promise<AppSettingsResponse> {
   } catch {
     return response;
   }
+}
+
+/**
+ * Carries the account's settings over to the current account key after a
+ * rotation (`accountRecordRotation.ts`): the record this device accepted,
+ * still under the replaced key, is opened (under `previousKey`, the key the
+ * page held until it saw the rotation, or through the history) and sealed
+ * again under the current one. A record under the current key, or one this
+ * device does not vouch for, is left as it is. Throws when it should be
+ * tried again. The caller owns `previousKey`.
+ */
+export async function carryOverAccountSettings(
+  userId: string,
+  previousKey?: Uint8Array | null
+): Promise<void> {
+  // The settings routes are the signed-in account's: never another's.
+  if ((await sessionUserId()) !== userId)
+    throw new Error('Another account is signed in.');
+  await readAccountSettings({ previousKey, strict: true });
 }
 
 /**
@@ -1705,6 +2025,18 @@ async function writeAccountSettings(
   const userId = await sessionUserId();
   if (userId) dropOtherMergeStates(userId);
   const sealed = await sealedSettingsKeys(userId);
+  try {
+    return await writeSealedAccountSettings(payload, userId, sealed);
+  } finally {
+    sealed?.wipe();
+  }
+}
+
+async function writeSealedAccountSettings(
+  payload: UpdateAppSettingsRequest,
+  userId: string | null,
+  sealed: Awaited<ReturnType<typeof sealedSettingsKeys>>
+): Promise<AppSettingsResponse> {
   let state = userId ? loadMergeState(userId) : null;
   // A record kept without the Worker's readable copy beside it (a state
   // stored before it was kept) cannot say which route is the account's.
@@ -1732,14 +2064,30 @@ async function writeAccountSettings(
     }
   }
   let theirs: AppSettings | null = null;
+  // Under a replaced account key and not a record this device accepted: it
+  // vouches for nothing, so this save replaces it with what the device
+  // shows rather than waiting on a device that may never come back.
+  let superseded = false;
+  let supersededSequence = 0;
   if (sealed && state?.record) {
     noteAccountRecord(
       sealed.keys.userId,
       sealed.sealing.sealedSettingsSequence(state.record)
     );
-    theirs =
-      state.theirs ??
-      (await sealed.sealing.openSettings(sealed.keys, state.record));
+    if (state.theirs) {
+      theirs = state.theirs;
+    } else {
+      const outcome = await sealed.sealing.openSettingsRecord(
+        sealed.keys,
+        state.record
+      );
+      if (outcome.kind === 'opened') theirs = outcome.settings;
+      if (outcome.kind === 'superseded') {
+        superseded = true;
+        supersededSequence =
+          sealed.sealing.sealedSettingsSequence(state.record) ?? 0;
+      }
+    }
     // The account's sharing switch and route are the Worker's readable
     // copy, not what the record last sealed: a locked device's save
     // changes the one and keeps the other, and merging onto the sealed
@@ -1749,30 +2097,84 @@ async function writeAccountSettings(
       theirs = withAccountServerSettings(theirs, state.readable);
   }
   // The account holds a record this device has not opened: keep it.
-  const keepRecord = !sealed || (Boolean(state?.record) && !theirs);
-  const readablePatch = (settings: AppSettings, sealedSettings?: string) =>
+  const keepRecord =
+    !sealed || (Boolean(state?.record) && !theirs && !superseded);
+  const readablePatch = (
+    settings: AppSettings,
+    sealedSettings?: string,
+    recordSignature?: E2eeSignedStatementRecord
+  ) =>
     requestJson<AppSettingsResponse>('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify({
         settings: accountServerSettings(settings),
         expectedRevision: payload.expectedRevision,
-        ...(sealedSettings ? { sealedSettings } : {})
+        ...(sealedSettings ? { sealedSettings, recordSignature } : {})
       })
     });
+  // Saves the readable part alone and reports the rest kept on this
+  // device. Settings still readable from before encryption cannot change
+  // until a signing device seals them (`SETTINGS_SEAL_REQUIRED`), so then
+  // nothing saved and retrying never will: the edit stays on this device,
+  // where sign-out leaves it, as for any other deferred save.
+  const keepOnDevice = async (
+    reason: 'locked' | 'unopened' | 'unsigned'
+  ): Promise<never> => {
+    try {
+      await readablePatch(payload.settings);
+    } catch (error) {
+      if (!(
+        error instanceof ApiError && error.code === SETTINGS_SEAL_REQUIRED_CODE
+      )) {
+        throw error;
+      }
+    }
+    throw sealDeferred(reason);
+  };
   if (keepRecord) {
-    await readablePatch(payload.settings);
-    throw sealDeferred(!sealed);
+    return keepOnDevice(sealed ? 'unopened' : 'locked');
   }
   const settings =
     theirs && state?.base
       ? mergeSettingsOntoAccount(state.base, payload.settings, theirs)
       : payload.settings;
+  if (!sealed.current()) throw settingsKeyChanged();
+  // Past every record this page saw the account hold, so the Worker takes
+  // it. Replacing a superseded record, only past that one, and only when
+  // no device could have counted that high: the Worker starts the sequence
+  // again for the first record under a new key, which is how a forged
+  // top-of-range record under the old one is left behind.
+  const floor = superseded
+    ? supersededSequence <= sealed.sealing.SEALED_SEQUENCE_RESET_CEILING
+      ? supersededSequence
+      : 0
+    : (accountRecordSequences.get(sealed.keys.userId) ?? 0);
   const sealing = await sealed.sealing.sealSettings(
     sealed.keys,
     settings,
-    accountRecordSequences.get(sealed.keys.userId) ?? 0
+    floor
   );
-  const response = await readablePatch(settings, sealing.record);
+  const recordSignature = await signSettingsWrite(
+    sealed.keys.userId,
+    sealing.record,
+    payload.expectedRevision
+  );
+  if (!recordSignature) {
+    // A device that may not sign for the account (a read-only approved
+    // one) keeps the record as it is, as a locked one does.
+    return keepOnDevice('unsigned');
+  }
+  // Sealed under the key this save started with: send it only while the
+  // page still holds that key in the same session. A lock or a rotation
+  // meanwhile fails the save as a conflict, which reads the account again
+  // and seals the pending edit under the key it then holds. The Worker
+  // refuses a record not sealed under the current key too.
+  if (!sealed.current()) throw settingsKeyChanged();
+  const response = await readablePatch(
+    settings,
+    sealing.record,
+    recordSignature
+  );
   sealing.commit();
   const owner = sealed.keys.userId;
   noteAccountRecord(
@@ -1911,11 +2313,14 @@ export const api = {
   getSettings: () => readAccountSettings(),
   getLibraryFolders: () =>
     requestJson<LibraryFolderSnapshot>('/api/library-folders'),
-  saveLibraryFolders: (payload: SaveLibraryFolderRequest) =>
-    requestJson<LibraryFolderSnapshot>('/api/library-folders', {
+  saveLibraryFolders: async (payload: SaveLibraryFolderRequest) => {
+    if (import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1')
+      await requireOfficialCreationConfig();
+    return requestJson<LibraryFolderSnapshot>('/api/library-folders', {
       method: 'PUT',
       body: JSON.stringify(payload)
-    }),
+    });
+  },
   /** The account's sealed share link names (ADR-024 amendment 2026-11-22). */
   getShareLinkNames: () =>
     requestJson<ShareLinkNamesSnapshot>('/api/share-link-names'),
@@ -1954,6 +2359,11 @@ export const api = {
     requestJson<{ ok: true; latencyMs: number; requestId: string }>(
       '/api/settings/assistant/test',
       { method: 'POST', body: '{}' }
+    ),
+  cleanupUnusedEncryptedBlobs: (projectId: string) =>
+    requestJson<E2eeBlobCleanupResponse>(
+      `/api/e2ee/projects/${encodeURIComponent(projectId)}/blobs`,
+      { method: 'DELETE' }
     ),
   storageUsage: () => requestJson<AccountStorageUsage>('/api/account/storage'),
   exportAccountData: () =>
@@ -2103,21 +2513,23 @@ export const api = {
       );
     };
     // A device document too: the encrypted store refuses it without sending.
-    if (await encryptsNewProjects()) {
+    const answer = plaintextNamesAccount(await newProjectsAnswer());
+    if (answer.encrypt) {
       return encrypted();
     }
     // The new project's own document, in plaintext; a create without one
-    // has the account build it, and sends no project's content.
+    // has the account build it, and sends no project's content. Either way
+    // the account's post-quantum floor is asked again at the send (#2618).
     const created = payload.initialDocument ?? payload.document;
     try {
-      const init: RequestInit = {
+      const init = newPlaintextProject(answer.decided, {
         method: 'POST',
         body: JSON.stringify(
           payload.initialDocument
             ? await withSplitStorage(payload, 'initialDocument')
             : payload
         )
-      };
+      });
       return await requestJson<CreateProjectResponse>(
         '/api/projects',
         created ? plaintextOf(created.projectId, init) : contentFreeCreate(init)
@@ -2126,7 +2538,8 @@ export const api = {
       if (
         !payload.document &&
         error instanceof ApiError &&
-        error.code === ENCRYPTED_PROJECTS_REQUIRED_CODE
+        (error.code === ENCRYPTED_PROJECTS_REQUIRED_CODE ||
+          error.code === E2EE_PQ_ENCRYPTION_REQUIRED_CODE)
       ) {
         return encrypted();
       }
@@ -2164,7 +2577,9 @@ export const api = {
     const prepared = normalized.editHistory
       ? normalizeDocumentHistory(document, normalized)
       : normalized;
-    const send = async (): Promise<CreateProjectResponse> => {
+    const send = async (
+      decided: NewPlaintextProject
+    ): Promise<CreateProjectResponse> => {
       const adopted = adoptProjectDocument(
         reidentifyProjectDocument(prepared, toProjectId(createId('proj'))),
         ownerUserId,
@@ -2172,23 +2587,26 @@ export const api = {
       );
       return requestJson<CreateProjectResponse>(
         '/api/projects',
-        plaintextOf(prepared.projectId, {
-          method: 'POST',
-          body: JSON.stringify(
-            await withSplitStorage(
-              {
-                name: prepared.name,
-                adoptionProtocolVersion: 2,
-                localProjectId: prepared.projectId,
-                ...(options.sourceArtifactIds?.length
-                  ? { sourceArtifactIds: options.sourceArtifactIds }
-                  : {}),
-                document: withoutDerivedProjection(adopted)
-              },
-              'document'
+        plaintextOf(
+          prepared.projectId,
+          newPlaintextProject(decided, {
+            method: 'POST',
+            body: JSON.stringify(
+              await withSplitStorage(
+                {
+                  name: prepared.name,
+                  adoptionProtocolVersion: 2,
+                  localProjectId: prepared.projectId,
+                  ...(options.sourceArtifactIds?.length
+                    ? { sourceArtifactIds: options.sourceArtifactIds }
+                    : {}),
+                  document: withoutDerivedProjection(adopted)
+                },
+                'document'
+              )
             )
-          )
-        })
+          })
+        )
       );
     };
     // An account that encrypts new projects (decision D2) is never sent
@@ -2215,18 +2633,22 @@ export const api = {
     // A minted id that already names a project is a one-in-2^122 collision:
     // mint another once rather than failing the save.
     const adopt = async (
-      encrypted: boolean,
+      decided: NewPlaintextProject | null,
       retried = false
     ): Promise<CreateProjectResponse> => {
       try {
-        return encrypted ? await sendEncrypted() : await send();
+        return decided === null ? await sendEncrypted() : await send(decided);
       } catch (error) {
         if (!(error instanceof ApiError)) throw error;
-        if (!encrypted && error.code === ENCRYPTED_PROJECTS_REQUIRED_CODE) {
-          return adopt(true, retried);
+        if (
+          decided !== null &&
+          (error.code === ENCRYPTED_PROJECTS_REQUIRED_CODE ||
+            error.code === E2EE_PQ_ENCRYPTION_REQUIRED_CODE)
+        ) {
+          return adopt(null, retried);
         }
         if (error.code === 'PROJECT_ID_TAKEN' && !retried) {
-          return adopt(encrypted, true);
+          return adopt(decided, true);
         }
         throw error;
       }
@@ -2235,13 +2657,20 @@ export const api = {
     // or its carried requirement first (a copy of an encrypted project),
     // then the library rule, not the opt-in alone: a device project can be a
     // copy of an encrypted one ("Keep both", recovery), which must not reach
-    // the account as plaintext because the account never opted in.
-    const encrypts = async (): Promise<boolean> => {
+    // the account as plaintext because the account never opted in. Null
+    // encrypts; otherwise the plaintext decision, which the send gate checks
+    // against the account's floor again (#2618).
+    const decide = async (): Promise<NewPlaintextProject | null> => {
       requireProjectWritable(prepared.projectId);
-      if (encryptionRequired(prepared.projectId)) return true;
-      return encryptsAccountLibrary();
+      if (encryptionRequired(prepared.projectId)) {
+        if (import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1')
+          await requireOfficialCreationConfig();
+        return null;
+      }
+      const answer = plaintextNamesAccount(await accountLibraryAnswer());
+      return answer.encrypt ? null : answer.decided;
     };
-    return encrypts().then((encrypted) => adopt(encrypted));
+    return decide().then((decided) => adopt(decided));
   },
   loadProject: (projectId: string) =>
     byFormat(
@@ -2282,6 +2711,8 @@ export const api = {
           'An end-to-end encrypted project is copied in the browser.'
         );
       }
+      if (import.meta.env.OZ_REQUIRE_E2EE_CONFIG === '1')
+        await requireOfficialCreationConfig();
       requirePinStorage();
       return pinCreated(
         await (
@@ -2295,7 +2726,8 @@ export const api = {
         })
       );
     }
-    if (await encryptsNewProjects()) {
+    const answer = plaintextNamesAccount(await newProjectsAnswer());
+    if (answer.encrypt) {
       throw new ApiError(
         409,
         'This account requires encrypted copies. Encrypt the source project first, or save a device copy to your account.',
@@ -2315,17 +2747,33 @@ export const api = {
             importSources: options.importSources ?? []
           })
     };
+    // The account's post-quantum floor is asked again at the send (#2618).
     return requestJson<DuplicateProjectResponse>(
       `/api/projects/${encodeURIComponent(projectId)}/duplicate`,
-      plaintextOf(projectId, {
-        method: 'POST',
-        body: JSON.stringify(
-          request.document
-            ? await withSplitStorage(request, 'document')
-            : request
-        )
-      })
-    );
+      plaintextOf(
+        projectId,
+        newPlaintextProject(answer.decided, {
+          method: 'POST',
+          body: JSON.stringify(
+            request.document
+              ? await withSplitStorage(request, 'document')
+              : request
+          )
+        })
+      )
+    ).catch((error: unknown) => {
+      if (
+        error instanceof ApiError &&
+        error.code === E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+      ) {
+        throw new ApiError(
+          409,
+          'This account now uses post-quantum end-to-end encryption, so copies are encrypted. Nothing was sent without encryption. Encrypt the source project first, or save a device copy to your account.',
+          E2EE_PQ_ENCRYPTION_REQUIRED_CODE
+        );
+      }
+      throw error;
+    });
   },
   /** The project's retained save states, newest first, without documents. */
   listRevisions: (projectId: string) =>

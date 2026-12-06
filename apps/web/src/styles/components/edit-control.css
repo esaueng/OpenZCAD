@@ -85,6 +85,13 @@
   border-color: var(--color-accent);
 }
 
+/* A value the first key replaces, held without a selection on a touch
+   screen (NumericKeypad): tinted as a selection reads, without the
+   system's drag handles a selected field draws there. */
+.keypad-value[data-replace] {
+  background: var(--color-accent-dim);
+}
+
 .keypad-value[aria-invalid='true'] {
   border-color: var(--color-error);
 }
@@ -397,13 +404,26 @@
    same way out a second time, still reached by Tab behind the sheet. That
    line's own parts step aside until the digits fold or the note goes; the
    footer's status summary stays read out. Any other status, and the section
-   line beside a keypad with no note (a Fillet's radius), stays. */
+   line beside a keypad with no note (a Fillet's radius), stays. The parts
+   are named, not matched as `:not(.workspace-status-summary)`: a subject
+   with no class under the viewer's `:has()` made any element added
+   anywhere restyle every element under the viewer (W01;
+   test/has-invalidation-scope.test.ts). The card on a desktop, its parts
+   where a phone draws them bare (WorkspaceReadout). */
 .viewer-area:has(
     .numeric-keypad[data-placement='sheet'][data-grid='open']
       .keypad-section-note
   )
   .workspace-toast[data-section-line]
-  > :not(.workspace-status-summary) {
+  > :is(
+    .workspace-toast-pill,
+    .workspace-toast-body,
+    .visually-hidden,
+    .workspace-toast-undo,
+    .workspace-toast-why,
+    .workspace-toast-detail,
+    .oz-toast-close
+  ) {
   visibility: hidden;
 }
 

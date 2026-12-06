@@ -7,12 +7,19 @@ import {
   validateCadPatchProposalAgainstDigest
 } from '@openzcad/ai-contracts';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
-import { createProjectDocument } from '@openzcad/document-core';
+import {
+  createProjectDocument,
+  listFeaturesInOrder
+} from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  requireExactBody,
+  toUserId,
+  type ProjectDocument
+} from '@openzcad/shared';
 import { assistantSuggestions } from '../apps/web/src/lib/assistant/suggestions';
 import {
   RemusKernel,
@@ -92,9 +99,9 @@ describe(
 
     it('publishes the ambiguity with its candidates instead of choosing an opening', () => {
       const bodyId = ambiguous.bodyOrder[0]!;
-      const recognition =
-        ambiguous.derived.bodyRepresentations[bodyId]!.topology
-          ?.recognizedOpening;
+      const recognition = requireExactBody(
+        ambiguous.derived.bodyRepresentations[bodyId]!
+      ).topology?.recognizedOpening;
       expect(recognition?.status).toBe('ambiguous');
       if (recognition?.status !== 'ambiguous') return;
       expect(recognition.reason).toMatch(
@@ -110,6 +117,43 @@ describe(
         digest.bodies?.find((body) => body.bodyId === bodyId)?.topology
           ?.recognizedOpening
       ).toEqual(recognition);
+    });
+
+    it('does not pick the first opening while another eligible body is pending', async () => {
+      const source = listFeaturesInOrder(holder)[0];
+      if (source?.data.featureKind !== 'imported-step')
+        throw new Error('Expected the imported holder');
+      const manager = new CommandManager(holder);
+      manager.execute(
+        commandFactories.importStep({
+          name: 'Second holder',
+          artifactId: 'second-holder',
+          sourceName: 'second-holder.step',
+          stepText: source.data.stepText!
+        })
+      );
+      const [firstId, secondId] = manager.document.bodyOrder;
+      const input = manager.document;
+      const partial = await adapter.syncDocument(
+        input,
+        undefined,
+        undefined,
+        undefined,
+        { deferAnalysis: true, analyzeFirst: [firstId!] }
+      );
+      expect(partial.bodyRepresentations[secondId!]?.analysis).toBe('pending');
+      const document = { ...input, derived: partial };
+      expect(growingHolderProposalTarget(document, selection)).toBeNull();
+      expect(
+        growingHolderProposalTarget(document, { bodyIds: [firstId!] })?.bodyId
+      ).toBe(firstId);
+      expect(
+        growingHolderProposalTarget(document, { bodyIds: [secondId!] })
+      ).toBeNull();
+      const exact = await adapter.syncDocument(input);
+      expect(
+        growingHolderProposalTarget({ ...input, derived: exact }, selection)
+      ).toBeNull();
     });
 
     it('offers no verified suggestion and refuses a proposal that names the body anyway', () => {

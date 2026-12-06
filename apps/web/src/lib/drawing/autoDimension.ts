@@ -1,11 +1,9 @@
 import {
   drawingViewFrame,
   isDrawingDimension,
-  DRAWING_VIEW_LABELS,
   MAX_DRAWING_ANNOTATIONS,
   createDrawingAnnotationId,
   drawingPaperMm,
-  drawingPaperPerModelUnit,
   drawingAnnotationBodyId,
   projectToView,
   type BodyId,
@@ -21,7 +19,8 @@ import {
   type FaceTopology,
   type UnitSystem,
   type Vector3,
-  drawingViewHasOwnFrame
+  drawingViewHasOwnFrame,
+  drawingViewOrientationLabel
 } from '@openzcad/shared';
 import {
   annotationAnchor,
@@ -62,6 +61,7 @@ import {
   SHEET_MARGIN_MM,
   titleBlockBox,
   viewPageBox,
+  viewPaperPerModelUnit,
   viewPageTransform,
   type ComposedView
 } from './sheetPage';
@@ -253,7 +253,6 @@ export function planAutoDimensions(
   const skipped: AutoDimensionSkip[] = state.audit.unmeasurable.map(
     (finding) => ({ ...finding })
   );
-  const k = drawingPaperPerModelUnit(sheet.scale, units);
 
   const contexts: ViewContext[] = [];
   for (const { view, projection } of views) {
@@ -276,7 +275,11 @@ export function planAutoDimensions(
         }
         return { points, min, max };
       }),
-      tolerance: drawnCoincidence(bodies, view.bodyIds, k),
+      tolerance: drawnCoincidence(
+        bodies,
+        view.bodyIds,
+        viewPaperPerModelUnit(view, sheet, units)
+      ),
       drawn: pageSegments(
         [...projection.visible, ...projection.hidden],
         viewPageTransform(view, projection.bounds, sheet, units)
@@ -943,8 +946,7 @@ export function planAutoDimensions(
     planned,
     bodies,
     sourceBodies,
-    units,
-    k
+    units
   );
   for (const entry of placed.unplaced)
     skipped.push({
@@ -1740,7 +1742,7 @@ const VIEW_LABEL_GAP_MM = 3;
 const VIEW_LABEL_SIZE_MM = 4;
 function viewLabelRect(view: DrawingView, box: AnnotationBox): Rect | null {
   if (view.section) return null;
-  const name = DRAWING_VIEW_LABELS[view.orientation];
+  const name = drawingViewOrientationLabel(view);
   return {
     minX: box.x - 0.5,
     maxX: box.x + 0.62 * VIEW_LABEL_SIZE_MM * name.length + 0.5,
@@ -1939,8 +1941,7 @@ function placeAll(
   bodies: AnnotationBodies,
   /** What the sheet's own annotations are resolved against. */
   sheetBodies: AnnotationBodies,
-  units: UnitSystem,
-  k: number
+  units: UnitSystem
 ): { annotations: Planned[]; unplaced: Planned[] } {
   const paper = drawingPaperMm(sheet.paper);
   const bounds: Rect = {
@@ -1977,7 +1978,7 @@ function placeAll(
     const layout = layoutAnnotation(
       resolution.resolved,
       context?.toPage ?? null,
-      k,
+      viewPaperPerModelUnit(context?.view ?? {}, sheet, units),
       annotationAnchor(annotation, context?.view)
     );
     const print = annotationFootprint(
@@ -2056,7 +2057,7 @@ function placeAll(
     const layout = layoutAnnotation(
       resolution.resolved,
       entry.context.toPage,
-      k,
+      viewPaperPerModelUnit(entry.context.view, sheet, units),
       annotationAnchor(annotation, entry.context.view)
     );
     return {
@@ -2308,7 +2309,13 @@ function placeAll(
         if (length > 1e-9)
           aim = [(m[0] - c[0]) / length, (m[1] - c[1]) / length];
       }
-      origins.push({ c, r: resolved.radius * k, ...(aim ? { aim } : {}) });
+      origins.push({
+        c,
+        r:
+          resolved.radius *
+          viewPaperPerModelUnit(entry.context.view, sheet, units),
+        ...(aim ? { aim } : {})
+      });
     } else if (resolved.kind === 'chamfer') {
       for (const [a, b] of resolved.segments) {
         const p = toPage(...a);

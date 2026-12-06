@@ -16,7 +16,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type BodyRepresentation,
   type DerivedState,
@@ -264,7 +264,7 @@ describe('#1663 edges of an extruded sketch region are named', () => {
     expect(body.bbox.max.z - body.bbox.min.z).toBeCloseTo(THICKNESS, 6);
     // The fillet still rounds the whole front top edge at R7.5 and the hole
     // still runs through: both are in the volume.
-    expect(body.volume).toBeCloseTo(expectedVolume(width), 3);
+    expect(requireExactBody(body).volume).toBeCloseTo(expectedVolume(width), 3);
   }
 
   it('names every edge of a plate extruded from four lines, each once', async () => {

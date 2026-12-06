@@ -225,13 +225,11 @@ u8 2 | 64-byte ECDSA P-256 r ‖ s | 3309-byte ML-DSA-65 signature
 - Signing is hedged: each ML-DSA signature draws 32 fresh random bytes
   (`rnd`), as does WebCrypto's ECDSA.
 
-The account-scoped kinds have hybrid forms in the library (Post-quantum
-account records and Contacts lists, below), but no application code signs
-or verifies one yet: every caller still uses version 1, and project-scoped
-kinds stay version 1. Until the application adopts them they are exported
-from `@openzcad/crypto/post-quantum`, not the package index, so the web app
-does not bundle ML-DSA before it uses it. The ML-DSA implementation is the
-same
+The client and Worker use hybrid forms for post-floor account-scoped kinds
+(Post-quantum account records and Contacts lists, below). Project-scoped
+kinds stay version 1. The hybrid forms are exported from the separate
+`@openzcad/crypto/post-quantum` entry so classical-only code does not pull
+in ML-DSA. The ML-DSA implementation is the same
 pure-JavaScript, not independently audited `@noble/post-quantum` release
 as ML-KEM, and does not claim constant-time execution; the hybrid form is
 what keeps a flaw there from forging a signature on its own.
@@ -425,18 +423,17 @@ fails FIPS 203's modulus check, is `malformed`. A record is at most 1088
 bytes longer than Seal 1's limit. A reader picks the opener from the
 version byte: `openSealedKey` refuses a Seal 2 as an unknown version
 (`unsupported-version`, unchanged), and `openSealedKeyV2` refuses a Seal 1
-as a known format given to the wrong reader (`malformed`). No application
-code writes Seal 2 yet; it is a library primitive awaiting ADR-024's hybrid
-amendment. Until then it is exported from `@openzcad/crypto/post-quantum`,
-not the package index, so the web app does not bundle ML-KEM before it
-uses it.
+as a known format given to the wrong reader (`malformed`). The client uses
+Seal 2 for the switch and for post-floor account-key delivery. It imports
+the format through the separate `@openzcad/crypto/post-quantum` entry.
 
 ### Post-quantum switch formats
 
-ADR-024's per-account switch (stage (b), proposed) adds two wrap contexts
-and one check, exported from `@openzcad/crypto/post-quantum`. No
-application code writes them yet. Every earlier purpose encodes and wraps
-byte for byte as before.
+ADR-024's per-account switch (stage (b)) uses two wrap contexts and one
+check, exported from `@openzcad/crypto/post-quantum`. `pqSwitch.ts` and
+`pqPostFloor.ts` use them for the switch, historical unlock and post-floor
+credential flows. Every earlier purpose encodes and wraps byte for byte
+as before.
 
 - **`identity-pq-key`** is the identity's 32-byte ML-DSA-65 seed. It is
   sealed with Seal 2 only, and only to the recovery-key or a passkey target
@@ -647,8 +644,9 @@ PQ floor; Per-credential migration), in `devices-pq.ts` and exported from
 `@openzcad/crypto/post-quantum` only, because they verify hybrid signatures
 and so reach ML-DSA. `devices.ts` stays in the index and imports nothing
 post-quantum; it only exposes its codec helpers and a chain-verification
-core (`verifyDeviceListChain`) internally. No application or Worker code
-calls these yet, and every existing format is unchanged.
+core (`verifyDeviceListChain`) internally. The client switch, post-floor
+flows and device approvals (`pqSwitch.ts`, `pqPostFloor.ts` and
+`pqDeviceApproval.ts`) and the Worker use these records.
 
 **Post-quantum public keys.** A device list certifies each post-quantum key
 by `pqPublicKeyHash` = `SHA-256(label "v1 <algorithm> public key hash" |
@@ -836,9 +834,8 @@ ADR's first-sight limit, narrowed by the comparison code.
 Project-scoped kinds (group resets, MLS statements, share links,
 invitations, envelopes and the version log) stay version 1 and are
 untouched. Hybrid contacts lists and the `unlock-target-key` version 2
-context are described with their formats; still to come in stage (b):
-Seal-2-only delivery, the Worker's validators and the application's
-switch.
+context are described with their formats. The stage (b) client and Worker
+enforce Seal-2-only delivery of post-floor account keys.
 
 ## Contacts lists
 
@@ -1080,6 +1077,20 @@ after it (`MAX_PROJECT_INVITATION_CHAIN_MS`), which encoding and decoding
 both enforce. Versions 1 to 3 are a chain of one
 (`invitationChainIssuedAt(value)` is their `issuedAt`).
 
+## Live agent channel
+
+`agent-channel.ts` (on the `@openzcad/crypto/post-quantum` entry) is the end-to-end
+encrypted pipe between `openzcad-mcp --live` and the app tab for the live
+agent bridge (roadmap L21). Its three-message handshake is a hybrid of
+ephemeral ECDH P-256 and ML-KEM-768, combined as in Seal 2, with a 256-bit pairing
+secret from the connect link's fragment and the transcript hash mixed into
+the key schedule. Both sides confirm the keys. Frames use direction-separated AES-256-GCM
+keys and strict sequence numbers, with an authenticated close. Any replayed,
+reordered, truncated, oversized, reflected or altered frame ends the session
+with an `AgentChannelError`. The
+[protocol specification](../../docs/plans/l21-agent-channel-protocol.md)
+gives the message formats, key schedule, labels and refusal order.
+
 ## Tests
 
 `vectors.test.ts` holds fixed vectors built from injected keys, blob ids, IVs,
@@ -1094,9 +1105,15 @@ checked by raw WebCrypto, a version 2 document body, and the `share-key` and
 recorded signature. It also re-derives the nonce layout, both envelope classes, the content
 blob hash, the wrap and the epoch binding with raw WebCrypto. A
 change to a vector is a format change and needs a new version byte.
-`vectors.test.ts` also pins a Seal 2 record (fixed ephemeral key, ML-KEM
-seed, ML-KEM randomness and IV) and opens it with raw WebCrypto and the
-FIPS 203 functions. `ml-kem.test.ts` checks the ML-KEM-768 dependency
+The [shared Seal 2 vectors](../../apps/desktop/device-keys/src/seal2_vectors.txt)
+pin the account-key and identity-PQ-key records and their intermediate
+values. The noble and WebCrypto checks in
+[`test/seal2-interop.test.ts`](../../test/seal2-interop.test.ts),
+the desktop device-key crate's RustCrypto test, and the
+[standard-library Go checker](../../tools/seal2-check/README.md) open the
+same records and reject the same negative cases. Run the Go checker with
+`pnpm check:seal2-interop` from the repository root. `ml-kem.test.ts` checks
+the ML-KEM-768 dependency
 against NIST ACVP known answers (key generation from the seed,
 encapsulation with fixed randomness, decapsulation including implicit
 rejection, and the encapsulation-key check), trimmed from the ACVP-Server

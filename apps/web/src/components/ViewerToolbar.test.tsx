@@ -265,9 +265,13 @@ describe('the section panel', () => {
     renderToolbar({ kind: 'clipping' }, { onSectionCommit, onSectionOffset });
     const slider = screen.getByRole('slider');
     fireEvent.change(slider, { target: { value: '4' } });
-    expect(onSectionOffset).toHaveBeenCalledWith(4);
     expect(onSectionCommit).not.toHaveBeenCalled();
     fireEvent.pointerUp(slider);
+    // The release lands the last drag position before it commits it.
+    expect(onSectionOffset).toHaveBeenCalledWith(4);
+    expect(onSectionOffset.mock.invocationCallOrder[0]).toBeLessThan(
+      onSectionCommit.mock.invocationCallOrder[0]!
+    );
     expect(onSectionCommit).toHaveBeenCalledOnce();
     fireEvent.change(slider, { target: { value: '5' } });
     fireEvent.keyUp(slider, { key: 'ArrowRight' });
@@ -506,6 +510,8 @@ describe('the section button and its panel', () => {
       onSectionPlane?: (plane: 'XY' | 'XZ' | 'YZ') => void;
       sectionPanelOpen?: boolean;
       onSectionPanelOpenChange?: (open: boolean) => void;
+      onSectionPick?: () => void;
+      sectionPicking?: boolean;
     } = {}
   ) {
     const noop = () => undefined;
@@ -534,6 +540,12 @@ describe('the section button and its panel', () => {
         : {}),
       ...(handlers.onSectionPanelOpenChange
         ? { onSectionPanelOpenChange: handlers.onSectionPanelOpenChange }
+        : {}),
+      ...(handlers.onSectionPick
+        ? {
+            onSectionPick: handlers.onSectionPick,
+            sectionPicking: handlers.sectionPicking === true
+          }
         : {})
     };
     const view = render(
@@ -629,6 +641,22 @@ describe('the section button and its panel', () => {
     fireEvent.click(sectionButton());
     expect(panel()).not.toBeNull();
     expect(onToggleSection).not.toHaveBeenCalled();
+  });
+
+  it('cancels an armed face pick on Escape before putting the panel away', () => {
+    const onSectionPick = vi.fn();
+    renderSection(
+      { plane: 'XY', offset: 3 },
+      { onSectionPick, sectionPicking: true }
+    );
+    const pick = screen.getByRole('button', {
+      name: 'Pick a face or plane to cut on'
+    });
+    expect(pick.getAttribute('aria-pressed')).toBe('true');
+    pick.focus();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onSectionPick).toHaveBeenCalledOnce();
+    expect(panel()).not.toBeNull();
   });
 
   it('closes only the controls and reopens the same cut, position and direction', () => {

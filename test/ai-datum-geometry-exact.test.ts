@@ -22,7 +22,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyId,
   type DatumPlaneDefinition,
   type ProjectDocument
@@ -127,7 +127,7 @@ async function backup(document: ProjectDocument) {
   ).document;
 }
 function volume(document: ProjectDocument, bodyId: BodyId) {
-  return document.derived.bodyRepresentations[bodyId]!.volume;
+  return requireExactBody(document.derived.bodyRepresentations[bodyId]!).volume;
 }
 
 describe(

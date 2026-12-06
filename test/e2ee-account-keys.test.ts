@@ -49,6 +49,8 @@ import {
   deviceScanCode,
   enrollWithRecoveryKey,
   EncryptionFlowError,
+  earlierAccountTrustOffer,
+  forgetEarlierAccountTrust,
   forgetThisDevice,
   loadEncryption,
   lockAccount,
@@ -1898,6 +1900,133 @@ describe('replacing the recovery key', () => {
          WHERE project_id = 'proj_bobs'`
       )
       .run();
+    ready(await replace());
+    expect(generation()).toMatchObject({ generation: 2 });
+  });
+
+  it('keeps a device that signed another owner’s encrypted project out of a replacement (audit csf_44a613fd)', async () => {
+    const srv = server();
+    const { laptop, recovery } = await setUp(srv);
+    const phone = await enrolled(srv, recovery.secret, 'Phone');
+    const phoneId = phone.account.device!.deviceId;
+    const now = '2026-10-25T00:00:00.000Z';
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+      .run('user_bob', 'bob@example.com', now);
+    srv.db
+      .prepare('INSERT INTO users (id, email, created_at) VALUES (?, ?, ?)')
+      .run('user_eve', 'eve@example.com', now);
+    // Bob's encrypted project, where this account's phone held a leaf as
+    // an editor (and still does in the registry after a removal).
+    const project = (id: string) => {
+      srv.db
+        .prepare(
+          `INSERT INTO projects (id, user_id, name, document_json,
+             document_version, updated_at, storage_format)
+           VALUES (?, 'user_bob', '', '{}', 1, ?, 2)`
+        )
+        .run(id, now);
+      srv.db
+        .prepare(
+          `INSERT INTO e2ee_project_leaves (project_id, user_id, device_id,
+             leaf_key, certification, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          USER,
+          phoneId,
+          id.padEnd(87, 'k').slice(0, 87),
+          'c'.repeat(98),
+          now
+        );
+    };
+    const replace = async () =>
+      replaceRecoveryKey(
+        laptop,
+        ready(await loadEncryption(laptop)),
+        (await generateRecoveryKey()).secret,
+        recovery.secret
+      );
+    const generation = () =>
+      srv.db
+        .prepare(
+          'SELECT MAX(generation) AS generation FROM e2ee_identities WHERE user_id = ?'
+        )
+        .get(USER);
+    const clear = (id: string) =>
+      srv.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+
+    // A version the phone signed there, as the editor it was.
+    project('proj_bob_version');
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_versions (project_id, document_version,
+           version_hash, key_epoch, prefix, signature, signer_user_id,
+           signer_device_id, envelope_inline, envelope_bytes,
+           wrapped_version_key, created_at)
+         VALUES ('proj_bob_version', 1, ?, 0, ?, ?, ?, ?, 'e', 1, ?, ?)`
+      )
+      .run(
+        'v'.repeat(64),
+        'p'.repeat(11),
+        's'.repeat(98),
+        USER,
+        phoneId,
+        'w'.repeat(55),
+        now
+      );
+    expect((await refusal(replace())).code).toBe('E2EE_DEVICE_SIGNED_PROJECTS');
+    expect(generation()).toMatchObject({ generation: 1 });
+    clear('proj_bob_version');
+
+    // Project info the phone signed there.
+    project('proj_bob_info');
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_envelopes (project_id, kind, scope, sequence,
+           key_epoch, envelope, wrapped_version_key, signature,
+           signer_device_id, updated_at)
+         VALUES ('proj_bob_info', 'project-info', '', 1, 0, 'e', ?, ?, ?, ?)`
+      )
+      .run('w'.repeat(55), 's'.repeat(98), phoneId, now);
+    expect((await refusal(replace())).code).toBe('E2EE_DEVICE_SIGNED_PROJECTS');
+    expect(generation()).toMatchObject({ generation: 1 });
+    clear('proj_bob_info');
+
+    // A key archive the phone signed there.
+    project('proj_bob_archive');
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_key_archives (project_id, key_epoch, envelope,
+           wrapped_version_key, signature, signer_device_id, created_at)
+         VALUES ('proj_bob_archive', 1, 'e', ?, ?, ?, ?)`
+      )
+      .run('w'.repeat(55), 's'.repeat(98), phoneId, now);
+    expect((await refusal(replace())).code).toBe('E2EE_DEVICE_SIGNED_PROJECTS');
+    expect(generation()).toMatchObject({ generation: 1 });
+    clear('proj_bob_archive');
+
+    // Another account's device that happens to share the id signs nothing
+    // of this account's: Eve's version in Bob's project, where the phone
+    // holds a leaf but signed nothing, does not hold the replacement up.
+    project('proj_bob_other');
+    srv.db
+      .prepare(
+        `INSERT INTO e2ee_project_versions (project_id, document_version,
+           version_hash, key_epoch, prefix, signature, signer_user_id,
+           signer_device_id, envelope_inline, envelope_bytes,
+           wrapped_version_key, created_at)
+         VALUES ('proj_bob_other', 1, ?, 0, ?, ?, 'user_eve', ?, 'e', 1, ?, ?)`
+      )
+      .run(
+        'v'.repeat(64),
+        'p'.repeat(11),
+        's'.repeat(98),
+        phoneId,
+        'w'.repeat(55),
+        now
+      );
     ready(await replace());
     expect(generation()).toMatchObject({ generation: 2 });
   });
@@ -5261,7 +5390,8 @@ describe('profile deletion', () => {
     });
     expect(ended).toBe(false);
     expect(unlockedEncryptionKey(USER)).toBeNull();
-    expect(await laptop.store.loadPin(USER)).toBeNull();
+    // An erasure answer forgets no anti-downgrade trust (#2618).
+    expect(await laptop.store.loadPin(USER)).not.toBeNull();
     expect(await mls.loadStateKey(USER)).toBeNull();
     forget.mockRestore();
   });
@@ -5291,7 +5421,7 @@ describe('profile deletion', () => {
         userId: USER,
         store: {
           ...laptop.store,
-          forgetErasedIdentity: async () => {
+          deleteDevice: async () => {
             throw new Error('Device database unavailable');
           }
         },
@@ -5352,15 +5482,23 @@ describe('profile deletion', () => {
         }
       });
       expect(signedOut).toBe(true);
-      expect(await laptop.store.loadPin(USER)).toBeNull();
-      expect(await loadEncryption(laptop)).toMatchObject({
-        kind: 'not-set-up'
-      });
+      // The erasure answer forgets no trust (#2618): this browser still
+      // holds the erased account's pin, which reads the missing list as a
+      // fork until the user forgets it in Settings.
+      expect(await laptop.store.loadPin(USER)).toEqual(oldPin);
       // Erasure ended the key session; the app reopens it only on the next
       // sign-in (Encryption settings show nothing until then), and no key
       // enters the page's cache before it.
       expect(isKeySessionActive()).toBe(false);
       allowKeySession(getKeySessionRevision());
+      const erased = await loadEncryption(laptop);
+      expect(erased.kind).toBe('fork');
+      const offer = await earlierAccountTrustOffer(laptop, erased);
+      expect(offer).toMatchObject({ pin: oldPin });
+      expect(await forgetEarlierAccountTrust(laptop, offer!)).toMatchObject({
+        kind: 'not-set-up'
+      });
+      expect(await laptop.store.loadPin(USER)).toBeNull();
       const recovery = await generateRecoveryKey();
       expect(
         ready(
@@ -5383,7 +5521,7 @@ describe('profile deletion', () => {
         userId: USER,
         store: {
           ...laptop.store,
-          forgetErasedIdentity: async () => {
+          deleteDevice: async () => {
             expect(ended).toBe(true);
             expect(unlockedEncryptionKey(USER)).toBeNull();
             throw new Error('IndexedDB unavailable');
@@ -7448,7 +7586,9 @@ describe('desktop Keychain device keys', () => {
         onSignedOut: () => {}
       });
     // The Keychain refuses: erasure reports it, the record keeps the key id,
-    // and the pin and MLS cleanups still finish.
+    // and the MLS cleanup still finishes. The pin is kept either way: an
+    // erasure answer forgets no trust (#2618).
+    const pin = await mac.store.loadPin(USER);
     const remove = keychain.host.remove;
     keychain.host.remove = async () => {
       throw new Error('Keychain locked');
@@ -7456,7 +7596,7 @@ describe('desktop Keychain device keys', () => {
     await expect(erase()).rejects.toThrow('Keychain locked');
     expect(keychain.keys.size).toBe(1);
     expect(await mac.store.loadDevice(USER)).not.toBeNull();
-    expect(await mac.store.loadPin(USER)).toBeNull();
+    expect(await mac.store.loadPin(USER)).toEqual(pin);
     expect(await mls.loadStateKey(USER)).toBeNull();
     // The next removal for the account (here, another erasure) finishes it.
     keychain.host.remove = remove;

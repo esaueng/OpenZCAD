@@ -58,9 +58,13 @@ import {
 } from './compactSlots';
 import {
   COMPACT_PANEL_TITLES,
+  COMPACT_SIDE_SHEET_MEDIA,
   PANEL_SHEET_PAGE,
   type CompactPanelId
 } from './panelSheet';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { TrayCaption } from './CompactTray';
+import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
 import { ProjectSheet } from './ProjectSheet';
 import { shortLabel } from './shortLabels';
@@ -609,6 +613,78 @@ export default function CompactWorkspace({
     }
   }, [dispatch, onPanelOpen, panelOpen, panelsInStack]);
 
+  /**
+   * A panel's button: opens its panel, or shuts the one on top. Read
+   * through refs, so the tray's Comments chip, drawn once per panel state,
+   * never acts on a stale stack.
+   */
+  const panelsRef = useRef(panels);
+  panelsRef.current = panels;
+  const togglePanel = useCallback(
+    (id: CompactPanelId) => {
+      const current = panelsRef.current;
+      const { stack } = stateRef.current;
+      // A page over the panels (More, a selection) gives way: the button
+      // brings the panel back up rather than switching or shutting one out
+      // of sight.
+      const active = current.open === id;
+      const onTop = stack.at(-1)?.key === PANEL_SHEET_PAGE;
+      if (active && onTop) {
+        current.onOpen(null);
+        return;
+      }
+      if (!onTop && stack.some((page) => page.key === PANEL_SHEET_PAGE)) {
+        dispatch({ type: 'push', page: { key: PANEL_SHEET_PAGE } });
+      }
+      if (!active) current.onOpen(id);
+    },
+    [dispatch]
+  );
+
+  // Outside Build the panel bar held Comments alone: a whole bar under the
+  // tray for one button. Held upright, Comments ends the tray's row
+  // instead, one tap away as before, and the bar goes (owner decision, 5
+  // Dec 2026). Held landscape the bar is a 44px row beside the side
+  // sheet, and stays.
+  const sideSheet = useMediaQuery(COMPACT_SIDE_SHEET_MEDIA);
+  const commentsInTray =
+    panelBarShown &&
+    build === null &&
+    hasModeTray &&
+    !sideSheet &&
+    panelTabs.length === 1 &&
+    panelTabs[0] === 'comments';
+  const CommentsIcon = PANEL_ICONS.comments;
+  const commentsOpen = panels.open === 'comments';
+  const panelsLocked = panels.disabledReason;
+  const trayValue = useMemo<CompactTraySlot>(
+    () => ({
+      ...traySlot,
+      trailing: commentsInTray ? (
+        <button
+          type="button"
+          className="compact-tray-button compact-tray-panel"
+          aria-label={COMPACT_PANEL_TITLES.comments}
+          aria-pressed={commentsOpen}
+          disabled={panelsLocked !== null}
+          title={panelsLocked ?? COMPACT_PANEL_TITLES.comments}
+          onClick={() => togglePanel('comments')}
+        >
+          <CommentsIcon size={22} aria-hidden="true" />
+          <TrayCaption label={COMPACT_PANEL_TITLES.comments} />
+        </button>
+      ) : null
+    }),
+    [
+      traySlot,
+      commentsInTray,
+      commentsOpen,
+      panelsLocked,
+      togglePanel,
+      CommentsIcon
+    ]
+  );
+
   // Each page is drawn from the workspace's state as it is now, so a row
   // disabled while the model was updating comes back when it finishes.
   const renderPage = (
@@ -805,7 +881,25 @@ export default function CompactWorkspace({
         return {
           title: panels.open ? COMPACT_PANEL_TITLES[panels.open] : 'Panels',
           content: (
-            <CompactPanelSheet panels={panels} segments={!panelBarShown} />
+            <>
+              {commentsInTray && panels.open === 'comments' ? (
+                // The tray's Comments chip is under this page: its pressed
+                // twin in the head, the solid accent of an on chip, shuts
+                // Comments as the chip would.
+                <SheetHeadAction>
+                  <button
+                    type="button"
+                    className="compact-tray-button"
+                    aria-label={COMPACT_PANEL_TITLES.comments}
+                    aria-pressed="true"
+                    onClick={() => panels.onOpen(null)}
+                  >
+                    <CommentsIcon size={20} aria-hidden="true" />
+                  </button>
+                </SheetHeadAction>
+              ) : null}
+              <CompactPanelSheet panels={panels} segments={!panelBarShown} />
+            </>
           )
         };
       default:
@@ -1181,7 +1275,7 @@ export default function CompactWorkspace({
               it: Build's tray goes, and View's or Tweak's waits, hidden,
               with its state, until the command ends. */}
           {trayShown ? (
-            <CompactTrayContext.Provider value={traySlot}>
+            <CompactTrayContext.Provider value={trayValue}>
               <div
                 ref={traySlotRef}
                 onAnimationEnd={(event) => {
@@ -1233,7 +1327,7 @@ export default function CompactWorkspace({
         />
       </div>
 
-      {panelBarShown ? (
+      {panelBarShown && !commentsInTray ? (
         <nav
           ref={tabsRef}
           className="compact-tabs"
@@ -1253,20 +1347,7 @@ export default function CompactWorkspace({
                 aria-pressed={active}
                 disabled={panels.disabledReason !== null}
                 title={panels.disabledReason ?? undefined}
-                onClick={() => {
-                  // A page over the panels (More, a selection) gives way:
-                  // the bar brings the panel back up rather than switching
-                  // or shutting one out of sight.
-                  const onTop = state.stack.at(-1)?.key === PANEL_SHEET_PAGE;
-                  if (active && onTop) {
-                    panels.onOpen(null);
-                    return;
-                  }
-                  if (panelsInStack && !onTop) {
-                    dispatch({ type: 'push', page: { key: PANEL_SHEET_PAGE } });
-                  }
-                  if (!active) panels.onOpen(id);
-                }}
+                onClick={() => togglePanel(id)}
               >
                 <Icon size={22} aria-hidden="true" />
                 <span className="compact-tab-label" aria-hidden="true">

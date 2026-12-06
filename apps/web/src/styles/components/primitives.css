@@ -40,10 +40,10 @@
 
 /* ── On-state buttons (owner decision 6) ───────────────────
    A rail button that is on, and the flyout items and tiles that arm a
-   tool, are the solid accent with the on-accent icon. Their colours swap
-   which is the lighter as they toggle, so they do not ease (motion.css's
-   default for every button would fade both through equal luminance);
-   hover and press shadows still ease. */
+   tool, are the solid accent with the on-accent icon, on the phone too.
+   Their colours swap which is the lighter as they toggle, so they do not
+   ease (motion.css's default for every button would fade both through
+   equal luminance); hover and press shadows still ease. */
 :is(
   .view-rail > button,
   button.command-rail,
@@ -57,6 +57,13 @@
   .sketch-point-relation,
   .sketch-modify-item,
   .sketch-type-tile,
+  .compact-tray-button,
+  .compact-tool-tile,
+  .compact-verb,
+  .compact-mode-item,
+  .compact-choice,
+  .compact-relation-chip,
+  .compact-menu-row,
   .command-tile
 ) {
   /* motion.css's eased-controls list no longer names .rail-button, so
@@ -78,6 +85,13 @@
     .sketch-point-relation,
     .sketch-modify-item,
     .sketch-type-tile,
+    .compact-tray-button,
+    .compact-tool-tile,
+    .compact-verb,
+    .compact-mode-item,
+    .compact-choice,
+    .compact-relation-chip,
+    .compact-menu-row,
     .command-tile
   )
   :is(*, *::before, *::after) {

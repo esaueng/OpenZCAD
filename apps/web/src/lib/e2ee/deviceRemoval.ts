@@ -39,9 +39,9 @@ import {
   signRevocationCutoffs,
   toBase64Url,
   toHex,
-  verifyRevocationCutoffs,
   type ProjectRevocationCutoff,
   type RevocationCutoffs,
+  type SignedStatement,
   type VerifiedDeviceList
 } from '@openzcad/crypto';
 import type {
@@ -53,7 +53,9 @@ import type {
   ListProjectsResponse
 } from '@openzcad/shared';
 import { desktopFetch } from '../desktopBridge';
+import { attachSendCheck, sendingWith } from '../sendChecks';
 import type { AccountView } from './accountKeys';
+import type { EncryptedDocumentsApi } from './encryptedDocumentsApi';
 import { E2eeApiError } from './e2eeApi';
 import {
   catchUpProjectGroup,
@@ -65,6 +67,7 @@ import {
 import type { VersionPinStore } from './versionPins';
 import { realmStorageName } from '../deploymentRealm';
 import { refuseClassicalAfterFloor } from './pqFloorMarker';
+import { verifyCutoffsForList } from './revocationCutoffsForFloor';
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -204,12 +207,14 @@ export function createRevocationCutoffsApi(
     method = 'GET',
     body?: unknown
   ): Promise<T> => {
-    const response = await fetcher(path, {
+    // Built before the first await: a send check in effect goes with it.
+    const init = attachSendCheck<RequestInit>({
       method,
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
     });
+    const response = await fetcher(path, init);
     const text = await response.text();
     let payload: unknown = null;
     try {
@@ -252,6 +257,41 @@ const projectsOff = (error: unknown) =>
   (error.status === 501 || error.status === 404);
 
 /**
+ * Signs a removal's cutoffs: hybrid, by the identity pair, when the step
+ * carries the ML-DSA seed (an account past its PQ floor, ADR-024 Hybrid
+ * signatures); otherwise version 1, which the floor refuses.
+ */
+async function signCutoffs(
+  step: {
+    readonly identityPrivateKey: CryptoKey;
+    readonly identityMlDsaSeed?: Uint8Array;
+  },
+  userId: string,
+  value: RevocationCutoffs,
+  /** The removal's lock guard, run right before the signature starts. */
+  guard: () => void
+): Promise<SignedStatement> {
+  if (step.identityMlDsaSeed) {
+    const { signHybridRevocationCutoffs } =
+      await import('@openzcad/crypto/post-quantum');
+    // After the import's await: a lock meanwhile signs nothing.
+    guard();
+    return signHybridRevocationCutoffs(
+      {
+        ecdsaPrivateKey: step.identityPrivateKey,
+        mlDsaSeed: step.identityMlDsaSeed,
+        // And between the signature's halves.
+        assertActive: guard
+      },
+      value
+    );
+  }
+  refuseClassicalAfterFloor(userId, 'revocation cutoffs');
+  guard();
+  return signRevocationCutoffs(step.identityPrivateKey, value);
+}
+
+/**
  * This account's cutoff statements of the current identity generation,
  * each verified against `list`. One that does not verify is left out, so
  * its devices have no cutoff and are refused, never trusted. Without the
@@ -278,7 +318,7 @@ export function revocationStatements(
     const verified: RevocationCutoffs[] = [];
     for (const record of records) {
       if (record.generation !== generation) continue;
-      const value = await verifyRevocationCutoffs(
+      const value = await verifyCutoffsForList(
         {
           statement: fromBase64Url(record.statement),
           signature: fromBase64Url(record.signature)
@@ -315,15 +355,23 @@ export type RemovalKind = 'device' | 'passkey' | 'read-only';
 export interface WrittenRemovalStep {
   readonly kind: RemovalKind;
   readonly identityPrivateKey: CryptoKey;
+  /** After the floor: the identity's ML-DSA seed (`signCutoffs`). */
+  readonly identityMlDsaSeed?: Uint8Array;
   readonly userId: string;
   readonly generation: number;
   readonly written: { readonly sequence: number; readonly hash: Uint8Array };
+  /** The device list the removal's write returned, once it is accepted. */
+  readonly list?: VerifiedDeviceList;
+  /** The removal's lock guard, immediately before the cutoff signature. */
+  readonly assertActive?: () => void;
 }
 
 export interface RemovalStep {
   readonly kind: RemovalKind;
   /** The identity key the removal opened, for signing the cutoffs. */
   readonly identityPrivateKey: CryptoKey;
+  /** After the floor: the identity's ML-DSA seed (`signCutoffs`). */
+  readonly identityMlDsaSeed?: Uint8Array;
   /** The account after the removal: the new device list and account key. */
   readonly account: AccountView;
   /**
@@ -331,6 +379,13 @@ export interface RemovalStep {
    * the reloaded head, which another device may have moved on since.
    */
   readonly written: { readonly sequence: number; readonly hash: Uint8Array };
+  /**
+   * The removal's lock guard: throws once the account locks or its session
+   * ends. Checked immediately before each identity-key signature, key use
+   * and upload of the follow-up; what was signed and kept by then
+   * (`PendingCutoffStore`) is sent at the next page open or removal.
+   */
+  readonly assertActive?: () => void;
 }
 
 export interface RemovalOutcome {
@@ -382,10 +437,24 @@ export class DeviceRemovalError extends Error {
 
 export interface RemovalParticipantOptions {
   readonly api?: RevocationCutoffsApi;
-  /** The project-groups context for an account view. */
-  groups(account: AccountView): ProjectGroupContext;
+  /**
+   * The project-groups context for an account view; with `check`, every
+   * request it sends runs it first (`checkedFetch`).
+   */
+  groups(account: AccountView, check?: () => void): ProjectGroupContext;
   /** This browser's accepted heads, if it keeps any. */
   readonly pins?: VersionPinStore;
+  /**
+   * Fetches the project's current head and verifies it, and the history
+   * joining it to this browser's pin, then advances the pin (the encrypted
+   * project store's load). A cutoff names only a head this verified
+   * (`cutoffHead`); without it, only heads already pinned are signed.
+   */
+  verifyHead?(
+    account: AccountView,
+    projectId: string,
+    check?: () => void
+  ): Promise<void>;
   /** Statements whose store failed, sent again later; localStorage by default. */
   readonly pending?: PendingCutoffStore;
   readonly now?: () => number;
@@ -396,13 +465,31 @@ export interface RemovalParticipantOptions {
 const describe = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+/** A lock guard's refusal (`keyOperationGuard`). */
+const isAbort = (error: unknown) =>
+  (error as { name?: unknown } | null)?.name === 'AbortError';
+
+/** The server lists a head for a project that this browser has not verified. */
+export class CutoffHeadUnverifiedError extends Error {
+  override readonly name = 'CutoffHeadUnverifiedError';
+  constructor(readonly projectId: string) {
+    super(
+      'An encrypted project’s newest version could not be checked on this device, so no cutoff was signed for it. Nothing was changed; try again.'
+    );
+  }
+}
+
 /**
- * The newest head the removing browser knows for a project: its pin, or
- * the server's head when that is newer (the revocation is stored by now,
- * so the server accepts nothing more from the removed device, and its
- * earlier versions stay readable). At the same version the pin wins: a
- * server head that differs there is a fork this browser never accepted,
- * and the cutoff must not sign it in.
+ * The head a cutoff names for a project: the newest one this browser
+ * verified and pinned. The identity key signs it as the last version the
+ * revoked device may have written, so it is never a head only the server
+ * reported (audit csf_69bca57f): a server colluding with the stolen device
+ * could list a fork it wrote there. A server head newer than the pin (or
+ * any server head without one) is refused with `CutoffHeadUnverifiedError`
+ * until the browser verifies it (`RemovalParticipantOptions.verifyHead`),
+ * which moves the pin to it. At the same version the pin wins: a server
+ * head that differs there is a fork this browser never accepted, which the
+ * Worker then refuses as an incomplete cutoff.
  */
 export async function cutoffHead(
   pins: VersionPinStore | undefined,
@@ -420,6 +507,73 @@ export async function cutoffHead(
       versionHash: fromHex(pin.headHash)
     };
   }
+  if (!server) return undefined;
+  throw new CutoffHeadUnverifiedError(project.projectId);
+}
+
+/** Whether `error` is the server refusing a read (403 or 404). */
+function readRefused(error: unknown): boolean {
+  const status =
+    error !== null && typeof error === 'object'
+      ? (error as { status?: unknown }).status
+      : undefined;
+  return status === 403 || status === 404;
+}
+
+/**
+ * The project cannot be read by this account at all: the verifier's first
+ * document read was refused (`loadForVerification`).
+ */
+export class ProjectReadRefusedError extends Error {
+  override readonly name = 'ProjectReadRefusedError';
+  constructor(readonly projectId: string) {
+    super(`This account cannot read the encrypted project ${projectId}.`);
+  }
+}
+
+/**
+ * Runs a `verifyHead` load (the encrypted project store's) over `api`. A
+ * refusal (403 or 404) of its first document read, before any succeeded,
+ * becomes `ProjectReadRefusedError`, on which a removal names the server's
+ * head. Every other failure, a refusal after the document was read (of a
+ * version-history page, say) included, is thrown as it is, so the removal
+ * refuses rather than sign a head it did not verify.
+ */
+export async function loadForVerification(
+  projectId: string,
+  api: EncryptedDocumentsApi,
+  load: (api: EncryptedDocumentsApi) => Promise<unknown>
+): Promise<void> {
+  let read = false;
+  let refused = false;
+  const watched: EncryptedDocumentsApi = {
+    ...api,
+    loadDocument: async (id, since) => {
+      try {
+        const document = await api.loadDocument(id, since);
+        read = true;
+        return document;
+      } catch (error) {
+        if (!read && readRefused(error)) refused = true;
+        throw error;
+      }
+    }
+  };
+  try {
+    await load(watched);
+  } catch (error) {
+    if (refused && !read && !isAbort(error)) {
+      throw new ProjectReadRefusedError(projectId);
+    }
+    throw error;
+  }
+}
+
+/** The head the server reported for `project`, unverified. */
+function serverHead(
+  project: E2eeRemovalProjectRecord
+): ProjectRevocationCutoff['head'] {
+  const server = project.head;
   return server
     ? {
         documentVersion: server.documentVersion,
@@ -435,7 +589,46 @@ export function removalParticipant(
   const pending = options.pending ?? localPendingCutoffs();
   // What `prepare` listed, for `written` to sign without a request.
   let listed: E2eeRemovalProjectRecord[] | null = null;
+  // The account `prepare` ran with: the one that still opens the projects'
+  // current keys until the removal's rotations land.
+  let prepared: AccountView | null = null;
   const now = options.now ?? Date.now;
+  /**
+   * `cutoffHead`, verifying a server head newer than the pin first (which
+   * moves the pin to it). Throws `CutoffHeadUnverifiedError` when it still
+   * cannot name a verified head.
+   */
+  const verifiedHead = async (
+    account: AccountView | null,
+    userId: string,
+    project: E2eeRemovalProjectRecord,
+    check?: () => void
+  ): Promise<ProjectRevocationCutoff['head']> => {
+    try {
+      return await cutoffHead(options.pins, userId, project);
+    } catch (error) {
+      if (!(error instanceof CutoffHeadUnverifiedError)) throw error;
+      if (!account || !options.verifyHead) throw error;
+    }
+    // Every project is verified whatever the listing says of it: its
+    // `trashed` and `member` labels come from the same server as its head.
+    try {
+      await options.verifyHead(account, project.projectId, check);
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      // A project this account cannot read at all (a member's, in its
+      // owner's recycle bin, say: its first document read is refused) can
+      // never be verified here, and refusing would let it block every
+      // removal. It names the server's head, as every project did before
+      // the audit fix. Residual: a server can withhold a project (refuse
+      // that read) to keep its head unverified, which is no worse than
+      // before. Any failure once the document was read (a history page
+      // refused, say) refuses the removal.
+      if (error instanceof ProjectReadRefusedError) return serverHead(project);
+      throw new CutoffHeadUnverifiedError(project.projectId);
+    }
+    return cutoffHead(options.pins, userId, project);
+  };
   /**
    * The statement of `step`'s entry, from the projects listed now; only
    * when that request fails does the listing from before the identity key
@@ -454,7 +647,15 @@ export function removalParticipant(
     if (current.length === 0) return undefined;
     const cutoffs: ProjectRevocationCutoff[] = [];
     for (const project of current) {
-      const head = await cutoffHead(options.pins, step.userId, project);
+      // Verified (and pinned) before the identity key signs it; one that
+      // cannot be leaves the entry without cutoffs, which the Worker
+      // refuses, so nothing is changed.
+      const head = await verifiedHead(
+        prepared,
+        step.userId,
+        project,
+        step.assertActive
+      );
       cutoffs.push({
         projectId: project.projectId,
         // The next epoch: the rotation's, which the revoked device never
@@ -463,15 +664,21 @@ export function removalParticipant(
         ...(head ? { head } : {})
       });
     }
-    refuseClassicalAfterFloor(step.userId, 'revocation cutoffs');
-    const signed = await signRevocationCutoffs(step.identityPrivateKey, {
-      userId: step.userId,
-      generation: step.generation,
-      entrySequence: step.written.sequence,
-      entryHash: step.written.hash,
-      issuedAt: now(),
-      cutoffs
-    });
+    // After the listing and the pin reads: a lock meanwhile signs nothing.
+    step.assertActive?.();
+    const signed = await signCutoffs(
+      step,
+      step.userId,
+      {
+        userId: step.userId,
+        generation: step.generation,
+        entrySequence: step.written.sequence,
+        entryHash: step.written.hash,
+        issuedAt: now(),
+        cutoffs
+      },
+      () => step.assertActive?.()
+    );
     return {
       generation: step.generation,
       entrySequence: step.written.sequence,
@@ -486,6 +693,7 @@ export function removalParticipant(
         () => undefined
       );
       listed = null;
+      prepared = account;
       let projects: E2eeRemovalProjectRecord[];
       try {
         projects = (await api.list()).projects;
@@ -509,10 +717,22 @@ export function removalParticipant(
         ...options.groups(account),
         revocations: revocationStatements(api, account)
       };
-      if (!groups.device) return;
+      if (groups.device) {
+        for (const project of projects) {
+          await catchUpProjectGroup(groups, project.projectId).catch(
+            () => undefined
+          );
+        }
+      }
+      // Each listed head verified and pinned now, while the removed device
+      // is still certified, so the cutoffs signed later name it. One that
+      // fails here is tried again when they are signed, and a device
+      // removal stops there rather than sign what the server reported.
       for (const project of projects) {
-        await catchUpProjectGroup(groups, project.projectId).catch(
-          () => undefined
+        await verifiedHead(account, account.userId, project).catch(
+          (error: unknown) => {
+            if (isAbort(error)) throw error;
+          }
         );
       }
     },
@@ -549,6 +769,9 @@ export function removalParticipant(
     },
 
     async complete(step) {
+      // The removal's lock guard, immediately before each signature, key
+      // use and upload below: a lock ends the follow-up there.
+      const guard = step.assertActive ?? (() => undefined);
       const rotated: string[] = [];
       const left: { projectId: string; reason: string }[] = [];
       let cutoffsStored = false;
@@ -559,7 +782,7 @@ export function removalParticipant(
       };
       const statements = revocationStatements(api, step.account);
       const groups: ProjectGroupContext = {
-        ...options.groups(step.account),
+        ...options.groups(step.account, guard),
         revocations: statements
       };
       let projects: E2eeRemovalProjectRecord[];
@@ -591,15 +814,20 @@ export function removalParticipant(
         revoking.entry.revoked.some((r) => r.kind === 'device');
       const predicted = new Map<string, ProjectRevocationCutoff>();
       const store = async (cutoffs: ProjectRevocationCutoff[]) => {
-        refuseClassicalAfterFloor(step.account.userId, 'revocation cutoffs');
-        const signed = await signRevocationCutoffs(step.identityPrivateKey, {
-          userId: step.account.userId,
-          generation: step.account.generation,
-          entrySequence: revoking.entry.sequence,
-          entryHash: revoking.hash,
-          issuedAt: now(),
-          cutoffs
-        });
+        guard();
+        const signed = await signCutoffs(
+          step,
+          step.account.userId,
+          {
+            userId: step.account.userId,
+            generation: step.account.generation,
+            entrySequence: revoking.entry.sequence,
+            entryHash: revoking.hash,
+            issuedAt: now(),
+            cutoffs
+          },
+          guard
+        );
         const request = {
           generation: step.account.generation,
           entrySequence: revoking.entry.sequence,
@@ -609,18 +837,32 @@ export function removalParticipant(
         // Kept before it is sent: the device list already revokes the
         // device, and only this identity key can sign the statement.
         pending.save(step.account.userId, request);
-        await api.store(request);
+        guard();
+        await sendingWith(guard, () => api.store(request));
         pending.forget(step.account.userId, request);
         statements.forget();
         cutoffsStored = true;
       };
+      // A head this browser could not verify is never signed in: the
+      // statement stored with the entry (whose heads were verified) stands,
+      // and the rotations below still go ahead.
+      let unverified = false;
       if (signs) {
         for (const project of projects) {
-          const head = await cutoffHead(
-            options.pins,
-            step.account.userId,
-            project
-          );
+          let head: ProjectRevocationCutoff['head'];
+          try {
+            head = await verifiedHead(
+              step.account,
+              step.account.userId,
+              project,
+              guard
+            );
+          } catch (error) {
+            if (isAbort(error)) throw error;
+            unverified = true;
+            left.push({ projectId: '*', reason: describe(error) });
+            break;
+          }
           predicted.set(project.projectId, {
             projectId: project.projectId,
             // The next epoch: the rotation's, which the revoked device
@@ -629,9 +871,14 @@ export function removalParticipant(
             ...(head ? { head } : {})
           });
         }
+      }
+      if (signs && unverified) predicted.clear();
+      if (signs && !unverified) {
         try {
           await store([...predicted.values()]);
         } catch (error) {
+          // A lock ends the follow-up; what `written` kept is sent later.
+          if (isAbort(error)) throw error;
           // Without cutoffs nobody can rotate: every device refuses the
           // revoked device's directory entry. The signed statement is kept
           // on this device and sent again (`storePendingCutoffs`) before the
@@ -664,7 +911,18 @@ export function removalParticipant(
             });
             continue;
           }
+          guard();
           const state = await joinProjectGroup(groups, project.projectId);
+          // A viewer's rotation can wait on a pending change only an owner
+          // or editor settles (ADR-024, Amendment 2026-12-04): still due.
+          if (state.rotationWaits) {
+            left.push({
+              projectId: project.projectId,
+              reason:
+                'Waiting for an owner or editor to settle a pending change: rotated after that.'
+            });
+            continue;
+          }
           rotated.push(project.projectId);
           const named = predicted.get(project.projectId);
           if (named && state.keyEpoch > named.cutoffEpoch) {
@@ -675,18 +933,21 @@ export function removalParticipant(
             });
           }
         } catch (error) {
+          if (isAbort(error)) throw error;
           left.push({ projectId: project.projectId, reason: describe(error) });
         }
       }
       if (
         signs &&
+        !unverified &&
         [...corrected].some(
           ([id, c]) => c.cutoffEpoch !== predicted.get(id)!.cutoffEpoch
         )
       ) {
-        await store([...corrected.values()]).catch((error: unknown) =>
-          left.push({ projectId: '*', reason: describe(error) })
-        );
+        await store([...corrected.values()]).catch((error: unknown) => {
+          if (isAbort(error)) throw error;
+          left.push({ projectId: '*', reason: describe(error) });
+        });
       }
       return outcome();
     }

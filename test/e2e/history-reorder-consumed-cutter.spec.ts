@@ -383,9 +383,12 @@ for (const size of [
       }
       await page.setViewportSize(size);
       await page.goto('/');
-      await page
-        .getByRole('button', { name: 'Import project', exact: true })
-        .click();
+      // A phone's library keeps Import in its ⋯ sheet; the file goes
+      // straight to the same input there.
+      if (!size.compact)
+        await page
+          .getByRole('button', { name: 'Import project', exact: true })
+          .click();
       await page.getByLabel('Import project backup').setInputFiles({
         name: 'vented-block.openzcad',
         mimeType: 'application/json',
@@ -602,9 +605,8 @@ test(
     await page.setViewportSize({ width: 320, height: 700 });
     await page.goto('/');
     await page.evaluate(() => window.__holdRebuild!.release());
-    await page
-      .getByRole('button', { name: 'Import project', exact: true })
-      .click();
+    // A phone's library keeps Import in its ⋯ sheet; the file goes straight
+    // to the same input there.
     await page.getByLabel('Import project backup').setInputFiles({
       name: 'vented-block.openzcad',
       mimeType: 'application/json',

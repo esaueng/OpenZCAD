@@ -124,8 +124,8 @@ function swipe(
     pointerType,
     clientX: at.clientX + dx
   });
-  // The click a released press makes.
-  if (clicks) fireEvent.click(target);
+  // The click a released press makes (a pointer's: `detail` 1).
+  if (clicks) fireEvent.click(target, { detail: 1 });
 }
 
 describe('the compact library', () => {
@@ -142,6 +142,417 @@ describe('the compact library', () => {
     );
     expect(document.documentElement).not.toHaveAttribute('data-shell');
     expect(screen.queryByRole('group', { name: 'Shelves' })).toBeNull();
+  });
+
+  it('heads the page with the product, not the shelf', async () => {
+    const { container } = await renderCompact();
+    const head = container.querySelector<HTMLElement>('.compact-library-head');
+    const title = within(head!).getByRole('heading', { level: 1 });
+    // The mark and the wordmark; the shelf keeps its own name in the
+    // segmented control below.
+    expect(title).toHaveTextContent(/^OpenZCAD$/);
+    expect(title.querySelector('svg')).not.toBeNull();
+  });
+
+  // 4 Dec 2026 start page review: New project, its name and units, Import,
+  // a lone "All" tab and the order picker stood between the head and the
+  // first project. On a phone the head's + creates under the suggested name
+  // and the default units, and the rest folds into the head's ⋯ sheet.
+  it('creates from the head without asking for a name or units', async () => {
+    const { container, props: given } = await renderCompact({
+      defaultUnits: 'inch'
+    });
+    expect(screen.queryByRole('textbox', { name: 'Project name' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: 'Units' })).toBeNull();
+    expect(container.querySelector('.start-launch')).toBeNull();
+    const head = container.querySelector<HTMLElement>('.compact-library-head')!;
+    fireEvent.click(within(head).getByRole('button', { name: 'New project' }));
+    expect(given.onCreate).toHaveBeenCalledTimes(1);
+    const [name, units] = vi.mocked(given.onCreate).mock.calls[0]!;
+    expect(name.trim()).not.toBe('');
+    expect(units).toBe('inch');
+  });
+
+  // Review: a blank or typed draft from the regular layout's name field
+  // left the + disabled, or created under a name the phone never showed.
+  for (const draft of [
+    { name: '', units: 'cm', suggested: false },
+    { name: 'Typed in the full layout', units: 'cm', suggested: false }
+  ]) {
+    it(`creates under a fresh suggestion over a draft named "${draft.name}"`, async () => {
+      sessionStorage.setItem('openzcad.start.draft', JSON.stringify(draft));
+      const { container, props: given } = await renderCompact();
+      const create = within(
+        container.querySelector<HTMLElement>('.compact-library-head')!
+      ).getByRole('button', { name: 'New project' });
+      expect(create).toBeEnabled();
+      fireEvent.click(create);
+      const [name, units] = vi.mocked(given.onCreate).mock.calls[0]!;
+      expect(name.trim()).not.toBe('');
+      expect(name).not.toBe(draft.name);
+      expect(units).toBe('mm');
+    });
+  }
+
+  it('closes the ⋯ sheet on Tab and keeps a focused row in view', async () => {
+    await renderCompact();
+    // A tap in Safari does not focus the button it lands on, so focus is
+    // still wherever it was: the sheet must still return it to ⋯.
+    screen.getAllByRole('button', { name: 'Open settings' })[0]!.focus();
+    const opener = screen.getByRole('button', { name: 'Library options' });
+    fireEvent.click(opener);
+    const menu = screen.getByRole('menu', { name: 'Library options' });
+    const row = within(menu).getByRole('menuitemradio', { name: 'Name' });
+    const scrolled = vi.fn();
+    row.scrollIntoView = scrolled;
+    act(() => row.focus());
+    expect(scrolled).toHaveBeenCalledWith({ block: 'nearest' });
+    fireEvent.keyDown(row, { key: 'Tab' });
+    expect(screen.queryByRole('menu', { name: 'Library options' })).toBeNull();
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("keeps the order, the layout and Import in the head's ⋯ sheet", async () => {
+    const onImportProject = vi.fn();
+    const { container } = await renderCompact({ onImportProject });
+    // The shelf draws no tools of its own.
+    expect(
+      screen.queryByRole('combobox', { name: 'Sort projects' })
+    ).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Layout' })).toBeNull();
+
+    const open = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+      return within(screen.getByRole('menu', { name: 'Library options' }));
+    };
+    let sheet = open();
+    expect(sheet.getByRole('menuitemradio', { name: 'Grid' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(
+      sheet.getByRole('menuitemradio', { name: 'Custom order' })
+    ).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(sheet.getByRole('menuitemradio', { name: 'List' }));
+    expect(screen.queryByRole('menu', { name: 'Library options' })).toBeNull();
+    expect(container.querySelector('.start-tile-grid.is-list')).not.toBeNull();
+
+    sheet = open();
+    fireEvent.click(sheet.getByRole('menuitemradio', { name: 'Name' }));
+    sheet = open();
+    expect(sheet.getByRole('menuitemradio', { name: 'Name' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+
+    // Import opens the picker in the row's own click.
+    const input = screen.getByLabelText<HTMLInputElement>(
+      'Import project backup'
+    );
+    const pick = vi.spyOn(input, 'click').mockImplementation(() => {});
+    fireEvent.click(sheet.getByRole('menuitem', { name: 'Import project' }));
+    expect(pick).toHaveBeenCalledTimes(1);
+    const file = new File(['{}'], 'part.openzcad');
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(onImportProject).toHaveBeenCalledWith(file);
+  });
+
+  it('offers no order to a shelf of one', async () => {
+    await renderCompact({ projects: [bracket] });
+    fireEvent.click(screen.getByRole('button', { name: 'Library options' }));
+    const sheet = within(screen.getByRole('menu', { name: 'Library options' }));
+    expect(sheet.getByRole('menuitemradio', { name: 'List' })).toBeVisible();
+    expect(sheet.queryByRole('menuitemradio', { name: 'Name' })).toBeNull();
+  });
+
+  // Review of #2708: a Pinned view stored before the phone dropped the tab
+  // (or by a wider window) kept narrowing the shelf with no tab to undo it.
+  it('reads a stored Pinned view as All', async () => {
+    sessionStorage.setItem(
+      'openzcad.start.view',
+      JSON.stringify({ shelf: 'active', filter: 'pinned' })
+    );
+    const { container } = await renderCompact({
+      projects: [
+        {
+          ...bracket,
+          organization: { status: 'active', pinned: true, sortOrder: 0 }
+        },
+        gear,
+        old
+      ]
+    });
+    expect(tileOf('Bracket')).not.toBeNull();
+    expect(tileOf('Gear')).not.toBeNull();
+    expect(container.querySelector('.start-filters')).toBeNull();
+    await waitFor(() =>
+      expect(
+        (
+          JSON.parse(sessionStorage.getItem('openzcad.start.view') ?? '{}') as {
+            filter?: string;
+          }
+        ).filter
+      ).not.toBe('pinned')
+    );
+  });
+
+  it('draws no lone "All" tab, and the filters once there is a choice', async () => {
+    const { container, rerender, props: given } = await renderCompact();
+    expect(container.querySelector('.start-filters')).toBeNull();
+    // Nor the count the tab carried: the shelf's segment has it.
+    expect(container.querySelector('.start-section-note')).toBeNull();
+    const pinnedBracket = {
+      ...bracket,
+      organization: { status: 'active' as const, pinned: true, sortOrder: 0 }
+    };
+    // 4 Dec 2026 review: a pin draws the Pinned group, not an All / Pinned
+    // row above it; that row said the same thing and took the space.
+    rerender(<StartScreen {...given} projects={[pinnedBracket, gear, old]} />);
+    expect(container.querySelector('.start-filters')).toBeNull();
+    expect(
+      [...container.querySelectorAll('.start-group-label')].map(
+        (label) => label.textContent
+      )
+    ).toEqual(['Pinned', 'Others']);
+    // A filter the groups do not show still earns the row.
+    rerender(
+      <StartScreen
+        {...given}
+        projects={[
+          pinnedBracket,
+          project('project_recovered', 'Gear (Recovery)'),
+          old
+        ]}
+      />
+    );
+    const filters = within(
+      container.querySelector<HTMLElement>('.start-filters')!
+    );
+    expect(
+      filters.getByRole('button', { name: /Needs attention/ })
+    ).toBeVisible();
+    expect(filters.queryByRole('button', { name: /Pinned/ })).toBeNull();
+  });
+
+  // Review: with the pin hidden, Right Arrow from Open tried to focus it
+  // and went nowhere; it walks to the drawn controls instead.
+  it('walks a row by arrows past the controls a phone does not draw', async () => {
+    await renderCompact();
+    const tile = tileOf('Bracket');
+    const open = tile.querySelector<HTMLElement>('.start-tile-open')!;
+    const select = tile.querySelector<HTMLElement>('.start-tile-select')!;
+    const pin = tile.querySelector<HTMLElement>('.start-tile-pin')!;
+    const menu = within(tile).getByRole('button', {
+      name: 'Actions for Bracket'
+    });
+    // happy-dom lays nothing out: the pin is the control not drawn.
+    const drawn = (element: HTMLElement, isDrawn: boolean) =>
+      vi
+        .spyOn(element, 'getClientRects')
+        .mockReturnValue(
+          (isDrawn ? [new DOMRect(0, 0, 44, 44)] : []) as unknown as DOMRectList
+        );
+    for (const control of [open, select, menu]) drawn(control, true);
+    drawn(pin, false);
+    open.focus();
+    fireEvent.keyDown(open, { key: 'ArrowRight' });
+    expect(select).toHaveFocus();
+    fireEvent.keyDown(select, { key: 'ArrowRight' });
+    expect(menu).toHaveFocus();
+    // The walk marks the row, which draws its checkbox until focus leaves
+    // the row (compact-surfaces.css): not a focus selector, which undrew
+    // the box between Open's blur and its own focus.
+    expect(tile).toHaveAttribute('data-walk');
+    act(() =>
+      tileOf('Gear').querySelector<HTMLElement>('.start-tile-open')!.focus()
+    );
+    expect(tile).not.toHaveAttribute('data-walk');
+  });
+
+  it("pins a project from its ⋯ sheet, the phone's only pin until it is pinned", async () => {
+    const { props: given, rerender } = await renderCompact();
+    fireEvent.click(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    );
+    fireEvent.click(
+      within(
+        screen.getByRole('menu', { name: 'Actions for Bracket' })
+      ).getByRole('menuitem', { name: 'Pin' })
+    );
+    expect(given.onTogglePin).toHaveBeenCalledWith(bracket);
+    // The write lands later than a frame, and the tile moves to Pinned as
+    // a new element: focus follows it there rather than falling to the page.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const pinned = project('project_bracket', 'Bracket', {
+      organization: { status: 'active', pinned: true, sortOrder: 0 }
+    });
+    rerender(<StartScreen {...given} projects={[pinned, gear, old]} />);
+    await waitFor(() =>
+      expect(
+        within(tileOf('Bracket')).getByRole('button', {
+          name: 'Actions for Bracket'
+        })
+      ).toHaveFocus()
+    );
+  });
+
+  const pinnedOf = (entry: ProjectSummary) => ({
+    ...entry,
+    organization: { status: 'active' as const, pinned: true, sortOrder: 0 }
+  });
+
+  function pinFromSheet(name: string) {
+    fireEvent.click(
+      within(tileOf(name)).getByRole('button', { name: `Actions for ${name}` })
+    );
+    fireEvent.click(
+      within(
+        screen.getByRole('menu', { name: `Actions for ${name}` })
+      ).getByRole('menuitem', { name: 'Pin' })
+    );
+  }
+
+  it('keeps focus on the project it moved to while a pin is saving', async () => {
+    // The first pin draws the Pinned and Others groups, which remounts
+    // every tile: focus stays where the keyboard took it meanwhile.
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    const gearOpen = () =>
+      tileOf('Gear').querySelector<HTMLElement>('.start-tile-open')!;
+    act(() => gearOpen().focus());
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(gearOpen()).toHaveFocus());
+  });
+
+  it('follows the last of two pins made before either is saved', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    pinFromSheet('Gear');
+    const gearMenu = () =>
+      within(tileOf('Gear')).getByRole('button', { name: 'Actions for Gear' });
+    expect(gearMenu()).toHaveFocus();
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(gearMenu()).toHaveFocus());
+    rerender(
+      <StartScreen
+        {...given}
+        projects={[pinnedOf(bracket), pinnedOf(gear), old]}
+      />
+    );
+    await waitFor(() => expect(gearMenu()).toHaveFocus());
+  });
+
+  it('keeps the same item of an open sheet when a pin remounts its tile', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.click(
+      within(tileOf('Gear')).getByRole('button', { name: 'Actions for Gear' })
+    );
+    const sheet = () => screen.getByRole('menu', { name: 'Actions for Gear' });
+    act(() =>
+      within(sheet()).getByRole('menuitem', { name: 'Archive' }).focus()
+    );
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() =>
+      expect(
+        within(sheet()).getByRole('menuitem', { name: 'Archive' })
+      ).toHaveFocus()
+    );
+  });
+
+  it("falls back to the tile's ⋯ for a control the new tile does not draw", async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    act(() =>
+      tileOf('Gear').querySelector<HTMLElement>('.start-tile-select')!.focus()
+    );
+    // The checkbox shows only while its tile holds keyboard focus, so the
+    // remounted one takes none.
+    const focus = HTMLElement.prototype.focus;
+    const spy = vi
+      .spyOn(HTMLElement.prototype, 'focus')
+      .mockImplementation(function (this: HTMLElement, options) {
+        if (!this.classList.contains('start-tile-select'))
+          focus.call(this, options);
+      });
+    try {
+      rerender(
+        <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+      );
+      await waitFor(() =>
+        expect(
+          within(tileOf('Gear')).getByRole('button', {
+            name: 'Actions for Gear'
+          })
+        ).toHaveFocus()
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps a pinned project's Open button though its name changed", async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    const bracketOpen = () =>
+      tileOf('Bracket').querySelector<HTMLElement>('.start-tile-open')!;
+    act(() => bracketOpen().focus());
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(bracketOpen()).toHaveFocus());
+  });
+
+  it('lets a scroll away forget the pinned project', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.wheel(document, { deltaY: 400 });
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(
+      within(tileOf('Bracket')).getByRole('button', {
+        name: 'Actions for Bracket'
+      })
+    ).not.toHaveFocus();
+  });
+
+  it("keeps an open sheet's place through a scroll of the sheet itself", async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.click(
+      within(tileOf('Gear')).getByRole('button', { name: 'Actions for Gear' })
+    );
+    const sheet = () => screen.getByRole('menu', { name: 'Actions for Gear' });
+    const archive = () =>
+      within(sheet()).getByRole('menuitem', { name: 'Archive' });
+    act(() => archive().focus());
+    fireEvent.wheel(archive(), { deltaY: 120 });
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await waitFor(() => expect(archive()).toHaveFocus());
+  });
+
+  it('leaves focus alone after a tap away from the pinned project', async () => {
+    const { props: given, rerender } = await renderCompact();
+    pinFromSheet('Bracket');
+    fireEvent.pointerDown(document.body);
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    rerender(
+      <StartScreen {...given} projects={[pinnedOf(bracket), gear, old]} />
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.body).toHaveFocus();
   });
 
   it('switches shelves from the segmented control, Shared among them', async () => {
@@ -188,13 +599,34 @@ describe('the compact library', () => {
     expect(
       screen.queryByRole('button', { name: 'Create a project' })
     ).toBeNull();
-    // With its own prompt gone, New project leads the page again.
-    expect(screen.getByRole('button', { name: 'New project' })).toHaveClass(
-      'primary'
-    );
+    // With its own prompt gone, the head's New project is the way in.
+    expect(screen.getByRole('button', { name: 'New project' })).toBeEnabled();
 
     fireEvent.click(shelves.getByRole('button', { name: 'Projects' }));
     expect(screen.getByText('No projects yet')).toBeVisible();
+  });
+
+  it('keeps each empty shelf to its title, with Trash still saying when it deletes', async () => {
+    await renderCompact({ projects: [] });
+    expect(screen.getByText('No projects yet')).toBeVisible();
+    expect(screen.queryByText(/Start fresh/)).toBeNull();
+    // The way in stays.
+    expect(
+      screen.getByRole('button', { name: 'Create a project' })
+    ).toBeEnabled();
+    const shelves = within(screen.getByRole('group', { name: 'Shelves' }));
+    fireEvent.click(shelves.getByRole('button', { name: 'Shared' }));
+    expect(screen.queryByText(/show up here/)).toBeNull();
+    fireEvent.click(shelves.getByRole('button', { name: 'Archive' }));
+    expect(screen.getByText('Nothing archived.')).toBeVisible();
+    expect(screen.queryByText(/out of the grid/)).toBeNull();
+    fireEvent.click(shelves.getByRole('button', { name: 'Trash' }));
+    expect(screen.getByText('Nothing in the trash.')).toBeVisible();
+    expect(
+      screen.getByText(
+        'Deleted projects are kept at least 30 days, then destroyed.'
+      )
+    ).toBeVisible();
   });
 
   it('says what Shared holds when every project is archived', async () => {
@@ -267,6 +699,7 @@ describe('the compact library', () => {
     // Where the click does come, it lands on the row slid back under the
     // finger: it opens nothing and archives nothing twice.
     fireEvent.click(row.querySelector('.start-tile-open')!, {
+      detail: 1,
       clientX: 323,
       clientY: 210
     });
@@ -416,8 +849,292 @@ describe('the compact library', () => {
       vi.advanceTimersByTime(600);
     });
     fireEvent.pointerUp(window, { pointerType: 'touch', pointerId: 9 });
-    fireEvent.click(open);
+    fireEvent.click(open, { detail: 1 });
     expect(shown.onOpen).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bracket' })
+    ).toHaveAttribute('aria-checked', 'true');
+  });
+});
+
+describe('the compact library by touch drag', () => {
+  // Each card 100px wide in one row at y 200–300, drawn from its place on
+  // screen (happy-dom lays nothing out); the dragged card lets the finger
+  // through to the card beneath, as `pointer-events: none` does.
+  const ROW_Y = 250;
+  const slot = (tile: Element) =>
+    [
+      ...tile.parentElement!.querySelectorAll(':scope > [data-tile-id]')
+    ].indexOf(tile);
+  let restore: () => void = () => undefined;
+
+  function layOut() {
+    const rect = Element.prototype.getBoundingClientRect;
+    const hit = document.elementFromPoint;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this instanceof HTMLElement && this.dataset.tileId) {
+        return DOMRect.fromRect({
+          x: slot(this) * 100,
+          y: 200,
+          width: 100,
+          height: 100
+        });
+      }
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+    };
+    document.elementFromPoint = (x: number, y: number) => {
+      if (y < 200 || y >= 300) return null;
+      const under = [
+        ...document.querySelectorAll<HTMLElement>(
+          '.start-tile-project[data-tile-id]'
+        )
+      ].find(
+        (tile) =>
+          !tile.classList.contains('is-dragging') &&
+          Math.floor(x / 100) === slot(tile)
+      );
+      return under?.querySelector('.start-tile-open') ?? null;
+    };
+    restore = () => {
+      Element.prototype.getBoundingClientRect = rect;
+      document.elementFromPoint = hit;
+    };
+  }
+
+  afterEach(() => {
+    restore();
+    // A folder made here is kept on this device.
+    localStorage.clear();
+  });
+
+  const finger = (clientX: number) => ({
+    pointerType: 'touch',
+    isPrimary: true,
+    pointerId: 21,
+    button: 0,
+    clientX,
+    clientY: ROW_Y
+  });
+
+  /** Holds a finger on Bracket (the first card) until it lifts. */
+  function holdBracket() {
+    fireEvent.pointerDown(
+      tileOf('Bracket').querySelector('.start-tile-open')!,
+      finger(50)
+    );
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+  }
+
+  function moveTo(clientX: number) {
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', finger(clientX)));
+    });
+  }
+
+  function release(clientX: number) {
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', finger(clientX)));
+    });
+  }
+
+  it('lifts a held card and picks it; dragged off its spot, the pick gives way and the order saves', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    holdBracket();
+    // The hold does both: the card rises, and the selection bar shows.
+    expect(tileOf('Bracket')).toHaveClass('is-dragging');
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bracket' })
+    ).toHaveAttribute('aria-checked', 'true');
+    expect(
+      await screen.findByRole('toolbar', { name: '1 project selected' })
+    ).toBeVisible();
+
+    // Over Gear's far side: the cards trade places, and the pick is taken
+    // back, as moving a held icon puts its menu away.
+    moveTo(190);
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Bracket' })
+    ).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByRole('toolbar', { name: /selected/ })).toBeNull();
+    release(190);
+    expect(shown.onReorder).toHaveBeenCalledWith([
+      gear.projectId,
+      bracket.projectId
+    ]);
+    // The drop is not a tap: nothing opens.
+    fireEvent.click(tileOf('Bracket').querySelector('.start-tile-open')!, {
+      detail: 1
+    });
+    expect(shown.onOpen).not.toHaveBeenCalled();
+  });
+
+  it('makes a folder of a card held to rest on another', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    holdBracket();
+    // Onto Gear's middle, then a rest there arms the merge.
+    moveTo(150);
+    expect(tileOf('Gear')).toHaveClass('is-drop-pending');
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    expect(tileOf('Gear')).toHaveClass('is-drop-target');
+    release(150);
+    expect(
+      await screen.findByRole('textbox', { name: 'Folder name' })
+    ).toBeVisible();
+    expect(shown.onReorder).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole('checkbox', { name: 'Select Bracket' })
+    ).toBeNull();
+  });
+
+  for (const [label, status] of [
+    ['Archive', 'archived'],
+    ['Trash', 'deleted']
+  ] as const) {
+    it(`sends a card dropped on the ${label} segment to that shelf`, async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { props: shown } = await renderCompact();
+      layOut();
+      // The shelves stand above the cards, pinned at the screen's top.
+      const segment = screen.getByRole('button', { name: label });
+      const rowHit = document.elementFromPoint;
+      document.elementFromPoint = (x: number, y: number) =>
+        y < 100 ? segment : rowHit(x, y);
+      holdBracket();
+      const up = { ...finger(150), clientY: 50 };
+      act(() => {
+        window.dispatchEvent(new PointerEvent('pointermove', finger(150)));
+        window.dispatchEvent(new PointerEvent('pointermove', up));
+      });
+      expect(segment).toHaveClass('is-drop-target');
+      act(() => {
+        window.dispatchEvent(new PointerEvent('pointerup', up));
+      });
+      expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, status);
+      expect(shown.onReorder).not.toHaveBeenCalled();
+    });
+  }
+
+  it('trashes only the unpicked card dropped fast on Trash, not the picked one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    // Gear is picked by a hold let go where it was.
+    const gearFinger = { ...finger(150), pointerId: 22 };
+    fireEvent.pointerDown(
+      tileOf('Gear').querySelector('.start-tile-open')!,
+      gearFinger
+    );
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', gearFinger));
+      vi.advanceTimersByTime(700);
+    });
+    expect(
+      screen.getByRole('checkbox', { name: 'Select Gear' })
+    ).toHaveAttribute('aria-checked', 'true');
+    const trash = screen.getByRole('button', { name: 'Trash' });
+    const rowHit = document.elementFromPoint;
+    document.elementFromPoint = (x: number, y: number) =>
+      y < 100 ? trash : rowHit(x, y);
+    // Bracket, not picked when pressed, is held (the hold picks it too)
+    // and flicked onto Trash: the move and the lift come before React
+    // draws the move's taking back of that pick.
+    holdBracket();
+    const up = { ...finger(150), clientY: 50 };
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', up));
+      window.dispatchEvent(new PointerEvent('pointerup', up));
+    });
+    expect(shown.onMoveToShelf).toHaveBeenCalledTimes(1);
+    expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, 'deleted');
+  });
+
+  it("keeps a mouse drag's project when a finger taps another card meanwhile", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    layOut();
+    const trash = screen.getByRole('button', { name: 'Trash' });
+    const rowHit = document.elementFromPoint;
+    document.elementFromPoint = (x: number, y: number) =>
+      y < 100 ? trash : rowHit(x, y);
+    // A mouse drags Bracket off its spot...
+    const mouse = { ...finger(50), pointerType: 'mouse', pointerId: 31 };
+    fireEvent.pointerDown(
+      tileOf('Bracket').querySelector('.start-tile-open')!,
+      mouse
+    );
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { ...mouse, clientX: 60 })
+      );
+    });
+    expect(tileOf('Bracket')).toHaveClass('is-dragging');
+    // ...a finger on the touchscreen taps Gear, which the drag under way
+    // does not take...
+    const tap = { ...finger(150), pointerId: 32 };
+    fireEvent.pointerDown(
+      tileOf('Gear').querySelector('.start-tile-open')!,
+      tap
+    );
+    fireEvent.pointerUp(window, tap);
+    // ...and the mouse lets go over Trash: Bracket goes, and only Bracket.
+    const over = { ...mouse, clientX: 150, clientY: 50 };
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', over));
+      window.dispatchEvent(new PointerEvent('pointerup', over));
+    });
+    expect(shown.onMoveToShelf).toHaveBeenCalledTimes(1);
+    expect(shown.onMoveToShelf).toHaveBeenCalledWith(bracket, 'deleted');
+    // The mouse's drop click is swallowed for one task; let that pass.
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+  });
+
+  it('lets a key press a shelf segment after a hold that sent no click', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderCompact();
+    layOut();
+    holdBracket();
+    // Let go where it was, and the browser sends no click for it.
+    release(50);
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    const archive = within(
+      screen.getByRole('group', { name: 'Shelves' })
+    ).getByRole('button', { name: 'Archive' });
+    // Enter on Archive clicks it, with no pointer (`detail` 0).
+    fireEvent.click(archive, { detail: 0 });
+    expect(archive).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('only picks under a search, where the shelf cannot be reordered', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { props: shown } = await renderCompact();
+    fireEvent.change(
+      screen.getByRole('searchbox', { name: 'Search projects' }),
+      {
+        target: { value: 'r' }
+      }
+    );
+    layOut();
+    holdBracket();
+    expect(tileOf('Bracket')).not.toHaveClass('is-dragging');
+    expect(document.documentElement).not.toHaveClass('is-tile-lifted');
+    moveTo(190);
+    release(190);
+    expect(shown.onReorder).not.toHaveBeenCalled();
     expect(
       screen.getByRole('checkbox', { name: 'Select Bracket' })
     ).toHaveAttribute('aria-checked', 'true');

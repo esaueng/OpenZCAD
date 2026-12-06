@@ -8,7 +8,7 @@ import {
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
-  toUserId,
+  requireExactBody, toUserId,
   type BodyRepresentation,
   type DerivedState,
   type ImportedSourceReference,
@@ -107,7 +107,7 @@ function geometrySignatures(derived: DerivedState) {
   return Object.fromEntries(
     Object.entries(derived.bodyRepresentations).map(([bodyId, body]) => [
       bodyId,
-      bodyGeometrySignature(body)
+      bodyGeometrySignature(requireExactBody(body))
     ])
   );
 }
@@ -140,6 +140,47 @@ function adapterWithCountedSource(importedStepCacheBytes?: number) {
 }
 
 describe('imported STEP rebuild cache', () => {
+  it('publishes display and an estimate before returning the same analysis as an eager rebuild', async () => {
+    const document = documentWithImport();
+    const bodyId = document.bodyOrder[0]!;
+    const { adapter: waiting } = adapterWithCountedSource();
+    const { adapter: eager } = adapterWithCountedSource();
+    const [deferred, baseline] = await Promise.all([waiting, eager]);
+    try {
+      const stages: string[] = [];
+      const live = await deferred.syncDocument(
+        document,
+        (progress) => stages.push(progress.name),
+        undefined,
+        undefined,
+        { deferAnalysis: true }
+      );
+      const pending = live.bodyRepresentations[bodyId]!;
+      expect(pending.analysis).toBe('pending');
+      if (pending.analysis !== 'pending')
+        throw new Error('Expected an estimate');
+      // @ts-expect-error Pending projections have no exact volume.
+      expect(pending.volume).toBeUndefined();
+      expect(pending.volumeEstimate).toBeGreaterThan(0);
+      expect(stages).not.toContain('Frame: Volume');
+      expect(await deferred.captureHistorySession?.(document)).toBeNull();
+
+      // A checked edit can ask for this same model before any idle work.
+      const [checked, expected] = await Promise.all([
+        deferred.syncDocument(document),
+        baseline.syncDocument(document)
+      ]);
+      const completed = checked.bodyRepresentations[bodyId]!;
+      const original = expected.bodyRepresentations[bodyId]!;
+      expect(completed.volume).toBe(original.volume);
+      expect(completed.topology).toEqual(original.topology);
+      expect(completed.mesh).toEqual(original.mesh);
+    } finally {
+      deferred.dispose();
+      baseline.dispose();
+    }
+  });
+
   it('preserves valid multi-root subset selection and units on an arena hit', async () => {
     const source = new Uint8Array(
       readFileSync('test/parity/corpus/d-multi-two-boxes.step')

@@ -11,6 +11,7 @@ import {
   patternBody,
   setPrintClearance,
   threadBody,
+  updateFeature,
   type HoleInput
 } from '@openzcad/document-core';
 import {
@@ -359,4 +360,91 @@ describe('M01 tapped holes: exact build', () => {
       /runs past an end/
     );
   }, 180_000);
+
+  /**
+   * U01 (M01 close-out): the Hole tool's untouched thread arrow reads the
+   * whole bore. These pin what Done commits for it: the untouched thread
+   * cuts exactly what a thread stored at the bore's length cuts, which for
+   * a through bore is the plate, and under a countersink is the bore below
+   * its cone (`holeBoreStart` in the in-place tool). A modeled thread under
+   * a counterbore is refused by the kernel at any length on the pinned
+   * Remus (the thread cut leaves the counterbore floor's inner wire with
+   * the wrong winding), so it has no committed length to pin here yet.
+   */
+  it.each([
+    [
+      'an M8 tapped through a 20 mm plate threads 20 mm',
+      { depthMode: 'through' },
+      20
+    ],
+    [
+      'an M8 through a 20 mm plate under a 90° Ø12.8 countersink threads the 17 mm below it',
+      {
+        depthMode: 'through',
+        style: 'countersink',
+        countersinkDiameter: 12.8,
+        countersinkAngleDeg: 90
+      },
+      17
+    ],
+    [
+      'a blind M8 under a 90° Ø12.8 countersink threads the 9 mm below it',
+      {
+        depthMode: 'blind',
+        depth: 12,
+        style: 'countersink',
+        countersinkDiameter: 12.8,
+        countersinkAngleDeg: 90
+      },
+      9
+    ]
+  ] as const)(
+    'untouched, %s (U01)',
+    async (_label, shape, whole) => {
+      const base = plate('mm', 40, 20);
+      const hole = (tapped: HoleInput['tapped']) =>
+        tapDrill(base, {
+          ...(shape as Partial<HoleInput>),
+          diameter: 6.8,
+          standard: { system: 'iso', size: 'M8', kind: 'tap-drill' },
+          tapped
+        });
+      const untouched = await volume(await hole({}));
+      expect(untouched).toBeCloseTo(
+        await volume(await hole({ length: whole })),
+        6
+      );
+      // Not the inactive 10 mm a blind depth would have read.
+      expect(
+        Math.abs(untouched - (await volume(await hole({ length: whole - 3 }))))
+      ).toBeGreaterThan(1);
+    },
+    300_000
+  );
+
+  it('an untouched tapped through-hole follows its plate when the plate is resized (U01)', async () => {
+    const base = plate('mm', 40, 20);
+    const m8 = {
+      diameter: 6.8,
+      standard: { system: 'iso', size: 'M8', kind: 'tap-drill' }
+    } as const;
+    const holed = await tapDrill(base, { ...m8, tapped: {} });
+    const plateId = listFeaturesInOrder(holed).find(
+      (feature) => feature.data.featureKind === 'primitive'
+    )!.featureId;
+    // The plate thickened to 30 mm: the stored hole has no length, so it
+    // threads the new whole bore, as one drilled on the 30 mm plate does.
+    const thicker = updateFeature(holed, {
+      featureId: plateId,
+      data: {
+        featureKind: 'primitive',
+        dimensions: { width: 40, height: 40, depth: 30 }
+      }
+    });
+    const resized = await volume(thicker);
+    const reference = await volume(
+      await tapDrill(plate('mm', 40, 30), { ...m8, tapped: { length: 30 } })
+    );
+    expect(resized).toBeCloseTo(reference, 6);
+  }, 300_000);
 });

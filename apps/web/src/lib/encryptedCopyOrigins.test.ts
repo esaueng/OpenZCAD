@@ -47,13 +47,20 @@ vi.mock('./e2ee/encryptedProjects', () => ({
   copyEncryptedProject: vi.fn()
 }));
 
-/** Every request that left the page; the account answers 200. */
+/**
+ * Every request that left the page; the account answers 200.
+ * The session names its account: without one nothing new is created in
+ * plaintext (#2618).
+ */
 const network = vi.fn(
   async (_input: RequestInfo | URL, _init?: RequestInit) =>
-    new Response(JSON.stringify({ enabled: false }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' }
-    })
+    new Response(
+      JSON.stringify({ enabled: false, userId: 'user_copy_origins' }),
+      {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      }
+    )
 );
 const writes = () =>
   network.mock.calls.filter(
@@ -154,7 +161,7 @@ describe('a backup of a project this device keeps encrypted, restored here', () 
   it('carries the requirement across the worker to the copy before the page saves it', async () => {
     const source = nextId('backup_pinned');
     rememberEncryptedProject(source);
-    const restored = await restoreProjectInWorker(
+    const { backup: restored } = await restoreProjectInWorker(
       backupFile(projectNamed(source)),
       ACCOUNT
     );
@@ -171,7 +178,7 @@ describe('a backup of a project this device keeps encrypted, restored here', () 
   });
 
   it('restores a backup of a project this device holds nothing for as any device project', async () => {
-    const restored = await restoreProjectInWorker(
+    const { backup: restored } = await restoreProjectInWorker(
       backupFile(projectNamed(nextId('backup_plain'))),
       ACCOUNT
     );

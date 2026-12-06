@@ -20,6 +20,42 @@ export async function preferCompact(page: Page) {
   }, LAYOUT_KEY);
 }
 
+/**
+ * A new project from the compact library's head, open in the compact
+ * workspace. The head's + asks for no name (the 4 Dec 2026 start page
+ * review), so a `name` is given afterwards in the project sheet, as a
+ * phone does; without one the project keeps its suggested name, or the one
+ * a stubbed create returns. Resolves to the name the project has.
+ */
+export async function newCompactProject(
+  page: Page,
+  { name, tap = true }: { name?: string; tap?: boolean } = {}
+): Promise<string> {
+  const press = (target: Locator) => (tap ? target.tap() : target.click());
+  await press(
+    page
+      .locator('.compact-library-head')
+      .getByRole('button', { name: 'New project' })
+  );
+  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
+    timeout: 60_000
+  });
+  await expect(page.locator('.viewer-host canvas')).toBeVisible({
+    timeout: 60_000
+  });
+  const title = page.locator('.compact-header .compact-project-button');
+  if (name === undefined) return (await title.textContent()) ?? '';
+  await press(title);
+  const sheet = page.locator('.compact-sheet');
+  await sheet.getByRole('textbox', { name: 'Project name' }).fill(name);
+  await press(sheet.getByRole('button', { name: 'Rename', exact: true }));
+  await expect(title).toHaveText(name);
+  // The name again puts the project sheet away.
+  await press(title);
+  await expect(title).toHaveAttribute('aria-expanded', 'false');
+  return name;
+}
+
 /** Waits for the compact frame and its stage. */
 export async function expectCompactWorkspace(page: Page) {
   await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
@@ -346,14 +382,23 @@ export function visibleWords(
 }
 
 /**
+ * The one word under each tray icon (owner decision, 5 Dec 2026). The plan
+ * allows a one-word label under an icon in the tray ("Less text"), and the
+ * budget is for sentences on the stage, so it leaves these words out; the
+ * tray's own spec (`compact-tray-labels.spec.ts`) holds them to a word or two.
+ */
+export const TRAY_CAPTION = '.compact-tray-caption';
+
+/**
  * The compact stage's words at rest: everything the compact shell draws,
  * less the project's name and the selection chip, which name the user's own
- * things (the plan's budget leaves them out).
+ * things (the plan's budget leaves them out), and the tray's icon labels.
  */
 export function stageWords(page: Page): Promise<string[]> {
   return visibleWords(page, '.app-shell[data-shell="compact"]', [
     '.compact-project-name',
-    '.compact-selection-chip'
+    '.compact-selection-chip',
+    TRAY_CAPTION
   ]);
 }
 

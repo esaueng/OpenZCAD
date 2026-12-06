@@ -33,7 +33,9 @@
 
 import {
   accountKeyCommitment,
+  accountKeySequence,
   accountKeySequences,
+  decodeDeviceListEntry,
   deviceListEntryHash,
   exportPrivateKey,
   exportPublicKey,
@@ -54,13 +56,17 @@ import {
   wrapKey,
   type Bytes,
   type DeviceListPin,
+  type GuardOptions,
   type SignedDeviceListEntry,
   type UnlockTarget,
   type VerifiedDeviceList
 } from '@openzcad/crypto';
 import {
+  IDENTITY_TRANSITION_VERSION_2,
   SEAL_VERSION_2,
   certifiedPqDevice,
+  decodeHybridIdentityTransition,
+  decodePqDeviceListEntry,
   checkHistoricalAccountKey,
   encodePqPublicKeyRecord,
   generateMlDsa65KeyPair,
@@ -83,6 +89,7 @@ import {
   type PqDeviceKeyHashes,
   type PqDeviceListEntry,
   type PqFloorMarker,
+  type PqIdentityReplacement,
   type PqKeyAlgorithm,
   type PqListedDevice,
   type PqUnlockTarget,
@@ -98,6 +105,8 @@ import type {
   E2eeAppendDeviceListRequest,
   E2eeConfigResponse,
   E2eeIdentityRecord,
+  E2eeReplacedIdentityRecord,
+  E2eeSignedStatementRecord,
   E2eeWrapInput,
   E2eeWrapPurpose,
   E2eeWrapRecord
@@ -106,6 +115,8 @@ import { inDeviceListRealm } from '../deploymentRealm';
 import {
   EncryptionFlowError,
   loadEncryption,
+  operationContext,
+  writeRequest,
   type AccountView,
   type E2eeContext,
   type EncryptionState
@@ -118,6 +129,7 @@ import {
   holdHistoricalKey,
   type HistoricalAccess
 } from './historicalAccess';
+import type { AccountRecordWriteSigner } from './accountRecordSigning';
 import type { ProjectGroupAccount } from './projectGroups';
 import type {
   PreferencePinStore,
@@ -127,10 +139,12 @@ import type { PreparedPqSwitch } from './pqSwitchPrepare';
 import {
   PqDowngradeError,
   pqFloorMarkers,
+  recordPqFloorMarker,
   type PqFloorMarkerStore,
   type StoredPqFloorMarker
 } from './pqFloorMarker';
 import {
+  beforeAccountKeyRotation,
   clearCachedAccountKeys,
   keyOperationGuard,
   rememberUnlockedAccount,
@@ -180,6 +194,52 @@ export class PqSwitchError extends Error {
   }
 }
 
+/**
+ * The switch's append was sent and may have been stored, but the commit
+ * cannot say: the answer never came (a dropped connection, a timeout, a
+ * server error, a native transport that rejected without a status, an
+ * abort after the request left), or it came (`stored`) and a step after it
+ * failed on this device, a lock included. Only a read-back that verifies
+ * the floor (`readBackPqSwitch`), or the Worker refusing a later attempt,
+ * settles it.
+ */
+export class PqSwitchUnansweredError extends Error {
+  constructor(
+    /** The Worker answered the append: the floor is stored. */
+    readonly stored: boolean,
+    override readonly cause: unknown
+  ) {
+    super(
+      stored
+        ? 'The switch was stored, but this device could not finish it.'
+        : 'The connection dropped before the server answered.'
+    );
+    this.name = 'PqSwitchUnanswered';
+  }
+}
+
+/**
+ * Whether a failed append was certainly not stored: refused by the Worker
+ * with a 4xx (but a timeout), or stopped here before it was dispatched (an
+ * abort, a lock, the session ending). Anything else may have reached the
+ * Worker, whatever shape the transport rejected with (the macOS host
+ * rejects with a string), an abort after dispatch included: Offline mode
+ * aborts the shared cloud signal of a request already sent.
+ */
+function appendRefused(error: unknown, dispatched: boolean): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  if (name === 'AbortError' || name === 'EncryptionFlowError')
+    return !dispatched;
+  if (name !== 'E2eeApiError') return false;
+  const status = (error as { status?: unknown }).status;
+  return (
+    typeof status === 'number' &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408
+  );
+}
+
 // --- The flag ----------------------------------------------------------------
 
 /**
@@ -198,7 +258,11 @@ export async function pqSwitchEnabled(api: {
   }
 }
 
-/** Every Seal 2 write path calls this first. */
+/**
+ * The commit (the only write that creates a floor) calls this first. A
+ * switched account's own Seal 2 writes do not: closing the rollout never
+ * pushes it back to classical writes (see `migratePqCredential`).
+ */
 async function requirePqSwitchEnabled(api: {
   config(): Promise<E2eeConfigResponse>;
 }): Promise<void> {
@@ -301,7 +365,14 @@ export interface PqIdentityKeys {
   readonly keys: readonly PqPublicKeyRecordText[];
 }
 
-type PqIdentityRecord = E2eeIdentityRecord & { pq?: PqIdentityKeys };
+/**
+ * An identity record as the Worker answers it after migration 0075: beside
+ * a version 2 transition, `replaced` carries the replaced generation's full
+ * signed chain and stored PQ key records (`E2eeReplacedIdentityRecord`), so
+ * a marked client can find the signer's keys and check a device signer
+ * through its pin.
+ */
+export type PqIdentityRecord = E2eeIdentityRecord & { pq?: PqIdentityKeys };
 
 /** `POST /api/e2ee/device-list` with a version 4 entry. */
 export interface E2eePqDeviceListAppendRequest extends E2eeAppendDeviceListRequest {
@@ -319,6 +390,12 @@ export interface E2eePqDeviceListAppendRequest extends E2eeAppendDeviceListReque
 export const CONTACTS_CONFLICT_CODE = 'E2EE_CONTACTS_CONFLICT';
 /** The Worker's refusal when a retained historical wrap moved (wave 3B). */
 export const HISTORICAL_WRAP_CONFLICT_CODE = 'E2EE_HISTORICAL_WRAP_CONFLICT';
+/**
+ * The Worker's refusal of a floor the deployment has not opened to this
+ * account (`E2EE_PQ_SWITCH_ENABLED` and its canary list): the rollout was
+ * paused, or the account removed from it, after this page read the config.
+ */
+export const PQ_SWITCH_CLOSED_CODE = 'E2EE_PQ_SWITCH_CLOSED';
 
 /**
  * The contacts list as the floor names it: its inner head (sequence and
@@ -427,8 +504,14 @@ async function openClassicalTarget(
   list: VerifiedDeviceList,
   wraps: readonly E2eeWrapRecord[],
   target: UnlockTarget,
-  secret: Uint8Array
+  secret: Uint8Array,
+  /**
+   * The operation's guard: throws to stop. The unwrap and the public-key
+   * check run their primitives under it (`GuardOptions`).
+   */
+  assertActive?: () => void
 ): Promise<Bytes> {
+  const guard: GuardOptions = assertActive ? { assertActive } : {};
   let pkcs8: Bytes;
   try {
     pkcs8 = await unwrapKey(
@@ -440,7 +523,8 @@ async function openClassicalTarget(
         method: targetMethod(target),
         unlockId: target.targetId,
         identityKeyHash: toHex(list.identityKeyHash)
-      }
+      },
+      guard
     );
   } catch (error) {
     if (isE2eeError(error, 'authentication-failed')) {
@@ -453,9 +537,14 @@ async function openClassicalTarget(
     }
     throw error;
   }
-  if (
-    !sameBytes(await publicKeyOfPrivateKey(pkcs8, 'ECDH'), target.publicKey)
-  ) {
+  let publicKey: Bytes;
+  try {
+    publicKey = await publicKeyOfPrivateKey(pkcs8, 'ECDH', guard);
+  } catch (error) {
+    pkcs8.fill(0);
+    throw error;
+  }
+  if (!sameBytes(publicKey, target.publicKey)) {
     pkcs8.fill(0);
     throw new EncryptionFlowError(
       'key-mismatch',
@@ -506,7 +595,7 @@ function markerBytes(marker: StoredPqFloorMarker): PqFloorMarker {
   };
 }
 
-function markerText(marker: PqFloorMarker): StoredPqFloorMarker {
+export function markerText(marker: PqFloorMarker): StoredPqFloorMarker {
   return {
     userId: marker.userId,
     floorSequence: marker.floorSequence,
@@ -522,10 +611,11 @@ const isVersion4 = (entry: Uint8Array) => entry[3] === 4;
  * A stored PQ public key, checked against the certified hash: the server
  * serves keys, the list certifies them.
  */
-async function certifiedKey(
+export async function certifiedKey(
   keys: readonly PqPublicKeyRecordText[] | undefined,
   algorithm: PqKeyAlgorithm,
-  keyHash: Uint8Array
+  keyHash: Uint8Array,
+  guard?: GuardOptions
 ): Promise<Bytes> {
   const hex = toHex(keyHash);
   const record = keys?.find((key) => key.keyHash === hex);
@@ -535,17 +625,207 @@ async function certifiedKey(
       `The server has no ${algorithm} key the device list certifies.`
     );
   }
-  return verifyPqPublicKeyRecord(fromBase64Url(record.record), {
-    algorithm,
-    keyHash
-  });
+  return verifyPqPublicKeyRecord(
+    fromBase64Url(record.record),
+    { algorithm, keyHash },
+    guard
+  );
+}
+
+/**
+ * The proof of an identity change a marked client needs (ADR-024,
+ * Anti-downgrade; `checkPqIdentityReplacement`), read from the record: its
+ * version 2 transition, the signer's keys from the replaced generation the
+ * record carries, and that generation's raw chain for a device signer.
+ * Untrusted throughout: the library checks every part. Undefined when the
+ * record carries no version 2 transition or no replaced generation, which
+ * the library then refuses.
+ */
+export async function identityReplacementProof(
+  record: PqIdentityRecord
+): Promise<PqIdentityReplacement | undefined> {
+  return replacementProofOf(
+    record.transition,
+    record.replaced,
+    record.generation
+  );
+}
+
+/**
+ * The proof that `transition` replaced the generation `replaced` with the
+ * later generation `generation`: one step of `identityReplacementProof`.
+ */
+async function replacementProofOf(
+  transition: E2eeSignedStatementRecord | null | undefined,
+  replaced: E2eeReplacedIdentityRecord | undefined,
+  generation: number
+): Promise<PqIdentityReplacement | undefined> {
+  if (!transition || !replaced) return undefined;
+  // The replaced generation is older than the one that names it.
+  if (replaced.generation >= generation) return undefined;
+  try {
+    const statement = fromBase64Url(transition.statement);
+    if (statement[3] !== IDENTITY_TRANSITION_VERSION_2) return undefined;
+    const named = decodeHybridIdentityTransition(statement);
+    const oldIdentityKey = fromBase64Url(replaced.identityKey);
+    const chain: SignedDeviceListEntry[] = replaced.entries.map((row) => ({
+      entry: fromBase64Url(row.entry),
+      signature: fromBase64Url(row.signature)
+    }));
+    const mlDsaPublicKey = await certifiedKey(
+      replaced.pqKeys,
+      'ML-DSA-65',
+      named.signerMlDsaKeyHash
+    );
+    const signed = {
+      statement,
+      signature: fromBase64Url(transition.signature)
+    };
+    if (named.signer === 'identity') {
+      return {
+        transition: signed,
+        signer: { ecdsaPublicKey: oldIdentityKey, mlDsaPublicKey }
+      };
+    }
+    // A device signer: its ECDSA key from the replaced chain (any entry
+    // that lists it; the library checks it is live at the head), and the
+    // chain itself, which the library verifies through this client's pin.
+    let signingKey: Uint8Array | undefined;
+    let identityMlDsaKeyHash: Uint8Array | undefined;
+    for (const { entry } of chain) {
+      const decoded = isVersion4(entry)
+        ? decodePqDeviceListEntry(entry)
+        : decodeDeviceListEntry(entry);
+      if (isVersion4(entry)) {
+        identityMlDsaKeyHash ??= (decoded as PqDeviceListEntry)
+          .identityMlDsaKeyHash;
+      }
+      for (const device of decoded.devices) {
+        if (
+          !signingKey &&
+          sameBytes(await publicKeyHash(device.signingKey), named.signerKeyHash)
+        ) {
+          signingKey = device.signingKey;
+        }
+      }
+    }
+    if (!signingKey || !identityMlDsaKeyHash) return undefined;
+    return {
+      transition: signed,
+      signer: { ecdsaPublicKey: signingKey, mlDsaPublicKey },
+      previousList: {
+        identityKey: oldIdentityKey,
+        identityMlDsaPublicKey: await certifiedKey(
+          replaced.pqKeys,
+          'ML-DSA-65',
+          identityMlDsaKeyHash
+        ),
+        chain
+      }
+    };
+  } catch (error) {
+    if (isMissingRecord(error)) throw replacedRecordMissing();
+    return undefined;
+  }
+}
+
+/** `certifiedKey`'s refusal when the server served no record at all. */
+function isMissingRecord(error: unknown): boolean {
+  return error instanceof EncryptionFlowError && error.code === 'missing-wrap';
+}
+
+/**
+ * A replaced generation's record that a step of the check needs (its
+ * identity's ML-DSA key, or the one that signed the transition replacing
+ * it) is not among those served. The Worker reads them after the account
+ * itself, so a replacement landing in between can prune them: the reload
+ * reads a consistent answer. Not a fork: nothing was shown that this
+ * browser refuses.
+ */
+function replacedRecordMissing(): EncryptionFlowError {
+  return new EncryptionFlowError(
+    'missing-wrap',
+    'Your account’s keys changed while this page read them. Reload this page and try again.'
+  );
+}
+
+/** The pin of a verified list's head. */
+function headPin(list: VerifiedPqDeviceList): DeviceListPin {
+  const head = list.entries.at(-1)!;
+  return {
+    identityKeyHash: list.identityKeyHash,
+    sequence: head.entry.sequence,
+    entryHash: head.hash
+  };
+}
+
+/**
+ * Walks a marker several replacements behind up to the generation `record`
+ * replaced (ADR-024, Anti-downgrade): `record.replacements` lists every
+ * retained generation reached by version 2 transitions, oldest first, each
+ * with the transition that replaced it (`replacedBy`). Each step is one
+ * `checkPqIdentityReplacement` inside `verifyPqDeviceList`, under the
+ * marker the step before kept and, for a device-signed transition, the pin
+ * of the head of the list it just verified. Returns the marker and pin the
+ * last step (`record`'s own transition) is checked under; the marker and
+ * pin given when the marked identity is the one `record` replaced, or is
+ * not retained (the last step then refuses).
+ */
+async function catchUpMarker(
+  record: PqIdentityRecord,
+  marker: PqFloorMarker,
+  pin: DeviceListPin | undefined
+): Promise<{ marker: PqFloorMarker; pin: DeviceListPin | undefined }> {
+  const steps = record.replacements ?? [];
+  const marked = toHex(marker.identityKeyHash);
+  let start = -1;
+  for (const [index, step] of steps.entries()) {
+    const hash = toHex(await publicKeyHash(fromBase64Url(step.identityKey)));
+    if (hash === marked) start = index;
+  }
+  let current = { marker, pin };
+  for (let index = start; index >= 0 && index < steps.length - 1; index++) {
+    const from = steps[index]!;
+    const to = steps[index + 1]!;
+    const chain: SignedDeviceListEntry[] = to.entries.map((row) => ({
+      entry: fromBase64Url(row.entry),
+      signature: fromBase64Url(row.signature)
+    }));
+    const floorBytes = chain.find(({ entry }) => isVersion4(entry))?.entry;
+    if (!floorBytes) break;
+    const replacement = await replacementProofOf(
+      from.replacedBy,
+      from,
+      to.generation
+    );
+    const list = await verifyPqDeviceList(
+      fromBase64Url(to.identityKey),
+      chain,
+      inDeviceListRealm({
+        marker: current.marker,
+        ...(replacement ? { replacement } : {}),
+        ...(current.pin ? { markedIdentityPin: current.pin } : {}),
+        identityMlDsaPublicKey: await certifiedKey(
+          to.pqKeys,
+          'ML-DSA-65',
+          decodePqDeviceListEntry(floorBytes).identityMlDsaKeyHash
+        ).catch((error: unknown) => {
+          throw isMissingRecord(error) ? replacedRecordMissing() : error;
+        })
+      })
+    );
+    if (!list.marker) break;
+    current = { marker: list.marker, pin: headPin(list) };
+  }
+  return current;
 }
 
 /**
  * Verifies the account's own device list against this browser's pin and
  * PQ floor marker (ADR-024, Anti-downgrade), fetching the identity's
- * ML-DSA key from the record's PQ keys when the chain has switched, and
- * keeps the marker the list carries. A list that does not extend the
+ * ML-DSA key from the record's PQ keys when the chain has switched. It
+ * records nothing: whoever adopts the list records its marker with the pin
+ * (`recordPqFloorMarker`). A list that does not extend the
  * marked floor (a replayed pre-floor list, a fork, a replacement identity
  * that does not start at a floor) fails with `PqDowngradeError`, which the
  * caller reports as a fork.
@@ -553,7 +833,14 @@ async function certifiedKey(
 export async function verifyAccountDeviceListPq(
   userId: string,
   record: E2eeIdentityRecord,
-  options: { readonly pin?: DeviceListPin } = {},
+  options: {
+    readonly pin?: DeviceListPin;
+    /**
+     * This browser's pin of the marked identity, when `record` may be a
+     * replacement identity: a device-signed transition needs it.
+     */
+    readonly markedIdentityPin?: DeviceListPin;
+  } = {},
   markers: PqFloorMarkerStore = pqFloorMarkers()
 ): Promise<VerifiedPqDeviceList> {
   const identityKey = fromBase64Url(record.identityKey);
@@ -565,8 +852,6 @@ export async function verifyAccountDeviceListPq(
   const floorBytes = chain.find(({ entry }) => isVersion4(entry))?.entry;
   let identityMlDsaPublicKey: Bytes | undefined;
   if (floorBytes) {
-    const { decodePqDeviceListEntry } =
-      await import('@openzcad/crypto/post-quantum');
     const floor = decodePqDeviceListEntry(floorBytes);
     identityMlDsaPublicKey = await certifiedKey(
       (record as PqIdentityRecord).pq?.keys,
@@ -574,22 +859,50 @@ export async function verifyAccountDeviceListPq(
       floor.identityMlDsaKeyHash
     );
   }
+  const identityKeyHash = await publicKeyHash(identityKey);
+  const replaced = stored && toHex(identityKeyHash) !== stored.identityKeyHash;
+  const replacement = replaced
+    ? await identityReplacementProof(record)
+    : undefined;
+  let markedIdentityPin =
+    options.markedIdentityPin &&
+    stored &&
+    toHex(options.markedIdentityPin.identityKeyHash) === stored.identityKeyHash
+      ? options.markedIdentityPin
+      : undefined;
+  let marker = stored ? markerBytes(stored) : undefined;
+  const pinOfOtherIdentity =
+    options.pin !== undefined &&
+    !sameBytes(options.pin.identityKeyHash, identityKeyHash);
   let list: VerifiedPqDeviceList;
   try {
+    // A pin of another identity fails below as an identity change, which
+    // the caller retries with it as `markedIdentityPin`.
+    if (replaced && marker && !pinOfOtherIdentity) {
+      // A marker more than one replacement behind catches up first.
+      const caught = await catchUpMarker(record, marker, markedIdentityPin);
+      marker = caught.marker;
+      markedIdentityPin = caught.pin;
+    }
     list = await verifyPqDeviceList(
       identityKey,
       chain,
       inDeviceListRealm({
         ...(options.pin ? { pin: options.pin } : {}),
-        ...(stored ? { marker: markerBytes(stored) } : {}),
+        ...(marker ? { marker } : {}),
+        ...(replacement ? { replacement } : {}),
+        ...(markedIdentityPin ? { markedIdentityPin } : {}),
         ...(identityMlDsaPublicKey ? { identityMlDsaPublicKey } : {})
       })
     );
   } catch (error) {
     // Without the marker the pin's own rules decide (chain-broken for a
-    // rollback, context-mismatch for another identity). With it, a list
-    // that verifies alone but not against the marker is a downgrade.
-    if (stored && isE2eeError(error)) {
+    // rollback, context-mismatch for another identity). A pin of another
+    // identity decides too: the caller retries without it, as for any
+    // identity change, and only then does the marker judge the proof.
+    // With the marker, a list that verifies alone but not against it is a
+    // downgrade.
+    if (stored && isE2eeError(error) && !pinOfOtherIdentity) {
       const alone = await verifyPqDeviceList(
         identityKey,
         chain,
@@ -611,7 +924,8 @@ export async function verifyAccountDeviceListPq(
       'The device list belongs to another account.'
     );
   }
-  if (list.marker) markers.save(markerText(list.marker));
+  // The marker is the adopting caller's to record (`recordPqFloorMarker`),
+  // with the pin, once every check it needs has passed.
   return list;
 }
 
@@ -1007,15 +1321,23 @@ async function openPqCredentialRecords(
   expectedCommitment: Uint8Array,
   records: TargetRecords,
   secret: Uint8Array,
-  exportIdentity = false
+  exportIdentity = false,
+  /**
+   * The operation's guard: throws to stop. Every helper below runs its
+   * primitives under it (`GuardOptions`), so a lock at any point imports,
+   * derives, opens or expands nothing after it.
+   */
+  assertActive?: () => void
 ): Promise<OpenedPqCredential> {
   const method = targetMethod(target);
+  const guard: GuardOptions = assertActive ? { assertActive } : {};
   let halves: { ecdhPrivateKey: Bytes; mlKemSeed: Bytes };
   try {
     halves = await unwrapUnlockTargetKeyV2(
       secret,
       records.unlockTargetKey,
-      v2Context(userId, list, target, identityMlDsaKeyHash, floorEntryHash)
+      v2Context(userId, list, target, identityMlDsaKeyHash, floorEntryHash),
+      guard
     );
   } catch (error) {
     if (isE2eeError(error, 'authentication-failed')) {
@@ -1030,14 +1352,14 @@ async function openPqCredentialRecords(
   }
   const opened: Bytes[] = [];
   try {
-    const mlKemPublicKey = await mlKem768PublicKey(halves.mlKemSeed);
+    const mlKemPublicKey = await mlKem768PublicKey(halves.mlKemSeed, guard);
     if (
       !sameBytes(
-        await pqPublicKeyHash('ML-KEM-768', mlKemPublicKey),
+        await pqPublicKeyHash('ML-KEM-768', mlKemPublicKey, guard),
         mlKemKeyHash
       ) ||
       !sameBytes(
-        await publicKeyOfPrivateKey(halves.ecdhPrivateKey, 'ECDH'),
+        await publicKeyOfPrivateKey(halves.ecdhPrivateKey, 'ECDH', guard),
         target.publicKey
       )
     ) {
@@ -1049,7 +1371,8 @@ async function openPqCredentialRecords(
     const recipient: SealV2Recipient = {
       ecdhPrivateKey: await importEncryptionPrivateKey(
         halves.ecdhPrivateKey,
-        false
+        false,
+        guard
       ),
       ecdhPublicKey: target.publicKey,
       mlKemSeed: halves.mlKemSeed,
@@ -1058,11 +1381,15 @@ async function openPqCredentialRecords(
     const accountKey = await openSealedKeyV2(
       recipient,
       records.accountKey,
-      sealContext('account-key', userId, method, target.targetId)
+      sealContext('account-key', userId, method, target.targetId),
+      guard
     );
     opened.push(accountKey);
     if (
-      !sameBytes(await accountKeyCommitment(accountKey), expectedCommitment)
+      !sameBytes(
+        await accountKeyCommitment(accountKey, guard),
+        expectedCommitment
+      )
     ) {
       throw new EncryptionFlowError(
         'key-mismatch',
@@ -1072,12 +1399,13 @@ async function openPqCredentialRecords(
     const identityPkcs8 = await openSealedKeyV2(
       recipient,
       records.identityKey,
-      sealContext('identity-key', userId, method, target.targetId)
+      sealContext('identity-key', userId, method, target.targetId),
+      guard
     );
     opened.push(identityPkcs8);
     if (
       !sameBytes(
-        await publicKeyOfPrivateKey(identityPkcs8, 'ECDSA'),
+        await publicKeyOfPrivateKey(identityPkcs8, 'ECDSA', guard),
         list.identityKey
       )
     ) {
@@ -1089,14 +1417,16 @@ async function openPqCredentialRecords(
     const identityMlDsaSeed = await openSealedKeyV2(
       recipient,
       records.identityPqKey,
-      sealContext('identity-pq-key', userId, method, target.targetId)
+      sealContext('identity-pq-key', userId, method, target.targetId),
+      guard
     );
     opened.push(identityMlDsaSeed);
     if (
       !sameBytes(
         await pqPublicKeyHash(
           'ML-DSA-65',
-          await mlDsa65PublicKey(identityMlDsaSeed)
+          await mlDsa65PublicKey(identityMlDsaSeed, guard),
+          guard
         ),
         identityMlDsaKeyHash
       )
@@ -1108,7 +1438,8 @@ async function openPqCredentialRecords(
     }
     const identityPrivateKey = await importSigningPrivateKey(
       identityPkcs8,
-      exportIdentity
+      exportIdentity,
+      guard
     );
     opened.length = 0;
     return { identityPrivateKey, identityPkcs8, identityMlDsaSeed, accountKey };
@@ -1151,7 +1482,9 @@ async function recoveryTest(
       keys.identityMlDsaKeyHash,
       staged.entry.accountKeyCommitment,
       recordsOf(staged.request.wraps, target.targetId),
-      credential.secret
+      credential.secret,
+      false,
+      ctx.assertActive
     );
     opened.identityPkcs8.fill(0);
     opened.identityMlDsaSeed.fill(0);
@@ -1190,6 +1523,12 @@ function summaryOf(
 
 // --- Commit ---------------------------------------------------------------------
 
+/** Where a floor append's entry goes: its generation and sequence. */
+export interface PqFloorSlot {
+  readonly generation: number;
+  readonly sequence: number;
+}
+
 export interface CommitPqSwitchOptions {
   readonly ctx: E2eeContext;
   /** The unlocked account view the preparation ran on. */
@@ -1213,6 +1552,12 @@ export interface CommitPqSwitchOptions {
   readonly readContactsFence?: () => Promise<PqContactsFence>;
   /** How often a contacts conflict restages the floor (default 3). */
   readonly contactsAttempts?: number;
+  /**
+   * Called right before each append is sent, with where its entry goes:
+   * the Worker stores it only while the head is `sequence - 1` in that
+   * identity generation (the page records it to settle a lost answer).
+   */
+  readonly onAppend?: (slot: PqFloorSlot) => void;
   readonly markers?: PqFloorMarkerStore;
   /**
    * Where the "Encrypt new projects" record is carried over to K₂ right
@@ -1221,6 +1566,11 @@ export interface CommitPqSwitchOptions {
   readonly preferences?: {
     readonly api: ProjectPreferenceApi;
     readonly pins: PreferencePinStore;
+    /**
+     * Signs the carried-over record (#2667 question 4): this device through
+     * the switch's key context by default. Injectable for regression tests.
+     */
+    readonly signWrite?: AccountRecordWriteSigner;
   } | null;
 }
 
@@ -1249,13 +1599,18 @@ export async function commitPqSwitch(
   prepared: PreparedPqSwitch,
   options: CommitPqSwitchOptions
 ): Promise<CommittedPqSwitch> {
-  const { ctx, account } = options;
+  const { account } = options;
+  // Every step and write request checks the lock (`writeRequest`).
+  const ctx = operationContext(options.ctx);
   const markers = options.markers ?? pqFloorMarkers();
   // A sign-out, a lock or closing the view that started it, while the
   // commit runs (here or in another tab), must not leave K₂ cached on this
   // page afterwards.
   const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
   await requirePqSwitchEnabled(ctx.api);
+  // The account's records as they are under K₁, so this page carries over
+  // what the account holds to K₂ (#2618). Best effort, bounded.
+  await beforeAccountKeyRotation(ctx.userId);
   if (account.userId !== ctx.userId) {
     throw new EncryptionFlowError(
       'invalid-request',
@@ -1314,10 +1669,29 @@ export async function commitPqSwitch(
       const attempts = Math.max(1, options.contactsAttempts ?? 3);
       let response: E2eeAccountResponse | null = null;
       for (let attempt = 1; ; attempt++) {
+        // Set where the transport's send check passes: the request left.
+        let dispatched = false;
         try {
-          response = await ctx.api.appendDeviceList(staged.request);
+          options.onAppend?.({
+            generation: account.generation,
+            sequence: staged.entry.sequence
+          });
+          response = await writeRequest(
+            ctx,
+            () => ctx.api.appendDeviceList(staged.request),
+            () => {
+              dispatched = true;
+            }
+          );
           break;
         } catch (error) {
+          if (apiCode(error) === PQ_SWITCH_CLOSED_CODE) {
+            // Nothing was stored: the account is still classical.
+            throw new PqSwitchError(
+              'disabled',
+              'Post-quantum protection is not available for this account yet.'
+            );
+          }
           if (apiCode(error) === HISTORICAL_WRAP_CONFLICT_CODE) {
             // A retained K₁ record moved: the account changed under the
             // preparation (a rotation or a removed credential).
@@ -1326,7 +1700,11 @@ export async function commitPqSwitch(
               'Your account changed while switching. Prepare again.'
             );
           }
-          if (apiCode(error) !== CONTACTS_CONFLICT_CODE) throw error;
+          if (apiCode(error) !== CONTACTS_CONFLICT_CODE) {
+            throw appendRefused(error, dispatched)
+              ? error
+              : new PqSwitchUnansweredError(false, error);
+          }
           if (attempt >= attempts) {
             throw new PqSwitchError(
               'contacts-conflict',
@@ -1338,66 +1716,89 @@ export async function commitPqSwitch(
           staged = await buildFloor(ctx, account, keys, await readFence());
         }
       }
-      const list = await acceptFloor(
-        ctx,
-        account,
-        response,
-        staged,
-        keys,
-        markers
-      );
-      const encryptionPrivateKey = await importEncryptionPrivateKey(
-        await exportPrivateKey(keys.encryption.privateKey),
-        false
-      );
-      const cachedK2: UnlockedAccount = {
-        generation: account.generation,
-        commitment: toHex(list.head.accountKeyCommitment),
-        accountKey: new Uint8Array(keys.accountKey),
-        encryptionPrivateKey
-      };
-      // The floor has landed, so K₁ is no longer the account's key: a
-      // session that ended meanwhile keeps neither K₁ nor the K₂ this
-      // commit cached, and the next unlock adopts the floor from the
-      // Worker. A K₂ a newer view of this account cached itself stays.
-      const requireSessionAfterFloor = () => {
-        try {
-          requireSession();
-        } catch (error) {
-          dropSupersededKey(ctx.userId, account, cachedK2);
-          cachedK2.accountKey.fill(0);
-          throw error;
-        }
-      };
-      requireSessionAfterFloor();
-      // This page holds K₂ now; K₁ is no longer current anywhere.
-      rememberUnlockedAccount(ctx.userId, cachedK2);
-      // K₁ has Seal 1 copies: carry the opt-in over to K₂ now, so browsers
-      // find a record no quantum forger can make. Best effort: the switch
-      // has landed, and a later load reseals an "on" it finds.
-      await resealPreferenceAtFloor(
-        ctx.userId,
-        keys.previousKey,
-        keys.accountKey,
-        options.preferences
-      );
-      const summary = summaryOf(account, keys, staged);
-      // The reload reopens K₂ from this device's Seal 2 record: only while
-      // the session that started the commit still holds.
-      requireSessionAfterFloor();
-      const state = await loadEncryption({
-        ...ctx,
-        assertActive: () => {
-          ctx.assertActive?.();
-          requireSessionAfterFloor();
-        }
-      });
-      return {
-        floorSequence: staged.entry.sequence,
-        floorEntryHash: toHex(staged.entryHash),
-        summary,
-        state
-      };
+      // The Worker stored the floor: a failure from here on is this
+      // device's, and the account has switched whatever it says.
+      const answered = response;
+      try {
+        const list = await acceptFloor(
+          ctx,
+          account,
+          answered,
+          staged,
+          keys,
+          markers
+        );
+        const encryptionPrivateKey = await importEncryptionPrivateKey(
+          await exportPrivateKey(keys.encryption.privateKey),
+          false
+        );
+        // K₂ as the floor entry introduced it: the reloaded list may already
+        // show a later rotation (K₃), whose commitment and key sequence do not
+        // name the bytes this switch staged (#2622).
+        const floorAt = list.entries.findIndex(
+          ({ entry }) => entry.sequence === staged.entry.sequence
+        );
+        const k2Id = {
+          generation: account.generation,
+          keySequence: accountKeySequence(list, floorAt)
+        };
+        const cachedK2: UnlockedAccount = {
+          generation: account.generation,
+          commitment: toHex(staged.entry.accountKeyCommitment),
+          accountKey: new Uint8Array(keys.accountKey),
+          encryptionPrivateKey
+        };
+        // The floor has landed, so K₁ is no longer the account's key: a
+        // session that ended meanwhile keeps neither K₁ nor the K₂ this
+        // commit cached, and the next unlock adopts the floor from the
+        // Worker. A K₂ a newer view of this account cached itself stays.
+        const requireSessionAfterFloor = () => {
+          try {
+            requireSession();
+          } catch (error) {
+            dropSupersededKey(ctx.userId, account, cachedK2);
+            cachedK2.accountKey.fill(0);
+            throw error;
+          }
+        };
+        requireSessionAfterFloor();
+        // This page holds K₂ now; K₁ is no longer current anywhere.
+        rememberUnlockedAccount(ctx.userId, cachedK2);
+        // K₁ has Seal 1 copies: carry the opt-in over to K₂ now, so browsers
+        // find a record no quantum forger can make. Best effort: the switch
+        // has landed, and a later load reseals an "on" it finds.
+        await resealPreferenceAtFloor(
+          ctx,
+          keys.previousKey,
+          keys.accountKey,
+          options.preferences,
+          k2Id,
+          requireSessionAfterFloor
+        );
+        const summary = summaryOf(account, keys, staged);
+        // The reload reopens K₂ from this device's Seal 2 record: only while
+        // the session that started the commit still holds.
+        requireSessionAfterFloor();
+        const state = await loadEncryption({
+          ...ctx,
+          assertActive: () => {
+            // First: a lock drops the K₂ this commit cached.
+            requireSessionAfterFloor();
+            ctx.assertActive?.();
+          }
+        });
+        return {
+          floorSequence: staged.entry.sequence,
+          floorEntryHash: toHex(staged.entryHash),
+          summary,
+          state
+        };
+      } catch (error) {
+        // A lock included: the floor is stored, and the page records the
+        // switch as unsettled until a read-back. The guard has already
+        // dropped any K₂ this commit cached, and `keys` are zeroed below.
+        throw new PqSwitchUnansweredError(true, error);
+      }
     } finally {
       zeroKeys(keys);
     }
@@ -1405,16 +1806,45 @@ export async function commitPqSwitch(
 }
 
 /**
+ * Reads the account back after a commit whose answer never came (a lost
+ * connection or a server error): the Worker may have stored the floor
+ * anyway. The same verified load a page reload runs, so a floor it finds
+ * is adopted as a reload would adopt it (marker, then pin). Resolves the
+ * verified state, switched or not; rejects when the list cannot be read or
+ * verified, and the outcome stays unknown.
+ */
+export async function readBackPqSwitch(
+  ctx: E2eeContext,
+  account: AccountView
+): Promise<Extract<EncryptionState, { kind: 'ready' }>> {
+  const state = await loadEncryption(operationContext(ctx));
+  if (state.kind !== 'ready' || state.account.userId !== account.userId) {
+    throw new EncryptionFlowError(
+      'invalid-request',
+      'Your account could not be read back. Refresh to check it.'
+    );
+  }
+  return state;
+}
+
+/**
  * `identity-pq-key` wraps for the targets `entry` lists as migrated that
  * hold none on the server (`account.wraps`), sealed to their certified
- * ECDH and ML-KEM keys. `skip` names targets the append keys anyway.
+ * ECDH and ML-KEM keys. `skip` names targets the append keys anyway, so no
+ * target gets two. `keys` are the current record's PQ key records, read
+ * from the server when not given. The one repair every version 4 append
+ * uses: a credential's migration here, and the post-floor flows
+ * (`pqPostFloor.ts`).
  */
-async function seedRepairs(
+export async function seedRepairs(
   ctx: E2eeContext,
-  account: AccountView,
+  account: {
+    readonly wraps: readonly Pick<E2eeWrapRecord, 'purpose' | 'targetId'>[];
+  },
   entry: PqDeviceListEntry,
-  identityMlDsaSeed: Bytes,
-  skip: readonly string[]
+  identityMlDsaSeed: Uint8Array,
+  skip: readonly string[],
+  keys?: readonly PqPublicKeyRecordText[]
 ): Promise<E2eeWrapInput[]> {
   const missing = entry.unlockTargets.filter(
     (t) =>
@@ -1425,13 +1855,16 @@ async function seedRepairs(
       )
   );
   if (missing.length === 0) return [];
-  const keys = (await ctx.api.account()).current?.pq?.keys;
+  // Every seal runs its primitives under the operation's guard.
+  const guard = guardOf(ctx);
+  const records = keys ?? (await ctx.api.account()).current?.pq?.keys;
   const repairs: E2eeWrapInput[] = [];
   for (const target of missing) {
     const mlKemPublicKey = await certifiedKey(
-      keys,
+      records,
       'ML-KEM-768',
-      target.mlKemKeyHash!
+      target.mlKemKeyHash!,
+      guard
     );
     repairs.push({
       purpose: 'identity-pq-key',
@@ -1445,7 +1878,8 @@ async function seedRepairs(
             ctx.userId,
             targetMethod(target),
             target.targetId
-          )
+          ),
+          guard
         )
       )
     });
@@ -1453,22 +1887,44 @@ async function seedRepairs(
   return repairs;
 }
 
-/** `resealProjectPreference` from K₁ to K₂; never throws. */
+/** The guard of `ctx` as the crypto helpers take it (`GuardOptions`). */
+function guardOf(ctx: { readonly assertActive?: () => void }): GuardOptions {
+  return ctx.assertActive ? { assertActive: ctx.assertActive } : {};
+}
+
+/**
+ * `resealProjectPreference` from K₁ to K₂; never throws. The record names
+ * K₂ (`accountKeyId`, #2618): the floor entry introduces it.
+ */
 async function resealPreferenceAtFloor(
-  userId: string,
+  ctx: E2eeContext,
   previousKey: Bytes,
   accountKey: Bytes,
-  preferences: CommitPqSwitchOptions['preferences']
+  preferences: CommitPqSwitchOptions['preferences'],
+  accountKeyId: { generation: number; keySequence: number },
+  assertActive: () => void
 ): Promise<void> {
   if (preferences === null) return;
+  const userId = ctx.userId;
   try {
-    const module = await import('./projectPreferences');
+    const [module, signing] = await Promise.all([
+      import('./projectPreferences'),
+      import('./accountRecordSigning')
+    ]);
     await module.resealProjectPreference(
       {
         userId,
         accountKey,
+        // Signed by this device through the switch's own key context, now
+        // past the floor: hybrid (#2667 question 4).
+        signWrite:
+          preferences?.signWrite ??
+          ((write) => signing.signAccountRecordWrite(write, ctx)),
+        accountKeyId: async () => accountKeyId,
         api: preferences?.api ?? module.createProjectPreferenceApi(),
-        pins: preferences?.pins ?? module.localStoragePreferencePins()
+        pins: preferences?.pins ?? module.localStoragePreferencePins(),
+        // A lock meanwhile sends nothing (the caller then drops its keys).
+        assertActive
       },
       previousKey
     );
@@ -1699,11 +2155,15 @@ export interface MigratePqCredentialOptions {
 export async function migratePqCredential(
   options: MigratePqCredentialOptions
 ): Promise<EncryptionState> {
-  const { ctx, account } = options;
+  const { account } = options;
+  // Every step and write request checks the lock (`writeRequest`).
+  const ctx = operationContext(options.ctx);
   // The reload at the end reopens the account key: only while the session
   // and view that started the migration still hold.
   const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
-  await requirePqSwitchEnabled(ctx.api);
+  // Not gated on the rollout flag: the account already switched (checked
+  // next), and pausing the rollout must not strand its un-migrated
+  // credentials, which receive no account key after the floor.
   const list = account.list;
   if (!isSwitchedList(list) || !list.floor || !list.identityMlDsaKeyHash) {
     throw new PqSwitchError(
@@ -1734,7 +2194,9 @@ export async function migratePqCredential(
     );
   }
   return ctx.store.withDeviceLock(ctx.userId, async () => {
-    ctx.assertActive?.();
+    // Every key open, hash, seal and wrap below runs its primitives under
+    // the operation's guard, so a lock at any point starts nothing after it.
+    const guard = guardOf(ctx);
     const identity = await openPqCredentialRecords(
       ctx.userId,
       list,
@@ -1744,21 +2206,30 @@ export async function migratePqCredential(
       identityMlDsaKeyHash,
       list.head.accountKeyCommitment,
       recordsOf(account.wraps, migratedTarget.targetId),
-      options.migrated.secret
+      options.migrated.secret,
+      false,
+      ctx.assertActive
     );
     const secret = new Uint8Array(options.credential.secret);
     let ecdhPkcs8: Bytes | null = null;
-    const mlKem = await generateMlKem768KeyPair();
+    let mlKemSeed: Bytes | null = null;
     try {
+      const mlKem = await generateMlKem768KeyPair(guard);
+      mlKemSeed = mlKem.seed;
       // The ceremony with this credential's own secret.
       ecdhPkcs8 = await openClassicalTarget(
         ctx.userId,
         list,
         account.wraps,
         target,
-        secret
+        secret,
+        ctx.assertActive
       );
-      const mlKemKeyHash = await pqPublicKeyHash('ML-KEM-768', mlKem.publicKey);
+      const mlKemKeyHash = await pqPublicKeyHash(
+        'ML-KEM-768',
+        mlKem.publicKey,
+        guard
+      );
       const head = list.head;
       if (!isPqDeviceListEntry(head)) {
         throw new PqSwitchError('not-switched', 'The head is not version 4.');
@@ -1778,7 +2249,8 @@ export async function migratePqCredential(
       const signed = await signPqDeviceListEntry(
         {
           ecdsaPrivateKey: identity.identityPrivateKey,
-          mlDsaSeed: identity.identityMlDsaSeed
+          mlDsaSeed: identity.identityMlDsaSeed,
+          ...(ctx.assertActive ? { assertActive: ctx.assertActive } : {})
         },
         entry
       );
@@ -1795,7 +2267,8 @@ export async function migratePqCredential(
             await sealKeyV2(
               recipient,
               identity.accountKey,
-              sealContext('account-key', ctx.userId, method, target.targetId)
+              sealContext('account-key', ctx.userId, method, target.targetId),
+              guard
             )
           )
         },
@@ -1806,7 +2279,8 @@ export async function migratePqCredential(
             await sealKeyV2(
               recipient,
               identity.identityPkcs8,
-              sealContext('identity-key', ctx.userId, method, target.targetId)
+              sealContext('identity-key', ctx.userId, method, target.targetId),
+              guard
             )
           )
         },
@@ -1822,7 +2296,8 @@ export async function migratePqCredential(
                 ctx.userId,
                 method,
                 target.targetId
-              )
+              ),
+              guard
             )
           )
         },
@@ -1839,7 +2314,8 @@ export async function migratePqCredential(
                 target,
                 identityMlDsaKeyHash,
                 floor.entryHash
-              )
+              ),
+              guard
             )
           )
         }
@@ -1853,7 +2329,6 @@ export async function migratePqCredential(
         ]))
       );
       ctx.assertActive?.();
-      await requirePqSwitchEnabled(ctx.api);
       const request: E2eePqDeviceListAppendRequest = {
         generation: account.generation,
         entry: b64(signed.entry),
@@ -1861,7 +2336,9 @@ export async function migratePqCredential(
         wraps,
         pqKeys: [b64(encodePqPublicKeyRecord('ML-KEM-768', mlKem.publicKey))]
       };
-      const response = await ctx.api.appendDeviceList(request);
+      const response = await writeRequest(ctx, () =>
+        ctx.api.appendDeviceList(request)
+      );
       const accepted = await verifyAccountDeviceListPq(
         ctx.userId,
         response.current!,
@@ -1875,6 +2352,7 @@ export async function migratePqCredential(
         );
       }
       await ctx.store.savePin(ctx.userId, accepted);
+      recordPqFloorMarker(accepted);
       requireSession();
       return await loadEncryption({
         ...ctx,
@@ -1886,7 +2364,7 @@ export async function migratePqCredential(
     } finally {
       secret.fill(0);
       ecdhPkcs8?.fill(0);
-      mlKem.seed.fill(0);
+      mlKemSeed?.fill(0);
       identity.identityPkcs8.fill(0);
       identity.identityMlDsaSeed.fill(0);
       identity.accountKey.fill(0);
@@ -1940,7 +2418,8 @@ export async function openTargetIdentityPq(
     list.head.accountKeyCommitment,
     records,
     secret,
-    exportIdentity
+    exportIdentity,
+    ctx.assertActive
   );
 }
 
@@ -1965,10 +2444,15 @@ export async function openDeviceAccountKeyPq(
   method: 'device' | 'device-approval'
 ): Promise<Bytes> {
   refuseSeal1AfterFloor(ctx.userId, list, sealed, 'account key');
+  // Every primitive below runs under the operation's guard.
+  const guard = guardOf(ctx);
   if (method === 'device' && isSwitchedList(list)) {
     // Pending devices receive nothing new (`context-mismatch` from the
     // library), so they unlock by recovery key or passkey until upgraded.
-    certifiedPqDevice(list, await publicKeyHash(device.signingPublicKey));
+    certifiedPqDevice(
+      list,
+      await publicKeyHash(device.signingPublicKey, guard)
+    );
   }
   const recipient = await ctx.pqDeviceRecipient?.(device);
   if (!recipient) {
@@ -1977,12 +2461,19 @@ export async function openDeviceAccountKeyPq(
       'This device has no post-quantum keys yet. Unlock it with your recovery key or a passkey.'
     );
   }
-  return openSealedKeyV2(recipient, sealed, {
-    purpose: 'account-key',
-    userId: ctx.userId,
-    method,
-    unlockId: device.deviceId
-  });
+  // The open checks the guard as it starts, after the recipient's awaits
+  // (a device-record read, a seed open), and around each of its primitives.
+  return openSealedKeyV2(
+    recipient,
+    sealed,
+    {
+      purpose: 'account-key',
+      userId: ctx.userId,
+      method,
+      unlockId: device.deviceId
+    },
+    guard
+  );
 }
 
 // --- The historical unlock ---------------------------------------------------------
@@ -2028,8 +2519,15 @@ export async function openHistoricalAccount(
   account: AccountView,
   credential: Extract<PqCredential, { kind: 'passkey' }>
 ): Promise<HistoricalAccount> {
-  // Closing the view that asked, a lock or a sign-out ends the unlock.
-  const requireSession = keyOperationGuard(ctx.userId, ctx.readScope);
+  // Closing the view that asked, a lock or a sign-out ends the unlock, and
+  // so does the caller's own guard (a credential unlock's operation).
+  const session = keyOperationGuard(ctx.userId, ctx.readScope);
+  const requireSession = () => {
+    ctx.assertActive?.();
+    session();
+  };
+  // Every hash, import, open and check below runs under it.
+  const guard: GuardOptions = { assertActive: requireSession };
   const list = account.list;
   if (!isSwitchedList(list) || !list.floor?.preFloor) {
     throw new PqSwitchError(
@@ -2048,7 +2546,7 @@ export async function openHistoricalAccount(
   const record = wrapBytes(account.wraps, 'account-key', target.targetId);
   let expected: { preFloorSequence: number; accountKeyCommitment: Bytes };
   try {
-    expected = await verifyHistoricalWrap(list, target.targetId, record);
+    expected = await verifyHistoricalWrap(list, target.targetId, record, guard);
   } catch (error) {
     if (isE2eeError(error, 'context-mismatch')) {
       throw new PqSwitchError(
@@ -2063,13 +2561,14 @@ export async function openHistoricalAccount(
     list,
     account.wraps,
     target,
-    credential.secret
+    credential.secret,
+    requireSession
   );
   let key: Bytes;
   try {
     key = await openSealedKey(
       {
-        privateKey: await importEncryptionPrivateKey(pkcs8, false),
+        privateKey: await importEncryptionPrivateKey(pkcs8, false, guard),
         publicKey: target.publicKey
       },
       record,
@@ -2078,13 +2577,14 @@ export async function openHistoricalAccount(
         userId: ctx.userId,
         method: 'passkey-prf',
         unlockId: target.targetId
-      }
+      },
+      guard
     );
   } finally {
     pkcs8.fill(0);
   }
   try {
-    await checkHistoricalAccountKey(key, expected.accountKeyCommitment);
+    await checkHistoricalAccountKey(key, expected.accountKeyCommitment, guard);
   } catch (error) {
     key.fill(0);
     if (isE2eeError(error, 'authentication-failed')) {

@@ -1,6 +1,6 @@
 import type {
   BodyId,
-  BodyRepresentation,
+  DerivedBodyRepresentation,
   ProjectDocument
 } from '@openzcad/shared';
 
@@ -11,7 +11,7 @@ import type {
  */
 export function drawingBodyReplacements(
   document: ProjectDocument,
-  bodies: Readonly<Record<string, BodyRepresentation | undefined>>,
+  bodies: Readonly<Record<string, DerivedBodyRepresentation | undefined>>,
   ids: readonly BodyId[]
 ): { from: BodyId; to: BodyId }[] | null {
   const successors = new Map<BodyId, BodyId[]>();

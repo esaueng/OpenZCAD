@@ -12,6 +12,7 @@ import type {
   GearSizing,
   GearType,
   PatternKind,
+  PatternOrientation,
   PrimitiveKind,
   ProjectDocument,
   ProjectNode,
@@ -78,20 +79,34 @@ export class JsonComplexityGuard {
   private separators = 0;
   private inString = false;
   private escaped = false;
+  private stringBytes = 0;
   constructor(
     private readonly maxDepth = MAX_DOCUMENT_DEPTH + 4,
-    private readonly maxSeparators = MAX_DOCUMENT_VALUES * 2
+    private readonly maxSeparators = MAX_DOCUMENT_VALUES * 2,
+    private readonly maxStringBytes?: number
   ) {}
   consume(text: string): void {
     for (const char of text) {
       if (this.inString) {
+        if (!this.escaped && char === '"') {
+          this.inString = false;
+          continue;
+        }
+        if (this.maxStringBytes !== undefined) {
+          const code = char.codePointAt(0)!;
+          this.stringBytes +=
+            code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+          if (this.stringBytes > this.maxStringBytes)
+            throw new Error('JSON exceeds the string byte limit.');
+        }
         if (this.escaped) this.escaped = false;
         else if (char === '\\') this.escaped = true;
-        else if (char === '"') this.inString = false;
         continue;
       }
-      if (char === '"') this.inString = true;
-      else if (char === '{' || char === '[') {
+      if (char === '"') {
+        this.inString = true;
+        this.stringBytes = 0;
+      } else if (char === '{' || char === '[') {
         this.depth += 1;
         this.separators += 1;
       } else if (char === '}' || char === ']') this.depth -= 1;
@@ -321,6 +336,12 @@ type FeatureDataOf<K extends FeatureKind> = Extract<
  * that absence. The same names elsewhere (an `axis` vector, an `operation`
  * object, a map entry or id spelled `primitiveKind`) are not these enums.
  */
+const PROFILE_OPERATIONS = valuesOf<'new-body' | 'add' | 'cut'>({
+  'new-body': true,
+  add: true,
+  cut: true
+});
+
 const FEATURE_ENUM_FIELDS = {
   primitive: { primitiveKind: PRIMITIVE_KINDS },
   pattern: {
@@ -328,7 +349,11 @@ const FEATURE_ENUM_FIELDS = {
     axis: AXIS_IDS,
     axis2: AXIS_IDS,
     // M02 (schema v120).
-    spacingMode: valuesOf<'total'>({ total: true })
+    spacingMode: valuesOf<'total'>({ total: true }),
+    // M02 (schema v163).
+    orientation: valuesOf<PatternOrientation>({ rotated: true, uniform: true }),
+    axis3: AXIS_IDS,
+    spacingMode3: valuesOf<'total'>({ total: true })
   },
   boolean: {
     operation: valuesOf<BooleanOperation>({
@@ -353,12 +378,15 @@ const FEATURE_ENUM_FIELDS = {
     throughAllSide: THROUGH_ALL_SIDES
   },
   revolve: {
+    operation: PROFILE_OPERATIONS,
     axis: valuesOf<RevolveAxis>({ horizontal: true, vertical: true })
   },
   loft: {
+    operation: PROFILE_OPERATIONS,
     mode: valuesOf<FeatureDataOf<'loft'>['mode']>({ ruled: true, smooth: true })
   },
   sweep: {
+    operation: PROFILE_OPERATIONS,
     mode: valuesOf<FeatureDataOf<'sweep'>['mode']>({
       standard: true,
       smooth: true
@@ -1148,6 +1176,25 @@ function resolveUpdateKinds(
   return resolved;
 }
 
+/** Resolve update targets in stored command lists, including undo/redo copies. */
+export function documentCommandUpdateKinds(
+  commandLogs: readonly unknown[],
+  document: unknown
+): UpdateKinds {
+  const live: KindIndex = new Map();
+  if (isDocumentRecord(document)) indexNodeMap(live, document.nodes);
+  let known: FeatureKinds | undefined;
+  const elsewhere = (featureId: string) =>
+    soleKind(live, featureId) ??
+    soleKind((known ??= documentFeatureKinds(document)), featureId);
+  const kinds = new Map<object, FeatureKind | undefined>();
+  for (const commands of commandLogs)
+    if (Array.isArray(commands))
+      for (const [payload, kind] of resolveUpdateKinds(commands, elsewhere))
+        kinds.set(payload, kind);
+  return kinds;
+}
+
 /**
  * Fields of a stored command's payload that name the node or feature it
  * acts on. Each must be a string (or null where the input allows none): a
@@ -1625,6 +1672,19 @@ export function sketchConstraintShapeError(data: unknown): string | null {
     if (typeof value !== 'number' && typeof value !== 'string')
       return `Sketch ${kind} constraint has an invalid value "${field}".`;
   }
+  if (
+    kind === 'tangent' &&
+    data.side !== undefined &&
+    data.side !== 'external' &&
+    data.side !== 'internal'
+  )
+    return 'Sketch tangent side must be external or internal.';
+  if (
+    kind === 'radius' &&
+    data.diameter !== undefined &&
+    data.diameter !== true
+  )
+    return 'Sketch radius constraint has an invalid diameter flag.';
   if (
     kind === 'lock' &&
     (typeof data.x !== 'number' || typeof data.y !== 'number')

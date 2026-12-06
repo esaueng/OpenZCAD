@@ -25,10 +25,11 @@ import { changedBrowserSpecs } from './ci-selection.mjs';
  *
  *   node scripts/e2e-shards.mjs --suite smoke --update path/to/e2e-report-*.json
  *
- * and print the file filters for one shard (what the workflow passes to
+ * Reports from several runs are welcome: each file takes its median.
+ * Print the file filters for one shard (what the workflow passes to
  * `playwright test`):
  *
- *   node scripts/e2e-shards.mjs 3/6
+ *   node scripts/e2e-shards.mjs 3/7
  */
 
 export const SPEC_DIR = 'test/e2e';
@@ -45,6 +46,12 @@ export const SPEC_PATTERN = /\.spec\.ts$/;
  * refused outright rather than silently left out of every shard.
  */
 export const SAFE_SPEC_PATH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+/**
+ * Browser shards in `.github/workflows/checks.yml` (the PR and manual sets
+ * share one matrix); `test/e2e-shards.test.ts` keeps them equal. `--update`
+ * previews the balance at this count.
+ */
+export const CI_SHARDS = 7;
 /** Seconds assumed for a spec with no recorded weight. */
 export const DEFAULT_WEIGHT_SECONDS = 60;
 
@@ -189,14 +196,18 @@ export function specFilter(spec) {
 
 /**
  * Seconds per spec file from Playwright JSON reports (`--reporter=json`),
- * summing every attempt so a retried test counts what it really cost. The
- * report names files relative to `testDir`, the same key `listSpecs` uses.
+ * summing every attempt within a report so a retried test counts what it
+ * really cost. A file measured by several reports — the shards of several CI
+ * runs — takes its median across them, so one slow run does not decide the
+ * balance. The report names files relative to `testDir`, the same key
+ * `listSpecs` uses.
  *
  * @param {unknown[]} reports parsed reports
  * @returns {Record<string, number>}
  */
 export function weightsFromReports(reports) {
-  const totals = {};
+  const samples = {};
+  let totals;
   const reportFile = (value) =>
     typeof value === 'string' ? value.split('\\').join('/') : undefined;
   const visit = (suite, inherited) => {
@@ -217,12 +228,22 @@ export function weightsFromReports(reports) {
     for (const child of suite.suites ?? []) visit(child, file);
   };
   for (const report of reports) {
+    totals = {};
     for (const suite of report?.suites ?? []) visit(suite, undefined);
+    for (const [file, seconds] of Object.entries(totals))
+      (samples[file] ??= []).push(seconds);
   }
+  const median = (values) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    const middle = sorted.length >> 1;
+    return sorted.length % 2
+      ? sorted[middle]
+      : (sorted[middle - 1] + sorted[middle]) / 2;
+  };
   return Object.fromEntries(
-    Object.keys(totals)
+    Object.keys(samples)
       .sort((a, b) => a.localeCompare(b))
-      .map((file) => [file, Math.round(totals[file])])
+      .map((file) => [file, Math.round(median(samples[file]))])
   );
 }
 
@@ -297,7 +318,7 @@ if (
       specs
     );
     writeFileSync(weightsPath, `${JSON.stringify(next, null, 2)}\n`);
-    for (const shard of partitionSpecs(specs, next, rest.length)) {
+    for (const shard of partitionSpecs(specs, next, CI_SHARDS)) {
       console.error(`${Math.round(shard.seconds)}s ${shard.files.join(' ')}`);
     }
   } else {

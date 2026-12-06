@@ -9,7 +9,7 @@ import {
   ownEntry,
   isFeatureSuppressed,
   type BodyId,
-  type BodyRepresentation,
+  type DerivedBodyRepresentation,
   type ParamValue,
   type ProjectDocument,
   type UnitSystem,
@@ -22,7 +22,7 @@ export interface ParameterPreviewBody {
   replaces: BodyId[];
   color: string;
   opacity?: number;
-  parts: { key: string; mesh: BodyRepresentation['mesh']; matrix: number[] }[];
+  parts: { key: string; mesh: DerivedBodyRepresentation['mesh']; matrix: number[] }[];
 }
 export type ParameterVisualPreview = ParameterPreviewBody[];
 const axes = ['x', 'y', 'z'] as const;
@@ -405,7 +405,9 @@ function previewPreparedParameter(
           d.patternKind === 'path' ||
           d.patternKind === 'mirror' ||
           d.sourceFeatureIds !== undefined ||
-          d.skippedInstances !== undefined
+          d.skippedInstances !== undefined ||
+          // M02 (schema v163): a grid's layers are the exact build's to show.
+          d.axis3 !== undefined
         )
           return null;
         const count = Math.round(evaluate(d.count, after.scope, base.units));

@@ -1,4 +1,9 @@
+import {
+  assertStepImportBodyBudget,
+  MAX_SOURCE_IMPORT_BYTES
+} from '@openzcad/shared';
 import type { StepStructure } from '@openzcad/kernel-adapter/exact';
+import { flatStepProductNames } from '@openzcad/io-step';
 
 import {
   deviceStepTranslationStore,
@@ -13,6 +18,8 @@ export type StepImportInspectionResult =
       structure?: StepStructure;
       /** I02: why the structure reader refused, when the flat one stood in. */
       structureRefusal?: string;
+      /** Product names paired with solidIndices, only for a flat fallback. */
+      flatProductNames?: (string | null)[];
     }
   | { ok: false; error: string };
 
@@ -42,6 +49,8 @@ self.onmessage = async (
       ? { file: event.data, structure: false }
       : event.data;
   try {
+    if (request.file.size > MAX_SOURCE_IMPORT_BYTES)
+      throw new Error('STEP source exceeds the import size limit.');
     // Named exports only: handing the module namespace on keeps every
     // adapter export in this worker's chunk (the `exact` bundle budget).
     const { discoverStepLayout, STEP_TRANSLATION_FORMAT } =
@@ -51,15 +60,29 @@ self.onmessage = async (
           stepTranslationFormatOf(STEP_TRANSLATION_FORMAT)
         )
       : undefined;
-    const layout = await discoverStepLayout(
-      await request.file.arrayBuffer(),
+    const bytes = await request.file.arrayBuffer();
+    const { flatSolidCount, ...layout } = await discoverStepLayout(
+      bytes,
       request.structure,
       {
         ...(request.source ? { source: request.source } : {}),
         ...(translations ? { translations } : {})
       }
     );
-    const result: StepImportInspectionResult = { ok: true, ...layout };
+    assertStepImportBodyBudget(layout.solidIndices.length);
+    const flatProductNames =
+      flatSolidCount !== undefined && layout.solidIndices.length > 0
+        ? flatStepProductNames(
+            new TextDecoder().decode(bytes),
+            flatSolidCount,
+            layout.solidIndices
+          )
+        : undefined;
+    const result: StepImportInspectionResult = {
+      ok: true,
+      ...layout,
+      ...(flatProductNames ? { flatProductNames } : {})
+    };
     self.postMessage(result);
     // W01: the answer is out, so a slow write never costs the inspection
     // its time limit. The translation this inspection ran is still being

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { newCompactProject } from './compactHelpers';
 import {
   createPrimitiveInPlace,
   createProject,
@@ -1278,11 +1279,7 @@ test('the compact shell keeps its cube in the corner while an import card is up'
     }
   });
   await page.goto('/');
-  await page.getByLabel('Project name').fill('Compact cube');
-  await page.getByRole('button', { name: 'New project' }).click();
-  await expect(page.locator('.app-shell[data-shell="compact"]')).toBeVisible({
-    timeout: 60_000
-  });
+  await newCompactProject(page, { tap: false });
   await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
     name: 'x.step',
     mimeType: 'application/step',

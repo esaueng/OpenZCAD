@@ -95,7 +95,38 @@ const SEGMENTED = [
     file: 'components/ToolCard.tsx',
     track: 'tool-card-submode',
     item: '.tool-card-submode'
+  },
+  // The File menu's and the phone project sheet's Units: an outline stood
+  // for the chosen unit (N6).
+  {
+    file: 'components/TopBar.tsx',
+    track: 'topbar-units',
+    item: '.topbar-units'
+  },
+  // The phone's pick filter: a grey pill stood for the chosen kind (N6).
+  {
+    file: 'components/compact/CompactSelectionPage.tsx',
+    track: 'compact-filter',
+    item: '.compact-filter'
   }
+] as const;
+
+/**
+ * The phone's on controls (N6, the pass U13 left for them): a tray button,
+ * tool tile, selection verb, choice, relation chip or menu row that is on,
+ * and the current mode in the mode menu. Each was the accent-dim tint.
+ */
+const COMPACT_ON = [
+  '.compact-tray-button.active',
+  ".compact-tray-button[aria-pressed='true']",
+  ".compact-tray-button[aria-checked='true']",
+  '.compact-tool-tile.active',
+  ".compact-verb[aria-pressed='true']",
+  '.compact-mode-item.active',
+  ".compact-choice[aria-pressed='true']",
+  ".compact-choice[aria-checked='true']",
+  ".compact-relation-chip[aria-pressed='true']",
+  ".compact-menu-row[aria-pressed='true']"
 ] as const;
 
 describe('shared segmented control', () => {
@@ -302,13 +333,14 @@ describe('rail buttons that are on', () => {
     ['quiet-stage.css', '.sketch-point-relation.active'],
     ['quiet-stage.css', '.sketch-modify-item.active'],
     ['direct-manipulation.css', '.sketch-type-tile.active'],
-    ['quiet-stage.css', '.command-tile.active']
+    ['quiet-stage.css', '.command-tile.active'],
+    ...COMPACT_ON.map((on) => ['compact-shell.css', on] as const)
   ] as const;
 
   it.each(RAIL_ON)('%s %s is the solid accent', (file, selector) => {
     const body =
-      rules(readFileSync(join(components, file), 'utf8')).find(
-        (entry) => entry.selector === selector
+      rules(readFileSync(join(components, file), 'utf8')).find((entry) =>
+        parts(entry.selector).includes(selector)
       )?.body ?? '';
     expect(body).toMatch(/background:\s*var\(--color-accent\)/);
     expect(body).toMatch(/color:\s*var\(--color-on-accent\)/);
@@ -331,7 +363,7 @@ describe('rail buttons that are on', () => {
     return [...out, selector.slice(start).trim()];
   }
 
-  const ON_TOKEN = /(\.active|\[aria-pressed='true'\])$/;
+  const ON_TOKEN = /(\.active|\[aria-(pressed|checked)='true'\])$/;
   const bases = RAIL_ON.map(([, on]) => on.replace(ON_TOKEN, ''));
   /** `part` selects `base` itself, not a class that merely shares its
    *  prefix (.command-tile-pin is not .command-tile). */
@@ -398,7 +430,7 @@ describe('rail buttons that are on', () => {
                 (part) =>
                   /:hover|\.open\b|:focus-visible/.test(part) &&
                   bases.some((base) => startsWithBase(part, base)) &&
-                  !/\.active|aria-pressed/.test(part)
+                  !/\.active|aria-pressed|aria-checked/.test(part)
               )
               .map((part) => `${name}: ${part}`)
           : []
@@ -1312,6 +1344,110 @@ describe('selected list rows', () => {
     expect(arrival?.body).toMatch(/animation:\s*oz-rise/);
     expect(arrival?.body).not.toMatch(/row-arrival/);
   });
+  describe('phone on controls (N6)', () => {
+    it('lets no host rule outweigh the on paint where the control is on', () => {
+      // `.compact-tray.is-mode .compact-tray-button` (0,3,0) kept a mode
+      // tray's on button bare over the (0,2,0) on paint. A rule naming the
+      // control must exclude its on state, or weigh no more than the paint
+      // (touch.css, loaded after on-state.css, not even that). A pseudo
+      // element is its own box, and a button that is always the accent
+      // (the tray's ✓) cannot hide the on paint.
+      const paint = parts(onRules[0]!.selector);
+      for (const on of COMPACT_ON) expect(paint, on).toContain(on);
+      const heavier = sheets
+        .filter(({ name }) => name !== 'on-state.css')
+        .flatMap(({ name, css }) =>
+          rules(css).flatMap(({ selector, body }) =>
+            /(^|;)\s*(color|background(-color)?)\s*:/.test(body) &&
+            !/background:\s*var\(--color-accent\)/.test(body)
+              ? parts(selector)
+                  .filter(
+                    (part) =>
+                      !part.includes('::') &&
+                      COMPACT_ON.some((on) => {
+                        const base = on.replace(
+                          /(\.active|\[aria-(pressed|checked)='true'\])$/,
+                          ''
+                        );
+                        if (!names(subject(part), base.slice(1))) return false;
+                        if (/\.active|aria-pressed|aria-checked/.test(part))
+                          return false;
+                        const order = compare(
+                          specificity(part),
+                          specificity(on)
+                        );
+                        return (
+                          order > 0 || (order === 0 && name === 'touch.css')
+                        );
+                      })
+                  )
+                  .map((part) => `${name}: ${part}`)
+              : []
+          )
+        );
+      expect(heavier).toEqual([]);
+    });
+
+    it("keeps the tray's ✓ the accent under hover", () => {
+      // `.compact-tray.is-mode .compact-tray-button:hover:not(.active, …)`
+      // (0,5,0) outweighed the ✓'s own (0,4,0) accent: hovered, Finish
+      // spline's on-accent check sat on the hover grey (1.2:1).
+      const confirm = '.compact-tray.is-mode .compact-tray-button.is-confirm';
+      const shell = rules(
+        readFileSync(join(components, 'compact-shell.css'), 'utf8')
+      );
+      const at = shell.findIndex(({ selector }) => selector === confirm);
+      expect(shell[at]?.body).toMatch(/background:\s*var\(--color-accent\)/);
+      const heavier = sheets.flatMap(({ name, css }) =>
+        rules(css).flatMap(({ selector, body }, index) =>
+          /(^|;)\s*(color|background(-color)?)\s*:/.test(body)
+            ? parts(selector)
+                .filter((part) => {
+                  if (part.includes('::') || /is-confirm/.test(part))
+                    return false;
+                  if (!names(subject(part), 'compact-tray-button'))
+                    return false;
+                  const order = compare(
+                    specificity(part),
+                    specificity(confirm)
+                  );
+                  return (
+                    order > 0 ||
+                    (order === 0 &&
+                      (name !== 'compact-shell.css' || index > at))
+                  );
+                })
+                .map((part) => `${name}: ${part}`)
+            : []
+        )
+      );
+      expect(heavier).toEqual([]);
+    });
+
+    it("keeps an on tray button's subject dot on its fill", () => {
+      // The accent dot (a cut, hidden parts) vanished into the accent.
+      const dot = onRule((selector) =>
+        selector.startsWith('.compact-tray-button.is-on:is(')
+      );
+      expect(dot?.selector).toMatch(/::after$/);
+      expect(dot?.body).toMatch(/background:\s*var\(--color-on-accent\)/);
+    });
+
+    it('leaves the mode pill and an open page tinted: triggers, not choices', () => {
+      const shell = rules(
+        readFileSync(join(components, 'compact-shell.css'), 'utf8')
+      );
+      const pill = shell.find(
+        ({ selector }) => selector === '.compact-mode-button'
+      );
+      expect(pill?.body).toMatch(/background:\s*var\(--color-accent-dim\)/);
+      const open = shell.find(({ selector }) =>
+        selector.startsWith(".compact-tray-button[aria-expanded='true']:not(")
+      );
+      expect(open?.body).toMatch(/var\(--color-accent-dim\)/);
+    });
+  });
+
   describe('other on toggles', () => {
     // Owner decisions 5 and 6: a toggle that is on, a chosen chip or
     // option, the current tab, section or shelf is the solid accent with
@@ -1343,10 +1479,12 @@ describe('selected list rows', () => {
         "[aria-pressed='true']"
       ],
       ['modals.css', '.export-dialog-presets button.active', '.active'],
+      // A class, not `:has(input:checked)` (W01 has-invalidation scope);
+      // `label` keeps the weight the `:has()` gave it.
       [
         'modals.css',
-        '.sharing-link-mode-option:has(input:checked)',
-        ':has(input:checked)'
+        'label.sharing-link-mode-option.is-checked',
+        '.is-checked'
       ],
       [
         'motion-study.css',
@@ -1409,7 +1547,7 @@ describe('selected list rows', () => {
     const BASES = TOGGLES.map(([, on, token]) =>
       on
         .slice(0, on.length - token.length)
-        .replace(/^\.secondary|^\.assembly-row-action(?=\.)/, '')
+        .replace(/^\.secondary|^\.assembly-row-action(?=\.)|^label(?=\.)/, '')
     );
     /** `part` names `base` itself, not a class sharing its prefix. */
     const namesBase = (part: string, base: string) => {
@@ -1539,7 +1677,7 @@ describe('selected list rows', () => {
         parts(/^:is\((.*)\):focus-visible$/.exec(list!)![1]!).sort()
       ).toEqual([...ON].sort());
       expect(sharing).toBe(
-        '.sharing-link-mode-option:has(input:checked):has(input:focus-visible)'
+        'label.sharing-link-mode-option.is-checked:has(input:focus-visible)'
       );
       // Heavier than any host's own focus ring.
       const limit = specificity(list!);

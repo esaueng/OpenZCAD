@@ -25,7 +25,8 @@ describe('the removal step Settings hands a rotation (#894 review)', () => {
       identityPrivateKey: {} as CryptoKey,
       userId: 'user_1',
       generation: 1,
-      written: { sequence: 2, hash: new Uint8Array(32) }
+      written: { sequence: 2, hash: new Uint8Array(32) },
+      assertActive: () => undefined
     };
     // The statement the revoking append carries comes back unchanged.
     await expect(step.cutoffsFor!(written)).resolves.toEqual(statement);

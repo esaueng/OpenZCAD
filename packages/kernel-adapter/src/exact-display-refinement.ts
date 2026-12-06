@@ -25,23 +25,26 @@ import {
 } from './display-tessellation';
 import { refineBoundsAtSplineFaces, tightenBoundsToMesh } from './exact-bounds';
 import {
-  groupedDisplayMesh,
   ownedMeshFaceOffsets,
   ownedMeshIndices,
   ownedMeshPositions
 } from './owned-mesh-output';
+import { documentDisplayMesh } from './millimetre-measurement';
 import { inspectTriangleMeshClosure } from './boolean-result-validation';
 
 /** The full-quality display tessellation of one solid with these bounds. */
 export function solidDisplayTessellation(
   bounds: ArrayLike<number>,
-  heldLinearDeflection: number | undefined
+  heldLinearDeflection: number | undefined,
+  /** One millimetre in document units; see display-tessellation.ts. */
+  millimetre = 1
 ): DisplayTessellation {
   return heldDisplayTessellation(
     displayTessellationForExtents(
       bounds[3]! - bounds[0]!,
       bounds[4]! - bounds[1]!,
-      bounds[5]! - bounds[2]!
+      bounds[5]! - bounds[2]!,
+      millimetre
     ),
     heldLinearDeflection
   );
@@ -66,7 +69,9 @@ export function publishedSolidBounds(
   },
   surfaceTypes: readonly string[],
   tessellation: DisplayTessellation,
-  certifySplineFaces: boolean
+  certifySplineFaces: boolean,
+  /** One millimetre in document units; see millimetre-measurement.ts. */
+  millimetre = 1
 ): readonly number[] {
   const tightened = tightenBoundsToMesh(
     kernelBounds,
@@ -80,11 +85,12 @@ export function publishedSolidBounds(
     surfaceTypes.map((surfaceType) => ({ surfaceType })),
     tessellation.linearDeflection,
     (deflection) => {
-      const fine = groupedDisplayMesh(
+      const fine = documentDisplayMesh(
         kernel,
         solid,
         deflection,
-        tessellation.angularDeflection
+        tessellation.angularDeflection,
+        millimetre
       );
       try {
         return {
@@ -110,7 +116,9 @@ export function publishedSolidBounds(
 export function refineDraftDisplay<T extends Omit<MeasuredShape, 'volume'>>(
   kernel: RemusKernel,
   shape: ExactShape,
-  measured: T
+  measured: T,
+  /** One millimetre in document units; see millimetre-measurement.ts. */
+  millimetre = 1
 ): T {
   const vertexChunks: Float32Array[] = [];
   const indexChunks: Uint32Array[] = [];
@@ -126,13 +134,15 @@ export function refineDraftDisplay<T extends Omit<MeasuredShape, 'volume'>>(
     const bounds = kernel.boundingBox(solid);
     const tessellation = solidDisplayTessellation(
       bounds,
-      measured.displayLinearDeflections?.[solidIndex]
+      measured.displayLinearDeflections?.[solidIndex],
+      millimetre
     );
-    const mesh = groupedDisplayMesh(
+    const mesh = documentDisplayMesh(
       kernel,
       solid,
       tessellation.linearDeflection,
-      tessellation.angularDeflection
+      tessellation.angularDeflection,
+      millimetre
     );
     try {
       const positions = ownedMeshPositions(mesh);
@@ -157,7 +167,8 @@ export function refineDraftDisplay<T extends Omit<MeasuredShape, 'volume'>>(
           .slice(firstFace, firstFace + faceTotal)
           .map((face) => face.geometry?.surfaceType ?? ''),
         tessellation,
-        true
+        true,
+        millimetre
       );
       const vertexOffset = vertexFloatCount / 3;
       const shifted =
