@@ -402,18 +402,24 @@ export function resolveFaceByFingerprint(
  * The cutter used to overtravel both ends of the wall. Past an internal step
  * that overtravel cuts the material beyond the wall: a counterbore's shoulder
  * sank by it (#2135), and a bore widened past the counterbore above it gained
- * a groove. An end is held, the cutter's cap lying on its plane, when a face
- * across its rim is
- * - a plane square to the axis: a shoulder, a pocket's ceiling or a flat
- *   mouth. The wall's span ends exactly there, so stopping on that plane is
- *   the exact result whatever lies beyond it;
- * - or a face that turns back inside the old radius (a shoulder round or a
- *   conical step down to a narrower bore), whose material the overtravel
- *   would cut.
- * Only an end that opens outward through something else keeps the
- * overtravel: a countersink's widening cone, which the new bore has to run
- * through, or a slanted mouth, whose extreme is where the wall ends.
- * The decision reads the exact topology across the rim, not sampled points.
+ * a groove. The faces across each end's rim decide, read from the exact
+ * topology:
+ * - a widening coaxial cone (a countersink) is a mouth the new bore runs
+ *   through, so the end keeps its overtravel;
+ * - a plane square to the axis facing into the wall's span is a shoulder,
+ *   and holds the end;
+ * - a plane square to the axis facing away is a mouth or a pocket's
+ *   ceiling. It holds the end when a face bounding it runs on past its
+ *   plane (a pocket's wall), whose material the overtravel, or the
+ *   full-depth cut through a countersink, would reach. An open mouth, whose
+ *   bounding faces all turn back toward the wall, keeps the overtravel,
+ *   which lets a widened bore break out through a side wall;
+ * - any other face (a round, a conical step down, a face bulging back
+ *   inside the bore) holds the end.
+ * An end with no circular rim (a slanted mouth) keeps the overtravel. A held
+ * end puts the cutter's cap on that end's plane: exact, but see #2790.
+ * Edge positions are read from the kernel's tessellation of each boundary
+ * edge, at a fraction of the tolerance.
  */
 function throughHoleOvertravel(
   kernel: RemusKernel,
@@ -427,47 +433,82 @@ function throughHoleOvertravel(
   if (!axis) throw new Error('The selected face has a degenerate axis.');
   const circleOf = (edge: number) =>
     coaxialEdgeCircle(kernel, edge, geometry.axisStart, axis, tolerance);
+  const faces = Array.from(kernel.getSolidFaces(solid));
+  const facesOf = (edge: number, except: number) =>
+    faces.filter(
+      (candidate) =>
+        candidate !== except && kernel.getFaceEdges(candidate).includes(edge)
+    );
+  const pointsOf = (edge: number) => {
+    const values = Array.from(kernel.tessellateEdge(edge, tolerance * 0.1));
+    const points: Vec3[] = [];
+    for (let index = 0; index + 2 < values.length; index += 3)
+      points.push({
+        x: values[index]!,
+        y: values[index + 1]!,
+        z: values[index + 2]!
+      });
+    return points;
+  };
+  const along = (point: Vec3) => dot(subtract(point, geometry.axisStart), axis);
   const rims = Array.from(kernel.getFaceEdges(face)).flatMap((edge) => {
     const circle = circleOf(edge);
     return circle && Math.abs(circle.radius - geometry.radius) <= tolerance
       ? [{ edge, at: circle.at }]
       : [];
   });
-  const neighbours = Array.from(kernel.getSolidFaces(solid)).filter(
-    (candidate) => candidate !== face
-  );
-  const holds = (candidate: number, rim: Set<number>) => {
+  const opensAt = (
+    candidate: number,
+    rim: Set<number>,
+    at: number,
+    outward: number
+  ) => {
     const measured = measureFaceGeometry(kernel, candidate);
-    if (
-      measured?.surfaceType === 'plane' &&
-      measured.normal !== undefined &&
-      Math.abs(Math.abs(dot(measured.normal, axis)) - 1) <= 1e-9
-    ) {
-      return true;
+    if (measured?.surfaceType === 'cone') {
+      return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
+        if (rim.has(edge)) return false;
+        const circle = circleOf(edge);
+        return (
+          circle !== null &&
+          circle.radius > geometry.radius + tolerance &&
+          (circle.at - at) * outward > tolerance
+        );
+      });
     }
-    return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
+    if (
+      measured?.surfaceType !== 'plane' ||
+      measured.normal === undefined ||
+      Math.abs(Math.abs(dot(measured.normal, axis)) - 1) > 1e-9
+    ) {
+      return false;
+    }
+    if (dot(measured.normal, axis) * outward < 0) return false;
+    return !Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
       if (rim.has(edge)) return false;
-      const circle = circleOf(edge);
-      return circle !== null && circle.radius < geometry.radius - tolerance;
+      return facesOf(edge, candidate).some((beyond) =>
+        Array.from(kernel.getFaceEdges(beyond)).some((boundary) =>
+          pointsOf(boundary).some((p) => (along(p) - at) * outward > tolerance)
+        )
+      );
     });
   };
-  const reach = (at: number) => {
+  const reach = (at: number, outward: number) => {
     const rim = new Set(
       rims
         .filter((entry) => Math.abs(entry.at - at) <= tolerance)
         .map((entry) => entry.edge)
     );
     if (rim.size === 0) return extension;
-    return neighbours.some(
-      (candidate) =>
-        Array.from(kernel.getFaceEdges(candidate)).some((edge) =>
-          rim.has(edge)
-        ) && holds(candidate, rim)
-    )
-      ? 0
-      : extension;
+    const across = new Set([...rim].flatMap((edge) => facesOf(edge, face)));
+    return across.size > 0 &&
+      [...across].every((candidate) => opensAt(candidate, rim, at, outward))
+      ? extension
+      : 0;
   };
-  return { start: reach(0), end: reach(geometry.axialLength) };
+  return {
+    start: reach(0, -1),
+    end: reach(geometry.axialLength, 1)
+  };
 }
 
 /**

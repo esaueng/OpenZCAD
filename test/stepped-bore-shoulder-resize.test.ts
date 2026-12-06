@@ -21,7 +21,13 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
-import { resizeThroughHole } from '../packages/kernel-adapter/src/exact-direct-edit-ops';
+import {
+  applyDirectEdit,
+  resizeThroughHole
+} from '../packages/kernel-adapter/src/exact-direct-edit-ops';
+import { topologyCandidatesForSolid } from '../packages/kernel-adapter/src/exact-lineage-builders';
+import { faceFingerprint } from '../packages/kernel-adapter/src/exact-witnesses';
+import { createRemusSemanticLineage } from '../packages/kernel-adapter/src/remus-lineage';
 import {
   measureFaceGeometry,
   requireThroughHole
@@ -300,6 +306,90 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
     }
   );
 
+  it('stops at a round that bulges back into the bore', () => {
+    const kernel = new RemusKernel();
+    try {
+      // A Ø10.9 through bore with an R1 bead around it at Z=4: both of the
+      // bead's rims are Ø10.9, so nothing but the round itself marks the
+      // step. The upper wall is resized; the bead and the lower wall stay.
+      let solid = bored(kernel, [[RECESS, -1, STOCK.height + 1]]);
+      solid = kernel.fuse(
+        solid,
+        kernel.copyAndTransformSolid(
+          kernel.makeTorus(RECESS / 2, 1, 32),
+          at(SHOULDER)
+        )
+      );
+      const before = kernelProfile(kernel, solid);
+      expect(before.bores).toEqual([
+        [RECESS, 0, SHOULDER - 1],
+        [RECESS, SHOULDER + 1, STOCK.height]
+      ]);
+      const upper = Array.from(kernel.getSolidFaces(solid)).find((f) => {
+        const g = measureFaceGeometry(kernel, f);
+        return (
+          g?.surfaceType === 'cylinder' &&
+          Math.abs(g.diameter! - RECESS) < 1e-6 &&
+          g.center.z > SHOULDER + 1
+        );
+      })!;
+      const source = requireThroughHole(kernel, solid, upper);
+      let widened: number;
+      try {
+        widened = resizeThroughHole(
+          kernel,
+          solid,
+          upper,
+          {
+            kind: 'resize-through-hole',
+            faceHash: 0,
+            sourceDiameter: source.diameter,
+            sourceAxisStart: source.axisStart,
+            sourceAxisEnd: source.axisEnd,
+            diameter: 12.5
+          },
+          {}
+        ).solid;
+      } catch (error) {
+        expect(String(error)).toContain('does not fit this body');
+        return;
+      }
+      expect(kernelProfile(kernel, widened).bores).toEqual([
+        [RECESS, 0, SHOULDER - 1],
+        [12.5, SHOULDER + 1, STOCK.height]
+      ]);
+    } finally {
+      kernel.free();
+    }
+  });
+
+  it('still runs a widened bore out through a side wall', () => {
+    const kernel = new RemusKernel();
+    try {
+      // A Ø4 bore 6 mm from a side of a 26 × 26 × 16 block, widened to Ø13:
+      // the new wall breaks out of the side, which needs the cutter to run
+      // past both flat mouths.
+      const block = kernel.makeBox(26, 26, 16);
+      const solid = kernel.cut(
+        block,
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(2, 18),
+          new Float64Array([1, 0, 0, 6, 0, 1, 0, 13, 0, 0, 1, -1, 0, 0, 0, 1])
+        )
+      );
+      const widened = resize(kernel, solid, 4, 13);
+      // The block less the part of the Ø13 bore inside it (x ≥ 0).
+      const r = 6.5;
+      const segment = r * r * Math.acos(-6 / r) + 6 * Math.sqrt(r * r - 36);
+      expect(kernel.volume(widened, 1e-5)).toBeCloseTo(
+        26 * 26 * 16 - segment * 16,
+        6
+      );
+    } finally {
+      kernel.free();
+    }
+  });
+
   it('keeps a shoulder thinner than the old overtravel', () => {
     const kernel = new RemusKernel();
     try {
@@ -312,6 +402,69 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
         [OUTLET, 0, 0.02],
         [12.5, 0.02, STOCK.height]
       ]);
+    } finally {
+      kernel.free();
+    }
+  });
+
+  it('names only the real shoulder, not a face on the old overtravel plane', () => {
+    const kernel = new RemusKernel();
+    try {
+      // An unnamed Ø2 pocket 9 mm off axis with its floor on Z=3.76, the
+      // plane the old overtravel moved the shoulder to. Lineage used to give
+      // that floor the shoulder's name too, making the name ambiguous.
+      let solid = steppedBore(kernel);
+      solid = kernel.cut(
+        solid,
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(1, 13),
+          new Float64Array([1, 0, 0, 9, 0, 1, 0, 0, 0, 0, 1, 3.76, 0, 0, 0, 1])
+        )
+      );
+      const wall = wallOf(kernel, solid, RECESS);
+      const isShoulder = (handle: number) => {
+        const g = measureFaceGeometry(kernel, handle);
+        return (
+          g?.surfaceType === 'plane' && Math.abs(g.center.z - SHOULDER) < 1e-9
+        );
+      };
+      const lineage = createRemusSemanticLineage(
+        'feature_hole' as FeatureId,
+        'primitive',
+        topologyCandidatesForSolid(kernel, solid)
+          .filter(
+            (c) =>
+              c.kind === 'face' && (c.handle === wall || isShoulder(c.handle))
+          )
+          .map((c) => ({
+            ...c,
+            lineageName:
+              c.handle === wall ? 'hole.face.counterbore' : 'hole.face.shoulder'
+          }))
+      );
+      const source = requireThroughHole(kernel, solid, wall);
+      const edited = applyDirectEdit(
+        kernel,
+        { solids: [solid], lineage },
+        {
+          kind: 'resize-through-hole',
+          faceHash: faceFingerprint(kernel, wall),
+          faceReference: lineage.faceReferences.get(wall)!,
+          sourceDiameter: source.diameter,
+          sourceAxisStart: source.axisStart,
+          sourceAxisEnd: source.axisEnd,
+          diameter: 12.5
+        },
+        {},
+        'feature_resize' as FeatureId
+      );
+      const named = [...edited.lineage!.faceReferences].filter(
+        ([, reference]) => reference.lineageName === 'hole.face.shoulder'
+      );
+      expect(named).toHaveLength(1);
+      const g = measureFaceGeometry(kernel, named[0]![0])!;
+      expect(g.surfaceType).toBe('plane');
+      expect(g.center.z).toBeCloseTo(SHOULDER, 9);
     } finally {
       kernel.free();
     }
