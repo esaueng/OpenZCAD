@@ -206,9 +206,21 @@ test.describe('3D mouse', () => {
       await recordOrientation(canvas);
       const before = await cameraState(canvas);
 
-      // Twist at full deflection (report 2, Z rotation), held, then let go.
+      // Twist at full deflection (report 2, Z rotation), held until the
+      // view has turned, then let go. Holding for a fixed time instead
+      // turned too little on a loaded runner, which draws fewer frames.
       await sendReport(page, 2, [0, 0, 350]);
-      await page.waitForTimeout(400);
+      await expect
+        .poll(
+          async () => {
+            const held = (await cameraState(canvas)).orientations;
+            return (
+              held.length > 5 && angleBetween(held[0]!, held.at(-1)!) > 0.3
+            );
+          },
+          { timeout: 15_000 }
+        )
+        .toBe(true);
       await sendReport(page, 2, [0, 0, 0]);
       await page.waitForTimeout(400);
       const turned = await cameraState(canvas);
@@ -266,9 +278,21 @@ test.describe('3D mouse', () => {
     await recordOrientation(canvas);
     const start = (await cameraState(canvas)).orientations.at(-1) ?? null;
 
-    // Roll the cap (report 2, Y rotation: about the axis toward you).
+    // Roll the cap (report 2, Y rotation: about the axis toward you), held
+    // until the picture has turned, then let go (a fixed hold turned too
+    // little on a loaded runner).
     await sendReport(page, 2, [0, 350, 0]);
-    await page.waitForTimeout(300);
+    await expect
+      .poll(
+        async () => {
+          const held = (await cameraState(canvas)).orientations;
+          const from = start ?? held[0];
+          const to = held.at(-1);
+          return from && to ? angle3(screenUp(from), screenUp(to)) : 0;
+        },
+        { timeout: 15_000 }
+      )
+      .toBeGreaterThan(0.2);
     await sendReport(page, 2, [0, 0, 0]);
     await page.waitForTimeout(400);
     const rolled = (await cameraState(canvas)).orientations;
