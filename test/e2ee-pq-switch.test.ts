@@ -4862,12 +4862,12 @@ describe('key work that continues after a lock (#2646 final re-check)', () => {
     const generateKey = subtle.generateKey.bind(subtle) as (
       ...args: unknown[]
     ) => Promise<unknown>;
-    const generated = vi
-      .spyOn(subtle, 'generateKey')
-      .mockImplementation(((...args: unknown[]) => {
-        beginKeySessionTeardown();
-        return generateKey(...args);
-      }) as typeof subtle.generateKey);
+    const generated = vi.spyOn(subtle, 'generateKey').mockImplementation(((
+      ...args: unknown[]
+    ) => {
+      beginKeySessionTeardown();
+      return generateKey(...args);
+    }) as typeof subtle.generateKey);
     try {
       await expect(requestApproval(browser, null, 'Phone')).rejects.toThrow(
         /session ended/

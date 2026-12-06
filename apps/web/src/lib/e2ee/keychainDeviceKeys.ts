@@ -424,7 +424,6 @@ export function deviceKeyStore(): DeviceKeyStore {
 
 /** This app's key factory: native on desktop, WebCrypto's default otherwise. */
 export function deviceKeyFactory():
-  | ((guard?: GuardOptions) => Promise<DeviceKeyPairs>)
-  | undefined {
+  ((guard?: GuardOptions) => Promise<DeviceKeyPairs>) | undefined {
   return isDesktopApp() ? createKeychainDeviceKeys() : undefined;
 }
