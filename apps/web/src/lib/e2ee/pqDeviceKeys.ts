@@ -523,7 +523,14 @@ export async function getOrCreatePqDeviceKeys(
       return stored!;
     const created = await createRecord(ctx, device, guard);
     requireCurrent(ctx);
-    if (await store.replaceKeysIfCurrent(stored, created)) return created;
+    if (
+      await store.replaceKeysIfCurrent(
+        stored,
+        created,
+        primitivesFor(guard).assertActive
+      )
+    )
+      return created;
   }
   throw new PqDeviceKeysError(
     'This device’s post-quantum keys changed in another tab. Reload and try again.'
@@ -595,15 +602,19 @@ export async function checkCertifiedPqKeys(
   if (!(await certifies(publics))) return 'lost';
   const store = ctx.pqKeys ?? pqKeyStore();
   const cached = await store.loadKeys(device.userId);
-  await store.replaceKeysIfCurrent(cached, {
-    userId: device.userId,
-    deviceId: device.deviceId,
-    signingKeyHash: toHex(await publicKeyHash(device.signingPublicKey, p)),
-    ...publics,
-    secret: { kind: 'keychain', keychainKeyId: keyId },
-    announcedFor: null,
-    createdAt: (ctx.now ?? Date.now)()
-  });
+  await store.replaceKeysIfCurrent(
+    cached,
+    {
+      userId: device.userId,
+      deviceId: device.deviceId,
+      signingKeyHash: toHex(await publicKeyHash(device.signingPublicKey, p)),
+      ...publics,
+      secret: { kind: 'keychain', keychainKeyId: keyId },
+      announcedFor: null,
+      createdAt: (ctx.now ?? Date.now)()
+    },
+    p.assertActive
+  );
   // Another tab wrote meanwhile: it holds the same host keys or newer
   // ones, and the next check sees which.
   return 'restored';

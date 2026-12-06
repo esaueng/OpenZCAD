@@ -766,6 +766,66 @@ const sessionEndings = {
       .run(SESSION_HASH)
 };
 
+describe.each([
+  [
+    'invitations',
+    { email: 'invitee@example.com', role: 'viewer' },
+    'project_invitations'
+  ],
+  ['share-links', { mode: 'view' }, 'project_share_links']
+] as const)(
+  'plaintext %s creation at the session boundary',
+  (route, body, table) => {
+    it.each(['profile deletion', 'expiry at the insert'] as const)(
+      'refuses the write after %s',
+      async (ending) => {
+        const { db, document, env, hook } = signedInAs(OWNER);
+        const send = vi.fn().mockResolvedValue(undefined);
+        Object.assign(env, {
+          EMAIL: { send },
+          PROJECT_INVITATION_EMAIL_FROM: 'sharing@example.com',
+          PUBLIC_APP_ORIGIN: 'https://example.com'
+        });
+        const url = `/api/projects/${document.projectId}/${route}`;
+        const init = { method: 'POST', headers: sessionHeaders };
+        const payload = JSON.stringify(body);
+        let response: Response;
+        if (ending === 'profile deletion') {
+          response = await racedRequest(env, url, init, payload, () => {
+            sessionEndings['signed out'](db);
+            db.prepare('UPDATE users SET email = NULL WHERE id = ?').run(OWNER);
+          });
+        } else {
+          const { expires_at: expiresAt } = db
+            .prepare(
+              'SELECT expires_at FROM auth_sessions WHERE token_hash = ?'
+            )
+            .get(SESSION_HASH) as { expires_at: number };
+          let reachedInsert = false;
+          hook.before = (sql) => {
+            if (!sql.includes(`INSERT INTO ${table}`)) return;
+            reachedInsert = true;
+            hook.before = null;
+            db.function('unixepoch', () => expiresAt + 1);
+          };
+          response = await worker.fetch(
+            new Request(`https://example.com${url}`, {
+              ...init,
+              body: payload
+            }),
+            env
+          );
+          expect(reachedInsert).toBe(true);
+        }
+
+        expect(response.status).toBe(401);
+        expect(db.prepare(`SELECT id FROM ${table}`).all()).toEqual([]);
+        expect(send).not.toHaveBeenCalled();
+      }
+    );
+  }
+);
+
 describe('a stalled project write whose session ended', () => {
   for (const [name, end] of Object.entries(sessionEndings)) {
     it(`stores no measurement once the session is ${name}`, async () => {

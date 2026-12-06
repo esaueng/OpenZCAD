@@ -1,7 +1,6 @@
 import type { Vector3 } from './index';
 import {
   ASSEMBLY_JOINT_DOFS,
-  unsolvedAssemblyJoints,
   type AssemblyCouplingEnd,
   type AssemblyDofLimit,
   type AssemblyEasing,
@@ -17,6 +16,11 @@ import {
   type AssemblyUnsolvedReason
 } from './assembly';
 import { coupledDofLimit, coupledJointValues } from './assembly-coupling';
+import {
+  assemblyJointForest,
+  liveAssemblyCouplings,
+  type AssemblyForestLink
+} from './assembly-forest';
 
 /**
  * Assembly kinematics (AS02/AS06/AS07). Exact forward kinematics over a
@@ -507,89 +511,55 @@ export function solveAssembly(
   const links = new Map<string, AssemblyTreeLink>();
   // The spanning forest in joint order: the joint that closes a loop is
   // the one added last, whatever the traversal order.
-  const unsolved = unsolvedAssemblyJoints(set, staleComponents);
+  const forest = assemblyJointForest(set, staleComponents);
+  const unsolved = forest.unsolved;
   // A stale joint cannot transmit motion to a live joint through a coupling.
-  const couplings = set.couplings?.filter(
-    (coupling) =>
-      unsolved.get(coupling.driver.jointId) !== 'stale-source' &&
-      unsolved.get(coupling.driven.jointId) !== 'stale-source' &&
-      (!coupling.gears ||
-        (!staleComponents?.has(coupling.gears.driver) &&
-          !staleComponents?.has(coupling.gears.driven)))
-  );
+  const couplings =
+    set.couplings &&
+    liveAssemblyCouplings(set.couplings, unsolved, staleComponents);
   const values = coupledJointValues(
     couplings ? { ...set, couplings } : set,
     overrides,
     drivers
   );
   const components = new Map(set.components.map((c) => [c.id, c]));
-  const adjacency = new Map<string, AssemblyJoint[]>();
-  for (const joint of set.joints) {
-    const a = joint.parent.componentId;
-    const b = joint.child.componentId;
-    if (!components.has(a) || !components.has(b)) continue;
-    if (unsolved.has(joint.id)) continue;
-    for (const end of [a, b]) {
-      const list = adjacency.get(end) ?? [];
-      list.push(joint);
-      adjacency.set(end, list);
-    }
-  }
+  const joints = new Map(set.joints.map((j) => [j.id, j]));
 
-  const used = new Set<string>();
   let dof = 0;
-  const queue: string[] = [];
-  const visit = (start: string[]) => {
-    queue.push(...start);
-    while (queue.length > 0) {
-      const id = queue.shift() as string;
-      const pose = poses.get(id) as RigidTransform;
-      for (const joint of adjacency.get(id) ?? []) {
-        if (used.has(joint.id) || unsolved.has(joint.id)) continue;
-        const forward = joint.parent.componentId === id;
-        const otherId = forward
-          ? joint.child.componentId
-          : joint.parent.componentId;
-        if (!components.has(otherId)) continue;
-        // The forest has no cycles, so the far end is never placed yet.
-        if (poses.has(otherId)) continue;
-        used.add(joint.id);
-        const motion = jointMotion(joint.kind, values.get(joint.id) ?? []);
-        const fp = frameToTransform(joint.parent.frame);
-        const fc = frameToTransform(joint.child.frame);
-        const otherPose = forward
-          ? composeTransforms(
-              composeTransforms(composeTransforms(pose, fp), motion),
-              invertTransform(fc)
-            )
-          : composeTransforms(
-              composeTransforms(
-                composeTransforms(pose, fc),
-                invertTransform(motion)
-              ),
-              invertTransform(fp)
-            );
-        poses.set(otherId, otherPose);
-        roles.set(otherId, 'driven');
-        links.set(otherId, { jointId: joint.id, forward });
-        dof += jointDofCount(joint.kind);
-        queue.push(otherId);
-      }
+  // Every component comes after the one it hangs from.
+  for (const id of forest.order) {
+    const component = components.get(id) as AssemblySet['components'][number];
+    const root = forest.roots.get(id);
+    if (root) {
+      poses.set(id, placementToTransform(component.placement));
+      roles.set(id, root);
+      if (root === 'free') dof += 6;
+      continue;
     }
-  };
-
-  const grounded = set.components.filter((c) => c.grounded);
-  for (const component of grounded) {
-    poses.set(component.id, placementToTransform(component.placement));
-    roles.set(component.id, 'grounded');
-  }
-  visit(grounded.map((c) => c.id));
-  for (const component of set.components) {
-    if (poses.has(component.id)) continue;
-    poses.set(component.id, placementToTransform(component.placement));
-    roles.set(component.id, 'free');
-    dof += 6;
-    visit([component.id]);
+    const link = forest.links.get(id) as AssemblyForestLink;
+    const joint = joints.get(link.jointId) as AssemblyJoint;
+    const pose = poses.get(link.upstreamId) as RigidTransform;
+    const motion = jointMotion(joint.kind, values.get(joint.id) ?? []);
+    const fp = frameToTransform(joint.parent.frame);
+    const fc = frameToTransform(joint.child.frame);
+    poses.set(
+      id,
+      link.forward
+        ? composeTransforms(
+            composeTransforms(composeTransforms(pose, fp), motion),
+            invertTransform(fc)
+          )
+        : composeTransforms(
+            composeTransforms(
+              composeTransforms(pose, fc),
+              invertTransform(motion)
+            ),
+            invertTransform(fp)
+          )
+    );
+    roles.set(id, 'driven');
+    links.set(id, { jointId: link.jointId, forward: link.forward });
+    dof += jointDofCount(joint.kind);
   }
   return {
     poses,
@@ -598,7 +568,7 @@ export function solveAssembly(
     values,
     unsolved,
     dof,
-    grounded: grounded.length
+    grounded: [...forest.roots.values()].filter((r) => r === 'grounded').length
   };
 }
 

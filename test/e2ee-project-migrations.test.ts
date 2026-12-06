@@ -2911,7 +2911,8 @@ describe('with the flag off or migration 0042 missing', () => {
     ).toEqual([]);
     expect(await (await srv.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: true
+      projectsEnabled: true,
+      invitationTombstones: true
     });
   });
 
@@ -2952,7 +2953,8 @@ describe('with the flag off or migration 0042 missing', () => {
     ).toMatchObject({ status: 503, code: 'E2EE_UNAVAILABLE' });
     expect(await (await srv.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: true
+      projectsEnabled: true,
+      invitationTombstones: true
     });
     // A lease header changes nothing.
     useLease(laptop, 'L'.repeat(43));
@@ -2995,7 +2997,8 @@ describe('with the flag off or migration 0042 missing', () => {
     expect(await (await srv.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
       projectsEnabled: true,
-      migrationEnabled: true
+      migrationEnabled: true,
+      invitationTombstones: true
     });
     expect(E2EE_MIGRATION_LEASE_HEADER).toBe('x-e2ee-migration-lease');
     const started = (await (

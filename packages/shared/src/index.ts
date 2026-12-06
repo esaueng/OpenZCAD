@@ -21,6 +21,8 @@ export * from './print-clearance';
 export * from './display-units';
 export * from './configurations';
 export * from './assembly';
+export * from './assembly-forest';
+export * from './assembly-loop-solver';
 export * from './assembly-coupling';
 export * from './assembly-kinematics';
 export * from './assembly-screw';
@@ -6909,6 +6911,13 @@ export interface E2eeConfigResponse {
    * `enabled`; absent while closed and from older Workers.
    */
   pqSwitchEnabled?: boolean;
+  /**
+   * This deployment serves the account's cancelled-invitations record
+   * (`/api/e2ee/invitations/tombstones`). Present (true) with `enabled`;
+   * absent from Workers that predate the route, the only ones where a 404
+   * from it means there is no record to carry over (#2661 re-check).
+   */
+  invitationTombstones?: boolean;
 }
 
 /**

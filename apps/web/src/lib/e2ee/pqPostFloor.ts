@@ -1142,7 +1142,20 @@ async function currentAccountKeyPq(
   } finally {
     stored?.wipe();
   }
-  if (toHex(await accountKeyCommitment(accountKey)) !== commitment) {
+  // Under the guard too (#2646 final re-check): a lock while K's
+  // commitment is hashed wipes K, and the replacement goes no further.
+  let opened: string;
+  try {
+    opened = toHex(
+      await accountKeyCommitment(accountKey, {
+        assertActive: guarded.assertActive
+      })
+    );
+  } catch (error) {
+    accountKey.fill(0);
+    throw error;
+  }
+  if (opened !== commitment) {
     accountKey.fill(0);
     throw new EncryptionFlowError(
       'key-mismatch',

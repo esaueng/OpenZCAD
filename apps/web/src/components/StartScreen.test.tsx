@@ -1638,12 +1638,12 @@ describe('StartScreen shelf filters, order and layout', () => {
     expect(
       document.querySelector('[data-tile-id="project_b"] .start-tile-open')
     ).toHaveAccessibleName(
-      expect.stringContaining('shared with you, you can edit it')
+      /shared with you, you can edit it/
     );
     expect(
       document.querySelector('[data-tile-id="project_a"] .start-tile-open')
     ).toHaveAccessibleName(
-      expect.stringContaining('shared by you with 2 people and by 1 live link')
+      /shared by you with 2 people and by 1 live link/
     );
   });
 

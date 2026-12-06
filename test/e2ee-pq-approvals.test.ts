@@ -2021,6 +2021,8 @@ describe('re-check of round 2', () => {
     between: (srv: Server, genesis: Genesis) => Promise<void>
   ) {
     const { srv, hook } = hookedServer();
+    // Keep SQLite's session clock at the instant pinned by atOneInstant.
+    srv.db.function('unixepoch', () => Math.floor(Date.now() / 1000));
     srv.db
       .prepare('INSERT INTO users (id, email, created_at) VALUES (?, NULL, ?)')
       .run('user_fresh', '2026-12-01T00:00:00.000Z');

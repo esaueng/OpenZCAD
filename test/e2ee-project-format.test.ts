@@ -899,7 +899,11 @@ describe('the "encrypt new projects" record routes', () => {
     const keysOnly = await seed({ E2EE_KEYS_ENABLED: 'true' });
     expect(
       await (await keysOnly.call('GET', '/api/e2ee/config')).json()
-    ).toEqual({ enabled: true, projectsEnabled: false });
+    ).toEqual({
+      enabled: true,
+      projectsEnabled: false,
+      invitationTombstones: true
+    });
     // Closed: a read answers the library rule (no opt-in), a write refuses.
     expect(
       (await keysOnly.call('GET', '/api/e2ee/project-preferences')).status
@@ -919,7 +923,8 @@ describe('the "encrypt new projects" record routes', () => {
     const open = await seed(projectsOn);
     expect(await (await open.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: true
+      projectsEnabled: true,
+      invitationTombstones: true
     });
   });
 
@@ -928,7 +933,8 @@ describe('the "encrypt new projects" record routes', () => {
     open.db.exec('DROP TABLE e2ee_project_preferences');
     expect(await (await open.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: false
+      projectsEnabled: false,
+      invitationTombstones: true
     });
   });
 
@@ -1258,7 +1264,8 @@ describe('without migration 0031', () => {
     const { call, statements } = unmigrated();
     expect(await (await call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: false
+      projectsEnabled: false,
+      invitationTombstones: true
     });
     expect((await call('GET', '/api/e2ee/project-preferences')).status).toBe(
       503

@@ -1351,7 +1351,8 @@ describe('solo MLS groups', () => {
     expect(await (await closed.call('GET', '/api/e2ee/config')).json()).toEqual(
       {
         enabled: true,
-        projectsEnabled: false
+        projectsEnabled: false,
+        invitationTombstones: true
       }
     );
     const keysOff = newServer(migratedDatabase(), {
@@ -1367,7 +1368,8 @@ describe('solo MLS groups', () => {
     ).toBe(501);
     expect(await (await srv.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: true
+      projectsEnabled: true,
+      invitationTombstones: true
     });
   });
 
@@ -1832,7 +1834,8 @@ describe('without migration 0032', () => {
     }
     expect(await (await srv.call('GET', '/api/e2ee/config')).json()).toEqual({
       enabled: true,
-      projectsEnabled: false
+      projectsEnabled: false,
+      invitationTombstones: true
     });
     expectOnlyProbes(srv.statements);
   });

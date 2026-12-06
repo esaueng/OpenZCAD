@@ -57,7 +57,7 @@ describe('PrimitiveForm dimension validation', () => {
     const width = screen.getByRole('textbox', { name: 'Width (X)' });
     fireEvent.change(width, { target: { value } });
     expect(width).toHaveAttribute('aria-invalid', 'true');
-    expect(width).toHaveAccessibleDescription(expect.stringContaining(reason));
+    expect(width).toHaveAccessibleDescription(new RegExp(reason));
     expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
   });
 

@@ -98,7 +98,7 @@ describe('CommandBar', () => {
     expect(row).toHaveAttribute('title', note);
     // Shown in the row, not only on hover: a keyboard user reads it there.
     expect(within(row).getByText(note)).toBeVisible();
-    expect(row).toHaveAccessibleName(expect.stringContaining(note));
+    expect(row).toHaveAccessibleName(new RegExp(note.replaceAll('.', '\\.')));
     expect(row).not.toHaveAttribute('aria-disabled');
     await user.keyboard('{Enter}');
     expect(step.run).toHaveBeenCalledOnce();

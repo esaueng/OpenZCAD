@@ -1,0 +1,1036 @@
+import { describe, expect, it } from 'vitest';
+import {
+  IDENTITY_PLACEMENT,
+  LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD,
+  LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
+  UNIT_TO_MM,
+  assemblyLoopClosureGaps,
+  solveAssembly,
+  solveAssemblyLoops,
+  transformPoint,
+  type AssemblyFrame,
+  type AssemblyJoint,
+  type AssemblyJointKind,
+  type AssemblyLoopSolveRequest,
+  type AssemblySet,
+  type BodyId,
+  type Vector3
+} from '@openzcad/shared';
+
+/**
+ * AS09 slice 2: the pure planar closed-loop solver against closed-form
+ * mechanism oracles (docs/plans/assembly-closed-loop-solving.md, slice 2).
+ * Oracle points are read from the tree solve's poses, never from the
+ * solver's residual. Lengths in the document unit, angles in degrees.
+ *
+ * Tolerances used here:
+ * - closure: the solver's acceptance targets, 0.001 mm and 1e-5 rad
+ *   (LOOP_CLOSURE_*), re-read through the tree solve;
+ * - oracle points: 1e-4 mm. The corrector polishes to 1e-3 of the
+ *   acceptance target, so a pose sits far inside 0.001 mm; 1e-4 mm leaves
+ *   room for the conditioning near a reach bound;
+ * - stop positions: the singularity band stops a four-bar within about
+ *   1e-6 rad of driver travel of its fold, and halving within the step
+ *   budget gets within 0.05° of it from a 2° sample.
+ */
+const DEG = Math.PI / 180;
+const ORACLE_MM = 1e-4;
+const v = (x: number, y: number, z = 0): Vector3 => ({ x, y, z });
+
+function frame(
+  origin: Vector3,
+  zAxis: Vector3 = v(0, 0, 1),
+  xAxis: Vector3 = v(1, 0, 0)
+): AssemblyFrame {
+  return { origin, zAxis, xAxis };
+}
+
+function component(id: string, grounded = false) {
+  return {
+    id,
+    name: id,
+    bodyId: `body_${id}` as BodyId,
+    grounded,
+    placement: IDENTITY_PLACEMENT
+  };
+}
+
+function joint(
+  id: string,
+  kind: AssemblyJointKind,
+  parent: [string, AssemblyFrame],
+  child: [string, AssemblyFrame],
+  values: number[]
+): AssemblyJoint {
+  return {
+    id,
+    name: id,
+    kind,
+    parent: { componentId: parent[0], frame: parent[1] },
+    child: { componentId: child[0], frame: child[1] },
+    values,
+    limits: values.map(() => null)
+  };
+}
+
+const angle = (p: Vector3) => Math.atan2(p.y, p.x) / DEG;
+
+/**
+ * Four-bar oracle: crank tip A = a(cos θ, sin θ), rocker pivot D = (d, 0).
+ * The coupler tip P is an intersection of the circles |P − A| = b and
+ * |P − D| = c; `branch` picks the side of AD it lies on. Null out of reach.
+ */
+function fourBarOracle(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  thetaDeg: number,
+  branch: 1 | -1
+): { A: Vector3; P: Vector3; area: number } | null {
+  const A = v(a * Math.cos(thetaDeg * DEG), a * Math.sin(thetaDeg * DEG));
+  const D = v(d, 0);
+  const e = Math.hypot(D.x - A.x, D.y - A.y);
+  const along = (b * b - c * c + e * e) / (2 * e);
+  const h2 = b * b - along * along;
+  if (h2 < 0) return null;
+  const ux = (D.x - A.x) / e;
+  const uy = (D.y - A.y) / e;
+  const h = branch * Math.sqrt(h2);
+  const P = v(A.x + along * ux - h * uy, A.y + along * uy + h * ux);
+  // Signed area of triangle A, P, D.
+  const area = ((P.x - A.x) * (D.y - A.y) - (P.y - A.y) * (D.x - A.x)) / 2;
+  return { A, P, area };
+}
+
+interface FourBar {
+  set: AssemblySet;
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+}
+
+/**
+ * A grounded planar four-bar. Every link is drawn along its own X axis from
+ * its first pivot. Joint order closes the loop at `tie`.
+ */
+function fourBar(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  thetaDeg: number,
+  branch: 1 | -1,
+  options: { rockerZ?: number } = {}
+): FourBar {
+  const oracle = fourBarOracle(a, b, c, d, thetaDeg, branch);
+  if (!oracle) throw new Error('fixture out of reach');
+  const { A, P } = oracle;
+  const couplerDeg = angle(v(P.x - A.x, P.y - A.y));
+  const rockerDeg = angle(v(P.x - d, P.y));
+  return {
+    a,
+    b,
+    c,
+    d,
+    set: {
+      components: [
+        component('ground', true),
+        component('crank'),
+        component('coupler'),
+        component('rocker')
+      ],
+      joints: [
+        joint(
+          'crank',
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['crank', frame(v(0, 0))],
+          [thetaDeg]
+        ),
+        joint(
+          'coupler',
+          'revolute',
+          ['crank', frame(v(a, 0))],
+          ['coupler', frame(v(0, 0))],
+          [couplerDeg - thetaDeg]
+        ),
+        joint(
+          'rocker',
+          'revolute',
+          ['ground', frame(v(d, 0, options.rockerZ ?? 0))],
+          ['rocker', frame(v(0, 0))],
+          [rockerDeg]
+        ),
+        joint(
+          'tie',
+          'revolute',
+          ['coupler', frame(v(b, 0))],
+          ['rocker', frame(v(c, 0))],
+          [rockerDeg - couplerDeg]
+        )
+      ],
+      positions: [],
+      studies: []
+    }
+  };
+}
+
+function withValues(
+  set: AssemblySet,
+  values: ReadonlyMap<string, readonly number[]>
+): AssemblySet {
+  return {
+    ...set,
+    joints: set.joints.map((j) => ({
+      ...j,
+      values: [...(values.get(j.id) ?? j.values)]
+    }))
+  };
+}
+
+/** World point of a component-local point under the tree solve. */
+function worldPoint(
+  set: AssemblySet,
+  values: ReadonlyMap<string, readonly number[]>,
+  componentId: string,
+  local: Vector3
+): Vector3 {
+  const pose = solveAssembly(set, values).poses.get(componentId);
+  if (!pose) throw new Error(`no pose for ${componentId}`);
+  return transformPoint(pose, local);
+}
+
+function expectNear(actual: Vector3, expected: Vector3, tolerance: number) {
+  expect(
+    Math.hypot(
+      actual.x - expected.x,
+      actual.y - expected.y,
+      actual.z - expected.z
+    )
+  ).toBeLessThanOrEqual(tolerance);
+}
+
+function expectClosed(
+  set: AssemblySet,
+  values: ReadonlyMap<string, readonly number[]>,
+  closing: string[],
+  millimetresPerUnit = 1
+) {
+  for (const gap of assemblyLoopClosureGaps(set, values, closing).values()) {
+    expect(gap.linear * millimetresPerUnit).toBeLessThanOrEqual(
+      LOOP_CLOSURE_LINEAR_TOLERANCE_MM
+    );
+    expect(gap.angular).toBeLessThanOrEqual(LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD);
+  }
+}
+
+/** Drives one coordinate through `targets`, one request per sample. */
+function sweep(
+  initial: AssemblySet,
+  jointId: string,
+  targets: number[],
+  request: Omit<AssemblyLoopSolveRequest, 'driver' | 'values'> = {}
+) {
+  let set = initial;
+  const results = [];
+  for (const value of targets) {
+    const result = solveAssemblyLoops(set, {
+      ...request,
+      driver: { jointId, dof: 0, value }
+    });
+    results.push({ value, result, before: set });
+    if (!result.ok) break;
+    set = withValues(set, result.values);
+  }
+  return { set, results };
+}
+
+function range(from: number, to: number, step: number): number[] {
+  const out: number[] = [];
+  const n = Math.round((to - from) / step);
+  for (let i = 1; i <= n; i += 1) out.push(from + i * step);
+  return out;
+}
+
+describe('planar four-bar against the circle-intersection oracle', () => {
+  // Strict Grashof, shortest link (the crank) next to ground:
+  // s + l = 20 + 70 < p + q = 50 + 60, so the crank turns fully.
+  const grashof = [20, 70, 50, 60] as const;
+
+  for (const branch of [1, -1] as const) {
+    it(`turns a Grashof crank two full turns on the ${branch > 0 ? 'upper' : 'lower'} branch`, () => {
+      const start = fourBar(...grashof, 0, branch);
+      const { set, results } = sweep(start.set, 'crank', range(0, 720, 5));
+      expect(results.every((r) => r.result.ok)).toBe(true);
+      let witnessTimesArea: number | null = null;
+      for (const { value, result } of results) {
+        if (!result.ok) throw new Error(result.diagnostic.message);
+        // The crank is kept unwrapped across full turns.
+        expect(result.values.get('crank')?.[0]).toBeCloseTo(value, 9);
+        const oracle = fourBarOracle(...grashof, value, branch);
+        if (!oracle) throw new Error('unreachable');
+        const coupler = worldPoint(
+          start.set,
+          result.values,
+          'coupler',
+          v(grashof[1], 0)
+        );
+        const rocker = worldPoint(
+          start.set,
+          result.values,
+          'rocker',
+          v(grashof[2], 0)
+        );
+        expectNear(coupler, oracle.P, ORACLE_MM);
+        expectNear(rocker, oracle.P, ORACLE_MM);
+        expectClosed(start.set, result.values, ['tie']);
+        // The mode witness keeps one sign against the oracle's signed area.
+        const report = result.blocks[0];
+        expect(report?.witness).not.toBeNull();
+        const product = Math.sign((report?.witness ?? 0) * oracle.area);
+        witnessTimesArea ??= product;
+        expect(product).toBe(witnessTimesArea);
+        expect(report?.mobility).toBe(1);
+      }
+      expect(set.joints[0]?.values[0]).toBeCloseTo(720, 9);
+    });
+  }
+
+  it('gives the two branches opposite witnesses', () => {
+    // The witness is the passive Jacobian's determinant: it needs a driver.
+    const hold = { driver: { jointId: 'crank', dof: 0, value: 30 } };
+    const up = solveAssemblyLoops(fourBar(...grashof, 30, 1).set, hold);
+    const down = solveAssemblyLoops(fourBar(...grashof, 30, -1).set, hold);
+    if (!up.ok || !down.ok) throw new Error('fixture does not close');
+    expect(up.blocks[0]?.witness).not.toBeNull();
+    expect(up.blocks[0]?.witness).toBe(-(down.blocks[0]?.witness ?? 0));
+  });
+
+  // Non-Grashof: s + l = 30 + 60 > p + q = 40 + 45. The crank swings
+  // between the reach bounds |A − D| = b + c on either side of the ground.
+  const triple = [40, 30, 45, 60] as const;
+  const reach =
+    Math.acos(
+      (triple[0] ** 2 + triple[3] ** 2 - (triple[1] + triple[2]) ** 2) /
+        (2 * triple[0] * triple[3])
+    ) / DEG;
+
+  for (const direction of [1, -1] as const) {
+    it(`stops a non-Grashof crank at its ${direction > 0 ? 'upper' : 'lower'} reach bound and recovers`, () => {
+      const start = fourBar(...triple, 0, 1);
+      const { results } = sweep(
+        start.set,
+        'crank',
+        range(0, direction * 120, direction * 2)
+      );
+      const last = results[results.length - 1];
+      if (!last || last.result.ok) throw new Error('expected a stop');
+      expect(last.result.diagnostic.code).toBe('loop:singular');
+      expect(last.result.diagnostic.message).toMatch(/stops at crank/);
+      // Every accepted sample matches the oracle on the starting branch.
+      for (const { value, result } of results.slice(0, -1)) {
+        if (!result.ok) throw new Error('unexpected refusal');
+        const oracle = fourBarOracle(...triple, value, 1);
+        if (!oracle) throw new Error('accepted past reach');
+        expectNear(
+          worldPoint(start.set, result.values, 'coupler', v(triple[1], 0)),
+          oracle.P,
+          ORACLE_MM
+        );
+      }
+      // The held pose is closed, on the starting side and just short of the bound.
+      const reached = last.result.reached;
+      if (!reached) throw new Error('expected a reached pose');
+      const theta = reached.get('crank')?.[0] ?? NaN;
+      expect(direction * theta).toBeLessThanOrEqual(reach);
+      expect(direction * theta).toBeGreaterThan(reach - 0.05);
+      expectClosed(start.set, reached, ['tie']);
+      const oracle = fourBarOracle(...triple, theta, 1);
+      if (!oracle) throw new Error('reached past reach');
+      expectNear(
+        worldPoint(start.set, reached, 'coupler', v(triple[1], 0)),
+        oracle.P,
+        ORACLE_MM * 10
+      );
+      // Leaving the stop backwards recovers in the same gesture.
+      const back = solveAssemblyLoops(withValues(start.set, reached), {
+        driver: { jointId: 'crank', dof: 0, value: theta - direction * 5 }
+      });
+      expect(back.ok).toBe(true);
+    });
+  }
+
+  it('refuses an unreachable typed value without returning a wrong pose', () => {
+    const start = fourBar(...triple, 0, 1);
+    const result = solveAssemblyLoops(start.set, {
+      driver: { jointId: 'crank', dof: 0, value: 120 },
+      maxSteps: 64
+    });
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:singular');
+    // The farthest accepted pose is valid and short of the bound.
+    const theta = result.reached?.get('crank')?.[0] ?? NaN;
+    expect(theta).toBeLessThanOrEqual(reach);
+    expect(theta).toBeGreaterThan(reach - 0.05);
+    expectClosed(start.set, result.reached as Map<string, number[]>, ['tie']);
+  });
+
+  it('refuses a driver seeded exactly at its fold', () => {
+    // At the reach bound coupler and rocker are collinear: the crank's
+    // value is stationary, so it has no leverage there.
+    const start = fourBar(...triple, reach, 1);
+    const result = solveAssemblyLoops(start.set, {
+      driver: { jointId: 'crank', dof: 0, value: reach - 5 }
+    });
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:driver-unavailable');
+    expect(result.reached).toBeNull();
+    // Another driver still moves it.
+    const rocker = start.set.joints[2]?.values[0] ?? 0;
+    const other = solveAssemblyLoops(start.set, {
+      driver: { jointId: 'rocker', dof: 0, value: rocker - 3 }
+    });
+    expect(other.ok).toBe(true);
+  });
+
+  it('stops at a change point instead of switching branch', () => {
+    // Grashof equality: s + l = 20 + 60 = p + q = 40 + 40. At θ = 0 the
+    // circles are tangent (|A − D| = b − c) and both branches meet.
+    const links = [20, 60, 40, 40] as const;
+    const start = fourBar(...links, 30, 1);
+    const { results } = sweep(start.set, 'crank', range(30, -30, -1));
+    const last = results[results.length - 1];
+    if (!last || last.result.ok) throw new Error('expected a stop');
+    expect(last.result.diagnostic.code).toBe('loop:singular');
+    const theta = last.result.reached?.get('crank')?.[0] ?? NaN;
+    expect(theta).toBeGreaterThan(0);
+    expect(theta).toBeLessThanOrEqual(1);
+    const oracle = fourBarOracle(...links, theta, 1);
+    if (!oracle) throw new Error('unreachable');
+    expectNear(
+      worldPoint(
+        start.set,
+        last.result.reached as Map<string, number[]>,
+        'coupler',
+        v(links[1], 0)
+      ),
+      oracle.P,
+      ORACLE_MM * 10
+    );
+  });
+
+  it('closes a seed that is slightly open, on its own branch', () => {
+    // A legacy file's values 3° open. With no driver every coordinate may
+    // move; the closed pose must still be a true four-bar pose on the
+    // seed's branch, near the seed.
+    const start = fourBar(...grashof, 40, -1);
+    const open = withValues(
+      start.set,
+      new Map([['rocker', [(start.set.joints[2]?.values[0] ?? 0) + 3]]])
+    );
+    const result = solveAssemblyLoops(open);
+    if (!result.ok) throw new Error(result.diagnostic.message);
+    const theta = result.values.get('crank')?.[0] ?? NaN;
+    expect(Math.abs(theta - 40)).toBeLessThan(3);
+    const oracle = fourBarOracle(...grashof, theta, -1);
+    expectNear(
+      worldPoint(open, result.values, 'rocker', v(grashof[2], 0)),
+      oracle?.P as Vector3,
+      ORACLE_MM
+    );
+    expectClosed(open, result.values, ['tie']);
+  });
+
+  it('refuses a loop whose parts are out of line, keeping the saved values', () => {
+    // The rocker pivot sits 5 mm out of the plane: no planar motion closes it.
+    const start = fourBar(...grashof, 40, 1, { rockerZ: 5 });
+    const result = solveAssemblyLoops(start.set);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:no-closure');
+    expect(result.reached).toBeNull();
+    expect(result.diagnostic.linearResidual).toBeCloseTo(5, 6);
+    const moved = solveAssemblyLoops(start.set, {
+      driver: { jointId: 'crank', dof: 0, value: 45 }
+    });
+    expect(moved.ok).toBe(false);
+  });
+
+  it('stops at a passive limit and names it', () => {
+    const start = fourBar(...grashof, 0, 1);
+    const rockerAt0 = start.set.joints[2]?.values[0] ?? 0;
+    const limited: AssemblySet = {
+      ...start.set,
+      joints: start.set.joints.map((j) =>
+        j.id === 'rocker'
+          ? { ...j, limits: [{ min: rockerAt0 - 1, max: rockerAt0 + 1 }] }
+          : j
+      )
+    };
+    const { results } = sweep(limited, 'crank', range(0, 360, 2));
+    const last = results[results.length - 1];
+    if (!last || last.result.ok) throw new Error('expected a stop');
+    expect(last.result.diagnostic.code).toBe('loop:over-constrained');
+    expect(last.result.diagnostic.bound?.jointId).toBe('rocker');
+    const held = last.result.reached ?? last.before.joints[2]?.values;
+    expect(held).toBeTruthy();
+  });
+
+  it('spends no more than its step budget on a large request', () => {
+    const start = fourBar(...grashof, 0, 1);
+    const capped = solveAssemblyLoops(start.set, {
+      driver: { jointId: 'crank', dof: 0, value: 90 }
+    });
+    if (capped.ok) throw new Error('expected the budget to stop it');
+    expect(capped.diagnostic.code).toBe('loop:budget');
+    // Four continuation steps of at most 10° each (shorter where the
+    // tangent is steep), and the pose held there is closed.
+    const held = capped.reached?.get('crank')?.[0] ?? NaN;
+    expect(held).toBeGreaterThan(20);
+    expect(held).toBeLessThanOrEqual(40);
+    expectClosed(start.set, capped.reached as Map<string, number[]>, ['tie']);
+    const typed = solveAssemblyLoops(start.set, {
+      driver: { jointId: 'crank', dof: 0, value: 90 },
+      maxSteps: 16
+    });
+    expect(typed.ok).toBe(true);
+  });
+
+  it('solves the same mechanism saved in reverse order and sense', () => {
+    const forward = fourBar(...grashof, 10, 1);
+    const flip = (j: AssemblyJoint): AssemblyJoint => ({
+      ...j,
+      parent: j.child,
+      child: j.parent,
+      // Reversed sense: the child frame now leads, so the turn negates.
+      values: j.values.map((x) => -x)
+    });
+    const reversed: AssemblySet = {
+      ...forward.set,
+      joints: [...forward.set.joints].reverse().map(flip)
+    };
+    // Now `crank` closes the loop; drive the rocker side's joint instead.
+    const result = solveAssemblyLoops(reversed, {
+      driver: {
+        jointId: 'coupler',
+        dof: 0,
+        value: (reversed.joints[2]?.values[0] ?? 0) + 4
+      }
+    });
+    if (!result.ok) throw new Error(result.diagnostic.message);
+    expectClosed(reversed, result.values, ['crank']);
+    // Same physical pose as the forward fixture moved to the same tip.
+    const tip = worldPoint(reversed, result.values, 'crank', v(grashof[0], 0));
+    const theta = angle(tip);
+    const oracle = fourBarOracle(...grashof, theta, 1);
+    expectNear(
+      worldPoint(reversed, result.values, 'coupler', v(grashof[1], 0)),
+      oracle?.P as Vector3,
+      ORACLE_MM
+    );
+  });
+});
+
+describe('review regressions', () => {
+  it('keeps the mode across a toggle when the passive Jacobian is not square', () => {
+    // Review finding: a second closure between the same parts makes the
+    // passive Jacobian rectangular, so it has no determinant witness. A
+    // step across the change point at 0° must still be refused, never
+    // land on the other branch. (Documents refuse a second joint between
+    // one pair; the solver must not rely on that.)
+    const links = [20, 60, 40, 40] as const;
+    const start = fourBar(...links, 1, 1);
+    const tie = start.set.joints[3] as AssemblyJoint;
+    const doubled: AssemblySet = {
+      ...start.set,
+      joints: [...start.set.joints, { ...tie, id: 'tie2', name: 'tie2' }]
+    };
+    const result = solveAssemblyLoops(doubled, {
+      driver: { jointId: 'crank', dof: 0, value: -1 }
+    });
+    if (result.ok) {
+      // Only acceptable if it stayed on the starting branch.
+      const oracle = fourBarOracle(...links, -1, 1);
+      expectNear(
+        worldPoint(doubled, result.values, 'coupler', v(links[1], 0)),
+        oracle?.P as Vector3,
+        ORACLE_MM
+      );
+    } else expect(result.diagnostic.code).toBe('loop:singular');
+    const reached = result.ok ? result.values : result.reached;
+    if (reached) {
+      const theta = reached.get('crank')?.[0] ?? NaN;
+      const oracle = fourBarOracle(...links, theta, 1);
+      expectNear(
+        worldPoint(doubled, reached, 'coupler', v(links[1], 0)),
+        oracle?.P as Vector3,
+        ORACLE_MM * 10
+      );
+    }
+  });
+
+  it('says when another loop stays open while a driver elsewhere moves', () => {
+    // Review finding: success for the driver must not read as every loop
+    // being closed.
+    const start = fourBar(20, 70, 50, 60, 30, 1, { rockerZ: 1 });
+    const set: AssemblySet = {
+      ...start.set,
+      components: [...start.set.components, component('leaf')],
+      joints: [
+        ...start.set.joints,
+        joint(
+          'leaf',
+          'revolute',
+          ['ground', frame(v(0, -50))],
+          ['leaf', frame(v(0, 0))],
+          [0]
+        )
+      ]
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'leaf', dof: 0, value: 30 }
+    });
+    if (!result.ok) throw new Error('the leaf is free to move');
+    expect(result.values.get('leaf')).toEqual([30]);
+    expect(result.closed).toBe(false);
+    expect(result.open).toEqual(['tie']);
+    expect(result.blocks[0]?.closed).toBe(false);
+    expect(result.blocks[0]?.diagnostic?.code).toBe('loop:no-closure');
+    // A closed assembly says so.
+    const fine = solveAssemblyLoops(fourBar(20, 70, 50, 60, 30, 1).set);
+    expect(fine.ok && fine.closed).toBe(true);
+  });
+
+  it('never reports a refused block as closed', () => {
+    // Re-check finding: with one corrector iteration the open seed cannot
+    // close, so the block is refused and keeps its open seed. Its report
+    // must say open, measured on the values handed back.
+    const start = fourBar(20, 70, 50, 60, 30, 1);
+    const set: AssemblySet = {
+      ...start.set,
+      components: [...start.set.components, component('leaf')],
+      joints: [
+        ...start.set.joints.map((j) =>
+          j.id === 'tie' ? { ...j, values: [(j.values[0] ?? 0) + 5.3] } : j
+        ),
+        joint(
+          'leaf',
+          'revolute',
+          ['ground', frame(v(0, -50))],
+          ['leaf', frame(v(0, 0))],
+          [0]
+        )
+      ]
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'leaf', dof: 0, value: 30 },
+      maxIterations: 1
+    });
+    if (!result.ok) throw new Error('the leaf is free to move');
+    expect(result.closed).toBe(false);
+    expect(result.open).toEqual(['tie']);
+    const report = result.blocks[0];
+    expect(report?.closed).toBe(false);
+    expect(report?.angularResidual).toBeCloseTo(5.3 * DEG, 6);
+    expect(result.values.get('tie')).toEqual(set.joints[3]?.values);
+  });
+
+  it('hands back a reached pose that includes every other block as solved', () => {
+    // Re-check finding: the driver's block stops (one step), and a later
+    // block closes from an open seed. The reached pose must carry that
+    // closed block, not the open seed it had when the driver stopped.
+    const a = fourBar(20, 70, 50, 60, 30, 1).set;
+    const b = fourBar(20, 70, 50, 60, 30, 1).set;
+    const rename = (id: string) => (id === 'ground' ? id : `${id}B`);
+    const set: AssemblySet = {
+      ...a,
+      components: [
+        ...a.components,
+        ...b.components
+          .filter((c) => c.id !== 'ground')
+          .map((c) => ({ ...c, id: rename(c.id), name: rename(c.id) }))
+      ],
+      joints: [
+        ...a.joints,
+        ...b.joints.map((j) => ({
+          ...j,
+          id: `${j.id}B`,
+          name: `${j.id}B`,
+          parent: { ...j.parent, componentId: rename(j.parent.componentId) },
+          child: { ...j.child, componentId: rename(j.child.componentId) },
+          values: j.id === 'tie' ? [(j.values[0] ?? 0) + 5.3] : j.values
+        }))
+      ]
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 60 },
+      maxSteps: 1
+    });
+    if (result.ok) throw new Error('expected the step budget to stop it');
+    expect(result.blocks[1]?.closed).toBe(true);
+    const reached = result.reached;
+    if (!reached) throw new Error('expected a reached pose');
+    expectClosed(set, reached, ['tie', 'tieB']);
+  });
+
+  it('lists open loops in saved joint order', () => {
+    // Re-check finding: two open blocks whose closing joints interleave in
+    // saved order must not be listed block by block.
+    const left = fourBar(20, 70, 50, 60, 30, 1, { rockerZ: 1 }).set;
+    const rename = (id: string) => (id === 'ground' ? id : `${id}B`);
+    const right = fourBar(20, 70, 50, 60, 30, 1, { rockerZ: 1 }).set;
+    const moved = right.joints.map((j) => ({
+      ...j,
+      id: `${j.id}B`,
+      name: `${j.id}B`,
+      parent: { ...j.parent, componentId: rename(j.parent.componentId) },
+      child: { ...j.child, componentId: rename(j.child.componentId) }
+    }));
+    const set: AssemblySet = {
+      ...left,
+      components: [
+        ...left.components,
+        ...right.components
+          .filter((c) => c.id !== 'ground')
+          .map((c) => ({ ...c, id: rename(c.id), name: rename(c.id) }))
+      ],
+      // A closes at tie and again at tie2 (one block); B's tieB is saved
+      // between them.
+      joints: [
+        ...left.joints,
+        ...moved,
+        { ...(left.joints[3] as AssemblyJoint), id: 'tie2', name: 'tie2' }
+      ]
+    };
+    const withLeaf: AssemblySet = {
+      ...set,
+      components: [...set.components, component('leaf')],
+      joints: [
+        ...set.joints,
+        joint(
+          'leaf',
+          'revolute',
+          ['ground', frame(v(0, -50))],
+          ['leaf', frame(v(0, 0))],
+          [0]
+        )
+      ]
+    };
+    const result = solveAssemblyLoops(withLeaf, {
+      driver: { jointId: 'leaf', dof: 0, value: 30 }
+    });
+    // Both blocks are open; `open` follows the saved order of the joints.
+    const open = result.ok ? result.open : [];
+    expect(open).toEqual(['tie', 'tieB', 'tie2']);
+  });
+
+  it('terminates when a step cannot change a huge unwrapped value', () => {
+    // Review finding: at 1e19° a 10° step rounds away. With an unbounded
+    // step budget the continuation must still stop.
+    const seed = 1e19;
+    const a = seed * DEG;
+    const effective = (2 * Math.atan2(Math.sin(a / 2), Math.cos(a / 2))) / DEG;
+    const start = fourBar(20, 70, 50, 60, effective, 1);
+    const set = withValues(start.set, new Map([['crank', [seed]]]));
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: seed + 1e6 },
+      maxSteps: Number.POSITIVE_INFINITY
+    });
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe('in-line slider-crank against r cos θ ± √(l² − r² sin² θ)', () => {
+  function sliderCrank(r: number, l: number, thetaDeg: number, root: 1 | -1) {
+    const t = thetaDeg * DEG;
+    const s =
+      r * Math.cos(t) + root * Math.sqrt(l * l - (r * Math.sin(t)) ** 2);
+    const rodDeg = angle(v(s - r * Math.cos(t), -r * Math.sin(t)));
+    const set: AssemblySet = {
+      components: [
+        component('ground', true),
+        component('crank'),
+        component('rod'),
+        component('block')
+      ],
+      joints: [
+        joint(
+          'crank',
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['crank', frame(v(0, 0))],
+          [thetaDeg]
+        ),
+        joint(
+          'rod',
+          'revolute',
+          ['crank', frame(v(r, 0))],
+          ['rod', frame(v(0, 0))],
+          [rodDeg - thetaDeg]
+        ),
+        joint(
+          'slide',
+          'slider',
+          ['ground', frame(v(0, 0), v(1, 0, 0), v(0, 1, 0))],
+          ['block', frame(v(0, 0), v(1, 0, 0), v(0, 1, 0))],
+          [s]
+        ),
+        joint(
+          'pin',
+          'revolute',
+          ['rod', frame(v(l, 0))],
+          ['block', frame(v(0, 0))],
+          [-rodDeg]
+        )
+      ],
+      positions: [],
+      studies: []
+    };
+    return set;
+  }
+  const slide = (r: number, l: number, thetaDeg: number, root: 1 | -1) => {
+    const t = thetaDeg * DEG;
+    const disc = l * l - (r * Math.sin(t)) ** 2;
+    return disc < 0 ? null : r * Math.cos(t) + root * Math.sqrt(disc);
+  };
+
+  for (const root of [1, -1] as const) {
+    it(`follows the ${root > 0 ? '+' : '−'} root through a full turn`, () => {
+      const start = sliderCrank(30, 80, 0, root);
+      const { results } = sweep(start, 'crank', range(0, 360, 6));
+      let witness: number | null | undefined;
+      for (const { value, result } of results) {
+        if (!result.ok) throw new Error(result.diagnostic.message);
+        const expected = slide(30, 80, value, root) as number;
+        // Driven value and joint point, compared independently.
+        expect(
+          Math.abs((result.values.get('slide')?.[0] ?? NaN) - expected)
+        ).toBeLessThanOrEqual(ORACLE_MM);
+        expectNear(
+          worldPoint(start, result.values, 'rod', v(80, 0)),
+          v(expected, 0),
+          ORACLE_MM
+        );
+        witness ??= result.blocks[0]?.witness;
+        expect(result.blocks[0]?.witness).toBe(witness);
+      }
+      expect(results).toHaveLength(60);
+    });
+  }
+
+  it('stops at the zero-discriminant boundary and refuses an unreachable input', () => {
+    // r = 30 > l = 20: the crank reaches only |sin θ| ≤ l / r.
+    const bound = Math.asin(20 / 30) / DEG;
+    const start = sliderCrank(30, 20, 0, 1);
+    const { results } = sweep(start, 'crank', range(0, 60, 2));
+    const last = results[results.length - 1];
+    if (!last || last.result.ok) throw new Error('expected a stop');
+    expect(last.result.diagnostic.code).toBe('loop:singular');
+    const theta = last.result.reached?.get('crank')?.[0] ?? NaN;
+    expect(theta).toBeLessThanOrEqual(bound);
+    expect(theta).toBeGreaterThan(bound - 0.05);
+    const expected = slide(30, 20, theta, 1) as number;
+    expect(
+      Math.abs((last.result.reached?.get('slide')?.[0] ?? NaN) - expected)
+    ).toBeLessThanOrEqual(ORACLE_MM * 10);
+
+    const typed = solveAssemblyLoops(start, {
+      driver: { jointId: 'crank', dof: 0, value: 60 },
+      maxSteps: 64
+    });
+    expect(typed.ok).toBe(false);
+  });
+});
+
+describe('units and scale', () => {
+  const grashof = [20, 70, 50, 60] as const;
+  const targets = range(0, 90, 5);
+  const reference = sweep(fourBar(...grashof, 0, 1).set, 'crank', targets);
+
+  for (const [label, scale, millimetresPerUnit] of [
+    ['inch document', 1 / UNIT_TO_MM.inch, UNIT_TO_MM.inch],
+    ['metre document', 1 / UNIT_TO_MM.m, UNIT_TO_MM.m],
+    ['long links (mm)', 1000, 1],
+    ['short links (mm)', 0.01, 1]
+  ] as const) {
+    it(`matches the millimetre solve for ${label}`, () => {
+      const links = grashof.map((x) => x * scale) as unknown as typeof grashof;
+      const start = fourBar(...links, 0, 1);
+      const { results } = sweep(start.set, 'crank', targets, {
+        millimetresPerUnit
+      });
+      expect(results).toHaveLength(reference.results.length);
+      results.forEach(({ value, result }, index) => {
+        const ref = reference.results[index]?.result;
+        if (!result.ok || !ref?.ok) throw new Error('refused');
+        // Angles do not depend on the length unit.
+        for (const id of ['coupler', 'rocker', 'tie'])
+          expect(
+            Math.abs(
+              (result.values.get(id)?.[0] ?? NaN) -
+                (ref.values.get(id)?.[0] ?? NaN)
+            )
+          ).toBeLessThanOrEqual(1e-4);
+        expectClosed(start.set, result.values, ['tie'], millimetresPerUnit);
+        const oracle = fourBarOracle(...links, value, 1);
+        expectNear(
+          worldPoint(start.set, result.values, 'coupler', v(links[1], 0)),
+          oracle?.P as Vector3,
+          // The oracle tolerance in this document's unit (and per scale).
+          (ORACLE_MM / millimetresPerUnit) * Math.max(1, scale)
+        );
+      });
+    });
+  }
+});
+
+describe('refusals', () => {
+  const grashof = [20, 70, 50, 60] as const;
+
+  it('refuses joint kinds outside the planar slice', () => {
+    const start = fourBar(...grashof, 10, 1);
+    const balled: AssemblySet = {
+      ...start.set,
+      joints: start.set.joints.map((j) =>
+        j.id === 'coupler'
+          ? {
+              ...j,
+              kind: 'ball',
+              values: [j.values[0] ?? 0, 0, 0],
+              limits: [null, null, null]
+            }
+          : j
+      )
+    };
+    const result = solveAssemblyLoops(balled);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:unsupported');
+    expect(result.diagnostic.message).toMatch(/ball/);
+  });
+
+  it('refuses axes that are not parallel', () => {
+    const start = fourBar(...grashof, 10, 1);
+    const tilted: AssemblySet = {
+      ...start.set,
+      joints: start.set.joints.map((j) =>
+        j.id === 'rocker'
+          ? {
+              ...j,
+              parent: {
+                ...j.parent,
+                frame: frame(
+                  v(60, 0),
+                  v(0, Math.sin(0.01), Math.cos(0.01)),
+                  v(1, 0, 0)
+                )
+              }
+            }
+          : j
+      )
+    };
+    const result = solveAssemblyLoops(tilted);
+    expect(result.ok ? null : result.diagnostic.code).toBe('loop:unsupported');
+  });
+
+  it('refuses a ground-induced closure', () => {
+    // Two grounds: crank on one, rocker on the other.
+    const start = fourBar(...grashof, 10, 1);
+    const split: AssemblySet = {
+      ...start.set,
+      components: [...start.set.components, component('ground2', true)],
+      joints: start.set.joints.map((j) =>
+        j.id === 'rocker'
+          ? { ...j, parent: { ...j.parent, componentId: 'ground2' } }
+          : j
+      )
+    };
+    const result = solveAssemblyLoops(split);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:unsupported');
+    expect(result.diagnostic.message).toMatch(/two grounded parts/);
+  });
+
+  it('refuses a coupled loop in this slice', () => {
+    const start = fourBar(...grashof, 10, 1);
+    const coupled: AssemblySet = {
+      ...start.set,
+      couplings: [
+        {
+          id: 'k',
+          name: 'k',
+          driver: { jointId: 'crank', dof: 0 },
+          driven: { jointId: 'rocker', dof: 0 },
+          ratio: 1,
+          offset: 0
+        }
+      ]
+    };
+    const result = solveAssemblyLoops(coupled);
+    expect(result.ok ? null : result.diagnostic.code).toBe('loop:unsupported');
+  });
+
+  it('reports a closed triangle as locked and refuses to drive it', () => {
+    const set: AssemblySet = {
+      components: [component('ground', true), component('a'), component('b')],
+      joints: [
+        // An equilateral triangle on a 30 mm base, seeded 2° open.
+        joint(
+          'ga',
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['a', frame(v(0, 0))],
+          [60]
+        ),
+        joint(
+          'ab',
+          'revolute',
+          ['a', frame(v(30, 0))],
+          ['b', frame(v(0, 0))],
+          [-118]
+        ),
+        joint(
+          'bg',
+          'revolute',
+          ['b', frame(v(30, 0))],
+          ['ground', frame(v(30, 0))],
+          [60]
+        )
+      ],
+      positions: [],
+      studies: []
+    };
+    // It closes from the open seed, then refuses to move.
+    const closed = solveAssemblyLoops(set);
+    if (!closed.ok) throw new Error(closed.diagnostic.message);
+    expect(closed.blocks[0]?.mobility).toBe(0);
+    const driven = solveAssemblyLoops(withValues(set, closed.values), {
+      driver: { jointId: 'ga', dof: 0, value: 10 }
+    });
+    if (driven.ok) throw new Error('expected a refusal');
+    expect(driven.diagnostic.code).toBe('loop:locked');
+    expect(driven.diagnostic.mobility).toBe(0);
+  });
+
+  it('leaves a document without loops alone', () => {
+    const set: AssemblySet = {
+      components: [component('ground', true), component('a')],
+      joints: [
+        joint(
+          'ga',
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['a', frame(v(0, 0))],
+          [0]
+        )
+      ],
+      positions: [],
+      studies: []
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'ga', dof: 0, value: 30 }
+    });
+    expect(result.ok && result.values.get('ga')).toEqual([30]);
+    expect(result.ok && result.blocks).toEqual([]);
+  });
+});

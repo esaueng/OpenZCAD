@@ -1662,7 +1662,13 @@ account whose library is encrypted (the rule above) stores them sealed.
   for now (link names and consents while encrypted projects are off) is not
   asked and keeps the carry-over pending, since the flag may return over
   records still there. Cancelled invitations are served to read whatever
-  the flags, so that read always runs; only their write waits for sharing. The
+  the flags, so that read always runs, at once rather than behind a kind
+  that waits on the config, and a 404 from it means "no record to carry"
+  only when the config does not report the route (`invitationTombstones`),
+  never on its own; only their write waits for sharing. A cancelled-invitations
+  read also answers nothing, not an empty list, when the key it classified
+  the record against stopped being current while it awaited, checked with
+  no await in between (#2661 re-check). The
   Worker stores a sealed record only when its header's commitment names the
   key the device-list head certifies, fenced on that head in the same
   statement (`sealedRecordSequence.ts`), and answers 409; the browser then reads the account

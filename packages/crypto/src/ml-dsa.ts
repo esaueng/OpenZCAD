@@ -143,6 +143,8 @@ export interface MlDsa65KeyPair {
 export async function generateMlDsa65KeyPair(
   options?: GuardOptions
 ): Promise<MlDsa65KeyPair> {
+  // No seed is drawn once the operation ended.
+  primitivesFor(options).check();
   const seed = systemRandom(ML_DSA_65_SEED_BYTES);
   try {
     return { seed, publicKey: await mlDsa65PublicKey(seed, options) };

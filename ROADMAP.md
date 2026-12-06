@@ -3,16 +3,14 @@
 **Single source of truth for priorities, dependencies and delivery status.**
 Consolidated 2026-09-12 against OpenZCAD `main` at `28d1551f` (PR #315) and
 reconciled 2026-09-17 against `main` at `3d7fdc33` (#316–#356).
-Facts refreshed 2026-11-22 against `main` at `b36eebaf` (#1918): canonical
-documents use schema v148 (`PROJECT_DOCUMENT_SCHEMA_VERSION` in
+Facts refreshed 2026-12-06 against `main` at `e5ca4262c` (#2766). Canonical
+documents use schema v172 (`PROJECT_DOCUMENT_SCHEMA_VERSION` in
 [packages/shared/src/index.ts](packages/shared/src/index.ts); per-version
-history lives in that file and the evidence of the row that added it), and
-the paired `remus-wasm` and `remus-wasm-io` packages are version
-`2026.1.158`, pinned to immutable Remus commit
-`a732c84d43efdffdb051eadfa003d3ca39f1af9a` in
-[the adapter manifest](packages/kernel-adapter/package.json) and
-[pnpm-lock.yaml](pnpm-lock.yaml). This source snapshot is not a fresh
-qualification of upstream Remus `main` or a production-site acceptance report.
+history lives in that file and the evidence of the row that added it). The
+paired `remus-wasm` and `remus-wasm-io` packages are version `2026.1.197`,
+pinned to immutable Remus commit `f9cdc51a7e1f42304e12369a274bc8f9b6ec046a`
+in [the adapter manifest](packages/kernel-adapter/package.json) and
+[pnpm-lock.yaml](pnpm-lock.yaml). These facts describe the merged source snapshot.
 
 Revised 2026-09-26 against a feature inventory of a mainstream direct-modeling
 CAD ([comparison record](docs/reviews/reference-cad-comparison-2026-09-26.md)); that pass added
@@ -69,6 +67,24 @@ K06, K07, W05 and L07 from Revalidate to Partial, and AS06 and AS07 from
 Partial to Complete. Each correction is recorded as an evidence fragment
 that quotes its row.
 
+Re-baselined 2026-12-06 after the standalone evidence fold. The delivery
+order follows the owner's existing lanes. The active picks now start with
+the remaining exact-kernel cases, measured edit and reopen costs, and the
+encryption rollout blockers. Status corrections use the same evidence
+fragments as the 2026-11-22 review.
+
+The 2026-12-06 triage applied `area:*`, `sev:1`–`sev:4` and
+`upstream:remus` labels. It closed the exact groove subtract case after the
+Remus fix shipped in [#2758](https://github.com/esaueng/OpenZCAD/pull/2758)
+([#2075](https://github.com/esaueng/OpenZCAD/issues/2075)) and the tapped-hole
+handle case after the Through all label fix shipped in
+[#2749](https://github.com/esaueng/OpenZCAD/pull/2749)
+([#2130](https://github.com/esaueng/OpenZCAD/issues/2130)). CI dependency
+updates also merged in [#2612](https://github.com/esaueng/OpenZCAD/pull/2612),
+[#2559](https://github.com/esaueng/OpenZCAD/pull/2559),
+[#2557](https://github.com/esaueng/OpenZCAD/pull/2557) and
+[#2560](https://github.com/esaueng/OpenZCAD/pull/2560).
+
 Start here to choose work. The documents in [Supporting plans](#supporting-plans)
 retain specifications, acceptance details and historical evidence; their old
 phase numbers, priorities and status tables no longer define independent queues.
@@ -84,22 +100,26 @@ supporting specification only when its contract changes.
 
 ## Where we are
 
-OpenZCAD has a working browser CAD foundation: exact solid modeling, editable
-feature history, expressions, direct manipulation, local persistence, optional
-cloud sync and collaboration. As of 2026-11-22, reference geometry
-([R01](#r01)), configurations ([F06](#f06)), a dimensioned and toleranced
-drawing hand-off ([D02](#d02)–[D04](#d04), [D06](#d06), [D07](#d07)), the
-assembly MVP ([AS03](#as03), [AS04](#as04)), the agent API and scripting
-([L14](#l14), [L15](#l15)) and standard parts ([M17](#m17)) are Complete.
-The remaining product gaps are sketch tool and constraint depth
-([S05](#s05)–[S07](#s07)), part-modeling remainders ([M02](#m02),
-[M03](#m03), [F01](#f01), [M10](#m10), [M11](#m11)), assembly couplings and
-closed-loop solving ([AS08](#as08), [AS09](#as09)), native-CAD exchange
-([I10](#i10)–[I14](#i14)), kernel capability limits that refuse by type, and
-edit latency measured on target hardware ([W01](#w01)). The rest of this
-section records how the product got here (written before 2026-11-22): the
-largest gaps then were complete sketch constraint workflows, reference
-geometry, drawings and assemblies.
+OpenZCAD has a working browser CAD foundation with exact solid modeling,
+editable feature history, expressions, direct manipulation, local
+persistence and optional cloud collaboration. Merged modeling work now
+includes circular-pattern orientation and a third grid axis ([M02](#m02)),
+a referenced extrude start plane ([F01](#f01)), variable-fillet radius
+stations ([M03](#m03)) and splits with several tools ([M11](#m11)). Sketches
+support multi-selection drag, drag-created relations and diameter dimensions
+([S05](#s05), [S07](#s07)). Drawings have custom view angles, per-view scales
+and a PDF sheet set ([D01](#d01)). Assembly has shared-source instances and
+motion-study GIF/WebM export ([AS01](#as01), [AS08](#as08)).
+
+The main gaps are valid geometry that still receives a typed refusal
+([K01](#k01), [K08](#k08), [K10](#k10)), edit and reopen time
+([H02](#h02), [W01](#w01)), encryption release gates
+([L11](#l11), [L20](#l20)), the part and sketch contracts listed below,
+closed-loop assembly solving ([AS09](#as09)) and native-CAD qualification
+([I10](#i10)–[I14](#i14)). The iPad lane still needs device evidence.
+The baseline below records the earlier deliveries that made these workflows
+possible.
+
 Recent work improved existing modeling and the bounded imported-holder workflow,
 and the 14 September kernel-adoption wave (#330–#342) moved booleans, patterns,
 blends, mesh import, sketch modify tools and sections onto typed kernel entry
@@ -144,86 +164,119 @@ with referenced evidence; production acceptance is recorded separately.
 ## Delivery order
 
 Finish useful workflows before adding a second way to do the same action.
-Re-baselined 2026-11-22 against `main` at `b36eebaf`. The owner's 2026-11-15
-priority stands: users name reliable fillets and booleans, an unbroken
-history and fast edits before any new category, so kernel correctness and
-edit speed stay the first active lane and end-to-end encryption the second.
-The 2026-11-15 lanes for table-stakes inference, the assembly MVP and maker
-hand-off have closed (S08, AS03, AS04, L09 and D06 are Complete), and all of
-its Next list except M04 has merged. Their slots go to the remainders of
-rows already in milestones 1–2 (part modeling and sketching, where users
-meet the product every day) and to assembly depth. New categories
-(native-CAD exchange, simulation hand-off, surfacing) wait in Next and Later
-for the owner to select. Kernel work that does not serve the first lane
-(other K-, W- and O-rows) runs alongside only where dependencies and touched
-files are disjoint. This order keeps the 2026-11-15 Active 1, 2 and 6 and
-replaces its finished lanes; that table had replaced the 2026-11-11
-re-baseline. Each row is an outcome, not necessarily one PR. Split a large
-row into named, bounded slices under the same ID before coding; never treat
-a partial slice as the whole row's completion.
+The owner's priorities keep kernel correctness and edit speed first and
+end-to-end encryption second. Part modeling, sketching, assembly and iPad
+evidence follow in that order. Split large outcomes into bounded slices
+under their existing master IDs and close a row once its full contract is met.
+Other kernel work runs alongside only where dependencies and touched files
+are disjoint.
 
 | Order | Lane or milestone | Exit signal |
 | --- | --- | --- |
-| Active 1 | Kernel correctness and edit speed ([K10](#k10) with [K01](#k01), [K07](#k07), [K08](#k08), [M03](#m03); [H02](#h02), [W01](#w01)) | K10 keeps no wrong cells and no untyped refusals on every pin bump. On 2026.1.157 its 1,508 cells were 1,289 qualified and 219 typed refusals, and #1925 re-recorded them unchanged on 2026.1.158. Each 2026-11-14 [production QA](docs/qa/2026-11-14/complex-cad-kernel-limits.md) P1 builds or refuses by type (K01/K08 evidence on 2026.1.138). What remains is adopting the upstream fixes as pins carry them: Remus #1772 (draft after rounds), #1778 (filleted drafted walls and pocket loops) and #1781 (face offset in a fillet loop) for K08, and #1742 for K01. Each regression then flips from typed refusal to build. M03 variable blends extend through per-vertex radii. W01's 100-feature isolated edit has to meet 100 ms on the RX 6600; it was 121 ms median on 2026-11-15. H02's first edit after reload and W01's budgets also have to be measured on integrated-GPU hardware, which is owner-pending with the commands ready. [K11](#k11) streaming drag stays paused. W03 threading stays Deferred unless those budgets cannot be met without it. |
-| Active 2 | End-to-end encryption ([L11](#l11), with [L01](#l01) and [L10](#l10)) | Written outside-review clearance with no open P0/P1, then default-on, the plaintext freeze and the deletion PR, each under [ADR-024](docs/adrs/ADR-024-end-to-end-encrypted-projects.md) and its own authorization. Also L01 live cross-device acceptance and published free-tier terms. Until then: the remaining acceptance, migration/legacy-reader qualification, and the owner's copy and default decisions (I75, I76, I80, I84). |
-| Active 3 | Part-modeling close-out ([M02](#m02), [M01](#m01), [F01](#f01), [M10](#m10), [M11](#m11)) | M02 repeats the remaining feature kinds and adds uniform or rotated circular orientation and a third linear axis. M01's named slices are on main (sketch-point positions, ISO/ANSI tables, tapped holes on M15 data, cosmetic threads, hole tables), so it closes with #1808 and a contract audit of hole handles under U01. F01 extends the inferred add/cut rule, with U01's override badge, to revolve, sweep and loft, adds start-from-plane, and takes to-face past cylinders. M10 adds rotate about a model edge or datum axis, Align, and non-uniform scale once Remus B74 affine lineage qualifies. M11 adds re-pick, target/tool badges, a switchable boolean type and multi-tool split. U11 brings its pick-and-drag interaction to each new tool. |
-| Active 4 | Sketch completeness ([S05](#s05), [S07](#s07), [S06](#s06), [I01](#i01)) | S05 gets multi-selection drag (the driving offset dimension merged in #1919). S07 gets relations created by dragging onto geometry, arc tangency and the diameter dimension. S06 gets the entry/re-entry, Finish/Enter and body-pick behaviors and the prototypes it names. I01 gets silhouette and spline/ellipse edge projection and offsetting a body edge chain into a sketch, then trim, offset, mirror and pattern of splines and ellipses; spline constraints wait on Remus B75. |
-| Active 5 | Assembly depth ([AS08](#as08), [AS09](#as09); [AS01](#as01) and [AS02](#as02) close-out) | AS08 adds screw couplings and a user-set ratio between any two joints, then video/GIF export of a motion study. AS09 starts with a design note, then closed-loop solving; until it lands, a loop joint is flagged "not solved". AS01 adds explicit part switching and two instances of one source with independent placement and stale behavior. AS02 closes with a contract audit. AS05 and AS10 stay Deferred. |
-| Active 6 | iPad, touch and Apple Pencil ([L02](#l02)) | Evidence only: all eight slices have merged source; each closes with real-iPad evidence for its device-only behavior and measured rendering budgets. Do not add slices. Mouse and trackpad input stays unchanged. |
-| Alongside | Workspace, drawings and gears ([U05](#u05)–[U07](#u07), [U10](#u10), [U11](#u11), [U13](#u13), [D01](#d01), [M16](#m16), [M14](#m14), [I07](#i07)) | U05: the remaining hotkeys and the hotkey-vs-search setting. U06: uniform card actions. U07: navigation presets and hidden edges. U10: a real-iPad frame-timing check (every planned lookdev slice has merged). U11: one tool per PR, coordinated with Active 3. U13: shared tokens, then the desktop restyle and the opt-in iPad tablet layout. D01: all sheets in one PDF, per-view scale and custom view angles. M16: the drawing-sheet bend table. M14: split end-cap and shoulder edge naming. I07: SVG import. |
-| Next | Platform and exchange | [I10](#i10) native-CAD translator qualification, which gates I11–I14; licence and hosting are owner decisions. [L16](#l16) simulation hand-off. [M04](#m04) sweep and loft remainders as Remus qualifies their exact constructions. [M08](#m08) arbitrary, datum and face-aligned sections. [M05](#m05)/[M07](#m07) imported and direct-edit depth. [F03](#f03) AI vocabulary (Hole is behind `AI_PATCH_HOLE_ENABLED`). [F05](#f05) expression unit threading. [F02](#f02) persisted density. [I05](#i05) reference-image gizmo and tracing. [L13](#l13) SpaceMouse remapping. The L14 Phase 2 live bridge, an owner decision. Take these when an active lane is blocked or done. |
-| 0 | Close the shipped workflow gaps | H01 has an explicit acceptance matrix; its live walkthrough needs the owner's source. H02 is now Active 1. U01/U02 resolve reproduced command/value/feedback disagreements, such as region extrude opening at Distance 0 and a resized bore's status. L01 records outstanding live checks. |
-| 1 | Complete the modeling foundation | S01–S04, S08, R01 and F06 are Complete. S05–S07, F01–F05 and U05–U07 remain (Active 3–4 and Alongside): durable dimensions, understandable constraints, editable sketch geometry, useful reference/parameter surfaces, and the keyboard, history/items and viewing conventions of a mainstream tool. |
-| 2 | Deepen part modeling and inspection | M06, M09, M12, M15, M17, I02, I04 and I06 are Complete. Selected M01–M16, I01, I05, I07 and I08 remainders work through creation, revision and export with their kernel prerequisites proved (Active 3 and Next). |
-| 3 | Drawings MVP | Delivered: D02–D04, D06 and D07 are Complete, a dimensioned and toleranced shop hand-off with PDF and DXF. The D01 remainder runs alongside; D05 is Deferred. |
-| Later | Reach and new body types | Select L04–L07, L12, L17, L18, D05, K09, S09, M18, AS05, AS10, I09 or I15–I20 from a measured use case; do not expand every lane at once. Surfacing (M18) waited for a clean K10, and K10's ledgers are now clean; it still needs K09 sheet and wire bodies first. |
+| Active 1 | Kernel correctness and edit speed ([K10](#k10) with [K01](#k01), [K07](#k07), [K08](#k08), [M03](#m03); [H02](#h02), [W01](#w01)) | Keep the K10 matrix free of wrong results and untyped refusals on paired pin bumps. Convert validated upstream fixes into exact-build regressions, including the P1 pocket-floor and through-blend split cases. Meet the 100 ms isolated-edit budget on the RX 6600 and measure H02/W01 on integrated graphics. Report STEP warm reopen through input ready. K11 remains paused. Revisit W03 threading only if the edit and reopen budgets require it. |
+| Active 2 | End-to-end encryption ([L11](#l11), with [L01](#l01) and [L10](#l10)) | Clear the Worker issues and [L20](#l20) switch blockers. Record L11 outside-review clearance with no open P0/P1 and qualify migration and legacy reads, then obtain the required authorizations for default-on, the plaintext freeze and deletion under [ADR-024](docs/adrs/ADR-024-end-to-end-encrypted-projects.md). Record L01 live cross-device acceptance and publish L10 free-tier terms. |
+| Active 3 | Part-modeling close-out ([M02](#m02), [M01](#m01), [F01](#f01), [M10](#m10), [M11](#m11)) | Qualify more patterned feature kinds and total-length grid spacing (M02), modeled tapped counterbores and through-thread measurement (M01), and the remaining exact to-face families (F01). Finish M10 scale and alignment behind their kernel prerequisites, and M11 sketch-profile and coplanar-edge split tools plus kept-body lineage. Coordinate per-tool interaction with U11. |
+| Active 4 | Sketch completeness ([S05](#s05), [S07](#s07), [S06](#s06), [I01](#i01)) | Close S05 selection rotate/scale and the ellipse residual, S07 multi-selection, intersection, origin and tangent drops, and S06 entry, hint and snap behavior plus its two prototypes. Finish I01 body-edge chain offset and the remaining curve editing families as the kernel qualifies them. |
+| Active 5 | Assembly depth ([AS09](#as09) and [AS01](#as01) close-out, building on [AS02](#as02) and [AS08](#as08)) | Implement AS09 using the merged closed-loop solver design. Qualify four-bar and scissor-lift mechanisms, continuity, coupling and persistence. Finish creating and switching between editable parts in one project (AS01). Shared-source instances, typed joints and motion-study export are already available. |
+| Active 6 | iPad, touch and Apple Pencil ([L02](#l02)) | Close the existing eight slices with real-iPad evidence for Apple Pencil, Safari and Home Screen behavior and measured rendering budgets. Preserve mouse and trackpad behavior. |
+| Alongside | Workspace, drawings and gears ([U05](#u05)–[U07](#u07), [U10](#u10), [U11](#u11), [U13](#u13), [D01](#d01), [M16](#m16), [M14](#m14), [I07](#i07)) | Close remaining keyboard and workspace conventions (U05–U07), real-iPad lookdev timing (U10), per-tool interaction (U11), unified platform design (U13), exact drawing silhouettes and custom-view follow-ons (D01), and the open sheet-metal, gear and SVG slices (M16, M14, I07). |
+| Next | Platform and exchange | Qualify the I10 offline translator path and TEST-4 SQLite fixture checks before I11–I14. Licence and hosting decisions remain with the owner. L21 B5 ([#2740](https://github.com/esaueng/OpenZCAD/pull/2740)) waits on [#2746](https://github.com/esaueng/OpenZCAD/issues/2746). Continue the existing L16, M04, M08, M05/M07, F03, F05, F02, I05 and L13 remainders as their prerequisites clear. |
+| 0 | Close the shipped workflow gaps | Run H01’s walkthrough with the owner’s source, close reproduced U01/U02 command and feedback issues, and record L01 live acceptance. H02 edit performance runs in Active 1. |
+| 1 | Complete the modeling foundation | S01–S04, S08, R01 and F06 are Complete. Finish the S05–S07 sketch, F01–F05 modeling and U05–U07 workspace contracts through the active and alongside lanes. |
+| 2 | Deepen part modeling and inspection | M06, M09, M12, M15, M17, I02, I04 and I06 are Complete. Close the remaining part, inspection and exchange contracts with their kernel prerequisites proved across creation, revision and export. |
+| 3 | Drawings MVP | D02–D04, D06 and D07 deliver a dimensioned, toleranced shop hand-off with PDF and DXF. D01 continues alongside for exact silhouettes and custom-view follow-ons. D05 is Deferred. |
+| Later | Reach and new body types | Select L04–L07, L12, L17, L18, D05, K09, S09, M18, AS05, AS10, I09 or I15–I20 from a measured use case. M18 still depends on K09 sheet and wire bodies. |
 
 Assemblies were milestone 4; they moved to the active lanes when AS01, AS02,
 AS06 and AS07 merged (#1182). L02 moved from Later when it was selected on
 2026-11-05. Drawings (milestone 3) closed as a milestone when D02–D04, D06
 and D07 were Complete.
 
-**Next bounded picks (reviewed 2026-11-22):**
+**Next bounded picks (reviewed 2026-12-06)**
 
-1. [K10](#k10)/[K08](#k08)/[K01](#k01): on the current pin, check which of
-   Remus #1772, #1778, #1781 and #1742 have landed. Where one has, flip its
-   P1 regression in `test/qa-2026-11-14-p1.test.ts` from typed refusal to
-   build, and make that test assert the pin's actual outcome instead of
-   accepting either. Retire `fuseAllMergingFaceContacts` once #1742
-   qualifies.
-2. [W01](#w01): take the 100-feature isolated edit under 100 ms on the
-   RX 6600. The worker answers in 46 ms, and about 73 ms goes to main-thread
-   install plus the next frame, so about 21 ms has to come off the main
-   thread.
-3. [M03](#m03): land the open variable-radius PRs (#1914 per-vertex radii,
-   #1927 radius stations; #1927 conflicts), then the remaining laws within
-   what Remus qualifies.
-4. [M02](#m02): the remaining feature kinds, circular orientation and a
-   third linear axis. Then the [M01](#m01) close-out with #1808.
-5. [F01](#f01): the inferred add/cut rule with an override badge for revolve,
-   sweep and loft, then start-from-plane.
-6. [S07](#s07): relations created by dragging onto geometry, arc tangency
-   and the diameter dimension, then [S05](#s05) multi-selection drag.
-7. [AS08](#as08): screw and ratio couplings, then study video/GIF export.
-   Write the [AS09](#as09) design note.
-8. [L11](#l11): the remaining acceptance and migration/legacy-reader
-   qualification. Outside-review clearance, default-on, deletion and the
-   owner's copy decisions wait on the owner and the reviewer, not on an
-   agent.
-9. [I10](#i10): the translator qualification note (design only; licence
-   purchase and hosting are owner decisions).
+1. [O01](#o01). Verify the next scheduled full qualification. The two smoke
+   fixes merged in [#2764](https://github.com/esaueng/OpenZCAD/pull/2764) and
+   [#2756](https://github.com/esaueng/OpenZCAD/issues/2756) is closed. The
+   post-fix scheduled result is still pending. Reproduce the separate
+   Vite 8.4.1 viewport drag regression before taking that dependency update
+   ([#2768](https://github.com/esaueng/OpenZCAD/issues/2768)).
+2. [K10](#k10), [K08](#k08), [K01](#k01). Qualify upstream fixes for sealed
+   cavities ([#2383](https://github.com/esaueng/OpenZCAD/issues/2383),
+   [#2384](https://github.com/esaueng/OpenZCAD/issues/2384),
+   [#2385](https://github.com/esaueng/OpenZCAD/issues/2385) and
+   [#2386](https://github.com/esaueng/OpenZCAD/issues/2386)),
+   [#2333](https://github.com/esaueng/OpenZCAD/issues/2333),
+   [#2161](https://github.com/esaueng/OpenZCAD/issues/2161),
+   [#2175](https://github.com/esaueng/OpenZCAD/issues/2175) and the V6 booleans
+   [#2041](https://github.com/esaueng/OpenZCAD/issues/2041),
+   [#2042](https://github.com/esaueng/OpenZCAD/issues/2042) and
+   [#2043](https://github.com/esaueng/OpenZCAD/issues/2043).
+   [The P1 regression suite](test/qa-2026-11-14-p1.test.ts) pins a typed refusal
+   for the 3 mm pocket floor at R3 and for one split through a blended shell.
+   Update each expectation when the installed pin builds it and passes its oracle.
+3. [W01](#w01). Recheck the 100 ms isolated-edit budget on the RX 6600 with
+   `node scripts/measure-active1-baselines.mjs --only w01-history --check`.
+   The November RX 6600 result was 121 ms. The
+   [December optimization](docs/performance/2026-12-04-isolated-edit-has-invalidation.md)
+   brought the laptop probe from 198 ms to 121 ms. Profile the isolated edit
+   further if the RX 6600 rerun exceeds the budget. Measure the V6 reopen and
+   blind-hole preview, manifold subtract and filleted-body face offset
+   ([#2036](https://github.com/esaueng/OpenZCAD/issues/2036),
+   [#2037](https://github.com/esaueng/OpenZCAD/issues/2037),
+   [#2076](https://github.com/esaueng/OpenZCAD/issues/2076),
+   [#2520](https://github.com/esaueng/OpenZCAD/issues/2520)).
+   The [large STEP plan](docs/plans/large-step-project-plan-2026-12-03.md)
+   recorded 11.3 s to input ready on warm reopen. Measure the remaining
+   decode and reopen tasks, and track the upstream thread scaling cost
+   ([Remus #2140](https://github.com/esaueng/remus/issues/2140)).
+4. [L11](#l11), [L01](#l01). Verify delivery of the remaining Worker
+   upload-admission and session checks
+   ([#2682](https://github.com/esaueng/OpenZCAD/issues/2682),
+   [#2683](https://github.com/esaueng/OpenZCAD/issues/2683),
+   [#2684](https://github.com/esaueng/OpenZCAD/issues/2684)).
+   [#2767](https://github.com/esaueng/OpenZCAD/pull/2767) tracks delivery of
+   those fixes. Commit and thumbnail accounting
+   ([#2649](https://github.com/esaueng/OpenZCAD/issues/2649),
+   [#2681](https://github.com/esaueng/OpenZCAD/issues/2681)) shipped in
+   [#2765](https://github.com/esaueng/OpenZCAD/pull/2765).
+5. [L20](#l20). Resolve the six implementation entries in the
+   [post-quantum release checklist](https://github.com/esaueng/OpenZCAD/issues/2618).
+   [#2769](https://github.com/esaueng/OpenZCAD/pull/2769) addresses the
+   tombstone follow-up. The checklist also requires outside-review sign-off
+   before enabling the switch or opening its canary list.
+6. Pick one bounded contract from Active 3 or 4, such as M02 grid total-length
+   controls or S06 idle world-plane tiles, with history or browser evidence.
+7. [AS09](#as09). Start with the planar mechanism fixtures in the
+   [solver design](docs/plans/assembly-closed-loop-solving.md), then expose
+   a loop solve with explicit diagnostics and undo/replay coverage.
+8. [I10](#i10). Build the synthetic TEST-4 fixture checks and prepare the
+   offline geometry corpus described in the
+   [qualification design](docs/plans/native-cad-translator-qualification.md).
+   Licence and hosting decisions still gate commercial evaluation and service
+   work. [L21](#l21) can take B5 through review once the ADR-024 amendment
+   and shared consent prerequisite in
+   [#2746](https://github.com/esaueng/OpenZCAD/issues/2746) clear.
 
-**Waiting on the owner (not agent work):** H02/W01 integrated-GPU runs;
-L02 real-iPad acceptance; L11 outside review; L13's SpaceMouse Pro device
-run; the H01 live walkthrough; L01, L10 and A01 deployed migrations and live
-checks (including esaueng/glimpse#32 and Glimpse migration 0005). Live acceptance that needs credentials, devices or
-source data stays pending without blocking independent work.
+**Waiting on the owner and outside verification**
 
-When every active pick is blocked on owner or outside input, take Next items,
-then the milestone 0 remainders: [H01](#h01) from its matrix and the
-[U01](#u01)/[U02](#u02) findings. Refresh `main`, the kernel pin and open PRs
-before choosing. This list replaces the 2026-11-15 picks and the conflicting
-next lists in older plans.
+- W01 RX 6600 confirmation and H02/W01 integrated-GPU runs, L02 real-iPad/Pencil
+  and rendering checks, U10 real-iPad frame timings, L13 SpaceMouse Pro and the
+  H01 source walkthrough.
+- L11 outside review, including the L20 amendment, and separate authorization
+  for the L11 rollout gates. [#2667](https://github.com/esaueng/OpenZCAD/issues/2667)
+  records the owner's decisions and their implementation follow-ups, including
+  the pending signed settings reset. Verify deployment of any required migration
+  separately from the merged source.
+- [ADR-026 (#2182)](https://github.com/esaueng/OpenZCAD/pull/2182) remains open
+  for the native iOS passkey contract and owner rollout decisions. The merged
+  native email-code sign-in has its own evidence under [U12](#u12).
+- L01, L10 and A01 live checks and migration evidence, including the Glimpse
+  rollout where applicable. I10 licence purchase and any hosted conversion
+  remain owner decisions.
+
+When active picks depend on outside input, take the available Next items
+or the milestone 0 remainders. Refresh `main`, the kernel pin and the linked
+issues and pull requests before choosing.
 
 These milestones are not a global gate: independent foundation work can run
 while live acceptance is pending, and drawing design can start before every
