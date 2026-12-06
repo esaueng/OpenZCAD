@@ -223,6 +223,37 @@ async function finalized(
   return { ...state, artifact };
 }
 
+it('deletes the superseded thumbnail object when D1 accounts for the replacement', async () => {
+  const { service, objects, usage } = fixture();
+  const { document } = await service.createProject(owner, {
+    name: 'Thumbnail replacement'
+  });
+  const projectId = document.projectId;
+  const publish = async () => {
+    const { session } = await service.createUploadSession(owner, {
+      projectId,
+      fileName: 'thumbnail.webp',
+      kind: 'thumbnail',
+      contentType: 'image/webp'
+    });
+    await service.putUpload(owner, session.uploadSessionId, bytes.buffer);
+    const artifact = await service.finalizeArtifact(owner, {
+      projectId,
+      uploadSessionId: session.uploadSessionId,
+      artifactId: session.artifactId
+    });
+    expect(artifact).toMatchObject({ artifactId: session.artifactId });
+    return session.objectKey;
+  };
+
+  const oldKey = await publish();
+  expect(objects.has(oldKey)).toBe(true);
+  const newKey = await publish();
+  expect(objects.has(newKey)).toBe(true);
+  expect(objects.has(oldKey)).toBe(false);
+  expect(usage()).toMatchObject({ finalized_bytes: bytes.byteLength });
+});
+
 function imported(document: ProjectDocument, artifactId: string) {
   const manager = new CommandManager(document);
   manager.execute(
