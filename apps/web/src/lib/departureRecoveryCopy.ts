@@ -46,13 +46,19 @@ export function departureRecoveryHost(options: {
   ownerUserId(): UserId;
   carryEncryption(sourceProjectId: string, copyProjectId: string): void;
   save(copy: ProjectDocument): Promise<void>;
+  /**
+   * Records, once the copy is durable, that it is a recovery copy of
+   * `source` (`recoveryCopies.ts`), so the Library can say so (#2152).
+   */
+  recordRecovery?(copy: ProjectDocument, source: ProjectDocument): void;
 }): DepartureRecoveryHost {
   return {
     build: (source) =>
       localConflictCopy(source, options.existingNames(), options.ownerUserId()),
-    save(copy, source) {
+    async save(copy, source) {
       options.carryEncryption(source.projectId, copy.projectId);
-      return options.save(copy);
+      await options.save(copy);
+      options.recordRecovery?.(copy, source);
     }
   };
 }

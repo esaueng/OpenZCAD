@@ -323,6 +323,7 @@ describe('the compact library', () => {
           project('project_recovered', 'Gear (Recovery)'),
           old
         ]}
+        recoveryCopies={new Map([['project_recovered', 'project_gear']])}
       />
     );
     const filters = within(
