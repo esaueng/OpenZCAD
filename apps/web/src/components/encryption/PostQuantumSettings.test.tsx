@@ -531,6 +531,11 @@ describe('Settings › Encryption › Post-quantum protection', () => {
     /** Where device storage keeps an attempt (`PostQuantumSettings.tsx`). */
     const storedAttemptKey = (id: string) =>
       `openzcad.e2ee.pqPendingSwitch.v2:${encodeURIComponent(account.userId)}:${id}`;
+    /** Every attempt device storage holds, by key. */
+    const storedAttempts = () =>
+      Object.keys(localStorage).filter((key) =>
+        key.startsWith('openzcad.e2ee.pqPendingSwitch.v2:')
+      );
     /** A commit that sends its append, then fails with `error`. */
     const sendsThen =
       (error: unknown): PqSwitchActions['commit'] =>
@@ -999,6 +1004,8 @@ describe('Settings › Encryption › Post-quantum protection', () => {
       );
       await act(async () => answerA(readBackAt(4)));
       expect(await screen.findByText(STILL_FINISHING)).toBeVisible();
+      // A's closed slot is gone; B's is still recorded.
+      expect(storedAttempts()).toEqual([storedAttemptKey('tab-b')]);
       fireEvent.click(screen.getByRole('button', { name: 'Close' }));
       // Only B is left: Refresh reads it as still open.
       fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
@@ -1008,6 +1015,21 @@ describe('Settings › Encryption › Post-quantum protection', () => {
           'Your account was not switched. You can switch again.'
         )
       ).toBeNull();
+    });
+
+    it('keeps nothing pending for a switch stopped before its request left (#2662 re-check)', async () => {
+      // `onAppend` runs before the transport's dispatch check; a session
+      // that ends there stops the request before it is sent.
+      const readBack = vi.fn<PqSwitchActions['readBack']>();
+      await commitWith(
+        stubActions({
+          commit: sendsThen(new DOMException('Locked', 'AbortError')),
+          readBack
+        })
+      );
+      await waitFor(() => expect(storedAttempts()).toEqual([]));
+      expect(readBack).not.toHaveBeenCalled();
+      expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull();
     });
 
     it('shows the switch another device stored when the list moved', async () => {

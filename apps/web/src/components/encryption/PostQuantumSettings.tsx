@@ -1098,9 +1098,10 @@ function PqSwitchDialog({
             return settle(await checkPending(actions, account), caught);
           }
           if (isCancelled(caught)) {
-            // Stopped before it was sent: nothing changed. (A stop after
-            // the send comes back unanswered, above.)
-            if (mine) putAttempt(userId, { ...mine, kind: 'unknown' });
+            // Stopped before it was sent (`onAppend` runs before the
+            // transport's own checks): nothing changed. A stop after the
+            // send comes back unanswered, above.
+            if (sent) removeAttempts(userId, [attempt]);
             return;
           }
           if (isListConflict(caught) && mine) {
