@@ -87,8 +87,8 @@ jobs:
           NPM_CONFIG_USERCONFIG="$RUNNER_TEMP/empty-npmrc" \
             npm ci --ignore-scripts --no-audit --no-fund --prefix "$uploader"
           version="$(node -p "require('$uploader/node_modules/wrangler/package.json').version")"
-          if [[ "$version" != '4.155.0' ]]; then
-            echo "::error title=Unexpected Wrangler version::Expected 4.155.0, found $version."
+          if [[ "$version" != '4.170.0' ]]; then
+            echo "::error title=Unexpected Wrangler version::Expected 4.170.0, found $version."
             exit 1
           fi
       - name: Download the verified beta version artifact

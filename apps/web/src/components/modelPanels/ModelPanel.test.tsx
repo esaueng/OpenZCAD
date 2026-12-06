@@ -939,9 +939,7 @@ describe('ModelPanel', () => {
     const tooltip = await screen.findByRole('tooltip');
     expect(tooltip).toHaveTextContent('Pin Parameters');
     expect(tooltip).toHaveTextContent(TEMPORARY_HINT);
-    expect(pin).toHaveAccessibleDescription(
-      expect.stringContaining(TEMPORARY_HINT)
-    );
+    expect(pin).toHaveAccessibleDescription(new RegExp(TEMPORARY_HINT));
     await user.click(pin);
     expect(frame.onPin).toHaveBeenCalledTimes(1);
     expect(frame.onUnpin).not.toHaveBeenCalled();
