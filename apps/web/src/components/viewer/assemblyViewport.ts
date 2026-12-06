@@ -36,6 +36,10 @@ import {
 } from '../../lib/assembly/framePick';
 import { assemblyLengthScale } from '../../lib/assembly/assemblyUi';
 import {
+  drivenBlock,
+  loopDragAnchored
+} from '../../lib/assembly/loopDrive';
+import {
   beginExplodeDrag,
   formatExplodeDragValue,
   readExplodeDrag,
@@ -449,7 +453,14 @@ export class AssemblyViewport {
       const moved =
         drag.last !== null &&
         Math.abs(drag.last.value - drag.startValue) > 1e-12;
-      if (moved) assemblyRuntime.commitOverrides();
+      // AS09: a study keys each joint on its own, so a drag whose loop
+      // turned solvable while it was held (a coupling undone) keys nothing,
+      // even released without another sample.
+      const loopLocked =
+        getAssemblyRuntime().selectedStudyId !== null &&
+        this.view !== null &&
+        drivenBlock(this.view.loops, drag.jointId) !== null;
+      if (moved && !loopLocked) assemblyRuntime.commitOverrides();
       else this.restoreDrag(drag);
     } else if (!press.componentId && !press.blocked) {
       // A click on empty space (or a body outside the assembly) clears.
@@ -544,6 +555,36 @@ export class AssemblyViewport {
       press.blocked = true;
       return;
     }
+    // AS09: in a closed loop only a joint on a fixed axis drags (the axis
+    // the drag reads stays still while the loop moves); a follower's value
+    // is set by name in its details.
+    const below = [...solution.links].find(
+      ([, link]) => link.jointId === joint.id
+    );
+    const upstreamId = below
+      ? below[1].forward
+        ? joint.parent.componentId
+        : joint.child.componentId
+      : null;
+    // A study keys each joint on its own (it would open the loop between
+    // keys), so a driven loop does not drag while one is open (slice 4).
+    if (runtime.selectedStudyId && drivenBlock(view.loops, joint.id)) {
+      press.blocked = true;
+      return;
+    }
+    if (
+      upstreamId &&
+      !loopDragAnchored(
+        view.set,
+        joint.id,
+        upstreamId,
+        view.loops,
+        view.staleComponents
+      )
+    ) {
+      press.blocked = true;
+      return;
+    }
     const session = beginAssemblyDrag(
       spec,
       {
@@ -584,25 +625,40 @@ export class AssemblyViewport {
     if (reading) {
       const previous = drag.last;
       drag.last = reading;
-      if (!previous || previous.value !== reading.value)
-        assemblyRuntime.setOverride(
+      if (
+        (!previous || previous.value !== reading.value) &&
+        !assemblyRuntime.setOverride(
           drag.jointId,
           reading.values,
           drag.session.spec.dof
-        );
+        )
+      ) {
+        // AS09: refused outright (its loop became solvable while a study
+        // is open): the drag ends where it began, and its release saves
+        // and keys nothing.
+        this.endGesture(true);
+        return;
+      }
     }
     const shown = drag.last;
-    if (shown)
+    if (shown) {
+      // AS09: a closed loop may hold short of the pointer; show where it is.
+      const runtime = getAssemblyRuntime();
+      const held = runtime.loopNotice
+        ? (runtime.editOverrides.get(drag.jointId)?.[drag.session.spec.dof] ??
+          drag.startValue)
+        : undefined;
       this.showChip(
         event,
         formatAssemblyDragValue(
-          shown.value,
+          held ?? shown.value,
           drag.unit,
-          shown.atLimit,
+          held !== undefined ? null : shown.atLimit,
           this.view?.lengthUnit
-        ),
-        shown.atLimit !== null
+        ) + (held !== undefined ? ' · stopped' : ''),
+        shown.atLimit !== null || held !== undefined
       );
+    }
   }
 
   /**
