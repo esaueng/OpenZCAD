@@ -4935,7 +4935,8 @@ function holeTable(
       const cylinderHashes = new Set(cylinders.map((piece) => piece.face.hash));
       // A cone narrowing past the end closes it only where the face runs
       // to its apex (a drill point); cut off short (round-4 review), it
-      // closes it only where what it opens onto does.
+      // closes it only where what it opens onto does. Without the body's
+      // edges to say which, from its mesh: whether it comes near the axis.
       const conePoint = (face: FaceTopology) => {
         const p = body.mesh?.vertices;
         const indices = body.mesh?.indices;
@@ -4969,18 +4970,73 @@ function holeTable(
         if (g?.apex && g.surfaceType.toLowerCase() === 'cone') {
           if (!(dot(sub(g.apex, onAxis(t)), out) > tolerance(radius)))
             return false;
-          if (conePoint(face)) return true;
+          // Whether it runs to its apex is the topology's to say (#2496):
+          // an edge of its own further on that another face meets, however
+          // narrow, is a rim where it was cut off short; a seam, a
+          // degenerate apex edge or the line it shares with another patch
+          // of the same cone is not. Without its edges, from its mesh.
+          const sameCone = (other: FaceTopology | undefined) =>
+            other?.geometry?.surfaceType.toLowerCase() === 'cone' &&
+            other.geometry.apex !== undefined &&
+            norm(sub(other.geometry.apex, g.apex!)) <= tolerance(radius);
+          const ownEdges = bodyEdges.filter((edge) =>
+            edge.adjacentFaceHashes?.includes(face.hash)
+          );
+          if (ownEdges.length === 0) return conePoint(face);
+          const further: { edge: (typeof bodyEdges)[number]; t: number }[] =
+            [];
+          for (const edge of ownEdges) {
+            const faces = edge.adjacentFaceHashes ?? [];
+            if (
+              edge.displayRole === 'seam' ||
+              faces.every(
+                (hash) =>
+                  hash === face.hash || sameCone(faceByHash.get(hash))
+              )
+            )
+              continue;
+            const circle = edge.curve?.circle;
+            const points: Vector3[] = circle
+              ? [circle.center]
+              : Array.from(
+                  { length: Math.floor(edge.points.length / 3) },
+                  (_, k) => ({
+                    x: edge.points[3 * k]!,
+                    y: edge.points[3 * k + 1]!,
+                    z: edge.points[3 * k + 2]!
+                  })
+                );
+            // An edge it cannot place: read it from its mesh, as before.
+            if (points.length === 0) return conePoint(face);
+            const reach = Math.max(
+              ...points.map(
+                (point) => (along(point) - t) * dot(frame.direction, out)
+              )
+            );
+            const span = circle
+              ? circle.radius
+              : Math.max(
+                  ...points.map((point) => {
+                    const off = sub(point, onAxis(along(point)));
+                    return norm(off);
+                  })
+                );
+            if (reach > tolerance(t) && span > tolerance(radius))
+              further.push({
+                edge,
+                t: circle
+                  ? along(circle.center)
+                  : t + reach * dot(frame.direction, out)
+              });
+          }
+          if (further.length === 0) return true;
           if (depth >= 3) return false;
-          // Its other rim, further on: what it opens onto there.
-          return bodyEdges.some((edge) => {
+          return further.some(({ edge, t: rimT }) => {
             const circle = edge.curve?.circle;
             const faces = edge.adjacentFaceHashes ?? [];
-            const rimT = circle ? along(circle.center) : 0;
             return (
-              circle !== undefined &&
-              faces.includes(face.hash) &&
-              (rimT - t) * dot(frame.direction, out) > tolerance(rimT) &&
-              samePlace(projectToView(frame, circle.center), at) &&
+              (circle === undefined ||
+                samePlace(projectToView(frame, circle.center), at)) &&
               faces.some((hash) => {
                 const other = hash === face.hash ? null : faceByHash.get(hash);
                 return (

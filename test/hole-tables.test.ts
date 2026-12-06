@@ -1420,6 +1420,127 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     ).toEqual(['Ø6 × 8 DEEP']);
   }, 180_000);
 
+  it('reads a drill point that breaks through narrowly as through (#2496)', async () => {
+    // A Ø6 bore tapering over its last 0.6 to an open exit Ø0.2 wide: the
+    // cone's apex lies 0.0207 below the plate, so the point is cut off at
+    // the bottom face, not closed.
+    const apexBelow = 0.1 / (2.9 / 0.6);
+    const narrow = await roundTrip(
+      await cutPlate([
+        {
+          primitive: {
+            name: 'Bore',
+            primitiveKind: 'cylinder',
+            dimensions: { radius: 3, height: 12.4 }
+          },
+          at: { x: 20, y: 20, z: 0.6 }
+        },
+        {
+          primitive: {
+            name: 'Point',
+            primitiveKind: 'cone',
+            dimensions: {
+              bottomRadius: 0,
+              topRadius: 3,
+              height: 0.6 + apexBelow
+            }
+          },
+          at: { x: 20, y: 20, z: -apexBelow }
+        }
+      ])
+    );
+    const body = narrow.derived.bodyRepresentations[last(narrow.document)]!;
+    // The exact solid: an open rim Ø0.2 on the bottom face.
+    const exit = body.topology!.edges.find(
+      (edge) =>
+        edge.curve?.circle !== undefined &&
+        Math.abs(edge.curve.circle.center.z) < 1e-6
+    );
+    expect(exit?.curve?.circle?.radius).toBeCloseTo(0.1, 3);
+    expect(
+      sizes(resolveTop(narrow.document, narrow.derived.bodyRepresentations))
+    ).toEqual(['Ø6 THRU']);
+
+    // The same solid, its exit recorded as the curve a point breaking
+    // through a sloped face leaves (an ellipse, which Remus cannot yet cut
+    // exactly): still an open rim, read from where its points lie.
+    const id = last(narrow.document);
+    const sloped = {
+      ...narrow.derived.bodyRepresentations,
+      [id]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          edges: body.topology!.edges.map((edge) =>
+            edge === exit ? { ...edge, curve: { type: 'ELLIPSE' } } : edge
+          )
+        }
+      }
+    } as AnnotationBodies;
+    expect(sizes(resolveTop(narrow.document, sloped))).toEqual(['Ø6 THRU']);
+  }, 180_000);
+
+  it('reads a drill point with a degenerate edge at its apex as blind (#2496)', async () => {
+    // A Ø6 bore 8 deep whose drill point ends inside the plate.
+    const pointed = await roundTrip(
+      await cutPlate([
+        {
+          primitive: {
+            name: 'Bore',
+            primitiveKind: 'cylinder',
+            dimensions: { radius: 3, height: 9 }
+          },
+          at: { x: 20, y: 20, z: 4 }
+        },
+        {
+          primitive: {
+            name: 'Point',
+            primitiveKind: 'cone',
+            dimensions: { bottomRadius: 0, topRadius: 3, height: 1.8 }
+          },
+          at: { x: 20, y: 20, z: 2.2 }
+        }
+      ])
+    );
+    const id = last(pointed.document);
+    const body = pointed.derived.bodyRepresentations[id]!;
+    const cone = body.topology!.faces.find(
+      (face) => face.geometry?.surfaceType.toLowerCase() === 'cone'
+    )!;
+    expect(
+      sizes(resolveTop(pointed.document, pointed.derived.bodyRepresentations))
+    ).toEqual(['Ø6 × 8 DEEP']);
+    // The same solid as a STEP file that closes a cone with a degenerate
+    // edge at its apex records it: a point, not a rim.
+    const apex = cone.geometry!.apex!;
+    const degenerate = {
+      ...pointed.derived.bodyRepresentations,
+      [id]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          edges: [
+            ...body.topology!.edges,
+            {
+              topologyId: 'apex',
+              hash: 1,
+              adjacentFaceHashes: [cone.hash, cone.hash],
+              curve: {
+                type: 'CIRCLE',
+                circle: { center: apex, axis: { x: 0, y: 0, z: 1 }, radius: 0 }
+              },
+              points: [apex.x, apex.y, apex.z, apex.x, apex.y, apex.z]
+            }
+          ]
+        }
+      }
+    } as AnnotationBodies;
+    expect(sizes(resolveTop(pointed.document, degenerate))).toEqual([
+      'Ø6 × 8 DEEP'
+    ]);
+  }, 180_000);
+
+
   it('keeps a modeled tap’s callout in a mirrored or copied plate (round 4)', async () => {
     let document = await drill(plateOf(12), 15, 22, {
       standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
