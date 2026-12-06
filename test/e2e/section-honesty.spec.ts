@@ -36,9 +36,11 @@ test('the bracket says which faces stop the exact cut, and Build shows a cut lef
   // The default cut (XZ at y = 20) runs along both mounting holes' axes.
   // From Remus 765728f the kernel cuts planes parallel to a cylinder's axis
   // exactly: the 80 x 8 plate less two 6 x 8 hole slots, 640 - 96 = 544.
-  await expect(detail).toContainText('544 mm² of material', {
+  // Exact, not "About 544": a chord fallback must not pass.
+  await expect(panel.locator('.rail-section-state-kind')).toHaveText('Exact', {
     timeout: 30_000
   });
+  await expect(detail).toHaveText('544 mm² of material');
   await expect(exportDxf).toBeEnabled();
   // The side cut (YZ at x = 40) runs along the boss bore's axis, which the
   // paired kernel still refuses; the panel names that instead of the
