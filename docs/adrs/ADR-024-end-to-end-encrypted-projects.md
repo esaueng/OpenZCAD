@@ -5494,13 +5494,13 @@ stops all live in that profile's localStorage.
   then go to the agent's model provider, against the user's revocation.
 - **Local agent, on a device that has seen the revocation** (#2746's
   follow-up comment, from #2740 re-check 13). In both cases the server
-  must still replay the older allowance:
+  must still replay the older allowance, and both arise because the
+  agent's only freshness state is the pin, a read-then-write that Settings
+  queues behind the lock:
   - Settings verifies the revocation while a connection check waits on
     the consent lock, and the check runs before Settings' queued write
     raises the pin.
   - A lock or key rotation drops Settings' queued write.
-  Both arise because the agent's only freshness state is the pin, a
-  read-then-write that Settings queues behind the lock.
 
 **Out of scope here, and not closable by any design below: freshness.** A
 device that verified an allowance, and for the assistant granted it, keeps
