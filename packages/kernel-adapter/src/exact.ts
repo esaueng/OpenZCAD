@@ -1311,11 +1311,14 @@ export interface ExactKernelAdapter {
    * M16: the flat pattern of a sheet-metal feature — the flat sheet's
    * outline loops and its bend centre lines in the blank's sketch
    * coordinates (document units), with the features that changed the folded
-   * body since. Rebuilt from the document; refuses as the feature does.
+   * body since. Rebuilt from the document; refuses as the feature does,
+   * and (#2458) when `options.failures` says the sheet folds from
+   * last-valid sketch geometry (`ExactExportFailureReader.sheetSource`).
    */
   sheetMetalFlatPattern(
     document: ProjectDocument,
-    featureId: FeatureId
+    featureId: FeatureId,
+    options?: ExactExportPlanOptions
   ): Promise<SheetMetalFlatPattern>;
   /**
    * M16: a view-only mesh of a sheet-metal feature folded to `fraction` of
@@ -3773,6 +3776,17 @@ export interface ExactExportFailureReader {
     /** Assembly parts in scope their own row failed to build. */
     rowFailed: readonly AssemblyRowDrawnPart[];
   }): ExactExportFailureRead;
+  /**
+   * #2458: why the flat pattern of sheet-metal `featureId` in `build` is
+   * not exported, or null when it may be: a sheet folded from the last
+   * valid geometry of a broken linked projection still builds, without a
+   * failure, but its pattern would cut an outline the model no longer has.
+   */
+  sheetSource(input: {
+    document: ProjectDocument;
+    build: ExportBuildReport;
+    featureId: FeatureId;
+  }): string | null;
 }
 
 /** What {@link ExactExportFailureReader.read} says of one build. */
@@ -10373,7 +10387,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
 
   async sheetMetalFlatPattern(
     document: ProjectDocument,
-    featureId: FeatureId
+    featureId: FeatureId,
+    options: ExactExportPlanOptions = {}
   ): Promise<SheetMetalFlatPattern> {
     return this.withExportBuild(document, (kernel, build) => {
       // The pattern is planned on its own, without the fold, so a refusal
@@ -10392,6 +10407,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           `${refusal.message.split('\n')[0]} The flat pattern is not exported until the part builds.`
         );
       }
+      // #2458: a sheet folded from a broken linked projection builds from
+      // its last valid geometry with no failure; a pattern of it would cut
+      // an outline the model no longer has.
+      const stale = options.failures?.sheetSource({
+        document,
+        build: exportBuildReport(document, build),
+        featureId
+      });
+      if (stale) throw new Error(stale);
       return sheetMetalFlatPattern(
         kernel,
         // The sketches as the build read them: a linked projection that

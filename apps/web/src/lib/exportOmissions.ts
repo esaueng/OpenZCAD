@@ -193,18 +193,48 @@ export interface StaleProjectionExportBody {
 export function staleProjectionExportBodies(
   document: ProjectDocument
 ): StaleProjectionExportBody[] {
+  const { bodies } = staleProjectionAttributions(document);
+  const stale: StaleProjectionExportBody[] = [];
+  for (const [bodyId, { origin }] of bodies) {
+    const body = ownEntry(document.derived.bodyRepresentations, bodyId);
+    if (!body || body.consumed) continue;
+    stale.push({ bodyId: body.bodyId, ...origin });
+  }
+  return stale;
+}
+
+/** The broken sketch a body built from last-valid geometry traces to. */
+type StaleOrigin = { sketchId: SketchId; sketchName: string };
+
+/**
+ * How near a body's origin is: read by the feature that builds it, from
+ * the sketch's own broken projection (0) or one that resolves on a stale
+ * solid (1), or reached downstream of the feature at `reader` (2).
+ */
+type StaleAttribution = {
+  origin: StaleOrigin;
+  rank: 0 | 1 | 2;
+  reader: number;
+};
+
+/**
+ * Every body id built from last-valid geometry, on screen or not, with the
+ * broken sketch it traces back to (see {@link staleProjectionExportBodies}),
+ * and every feature that itself reads such geometry, with the sketch it is
+ * named for (its own read: a broken projection before one that resolves on
+ * a stale solid, then the first sketch in history).
+ */
+function staleProjectionAttributions(document: ProjectDocument): {
+  bodies: Map<BodyId, StaleAttribution>;
+  readers: Map<FeatureId, { origin: StaleOrigin; rank: 0 | 1 }>;
+} {
+  const traced = new Map<BodyId, StaleAttribution>();
+  const readers = new Map<FeatureId, { origin: StaleOrigin; rank: 0 | 1 }>();
   const broken = sketchesWithBrokenProjections(document);
-  if (broken.size === 0) return [];
+  if (broken.size === 0) return { bodies: traced, readers };
   const features = listFeaturesInOrder(document);
   const states = document.derived.sketchProjections ?? {};
-  type Origin = { sketchId: SketchId; sketchName: string };
-  /**
-   * How near a body's origin is: read by the feature that builds it, from
-   * the sketch's own broken projection (0) or one that resolves on a stale
-   * solid (1), or reached downstream of the feature at `reader` (2).
-   */
-  type Attribution = { origin: Origin; rank: 0 | 1 | 2; reader: number };
-  const nearer = (next: Attribution, held: Attribution) =>
+  const nearer = (next: StaleAttribution, held: StaleAttribution) =>
     next.rank !== held.rank
       ? next.rank < held.rank
       : // The later of two upstream readers is the nearer; of two of the
@@ -215,8 +245,7 @@ export function staleProjectionExportBodies(
   // source body is built before the sketch that projects it, and every
   // sketch a body's features read is before it, so a body's attribution is
   // settled before a sketch projecting it is read.
-  const traced = new Map<BodyId, Attribution>();
-  const attribute = (bodyId: BodyId, next: Attribution) => {
+  const attribute = (bodyId: BodyId, next: StaleAttribution) => {
     const held = traced.get(bodyId);
     if (!held || nearer(next, held)) traced.set(bodyId, next);
   };
@@ -254,6 +283,9 @@ export function staleProjectionExportBodies(
       const at = index + 1 + offset;
       const built = new Set(readerResultBodyIds(reader));
       const rank = origin === own ? 0 : 1;
+      const read = readers.get(reader.featureId);
+      if (!read || rank < read.rank)
+        readers.set(reader.featureId, { origin, rank });
       for (const bodyId of branchBodyIds(document, features, reader))
         attribute(
           bodyId,
@@ -263,13 +295,42 @@ export function staleProjectionExportBodies(
         );
     });
   });
-  const stale: StaleProjectionExportBody[] = [];
-  for (const [bodyId, { origin }] of traced) {
-    const body = ownEntry(document.derived.bodyRepresentations, bodyId);
-    if (!body || body.consumed) continue;
-    stale.push({ bodyId: body.bodyId, ...origin });
-  }
-  return stale;
+  return { bodies: traced, readers };
+}
+
+/**
+ * #2458: the broken sketch a sheet-metal feature folds its own blank or
+ * bend lines from, or null when they follow the model. A flat pattern goes
+ * to a laser or a punch, so unlike a solid (which an export writes with
+ * {@link staleProjectionExportMessage}) one cut from a stale outline is
+ * scrap: the pattern is refused instead.
+ *
+ * The rule is {@link staleProjectionExportBodies}': the feature reads a
+ * stale entity of a sketch (a broken linked projection, one resolving on a
+ * solid itself built from last-valid geometry, or one a relation ties to
+ * either), and only what it reads counts, so a broken construction
+ * projection beside an independent blank refuses nothing. A sheet whose
+ * body is only downstream of a stale feature (its sketch placed on such a
+ * solid's face, say), or edited later by a feature that reads one, still
+ * unfolds the blank it reads; its body is named when it is exported as a
+ * solid. What a later feature does to the body does not refuse it either:
+ * the pattern is of the sheet itself.
+ */
+export function staleSheetMetalSource(
+  document: ProjectDocument,
+  featureId: FeatureId
+): StaleOrigin | null {
+  return (
+    staleProjectionAttributions(document).readers.get(featureId)?.origin ?? null
+  );
+}
+
+/** #2458: why a sheet's flat pattern is refused (`staleSheetMetalSource`). */
+export function staleFlatPatternMessage(
+  sheetName: string,
+  origin: StaleOrigin
+): string {
+  return `“${sheetName}” is folded from the last valid geometry of “${origin.sketchName}”, whose linked projection is broken, so its flat pattern does not follow the edited model. Re-pick or unlink the broken projection to export it.`;
 }
 
 /**

@@ -1015,7 +1015,8 @@ type ExactKernel = Awaited<ReturnType<typeof createExactKernelAdapter>>;
  * file both leave out, count and name the same bodies. F06 (#2464):
  * another row's sketches are solved by the adapter itself
  * (`solveConfigurationRowSketches`), for the plan, the file and its pinned
- * rows alike.
+ * rows alike. #2458: a flat pattern reads its build the same way, and is
+ * refused when its sheet folds from a broken linked projection.
  */
 const EXACT_EXPORT_PLAN_OPTIONS = { failures: exportFailureReader };
 let exactKernelStatus: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
@@ -1882,7 +1883,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       if (request.type === 'sheet-metal-flat-pattern') {
         const pattern = await exact.sheetMetalFlatPattern(
           document,
-          request.featureId
+          request.featureId,
+          EXACT_EXPORT_PLAN_OPTIONS
         );
         post({
           type: 'sheet-metal-flat-pattern',

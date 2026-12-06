@@ -1,6 +1,7 @@
 import {
   findBodyNode,
   getParameterHiddenBodyIds,
+  listFeaturesInOrder,
   listNodesByKind
 } from '@openzcad/document-core';
 import type {
@@ -17,8 +18,10 @@ import {
   omittedExportMessage,
   omittedFailedHistoryBodies,
   rowFailedExportMessage,
+  staleFlatPatternMessage,
   staleProjectionExportBodies,
-  staleProjectionExportMessage
+  staleProjectionExportMessage,
+  staleSheetMetalSource
 } from './exportOmissions';
 import {
   failedHistoryExportBodies,
@@ -115,7 +118,9 @@ const rowFailureOf = rowFailureReader();
  * build. The kernel's export plan calls this inside the build it writes
  * from (`ExactExportPlanOptions.failures`), leaves out what it withholds
  * and returns its count and note, so the file and what is said of it
- * cannot differ.
+ * cannot differ. #2458: a flat pattern asks it, inside the build it is
+ * unfolded from, whether its sheet folds from last-valid sketch geometry
+ * (`sheetSource`), and is refused with its answer.
  */
 export const exportFailureReader: ExactExportFailureReader = {
   rowFailure: (row, build, component) =>
@@ -164,6 +169,14 @@ export const exportFailureReader: ExactExportFailureReader = {
       note: notes([heldOutNote, staleProjectionExportMessage(stale, bodyName)]),
       heldOutNote
     } satisfies ExactExportFailureRead;
+  },
+  sheetSource({ document, build, featureId }) {
+    const origin = staleSheetMetalSource(buildView(document, build), featureId);
+    if (!origin) return null;
+    const sheet = listFeaturesInOrder(document).find(
+      (feature) => feature.featureId === featureId
+    );
+    return staleFlatPatternMessage(sheet?.name ?? 'Sheet metal', origin);
   }
 };
 
