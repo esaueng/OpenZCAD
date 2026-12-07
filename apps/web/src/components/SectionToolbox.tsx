@@ -875,7 +875,7 @@ export function SectionToolbox({
             !exportable
               ? 'Needs an exact section of every body the plane cuts'
               : status.kind === 'exact'
-                ? 'Writes the exact section curves as DXF'
+                ? 'Writes the section as DXF: lines, arcs and circles exact, other curves as straight segments'
                 : 'Writes the section as DXF, curved edges as straight segments'
           }
         >

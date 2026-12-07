@@ -86,6 +86,11 @@ export interface CncLayoutExport {
   readonly refused: readonly CncLayoutRefusal[];
   /** Each refusal as a sentence fragment: "Ball has no flat face…". */
   readonly warnings: readonly string[];
+  /**
+   * Outline curves written as straight segments (ellipses, splines), which
+   * the export must say it did (#2833).
+   */
+  readonly sampledCurves: number;
 }
 
 /** A refusal as the status names it. */

@@ -314,10 +314,16 @@ describe('ExportDialog', () => {
       )
     );
     await screen.findByText(/measured deviation/);
-    // Another export unit is another float32 mesh: the verdict is stale.
+    // Another export unit is another float32 mesh, which no check has
+    // measured: no verdict, and the check asks for it (#2498).
     props.rerender({ exportUnits: 'cm' });
     expect(screen.queryByText(/measured deviation/)).toBeNull();
-    expect(screen.getByText(/Quality changed/)).toBeVisible();
+    expect(
+      screen.getByText(
+        'Not checked yet: 3MF in centimeters. Re-check to include it.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/Quality changed/)).toBeNull();
     // glTF meshes in millimetres whatever the preference says.
     await user.click(screen.getByRole('radio', { name: 'glTF (GLB)' }));
     await user.click(
@@ -921,6 +927,48 @@ describe('ExportDialog', () => {
       screen.getByRole('checkbox', { name: 'Also export glTF (GLB)' })
     );
     expect(screen.queryByText(/Not checked yet/)).toBeNull();
+  });
+
+  /**
+   * #2498: a selection none of whose files was checked keeps the hint. A
+   * centimetre 3MF was checked; glTF alone is a millimetre mesh no check
+   * measured, at the same quality, so it is "Not checked yet", not stale,
+   * and nothing reads as checked.
+   */
+  it('says a wholly unchecked selection is not checked yet', async () => {
+    const user = userEvent.setup();
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async () => ({ ...watertight('body_a', 'body_b'), maxDeviation: 0.0712 })
+    );
+    renderDialog({
+      onCheckQuality,
+      exportUnits: 'cm',
+      documentUnits: 'mm',
+      onExportUnitsChange: vi.fn()
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/measured deviation 0\.071 mm/);
+
+    await user.click(screen.getByRole('radio', { name: 'glTF (GLB)' }));
+    expect(
+      screen.getByText(
+        'Not checked yet: glTF (GLB) in millimeters. Re-check to include it.'
+      )
+    ).toBeVisible();
+    expect(screen.queryByText(/Quality changed/)).toBeNull();
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Bodies' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: /^Check watertightness/ })
+    ).toBeEnabled();
+
+    // Back to the 3MF: its check still stands, and nothing is unchecked.
+    await user.click(screen.getByRole('radio', { name: '3MF' }));
+    expect(screen.getByText(/measured deviation 0\.071 mm/)).toBeVisible();
+    expect(screen.queryByText(/Not checked yet/)).toBeNull();
+    expect(onCheckQuality).toHaveBeenCalledTimes(1);
   });
 
   /**

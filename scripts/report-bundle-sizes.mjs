@@ -103,7 +103,15 @@ const CHECK = process.argv.includes('--check');
 // unreadable copy, Redraw project cards and the interaction log export.
 // Entry chunk 1,128,721 → 1,120,449 bytes then; on main fa78cd83c,
 // 1,139,545 → 1,131,381.
-const DEFAULT_RAW_BUDGET = (1024 + 96) * 1024;
+//
+// 2026-12-07: raised by 8 KiB at the maintainer's direction. Main stood at
+// 1,146,812 bytes, 68 under the edge, after a day of severity-1 fixes that
+// each added a few hundred bytes of App wiring. Three reviewed fixes waited
+// on it: the startup session deadline (#2408, about 430), recovery copies
+// read from recorded provenance (#2148, about 880) and the history-ordered
+// stale trace (#2829, about 170). Moving gesture-only code out of the entry
+// chunk to pay this back is #2861. The tripwire stays a tripwire.
+const DEFAULT_RAW_BUDGET = (1024 + 104) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     // 2026-11-28: 24 KiB above the default at the maintainer's direction,
@@ -122,8 +130,14 @@ const APPROVED_LAZY_ASSETS = [
     // after the I01 curve projection and M10 reference Align landed; the M11
     // multi-tool Split builder (#2729) takes it to 1,157,094. The tripwire
     // stays a tripwire.
+    //
+    // 2026-12-06: raised by 8 KiB at the maintainer's direction. Keeping a
+    // stepped bore's shoulder when one wall is resized (M05, #2135) adds the
+    // shoulder and pocket-ceiling recognition and the staged exact cuts the
+    // kernel accepts there, taking the largest copy to 1,164,013 bytes, 749
+    // over the edge. The tripwire stays a tripwire.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 112) * 1024,
+    maxBytes: (1024 + 120) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {

@@ -365,6 +365,13 @@
   align-self: flex-start;
 }
 
+/* #2840: a view draws a part in another configuration than the assembly. */
+.drawing-hint.drawing-row-mismatch {
+  padding: 4px 8px;
+  border-left: 2px solid var(--color-warning);
+  color: var(--color-text-muted);
+}
+
 .drawing-empty {
   margin: auto;
   max-width: 420px;

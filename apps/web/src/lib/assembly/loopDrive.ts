@@ -192,6 +192,52 @@ export function drivenBlock(
   );
 }
 
+/** What the joint panel says about a joint's loop, beyond "follows it". */
+export interface LoopJointNote {
+  /**
+   * `locked`: the loop closes but cannot move (its inputs are disabled).
+   * `open`: the loop does not close as it stands; the message says why,
+   * naming a limit or fixed joint when freeing it would close it nearby.
+   */
+  kind: 'locked' | 'open';
+  message: string;
+  /** A problem to fix (a warning), rather than a note. */
+  warning: boolean;
+}
+
+/**
+ * The loop note for a joint at the shown values (AS09 slice 3,
+ * docs/plans/assembly-closed-loop-solving.md, "Diagnostics and coupling"):
+ * a closed loop with no mobility is solved and locked; a loop that does
+ * not close says why, naming the limit or fixed joint in the way when
+ * isolation shows it. Redundancy is not claimed: that needs a proof this
+ * slice does not make.
+ */
+export function loopJointNote(
+  loops: LoopStatus,
+  jointId: string
+): LoopJointNote | null {
+  const report = drivenBlock(loops, jointId);
+  if (!report) return null;
+  if (report.closed && report.mobility === 0)
+    return {
+      kind: 'locked',
+      message: 'Locked: this loop closes, but nothing in it can move.',
+      warning: false
+    };
+  if (
+    !report.closed &&
+    (report.diagnostic?.code === 'loop:over-constrained' ||
+      report.diagnostic?.code === 'loop:no-closure')
+  )
+    return {
+      kind: 'open',
+      message: report.diagnostic.message,
+      warning: true
+    };
+  return null;
+}
+
 /**
  * Whether a joint is in a loop the solver drives: playing it alone (a
  * sweep, which sets that one motion) would open the loop, so it is moved

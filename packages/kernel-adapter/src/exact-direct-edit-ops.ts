@@ -7,6 +7,7 @@ import {
   cylinderCarrier,
   moveFacesJournalFaceMap,
   planeCarrier,
+  retiredPositionalFaceMap,
   sameAnalyticCarrier
 } from './exact-lineage-builders';
 import type { RemusKernel } from './remus-runtime';
@@ -236,7 +237,11 @@ function resolveDirectEditFaceInSolids(
   const candidates: TopologyResolutionCandidate[] = solids.flatMap((solid) => {
     registerSolidWitnesses(kernel, solid);
     return Array.from(kernel.getSolidFaces(solid), (handle) =>
-      faceResolutionCandidate(kernel, handle, lineage?.faceReferences.get(handle))
+      faceResolutionCandidate(
+        kernel,
+        handle,
+        lineage?.faceReferences.get(handle)
+      )
     );
   });
   const resolution = resolveTopologyReference(
@@ -394,12 +399,156 @@ export function resolveFaceByFingerprint(
  * identically on either kernel.
  */
 /**
+ * The ends of a bore's wall that a wider cutter must stop on exactly.
+ *
+ * The cutter runs past both ends of the wall, and past an internal step that
+ * cuts the material beyond it: a counterbore's shoulder sank by the cutter's
+ * overtravel (#2135). An end is held only when the exact topology positively
+ * identifies a flat step there: every face across the wall's circular rim at
+ * that end is a plane square to the axis, and one of them is
+ * - a shoulder, facing into the wall's span (a counterbore's or a blind
+ *   stepped bore's shoulder, with material just past the end), or
+ * - the ceiling of a coaxial pocket: facing away from the wall, and bounded
+ *   by a full circle of a coaxial cylinder wider than the wall that runs on,
+ *   as a full circle again, past its plane. A full circle bounding the plane
+ *   face around the rim is that face's outer loop, so the cylinder is a
+ *   pocket's concave wall; a raised pad's convex arc is not one.
+ * Every other end (an open mouth, a countersink, a slanted or rounded end,
+ * anything ambiguous) is left to the cut `main` always made. `steps` lists
+ * the held pockets' radii, which a wider cut is staged through.
+ */
+function throughHoleHeldEnds(
+  kernel: RemusKernel,
+  solid: number,
+  face: number,
+  geometry: ThroughHoleGeometry,
+  tolerance: number
+): { start: boolean; end: boolean; steps: number[] } {
+  const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
+  if (!axis) throw new Error('The selected face has a degenerate axis.');
+  const steps: number[] = [];
+  const facesOfEdge = new Map<number, number[]>();
+  for (const candidate of kernel.getSolidFaces(solid))
+    for (const edge of kernel.getFaceEdges(candidate)) {
+      const owners = facesOfEdge.get(edge);
+      if (owners) owners.push(candidate);
+      else facesOfEdge.set(edge, [candidate]);
+    }
+  const across = (edge: number, except: number) =>
+    (facesOfEdge.get(edge) ?? []).filter((owner) => owner !== except);
+  // A coaxial circle edge running a full revolution, not an arc of one.
+  const circleOf = (edge: number) => {
+    const circle = coaxialEdgeCircle(
+      kernel,
+      edge,
+      geometry.axisStart,
+      axis,
+      tolerance
+    );
+    return circle &&
+      Math.abs(kernel.edgeLength(edge) - 2 * Math.PI * circle.radius) <=
+        2 * Math.PI * tolerance
+      ? circle
+      : null;
+  };
+  const squarePlane = (candidate: number) => {
+    const measured = measureFaceGeometry(kernel, candidate);
+    return measured?.surfaceType === 'plane' &&
+      measured.normal !== undefined &&
+      Math.abs(Math.abs(dot(measured.normal, axis)) - 1) <= 1e-9
+      ? measured.normal
+      : null;
+  };
+  // A coaxial cylinder of `radius` whose far rim lies past the plane at `at`.
+  const pocketWall = (
+    candidate: number,
+    radius: number,
+    at: number,
+    outward: number
+  ) => {
+    const measured = measureFaceGeometry(kernel, candidate);
+    if (
+      measured?.surfaceType !== 'cylinder' ||
+      measured.radius === undefined ||
+      Math.abs(measured.radius - radius) > tolerance
+    ) {
+      return false;
+    }
+    return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
+      const circle = circleOf(edge);
+      return (
+        circle !== null &&
+        Math.abs(circle.radius - radius) <= tolerance &&
+        (circle.at - at) * outward > DIRECT_EDIT_TOLERANCE
+      );
+    });
+  };
+  const rims = Array.from(kernel.getFaceEdges(face)).flatMap((edge) => {
+    const circle = circleOf(edge);
+    return circle && Math.abs(circle.radius - geometry.radius) <= tolerance
+      ? [{ edge, at: circle.at }]
+      : [];
+  });
+  const held = (at: number, outward: number) => {
+    const rim = new Set(
+      rims
+        .filter((entry) => Math.abs(entry.at - at) <= tolerance)
+        .map((entry) => entry.edge)
+    );
+    const planes = [...new Set([...rim].flatMap((edge) => across(edge, face)))];
+    if (planes.length === 0) return false;
+    const normals = planes.map(squarePlane);
+    if (normals.some((normal) => normal === null)) return false;
+    let isHeld = false;
+    planes.forEach((plane, index) => {
+      if (dot(normals[index]!, axis) * outward < 0) {
+        isHeld = true;
+        return;
+      }
+      for (const edge of kernel.getFaceEdges(plane)) {
+        if (rim.has(edge)) continue;
+        const circle = circleOf(edge);
+        if (
+          circle !== null &&
+          Math.abs(circle.at - at) <= tolerance &&
+          circle.radius > geometry.radius + tolerance &&
+          across(edge, plane).some((wall) =>
+            pocketWall(wall, circle.radius, at, outward)
+          )
+        ) {
+          isHeld = true;
+          steps.push(circle.radius);
+        }
+      }
+    });
+    return isHeld;
+  };
+  return {
+    start: held(0, -1),
+    end: held(geometry.axialLength, 1),
+    steps
+  };
+}
+
+/** Thrown when a held end's exact cut is refused; shown as written. */
+class HeldEndCutRefused extends Error {}
+
+/**
  * Cut the wider bore. At a chamfered mouth the cutter must clear the body's
  * whole extent along the axis, not just the straight wall. A short cutter can
  * succeed while leaving its end cap inside the cone: a shelf and a hidden
  * pocket beneath the unchanged chamfer. Run through the mouth so the cone
  * meets the new bore, keeping its carrier until the bore consumes it.
  * Other holes retain the bounded cut and its existing full-depth fallback.
+ *
+ * Both cuts stop exactly on an end `throughHoleHeldEnds` holds and run
+ * past every other end exactly as they always have. When a held end's cut
+ * is refused, the annulus between the two radii over the wall's span is cut
+ * instead: the same solid, since the old bore is empty, and one the kernel
+ * accepts where the new wall lies close to the old one (#2790). A wall
+ * widened past held pockets' radii is cut in stages, first to a pocket's
+ * radius (or through each in turn) and then the annulus beyond it, which the
+ * kernel accepts where the new wall lies close to a pocket's.
  */
 function enlargeThroughHole(
   kernel: RemusKernel,
@@ -407,52 +556,110 @@ function enlargeThroughHole(
   face: number,
   geometry: ThroughHoleGeometry,
   radius: number,
-  newBore: number
+  newBore: number,
+  extension: number,
+  held: { start: boolean; end: boolean; steps: number[] }
 ): { solid: number; boundedCutter: boolean } {
+  const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
+  if (!axis) throw new Error('The selected face has a degenerate axis.');
   const boreEdges = new Set(kernel.getFaceEdges(face));
   const hasConicalMouth = [...kernel.getSolidFaces(solid)].some(
     (candidate) =>
       surfaceTypeOf(kernel, candidate) === 'cone' &&
       [...kernel.getFaceEdges(candidate)].some((edge) => boreEdges.has(edge))
   );
-  const fullDepthCut = () => {
-    const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
-    if (!axis) throw new Error('The selected face has a degenerate axis.');
+  const along = (point: Vec3) => dot(subtract(point, geometry.axisStart), axis);
+  // Axial positions (from axisStart) between which the cutter runs.
+  const fullDepth = (): [number, number] => {
     const bounds = kernel.boundingBox(solid);
     if (bounds.length !== 6 || !bounds.every(Number.isFinite))
       throw new Error('The through-hole’s full depth could not be measured.');
-    const corners: Vec3[] = [];
+    const reach: number[] = [];
     for (const x of [bounds[0]!, bounds[3]!])
       for (const y of [bounds[1]!, bounds[4]!])
-        for (const z of [bounds[2]!, bounds[5]!]) corners.push({ x, y, z });
-    const along = (point: Vec3) =>
-      dot(subtract(point, geometry.axisStart), axis);
-    const reach = corners.map(along);
+        for (const z of [bounds[2]!, bounds[5]!])
+          reach.push(along({ x, y, z }));
     const margin = Math.max(1, radius);
-    const start = add(
-      geometry.axisStart,
-      scale(axis, Math.min(...reach) - margin)
-    );
-    const end = add(
-      geometry.axisStart,
-      scale(axis, Math.max(...reach) + margin)
-    );
-    const output = exactCut(
-      kernel,
-      solid,
-      cylinderAlongAxis(kernel, start, end, radius)
-    );
-    return {
-      solid: output,
-      boundedCutter: false
-    };
+    return [
+      held.start ? 0 : Math.min(...reach) - margin,
+      held.end ? geometry.axialLength : Math.max(...reach) + margin
+    ];
   };
-  if (hasConicalMouth) return fullDepthCut();
-  try {
-    return { solid: exactCut(kernel, solid, newBore), boundedCutter: true };
-  } catch {
-    return fullDepthCut();
+  const bounded = (): [number, number] => [
+    held.start ? 0 : -extension,
+    held.end ? geometry.axialLength : geometry.axialLength + extension
+  ];
+  const cylinder = ([from, to]: [number, number], r: number) =>
+    cylinderAlongAxis(
+      kernel,
+      add(geometry.axisStart, scale(axis, from)),
+      add(geometry.axisStart, scale(axis, to)),
+      r
+    );
+  const cut = (span: [number, number]) =>
+    exactCut(kernel, solid, cylinder(span, radius));
+  // Cut through each of `radii` in turn, then the ring from the last (or
+  // the old wall) out to the new radius; the bore inside is empty.
+  const staged =
+    (radii: number[]) =>
+    (span: [number, number]): number => {
+      let current = solid;
+      for (const r of radii)
+        current = exactCut(kernel, current, cylinder(span, r));
+      const inner = radii[radii.length - 1] ?? geometry.radius;
+      return exactCut(
+        kernel,
+        current,
+        exactCut(
+          kernel,
+          cylinder(span, radius),
+          cylinder([span[0] - 1, span[1] + 1], inner)
+        )
+      );
+    };
+  const steps = [...new Set(held.steps)]
+    .filter((r) => r < radius - DIRECT_EDIT_TOLERANCE)
+    .sort((x, y) => y - x);
+  // The plain cut; the annulus; staged through each held pocket's radius
+  // alone, widest first; then through all of them, narrowest first.
+  const attempts = [
+    cut,
+    staged([]),
+    ...steps.map((r) => staged([r])),
+    ...(steps.length > 1 ? [staged([...steps].reverse())] : [])
+  ];
+  if (!held.start && !held.end) {
+    // Neither end is a step: exactly the cut this function always made.
+    const fullDepthCut = () => ({
+      solid: cut(fullDepth()),
+      boundedCutter: false
+    });
+    if (hasConicalMouth) return fullDepthCut();
+    try {
+      return { solid: exactCut(kernel, solid, newBore), boundedCutter: true };
+    } catch {
+      return fullDepthCut();
+    }
   }
+  const spans = hasConicalMouth ? [fullDepth()] : [bounded(), fullDepth()];
+  for (const span of spans) {
+    for (const attempt of attempts) {
+      try {
+        return {
+          solid: attempt(span),
+          boundedCutter: !hasConicalMouth && span === spans[0]
+        };
+      } catch {
+        // Try the next construction.
+      }
+    }
+  }
+  throw new HeldEndCutRefused(
+    `Through-hole diameter ${formatSize(radius * 2)} could not be cut exactly ` +
+      'where the hole steps to another diameter. Cutting past that step would ' +
+      'move it, so the resize was not applied. A different diameter may ' +
+      'succeed.'
+  );
 }
 
 /**
@@ -705,7 +912,12 @@ export function resizeThroughHole(
   operation: Extract<DirectEditOperation, { kind: 'resize-through-hole' }>,
   scope: Record<string, number>,
   viaLineage = false
-): { solid: number; changed: boolean; boundedCutter?: boolean } {
+): {
+  solid: number;
+  changed: boolean;
+  boundedCutter?: boolean;
+  held?: { start: boolean; end: boolean };
+} {
   const geometry = requireThroughHole(
     kernel,
     solid,
@@ -749,6 +961,7 @@ export function resizeThroughHole(
     throughHoleRimFillets(kernel, solid, face, geometry, rimTolerance) ?? [];
   let output: number;
   let boundedCutter = false;
+  let held = { start: false, end: false };
   if (rimFillets.length > 0) {
     output = resizeFilletedThroughHole(
       kernel,
@@ -787,13 +1000,23 @@ export function resizeThroughHole(
       if (chamfered !== null) {
         output = chamfered;
       } else if (radius > geometry.radius) {
+        const ends = throughHoleHeldEnds(
+          kernel,
+          solid,
+          face,
+          geometry,
+          rimTolerance
+        );
+        held = ends;
         const cut = enlargeThroughHole(
           kernel,
           solid,
           face,
           geometry,
           radius,
-          newBore
+          newBore,
+          extension,
+          ends
         );
         output = cut.solid;
         boundedCutter = cut.boundedCutter;
@@ -814,6 +1037,7 @@ export function resizeThroughHole(
         );
       }
     } catch (error) {
+      if (error instanceof HeldEndCutRefused) throw error;
       throw new Error(
         `Through-hole diameter ${diameter} does not fit this body: ${
           exactBooleanRefusalReason(error) ??
@@ -883,7 +1107,7 @@ export function resizeThroughHole(
         : `The hole could not be resized to Ø${diameter} exactly; its wall would become an approximation.`
     );
   }
-  return { solid: output, changed: true, boundedCutter };
+  return { solid: output, changed: true, boundedCutter, held };
 }
 
 type ImportedBlindHoleOperation = Extract<
@@ -2365,10 +2589,12 @@ export function applyDirectEdit(
           diameter * 0.01
         );
         const selectedEdges = new Set(kernel.getFaceEdges(face));
+        // A held end stops the cutter on its own plane: nothing moves there.
         for (const endpoint of [
-          { point: geometry.axisStart, sign: -1 },
-          { point: geometry.axisEnd, sign: 1 }
+          { point: geometry.axisStart, sign: -1, held: resized.held?.start },
+          { point: geometry.axisEnd, sign: 1, held: resized.held?.end }
         ]) {
+          if (endpoint.held) continue;
           const carrier = planeCarrier(axis, endpoint.point);
           if (!carrier) continue;
           const supports = topologyCandidatesForSolid(kernel, solid).filter(
@@ -3218,9 +3444,9 @@ export function applyDirectEdit(
         Array.from(kernel.getSolidFaces(output))
       )
     : null;
-  // The exact sleeve route has no journal, and a boss resize is journaled
-  // from geometry only: neither is construction history (ADR-013, M07), so
-  // both carry names by the carrier the resize constructs.
+  // The exact sleeve route has no journal, and a resize the kernel journals
+  // from geometry is not construction history (ADR-013, M07), so both carry
+  // names by the carrier the resize constructs.
   if (!relation || relation.inferred) {
     return predictedCarrierEdit(
       kernel,
@@ -3236,7 +3462,23 @@ export function applyDirectEdit(
     source: target.lineage,
     sourceCandidates,
     resultCandidates: topologyCandidatesForSolid(kernel, output),
-    relation
+    // A resize through the wall's blend group was journaled by inference
+    // until the kernel proved the same pairs from its own records. Its names
+    // now cross by that history, and keep the protection the inferred
+    // journal had: one the retired positional reading disputes is withheld
+    // (ADR-013, amendment of 2026-12-06).
+    relation:
+      journal?.route === 'group'
+        ? {
+            ...relation,
+            retiredPlacements: retiredPositionalFaceMap(
+              kernel,
+              journal.op,
+              Array.from(kernel.getSolidFaces(solid)),
+              Array.from(kernel.getSolidFaces(output))
+            )
+          }
+        : relation
   });
   return {
     solids: [output],

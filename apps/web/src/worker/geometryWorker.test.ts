@@ -142,6 +142,18 @@ function boxDocument(name: string, width = 1): ProjectDocument {
 
 const settle = (ms = 250) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * #2825: an active-row mesh file reads its builds' failures with the reader
+ * STEP and IGES take, and hears what it holds before it is written.
+ */
+const ACTIVE_ROW_MESH_READING = {
+  failures: expect.objectContaining({
+    read: expect.any(Function) as unknown,
+    rowFailure: expect.any(Function) as unknown
+  }) as unknown,
+  onScope: expect.any(Function) as unknown
+};
+
 beforeEach(() => {
   vi.resetModules();
   vi.unstubAllGlobals();
@@ -2285,6 +2297,8 @@ describe('geometry worker rebuild coordination', () => {
       placements: [],
       refused: [],
       warnings: ['Ball has no flat face to lay it on'],
+      // #2833: two outline curves written as straight segments.
+      sampledCurves: 2,
       rowName: 'Wide',
       failures
     }));
@@ -2386,6 +2400,10 @@ describe('geometry worker rebuild coordination', () => {
             scope: failures
           })
         );
+      for (const requestId of ['row-layout', 'scoped-layout'])
+        expect(scope.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ requestId, sampledCurves: 2 })
+        );
       expect(scope.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({
           type: 'export',
@@ -2433,6 +2451,80 @@ describe('geometry worker rebuild coordination', () => {
     });
   });
 
+  it('says what an active-row mesh file holds and leaves out, as the kernel read it (#2825)', async () => {
+    // The kernel reads the builds' failures, each pinned row's included,
+    // and says what the file holds before it writes it.
+    const said = {
+      bodyCount: 1,
+      failures: {
+        heldOut: 1,
+        stale: 0,
+        note: 'Cylinder part not exported: “Cylinder” in Wide failed to rebuild, so it has no geometry to write. Fix or suppress the failed feature in that configuration to export it.'
+      }
+    };
+    type Reading = { onScope?(scope: typeof said): void };
+    const exportMesh = vi.fn(
+      async (_document: unknown, _ids: unknown, options: Reading) => {
+        options.onScope?.(said);
+        return new Uint8Array([80, 75, 3, 4]);
+      }
+    );
+    const exportStl = vi.fn(
+      async (
+        _document: unknown,
+        _ids: unknown,
+        _deflection: unknown,
+        options: Reading
+      ) => {
+        options.onScope?.(said);
+        return 'solid model\nendsolid model\n';
+      }
+    );
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportMesh,
+      exportStl
+    });
+    const document = boxDocument('Pinned');
+    for (const [requestId, format] of [
+      ['active-3mf', '3mf'],
+      ['active-stl', 'stl']
+    ] as const)
+      post(scope, {
+        type: 'export',
+        requestId,
+        document,
+        bodyIds: document.bodyOrder,
+        format,
+        deflection: 0.05
+      });
+    const told = (requestId: string): unknown =>
+      expect.objectContaining({
+        type: 'export',
+        ok: true,
+        requestId,
+        bodyCount: 1,
+        scope: said.failures
+      });
+    await vi.waitFor(() => {
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        told('active-3mf'),
+        expect.objectContaining({ transfer: [expect.any(ArrayBuffer)] })
+      );
+      expect(scope.postMessage).toHaveBeenCalledWith(told('active-stl'));
+    });
+    expect(exportMesh).toHaveBeenCalledWith(
+      document,
+      document.bodyOrder,
+      expect.objectContaining(ACTIVE_ROW_MESH_READING)
+    );
+    expect(exportStl).toHaveBeenCalledWith(
+      document,
+      document.bodyOrder,
+      0.05,
+      expect.objectContaining(ACTIVE_ROW_MESH_READING)
+    );
+  });
+
   it('transfers binary mesh exports back with their request id', async () => {
     const exportMesh = vi.fn(async () => new Uint8Array([80, 75, 3, 4]));
     const { scope } = await installWorker(async () => derived('unused'), {
@@ -2470,7 +2562,8 @@ describe('geometry worker rebuild coordination', () => {
     );
     expect(exportMesh).toHaveBeenCalledWith(document, document.bodyOrder, {
       format: '3mf',
-      deflection: 0.05
+      deflection: 0.05,
+      ...ACTIVE_ROW_MESH_READING
     });
   });
 
@@ -2512,7 +2605,8 @@ describe('geometry worker rebuild coordination', () => {
     );
     expect(exportMesh).toHaveBeenCalledWith(document, document.bodyOrder, {
       format: 'ply',
-      deflection: 0.05
+      deflection: 0.05,
+      ...ACTIVE_ROW_MESH_READING
     });
   });
 
@@ -2746,7 +2840,10 @@ describe('geometry worker rebuild coordination', () => {
       text: '0\r\nSECTION\r\n',
       sampledCurves: 1
     }));
-    const exportFaceDxf = vi.fn(async () => 'face');
+    const exportFaceDxf = vi.fn(async () => ({
+      text: 'face',
+      sampledCurves: 0
+    }));
     const { scope } = await installWorker(async () => derived('unused'), {
       exportSectionDxf,
       exportFaceDxf
@@ -2792,6 +2889,48 @@ describe('geometry worker rebuild coordination', () => {
     expect(exportFaceDxf).not.toHaveBeenCalled();
   });
 
+  it('carries the face exporter’s count of curves written as chords', async () => {
+    // #2833: an elliptical rim on a planar face is a polyline in R12.
+    const exportFaceDxf = vi.fn(async () => ({
+      text: '0\r\nSECTION\r\n',
+      sampledCurves: 1
+    }));
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportFaceDxf
+    });
+    const document = addPrimitiveFeature(
+      createProjectDocument('Face DXF', toUserId('user')),
+      {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 20, depth: 30 }
+      }
+    );
+    const face = { bodyId: document.bodyOrder[0]!, faceHash: 7 };
+    post(scope, {
+      type: 'export',
+      requestId: 'dxf-face-1',
+      document,
+      bodyIds: document.bodyOrder,
+      format: 'dxf',
+      face
+    });
+
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'export',
+          ok: true,
+          format: 'dxf',
+          requestId: 'dxf-face-1',
+          text: '0\r\nSECTION\r\n',
+          sampledCurves: 1
+        })
+      )
+    );
+    expect(exportFaceDxf).toHaveBeenCalledWith(document, face, {});
+  });
+
   it('leaves the body selection to the adapter when the caller names none', async () => {
     const exportSectionDxf = vi.fn(async () => ({
       text: '0\r\nSECTION\r\n',
@@ -2834,7 +2973,10 @@ describe('geometry worker rebuild coordination', () => {
       text: 'section',
       sampledCurves: 0
     }));
-    const exportFaceDxf = vi.fn(async () => 'face');
+    const exportFaceDxf = vi.fn(async () => ({
+      text: 'face',
+      sampledCurves: 0
+    }));
     const { scope } = await installWorker(async () => derived('unused'), {
       exportSketchDxf,
       exportSectionDxf,
@@ -3133,13 +3275,89 @@ describe('geometry worker rebuild coordination', () => {
         })
       )
     );
-    // The kernel's default facet angle: none sent.
+    // The kernel's default facet angle: none sent. #2498: the active row's
+    // bodies are read through its builds' failures, as its mesh file is.
     expect(meshQuality).toHaveBeenCalledWith(
       document,
       document.bodyOrder,
       0.08,
-      {}
+      { failures: ACTIVE_ROW_MESH_READING.failures }
     );
+  });
+
+  it("checks a row's mesh file over the bodies it writes, not the ones its build holds back (#2498)", async () => {
+    // A row whose Round failed: the unrounded Stock stands under its id,
+    // and the row's mesh file leaves it out (#2254).
+    let row = addPrimitiveFeature(
+      createProjectDocument('Row', toUserId('user')),
+      {
+        name: 'Base',
+        primitiveKind: 'box',
+        dimensions: { width: 6, height: 6, depth: 6 }
+      }
+    );
+    const base = row.bodyOrder.at(-1)!;
+    row = addPrimitiveFeature(row, {
+      name: 'Stock',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 5 }
+    });
+    const rounded = filletEdges(row, {
+      name: 'Round',
+      targetBodyId: row.bodyOrder.at(-1)!,
+      edgeHashes: [1],
+      size: 100
+    });
+    const round = listFeaturesInOrder(rounded.document).find(
+      (feature) => feature.name === 'Round'
+    )!;
+    const documentExportBuild = vi.fn(async () => ({
+      bodies: [
+        { bodyId: base, name: 'Base' },
+        { bodyId: rounded.bodyId, name: 'Stock' }
+      ],
+      built: [
+        { bodyId: base, consumed: false },
+        { bodyId: rounded.bodyId, consumed: false }
+      ],
+      featureWarnings: [
+        {
+          featureId: round.featureId,
+          featureName: 'Round',
+          kind: 'build-failed' as const,
+          message: 'failed'
+        }
+      ],
+      sketchProjections: {}
+    }));
+    const report = { watertight: true, bodies: [] };
+    const meshQuality = vi.fn(async () => report);
+    const { scope } = await installWorker(async () => derived('unused'), {
+      documentExportBuild,
+      meshQuality
+    });
+    post(scope, {
+      type: 'mesh-quality',
+      requestId: 'row-quality',
+      document: rounded.document,
+      bodyIds: [],
+      allShownBodies: true,
+      deflection: 0.08,
+      units: 'cm'
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'mesh-quality',
+          ok: true,
+          requestId: 'row-quality',
+          report
+        })
+      )
+    );
+    expect(meshQuality).toHaveBeenCalledWith(rounded.document, [base], 0.08, {
+      units: 'cm'
+    });
   });
 
   it('answers recognize-imported-face requests with the adapter summary', async () => {

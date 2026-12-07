@@ -21,6 +21,7 @@ import {
   formatFlatPatternNumber,
   flatPatternDxf,
   flatPatternExtents,
+  flatPatternSampledCurves,
   flatPatternSvg,
   type SheetMetalFlatPattern
 } from '@openzcad/kernel-adapter/sheet-metal-flat-pattern';
@@ -1270,6 +1271,48 @@ describe(
       ).rejects.toThrow(
         '"Scale A" scales only part of what "Bracket" became, so its flat pattern has no single scale. Scale the whole sheet before it is divided, or suppress "Scale A".'
       );
+    });
+
+    it('counts an elliptical cutout the DXF writes as a polyline (#2833)', async () => {
+      const plate = sheet(
+        [
+          rectangle(0, 0, 100, 30),
+          {
+            objectKind: 'ellipse',
+            centerX: 20,
+            centerY: 15,
+            radiusX: 8,
+            radiusY: 4,
+            rotationDeg: 0
+          }
+        ],
+        [line(60, 0, 60, 30)],
+        ([lineId], sketchId) => [bend('b1', sketchId, lineId!)],
+        [{ x: 2, y: 2 }]
+      );
+      const pattern = await adapter.sheetMetalFlatPattern(
+        plate.document,
+        plate.featureId
+      );
+      const text = flatPatternDxf(pattern, 'mm');
+      const polylines = text
+        .split('\r\n')
+        .filter(
+          (value, index, all) => value === 'POLYLINE' && all[index - 1] === '0'
+        );
+      expect(polylines.length).toBeGreaterThan(0);
+      // The dialog's notice reads this count: one per polyline in the file.
+      expect(flatPatternSampledCurves(pattern)).toBe(polylines.length);
+      // The L bracket is lines and arcs only: nothing to disclose.
+      const bracket = lBracket();
+      expect(
+        flatPatternSampledCurves(
+          await adapter.sheetMetalFlatPattern(
+            bracket.document,
+            bracket.featureId
+          )
+        )
+      ).toBe(0);
     });
 
     it('samples a curved cutout to the chord budget of the scaled part', async () => {

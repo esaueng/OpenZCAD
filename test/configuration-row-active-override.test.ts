@@ -21,6 +21,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import { IDENTITY_PLACEMENT, type ProjectDocument } from '@openzcad/shared';
+import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
 import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 import {
   RemusKernel,
@@ -234,6 +235,29 @@ describe(
       expect(box![3]).toBeCloseTo(32, 6);
     });
 
+    it('checks a refused part as the file using the active row writes it (#2498)', async () => {
+      // The export refuses Boss until the user chooses the active row; that
+      // file is the only one it can write of Boss, so the check measures it
+      // (as the check before #2498 measured the active build), never refuses.
+      const { document, boss } = fixture();
+      for (const failures of [undefined, exportFailureReader]) {
+        const report = await adapter.meshQuality(document, [boss], 0.2, {
+          ...(failures ? { failures } : {})
+        });
+        expect(report.bodies.map((body) => body.bodyId)).toEqual([boss]);
+        expect(report.watertight).toBe(true);
+        const data = await adapter.exportMesh(document, [boss], {
+          format: '3mf',
+          deflection: 0.2,
+          activeRowFor: [BOSS],
+          ...(failures ? { failures } : {})
+        });
+        expect(report.triangleCount).toBe(
+          [...threeMfModel(data).matchAll(/<triangle\b/g)].length
+        );
+      }
+    });
+
     it('records the substitution in a 3MF package’s metadata', async () => {
       const { document, boss } = fixture();
       let reported: readonly unknown[] = [];
@@ -256,9 +280,9 @@ describe(
       expect(model.indexOf('<metadata')).toBeLessThan(
         model.indexOf('<resources')
       );
-      expect(
-        threeMfMetadata(model).get(THREE_MF_SUBSTITUTION_METADATA)
-      ).toBe(`${ROW_SUBSTITUTION_HEADING}\n${BOSS_LINE}`);
+      expect(threeMfMetadata(model).get(THREE_MF_SUBSTITUTION_METADATA)).toBe(
+        `${ROW_SUBSTITUTION_HEADING}\n${BOSS_LINE}`
+      );
     });
 
     it('records the substitution in the IGES start section', async () => {
@@ -305,9 +329,9 @@ describe(
         rowId: null,
         bodyIds: [boss, stop]
       });
-      expect(refusedPlan.substitutable?.map((part) => part.componentId)).toEqual(
-        ['c_boss']
-      );
+      expect(
+        refusedPlan.substitutable?.map((part) => part.componentId)
+      ).toEqual(['c_boss']);
       const written = await adapter.exportExact('step', document, {
         rowId: null,
         bodyIds: [boss, stop],
@@ -353,7 +377,12 @@ describe(
       const mirror = mirrored.bodyId;
       let document = addAssemblyComponents(mirrored.document, {
         components: [
-          { componentId: 'c_mirror', name: 'Mirror', bodyId: mirror, grounded: true }
+          {
+            componentId: 'c_mirror',
+            name: 'Mirror',
+            bodyId: mirror,
+            grounded: true
+          }
         ]
       });
       document = updateAssemblyComponent(document, {
@@ -364,9 +393,9 @@ describe(
         rowId: null,
         bodyIds: [mirror]
       });
-      expect(refusedPlan.substitutable?.map((part) => part.componentId)).toEqual(
-        ['c_boss']
-      );
+      expect(
+        refusedPlan.substitutable?.map((part) => part.componentId)
+      ).toEqual(['c_boss']);
       const written = await adapter.exportExact('step', document, {
         rowId: null,
         bodyIds: [mirror],

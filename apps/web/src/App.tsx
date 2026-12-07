@@ -2542,6 +2542,7 @@ import {
   newBlendValidationTarget
 } from './lib/interaction/blendPreview';
 import { errorMessage } from './lib/errors';
+import { writeFaceDxf } from './lib/faceDxf';
 import {
   buildOffsetFaces,
   faceSetOffsetStart,
@@ -16259,10 +16260,12 @@ export function App() {
     const nextTool = data?.featureKind ?? request.tool;
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
+      // The tool (or the feature's edit) was not opened: a refusal.
       setStatus(
         feature
           ? `${TOOL_META[nextTool].label}: ${reason}.`
-          : toolRefusalStatus(nextTool, reason)
+          : toolRefusalStatus(nextTool, reason),
+        { refusal: true }
       );
       return;
     }
@@ -16309,7 +16312,7 @@ export function App() {
   function openTool(nextTool: ToolId): boolean {
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
-      setStatus(toolRefusalStatus(nextTool, reason));
+      setStatus(toolRefusalStatus(nextTool, reason), { refusal: true });
       return false;
     }
     // Any other tool takes the lane from the Move card; with nothing
@@ -24342,37 +24345,26 @@ export function App() {
       setStatus('The selected face is no longer available.');
       return;
     }
-    const stem = exportFileStem(doc.name);
     try {
-      setStatus('Exporting face outline as DXF…');
-      const result = await geometry.exportModel(
-        'dxf',
-        shown,
-        [target.bodyId as BodyId],
-        {
-          units: exportUnitsFor(doc.units),
-          face: {
-            bodyId: target.bodyId as BodyId,
-            faceHash: face.hash,
-            ...(face.reference?.kind === 'face'
-              ? { faceReference: face.reference }
-              : {})
-          }
-        }
-      );
-      if (!('text' in result)) {
-        throw new Error('The DXF export returned no text.');
-      }
-      const saved = await saveCadTextFile(
-        `${stem}-face.dxf`,
-        'dxf',
-        result.text
-      );
-      setStatus(
-        saved
-          ? `Exported face outline to ${stem}-face.dxf.`
-          : 'DXF export cancelled.'
-      );
+      // #2833: the helper says when the outline holds a curve as chords.
+      // Imported statically: the export worked offline before it, and a
+      // chunk fetched on first use would not.
+      await writeFaceDxf({
+        geometry,
+        document: shown,
+        bodyId: target.bodyId as BodyId,
+        face: {
+          bodyId: target.bodyId as BodyId,
+          faceHash: face.hash,
+          ...(face.reference?.kind === 'face'
+            ? { faceReference: face.reference }
+            : {})
+        },
+        units: exportUnitsFor(doc.units),
+        stem: exportFileStem(doc.name),
+        save: saveCadTextFile,
+        announce: setStatus
+      });
     } catch (error) {
       setStatus(errorMessage(error, 'DXF export failed.'));
     }
@@ -25135,6 +25127,19 @@ export function App() {
     setMeshExportOpen(true);
   }
 
+  /**
+   * #2825: a mesh file of the active row is asked for the scope STEP and
+   * IGES are (`exportRequestBodyIds`): the worker reads the failures of the
+   * builds the file is written from, each pinned row's included, leaves out
+   * what they hold back and says it, as the kernel's plan of STEP does.
+   * Another row's target is the row's, as it is.
+   */
+  function meshRequestTarget(target: ExportTarget): ExportTarget {
+    return target.allShownBodies
+      ? target
+      : { ...target, bodyIds: exportRequestBodyIds };
+  }
+
   /** F06: what an export of `rowId` writes (`exportTargetFor`). */
   function exportTarget(rowId: string | null): ExportTarget | null {
     if (!doc) return null;
@@ -25502,10 +25507,13 @@ export function App() {
     /** #2463: the parts the user chose to write using the active row. */
     chosen?: readonly RowSubstitution[]
   ) {
-    const target = readyExportTarget('export-mesh', exportRowId);
-    if (!target || !doc) {
+    const ready = readyExportTarget('export-mesh', exportRowId);
+    if (!ready || !doc) {
       return;
     }
+    // #2825: one file of the active row asks for the scope STEP asks for;
+    // one file per body splits the bodies on screen.
+    const target = tolerances.perBody ? ready : meshRequestTarget(ready);
     const source = doc;
     const rowId = exportRowId;
     // #2080: the unit is read at the click, the one the dialog showed and any
@@ -25573,10 +25581,11 @@ export function App() {
       ...tolerances
     }: { angularTolerance?: number; overLimit?: MeshToleranceOverrun } = {}
   ) {
-    const written = readyExportTarget('open-in-slicer', exportRowId);
-    if (!written || !doc) {
+    const ready = readyExportTarget('open-in-slicer', exportRowId);
+    if (!ready || !doc) {
       return;
     }
+    const written = meshRequestTarget(ready);
     const source = doc;
     const { bodyIds, allShownBodies, rowName } = written;
     const rowTarget = rowExportTarget(written, source, exportRowId);

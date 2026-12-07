@@ -37,7 +37,7 @@
   "compact-stage-overlaps.spec.ts": 21,
   "compact-tray-labels.spec.ts": 25,
   "compact-view-tweak.spec.ts": 33,
-  "configuration-export.spec.ts": 11,
+  "configuration-export.spec.ts": 17,
   "configuration-instances.spec.ts": 9,
   "configuration-row-active-override.spec.ts": 8,
   "configuration-row-drawings.spec.ts": 11,

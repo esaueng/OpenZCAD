@@ -2,8 +2,10 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import {
   addPrimitiveFeature,
+  booleanBodies,
   createProjectDocument,
-  holeBody
+  holeBody,
+  transformBody
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -17,6 +19,7 @@ import {
   type CncLayoutKernel
 } from '../packages/kernel-adapter/src/exact-cnc-layout';
 import { importDxfSketch } from '../apps/web/src/lib/dxfImport';
+import { writeCncLayoutDxf } from '../apps/web/src/lib/cncLayoutDxf';
 import { dxfTextLength } from '@openzcad/io-dxf';
 import { parseCadPatchProposal } from '@openzcad/ai-contracts';
 import {
@@ -452,5 +455,100 @@ describe('CNC layout review regressions', () => {
     expect(
       top.filter((e) => e.type === 'CIRCLE').map((e) => num(e, 40))
     ).toEqual([0.5]);
+  });
+});
+
+describe('CNC layout of an exact curve the file holds as chords (#2833)', () => {
+  /**
+   * A 20 x 10 x 6 bar bored through by a 2 mm cylinder leaning 30 degrees
+   * about X: laid on a 20 x 10 face, its upward face's rim of the bore is an
+   * exact ellipse, which DXF R12 can only hold as a polyline.
+   */
+  function obliquelyBoredBar(): { document: ProjectDocument; bodyId: BodyId } {
+    let document = createProjectDocument('Oblique bore', toUserId('user_cnc'));
+    document = addPrimitiveFeature(document, {
+      name: 'bar',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 6 }
+    });
+    document = addPrimitiveFeature(document, {
+      name: 'bore',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 2, height: 20 }
+    });
+    const barId = document.bodyOrder[0]!;
+    const boreId = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: 'Lean bore',
+      targetBodyId: boreId,
+      translation: { x: 10, y: 5, z: -7 },
+      rotationDeg: { x: 30, y: 0, z: 0 },
+      pivot: { x: 10, y: 5, z: 3 }
+    }).document;
+    const bored = booleanBodies(document, {
+      name: 'Bore',
+      operation: 'subtract',
+      targetBodyIds: [barId, boreId]
+    });
+    return { document: bored.document, bodyId: bored.bodyId };
+  }
+
+  it('writes the elliptical rim as a polyline, counts it and says so', async () => {
+    const { document, bodyId } = obliquelyBoredBar();
+    // The planned export the worker runs for File › CNC cut layout.
+    const written = await adapter.exportCncLayout(document, {
+      rowId: null,
+      bodyIds: [bodyId]
+    });
+    const polylines = entities(written.text).filter(
+      (entity) => entity.type === 'POLYLINE'
+    );
+    expect(polylines.length).toBeGreaterThan(0);
+    expect(written.sampledCurves).toBe(polylines.length);
+
+    const announce: string[] = [];
+    let saved = '';
+    await writeCncLayoutDxf({
+      geometry: {
+        exportModel: async (_format, drawn, bodyIds, options) => {
+          const layout = await adapter.exportCncLayout(
+            drawn,
+            { rowId: null, bodyIds },
+            { units: options!.units ?? 'mm' }
+          );
+          return {
+            type: 'export',
+            ok: true,
+            requestId: 'test',
+            format: 'dxf',
+            text: layout.text,
+            warnings: [...layout.warnings],
+            sampledCurves: layout.sampledCurves
+          };
+        }
+      },
+      target: { document, bodyIds: [bodyId], rowId: null },
+      units: 'mm',
+      stem: 'bar',
+      save: async (_name, _format, text) => {
+        saved = text;
+        return true;
+      },
+      announce: (message) => announce.push(message)
+    });
+    expect(saved).toBe(written.text);
+    expect(announce.at(-1)).toBe(
+      'Exported the CNC cut layout to bar-cnc.dxf, one layer per face height. Curved edges are written as straight segments.'
+    );
+  });
+
+  it('counts nothing for a drilled plate of lines and circles', async () => {
+    const { document, plate } = await shopDocument();
+    const written = await adapter.exportCncLayout(document, {
+      rowId: null,
+      bodyIds: [plate]
+    });
+    expect(written.text).not.toContain('POLYLINE');
+    expect(written.sampledCurves).toBe(0);
   });
 });

@@ -595,14 +595,10 @@ describe('QA 2026-11-14 P1 #7: pocket-floor fillet loops (esaueng/remus#1778)', 
         size: 3
       }).document
     );
-    // The cliff's category is `internal` on Remus up to 2026.1.199 and
-    // `unsupported` once esaueng/remus#2204 ships; either pin passes.
-    expect(
-      [
-        { kind: 'typed', code: 'blend/internal/cliff-encountered' },
-        { kind: 'typed', code: 'blend/unsupported/cliff-encountered' }
-      ],
+    expectTypedRefusal(
+      refused,
+      'blend/unsupported/cliff-encountered',
       'pocket floor loop R3 (equals pocket depth)'
-    ).toContainEqual(refused);
+    );
   }, 300_000);
 });

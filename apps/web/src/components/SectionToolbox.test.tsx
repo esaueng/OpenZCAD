@@ -16,7 +16,10 @@ import {
   sectionSliderStep,
   snapSectionOffset
 } from './SectionToolbox';
-import type { SectionOutlineState } from '../lib/sectionOutline';
+import {
+  sectionOutlineFromReport,
+  type SectionOutlineState
+} from '../lib/sectionOutline';
 
 function setup() {
   const onOffset = vi.fn();
@@ -199,6 +202,52 @@ describe('compact section controls', () => {
     setup();
     expect(screen.getByText(/Rough cut from the screen mesh/)).toBeVisible();
     expect(screen.getByLabelText('Export the section as DXF')).toBeDisabled();
+  });
+});
+
+describe('the DXF button says what the file holds (#2833)', () => {
+  it('never promises exact curves R12 cannot hold, even for an exact cut', () => {
+    // An exact cut can be an ellipse, which R12 holds only as a polyline:
+    // the hint names what stays exact and what becomes straight segments.
+    const exact = sectionOutlineFromReport({
+      plane: { origin: [0, 0, 5], normal: [0, 0, 1] },
+      regions: [
+        {
+          bodyId: 'body_a',
+          area: 26.589,
+          boundary: 'exact',
+          loops: [{ kind: 'outer', points: [[0, 0, 5]] }],
+          positions: new Float32Array([0, 0, 5]),
+          indices: new Uint32Array([0])
+        }
+      ],
+      refusals: []
+    } as unknown as Parameters<typeof sectionOutlineFromReport>[0]);
+    expect(exact.kind === 'exact' && exact.boundary).toBe('exact');
+    render(
+      <SectionToolbox
+        section={{ plane: 'XY', offset: 5 }}
+        range={{ min: 0, max: 10 }}
+        outline={exact}
+        active
+        units="mm"
+        onSwitch={vi.fn()}
+        onPlane={vi.fn()}
+        onOffset={vi.fn()}
+        onCommit={vi.fn()}
+        onFlip={vi.fn()}
+        onExport={vi.fn()}
+      />
+    );
+    const button = screen.getByLabelText('Export the section as DXF');
+    expect(button).toBeEnabled();
+    fireEvent.focus(button);
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip).toHaveTextContent(
+      'Writes the section as DXF: lines, arcs and circles exact, other curves as straight segments'
+    );
+    expect(tooltip).not.toHaveTextContent(/exact section curves/);
+    cleanup();
   });
 });
 
