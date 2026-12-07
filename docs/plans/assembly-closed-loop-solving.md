@@ -329,6 +329,67 @@ why, and the viewport does not drag them. The runtime also refuses such an
 edit as a backstop. Study keys interpolate each joint on its own, which
 would open the loop between keys.
 
-The rest of slice 3 is still open. It covers the one-stage scissor lift
-(several closures in one block), a proven redundant constraint, conflicting
-constraints, and a locked but valid pose shown in the panel.
+## Slice 3 record, second part: the one-stage scissor lift
+
+The slice-1 grouping already puts both closures of a one-stage scissor lift
+into one block, because the two cycles share moving joints. The slice-2
+solver closes it without new code paths. The joint kinds are revolute, slider
+and rigid, so each pin-in-slot end is a slide block: a slider on the base or
+top plus a revolute to the link. That gives six parts, seven joints, two
+closures and a measured mobility of one.
+
+[`test/assembly-loop-solver.test.ts`](../../test/assembly-loop-solver.test.ts)
+reads every point from the tree solve's poses and checks the following:
+- `height² + span² = linkLength²` at the end pivots;
+- both slides travel the same span;
+- both centre pivots meet at (span/2, height/2);
+- each link's far end lies on its top pivot;
+- the top stays level.
+
+These hold to 1e-4 mm across the lift's travel for 100 mm and 7.5 mm links,
+for a lift raised above or lowered below the base, and in inches and metres.
+Driven from the base slide, flat (span = linkLength) is a fold between those
+two assembly modes, and they carry opposite witnesses. Driven from the base
+pin, flat is not a fold: the pin turns through it continuously, so the
+raised and lowered lifts form one branch for that driver. A slide pushed
+past the links' reach stops on its own side short of flat with
+`loop:singular`. Reversing from that stop recovers without a new gesture.
+`apps/web/src/lib/assembly/loopDrive.test.ts` drives the lift from the base
+slide in Assemble and commits all seven joints as one undo step.
+
+The scissor lift led to these solver changes:
+
+- **Singular stops.** A stop is `loop:singular` only when the motion ran into
+  the fold: the singular-value ratio is below 0.05, and it either fell from
+  the best-conditioned pose the request reached or nothing could move. The
+  scissor's ratio sits near 0.04 even at regular poses, so a short step back
+  from its flat stop was misreported as "cannot pass without flipping". It
+  is now a budget stop, and the next sample continues. A fold reached after
+  leaving the opposite fold stays singular. Steps shrink as a fold nears, so
+  a request that spends its step budget while conditioning worse is called
+  singular even when the value lies short of any fold, as on main. Telling
+  the two apart needs a look further ahead and is left to a follow-up.
+- **Mode check.** Each kept singular direction of the passive Jacobian must
+  keep its sign across a step, not only their determinant. Driven from the
+  pin, a scissor lift's zero span (both links in line) loses two directions
+  at once, so the determinant keeps its sign there. The lift now stops short
+  of zero span instead of jumping over it in one step.
+- **Singular seeds.** A seed whose closure rows should fix every passive
+  coordinate but do not is refused before any motion. An example is a lift
+  saved at zero span, where the driver would leave a second branch to
+  chance. Only rows a coordinate acts on count: a row nonzero at the seed or
+  at a fixed probe pose 0.01 scaled units away in every coordinate. The
+  angular row of a loop of sliders moves with nothing, so a regular
+  two-degree-of-freedom slider loop still drives. Rows that depend on one
+  another everywhere without being zero are not detected; such a loop is
+  refused, not guessed.
+- **Limit stops.** A passive coordinate resting on its limit at the stop,
+  which the motion pushes further into it, names that limit
+  (`loop:over-constrained`), even close to a fold. A limit the motion only
+  touches leaves the stop's own cause. A
+  clamped pose closes to the 0.001 mm acceptance target rather than the
+  polished one.
+
+The rest of slice 3 is still open: a proven redundant constraint,
+conflicting constraints, a locked but valid pose shown in the panel, and
+driving a loop from its closing joint.

@@ -533,6 +533,24 @@ describe('planar four-bar against the circle-intersection oracle', () => {
 });
 
 describe('review regressions', () => {
+  it('calls a stop at the far fold singular after leaving the near one', () => {
+    // 40/30/45/60 mm: the crank reaches ±95.08°. Seeded just inside the
+    // lower bound (poorly conditioned) and typed past the upper one, it
+    // must stop at the upper fold and say so.
+    const reach =
+      Math.acos((40 ** 2 + 60 ** 2 - (30 + 45) ** 2) / (2 * 40 * 60)) / DEG;
+    const { set } = fourBar(40, 30, 45, 60, -reach + 0.001, 1);
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 120 },
+      maxSteps: 64
+    });
+    if (result.ok) throw new Error('expected a stop');
+    expect(result.diagnostic.code).toBe('loop:singular');
+    const held = result.reached?.get('crank')?.[0] ?? NaN;
+    expect(held).toBeGreaterThan(reach - 0.05);
+    expect(held).toBeLessThanOrEqual(reach);
+  });
+
   it('keeps the mode across a toggle when the passive Jacobian is not square', () => {
     // Review finding: a second closure between the same parts makes the
     // passive Jacobian rectangular, so it has no determinant witness. A
@@ -738,6 +756,150 @@ describe('review regressions', () => {
       maxSteps: Number.POSITIVE_INFINITY
     });
     expect(result.ok).toBe(false);
+  });
+
+  it('drives a two-degree-of-freedom loop of sliders whose angular row is empty', () => {
+    // Re-check finding: four sliders X, Y, X, Y close through a revolute
+    // pinned at 0° by a zero-width limit. No coordinate moves the angular
+    // closure row, so the three passive slides face two effective rows and
+    // keep one free direction: a regular two-degree-of-freedom loop, not a
+    // singular seed.
+    const along = (z: Vector3) => (origin: Vector3) =>
+      frame(origin, z, z.x === 1 ? v(0, 1, 0) : v(1, 0, 0));
+    const x = along(v(1, 0, 0));
+    const y = along(v(0, 1, 0));
+    const set: AssemblySet = {
+      components: [
+        component('ground', true),
+        component('a'),
+        component('b'),
+        component('c'),
+        component('d')
+      ],
+      joints: [
+        joint('x1', 'slider', ['ground', x(v(0, 0))], ['a', x(v(0, 0))], [10]),
+        joint('y1', 'slider', ['a', y(v(0, 0))], ['b', y(v(0, 0))], [20]),
+        joint('x2', 'slider', ['b', x(v(0, 0))], ['c', x(v(0, 0))], [-10]),
+        joint('y2', 'slider', ['c', y(v(0, 0))], ['d', y(v(0, 0))], [-20]),
+        {
+          ...joint(
+            'pin',
+            'revolute',
+            ['d', frame(v(0, 0))],
+            ['ground', frame(v(0, 0))],
+            [0]
+          ),
+          limits: [{ min: 0, max: 0 }]
+        }
+      ],
+      positions: [],
+      studies: []
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'x1', dof: 0, value: 10.1 }
+    });
+    if (!result.ok) throw new Error(result.diagnostic.message);
+    expect(result.blocks[0]?.mobility).toBe(2);
+    expectClosed(set, result.values, ['pin']);
+    const value = (id: string) => result.values.get(id)?.[0] ?? NaN;
+    expect(Math.abs(value('x1') - 10.1)).toBeLessThanOrEqual(1e-12);
+    // The opposite slide follows exactly; the free pair stays balanced.
+    expect(Math.abs(value('x2') + 10.1)).toBeLessThanOrEqual(ORACLE_MM);
+    expect(Math.abs(value('y1') + value('y2'))).toBeLessThanOrEqual(ORACLE_MM);
+  });
+
+  it('calls a fold ahead of the request singular when the steps run out first', () => {
+    // Second re-check finding: on this four-bar the crank folds at about
+    // 13.489°. Typed to 13.59°, the default four steps end short of it,
+    // conditioning worse with every step; that stop names the fold. With
+    // the typed budget the crank stops at the fold itself.
+    const { set } = fourBar(60, 8.4, 5.6, 58, 4.3, -1);
+    const short = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 13.59 }
+    });
+    if (short.ok) throw new Error('expected a stop');
+    expect(short.diagnostic.code).toBe('loop:singular');
+    const reached = short.reached;
+    if (!reached) throw new Error('expected movement');
+    const theta = reached.get('crank')?.[0] ?? NaN;
+    expect(theta).toBeGreaterThan(4.3);
+    expect(theta).toBeLessThan(13.489);
+    expectClosed(set, reached, ['tie']);
+    const oracle = fourBarOracle(60, 8.4, 5.6, 58, theta, -1);
+    if (!oracle) throw new Error('reached past reach');
+    expectNear(
+      worldPoint(set, reached, 'coupler', v(8.4, 0)),
+      oracle.P,
+      ORACLE_MM
+    );
+    const typed = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 13.59 },
+      maxSteps: 64
+    });
+    if (typed.ok) throw new Error('expected a stop at the fold');
+    expect(typed.diagnostic.code).toBe('loop:singular');
+    const held = typed.reached?.get('crank')?.[0] ?? NaN;
+    expect(held).toBeGreaterThan(13.489 - 0.05);
+    expect(held).toBeLessThan(13.4893);
+  });
+
+  it('names the fold, not a limit the motion only touches', () => {
+    // Re-check finding: an auxiliary link pinned at the crank's ground
+    // pivot and joined to the crank by an in-plane slider at that pivot.
+    // Closure holds the slider at 0 mm all the way, so a [−1, 0] mm limit
+    // on it removes no travel; the stop is still the four-bar's fold.
+    const reach =
+      Math.acos((40 ** 2 + 60 ** 2 - (30 + 45) ** 2) / (2 * 40 * 60)) / DEG;
+    const run = (limited: boolean) => {
+      const { set: base } = fourBar(40, 30, 45, 60, 10, 1);
+      const slide = (origin: Vector3) => frame(origin, v(1, 0, 0), v(0, 1, 0));
+      const set: AssemblySet = {
+        ...base,
+        components: [...base.components, component('aux')],
+        joints: [
+          ...base.joints,
+          joint(
+            'auxPin',
+            'revolute',
+            ['ground', frame(v(0, 0))],
+            ['aux', frame(v(0, 0))],
+            [10]
+          ),
+          {
+            ...joint(
+              'auxSlide',
+              'slider',
+              ['aux', slide(v(0, 0))],
+              ['crank', slide(v(0, 0))],
+              [0]
+            ),
+            limits: [limited ? { min: -1, max: 0 } : null]
+          }
+        ]
+      };
+      const result = solveAssemblyLoops(set, {
+        driver: { jointId: 'crank', dof: 0, value: 120 },
+        maxSteps: 64
+      });
+      if (result.ok) throw new Error('expected a stop');
+      const reached = result.reached;
+      if (!reached) throw new Error('expected movement');
+      expect(Math.abs(reached.get('auxSlide')?.[0] ?? NaN)).toBeLessThanOrEqual(
+        ORACLE_MM
+      );
+      return {
+        code: result.diagnostic.code,
+        held: reached.get('crank')?.[0] ?? NaN
+      };
+    };
+    const free = run(false);
+    const limited = run(true);
+    expect(free.code).toBe('loop:singular');
+    expect(limited.code).toBe('loop:singular');
+    for (const { held } of [free, limited]) {
+      expect(held).toBeGreaterThan(reach - 0.05);
+      expect(held).toBeLessThanOrEqual(reach);
+    }
   });
 });
 
@@ -1032,5 +1194,393 @@ describe('refusals', () => {
     });
     expect(result.ok && result.values.get('ga')).toEqual([30]);
     expect(result.ok && result.blocks).toEqual([]);
+  });
+});
+
+/**
+ * AS09 slice 3: a one-stage scissor lift, the first block with more than one
+ * closure. Two links of length L cross at their midpoints. Link A turns on a
+ * pin at the base's left end and carries a block that slides along the top;
+ * link B rides a block that slides along the base and turns on a pin at the
+ * top's left end. Six parts, seven joints, two closures (`center`, `footA`),
+ * one degree of freedom. Oracle, read from the tree solve's poses: with the
+ * end pivots P0 (base pin), R0 (base slide), Q0 (top pin) and Q1 (top
+ * slide), the lift height h = Q0.y − P0.y and span s = R0.x − P0.x satisfy
+ * h² + s² = L², both slides travel the same s, both centre pivots sit at
+ * (s/2, h/2), and the top stays level. Lengths in the document unit.
+ */
+describe('one-stage scissor lift against height² + span² = link²', () => {
+  /** Lift at link angle φ (deg) above the base; negative φ lifts below it. */
+  function scissor(L: number, phiDeg: number): AssemblySet {
+    const s = L * Math.cos(phiDeg * DEG);
+    const slideFrame = (origin: Vector3) =>
+      frame(origin, v(1, 0, 0), v(0, 1, 0));
+    return {
+      components: [
+        component('base', true),
+        component('linkA'),
+        component('slideBase'),
+        component('linkB'),
+        component('top'),
+        component('slideTop')
+      ],
+      joints: [
+        joint(
+          'pinA',
+          'revolute',
+          ['base', frame(v(0, 0))],
+          ['linkA', frame(v(0, 0))],
+          [phiDeg]
+        ),
+        joint(
+          'slideB',
+          'slider',
+          ['base', slideFrame(v(0, 0))],
+          ['slideBase', slideFrame(v(0, 0))],
+          [s]
+        ),
+        joint(
+          'footB',
+          'revolute',
+          ['slideBase', frame(v(0, 0))],
+          ['linkB', frame(v(0, 0))],
+          [180 - phiDeg]
+        ),
+        joint(
+          'center',
+          'revolute',
+          ['linkA', frame(v(L / 2, 0))],
+          ['linkB', frame(v(L / 2, 0))],
+          [180 - 2 * phiDeg]
+        ),
+        joint(
+          'pinTop',
+          'revolute',
+          ['linkB', frame(v(L, 0))],
+          ['top', frame(v(0, 0))],
+          [phiDeg - 180]
+        ),
+        joint(
+          'slideT',
+          'slider',
+          ['top', slideFrame(v(0, 0))],
+          ['slideTop', slideFrame(v(0, 0))],
+          [s]
+        ),
+        joint(
+          'footA',
+          'revolute',
+          ['linkA', frame(v(L, 0))],
+          ['slideTop', frame(v(0, 0))],
+          [-phiDeg]
+        )
+      ],
+      positions: [],
+      studies: []
+    };
+  }
+
+  /** Checks the oracle at a pose; returns height and span. */
+  function expectScissor(
+    set: AssemblySet,
+    values: ReadonlyMap<string, readonly number[]>,
+    L: number,
+    tolerance = ORACLE_MM
+  ) {
+    expectClosed(set, values, ['center', 'footA']);
+    const P0 = worldPoint(set, values, 'base', v(0, 0));
+    const R0 = worldPoint(set, values, 'slideBase', v(0, 0));
+    const Q0 = worldPoint(set, values, 'top', v(0, 0));
+    const Q1 = worldPoint(set, values, 'slideTop', v(0, 0));
+    const h = Q0.y - P0.y;
+    const s = R0.x - P0.x;
+    // height² + span² = L², at the end pivots.
+    expect(Math.abs(Math.hypot(h, s) - L)).toBeLessThanOrEqual(tolerance);
+    // Both slides agree, and each end pivot is where its link ends.
+    expect(
+      Math.abs((values.get('slideB')?.[0] ?? NaN) - s)
+    ).toBeLessThanOrEqual(tolerance);
+    expect(
+      Math.abs((values.get('slideT')?.[0] ?? NaN) - s)
+    ).toBeLessThanOrEqual(tolerance);
+    expectNear(worldPoint(set, values, 'linkA', v(L, 0)), Q1, tolerance);
+    expectNear(worldPoint(set, values, 'linkB', v(L, 0)), Q0, tolerance);
+    expectNear(Q1, v(P0.x + s, h), tolerance);
+    // Both centre pivots meet at (s/2, h/2).
+    expectNear(
+      worldPoint(set, values, 'linkA', v(L / 2, 0)),
+      v(s / 2, h / 2),
+      tolerance
+    );
+    expectNear(
+      worldPoint(set, values, 'linkB', v(L / 2, 0)),
+      v(s / 2, h / 2),
+      tolerance
+    );
+    // The top stays level.
+    const topX = worldPoint(set, values, 'top', v(1, 0));
+    expect(Math.abs(topX.y - Q0.y)).toBeLessThanOrEqual(tolerance);
+    return { h, s };
+  }
+
+  it('groups both closures into one block with one degree of freedom', () => {
+    const set = scissor(100, 40);
+    const result = solveAssemblyLoops(set);
+    if (!result.ok) throw new Error(result.diagnostic.message);
+    expect(result.blocks).toHaveLength(1);
+    expect(result.blocks[0]?.closures).toEqual(['center', 'footA']);
+    expect(result.blocks[0]?.joints).toHaveLength(7);
+    expect(result.blocks[0]?.mobility).toBe(1);
+    expect(result.closed).toBe(true);
+    expectScissor(set, result.values, 100);
+  });
+
+  for (const L of [100, 7.5]) {
+    it(`lifts from the base slide over its whole travel, raised or lowered (L = ${L})`, () => {
+      // Driven from the base slide, flat (s = L) is a fold between two
+      // assembly modes: the lift above the base and the lift below it.
+      const branchWitness = new Map<number, number | null | undefined>();
+      for (const branch of [1, -1] as const) {
+        const start = scissor(L, branch * 20);
+        // Span from 0.94 L down to 0.1 L: the lift opens from 20° to 84°.
+        const spans = range(0, 42, 1).map(
+          (i) =>
+            L * Math.cos(20 * DEG) -
+            (i * (L * Math.cos(20 * DEG) - 0.1 * L)) / 42
+        );
+        const { results } = sweep(start, 'slideB', spans);
+        let witness: number | null | undefined;
+        let last = 0;
+        for (const { value, result } of results) {
+          if (!result.ok) throw new Error(result.diagnostic.message);
+          const { h, s } = expectScissor(start, result.values, L);
+          expect(Math.abs(s - value)).toBeLessThanOrEqual(ORACLE_MM);
+          // Oracle height from the span alone, on the starting side.
+          expect(
+            Math.abs(h - branch * Math.sqrt(L * L - value * value))
+          ).toBeLessThanOrEqual(ORACLE_MM);
+          expect(Math.abs(h)).toBeGreaterThan(last);
+          last = Math.abs(h);
+          witness ??= result.blocks[0]?.witness;
+          expect(result.blocks[0]?.witness).toBe(witness);
+        }
+        expect(results).toHaveLength(42);
+        branchWitness.set(branch, witness);
+      }
+      // The two modes carry opposite witnesses.
+      expect(branchWitness.get(1)).not.toBeNull();
+      expect(branchWitness.get(-1)).toBe(-(branchWitness.get(1) as number));
+    });
+  }
+
+  it('drives the lift from its pin, raised or lowered', () => {
+    for (const branch of [1, -1] as const) {
+      const start = scissor(100, branch * 30);
+      const { results } = sweep(
+        start,
+        'pinA',
+        range(0, 50, 2).map((d) => branch * (30 + d))
+      );
+      const witnesses = new Set<number | null | undefined>();
+      for (const { value, result } of results) {
+        if (!result.ok) throw new Error(result.diagnostic.message);
+        const { h, s } = expectScissor(start, result.values, 100);
+        expect(Math.abs(h - 100 * Math.sin(value * DEG))).toBeLessThanOrEqual(
+          ORACLE_MM
+        );
+        expect(Math.abs(s - 100 * Math.cos(value * DEG))).toBeLessThanOrEqual(
+          ORACLE_MM
+        );
+        expect(Math.sign(h)).toBe(branch);
+        witnesses.add(result.blocks[0]?.witness);
+      }
+      expect(results).toHaveLength(25);
+      expect(witnesses.size).toBe(1);
+    }
+  });
+
+  it('stops short of flat when the slide is pushed past the links’ reach', () => {
+    const L = 100;
+    const start = scissor(L, 30);
+    // Span past L: h² = L² − s² < 0, out of reach. The lift folds flat at
+    // s = L, a singular pose; it must stop on its own side, never flip.
+    const { results } = sweep(start, 'slideB', [90, 95, 99, 110]);
+    const last = results.at(-1);
+    if (!last || last.result.ok) throw new Error('expected a stop');
+    expect(last.result.diagnostic.code).toBe('loop:singular');
+    const held = last.result.reached;
+    if (!held) throw new Error('expected a held pose');
+    const { h, s } = expectScissor(start, held, L);
+    expect(h).toBeGreaterThan(0);
+    expect(s).toBeLessThan(L);
+    expect(s).toBeGreaterThan(99);
+    // A typed request past reach takes the whole budget and still refuses.
+    const typed = solveAssemblyLoops(start, {
+      driver: { jointId: 'slideB', dof: 0, value: 120 },
+      maxSteps: 64
+    });
+    if (typed.ok) throw new Error('expected a refusal');
+    expect(['loop:singular', 'loop:budget']).toContain(typed.diagnostic.code);
+    // Reversing from the stop recovers on the same side, without a new
+    // gesture. Steps are short near the fold, so one sample asking for a
+    // long way back moves part of it and says it ran out of steps (not
+    // that it cannot pass); the next samples carry on.
+    const heldSet = withValues(start, held);
+    const back = solveAssemblyLoops(heldSet, {
+      driver: { jointId: 'slideB', dof: 0, value: 80 }
+    });
+    if (back.ok) throw new Error('expected a partial step back');
+    expect(back.diagnostic.code).toBe('loop:budget');
+    const partial = back.reached;
+    if (!partial) throw new Error('expected movement');
+    expect(expectScissor(start, partial, L).s).toBeLessThan(s - 1);
+    const { results: away } = sweep(
+      withValues(start, partial),
+      'slideB',
+      [90, 85, 80]
+    );
+    const end = away.at(-1)?.result;
+    if (!end?.ok) throw new Error('expected to recover');
+    const after = expectScissor(start, end.values, L);
+    expect(after.h).toBeGreaterThan(0);
+    expect(Math.abs(after.h - Math.sqrt(L * L - 80 * 80))).toBeLessThanOrEqual(
+      ORACLE_MM
+    );
+  });
+
+  // Review regressions (scissor piece, gpt-6.2-sol).
+
+  it('stops at zero span instead of jumping over it from the pin', () => {
+    // At φ = 90° both links line up and two passive directions lose rank
+    // together, so the passive determinant keeps its sign across it.
+    const start = scissor(100, 89);
+    const result = solveAssemblyLoops(start, {
+      driver: { jointId: 'pinA', dof: 0, value: 91 }
+    });
+    if (result.ok) throw new Error('expected a stop before zero span');
+    expect(result.diagnostic.code).toBe('loop:singular');
+    const held = result.reached;
+    if (held) {
+      const { s } = expectScissor(start, held, 100);
+      expect(s).toBeGreaterThan(0);
+      expect(held.get('pinA')?.[0]).toBeLessThan(90);
+    }
+    // Typed, with the whole budget: refused, nothing changes.
+    const typed = solveAssemblyLoops(start, {
+      driver: { jointId: 'pinA', dof: 0, value: 91 },
+      maxSteps: 64
+    });
+    expect(typed.ok).toBe(false);
+  });
+
+  it('refuses to drive a lift saved at zero span', () => {
+    const start = scissor(100, 90);
+    for (const [jointId, value] of [
+      ['pinA', 80],
+      ['slideB', 10]
+    ] as const) {
+      const result = solveAssemblyLoops(start, {
+        driver: { jointId, dof: 0, value }
+      });
+      if (result.ok) throw new Error(`expected ${jointId} to be refused`);
+      expect(result.reached).toBeNull();
+      expect(['loop:driver-unavailable', 'loop:singular']).toContain(
+        result.diagnostic.code
+      );
+    }
+  });
+
+  it('turns from the pin through flat, raised to lowered, on one branch', () => {
+    // From the pin, flat is not a fold: the passive motion stays regular.
+    const start = scissor(100, 5);
+    const { results } = sweep(start, 'pinA', range(5, -5, -1));
+    const witnesses = new Set<number | null | undefined>();
+    for (const { value, result } of results) {
+      if (!result.ok) throw new Error(result.diagnostic.message);
+      const { h } = expectScissor(start, result.values, 100);
+      expect(Math.abs(h - 100 * Math.sin(value * DEG))).toBeLessThanOrEqual(
+        ORACLE_MM
+      );
+      witnesses.add(result.blocks[0]?.witness);
+    }
+    expect(results).toHaveLength(10);
+    expect(witnesses.size).toBe(1);
+  });
+
+  it('names a passive limit reached near flat rather than calling it a fold', () => {
+    const base = scissor(100, 5);
+    const set: AssemblySet = {
+      ...base,
+      joints: base.joints.map((j) =>
+        j.id === 'slideT' ? { ...j, limits: [{ min: 0, max: 99.7 }] } : j
+      )
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'slideB', dof: 0, value: 99.9 }
+    });
+    if (result.ok) throw new Error('expected the limit to stop it');
+    expect(result.diagnostic.code).toBe('loop:over-constrained');
+    expect(result.diagnostic.bound).toEqual({
+      jointId: 'slideT',
+      dof: 0,
+      side: 'max'
+    });
+    const held = result.reached;
+    if (!held) throw new Error('expected movement');
+    // With a passive coordinate on its limit the corrector cannot polish
+    // past the acceptance target, so the oracle is held to that (0.001 mm).
+    const { h, s } = expectScissor(
+      set,
+      held,
+      100,
+      LOOP_CLOSURE_LINEAR_TOLERANCE_MM
+    );
+    expect(h).toBeGreaterThan(0);
+    // The top slide rests on its limit; the base slide agrees with it to
+    // the acceptance target.
+    expect(held.get('slideT')?.[0]).toBeLessThanOrEqual(99.7);
+    expect(Math.abs(s - 99.7)).toBeLessThanOrEqual(
+      LOOP_CLOSURE_LINEAR_TOLERANCE_MM
+    );
+  });
+
+  it('refuses to drive a lift seeded flat', () => {
+    const start = scissor(100, 0);
+    const result = solveAssemblyLoops(start, {
+      driver: { jointId: 'slideB', dof: 0, value: 90 }
+    });
+    if (result.ok) throw new Error('expected a refusal');
+    expect(['loop:driver-unavailable', 'loop:singular']).toContain(
+      result.diagnostic.code
+    );
+    expect(result.reached).toBeNull();
+  });
+
+  it('closes a slightly open lift on its own side, in inches and metres', () => {
+    for (const unit of ['inch', 'm'] as const) {
+      const mmPerUnit = UNIT_TO_MM[unit];
+      const L = 100 / mmPerUnit;
+      const set = scissor(L, 35);
+      // Open the top slide by 0.05 mm.
+      const open = withValues(
+        set,
+        new Map([['slideT', [L * Math.cos(35 * DEG) + 0.05 / mmPerUnit]]])
+      );
+      const result = solveAssemblyLoops(open, {
+        millimetresPerUnit: mmPerUnit,
+        driver: { jointId: 'slideB', dof: 0, value: L * Math.cos(45 * DEG) }
+      });
+      if (!result.ok) throw new Error(result.diagnostic.message);
+      expectClosed(open, result.values, ['center', 'footA'], mmPerUnit);
+      const { h } = expectScissor(
+        open,
+        result.values,
+        L,
+        ORACLE_MM / mmPerUnit
+      );
+      expect(Math.abs(h - L * Math.sin(45 * DEG))).toBeLessThanOrEqual(
+        ORACLE_MM / mmPerUnit
+      );
+    }
   });
 });
