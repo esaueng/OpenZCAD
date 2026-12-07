@@ -2225,6 +2225,155 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     expect(status.blocks[0]?.redundant).not.toContain('c2');
   });
 
+  /**
+   * The tilted-slider block: a tree slider s ground→a, a pinned revolute
+   * a→b at `lever` mm, and closing sliders c1, c2 b→ground tilted out of
+   * the plane by `tilts` rad.
+   */
+  function tiltedSliders(
+    lever: number,
+    tilts: [number, number],
+    limits: {
+      s?: { min: number; max: number };
+      c1?: { min: number; max: number };
+    } = {}
+  ): AssemblySet {
+    const along = (tilt: number) => {
+      const n = Math.hypot(1, tilt);
+      return (origin: Vector3) =>
+        frame(origin, v(1 / n, 0, tilt / n), v(0, 1, 0));
+    };
+    const xAxis = along(0);
+    const slider = (
+      id: string,
+      tilt: number,
+      limit: { min: number; max: number } | undefined
+    ): AssemblyJoint => ({
+      ...joint(
+        id,
+        'slider',
+        ['b', along(tilt)(v(0, 0))],
+        ['ground', along(tilt)(v(0, 0))],
+        [0]
+      ),
+      limits: [limit ?? null]
+    });
+    return {
+      components: [component('ground', true), component('a'), component('b')],
+      joints: [
+        {
+          ...joint(
+            's',
+            'slider',
+            ['ground', xAxis(v(0, 0))],
+            ['a', xAxis(v(0, 0))],
+            [0]
+          ),
+          limits: [limits.s ?? null]
+        },
+        {
+          ...joint(
+            'pin',
+            'revolute',
+            ['a', frame(v(lever, 0))],
+            ['b', frame(v(lever, 0))],
+            [0]
+          ),
+          limits: [{ min: 0, max: 0 }]
+        },
+        slider('c1', tilts[0], limits.c1),
+        slider('c2', tilts[1], undefined)
+      ],
+      positions: [],
+      studies: []
+    };
+  }
+
+  it('fails the proof where the rest stops closing in 3D (re-check 2)', () => {
+    // Re-check 2 finding: at a 40 m lever, c1 tilted 4e-7 rad leaves its 3D
+    // tolerance on the first forward step, and the march used to stop there
+    // and pass. At 1,500 mm of slide c1 still closes (0.0006 mm) while c2,
+    // tilted 9e-7 rad, opens 0.00135 mm. The proof now fails there.
+    const set = tiltedSliders(40000, [4e-7, 9e-7], {
+      s: { min: -1, max: 10000 },
+      c1: { min: -10000, max: 1 }
+    });
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.closed).toBe(true);
+    expect(status.blocks[0]?.redundant).toEqual([]);
+    expect(status.blocks[0]?.dependent).toContain('c2');
+  });
+
+  it('keeps proofs for distinct sets of left-out parts apart (re-check 2)', () => {
+    // Re-check 2 finding: the scope ["dummy\u0000m"] and ["dummy", "m"]
+    // shared a cache key. With part m built, a pinned slider jl from m to a
+    // holds the block still, so c2 is trivially implied; with m left out
+    // the block slides and c2's tilt opens it.
+    const base = tiltedSliders(10000, [0, 9e-7]);
+    const set: AssemblySet = {
+      ...base,
+      components: [...base.components, component('m')],
+      joints: [
+        ...base.joints,
+        joint(
+          'jm',
+          'rigid',
+          ['ground', frame(v(0, 0))],
+          ['m', frame(v(0, 0))],
+          []
+        ),
+        {
+          ...joint(
+            'jl',
+            'slider',
+            ['m', frame(v(0, 0), v(1, 0, 0), v(0, 1, 0))],
+            ['a', frame(v(0, 0), v(1, 0, 0), v(0, 1, 0))],
+            [0]
+          ),
+          limits: [{ min: 0, max: 0 }]
+        }
+      ]
+    };
+    const c2 = (staleComponents: ReadonlySet<string>, on = set) => {
+      const status = solveAssemblyLoops(on, {
+        maxIterations: 0,
+        staleComponents
+      });
+      if (!status.ok) throw new Error(status.diagnostic.message);
+      const block = status.blocks.find((b) => b.closures.includes('c2'));
+      return {
+        redundant: block?.redundant.includes('c2'),
+        dependent: block?.dependent.includes('c2')
+      };
+    };
+    const held = c2(new Set(['dummy\u0000m']));
+    const fresh = c2(new Set(['dummy', 'm']), structuredClone(set));
+    const reused = c2(new Set(['dummy', 'm']));
+    expect(fresh).toEqual({ redundant: false, dependent: true });
+    expect(reused).toEqual(fresh);
+    // The held block is the control: it really does differ.
+    expect(held.redundant).toBe(true);
+  });
+
+  it('keeps pins of zero width redundant: they have no motion to bind (re-check 2)', () => {
+    // Re-check 2 finding, declined: three coaxial pins, the tree pin free
+    // and both closing pins pinned at 0. Either pin alone holds part a, so
+    // each is implied by the rest; a pin has no own motion whose limit
+    // could bind past the proof's travel (as issue #2811).
+    const set = coaxial([
+      ['j1', 0, null],
+      ['j2', 0, { min: 0, max: 0 }],
+      ['j3', 0, { min: 0, max: 0 }]
+    ]);
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.closed).toBe(true);
+    expect(status.blocks[0]?.mobility).toBe(0);
+    expect(status.blocks[0]?.redundant).toEqual(['j2', 'j3']);
+    expectClosed(set, status.values, ['j2', 'j3']);
+  });
+
   it('keeps a dyad between two moving parts out of redundancy', () => {
     // A four-bar with a second, generic rocker from ground to the coupler
     // (a dyad): it adds as many equations as motions and moves the same

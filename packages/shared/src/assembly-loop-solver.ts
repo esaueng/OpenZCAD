@@ -1124,7 +1124,8 @@ function redundancy(
   const proven = PROVEN_REDUNDANT.get(set) ?? new Set<string>();
   // A proof holds for one block: the same assembly with the same parts
   // left out.
-  const scope = [...(staleComponents ?? [])].sort().join('\u0000');
+  // JSON keeps distinct sets of part ids distinct, whatever they contain.
+  const scope = JSON.stringify([...(staleComponents ?? [])].sort());
   model.closures.forEach((closure, ci) => {
     const own: number[] = [];
     const rest: number[] = [];
@@ -1145,7 +1146,9 @@ function redundancy(
     const added = q.rank - rank;
     if (added !== own.length || added >= 3) return;
     // Nothing else to imply it, or a limit on its own motions, which may
-    // bind somewhere the proof's travel did not reach: dependent only.
+    // bind somewhere the proof's travel did not reach: dependent only. A
+    // pin of zero width has no motion to bind, and the travel checks the
+    // closure itself, so it stays a candidate (issue #2811).
     const limited = own.some((k) => {
       const c = model.coordinates[k] as Coordinate;
       return Number.isFinite(c.min) || Number.isFinite(c.max);
@@ -1154,7 +1157,7 @@ function redundancy(
       dependent.push(closure.jointId);
       return;
     }
-    const key = `${scope}\u0001${closure.jointId}`;
+    const key = JSON.stringify([scope, closure.jointId]);
     if (proven.has(key)) {
       redundant.push(closure.jointId);
       return;
@@ -1177,7 +1180,8 @@ function redundancy(
  * Jacobian without this closure, of rank `rank`), both senses, by
  * LOOP_REDUNDANT_STEP up to LOOP_REDUNDANT_TRAVEL. The march of one sense
  * ends early, without failing, where the rest stops converging, stalls on
- * a limit or changes rank (a fold). At each step the closure's own motions,
+ * a limit or changes rank (a fold); it fails where the rest stops closing
+ * in full 3D. At each step the closure's own motions,
  * continued from the step before, must close it to
  * LOOP_REDUNDANT_AGREEMENT of the tolerances without jumping branch.
  * False when a step opens it, or when no sense of some direction moves.
@@ -1262,13 +1266,13 @@ function marchesClosed(
         );
         // No movement at all: the rest is held (a limit, the band).
         if (!(step > 1e-9)) break;
-        // The rest itself must close in full 3D there; past where it stops
-        // doing so (an axis inside the planar tolerance but off the plane)
-        // the travel ends.
+        // The rest itself must close in full 3D there. Where it does not
+        // (an axis inside the planar tolerance but off the plane), the
+        // travel past it is unproven, so the proof fails rather than stop.
         if (
           !within(gaps(writeCoordinates(sampling, base, sample.x), otherIds), 1)
         )
-          break;
+          return false;
         const there = restRank(sample.x);
         if (there.rank !== rank) break;
         const followed = correct(closing, base, sample.x);
