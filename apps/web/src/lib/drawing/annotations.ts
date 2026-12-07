@@ -11,7 +11,8 @@ import {
   bodyPiecesAfter,
   holeOfBoreFace,
   resolveParamValue,
-  type BodyPiece
+  type BodyPiece,
+  type BodyPieceSplit
 } from '@openzcad/document-core';
 import {
   drawingViewFrame,
@@ -20,6 +21,7 @@ import {
   holeCalloutLabel,
   projectToView,
   isDatumPlaneRef,
+  splitToolPlanes,
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
   type BodyId,
@@ -424,6 +426,105 @@ function mirrorMatrix(
 }
 
 /**
+ * #2496: whether Split `split` proves a hole's bore outside the half the
+ * piece went into. The bore stands on `axis` where the piece stood at the
+ * Split, and no point of it is further than `reach` from that axis. It is
+ * proven out only by a tool plane parallel to the axis that leaves the
+ * whole bore, `reach` and a margin around its axis, on the side the half
+ * does not lie on. A plane across the axis, through the bore or in a datum
+ * says nothing here, so a piece is never dropped on a guess: it stays a
+ * placement, as every Split's piece was before.
+ */
+function splitLeavesBoreOut(
+  document: ProjectDocument,
+  split: BodyPieceSplit,
+  axis: { point: Vector3; direction: Vector3 },
+  reach: number,
+  scope: Record<string, number>
+): boolean {
+  const data = split.feature.data;
+  if (data.featureKind !== 'split') return false;
+  const sides = data.pieces
+    ? data.pieces.find((piece) => piece.bodyId === split.bodyId)?.sides
+    : split.bodyId === split.feature.bodyId
+      ? '+'
+      : split.bodyId === data.secondBodyId
+        ? '-'
+        : undefined;
+  const tools = splitToolPlanes(data);
+  if (sides === undefined || sides.length !== tools.length) return false;
+  const along = norm(axis.direction);
+  if (!(along > 0)) return false;
+  const d = scale(axis.direction, 1 / along);
+  // A millionth of the model's size, the margin the readers here allow a
+  // modelled edge (`readCountersink`): a bore further than that past its
+  // reach from the plane is clear of it.
+  const margin = 1e-6 * Math.max(1, norm(axis.point), reach);
+  return tools.some((tool, index) => {
+    if (isDatumPlaneRef(tool)) return false;
+    try {
+      const value = (stored: Parameters<typeof resolveParamValue>[0]) =>
+        resolveParamValue(stored, scope, 'split plane', document.units);
+      const n = {
+        x: value(tool.normal.x),
+        y: value(tool.normal.y),
+        z: value(tool.normal.z)
+      };
+      const length = norm(n);
+      if (!(length > 0)) return false;
+      const u = scale(n, 1 / length);
+      // Parallel to the axis to within the rounding of a few transforms of
+      // unit vectors; any steeper and the plane meets the axis somewhere.
+      if (Math.abs(dot(u, d)) > 1e-9) return false;
+      const origin = {
+        x: value(tool.origin.x),
+        y: value(tool.origin.y),
+        z: value(tool.origin.z)
+      };
+      const offset = dot(u, sub(axis.point, origin));
+      if (Math.abs(offset) <= reach + margin) return false;
+      return (offset > 0 ? '+' : '-') !== sides[index];
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * The furthest any part of hole `data`'s bore stands from its axis, in
+ * document units: the largest of its drill, its counterbore or countersink
+ * and its tapped thread's major diameter, halved; null where one does not
+ * resolve.
+ */
+function holeReach(
+  document: ProjectDocument,
+  featureId: FeatureId,
+  data: Extract<FeatureData, { featureKind: 'hole' }>,
+  scope: Record<string, number>
+): number | null {
+  const callout = holeCallout(document, featureId, scope);
+  if (!callout) return null;
+  try {
+    const value = (stored: Parameters<typeof resolveParamValue>[0]) =>
+      resolveParamValue(stored, scope, 'hole reach', document.units);
+    const widths = [
+      callout.diameter,
+      callout.thread?.majorDiameter ?? 0,
+      data.style === 'counterbore' && data.counterboreDiameter !== undefined
+        ? value(data.counterboreDiameter)
+        : 0,
+      data.style === 'countersink' && data.countersinkDiameter !== undefined
+        ? value(data.countersinkDiameter)
+        : 0
+    ];
+    const widest = Math.max(...widths);
+    return Number.isFinite(widest) && widest > 0 ? widest / 2 : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Where hole `featureId` of `document` ends up: its placement per body, or
  * null where the walk down its copies stopped at its budget.
  */
@@ -468,6 +569,7 @@ function documentHolePlacements(
     }
   };
   const drilled = documentHoleAxis(document, node.data, scope);
+  const reach = holeReach(document, featureId, node.data, scope);
   const order = document.featureOrder;
   const features = Object.values(document.nodes).filter(
     (candidate): candidate is FeatureNode => candidate.kind === 'feature'
@@ -476,6 +578,38 @@ function documentHolePlacements(
     piece.transforms.map((move) => move.featureId).join();
   const matricesOf = (piece: BodyPiece) =>
     piece.transforms.map((move) => moveMatrix(document, move.data, scope));
+  /** `drilled` carried through `chain`, or null where a step is unknown. */
+  const placedBy = (chain: (number[] | null)[]) => {
+    if (!drilled || chain.some((m) => m === null)) return null;
+    let { point, direction } = drilled;
+    for (const m of chain as number[][]) {
+      const linear = (v: Vector3): Vector3 => ({
+        x: m[0]! * v.x + m[1]! * v.y + m[2]! * v.z,
+        y: m[4]! * v.x + m[5]! * v.y + m[6]! * v.z,
+        z: m[8]! * v.x + m[9]! * v.y + m[10]! * v.z
+      });
+      point = add(linear(point), { x: m[3]!, y: m[7]!, z: m[11]! });
+      direction = linear(direction);
+    }
+    return { point, direction };
+  };
+  /**
+   * #2496: whether a Split proves the piece, placed by `before` and then
+   * its own moves, holds none of the bore: a Split hands every half the
+   * whole piece, and only the half the bore stands in holds the hole.
+   */
+  const splitAway = (piece: BodyPiece, before: (number[] | null)[]) =>
+    reach !== null &&
+    piece.splits.some((split) => {
+      const axis = placedBy([
+        ...before,
+        ...matricesOf(piece).slice(0, split.transformsBefore)
+      ]);
+      if (!axis || !drilled) return false;
+      // A Move's uniform scale widens the bore with its axis.
+      const widened = reach * (norm(axis.direction) / norm(drilled.direction));
+      return splitLeavesBoreOut(document, split, axis, widened, scope);
+    });
   /**
    * The material `origin` made, followed to the end: through the history
    * after it (`bodyPiecesAfter`), and on into the bodies a Mirror or a
@@ -496,7 +630,9 @@ function documentHolePlacements(
     mirrored: boolean
   ) => {
     budget -= 1;
-    const pieces = piecesOf(document, origin).filter((piece) => piece.live);
+    const pieces = piecesOf(document, origin).filter(
+      (piece) => piece.live && !splitAway(piece, before)
+    );
     for (const piece of pieces) {
       const bodyId = piece.bodyId;
       // Pieces moved alike stand in one place.
@@ -510,21 +646,10 @@ function documentHolePlacements(
         )
       )
         continue;
-      const chain = [...before, ...matricesOf(piece)];
-      let axis: HoleBorePlacement['axis'] = null;
-      if (drilled && chain.every((m) => m !== null)) {
-        let { point, direction } = drilled;
-        for (const m of chain) {
-          const linear = (v: Vector3): Vector3 => ({
-            x: m[0]! * v.x + m[1]! * v.y + m[2]! * v.z,
-            y: m[4]! * v.x + m[5]! * v.y + m[6]! * v.z,
-            z: m[8]! * v.x + m[9]! * v.y + m[10]! * v.z
-          });
-          point = add(linear(point), { x: m[3]!, y: m[7]!, z: m[11]! });
-          direction = linear(direction);
-        }
-        axis = { point, direction };
-      }
+      const axis: HoleBorePlacement['axis'] = placedBy([
+        ...before,
+        ...matricesOf(piece)
+      ]);
       const known = placements.get(bodyId) ?? { owned: true, bores: [] };
       known.bores.push({ axis, mirrored });
       placements.set(bodyId, known);
@@ -564,7 +689,12 @@ function documentHolePlacements(
           )
         },
         origin
-      ).find((piece) => piece.live && piece.bodyId === data.targetBodyId);
+      ).find(
+        (piece) =>
+          piece.live &&
+          piece.bodyId === data.targetBodyId &&
+          !splitAway(piece, before)
+      );
       if (!source) continue;
       const mirror = data.featureKind === 'mirror';
       follow(

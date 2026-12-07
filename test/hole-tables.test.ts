@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
   addSketchFeature,
+  addSplitFeature,
   assertDocumentContentSchema,
   booleanBodies,
   createProjectDocument,
@@ -2092,6 +2093,159 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         oneHand
       )
     ).toMatchObject({ ok: true });
+  }, 180_000);
+
+  /** A 1/4-20 tap threaded `length` deep, as the #2496 part 4 cases drill. */
+  const tap = (length: number) => ({
+    standard: {
+      system: 'ansi' as const,
+      size: '1/4',
+      kind: 'tap-drill' as const
+    },
+    tapped: { length }
+  });
+
+  /**
+   * `document`'s plate split at `axis` = `at`, the half on `side` of it
+   * moved by (dx, dy), and the halves joined again.
+   */
+  function splitMoveJoin(
+    document: ProjectDocument,
+    axis: 'x' | 'y',
+    at: number,
+    side: '+' | '-',
+    dx: number,
+    dy: number
+  ) {
+    const split = addSplitFeature(document, {
+      name: 'Split',
+      targetBodyId: last(document),
+      plane: {
+        origin: { x: axis === 'x' ? at : 0, y: axis === 'y' ? at : 0, z: 0 },
+        normal: { x: axis === 'x' ? 1 : 0, y: axis === 'y' ? 1 : 0, z: 0 }
+      }
+    });
+    const moved = side === '+' ? split.bodyId : split.secondBodyId;
+    const next = transformBody(split.document, {
+      name: 'Move',
+      targetBodyId: moved,
+      translation: { x: dx, y: dy, z: 0 }
+    }).document;
+    return booleanBodies(next, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [split.secondBodyId, split.bodyId]
+    }).document;
+  }
+
+  /** The top view's hole table of `document`, built. */
+  async function tableOf(document: ProjectDocument) {
+    const derived = await adapter.syncDocument(document);
+    // A modeled thread's print advisories are all a clean build says.
+    expect(
+      derived.warnings.filter((w) => !/Printed upright|crest flat/.test(w))
+    ).toEqual([]);
+    const holes = calloutsOf(document, derived);
+    return {
+      holes,
+      resolved: resolveTop(document, derived.bodyRepresentations, holes)
+    };
+  }
+
+  it('places a hole only in the split piece that holds it (#2496 part 4)', async () => {
+    // A 1/4-20 tap threaded 5 deep at (15, 22) in a 12 plate, the plate
+    // split at x = 50, the untapped strip beyond it moved by (−10, −5) and
+    // joined back, then an 8 deep tap at (5, 17): where the strip's copy of
+    // the first tap's axis would stand were the Split to hand it the hole.
+    let document = await drill(plateOf(12), 15, 22, tap(5));
+    document = splitMoveJoin(document, 'x', 50, '+', -10, -5);
+    document = await drill(document, 5, 17, tap(8));
+    const { holes, resolved } = await tableOf(document);
+    // Every bore read: main counted the 8 deep tap unread (`unread: 1`).
+    expect(resolved.ok && 'unread' in resolved.resolved).toBe(false);
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [
+          // From the body's corner, which the moved strip took 5 lower.
+          ['A1', '15', '27', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU'],
+          ['B1', '5', '22', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU']
+        ]
+      }
+    });
+    // Main also placed the hole where the other half's copy of its axis
+    // stood, and read the bore there unread.
+    const first = holes.holeIds!()[0]!;
+    expect(
+      holes.holePlacement!(first, last(document)).bores.map((bore) => [
+        bore.axis!.point.x,
+        bore.axis!.point.y
+      ])
+    ).toEqual([[15, 22]]);
+  }, 180_000);
+
+  it('follows a hole into the split piece that is moved (#2496 part 4)', async () => {
+    // The tapped piece is the one moved: the plate split at y = 10, the
+    // half beyond it, which holds the 5 deep tap at (15, 22), moved by
+    // (10, −5) and joined back, then an 8 deep tap at (15, 22), where the
+    // unmoved strip's copy of the axis would stand.
+    let document = await drill(plateOf(12), 15, 22, tap(5));
+    document = splitMoveJoin(document, 'y', 10, '+', 10, -5);
+    document = await drill(document, 15, 22, tap(8));
+    const { holes, resolved } = await tableOf(document);
+    // Every bore read: main counted the 8 deep tap unread (`unread: 1`).
+    expect(resolved.ok && 'unread' in resolved.resolved).toBe(false);
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [
+          ['A1', '25', '17', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU'],
+          ['B1', '15', '22', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU']
+        ]
+      }
+    });
+    // Main also placed the hole where the other half's copy of its axis
+    // stood, and read the bore there unread.
+    const first = holes.holeIds!()[0]!;
+    expect(
+      holes.holePlacement!(first, last(document)).bores.map((bore) => [
+        bore.axis!.point.x,
+        bore.axis!.point.y
+      ])
+    ).toEqual([[25, 17]]);
+  }, 180_000);
+
+  it('keeps both pieces of a hole a Split cuts through (#2496 part 4)', async () => {
+    // The plate split at x = 16, through the cosmetic 1/4-20 tap at
+    // (15, 22) (a modeled thread is refused: the kernel does not split
+    // across its helical edges): both halves hold some of its bore, so
+    // neither is dropped, and the placements are main's.
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { cosmetic: true }
+    });
+    document = splitMoveJoin(document, 'x', 16, '+', -10, -5);
+    document = await drill(document, 5, 17, tap(8));
+    const { holes, resolved } = await tableOf(document);
+    // Every bore read, as on main.
+    expect(resolved.ok && 'unread' in resolved.resolved).toBe(false);
+    const first = holes.holeIds!()[0]!;
+    expect(
+      holes.holePlacement!(first, last(document))
+        .bores.map((bore) => [bore.axis!.point.x, bore.axis!.point.y])
+        .sort()
+    ).toEqual([
+      [15, 22],
+      [5, 17]
+    ]);
+    // As on main, which keeps both: the first tap's bore is filled where
+    // the moved half covers it, and the 8 deep tap is the one row.
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [['A1', '5', '22', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU']]
+      }
+    });
   }, 180_000);
 });
 

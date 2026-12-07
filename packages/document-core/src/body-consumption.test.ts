@@ -925,6 +925,37 @@ describe('bodyPiecesAfter', () => {
     ]);
   });
 
+  it('records the Split half each piece went into, and its transforms before it (#2496)', () => {
+    const box = block('Block');
+    const before = scale(box.document, 'Scale first', box.bodyId);
+    const split = addSplitFeature(before, {
+      name: 'Split 1',
+      targetBodyId: box.bodyId,
+      plane
+    });
+    const half = scale(split.document, 'Scale half', split.secondBodyId);
+    const joined = booleanBodies(half, {
+      name: 'Union 1',
+      operation: 'union',
+      targetBodyIds: [split.bodyId, split.secondBodyId]
+    });
+    const origin = listFeaturesInOrder(joined.document).find(
+      (feature) => feature.featureId === box.featureId
+    )!;
+    expect(
+      bodyPiecesAfter(joined.document, origin, built).map((piece) =>
+        piece.splits.map((entry) => [
+          entry.feature.name,
+          entry.bodyId,
+          entry.transformsBefore
+        ])
+      )
+    ).toEqual([
+      [['Split 1', split.bodyId, 1]],
+      [['Split 1', split.secondBodyId, 1]]
+    ]);
+  });
+
   it('follows a boolean by what each operand becomes', () => {
     const box = block('Block');
     const other = block('Other', box.document);
