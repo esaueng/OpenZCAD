@@ -5241,6 +5241,10 @@ export function App() {
     DISABLED_COLLABORATION_ROLLOUT
   );
   const [session, setSession] = useState<AuthSession | null>(null);
+  // Settings reads an unanswered account check as an unreachable cloud, the
+  // way the Library does, never as a sign-in form for a signed-out device.
+  const settingsSessionUnavailable =
+    cloudFunctionsEnabled && sessionUnavailable && session === null;
   // The signed-in account's own answer to the built-in assistant's opt-in,
   // from its server record: never carried in settings, so another account
   // signing in on this device starts unasked.
@@ -10825,9 +10829,12 @@ export function App() {
               // Only a 401 is signed out. A rate limit or server error is
               // retried and otherwise left as "unreachable", never shown as
               // a signed-out device-only shelf.
-              const read = await readAccountSession(() => api.session(), {
-                isCurrent: () => !cancelled
-              });
+              const read = await readAccountSession(
+                (signal) => api.session({ signal }),
+                {
+                  isCurrent: () => !cancelled
+                }
+              );
               if (!cancelled)
                 setSessionUnavailable(read.state === 'unavailable');
               if (read.state === 'signed-in') return read.session;
@@ -18533,7 +18540,7 @@ export function App() {
         .authConfig()
         .then((config) => ({ config, status: 'ready' as const }))
         .catch(() => ({ config: null, status: 'unavailable' as const })),
-      readAccountSession(() => api.session(), { isCurrent })
+      readAccountSession((signal) => api.session({ signal }), { isCurrent })
     ]);
     if (!isCurrent()) {
       return;
@@ -42422,7 +42429,13 @@ export function App() {
           cloudFunctionsEnabled={cloudFunctionsEnabled}
           accountState={accountSettings}
           authConfig={authConfig}
-          authConfigStatus={authConfigStatus}
+          // An account check that went unanswered (a server error, or the
+          // startup deadline) says nothing about the account, so Settings
+          // shows the cloud as unreachable rather than a sign-in form, as
+          // the Library does.
+          authConfigStatus={
+            settingsSessionUnavailable ? 'unavailable' : authConfigStatus
+          }
           accountResolving={accountResolving}
           preferencesSave={preferencesSave}
           health={deploymentHealth}
@@ -42453,7 +42466,11 @@ export function App() {
           onTestAssistant={() => void handleTestAssistantConnection()}
           onRequestLoginCode={handleRequestLoginCode}
           onVerifyLoginCode={handleVerifyLoginCode}
-          onRefreshAuthConfig={handleRefreshAuthConfig}
+          onRefreshAuthConfig={
+            settingsSessionUnavailable
+              ? () => refreshCloudConnection()
+              : handleRefreshAuthConfig
+          }
           onStartDesktopLogin={handleStartDesktopLogin}
           onApproveDesktopLogin={handleApproveDesktopLogin}
           onLogout={handleLogout}
