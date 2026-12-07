@@ -1,7 +1,17 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { commandFactories } from '@openzcad/command-system';
-import { recordingExecute, scissorsManager } from '../../test/assemblyFixture';
+import {
+  documentForConfiguration,
+  listFeaturesInOrder
+} from '@openzcad/document-core';
+import type { ProjectDocument } from '@openzcad/shared';
+import {
+  recordingExecute,
+  scissorsManager,
+  withLiveBodies
+} from '../../test/assemblyFixture';
+import { assemblyComponentRows } from '../../lib/assembly/componentRowDraw';
 import {
   assemblyRuntime,
   getAssemblyRuntime,
@@ -245,6 +255,168 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(onStatus).toHaveBeenCalledWith(
       'Exported the bill of materials (2 parts) to Scissors.bom.csv. Includes 1 missing part.'
     );
+  });
+
+  /**
+   * #2390: Blade B is suppressed in the active Short row and built in Long,
+   * which its part shows. The panel gets what App gives it: the rows as
+   * Assemble draws them (`assemblyComponentRows`), and the viewport's
+   * document with the bodies only those rows build.
+   */
+  function pinnedToLong(built: boolean, remade = false) {
+    const fixture = scissorsManager({ components: true });
+    // `remade`: Long consumes Blade B into a body made from it, which the
+    // active row never builds, and Short builds Blade B itself.
+    let copy: string | undefined;
+    if (remade) {
+      fixture.manager.execute(
+        commandFactories.transformBody({
+          name: 'Remake',
+          targetBodyId: fixture.b,
+          translation: { x: 0, y: 0, z: 0 },
+          copy: true,
+          bodyName: 'Blade B remade'
+        })
+      );
+      copy = fixture.manager.document.bodyOrder.at(-1)!;
+    }
+    const featureId = listFeaturesInOrder(fixture.manager.document).find(
+      (feature) => feature.bodyId === fixture.b
+    )!.featureId;
+    const column = { kind: 'suppression' as const, featureId };
+    for (const command of [
+      commandFactories.createConfigurations({ rowId: 'short', name: 'Short' }),
+      commandFactories.addConfigurationColumn({ column }),
+      commandFactories.addConfigurationRow({ rowId: 'long', name: 'Long' }),
+      commandFactories.setConfigurationCell({
+        rowId: 'short',
+        column,
+        value: !remade
+      }),
+      commandFactories.updateAssemblyComponent({
+        componentId: 'comp_b',
+        configurationId: 'long'
+      })
+    ])
+      fixture.manager.execute(command);
+    const document = withLiveBodies(fixture.manager.document, {
+      [fixture.a]: 'Blade A',
+      ...(remade ? { [fixture.b]: 'Blade B' } : {})
+    });
+    const long = withLiveBodies(documentForConfiguration(document, 'long'), {
+      [fixture.a]: 'Blade A',
+      ...(copy ? { [copy]: 'Blade B remade' } : { [fixture.b]: 'Blade B' })
+    });
+    const rows = assemblyComponentRows(document, {
+      builds: built
+        ? new Map([
+            [
+              'long',
+              {
+                document: long,
+                contentKey: 'k',
+                standIn: false,
+                waiting: false,
+                retry: '',
+                epoch: 0,
+                recoveries: 0
+              }
+            ]
+          ])
+        : new Map(),
+      contentKey: 'k'
+    });
+    const displayDocument: ProjectDocument = {
+      ...document,
+      derived: {
+        ...document.derived,
+        bodyRepresentations: {
+          ...document.derived.bodyRepresentations,
+          ...Object.fromEntries(rows.added.map((body) => [body.bodyId, body]))
+        }
+      }
+    };
+    const saveBomCsv = vi.fn();
+    const onStatus = vi.fn();
+    render(
+      <AssemblyPanel
+        document={document}
+        displayDocument={displayDocument}
+        execute={vi.fn()}
+        onStatus={onStatus}
+        saveBomCsv={saveBomCsv}
+        unavailableParts={rows.unavailable}
+        checkingParts={rows.checking}
+        bomRowParts={rows.bom}
+      />
+    );
+    return { fixture, saveBomCsv, onStatus, copy };
+  }
+
+  it('lists a part shown in its own configuration as ready, on screen and in the CSV (#2390)', () => {
+    select(() => assemblyRuntime.selectComponent('comp_b'));
+    const { fixture, saveBomCsv, onStatus } = pinnedToLong(true);
+    const section = screen.getByRole('region', { name: 'Bill of materials' });
+    expect(
+      within(section)
+        .getAllByRole('listitem')
+        .map((row) => row.textContent)
+    ).toEqual(['1Blade A Body×1', '2Blade B Body (Long)×1']);
+    expect(within(section).queryByText('Missing')).toBeNull();
+    fireEvent.click(
+      within(section).getByRole('button', {
+        name: 'Download bill of materials as CSV'
+      })
+    );
+    expect(saveBomCsv).toHaveBeenCalledWith(
+      'Scissors.bom.csv',
+      [
+        'item,quantity,part,instances,source_body,status',
+        `1,1,Blade A Body,Blade A,${fixture.a},ready`,
+        `2,1,Blade B Body (Long),Blade B,${fixture.b},ready`,
+        ''
+      ].join('\n')
+    );
+    expect(onStatus).toHaveBeenCalledWith(
+      'Exported the bill of materials (2 parts) to Scissors.bom.csv.'
+    );
+    // The part's details name its body from its row's build, never its
+    // raw id.
+    const details = screen.getByLabelText('Blade B details');
+    expect(details).toHaveTextContent('Source body: Blade B');
+    expect(details).not.toHaveTextContent(fixture.b);
+  });
+
+  it('names a pinned part’s body as its own configuration shows it, in the BOM and its details (#2390)', () => {
+    select(() => assemblyRuntime.selectComponent('comp_b'));
+    const { fixture, copy } = pinnedToLong(true, true);
+    const section = screen.getByRole('region', { name: 'Bill of materials' });
+    expect(
+      within(section)
+        .getAllByRole('listitem')
+        .map((row) => row.textContent)
+    ).toEqual(['1Blade A Body×1', '2Blade B remade (Long)×1']);
+    const details = screen.getByLabelText('Blade B details');
+    // Long shows the body made from Blade B, not the active row's Blade B.
+    expect(details).toHaveTextContent('Source body: Blade B remade');
+    expect(details).not.toHaveTextContent(fixture.b);
+    expect(details).not.toHaveTextContent(copy!);
+  });
+
+  it('waits for a part’s own configuration before it lists or exports it (#2390)', () => {
+    pinnedToLong(false);
+    const section = screen.getByRole('region', { name: 'Bill of materials' });
+    const rows = within(section).getAllByRole('listitem');
+    expect(rows[1]).toHaveTextContent('2Blade B Body (Long)Checking×1');
+    expect(
+      within(section).getByRole('button', { name: /^Item 2:/ })
+    ).toHaveAccessibleName('Item 2: Blade B Body (Long), quantity 1, checking');
+    expect(within(section).queryByText('Missing')).toBeNull();
+    expect(
+      within(section).getByRole('button', {
+        name: 'Download bill of materials as CSV'
+      })
+    ).toBeDisabled();
   });
 
   it('adds a body that is not in the assembly yet (regression: no way to add one)', () => {

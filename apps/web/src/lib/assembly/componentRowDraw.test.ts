@@ -363,6 +363,72 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
     expect(rows.stalled).toBe('Not loaded.');
   });
 
+  it('gives the bill of materials a pinned part’s body only from its row’s current build (#2390)', () => {
+    const { document, plate, stop } = fixture();
+    const build = (contentKey: string): ConfigurationRowBuild => ({
+      document: built(documentForConfiguration(document, 'large'), {
+        [plate]: 45,
+        [stop]: 4
+      }),
+      contentKey,
+      standIn: false,
+      waiting: false,
+      retry: '',
+      epoch: 0,
+      recoveries: 0
+    });
+    const current = build('k');
+    expect(
+      assemblyComponentRows(
+        document,
+        geometry({ builds: new Map([['large', current]]) })
+      ).bom
+    ).toEqual(
+      new Map([
+        [
+          'c_plate',
+          {
+            rowId: 'large',
+            rowName: 'Large',
+            bodyId: plate,
+            document: current.document
+          }
+        ]
+      ])
+    );
+    const none = new Map([
+      [
+        'c_plate',
+        { rowId: 'large', rowName: 'Large', bodyId: null, document: null }
+      ]
+    ]);
+    // A build from before an edit, a row found failing over its build, no
+    // build yet, and no report yet: never a body, never the active row's.
+    expect(
+      assemblyComponentRows(
+        document,
+        geometry({ builds: new Map([['large', build('before-the-edit')]]) })
+      ).bom
+    ).toEqual(none);
+    expect(
+      assemblyComponentRows(
+        document,
+        geometry({ builds: new Map([['large', current]]) }),
+        new Map<string, ConfigurationRowHealth>([
+          [
+            'large',
+            {
+              kind: 'failed',
+              failure: { stage: 'build', reason: 'Boss is gone.' }
+            }
+          ]
+        ])
+      ).bom
+    ).toEqual(none);
+    expect(assemblyComponentRows(document, geometry({})).bom).toEqual(none);
+    expect(reportedComponentRows(null, document).bom).toEqual(none);
+  });
+
   it('changes nothing for an assembly with no part pinned to another row', () => {
     const { document } = fixture();
     const unpinned = updateAssemblyComponent(document, {

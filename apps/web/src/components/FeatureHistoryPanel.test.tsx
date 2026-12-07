@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
   createProjectDocument,
+  directEditBody,
   filletEdges,
   listFeaturesInOrder
 } from '@openzcad/document-core';
@@ -15,6 +16,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { FeatureHistoryPanel } from './FeatureHistoryPanel';
+import { blockedFailures, failedFeatureIds } from '../lib/featureRepair';
 import { FeatureBuildError } from '../lib/featureValidation';
 import {
   MIRROR_SOURCE_UNAVAILABLE,
@@ -303,6 +305,83 @@ it('says a step that built on a failed step stands on its unchanged input', () =
       /“Round corners” failed, so this step uses its input unchanged\./
     )
   ).toBeVisible();
+});
+
+it('names the earlier failure that blocks a lost pick, and goes to it', async () => {
+  const user = userEvent.setup();
+  let document = addPrimitiveFeature(
+    createProjectDocument('History', toUserId('user_test')),
+    {
+      name: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 20, depth: 8 }
+    }
+  );
+  const plate = document.bodyOrder[0]!;
+  for (const name of ['Push front', 'Pull top']) {
+    document = directEditBody(document, {
+      name,
+      targetBodyId: plate,
+      operation: {
+        kind: 'offset-face',
+        faceHash: 1234,
+        sourceSurfaceType: 'plane',
+        sourceArea: 100,
+        sourceCenter: { x: 0, y: 0, z: 0 },
+        sourceNormal: { x: 0, y: 0, z: 1 },
+        offset: -1
+      }
+    }).document;
+  }
+  const [, root, blocked] = listFeaturesInOrder(document);
+  const stale =
+    'Feature "Pull top": A selected face no longer exists. Re-select the face(s) and re-create this feature.';
+  const featureWarnings = [
+    {
+      featureId: root!.featureId,
+      featureName: root!.name,
+      message: 'Feature "Push front": The offset would drag a rounded boss.',
+      kind: 'refusal' as const
+    },
+    {
+      featureId: blocked!.featureId,
+      featureName: blocked!.name,
+      message: stale,
+      kind: 'build-failed' as const
+    }
+  ];
+  document = {
+    ...document,
+    derived: {
+      ...document.derived,
+      warnings: featureWarnings.map((warning) => warning.message)
+    }
+  };
+  const onSelect = vi.fn();
+  render(
+    <FeatureHistoryPanel
+      document={document}
+      selectedId={blocked!.id}
+      failedFeatureIds={failedFeatureIds(featureWarnings)}
+      featureWarnings={featureWarnings}
+      blockedFailures={blockedFailures(document, featureWarnings)}
+      failure={null}
+      onSelect={onSelect}
+      onDismissFailure={vi.fn()}
+    />
+  );
+  expect(screen.getByText('Blocked by Push front (#2)')).toBeVisible();
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Push front (#2) failed first, and this step’s pick was made on the model it built.'
+  );
+  // The step's own words stay, quieter, under the cause.
+  expect(screen.getByText(/A selected face no longer exists/)).toHaveClass(
+    'muted'
+  );
+  await user.click(
+    screen.getByRole('button', { name: 'Show Push front (#2)' })
+  );
+  expect(onSelect).toHaveBeenCalledWith(root!.id);
 });
 
 // A failing step's card words a typed refusal from its code, as the command

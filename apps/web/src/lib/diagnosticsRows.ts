@@ -1,4 +1,9 @@
-import type { FeatureWarning } from '@openzcad/shared';
+import type { FeatureId, FeatureWarning } from '@openzcad/shared';
+import {
+  blockedByLabel,
+  isStalePickWarning,
+  type BlockedFailure
+} from './featureRepair';
 import {
   blendSizesWithUnit,
   withoutFeatureLead,
@@ -20,6 +25,11 @@ export interface DiagnosticRow {
    * matching the sentence.
    */
   category?: string;
+  /**
+   * For a row that stands for the failed picks an earlier failure blocks
+   * (`blockedFailures`): how many steps it stands for. Absent otherwise.
+   */
+  blockedCount?: number;
 }
 
 const FEATURE_PREFIX = /^Feature "([^"]+)":\s*/;
@@ -81,11 +91,17 @@ export function shownFeatureWarnings<D extends object>(
  * it, as the command bar and History write it (`blendSizesWithUnit`). As
  * there, only the adapter's own words get units: a lead that is not the
  * attributed feature name, removed exactly, leaves the sizes bare.
+ *
+ * `blocked` names the failed picks an earlier failure on the same body
+ * explains (`blockedFailures`). Each "re-select the face" of theirs is the
+ * same problem, so they are said once, as one row after the failure that
+ * blocks them, instead of one row each.
  */
 export function presentedDiagnostics(
   warnings: readonly string[],
   featureWarnings?: readonly FeatureWarning[],
-  unit?: RefusalSizeUnit | null
+  unit?: RefusalSizeUnit | null,
+  blocked?: ReadonlyMap<FeatureId, BlockedFailure>
 ): DiagnosticRow[] {
   const suppressed = new Set(
     (featureWarnings ?? [])
@@ -107,9 +123,42 @@ export function presentedDiagnostics(
       (entry) => [entry.message, entry.featureName] as const
     )
   );
+  // The typed records for each warning string, in order: one string can
+  // stand for several features (the same name and reason), and the queue
+  // gives each occurrence its own record.
+  const records = new Map<string, FeatureWarning[]>();
+  for (const entry of featureWarnings ?? []) {
+    const queue = records.get(entry.message);
+    if (queue) queue.push(entry);
+    else records.set(entry.message, [entry]);
+  }
+  const rowFeatures: (FeatureId | undefined)[] = [];
+  const blockedBy = new Map<
+    FeatureId,
+    { root: BlockedFailure; steps: Set<FeatureId> }
+  >();
   const rows: DiagnosticRow[] = [];
   for (const warning of warnings) {
+    const record = records.get(warning)?.shift();
     if (suppressed.has(warning)) continue;
+    // Only the blocked step's missing-pick warning folds: any other
+    // warning of the same step (a history fork, say) is its own problem
+    // and keeps its row (review of #2803).
+    const root =
+      record && isStalePickWarning(record)
+        ? blocked?.get(record.featureId)
+        : undefined;
+    if (root && record) {
+      const group = blockedBy.get(root.root.featureId);
+      if (group) group.steps.add(record.featureId);
+      else
+        blockedBy.set(root.root.featureId, {
+          root,
+          steps: new Set([record.featureId])
+        });
+      continue;
+    }
+    rowFeatures[rows.length] = record?.featureId;
     // The attributed name is removed as its exact text, as the command bar
     // removes it (`withoutFeatureLead`): a name holding quotes or `": `
     // defeats the pattern, which left the whole warning as the body and
@@ -157,5 +206,27 @@ export function presentedDiagnostics(
       ...classified
     });
   }
-  return rows;
+  if (blockedBy.size === 0) return rows;
+  // Each group after the last row of the failure it hangs on, or at the end
+  // when that failure has no row here.
+  const after = new Map<number, DiagnosticRow[]>();
+  const unplaced: DiagnosticRow[] = [];
+  for (const [rootId, { root, steps }] of blockedBy) {
+    const count = steps.size;
+    const label = blockedByLabel(root);
+    const row: DiagnosticRow = {
+      key: `blocked:${rootId}`,
+      featureName: null,
+      message: `${count} later ${count === 1 ? 'step is' : 'steps are'} blocked by ${label}: ${count === 1 ? 'its pick was' : 'their picks were'} made on the model it built. Repair ${label} first.`,
+      detail: `${count === 1 ? 'This step reports its' : 'Each of these steps reports its'} face or edge pick as missing because ${label} did not build.`,
+      blockedCount: count
+    };
+    const index = rowFeatures.lastIndexOf(rootId);
+    if (index < 0) unplaced.push(row);
+    else after.set(index, [...(after.get(index) ?? []), row]);
+  }
+  return [
+    ...rows.flatMap((row, index) => [row, ...(after.get(index) ?? [])]),
+    ...unplaced
+  ];
 }
