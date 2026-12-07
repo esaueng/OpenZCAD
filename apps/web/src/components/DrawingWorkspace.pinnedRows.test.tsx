@@ -2248,6 +2248,8 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     });
     const mismatch =
       'Front: Plate part shows Narrow in the assembly; this view draws Wide.';
+    const keptHeld =
+      'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
 
     const held = async (reason: string) => {
       for (const name of ['Export SVG', 'Export DXF']) {
@@ -2305,7 +2307,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       expect(svgTexts(svg)).toContain('40');
     });
 
-    it('keeps no drawing of the mismatch to export once the part’s row is made active (review)', async () => {
+    it('holds the drawing kept of the mismatch once the part’s row is made active, until an Update (review)', async () => {
       const sheet = listed(fronts(null));
       const view = render(sizedWorkspace(assembled, sheet));
       const canvas = await drawn(1);
@@ -2317,14 +2319,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       const narrowActive = activateConfiguration(assembled, { rowId: NARROW });
       view.rerender(sizedWorkspace(narrowActive, sheet));
       await screen.findByText('Model changed');
-      const button = screen.getByRole('button', { name: 'Export SVG' });
-      await waitFor(() =>
-        expect(button).toHaveAttribute(
-          'title',
-          'The model changed. Update to redraw the views.'
-        )
-      );
-      expect(button).toBeDisabled();
+      await held(keptHeld);
       expect(saved).toEqual([]);
     });
 
@@ -2346,7 +2341,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       const narrowActive = activateConfiguration(assembled, { rowId: NARROW });
       view.rerender(sizedWorkspace(narrowActive, sheet));
       await screen.findByText('Model changed');
-      await held(mismatch);
+      await held(keptHeld);
       // The part pinned to Wide now: the kept drawing still lists it as
       // Narrow, as it was kept, beside the Wide plate it drew.
       const repinned: ProjectDocument = {
@@ -2359,7 +2354,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
         }
       };
       view.rerender(sizedWorkspace(repinned, sheet));
-      await held(mismatch);
+      await held(keptHeld);
       expect(saved).toEqual([]);
     });
 

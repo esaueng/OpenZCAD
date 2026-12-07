@@ -14,7 +14,6 @@ import {
   toUserId,
   type AssemblyComponent,
   type BodyId,
-  type BodyRepresentation,
   type DrawingAnnotation,
   type DrawingAnnotationId,
   type DrawingSheet,
@@ -22,7 +21,11 @@ import {
   type DrawingViewId,
   type ProjectDocument
 } from '@openzcad/shared';
-import { viewPartRowMismatches } from './viewPartRows';
+import {
+  allPinnedPartBodies,
+  sheetDrawsAnyOf,
+  viewPartRowMismatches
+} from './viewPartRows';
 
 /**
  * #2840: a view that draws a part in another configuration than the one the
@@ -253,146 +256,12 @@ describe('viewPartRowMismatches (#2840)', () => {
     ).toEqual([]);
   });
 
-  it('follows a part to the live body made from its own once that is consumed (review)', () => {
-    let document = createProjectDocument('Rig', toUserId('test'));
-    document = addPrimitiveFeature(document, {
-      name: 'Plate',
-      bodyName: 'Plate',
-      primitiveKind: 'box',
-      dimensions: { width: 10, height: 10, depth: 10 }
-    });
-    const [original] = document.bodyOrder as [BodyId];
-    const remade = transformBody(document, {
-      name: 'Move',
-      targetBodyId: original,
-      translation: { x: 20, y: 0, z: 0 },
-      copy: true,
-      bodyName: 'Plate moved'
-    });
-    document = createConfigurations(remade.document, {
-      rowId: 'wide',
-      name: 'Wide'
-    });
-    document = addConfigurationRow(document, {
-      rowId: 'narrow',
-      name: 'Narrow'
-    });
-    document = addAssemblyComponents(document, {
-      components: [
-        {
-          componentId: 'c_plate',
-          name: 'Plate',
-          bodyId: original,
-          grounded: true
-        }
-      ]
-    });
-    document = updateAssemblyComponent(document, {
-      componentId: 'c_plate',
-      configurationId: 'narrow'
-    });
-    const representation = (bodyId: BodyId, consumed: boolean) =>
-      ({ bodyId, name: bodyId, consumed }) as unknown as BodyRepresentation;
-    // The original is consumed: the part stands for the body made from it.
-    document = {
-      ...document,
-      derived: {
-        ...document.derived,
-        bodyRepresentations: {
-          [original]: representation(original, true),
-          [remade.bodyId]: representation(remade.bodyId, false)
-        }
-      }
-    };
-    const found = mismatches(
-      document,
-      sheet([front({ bodyIds: [remade.bodyId] })])
-    );
-    expect(found.map((entry) => entry.reason)).toEqual([
-      'Front: Plate shows Narrow in the assembly; this view draws Wide.'
-    ]);
-  });
-
-  it('follows a part to the body its own row shows it as, or while that row is not built to any made from its own (re-check)', () => {
-    let document = createProjectDocument('Rig', toUserId('test'));
-    document = addPrimitiveFeature(document, {
-      name: 'Plate',
-      bodyName: 'Plate',
-      primitiveKind: 'box',
-      dimensions: { width: 10, height: 10, depth: 10 }
-    });
-    const [original] = document.bodyOrder as [BodyId];
-    const made = transformBody(document, {
-      name: 'Move',
-      targetBodyId: original,
-      translation: { x: 20, y: 0, z: 0 },
-      copy: true,
-      bodyName: 'Plate moved'
-    });
-    document = createConfigurations(made.document, {
-      rowId: 'wide',
-      name: 'Wide'
-    });
-    document = addConfigurationRow(document, {
-      rowId: 'narrow',
-      name: 'Narrow'
-    });
-    document = addConfigurationRow(document, { rowId: 'third', name: 'Third' });
-    document = addAssemblyComponents(document, {
-      components: [
-        {
-          componentId: 'c_plate',
-          name: 'Plate',
-          bodyId: original,
-          grounded: true
-        }
-      ]
-    });
-    document = updateAssemblyComponent(document, {
-      componentId: 'c_plate',
-      configurationId: 'narrow'
-    });
-    // The active row builds neither body; a view on Third draws the one
-    // made from the plate.
-    const onThird = sheet([
-      front({ bodyIds: [made.bodyId], configurationId: 'third' })
-    ]);
-    expect(mismatches(document, onThird).map((entry) => entry.reason)).toEqual([
-      'Front: Plate shows Narrow in the assembly; this view draws Third.'
-    ]);
-    // Narrow, once built, shows the plate as that body, though it is the
-    // source of another part: Assemble draws it for Plate there.
-    const ownPart = addAssemblyComponents(document, {
-      components: [
-        {
-          componentId: 'c_moved',
-          name: 'Moved',
-          bodyId: made.bodyId,
-          grounded: true
-        }
-      ]
-    });
-    const shows = (bodyId: BodyId) =>
-      new Map([
-        [
-          'c_plate',
-          { rowId: 'narrow', rowName: 'Narrow', bodyId, document: ownPart }
-        ]
-      ]);
-    const withRows = (bodyId: BodyId) =>
-      viewPartRowMismatches(onThird, ownPart, drawingViewOrientationLabel, {
-        rowParts: shows(bodyId)
-      });
-    expect(withRows(made.bodyId).map((entry) => entry.reason)).toEqual([
-      'Front: Plate shows Narrow in the assembly; this view draws Third.'
-    ]);
-    // Narrow shows the plate as its own body: the other body is Moved's.
-    expect(withRows(original)).toEqual([]);
-    // Until Narrow is built, any body made from the plate's may be it.
-    expect(mismatches(ownPart, onThird)).toHaveLength(1);
-  });
-
-  it('searches past a body the part resolves to in the active row while its own row is not built (third re-check)', () => {
+  /**
+   * A plate A, a body B made from it and a body C made from B; the plate's
+   * part is pinned to Narrow, with Wide active. Which of them a row shows
+   * the part as is not read: a view of any counts as drawing the part.
+   */
+  function lineage(options: { bIsAPart?: boolean } = {}) {
     let document = createProjectDocument('Rig', toUserId('test'));
     document = addPrimitiveFeature(document, {
       name: 'Plate',
@@ -426,95 +295,80 @@ describe('viewPartRowMismatches (#2840)', () => {
     document = addConfigurationRow(document, { rowId: 'third', name: 'Third' });
     document = addAssemblyComponents(document, {
       components: [
-        { componentId: 'c_plate', name: 'Plate', bodyId: a, grounded: true }
+        { componentId: 'c_plate', name: 'Plate', bodyId: a, grounded: true },
+        ...(options.bIsAPart
+          ? [
+              {
+                componentId: 'c_b',
+                name: 'B part',
+                bodyId: toB.bodyId,
+                grounded: true
+              }
+            ]
+          : [])
       ]
     });
     document = updateAssemblyComponent(document, {
       componentId: 'c_plate',
       configurationId: 'narrow'
     });
-    const representation = (bodyId: BodyId, consumed: boolean) =>
-      ({ bodyId, name: bodyId, consumed }) as unknown as BodyRepresentation;
-    // Wide builds A consumed into B: the part resolves to B there.
-    document = {
-      ...document,
-      derived: {
-        ...document.derived,
-        bodyRepresentations: {
-          [a]: representation(a, true),
-          [toB.bodyId]: representation(toB.bodyId, false)
-        }
+    return { document, a, b: toB.bodyId, c: toC.bodyId };
+  }
+
+  it('counts a view of any body made from a pinned part’s own as drawing it, at any depth and past another part’s body, and offers no row it is not sure of', () => {
+    const byHand =
+      ' Set the view’s Configuration by hand to the one it should draw.';
+    // The rounds' cases: a consumed or remade body (B), a successor a row
+    // alone builds (C, on Third), and one past another part's body.
+    for (const bIsAPart of [false, true]) {
+      const { document, b, c } = lineage({ bIsAPart });
+      for (const [bodyId, rowId, rowName] of [
+        [b, undefined, 'Wide'],
+        [c, 'third', 'Third']
+      ] as const) {
+        const found = mismatches(
+          document,
+          sheet([
+            front({
+              bodyIds: [bodyId],
+              ...(rowId ? { configurationId: rowId } : {})
+            })
+          ])
+        );
+        expect(found.map((entry) => [entry.reason, entry.offer])).toEqual([
+          [
+            `Front: Plate shows Narrow in the assembly; this view draws ${rowName}.${byHand}`,
+            null
+          ]
+        ]);
       }
-    };
-    const found = mismatches(
-      document,
-      sheet([front({ bodyIds: [toC.bodyId], configurationId: 'third' })])
-    );
-    expect(found.map((entry) => entry.reason)).toEqual([
-      'Front: Plate shows Narrow in the assembly; this view draws Third.'
-    ]);
+    }
+    // Drawn as its own body: the row is certain, and offered.
+    const { document, a } = lineage();
+    expect(
+      mismatches(document, sheet([front({ bodyIds: [a] })]))[0]!.offer?.rowId
+    ).toBe('narrow');
   });
 
-  it('resolves a part by the bodies a kept drawing drew, where given (third re-check)', () => {
-    let document = createProjectDocument('Rig', toUserId('test'));
-    document = addPrimitiveFeature(document, {
-      name: 'Plate',
-      bodyName: 'Plate',
-      primitiveKind: 'box',
-      dimensions: { width: 10, height: 10, depth: 10 }
-    });
-    const [a] = document.bodyOrder as [BodyId];
-    const toB = transformBody(document, {
-      name: 'Move',
-      targetBodyId: a,
-      translation: { x: 20, y: 0, z: 0 },
-      copy: true,
-      bodyName: 'B'
-    });
-    document = createConfigurations(toB.document, {
-      rowId: 'wide',
-      name: 'Wide'
-    });
-    document = addConfigurationRow(document, {
-      rowId: 'narrow',
-      name: 'Narrow'
-    });
-    document = addAssemblyComponents(document, {
-      components: [
-        { componentId: 'c_plate', name: 'Plate', bodyId: a, grounded: true }
-      ]
-    });
-    document = updateAssemblyComponent(document, {
-      componentId: 'c_plate',
-      configurationId: 'narrow'
-    });
-    // The model now builds A alone; the kept Wide drawing drew A consumed
-    // into B. Narrow shows the plate as A.
-    document = {
-      ...document,
-      derived: {
-        ...document.derived,
-        bodyRepresentations: {
-          [a]: { bodyId: a, consumed: false } as unknown as BodyRepresentation
-        }
-      }
-    };
-    const rowParts = new Map([
-      ['c_plate', { rowId: 'narrow', rowName: 'Narrow', bodyId: a, document }]
-    ]);
-    const onWide = sheet([front({ bodyIds: [toB.bodyId] })]);
+  it('holds a kept drawing whose guarded views draw any body a pinned part may be drawn as', () => {
+    const { document, a, b, c } = lineage();
+    const bodies = allPinnedPartBodies(document);
+    expect([...bodies].sort()).toEqual([a, b, c].sort());
+    expect(sheetDrawsAnyOf(sheet([front({ bodyIds: [c] })]), bodies)).toBe(
+      true
+    );
     expect(
-      viewPartRowMismatches(onWide, document, drawingViewOrientationLabel, {
-        rowParts
-      })
-    ).toEqual([]);
-    expect(
-      viewPartRowMismatches(onWide, document, drawingViewOrientationLabel, {
-        rowParts,
-        bodies: { [a]: { consumed: true }, [toB.bodyId]: { consumed: false } }
-      }).map((entry) => entry.reason)
-    ).toEqual([
-      'Front: Plate shows Narrow in the assembly; this view draws Wide.'
-    ]);
+      sheetDrawsAnyOf(
+        sheet([front({ bodyIds: [c], exploded: true })], []),
+        bodies
+      )
+    ).toBe(true);
+    // A plain sheet is never held.
+    expect(sheetDrawsAnyOf(sheet([front({ bodyIds: [c] })], []), bodies)).toBe(
+      false
+    );
+    expect(sheetDrawsAnyOf(sheet([front({ bodyIds: [plate] })]), bodies)).toBe(
+      false
+    );
   });
 });
