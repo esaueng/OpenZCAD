@@ -1776,6 +1776,56 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 120_000);
 
+    it('takes no point of surface a trim took away for the result (#2476)', () => {
+      // A 20 mm cube less an R0.05 sphere centred 0.025 mm past its +x
+      // side: valid. The kernel boxes the result past that side over the
+      // sphere's wall, and the wall's exact surface carried on to its pole,
+      // 0.075 mm past the side, which the cut discarded. Both classifiers
+      // call the pole the result's boundary and it lies 0.086 mm from the
+      // mesh; the trimmed face lies 0.087 mm from it.
+      const target = box(20, 20, 20);
+      const tool = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeSphere(0.05, 32),
+          translation(20.025, 10, 10)
+        );
+      const result = exactCut(kernel, target, tool());
+      expect(kernel.validateSolid(result)).toBe(0);
+      expect(kernel.boundingBox(result)[3]).toBeGreaterThan(20);
+      expect(
+        cutResultBeyondTargetBox(kernel, target, result, tool())
+      ).toBeNull();
+    }, 120_000);
+
+    it('reads the corners at full precision 100 km from the origin (#2476)', () => {
+      // A 20 mm cube turned 15° about z and moved 100 km along x, with a
+      // 4 mm pocket in its top, handed back in stock moved a further
+      // 0.5 um along x. Single precision rounds the cube's farthest edge,
+      // at x = 100,019.3190, to 100,019.3203: 1.3 um past the true box,
+      // and so 0.8 um past the gain, which no reading could then tell
+      // from the rounding.
+      const at = (dx: number) => aboutZ(15, 100_000 + dx, 0, 0);
+      const stock = (dx: number) =>
+        kernel.copyAndTransformSolid(kernel.makeBox(20, 20, 20), at(dx));
+      const tool = () =>
+        kernel.copyAndTransformSolid(box(4, 4, 4, 8, 8, 18), at(0));
+      const target = stock(0);
+      const wrong = exactCut(kernel, stock(0.0005), tool());
+      expect(kernel.validateSolid(wrong)).toBe(0);
+      const witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+      expect(witness).not.toBeNull();
+      expect(witness!.excess).toBeGreaterThan(0.0004);
+      expect(witness!.excess).toBeLessThanOrEqual(0.0005 + 1e-9);
+      expect(
+        cutResultBeyondTargetBox(
+          kernel,
+          target,
+          exactCut(kernel, stock(0), tool()),
+          tool()
+        )
+      ).toBeNull();
+    }, 120_000);
+
     it('measures every face against the tool where the finest meshes outrun the budget', () => {
       // The block above under a torus, major radius 15 and minor 5, centred
       // on its top: the same 105 faces meet its box, and the pocket
