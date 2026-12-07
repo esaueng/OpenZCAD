@@ -218,7 +218,7 @@ describe('cylinder radius drag grab', () => {
     // A retake: the handle stands 12.5 out at the release still being
     // checked, and the press names 14 along the line.
     const press = cylinderDragPointerReading(null, 14, 12.5);
-    expect(press).toEqual({ grabTravel: 1.5, pointerTravel: 12.5 });
+    expect(press).toEqual({ grabTravel: 1.5, pointerTravel: null });
     // A move then reads the pointer's own travel past that grab.
     expect(cylinderDragPointerReading(press.grabTravel, 20, 12.5)).toEqual({
       grabTravel: 1.5,
@@ -248,11 +248,32 @@ describe('cylinder radius drag grab', () => {
     // The first point named fixes the grab at the delta the handle holds,
     // so the handle does not jump when the pointer comes back.
     const back = cylinderDragPointerReading(null, 41, 30);
-    expect(back).toEqual({ grabTravel: 11, pointerTravel: 30 });
+    expect(back).toEqual({ grabTravel: 11, pointerTravel: null });
     expect(cylinderDragPointerReading(back.grabTravel, 39, 30)).toEqual({
       grabTravel: 11,
       pointerTravel: 28
     });
+  });
+
+  it('holds on the move that fixes the grab, so an off-grid handle is not snapped', () => {
+    // Let go at 12.37 with Shift held (no snap), retaken past the vanishing
+    // point, then brought back without Shift. Reading the anchoring move as
+    // the travel it fixes put 12.37 through the snap and the handle jumped
+    // to the grid the moment the pointer came back.
+    const originalRadius = 10;
+    const held = 12.37 - originalRadius;
+    const anchor = cylinderDragPointerReading(null, 15.2, held);
+    expect(anchor.grabTravel).toBeCloseTo(15.2 - held, 12);
+    expect(
+      cylinderDragRadialDelta({
+        readsFromPointer: true,
+        pointerTravel: anchor.pointerTravel,
+        linearDelta: 0
+      })
+    ).toBeNull();
+    // The next move reads from there, and snaps as any drag's move does.
+    const next = cylinderDragPointerReading(anchor.grabTravel, 15.7, held);
+    expect(next.pointerTravel).toBeCloseTo(held + 0.5, 12);
   });
 
   it('keeps an anchored grab when the pointer later passes the vanishing point', () => {

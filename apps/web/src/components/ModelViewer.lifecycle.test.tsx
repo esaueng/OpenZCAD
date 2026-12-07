@@ -927,6 +927,268 @@ describe('ModelViewer lifecycle', () => {
     }
   });
 
+  /**
+   * A wall only the exact preview draws (no viewport proxy), dragged out and
+   * let go, then shown locked while that release is checked. The host's
+   * cancel answers true, as when a retaken release lands as it was let go.
+   */
+  function exactOnlyRadiusRetake() {
+    const callbacks = new Map<number, FrameRequestCallback>();
+    let next = 0;
+    const request = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback) => {
+        callbacks.set(++next, callback);
+        return next;
+      });
+    const cancel = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation((id) => {
+        callbacks.delete(id);
+      });
+    let camera: Three.Camera | null = null;
+    const aimRay = THREE.Raycaster.prototype.setFromCamera;
+    const aim = vi
+      .spyOn(THREE.Raycaster.prototype, 'setFromCamera')
+      .mockImplementation(function (this: Three.Raycaster, coords, used) {
+        camera = used;
+        return aimRay.call(this, coords, used);
+      });
+    // No smooth or profile preview: the exact frames alone draw the wall.
+    const cylinder = {
+      bodyId: 'plate',
+      topologyId: 'wall',
+      point: { x: 18, y: 18, z: 0 },
+      radialDirection: { x: 1, y: 0, z: 0 },
+      originalRadius: 10,
+      axisStart: { x: 8, y: 18, z: 0 },
+      axisEnd: { x: 8, y: 18, z: 5 },
+      smoothPreview: false
+    };
+    const labels: (number | null)[] = [];
+    const commits: number[] = [];
+    const previews: [number, boolean | undefined][] = [];
+    const cancels: (boolean | undefined)[] = [];
+    const props = {
+      ...idleProps(),
+      bodies: [
+        {
+          bodyId: 'plate',
+          name: 'Plate',
+          source: 'primitive',
+          color: '#334455',
+          faceCount: 1,
+          consumed: false,
+          exportableStep: true,
+          bbox: {
+            min: { x: -20, y: -20, z: 0 },
+            max: { x: 20, y: 20, z: 0 }
+          },
+          mesh: {
+            kind: 'mesh',
+            vertices: Float32Array.of(
+              -20,
+              -20,
+              0,
+              20,
+              -20,
+              0,
+              20,
+              20,
+              0,
+              -20,
+              20,
+              0
+            ),
+            indices: Uint32Array.of(0, 1, 2, 0, 2, 3)
+          }
+        }
+      ],
+      cylinderRadiusLabelSetterRef: {
+        current: (radius: number | null) => labels.push(radius)
+      },
+      onCylinderRadiusPreview: vi.fn((radius: number, exact?: boolean) => {
+        previews.push([radius, exact]);
+      }),
+      onCylinderRadiusCommit: vi.fn((radius: number) => {
+        commits.push(radius);
+        return true;
+      }),
+      onCylinderRadiusCancel: vi.fn((atOriginal?: boolean) => {
+        cancels.push(atOriginal);
+        return true;
+      }),
+      onRetakeLockedHandle: vi.fn(() => true)
+    } as unknown as ModelViewerProps;
+    const view = render(
+      createElement(ModelViewer, { ...props, cylinderRadiusHandle: cylinder })
+    );
+    const canvas = view.container.querySelector('canvas')!;
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+    let at = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => at);
+    const occlusion = vi
+      .spyOn(SettledAmbientOcclusion.prototype, 'beforeRender')
+      .mockReturnValue({ animating: false, computedMs: null, state: 'off' });
+    const settle = () => {
+      let frames = 0;
+      while (callbacks.size > 0) {
+        expect(frames).toBeLessThan(500);
+        const [id, callback] = callbacks.entries().next().value!;
+        callbacks.delete(id);
+        act(() => callback((at += 16)));
+        frames += 1;
+      }
+    };
+    let pressed = false;
+    const pointer = (type: string, clientX: number, clientY: number) => {
+      if (type === 'pointerdown') pressed = true;
+      if (type === 'pointerup' || type === 'pointercancel') pressed = false;
+      return fireEvent(
+        canvas,
+        new PointerEvent(type, {
+          clientX,
+          clientY,
+          button: 0,
+          buttons: pressed ? 1 : 0,
+          pointerId: 1,
+          pointerType: 'mouse',
+          bubbles: true
+        })
+      );
+    };
+    const rig = () => cylinderRigs.at(-1)!;
+    /** Where the handle is drawn now, and the way it drags on screen. */
+    const handle = () => {
+      expect(camera).not.toBeNull();
+      const scale =
+        (rig().group.userData.gizmoScale as number | undefined) ?? 1;
+      const center = rig()
+        .group.position.clone()
+        .addScaledVector(rig().direction, 0.4 * scale);
+      const point = projectToScreen(center, camera!, 800, 600)!;
+      const axis = screenDragAxis(
+        rig().group.position,
+        rig().direction,
+        camera!,
+        { width: 800, height: 600 },
+        1
+      );
+      return { ...point, dx: axis.directionX, dy: axis.directionY };
+    };
+    settle();
+    // Any pointer move aims the picking ray, which names the camera.
+    pointer('pointermove', 5, 5);
+    settle();
+    // Drag the wall out and let go: the check of that size starts.
+    const grip = handle();
+    pointer('pointerdown', grip.x, grip.y);
+    for (let step = 1; step <= 4; step += 1)
+      pointer(
+        'pointermove',
+        grip.x + grip.dx * 15 * step,
+        grip.y + grip.dy * 15 * step
+      );
+    settle();
+    pointer('pointerup', grip.x + grip.dx * 60, grip.y + grip.dy * 60);
+    settle();
+    expect(commits).toHaveLength(1);
+    const letGo = commits[0]!;
+    expect(letGo).toBeGreaterThan(cylinder.originalRadius);
+    // Checking: the same handle comes back locked, where it was let go.
+    view.rerender(
+      createElement(ModelViewer, {
+        ...props,
+        cylinderRadiusHandle: { ...cylinder, locked: true }
+      })
+    );
+    settle();
+    expect(rig().value()).toBe(letGo);
+    return {
+      props,
+      letGo,
+      labels,
+      previews,
+      cancels,
+      rig,
+      handle,
+      pointer,
+      settle,
+      restore() {
+        view.unmount();
+        request.mockRestore();
+        cancel.mockRestore();
+        clock.mockRestore();
+        occlusion.mockRestore();
+        aim.mockRestore();
+      }
+    };
+  }
+
+  it('asks for the let-go exact frame when a release without one is retaken', () => {
+    // Let go before the exact frame of that radius landed: the check stopped
+    // it, so the wall still showed the committed radius. Taking the handle
+    // again only moved the readout; held still, the wall stayed at the
+    // committed radius beside the handle at the let-go one for the whole
+    // retake.
+    const retake = exactOnlyRadiusRetake();
+    try {
+      retake.previews.length = 0;
+      retake.labels.length = 0;
+      const grip = retake.handle();
+      retake.pointer('pointerdown', grip.x, grip.y);
+      retake.settle();
+      expect(retake.rig().value()).toBe(retake.letGo);
+      expect(retake.labels.at(-1)).toBe(retake.letGo);
+      expect(retake.previews).toEqual([[retake.letGo, true]]);
+    } finally {
+      retake.restore();
+    }
+  });
+
+  it.each(['pointercancel', 'escape', 'still press'] as const)(
+    'ends an exact-only retake by %s with the handle at the landing release',
+    (ending) => {
+      // The set-aside release lands as it was let go, and the host keeps
+      // its frame on screen. A cancelled pointer put the handle and readout
+      // back at the committed radius beside it, where Escape and a press
+      // that stayed put both leave them at the let-go radius.
+      const retake = exactOnlyRadiusRetake();
+      try {
+        const grip = retake.handle();
+        retake.pointer('pointerdown', grip.x, grip.y);
+        if (ending !== 'still press') {
+          // Further out, to a radius of the retake's own.
+          retake.pointer(
+            'pointermove',
+            grip.x + grip.dx * 40,
+            grip.y + grip.dy * 40
+          );
+          retake.settle();
+          expect(retake.rig().value()).toBeGreaterThan(retake.letGo);
+        }
+        retake.labels.length = 0;
+        if (ending === 'pointercancel')
+          retake.pointer(
+            'pointercancel',
+            grip.x + grip.dx * 40,
+            grip.y + grip.dy * 40
+          );
+        else if (ending === 'escape')
+          act(() => {
+            retake.props.cancelDirectManipulationRef.current?.();
+          });
+        else retake.pointer('pointerup', grip.x, grip.y);
+        retake.settle();
+        expect(retake.cancels).toHaveLength(1);
+        expect(retake.rig().value()).toBe(retake.letGo);
+        expect(retake.labels.at(-1)).toBe(retake.letGo);
+      } finally {
+        retake.restore();
+      }
+    }
+  );
+
   it('retires the cylinder handle before building a planar handle in the same commit', () => {
     const props = idleProps();
     props.cylinderRadiusHandle = {

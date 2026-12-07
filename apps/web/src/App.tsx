@@ -2431,6 +2431,7 @@ import {
   LivePreview,
   type LivePreviewOptions
 } from './lib/livePreview';
+import { RetakenReleaseFrame } from './lib/retakenReleaseFrame';
 import { mergeSweptFaces, useInPlaceCommand } from './hooks/useInPlaceCommand';
 import { createPrimitiveCommand } from './lib/primitivePlacement';
 import { referenceAlignCommand } from './lib/inPlace/referenceAlign';
@@ -7204,10 +7205,22 @@ export function App() {
       diagnostic
     );
   }
+  /**
+   * The exact frame of a radius release taken again while it is checked,
+   * for the retake's drag: shown again when that release lands, and reused
+   * when the hand is back at it (`RetakenReleaseFrame`).
+   */
+  const retakenRadiusFrame = useRef(
+    new RetakenReleaseFrame<{
+      document: RadiusPreviewCandidate;
+      derived: GeometryReadyState;
+    }>((frame) => frame.document.radius)
+  ).current;
   const cylinderRadiusPreview = useRef(
     new LivePreview<RadiusPreviewCandidate, GeometryReadyState>({
       ...cylinderRadiusExact,
       publish: (preview) => {
+        retakenRadiusFrame.published(preview);
         const startFrame = preview?.document.startFrame === true;
         if (preview && startFrame) {
           // The starting size is no edit: nothing was checked, and the hand
@@ -35810,9 +35823,12 @@ export function App() {
       // Not a radius the kernel is asked about; the commit refuses it.
       setPreviewVerdict({ value: radius, status: 'unchecked' });
     }
+    // A retake's press arrives before its `drag-retake` has rendered: the
+    // release it set aside is what still reads as validating.
+    const retaking = retakenRelease.holds('resize-cylinder-radius');
     if (
       current.mode !== 'face' ||
-      current.phase === 'validating' ||
+      (current.phase === 'validating' && !retaking) ||
       current.op !== 'resize-cylinder-radius' ||
       current.target.radius === undefined ||
       !isValidCylinderRadius(radius, current.target.radius)
@@ -35876,8 +35892,17 @@ export function App() {
       recoverPreviewInteraction();
       return;
     }
+    // At the let-go radius of a retaken release, its frame is shown again
+    // rather than rebuilt behind that release's own check.
+    const letGoFrame = retaking ? retakenRadiusFrame.frameFor(radius) : null;
     if (exactGeometry) {
-      if (!cylinderRadiusPreview.request(radius))
+      if (letGoFrame && previewSelectionIsCurrent(letGoFrame.document))
+        cylinderRadiusPreview.present(
+          radius,
+          letGoFrame.document,
+          letGoFrame.derived
+        );
+      else if (!cylinderRadiusPreview.request(radius))
         setPreviewVerdict({ value: radius, status: 'unchecked' });
     } else {
       // A simple standalone cylinder is projected with a disposable viewport
@@ -35885,18 +35910,35 @@ export function App() {
       // over that proxy; release still validates one exact kernel rebuild.
       cylinderRadiusPreview.clear();
     }
-    if (current.target.concavity === 'hole')
+    // The set-aside release is that radius's check already.
+    if (
+      current.target.concavity === 'hole' &&
+      !(retaking && retakenRadiusFrame.holds(radius))
+    )
       queueCylinderRadiusRestCheck(radius);
   }
 
-  function handleCylinderRadiusCancel(options?: { keepShown?: boolean }) {
+  function handleCylinderRadiusCancel(options?: {
+    keepShown?: boolean;
+    /** The set-aside release's own frame, shown while it lands. */
+    show?: { document: RadiusPreviewCandidate; derived: GeometryReadyState };
+  }) {
     if (managerRef.current)
       geometry.releaseEditPreview?.(managerRef.current.document);
     cylinderRadiusHandValue.current = null;
     stopCylinderRadiusRestCheck();
-    // A set-aside release lands at the radius already on screen: keep its
-    // exact frame up until the commit replaces it, as after a release.
-    if (options?.keepShown) cylinderRadiusPreview.stop();
+    // A set-aside release lands at its let-go radius: show its exact frame
+    // until the commit replaces it, as after a release, or keep it when it
+    // is the one already on screen.
+    const show = options?.show;
+    if (show) {
+      cylinderRadiusPreview.present(
+        show.document.radius,
+        show.document,
+        show.derived
+      );
+      cylinderRadiusPreview.stop();
+    } else if (options?.keepShown) cylinderRadiusPreview.stop();
     else cylinderRadiusPreview.clear();
     reusableRadiusPreview.current = null;
     setPreviewDeferred(false);
@@ -36050,6 +36092,7 @@ export function App() {
       return false;
     }
     const retaken = retakenRelease.take('resize-cylinder-radius');
+    retakenRadiusFrame.end();
     if (exact === undefined && retaken?.submittedValue === radius)
       return retakenRelease.commit(retaken);
     const restReuse =
@@ -37796,6 +37839,10 @@ export function App() {
       return false;
     const pending = pendingDirectEditRef.current;
     pending?.cancelReleasedDisplay?.();
+    if (current.op === 'resize-cylinder-radius') {
+      if (pending) retakenRadiusFrame.begin(pending.value);
+      else retakenRadiusFrame.end();
+    }
     retakenRewordRef.current = pending?.rewordRefusal
       ? {
           value: pending.value,
@@ -37845,13 +37892,21 @@ export function App() {
   function handleViewerCylinderRadiusCancel(atOriginal?: boolean): boolean {
     if (atOriginal) retakenRelease.drop('resize-cylinder-radius');
     const retaken = retakenRelease.take('resize-cylinder-radius');
+    const letGoFrame = retaken
+      ? retakenRadiusFrame.frameFor(retaken.submittedValue)
+      : null;
+    retakenRadiusFrame.end();
     // The viewport keeps the handle at the let-go radius while that release
     // lands. Clearing its exact frame there drew the committed wall beside
-    // it until the check answered.
+    // it until the check answered; keeping a retake's frame further out drew
+    // that wall instead.
     handleCylinderRadiusCancel({
       keepShown:
         retaken !== null &&
-        currentFaceGeometryPreview?.radius === retaken.submittedValue
+        currentFaceGeometryPreview?.radius === retaken.submittedValue,
+      ...(letGoFrame && previewSelectionIsCurrent(letGoFrame.document)
+        ? { show: letGoFrame }
+        : {})
     });
     return retaken ? retakenRelease.commit(retaken) : false;
   }

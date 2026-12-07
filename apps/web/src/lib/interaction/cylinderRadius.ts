@@ -424,6 +424,11 @@ export function cylinderDragRadialDelta(drag: {
  * is fixed there. Before, a press that named nothing left the whole drag on
  * the press-time linear mapping, which past the vanishing point reached
  * radii the pointer never named.
+ *
+ * The move that fixes the grab still holds (`pointerTravel` null), as the
+ * press does: the radius it names is the one the handle stands at, and
+ * reading it put that radius through the drag's snap, so a handle let go
+ * off the grid (Shift) jumped to it the moment the pointer came back.
  */
 export function cylinderDragPointerReading(
   grabTravel: number | null,
@@ -432,7 +437,7 @@ export function cylinderDragPointerReading(
 ): { grabTravel: number | null; pointerTravel: number | null } {
   if (named === null) return { grabTravel, pointerTravel: null };
   if (grabTravel === null)
-    return { grabTravel: named - heldDelta, pointerTravel: heldDelta };
+    return { grabTravel: named - heldDelta, pointerTravel: null };
   return { grabTravel, pointerTravel: named - grabTravel };
 }
 

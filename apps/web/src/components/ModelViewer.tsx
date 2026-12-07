@@ -13941,8 +13941,17 @@ export function ModelViewer({
           // one until the hand named another radius. Past the radial line's
           // vanishing point it names none, so they disagreed for the whole
           // drag.
-          if (initialRadius !== cylinderTarget.originalRadius)
-            queueCylinderRadiusProxy(initialRadius);
+          if (
+            initialRadius !== cylinderTarget.originalRadius &&
+            !queueCylinderRadiusProxy(initialRadius) &&
+            cylinderTarget.locked === true
+          ) {
+            // No proxy (the exact preview owns the wall): only the exact
+            // frame can draw the let-go radius. The check stopped that
+            // frame, so a release let go before its first frame landed left
+            // the committed wall beside the handle for the whole retake.
+            onCylinderRadiusPreviewRef.current(initialRadius, true);
+          }
           cylinderRadiusDragActiveRef.current = true;
           onDirectManipulationChangeRef.current(true);
           gestures.capture(event);
@@ -15067,14 +15076,16 @@ export function ModelViewer({
         cylinderRadiusDrag &&
         event.pointerId === cylinderRadiusDrag.pointerId
       ) {
-        const originalRadius = cylinderRadiusDrag.originalRadius;
+        const completed = cylinderRadiusDrag;
         cylinderRadiusDrag = null;
         cylinderRadiusDragActiveRef.current = false;
         onDirectManipulationChangeRef.current(false);
         gestures.release(event);
-        cylinderRadiusRigRef.current?.setValue(originalRadius);
-        restoreCylinderRadiusProxy();
-        onCylinderRadiusCancelRef.current();
+        // Ends as Escape and a press that stayed put do: a retaken drag's
+        // set-aside release lands, with the handle at its let-go radius.
+        // Resetting to the original here left the handle at R0 beside the
+        // let-go wall the host kept showing while that release landed.
+        endCylinderRadiusDragWithoutCommit(completed, { resetRig: true });
         requestRender();
       }
       if (offsetDrag && event.pointerId === offsetDrag.pointerId) {
