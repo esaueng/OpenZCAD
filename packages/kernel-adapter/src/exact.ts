@@ -5921,6 +5921,20 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             break;
           }
         }
+        // A retained checkpoint at this sync's parent — the model a feature
+        // was appended to, such as an Extrude candidate Auto measures
+        // against each body — stays beside the new tail while the schedule
+        // has room. Discarded, every further candidate, and the return to
+        // the model itself, replayed from the last sparse checkpoint: a
+        // large history's imports, booleans and fillets for every body Auto
+        // measured.
+        if (
+          !checkpointIndexSet.has(entry.featureIndex) &&
+          entry.featureIndex === features.length - 2 &&
+          checkpointIndexSet.size < Math.floor(this.maxHistoryCheckpoints)
+        ) {
+          checkpointIndexSet.add(entry.featureIndex);
+        }
         if (!checkpointIndexSet.has(entry.featureIndex)) {
           const next = this.historyCheckpoints[index + 1];
           const terminalPair =
