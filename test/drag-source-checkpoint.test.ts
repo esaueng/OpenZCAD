@@ -588,3 +588,35 @@ it('appending features one at a time builds only the newest', async () => {
     extrusions.restore();
   }
 });
+
+it('an earlier edit does not take a checkpoint at the kept parent', async () => {
+  // The parent is kept only when it is restored. Replaying it after an
+  // earlier edit must not checkpoint it as well: the byte budget would then
+  // evict every earlier checkpoint to admit the tail.
+  const model = boxesThenExtrusion();
+  const candidate = addPrimitiveFeature(model, {
+    name: 'Candidate',
+    primitiveKind: 'box',
+    dimensions: { width: 2, height: 2, depth: 2 }
+  });
+  const adapter = await createExactKernelAdapter();
+  const kernel = () =>
+    (adapter as unknown as { historyKernel: RemusKernel | null })
+      .historyKernel!;
+  await adapter.syncDocument(model);
+  await adapter.syncDocument(candidate);
+  // The candidate kept the model's tail (20) beside its own (21).
+  const schedule = historyCheckpointIndices(22, 32);
+  expect(kernel().checkpointCount()).toBe(schedule.length + 1);
+  // Lengthen the extrusion, feature 20, which the replay then rebuilds.
+  const edited = structuredClone(candidate);
+  const extrusion = Object.values(edited.nodes).find(
+    (node) => node.kind === 'feature' && node.data.featureKind === 'extrude'
+  )!;
+  if (extrusion.kind !== 'feature' || extrusion.data.featureKind !== 'extrude')
+    throw new Error('No extrusion.');
+  extrusion.data.distance = 5;
+  const derived = await adapter.syncDocument(edited);
+  expect(derived.warnings).toEqual([]);
+  expect(kernel().checkpointCount()).toBe(schedule.length);
+});

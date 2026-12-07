@@ -5451,15 +5451,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // before the restore scan, so a pair it forms with the previous tail is
     // coalesced like a face edit's source and result when one more feature
     // is appended, instead of ending the scan at the older of the two.
+    // It is only ever kept, never taken: an earlier edit that replays it
+    // must not spend the byte budget on a checkpoint no schedule asked for.
     const parent = features.length - 2;
-    if (
+    const keptParent =
       checkpointIndices.length > 0 &&
       parent >= 0 &&
       !checkpointIndexSet.has(parent) &&
       checkpointIndexSet.size < Math.floor(this.maxHistoryCheckpoints) &&
       this.historyCheckpoints.some((entry) => entry.featureIndex === parent)
-    )
-      checkpointIndexSet.add(parent);
+        ? parent
+        : -1;
+    if (keptParent >= 0) checkpointIndexSet.add(keptParent);
     const cachingEnabled = checkpointIndices.length > 0;
     const scopeKey = cachingEnabled ? historyScopeDigest(document) : null;
     const scope = cachingEnabled
@@ -6264,6 +6267,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       }
       if (
         !checkpointIndexSet.has(index) ||
+        index === keptParent ||
         (transientFrom >= 0 && index >= transientFrom) ||
         solverFault
       )
