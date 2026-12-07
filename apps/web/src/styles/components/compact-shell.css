@@ -1516,12 +1516,13 @@
   height: var(--compact-target);
 }
 
-/* The action notice (a delete's Undo: a sheet, a view, the broken
-   annotations in Draw) stands over the sheet at any height and the row of
-   controls on it, where a finger can reach its Undo, not at the viewer's
-   foot under the sheet. It is drawn in its own host on the sheet's layer
-   (Toast.tsx), outside the stage the full sheet makes inert. Its Undo and
-   dismiss take a finger. */
+/* The notice (a delete's Undo, a pick's advice, a failure) stands at the
+   stage's top, under the header and left of the view cube, as a phone's
+   banners do and as the status line does: at the foot it stood over the
+   sheet, the undo pair and the scale bar the thumb works (the owner's
+   choice, 2026-12). It is drawn in its own host on the sheet's layer
+   (Toast.tsx), outside the stage the full sheet makes inert. It goes on its
+   own, with its close, or with a swipe sideways or up (Toast.tsx). */
 .compact-notice-host {
   position: absolute;
   inset: 0;
@@ -1533,17 +1534,47 @@
 }
 
 .app-shell[data-shell='compact'] .compact-notice-host .toast {
-  bottom: calc(
-    var(--compact-sheet-h, 0px) + var(--compact-target) + var(--sp-2) * 2
+  --compact-notice-start: max(var(--sp-2), env(safe-area-inset-left));
+  --compact-notice-end: calc(
+    max(var(--sp-2), env(safe-area-inset-right)) + var(--compact-notice-clear)
+  );
+  top: var(--compact-notice-top);
+  bottom: auto;
+  left: var(--compact-notice-start);
+  transform: none;
+  max-width: calc(
+    100% - var(--compact-notice-start) - var(--compact-notice-end)
   );
   z-index: calc(var(--z-panel-float) + 2);
+  /* One tight card: the words wrap rather than end in an ellipsis (the
+     whole line is also in Settings › Activity log), and the 44 px reach of
+     its close and its action is drawn past the card (below), not grown into
+     it: grown, a one-line notice stood 44 px tall. */
+  min-height: 28px;
+  padding-block: 3px;
+  white-space: normal;
+  line-height: 1.3;
+  /* The card follows the finger that swipes it (Toast.tsx). */
+  touch-action: none;
+  /* Too narrow for the words beside the action and the close, they go
+     under the words rather than squeeze them to nothing. */
+  flex-wrap: wrap;
 }
 
-/* A full sheet leaves no stage above it: the notice stands at its foot. */
+.app-shell[data-shell='compact'] .compact-notice-host .toast-message {
+  flex: 1 1 0;
+  min-width: min(100%, 7.5em);
+  overflow-wrap: anywhere;
+}
+
+/* A full sheet leaves no stage above it, and no cube to clear: the notice
+   stands over the sheet's head, across its width, and a swipe puts it away
+   at once. */
 .app-shell[data-shell='compact']:has(.compact-sheet[data-detent='full'])
   .compact-notice-host
   .toast {
-  bottom: var(--sp-2);
+  --compact-notice-top: var(--sp-2);
+  --compact-notice-end: max(var(--sp-2), env(safe-area-inset-right));
 }
 
 /* The stage's status ("Added box.", "Undid Fillet edges.", "Section on"
@@ -1566,11 +1597,19 @@
 .app-shell[data-shell='compact'] {
   /* The view cube's corner and a gap: what the status keeps clear of. */
   --compact-cube-clear: 96px;
+  /* The notice stands in the same corner, clear of the same controls. */
+  --compact-notice-top: var(--sp-2);
+  --compact-notice-clear: var(--compact-cube-clear);
 }
 
-/* Draw's stage has no cube there but its sheet zoom, four 44px buttons. */
+/* Draw's stage has no cube there but its sheet zoom, four 44px buttons.
+   Beside those a 320px phone left the notice 96px, too little for its
+   words beside Undo and the close: it stands under the row of the sheet's
+   chip and zoom instead, across the stage. */
 .app-shell[data-shell='compact']:has(.drawing-workspace) {
   --compact-cube-clear: calc(var(--compact-target) * 4 + var(--sp-2) * 4);
+  --compact-notice-top: calc(var(--sp-2) * 2 + var(--compact-target));
+  --compact-notice-clear: 0px;
 }
 
 /* The line itself takes no tap, on the stage or on the sheet's layer: over
@@ -1675,47 +1714,16 @@
   pointer-events: none;
 }
 
-/* A status at work, or a warning, with its action keeps its place while
-   the notice is up: the notice stands over it rather than on it. The
-   action is read from the line's class (.has-action, WorkspaceReadout): a
-   :has() inside :has() is not a valid selector, and dropped these rules
-   whole (#2434). The row is the taller of the line and its action, its
-   height published on the host (WorkspaceReadout): at 320px a long line
-   wraps beside "Turn off section", and lifted by the 44px action alone the
-   notice came down over the button. */
-.app-shell[data-shell='compact']
-  .compact-notice-host:has(
-    .workspace-toast.has-action:not(.hidden, .ready, [data-section-line])
-  )
-  .toast {
-  margin-bottom: calc(
-    max(var(--compact-target), var(--workspace-toast-live-h, 0px)) + var(--sp-1)
+/* While the notice is up, the stage's status line and the activity lane
+   step down below it rather than under it: the card's height is published
+   on the shell (Toast.tsx), as it wraps. At full the line stands at the
+   sheet's foot, clear of it. */
+.app-shell[data-shell='compact']:has(.compact-notice-host .toast:not(.closing))
+  .workspace.column-layout
+  :is(.workspace-toast, .activity-lane) {
+  top: calc(
+    var(--compact-notice-top) + var(--compact-notice-h, 28px) + var(--sp-1)
   );
-}
-
-/* A refusal or a warning wraps and can stand taller than the 44px row its
-   action takes: the notice lifts by the taller of the two, the line's
-   height published on the host (WorkspaceReadout). With nothing to tap the
-   row is the line alone. It keeps the class through its exit fade, still
-   drawn, so the lift holds until it has gone. At peek and half the line
-   stands at the stage's top, clear of the notice (above). */
-.app-shell[data-shell='compact']
-  .compact-notice-host:has(
-    .workspace-toast.is-standing.has-action:not(.ready, [data-section-line])
-  )
-  .toast {
-  margin-bottom: calc(
-    max(var(--compact-target), var(--workspace-toast-live-h, 28px)) +
-      var(--sp-1)
-  );
-}
-
-.app-shell[data-shell='compact']
-  .compact-notice-host:has(
-    .workspace-toast.is-standing:not(.has-action, .ready, [data-section-line])
-  )
-  .toast {
-  margin-bottom: calc(var(--workspace-toast-live-h, 28px) + var(--sp-1));
 }
 
 /* As on the regular stage (quiet-stage.css), a settled status only repeats
@@ -1729,9 +1737,24 @@
   pointer-events: none;
 }
 
-.app-shell[data-shell='compact'] :is(.toast-action, .toast-dismiss) {
+.app-shell[data-shell='compact'] .toast-action {
+  position: relative;
   min-width: var(--compact-target);
-  min-height: var(--compact-target);
+}
+
+/* The close takes its 44 px across as its own width, so its reach stays
+   inside the card's row; only its height is drawn past the card. */
+.app-shell[data-shell='compact'] .toast-dismiss {
+  min-width: var(--compact-target);
+  margin-left: 0;
+}
+
+/* A finger's 44 px reach without a 44 px card (primitives.css draws the
+   close's the same way). */
+.app-shell[data-shell='compact'] .toast-action::after {
+  content: '';
+  position: absolute;
+  inset: min(0px, calc((100% - var(--compact-target)) / 2)) 0;
 }
 
 .app-shell[data-shell='compact'] .numeric-keypad .keypad-value-row {
@@ -2083,18 +2106,16 @@
     bottom: var(--sp-2);
   }
 
-  /* The action notice stands on the stage beside the sheet, over the
-     stage's own controls. */
-  .app-shell[data-shell='compact'] .compact-notice-host .toast {
-    bottom: calc(var(--compact-target) + var(--sp-2) * 2);
-  }
-
+  /* The notice stands on the stage beside the side sheet, clear of it and
+     of the cube, as the status line does. */
   .app-shell[data-shell='compact']:has(
       .compact-sheet:not([hidden], [data-detent='full'])
     )
     .compact-notice-host
     .toast {
-    --notice-end: calc(var(--compact-side-sheet-w) + var(--sp-2));
+    --compact-notice-end: calc(
+      var(--compact-side-sheet-w) + var(--sp-2) + var(--compact-notice-clear)
+    );
   }
 }
 

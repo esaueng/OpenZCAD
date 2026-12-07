@@ -491,9 +491,29 @@ async function tapNoticeUndo(page: Page) {
         .map((animation) => animation.finished)
     )
   );
+  // The drawn button keeps the card one tight line; its 44px reach is
+  // drawn past the card (compact-shell.css): taps 21px either side of its
+  // centre, across and up and down, still reach it.
   const box = (await undo.boundingBox())!;
   expect(box.width).toBeGreaterThanOrEqual(43.5);
-  expect(box.height).toBeGreaterThanOrEqual(43.5);
+  // Its words keep a readable width beside or above the buttons.
+  const words = (await page.locator('.toast .toast-message').boundingBox())!;
+  expect(words.width).toBeGreaterThanOrEqual(100);
+  const reach = await undo.evaluate((element) => {
+    const r = element.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    return [
+      [x - 21, y],
+      [x + 21, y],
+      [x, y - 21],
+      [x, y + 21]
+    ].map(([px, py]) => {
+      const hit = document.elementFromPoint(px!, py!);
+      return hit !== null && element.contains(hit);
+    });
+  });
+  expect(reach).toEqual([true, true, true, true]);
   await undo.tap();
 }
 
@@ -826,7 +846,9 @@ test.describe('Draw in the compact sheet', () => {
     expect(errors).toEqual([]);
   });
 
-  for (const size of [SIZES[0]!, SIZES[2]!]) {
+  // 320 × 700 too: beside Draw's zoom row a 320px phone left the notice
+  // 96px, and its words none (review of #2871).
+  for (const size of [SIZES[0]!, SIZES[2]!, { width: 320, height: 700 }]) {
     test(
       `puts Undo in reach after deleting broken annotations, a view and a sheet at ${size.width}×${size.height}`,
       size.width === 390 ? { tag: '@ci-smoke' } : {},

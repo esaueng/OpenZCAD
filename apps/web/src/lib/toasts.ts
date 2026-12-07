@@ -120,3 +120,43 @@ export function toastOnDragStart(
 ): ToastModel | null {
   return current?.action ? current : null;
 }
+
+/** How far a finger moves before a press on the toast counts as a swipe. */
+export const TOAST_SWIPE_SLOP_PX = 8;
+/** A sideways swipe past this dismisses the toast. */
+export const TOAST_SWIPE_DISMISS_X_PX = 56;
+/** An upward swipe past this dismisses it (it stands at a phone's top). */
+export const TOAST_SWIPE_DISMISS_UP_PX = 24;
+
+export type ToastSwipeAxis = 'x' | 'up';
+
+/**
+ * Which way a touch on the toast is swiping, once it has moved past the
+ * slop: sideways, or up toward the top of the screen it stands at. A pull
+ * downward is no swipe, so the card stays put under it.
+ */
+export function toastSwipeAxis(dx: number, dy: number): ToastSwipeAxis | null {
+  if (Math.hypot(dx, dy) < TOAST_SWIPE_SLOP_PX) return null;
+  if (Math.abs(dx) >= Math.abs(dy)) return 'x';
+  return dy < 0 ? 'up' : null;
+}
+
+/** The card's offset while a swipe along `axis` is under way. */
+export function toastSwipeOffset(
+  axis: ToastSwipeAxis,
+  dx: number,
+  dy: number
+): { x: number; y: number } {
+  return axis === 'x' ? { x: dx, y: 0 } : { x: 0, y: Math.min(0, dy) };
+}
+
+/** Whether letting go after this swipe dismisses the toast. */
+export function toastSwipeDismisses(
+  axis: ToastSwipeAxis,
+  dx: number,
+  dy: number
+): boolean {
+  return axis === 'x'
+    ? Math.abs(dx) >= TOAST_SWIPE_DISMISS_X_PX
+    : -dy >= TOAST_SWIPE_DISMISS_UP_PX;
+}

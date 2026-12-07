@@ -5,7 +5,10 @@ import {
   deleteFeaturesToastMessage,
   statusRepeatedByToast,
   suppressFeatureToastMessage,
-  toastOnDragStart
+  toastOnDragStart,
+  toastSwipeAxis,
+  toastSwipeDismisses,
+  toastSwipeOffset
 } from './toasts';
 
 describe('deleteFeaturesToastMessage', () => {
@@ -109,5 +112,27 @@ describe('toastOnDragStart', () => {
       action: { label: 'Undo', run() {} }
     };
     expect(toastOnDragStart(undo)).toBe(undo);
+  });
+});
+
+describe('toast swipe', () => {
+  it('reads sideways and upward swipes past the slop, never a pull down', () => {
+    expect(toastSwipeAxis(3, 4)).toBeNull();
+    expect(toastSwipeAxis(-20, 5)).toBe('x');
+    expect(toastSwipeAxis(4, -20)).toBe('up');
+    expect(toastSwipeAxis(4, 20)).toBeNull();
+  });
+
+  it('moves the card along the swipe only, never down', () => {
+    expect(toastSwipeOffset('x', 30, 9)).toEqual({ x: 30, y: 0 });
+    expect(toastSwipeOffset('up', 9, -30)).toEqual({ x: 0, y: -30 });
+    expect(toastSwipeOffset('up', 0, 12)).toEqual({ x: 0, y: 0 });
+  });
+
+  it('dismisses a long enough swipe either way', () => {
+    expect(toastSwipeDismisses('x', 55, 0)).toBe(false);
+    expect(toastSwipeDismisses('x', -56, 0)).toBe(true);
+    expect(toastSwipeDismisses('up', 0, -23)).toBe(false);
+    expect(toastSwipeDismisses('up', 0, -24)).toBe(true);
   });
 });

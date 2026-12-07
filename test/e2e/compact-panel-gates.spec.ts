@@ -235,6 +235,96 @@ test.describe('the compact workspace keeps the regular gates', () => {
     }
   );
 
+  // A phone's notice stood at the stage's foot over the sheet and the undo
+  // pair, 44px tall for one line, and a tap on it held it there until the
+  // next tap elsewhere (beta, 2026-12). It stands at the stage's top now,
+  // one tight line, and a swipe puts it away.
+  test(
+    'a notice stands at the stage’s top, tight, and goes with a swipe',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(150_000);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await openCompactDocument(page, twoStepDocument('Top banner'));
+      await searchAndTap(page, 'History', /^History/);
+      const rows = sheet(page).locator('.compact-row');
+      await expect(rows).toHaveCount(2);
+      await rows
+        .nth(1)
+        .getByRole('button', { name: 'More actions for Placement' })
+        .tap();
+      await page
+        .locator(
+          '.compact-action-sheet-scrim:not(.closing) .compact-action-sheet'
+        )
+        .getByRole('menuitem', { name: 'Delete', exact: true })
+        .tap();
+      await expect(rows).toHaveCount(1);
+      const toast = page.locator('.compact-notice-host .toast:not(.closing)');
+      await expect(toast).toBeVisible();
+      await expect(toast).toContainText('Placement');
+      // Settled after its pop-in.
+      await expect
+        .poll(async () => {
+          const first = await toast.boundingBox();
+          await page.waitForTimeout(100);
+          return (
+            JSON.stringify(first) === JSON.stringify(await toast.boundingBox())
+          );
+        })
+        .toBe(true);
+      const box = (await toast.boundingBox())!;
+      const stage = (await page.locator('.compact-stage-layer').boundingBox())!;
+      const sheetTop = (await sheet(page).boundingBox())!.y;
+      expect(box.y - stage.y).toBeGreaterThanOrEqual(0);
+      expect(box.y - stage.y).toBeLessThanOrEqual(16);
+      expect(box.y + box.height).toBeLessThan(sheetTop);
+      // One line, with no 44px of empty card around it.
+      expect(box.height).toBeLessThanOrEqual(36);
+      await expectReachable(toast.getByRole('button', { name: /^Undo/ }));
+
+      // A tap on its words does not pin it, and a swipe sideways puts it away
+      // well before its lifetime.
+      const x = box.x + 24;
+      const y = box.y + box.height / 2;
+      const touch = await finger(page);
+      await touch.send('touchStart', x, y);
+      for (let step = 1; step <= 8; step += 1) {
+        await touch.send('touchMove', x - (120 * step) / 8, y);
+      }
+      await touch.send('touchEnd');
+      await touch.detach();
+      await expect(page.locator('.compact-notice-host .toast')).toHaveCount(0, {
+        timeout: 2_000
+      });
+      // The step stays deleted: the swipe was no Undo.
+      await expect(rows).toHaveCount(1);
+      // Gone from the stage, the notice is kept in Settings › Activity log.
+      await page.getByRole('button', { name: 'More', exact: true }).click();
+      await sheet(page)
+        .getByRole('button', { name: 'Settings', exact: true })
+        .click();
+      const settings = page.getByRole('dialog', {
+        name: 'Settings',
+        exact: true
+      });
+      await settings
+        .getByRole('button', { name: 'Activity log', exact: true })
+        .click();
+      const log = settings.getByRole('region', {
+        name: 'Activity log',
+        exact: true
+      });
+      const kept = log.locator('.activity-log-entry').filter({
+        has: page.locator('.activity-log-message', {
+          hasText: /^Deleted Placement$/
+        })
+      });
+      await expect(kept).toHaveCount(1);
+      await expect(kept.locator('.activity-log-meta')).toContainText('Notice');
+    }
+  );
+
   // Held landscape with the sheet at half, a delete's Undo stood over the
   // sheet, cut to 16px: the notice lane's centring read the stage's lanes
   // from outside the stage (re-check on #2605). The compact notice keeps its
