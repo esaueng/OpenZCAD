@@ -264,6 +264,10 @@ import {
   type AnnotationResolution
 } from '../lib/drawing/annotations';
 import { sheetListsParts } from '../lib/drawing/sheetParts';
+import {
+  viewPartRowMismatches,
+  type ViewPartRowMismatch
+} from '../lib/drawing/viewPartRows';
 import { viewCosmeticThreads } from '../lib/drawing/cosmeticThreads';
 import {
   auditDrawingDimensions,
@@ -6652,6 +6656,16 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       props.onStatus(verdict.refusal);
     }
   };
+  /**
+   * #2840: draws the view in the row the pinned parts it shows are in, by
+   * setting its base view's Configuration (`pinView`).
+   */
+  const drawInPartRow = (mismatch: ViewPartRowMismatch) => {
+    const base = sheet?.views.find(
+      (view) => view.viewId === mismatch.offer?.baseViewId
+    );
+    if (base && mismatch.offer) pinView(base, mismatch.offer.rowId);
+  };
   settlePin.current = () => {
     if (!pinCheck || !sheet) return;
     // As the sheet and model are now: a row the model has since changed is
@@ -8623,23 +8637,31 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   );
   // #2805: the parts list or a balloon reads a part not built yet.
   const bomWaiting = bomTable?.checking === true && sheetListsParts(sheet);
+  // #2840: a view draws a part in another configuration than the one the
+  // assembly, its parts list and its balloons show it in.
+  const partRowMismatches = sheet
+    ? viewPartRowMismatches(sheet, document, viewLabel)
+    : [];
+  const partRowReason = partRowMismatches[0]?.reason ?? null;
   const exportReason = failureBlocks
     ? exportFailureReason
     : !sheetReady
       ? message
       : refusalReason
         ? refusalReason
-        : drawsWaiting
-          ? WAITING_ROW_REASON
-          : bomWaiting
-            ? BOM_WAITING_REASON
-            : viewsPending
-            ? outdated
-              ? 'Update the sheet to draw every view, then export.'
-              : 'Drawing the views…'
-            : brokenCount > 0
-              ? `${brokenCount === 1 ? 'An annotation has' : `${brokenCount} annotations have`} lost what ${brokenCount === 1 ? 'it measures' : 'they measure'}. Re-pick or delete ${brokenCount === 1 ? 'it' : 'them'} to export.`
-              : offPaper;
+        : partRowReason
+          ? partRowReason
+          : drawsWaiting
+            ? WAITING_ROW_REASON
+            : bomWaiting
+              ? BOM_WAITING_REASON
+              : viewsPending
+                ? outdated
+                  ? 'Update the sheet to draw every view, then export.'
+                  : 'Drawing the views…'
+                : brokenCount > 0
+                  ? `${brokenCount === 1 ? 'An annotation has' : `${brokenCount} annotations have`} lost what ${brokenCount === 1 ? 'it measures' : 'they measure'}. Re-pick or delete ${brokenCount === 1 ? 'it' : 'them'} to export.`
+                  : offPaper;
 
   const setExportStatus = useRef(props.onStatus);
   setExportStatus.current = props.onStatus;
@@ -8650,10 +8672,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       (sheetReady &&
         !outdated &&
         !refusalReason &&
+        !partRowReason &&
         !drawsWaiting &&
         viewsPending) ||
       // #2805: the part's row lands by itself, and the export with it.
-      (sheetReady && !refusalReason && !drawsWaiting && bomWaiting));
+      (sheetReady &&
+        !refusalReason &&
+        !partRowReason &&
+        !drawsWaiting &&
+        bomWaiting));
   const pdfBatchFailure = !pdfBatch
     ? null
     : batchChanged
@@ -9100,7 +9127,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     ((!message || keptDrawing !== null) &&
       (brokenCount > 0 ||
         (exportReason !== null &&
-          (exportReason === offPaper || exportReason === refusalReason))));
+          (exportReason === offPaper ||
+            exportReason === refusalReason ||
+            exportReason === partRowReason))));
   const selection: 'annotation' | 'view' | null = selectedAnnotation
     ? 'annotation'
     : selectedView
@@ -9539,6 +9568,28 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               </select>
             </label>
           ))}
+        {(() => {
+          // #2840: the view draws a part as the assembly does not show it.
+          const mismatch = partRowMismatches.find(
+            (entry) => entry.view.viewId === selectedView.viewId
+          );
+          return mismatch ? (
+            <div className="drawing-row-mismatch" role="note">
+              <p className="drawing-hint">{mismatch.reason}</p>
+              {mismatch.offer && (
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!editable}
+                  title={editDisabledReason ?? undefined}
+                  onClick={() => drawInPartRow(mismatch)}
+                >
+                  {`Draw this view in ${mismatch.offer.rowName}`}
+                </button>
+              )}
+            </div>
+          ) : null;
+        })()}
         {(() => {
           // F06 (#2463): a view on another configuration row weighs that
           // row's own build, or says why it has none.
@@ -10508,6 +10559,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 onClick={offerSubstitution}
               >
                 Export using the active configuration…
+              </button>
+            )}
+            {exportReason === partRowReason && partRowMismatches[0]?.offer && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={!editable}
+                title={
+                  editDisabledReason ??
+                  'Sets the view’s Configuration, as its panel does. Views made from it follow.'
+                }
+                onClick={() => drawInPartRow(partRowMismatches[0]!)}
+              >
+                {`Draw this view in ${partRowMismatches[0].offer.rowName}`}
               </button>
             )}
             {brokenCount > 0 && (

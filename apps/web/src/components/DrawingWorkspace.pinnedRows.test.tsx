@@ -25,6 +25,7 @@ import {
   setParameter
 } from '@openzcad/document-core';
 import {
+  IDENTITY_PLACEMENT,
   toUserId,
   type BodyId,
   type BodyRepresentation,
@@ -2208,6 +2209,155 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(
       screen.queryByText(/The geometry worker could not build/)
     ).toBeNull();
+  });
+
+  /**
+   * #2840: the assembly shows the plate's part as Narrow builds it. A view
+   * that draws the plate from another row, where the sheet speaks of the
+   * assembly (an exploded view, a parts list, a balloon), would draw one
+   * part and list another: the sheet names it and holds the export.
+   */
+  describe('a view drawing a part in another configuration than the assembly (#2840)', () => {
+    const assembled: ProjectDocument = {
+      ...sized.document,
+      assembly: {
+        components: [
+          {
+            id: 'c_plate',
+            name: 'Plate part',
+            bodyId,
+            grounded: true,
+            placement: IDENTITY_PLACEMENT,
+            configurationId: NARROW
+          }
+        ],
+        joints: [],
+        positions: [],
+        studies: []
+      }
+    };
+    const partsList: DrawingAnnotation = {
+      annotationId: 'dann_list' as DrawingAnnotationId,
+      kind: 'bom-table',
+      placementMm: { x: 30, y: 260 },
+      columns: ['item', 'quantity', 'part']
+    };
+    const listed = (sheet: DrawingSheet): DrawingSheet => ({
+      ...sheet,
+      annotations: [...sheet.annotations, partsList]
+    });
+    const mismatch =
+      'Front: Plate part shows Narrow in the assembly; this view draws Wide.';
+
+    const held = async (reason: string) => {
+      for (const name of ['Export SVG', 'Export DXF']) {
+        const button = screen.getByRole('button', { name });
+        await waitFor(() => expect(button).toHaveAttribute('title', reason));
+        expect(button).toBeDisabled();
+      }
+      expect(
+        screen
+          .getAllByRole('status')
+          .some((entry) => entry.textContent?.includes(reason))
+      ).toBe(true);
+    };
+
+    it('names a plain view on a sheet with a parts list and holds the export until the view is drawn in Narrow', async () => {
+      const sheet = listed(fronts(null));
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      const options = { onCommand };
+      const view = render(sizedWorkspace(assembled, sheet, options));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await held(mismatch);
+      // Every part the view draws shows Narrow: it is offered.
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Draw this view in Narrow' })
+      );
+      // The view's own Configuration, and the fence with it, once Narrow
+      // has built: as the panel's Configuration sets it.
+      await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+      const [edit, rebind] = onCommand.mock.calls
+        .at(-1)![0]
+        .commands!.map((entry) => entry.payload) as [
+        { viewId: DrawingViewId; configurationId: string },
+        { source: DrawingSheet['source'] }
+      ];
+      expect(edit).toMatchObject({
+        viewId: sheet.views[0]!.viewId,
+        configurationId: NARROW
+      });
+      const pinned: DrawingSheet = {
+        ...sheet,
+        source: rebind.source,
+        views: [{ ...sheet.views[0]!, configurationId: NARROW }]
+      };
+      view.rerender(sizedWorkspace(assembled, pinned, options));
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      // The notice is gone, and the export with it.
+      await waitFor(() =>
+        expect(screen.queryByText(new RegExp('in the assembly'))).toBeNull()
+      );
+      expect(
+        screen.queryByRole('button', { name: /^Draw this view in/ })
+      ).toBeNull();
+      const svg = await exported('SVG');
+      expect(svgTexts(svg)).toContain('40');
+    });
+
+    it('names the mismatch on the view’s own panel too', async () => {
+      render(sizedWorkspace(assembled, listed(fronts(null))));
+      const canvas = await drawn(1);
+      await userEvent.click(
+        within(canvas).getByRole('button', { name: 'Front view' })
+      );
+      const note = await screen.findByRole('note', {
+        name: (_name, element) =>
+          element.classList.contains('drawing-row-mismatch')
+      });
+      expect(note).toHaveTextContent(mismatch);
+      expect(
+        within(note).getByRole('button', { name: 'Draw this view in Narrow' })
+      ).toBeEnabled();
+    });
+
+    it('changes nothing on a sheet with no parts list or balloon', async () => {
+      render(sizedWorkspace(assembled, fronts(null)));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      const svg = await exported('SVG');
+      expect(svgTexts(svg)).toContain('70');
+      expect(screen.queryByText(new RegExp('in the assembly'))).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: /^Draw this view in/ })
+      ).toBeNull();
+    });
+
+    it('names an exploded view, holds its export, and offers no row it cannot draw', async () => {
+      const plain = fronts(null);
+      const exploded: DrawingSheet = {
+        ...plain,
+        // An exploded view carries notes and balloons only.
+        annotations: [],
+        views: [{ ...plain.views[0]!, exploded: true }]
+      };
+      // Drawn and Updated as exploded, so the sheet is current.
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      const first = render(sizedWorkspace(assembled, exploded, { onCommand }));
+      const update = await screen.findByRole('button', { name: 'Update' });
+      await waitFor(() => expect(update).toBeEnabled());
+      await userEvent.click(update);
+      const sheet = updatedSheet(exploded, onCommand);
+      first.unmount();
+      render(sizedWorkspace(assembled, sheet));
+      await drawn(1);
+      await held(
+        `${mismatch} An exploded view draws the active configuration only.`
+      );
+      expect(
+        screen.queryByRole('button', { name: /^Draw this view in/ })
+      ).toBeNull();
+    });
   });
 });
 
