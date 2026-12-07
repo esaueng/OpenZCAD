@@ -40,6 +40,7 @@ import type {
   ExactSectionPlane,
   isPersistedHistorySession,
   kernelSnapshotBuildId,
+  MeshExportScope,
   MeshQualityReport,
   MassPropertiesRead,
   DrawRowRequest,
@@ -2289,9 +2290,28 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             }
           }
         : {};
+      // #2825: the active row's mesh file reads its builds' failures as
+      // STEP and IGES of it do, each pinned row's included, and says what
+      // it holds and what they keep out of it.
+      let activeScope: MeshExportScope | null = null;
+      const reading = row
+        ? {}
+        : {
+            failures: exportFailureReader,
+            onScope: (scope: MeshExportScope) => {
+              activeScope = scope;
+            }
+          };
+      const scopeResult = () => {
+        const read = activeScope;
+        return read
+          ? { bodyCount: read.bodyCount, scope: read.failures }
+          : rowResult;
+      };
       if (request.format !== 'stl') {
         const data = await exact.exportMesh(meshDocument, exportBodyIds, {
           ...override,
+          ...reading,
           format: request.format,
           deflection: request.deflection ?? DEFAULT_EXPORT_DEFLECTION,
           ...(request.objMaterials
@@ -2310,7 +2330,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             format: request.format,
             data,
             warnings: [],
-            ...rowResult,
+            ...scopeResult(),
             ...(substitutions.length > 0 ? { substitutions } : {})
           },
           [data.buffer]
@@ -2324,6 +2344,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         request.deflection,
         {
           ...override,
+          ...reading,
           ...(request.units ? { units: request.units } : {}),
           ...(request.angularTolerance !== undefined
             ? { angularTolerance: request.angularTolerance }
@@ -2337,7 +2358,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         format: request.format,
         text,
         warnings: [],
-        ...rowResult
+        ...scopeResult()
       };
       post(result);
       post(stateFor('ready', request, { stale: false }));
