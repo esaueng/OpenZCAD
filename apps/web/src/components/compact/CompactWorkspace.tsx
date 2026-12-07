@@ -54,6 +54,7 @@ import {
   CompactTrayContext,
   SHEET_OVERLAY_ATTRIBUTE,
   SKETCH_SELECTION_PAGE,
+  TRAY_OPTIONS_ATTRIBUTE,
   type CompactChromeProps,
   type CompactSheetLower,
   type CompactSheetRaise,
@@ -319,6 +320,12 @@ export default function CompactWorkspace({
   // A tool's Options closed for the keypad (a value's button there): the
   // keypad took their room, and the sheet gives it back once it goes.
   const lowerAfterKeypad = useRef(false);
+  /**
+   * Back down to the row at peek, when only the room just given back held
+   * the sheet at half. A keypad still up keeps the room until it goes (its
+   * raise found the sheet already at half, so it recorded no height to go
+   * back to), and a refusal keeps the room it is read in.
+   */
   const lowerToRow = useCallback(() => {
     const current = stateRef.current;
     if (
@@ -328,6 +335,12 @@ export default function CompactWorkspace({
     ) {
       return;
     }
+    const sheet = chromeRef.current?.querySelector('.compact-sheet');
+    if (sheet?.querySelector('.numeric-keypad')) {
+      lowerAfterKeypad.current = true;
+      return;
+    }
+    if (sheet?.querySelector('.in-place-command.is-tray.refused')) return;
     dispatch({ type: 'set-detent', detent: 'peek' });
   }, [dispatch]);
   useEffect(() => {
@@ -522,6 +535,11 @@ export default function CompactWorkspace({
       ) {
         return;
       }
+      // A tool's Options opened again: a handoff to a keypad that never
+      // came is over, and the close that follows them decides anew.
+      if (details.hasAttribute(TRAY_OPTIONS_ATTRIBUTE)) {
+        lowerAfterKeypad.current = false;
+      }
       const body = details.closest<HTMLElement>('.compact-sheet-body');
       if (!body) return;
       // Its top into view when it opened below the sheet's fold, just
@@ -599,7 +617,7 @@ export default function CompactWorkspace({
   // What that pull shows as it comes up: All tools, tile by tile under the
   // finger, so letting go only settles what is already in view.
   const rowRaisePreview =
-    onRowRaise && build
+    onRowRaise && build && trayOnly
       ? {
           title: 'All tools',
           content: <AllToolsSheet build={build} onLaunch={() => undefined} />
