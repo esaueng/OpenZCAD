@@ -1553,14 +1553,14 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 180_000);
 
-    it('proves a gain under the corner margin on a face whose trims are exact (#2476)', () => {
+    it('proves a gain under the corner margin on an edge that stands on its faces (#2476)', () => {
       // A pocket cut into stock moved along x: the volume is right, and the
       // moved stock reaches past the target's box. Each gain is under the
       // corner margin of a micrometre and twenty parts per million, or (the
       // R10 cylinder) hidden by the sag of the mesh that margin is read on:
       // its 1.2 um shows as 0.5 um there, and the R1000 cylinder's 75 um
-      // shows nowhere past the box. Every face past the box is trimmed by
-      // lines and circles, which stand on the surfaces they join.
+      // shows nowhere past the box. Every edge past the box is a line or a
+      // circle, which stands on the surfaces it joins.
       const turned = (r: number, h: number, seam: number) => (dx: number) => {
         const c = Math.cos(seam);
         const s = Math.sin(seam);
@@ -1645,7 +1645,7 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       // 4.8 and 9.6 m, at the origin and 100 km off it, and an R640 one
       // through an R1600 × 9,600 bar: the fitted trims stand off the bar's
       // surface, and the bore's wall reaches past the bar's box (9.1 um on
-      // the R200 bars, against a standoff of 16.7 um). Those faces keep the
+      // the R200 bars, against a standoff of 16.7 um). Those edges keep the
       // corner margin: eight times their standoff is past it.
       const c = Math.cos((22 * Math.PI) / 180);
       const s = Math.sin((22 * Math.PI) / 180);
@@ -1708,7 +1708,8 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
     it('proves a gain on a face whose own mesh would outgrow any budget, without meshing it (#2476)', () => {
       // An R200 sphere cut flat 90 mm below its centre, with a 4 mm pocket
       // in its top, handed back in stock moved 8.314 um along x: under the
-      // 20 ppm corner margin of 9.9 um.
+      // 20 ppm corner margin of 9.9 um. The sphere's seam crosses its
+      // equator at +x, where the gain is read.
       const stock = (dx: number) =>
         exactCut(
           kernel,
@@ -1782,7 +1783,7 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       // sphere's wall, and the wall's exact surface carried on to its pole,
       // 0.075 mm past the side, which the cut discarded. Both classifiers
       // call the pole the result's boundary and it lies 0.086 mm from the
-      // mesh; the trimmed face lies 0.087 mm from it.
+      // mesh. Only the sphere's edges are read, and none passes the side.
       const target = box(20, 20, 20);
       const tool = () =>
         kernel.copyAndTransformSolid(
@@ -1797,13 +1798,37 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       ).toBeNull();
     }, 120_000);
 
+    it("takes no point of a cone's surface past its trim for the result (#2476)", () => {
+      // A 1,200 mm cube less a cone, R3 to R1.5 over 1,800 mm, turned 0.5
+      // rad about z and moved to (1198.2, 600, -300): valid. The kernel
+      // boxes the result past the cube's +x side over the cone's wall. A
+      // point of the cone's surface 15.6 um past that side, which the cut
+      // discarded, lies at 0 from the cone's trimmed face by the kernel's
+      // distance, and both classifiers call it the result's boundary. Only
+      // the cone's edges are read, and none passes the side.
+      const target = box(1200, 1200, 1200);
+      const tool = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeCone(3, 1.5, 1800),
+          aboutZ((0.5 * 180) / Math.PI, 1198.2, 600, -300)
+        );
+      const result = exactCut(kernel, target, tool());
+      expect(kernel.validateSolid(result)).toBe(0);
+      expect(kernel.boundingBox(result)[3]).toBeGreaterThan(1200);
+      expect(
+        cutResultBeyondTargetBox(kernel, target, result, tool())
+      ).toBeNull();
+      expect(
+        cutGainedMaterialRefusalFor(kernel, 'subtract', target, tool(), result)
+      ).toBeNull();
+    }, 120_000);
+
     it('reads the corners at full precision 100 km from the origin (#2476)', () => {
       // A 20 mm cube turned 15° about z and moved 100 km along x, with a
       // 4 mm pocket in its top, handed back in stock moved a further
       // 0.5 um along x. Single precision rounds the cube's farthest edge,
       // at x = 100,019.3190, to 100,019.3203: 1.3 um past the true box,
-      // and so 0.8 um past the gain, which no reading could then tell
-      // from the rounding.
+      // and so 0.8 um past the gain. The edge is read in double precision.
       const at = (dx: number) => aboutZ(15, 100_000 + dx, 0, 0);
       const stock = (dx: number) =>
         kernel.copyAndTransformSolid(kernel.makeBox(20, 20, 20), at(dx));
@@ -1831,7 +1856,7 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       // a 1 mm pocket in its top, handed back in stock moved 0.9 um along
       // x: under the 20 ppm corner margin of 2.3 um. The thread meshes with
       // fewer vertices grouped by face than whole, so no vertex of one mesh
-      // can be looked up in the other.
+      // can be looked up in the other; the disc's rim is read instead.
       const depth = 0.541265877365274;
       const chamfer = { kind: 'chamfer', angle: 45 };
       const plain = exactCut(
