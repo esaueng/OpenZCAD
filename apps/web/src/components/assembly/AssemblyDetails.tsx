@@ -67,7 +67,7 @@ import { PlaybackControl } from './PlaybackControl';
 import { gearMeshCardContext } from './gearMeshEntry';
 import { JointCouplingEditor } from './JointCouplingEditor';
 import { couplingTargets } from '../../lib/assembly/jointCoupling';
-import { drivenBlock } from '../../lib/assembly/loopDrive';
+import { drivenBlock, loopJointNote } from '../../lib/assembly/loopDrive';
 
 export interface AssemblyDetailsProps {
   document: ProjectDocument;
@@ -226,7 +226,10 @@ export function JointDetails({
   const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
   const notice =
     loopNotice && loopNotice.joints.includes(joint.id) ? loopNotice : null;
-  const fixed = unsolved !== null || followsLoop;
+  // AS09: locked, redundant or over-constrained, as the loop stands.
+  const loopNote = loopJointNote(model.loops, joint.id);
+  const lockedLoop = loopNote?.kind === 'locked';
+  const fixed = unsolved !== null || followsLoop || lockedLoop;
   // A joint of a loop this slice solves: playback would skip the loop, so
   // it is driven by hand only (studies and sweeps of loops come later).
   const inSolvedLoop = drivenBlock(model.loops, joint.id) !== null;
@@ -297,7 +300,7 @@ export function JointDetails({
           <span>Can’t move: {unsolvedReasonText(unsolved)}.</span>
         </p>
       ) : null}
-      {followsLoop ? (
+      {followsLoop && !lockedLoop ? (
         <p className="assembly-recording" role="note">
           <span>
             Closes a loop and follows it: drive another joint of the loop to
@@ -312,6 +315,18 @@ export function JointDetails({
             to move it.
           </span>
         </p>
+      ) : null}
+      {loopNote && loopNote.message !== notice?.message ? (
+        loopNote.warning ? (
+          <p className="assembly-banner" role="status">
+            <TriangleAlert size={14} aria-hidden="true" />
+            <span>{loopNote.message}</span>
+          </p>
+        ) : (
+          <p className="assembly-recording" role="note">
+            <span>{loopNote.message}</span>
+          </p>
+        )
       ) : null}
       {notice ? (
         <p className="assembly-banner" role="status">
@@ -366,7 +381,7 @@ export function JointDetails({
                 unit={unit}
                 lengthUnit={lengthUnit}
                 label={label}
-                disabled={followsLoop || studyLocksLoop}
+                disabled={followsLoop || lockedLoop || studyLocksLoop}
                 onCommit={(next) => {
                   // A value a closed loop refused saves nothing (AS09).
                   if (preview(dof, next, 'typed')) commit();

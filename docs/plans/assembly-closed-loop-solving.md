@@ -283,7 +283,7 @@ follows the formulation above, with these choices recorded for review:
   predicted to move more than 0.25 scaled units (radians or characteristic
   lengths). Steps therefore shorten toward a fold and lengthen when leaving it.
 - A passive limit that blocks motion reports `loop:over-constrained` and names
-  the bound. `loop:redundant` is not emitted yet.
+  the bound. `loop:redundant` arrived with slice 3 (see its third part).
 - A driver outside a loop still moves while another loop stays open. The
   result then says `closed: false` and lists that loop's closing joints in
   `open`. Export, interference and other callers that treat poses as
@@ -390,6 +390,70 @@ The scissor lift led to these solver changes:
   clamped pose closes to the 0.001 mm acceptance target rather than the
   polished one.
 
-The rest of slice 3 is still open: a proven redundant constraint,
-conflicting constraints, a locked but valid pose shown in the panel, and
-driving a loop from its closing joint.
+## Slice 3 record, third part: redundant, conflicting and locked loops
+
+Every block report now lists `redundant` and `dependent` closing joints.
+
+**Redundant.** Removing a closure takes away its three rows and the joint
+motions that only its own cycle uses, such as the third crank of a double
+parallelogram. A closure is a candidate when two things hold:
+- the rest of the block keeps the same mobility without it, so the closure
+  adds exactly as many independent equations as it has motions of its own;
+- it adds fewer independent equations than it has live rows, so some of
+  them repeat the rest.
+
+A rigid triangle's closure adds three equations for three rows, so it is not
+a candidate. The triangle is locked, not redundant.
+
+A candidate is proven redundant only when:
+- the pose lies outside the singularity band;
+- for each direction the rest of the block can move, a closed sample
+  0.05 scaled units along it, in either sense, keeps the rank unchanged;
+- at each such sample, the closure's own motions close it again to 1e-2 of
+  the acceptance tolerances without leaving their branch.
+
+That is the plan's "agreement at independent nearby feasible samples":
+numerical evidence, not a symbolic proof. A candidate that fails it is
+listed as `dependent` and claims nothing. A closed block with proven
+redundant closures carries `loop:redundant`, but still solves and moves:
+it is reported, not refused. Only the samples cost extra, and only for a
+candidate. A redundant double parallelogram's status check takes about
+1 ms in Node.
+
+**Conflicting.** A seed that does not close is tried again with its hard
+inputs freed: every limit, and every motion a zero-width limit pins. The
+driver's own limit is never freed. If the freed block closes from the same
+seed, the loop is `loop:over-constrained`. The limits are then freed one at
+a time. When exactly one alone lets it close past that limit, its bound is
+named. When several do, the message lists them all, with no single bound.
+When freeing everything closes nothing, the loop stays `loop:no-closure`:
+a local failure proves no conflict. A status check corrects nothing, so it
+first runs the same correction with the limits as they are.
+
+**Locked.** A closed block with zero mobility shows in the joint panel as
+solved and locked, with its inputs disabled; driving it is refused as
+`loop:locked`. A redundant closing joint carries a note. A loop held open
+by a named limit shows that warning on every joint of the loop.
+
+Tests:
+- [`test/assembly-loop-solver.test.ts`](../../test/assembly-loop-solver.test.ts),
+  "redundant, conflicting and locked loops", covers:
+  - a double parallelogram, redundant and driven from 60° to 120° against
+    the bar's translation oracle;
+  - a 30 mm third crank parallel only at its seed, which is dependent and
+    not redundant;
+  - a five-bar whose third pivot moved 10 mm, which is locked and not
+    redundant;
+  - two coincident pins on a slider loop, which are redundant (issue #2811);
+  - a closed triangle;
+  - a rocker limit wholly outside the rocker's travel, named in a full
+    solve, a status check and a refused drive;
+  - two pins that cannot both hold;
+  - an out-of-plane loop whose freed limit still closes nothing.
+- `apps/web/src/lib/assembly/loopDrive.test.ts` covers the panel notes, the
+  disabled inputs of a locked loop, and a drive and commit of the double
+  parallelogram.
+
+The rest of slice 3 is still open: driving a loop from its closing joint.
+A duplicate refused by name on insertion, which the plan allows, is not
+done.

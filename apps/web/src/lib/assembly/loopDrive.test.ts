@@ -42,6 +42,7 @@ import {
   driveLoop,
   inDrivenLoop,
   loopDragAnchored,
+  loopJointNote,
   loopStatus,
   showAssemblyDocument
 } from './loopDrive';
@@ -865,6 +866,215 @@ describe('driving a scissor lift from Assemble (AS09 slice 3)', () => {
     expect(assemblyRuntime.setOverride('slideB', [120], 0, 'typed')).toBe(
       false
     );
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+  });
+});
+
+describe('locked, redundant and over-constrained loops in Assemble (AS09 slice 3)', () => {
+  /** Revolute joints on grounded `parts[0]`, built through the commands. */
+  function linkageDocument(
+    parts: string[],
+    joints: [string, [string, Vector3], [string, Vector3], number][],
+    limits: Record<string, { min: number; max: number }> = {}
+  ) {
+    const manager = new CommandManager(
+      createProjectDocument('Linkage', toUserId('user_loop'))
+    );
+    for (const name of parts)
+      manager.execute(
+        commandFactories.addPrimitive({
+          name,
+          primitiveKind: 'box',
+          dimensions: { width: 2, height: 2, depth: 2 }
+        })
+      );
+    const bodies = manager.document.bodyOrder;
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: parts.map((id, i) => ({
+          componentId: id,
+          name: id,
+          bodyId: bodies[i] as BodyId,
+          grounded: i === 0
+        }))
+      })
+    );
+    for (const [id, parent, child, value] of joints)
+      manager.execute(
+        commandFactories.addAssemblyJoint({
+          joint: {
+            id,
+            name: id,
+            kind: 'revolute',
+            parent: { componentId: parent[0], frame: frame(parent[1]) },
+            child: { componentId: child[0], frame: frame(child[1]) },
+            values: [value],
+            limits: [limits[id] ?? null]
+          }
+        })
+      );
+    const live = () =>
+      withLiveBodies(
+        manager.document,
+        Object.fromEntries(bodies.map((id, i) => [id, parts[i] as string]))
+      );
+    return { manager, live };
+  }
+
+  function panel(document: ProjectDocument, jointId: string) {
+    const model = view(document);
+    const joint = model.set.joints.find((j) => j.id === jointId);
+    if (!joint) throw new Error(`no ${jointId}`);
+    return render(
+      createElement(JointDetails, {
+        document,
+        execute: () => true,
+        onStatus: () => {},
+        model,
+        joint
+      })
+    );
+  }
+
+  it('shows a closed triangle as solved and locked, its inputs disabled', () => {
+    const { live } = linkageDocument(
+      ['ground', 'a', 'b'],
+      [
+        ['ga', ['ground', v(0, 0)], ['a', v(0, 0)], 60],
+        ['ab', ['a', v(30, 0)], ['b', v(0, 0)], -120],
+        ['bg', ['b', v(30, 0)], ['ground', v(30, 0)], 60]
+      ]
+    );
+    attach(() => live());
+    const document = live();
+    const model = view(document);
+    expect(model.loops.solved.has('bg')).toBe(true);
+    expect(model.loops.blocks[0]?.mobility).toBe(0);
+    for (const id of ['ga', 'ab', 'bg'])
+      expect(loopJointNote(model.loops, id)?.kind).toBe('locked');
+    const label = dofLabel('revolute', 0);
+    for (const id of ['ga', 'bg']) {
+      const shown = panel(document, id);
+      expect(screen.getByText(/Locked: this loop closes/)).toBeTruthy();
+      expect(screen.queryByText(/follows it/)).toBeNull();
+      expect(screen.getByRole('textbox', { name: label })).toHaveProperty(
+        'disabled',
+        true
+      );
+      expect(
+        screen.getByRole('slider', { name: `${label} slider` })
+      ).toHaveProperty('disabled', true);
+      shown.unmount();
+    }
+    // A drive is refused as locked and changes nothing.
+    expect(assemblyRuntime.setOverride('ga', [70], 0, 'typed')).toBe(false);
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:locked');
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+  });
+
+  /** Three 40 mm cranks at x = 0, 30, 60 under one bar, all at θ. */
+  const parallelogram = (theta: number) =>
+    linkageDocument(
+      ['ground', 'c1', 'c2', 'c3', 'bar'],
+      [
+        ['p1', ['ground', v(0, 0)], ['c1', v(0, 0)], theta],
+        ['t1', ['c1', v(40, 0)], ['bar', v(0, 0)], -theta],
+        ['p2', ['ground', v(30, 0)], ['c2', v(0, 0)], theta],
+        ['t2', ['c2', v(40, 0)], ['bar', v(30, 0)], -theta],
+        ['p3', ['ground', v(60, 0)], ['c3', v(0, 0)], theta],
+        ['t3', ['c3', v(40, 0)], ['bar', v(60, 0)], -theta]
+      ]
+    );
+
+  it('notes a redundant closing joint and still drives the loop', () => {
+    const { manager, live } = parallelogram(60);
+    attach(() => live(), manager);
+    let document = live();
+    const model = view(document);
+    const closures = model.loops.blocks[0]?.closures ?? [];
+    expect(closures).toHaveLength(2);
+    for (const id of closures)
+      expect(loopJointNote(model.loops, id)?.kind).toBe('redundant');
+    expect(loopJointNote(model.loops, 'p1')).toBeNull();
+    const closing = closures[0] as string;
+    const shown = panel(document, closing);
+    expect(
+      screen.getByText(/close a redundant part of this loop/)
+    ).toBeTruthy();
+    expect(screen.getByText(/follows it/)).toBeTruthy();
+    shown.unmount();
+    // The crank drives the bar; all six joints commit together.
+    expect(assemblyRuntime.setOverride('p1', [80], 0, 'typed')).toBe(true);
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    assemblyRuntime.commitOverrides();
+    document = live();
+    const after = view(document);
+    for (const id of ['p1', 'p2', 'p3'])
+      expect(
+        Math.abs((after.solution.values.get(id)?.[0] ?? NaN) - 80)
+      ).toBeLessThanOrEqual(1e-6);
+    const bar = transformPoint(
+      after.solution.poses.get('bar') as NonNullable<
+        ReturnType<typeof after.solution.poses.get>
+      >,
+      v(0, 0)
+    );
+    expectNear(bar, v(40 * Math.cos(80 * DEG), 40 * Math.sin(80 * DEG)));
+    for (const gap of assemblyLoopClosureGaps(
+      after.set,
+      after.solution.values,
+      closures
+    ).values()) {
+      expect(gap.linear).toBeLessThanOrEqual(LOOP_CLOSURE_LINEAR_TOLERANCE_MM);
+      expect(gap.angular).toBeLessThanOrEqual(
+        LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
+      );
+    }
+    expect(loopJointNote(after.loops, closing)?.kind).toBe('redundant');
+  });
+
+  it('names a rocker limit that keeps the loop open, and refuses a drive', () => {
+    // Grashof 20/70/50/60 mm: the rocker never reaches 170°.
+    const links = [20, 70, 50, 60] as const;
+    let top = -Infinity;
+    for (let theta = 0; theta < 360; theta += 0.25) {
+      const P = oracle(links, theta, 1) as Vector3;
+      top = Math.max(top, angle(v(P.x - 60, P.y)));
+    }
+    expect(top).toBeLessThan(160);
+    const P = oracle(links, 30, 1) as Vector3;
+    const A = v(20 * Math.cos(30 * DEG), 20 * Math.sin(30 * DEG));
+    const coupler = angle(v(P.x - A.x, P.y - A.y));
+    const rocker = angle(v(P.x - 60, P.y));
+    const { live } = linkageDocument(
+      ['ground', 'crank', 'coupler', 'rocker'],
+      [
+        ['crank', ['ground', v(0, 0)], ['crank', v(0, 0)], 30],
+        ['coupler', ['crank', v(20, 0)], ['coupler', v(0, 0)], coupler - 30],
+        ['rocker', ['ground', v(60, 0)], ['rocker', v(0, 0)], rocker],
+        ['tie', ['coupler', v(70, 0)], ['rocker', v(50, 0)], rocker - coupler]
+      ],
+      { rocker: { min: 170, max: 175 } }
+    );
+    attach(() => live());
+    const document = live();
+    const model = view(document);
+    expect(model.loops.solved.has('tie')).toBe(false);
+    const note = loopJointNote(model.loops, 'crank');
+    expect(note?.kind).toBe('conflict');
+    expect(note?.message).toMatch(
+      /cannot close within the limit of rocker: past its lower limit/
+    );
+    expect(model.loops.blocks[0]?.diagnostic?.bound).toEqual({
+      jointId: 'rocker',
+      dof: 0,
+      side: 'min'
+    });
+    const shown = panel(document, 'crank');
+    expect(screen.getByRole('status').textContent).toMatch(/limit of rocker/);
+    shown.unmount();
+    expect(assemblyRuntime.setOverride('crank', [45], 0, 'typed')).toBe(false);
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:over-constrained');
     expect(getAssemblyRuntime().editOverrides.size).toBe(0);
   });
 });
