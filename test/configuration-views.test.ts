@@ -694,22 +694,26 @@ describe('the rows a sheet is fenced to', () => {
     expect(sheetFenceParts('v1:m')).toEqual({
       base: 'v1:m',
       exploded: '',
-      rows: ''
+      rows: '',
+      parts: ''
     });
     expect(sheetFenceParts('v1:m|x:aa')).toEqual({
       base: 'v1:m',
       exploded: 'aa',
-      rows: ''
+      rows: '',
+      parts: ''
     });
     expect(sheetFenceParts('v1:m|r:bb')).toEqual({
       base: 'v1:m',
       exploded: '',
-      rows: 'bb'
+      rows: 'bb',
+      parts: ''
     });
     expect(sheetFenceParts('v1:m|x:aa|r:bb')).toEqual({
       base: 'v1:m',
       exploded: 'aa',
-      rows: 'bb'
+      rows: 'bb',
+      parts: ''
     });
     const sheet = model().drawings!.sheets[0]!;
     const saved = (fingerprint: string, exploded = false): DrawingSheet => ({
@@ -730,5 +734,15 @@ describe('the rows a sheet is fenced to', () => {
     expect(storedSheetFence(saved('v1:m|x:aa|r:bb'), false)).toBe('v1:m');
     // Saved before rows were fenced: nothing to compare a row with.
     expect(storedSheetFence(saved('v1:m'), true)).toBe('v1:m');
+    // #2840: what views drew from pinned parts' rows always counts.
+    expect(sheetFenceParts('v1:m|x:aa|r:bb|p:cc')).toEqual({
+      base: 'v1:m',
+      exploded: 'aa',
+      rows: 'bb',
+      parts: 'cc'
+    });
+    expect(storedSheetFence(saved('v1:m|x:aa|r:bb|p:cc'), false)).toBe(
+      'v1:m|p:cc'
+    );
   });
 });

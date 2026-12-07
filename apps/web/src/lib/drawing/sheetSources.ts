@@ -258,21 +258,27 @@ export function explodedSheetFingerprint(
 
 /**
  * A sheet's saved fence in its parts: the model fingerprint, then its
- * exploded views' placements (`|x:`, AS03) and the content of the rows its
- * views name (`|r:`, F06), each empty when the sheet was saved without it.
+ * exploded views' placements (`|x:`, AS03), the content of the rows its
+ * views name (`|r:`, F06) and what its views draw from pinned parts' own
+ * rows (`|p:`, #2840), each empty when the sheet was saved without it. A
+ * fence saved before a part was added still parses, with no `|p:`.
  */
 export function sheetFenceParts(fingerprint: string): {
   base: string;
   exploded: string;
   rows: string;
+  parts: string;
 } {
-  const rowsAt = fingerprint.indexOf('|r:');
-  const head = rowsAt < 0 ? fingerprint : fingerprint.slice(0, rowsAt);
+  const partsAt = fingerprint.indexOf('|p:');
+  const rest = partsAt < 0 ? fingerprint : fingerprint.slice(0, partsAt);
+  const rowsAt = rest.indexOf('|r:');
+  const head = rowsAt < 0 ? rest : rest.slice(0, rowsAt);
   const explodedAt = head.indexOf('|x:');
   return {
     base: explodedAt < 0 ? head : head.slice(0, explodedAt),
     exploded: explodedAt < 0 ? '' : head.slice(explodedAt + 3),
-    rows: rowsAt < 0 ? '' : fingerprint.slice(rowsAt + 3)
+    rows: rowsAt < 0 ? '' : rest.slice(rowsAt + 3),
+    parts: partsAt < 0 ? '' : fingerprint.slice(partsAt + 3)
   };
 }
 
@@ -280,19 +286,24 @@ export function sheetFenceParts(fingerprint: string): {
  * The fence a sheet was saved with, as its views now read it. Where parts
  * are placed matters only while a view draws them exploded, and a row's
  * content only while a view names a row: a sheet whose last such view went
- * is as current as its model.
+ * is as current as its model. What its views drew from pinned parts' own
+ * rows (#2840) always counts: a view that no longer draws a part from its
+ * row draws it otherwise, so the sheet is out of date until an Update.
  */
 export function storedSheetFence(
   sheet: Pick<DrawingSheet, 'views' | 'source'>,
   namesRow: boolean
 ): string {
-  const { base, exploded, rows } = sheetFenceParts(sheet.source.fingerprint);
+  const { base, exploded, rows, parts } = sheetFenceParts(
+    sheet.source.fingerprint
+  );
   return (
     base +
     (exploded && sheet.views.some((view) => view.exploded)
       ? `|x:${exploded}`
       : '') +
-    (rows && namesRow ? `|r:${rows}` : '')
+    (rows && namesRow ? `|r:${rows}` : '') +
+    (parts ? `|p:${parts}` : '')
   );
 }
 
