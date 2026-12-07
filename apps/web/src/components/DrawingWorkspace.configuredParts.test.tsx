@@ -358,6 +358,38 @@ describe('DrawingWorkspace: a part shown in another configuration (#2805)', () =
     expect(texts.slice(12, 14)).toEqual(['1', 'Bracket']);
   });
 
+  it('keeps the complete drawing, never a checking one, to fall back on once the model changes', async () => {
+    const { manager, bodies, narrowBodies, sheet, base } = configuredAssembly();
+    const document = manager.document;
+    const narrow = {
+      ...documentForConfiguration(document, 'narrow'),
+      derived: { ...document.derived, bodyRepresentations: narrowBodies }
+    };
+    const built = assemblyRows(document, narrow);
+    const checking = assemblyRows(document, null);
+    const fenced = await fencedSheet(document, bodies, sheet, built);
+    const shown = { ...document, drawings: { sheets: [fenced] } };
+    // Drawn complete, and kept.
+    const complete = render(workspace(shown, bodies, built));
+    const drawn = await exportedSvg();
+    complete.unmount();
+    // The lug's row is being built again (its configuration changed): the
+    // sheet says so and is not kept as drawn.
+    const waiting = render(workspace(shown, bodies, checking));
+    await waitFor(() =>
+      expect(screen.getAllByText('checking').length).toBeGreaterThan(0)
+    );
+    waiting.unmount();
+    // The base is resized before the row lands: the stale sheet falls back
+    // on its kept drawing, whose parts list is the complete one.
+    const resized = { ...bodies, [base]: box(base, 'Base Body', 0, 70, 0) };
+    render(workspace(shown, resized, built));
+    expect(screen.getByRole('status')).toHaveTextContent('Model changed');
+    const stale = await exportedSvg();
+    expect(svgTexts(stale)).toEqual(svgTexts(drawn));
+    expect(svgTexts(stale)).not.toContain('checking');
+  });
+
   it('states no line for it and exports nothing while its configuration is being built', async () => {
     const { manager, bodies, sheet } = configuredAssembly();
     const document = manager.document;

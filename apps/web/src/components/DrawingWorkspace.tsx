@@ -5977,6 +5977,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // source: once one lands, it is not the row, and must not be exported
     // as it.
     if (drawsWaiting) return;
+    // #2805: nor one whose parts list or balloons read a part still being
+    // built: the drawing kept from before stays the one to fall back on.
+    if (liveBomTable?.checking && sheetListsParts(shownSheet)) return;
     const previous = keptDrawings.get(shownSheet.sheetId) ?? [];
     const same = previous.find(
       (entry) => entry.fingerprint === status.fingerprint

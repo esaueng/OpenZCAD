@@ -5823,8 +5823,8 @@ export interface SheetBom extends AssemblyBomTable {
   bodyByComponent: ReadonlyMap<string, BodyId>;
   /**
    * #2805: a part is still waiting for its own configuration row to build,
-   * so the table is not yet the assembly's: its rows say `checking`, and
-   * the sheet does not export until they land.
+   * so the table is not yet the assembly's: a line all of whose parts wait
+   * says `checking`, and the sheet does not export until they land.
    */
   checking: boolean;
 }
@@ -5865,12 +5865,17 @@ export function sheetBom(
   const table = assemblyBomTable(
     deriveAssemblyBom(document, undefined, rows?.parts)
   );
-  let checking = false;
-  const tableRows = table.rows.map((row) => {
-    if (!assemblyBomRowChecking(row, rows?.checking)) return row;
-    checking = true;
-    return { ...row, cells: { ...row.cells, status: 'checking' } };
-  });
+  // Any part still being built leaves the table provisional (its line may
+  // yet split or join others, and renumber the balloons); only a line all
+  // of whose parts wait says `checking`, as Assemble's does.
+  const checking = components.some(
+    (component) => rows?.checking.has(component.id) ?? false
+  );
+  const tableRows = table.rows.map((row) =>
+    assemblyBomRowChecking(row, rows?.checking)
+      ? { ...row, cells: { ...row.cells, status: 'checking' } }
+      : row
+  );
   return { ...table, rows: tableRows, bodyByComponent, checking };
 }
 
