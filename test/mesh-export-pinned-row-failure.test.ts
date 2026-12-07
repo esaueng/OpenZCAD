@@ -5,7 +5,20 @@ import {
   type MeshExportFormat,
   type MeshExportScope
 } from '@openzcad/kernel-adapter/exact';
-import { documentForConfiguration } from '@openzcad/document-core';
+import {
+  addAssemblyComponents,
+  addConfigurationRow,
+  addPrimitiveFeature,
+  createProjectDocument,
+  documentForConfiguration,
+  importMeshBody,
+  listParameters,
+  setConfigurationCell,
+  setParameter,
+  transformBody,
+  updateAssemblyComponent
+} from '@openzcad/document-core';
+import { toUserId } from '@openzcad/shared';
 import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
 import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 import { reimportSolids } from './support/exchange-harness';
@@ -14,6 +27,8 @@ import {
   pinnedFailingRowModel
 } from './support/pinned-failing-row-fixture';
 import { rowExportScopeModel } from './support/row-export-scope-fixture';
+import { coincidentBoxSoup } from './support/mesh-import-fixtures';
+import { exportedModel } from './support/three-mf-export';
 
 /**
  * #2825: a mesh file of the active row reads the failure of a part's own
@@ -141,4 +156,124 @@ describe('a mesh file of a part pinned to a row where its feature fails (#2825)'
     );
     expect(plan.failures?.note).toBe(note);
   }, 120_000);
+
+  it('holds back a mesh reference a failed Move leaves standing, in both STLs and 3MF (review)', async () => {
+    // A Scan mesh reference scaled in place by `s` (0 here, so the Move
+    // fails and the unscaled facets stand under its id) beside a healthy
+    // Block. The app asks for both, as it asks STEP.
+    let document = createProjectDocument(
+      'Scan beside block',
+      toUserId('user_mesh_standin')
+    );
+    document = setParameter(document, { name: 's', expression: '0' });
+    document = addPrimitiveFeature(document, {
+      name: 'Block',
+      bodyName: 'Block',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 4 }
+    });
+    const block = document.bodyOrder.at(-1)!;
+    const scanned = importMeshBody(document, {
+      name: 'Scan',
+      artifactId: 'artifact_scan_standin',
+      sourceName: 'scan.stl',
+      ...coincidentBoxSoup()
+    });
+    const moved = transformBody(scanned.document, {
+      name: 'Shrink',
+      targetBodyId: scanned.bodyId,
+      translation: { x: 0, y: 0, z: 40 },
+      scale: 's'
+    });
+    document = moved.document;
+    const built = await adapter.documentExportBuild(document);
+    expect(
+      built.featureWarnings
+        .filter((warning) => warning.kind === 'build-failed')
+        .map((warning) => warning.featureName)
+    ).toEqual(['Shrink']);
+    expect(built.bodies.map((body) => body.bodyId)).toContain(moved.bodyId);
+    for (const { format, read } of FORMATS.filter(
+      (entry) => entry.format !== 'obj'
+    )) {
+      let said: MeshExportScope | null = null;
+      const bytes = await adapter.exportMesh(document, [block, moved.bodyId], {
+        format,
+        deflection: 0.05,
+        failures: exportFailureReader,
+        onScope: (scope) => {
+          said = scope;
+        }
+      });
+      expect(said, format).toMatchObject({
+        bodyCount: 1,
+        failures: { heldOut: 1, stale: 0 }
+      });
+      expect((said as MeshExportScope | null)?.failures.note, format).toContain(
+        '“Shrink” failed to rebuild'
+      );
+      // The Block alone: 20 × 10 × 4, none of the Scan's facets.
+      const measure = await reimportSolids(read, bytes);
+      expect(measure.volume, format).toBeCloseTo(800, 0);
+      expect(measure.bounds.max[2], format).toBeLessThan(10);
+    }
+  }, 240_000);
+
+  it('records no substitution for a part the failures hold back of a 3MF (review)', async () => {
+    // Stock is pocketed by `h`: 0 in Broken and in Also broken, where the
+    // Pocket fails and the uncut Stock stands under its id. Also broken is
+    // active, the Pocket's part is pinned to Broken, and the user chose to
+    // write it using the active configuration, which fails it too.
+    const { document: model, base, pocket } = rowExportScopeModel();
+    const parameterId = listParameters(model).find(
+      (entry) => entry.name === 'h'
+    )!.parameterId;
+    let document = addConfigurationRow(model, {
+      rowId: 'also',
+      name: 'Also broken'
+    });
+    document = setConfigurationCell(document, {
+      rowId: 'also',
+      column: { kind: 'parameter', parameterId },
+      value: '0'
+    });
+    document = documentForConfiguration(document, 'also');
+    document = addAssemblyComponents(document, {
+      components: [
+        {
+          componentId: 'c_pocket',
+          name: 'Pocket part',
+          bodyId: pocket,
+          grounded: true
+        }
+      ]
+    });
+    document = updateAssemblyComponent(document, {
+      componentId: 'c_pocket',
+      configurationId: 'broken'
+    });
+    const activeRowFor = [{ componentId: 'c_pocket', rowId: 'broken' }];
+    let substituted: readonly unknown[] = [];
+    let said: MeshExportScope | null = null;
+    const bytes = await adapter.exportMesh(document, [base, pocket], {
+      format: '3mf',
+      deflection: 0.05,
+      activeRowFor,
+      onSubstituted: (parts) => {
+        substituted = parts;
+      },
+      failures: exportFailureReader,
+      onScope: (scope) => {
+        said = scope;
+      }
+    });
+    expect(said).toMatchObject({ bodyCount: 1, failures: { heldOut: 1 } });
+    expect(substituted).toEqual([]);
+    expect(exportedModel(bytes)).not.toContain(
+      'openzcad:ConfigurationSubstitution'
+    );
+    const measure = await reimportSolids('3mf', bytes);
+    expect(measure.fileObjects).toBe(1);
+    expect(measure.volume).toBeCloseTo(6 * 6 * 6, 1);
+  }, 240_000);
 });

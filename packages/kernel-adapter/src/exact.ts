@@ -3097,7 +3097,8 @@ function meshExportBodies(
     rows,
     requested,
     failures,
-    override
+    override,
+    true
   );
   if (selection.refusal !== null || !selection.failures) return bodies;
   const heldOut = selection.heldOutIds ?? new Set<BodyId>();
@@ -3118,6 +3119,9 @@ function meshExportBodies(
   return {
     ...bodies,
     bodyIds,
+    // What the file records of the parts it writes using the active
+    // configuration, read after the failures: never one held back.
+    substitutions: selection.substitutions ?? [],
     scope: { bodyCount: written.length, failures: selection.failures }
   };
 }
@@ -3261,7 +3265,13 @@ function exactExportSelectionIn(
   scope: readonly BodyId[] | undefined,
   failures: ExactExportFailureReader | undefined,
   /** #2463: the parts to write using the active configuration. */
-  override: RowOverrideSet = NO_ROW_OVERRIDE
+  override: RowOverrideSet = NO_ROW_OVERRIDE,
+  /**
+   * #2825: the file writes the model's mesh references too (a mesh file),
+   * so a failure's stand-in among them is read and held back with the
+   * exact bodies, and `meshes` lists only the ones written.
+   */
+  meshesWritten = false
 ): ExactExportSelection {
   const refuse = (
     refusal: string,
@@ -3413,10 +3423,28 @@ function exactExportSelectionIn(
   // model's failures (`rowWrittenParts`).
   const own = (bodyIds: readonly BodyId[]) =>
     bodyIds.filter((bodyId) => !rowSolids.has(bodyId));
-  const first = read(own(exact));
+  // #2825: in scope order, the model's own mesh references with the exact
+  // bodies when the file writes them; a part's row mesh is read there.
+  const position = new Map(requested.map((bodyId, index) => [bodyId, index]));
+  const modelMeshes = meshesWritten
+    ? meshes.map((mesh) => mesh.bodyId).filter((bodyId) => !fromRow.has(bodyId))
+    : [];
+  const first = read(
+    own(
+      modelMeshes.length > 0
+        ? [...exact, ...modelMeshes].sort(
+            (a, b) =>
+              (position.get(a) ?? Infinity) - (position.get(b) ?? Infinity)
+          )
+        : exact
+    )
+  );
   const withheld = new Set(first.withheld);
   const omitted = new Set(first.omitted);
   const kept = exact.filter((bodyId) => !withheld.has(bodyId));
+  const keptMeshes = meshesWritten
+    ? meshes.filter((mesh) => !withheld.has(mesh.bodyId))
+    : meshes;
   const said = ({
     heldOut,
     stale,
@@ -3428,11 +3456,15 @@ function exactExportSelectionIn(
   });
   return {
     bodyIds: kept,
-    meshes,
+    meshes: keptMeshes,
     refusal: null,
     unbuilt: unbuilt.find((bodyId) => !omitted.has(bodyId)) ?? null,
     rowSolids,
-    ...substitutionsIn(kept),
+    // #2825: recorded only for parts the file still holds once the
+    // failures are read: a part whose stand-in is held back is not in it.
+    ...substitutionsIn(
+      meshesWritten ? [...kept, ...keptMeshes.map((mesh) => mesh.bodyId)] : kept
+    ),
     ...(draw ? { rowRemoved: draw.removed } : {}),
     failures: said(first),
     heldOutNote: first.heldOutNote,
