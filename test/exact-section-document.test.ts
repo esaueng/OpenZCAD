@@ -523,8 +523,8 @@ describe('exportSectionDxf', () => {
 
 describe('an exact section the drawing can only hold as chords (#2349)', () => {
   /**
-   * A 2.5 mm by 7 mm cylinder tilted about X until its axis meets world Y
-   * at |cos| = 48/65 (sin 33/65), turned about its own midpoint. The Front
+   * A 2.5 mm by 7 mm cylinder tilted about X by asin(48/65) from +Z, so its
+   * axis has |axis · Y| = 48/65, turned about its own midpoint. The Front
    * (XZ) plane through that midpoint cuts the wall alone, both caps clear
    * of it: an ellipse with semi-axes 2.5 and 2.5 * 65/48, of area
    * pi * 2.5 * 2.5 * 65/48 = 26.589 mm². The kernel's cut is exact, and R12
