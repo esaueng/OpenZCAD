@@ -766,6 +766,16 @@ test.describe('Build in the compact workspace', () => {
     // Restoring no distance is a refusal of its own, read in the sheet.
     await expect(bar).toHaveClass(/\brefused\b/);
     await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
+
+    // A distance typed through Options and the keypad again: once the
+    // refusal goes there is nothing under the row, and the sheet comes
+    // back down to it (the re-check: it stayed at half over nothing).
+    await options.tap();
+    await expect(options).toHaveAttribute('aria-expanded', 'true');
+    await bar.getByRole('button', { name: 'Distance', exact: true }).tap();
+    await keypadEntry(page, bar.getByRole('dialog', { name: /value$/ }), '8');
+    await expect(bar).not.toHaveClass(/\brefused\b/, { timeout: 30_000 });
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
     await toolRow(page).getByRole('button', { name: 'Cancel' }).tap();
     await expect(bar).toHaveCount(0);
   });

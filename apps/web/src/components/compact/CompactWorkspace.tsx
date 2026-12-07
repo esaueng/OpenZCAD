@@ -317,16 +317,19 @@ export default function CompactWorkspace({
   // at (a running tool's row at peek), rather than staying up at half with
   // nothing under the row. Raised by the person meanwhile, it stays.
   const keypadWasUp = useRef(false);
-  // A tool's Options closed for the keypad (a value's button there): the
-  // keypad took their room, and the sheet gives it back once it goes.
-  const lowerAfterKeypad = useRef(false);
+  // A running tool's Options gave their room back while a keypad or a
+  // refusal still stood in it: the sheet comes down once that goes. Over
+  // when the Options open again, or the tool ends.
+  const pendingLower = useRef(false);
   /**
    * Back down to the row at peek, when only the room just given back held
    * the sheet at half. A keypad still up keeps the room until it goes (its
    * raise found the sheet already at half, so it recorded no height to go
-   * back to), and a refusal keeps the room it is read in.
+   * back to), and a refusal keeps the room it is read in until it goes:
+   * either leaves the lowering pending.
    */
   const lowerToRow = useCallback(() => {
+    pendingLower.current = false;
     const current = stateRef.current;
     if (
       current.detent !== 'half' ||
@@ -336,27 +339,25 @@ export default function CompactWorkspace({
       return;
     }
     const sheet = chromeRef.current?.querySelector('.compact-sheet');
-    if (sheet?.querySelector('.numeric-keypad')) {
-      lowerAfterKeypad.current = true;
+    if (compactTrayOptions(chromeRef.current)?.open) return;
+    if (
+      sheet?.querySelector('.numeric-keypad, .in-place-command.is-tray.refused')
+    ) {
+      pendingLower.current = true;
       return;
     }
-    if (sheet?.querySelector('.in-place-command.is-tray.refused')) return;
     dispatch({ type: 'set-detent', detent: 'peek' });
   }, [dispatch]);
   useEffect(() => {
     if (keypadUp) dispatch({ type: 'raise', detent: 'half', temporary: true });
     else if (keypadWasUp.current) {
       dispatch({ type: 'lower' });
-      if (lowerAfterKeypad.current) {
-        lowerAfterKeypad.current = false;
-        // Unless they were opened again meanwhile.
-        if (!compactTrayOptions(chromeRef.current)?.open) lowerToRow();
-      }
+      if (pendingLower.current) lowerToRow();
     }
     keypadWasUp.current = keypadUp;
   }, [dispatch, keypadUp, lowerToRow]);
   useEffect(() => {
-    if (!commandRowPresent) lowerAfterKeypad.current = false;
+    if (!commandRowPresent) pendingLower.current = false;
   }, [commandRowPresent]);
 
   // What in the sheet asks for room (a tool's Options, a refusal) raises it.
@@ -375,16 +376,18 @@ export default function CompactWorkspace({
   // goes with them, so a sheet at half over the row alone comes back to
   // peek (the iPhone review: closing them left the row over blank space).
   // A page over the row, a temporary raise (the keypad) and a pull to full
-  // keep their heights; Options handed over to the keypad wait for it.
+  // keep their heights; Options handed over to the keypad wait for it,
+  // and a refusal's going lets a lowering it held up go ahead.
   useEffect(() => {
     const chrome = chromeRef.current;
     if (!chrome) return;
     const onLower = (event: Event) => {
-      if ((event as CustomEvent<CompactSheetLower>).detail?.afterKeypad) {
-        lowerAfterKeypad.current = true;
-        return;
+      const reason = (event as CustomEvent<CompactSheetLower>).detail?.reason;
+      if (reason === 'keypad') {
+        pendingLower.current = true;
+      } else if (reason !== 'settled' || pendingLower.current) {
+        lowerToRow();
       }
-      lowerToRow();
     };
     chrome.addEventListener(COMPACT_SHEET_LOWER_EVENT, onLower);
     return () => chrome.removeEventListener(COMPACT_SHEET_LOWER_EVENT, onLower);
@@ -535,10 +538,10 @@ export default function CompactWorkspace({
       ) {
         return;
       }
-      // A tool's Options opened again: a handoff to a keypad that never
-      // came is over, and the close that follows them decides anew.
+      // A tool's Options opened again: a lowering held up for a keypad or
+      // a refusal is over, and the close that follows them decides anew.
       if (details.hasAttribute(TRAY_OPTIONS_ATTRIBUTE)) {
-        lowerAfterKeypad.current = false;
+        pendingLower.current = false;
       }
       const body = details.closest<HTMLElement>('.compact-sheet-body');
       if (!body) return;

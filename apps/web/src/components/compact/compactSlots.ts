@@ -119,23 +119,28 @@ export function raiseCompactSheet(
  * staying up over blank space. A page open over the row, or a person's
  * pull to full, keeps its height. Outside a sheet it goes nowhere.
  *
- * With `afterKeypad` the Options closed for the keypad, which takes their
- * room: the sheet comes down once the keypad goes, not under it.
+ * A keypad or a refusal still in the sheet keeps the room until it goes:
+ * the lowering waits for it. Its `reason`:
+ * - `options`: the Options closed from the row;
+ * - `keypad`: they closed for the keypad, which takes their room;
+ * - `settled`: a refusal went, so a lowering it held up may go ahead.
  */
 export const COMPACT_SHEET_LOWER_EVENT = 'openzcad:compact-sheet-lower';
 
+export type CompactSheetLowerReason = 'options' | 'keypad' | 'settled';
+
 export interface CompactSheetLower {
-  afterKeypad: boolean;
+  reason: CompactSheetLowerReason;
 }
 
 export function lowerCompactSheet(
   from: Element | null,
-  { afterKeypad = false }: { afterKeypad?: boolean } = {}
+  reason: CompactSheetLowerReason = 'options'
 ): void {
   from?.dispatchEvent(
     new CustomEvent<CompactSheetLower>(COMPACT_SHEET_LOWER_EVENT, {
       bubbles: true,
-      detail: { afterKeypad }
+      detail: { reason }
     })
   );
 }

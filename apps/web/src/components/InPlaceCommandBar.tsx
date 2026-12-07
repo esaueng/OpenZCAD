@@ -498,6 +498,15 @@ export function InPlaceCommandBar({
   useEffect(() => {
     if (tray && refusal) raiseCompactSheet(commandRef.current, 'half');
   }, [tray, refusal]);
+  // Gone, it lets a lowering it held up go ahead (the sheet decides).
+  const wasRefused = useRef(Boolean(refusal));
+  useEffect(() => {
+    const was = wasRefused.current;
+    wasRefused.current = Boolean(refusal);
+    if (tray && was && !refusal) {
+      lowerCompactSheet(commandRef.current, 'settled');
+    }
+  }, [tray, refusal]);
 
   const hintRef = useRef<HTMLSpanElement>(null);
   const hintId = useId();
@@ -820,11 +829,10 @@ export function InPlaceCommandBar({
             // Options open in the sheet's flow, at half height at least;
             // closed, the sheet comes back down to the row rather than
             // standing over blank space (the iPhone review), or, closed for
-            // the keypad, once that goes. A refusal keeps the room it is
-            // read in.
+            // the keypad, once that goes. A refusal still standing keeps
+            // the room it is read in until it goes (the sheet waits).
             if (open) raiseCompactSheet(details, 'half');
-            else if (!refusal)
-              lowerCompactSheet(details, { afterKeypad: handoff });
+            else lowerCompactSheet(details, handoff ? 'keypad' : 'options');
           }}
         >
           {/* In the tray the row's Options button opens these; the summary
