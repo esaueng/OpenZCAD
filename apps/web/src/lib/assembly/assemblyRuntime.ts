@@ -244,8 +244,7 @@ let studyPoseSink: StudyPoseSink | null = null;
 export type AssemblyLoopDriver = (
   editOverrides: ReadonlyMap<string, readonly number[]>,
   driver: AssemblyCouplingEnd & { value: number },
-  mode: LoopDriveMode,
-  recording: boolean
+  mode: LoopDriveMode
 ) => LoopDriveOutcome | null;
 let loopDriver: AssemblyLoopDriver | null = null;
 let lastPreviewId = 0;
@@ -383,8 +382,7 @@ export const assemblyRuntime = {
    * the motion being moved: it becomes the first driver, so joints coupled
    * to it follow it rather than a value an earlier scrub left behind.
    * False when a closed loop refused the value and nothing changed (a typed
-   * value it cannot reach, or a loop edit while a study records): the
-   * caller then commits nothing.
+   * value it cannot reach): the caller then commits nothing.
    */
   setOverride(
     jointId: string,
@@ -401,19 +399,13 @@ export const assemblyRuntime = {
     let loopNotice: AssemblyLoopDiagnostic | null = null;
     // AS09: a motion in a closed loop moves the whole loop, or stops at
     // the last closed pose (a gesture), or changes nothing (a typed value).
-    const recording = studyPoseSink !== null && state.selectedStudyId !== null;
     const looped =
       values && dof !== undefined && loopDriver
-        ? loopDriver(
-            overrides,
-            { jointId, dof, value: values[dof] ?? 0 },
-            mode,
-            recording
-          )
+        ? loopDriver(overrides, { jointId, dof, value: values[dof] ?? 0 }, mode)
         : null;
-    // A refused typed value, or a loop edit while a study records, changes
-    // nothing: not the edit layer, not a preview over it.
-    if (looped?.notice && (mode === 'typed' || recording)) {
+    // A refused typed value changes nothing: not the edit layer, not a
+    // preview over it.
+    if (looped?.notice && mode === 'typed') {
       patch({ loopNotice: looped.notice });
       return false;
     }
@@ -500,15 +492,16 @@ export const assemblyRuntime = {
   setOverrides(
     overrides: ReadonlyMap<string, readonly number[]>,
     drivers: readonly AssemblyCouplingEnd[] = [],
-    moved: readonly AssemblyCouplingEnd[] = []
+    moved: readonly AssemblyCouplingEnd[] = [],
+    loopNotice: AssemblyLoopDiagnostic | null = null
   ): void {
     // A new pose (a frame, a scrub) replaces the one a loop notice was
-    // about (AS09).
+    // about (AS09), with its own: a study's loop held at a stop.
     patch({
       editOverrides: overrides,
       editDrivers: drivers,
       moved,
-      loopNotice: null
+      loopNotice
     });
   },
   setPlacementOverride(
@@ -602,10 +595,17 @@ export const assemblyRuntime = {
     if (
       !state.playback &&
       state.editOverrides.size === 0 &&
-      state.preview === null
+      state.preview === null &&
+      state.loopNotice === null
     )
       return;
-    patch({ playback: null, editOverrides: new Map(), preview: null });
+    // The pose a loop notice was about goes with it (AS09).
+    patch({
+      playback: null,
+      editOverrides: new Map(),
+      preview: null,
+      loopNotice: null
+    });
   },
   setStudyTime(t: number): void {
     patch({ studyTimeS: Math.max(0, t) });

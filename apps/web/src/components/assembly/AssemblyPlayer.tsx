@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, Repeat, Square } from 'lucide-react';
 import {
-  motionStudyDrivers,
-  motionStudyValues,
   type AssemblyCouplingEnd,
   type AssemblyMotionStudy,
   type AssemblyPlayback,
   type AssemblySet
 } from '@openzcad/shared';
 import { playbackFrame } from '../../lib/assembly/assemblyPlayback';
+import { loopStudyPose } from '../../lib/assembly/loopDrive';
 import {
   assemblyRuntime,
   getAssemblyRuntime,
@@ -213,11 +212,8 @@ export function AssemblyPlayer({ assembly }: AssemblyPlayerProps) {
     setPlaying(false);
     const clamped = Math.min(duration, Math.max(0, at));
     setT(clamped);
-    showPose(
-      previewRef.current,
-      motionStudyValues(set, current, clamped),
-      motionStudyDrivers(current)
-    );
+    const pose = loopStudyPose(set, current, clamped);
+    showPose(previewRef.current, pose.overrides, pose.drivers);
   }
 
   function stop() {
@@ -237,12 +233,10 @@ export function AssemblyPlayer({ assembly }: AssemblyPlayerProps) {
     setPlaying(false);
     setLoop(null);
     setT(0);
-    if (showing)
-      showPose(
-        previewRef.current,
-        motionStudyValues(set, next, 0),
-        motionStudyDrivers(next)
-      );
+    if (showing) {
+      const pose = loopStudyPose(set, next, 0);
+      showPose(previewRef.current, pose.overrides, pose.drivers);
+    }
   }
 
   function toggleLoop() {

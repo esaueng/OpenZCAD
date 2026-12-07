@@ -29,6 +29,7 @@ import {
 import {
   driveLoop,
   inDrivenLoop,
+  registerLoopStudyContext,
   shownAssemblyDocument,
   type LoopDriveContext
 } from './loopDrive';
@@ -491,22 +492,30 @@ export function useAssembleWorkspace(
       }
     });
     // AS09: a value set on a closed loop moves the whole loop.
-    registerAssemblyLoopDriver((overrides, driver, mode, recording) => {
+    // Which parts are built is read from what the viewport draws: a part
+    // that only a pinned configuration row builds is live there.
+    const drawnDocument = () => {
       const document = latest.current.document;
+      const shown = shownAssemblyDocument();
+      return shown?.assembly && shown.assembly === document?.assembly
+        ? shown
+        : document;
+    };
+    registerAssemblyLoopDriver((overrides, driver, mode) => {
+      const document = drawnDocument();
       const set = document?.assembly;
       if (!document || !set) return null;
-      // Which parts are built is read from what the viewport draws: a part
-      // that only a pinned configuration row builds is live there.
-      const shown = shownAssemblyDocument();
-      const drawn = shown?.assembly === set ? shown : null;
-      return driveLoop(set, overrides, driver, mode, {
-        ...loopContextOf(drawn ?? document),
-        recording
-      });
+      return driveLoop(set, overrides, driver, mode, loopContextOf(document));
+    });
+    // Motion studies close their loops in the same context (AS09 slice 4).
+    registerLoopStudyContext(() => {
+      const document = drawnDocument();
+      return document ? loopContextOf(document) : null;
     });
     return () => {
       registerAssemblyCommitHandlers(null);
       registerAssemblyLoopDriver(null);
+      registerLoopStudyContext(null);
     };
   }, []);
   const shown = useAssemblyRuntime((s) => s.active);

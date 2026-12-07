@@ -4,9 +4,8 @@ import {
   coupledJointLimits,
   jointSweepRange,
   jointSweepValue,
-  motionStudyDrivers,
-  motionStudyValues,
   type AssemblyCouplingEnd,
+  type AssemblyLoopDiagnostic,
   playbackTime,
   type AssemblySet
 } from '@openzcad/shared';
@@ -22,6 +21,7 @@ import {
   MOTION_SETUP_PREVIEW_JOINT_ID,
   TOOL_PREVIEW_JOINT_ID
 } from './assemblyView';
+import { loopStudyPose } from './loopDrive';
 
 /**
  * AS06/AS07 playback. Every frame is computed from elapsed time alone
@@ -35,6 +35,8 @@ export interface PlaybackFrame {
   drivers: AssemblyCouplingEnd[];
   /** The study playhead, for a study. */
   studyTimeS?: number;
+  /** A study's loop held at a stop (AS09). */
+  notice?: AssemblyLoopDiagnostic | null;
   done: boolean;
   /**
    * A finite joint sweep came back to the saved pose: stop and show the
@@ -108,10 +110,13 @@ export function playbackFrame(
     playback.fromS + elapsedS * playback.speed,
     study.durationS
   );
+  // Its loops closed, the same at this time however it was reached.
+  const pose = loopStudyPose(set, study, t);
   return {
-    overrides: motionStudyValues(set, study, t),
-    drivers: motionStudyDrivers(study),
+    overrides: pose.overrides,
+    drivers: pose.drivers,
     studyTimeS: t,
+    notice: pose.notice,
     done
   };
 }
@@ -174,7 +179,12 @@ export function useAssemblyPlaybackDriver(set: AssemblySet | undefined): void {
             assemblyRuntime.stop();
             return;
           }
-          assemblyRuntime.setOverrides(next.overrides, next.drivers);
+          assemblyRuntime.setOverrides(
+            next.overrides,
+            next.drivers,
+            [],
+            next.notice ?? null
+          );
           if (next.studyTimeS !== undefined)
             assemblyRuntime.setStudyTime(next.studyTimeS);
           if (next.done) {
@@ -239,7 +249,11 @@ export function useAssemblyPlaybackDriver(set: AssemblySet | undefined): void {
 function stopClockKeepPose(): void {
   const runtime = getAssemblyRuntime();
   if (!runtime.playback) return;
-  const { editOverrides: overrides, editDrivers: drivers } = runtime;
+  const {
+    editOverrides: overrides,
+    editDrivers: drivers,
+    loopNotice
+  } = runtime;
   assemblyRuntime.stop();
-  assemblyRuntime.setOverrides(overrides, drivers);
+  assemblyRuntime.setOverrides(overrides, drivers, [], loopNotice);
 }

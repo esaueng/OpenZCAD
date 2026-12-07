@@ -20,6 +20,7 @@ import {
   type AssemblyJoint,
   type AssemblyJointKind,
   type AssemblyKeyframe,
+  type AssemblyLoopBlock,
   type AssemblyMotionStudy,
   type AssemblySet,
   type AssemblyTrack,
@@ -115,14 +116,18 @@ export function currentJointValue(
  * A new study: two seconds, looping, one track per joint that moves (its
  * first motion), each holding one key at 0 with the joint's current value.
  * Joints coupled to one another share one track, the first joint's: a
- * second would only be overruled by it.
+ * second would only be overruled by it. So do the joints of a closed loop
+ * the solver drives (`driven`, AS09): closure moves the others.
  */
 export function createDefaultStudy(
   set: AssemblySet | undefined,
   id: string,
-  shown?: JointValueSource
+  shown?: JointValueSource,
+  driven: readonly AssemblyLoopBlock[] = []
 ): AssemblyMotionStudy {
   const tracks: AssemblyTrack[] = [];
+  // AS09: one track per loop the solver drives; closure moves the rest.
+  const keyedLoops = new Set<AssemblyLoopBlock>();
   const groups = set ? couplingGroupKeys(set) : new Map<string, string>();
   const led = new Set<string>();
   for (const joint of set?.joints ?? []) {
@@ -132,6 +137,13 @@ export function createDefaultStudy(
     if (group !== undefined) {
       if (led.has(group)) continue;
       led.add(group);
+    }
+    const loop = driven.find((block) =>
+      blockMoves(block, { jointId: joint.id, dof: 0 })
+    );
+    if (loop) {
+      if (keyedLoops.has(loop)) continue;
+      keyedLoops.add(loop);
     }
     tracks.push({
       jointId: joint.id,
@@ -361,6 +373,80 @@ export function keyPoseAt(
     if (full) return { study: null, changed };
   }
   return { study: next, changed };
+}
+
+function blockMoves(
+  block: AssemblyLoopBlock,
+  motion: AssemblyCouplingEnd
+): boolean {
+  return (
+    block.joints.includes(motion.jointId) ||
+    block.followerMotions.some(
+      (m) => m.jointId === motion.jointId && m.dof === motion.dof
+    )
+  );
+}
+
+/**
+ * AS09 slice 4: a pose over a study's closed loops, made ready for
+ * {@link keyPoseAt}. A study keys one motion of a loop the solver drives
+ * (`driven`, from `assemblyDrivenLoopBlocks`) and closure gives the rest,
+ * so the values closure gave its other joints are the solved pose, never
+ * keys: those joints are left out, and a joint coupled to the loop gets
+ * back, for its coupled motion, what the study holds there at `t` (its
+ * other motions keep what the pose gave them, so moving them still keys).
+ * Of a loop the pose moved, one motion is kept: the one the study already
+ * keys there, else the one that was moved, which then leads the drivers.
+ * Refused (with why) when the study already keys more than one motion of
+ * a loop the pose moved.
+ */
+export function loopKeyPose(
+  set: AssemblySet,
+  study: AssemblyMotionStudy,
+  t: number,
+  values: Readonly<Record<string, readonly number[]>>,
+  moved: readonly AssemblyCouplingEnd[],
+  driven: readonly AssemblyLoopBlock[]
+):
+  | { values: Record<string, number[]>; drivers: AssemblyCouplingEnd[] }
+  | { refusal: string } {
+  const out: Record<string, number[]> = Object.fromEntries(
+    Object.entries(values).map(([id, list]) => [id, [...list]])
+  );
+  let drivers = [...moved];
+  let held: Map<string, number[]> | null = null;
+  for (const block of driven) {
+    const inBlock = (m: AssemblyCouplingEnd) => blockMoves(block, m);
+    const movedHere = moved.find(inBlock);
+    const tracks = study.tracks.filter(inBlock);
+    if (movedHere && tracks.length > 1)
+      return {
+        refusal:
+          'That loop is keyed on more than one of its joints: remove all but one of their tracks to key it.'
+      };
+    const target = movedHere
+      ? tracks[0]
+        ? { jointId: tracks[0].jointId, dof: tracks[0].dof }
+        : movedHere
+      : null;
+    for (const id of block.joints) if (id !== target?.jointId) delete out[id];
+    for (const m of block.followerMotions) {
+      const own = out[m.jointId];
+      // Only the keyed motion itself is kept; the target joint's other
+      // coupled motions are closure's, like any follower's.
+      if (!own || (m.jointId === target?.jointId && m.dof === target.dof))
+        continue;
+      held ??= motionStudyValues(
+        set,
+        study,
+        Math.min(study.durationS, Math.max(0, t))
+      );
+      const value = held.get(m.jointId)?.[m.dof];
+      if (value !== undefined) own[m.dof] = value;
+    }
+    if (target) drivers = [target, ...drivers.filter((m) => !inBlock(m))];
+  }
+  return { values: out, drivers };
 }
 
 /**
@@ -690,13 +776,20 @@ export function dofUnit(kind: AssemblyJointKind, dof: number): AssemblyDofUnit {
 /**
  * Joint motions that can take a track, in joint order: those without one
  * that are not coupled to a motion the study already tracks (that track
- * moves them, and would overrule a second).
+ * moves them, and would overrule a second), nor moved by a loop the
+ * solver drives that the study already keys (AS09: closure moves them).
  */
 export function untrackedMotions(
   set: AssemblySet,
-  study: AssemblyMotionStudy
+  study: AssemblyMotionStudy,
+  driven: readonly AssemblyLoopBlock[] = []
 ): { joint: AssemblyJoint; dof: number }[] {
   const tracked = new Set(study.tracks.map((t) => `${t.jointId}/${t.dof}`));
+  // AS09: a study keys one motion of a loop the solver drives (`driven`);
+  // closure moves the rest.
+  const keyedLoops = driven.filter((block) =>
+    study.tracks.some((track) => blockMoves(block, track))
+  );
   const groups = couplingGroupKeys(set);
   const led = new Set<string>();
   for (const key of tracked) {
@@ -708,7 +801,13 @@ export function untrackedMotions(
     ASSEMBLY_JOINT_DOFS[joint.kind].forEach((_, dof) => {
       const key = `${joint.id}/${dof}`;
       const group = groups.get(key);
-      if (!tracked.has(key) && (group === undefined || !led.has(group)))
+      if (
+        !tracked.has(key) &&
+        (group === undefined || !led.has(group)) &&
+        !keyedLoops.some((block) =>
+          blockMoves(block, { jointId: joint.id, dof })
+        )
+      )
         result.push({ joint, dof });
     });
   return result;

@@ -322,60 +322,7 @@ describe('Assemble viewport', () => {
     viewport.dispose();
   });
 
-  it('ends a drag a closed loop refuses midway, saving and keying nothing (AS09)', () => {
-    const { document: doc, b } = scissors();
-    const committed: Record<string, number[]>[] = [];
-    const keyed: Record<string, number[]>[] = [];
-    registerAssemblyCommitHandlers({
-      commitPose: (values) => committed.push(values),
-      createJoint: () => undefined
-    });
-    registerStudyPoseSink((values) => {
-      keyed.push(values);
-      return true;
-    });
-    // The joint's loop turns solvable mid-drag (a coupling undone) while
-    // a study is open: the loop driver refuses from the second sample.
-    let samples = 0;
-    registerAssemblyLoopDriver((overrides, driver) => {
-      samples += 1;
-      if (samples === 1) return null;
-      return {
-        overrides: new Map(
-          [...overrides].map(([id, values]) => [id, [...values]])
-        ),
-        notice: {
-          code: 'loop:unsupported',
-          message: 'refused',
-          closures: [],
-          joints: [driver.jointId],
-          driver
-        }
-      };
-    });
-    assemblyRuntime.setActive(true);
-    assemblyRuntime.selectStudy('study');
-    const { viewport, pointer } = harness(b, () =>
-      onBlade(b, new THREE.Vector3(40, 0, 1))
-    );
-    viewport.setView(
-      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: new Map() })
-    );
-    pointer('pointerdown', 40, 0);
-    const a = THREE.MathUtils.degToRad(12.2);
-    pointer('pointermove', 40 * Math.cos(a), 40 * Math.sin(a));
-    expect(getAssemblyRuntime().editOverrides.get('joint_pivot')).toEqual([12]);
-    const b2 = THREE.MathUtils.degToRad(40);
-    pointer('pointermove', 40 * Math.cos(b2), 40 * Math.sin(b2));
-    // Refused: back where the drag began.
-    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
-    pointer('pointerup', 40 * Math.cos(b2), 40 * Math.sin(b2));
-    expect(committed).toEqual([]);
-    expect(keyed).toEqual([]);
-    viewport.dispose();
-  });
-
-  it('keys nothing when a held drag’s loop turns solvable before release (AS09)', () => {
+  it('drags a closed loop’s joint while a study is open and keys the pose (AS09 slice 4)', () => {
     const { document: doc, b } = scissors();
     const committed: Record<string, number[]>[] = [];
     const keyed: Record<string, number[]>[] = [];
@@ -392,16 +339,11 @@ describe('Assemble viewport', () => {
     const { viewport, pointer } = harness(b, () =>
       onBlade(b, new THREE.Vector3(40, 0, 1))
     );
+    // The joint is in a loop the solver drives.
     const view = buildAssemblyView(doc, {
       ...VIEW_RUNTIME,
       overrides: new Map()
     })!;
-    viewport.setView(view);
-    pointer('pointerdown', 40, 0);
-    const a = THREE.MathUtils.degToRad(12.2);
-    pointer('pointermove', 40 * Math.cos(a), 40 * Math.sin(a));
-    expect(getAssemblyRuntime().editOverrides.get('joint_pivot')).toEqual([12]);
-    // An undo while the pointer is held makes the joint's loop solvable.
     viewport.setView({
       ...view,
       loops: {
@@ -412,7 +354,7 @@ describe('Assemble viewport', () => {
             joints: ['joint_pivot'],
             followers: [],
             followerMotions: [],
-            closed: false,
+            closed: true,
             diagnostic: null,
             mobility: 1,
             witness: null,
@@ -424,11 +366,14 @@ describe('Assemble viewport', () => {
         ]
       }
     });
-    // Released without another sample.
+    pointer('pointerdown', 40, 0);
+    const a = THREE.MathUtils.degToRad(12.2);
+    pointer('pointermove', 40 * Math.cos(a), 40 * Math.sin(a));
+    expect(getAssemblyRuntime().editOverrides.get('joint_pivot')).toEqual([12]);
     pointer('pointerup', 40 * Math.cos(a), 40 * Math.sin(a));
+    // Keyed at the playhead, never saved as the rest pose.
     expect(committed).toEqual([]);
-    expect(keyed).toEqual([]);
-    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    expect(keyed).toEqual([{ joint_pivot: [12] }]);
     viewport.dispose();
   });
 
