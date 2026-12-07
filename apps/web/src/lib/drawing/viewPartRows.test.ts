@@ -391,4 +391,130 @@ describe('viewPartRowMismatches (#2840)', () => {
     // Until Narrow is built, any body made from the plate's may be it.
     expect(mismatches(ownPart, onThird)).toHaveLength(1);
   });
+
+  it('searches past a body the part resolves to in the active row while its own row is not built (third re-check)', () => {
+    let document = createProjectDocument('Rig', toUserId('test'));
+    document = addPrimitiveFeature(document, {
+      name: 'Plate',
+      bodyName: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const [a] = document.bodyOrder as [BodyId];
+    const toB = transformBody(document, {
+      name: 'Move',
+      targetBodyId: a,
+      translation: { x: 20, y: 0, z: 0 },
+      copy: true,
+      bodyName: 'B'
+    });
+    const toC = transformBody(toB.document, {
+      name: 'Move again',
+      targetBodyId: toB.bodyId,
+      translation: { x: 20, y: 0, z: 0 },
+      copy: true,
+      bodyName: 'C'
+    });
+    document = createConfigurations(toC.document, {
+      rowId: 'wide',
+      name: 'Wide'
+    });
+    document = addConfigurationRow(document, {
+      rowId: 'narrow',
+      name: 'Narrow'
+    });
+    document = addConfigurationRow(document, { rowId: 'third', name: 'Third' });
+    document = addAssemblyComponents(document, {
+      components: [
+        { componentId: 'c_plate', name: 'Plate', bodyId: a, grounded: true }
+      ]
+    });
+    document = updateAssemblyComponent(document, {
+      componentId: 'c_plate',
+      configurationId: 'narrow'
+    });
+    const representation = (bodyId: BodyId, consumed: boolean) =>
+      ({ bodyId, name: bodyId, consumed }) as unknown as BodyRepresentation;
+    // Wide builds A consumed into B: the part resolves to B there.
+    document = {
+      ...document,
+      derived: {
+        ...document.derived,
+        bodyRepresentations: {
+          [a]: representation(a, true),
+          [toB.bodyId]: representation(toB.bodyId, false)
+        }
+      }
+    };
+    const found = mismatches(
+      document,
+      sheet([front({ bodyIds: [toC.bodyId], configurationId: 'third' })])
+    );
+    expect(found.map((entry) => entry.reason)).toEqual([
+      'Front: Plate shows Narrow in the assembly; this view draws Third.'
+    ]);
+  });
+
+  it('resolves a part by the bodies a kept drawing drew, where given (third re-check)', () => {
+    let document = createProjectDocument('Rig', toUserId('test'));
+    document = addPrimitiveFeature(document, {
+      name: 'Plate',
+      bodyName: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const [a] = document.bodyOrder as [BodyId];
+    const toB = transformBody(document, {
+      name: 'Move',
+      targetBodyId: a,
+      translation: { x: 20, y: 0, z: 0 },
+      copy: true,
+      bodyName: 'B'
+    });
+    document = createConfigurations(toB.document, {
+      rowId: 'wide',
+      name: 'Wide'
+    });
+    document = addConfigurationRow(document, {
+      rowId: 'narrow',
+      name: 'Narrow'
+    });
+    document = addAssemblyComponents(document, {
+      components: [
+        { componentId: 'c_plate', name: 'Plate', bodyId: a, grounded: true }
+      ]
+    });
+    document = updateAssemblyComponent(document, {
+      componentId: 'c_plate',
+      configurationId: 'narrow'
+    });
+    // The model now builds A alone; the kept Wide drawing drew A consumed
+    // into B. Narrow shows the plate as A.
+    document = {
+      ...document,
+      derived: {
+        ...document.derived,
+        bodyRepresentations: {
+          [a]: { bodyId: a, consumed: false } as unknown as BodyRepresentation
+        }
+      }
+    };
+    const rowParts = new Map([
+      ['c_plate', { rowId: 'narrow', rowName: 'Narrow', bodyId: a, document }]
+    ]);
+    const onWide = sheet([front({ bodyIds: [toB.bodyId] })]);
+    expect(
+      viewPartRowMismatches(onWide, document, drawingViewOrientationLabel, {
+        rowParts
+      })
+    ).toEqual([]);
+    expect(
+      viewPartRowMismatches(onWide, document, drawingViewOrientationLabel, {
+        rowParts,
+        bodies: { [a]: { consumed: true }, [toB.bodyId]: { consumed: false } }
+      }).map((entry) => entry.reason)
+    ).toEqual([
+      'Front: Plate shows Narrow in the assembly; this view draws Wide.'
+    ]);
+  });
 });

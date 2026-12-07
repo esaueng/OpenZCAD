@@ -60,10 +60,13 @@ export function viewPartRowMismatches(
   label: (view: DrawingView) => string,
   {
     substituted,
-    rowParts
+    rowParts,
+    bodies: built
   }: {
     substituted?: ReadonlySet<string>;
     rowParts?: ReadonlyMap<string, AssemblyBomRowPart>;
+    /** The active row's bodies, where not the document's (a kept drawing's). */
+    bodies?: Readonly<Record<string, { consumed: boolean } | undefined>>;
   } = {}
 ): ViewPartRowMismatch[] {
   const table = document.configurations;
@@ -96,7 +99,9 @@ export function viewPartRowMismatches(
   const named = viewNamedRows(sheet, document);
   // As Assemble resolves each part: the newest live body made from its own
   // where that one was consumed or remade.
-  const representations = document.derived.bodyRepresentations;
+  const representations: Readonly<
+    Record<string, { consumed: boolean } | undefined>
+  > = built ?? document.derived.bodyRepresentations;
   const live = assemblyComponentBodies(document, (bodyId) => {
     const body = Object.hasOwn(representations, bodyId)
       ? representations[bodyId]
@@ -123,10 +128,12 @@ export function viewPartRowMismatches(
     } else if (part?.document) {
       if (part.bodyId) bodies.add(part.bodyId);
     } else {
+      const seen = new Set<BodyId>([component.bodyId]);
       const queue = [...(children.get(component.bodyId) ?? [])];
       while (queue.length > 0) {
         const next = queue.shift()!;
-        if (bodies.has(next)) continue;
+        if (seen.has(next)) continue;
+        seen.add(next);
         bodies.add(next);
         queue.push(...(children.get(next) ?? []));
       }

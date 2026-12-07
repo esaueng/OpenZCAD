@@ -6003,7 +6003,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               substituted: new Set(substituting.parts.map((part) => part.rowId))
             }
           : {}),
-        ...(rowParts ? { rowParts } : {})
+        ...(rowParts ? { rowParts } : {}),
+        // Its parts resolve to the bodies it drew, not the model's now.
+        ...(keptDrawing ? { bodies: keptDrawing.bodies } : {})
       }
     );
   }, [sheet, document, substituting, keptDrawing, assemblyRows]);
