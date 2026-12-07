@@ -2533,6 +2533,7 @@ import {
   newBlendValidationTarget
 } from './lib/interaction/blendPreview';
 import { errorMessage } from './lib/errors';
+import { writeFaceDxf } from './lib/faceDxf';
 import {
   buildOffsetFaces,
   faceSetOffsetStart,
@@ -24245,7 +24246,8 @@ export function App() {
     }
     try {
       // #2833: the helper says when the outline holds a curve as chords.
-      const { writeFaceDxf } = await import('./lib/faceDxf');
+      // Imported statically: the export worked offline before it, and a
+      // chunk fetched on first use would not.
       await writeFaceDxf({
         geometry,
         document: shown,

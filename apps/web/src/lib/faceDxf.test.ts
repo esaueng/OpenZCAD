@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
 
@@ -89,5 +91,17 @@ describe('writeFaceDxf', () => {
     const { save, done } = run(exportModel);
     await expect(done).rejects.toThrow(/needs a planar face/);
     expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe('the File action reaches writeFaceDxf without the network', () => {
+  it('imports it statically, never as a chunk fetched on first use', () => {
+    // A browser tab registers no offline shell, so a lazy chunk needs the
+    // network (or fails as stale after a deploy); the face export never did.
+    const app = readFileSync(resolve(__dirname, '../App.tsx'), 'utf8');
+    expect(app).toMatch(
+      /^import \{ writeFaceDxf \} from '\.\/lib\/faceDxf';$/m
+    );
+    expect(app).not.toMatch(/import\(\s*'\.\/lib\/faceDxf'\s*\)/);
   });
 });
