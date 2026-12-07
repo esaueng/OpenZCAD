@@ -2163,7 +2163,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           ({ exportLoopRefusal }) => {
             const refusal = exportLoopRefusal(
               document,
-              options?.allShownBodies ? [] : bodyIds
+              options?.allShownBodies ? [] : bodyIds,
+              options?.rowId
             );
             if (refusal) throw new Error(refusal);
             return postExport(format, document, bodyIds, options);

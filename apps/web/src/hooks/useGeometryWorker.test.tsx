@@ -1730,9 +1730,12 @@ describe('useGeometryWorker', () => {
     exportLoopRefusal.mockReturnValueOnce(refusal);
     const body = toBodyId('body_a');
     await expect(
-      result.current.exportModel('step', document, [body])
+      result.current.exportModel('step', document, [body], {
+        rowId: 'row_b'
+      })
     ).rejects.toThrow(refusal);
-    expect(exportLoopRefusal).toHaveBeenCalledWith(document, [body]);
+    // The row it builds: another row's parts are not this thread's to see.
+    expect(exportLoopRefusal).toHaveBeenCalledWith(document, [body], 'row_b');
     expect(exports()).toHaveLength(0);
     // Every shown body: the check is asked about all of them.
     exportLoopRefusal.mockReturnValueOnce(refusal);
@@ -1741,7 +1744,7 @@ describe('useGeometryWorker', () => {
         allShownBodies: true
       })
     ).rejects.toThrow(refusal);
-    expect(exportLoopRefusal).toHaveBeenLastCalledWith(document, []);
+    expect(exportLoopRefusal).toHaveBeenLastCalledWith(document, [], undefined);
     expect(exports()).toHaveLength(0);
     // Closed loops: the export is sent as before.
     // Left pending: the worker closes with the hook.

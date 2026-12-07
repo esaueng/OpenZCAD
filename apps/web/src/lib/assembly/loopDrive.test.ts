@@ -11,7 +11,9 @@ import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   assemblyInterferenceOperands,
   assemblySweepPositions,
+  configureParameterToggle,
   createProjectDocument,
+  listParameters,
   planAssemblySweep,
   sweepMovedJoints
 } from '@openzcad/document-core';
@@ -2255,6 +2257,71 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(exportLoopRefusal(open, ['body_elsewhere' as BodyId])).toBeNull();
   });
 
+  it('refuses another row’s export of an open loop, and leaves parts out as the writer does (review)', () => {
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    // The rocker unbuilt in the active row: its loop is broken there, so the
+    // active row's export places no loop, as on main.
+    const { stale: unbuilt } = staleRocker(open);
+    expect(exportLoopRefusal(unbuilt, [])).toBeNull();
+    expect(exportLoopRefusal(unbuilt, [], null)).toBeNull();
+    // Another row may build it: every part counts as built, so the open
+    // loop is refused rather than written.
+    expect(exportLoopRefusal(unbuilt, [], 'row_other')).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
+    // A part a parameter hides is left out of the placements, as the
+    // writer leaves it out: the visible coupler exports as on main.
+    const toggled = configureParameterToggle(open, {
+      name: 'Crank_on',
+      bodyIds: [open.bodyOrder[1] as BodyId]
+    });
+    const toggle = listParameters(toggled).find((p) => p.name === 'Crank_on');
+    if (!toggle) throw new Error('no toggle');
+    toggle.expression = '0';
+    expect(
+      exportLoopRefusal(toggled, [open.bodyOrder[2] as BodyId])
+    ).toBeNull();
+  });
+
+  it('counts only loops the solver drives as moved by a study (review)', () => {
+    const plain = fourBarDocument(grashof, 40, 1).live();
+    const set = plain.assembly!;
+    // A cylindrical coupler pin: a loop the solver declines.
+    const declined = {
+      ...set,
+      joints: set.joints.map((j) =>
+        j.id === 'coupler'
+          ? {
+              ...j,
+              kind: 'cylindrical' as const,
+              values: [j.values[0] ?? 0, 0],
+              limits: [null, null]
+            }
+          : j
+      ),
+      studies: [
+        study([
+          {
+            jointId: 'rocker',
+            keys: [
+              [0, 10],
+              [2, 30]
+            ]
+          }
+        ])
+      ]
+    };
+    expect(studyLoopBlocks(declined)).toEqual([]);
+    // As on main: the study keys the rocker alone, and only it moves.
+    expect(
+      sweepMovedJoints(
+        declined,
+        { kind: 'study', studyId: 'study' },
+        { millimetresPerUnit: 1 }
+      )
+    ).toEqual(new Set(['rocker']));
+  });
+
   it('saves and applies positions of a closed loop, and refuses open ones', () => {
     const { live: doc } = fourBarDocument(grashof, 40, 1);
     const plain = doc();
@@ -2309,5 +2376,36 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     ]);
     fireEvent.click(screen.getByText('Rest'));
     expect(executed).toHaveLength(1);
+  });
+
+  it('checks the loop again when a position is named, not only when asked (review)', () => {
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const executed: string[] = [];
+    const statuses: [string, boolean][] = [];
+    const element = (document: ProjectDocument) =>
+      createElement(AssemblyPositions, {
+        model: view(document),
+        execute: (command) => {
+          executed.push(command.kind);
+          return true;
+        },
+        onStatus: (message, options) =>
+          statuses.push([message, options?.refusal === true])
+      });
+    const panel = render(element(closed));
+    fireEvent.click(screen.getByText('Save position'));
+    // The pose opens while the name is typed (a study playing on).
+    panel.rerender(element(open));
+    fireEvent.keyDown(screen.getByLabelText('Position name'), {
+      key: 'Enter'
+    });
+    expect(executed).toEqual([]);
+    expect(statuses).toEqual([
+      [
+        'The loop of crank, coupler, rocker and tie does not close as it stands. Close it to save a position.',
+        true
+      ]
+    ]);
   });
 });

@@ -953,15 +953,22 @@ export function AssemblyPositions({
           autoFocus
           commitUnchanged
           onDone={() => setSaving(false)}
-          onCommit={(name) =>
+          onCommit={(name) => {
+            // Again as it is saved: the pose may have moved (a study
+            // playing) while the name was typed.
+            const refusal = savePositionLoopRefusal(model.set, model.loops);
+            if (refusal) {
+              onStatus(refusal, { refusal: true });
+              return;
+            }
             execute(
               commandFactories.saveAssemblyPosition({
                 positionId: createId<'AssemblyPosition'>('pos'),
                 name,
                 values: currentValues()
               })
-            )
-          }
+            );
+          }}
         />
       ) : (
         <button

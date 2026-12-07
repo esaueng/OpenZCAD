@@ -268,12 +268,14 @@ export function AssemblyMotionInterference({
       onStatus('That motion is no longer in the assembly; sweep again.');
       return;
     }
-    // A study's loops closed as the sweep checked them (AS09).
+    // A study's loops closed as the sweep checked them (AS09): with the
+    // same units and the same parts left out as stale.
     const { overrides, drivers } = assemblySweepOverrides(
       set,
       source,
       at,
-      millimetresPerUnit(document.units)
+      millimetresPerUnit(document.units),
+      new Set(assemblyCheckComponents(document).missing)
     );
     assemblyRuntime.stop();
     if (source.kind === 'study') {

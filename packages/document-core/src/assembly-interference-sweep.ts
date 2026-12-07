@@ -1,7 +1,6 @@
 import {
   ASSEMBLY_JOINT_DOFS,
   assemblyDrivenLoopBlocks,
-  assemblyJointForest,
   assemblyLoopBlockMoves,
   assemblyLoopStudyFrame,
   assemblyLoopStudyTracks,
@@ -20,6 +19,7 @@ import {
   type AssemblyCheckedConfiguration,
   type AssemblyCouplingEnd,
   type AssemblyInterferenceReport,
+  type AssemblyLoopStudyContext,
   type AssemblySet,
   type AssemblySweepPosition,
   type AssemblySweepPositionResult,
@@ -171,9 +171,17 @@ export function assemblySweepOverrides(
   source: AssemblySweepSource,
   at: number,
   /** Millimetres per document length unit, for closing a study's loops. */
-  millimetresPerUnit = 1
+  millimetresPerUnit = 1,
+  /** The parts the sweep posed as stale (its plan's `missing`). */
+  staleComponents?: ReadonlySet<string>
 ): { overrides: Map<string, number[]>; drivers: AssemblyCouplingEnd[] } {
-  const values = sourceValues(set, source, at, millimetresPerUnit);
+  const values = sourceValues(
+    set,
+    source,
+    at,
+    millimetresPerUnit,
+    staleComponents
+  );
   return {
     overrides:
       source.kind === 'joint'
@@ -213,7 +221,9 @@ export function assemblySweepOverrides(
  */
 export function sweepMovedJoints(
   set: AssemblySet,
-  source: AssemblySweepSource
+  source: AssemblySweepSource,
+  /** Units and stale parts, for which loops the solver drives (AS09). */
+  loops: AssemblyLoopStudyContext = { millimetresPerUnit: 1 }
 ): Set<string> {
   const moved: AssemblyCouplingEnd[] = [];
   // The track that sets each motion of a study: the last one keying it.
@@ -263,12 +273,11 @@ export function sweepMovedJoints(
   // A motion in no group moves on its own.
   for (const end of moved)
     if (!grouped.has(couplingEndKey(end))) joints.add(end.jointId);
-  // AS09: a study that moves a motion of a closed loop moves the whole
-  // loop by closure, and the joints coupled to it. Named for every loop,
-  // whether or not the solver drives it: naming a joint that turns out to
-  // stand still only sweeps its pairs for nothing.
+  // AS09: a study that moves a motion of a loop the solver drives moves
+  // the whole loop by closure, and the joints coupled to it. A loop the
+  // solver does not drive keeps the study's own values, as before.
   if (source.kind === 'study')
-    for (const block of assemblyJointForest(set).blocks)
+    for (const block of assemblyDrivenLoopBlocks(set, loops))
       if (moved.some((end) => assemblyLoopBlockMoves(block, end)))
         for (const id of [...block.joints, ...block.followers]) joints.add(id);
   return joints;
@@ -402,7 +411,10 @@ export function planAssemblySweep(
       components.push(component);
     else missing.push(component.componentId);
   }
-  const moved = sweepMovedJoints(set, source);
+  const moved = sweepMovedJoints(set, source, {
+    millimetresPerUnit: millimetres,
+    staleComponents: stale
+  });
   const jointsById = new Map(set.joints.map((joint) => [joint.id, joint]));
   // The values the motion solves with at its start, and the saved values
   // the static check reads. A joint the motion does not move keeps its

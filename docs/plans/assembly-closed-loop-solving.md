@@ -783,8 +783,11 @@ loop through the solve or refuses, naming the loop.
   The client asks only when the assembly has joints and the format places
   parts. While a driven loop is open, the export is refused whole with the
   loop's message. An export of bodies no part shows carries no placement,
-  so it is not refused. Parts resolve as the export resolves them: a part
-  pinned to another configuration row counts as built.
+  so it is not refused. Parts resolve as the writer resolves them: built,
+  not consumed and not hidden by a parameter, with a part pinned to another
+  configuration row counted as built. An export of another configuration
+  row builds parts the main thread cannot see, so there every part counts
+  as built, and an open loop is refused rather than written.
 - **Interference at rest.** `assemblyInterferenceOperands` returns `open`
   when a driven loop is open at the stored values. The panel then shows
   why and disables Check.
@@ -798,13 +801,16 @@ loop through the solve or refuses, naming the loop.
 
   Otherwise a study's positions are posed from `assemblyLoopStudyFrame`,
   the same closed frame the timeline, the player and animation export
-  use. `sweepMovedJoints` counts every joint of a loop a study moves, and
-  the joints coupled to it, as moved. So a link that turns by closure alone
-  (a rocker against the ground) is swept, never left with the rest-pose
-  verdict. "Show" poses a position from the same frame.
+  use. `sweepMovedJoints` counts every joint of a driven loop a study
+  moves, and the joints coupled to it, as moved. So a link that turns by
+  closure alone (a rocker against the ground) is swept, never left with the
+  rest-pose verdict. A loop the solver does not drive keeps the study's own
+  values, so only its keyed joints move, as on `main`. "Show" poses a
+  position from the same frame, with the same units and stale parts.
 - **Positions.** Saving is refused while a driven loop is open at the shown
-  pose. Applying a position settles its values through the couplings, as
-  `setAssemblyPose` does, and is refused whole when they leave a driven
+  pose, checked when Save position is pressed and again when the name is
+  committed. Applying a position settles its values through the couplings,
+  as `setAssemblyPose` does, and is refused whole when they leave a driven
   loop open. Both refusals are said as refusals in the status.
 - **Not in this part.** Drawing exploded views still draw the stored values
   (#2893). Animating or sweeping a loop joint directly is #2894. The
@@ -820,8 +826,12 @@ and interference of loops", covers:
 - the rest check passing a closed loop and refusing an open one;
 - an export of an open loop refused, also for one part's body, and not for
   a body no part shows;
-- positions saved and applied when closed, refused when open, and a
-  refused chip in the panel executing nothing.
+- another row's export refused where the active row leaves a loop part
+  unbuilt, and a parameter-hidden part left out as the writer leaves it;
+- a study keying a declined loop moving only its keyed joint, as on main;
+- positions saved and applied when closed, refused when open, a refused
+  chip in the panel executing nothing, and a save refused when the pose
+  opened while the name was typed.
 
 `apps/web/src/hooks/useGeometryWorker.test.tsx` checks the client asks
 the loop check before a placing export, sends nothing on a refusal, asks

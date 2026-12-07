@@ -1,5 +1,6 @@
 import {
   assemblyComponentBodies,
+  getParameterHiddenBodyIds,
   isLiveAssemblyBody,
   staleAssemblyComponents
 } from '@openzcad/document-core';
@@ -21,19 +22,26 @@ import {
  *
  * Only an export that writes a body some part shows is refused: `bodyIds`
  * empty means every shown body. Parts are resolved as the export resolves
- * them, a part pinned to another configuration row counting as built.
+ * them: built, not consumed and not hidden by a parameter, a part pinned to
+ * another configuration row counting as built. An export of another
+ * configuration row (`rowId`) builds parts this thread cannot see, so every
+ * part counts as built there: a loop is refused rather than written open.
  * Kept out of the exact kernel's chunks: the geometry worker client asks
  * this, from its own lazy chunk, before it sends the export.
  */
 export function exportLoopRefusal(
   document: ProjectDocument,
-  bodyIds: readonly BodyId[]
+  bodyIds: readonly BodyId[],
+  rowId?: string | null
 ): string | null {
   const set = document.assembly;
   if (!set || set.components.length === 0 || set.joints.length === 0)
     return null;
+  const otherRow =
+    typeof rowId === 'string' && rowId !== document.configurations?.activeRowId;
+  const hidden = otherRow ? null : getParameterHiddenBodyIds(document);
   const shown = assemblyComponentBodies(document, (bodyId) =>
-    isLiveAssemblyBody(document, bodyId)
+    hidden ? isLiveAssemblyBody(document, bodyId) && !hidden.has(bodyId) : true
   );
   if (bodyIds.length > 0) {
     const placed = new Set(shown.values());
