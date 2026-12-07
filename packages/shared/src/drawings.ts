@@ -555,7 +555,10 @@ export function drawingCustomFrameFromCamera(
   sight: Vector3,
   up: Vector3
 ): DrawingCustomFrame | null {
-  return normalizeDrawingCustomFrame({ direction: sight, x: cross3(sight, up) });
+  return normalizeDrawingCustomFrame({
+    direction: sight,
+    x: cross3(sight, up)
+  });
 }
 
 /**

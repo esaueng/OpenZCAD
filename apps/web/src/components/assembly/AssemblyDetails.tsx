@@ -225,18 +225,29 @@ export function JointDetails({
   // drag picks the joint above a part.
   const closesLoop = model.loops.solved.has(joint.id);
   const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
+  // A joint coupled to the loop from outside it is no joint of the loop,
+  // but its own refused value is still its notice (AS09 slice 4).
   const notice =
-    loopNotice && loopNotice.joints.includes(joint.id) ? loopNotice : null;
+    loopNotice &&
+    (loopNotice.joints.includes(joint.id) ||
+      loopNotice.driver?.jointId === joint.id)
+      ? loopNotice
+      : null;
   // AS09: locked, or open (over-constrained or not closing), as it stands.
   const loopNote = loopJointNote(model.loops, joint.id);
   const lockedLoop = loopNote?.kind === 'locked';
-  const fixed = unsolved !== null || lockedLoop;
+  // Per motion: a joint coupled to a loop from outside it (AS09 slice 4)
+  // has motions the loop does not move.
+  const lockedDof = (dof: number) =>
+    loopJointNote(model.loops, joint.id, dof)?.kind === 'locked';
   // A joint of a loop this slice solves: playback would skip the loop, so
   // it is driven by hand only (studies and sweeps of loops come later).
   const inSolvedLoop = drivenBlock(model.loops, joint.id) !== null;
   // A study keys each joint on its own, which would open the loop between
   // keys: a loop joint is not edited while one is open (slice 4).
   const studyLocksLoop = study !== undefined && inSolvedLoop;
+  const studyLocksDof = (dof: number) =>
+    study !== undefined && drivenBlock(model.loops, joint.id, dof) !== null;
   const playing = playback?.kind === 'joint' && playback.jointId === joint.id;
   const couplings = couplingsOfJoint(model.set, joint.id);
   // AS08: the inline form that couples this joint, or edits one coupling.
@@ -366,7 +377,9 @@ export function JointDetails({
                 max={range.max}
                 step={unit === 'deg' ? 0.5 : lengthScale.step}
                 value={value}
-                disabled={fixed || studyLocksLoop}
+                disabled={
+                  unsolved !== null || lockedDof(dof) || studyLocksDof(dof)
+                }
                 onChange={(event) =>
                   preview(dof, Number(event.currentTarget.value))
                 }
@@ -379,7 +392,7 @@ export function JointDetails({
                 unit={unit}
                 lengthUnit={lengthUnit}
                 label={label}
-                disabled={lockedLoop || studyLocksLoop}
+                disabled={lockedDof(dof) || studyLocksDof(dof)}
                 onCommit={(next) => {
                   // A value a closed loop refused saves nothing (AS09).
                   if (preview(dof, next, 'typed')) commit();

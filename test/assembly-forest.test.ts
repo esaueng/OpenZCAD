@@ -290,6 +290,8 @@ describe('assembly joint forest (AS09 slice 1)', () => {
         closures: ['d'],
         joints: ['a', 'b', 'c', 'd'],
         couplings: [],
+        followers: [],
+        followerMotions: [],
         groundInduced: false
       }
     ]);
@@ -590,6 +592,11 @@ describe('assembly joint forest (AS09 slice 1)', () => {
     expect(chained.blocks).toHaveLength(1);
     expect(chained.blocks[0]?.couplings).toEqual(['k1', 'k2']);
     expect(chained.blocks[0]?.joints).not.toContain('ge');
+    // The open joint between them moves with the block (AS09 slice 4).
+    expect(chained.blocks[0]?.followers).toEqual(['ge']);
+    expect(chained.blocks[0]?.followerMotions).toEqual([
+      { jointId: 'ge', dof: 0 }
+    ]);
   });
 
   it('keys coupling groups by coordinate, not by joint', () => {

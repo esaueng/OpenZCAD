@@ -544,3 +544,127 @@ Tests:
 Slice 3 is complete. Next is slice 4: coupled loops (including a
 closing-edge driver of a coupling), studies and playback, then positions,
 export and interference.
+
+## Slice 4 record, first part: coupled loops
+
+A loop whose joints are coupled (AS08) is now solved instead of refused
+with "a coupled loop is not solved yet":
+- **One coordinate per coupled group.** The solver uses the couplings the
+  tree solve applies (none touching a stale joint or gear), grouped as AS08
+  groups them. A coupled group in a block is one coordinate, and every
+  member is `scale × lead + shift`, written exactly.
+  - The lead is the member on the loop's cycles that moves most per unit
+    of the coordinate (radians, or block lengths). The coordinate is then
+    scaled like a single joint whichever way the ratios were stored.
+  - The coordinate is seeded from the member the tree solve leads from at
+    saved values, the group's first stored member.
+  - Its range is the lead values every member's limit allows. The range is
+    found in the stored lead's coordinate, exactly as `coupledJointValues`
+    finds it (slack for limits that only just meet included), then carried
+    over.
+  - A pose is accepted only if it closes, through the tree solve, for
+    every choice of leading member in every group. Preview and save lead a
+    group from the motion being moved, an earlier one, or the first stored
+    one, so rounding at an extreme ratio can never hand over a pose that
+    one of them would rebuild open. A pose is also refused if, rebuilt
+    from any lead as saving rebuilds it, any of the loop's values, coupled
+    or not, would pass the document's 1e9 magnitude bound. Uncoupled loops
+    skip this check, as on `main`: saving clamps each value to its own
+    limit.
+  - The qualified envelope, outside which a coupled loop is reported
+    `loop:unsupported` as before:
+    - every member moves between 1e-3 and 1e3 times as far as its group's
+      lead, in scaled units (`LOOP_COUPLED_RATIO_RANGE`); further apart,
+      rounding of one member's value moves another past the closure
+      tolerance;
+    - no group is held at one position by its limits: the tree solve
+      clamps each member to its own limit there, which no single lead
+      value reproduces. A range narrower than the solver's difference step
+      (1e-6 in scaled units) counts as held, since a degree range can
+      collapse to one value in radians;
+    - the groups can be led in at most `LOOP_MAX_LEAD_COMBINATIONS` (8)
+      ways.
+- **Followers.** A joint off the loop's cycles that a coupling ties to it
+  (an open-chain wheel geared to the crank) moves with the loop. The forest
+  lists it in the block's `followers`, and its tied motions in
+  `followerMotions`; so does the block report. Driving one of those motions
+  drives the loop. A follower's other motions belong to no loop, and a
+  locked loop disables only the motions it moves. A commit saves the
+  follower with the loop as one undo step, and the follower is not swept
+  on its own. A joint that follows two loops (a cylindrical joint turning
+  with one and sliding with another) would need both solved at once, since
+  each loop's pose writes the whole joint: both are reported
+  `loop:unsupported` for now.
+- **Drivers.** Any member of a group can drive it, with the target mapped
+  through the member's ratio and clamped to the group's range. That
+  includes the closing joint, which drives a coupled loop as it drives an
+  uncoupled one. A stop message gives the value in the driven member's own
+  unit.
+- **Limits.** A passive group that runs into a member's limit stops as
+  `loop:over-constrained`, naming that member and its own side of the
+  limit (a negative ratio turns a member's maximum into the lead's
+  minimum). A group whose limits leave no position is refused with
+  `coupling:limits`, naming its joints. Editing already refuses such
+  limits; an older file can still hold them.
+- **A coupling through a part that is not built.** The tree solve drops
+  such a coupling, but saving a pose settles every coupling, so a pose
+  solved without it would save open (#2875). The loop is reported
+  `loop:unsupported` ("Gear couples it to a part that is not built") until
+  the part builds, and its joints keep the single-joint behaviour of any
+  loop this slice does not solve.
+
+Coupled loops on separately grounded bases share no part to solve from, so
+they are still reported `loop:unsupported`, as before (#2882).
+
+A coupling that the loop already implies (a parallelogram's crank coupled
+1:1 to its rocker) removes no motion, and the loop still moves. One that
+removes the loop's only motion leaves it locked. A closing joint is still
+never coupled: `coupling:joint-not-solved` stays at edit time and in
+document validation. Validation does not solve loops, so it cannot yet tell
+a solved closing joint from an unsupported one.
+
+Tests:
+- [`test/assembly-loop-solver.test.ts`](../../test/assembly-loop-solver.test.ts),
+  "coupled loops", covers a Grashof four-bar (20/70/50/60 mm) at 40°:
+  - with an open-chain wheel coupled to the crank at −2, driven from the
+    wheel and from the crank. The coupling holds to 1e-9 and the joint
+    points match the circle-intersection oracle to 1e-4 mm;
+  - the same loop driven from its closing pin both ways, the crank on
+    θ(γ) to 1e-6°;
+  - a wheel coupled to the rocker at −1, stopping at the wheel's limit and
+    naming it on its own side;
+  - incompatible coupled limits, refused as `coupling:limits`;
+  - a parallelogram coupled 1:1 crank to rocker, still moving with
+    mobility 1, and a non-parallelogram coupled the same way, locked;
+  - a coupling through a stale part, refused as `loop:unsupported`;
+  - from the review and its re-check:
+    - two loops sharing a follower, not solved;
+    - a 1e-9 ratio whose rounding would rebuild the crank elsewhere, never
+      accepted;
+    - followers whose rounding differs by lead, with closure checked for
+      every choice of lead;
+    - one coupling stored either way round, driving alike;
+    - groups held by their limits (pinned, or only just meeting), left
+      unsolved rather than reported apart or open;
+    - ratios outside the envelope (2e7, and 1e-9 with a range that
+      collapses), left unsolved;
+    - a drive that would store a value past 1e9, refused, including one
+      that only a different lead would rebuild past it, or whose
+      uncoupled motion rounds past it;
+    - a range that collapses in radians, left unsolved;
+    - an uncoupled loop still driven to a limit at the 1e9 bound.
+- [`test/assembly-forest.test.ts`](../../test/assembly-forest.test.ts)
+  checks the block's followers.
+- `apps/web/src/lib/assembly/loopDrive.test.ts`, "coupled loops in
+  Assemble", covers:
+  - the wheel driving the loop, committed as one undo step and reopened
+    closed;
+  - the closing pin of a coupled loop committed through `setAssemblyPose`,
+    saved closed with the coupling exact;
+  - a stale wheel leaving the loop not solved;
+  - a refused typed wheel value shown on the wheel's own panel;
+  - the note for `coupling:limits`;
+  - from the review: loops sharing a follower left to single-joint edits
+    and drags, and a locked loop locking only the motions it moves.
+
+Next is slice 4's second part: studies and playback of loops.

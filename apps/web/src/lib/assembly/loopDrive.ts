@@ -67,12 +67,24 @@ export function shownAssemblyDocument(): ProjectDocument | null {
   return shownDocument;
 }
 
-/** The loop block a joint's motion belongs to, or null. */
+/**
+ * The loop block a joint motion belongs to, or null: a motion of a joint
+ * on its cycles, or a motion its couplings tie to it (AS09 slice 4). A
+ * follower's other motions belong to no block (or to another one).
+ */
 function blockOf(
   forest: AssemblyJointForest,
-  jointId: string
+  motion: AssemblyCouplingEnd
 ): AssemblyLoopBlock | null {
-  return forest.blocks.find((block) => block.joints.includes(jointId)) ?? null;
+  return (
+    forest.blocks.find(
+      (block) =>
+        block.joints.includes(motion.jointId) ||
+        block.followerMotions.some(
+          (m) => m.jointId === motion.jointId && m.dof === motion.dof
+        )
+    ) ?? null
+  );
 }
 
 /**
@@ -89,7 +101,7 @@ export function driveLoop(
   context: LoopDriveContext
 ): LoopDriveOutcome | null {
   const forest = assemblyJointForest(set, context.staleComponents);
-  const block = blockOf(forest, driver.jointId);
+  const block = blockOf(forest, driver);
   if (!block) return null;
   const seed = new Map<string, number[]>(
     set.joints.map((joint) => [
@@ -123,7 +135,8 @@ export function driveLoop(
       }
     };
   const take = (values: ReadonlyMap<string, readonly number[]>) => {
-    for (const id of block.joints) {
+    // The loop's joints and the joints coupled to them move together.
+    for (const id of [...block.joints, ...block.followers]) {
       const own = values.get(id);
       if (own) overrides.set(id, [...own]);
     }
@@ -150,16 +163,23 @@ export function loopDragAnchored(
   loops: LoopStatus,
   staleComponents?: ReadonlySet<string>
 ): boolean {
-  // A loop the solver declines (coupled, spatial, ground-induced) keeps
-  // the single-joint drag it had: the motion is set on its own.
+  // A loop the solver declines (spatial, ground-induced, coupled through
+  // a part that is not built) keeps the single-joint drag it had: the
+  // motion is set on its own.
   if (!drivenBlock(loops, jointId)) return true;
   const forest = assemblyJointForest(set, staleComponents);
-  const block = blockOf(forest, jointId);
-  if (!block) return true;
+  // Every loop the joint is in or follows: its axis must stay still while
+  // any of them moves.
+  const blocks = forest.blocks.filter(
+    (b) => b.joints.includes(jointId) || b.followers.includes(jointId)
+  );
+  if (blocks.length === 0) return true;
   const moving = new Set(
-    block.joints.filter(
-      (id) => (set.joints.find((j) => j.id === id)?.values.length ?? 0) > 0
-    )
+    blocks
+      .flatMap((b) => [...b.joints, ...b.followers])
+      .filter(
+        (id) => (set.joints.find((j) => j.id === id)?.values.length ?? 0) > 0
+      )
   );
   for (
     let link: AssemblyForestLink | undefined = forest.links.get(upstreamId);
@@ -178,15 +198,23 @@ export interface LoopStatus {
   blocks: readonly AssemblyLoopBlockReport[];
 }
 
-/** The report of the loop a joint is in, when the solver drives that loop. */
+/**
+ * The report of the loop a joint is in, or is coupled to, when the solver
+ * drives that loop. With `dof`, only a loop that motion belongs to: a
+ * follower's uncoupled motion belongs to none.
+ */
 export function drivenBlock(
   loops: LoopStatus,
-  jointId: string
+  jointId: string,
+  dof?: number
 ): AssemblyLoopBlockReport | null {
   return (
     loops.blocks.find(
       (report) =>
-        report.joints.includes(jointId) &&
+        (report.joints.includes(jointId) ||
+          report.followerMotions.some(
+            (m) => m.jointId === jointId && (dof === undefined || m.dof === dof)
+          )) &&
         report.diagnostic?.code !== 'loop:unsupported'
     ) ?? null
   );
@@ -196,8 +224,9 @@ export function drivenBlock(
 export interface LoopJointNote {
   /**
    * `locked`: the loop closes but cannot move (its inputs are disabled).
-   * `open`: the loop does not close as it stands; the message says why,
-   * naming a limit or fixed joint when freeing it would close it nearby.
+   * `open`: the loop does not close as it stands, or its coupled limits
+   * leave it no position; the message says why, naming a limit or fixed
+   * joint when freeing it would close it nearby.
    */
   kind: 'locked' | 'open';
   message: string;
@@ -215,9 +244,10 @@ export interface LoopJointNote {
  */
 export function loopJointNote(
   loops: LoopStatus,
-  jointId: string
+  jointId: string,
+  dof?: number
 ): LoopJointNote | null {
-  const report = drivenBlock(loops, jointId);
+  const report = drivenBlock(loops, jointId, dof);
   if (!report) return null;
   if (report.closed && report.mobility === 0)
     return {
@@ -228,7 +258,8 @@ export function loopJointNote(
   if (
     !report.closed &&
     (report.diagnostic?.code === 'loop:over-constrained' ||
-      report.diagnostic?.code === 'loop:no-closure')
+      report.diagnostic?.code === 'loop:no-closure' ||
+      report.diagnostic?.code === 'coupling:limits')
   )
     return {
       kind: 'open',

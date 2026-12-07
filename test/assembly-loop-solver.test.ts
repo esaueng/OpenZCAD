@@ -4,7 +4,10 @@ import {
   LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD,
   LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
   UNIT_TO_MM,
+  MAX_ASSEMBLY_MAGNITUDE,
   assemblyLoopClosureGaps,
+  coupledJointValues,
+  couplingLimitsConflict,
   solveAssembly,
   solveAssemblyLoops,
   transformPoint,
@@ -1111,25 +1114,6 @@ describe('refusals', () => {
     if (result.ok) throw new Error('expected a refusal');
     expect(result.diagnostic.code).toBe('loop:unsupported');
     expect(result.diagnostic.message).toMatch(/two grounded parts/);
-  });
-
-  it('refuses a coupled loop in this slice', () => {
-    const start = fourBar(...grashof, 10, 1);
-    const coupled: AssemblySet = {
-      ...start.set,
-      couplings: [
-        {
-          id: 'k',
-          name: 'k',
-          driver: { jointId: 'crank', dof: 0 },
-          driven: { jointId: 'rocker', dof: 0 },
-          ratio: 1,
-          offset: 0
-        }
-      ]
-    };
-    const result = solveAssemblyLoops(coupled);
-    expect(result.ok ? null : result.diagnostic.code).toBe('loop:unsupported');
   });
 
   it('reports a closed triangle as locked and refuses to drive it', () => {
@@ -2716,5 +2700,737 @@ describe('driving a loop from its closing joint (AS09 slice 3)', () => {
     // The farthest closed pose is offered, never applied by the solver.
     expect(set.joints[3]?.values[0]).toBeCloseTo(41.5516495, 6);
     expectClosed(set, result.reached ?? new Map(), ['tie']);
+  });
+});
+
+describe('coupled loops (AS09 slice 4)', () => {
+  // A strict Grashof crank-rocker, as above, and a wheel on the ground
+  // beside it: an open-chain joint the couplings tie to the loop.
+  const [a, b, c, d] = [20, 70, 50, 60];
+  const crankFor = (tie: number) =>
+    Math.acos(
+      (a * a + d * d - b * b - c * c + 2 * b * c * Math.cos(tie * DEG)) /
+        (2 * a * d)
+    ) / DEG;
+  const valueOf = (
+    values: ReadonlyMap<string, readonly number[]>,
+    id: string
+  ): number => values.get(id)?.[0] ?? NaN;
+
+  /** The four-bar at `seed` (40°) with the wheel coupled `driver → driven`, holding the pose. */
+  function coupled(
+    driver: string,
+    driven: string,
+    ratio: number,
+    wheel = 10,
+    seed = 40
+  ): AssemblySet {
+    const { set } = fourBar(a, b, c, d, seed, 1);
+    const withWheel: AssemblySet = {
+      ...set,
+      components: [...set.components, component('wheel')],
+      joints: [
+        ...set.joints,
+        joint(
+          'wheel',
+          'revolute',
+          ['ground', frame(v(-50, 0))],
+          ['wheel', frame(v(0, 0))],
+          [wheel]
+        )
+      ]
+    };
+    const at = (id: string) =>
+      withWheel.joints.find((j) => j.id === id)?.values[0] ?? NaN;
+    return {
+      ...withWheel,
+      couplings: [
+        {
+          id: 'gear',
+          name: 'Gear',
+          driver: { jointId: driver, dof: 0 },
+          driven: { jointId: driven, dof: 0 },
+          ratio,
+          offset: at(driven) - ratio * at(driver)
+        }
+      ]
+    };
+  }
+
+  /** The coupler tip where the circle-intersection oracle puts it. */
+  function expectOnOracle(
+    set: AssemblySet,
+    values: ReadonlyMap<string, readonly number[]>
+  ) {
+    const oracle = fourBarOracle(a, b, c, d, valueOf(values, 'crank'), 1);
+    if (!oracle) throw new Error('out of reach');
+    expectNear(
+      worldPoint(set, values, 'coupler', v(b, 0)),
+      oracle.P,
+      ORACLE_MM
+    );
+    expectNear(worldPoint(set, values, 'rocker', v(c, 0)), oracle.P, ORACLE_MM);
+    expectClosed(set, values, ['tie']);
+  }
+
+  it('drives the loop from an open-chain joint at a negative ratio, and the joint from the loop', () => {
+    // crank = −2 × wheel + 60: turning the wheel back turns the crank on.
+    const start = coupled('wheel', 'crank', -2);
+    const forest = solveAssemblyLoops(start);
+    expect(forest.ok && forest.closed).toBe(true);
+    expect(forest.blocks[0]?.followers).toEqual(['wheel']);
+    expect(forest.blocks[0]?.mobility).toBe(1);
+    const wheelTargets = range(10, -5, -1);
+    const { results } = sweep(start, 'wheel', wheelTargets);
+    expect(results).toHaveLength(wheelTargets.length);
+    for (const { value, result } of results) {
+      if (!result.ok) throw new Error(result.diagnostic.message);
+      expect(valueOf(result.values, 'wheel')).toBeCloseTo(value, 9);
+      expect(
+        Math.abs(valueOf(result.values, 'crank') - (60 - 2 * value))
+      ).toBeLessThanOrEqual(1e-9);
+      expectOnOracle(start, result.values);
+    }
+    // The crank as driver: the wheel follows at the inverse ratio.
+    const back = sweep(start, 'crank', range(40, 20, -2));
+    for (const { value, result } of back.results) {
+      if (!result.ok) throw new Error(result.diagnostic.message);
+      expect(valueOf(result.values, 'crank')).toBeCloseTo(value, 9);
+      expect(
+        Math.abs(valueOf(result.values, 'wheel') - (60 - value) / 2)
+      ).toBeLessThanOrEqual(1e-9);
+      expectOnOracle(start, result.values);
+    }
+  });
+
+  it('drives a coupled loop from its closing joint', () => {
+    const start = coupled('wheel', 'crank', -2);
+    const tie0 = valueOf(
+      new Map(start.joints.map((j) => [j.id, j.values])),
+      'tie'
+    );
+    // The tie runs from 34.05° (crank at 0°) to 81.79° (crank at 180°).
+    for (const [sense, span] of [
+      [1, 10],
+      [-1, 6]
+    ] as const) {
+      const { results } = sweep(
+        start,
+        'tie',
+        range(0, span, 2).map((s) => tie0 + sense * s)
+      );
+      expect(results).toHaveLength(span / 2);
+      for (const { value, result } of results) {
+        if (!result.ok) throw new Error(result.diagnostic.message);
+        const theta = valueOf(result.values, 'crank');
+        expect(Math.abs(theta - crankFor(value))).toBeLessThanOrEqual(1e-6);
+        expect(
+          Math.abs(valueOf(result.values, 'wheel') - (60 - theta) / 2)
+        ).toBeLessThanOrEqual(1e-9);
+        expectOnOracle(start, result.values);
+      }
+    }
+  });
+
+  it('stops where a coupled mate reaches its limit, naming it on its own side', () => {
+    // wheel = −rocker + offset: the rocker's travel moves the wheel the
+    // other way, so the bound is the wheel's own limit, on its own side.
+    const free = coupled('rocker', 'wheel', -1);
+    const plain = fourBar(a, b, c, d, 40, 1).set;
+    const end = solveAssemblyLoops(plain, {
+      driver: { jointId: 'crank', dof: 0, value: 60 },
+      maxSteps: 64
+    });
+    if (!end.ok) throw new Error(end.diagnostic.message);
+    const rocker0 = valueOf(
+      new Map(plain.joints.map((j) => [j.id, j.values])),
+      'rocker'
+    );
+    const rocker60 = valueOf(end.values, 'rocker');
+    const offset = free.couplings?.[0]?.offset ?? NaN;
+    const wheelAt = (rocker: number) => -rocker + offset;
+    const stop = wheelAt((rocker0 + rocker60) / 2);
+    const side = stop < 10 ? 'min' : 'max';
+    const limited: AssemblySet = {
+      ...free,
+      joints: free.joints.map((j) =>
+        j.id === 'wheel'
+          ? {
+              ...j,
+              limits: [
+                side === 'min'
+                  ? { min: stop, max: 1000 }
+                  : { min: -1000, max: stop }
+              ]
+            }
+          : j
+      )
+    };
+    const { results } = sweep(limited, 'crank', range(40, 60, 2));
+    const last = results[results.length - 1];
+    if (!last || last.result.ok) throw new Error('expected a stop');
+    expect(last.result.diagnostic.code).toBe('loop:over-constrained');
+    expect(last.result.diagnostic.bound).toEqual({
+      jointId: 'wheel',
+      dof: 0,
+      side
+    });
+    expect(last.result.diagnostic.message).toMatch(/wheel is at its limit/);
+    const reached =
+      last.result.reached ??
+      last.before.joints.reduce(
+        (map, j) => map.set(j.id, j.values),
+        new Map<string, readonly number[]>()
+      );
+    // Held on the near side of the limit, the relation exact.
+    expect(
+      side === 'min'
+        ? valueOf(reached, 'wheel') >= stop - 1e-9
+        : valueOf(reached, 'wheel') <= stop + 1e-9
+    ).toBe(true);
+    expect(
+      Math.abs(valueOf(reached, 'wheel') - wheelAt(valueOf(reached, 'rocker')))
+    ).toBeLessThanOrEqual(1e-9);
+    expectOnOracle(limited, reached);
+  });
+
+  it('refuses coupled limits that leave no position, naming the joints', () => {
+    const start = coupled('wheel', 'crank', 1, 210);
+    // crank = wheel − 170: the wheel's 200…220 allows the crank 30…50 only.
+    const set: AssemblySet = {
+      ...start,
+      joints: start.joints.map((j) =>
+        j.id === 'crank'
+          ? { ...j, limits: [{ min: 0, max: 25 }] }
+          : j.id === 'wheel'
+            ? { ...j, limits: [{ min: 200, max: 220 }] }
+            : j
+      )
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 20 }
+    });
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('coupling:limits');
+    expect(result.diagnostic.message).toMatch(
+      /wheel and crank|crank and wheel/
+    );
+    expect(result.reached).toBeNull();
+    expect(result.blocks[0]?.closed).toBe(false);
+  });
+
+  it('moves a parallelogram whose coupling repeats what its loop already holds', () => {
+    // a = c and b = d: the rocker stays parallel to the crank, so coupling
+    // them 1:1 removes no motion (an affine relation the loop implies).
+    const branches = ([1, -1] as const).map((branch) =>
+      fourBar(30, 60, 30, 60, 40, branch)
+    );
+    const parallel = branches.find(
+      (f) =>
+        Math.abs(
+          (f.set.joints.find((j) => j.id === 'rocker')?.values[0] ?? NaN) - 40
+        ) < 1e-9
+    );
+    if (!parallel) throw new Error('no parallelogram branch');
+    const set: AssemblySet = {
+      ...parallel.set,
+      couplings: [
+        {
+          id: 'twin',
+          name: 'Twin',
+          driver: { jointId: 'crank', dof: 0 },
+          driven: { jointId: 'rocker', dof: 0 },
+          ratio: 1,
+          offset: 0
+        }
+      ]
+    };
+    const { results } = sweep(set, 'crank', range(40, 70, 5));
+    expect(results).toHaveLength(6);
+    for (const { value, result } of results) {
+      if (!result.ok) throw new Error(result.diagnostic.message);
+      expect(valueOf(result.values, 'rocker')).toBeCloseTo(value, 9);
+      expect(result.blocks[0]?.mobility).toBe(1);
+      expectClosed(set, result.values, ['tie']);
+      const tip = v(
+        30 * Math.cos(value * DEG) + 60,
+        30 * Math.sin(value * DEG)
+      );
+      expectNear(
+        worldPoint(set, result.values, 'rocker', v(30, 0)),
+        tip,
+        ORACLE_MM
+      );
+    }
+  });
+
+  it('locks a four-bar whose coupling removes its one motion', () => {
+    const { set: plain } = fourBar(a, b, c, d, 40, 1);
+    const rocker0 =
+      plain.joints.find((j) => j.id === 'rocker')?.values[0] ?? NaN;
+    const set: AssemblySet = {
+      ...plain,
+      couplings: [
+        {
+          id: 'twin',
+          name: 'Twin',
+          driver: { jointId: 'crank', dof: 0 },
+          driven: { jointId: 'rocker', dof: 0 },
+          ratio: 1,
+          offset: rocker0 - 40
+        }
+      ]
+    };
+    const status = solveAssemblyLoops(set);
+    expect(status.ok && status.closed).toBe(true);
+    expect(status.blocks[0]?.mobility).toBe(0);
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 45 }
+    });
+    expect(result.ok ? null : result.diagnostic.code).toBe('loop:locked');
+  });
+
+  // Review regressions (slice 4 review, gpt-6.2-sol).
+
+  it('does not solve loops that share a coupled joint', () => {
+    // A cylindrical joint whose turn is coupled to loop A's crank and whose
+    // slide is coupled to loop B's crank (1° per mm): two blocks that each
+    // write the whole joint. Neither is solved (re-check finding).
+    const { set: a } = fourBar(20, 70, 50, 60, 40, 1);
+    const shift = (frameOn: AssemblyFrame) => ({
+      ...frameOn,
+      origin: v(frameOn.origin.x, frameOn.origin.y + 200)
+    });
+    const second = a.joints.map((j) => ({
+      ...j,
+      id: `${j.id}2`,
+      name: `${j.id}2`,
+      parent: {
+        componentId:
+          j.parent.componentId === 'ground'
+            ? 'ground'
+            : `${j.parent.componentId}2`,
+        frame:
+          j.parent.componentId === 'ground'
+            ? shift(j.parent.frame)
+            : j.parent.frame
+      },
+      child: { ...j.child, componentId: `${j.child.componentId}2` }
+    }));
+    const set: AssemblySet = {
+      ...a,
+      components: [
+        ...a.components,
+        ...a.components
+          .filter((c) => c.id !== 'ground')
+          .map((c) => component(`${c.id}2`)),
+        component('slide')
+      ],
+      joints: [
+        ...a.joints,
+        ...second,
+        joint(
+          'cyl',
+          'cylindrical',
+          ['ground', frame(v(-50, 0))],
+          ['slide', frame(v(0, 0))],
+          [10, 0]
+        )
+      ],
+      couplings: [
+        {
+          id: 'turn',
+          name: 'Turn',
+          driver: { jointId: 'cyl', dof: 0 },
+          driven: { jointId: 'crank', dof: 0 },
+          ratio: 1,
+          offset: 30
+        },
+        {
+          id: 'slide',
+          name: 'Slide',
+          driver: { jointId: 'cyl', dof: 1 },
+          driven: { jointId: 'crank2', dof: 0 },
+          ratio: 1,
+          offset: 40
+        }
+      ]
+    };
+    const status = solveAssemblyLoops(set);
+    expect(status.blocks.map((b) => b.followerMotions)).toEqual([
+      [{ jointId: 'cyl', dof: 0 }],
+      [{ jointId: 'cyl', dof: 1 }]
+    ]);
+    expect(status.blocks.map((b) => b.diagnostic?.code)).toEqual([
+      'loop:unsupported',
+      'loop:unsupported'
+    ]);
+    expect(status.blocks[0]?.diagnostic?.message).toMatch(
+      /cyl is coupled to more than one loop/
+    );
+    for (const driver of [
+      { jointId: 'cyl', dof: 1, value: 5 },
+      { jointId: 'crank', dof: 0, value: 60 }
+    ]) {
+      const result = solveAssemblyLoops(set, { driver, maxSteps: 1 });
+      expect(result.ok ? null : result.diagnostic.code).toBe(
+        'loop:unsupported'
+      );
+    }
+  });
+
+  it('accepts a pose only if it closes for every choice of lead in every group', () => {
+    // Re-check finding: the crank leads a 1:1 follower and a lossy one, the
+    // rocker another lossy one (offsets 8192, so their values cannot hold
+    // the loop's). Led from both lossy followers, as preview or save may,
+    // a pose accepted with one lead per index opened by 1.2e-5 rad.
+    const { set: base } = fourBar(a, b, c, d, 40, 1);
+    const extra = ['f1', 'f2', 'f3'];
+    const at = (id: string) =>
+      base.joints.find((j) => j.id === id)?.values[0] ?? NaN;
+    const couple = (
+      id: string,
+      from: string,
+      ratio: number,
+      offset?: number
+    ) => ({
+      id,
+      name: id,
+      driver: { jointId: from, dof: 0 },
+      driven: { jointId: id, dof: 0 },
+      ratio,
+      offset: offset ?? 0
+    });
+    const set: AssemblySet = {
+      ...base,
+      components: [...base.components, ...extra.map((id) => component(id))],
+      joints: [
+        ...base.joints,
+        ...extra.map((id, i) =>
+          joint(
+            id,
+            'revolute',
+            ['ground', frame(v(-50, 30 * i))],
+            [id, frame(v(0, 0))],
+            [0]
+          )
+        )
+      ],
+      couplings: [
+        couple('f1', 'crank', 1),
+        couple('f2', 'crank', 1.3642539898818037e-9, 8192),
+        couple('f3', 'rocker', 1.2808457681559677e-9, 8192)
+      ]
+    };
+    // Settle the followers as the tree solve would from the crank and rocker.
+    const settled = solveAssembly(set).values;
+    const seeded = withValues(set, settled);
+    expect(at('crank')).toBe(40);
+    const leads = [
+      [],
+      ...['crank', 'f1', 'f2'].flatMap((x) =>
+        ['rocker', 'f3'].map((y) => [
+          { jointId: x, dof: 0 },
+          { jointId: y, dof: 0 }
+        ])
+      )
+    ];
+    // Ratios this far apart are outside the qualified envelope now: not
+    // solved at all. Whatever is accepted must close for every lead.
+    expect(solveAssemblyLoops(seeded).blocks[0]?.diagnostic?.code).toBe(
+      'loop:unsupported'
+    );
+    for (const value of [41, 45, 50]) {
+      const result = solveAssemblyLoops(seeded, {
+        driver: { jointId: 'crank', dof: 0, value }
+      });
+      if (!result.ok || !result.closed) continue;
+      for (const drivers of leads)
+        for (const gap of assemblyLoopClosureGaps(
+          seeded,
+          result.values,
+          ['tie'],
+          undefined,
+          drivers
+        ).values()) {
+          expect(gap.linear).toBeLessThanOrEqual(
+            LOOP_CLOSURE_LINEAR_TOLERANCE_MM
+          );
+          expect(gap.angular).toBeLessThanOrEqual(
+            LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
+          );
+        }
+    }
+  });
+
+  it('leaves a coupled group its limits hold unsolved, not refused as apart', () => {
+    // Re-checks: crank = wheel − 999960, the wheel pinned at 1e6 and the
+    // crank at 40.00001°. The limits meet within AS08's slack, which the
+    // tree solve accepts, clamping each member to its own limit; no single
+    // lead value reproduces that, so the loop is not solved (never
+    // `coupling:limits`, never a false `loop:no-closure`).
+    const { set: base } = fourBar(a, b, c, d, 40.00001, 1);
+    const set: AssemblySet = {
+      ...base,
+      components: [...base.components, component('wheel')],
+      joints: [
+        ...base.joints.map((j) =>
+          j.id === 'crank'
+            ? { ...j, limits: [{ min: 40.00001, max: 40.00001 }] }
+            : j
+        ),
+        {
+          ...joint(
+            'wheel',
+            'revolute',
+            ['ground', frame(v(-50, 0))],
+            ['wheel', frame(v(0, 0))],
+            [1e6]
+          ),
+          limits: [{ min: 1e6, max: 1e6 }]
+        }
+      ],
+      couplings: [
+        {
+          id: 'gear',
+          name: 'Gear',
+          driver: { jointId: 'wheel', dof: 0 },
+          driven: { jointId: 'crank', dof: 0 },
+          ratio: 1,
+          offset: -999960
+        }
+      ]
+    };
+    expect(couplingLimitsConflict(set)).toBeNull();
+    const result = solveAssemblyLoops(set);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:unsupported');
+    expect(result.diagnostic.message).toMatch(/held by their limits/);
+  });
+
+  it('never accepts a pose another member of the group would rebuild open', () => {
+    // wheel = 1e-9 × crank + 9e8: the wheel's value cannot hold the crank's
+    // (9e8 has a 1.2e-7 step), so led from the wheel, as an edit of it is
+    // shown and saved, the crank comes back elsewhere. Never solved.
+    const start = coupled('crank', 'wheel', 1e-9, 9e8);
+    const set: AssemblySet = {
+      ...start,
+      couplings: start.couplings?.map((c) => ({ ...c, offset: 9e8 })),
+      joints: start.joints.map((j) =>
+        j.id === 'crank' ? { ...j, limits: [{ min: 0, max: 45 }] } : j
+      )
+    };
+    for (const driver of [
+      { jointId: 'wheel', dof: 0, value: 9e8 + 1.2e-7 },
+      { jointId: 'crank', dof: 0, value: 44 }
+    ]) {
+      const result = solveAssemblyLoops(set, { driver });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reached).toBeNull();
+    }
+  });
+
+  it('drives the same coupling the same way whichever way it is stored', () => {
+    // rocker = 0.001 × wheel + c, and wheel = 1000 × rocker + c′.
+    const forward = coupled('wheel', 'rocker', 0.001);
+    const k = forward.couplings?.[0];
+    if (!k) throw new Error('no coupling');
+    const reversed: AssemblySet = {
+      ...forward,
+      couplings: [
+        {
+          ...k,
+          driver: k.driven,
+          driven: k.driver,
+          ratio: 1000,
+          offset: -k.offset * 1000
+        }
+      ]
+    };
+    const results = [forward, reversed].map((set) =>
+      solveAssemblyLoops(set, {
+        driver: { jointId: 'crank', dof: 0, value: 50 }
+      })
+    );
+    for (const [index, result] of results.entries()) {
+      if (!result.ok) throw new Error(result.diagnostic.message);
+      expectOnOracle(index === 0 ? forward : reversed, result.values);
+    }
+    const [one, two] = results;
+    if (!one?.ok || !two?.ok) throw new Error('refused');
+    for (const id of ['crank', 'coupler', 'rocker', 'tie'])
+      expect(
+        Math.abs(valueOf(one.values, id) - valueOf(two.values, id))
+      ).toBeLessThan(1e-9);
+  });
+
+  it('leaves a pinned coupled group unsolved rather than open', () => {
+    // crank = −2 × wheel + 60, the wheel pinned at 10°. An older file's
+    // crank at 60° settles to 40° in the tree solve; the loop is not solved
+    // (never a false `loop:no-closure` from the unsettled 60°).
+    const start = coupled('wheel', 'crank', -2);
+    const set: AssemblySet = {
+      ...start,
+      joints: start.joints.map((j) =>
+        j.id === 'wheel'
+          ? { ...j, limits: [{ min: 10, max: 10 }] }
+          : j.id === 'crank'
+            ? { ...j, values: [60] }
+            : j
+      )
+    };
+    const result = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:unsupported');
+    expect(result.diagnostic.message).toMatch(/held by their limits/);
+  });
+
+  it('leaves coupling ratios outside the qualified envelope unsolved', () => {
+    // Re-check findings: a wheel at 2e7 × the crank, and a crank at
+    // 40 + 1e-9 × a wheel limited to [0, 1e-7] (a range that collapses to
+    // one crank value). Further than 1e3 apart (scaled units), rounding of
+    // one member moves another past tolerance: not solved.
+    const fast = coupled('crank', 'wheel', 2e7, 8e8);
+    const slow = coupled('wheel', 'crank', 1e-9, 0);
+    const slowLimited: AssemblySet = {
+      ...slow,
+      joints: slow.joints.map((j) =>
+        j.id === 'wheel' ? { ...j, limits: [{ min: 0, max: 1e-7 }] } : j
+      )
+    };
+    for (const set of [fast, slowLimited]) {
+      const result = solveAssemblyLoops(set, {
+        driver: { jointId: 'crank', dof: 0, value: 41 }
+      });
+      if (result.ok) throw new Error('expected a refusal');
+      expect(result.diagnostic.code).toBe('loop:unsupported');
+      expect(result.diagnostic.message).toMatch(/ratios are too far apart/);
+    }
+  });
+
+  it('never accepts a pose whose values the document could not store', () => {
+    // wheel = 1000 × crank + (1e9 − 45000): at the crank's 45° the wheel
+    // reaches the 1e9 magnitude bound a document stores.
+    const set = coupled('crank', 'wheel', 1000, 1e9 - 5000);
+    expect(set.couplings?.[0]?.offset).toBe(1e9 - 45000);
+    const near = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 44 },
+      maxSteps: 64
+    });
+    if (!near.ok) throw new Error(near.diagnostic.message);
+    expect(valueOf(near.values, 'wheel')).toBeCloseTo(1e9 - 1000, 3);
+    const past = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 51 },
+      maxSteps: 64
+    });
+    if (past.ok) throw new Error('expected a refusal');
+    for (const values of [past.reached].filter((v) => v !== null))
+      expect(Math.abs(valueOf(values, 'wheel'))).toBeLessThanOrEqual(1e9);
+  });
+
+  it('never accepts a pose some lead would save past the magnitude bound', () => {
+    // Re-check: crank = 0.0012 × wheel − 1199959.998. At the crank's
+    // 40.002° the wheel is 1e9, but led from the crank (as saving that
+    // drive rebuilds it) the wheel comes back a rounding past 1e9, which
+    // the document refuses. Whatever pose is handed over saves from either
+    // lead.
+    const start = coupled('wheel', 'crank', 0.0012, 1199999.998 / 0.0012);
+    const set: AssemblySet = {
+      ...start,
+      couplings: start.couplings?.map((k) => ({ ...k, offset: -1199959.998 }))
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 40.002 }
+    });
+    const handed = result.ok ? result.values : result.reached;
+    if (!handed) return;
+    for (const lead of ['wheel', 'crank']) {
+      const saved = coupledJointValues(set, handed, [
+        { jointId: lead, dof: 0 }
+      ]);
+      for (const id of ['wheel', 'crank'])
+        expect(Math.abs(saved.get(id)?.[0] ?? NaN)).toBeLessThanOrEqual(
+          MAX_ASSEMBLY_MAGNITUDE
+        );
+    }
+  });
+
+  it('never accepts a coupled pose whose uncoupled motion would save past the bound', () => {
+    // Re-check: the rocker coupled 1:1 to the wheel, the crank unlimited
+    // at 999999999° and driven to 1e9°. Rounding left the crank a step
+    // past 1e9, which no limit clamps and the document refuses.
+    const set = coupled('rocker', 'wheel', 1, 10, 999999999);
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 1e9 }
+    });
+    const handed = result.ok ? result.values : result.reached;
+    if (!handed) return;
+    for (const lead of ['rocker', 'wheel']) {
+      const saved = coupledJointValues(set, handed, [
+        { jointId: lead, dof: 0 }
+      ]);
+      for (const id of ['crank', 'coupler', 'rocker', 'tie', 'wheel'])
+        expect(Math.abs(saved.get(id)?.[0] ?? NaN)).toBeLessThanOrEqual(
+          MAX_ASSEMBLY_MAGNITUDE
+        );
+    }
+  });
+
+  it('still drives an uncoupled loop to a limit at the magnitude bound', () => {
+    // Re-check: the crank limited to [999999990°, 1e9°] reaches its upper
+    // limit, as on main; saving clamps it to exactly 1e9.
+    const { set: base } = fourBar(a, b, c, d, 999999999, 1);
+    const set: AssemblySet = {
+      ...base,
+      joints: base.joints.map((j) =>
+        j.id === 'crank' ? { ...j, limits: [{ min: 999999990, max: 1e9 }] } : j
+      )
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 1e9 }
+    });
+    if (!result.ok) throw new Error(result.diagnostic.message);
+    expect(valueOf(result.values, 'crank')).toBeCloseTo(1e9, 3);
+  });
+
+  it('leaves a coupled group whose range collapses in radians unsolved', () => {
+    // Re-check: wheel = crank, the wheel limited to [60.00001°,
+    // 60.00001000000001°]. The ends differ in degrees but not in radians;
+    // counted as a motion, the crank stayed put while the wheel moved.
+    const start = coupled('crank', 'wheel', 1, 60.00001, 60.00001);
+    expect(start.couplings?.[0]?.offset).toBe(0);
+    const set: AssemblySet = {
+      ...start,
+      joints: start.joints.map((j) =>
+        j.id === 'wheel'
+          ? { ...j, limits: [{ min: 60.00001, max: 60.00001000000001 }] }
+          : j
+      )
+    };
+    for (const driver of [
+      undefined,
+      { jointId: 'wheel', dof: 0, value: 60.00001000000001 }
+    ]) {
+      const result = solveAssemblyLoops(set, driver ? { driver } : {});
+      if (result.ok) throw new Error('expected a refusal');
+      expect(result.diagnostic.code).toBe('loop:unsupported');
+      expect(result.diagnostic.message).toMatch(/held by their limits/);
+    }
+  });
+
+  it('does not solve a loop coupled through a part that is not built (#2875)', () => {
+    // The tree solve drops a coupling to a stale part; saving settles every
+    // coupling, so a solved pose would save open. Not solved instead.
+    const set = coupled('wheel', 'crank', 1);
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'tie', dof: 0, value: 60 },
+      staleComponents: new Set(['wheel'])
+    });
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:unsupported');
+    expect(result.diagnostic.message).toMatch(
+      /Gear couples it to a part that is not built/
+    );
+    expect(result.reached).toBeNull();
   });
 });
