@@ -232,10 +232,12 @@ function staleProjectionAttributions(document: ProjectDocument): {
 } {
   const traced = new Map<BodyId, StaleAttribution>();
   const sheets = new Map<FeatureId, { origin: StaleOrigin; rank: 0 | 1 }>();
-  // The same trace by the flat pattern's coarser rule: a superset of
-  // `traced`, so staleness a sheet's pattern counts (a stale construction
-  // bend line the shared provenance leaves out) follows a projection of that
-  // sheet's body, or of anything built from one, into a later sheet.
+  // The same walk by the flat pattern's rule, kept apart from `traced`:
+  // staleness a sheet's pattern counts (a stale construction bend line the
+  // shared provenance leaves out) follows a projection of that sheet's body,
+  // or of anything built from one, into a later sheet, and what only the
+  // shared provenance counts (a retired id a whole-sketch read keeps) does
+  // not. Neither trace reads the other, so `traced` is main's walk exactly.
   const sheetTraced = new Map<BodyId, StaleOrigin>();
   const broken = sketchesWithBrokenProjections(document);
   if (broken.size === 0) return { bodies: traced, sheets };
@@ -265,13 +267,10 @@ function staleProjectionAttributions(document: ProjectDocument): {
     const sources = staleSketchEntitySources(document, sketch, (bodyId) =>
       traced.has(bodyId)
     );
-    const sheetSources =
-      sheetTraced.size === 0
-        ? sources
-        : staleSketchEntitySources(document, sketch, (bodyId) =>
-            sheetTraced.has(bodyId)
-          );
-    if (sheetSources.size === 0) return;
+    const sheetSources = staleSketchEntitySources(document, sketch, (bodyId) =>
+      sheetTraced.has(bodyId)
+    );
+    if (sources.size === 0 && sheetSources.size === 0) return;
     const own = { sketchId: sketch.sketchId, sketchName: feature.name };
     // A broken projection names this sketch; one that resolves on a stale
     // solid, the broken sketch that solid traces back to.
@@ -296,10 +295,7 @@ function staleProjectionAttributions(document: ProjectDocument): {
       originIn(sources, (bodyId) => traced.get(bodyId)?.origin)
     );
     const nearestForSheets = nearestBy(
-      originIn(
-        sheetSources,
-        (bodyId) => traced.get(bodyId)?.origin ?? sheetTraced.get(bodyId)
-      )
+      originIn(sheetSources, (bodyId) => sheetTraced.get(bodyId))
     );
     features.slice(index + 1).forEach((reader, offset) => {
       if (isFeatureSuppressed(reader)) return;

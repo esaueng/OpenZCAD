@@ -43,7 +43,10 @@ import {
   type SketchPromotion
 } from '@openzcad/shared';
 import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
-import { staleSheetMetalSource } from '../apps/web/src/lib/exportOmissions';
+import {
+  staleProjectionExportBodies,
+  staleSheetMetalSource
+} from '../apps/web/src/lib/exportOmissions';
 
 /**
  * #2458 (M16): a flat pattern goes straight to a laser or a punch, so it
@@ -590,7 +593,15 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
               ? { status, reason: 'The projected edge is gone.' }
               : { status: 'current' }
           ])
-        )
+        ),
+        // Every body stands, for the STEP note's trace, which names only
+        // bodies on screen; the trace reads nothing else of one.
+        bodyRepresentations: Object.fromEntries(
+          document.bodyOrder.map((bodyId) => [
+            bodyId,
+            { bodyId, name: bodyId, consumed: false }
+          ])
+        ) as unknown as ProjectDocument['derived']['bodyRepresentations']
       }
     });
 
@@ -654,12 +665,13 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
       });
     });
 
-    it('does not count a retired id a relation ties to a broken construction link', async () => {
-      const {
-        document: base,
-        bodyId: blockId,
-        reference
-      } = await rib('Flat pattern trace retired id');
+    /**
+     * Blank: a drawn blank, a construction bend line, and an unused linked
+     * construction line pinned to a construction line converted from a
+     * retired shape, whose conversion record still names the retired id.
+     */
+    async function retiredTie(name: string) {
+      const { document: base, bodyId: blockId, reference } = await rib(name);
       const helper: SketchObjectData = {
         objectKind: 'line',
         x1: 60,
@@ -701,17 +713,160 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
           edgeIds: [helperId]
         } as unknown as SketchPromotion
       ];
+      return {
+        document: tied,
+        sketchId: blank.sketchId,
+        blankId: blankId!,
+        bendId: bendId!,
+        linkId: linkId!,
+        blockId,
+        reference
+      };
+    }
+
+    it('does not count a retired id a relation ties to a broken construction link', async () => {
+      const {
+        document: tied,
+        sketchId,
+        blankId,
+        bendId,
+        linkId
+      } = await retiredTie('Flat pattern trace retired id');
       // Named or region-only (a profile saved before entity provenance,
       // which the shared provenance reads as the whole sketch), the blank
       // reads none of it.
       for (const profile of [
-        { all: true as const, sourceEntityIds: [blankId!] },
+        { all: true as const, sourceEntityIds: [blankId] },
         regionOnly(0)
       ]) {
-        const bracket = fold(tied, 'Bracket', blank.sketchId, profile, bendId!);
-        const stale = withStates(bracket.document, { [linkId!]: 'broken' });
+        const bracket = fold(tied, 'Bracket', sketchId, profile, bendId);
+        const stale = withStates(bracket.document, { [linkId]: 'broken' });
         expect(staleSheetMetalSource(stale, bracket.featureId)).toBeNull();
       }
+    });
+
+    /**
+     * Bracket, folded from the retired-id fixture with a region-only blank:
+     * the STEP note's trace (the shared provenance, as on main) counts it
+     * stale through the retired id; the flat pattern's does not.
+     */
+    async function retiredBracket(name: string) {
+      const fixture = await retiredTie(name);
+      const bracket = fold(
+        fixture.document,
+        'Bracket',
+        fixture.sketchId,
+        regionOnly(0),
+        fixture.bendId
+      );
+      return { ...fixture, bracket };
+    }
+
+    it('does not refuse a sheet bent on a sheet only the STEP note counts stale', async () => {
+      const { bracket, linkId, reference } = await retiredBracket(
+        'Flat pattern trace kept apart'
+      );
+      const second = addSketchFeature(bracket.document, {
+        name: 'Second',
+        planeRef: plane,
+        objects: [rectangle(100), link(bracket.bodyId, reference, 100, true)]
+      });
+      const [coverBlankId, coverBendId] = findSketch(
+        second.document,
+        second.sketchId
+      )!.objectIds;
+      const cover = fold(
+        second.document,
+        'Cover',
+        second.sketchId,
+        { all: true, sourceEntityIds: [coverBlankId!] },
+        coverBendId!
+      );
+      const stale = withStates(cover.document, {
+        [linkId]: 'broken',
+        [coverBendId!]: 'current'
+      });
+      // The STEP note names the Bracket, as main does; neither flat pattern
+      // is refused, since neither cuts anything stale.
+      expect(staleProjectionExportBodies(stale)).toContainEqual(
+        expect.objectContaining({
+          bodyId: bracket.bodyId,
+          sketchName: 'Blank'
+        })
+      );
+      expect(staleSheetMetalSource(stale, bracket.featureId)).toBeNull();
+      expect(staleSheetMetalSource(stale, cover.featureId)).toBeNull();
+    });
+
+    it('keeps the STEP note naming a solid built on a projection only it counts stale', async () => {
+      const { bracket, linkId, blockId, reference } = await retiredBracket(
+        'Flat pattern trace STEP note'
+      );
+      /** Four lines of a 40 × 20 rectangle at `x`, linked to `bodyId`. */
+      const linkedRectangle = (bodyId: BodyId, x: number) =>
+        (
+          [
+            [x - 20, -10, x + 20, -10],
+            [x + 20, -10, x + 20, 10],
+            [x + 20, 10, x - 20, 10],
+            [x - 20, 10, x - 20, -10]
+          ] as const
+        ).map(([x1, y1, x2, y2]): SketchObjectData => ({
+          objectKind: 'line',
+          x1,
+          y1,
+          x2,
+          y2,
+          projection: {
+            mode: 'linked',
+            source: { bodyId, edgeReference: reference }
+          }
+        }));
+      // Block: extruded from Outline, whose links are broken, so both
+      // traces count it stale and the flat pattern's is not empty.
+      const outline = addSketchFeature(bracket.document, {
+        name: 'Outline',
+        planeRef: plane,
+        objects: linkedRectangle(blockId, 200)
+      });
+      const outlineIds = [
+        ...findSketch(outline.document, outline.sketchId)!.objectIds
+      ];
+      const block = extrudeSketch(outline.document, {
+        name: 'Block',
+        sketchId: outline.sketchId,
+        distance: 3,
+        profiles: [{ all: true, sourceEntityIds: outlineIds }]
+      });
+      // Later: links onto the Bracket, which only the STEP note's trace
+      // counts stale; their extrusion is added to the Block.
+      const later = addSketchFeature(block.document, {
+        name: 'Later',
+        planeRef: plane,
+        objects: linkedRectangle(bracket.bodyId, 200)
+      });
+      const laterIds = [
+        ...findSketch(later.document, later.sketchId)!.objectIds
+      ];
+      const joined = extrudeSketch(later.document, {
+        name: 'Join',
+        sketchId: later.sketchId,
+        distance: 3,
+        operation: 'add',
+        targetBodyId: block.bodyId,
+        profiles: [{ all: true, sourceEntityIds: laterIds }]
+      });
+      const stale = withStates(joined.document, {
+        [linkId]: 'broken',
+        ...Object.fromEntries(outlineIds.map((id) => [id, 'broken' as const])),
+        ...Object.fromEntries(laterIds.map((id) => [id, 'current' as const]))
+      });
+      // As on main: the Join reads Later's links onto the Bracket itself,
+      // the nearest stale read, so its body is named for Blank, not for the
+      // Outline its Block input traces to.
+      expect(staleProjectionExportBodies(stale)).toContainEqual(
+        expect.objectContaining({ bodyId: joined.bodyId, sketchName: 'Blank' })
+      );
     });
   });
 });
