@@ -201,7 +201,8 @@ describe('FlatPatternDialog', () => {
     }
   );
 
-  it('says the DXF holds an elliptical cut-out as straight segments (#2833)', async () => {
+  /** The bracket with an elliptical cut-out, sampled as the adapter does. */
+  function withEllipticalCutout() {
     // The adapter samples an ellipse into a polyline, as it does for any
     // curve that is not a line or a circle; R12 has no ellipse entity.
     const ellipse = Array.from({ length: 24 }, (_, index) => {
@@ -216,6 +217,11 @@ describe('FlatPatternDialog', () => {
       outer: false,
       entities: [{ kind: 'polyline', points: ellipse, closed: true }]
     });
+    return cutout;
+  }
+
+  it('says the DXF holds an elliptical cut-out as straight segments (#2833)', async () => {
+    const cutout = withEllipticalCutout();
     const props = renderDialog({
       loadPattern: vi.fn<FlatPatternDialogProps['loadPattern']>(
         async () => cutout
@@ -230,6 +236,33 @@ describe('FlatPatternDialog', () => {
     expect(
       await screen.findByText(
         'Saved Shelf-Bracket-flat.dxf. Curved edges are written as straight segments.'
+      )
+    ).toBeVisible();
+  });
+
+  it('says the SVG holds an elliptical cut-out as straight segments (#2845)', async () => {
+    const cutout = withEllipticalCutout();
+    const props = renderDialog({
+      loadPattern: vi.fn<FlatPatternDialogProps['loadPattern']>(
+        async () => cutout
+      )
+    });
+    await screen.findByRole('table', { name: 'Bend table' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export SVG' }));
+    await waitFor(() => expect(props.onSave).toHaveBeenCalledTimes(1));
+    const svg = props.onSave.mock.calls[0]![0] as {
+      format: string;
+      text: string;
+    };
+    expect(svg.format).toBe('svg');
+    // The cut-out is one path of straight segments, not an elliptical arc.
+    const path = /<path d="(M[^"]*Z)"\/>/.exec(svg.text)?.[1];
+    expect(path?.match(/ L-?\d/g)).toHaveLength(23);
+    expect(path).not.toMatch(/ A-?\d/);
+    expect(
+      await screen.findByText(
+        'Saved Shelf-Bracket-flat.svg. Curved edges are written as straight segments.'
       )
     ).toBeVisible();
   });

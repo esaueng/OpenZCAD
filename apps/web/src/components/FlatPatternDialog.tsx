@@ -179,11 +179,9 @@ export function FlatPatternDialog({
       const text =
         format === 'dxf' ? flatPatternDxf(pattern, units) : drawn.svg;
       const saved = await onSave({ fileName, format, text });
-      // #2833: an elliptical or spline cut-out is chords in the DXF.
-      const curves =
-        format === 'dxf'
-          ? sampledCurvesNote(flatPatternSampledCurves(pattern))
-          : '';
+      // #2833, #2845: an elliptical or spline cut-out is chords in both
+      // files: the SVG draws the DXF's sampled polyline as straight segments.
+      const curves = sampledCurvesNote(flatPatternSampledCurves(pattern));
       setNotice(saved ? `Saved ${fileName}.${curves}` : 'Export cancelled.');
     } catch (error) {
       setNotice(

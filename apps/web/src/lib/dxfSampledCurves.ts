@@ -7,7 +7,8 @@
  * screen, an exact section or a planar face, and still be chords in the
  * file, so every DXF export that writes one says so in the same words
  * (#2349, #2833): the section, the face outline, the CNC layout and the
- * flat pattern.
+ * flat pattern. The flat pattern's SVG draws the same sampled outline as
+ * straight path segments, so its save says so too (#2845).
  */
 export const SAMPLED_CURVES_NOTE =
   'Curved edges are written as straight segments.';
