@@ -31,6 +31,7 @@ import type {
 } from '@openzcad/shared';
 import { planFaceOffset } from '../apps/web/src/lib/interaction/faceOffsetPlan';
 import type * as LineageBuilders from '../packages/kernel-adapter/src/exact-lineage-builders';
+import { RemusKernel } from '../packages/kernel-adapter/src/remus-runtime';
 import {
   JUNCTION_FILLET_DISCLOSURE,
   filletedUnion
@@ -68,6 +69,50 @@ const legacyReader = vi.hoisted(() => ({
     return { faceMap, conflictedSources: new Set<number>() };
   }
 }));
+/**
+ * The journal a kernel that proves a group-route resize hands the reader:
+ * the same pairs the kernel journals today by inference, read as
+ * construction history. Only the proven-history case below switches it on.
+ */
+const provenReader = vi.hoisted(() => ({
+  enabled: false,
+  serial: 0,
+  read(
+    kernel: {
+      getFaceName(face: number): string | undefined;
+      setFaceName(face: number, name: string | null): void;
+      propagateAttributesForOp(op: number, allowInferred: boolean): string;
+    },
+    op: number,
+    sourceFaces: readonly number[],
+    resultFaces: readonly number[]
+  ) {
+    const faces = [...new Set([...sourceFaces, ...resultFaces])];
+    const previous = faces.map((face) => kernel.getFaceName(face) ?? null);
+    const prefix = `test-proven-${(this.serial += 1)}:`;
+    try {
+      sourceFaces.forEach((face, index) =>
+        kernel.setFaceName(face, `${prefix}${index}`)
+      );
+      kernel.propagateAttributesForOp(op, true);
+      const images = new Map<number, number[]>();
+      for (const result of resultFaces) {
+        const name = kernel.getFaceName(result);
+        if (!name?.startsWith(prefix)) continue;
+        const source = sourceFaces[Number(name.slice(prefix.length))]!;
+        images.set(source, [...(images.get(source) ?? []), result]);
+      }
+      const faceMap = new Map<number, number>();
+      for (const [source, found] of images)
+        if (found.length === 1) faceMap.set(source, found[0]!);
+      return { faceMap, conflictedSources: new Set<number>() };
+    } finally {
+      faces.forEach((face, index) =>
+        kernel.setFaceName(face, previous[index]!)
+      );
+    }
+  }
+}));
 vi.mock(
   '../packages/kernel-adapter/src/exact-lineage-builders',
   async (importOriginal) => {
@@ -79,7 +124,9 @@ vi.mock(
       ) =>
         legacyReader.enabled
           ? legacyReader.read(...args)
-          : actual.moveFacesJournalFaceMap(...args)
+          : provenReader.enabled
+            ? provenReader.read(...args)
+            : actual.moveFacesJournalFaceMap(...args)
     };
   }
 );
@@ -281,6 +328,41 @@ describe('boss cylinder resize face lineage', { timeout: 180_000 }, () => {
   });
 });
 
+/**
+ * A document authored the way the retired reader named faces: a boss resize,
+ * then a second one that stored the misplaced name the first gave the wall.
+ */
+async function legacyDocument(): Promise<{
+  saved: ProjectDocument;
+  bodyId: BodyId;
+}> {
+  legacyReader.enabled = true;
+  const legacy = await createExactKernelAdapter();
+  try {
+    const model = await roundedUnion(legacy);
+    const bodyId = model.bodyId;
+    const first = resizeWall(
+      model.document,
+      bodyId,
+      cylinderWall(model.body, 6),
+      4.75
+    );
+    const derived = await legacy.syncDocument(first);
+    expect(derived.warnings).toEqual([JUNCTION_FILLET_DISCLOSURE]);
+    const wall = cylinderWall(derived.bodyRepresentations[bodyId]!, 4.75);
+    // The old reader named the resized wall after some other face.
+    expect(wall.reference).toBeDefined();
+    expect(wall.reference!.lineageName).not.toMatch(/cylinder\.face\.wall$/);
+    return {
+      saved: resizeWall({ ...first, derived }, bodyId, wall, 4),
+      bodyId
+    };
+  } finally {
+    legacyReader.enabled = false;
+    legacy.dispose();
+  }
+}
+
 describe(
   'a document saved while inferred bindings named faces',
   {
@@ -288,34 +370,7 @@ describe(
   },
   () => {
     it('still replays a later edit that stored a misplaced name', async () => {
-      // Author the history the way the reader did before.
-      legacyReader.enabled = true;
-      const legacy = await createExactKernelAdapter();
-      let saved: ProjectDocument;
-      let bodyId: BodyId;
-      try {
-        const model = await roundedUnion(legacy);
-        bodyId = model.bodyId;
-        const first = resizeWall(
-          model.document,
-          bodyId,
-          cylinderWall(model.body, 6),
-          4.75
-        );
-        const derived = await legacy.syncDocument(first);
-        expect(derived.warnings).toEqual([JUNCTION_FILLET_DISCLOSURE]);
-        const wall = cylinderWall(derived.bodyRepresentations[bodyId]!, 4.75);
-        // The old reader named the resized wall after some other face.
-        expect(wall.reference).toBeDefined();
-        expect(wall.reference!.lineageName).not.toMatch(
-          /cylinder\.face\.wall$/
-        );
-        saved = resizeWall({ ...first, derived }, bodyId, wall, 4);
-      } finally {
-        legacyReader.enabled = false;
-        legacy.dispose();
-      }
-
+      const { saved, bodyId } = await legacyDocument();
       const reopened = await createExactKernelAdapter();
       try {
         const replay = await reopened.syncDocument(saved);
@@ -324,6 +379,54 @@ describe(
       } finally {
         reopened.dispose();
       }
+    });
+
+    describe('once the kernel proves the resize', () => {
+      // The kernel that journals a group-route resize as construction
+      // history also reports the route. Both are stood in for here: the
+      // reader is handed today's pairs as construction history, and the
+      // journaled result is given the route.
+      const replay = async (route: 'group' | null) => {
+        const { saved, bodyId } = await legacyDocument();
+        const journaled = RemusKernel.prototype.resizeCylindricalFaceJournaled;
+        const reported = vi
+          .spyOn(RemusKernel.prototype, 'resizeCylindricalFaceJournaled')
+          .mockImplementation(function (this: RemusKernel, ...args) {
+            const { route: _reported, ...result } = JSON.parse(
+              journaled.apply(this, args)
+            ) as { route?: string };
+            return JSON.stringify(route ? { ...result, route } : result);
+          });
+        provenReader.enabled = true;
+        const reopened = await createExactKernelAdapter();
+        try {
+          const derived = await reopened.syncDocument(saved);
+          return {
+            warnings: derived.warnings,
+            body: derived.bodyRepresentations[bodyId]!
+          };
+        } finally {
+          provenReader.enabled = false;
+          reported.mockRestore();
+          reopened.dispose();
+        }
+      };
+
+      it('keeps replaying it on a group-route resize', async () => {
+        const { warnings, body } = await replay('group');
+        expect(warnings).toEqual([JUNCTION_FILLET_DISCLOSURE]);
+        cylinderWall(body, 4);
+      });
+
+      it('would resolve the stored name onto its real owner without the route', async () => {
+        // What the protection prevents (ADR-013): read with no route, the
+        // proven pairs publish the misplaced name on the plane that owns
+        // it, and the saved wall resize resolves there.
+        const { warnings } = await replay(null);
+        expect(warnings).toContain(
+          'Feature "Resize Cylinder": The selected face is no longer cylindrical.'
+        );
+      });
     });
   }
 );

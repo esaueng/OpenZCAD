@@ -507,6 +507,43 @@ describe('group-route wall resize lineage by construction history', () => {
     expect(namesOf(lineage)).toEqual(new Map([[11, 'top']]));
   });
 
+  it('tests each of two source faces that share a name by its own placement', () => {
+    // Faces 1 and 2 carry one name. The retired reader put them on 11 and
+    // 12; the journal maps them to 12 and 13. Read by name, the second
+    // face's placement (12) would have cleared the first face's claim on
+    // 12, and a saved reference holding face 11's witness would then have
+    // resolved onto 12 by name.
+    const state: RemusLineageState = {
+      faceReferences: new Map([
+        [1, reference('twin', TOP)],
+        [2, reference('twin', SIDE)]
+      ]),
+      edgeReferences: new Map(),
+      diagnostics: []
+    };
+    const lineage = deriveRemusMoveFacesDirectEditLineage({
+      source: state,
+      sourceCandidates: [face(1, TOP), face(2, SIDE)],
+      resultCandidates: [
+        face(11, { ...TOP, perimeter: 1 }),
+        face(12, { ...TOP, perimeter: 2 }),
+        face(13, { ...SIDE, perimeter: 3 })
+      ],
+      relation: {
+        faceMap: new Map([
+          [1, 12],
+          [2, 13]
+        ]),
+        conflictedSources: new Set(),
+        retiredPlacements: new Map([
+          [1, 11],
+          [2, 12]
+        ])
+      }
+    });
+    expect(namesOf(lineage)).toEqual(new Map());
+  });
+
   it('publishes every name where the retired reading agrees', () => {
     const { state, candidates } = source();
     const lineage = deriveRemusMoveFacesDirectEditLineage({

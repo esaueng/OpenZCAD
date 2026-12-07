@@ -918,28 +918,25 @@ export interface RemusMoveFacesRelation {
  * reader published each name where the positional reading of the journal put
  * it, and documents saved then store some names together with another face's
  * witness. Given that retired reading (`retired`: source face to result
- * face), the returned test says whether it disputes publishing `reference`
- * on result face `handle`: it put the name on a different face, or another
- * name on this one. A disputed name is withheld, so a saved reference to it
- * keeps its exact-witness fallback instead of resolving onto the name's real
- * owner. The reading never supplies a name.
+ * face), the returned test says whether it disputes publishing the name of
+ * source face `sourceHandle` on result face `handle`: it put that source's
+ * name on a different face, or another named source's on this one. A
+ * disputed name is withheld, so a saved reference to it keeps its
+ * exact-witness fallback instead of resolving onto the name's real owner.
+ * The reading never supplies a name. The test is by source face, not by
+ * name: two source faces can carry one name, and each has its own placement.
  */
 function retiredReaderDisputes(
   sourceReferences: ReadonlyMap<number, FaceTopologyReferenceV5>,
   retired: ReadonlyMap<number, number>
-): (handle: number, reference: FaceTopologyReferenceV5) => boolean {
-  const nameOf = (reference: FaceTopologyReferenceV5) =>
-    `${reference.producingFeatureId}:${reference.lineageName}`;
-  const sourceOfName = new Map<string, number>();
-  for (const [handle, reference] of sourceReferences)
-    sourceOfName.set(nameOf(reference), handle);
+): (handle: number, sourceHandle: number | undefined) => boolean {
+  // `retiredPositionalFaceMap` gives each result face to one source at most.
   const claimants = new Map<number, number>();
   for (const [sourceHandle, resultHandle] of retired) {
     if (sourceReferences.has(sourceHandle))
       claimants.set(resultHandle, sourceHandle);
   }
-  return (handle, reference) => {
-    const sourceHandle = sourceOfName.get(nameOf(reference));
+  return (handle, sourceHandle) => {
     const placed =
       sourceHandle === undefined ? undefined : retired.get(sourceHandle);
     const claimant = claimants.get(handle);
@@ -1061,6 +1058,8 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
 
   interface FaceClaim {
     readonly reference: FaceTopologyReferenceV5;
+    /** The source face a journal claim comes from. */
+    readonly sourceHandle?: number;
   }
   // Journal claims, after source re-verification. A result face two sources
   // claim is a merge the reader should already have reported; dropping both
@@ -1094,7 +1093,7 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
     if (journalConflicted.has(resultHandle)) {
       continue;
     }
-    journalClaims.set(resultHandle, { reference });
+    journalClaims.set(resultHandle, { reference, sourceHandle });
   }
   // The independent derivation: exact witness equality, unique match only.
   const unchangedClaims = new Map<number, FaceClaim>();
@@ -1169,7 +1168,7 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
       // Only the journal names this face, so the retired reading can
       // dispute it. A face the unchanged witness names as well was
       // published above: that witness proves it whatever a journal says.
-      if (disputed?.(handle, journal.reference)) {
+      if (disputed?.(handle, journal.sourceHandle)) {
         withheld += 1;
         continue;
       }
@@ -1400,6 +1399,11 @@ export function deriveRemusPredictedCarrierDirectEditLineage(input: {
       );
     }
   }
+  // Every claim here is of a name one source face carries (the
+  // `identityCounts` guards above), so the name finds its source.
+  const sourceOfIdentity = new Map<string, number>();
+  for (const [handle, reference] of source.faceReferences)
+    sourceOfIdentity.set(identityKey(reference), handle);
   const disputed = input.retiredPlacements
     ? retiredReaderDisputes(source.faceReferences, input.retiredPlacements)
     : null;
@@ -1410,7 +1414,7 @@ export function deriveRemusPredictedCarrierDirectEditLineage(input: {
     // An unchanged witness proves its face whatever any journal says.
     disputed !== null &&
     !unchanged.has(`${handle}:${identityKey(reference)}`) &&
-    disputed(handle, reference);
+    disputed(handle, sourceOfIdentity.get(identityKey(reference)));
   const published = new Set<string>();
   let vetoed = 0;
   for (const [handle, references] of claims) {
