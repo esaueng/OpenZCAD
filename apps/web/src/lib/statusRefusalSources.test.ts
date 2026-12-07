@@ -117,7 +117,17 @@ const FAMILIES: Array<[string, string, string]> = [
     'the commit lock held',
     'VALIDATED_FEATURE_BUSY_STATUS'
   ],
-  ['lib/projectInsertRun.ts', 'an insert that failed', 'Project insert failed.']
+  [
+    'lib/projectInsertRun.ts',
+    'an insert that failed',
+    'Project insert failed.'
+  ],
+  // #2510: a re-pick that would drop or misplace a callout's fields.
+  [
+    'components/DrawingWorkspace.tsx',
+    'a re-pick refused',
+    'holeCallouts\n      );\n    if (refusal) {'
+  ]
 ];
 
 /**

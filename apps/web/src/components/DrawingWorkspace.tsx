@@ -297,6 +297,7 @@ import {
   repairedAnnotation,
   repairNotice,
   repairRefusal,
+  repairRimRefusal,
   repairToolKind,
   startAnnotationTool,
   type AnnotationTool,
@@ -556,7 +557,10 @@ export interface DrawingWorkspaceProps {
   /** Why drawing edits are refused, or null. */
   editDisabledReason: string | null;
   onCommand: (command: AnyCommand) => boolean;
-  onStatus: (message: string, options?: { immediate?: boolean }) => void;
+  onStatus: (
+    message: string,
+    options?: { immediate?: boolean; refusal?: boolean }
+  ) => void;
   /**
    * A notice that offers Undo, for a delete that removes more than was
    * clicked (a sheet's views, a view's sections and dimensions). Absent,
@@ -7769,18 +7773,21 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     const view = sheet.views.find((entry) => entry.viewId === repaired.viewId);
     // #2163: a fit or thread class the new edge cannot carry refuses the
-    // re-pick with what to clear, never drops silently.
-    const refusal = repairRefusal(
-      repaired,
-      view,
-      drawBodies,
-      document.units,
-      sheetMarkLookup(sheet),
-      bomTable,
-      holeCallouts
-    );
+    // re-pick with what to clear, never drops silently; #2510: so does a
+    // hole callout's counterbore or countersink off its own edge.
+    const refusal =
+      repairRimRefusal(previous, repaired) ??
+      repairRefusal(
+        repaired,
+        view,
+        drawBodies,
+        document.units,
+        sheetMarkLookup(sheet),
+        bomTable,
+        holeCallouts
+      );
     if (refusal) {
-      props.onStatus(refusal);
+      props.onStatus(refusal, { refusal: true });
       return;
     }
     const stored = run(

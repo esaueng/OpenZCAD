@@ -25,7 +25,6 @@ import {
 import { resolveEdge, resolveFace } from '../topologyResolution';
 import {
   annotationBody,
-  calloutRimMeetsBore,
   dimensionPointInView,
   drawnCoincidence,
   drawnLines,
@@ -1613,8 +1612,8 @@ const REPAIR_KEPT_FIELDS = [
   'fit',
   'threadClass',
   // #2510: a hole callout's counterbore or countersink rim, which the
-  // callout reads its depth or angle from; kept only where it still makes
-  // that hole with the re-picked rim, else `repairRefusal` names it.
+  // callout reads its depth or angle from; it stays on its own edge only,
+  // and `repairRimRefusal` names it for any other.
   'counterbore',
   'countersink'
 ] as const;
@@ -1663,8 +1662,9 @@ export function repairedAnnotation(
   }
   // A re-pick keeps the format (decimals, count, Ø, reference, v68's
   // tolerance, prefix and suffix, and v105's fit and thread class, #2163)
-  // and a hole callout's counterbore or countersink rim (#2510), but makes the dimension the person's own: it no longer carries
-  // generated provenance.
+  // and a hole callout's counterbore or countersink rim (#2510), but makes
+  // the dimension the person's own: it no longer carries generated
+  // provenance.
   const format = previous as unknown as Record<string, unknown>;
   const kept: Record<string, unknown> = {};
   for (const key of REPAIR_KEPT_FIELDS)
@@ -1697,6 +1697,39 @@ export function repairNotice(
   return null;
 }
 
+/** #2510: what to do about a rim a re-pick keeps and cannot carry. */
+const keptRimAdvice = (field: 'counterbore' | 'countersink') =>
+  `The re-pick keeps its ${field}: re-pick the edge it was placed on, or delete this callout and call the hole out again.`;
+
+/**
+ * #2510: why a re-pick of hole callout `previous` cannot keep its
+ * counterbore or countersink rim in `repaired`, or null. The rim stays only
+ * on the callout's own edge (the same body and edge): on any other, even
+ * one on its axis, nothing here proves it is that bore's (review), so the
+ * re-pick is refused with the rim named rather than drop it or state a hole
+ * the part may not have.
+ */
+export function repairRimRefusal(
+  previous: DrawingAnnotation,
+  repaired: DrawingAnnotation
+): string | null {
+  if (
+    repaired.kind !== 'diameter' ||
+    !('edge' in repaired) ||
+    !(repaired.counterbore || repaired.countersink)
+  )
+    return null;
+  const field = repaired.counterbore ? 'counterbore' : 'countersink';
+  const own =
+    previous.kind === 'diameter' &&
+    'edge' in previous &&
+    previous.edge.bodyId === repaired.edge.bodyId &&
+    previous.edge.hash === repaired.edge.hash;
+  return own
+    ? null
+    : `This callout's ${field} belongs to the edge it was placed on, which this re-pick leaves. ${keptRimAdvice(field)}`;
+}
+
 /**
  * #2163: why `repaired` cannot be placed, or null. When the edge refuses
  * a fit or thread class the re-pick kept, says which and how to go on,
@@ -1720,11 +1753,10 @@ export function repairRefusal(
     bom,
     holes
   );
-  // #2510: a kept rim that is not the re-picked bore's own refuses it,
-  // named, where the bore alone would resolve: one that will not resolve
-  // with it, or one that resolves only because it is coaxial (a separate
-  // hole on the same axis, the same hole in another body: review).
+  // #2510: a rim kept on the callout's own edge that no longer resolves
+  // with it, where the bore alone would: named, never dropped.
   if (
+    !resolution.ok &&
     repaired.kind === 'diameter' &&
     'edge' in repaired &&
     (repaired.counterbore || repaired.countersink)
@@ -1734,20 +1766,8 @@ export function repairRefusal(
       countersink: _countersink,
       ...bore
     } = repaired;
-    const meets =
-      resolution.ok &&
-      view !== undefined &&
-      calloutRimMeetsBore(repaired, view, bodies);
-    if (
-      !meets &&
-      placedResolution(bore, view, bodies, units, marks, bom, holes).ok
-    ) {
-      const field = repaired.counterbore ? 'counterbore' : 'countersink';
-      const why = resolution.ok
-        ? `This ${field} does not open onto the picked bore.`
-        : resolution.message;
-      return `${why} The re-pick keeps its ${field}: re-pick the bore it opens onto, or delete this callout and call the hole out again.`;
-    }
+    if (placedResolution(bore, view, bodies, units, marks, bom, holes).ok)
+      return `${resolution.message} ${keptRimAdvice(repaired.counterbore ? 'counterbore' : 'countersink')}`;
   }
   if (resolution.ok) return null;
   const field =

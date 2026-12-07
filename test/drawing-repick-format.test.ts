@@ -23,6 +23,7 @@ import { resolveDrawingAnnotation } from '../apps/web/src/lib/drawing/annotation
 import {
   repairNotice,
   repairRefusal,
+  repairRimRefusal,
   repairedAnnotation,
   startAnnotationTool
 } from '../apps/web/src/lib/drawing/annotationPicking';
@@ -258,24 +259,43 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     bodies: Awaited<ReturnType<Adapter['syncDocument']>>['bodyRepresentations'];
     bodyId: BodyId;
   };
-  /** The circle of `radius` about (x, y) highest up the body, as a ref. */
-  function rim(model: Model, x: number, y: number, radius: number) {
-    const edge = model.bodies[model.bodyId]!.topology!.edges.filter(
-      (candidate) => {
-        const circle = candidate.curve?.circle;
-        return (
-          circle !== undefined &&
-          Math.abs(circle.radius - radius) < 1e-6 &&
-          Math.hypot(circle.center.x - x, circle.center.y - y) < 1e-6
-        );
-      }
-    ).sort((a, b) => b.curve!.circle!.center.z - a.curve!.circle!.center.z)[0]!;
-    return {
+  const ref = (model: Model, edge: { hash: number; reference?: unknown }) =>
+    ({
       bodyId: model.bodyId,
       hash: edge.hash,
       ...(edge.reference ? { reference: edge.reference } : {})
-    };
-  }
+    }) as DrawingEdgeRef;
+  const circles = (model: Model, x: number, y: number, radius: number) =>
+    model.bodies[model.bodyId]!.topology!.edges.filter((candidate) => {
+      const circle = candidate.curve?.circle;
+      return (
+        circle !== undefined &&
+        Math.abs(circle.radius - radius) < 1e-6 &&
+        Math.hypot(circle.center.x - x, circle.center.y - y) < 1e-6
+      );
+    });
+  /** The circle of `radius` about (x, y) highest up the body, as a ref. */
+  const rim = (model: Model, x: number, y: number, radius: number) =>
+    ref(
+      model,
+      circles(model, x, y, radius).sort(
+        (a, b) => b.curve!.circle!.center.z - a.curve!.circle!.center.z
+      )[0]!
+    );
+  /** The circle of `radius` about (x, y) at height `z`, as a ref. */
+  const rimAt = (
+    model: Model,
+    x: number,
+    y: number,
+    radius: number,
+    z: number
+  ) =>
+    ref(
+      model,
+      circles(model, x, y, radius).find(
+        (edge) => Math.abs(edge.curve!.circle!.center.z - z) < 1e-6
+      )!
+    );
   const read = (annotation: DrawingAnnotation, model: Model) => {
     const resolved = resolveDrawingAnnotation(
       annotation,
@@ -287,6 +307,23 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
   };
   const refusal = (annotation: DrawingAnnotation, model: Model) =>
     repairRefusal(annotation, topView(model.bodyId), model.bodies, 'mm');
+  /** What a re-pick off the callout's own edge says, for `field`. */
+  const offItsEdge = (field: 'counterbore' | 'countersink') =>
+    `This callout's ${field} belongs to the edge it was placed on, which this re-pick leaves. The re-pick keeps its ${field}: re-pick the edge it was placed on, or delete this callout and call the hole out again.`;
+  /** `previous` re-picked onto `edge`: refused, its rim kept, named. */
+  function refusedOff(
+    previous: DrawingAnnotation,
+    edge: DrawingEdgeRef,
+    field: 'counterbore' | 'countersink'
+  ) {
+    const repaired = repairedAnnotation(previous, repick(previous, edge))!;
+    expect(repaired).toMatchObject({
+      edge,
+      [field]: (previous as unknown as Record<string, unknown>)[field]
+    });
+    expect(repairRimRefusal(previous, repaired)).toBe(offItsEdge(field));
+    return repaired;
+  }
 
   async function counterbored(): Promise<Model> {
     const { document, bodyId } = counterboredPlateDocument();
@@ -295,7 +332,53 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     return { document, bodies: synced.bodyRepresentations, bodyId };
   }
 
-  it('keeps the counterbore rim on its own bore, and refuses naming it where the rim is not the new bore’s', async () => {
+  /** `document` with a cylinder or cone added, its box's lower centre at (x, y, z). */
+  async function placed(
+    document: ProjectDocument,
+    primitive: Parameters<typeof addPrimitiveFeature>[1],
+    at: { x: number; y: number; z: number }
+  ) {
+    let next = addPrimitiveFeature(document, primitive);
+    const bodyId = next.bodyOrder.at(-1)!;
+    const box = (await adapter.syncDocument(next)).bodyRepresentations[bodyId]!
+      .bbox;
+    next = transformBody(next, {
+      name: `Place ${primitive.name}`,
+      targetBodyId: bodyId,
+      translation: {
+        x: at.x - (box.min.x + box.max.x) / 2,
+        y: at.y - (box.min.y + box.max.y) / 2,
+        z: at.z - box.min.z
+      }
+    }).document;
+    return { document: next, bodyId };
+  }
+  const combine = (
+    document: ProjectDocument,
+    name: string,
+    operation: 'subtract' | 'union',
+    targetBodyIds: BodyId[]
+  ) => {
+    const next = booleanBodies(document, {
+      name,
+      operation,
+      targetBodyIds
+    }).document;
+    return { document: next, bodyId: next.bodyOrder.at(-1)! };
+  };
+  const plateOf = (depth: number) =>
+    addPrimitiveFeature(createProjectDocument('Plate', toUserId('test')), {
+      name: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 30, depth }
+    });
+  async function built(document: ProjectDocument, bodyId: BodyId) {
+    const synced = await adapter.syncDocument(document);
+    expect(synced.warnings).toEqual([]);
+    return { document, bodies: synced.bodyRepresentations, bodyId } as Model;
+  }
+
+  it('keeps the counterbore rim on its own edge, and refuses naming it off that edge', async () => {
     const model = await counterbored();
     // Ø6 bores through an 8 plate at (10, 15) and (30, 15), counterbored
     // Ø11 × 3 deep: the callout names the hole's rim and the counterbore's.
@@ -312,23 +395,27 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
       repick(previous, rim(model, 10, 15, 3))
     )!;
     expect(same).toEqual(previous);
+    expect(repairRimRefusal(previous, same)).toBeNull();
     expect(refusal(same, model)).toBeNull();
     expect(repairNotice(previous, same)).toBeNull();
     expect(read(same, model)).toBe('2× Ø6 THRU, CBORE Ø11 × 3 DEEP');
 
-    // Onto the other hole's bore, the kept rim is no counterbore of it:
-    // refused with the field named, never re-picked without it.
-    const other = repairedAnnotation(
-      previous,
-      repick(previous, rim(model, 30, 15, 3))
-    )!;
-    expect(other).toMatchObject({ counterbore });
-    expect(refusal(other, model)).toBe(
-      'These circles no longer make a counterbored hole: a larger bore on the same axis, opening onto the hole. The re-pick keeps its counterbore: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
+    // Onto the other hole's bore: refused, the rim kept and named.
+    refusedOff(previous, rim(model, 30, 15, 3), 'counterbore');
+
+    // A rim that no longer resolves, on its own edge: refused and named,
+    // where the bore alone would read.
+    const lost = diameter(rim(model, 10, 15, 3), {
+      counterbore: { bodyId: model.bodyId, hash: 1 }
+    });
+    const kept = repairedAnnotation(lost, repick(lost, rim(model, 10, 15, 3)))!;
+    expect(repairRimRefusal(lost, kept)).toBeNull();
+    expect(refusal(kept, model)).toMatch(
+      / The re-pick keeps its counterbore: re-pick the edge it was placed on, or delete this callout and call the hole out again\.$/
     );
   }, 180_000);
 
-  it('keeps the countersink rim on its own bore, and refuses naming it where the rim is not the new bore’s', async () => {
+  it('keeps the countersink rim on its own edge, and refuses naming it off that edge', async () => {
     const model = await countersunkPlate(adapter);
     // Ø6 through at (20, 7.5) and (20, 22.5), countersunk Ø12 × 90°.
     const countersink = rim(model, 20, 7.5, 6);
@@ -340,22 +427,17 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
       repick(previous, rim(model, 20, 7.5, 3))
     )!;
     expect(same).toEqual(previous);
+    expect(repairRimRefusal(previous, same)).toBeNull();
     expect(refusal(same, model)).toBeNull();
     expect(read(same, model)).toBe('Ø6 THRU, CSK Ø12 × 90°');
 
-    const other = repairedAnnotation(
-      previous,
-      repick(previous, rim(model, 20, 22.5, 3))
-    )!;
-    expect(other).toMatchObject({ countersink });
-    expect(refusal(other, model)).toBe(
-      'These circles no longer make a countersunk hole: a cone on the same axis, opening onto the hole. The re-pick keeps its countersink: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
-    );
+    refusedOff(previous, rim(model, 20, 22.5, 3), 'countersink');
   }, 180_000);
 
-  it('refuses to keep a counterbore of the same hole in another body (review)', async () => {
+  it('refuses a counterbore re-picked onto the same hole in another body (review)', async () => {
     // Two counterbored plates stacked 20 apart on one axis: the callout of
-    // the lower re-picked onto the upper's bore keeps the lower's rim.
+    // the lower re-picked onto the upper's bore would read from the upper
+    // plate's geometry and the lower's rim.
     const { document: plate, bodyId: lower } = counterboredPlateDocument();
     const stacked = transformBody(plate, {
       name: 'Stack',
@@ -365,43 +447,37 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     }).document;
     const upper = stacked.bodyOrder.at(-1)!;
     const synced = await adapter.syncDocument(stacked);
-    const both = { ...topView(lower), bodyIds: [lower, upper] };
     const of = (bodyId: BodyId): Model => ({
       document: stacked,
       bodies: synced.bodyRepresentations,
       bodyId
     });
-    const counterbore = rim(of(lower), 10, 15, 5.5);
-    const previous = diameter(rim(of(lower), 10, 15, 3), { counterbore });
-    const crossed = repairedAnnotation(
+    const previous = diameter(rim(of(lower), 10, 15, 3), {
+      counterbore: rim(of(lower), 10, 15, 5.5)
+    });
+    const crossed = refusedOff(
       previous,
-      repick(previous, rim(of(upper), 10, 15, 3))
-    )!;
-    // It would read, from the upper plate's geometry and the lower's rim.
-    expect(
-      resolveDrawingAnnotation(crossed, both, synced.bodyRepresentations, 'mm')
-    ).toMatchObject({ ok: true });
-    expect(repairRefusal(crossed, both, synced.bodyRepresentations, 'mm')).toBe(
-      'This counterbore does not open onto the picked bore. The re-pick keeps its counterbore: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
+      rim(of(upper), 10, 15, 3),
+      'counterbore'
     );
+    expect(
+      resolveDrawingAnnotation(
+        crossed,
+        { ...topView(lower), bodyIds: [lower, upper] },
+        synced.bodyRepresentations,
+        'mm'
+      )
+    ).toMatchObject({ ok: true });
   }, 180_000);
 
-  it('refuses to keep a countersink on a separate coaxial bore (review)', async () => {
+  it('refuses a countersink re-picked onto a separate coaxial bore (review)', async () => {
     // A 20 plate with a Ø6 × 8 countersunk hole from the top and a separate
-    // Ø8 × 4 hole from the bottom on its axis: the top callout re-picked onto
-    // the lower bore's floor rim, seen with hidden lines.
-    let document = addPrimitiveFeature(
-      createProjectDocument('Two holes', toUserId('test')),
-      {
-        name: 'Plate',
-        primitiveKind: 'box',
-        dimensions: { width: 40, height: 30, depth: 20 }
-      }
-    );
+    // Ø8 × 4 hole from the bottom on its axis.
+    let document = plateOf(20);
     for (const side of ['bottom', 'top'] as const) {
       const bodyId = document.bodyOrder.at(-1)!;
-      const built = await adapter.syncDocument(document);
-      const face = built.bodyRepresentations[bodyId]!.topology!.faces.find(
+      const synced = await adapter.syncDocument(document);
+      const face = synced.bodyRepresentations[bodyId]!.topology!.faces.find(
         (candidate) =>
           candidate.geometry?.surfaceType === 'plane' &&
           (side === 'top' ? 1 : -1) * (candidate.geometry.normal?.z ?? 0) >
@@ -435,107 +511,147 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
         positionAnchor: 'outer-centroid'
       }).document;
     }
-    const built = await adapter.syncDocument(document);
-    expect(built.warnings).toEqual([]);
-    const model: Model = {
-      document,
-      bodies: built.bodyRepresentations,
-      bodyId: document.bodyOrder.at(-1)!
-    };
-    const hidden = { ...topView(model.bodyId), hiddenLines: true };
-    const countersink = rim(model, 20, 15, 6);
-    const sunk = diameter(rim(model, 20, 15, 3), { countersink });
+    const model = await built(document, document.bodyOrder.at(-1)!);
+    const sunk = diameter(rim(model, 20, 15, 3), {
+      countersink: rim(model, 20, 15, 6)
+    });
     expect(read(sunk, model)).toBe('Ø6 × 8 DEEP, CSK Ø12 × 90°');
-    const lowerBore = repairedAnnotation(
-      sunk,
-      repick(sunk, rim(model, 20, 15, 4))
-    )!;
-    expect(repairRefusal(lowerBore, hidden, model.bodies, 'mm')).toBe(
-      'This countersink does not open onto the picked bore. The re-pick keeps its countersink: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
-    );
-    // Its own bore, still kept.
+    refusedOff(sunk, rim(model, 20, 15, 4), 'countersink');
+    // Its own edge, still kept.
     const own = repairedAnnotation(sunk, repick(sunk, rim(model, 20, 15, 3)))!;
     expect(own).toEqual(sunk);
-    expect(repairRefusal(own, hidden, model.bodies, 'mm')).toBeNull();
+    expect(repairRimRefusal(sunk, own)).toBeNull();
   }, 180_000);
 
-  it('refuses to keep a counterbore on a boss standing on its floor (re-check)', async () => {
+  it('refuses a counterbore re-picked onto a post standing on its floor (re-check)', async () => {
     // A 40 × 30 × 12 plate with an annular Ø11 recess 6 deep round a Ø6
     // post 4 tall, and a separate Ø6 hole 3 deep from below on the same axis.
-    let document = addPrimitiveFeature(
-      createProjectDocument('Recess', toUserId('test')),
-      {
-        name: 'Plate',
-        primitiveKind: 'box',
-        dimensions: { width: 40, height: 30, depth: 12 }
-      }
-    );
+    let document = plateOf(12);
     let plate = document.bodyOrder.at(-1)!;
-    const place = async (
-      name: string,
-      radius: number,
-      height: number,
-      z: number,
-      operation: 'subtract' | 'union'
-    ) => {
-      document = addPrimitiveFeature(document, {
-        name,
-        primitiveKind: 'cylinder',
-        dimensions: { radius, height }
-      });
-      const tool = document.bodyOrder.at(-1)!;
-      const box = (await adapter.syncDocument(document)).bodyRepresentations[
-        tool
-      ]!.bbox;
-      document = transformBody(document, {
-        name: `Place ${name}`,
-        targetBodyId: tool,
-        translation: {
-          x: 20 - (box.min.x + box.max.x) / 2,
-          y: 15 - (box.min.y + box.max.y) / 2,
-          z: z - box.min.z
-        }
-      }).document;
-      document = booleanBodies(document, {
-        name,
+    const at = (z: number) => ({ x: 20, y: 15, z });
+    const cylinder = (name: string, radius: number, height: number) => ({
+      name,
+      primitiveKind: 'cylinder' as const,
+      dimensions: { radius, height }
+    });
+    for (const [tool, z, operation] of [
+      [cylinder('Recess', 5.5, 7), 6, 'subtract'],
+      [cylinder('Post', 3, 4.5), 5.5, 'union'],
+      [cylinder('Under', 3, 4), -1, 'subtract']
+    ] as const) {
+      const added = await placed(document, tool, at(z));
+      ({ document, bodyId: plate } = combine(
+        added.document,
+        tool.name,
         operation,
-        targetBodyIds: [plate, tool]
-      }).document;
-      plate = document.bodyOrder.at(-1)!;
-    };
-    await place('Recess', 5.5, 7, 6, 'subtract');
-    await place('Post', 3, 4.5, 5.5, 'union');
-    await place('Under', 3, 4, -1, 'subtract');
-    const built = await adapter.syncDocument(document);
-    expect(built.warnings).toEqual([]);
-    const model: Model = {
-      document,
-      bodies: built.bodyRepresentations,
-      bodyId: plate
-    };
-    // The exact solid: the post's foot, a Ø6 rim on the recess floor at
-    // z 6, and the recess's Ø11 rim at the top.
-    const foot = model.bodies[plate]!.topology!.edges.find((edge) => {
-      const circle = edge.curve?.circle;
-      return (
-        circle !== undefined &&
-        Math.abs(circle.radius - 3) < 1e-6 &&
-        Math.abs(circle.center.z - 6) < 1e-6
-      );
-    })!;
-    const post: DrawingEdgeRef = {
-      bodyId: plate,
-      hash: foot.hash,
-      ...(foot.reference ? { reference: foot.reference } : {})
-    };
-    const counterbore = rim(model, 20, 15, 5.5);
-    const previous = diameter(rim(model, 20, 15, 3), { counterbore });
-    const onPost = repairedAnnotation(previous, repick(previous, post))!;
-    // It would read as a counterbored hole through the post and the hole
-    // below, which solid material separates.
-    expect(read(onPost, model)).toBe('Ø6 THRU, CBORE Ø11 × 6 DEEP');
-    expect(repairRefusal(onPost, topView(plate), model.bodies, 'mm')).toBe(
-      'This counterbore does not open onto the picked bore. The re-pick keeps its counterbore: re-pick the bore it opens onto, or delete this callout and call the hole out again.'
+        [plate, added.bodyId]
+      ));
+    }
+    const model = await built(document, plate);
+    const previous = diameter(rim(model, 20, 15, 3), {
+      counterbore: rim(model, 20, 15, 5.5)
+    });
+    // Onto the post's foot it would read as a counterbored hole through the
+    // post and the hole below, which solid material separates.
+    const onPost = refusedOff(
+      previous,
+      rimAt(model, 20, 15, 3, 6),
+      'counterbore'
     );
+    expect(read(onPost, model)).toBe('Ø6 THRU, CBORE Ø11 × 6 DEEP');
+  }, 180_000);
+
+  it('refuses a countersink re-picked onto a stem flaring into a head (re-check)', async () => {
+    // A solid Ø6 stem 10 tall flaring at 90° into a flat Ø11 head: a boss,
+    // no hole at all.
+    let { document, bodyId: stem } = await placed(
+      createProjectDocument('Stem', toUserId('test')),
+      {
+        name: 'Stem',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 3, height: 10 }
+      },
+      { x: 20, y: 15, z: 0 }
+    );
+    const flare = await placed(
+      document,
+      {
+        name: 'Flare',
+        primitiveKind: 'cone',
+        dimensions: { bottomRadius: 3, topRadius: 5.5, height: 2.5 }
+      },
+      { x: 20, y: 15, z: 10 }
+    );
+    ({ document, bodyId: stem } = combine(flare.document, 'Head', 'union', [
+      stem,
+      flare.bodyId
+    ]));
+    const model = await built(document, stem);
+    // Placed on the stem's foot with the head's rim as its countersink,
+    // then re-picked onto the stem where it flares.
+    const previous = diameter(rimAt(model, 20, 15, 3, 0), {
+      countersink: rim(model, 20, 15, 5.5)
+    });
+    refusedOff(previous, rimAt(model, 20, 15, 3, 10), 'countersink');
+    // Without the rim, the stem reads as what it is: a plain Ø6.
+    expect(read(diameter(rimAt(model, 20, 15, 3, 10), {}), model)).toBe('Ø6');
+  }, 180_000);
+
+  it('refuses a counterbore re-picked onto the inner wall of a slot in its floor (re-check)', async () => {
+    // A 12 plate with an Ø11 pocket 6 deep, and a ring slot between radii 3
+    // and 4 cut 4 into its floor, leaving solid material at the centre.
+    let document = plateOf(12);
+    let plate = document.bodyOrder.at(-1)!;
+    const at = (z: number) => ({ x: 20, y: 15, z });
+    let added = await placed(
+      document,
+      {
+        name: 'Pocket',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 5.5, height: 7 }
+      },
+      at(6)
+    );
+    ({ document, bodyId: plate } = combine(
+      added.document,
+      'Pocket',
+      'subtract',
+      [plate, added.bodyId]
+    ));
+    const outer = await placed(
+      document,
+      {
+        name: 'Outer',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 4, height: 4.5 }
+      },
+      at(2)
+    );
+    added = await placed(
+      outer.document,
+      {
+        name: 'Inner',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 3, height: 6 }
+      },
+      at(1.5)
+    );
+    const ring = combine(added.document, 'Ring', 'subtract', [
+      outer.bodyId,
+      added.bodyId
+    ]);
+    ({ document, bodyId: plate } = combine(ring.document, 'Slot', 'subtract', [
+      plate,
+      ring.bodyId
+    ]));
+    const model = await built(document, plate);
+    // Placed on the slot's outer floor rim with the pocket's rim as its
+    // counterbore, then re-picked onto the slot's inner wall at the floor.
+    const previous = diameter(rimAt(model, 20, 15, 4, 2), {
+      counterbore: rim(model, 20, 15, 5.5)
+    });
+    refusedOff(previous, rimAt(model, 20, 15, 3, 6), 'counterbore');
+    // Without the rim, the inner wall reads as what it is: a plain Ø6.
+    expect(read(diameter(rimAt(model, 20, 15, 3, 6), {}), model)).toBe('Ø6');
   }, 180_000);
 });
