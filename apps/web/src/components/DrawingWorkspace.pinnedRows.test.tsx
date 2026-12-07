@@ -2356,7 +2356,15 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       'Front: Plate part shows Narrow in the assembly; this view draws Wide.';
     const mismatch = `${named} The view’s Configuration can be set by hand.`;
     const unread =
-      'Front draws Plate part as Narrow builds it, as the assembly shows it, but a dimension, note, balloon, hole table or cosmetic thread on it is not read from that configuration yet, so the sheet does not export.';
+      'Front draws Plate part as Narrow builds it, as the assembly shows it, but a note on the paper, a hole callout or an exploded cosmetic thread on it cannot be read from that configuration for certain, so the sheet does not export.';
+    /** A note on the paper, in no view, with a leader to the plate. */
+    const paperNote: DrawingAnnotation = {
+      annotationId: 'dann_paper' as DrawingAnnotationId,
+      kind: 'note',
+      text: 'PAPER',
+      leader: { bodyId, hash: 200 },
+      placementMm: { x: 300, y: 40 }
+    };
     const keptHeld =
       'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
 
@@ -2692,14 +2700,21 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
         sizedWorkspace(assembled, sheet, { requestDrawRow: waiting })
       );
       await waitFor(() => expect(waiting).toHaveBeenCalled());
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      });
-      const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
-      expect(
-        canvas.querySelector('.drawing-view.is-placeholder')
-      ).not.toBeNull();
+      // #2840 PR 2: drawn again from that answer, which has no plate: the
+      // plate is drawn as Wide has it, named and held; never the kept
+      // drawing of Narrow's plate beside the newer answer.
+      await waitFor(() =>
+        expect(
+          screen
+            .getAllByRole('status')
+            .some((entry) => entry.textContent?.includes(named))
+        ).toBe(true)
+      );
       expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+      // Nor is that drawing of a build still waiting on a font called up to
+      // date: it is drawn again once the font lands.
+      expect(screen.queryByText('Drawing up to date')).toBeNull();
+      expect(screen.getByText('Drawing the views…')).toBeTruthy();
       second.unmount();
       await act(async () => {});
       // Its next build has a feature that failed: not built.
@@ -2767,7 +2782,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       expect(canvas.querySelector('.drawing-view.is-not-built')).toBeNull();
     });
 
-    it('draws a dimensioned part from its row, measured there, and holds the export while the dimension is not read from it', async () => {
+    it('draws a dimensioned part from its row, measured there, and exports it (PR 2)', async () => {
       const sheet = partFenced(listed(fronts(null)), assembled, [
         [bodyId, NARROW]
       ]);
@@ -2775,14 +2790,23 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       const canvas = await drawn(1);
       // The dimension across the plate measures Narrow's 40, as drawn.
       await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
-      await held(unread);
+      const svg = await exported('SVG');
+      expect(visibleSpan(svg)).toBe(40);
+      expect(svgTexts(svg)).toContain('40');
+      expect(svgTexts(svg)).not.toContain('70');
+      expect(screen.queryByText(/in the assembly/)).toBeNull();
     });
 
-    it('names the hold on the view’s own panel too', async () => {
+    it('holds a part a note on the paper names, and says so on the view’s own panel', async () => {
+      const sheet = listed(fronts(null));
       render(
         sizedWorkspace(
           assembled,
-          partFenced(listed(fronts(null)), assembled, [[bodyId, NARROW]])
+          partFenced(
+            { ...sheet, annotations: [...sheet.annotations!, paperNote] },
+            assembled,
+            [[bodyId, NARROW]]
+          )
         )
       );
       const canvas = await drawn(1);
@@ -2795,6 +2819,146 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       });
       expect(note).toHaveTextContent(unread);
       expect(within(note).queryByRole('button')).toBeNull();
+      await held(unread);
+    });
+
+    /**
+     * The plate and the lug, both pinned to Narrow while Wide is active:
+     * the lug only Narrow builds, so whatever reads it from Wide finds
+     * nothing and is lost.
+     */
+    const lugged = withParts(
+      { ...sized.document, bodyOrder: [bodyId, lugId] },
+      component('c_plate', 'Plate part', bodyId, NARROW),
+      component('c_lug', 'Indicator lug part', lugId, NARROW)
+    );
+    const luggedSheet = (annotations: DrawingAnnotation[]): DrawingSheet => {
+      const sheet = front([bodyId, lugId]);
+      return partFenced(
+        { ...sheet, annotations: [...sheet.annotations!, ...annotations] },
+        lugged,
+        [
+          [bodyId, NARROW],
+          [lugId, NARROW]
+        ]
+      );
+    };
+    const frontId = front().views[0]!.viewId;
+
+    it('measures a dimension, leads a note and points a balloon at the part as its row builds it, and exports them (PR 2)', async () => {
+      const sheet = luggedSheet([
+        // Across the lug's bottom front edge, 45–55: 10.
+        {
+          annotationId: 'dann_lug' as DrawingAnnotationId,
+          kind: 'linear',
+          viewId: frontId,
+          direction: 'horizontal',
+          from: { edge: { bodyId: lugId, hash: 400 }, anchor: 'first' },
+          to: { edge: { bodyId: lugId, hash: 400 }, anchor: 'second' },
+          placementMm: { x: 0, y: -20 }
+        },
+        {
+          annotationId: 'dann_note' as DrawingAnnotationId,
+          kind: 'note',
+          viewId: frontId,
+          text: 'LUG',
+          leader: { bodyId: lugId, hash: 409 },
+          placementMm: { x: 40, y: 40 }
+        },
+        {
+          annotationId: 'dann_balloon' as DrawingAnnotationId,
+          kind: 'balloon',
+          viewId: frontId,
+          leader: { bodyId: lugId, hash: 404 },
+          componentId: 'c_lug',
+          placementMm: { x: 40, y: -40 }
+        }
+      ]);
+      render(sizedWorkspace(lugged, sheet, { build: withLug }));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 10)).toBeTruthy());
+      // Lost in Wide, which builds no lug: exported, so each was read in
+      // Narrow, where the view draws the lug.
+      const svg = await exported('SVG');
+      expect(svgTexts(svg)).toEqual(expect.arrayContaining(['10', 'LUG']));
+      expect(visibleSpan(svg)).toBeGreaterThanOrEqual(55);
+      expect(screen.queryByText(/in the assembly/)).toBeNull();
+    });
+
+    it('measures a dimension on a part its row does not show as the model has it, named and held', async () => {
+      const build: Build = (row) =>
+        row.configurations!.activeRowId === THIRD ? {} : sizedBodies(row);
+      const document = withParts(
+        sized.document,
+        component('c_plate', 'Plate part', bodyId, THIRD)
+      );
+      const sheet = partFenced(listed(fronts(null)), document, [
+        [bodyId, THIRD]
+      ]);
+      render(sizedWorkspace(document, sheet, { build }));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await held(
+        'Front: Plate part shows Third in the assembly; this view draws Wide. The view’s Configuration can be set by hand.'
+      );
+    });
+
+    it('holds a balloon on a body two parts pinned to different rows share', async () => {
+      const document = withParts(
+        sized.document,
+        component('c_plate', 'Plate part', bodyId, NARROW),
+        component('c_plate2', 'Spare plate', bodyId)
+      );
+      const sheet = front();
+      render(
+        sizedWorkspace(
+          document,
+          fenced(
+            {
+              ...sheet,
+              annotations: [
+                ...sheet.annotations!,
+                {
+                  annotationId: 'dann_balloon' as DrawingAnnotationId,
+                  kind: 'balloon',
+                  viewId: frontId,
+                  leader: { bodyId, hash: 205 },
+                  componentId: 'c_plate',
+                  placementMm: { x: 40, y: -40 }
+                }
+              ]
+            },
+            document
+          )
+        )
+      );
+      await drawn(1);
+      await held(mismatch);
+    });
+
+    it('never measures a part from a newer build of its row than the one its outlines were drawn from (PR 2)', async () => {
+      const sheet = partFenced(listed(fronts(null)), assembled, [
+        [bodyId, NARROW]
+      ]);
+      const first = render(sizedWorkspace(assembled, sheet));
+      const before = await drawn(1);
+      await waitFor(() => expect(dimension(before, 40)).toBeTruthy());
+      first.unmount();
+      await act(async () => {});
+      // Narrow's answer is let go while the drawing is kept; its next
+      // build (a stand-in for a row that changed under it) is 30 wide.
+      resetDrawRows();
+      const thinner: Build = (row) =>
+        row.configurations!.activeRowId === NARROW
+          ? { [bodyId]: plate(30) }
+          : sizedBodies(row);
+      render(sizedWorkspace(assembled, sheet, { build: thinner }));
+      const canvas = await drawn(1);
+      // Outlines and dimension both read the newer build: 30 and 30, never
+      // 40 drawn beside a 30 measured.
+      await waitFor(() => expect(dimension(canvas, 30)).toBeTruthy());
+      expect(dimension(canvas, 40)).toBeNull();
+      expect(visibleSpan(await exported('SVG'))).toBe(30);
     });
 
     it('draws an exploded view’s pinned part from its own row and exports it', async () => {
@@ -2817,6 +2981,107 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await drawn(1);
       expect(screen.queryByText(/in the assembly/)).toBeNull();
       expect(visibleSpan(await exported('SVG'))).toBe(40);
+    });
+
+    it('holds an exploded view whose other part draws a cosmetic thread beside a pinned part (review)', async () => {
+      // A block beside the plate, at x = 45, with a through M6 tapped bore
+      // threaded cosmetically, in no configuration of its own.
+      let model = addPrimitiveFeature(sized.document, {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 28, depth: 7 }
+      });
+      const tap = holeBody(model, {
+        name: 'Tap',
+        targetBodyId: model.bodyOrder.at(-1)!,
+        faceHash: 101,
+        style: 'simple',
+        diameter: 5,
+        depthMode: 'through',
+        position: { u: 0, v: 0 },
+        standard: { system: 'iso', size: 'M6', kind: 'tap-drill' },
+        tapped: { cosmetic: true }
+      });
+      model = tap.document;
+      const blockId = tap.bodyId;
+      const tapId = listFeaturesInOrder(model).at(-1)!.featureId;
+      const tapped = withParts(
+        { ...model, bodyOrder: [bodyId, blockId] },
+        component('c_plate', 'Plate part', bodyId, NARROW),
+        component('c_block', 'Block part', blockId)
+      );
+      const block = (): BodyRepresentation => {
+        const body = lug();
+        const rim = (z: number, face: number, hash: number) => ({
+          topologyId: `e_rim${hash}`,
+          hash,
+          points: [47.5, 14, z, 50, 16.5, z, 52.5, 14, z, 50, 11.5, z],
+          adjacentFaceHashes: [350, face],
+          curve: {
+            type: 'CIRCLE',
+            circle: {
+              center: { x: 50, y: 14, z },
+              axis: { x: 0, y: 0, z: 1 },
+              radius: 2.5
+            }
+          }
+        });
+        return {
+          ...body,
+          bodyId: blockId,
+          name: 'Block',
+          topology: {
+            faces: [
+              ...body.topology!.faces,
+              {
+                topologyId: 'f_bore',
+                hash: 350,
+                triangleStart: 0,
+                triangleCount: 0,
+                reference: {
+                  kind: 'face',
+                  producingFeatureId: tapId,
+                  lineageName: 'hole.face.bore'
+                } as never,
+                geometry: {
+                  surfaceType: 'cylinder',
+                  area: Math.PI * 5 * 7,
+                  center: { x: 50, y: 14, z: 3.5 },
+                  axisStart: { x: 50, y: 14, z: 0 },
+                  axisEnd: { x: 50, y: 14, z: 7 },
+                  radius: 2.5
+                }
+              }
+            ],
+            edges: [...body.topology!.edges, rim(0, 300, 360), rim(7, 301, 361)]
+          }
+        };
+      };
+      const build: Build = (row) => ({
+        [bodyId]: plate(getParameterScope(row).scope.width!),
+        [blockId]: block()
+      });
+      const plain = front([bodyId, blockId]);
+      const exploded: DrawingSheet = {
+        ...plain,
+        annotations: [],
+        views: [{ ...plain.views[0]!, exploded: true }]
+      };
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      const first = render(
+        sizedWorkspace(tapped, exploded, { onCommand, build })
+      );
+      const update = await screen.findByRole('button', { name: 'Update' });
+      await waitFor(() => expect(update).toBeEnabled());
+      await userEvent.click(update);
+      const sheet = updatedSheet(exploded, onCommand);
+      first.unmount();
+      render(sizedWorkspace(tapped, sheet, { build }));
+      await drawn(1);
+      // The block's thread is drawn where the block was modelled, not where
+      // the view places it: the plate is named and the export held.
+      await held(unread);
+      expect(saved).toEqual([]);
     });
 
     it('holds the drawing kept of a part drawn from its row once that row is made active, until an Update (review)', async () => {

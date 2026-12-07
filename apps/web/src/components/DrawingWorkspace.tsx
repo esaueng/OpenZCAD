@@ -260,6 +260,7 @@ import {
   sectionBodyKey,
   explodedBodyKey,
   rowViewBodyKey,
+  partRowBodyKey,
   type SheetBom,
   type AnnotationBox,
   type AnnotationResolution
@@ -276,6 +277,7 @@ import {
 } from '../lib/drawing/viewPartRows';
 import {
   cosmeticThreads,
+  partRowCosmeticThreads,
   viewCosmeticThreads
 } from '../lib/drawing/cosmeticThreads';
 import {
@@ -663,6 +665,12 @@ type ViewState =
        * for a projection made without it.
        */
       partRows?: ReadonlyMap<BodyId, string>;
+      /**
+       * #2840: the one build of each of those rows it was drawn from
+       * (`drawRowSerial`), by row cache key: what the view measures and
+       * calls out must be read from that same build, never a later one.
+       */
+      partBuilds?: ReadonlyMap<string, number>;
     }
   | { state: 'projecting' }
   | {
@@ -859,20 +867,45 @@ function withoutPartRows<T extends Pick<DrawingSheet, 'views'>>(
   };
 }
 
+/** Each row build Draw has drawn from, numbered as it lands. */
+const drawRowSerials = new WeakMap<object, number>();
+let nextDrawRowSerial = 0;
+
+/**
+ * #2840: the number of one build of a row (`DrawRowEntry.read`): two
+ * answers for one row key, the second asked after the first was let go,
+ * are told apart, so a view drawn from one never measures the other.
+ */
+function drawRowSerial(read: object): number {
+  let serial = drawRowSerials.get(read);
+  if (serial === undefined) {
+    serial = ++nextDrawRowSerial;
+    drawRowSerials.set(read, serial);
+  }
+  return serial;
+}
+
 /**
  * #2840: how a view whose projection drew pinned parts from their rows
  * (`ViewState.partRows`) stands against those rows' answers now, all of
- * them in: null while each is the finished build it was drawn from (or the
- * same waiting build, which the view is drawn again after); otherwise not
- * built where a feature failed in the row or the row no longer shows the
- * part, and projecting while a waiting build stands in for the one it was
- * drawn from.
+ * them in: null while each is the very build it was drawn from
+ * (`ViewState.partBuilds`), so what the view measures and calls out of a
+ * part is read from the build its outlines are; otherwise not built where a
+ * feature failed in the row or the row no longer shows the part, and
+ * projecting while it is drawn again from the row's newer answer.
  */
 function partRowsDrawnState(
   drawn: Extract<ViewState, { state: 'ready' }>,
   rows: ReadonlyMap<string, RowBodiesState>,
   document: ProjectDocument
 ): ViewState | null {
+  // Drawn again from a row's newer answer, whether that build drew a part
+  // from the row or, not showing it, as the active row has it.
+  for (const [rowKey, serial] of drawn.partBuilds ?? []) {
+    const entry = rows.get(rowKey);
+    if (entry?.state === 'ready' && entry.serial !== serial)
+      return { state: 'projecting' };
+  }
   for (const [bodyId, rowKey] of drawn.partRows ?? []) {
     const entry = rows.get(rowKey);
     if (entry?.state !== 'ready') return { state: 'projecting' };
@@ -890,10 +923,6 @@ function partRowsDrawnState(
         } failed to rebuild in the configuration “${rowName}”, which a part this view draws shows.`,
         notBuilt: true
       };
-    // A waiting build the projection was not drawn from: drawn again once
-    // the row is built in full.
-    if (entry.standIn && drawn.waitingAt === undefined)
-      return { state: 'projecting' };
     if (!partRowShows(entry.bodies, entry.row, bodyId))
       return {
         state: 'error',
@@ -1388,11 +1417,29 @@ function useViewProjections(
     const viewWaiting = new Map<string, string>();
     /** #2840: each view's bodies drawn from a pinned part's own row. */
     const viewPartRows = new Map<string, ReadonlyMap<BodyId, string>>();
+    /** #2840: and the one build of each such row it is drawn from. */
+    const viewPartBuilds = new Map<string, ReadonlyMap<string, number>>();
     /** Whether this pass answered a view itself, with no request. */
     let answered = false;
     for (const view of sheet.views) {
       if (view.exploded && explodedSourceRefusal(view, sharedSources)) continue;
       const key = projectionKey(fingerprint, view);
+      // #2840: a view drawn from a build of a part's row that the row has
+      // since answered again is drawn again from the new answer (a failed
+      // one fails it), never kept beside it.
+      const kept = cache.current.get(key);
+      if (kept?.state === 'ready' && kept.partBuilds)
+        for (const [rowKey, serial] of kept.partBuilds) {
+          const entry = rows?.get(rowKey);
+          if (
+            (entry?.state === 'ready' &&
+              drawRowSerial(entry.read) !== serial) ||
+            entry?.state === 'failed'
+          ) {
+            cache.current.delete(key);
+            break;
+          }
+        }
       if (cache.current.has(key) || passMarkers.has(key)) continue;
       // #2463: the worker could not draw it: never asked again by a pass.
       if (outages.current.has(key)) continue;
@@ -1455,6 +1502,7 @@ function useViewProjections(
       // consumed or hidden there) leaves it drawn as the active row has it.
       const partRows = projectionViewPartRows(view);
       const fromRow = new Map<BodyId, string>();
+      const builds = new Map<string, number>();
       if (partRows.size > 0) {
         let waits = false;
         let refusal: string | null = null;
@@ -1483,6 +1531,9 @@ function useViewProjections(
           // one lands, whether it shows the body yet or not.
           if (entry.waitingAt !== undefined)
             viewWaiting.set(key, entry.waitingAt);
+          // The build it is drawn by, whether it shows the body or not: a
+          // newer answer draws it again.
+          builds.set(rowKey, drawRowSerial(entry.read));
           if (!partRowShows(built.bodies, entry.read.row, bodyId)) continue;
           if (!built.tessellations[bodyId]) {
             refusal =
@@ -1505,6 +1556,7 @@ function useViewProjections(
         }
         if (waits) continue;
         if (fromRow.size > 0) viewPartRows.set(key, fromRow);
+        if (builds.size > 0) viewPartBuilds.set(key, builds);
       }
       /** A body's tessellation key: its part's row's, or its view's. */
       const bodyKey = (id: BodyId) =>
@@ -1861,6 +1913,9 @@ function useViewProjections(
                         : {}),
                       ...(viewPartRows.has(key)
                         ? { partRows: viewPartRows.get(key)! }
+                        : {}),
+                      ...(viewPartBuilds.has(key)
+                        ? { partBuilds: viewPartBuilds.get(key)! }
                         : {})
                     }
                   : { state: 'error', message: result.error }
@@ -1890,6 +1945,9 @@ function useViewProjections(
                         : {}),
                       ...(viewPartRows.has(view.key)
                         ? { partRows: viewPartRows.get(view.key)! }
+                        : {}),
+                      ...(viewPartBuilds.has(view.key)
+                        ? { partBuilds: viewPartBuilds.get(view.key)! }
                         : {})
                     }
                   : {
@@ -1984,6 +2042,8 @@ type RowBodiesState =
       waiting: boolean;
       /** The one row build it came from (`DrawingRowGeometry.buildId`). */
       buildId?: string;
+      /** #2840: that build's number (`drawRowSerial`). */
+      serial?: number;
     }
   | { state: 'error'; message: string }
   /**
@@ -5761,7 +5821,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           ],
           row: entry.read.row,
           standIn: entry.read.kind === 'stand-in',
-          waiting: isWaiting(entry.read)
+          waiting: isWaiting(entry.read),
+          serial: drawRowSerial(entry.read)
         });
       } else if (entry.state === 'failed')
         // The sheet names the row itself (`sheetRowErrorMessage`).
@@ -6206,9 +6267,22 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       keptDrawing?.holes ?? liveHoleCallouts,
       new Map(
         [...viewRowKeys].map(([viewId, key]) => [viewId, rows.get(key) ?? null])
+      ),
+      // #2840: a body drawn from its part's own row reads that row's, as it
+      // draws that row's bore.
+      new Map(
+        [...partRowsDrawn].map(([viewId, drawn]) => [
+          viewId,
+          new Map(
+            [...drawn].map(([bodyId, rowKey]) => [
+              bodyId,
+              rows.get(rowKey) ?? null
+            ])
+          )
+        ])
       )
     );
-  }, [keptDrawing, liveHoleCallouts, liveRowHoles, viewRowKeys]);
+  }, [keptDrawing, liveHoleCallouts, liveRowHoles, viewRowKeys, partRowsDrawn]);
   // D02 v80: likewise its parts list, which a kept sheet's balloons and
   // tables number as the assembly its views drew.
   const bomTable = keptDrawing ? keptDrawing.bom : liveBomTable;
@@ -6218,19 +6292,26 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const viewThreads = useCallback(
     (view: DrawingView) => {
       const keyed = drawnKeyView(view);
-      // #2840: none read from the active row onto a body drawn from its
-      // part's own row; the sheet is held while either row threads it.
+      const direction = drawingViewFrame(view).direction;
       const drawn = partRowsDrawn.get(view.viewId);
-      return viewCosmeticThreads(
-        drawn
-          ? { ...keyed, bodyIds: keyed.bodyIds.filter((id) => !drawn.has(id)) }
-          : keyed,
-        modelBodies,
+      if (!drawn)
+        return viewCosmeticThreads(keyed, modelBodies, holeCallouts, direction);
+      // #2840: a body drawn from its part's own row is threaded as that row
+      // builds it and calls its holes out.
+      return partRowCosmeticThreads(
+        keyed,
+        Object.fromEntries(
+          keyed.bodyIds.map((id) => [
+            id,
+            drawn.has(id) ? partRowBody(view.viewId, id) : modelBodies[id]
+          ])
+        ),
         holeCallouts,
-        drawingViewFrame(view).direction
+        direction,
+        new Set(drawn.keys())
       );
     },
-    [drawnKeyView, modelBodies, holeCallouts, partRowsDrawn]
+    [drawnKeyView, modelBodies, holeCallouts, partRowsDrawn, partRowBody]
   );
   const liveBodies = useMemo(
     () =>
@@ -6319,8 +6400,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // #2840: a body a view draws from its part's own row measures that
     // row's, as a view on that row would.
     for (const [viewId, drawn] of partRowsDrawn)
-      for (const bodyId of drawn.keys())
-        merged[rowViewBodyKey(viewId, bodyId)] = partRowBody(viewId, bodyId);
+      for (const bodyId of drawn.keys()) {
+        const body = partRowBody(viewId, bodyId);
+        merged[rowViewBodyKey(viewId, bodyId)] = body;
+        merged[partRowBodyKey(viewId, bodyId)] = body;
+      }
     // F06: a view on another configuration row measures that row's bodies
     // (`rowViewBodyKey`); a body its row does not build is absent there,
     // never stood in for by the active row's.
@@ -6385,19 +6469,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       const keyed = keyView(sheet.sheetId, view);
       const parts = projectionViewPartRows(keyed);
       if (parts.size === 0) continue;
-      // Any cosmetic thread the view would draw from the active row.
-      const threaded =
-        viewCosmeticThreads(
-          keyed,
-          bodies,
-          liveHoleCallouts,
-          drawingViewFrame(view).direction
-        ).threads.length > 0;
       const states = new Map<BodyId, PartRowState>();
       // As the view's projection drew each body, never as its row's answer
       // now stands: a projection made without that answer drew the body as
       // the active row has it.
       const drawn = projections.get(view.viewId);
+      // An exploded view draws every cosmetic thread, on any body, where
+      // the body was modelled, not where the view places it.
+      const exploded = view.exploded === true;
+      const viewThreaded = exploded && viewThreads(view).threads.length > 0;
       for (const bodyId of parts.keys()) {
         // Not drawn yet, or not built: that holds the export itself.
         if (drawn?.state !== 'ready') {
@@ -6415,14 +6495,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         const holes = liveRowHoles.get(rowKey);
         states.set(
           bodyId,
-          partRowState(
-            sheet,
-            view.viewId,
-            bodyId,
-            threaded ||
-              !holes ||
-              cosmeticThreads([entry.bodies[bodyId]], holes).length > 0
-          )
+          partRowState(sheet, bodyId, {
+            exploded,
+            threaded:
+              viewThreaded ||
+              (!!holes &&
+                cosmeticThreads([entry.bodies[bodyId]], holes).length > 0),
+            holesUnread: !holes
+          })
         );
       }
       out.set(view.viewId, states);
@@ -6433,10 +6513,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     keptDrawing,
     keyView,
     projections,
-    bodies,
-    liveHoleCallouts,
     liveRowBodies,
-    liveRowHoles
+    liveRowHoles,
+    viewThreads
   ]);
   const partRowMismatches = useMemo(
     () =>
@@ -9574,7 +9653,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const syncLabel =
     status.kind !== 'ready' || sourceFailureReason !== null
       ? null
-      : exportReason === 'Drawing the views…' ||
+      : // #2840: a view drawn from a build that waits on a font or a source
+        // is drawn again once one lands, whatever else holds the export.
+        drawsWaiting ||
+          exportReason === 'Drawing the views…' ||
           exportReason === WAITING_ROW_REASON
         ? 'Drawing the views…'
         : 'Drawing up to date';

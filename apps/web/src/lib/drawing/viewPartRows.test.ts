@@ -545,50 +545,54 @@ describe('partRowState (#2840)', () => {
     placementMm: { x: 10, y: 10 }
   });
 
-  it('is right while nothing on the sheet reads the body', () => {
-    expect(partRowState(sheet([front()]), viewId, plate, false)).toBe('right');
-    // On another view, or naming another body.
-    expect(
-      partRowState(
-        sheet(
-          [front()],
-          [list, balloon('dvw_side', plate), balloon('dvw_front', pin)]
-        ),
-        viewId,
-        plate,
-        false
-      )
-    ).toBe('right');
-  });
+  const plain = { exploded: false, threaded: false, holesUnread: false };
 
-  it('is unread for an annotation on the body in the view or on the paper, a hole table of the view, or a thread', () => {
-    expect(
-      partRowState(
-        sheet([front()], [balloon('dvw_front', plate)]),
-        viewId,
-        plate,
-        false
-      )
-    ).toBe('unread');
-    const paper = {
-      annotationId: 'dann_p',
-      kind: 'note',
-      placementMm: { x: 1, y: 1 },
-      leader: { bodyId: plate, hash: 2 }
-    } as unknown as DrawingAnnotation;
-    expect(partRowState(sheet([front()], [paper]), viewId, plate, false)).toBe(
-      'unread'
-    );
+  it('is right where everything in the view on the body reads its row: dimensions, notes, balloons, hole tables and threads in a plain view', () => {
     const holes: DrawingAnnotation = {
       annotationId: 'dann_h' as DrawingAnnotationId,
       kind: 'hole-table',
       viewId,
       placementMm: { x: 1, y: 1 }
     };
-    expect(partRowState(sheet([front()], [holes]), viewId, plate, false)).toBe(
+    expect(partRowState(sheet([front()]), plate, plain)).toBe('right');
+    expect(
+      partRowState(
+        sheet(
+          [front()],
+          [list, holes, balloon('dvw_front', plate), balloon('dvw_side', plate)]
+        ),
+        plate,
+        { ...plain, threaded: true }
+      )
+    ).toBe('right');
+  });
+
+  it('is unread for a note on the paper naming the body, hole callouts its row cannot read, or a thread in an exploded view', () => {
+    const paper = {
+      annotationId: 'dann_p',
+      kind: 'note',
+      placementMm: { x: 1, y: 1 },
+      leader: { bodyId: plate, hash: 2 }
+    } as unknown as DrawingAnnotation;
+    expect(partRowState(sheet([front()], [paper]), plate, plain)).toBe(
       'unread'
     );
-    expect(partRowState(sheet([front()]), viewId, plate, true)).toBe('unread');
+    // Naming another body: right.
+    expect(partRowState(sheet([front()], [paper]), pin, plain)).toBe('right');
+    expect(
+      partRowState(sheet([front()]), plate, { ...plain, holesUnread: true })
+    ).toBe('unread');
+    expect(
+      partRowState(sheet([front()]), plate, {
+        ...plain,
+        exploded: true,
+        threaded: true
+      })
+    ).toBe('unread');
+    // Exploded with no thread: right.
+    expect(
+      partRowState(sheet([front()]), plate, { ...plain, exploded: true })
+    ).toBe('right');
   });
 });
 
@@ -627,7 +631,7 @@ describe('viewPartRowMismatches with parts drawn from their rows (#2840)', () =>
         }
       ).map((entry) => entry.reason)
     ).toEqual([
-      'Front draws Pin and Pin 2 as Narrow builds them, as the assembly shows them, but a dimension, note, balloon, hole table or cosmetic thread on them is not read from that configuration yet, so the sheet does not export.'
+      'Front draws Pin and Pin 2 as Narrow builds them, as the assembly shows them, but a note on the paper, a hole callout or an exploded cosmetic thread on them cannot be read from that configuration for certain, so the sheet does not export.'
     ]);
   });
 

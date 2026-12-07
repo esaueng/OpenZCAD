@@ -100,7 +100,7 @@ export function pickableEdges(
     const toPage = viewPageTransform(view, projection.bounds, sheet, units);
     const frame = drawingViewFrame(view);
     const k = viewPaperPerModelUnit(view, sheet, units);
-    const coincidenceMm = drawnCoincidence(bodies, view.bodyIds, k) * k;
+    const coincidenceMm = drawnCoincidence(bodies, view, k) * k;
     for (const bodyId of view.bodyIds) {
       const body = annotationBody(bodies, view, bodyId);
       if (!body?.topology || body.consumed) continue;
