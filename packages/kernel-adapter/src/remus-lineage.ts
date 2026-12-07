@@ -1146,16 +1146,20 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
   // on the predicted-carrier route these resizes took before. A saved
   // reference holds only the name: published on one twin's face, it would
   // draw a reference saved on the other's.
+  // Keyed by the pair itself: joined with a separator, two different names
+  // can read as one.
+  const exactIdentity = (reference: FaceTopologyReferenceV5) =>
+    JSON.stringify([reference.producingFeatureId, reference.lineageName]);
   const sharedIdentities = new Set<string>();
   if (disputed) {
     const seen = new Set<string>();
     for (const reference of source.faceReferences.values()) {
-      const key = identityKey(reference);
+      const key = exactIdentity(reference);
       (seen.has(key) ? sharedIdentities : seen).add(key);
     }
   }
   const shared = (claim: FaceClaim | undefined) =>
-    claim !== undefined && sharedIdentities.has(identityKey(claim.reference));
+    claim !== undefined && sharedIdentities.has(exactIdentity(claim.reference));
   let carriedJournal = 0;
   let carriedUnchanged = 0;
   let withheld = 0;
@@ -1166,7 +1170,13 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
   ])) {
     const journal = journalClaims.get(handle);
     const unchanged = unchangedClaims.get(handle);
-    if (shared(journal) || shared(unchanged)) {
+    // A face the two name differently is refused below, with its own
+    // diagnostic, whichever name is shared.
+    const namedDifferently =
+      journal !== undefined &&
+      unchanged !== undefined &&
+      !sameLineageName(journal.reference, unchanged.reference);
+    if (!namedDifferently && (shared(journal) || shared(unchanged))) {
       withheldShared += 1;
       continue;
     }

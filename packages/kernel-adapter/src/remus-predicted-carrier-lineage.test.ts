@@ -603,6 +603,81 @@ describe('group-route wall resize lineage by construction history', () => {
       ).toBe(true);
     });
 
+    it('withholds the name even on the one face the retired reader put it on', () => {
+      // The retired reader's only placement is face 2 on 12, and the
+      // journal's only pair is face 1 onto 12.
+      const lineage = twins({
+        faceMap: new Map([[1, 12]]),
+        retiredPlacements: new Map([[2, 12]])
+      });
+      expect(namesOf(lineage)).toEqual(new Map());
+    });
+
+    it('still reports a face the journal and its witness name differently', () => {
+      // The journal claims 11 for the shared name; the unchanged witness of
+      // source 3 claims it for `other`.
+      const lineage = twins(
+        {
+          faceMap: new Map([[1, 11]]),
+          retiredPlacements: new Map()
+        },
+        [face(11, WALL), face(12, { ...TOP, perimeter: 2 })]
+      );
+      expect(namesOf(lineage)).toEqual(new Map());
+      expect(
+        lineage?.diagnostics.some((diagnostic) =>
+          diagnostic.message.includes(
+            'named a result face twin where the measured witnesses named it other'
+          )
+        )
+      ).toBe(true);
+    });
+
+    it('does not take two names for one because their joined text is equal', () => {
+      const state: RemusLineageState = {
+        faceReferences: new Map([
+          [
+            1,
+            {
+              ...reference('cap:rim', TOP),
+              producingFeatureId: 'feat_A' as FeatureId
+            }
+          ],
+          [
+            2,
+            {
+              ...reference('rim', SIDE),
+              producingFeatureId: 'feat_A:cap' as FeatureId
+            }
+          ]
+        ]),
+        edgeReferences: new Map(),
+        diagnostics: []
+      };
+      const lineage = deriveRemusMoveFacesDirectEditLineage({
+        source: state,
+        sourceCandidates: [face(1, TOP), face(2, SIDE)],
+        resultCandidates: [
+          face(11, { ...TOP, perimeter: 1 }),
+          face(12, { ...SIDE, perimeter: 2 })
+        ],
+        relation: {
+          faceMap: new Map([
+            [1, 11],
+            [2, 12]
+          ]),
+          conflictedSources: new Set(),
+          retiredPlacements: new Map()
+        }
+      });
+      expect(namesOf(lineage)).toEqual(
+        new Map([
+          [11, 'cap:rim'],
+          [12, 'rim']
+        ])
+      );
+    });
+
     it('leaves a relation with no retired reading as it was', () => {
       // A local-route resize or a face move: construction history that
       // never went through the retired reader keeps both names.
