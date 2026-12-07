@@ -651,6 +651,42 @@ function collinearOverlap(
   return Math.min(aMax, bMax) - Math.max(aMin, bMin) > tolerance;
 }
 
+/**
+ * Whether `candidate` should stand for a stretch of boundary that `current`
+ * also covers: the smaller source id wins, then the smaller boundary token,
+ * so coincident geometry resolves the same way whatever the object order.
+ */
+function preferredSource(
+  candidate: { sourceObjectId: string; boundaryToken?: string },
+  current: { sourceObjectId: string; boundaryToken?: string }
+): boolean {
+  if (candidate.sourceObjectId !== current.sourceObjectId) {
+    return candidate.sourceObjectId < current.sourceObjectId;
+  }
+  return (candidate.boundaryToken ?? '') < (current.boundaryToken ?? '');
+}
+
+/**
+ * Where each segment must be cut so that the stretch it shares with an
+ * overlapping collinear segment becomes a piece of its own: the other
+ * segment's endpoints, projected onto it. Endpoints outside the segment (or
+ * at its ends) are dropped by `splitPositions`.
+ */
+function collinearOverlapCuts(
+  a: SegCurve,
+  b: SegCurve
+): { onA: number[]; onB: number[] } {
+  const parameterOn = (seg: SegCurve, x: number, y: number): number => {
+    const dx = seg.bx - seg.ax;
+    const dy = seg.by - seg.ay;
+    return ((x - seg.ax) * dx + (y - seg.ay) * dy) / (dx * dx + dy * dy);
+  };
+  return {
+    onA: [parameterOn(a, b.ax, b.ay), parameterOn(a, b.bx, b.by)],
+    onB: [parameterOn(b, a.ax, a.ay), parameterOn(b, a.bx, a.by)]
+  };
+}
+
 interface ResolvedSketchCurves {
   curves: Curve[];
   diagnostics: SketchProfileDiagnostic[];
@@ -750,12 +786,18 @@ function resolveSketchCurves(
         !key.startsWith('P:') || curvesCoincide(candidate, curve, tolerance)
     );
     if (existing) {
-      invalidEntityIds.add(existing.sourceObjectId);
-      invalidEntityIds.add(curve.sourceObjectId);
+      // One copy bounds the profile; the other adds nothing. The kept copy
+      // is the canonical (smallest) source id, so the result does not
+      // depend on object order.
+      if (preferredSource(curve, existing)) {
+        curves[curves.indexOf(existing)] = curve;
+        bucket[bucket.indexOf(existing)] = curve;
+      }
       diagnostics.push({
         code: 'duplicate-entity',
-        severity: 'error',
-        message: 'Duplicate sketch entities overlap exactly.',
+        severity: 'warning',
+        message:
+          'Duplicate sketch entities overlap exactly; one copy bounds the profile.',
         sourceEntityIds: [existing.sourceObjectId, curve.sourceObjectId].sort(),
         points: endpoints
       });
@@ -765,6 +807,10 @@ function resolveSketchCurves(
     curves.push(curve);
   }
 
+  // Overlapping collinear segments are split where they overlap and the
+  // shared stretch becomes a single boundary edge (see `buildSubCurves` and
+  // the edge merge in `extractSketchProfiles`). The diagnostic stays so
+  // editing tools can still tell a new line landed on an existing one.
   for (let left = 0; left < curves.length; left += 1) {
     const a = curves[left]!;
     if (a.kind !== 'seg') {
@@ -779,12 +825,11 @@ function resolveSketchCurves(
       ) {
         continue;
       }
-      invalidEntityIds.add(a.sourceObjectId);
-      invalidEntityIds.add(b.sourceObjectId);
       diagnostics.push({
         code: 'overlapping-segments',
-        severity: 'error',
-        message: 'Overlapping collinear segments make the profile ambiguous.',
+        severity: 'warning',
+        message:
+          'Overlapping collinear segments are merged into one boundary edge.',
         sourceEntityIds: [a.sourceObjectId, b.sourceObjectId].sort(),
         points: curveEndpoints(a)
       });
@@ -1590,6 +1635,15 @@ function buildSubCurves(curves: Curve[], tolerance: number): SubCurve[] {
       const a = curves[i]!;
       const b = curves[j]!;
       if (a.kind === 'seg' && b.kind === 'seg') {
+        if (
+          a.sourceObjectId !== b.sourceObjectId &&
+          collinearOverlap(a, b, tolerance)
+        ) {
+          const { onA, onB } = collinearOverlapCuts(a, b);
+          cuts[i]!.push(...onA);
+          cuts[j]!.push(...onB);
+          continue;
+        }
         for (const hit of segSegIntersections(a, b, tolerance)) {
           cuts[i]!.push(hit.ta);
           cuts[j]!.push(hit.tb);
@@ -2632,10 +2686,40 @@ function extractSketchProfiles(
     return id;
   };
 
+  // Pieces of overlapping collinear segments run between the same two nodes
+  // once `buildSubCurves` has cut them at each other's ends. A straight edge
+  // is fixed by its ends, so those pieces are one edge: keep the canonical
+  // source's piece, or the twin edges would trace zero-area slivers and leave
+  // the cells on either side unclosed.
+  const ends = subCurves.map((sub) => ({
+    start: nodeFor(sub.start),
+    end: nodeFor(sub.end)
+  }));
+  const straightEdges = new Map<string, SubCurve>();
+  subCurves.forEach((sub, index) => {
+    const { start, end } = ends[index]!;
+    if (sub.curve.kind !== 'seg' || start === end) return;
+    const key = start < end ? `${start}:${end}` : `${end}:${start}`;
+    const kept = straightEdges.get(key);
+    if (!kept || preferredSource(sub.curve, kept.curve)) {
+      straightEdges.set(key, sub);
+    }
+  });
+
   const halfEdges: HalfEdge[] = [];
-  for (const sub of subCurves) {
-    const startNode = nodeFor(sub.start);
-    const endNode = nodeFor(sub.end);
+  for (const [index, sub] of subCurves.entries()) {
+    const { start: startNode, end: endNode } = ends[index]!;
+    if (
+      sub.curve.kind === 'seg' &&
+      startNode !== endNode &&
+      straightEdges.get(
+        startNode < endNode
+          ? `${startNode}:${endNode}`
+          : `${endNode}:${startNode}`
+      ) !== sub
+    ) {
+      continue;
+    }
     const isClosedCircle =
       sub.curve.kind === 'arc' &&
       startNode === endNode &&

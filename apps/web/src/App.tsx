@@ -2575,7 +2575,10 @@ import {
   withheldExportMessage,
   type WithheldExportBody
 } from './lib/failedHistoryExport';
-import { extrudeSketchGuidance } from './lib/extrudeGuidance';
+import {
+  extrudeProfileProblem,
+  extrudeSketchGuidance
+} from './lib/extrudeGuidance';
 import {
   settleSuppressionNotice,
   suppressionRepairSnapshot,
@@ -14634,7 +14637,8 @@ export function App() {
             name:
               sketchOptions.find((option) => option.sketchId === sketchId)
                 ?.name ?? 'The sketch',
-            closed: false
+            closed: false,
+            problem: view?.profileProblem
           }
         ])
       );
@@ -16278,13 +16282,29 @@ export function App() {
       if (sketchId) {
         startExtrude(sketchId);
       } else {
-        const sketches = sketchOptions.map((option) => ({
-          name: option.name,
-          closed: Boolean(
-            sketchViews.find((view) => view.sketchId === option.sketchId)
-              ?.regions.length
-          )
-        }));
+        // Only shown sketches have profiles to click; consumed ones hide
+        // themselves and are not "not closed".
+        const sketches = sketchOptions.flatMap((option) => {
+          if (
+            !sketchViewShown(
+              option.sketchId,
+              viewportHiddenSketchIds,
+              movingSketch
+            )
+          ) {
+            return [];
+          }
+          const view = sketchViews.find(
+            (candidate) => candidate.sketchId === option.sketchId
+          );
+          return [
+            {
+              name: option.name,
+              closed: Boolean(view?.regions.length),
+              problem: view?.profileProblem
+            }
+          ];
+        });
         const canPick = sketches.some(({ closed }) => closed);
         if (canPick) {
           setTool(null);
@@ -16292,7 +16312,10 @@ export function App() {
           extrudeReturnRef.current = null;
           dispatchInteraction({ type: 'pick-extrude-profiles' });
         }
-        const guidance = extrudeSketchGuidance(sketches);
+        const guidance = extrudeSketchGuidance(
+          sketches,
+          sketchOptions.length - sketches.length
+        );
         setStatus(
           canPick
             ? `${guidance} You can also drag a box around profiles.`
@@ -31862,8 +31885,10 @@ export function App() {
           .filter((object) => isEntityWideProfileSource(object.data))
           .map((object) => object.id as string)
       );
+      // Why the sketch has no profile, for Extrude's guidance.
+      let profileProblem: string | null = null;
       try {
-        regions = computeSketchRegions(
+        const analysis = computeSketchProfileAnalysis(
           displayObjectsWithTextBudget(objects, textOutlineBudgetError),
           (value) => resolve(value),
           undefined,
@@ -31873,7 +31898,11 @@ export function App() {
               new Map(objects.map(({ id, data }) => [id, data]))
             )
           }
-        ).map((region) => {
+        );
+        if (analysis.profiles.length === 0) {
+          profileProblem = extrudeProfileProblem(analysis.diagnostics);
+        }
+        regions = analysis.profiles.map((region) => {
           const buildGroup = entityWideSourceKey(region.sourceEntityIds, (id) =>
             entityWideIds.has(id)
           );
@@ -31901,7 +31930,8 @@ export function App() {
           active,
           selected,
           curves,
-          regions
+          regions,
+          profileProblem
         }
       ];
     });
