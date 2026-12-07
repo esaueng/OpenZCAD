@@ -2551,7 +2551,8 @@ import { useAppSettingsSync } from './hooks/useAppSettingsSync';
 import {
   DIRECT_EDIT_BUSY,
   useDirectEditCommit,
-  type DirectEditRoute
+  type DirectEditRoute,
+  type SupersededDirectEdit
 } from './hooks/useDirectEditCommit';
 import { introducesBuildFailure } from './lib/directEditVerdict';
 import { useRetakenRelease } from './hooks/useRetakenRelease';
@@ -3086,6 +3087,24 @@ type RadiusPreviewCandidate = Omit<
    */
   startFrame?: true;
 };
+
+/**
+ * A complete rebuild shown as a radius drag's display frame. Nothing reads
+ * its quantities: the committed model keeps its own.
+ */
+function radiusDisplayFrame(
+  derived: ProjectDocument['derived']
+): GeometryReadyState {
+  return {
+    bodyRepresentations: derived.bodyRepresentations,
+    warnings: derived.warnings,
+    ...(derived.featureWarnings
+      ? { featureWarnings: derived.featureWarnings }
+      : {}),
+    updatedAt: derived.updatedAt,
+    analysis: 'pending'
+  };
+}
 
 type BlendCommand = ReturnType<
   | typeof commandFactories.filletEdges
@@ -35872,17 +35891,7 @@ export function App() {
             baseVersion: base.version,
             startFrame: true
           },
-          {
-            bodyRepresentations: base.derived.bodyRepresentations,
-            warnings: base.derived.warnings,
-            ...(base.derived.featureWarnings
-              ? { featureWarnings: base.derived.featureWarnings }
-              : {}),
-            updatedAt: base.derived.updatedAt,
-            // A display frame, as every drag frame is: nothing reads its
-            // quantities, and the committed model keeps its own.
-            analysis: 'pending'
-          }
+          radiusDisplayFrame(base.derived)
         );
       } else {
         cylinderRadiusPreview.clear();
@@ -35893,7 +35902,10 @@ export function App() {
       return;
     }
     // At the let-go radius of a retaken release, its frame is shown again
-    // rather than rebuilt behind that release's own check.
+    // rather than rebuilt behind that release's own check. Without one yet,
+    // that check is the radius's rebuild: the hand waits for it
+    // (`followRetakenRadiusCheck`), keeping what is on screen, rather than
+    // queue a second rebuild of the same radius behind it.
     const letGoFrame = retaking ? retakenRadiusFrame.frameFor(radius) : null;
     if (exactGeometry) {
       if (letGoFrame && previewSelectionIsCurrent(letGoFrame.document))
@@ -35902,6 +35914,8 @@ export function App() {
           letGoFrame.document,
           letGoFrame.derived
         );
+      else if (retaking && retakenRadiusFrame.awaitCheck(radius))
+        cylinderRadiusPreview.stop();
       else if (!cylinderRadiusPreview.request(radius))
         setPreviewVerdict({ value: radius, status: 'unchecked' });
     } else {
@@ -35920,7 +35934,10 @@ export function App() {
 
   function handleCylinderRadiusCancel(options?: {
     keepShown?: boolean;
-    /** The set-aside release's own frame, shown while it lands. */
+    /**
+     * What to show while the set-aside release lands: its own frame, or what
+     * was shown for it when it was taken again (`RetakenReleaseFrame`).
+     */
     show?: { document: RadiusPreviewCandidate; derived: GeometryReadyState };
   }) {
     if (managerRef.current)
@@ -37840,7 +37857,13 @@ export function App() {
     const pending = pendingDirectEditRef.current;
     pending?.cancelReleasedDisplay?.();
     if (current.op === 'resize-cylinder-radius') {
-      if (pending) retakenRadiusFrame.begin(pending.value);
+      const edit = retakenRelease.heldEdit(current.op);
+      if (pending && edit)
+        followRetakenRadiusCheck(
+          retakenRadiusFrame.begin(pending.value),
+          pending.value,
+          edit
+        );
       else retakenRadiusFrame.end();
     }
     retakenRewordRef.current = pending?.rewordRefusal
@@ -37888,18 +37911,102 @@ export function App() {
     });
     return retaken ? retakenRelease.commit(retaken) : false;
   }
+  /**
+   * Follows the check of a radius release taken again (retake `session`):
+   * its geometry is the let-go radius's frame for the retake, shown at once
+   * when the hand waits there (`RetakenReleaseFrame.checked`). Display only:
+   * the check still decides, and commits, through its own `run`.
+   */
+  function followRetakenRadiusCheck(
+    session: number,
+    radius: number,
+    edit: SupersededDirectEdit
+  ) {
+    const op = 'resize-cylinder-radius';
+    const settle = (derived: ProjectDocument['derived'] | null) => {
+      // Landed, dropped or committed meanwhile: not this retake's any more.
+      if (retakenRelease.heldEdit(op) !== edit) return;
+      const candidate = derived
+        ? retakenRadiusCheckCandidate(radius, edit)
+        : null;
+      const frame =
+        derived &&
+        candidate &&
+        previewSelectionIsCurrent(candidate) &&
+        !offsetPreviewRejection({
+          ...candidate,
+          derived,
+          documentMoved: false
+        })
+          ? { document: candidate, derived: radiusDisplayFrame(derived) }
+          : null;
+      const next = retakenRadiusFrame.checked(
+        session,
+        frame,
+        cylinderRadiusHandValue.current
+      );
+      if (next === 'present' && frame)
+        cylinderRadiusPreview.present(radius, frame.document, frame.derived);
+      // The check gave nothing to show; the hand still waits at its radius.
+      else if (next === 'request' && !cylinderRadiusPreview.request(radius))
+        setPreviewVerdict({ value: radius, status: 'unchecked' });
+    };
+    void edit.precomputed.derived.then(settle, () => settle(null));
+  }
+  /** The candidate a set-aside radius release's check rebuilt. */
+  function retakenRadiusCheckCandidate(
+    radius: number,
+    edit: SupersededDirectEdit
+  ): RadiusPreviewCandidate | null {
+    const base = managerRef.current?.document;
+    const current = interactionRef.current;
+    if (
+      !base ||
+      current.mode !== 'face' ||
+      current.op !== 'resize-cylinder-radius' ||
+      base.projectId !== edit.precomputed.baseProjectId ||
+      base.version !== edit.precomputed.baseVersion
+    )
+      return null;
+    const plan = buildCylinderRadiusCommand(radius);
+    let document: ProjectDocument;
+    try {
+      document = edit.command.apply(base);
+    } catch {
+      return null;
+    }
+    return {
+      selectionKey: `${current.op}:${current.target.bodyId}:${current.target.topologyId}:${Boolean(current.target.localFaceOffset)}`,
+      document,
+      command: edit.command,
+      radius,
+      bodyId: edit.targetBodyId,
+      label: edit.command.label,
+      baseProjectId: base.projectId,
+      baseVersion: base.version,
+      ...(plan?.sourceFeatureId
+        ? {
+            validationTargets: affectedFeatureTargets(
+              base,
+              plan.sourceFeatureId
+            )
+          }
+        : {})
+    };
+  }
   /** The same for a radius drag; see {@link handleViewerOffsetCancel}. */
   function handleViewerCylinderRadiusCancel(atOriginal?: boolean): boolean {
     if (atOriginal) retakenRelease.drop('resize-cylinder-radius');
     const retaken = retakenRelease.take('resize-cylinder-radius');
     const letGoFrame = retaken
-      ? retakenRadiusFrame.frameFor(retaken.submittedValue)
+      ? retakenRadiusFrame.landing(retaken.submittedValue)
       : null;
     retakenRadiusFrame.end();
     // The viewport keeps the handle at the let-go radius while that release
     // lands. Clearing its exact frame there drew the committed wall beside
     // it until the check answered; keeping a retake's frame further out drew
-    // that wall instead.
+    // that wall instead. Without a frame of that radius yet, the screen goes
+    // back to what it showed for the release when it was taken again.
     handleCylinderRadiusCancel({
       keepShown:
         retaken !== null &&
@@ -37908,7 +38015,11 @@ export function App() {
         ? { show: letGoFrame }
         : {})
     });
-    return retaken ? retakenRelease.commit(retaken) : false;
+    const landing = retaken ? retakenRelease.commit(retaken) : false;
+    // Nothing lands after all (another edit is checked): no frame of it
+    // may stay up.
+    if (retaken && !landing) cylinderRadiusPreview.clear();
+    return landing;
   }
 
   /**

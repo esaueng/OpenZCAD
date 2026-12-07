@@ -67,3 +67,123 @@ describe('RetakenReleaseFrame', () => {
     expect(kept.frameFor(12)).toBeNull();
   });
 });
+
+describe('RetakenReleaseFrame: a release let go before its first frame', () => {
+  it('waits at the let-go value for its check and shows what the check built', () => {
+    // The check is that value's rebuild already, and the worker runs it
+    // first: asking for the value again waited for the check, then for a
+    // second rebuild of the same value.
+    const kept = frames();
+    kept.published({ radius: 11 });
+    const session = kept.begin(12);
+    expect(kept.awaitCheck(12)).toBe(true);
+    const checked = { radius: 12 };
+    expect(kept.checked(session, checked, 12)).toBe('present');
+    expect(kept.frameFor(12)).toBe(checked);
+    // Shown from here on rather than rebuilt.
+    expect(kept.awaitCheck(12)).toBe(false);
+  });
+
+  it('keeps the check for the let-go value when it answers with the hand elsewhere', () => {
+    // Retaken, dragged across the start (its committed frame) and out to
+    // 14, whose frame lands only after the check: abandoning the retake
+    // then lands at 12, which must be drawn at 12.
+    const kept = frames();
+    kept.published({ radius: 11 });
+    const session = kept.begin(12);
+    expect(kept.awaitCheck(12)).toBe(true);
+    kept.published({ radius: 10 });
+    expect(kept.awaitCheck(14)).toBe(false);
+    const checked = { radius: 12 };
+    expect(kept.checked(session, checked, 14)).toBeNull();
+    kept.published({ radius: 14 });
+    expect(kept.landing(12)).toBe(checked);
+    // Back at 12 the hand finds it without a rebuild.
+    expect(kept.frameFor(12)).toBe(checked);
+  });
+
+  it('does not show the check to a hand that waited and moved on', () => {
+    const kept = frames();
+    const session = kept.begin(12);
+    expect(kept.awaitCheck(12)).toBe(true);
+    // At the start value: no frame is asked for, the hand is just there.
+    expect(kept.checked(session, { radius: 12 }, 10)).toBeNull();
+    expect(kept.frameFor(12)).toEqual({ radius: 12 });
+  });
+
+  it('asks for the let-go value when its check builds nothing to show', () => {
+    const kept = frames();
+    const session = kept.begin(12);
+    expect(kept.awaitCheck(12)).toBe(true);
+    expect(kept.checked(session, null, 12)).toBe('request');
+    expect(kept.frameFor(12)).toBeNull();
+    // The check has answered: the hand asks for frames as usual.
+    expect(kept.awaitCheck(12)).toBe(false);
+  });
+
+  it('never shows the check of a drag drawn without exact frames', () => {
+    // A projected drag asks for no exact frame; the check must not appear
+    // over its projection.
+    const kept = frames();
+    const session = kept.begin(12);
+    expect(kept.checked(session, { radius: 12 }, 12)).toBeNull();
+    expect(kept.frameFor(12)).toBeNull();
+    expect(kept.landing(12)).toBeNull();
+  });
+
+  it('keeps a frame the release already had over its check', () => {
+    const kept = frames();
+    const letGo = { radius: 12 };
+    kept.published(letGo);
+    const session = kept.begin(12);
+    expect(kept.awaitCheck(12)).toBe(false);
+    expect(kept.checked(session, { radius: 12 }, 12)).toBeNull();
+    expect(kept.frameFor(12)).toBe(letGo);
+  });
+
+  it('ignores a check that answers after its retake ended', () => {
+    const kept = frames();
+    const earlier = kept.begin(12);
+    kept.awaitCheck(12);
+    kept.end();
+    expect(kept.checked(earlier, { radius: 12 }, 12)).toBeNull();
+    expect(kept.frameFor(12)).toBeNull();
+    // Nor does it answer for the next retake of the same value.
+    const next = kept.begin(12);
+    expect(kept.awaitCheck(12)).toBe(true);
+    expect(kept.checked(earlier, { radius: 12 }, 12)).toBeNull();
+    expect(kept.awaitCheck(12)).toBe(true);
+    const checked = { radius: 12 };
+    expect(kept.checked(next, checked, 12)).toBe('present');
+    expect(kept.frameFor(12)).toBe(checked);
+  });
+});
+
+describe('RetakenReleaseFrame: landing an abandoned retake', () => {
+  it('goes back to what the release showed when no let-go frame exists yet', () => {
+    // Abandoned while the check still runs: the retake's frame further out
+    // is not the release's, and the committed wall is not either.
+    const kept = frames();
+    const shownAtRelease = { radius: 11 };
+    kept.published(shownAtRelease);
+    kept.begin(12);
+    kept.awaitCheck(12);
+    kept.awaitCheck(14);
+    kept.published({ radius: 14 });
+    expect(kept.frameFor(12)).toBeNull();
+    expect(kept.landing(12)).toBe(shownAtRelease);
+  });
+
+  it('prefers the let-go frame and lands nothing once the preview was cleared', () => {
+    const kept = frames();
+    kept.published({ radius: 11 });
+    kept.begin(12);
+    const letGo = { radius: 12 };
+    kept.published(letGo);
+    kept.published({ radius: 14 });
+    expect(kept.landing(12)).toBe(letGo);
+    expect(kept.landing(14)).toBeNull();
+    kept.published(null);
+    expect(kept.landing(12)).toBeNull();
+  });
+});

@@ -44,6 +44,11 @@ export interface RetakenRelease {
   /** Whether a drag of `op` holds a set-aside release. */
   holds(op: RetakeableOp): boolean;
   /**
+   * The release a drag of `op` holds, left in place: for following its
+   * check, never for committing it (`take`).
+   */
+  heldEdit(op: RetakeableOp): SupersededDirectEdit | null;
+  /**
    * Hands over the release `op`'s drag set aside, if it still applies to
    * the live document. Consumed either way: a drag ends once. A release the
    * document moved on from is dropped and reported, as a validating one is.
@@ -139,6 +144,10 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
     },
     holds(op) {
       return held.current?.op === op;
+    },
+    heldEdit(op) {
+      const retaken = held.current;
+      return retaken?.op === op ? retaken.edit : null;
     },
     take,
     commit,

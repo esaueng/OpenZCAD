@@ -334,6 +334,35 @@ describe('a release taken again while it validates', () => {
     expect(box.host.onBusy).toHaveBeenLastCalledWith(true);
   });
 
+  it('lets the drag follow its held check without committing or rebuilding it', async () => {
+    // The retake draws the let-go value from this check's geometry instead
+    // of asking the kernel for that value a second time.
+    const box = retakeableBox();
+    box.releaseAndRetake();
+    const retaken = box.result.current.retaken;
+    expect(retaken.heldEdit('resize-cylinder-radius')).toBeNull();
+    const held = retaken.heldEdit('offset-face')!;
+    expect(held.submittedValue).toBe(23);
+    const shown = vi.fn();
+    void held.precomputed.derived.then(shown);
+    await act(async () => {
+      box.checks[0]!.answer();
+    });
+    expect(shown).toHaveBeenCalledTimes(1);
+    // Following it took nothing: the release is still held, uncommitted.
+    expect(box.host.commit).not.toHaveBeenCalled();
+    expect(retaken.holds('offset-face')).toBe(true);
+    expect(retaken.heldEdit('offset-face')).toBe(held);
+    // Abandoned, it lands from that same check.
+    act(() => {
+      expect(retaken.land('offset-face')).toBe(true);
+    });
+    await act(async () => {});
+    expect(box.derive).toHaveBeenCalledTimes(1);
+    expect(box.committedWidth()).toBe(23);
+    expect(retaken.heldEdit('offset-face')).toBeNull();
+  });
+
   it('holds nothing for another handle', () => {
     const box = retakeableBox();
     box.releaseAndRetake();
