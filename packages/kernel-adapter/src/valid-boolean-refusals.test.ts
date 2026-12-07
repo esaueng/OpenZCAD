@@ -1705,6 +1705,80 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 300_000);
 
+    it('reads a coarse corner where a finer mesh of its face would outgrow the budget (#2476)', () => {
+      // An R200 sphere cut flat 90 mm below its centre, with a 4 mm pocket
+      // in its top, handed back in stock moved 8.314 um along x: under the
+      // 20 ppm corner margin of 9.9 um. Its spherical face meshed finer
+      // would outgrow the budget; its mesh at the box check's deflection
+      // already shows the gain past the bar.
+      const stock = (dx: number) =>
+        exactCut(
+          kernel,
+          kernel.copyAndTransformSolid(
+            kernel.makeSphere(200, 32),
+            translation(dx, 0, 0)
+          ),
+          box(500, 500, 500, -250, -250, -590)
+        );
+      const tool = () => box(4, 4, 4, -2, -2, 198);
+      const target = stock(0);
+      const wrong = exactCut(kernel, stock(0.008314), tool());
+      expect(kernel.validateSolid(wrong)).toBe(0);
+      const witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+      expect(witness).not.toBeNull();
+      expect(witness!.excess).toBeGreaterThan(0.002);
+      expect(witness!.excess).toBeLessThanOrEqual(0.008314 + 1e-9);
+      expect(witness!.point[0]).toBeGreaterThan(200);
+      expect(
+        cutResultBeyondTargetBox(
+          kernel,
+          target,
+          exactCut(kernel, stock(0), tool()),
+          tool()
+        )
+      ).toBeNull();
+    }, 120_000);
+
+    it('meshes no face alone that does not come near a side the result is boxed past (#2476)', () => {
+      // An R700 sphere cut flat 315 mm below its centre, less an R133
+      // sphere centred on its top: valid. The kernel boxes the result past
+      // the top over the small sphere's trimmed wall. The large spherical
+      // face, meshed alone, is more triangles than the whole body's mesh,
+      // and stops 13 mm short of the top: it is never meshed alone.
+      const target = exactCut(
+        kernel,
+        kernel.makeSphere(700, 32),
+        box(2000, 2000, 1000, -1000, -1000, -1315)
+      );
+      const tool = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeSphere(133, 32),
+          translation(0, 0, 700)
+        );
+      const result = exactCut(kernel, target, tool());
+      expect(kernel.validateSolid(result)).toBe(0);
+      expect(kernel.boundingBox(result)[5]).toBeGreaterThan(700);
+      const built: number[] = [];
+      const tessellateFace = kernel.tessellateFace.bind(kernel);
+      const spy = vi
+        .spyOn(kernel, 'tessellateFace')
+        .mockImplementation((face, deflection, angular) => {
+          const mesh = tessellateFace(face, deflection, angular);
+          built.push(mesh.triangleCount);
+          return mesh;
+        });
+      try {
+        expect(
+          cutResultBeyondTargetBox(kernel, target, result, tool())
+        ).toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(built.reduce((sum, count) => sum + count, 0)).toBeLessThan(
+        250_000
+      );
+    }, 120_000);
+
     it('measures every face against the tool where the finest meshes outrun the budget', () => {
       // The block above under a torus, major radius 15 and minor 5, centred
       // on its top: the same 105 faces meet its box, and the pocket

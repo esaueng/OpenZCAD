@@ -1500,8 +1500,8 @@ const TRIM_DEVIATION_FACTOR = 4;
 const BEYOND_BOX_SLACKS = 4;
 
 /**
- * The largest mesh, of the result or of one face of it, that the
- * face-by-face reading of the box reads or builds.
+ * The largest mesh of the result that the face-by-face reading of the box
+ * reads, and the most triangles, estimated, it meshes faces into.
  */
 const BEYOND_BOX_TRIANGLES = 250_000;
 
@@ -1593,9 +1593,11 @@ function trimDeviation(
  * fitted intersection curve stands off them), a corner of a finer mesh
  * that lies past the box by four times the trims' standoff, and by four
  * parts per million of the target, proves it, once both classifiers place
- * the corner on the result and outside the target. Faces whose trims stand
- * off further are left to the search, as is a result whose mesh outgrows
- * {@link BEYOND_BOX_TRIANGLES}.
+ * the corner on the result and outside the target. A curved face's finer
+ * mesh still stands inside it by up to a quarter of the excess the kernel's
+ * box claims, so a gain there shows from about 5.3 parts per million. Faces
+ * whose trims stand off further are left to the search, as is a face or a
+ * result whose mesh outgrows {@link BEYOND_BOX_TRIANGLES}.
  *
  * `tool`, where given, sets the cut's own scale; without it the target's
  * stands in.
@@ -1747,7 +1749,7 @@ export function cutResultBeyondTargetBox(
   const least = BEYOND_BOX_SLACKS * slack;
   const fine = Math.max(Math.min(claimed / 4, deflection), slack);
   // The triangle corner of `face`'s mesh farthest past the sides the
-  // kernel's box claims, however short of them, and the mesh's size.
+  // kernel's box claims, however short of them.
   const farthestOf = (face: number, at: number) => {
     try {
       const faceMesh = kernel.tessellateFace(face, at);
@@ -1772,15 +1774,12 @@ export function cutResultBeyondTargetBox(
         return corner < 0
           ? null
           : {
-              witness: {
-                point: [
-                  at3[corner]!,
-                  at3[corner + 1]!,
-                  at3[corner + 2]!
-                ] as const,
-                excess: best
-              },
-              triangles: corners.length / 3
+              point: [
+                at3[corner]!,
+                at3[corner + 1]!,
+                at3[corner + 2]!
+              ] as const,
+              excess: best
             };
       } finally {
         faceMesh.free();
@@ -1790,32 +1789,52 @@ export function cutResultBeyondTargetBox(
     }
   };
   let found: BeyondTargetBoxWitness | null = null;
-  let faces: ArrayLike<number>;
+  let faces: number[];
   let map: EdgeToFaceMap;
   try {
-    faces = kernel.getSolidFaces(result);
+    faces = Array.from(kernel.getSolidFaces(result));
     // Read from the kernel, not a sync's memo: the result is not accepted
     // yet, and its handle may be freed and reused.
     map = JSON.parse(kernel.edgeToFaceMap(result)) as EdgeToFaceMap;
   } catch {
     return null;
   }
-  for (const face of Array.from(faces)) {
+  // The body's mesh grouped by face says which faces come near a side, and
+  // how large each one's own mesh will be, before any face is meshed alone.
+  // Its positions are single precision, so its reach is widened by their
+  // rounding where the body sits.
+  const grouped = groupedFacesOf(kernel, result, faces.length, deflection);
+  if (!grouped) return null;
+  const rounding = reach * 2 ** -22;
+  let budget = BEYOND_BOX_TRIANGLES;
+  for (const [index, face] of faces.entries()) {
+    const box = grouped.boxes[index]!;
+    // A coarse mesh stands inside a convex face by up to its deflection.
+    if (
+      !sides.some(
+        (slot) =>
+          (slot < 3 ? outer[slot]! - box[slot]! : box[slot]! - outer[slot]!) >
+          least - deflection - rounding
+      )
+    ) {
+      continue;
+    }
     const bar = Math.max(
       least,
       TRIM_DEVIATION_FACTOR * trimDeviation(kernel, map, face)
     );
     if (!(bar < proof)) continue;
-    // A coarse mesh stands inside a convex face by up to its deflection.
-    const near = farthestOf(face, deflection);
-    if (!near || !(near.witness.excess > bar - deflection)) continue;
-    const far =
-      fine < deflection
-        ? near.triangles * (deflection / fine) <= BEYOND_BOX_TRIANGLES
-          ? farthestOf(face, fine)
-          : null
-        : near;
-    const witness = far?.witness;
+    // A face meshed alone has measured 1.26 times its share of the body's
+    // mesh, and a mesh grows at most as the deflection shrinks on a face
+    // curved both ways: an estimate, doubled. Where the finer mesh does not
+    // fit, the coarser one is read; where neither does, the next face.
+    const share =
+      (2 * (grouped.offsets[index + 1]! - grouped.offsets[index]!)) / 3;
+    const at = share * (deflection / fine) <= budget ? fine : deflection;
+    const cost = share * (deflection / at);
+    if (!(cost <= budget)) continue;
+    budget -= cost;
+    const witness = farthestOf(face, at);
     if (
       witness &&
       witness.excess > bar &&
