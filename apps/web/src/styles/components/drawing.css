@@ -366,16 +366,9 @@
 }
 
 /* #2840: a view draws a part in another configuration than the assembly. */
-.drawing-row-mismatch {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 6px 8px;
+.drawing-hint.drawing-row-mismatch {
+  padding: 4px 8px;
   border-left: 2px solid var(--color-warning);
-}
-
-.drawing-row-mismatch .drawing-hint {
   color: var(--color-text-muted);
 }
 

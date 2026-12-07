@@ -1741,7 +1741,9 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     );
     // The sheet now holds the substitution for its next export.
     await waitFor(() =>
-      expect(document.querySelector('.drawing-banner.is-substituting')).not.toBeNull()
+      expect(
+        document.querySelector('.drawing-banner.is-substituting')
+      ).not.toBeNull()
     );
     // The choice is the export's alone: Update still reads Narrow as it
     // is, so none is offered, nothing is saved, and the sheet is not
@@ -2246,8 +2248,9 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       ...sheet,
       annotations: [...(sheet.annotations ?? []), partsList]
     });
-    const mismatch =
+    const named =
       'Front: Plate part shows Narrow in the assembly; this view draws Wide.';
+    const mismatch = `${named} The view’s Configuration can be set by hand.`;
     const keptHeld =
       'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
 
@@ -2264,7 +2267,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       ).toBe(true);
     };
 
-    it('names a plain view on a sheet with a parts list and holds the export until the view is drawn in Narrow', async () => {
+    it('names a plain view on a sheet with a parts list and holds the export until its Configuration is set to Narrow', async () => {
       const sheet = listed(fronts(null));
       const onCommand = vi.fn<Props['onCommand']>(() => true);
       const options = { onCommand };
@@ -2272,12 +2275,18 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       const canvas = await drawn(1);
       await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
       await held(mismatch);
-      // Every part the view draws shows Narrow: it is offered.
+      // No row is offered (#2856): the view's Configuration is set by
+      // hand, and the fence with it once Narrow has built.
+      expect(
+        screen.queryByRole('button', { name: /^Draw this view in/ })
+      ).toBeNull();
       await userEvent.click(
-        screen.getByRole('button', { name: 'Draw this view in Narrow' })
+        within(canvas).getByRole('button', { name: 'Front view' })
       );
-      // The view's own Configuration, and the fence with it, once Narrow
-      // has built: as the panel's Configuration sets it.
+      await userEvent.selectOptions(
+        screen.getByRole('combobox', { name: 'Configuration' }),
+        NARROW
+      );
       await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
       const [edit, rebind] = onCommand.mock.calls
         .at(-1)![0]
@@ -2300,9 +2309,6 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await waitFor(() =>
         expect(screen.queryByText(new RegExp('in the assembly'))).toBeNull()
       );
-      expect(
-        screen.queryByRole('button', { name: /^Draw this view in/ })
-      ).toBeNull();
       const svg = await exported('SVG');
       expect(svgTexts(svg)).toContain('40');
     });
@@ -2320,6 +2326,31 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       view.rerender(sizedWorkspace(narrowActive, sheet));
       await screen.findByText('Model changed');
       await held(keptHeld);
+      expect(saved).toEqual([]);
+    });
+
+    it('says a failure that withholds the Update ahead of the hold on a kept drawing (re-check)', async () => {
+      const sheet = listed(fronts(null));
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      const view = render(sizedWorkspace(assembled, sheet, { onCommand }));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await held(mismatch);
+      // The model changes and a feature fails: the sheet shows the drawing
+      // it kept, whose Update the failure withholds. Updating cannot clear
+      // the hold, so the failure is what is said: fix it first.
+      view.rerender(
+        sizedWorkspace({ ...resized(), assembly: assembled.assembly }, sheet, {
+          onCommand,
+          failedFeatures: ['Revolve 1']
+        })
+      );
+      await held(
+        '“Revolve 1” failed to rebuild, so this sheet would not show the design. Fix or suppress the failed feature in History, then Update the sheet to export it.'
+      );
+      expect(screen.queryByText(keptHeld)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+      expect(onCommand).not.toHaveBeenCalled();
       expect(saved).toEqual([]);
     });
 
@@ -2369,9 +2400,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
           element.classList.contains('drawing-row-mismatch')
       });
       expect(note).toHaveTextContent(mismatch);
-      expect(
-        within(note).getByRole('button', { name: 'Draw this view in Narrow' })
-      ).toBeEnabled();
+      expect(within(note).queryByRole('button')).toBeNull();
     });
 
     it('changes nothing on a sheet with no parts list or balloon', async () => {
@@ -2386,7 +2415,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       ).toBeNull();
     });
 
-    it('names an exploded view, holds its export, and offers no row it cannot draw', async () => {
+    it('names an exploded view and holds its export', async () => {
       const plain = fronts(null);
       const exploded: DrawingSheet = {
         ...plain,
@@ -2405,11 +2434,8 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       render(sizedWorkspace(assembled, sheet));
       await drawn(1);
       await held(
-        `${mismatch} An exploded view draws the active configuration only.`
+        `${named} An exploded view draws the active configuration only.`
       );
-      expect(
-        screen.queryByRole('button', { name: /^Draw this view in/ })
-      ).toBeNull();
     });
   });
 });

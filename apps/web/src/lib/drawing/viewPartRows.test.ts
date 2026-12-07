@@ -103,20 +103,17 @@ const mismatches = (
 ) => viewPartRowMismatches(on, document, drawingViewOrientationLabel);
 
 describe('viewPartRowMismatches (#2840)', () => {
-  it('names the parts a view draws in another row, and offers the row they agree on', () => {
+  it('names the parts a view draws in another row, and says its Configuration can be set by hand', () => {
     const found = mismatches(project({ pin: 'narrow' }), sheet([front()]));
     expect(found).toHaveLength(1);
     expect(found[0]!.reason).toBe(
-      'Front: Pin and Pin 2 show Narrow in the assembly; this view draws Wide.'
+      'Front: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. The view’s Configuration can be set by hand.'
     );
-    expect(found[0]!.offer).toEqual({
-      baseViewId: 'dvw_front',
-      rowId: 'narrow',
-      rowName: 'Narrow'
-    });
+    // No row is offered (#2856).
+    expect(Object.keys(found[0]!).sort()).toEqual(['reason', 'view']);
   });
 
-  it('says a view whose pinned parts name different rows needs splitting, with no offer', () => {
+  it('says a view whose pinned parts name different rows needs splitting', () => {
     const found = mismatches(
       project({ plate: 'third', pin: 'narrow' }),
       sheet([front()])
@@ -124,7 +121,6 @@ describe('viewPartRowMismatches (#2840)', () => {
     expect(found[0]!.reason).toBe(
       'Front: Plate shows Third and Pin and Pin 2 show Narrow in the assembly; this view draws Wide. One view draws one configuration: split it into a view for each.'
     );
-    expect(found[0]!.offer).toBeNull();
     // A pinned part already drawn in the view's row still disagrees.
     const one = mismatches(
       project({ plate: 'wide', pin: 'narrow' }),
@@ -133,19 +129,15 @@ describe('viewPartRowMismatches (#2840)', () => {
     expect(one[0]!.reason).toBe(
       'Front: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. One view draws one configuration: split it into a view for each.'
     );
-    expect(one[0]!.offer).toBeNull();
   });
 
-  it('names an exploded view on a sheet with no parts list, and offers nothing', () => {
+  it('names an exploded view on a sheet with no parts list', () => {
     const found = mismatches(
       project({ pin: 'narrow' }),
       sheet([front({ exploded: true })], [])
     );
-    expect(found.map((entry) => [entry.reason, entry.offer])).toEqual([
-      [
-        'Front: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. An exploded view draws the active configuration only.',
-        null
-      ]
+    expect(found.map((entry) => entry.reason)).toEqual([
+      'Front: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. An exploded view draws the active configuration only.'
     ]);
   });
 
@@ -195,12 +187,11 @@ describe('viewPartRowMismatches (#2840)', () => {
       sheet([front({ configurationId: 'narrow' })])
     );
     expect(found[0]!.reason).toBe(
-      'Front: Pin and Pin 2 show Wide in the assembly; this view draws Narrow.'
+      'Front: Pin and Pin 2 show Wide in the assembly; this view draws Narrow. The view’s Configuration can be set by hand.'
     );
-    expect(found[0]!.offer?.rowId).toBe('wide');
   });
 
-  it('names a view made from another by the row of its source, and offers to set that source', () => {
+  it('names a view made from another by the row of its source, and says to set that source', () => {
     const top = front({
       viewId: 'dvw_top' as DrawingViewId,
       orientation: 'top',
@@ -211,7 +202,9 @@ describe('viewPartRowMismatches (#2840)', () => {
       sheet([front({ bodyIds: [plate] }), top])
     );
     expect(found.map((entry) => entry.view.viewId)).toEqual(['dvw_top']);
-    expect(found[0]!.offer?.baseViewId).toBe('dvw_front');
+    expect(found[0]!.reason).toBe(
+      'Top: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. The Configuration of Front, which this view is made from, can be set by hand.'
+    );
     // Its source drawn in Narrow: so is the view.
     expect(
       mismatches(
@@ -221,7 +214,7 @@ describe('viewPartRowMismatches (#2840)', () => {
     ).toEqual([]);
   });
 
-  it('offers a row only when every view made from the same base view shows it (review)', () => {
+  it('says a base view’s views draw one row together when their parts show different rows (review)', () => {
     // Front draws the plate in Wide, as it shows; Top, folded from Front,
     // draws the pin, which shows Narrow. Drawing Front in Narrow would only
     // move the mismatch to the plate.
@@ -235,9 +228,7 @@ describe('viewPartRowMismatches (#2840)', () => {
       project({ plate: 'wide', pin: 'narrow' }),
       sheet([front({ bodyIds: [plate], configurationId: 'wide' }), top])
     );
-    expect(found.map((entry) => [entry.view.viewId, entry.offer])).toEqual([
-      ['dvw_top', null]
-    ]);
+    expect(found.map((entry) => entry.view.viewId)).toEqual(['dvw_top']);
     expect(found[0]!.reason).toBe(
       'Top: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. The views made from Front draw one configuration together: draw these parts in a view of their own.'
     );
@@ -315,9 +306,7 @@ describe('viewPartRowMismatches (#2840)', () => {
     return { document, a, b: toB.bodyId, c: toC.bodyId };
   }
 
-  it('counts a view of any body made from a pinned part’s own as drawing it, at any depth and past another part’s body, and offers no row it is not sure of', () => {
-    const byHand =
-      ' Set the view’s Configuration by hand to the one it should draw.';
+  it('counts a view of any body made from a pinned part’s own as drawing it, at any depth and past another part’s body', () => {
     // The rounds' cases: a consumed or remade body (B), a successor a row
     // alone builds (C, on Third), and one past another part's body.
     for (const bIsAPart of [false, true]) {
@@ -335,19 +324,20 @@ describe('viewPartRowMismatches (#2840)', () => {
             })
           ])
         );
-        expect(found.map((entry) => [entry.reason, entry.offer])).toEqual([
-          [
-            `Front: Plate shows Narrow in the assembly; this view draws ${rowName}.${byHand}`,
-            null
-          ]
+        expect(found.map((entry) => entry.reason)).toEqual([
+          `Front: Plate shows Narrow in the assembly; this view draws ${rowName}. The view’s Configuration can be set by hand.`
         ]);
       }
     }
-    // Drawn as its own body: the row is certain, and offered.
+    // Drawn as its own body, the same.
     const { document, a } = lineage();
     expect(
-      mismatches(document, sheet([front({ bodyIds: [a] })]))[0]!.offer?.rowId
-    ).toBe('narrow');
+      mismatches(document, sheet([front({ bodyIds: [a] })])).map(
+        (entry) => entry.reason
+      )
+    ).toEqual([
+      'Front: Plate shows Narrow in the assembly; this view draws Wide. The view’s Configuration can be set by hand.'
+    ]);
   });
 
   it('holds a kept drawing whose guarded views draw any body a pinned part may be drawn as', () => {

@@ -18,16 +18,12 @@ import { viewNamedRows } from './viewConfigurations';
  */
 export interface ViewPartRowMismatch {
   view: DrawingView;
-  /** What the sheet says, naming the view, the parts and both rows. */
-  reason: string;
   /**
-   * Drawing the view in this row draws every pinned part it shows in the
-   * row the assembly shows it in: set on `baseViewId`, the base view whose
-   * Configuration the view draws. Null unless that is certain: the pinned
-   * parts its base view's views draw name one row, and each is drawn as the
-   * body it was made from.
+   * What the sheet says, naming the view, the parts and both rows. No row
+   * is offered: whether a row builds the bodies the view draws is not known
+   * here (#2856), so the view's Configuration is left to be set by hand.
    */
-  offer: { baseViewId: DrawingViewId; rowId: string; rowName: string } | null;
+  reason: string;
 }
 
 /** A part pinned to a row of the table. */
@@ -192,27 +188,16 @@ export function viewPartRowMismatches(
         view,
         base,
         exploded: view.exploded === true || base.exploded === true,
-        shown: shown.map(({ part }) => part),
-        // Each drawn as the body it was made from, not only as one made
-        // from it, which may be another part's or a row's alone.
-        direct: shown.every(({ part }) => drawn.has(part.bodyId))
+        shown: shown.map(({ part }) => part)
       }
     ];
   });
-  // What a base view's views show together: an offer that sets its row
-  // must suit them all, and be sure of each part they draw.
-  const families = new Map<
-    DrawingViewId,
-    { rows: Set<string>; sure: boolean }
-  >();
-  for (const { base, shown, direct } of scoped) {
-    const family = families.get(base.viewId) ?? {
-      rows: new Set<string>(),
-      sure: true
-    };
-    for (const part of shown) family.rows.add(part.rowId);
-    family.sure &&= direct;
-    families.set(base.viewId, family);
+  // The rows a base view's views show together: they draw one row.
+  const families = new Map<DrawingViewId, Set<string>>();
+  for (const { base, shown } of scoped) {
+    const rows = families.get(base.viewId) ?? new Set<string>();
+    for (const part of shown) rows.add(part.rowId);
+    families.set(base.viewId, rows);
   }
   const mismatches: ViewPartRowMismatch[] = [];
   for (const { view, base, exploded, shown } of scoped) {
@@ -234,26 +219,19 @@ export function viewPartRowMismatches(
         : [];
     });
     const draws = rowName.get(viewRow) ?? 'the active configuration';
-    const offered = !exploded && family.rows.size === 1 && family.sure;
     const advice = exploded
       ? ' An exploded view draws the active configuration only.'
       : rows.length > 1
         ? ' One view draws one configuration: split it into a view for each.'
-        : family.rows.size > 1
+        : family.size > 1
           ? ` The views made from ${label(base)} draw one configuration together: draw these parts in a view of their own.`
-          : offered
-            ? ''
-            : ' Set the view’s Configuration by hand to the one it should draw.';
+          : base === view
+            ? ' The view’s Configuration can be set by hand.'
+            : // A view made from another has no Configuration of its own.
+              ` The Configuration of ${label(base)}, which this view is made from, can be set by hand.`;
     mismatches.push({
       view,
-      reason: `${label(view)}: ${listed(said)} in the assembly; this view draws ${draws}.${advice}`,
-      offer: offered
-        ? {
-            baseViewId: base.viewId,
-            rowId: rows[0]!,
-            rowName: rowName.get(rows[0]!)!
-          }
-        : null
+      reason: `${label(view)}: ${listed(said)} in the assembly; this view draws ${draws}.${advice}`
     });
   }
   return mismatches;

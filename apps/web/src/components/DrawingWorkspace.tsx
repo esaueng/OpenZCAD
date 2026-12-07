@@ -267,8 +267,7 @@ import { sheetListsParts } from '../lib/drawing/sheetParts';
 import {
   allPinnedPartBodies,
   sheetDrawsAnyOf,
-  viewPartRowMismatches,
-  type ViewPartRowMismatch
+  viewPartRowMismatches
 } from '../lib/drawing/viewPartRows';
 import { viewCosmeticThreads } from '../lib/drawing/cosmeticThreads';
 import {
@@ -6705,16 +6704,6 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       props.onStatus(verdict.refusal);
     }
   };
-  /**
-   * #2840: draws the view in the row the pinned parts it shows are in, by
-   * setting its base view's Configuration (`pinView`).
-   */
-  const drawInPartRow = (mismatch: ViewPartRowMismatch) => {
-    const base = sheet?.views.find(
-      (view) => view.viewId === mismatch.offer?.baseViewId
-    );
-    if (base && mismatch.offer) pinView(base, mismatch.offer.rowId);
-  };
   settlePin.current = () => {
     if (!pinCheck || !sheet) return;
     // As the sheet and model are now: a row the model has since changed is
@@ -8686,8 +8675,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   );
   // #2805: the parts list or a balloon reads a part not built yet.
   const bomWaiting = bomTable?.checking === true && sheetListsParts(sheet);
+  // #2840: a kept drawing held for its pinned parts waits on an Update; when
+  // a failed feature or a deleted body withholds the Update, that is said
+  // first, as what to do.
   const partRowReason = keptPartHeld
-    ? KEPT_PINNED_PART_REASON
+    ? (sourceFailureReason ??
+      (status?.kind === 'missing' ? message : null) ??
+      KEPT_PINNED_PART_REASON)
     : (partRowMismatches[0]?.reason ?? null);
   const exportReason = failureBlocks
     ? exportFailureReason
@@ -9620,20 +9614,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             (entry) => entry.view.viewId === selectedView.viewId
           );
           return mismatch ? (
-            <div className="drawing-row-mismatch" role="note">
-              <p className="drawing-hint">{mismatch.reason}</p>
-              {mismatch.offer && (
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={!editable}
-                  title={editDisabledReason ?? undefined}
-                  onClick={() => drawInPartRow(mismatch)}
-                >
-                  {`Draw this view in ${mismatch.offer.rowName}`}
-                </button>
-              )}
-            </div>
+            <p className="drawing-hint drawing-row-mismatch" role="note">
+              {mismatch.reason}
+            </p>
           ) : null;
         })()}
         {(() => {
@@ -10605,20 +10588,6 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 onClick={offerSubstitution}
               >
                 Export using the active configuration…
-              </button>
-            )}
-            {exportReason === partRowReason && partRowMismatches[0]?.offer && (
-              <button
-                type="button"
-                className="secondary"
-                disabled={!editable}
-                title={
-                  editDisabledReason ??
-                  'Sets the view’s Configuration, as its panel does. Views made from it follow.'
-                }
-                onClick={() => drawInPartRow(partRowMismatches[0]!)}
-              >
-                {`Draw this view in ${partRowMismatches[0].offer.rowName}`}
               </button>
             )}
             {brokenCount > 0 && (
