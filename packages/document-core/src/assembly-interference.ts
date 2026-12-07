@@ -1,4 +1,7 @@
 import {
+  assemblyOpenLoopMessage,
+  assemblyOpenLoops,
+  millimetresPerUnit,
   solveAssembly,
   transformToMatrix4,
   type AssemblyInterferenceOperand,
@@ -59,16 +62,29 @@ export function assemblyCheckComponents(
  * so the exploded view, which only pulls parts apart for presentation, never
  * enters it. A component whose body is gone is reported in `missing` rather
  * than dropped, so a broken reference never reads as "no interference".
+ *
+ * AS09: a loop the solver drives that does not close at the stored values
+ * has no assembled pose to check, so `open` says why and the check must
+ * not run (a loop the solver does not drive is checked as before).
  */
 export function assemblyInterferenceOperands(
   document: ProjectDocument,
   isLive: (bodyId: BodyId) => boolean = (bodyId) =>
     isLiveAssemblyBody(document, bodyId)
-): { operands: AssemblyInterferenceOperand[]; missing: string[] } {
+): {
+  operands: AssemblyInterferenceOperand[];
+  missing: string[];
+  open?: string;
+} {
   const set = document.assembly;
   if (!set) return { operands: [], missing: [] };
   const { components, missing } = assemblyCheckComponents(document, isLive);
-  const solution = solveAssembly(set, undefined, undefined, new Set(missing));
+  const stale = new Set(missing);
+  const solution = solveAssembly(set, undefined, undefined, stale);
+  const loop = assemblyOpenLoops(set, {
+    millimetresPerUnit: millimetresPerUnit(document.units),
+    staleComponents: stale
+  })[0];
   const operands: AssemblyInterferenceOperand[] = [];
   for (const { componentId, bodyId } of components) {
     const pose = solution.poses.get(componentId);
@@ -81,7 +97,13 @@ export function assemblyInterferenceOperands(
   // Display order, as the parts list has them.
   const order = new Map(set.components.map((c, index) => [c.id, index]));
   missing.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
-  return { operands, missing };
+  return loop
+    ? {
+        operands,
+        missing,
+        open: `${assemblyOpenLoopMessage(set, loop)} Close it to check for interference.`
+      }
+    : { operands, missing };
 }
 
 /**

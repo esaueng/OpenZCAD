@@ -2,6 +2,9 @@ import {
   assemblyDrivenLoopBlocks,
   assemblyJointForest,
   assemblyLoopStudyFrame,
+  assemblyOpenLoopMessage,
+  assemblyOpenLoops,
+  coupledJointValues,
   solveAssemblyLoops,
   type AssemblyCouplingEnd,
   type AssemblyForestLink,
@@ -153,6 +156,45 @@ export function loopStudyContext(): LoopDriveContext {
 /** The loops a study keys on one motion: those the solver drives. */
 export function studyLoopBlocks(set: AssemblySet): AssemblyLoopBlock[] {
   return assemblyDrivenLoopBlocks(set, loopStudyContext());
+}
+
+/**
+ * AS09 slice 4: why the shown pose cannot be saved as a position: a loop
+ * the solver drives does not close at it. Null when every such loop does.
+ */
+export function savePositionLoopRefusal(
+  set: AssemblySet,
+  loops: LoopStatus
+): string | null {
+  const open = loops.blocks.find(
+    (report) => !report.closed && report.diagnostic?.code !== 'loop:unsupported'
+  );
+  return open
+    ? `${assemblyOpenLoopMessage(set, open)} Close it to save a position.`
+    : null;
+}
+
+/**
+ * AS09 slice 4: why a saved position cannot be applied: the values it
+ * writes, settled through the couplings as applying it settles them, leave
+ * a loop the solver drives open. Applying is then refused whole. Null when
+ * every such loop closes there.
+ */
+export function applyPositionLoopRefusal(
+  set: AssemblySet,
+  position: {
+    name: string;
+    values: Readonly<Record<string, readonly number[]>>;
+  }
+): string | null {
+  const settled = coupledJointValues(
+    set,
+    new Map(Object.entries(position.values).map(([id, v]) => [id, [...v]]))
+  );
+  const open = assemblyOpenLoops(set, loopStudyContext(), settled)[0];
+  return open
+    ? `${assemblyOpenLoopMessage(set, open, `at ${position.name}`)} The position was not applied.`
+    : null;
 }
 
 /** A study's pose at one time, its loops closed (AS09 slice 4). */

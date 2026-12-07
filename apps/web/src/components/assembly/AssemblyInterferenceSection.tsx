@@ -132,7 +132,9 @@ export function AssemblyInterferenceSection({
     exploded,
     explodeOverrides
   });
-  const { operands, missing } = useMemo(
+  // AS09: `open` when a loop the solver drives does not close at the rest
+  // position; there is no assembled pose to check until it does.
+  const { operands, missing, open } = useMemo(
     () => assemblyInterferenceOperands(document),
     [document]
   );
@@ -162,6 +164,7 @@ export function AssemblyInterferenceSection({
   const enough = operands.length >= 2;
 
   const start = () => {
+    if (open) return;
     const token = ++run.current;
     setState({ kind: 'running', key });
     setOpenPair(null);
@@ -240,26 +243,28 @@ export function AssemblyInterferenceSection({
         <p className="assembly-muted" role="status">
           {!enough
             ? 'Add a second part to check for interference.'
-            : busy
-              ? `Checking ${plural((operands.length * (operands.length - 1)) / 2, 'pair')} exactly…`
-              : state.kind === 'failed'
-                ? `The check failed: ${state.message}`
-                : // The live region: an old result's clearance is never
-                  // read out as if it held now.
-                  stale
-                  ? INTERFERENCE_OUTDATED_HEADLINE
-                  : notFinal
-                    ? notFinal.headline
-                    : summary
-                      ? `${describeInterferenceSummary(summary).headline}${
-                          elsewhere ? ` ${INTERFERENCE_OTHER_POSITION}` : ''
-                        }`
-                      : 'Checks every pair of parts at the rest position, with the exact kernel.'}
+            : open && !busy
+              ? open
+              : busy
+                ? `Checking ${plural((operands.length * (operands.length - 1)) / 2, 'pair')} exactly…`
+                : state.kind === 'failed'
+                  ? `The check failed: ${state.message}`
+                  : // The live region: an old result's clearance is never
+                    // read out as if it held now.
+                    stale
+                    ? INTERFERENCE_OUTDATED_HEADLINE
+                    : notFinal
+                      ? notFinal.headline
+                      : summary
+                        ? `${describeInterferenceSummary(summary).headline}${
+                            elsewhere ? ` ${INTERFERENCE_OTHER_POSITION}` : ''
+                          }`
+                        : 'Checks every pair of parts at the rest position, with the exact kernel.'}
         </p>
         <button
           type="button"
           className="assembly-link-button"
-          disabled={!enough || busy}
+          disabled={!enough || busy || !!open}
           onClick={start}
           title="Exact pairwise check of the parts at the rest position"
         >

@@ -8,7 +8,13 @@ import {
 } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
-import { createProjectDocument } from '@openzcad/document-core';
+import {
+  assemblyInterferenceOperands,
+  assemblySweepPositions,
+  createProjectDocument,
+  planAssemblySweep,
+  sweepMovedJoints
+} from '@openzcad/document-core';
 import {
   LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD,
   LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
@@ -39,18 +45,24 @@ import {
 } from './assembleWorkspace';
 import { dofLabel } from './assemblyUi';
 import { useAssemblyView } from './useAssemblyView';
-import { JointDetails } from '../../components/assembly/AssemblyDetails';
+import {
+  AssemblyPositions,
+  JointDetails
+} from '../../components/assembly/AssemblyDetails';
 import { buildAssemblyView } from './assemblyView';
 import {
+  applyPositionLoopRefusal,
   driveLoop,
   inDrivenLoop,
   loopDragAnchored,
   loopJointNote,
   loopStatus,
   loopStudyPose,
+  savePositionLoopRefusal,
   showAssemblyDocument,
   studyLoopBlocks
 } from './loopDrive';
+import { exportLoopRefusal } from './loopExport';
 import { withLiveBodies } from '../../test/assemblyFixture';
 import {
   createDefaultStudy,
@@ -2039,5 +2051,263 @@ describe('coupled loops in Assemble (AS09 slice 4)', () => {
     });
     // The wheel follows the loop, so the loop's note is its note too.
     expect(loopJointNote(status, 'wheel')?.kind).toBe('open');
+  });
+});
+
+describe('positions, export and interference of loops (AS09 slice 4)', () => {
+  const grashof = [20, 70, 50, 60] as const;
+  const triple = [40, 30, 45, 60] as const;
+  const live = () => true;
+
+  /** The tie's gap between the coupler and rocker poses (column-major). */
+  function tieGap(
+    matrices: ReadonlyMap<string, readonly number[]> | Record<string, number[]>,
+    links: readonly [number, number, number, number]
+  ): number {
+    const get = (id: string) =>
+      (matrices instanceof Map
+        ? matrices.get(id)
+        : (matrices as Record<string, number[]>)[id]) as readonly number[];
+    const at = (m: readonly number[], p: Vector3): Vector3 =>
+      v(
+        m[0]! * p.x + m[4]! * p.y + m[8]! * p.z + m[12]!,
+        m[1]! * p.x + m[5]! * p.y + m[9]! * p.z + m[13]!,
+        m[2]! * p.x + m[6]! * p.y + m[10]! * p.z + m[14]!
+      );
+    const a = at(get('coupler'), v(links[1], 0));
+    const b = at(get('rocker'), v(links[2], 0));
+    return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  }
+
+  function study(
+    tracks: { jointId: string; keys: [number, number][] }[]
+  ): AssemblyMotionStudy {
+    return {
+      id: 'study',
+      name: 'Crank',
+      durationS: 2,
+      playback: 'ping-pong',
+      tracks: tracks.map(({ jointId, keys }) => ({
+        jointId,
+        dof: 0,
+        keys: keys.map(([t, value]) => ({ t, value, easing: 'linear' }))
+      }))
+    };
+  }
+
+  function withStudy(document: ProjectDocument, keyed: AssemblyMotionStudy) {
+    const set = document.assembly;
+    if (!set) throw new Error('no assembly');
+    return { ...document, assembly: { ...set, studies: [keyed] } };
+  }
+
+  it('sweeps a study of a loop through closed poses, the whole loop moving', () => {
+    const { live: doc } = fourBarDocument(grashof, 40, 1);
+    const document = withStudy(
+      doc(),
+      study([
+        {
+          jointId: 'crank',
+          keys: [
+            [0, 40],
+            [2, 200]
+          ]
+        }
+      ])
+    );
+    const source = { kind: 'study', studyId: 'study' } as const;
+    const planned = planAssemblySweep(document, source, live);
+    if (!planned.ok) throw new Error(planned.reason);
+    expect(sweepMovedJoints(document.assembly, source)).toEqual(
+      new Set(['crank', 'coupler', 'rocker', 'tie'])
+    );
+    // Every pair the loop moves is swept: the rocker turns against the
+    // ground by closure alone, so that pair is never left at rest.
+    expect(planned.plan.pairs).toContainEqual(['coupler', 'rocker']);
+    expect(planned.plan.pairs).toContainEqual(['ground', 'rocker']);
+    expect(planned.plan.rest).toEqual([]);
+    const positions = assemblySweepPositions(
+      document,
+      planned.plan,
+      planned.plan.positions.map((at) => ({ at, pairs: planned.plan.pairs }))
+    );
+    for (const position of positions)
+      expect(tieGap(position.matrices, grashof)).toBeLessThanOrEqual(
+        LOOP_CLOSURE_LINEAR_TOLERANCE_MM
+      );
+    // The crank turned from 40° to 200°, so the poses are not the rest one.
+    const last = positions.at(-1)!.matrices.crank!;
+    expect(Math.atan2(last[1]!, last[0]!) / DEG).toBeCloseTo(-160, 6);
+  });
+
+  it('refuses a sweep that would check an open loop, never sampling it', () => {
+    const plain = fourBarDocument(grashof, 40, 1).live();
+    // A joint of the loop swept on its own would open it.
+    const joint = planAssemblySweep(
+      plain,
+      { kind: 'joint', jointId: 'crank', dof: 0 },
+      live
+    );
+    expect(joint).toEqual({
+      ok: false,
+      reason:
+        'crank moves a closed loop: sweep a motion study that keys it instead.'
+    });
+    // A study keying two motions of one loop leaves it to its keys.
+    const two = planAssemblySweep(
+      withStudy(
+        plain,
+        study([
+          {
+            jointId: 'crank',
+            keys: [
+              [0, 40],
+              [2, 80]
+            ]
+          },
+          { jointId: 'rocker', keys: [[0, 10]] }
+        ])
+      ),
+      { kind: 'study', studyId: 'study' },
+      live
+    );
+    expect(two.ok).toBe(false);
+    expect(!two.ok && two.reason).toMatch(/keys more than one motion/);
+    // A loop that stops partway: the study cannot be followed to its end.
+    const stops = planAssemblySweep(
+      withStudy(
+        fourBarDocument(triple, 0, 1).live(),
+        study([
+          {
+            jointId: 'crank',
+            keys: [
+              [0, 0],
+              [2, 120]
+            ]
+          }
+        ])
+      ),
+      { kind: 'study', studyId: 'study' },
+      live
+    );
+    expect(stops.ok).toBe(false);
+    expect(!stops.ok && stops.reason).toMatch(
+      /^Crank can’t be swept\. The loop stops at \d+\.\d\d s: /
+    );
+    // A saved pose that does not close: no rest pose to start from.
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    for (const source of [
+      { kind: 'joint', jointId: 'crank', dof: 0 } as const,
+      { kind: 'study', studyId: 'study' } as const
+    ]) {
+      const planned = planAssemblySweep(
+        withStudy(
+          open,
+          study([
+            {
+              jointId: 'crank',
+              keys: [
+                [0, 40],
+                [2, 80]
+              ]
+            }
+          ])
+        ),
+        source,
+        live
+      );
+      expect(planned).toEqual({
+        ok: false,
+        reason:
+          'The loop of crank, coupler, rocker and tie does not close as it stands. Close it to check for interference.'
+      });
+    }
+  });
+
+  it('checks a closed loop at rest, and refuses one that does not close', () => {
+    const closed = assemblyInterferenceOperands(
+      fourBarDocument(grashof, 40, 1).live(),
+      live
+    );
+    expect(closed.open).toBeUndefined();
+    expect(closed.operands).toHaveLength(4);
+    const open = assemblyInterferenceOperands(
+      fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live(),
+      live
+    );
+    expect(open.open).toBe(
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it to check for interference.'
+    );
+  });
+
+  it('refuses an export that would place an open loop, and only that', () => {
+    expect(
+      exportLoopRefusal(fourBarDocument(grashof, 40, 1).live(), [])
+    ).toBeNull();
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    expect(exportLoopRefusal(open, [])).toBe(
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.'
+    );
+    expect(exportLoopRefusal(open, [open.bodyOrder[2] as BodyId])).toMatch(
+      /^The loop of crank/
+    );
+    // A body no part shows carries no placement.
+    expect(exportLoopRefusal(open, ['body_elsewhere' as BodyId])).toBeNull();
+  });
+
+  it('saves and applies positions of a closed loop, and refuses open ones', () => {
+    const { live: doc } = fourBarDocument(grashof, 40, 1);
+    const plain = doc();
+    const set = plain.assembly!;
+    const closed = Object.fromEntries(set.joints.map((j) => [j.id, j.values]));
+    expect(
+      applyPositionLoopRefusal(set, { name: 'Rest', values: closed })
+    ).toBeNull();
+    expect(savePositionLoopRefusal(set, view(plain).loops)).toBeNull();
+    const opened = { ...closed, tie: [(closed.tie?.[0] ?? 0) + 5] };
+    expect(
+      applyPositionLoopRefusal(set, { name: 'Bent', values: opened })
+    ).toBe(
+      'The loop of crank, coupler, rocker and tie does not close at Bent. The position was not applied.'
+    );
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    expect(savePositionLoopRefusal(open.assembly!, view(open).loops)).toBe(
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it to save a position.'
+    );
+
+    // In the panel: the refused position is not applied, the other is.
+    const document = {
+      ...plain,
+      assembly: {
+        ...set,
+        positions: [
+          { id: 'bent', name: 'Bent', values: opened },
+          { id: 'rest', name: 'Rest', values: closed }
+        ]
+      }
+    };
+    const executed: string[] = [];
+    const statuses: [string, boolean][] = [];
+    render(
+      createElement(AssemblyPositions, {
+        model: view(document),
+        execute: (command) => {
+          executed.push(command.kind);
+          return true;
+        },
+        onStatus: (message, options) =>
+          statuses.push([message, options?.refusal === true])
+      })
+    );
+    fireEvent.click(screen.getByText('Bent'));
+    expect(executed).toEqual([]);
+    expect(statuses).toEqual([
+      [
+        'The loop of crank, coupler, rocker and tie does not close at Bent. The position was not applied.',
+        true
+      ]
+    ]);
+    fireEvent.click(screen.getByText('Rest'));
+    expect(executed).toHaveLength(1);
   });
 });

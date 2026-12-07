@@ -758,4 +758,72 @@ Tests:
 - `apps/web/src/components/viewer/assemblyViewport.test.ts` checks that a
   loop joint drags with a study open and its release keys the pose.
 
-Next is slice 4's third part: positions, export and interference.
+Slice 4's third part followed: positions, export and interference.
+
+## Slice 4 record, third part: positions, export and interference
+
+Nothing that treats a pose as the assembled product describes a loop the
+solver drives while that loop is open. Each such output either closes the
+loop through the solve or refuses, naming the loop.
+
+- **Which loops are open.** `assemblyOpenLoops`
+  ([`assembly-loop-study.ts`](../../packages/shared/src/assembly-loop-study.ts))
+  lists the loops the solver drives that do not close at given values. It
+  defaults to the saved values, and checks without corrector iterations,
+  as Assemble shows them. `assemblyOpenLoopMessage` names the loop's
+  joints, and the solver's reason when there is more to say than "does
+  not close". Loops the solver does not drive (`loop:unsupported`) are not
+  listed, so they behave as on `main` (#2892).
+- **File export.** STEP, IGES and the mesh formats place every part a body
+  shows at the tree solve of the stored values (AS04). That code runs in
+  the exact kernel's worker chunks. So the geometry worker client asks
+  `exportLoopRefusal`
+  ([`loopExport.ts`](../../apps/web/src/lib/assembly/loopExport.ts)) from
+  its own lazy chunk before it posts an export that could place parts.
+  The client asks only when the assembly has joints and the format places
+  parts. While a driven loop is open, the export is refused whole with the
+  loop's message. An export of bodies no part shows carries no placement,
+  so it is not refused. Parts resolve as the export resolves them: a part
+  pinned to another configuration row counts as built.
+- **Interference at rest.** `assemblyInterferenceOperands` returns `open`
+  when a driven loop is open at the stored values. The panel then shows
+  why and disables Check.
+- **Interference through motion.** `planAssemblySweep` refuses:
+  - a rest pose with a driven loop open;
+  - a joint sweep of a motion a driven loop moves (one motion set alone
+    would open the loop; #2894);
+  - a study keying more than one motion of a driven loop;
+  - a study whose loop stops: the frame at the study's end lists any stop,
+    since a stop holds every later time.
+
+  Otherwise a study's positions are posed from `assemblyLoopStudyFrame`,
+  the same closed frame the timeline, the player and animation export
+  use. `sweepMovedJoints` counts every joint of a loop a study moves, and
+  the joints coupled to it, as moved. So a link that turns by closure alone
+  (a rocker against the ground) is swept, never left with the rest-pose
+  verdict. "Show" poses a position from the same frame.
+- **Positions.** Saving is refused while a driven loop is open at the shown
+  pose. Applying a position settles its values through the couplings, as
+  `setAssemblyPose` does, and is refused whole when they leave a driven
+  loop open. Both refusals are said as refusals in the status.
+- **Not in this part.** Drawing exploded views still draw the stored values
+  (#2893). Animating or sweeping a loop joint directly is #2894. The
+  solve's preview timing budget is unmeasured (#2895).
+
+Tests: `apps/web/src/lib/assembly/loopDrive.test.ts`, "positions, export
+and interference of loops", covers:
+
+- a study of a four-bar swept through 25 positions, each with the tie
+  closed within 0.001 mm and the whole loop counted as moved (the
+  ground–rocker pair swept);
+- the sweep refusals above, each with its message;
+- the rest check passing a closed loop and refusing an open one;
+- an export of an open loop refused, also for one part's body, and not for
+  a body no part shows;
+- positions saved and applied when closed, refused when open, and a
+  refused chip in the panel executing nothing.
+
+`apps/web/src/hooks/useGeometryWorker.test.tsx` checks the client asks
+the loop check before a placing export, sends nothing on a refusal, asks
+about every shown body for an export of all of them, and does not ask for
+a sketch's DXF.

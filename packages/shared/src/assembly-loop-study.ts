@@ -12,6 +12,7 @@ import {
 } from './assembly-kinematics';
 import {
   solveAssemblyLoops,
+  type AssemblyLoopBlockReport,
   type AssemblyLoopDiagnostic
 } from './assembly-loop-solver';
 
@@ -99,7 +100,7 @@ interface CacheEntry {
 const cache = new WeakMap<AssemblyMotionStudy, CacheEntry>();
 
 /** Whether a motion is one the block moves: a joint on it, or a coupled follower motion. */
-function blockMoves(
+export function assemblyLoopBlockMoves(
   block: AssemblyLoopBlock,
   motion: AssemblyCouplingEnd
 ): boolean {
@@ -124,7 +125,9 @@ export function assemblyLoopStudyTracks(
   const forest = assemblyJointForest(set, staleComponents);
   const out: { block: AssemblyLoopBlock; tracks: AssemblyTrack[] }[] = [];
   for (const block of forest.blocks) {
-    const tracks = study.tracks.filter((track) => blockMoves(block, track));
+    const tracks = study.tracks.filter((track) =>
+      assemblyLoopBlockMoves(block, track)
+    );
     if (tracks.length > 0) out.push({ block, tracks });
   }
   return out;
@@ -155,6 +158,58 @@ export function assemblyDrivenLoopBlocks(
       .map((report) => key(report.closures))
   );
   return forest.blocks.filter((block) => driven.has(key(block.closures)));
+}
+
+/**
+ * The loops the solver drives that do not close at `values` (default the
+ * saved values), checked without corrector iterations, as Assemble shows
+ * them: poses an export, an interference check or a saved position must
+ * not describe (AS09 slice 4). Loops the solver does not drive
+ * (`loop:unsupported`) are not listed: they keep the behaviour they had
+ * before loops were solved.
+ */
+export function assemblyOpenLoops(
+  set: AssemblySet,
+  context: AssemblyLoopStudyContext,
+  values?: ReadonlyMap<string, readonly number[]>
+): AssemblyLoopBlockReport[] {
+  if (assemblyJointForest(set, context.staleComponents).blocks.length === 0)
+    return [];
+  const result = solveAssemblyLoops(set, {
+    ...(values ? { values } : {}),
+    millimetresPerUnit: context.millimetresPerUnit,
+    maxIterations: 0,
+    ...(context.staleComponents
+      ? { staleComponents: context.staleComponents }
+      : {})
+  });
+  return result.blocks.filter(
+    (report) => !report.closed && report.diagnostic?.code !== 'loop:unsupported'
+  );
+}
+
+/**
+ * One sentence saying that a loop is open, naming its joints, and why when
+ * the solver says more than that it does not close.
+ */
+export function assemblyOpenLoopMessage(
+  set: AssemblySet,
+  report: AssemblyLoopBlockReport,
+  /** Where it does not close: "as it stands", "at Lifted". */
+  where = 'as it stands'
+): string {
+  const names = report.joints.map(
+    (id) => set.joints.find((j) => j.id === id)?.name ?? id
+  );
+  const listed =
+    names.length <= 1
+      ? (names[0] ?? '')
+      : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  const why =
+    report.diagnostic && report.diagnostic.code !== 'loop:no-closure'
+      ? ` ${report.diagnostic.message}`
+      : '';
+  return `The loop of ${listed} does not close ${where}.${why}`;
 }
 
 /** The checkpoint times of a chain: 0, the track's key times and even steps. */

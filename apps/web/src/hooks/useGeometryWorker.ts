@@ -140,6 +140,21 @@ const UTF8_TOPOLOGY_MIN_BODIES = 256;
 /** How often the watchdog samples worker silence. */
 const WATCHDOG_TICK_MS = 1_000;
 
+/**
+ * The export formats that place each part a body shows where the assembly
+ * solved it (AS04): STEP as product structure, the rest baked in.
+ */
+const PLACING_EXPORT_FORMATS: ReadonlySet<GeometryExportFormat> = new Set([
+  'step',
+  'iges',
+  'stl',
+  'stl-binary',
+  '3mf',
+  'obj',
+  'glb',
+  'ply'
+]);
+
 function respawnBudget(phase: GeometryWorkerPhase): number | null {
   return phase === 'ready' || phase === 'failed'
     ? null
@@ -1854,6 +1869,88 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     );
   };
 
+  /** Posts one export to the worker (see `exportModel`). */
+  const postExport: GeometryWorkerApi['exportModel'] = (
+    format,
+    document,
+    bodyIds,
+    options
+  ) => {
+    const worker = workerRef.current;
+    if (!worker) {
+      return Promise.reject(new Error('Geometry worker is unavailable.'));
+    }
+    if (options?.signal?.aborted) {
+      return Promise.reject(abortError());
+    }
+    const requestId = crypto.randomUUID();
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        if (!exportRequests.current.delete(requestId)) {
+          return; // Already settled.
+        }
+        stateSubscribers.current.delete(requestId);
+        // Best effort: the worker drops the job if it has not started; a
+        // running wasm build cannot be interrupted, but its result finds
+        // no pending request and is discarded.
+        armedRef.current = true;
+        workerRef.current?.postMessage({ type: 'cancel', requestId });
+        reject(abortError());
+      };
+      exportRequests.current.set(requestId, {
+        resolve: (value) => {
+          options?.signal?.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        reject: (error) => {
+          options?.signal?.removeEventListener('abort', onAbort);
+          reject(error);
+        }
+      });
+      if (options?.onState) {
+        stateSubscribers.current.set(requestId, options.onState);
+      }
+      options?.signal?.addEventListener('abort', onAbort, { once: true });
+      watchRequest(requestId);
+      worker.postMessage({
+        type: 'export',
+        requestId,
+        document: documentForWorker(document),
+        bodyIds,
+        format,
+        ...(options?.deflection !== undefined
+          ? { deflection: options.deflection }
+          : {}),
+        ...(options?.angularTolerance !== undefined
+          ? { angularTolerance: options.angularTolerance }
+          : {}),
+        ...(options?.units !== undefined ? { units: options.units } : {}),
+        ...(options?.face !== undefined ? { face: options.face } : {}),
+        ...(options?.section !== undefined ? { section: options.section } : {}),
+        ...(options?.sketchId !== undefined
+          ? { sketchId: options.sketchId }
+          : {}),
+        ...(options?.cncLayout ? { cncLayout: options.cncLayout } : {}),
+        ...(options?.transparent !== undefined
+          ? { transparent: options.transparent }
+          : {}),
+        ...(options?.fileName !== undefined
+          ? { fileName: options.fileName }
+          : {}),
+        ...(options?.objMaterials
+          ? { objMaterials: options.objMaterials }
+          : {}),
+        ...(options?.stepProtocol !== undefined
+          ? { stepProtocol: options.stepProtocol }
+          : {}),
+        ...(options?.bodySelection ? { bodySelection: true } : {}),
+        ...(options?.allShownBodies ? { allShownBodies: true } : {}),
+        ...(options?.rowId !== undefined ? { rowId: options.rowId } : {}),
+        ...(options?.activeRowFor ? { activeRowFor: options.activeRowFor } : {})
+      });
+    });
+  };
+
   return {
     state,
     fontsArrived,
@@ -2055,83 +2152,24 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       });
     },
     exportModel(format, document, bodyIds, options) {
-      const worker = workerRef.current;
-      if (!worker) {
-        return Promise.reject(new Error('Geometry worker is unavailable.'));
-      }
-      if (options?.signal?.aborted) {
-        return Promise.reject(abortError());
-      }
-      const requestId = crypto.randomUUID();
-      return new Promise((resolve, reject) => {
-        const onAbort = () => {
-          if (!exportRequests.current.delete(requestId)) {
-            return; // Already settled.
+      // AS09 slice 4: an export that places the assembly's parts is refused
+      // while a loop the solver drives is open (`exportLoopRefusal`), asked
+      // from its own lazy chunk so the solver stays out of the entry chunk.
+      if (
+        PLACING_EXPORT_FORMATS.has(format) &&
+        (document.assembly?.joints.length ?? 0) > 0
+      )
+        return import('../lib/assembly/loopExport').then(
+          ({ exportLoopRefusal }) => {
+            const refusal = exportLoopRefusal(
+              document,
+              options?.allShownBodies ? [] : bodyIds
+            );
+            if (refusal) throw new Error(refusal);
+            return postExport(format, document, bodyIds, options);
           }
-          stateSubscribers.current.delete(requestId);
-          // Best effort: the worker drops the job if it has not started; a
-          // running wasm build cannot be interrupted, but its result finds
-          // no pending request and is discarded.
-          armedRef.current = true;
-          workerRef.current?.postMessage({ type: 'cancel', requestId });
-          reject(abortError());
-        };
-        exportRequests.current.set(requestId, {
-          resolve: (value) => {
-            options?.signal?.removeEventListener('abort', onAbort);
-            resolve(value);
-          },
-          reject: (error) => {
-            options?.signal?.removeEventListener('abort', onAbort);
-            reject(error);
-          }
-        });
-        if (options?.onState) {
-          stateSubscribers.current.set(requestId, options.onState);
-        }
-        options?.signal?.addEventListener('abort', onAbort, { once: true });
-        watchRequest(requestId);
-        worker.postMessage({
-          type: 'export',
-          requestId,
-          document: documentForWorker(document),
-          bodyIds,
-          format,
-          ...(options?.deflection !== undefined
-            ? { deflection: options.deflection }
-            : {}),
-          ...(options?.angularTolerance !== undefined
-            ? { angularTolerance: options.angularTolerance }
-            : {}),
-          ...(options?.units !== undefined ? { units: options.units } : {}),
-          ...(options?.face !== undefined ? { face: options.face } : {}),
-          ...(options?.section !== undefined
-            ? { section: options.section }
-            : {}),
-          ...(options?.sketchId !== undefined
-            ? { sketchId: options.sketchId }
-            : {}),
-          ...(options?.cncLayout ? { cncLayout: options.cncLayout } : {}),
-          ...(options?.transparent !== undefined
-            ? { transparent: options.transparent }
-            : {}),
-          ...(options?.fileName !== undefined
-            ? { fileName: options.fileName }
-            : {}),
-          ...(options?.objMaterials
-            ? { objMaterials: options.objMaterials }
-            : {}),
-          ...(options?.stepProtocol !== undefined
-            ? { stepProtocol: options.stepProtocol }
-            : {}),
-          ...(options?.bodySelection ? { bodySelection: true } : {}),
-          ...(options?.allShownBodies ? { allShownBodies: true } : {}),
-          ...(options?.rowId !== undefined ? { rowId: options.rowId } : {}),
-          ...(options?.activeRowFor
-            ? { activeRowFor: options.activeRowFor }
-            : {})
-        });
-      });
+        );
+      return postExport(format, document, bodyIds, options);
     },
     meshQuality(document, bodyIds, deflection, options) {
       const posted = postRequest(meshQualityRequests.current, {

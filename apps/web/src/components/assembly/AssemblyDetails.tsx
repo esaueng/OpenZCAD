@@ -67,7 +67,12 @@ import { PlaybackControl } from './PlaybackControl';
 import { gearMeshCardContext } from './gearMeshEntry';
 import { JointCouplingEditor } from './JointCouplingEditor';
 import { couplingTargets } from '../../lib/assembly/jointCoupling';
-import { drivenBlock, loopJointNote } from '../../lib/assembly/loopDrive';
+import {
+  applyPositionLoopRefusal,
+  drivenBlock,
+  loopJointNote,
+  savePositionLoopRefusal
+} from '../../lib/assembly/loopDrive';
 
 export interface AssemblyDetailsProps {
   document: ProjectDocument;
@@ -855,11 +860,18 @@ export function ComponentDetails({
  * back to. They belong to the whole assembly, not to one joint, so they sit
  * in their own section. A chip applies its position; a double-click renames
  * it; × deletes it. Each is one undoable command.
+ *
+ * AS09: a position never holds or makes an open loop. Saving is refused
+ * while a loop the solver drives does not close at the shown pose, and
+ * applying a position whose values leave one open is refused whole.
  */
 export function AssemblyPositions({
   execute,
-  model
-}: Pick<AssemblyDetailsProps, 'execute' | 'model'>) {
+  model,
+  onStatus
+}: Pick<AssemblyDetailsProps, 'execute' | 'model'> & {
+  onStatus(message: string, options?: { refusal?: boolean }): void;
+}) {
   const [saving, setSaving] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const currentValues = (): Record<string, number[]> =>
@@ -899,6 +911,11 @@ export function AssemblyPositions({
               title={`Move the joints to ${position.name} · double-click to rename`}
               onClick={(event) => {
                 if (event.detail > 1) return;
+                const refusal = applyPositionLoopRefusal(model.set, position);
+                if (refusal) {
+                  onStatus(refusal, { refusal: true });
+                  return;
+                }
                 assemblyRuntime.stop();
                 execute(
                   commandFactories.setAssemblyPose(
@@ -951,7 +968,11 @@ export function AssemblyPositions({
           type="button"
           className="assembly-link-button"
           title="Save where every joint is now, to come back to"
-          onClick={() => setSaving(true)}
+          onClick={() => {
+            const refusal = savePositionLoopRefusal(model.set, model.loops);
+            if (refusal) onStatus(refusal, { refusal: true });
+            else setSaving(true);
+          }}
         >
           <Plus size={12} aria-hidden="true" />
           Save position

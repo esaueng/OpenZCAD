@@ -17,6 +17,7 @@ import {
   ASSEMBLY_JOINT_DOFS,
   coupledJointLimits,
   jointSweepRange,
+  millimetresPerUnit,
   type AssemblyDofUnit,
   type AssemblyInterferenceReport,
   type ProjectDocument
@@ -267,7 +268,13 @@ export function AssemblyMotionInterference({
       onStatus('That motion is no longer in the assembly; sweep again.');
       return;
     }
-    const { overrides, drivers } = assemblySweepOverrides(set, source, at);
+    // A study's loops closed as the sweep checked them (AS09).
+    const { overrides, drivers } = assemblySweepOverrides(
+      set,
+      source,
+      at,
+      millimetresPerUnit(document.units)
+    );
     assemblyRuntime.stop();
     if (source.kind === 'study') {
       assemblyRuntime.selectStudy(source.studyId);

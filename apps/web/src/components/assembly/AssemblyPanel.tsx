@@ -112,7 +112,8 @@ export interface AssemblyPanelProps {
    */
   bomRowParts?: ReadonlyMap<string, AssemblyBomRowPart>;
   execute: AssemblyExecute;
-  onStatus(message: string): void;
+  /** `refusal` marks a refused request (a position that opens a loop). */
+  onStatus(message: string, options?: { refusal?: boolean }): void;
   /**
    * A toast: after parts are first made, and after a delete, which offers
    * Undo when `undo` is set.
@@ -986,7 +987,11 @@ function AssemblyLists({
             count={set.positions.length}
             shown={shows('positions')}
           >
-            <AssemblyPositions execute={execute} model={model} />
+            <AssemblyPositions
+              execute={execute}
+              model={model}
+              onStatus={onStatus}
+            />
           </Section>
         ) : null}
 
