@@ -6,6 +6,7 @@ import {
   UNIT_TO_MM,
   MAX_ASSEMBLY_MAGNITUDE,
   assemblyLoopClosureGaps,
+  assemblyLoopStudyFrame,
   coupledJointValues,
   couplingLimitsConflict,
   solveAssembly,
@@ -15,6 +16,7 @@ import {
   type AssemblyJoint,
   type AssemblyJointKind,
   type AssemblyLoopSolveRequest,
+  type AssemblyMotionStudy,
   type AssemblySet,
   type BodyId,
   type Vector3
@@ -3432,5 +3434,143 @@ describe('coupled loops (AS09 slice 4)', () => {
       /Gear couples it to a part that is not built/
     );
     expect(result.reached).toBeNull();
+  });
+});
+
+describe('motion studies of loops (AS09 slice 4)', () => {
+  const grashof = [20, 70, 50, 60] as const;
+  const triple = [40, 30, 45, 60] as const;
+  const context = { millimetresPerUnit: 1 };
+
+  /** A study keying one motion: `keys` are [time, value] pairs. */
+  function study(
+    jointId: string,
+    keys: [number, number][],
+    durationS = 2
+  ): AssemblyMotionStudy {
+    return {
+      id: 'study',
+      name: 'Study',
+      durationS,
+      playback: 'ping-pong',
+      tracks: [
+        {
+          jointId,
+          dof: 0,
+          keys: keys.map(([t, value]) => ({ t, value, easing: 'linear' }))
+        }
+      ]
+    };
+  }
+
+  const crankAt = (values: ReadonlyMap<string, readonly number[]>) =>
+    values.get('crank')?.[0] ?? NaN;
+
+  it('closes the loop at every study time along the keyed crank', () => {
+    const { set } = fourBar(...grashof, 40, 1);
+    const turning = study('crank', [
+      [0, 40],
+      [1.5, 400],
+      [2, 300]
+    ]);
+    for (const t of [0, 0.01, 0.4, 0.75, 1.5, 1.73, 2]) {
+      const frame = assemblyLoopStudyFrame(set, turning, t, context);
+      expect(frame.stops).toEqual([]);
+      const theta = crankAt(frame.values);
+      // The crank keeps its keyed value, unwrapped past a full turn.
+      expect(theta).toBeCloseTo(
+        t <= 1.5 ? 40 + (360 * t) / 1.5 : 400 - (100 * (t - 1.5)) / 0.5,
+        6
+      );
+      expectClosed(set, frame.values, ['tie']);
+      const oracle = fourBarOracle(...grashof, theta, 1);
+      if (!oracle) throw new Error('out of reach');
+      expectNear(
+        worldPoint(set, frame.values, 'coupler', v(grashof[1], 0)),
+        oracle.P,
+        ORACLE_MM
+      );
+    }
+  });
+
+  it('shows the same pose at a time however the times are asked', () => {
+    // A scrub, playback with dropped frames, ping-pong backwards and a
+    // reopened document all ask for the same times in different orders;
+    // each order starts with no checkpoints of its own.
+    const { set } = fourBar(...grashof, 40, 1);
+    const keyed = study('crank', [
+      [0.25, 40],
+      [1, 330],
+      [1.6, 100],
+      [2, 760]
+    ]);
+    const times = [0, 0.1, 0.25, 0.37, 0.9, 1, 1.31, 1.6, 1.77, 1.99, 2];
+    const at = (
+      order: number[],
+      s: AssemblySet = set,
+      k: AssemblyMotionStudy = keyed
+    ) => {
+      const shown = new Map<number, Map<string, number[]>>();
+      for (const t of order)
+        shown.set(t, assemblyLoopStudyFrame(s, k, t, context).values);
+      return times.map((t) => shown.get(t));
+    };
+    const forward = at(times);
+    const clone = () => structuredClone(keyed);
+    expect(at([...times].reverse(), set, clone())).toEqual(forward);
+    expect(
+      at([1.99, 0.37, 2, 0, 1.31, 0.1, 1, 1.77, 0.25, 1.6, 0.9], set, clone())
+    ).toEqual(forward);
+    const reopened = JSON.parse(JSON.stringify(set)) as AssemblySet;
+    expect(at(times, reopened, clone())).toEqual(forward);
+    for (const values of forward) {
+      if (!values) throw new Error('missing frame');
+      expectClosed(set, values, ['tie']);
+    }
+  });
+
+  it('holds a loop at its last closed pose where it cannot follow the keys', () => {
+    // Non-Grashof: the crank stops at its reach bound on the way to 120°.
+    const { set } = fourBar(...triple, 0, 1);
+    const keyed = study('crank', [
+      [0, 0],
+      [1, 120],
+      [2, 0]
+    ]);
+    const early = assemblyLoopStudyFrame(set, keyed, 0.2, context);
+    expect(early.stops).toEqual([]);
+    const late = [1, 1.5, 2].map((t) =>
+      assemblyLoopStudyFrame(set, keyed, t, context)
+    );
+    for (const frame of late) {
+      expect(frame.stops).toHaveLength(1);
+      expect(frame.stops[0]?.diagnostic.code).toBe('loop:singular');
+      expectClosed(set, frame.values, ['tie']);
+    }
+    // Every later time holds the first stop's pose: never the keys' open one.
+    const held = late.map((frame) => crankAt(frame.values));
+    expect(held[0]).toBeLessThan(120);
+    expect(held[1]).toBe(held[2]);
+    expect(late[1]?.stops[0]?.atS).toBe(late[2]?.stops[0]?.atS);
+  });
+
+  it('leaves a loop keyed on two of its motions to the study’s own values', () => {
+    const { set } = fourBar(...grashof, 40, 1);
+    const two = study('crank', [
+      [0, 40],
+      [2, 80]
+    ]);
+    two.tracks.push({
+      jointId: 'rocker',
+      dof: 0,
+      keys: [{ t: 0, value: 10, easing: 'linear' }]
+    });
+    const frame = assemblyLoopStudyFrame(set, two, 1, context);
+    expect(frame.stops).toEqual([]);
+    expect(crankAt(frame.values)).toBe(60);
+    expect(frame.values.get('rocker')).toEqual([10]);
+    expect(frame.values.get('coupler')).toEqual(
+      set.joints.find((j) => j.id === 'coupler')?.values
+    );
   });
 });

@@ -16,8 +16,10 @@ import {
   solveAssembly,
   toUserId,
   transformPoint,
+  type AssemblyCouplingEnd,
   type AssemblyFrame,
   type AssemblyJoint,
+  type AssemblyMotionStudy,
   type BodyId,
   type ProjectDocument,
   type Vector3
@@ -44,9 +46,13 @@ import {
   loopDragAnchored,
   loopJointNote,
   loopStatus,
+  loopStudyPose,
   showAssemblyDocument
 } from './loopDrive';
 import { withLiveBodies } from '../../test/assemblyFixture';
+import { keyPoseAt, loopKeyPose, untrackedMotions } from './motionStudy';
+import { playbackFrame } from './assemblyPlayback';
+import { encodeStudy } from '../motionExport/animationExport';
 
 /**
  * AS09 slice 3: a planar four-bar driven from Assemble. The loop moves as
@@ -170,13 +176,10 @@ function fourBarDocument(
 
 /** Registers the loop driver and commit handler the workspace would. */
 function attach(doc: () => ProjectDocument, manager?: CommandManager) {
-  registerAssemblyLoopDriver((overrides, driver, mode, recording) => {
+  registerAssemblyLoopDriver((overrides, driver, mode) => {
     const set = doc().assembly;
     return set
-      ? driveLoop(set, overrides, driver, mode, {
-          millimetresPerUnit: 1,
-          recording
-        })
+      ? driveLoop(set, overrides, driver, mode, { millimetresPerUnit: 1 })
       : null;
   });
   const commits: Record<string, number[]>[] = [];
@@ -529,70 +532,89 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     expect(commits).toEqual([]);
   });
 
-  it('refuses a loop edit while a motion study records, without keying it', () => {
+  it('moves a loop while a motion study records, and keys only the motion that was moved', () => {
     const { live } = fourBarDocument(grashof, 0, 1);
     const document = live();
     const commits = attach(() => document);
-    const keyed: Record<string, number[]>[] = [];
-    registerStudyPoseSink((values) => {
-      keyed.push(values);
+    const set = document.assembly;
+    if (!set) throw new Error('no assembly');
+    const study = {
+      id: 'study',
+      name: 'Study',
+      durationS: 2,
+      playback: 'once' as const,
+      tracks: []
+    };
+    const keyed: {
+      values: Record<string, number[]>;
+      moved: readonly AssemblyCouplingEnd[];
+    }[] = [];
+    registerStudyPoseSink((values, moved) => {
+      keyed.push({ values, moved });
       return true;
     });
     assemblyRuntime.selectStudy('study');
-    for (const mode of ['gesture', 'typed'] as const) {
-      expect(assemblyRuntime.setOverride('crank', [120], 0, mode)).toBe(false);
-      expect(getAssemblyRuntime().editOverrides.size).toBe(0);
-      expect(getAssemblyRuntime().loopNotice?.message).toMatch(/motion study/);
-    }
-    assemblyRuntime.commitOverrides();
-    expect(keyed).toEqual([]);
-    expect(commits).toEqual([]);
-    // The panel offers no loop gesture to refuse: with a study open, the
-    // loop joint's slider and field are off and say why.
-    assemblyRuntime.clearOverrides();
+    expect(assemblyRuntime.setOverride('crank', [30], 0)).toBe(true);
     expect(getAssemblyRuntime().loopNotice).toBeNull();
-    const model = view(document);
-    const crank = model.set.joints.find((j) => j.id === 'crank');
-    if (!crank) throw new Error('no crank');
+    expectNear(couplerTip(view(document), grashof[1]), oracle(grashof, 30, 1));
+    assemblyRuntime.commitOverrides();
+    expect(commits).toEqual([]);
+    const pose = keyed[0];
+    if (!pose) throw new Error('nothing keyed');
+    // The loop's other joints moved with it, but are closure's, not keys.
+    expect(Object.keys(pose.values).sort()).toEqual(
+      ['coupler', 'crank', 'rocker', 'tie'].sort()
+    );
+    const looped = loopKeyPose(set, study, pose.values, pose.moved);
+    if ('refusal' in looped) throw new Error(looped.refusal);
+    expect(Object.keys(looped.values)).toEqual(['crank']);
+    const result = keyPoseAt(set, study, 1, looped.values, looped.drivers);
+    const keyedStudy = result.study;
+    if (!keyedStudy) throw new Error('not keyed');
+    expect(keyedStudy.tracks.map((t) => t.jointId)).toEqual(['crank']);
+    const keys = keyedStudy.tracks[0]?.keys ?? [];
+    expect(keys.map((k) => k.t)).toEqual([0, 1]);
+    expect(keys[0]?.value).toBe(0);
+    expect(keys[1]?.value).toBeCloseTo(30, 9);
+    // The rest of the loop can no longer take a track of its own.
+    expect(
+      untrackedMotions(set, keyedStudy).map(({ joint }) => joint.id)
+    ).toEqual([]);
+    // Moving another joint of the loop re-keys the crank, the motion the
+    // study already keys there.
+    const rocker = loopKeyPose(
+      set,
+      keyedStudy,
+      { crank: [75], coupler: [1], rocker: [2], tie: [3] },
+      [{ jointId: 'rocker', dof: 0 }]
+    );
+    if ('refusal' in rocker) throw new Error(rocker.refusal);
+    expect(rocker.values).toEqual({ crank: [75] });
+    expect(rocker.drivers).toEqual([{ jointId: 'crank', dof: 0 }]);
+    // With a study open, the loop's joint stays editable in its panel.
     const studyDocument: ProjectDocument = {
       ...document,
-      assembly: {
-        ...model.set,
-        studies: [
-          ...model.set.studies,
-          {
-            id: 'study',
-            name: 'Study',
-            durationS: 2,
-            playback: 'once',
-            tracks: []
-          }
-        ]
-      }
+      assembly: { ...set, studies: [...set.studies, keyedStudy] }
     };
+    const model = view(studyDocument);
+    const crank = model.set.joints.find((j) => j.id === 'crank');
+    if (!crank) throw new Error('no crank');
     const panel = render(
       createElement(JointDetails, {
         document: studyDocument,
         execute: () => true,
         onStatus: () => {},
-        model: { ...model, set: studyDocument.assembly ?? model.set },
+        model,
         joint: crank
       })
     );
     const label = dofLabel('revolute', 0);
     expect(screen.getByRole('textbox', { name: label })).toHaveProperty(
       'disabled',
-      true
+      false
     );
-    expect(
-      screen.getByRole('slider', { name: `${label} slider` })
-    ).toHaveProperty('disabled', true);
-    expect(screen.getByText(/can’t be keyed in a motion study/)).toBeTruthy();
+    expect(screen.queryByText(/can’t be keyed in a motion study/)).toBeNull();
     panel.unmount();
-    // With the study closed the loop moves again.
-    assemblyRuntime.selectStudy(null);
-    expect(assemblyRuntime.setOverride('crank', [20], 0)).toBe(true);
-    expectNear(couplerTip(view(document), grashof[1]), oracle(grashof, 20, 1));
   });
 
   it('stops a sweep when an edit puts its joint in a solved loop', () => {
@@ -688,6 +710,141 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     expect(statuses).toEqual([
       'A joint of a closed loop is moved by hand for now.'
     ]);
+  });
+});
+
+describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
+  const grashof = [20, 70, 50, 60] as const;
+  const triple = [40, 30, 45, 60] as const;
+
+  /** The study keying the crank: [time, value] pairs. */
+  function crankStudy(keys: [number, number][]): AssemblyMotionStudy {
+    return {
+      id: 'study',
+      name: 'Crank',
+      durationS: 2,
+      playback: 'ping-pong',
+      tracks: [
+        {
+          jointId: 'crank',
+          dof: 0,
+          keys: keys.map(([t, value]) => ({ t, value, easing: 'linear' }))
+        }
+      ]
+    };
+  }
+
+  function withStudy(document: ProjectDocument, study: AssemblyMotionStudy) {
+    const set = document.assembly;
+    if (!set) throw new Error('no assembly');
+    return { ...document, assembly: { ...set, studies: [study] } };
+  }
+
+  it('plays, scrubs and reverses a study of the crank closed, the same pose at the same time', () => {
+    const { live } = fourBarDocument(grashof, 0, 1);
+    const document = withStudy(
+      live(),
+      crankStudy([
+        [0, 0],
+        [2, 540]
+      ])
+    );
+    const set = document.assembly;
+    const study = set?.studies[0];
+    if (!set || !study) throw new Error('no study');
+    attach(() => document);
+    // Playback after skipped frames, and on the way back of a ping-pong.
+    const startedAtMs = 1000;
+    for (const [elapsedS, t] of [
+      [0.37, 0.37],
+      [1.5, 1.5],
+      [3.25, 0.75]
+    ] as const) {
+      const frame = playbackFrame(
+        set,
+        {
+          kind: 'study',
+          studyId: 'study',
+          speed: 1,
+          fromS: 0,
+          startedAtMs
+        },
+        startedAtMs + elapsedS * 1000
+      );
+      if (!frame) throw new Error('no frame');
+      expect(frame.studyTimeS).toBeCloseTo(t, 9);
+      expect(frame.notice).toBeNull();
+      // A scrub to the same time shows the same pose.
+      expect(frame.overrides).toEqual(loopStudyPose(set, study, t).overrides);
+      assemblyRuntime.setOverrides(frame.overrides, frame.drivers);
+      const model = view(document);
+      expectClosedView(model);
+      expectNear(
+        couplerTip(model, grashof[1]),
+        oracle(grashof, (540 * t) / 2, 1)
+      );
+    }
+  });
+
+  it('holds a study’s loop at its stop and says so, and refuses to export it', async () => {
+    const { live } = fourBarDocument(triple, 0, 1);
+    const document = withStudy(
+      live(),
+      crankStudy([
+        [0, 0],
+        [1, 120]
+      ])
+    );
+    const set = document.assembly;
+    const study = set?.studies[0];
+    if (!set || !study) throw new Error('no study');
+    attach(() => document);
+    const frame = playbackFrame(
+      set,
+      { kind: 'study', studyId: 'study', speed: 1, fromS: 0, startedAtMs: 0 },
+      1500
+    );
+    if (!frame) throw new Error('no frame');
+    expect(frame.notice?.message).toMatch(/^The loop stops at \d+\.\d\d s: /);
+    assemblyRuntime.setOverrides(
+      frame.overrides,
+      frame.drivers,
+      [],
+      frame.notice ?? null
+    );
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
+    expectClosedView(view(document));
+    // Closing the study drops the held pose and its notice together.
+    assemblyRuntime.stop();
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    assemblyRuntime.setOverrides(
+      frame.overrides,
+      frame.drivers,
+      [],
+      frame.notice ?? null
+    );
+    // An export never shows the held or the open pose: it is refused.
+    const source = {
+      maxSide: 4096,
+      viewSize: () => ({ width: 64, height: 64 }),
+      motionView: () => ({
+        bodyByComponent: new Map([['crank', 'body' as BodyId]]),
+        capture: () => ({ rgba: new Uint8ClampedArray(64 * 64 * 4) })
+      })
+    } as unknown as Parameters<typeof encodeStudy>[2];
+    await expect(
+      encodeStudy(
+        set,
+        crankStudy([
+          [0, 120],
+          [1, 0]
+        ]),
+        source,
+        { format: 'gif', size: 'viewport', fps: 10 },
+        new AbortController().signal,
+        () => {}
+      )
+    ).rejects.toThrow(/can’t be exported: The loop stops at/);
   });
 });
 

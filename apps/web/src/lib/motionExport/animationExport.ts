@@ -1,7 +1,5 @@
 import {
   assemblyExplodeOffset,
-  motionStudyDrivers,
-  motionStudyValues,
   solveAssembly,
   transformToMatrix4,
   type AssemblyMotionStudy,
@@ -16,6 +14,7 @@ import {
   webmType
 } from './animationWriters';
 import { getAssemblyRuntime } from '../assembly/assemblyRuntime';
+import { loopStudyPose } from '../assembly/loopDrive';
 import { motionFrameSchedule } from './frameSchedule';
 
 export type AnimationFormat = 'gif' | 'webm';
@@ -76,7 +75,6 @@ export async function encodeStudy(
     throw new Error('Choose a size supported by this viewport.');
 
   const schedule = motionFrameSchedule(study.durationS, options.fps);
-  const drivers = motionStudyDrivers(study);
   const { exploded, explodeOverrides } = getAssemblyRuntime();
   const offsets = new Map(
     exploded
@@ -87,11 +85,14 @@ export async function encodeStudy(
       : []
   );
   const matricesAt = (timeS: number) => {
-    const { poses } = solveAssembly(
-      set,
-      motionStudyValues(set, study, timeS),
-      drivers
-    );
+    // The frames playback shows, loops closed (AS09). A loop the study
+    // cannot follow is refused, never exported open or held.
+    const pose = loopStudyPose(set, study, timeS);
+    if (pose.notice)
+      throw new Error(
+        `“${study.name}” can’t be exported: ${pose.notice.message}`
+      );
+    const { poses } = solveAssembly(set, pose.overrides, pose.drivers);
     const matrices = new Map<BodyId, number[]>();
     for (const [id, bodyId] of view.bodyByComponent) {
       const pose = poses.get(id);

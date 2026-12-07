@@ -667,4 +667,72 @@ Tests:
   - from the review: loops sharing a follower left to single-joint edits
     and drags, and a locked loop locking only the motions it moves.
 
-Next is slice 4's second part: studies and playback of loops.
+## Slice 4 record, second part: studies and playback
+
+A motion study now keys one motion of a closed loop, and closure moves the
+rest, in Assemble, in the View-mode player and in animation export.
+
+- **The pose at a study time.** `assemblyLoopStudyFrame`
+  ([`assembly-loop-study.ts`](../../packages/shared/src/assembly-loop-study.ts))
+  takes each loop whose motions carry exactly one track. It continues that
+  loop from the saved pose along the keyed path, through fixed checkpoints:
+  - 0, every key time of the track, and `LOOP_STUDY_CHECKPOINTS` (120) even
+    steps of the study;
+  - each checkpoint continues from the one before it, with at most
+    `LOOP_STUDY_STEPS` (64) continuation steps;
+  - the pose at `t` continues from the last checkpoint before `t`.
+
+  The result is a function of the study time alone, so a scrub, a playback
+  frame, a ping-pong on its way back, a skipped frame, a reopened document
+  and an export of the same time agree. Checkpoints are memoized per study
+  and assembly object, but the cache never changes a result. Other joints
+  keep the study's own values, so a loop's base may still move rigidly.
+- **Stops.** A loop the study cannot follow holds its last closed pose,
+  never the keys' open one. Every later time holds the first stop's pose.
+  The frame lists the stop, and Assemble shows it as the loop notice:
+  "The loop stops at 1.25 s: …". The notice is shown in the timeline and on
+  the loop's joints, and is cleared with the pose. An animation export
+  refuses a study whose loop stops, rather than exporting the held pose.
+- **Outside the envelope, as before.** These loops keep the study's own
+  values, as on `main`:
+  - a loop the solver does not drive (`loop:unsupported`);
+  - a loop whose motions carry more than one track (competing targets).
+- **Keying.** Loop edits are no longer refused while a study records: the
+  drag, slider and typed value move the loop as they do without a study.
+  `loopKeyPose` then prepares the pose for `keyPoseAt`:
+  - the values closure gave a loop's other joints, and the motions coupled
+    to it, are never keys;
+  - of a loop the pose moved, one motion is keyed: the one the study
+    already keys there, else the one that was moved;
+  - it refuses, with a note, when the study already keys more than one
+    motion of that loop, or when a moved motion of a joint coupled to the
+    loop would be dropped.
+
+  Add track no longer offers the other motions of a loop the study keys.
+  The joint panel and viewport drags no longer lock loop joints while a
+  study is open.
+- **Not in this part.** An Animate sweep of a loop joint stays off, as on
+  `main` ("moved by hand for now"); a View-mode sweep is played through
+  the study frame, so it closes. Positions, assembly export and the
+  interference sweep are the third part.
+
+Tests:
+
+- `test/assembly-loop-solver.test.ts`, "motion studies of loops", covers:
+  - a crank keyed past a full turn and back, closed at every time against
+    the circle-intersection oracle;
+  - the same poses, to the last bit, however the times are asked: forward,
+    reversed, scattered, and from a reopened (JSON round-trip) document;
+  - a non-Grashof crank keyed past its reach, held at its first stop;
+  - a loop keyed on two motions left to the study's own values.
+- `apps/web/src/lib/assembly/loopDrive.test.ts` covers:
+  - a loop moved while a study records, keyed on the crank alone, the
+    rocker re-keying the crank, Add track offering nothing more of the
+    loop, and the panel editable;
+  - playback after skipped frames and on a ping-pong's way back, equal to
+    the scrub of the same time and closed against the oracle;
+  - a stop held and noted, cleared by `stop()`, and an export refused.
+- `apps/web/src/components/viewer/assemblyViewport.test.ts` checks that a
+  loop joint drags with a study open and its release keys the pose.
+
+Next is slice 4's third part: positions, export and interference.

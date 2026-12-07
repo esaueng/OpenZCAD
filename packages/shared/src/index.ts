@@ -23,6 +23,7 @@ export * from './configurations';
 export * from './assembly';
 export * from './assembly-forest';
 export * from './assembly-loop-solver';
+export * from './assembly-loop-study';
 export * from './assembly-coupling';
 export * from './assembly-kinematics';
 export * from './assembly-screw';

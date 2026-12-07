@@ -1,5 +1,6 @@
 import {
   assemblyJointForest,
+  assemblyLoopStudyFrame,
   solveAssemblyLoops,
   type AssemblyCouplingEnd,
   type AssemblyForestLink,
@@ -7,6 +8,7 @@ import {
   type AssemblyLoopBlock,
   type AssemblyLoopBlockReport,
   type AssemblyLoopDiagnostic,
+  type AssemblyMotionStudy,
   type AssemblySet,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -46,12 +48,6 @@ export interface LoopDriveOutcome {
 export interface LoopDriveContext {
   millimetresPerUnit: number;
   staleComponents?: ReadonlySet<string>;
-  /**
-   * A motion study is open and would key this edit at its playhead. Its
-   * keys interpolate each joint on its own, which opens the loop between
-   * them, so a loop edit is refused until studies of loops land (slice 4).
-   */
-  recording?: boolean;
 }
 
 /**
@@ -122,18 +118,6 @@ export function driveLoop(
   const overrides = new Map<string, number[]>(
     [...editOverrides].map(([id, values]) => [id, [...values]])
   );
-  if (context.recording)
-    return {
-      overrides,
-      notice: {
-        code: 'loop:unsupported',
-        message:
-          'A closed loop can’t be keyed in a motion study yet: close the study to move it.',
-        closures: [...block.closures],
-        joints: [...block.joints],
-        driver
-      }
-    };
   const take = (values: ReadonlyMap<string, readonly number[]>) => {
     // The loop's joints and the joints coupled to them move together.
     for (const id of [...block.joints, ...block.followers]) {
@@ -148,6 +132,54 @@ export function driveLoop(
   // A gesture holds the farthest closed pose; a typed value is refused.
   if (mode === 'gesture' && result.reached) take(result.reached);
   return { overrides, notice: result.diagnostic };
+}
+
+/**
+ * The context motion studies solve loops in: the document the viewport
+ * draws (registered by the workspace). Without one, millimetres and every
+ * part built.
+ */
+let studyContext: (() => LoopDriveContext | null) | null = null;
+export function registerLoopStudyContext(
+  next: (() => LoopDriveContext | null) | null
+): void {
+  studyContext = next;
+}
+export function loopStudyContext(): LoopDriveContext {
+  return studyContext?.() ?? { millimetresPerUnit: 1 };
+}
+
+/** A study's pose at one time, its loops closed (AS09 slice 4). */
+export interface LoopStudyPose {
+  overrides: Map<string, number[]>;
+  drivers: AssemblyCouplingEnd[];
+  /** A loop the study could not follow there: held at its last closed pose. */
+  notice: AssemblyLoopDiagnostic | null;
+}
+
+/**
+ * The pose a scrub, a playback frame and an export show at study time
+ * `t`: each loop keyed on one of its motions follows it from the saved
+ * pose along fixed checkpoints, so the same time always shows the same
+ * pose (see `assemblyLoopStudyFrame`).
+ */
+export function loopStudyPose(
+  set: AssemblySet,
+  study: AssemblyMotionStudy,
+  t: number
+): LoopStudyPose {
+  const frame = assemblyLoopStudyFrame(set, study, t, loopStudyContext());
+  const stop = frame.stops[0];
+  return {
+    overrides: frame.values,
+    drivers: frame.drivers,
+    notice: stop
+      ? {
+          ...stop.diagnostic,
+          message: `The loop stops at ${stop.atS.toFixed(2)} s: ${stop.diagnostic.message}`
+        }
+      : null
+  };
 }
 
 /**

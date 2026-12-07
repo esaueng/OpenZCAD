@@ -1,0 +1,296 @@
+import type {
+  AssemblyCouplingEnd,
+  AssemblyMotionStudy,
+  AssemblySet,
+  AssemblyTrack
+} from './assembly';
+import { assemblyJointForest, type AssemblyLoopBlock } from './assembly-forest';
+import {
+  evaluateTrack,
+  motionStudyDrivers,
+  motionStudyValues
+} from './assembly-kinematics';
+import {
+  solveAssemblyLoops,
+  type AssemblyLoopDiagnostic
+} from './assembly-loop-solver';
+
+/**
+ * AS09 slice 4: motion studies of closed loops. A study keys one motion
+ * of a loop, its driver; every other joint of the loop follows closure.
+ * The loop's pose at study time `t` is found by continuing from the saved
+ * pose along the keyed path, through fixed checkpoints: every key time of
+ * the driver's track and {@link LOOP_STUDY_CHECKPOINTS} even steps of the
+ * study. The pose at `t` continues from the last checkpoint before `t`,
+ * and each checkpoint from the one before it, so a scrub, a playback
+ * frame and an export of the same time agree, whatever order the times
+ * are asked in (frame drops, scrubbing back, ping-pong, a save and reopen).
+ * Checkpoints are only memoized: the result never depends on the cache.
+ * See docs/plans/assembly-closed-loop-solving.md, "Modes, drivers and
+ * rollback".
+ */
+
+/** Even checkpoints across a study, beyond its driver's key times. */
+export const LOOP_STUDY_CHECKPOINTS = 120;
+
+/**
+ * Continuation steps from one checkpoint to the next (10° or 0.25
+ * characteristic lengths each): a checkpoint step past that is a stop
+ * (`loop:budget`), never a jump to another assembly mode.
+ */
+export const LOOP_STUDY_STEPS = 64;
+
+export interface AssemblyLoopStudyContext {
+  /** Millimetres per document length unit (1 for mm documents). */
+  millimetresPerUnit: number;
+  staleComponents?: ReadonlySet<string>;
+}
+
+/** A loop the study could not follow to `t`: shown at its last closed pose. */
+export interface AssemblyLoopStudyStop {
+  /** The study time the loop stopped at or before. */
+  atS: number;
+  diagnostic: AssemblyLoopDiagnostic;
+}
+
+export interface AssemblyLoopStudyFrame {
+  /** Every joint's values: the study's, with its loops closed. */
+  values: Map<string, number[]>;
+  /** The motions the study drives (track order), as {@link motionStudyDrivers}. */
+  drivers: AssemblyCouplingEnd[];
+  /** Loops held at their last closed pose, in block order. */
+  stops: AssemblyLoopStudyStop[];
+}
+
+type Values = Map<string, number[]>;
+
+/** A checkpoint: the loop closed there, or stopped at or before it. */
+type Checkpoint =
+  | { values: Values; stop: null }
+  | { values: Values; stop: AssemblyLoopStudyStop };
+
+interface Chain {
+  block: AssemblyLoopBlock;
+  track: AssemblyTrack;
+  times: number[];
+  /** Checkpoints computed so far, in time order. */
+  checkpoints: Checkpoint[];
+  /** The solver does not drive this loop: the study's own values stand. */
+  unsupported: boolean;
+}
+
+interface CacheEntry {
+  set: AssemblySet;
+  millimetresPerUnit: number;
+  stale: string;
+  chains: Chain[];
+}
+
+const cache = new WeakMap<AssemblyMotionStudy, CacheEntry>();
+
+/** Whether a motion is one the block moves: a joint on it, or a coupled follower motion. */
+function blockMoves(
+  block: AssemblyLoopBlock,
+  motion: AssemblyCouplingEnd
+): boolean {
+  return (
+    block.joints.includes(motion.jointId) ||
+    block.followerMotions.some(
+      (m) => m.jointId === motion.jointId && m.dof === motion.dof
+    )
+  );
+}
+
+/**
+ * The study's tracks that drive each loop block, by block: a block whose
+ * motions carry more than one track is listed with all of them (a study
+ * keys one motion of a loop; two would be competing targets).
+ */
+export function assemblyLoopStudyTracks(
+  set: AssemblySet,
+  study: Pick<AssemblyMotionStudy, 'tracks'>,
+  staleComponents?: ReadonlySet<string>
+): { block: AssemblyLoopBlock; tracks: AssemblyTrack[] }[] {
+  const forest = assemblyJointForest(set, staleComponents);
+  const out: { block: AssemblyLoopBlock; tracks: AssemblyTrack[] }[] = [];
+  for (const block of forest.blocks) {
+    const tracks = study.tracks.filter((track) => blockMoves(block, track));
+    if (tracks.length > 0) out.push({ block, tracks });
+  }
+  return out;
+}
+
+/** The checkpoint times of a chain: 0, the track's key times and even steps. */
+function checkpointTimes(track: AssemblyTrack, durationS: number): number[] {
+  const times = new Set<number>([0]);
+  for (const key of track.keys)
+    if (key.t > 0 && key.t <= durationS) times.add(key.t);
+  if (durationS > 0)
+    for (let i = 1; i <= LOOP_STUDY_CHECKPOINTS; i += 1)
+      times.add((durationS * i) / LOOP_STUDY_CHECKPOINTS);
+  return [...times].sort((a, b) => a - b);
+}
+
+function entryFor(
+  set: AssemblySet,
+  study: AssemblyMotionStudy,
+  context: AssemblyLoopStudyContext
+): CacheEntry {
+  const stale = [...(context.staleComponents ?? [])].sort().join('\n');
+  const cached = cache.get(study);
+  if (
+    cached &&
+    cached.set === set &&
+    cached.millimetresPerUnit === context.millimetresPerUnit &&
+    cached.stale === stale
+  )
+    return cached;
+  const chains: Chain[] = [];
+  for (const { block, tracks } of assemblyLoopStudyTracks(
+    set,
+    study,
+    context.staleComponents
+  )) {
+    const track = tracks[0];
+    // Two tracks in one loop are competing targets: that loop is left to
+    // the study's own values, as before loops were solved.
+    if (tracks.length !== 1 || !track || track.keys.length === 0) continue;
+    chains.push({
+      block,
+      track,
+      times: checkpointTimes(track, study.durationS),
+      checkpoints: [],
+      unsupported: false
+    });
+  }
+  const entry = {
+    set,
+    millimetresPerUnit: context.millimetresPerUnit,
+    stale,
+    chains
+  };
+  cache.set(study, entry);
+  return entry;
+}
+
+/**
+ * Continues `from` to the track's value at `t`. Null when the loop is not
+ * one the solver drives (unsupported): it is then left to the study's
+ * own values.
+ */
+function follow(
+  set: AssemblySet,
+  chain: Chain,
+  from: Checkpoint,
+  t: number,
+  context: AssemblyLoopStudyContext
+): Checkpoint | null {
+  if (from.stop) return from;
+  const result = solveAssemblyLoops(set, {
+    values: from.values,
+    driver: {
+      jointId: chain.track.jointId,
+      dof: chain.track.dof,
+      value: evaluateTrack(chain.track, t)
+    },
+    millimetresPerUnit: context.millimetresPerUnit,
+    maxSteps: LOOP_STUDY_STEPS,
+    ...(context.staleComponents
+      ? { staleComponents: context.staleComponents }
+      : {})
+  });
+  if (result.ok) return { values: result.values, stop: null };
+  if (result.diagnostic.code === 'loop:unsupported') return null;
+  return {
+    values: result.reached ?? from.values,
+    stop: { atS: t, diagnostic: result.diagnostic }
+  };
+}
+
+/**
+ * The checkpoint a chain holds at index `index` (computed in order and
+ * kept). `undefined` when the loop turned out unsupported.
+ */
+function checkpointAt(
+  set: AssemblySet,
+  chain: Chain,
+  index: number,
+  context: AssemblyLoopStudyContext
+): Checkpoint | undefined {
+  while (chain.checkpoints.length <= index) {
+    const k = chain.checkpoints.length;
+    const previous: Checkpoint =
+      k === 0
+        ? {
+            values: new Map(set.joints.map((j) => [j.id, [...j.values]])),
+            stop: null
+          }
+        : (chain.checkpoints[k - 1] as Checkpoint);
+    const next = follow(
+      set,
+      chain,
+      previous,
+      chain.times[k] as number,
+      context
+    );
+    if (!next) {
+      chain.unsupported = true;
+      return undefined;
+    }
+    chain.checkpoints.push(next);
+  }
+  return chain.checkpoints[index];
+}
+
+/**
+ * The study's pose at `t` with its loops closed: each loop whose motions
+ * carry exactly one track follows that track from the saved pose (see the
+ * module note). A loop it cannot follow to `t` holds its last closed pose
+ * and is listed in `stops`. Loops the solver does not drive, and loops
+ * keyed on more than one motion, keep the study's own values.
+ */
+export function assemblyLoopStudyFrame(
+  set: AssemblySet,
+  study: AssemblyMotionStudy,
+  t: number,
+  context: AssemblyLoopStudyContext
+): AssemblyLoopStudyFrame {
+  const at = Math.min(study.durationS, Math.max(0, t));
+  const values = motionStudyValues(set, study, at);
+  const stops: AssemblyLoopStudyStop[] = [];
+  const entry = entryFor(set, study, context);
+  for (const chain of entry.chains) {
+    if (chain.unsupported) continue;
+    // The last checkpoint before `at` (the saved pose before the first).
+    let index = -1;
+    while (
+      index + 1 < chain.times.length &&
+      (chain.times[index + 1] as number) < at
+    )
+      index += 1;
+    const from: Checkpoint | undefined =
+      index < 0
+        ? {
+            values: new Map(set.joints.map((j) => [j.id, [...j.values]])),
+            stop: null
+          }
+        : checkpointAt(set, chain, index, context);
+    const reached = from ? follow(set, chain, from, at, context) : null;
+    if (!reached) {
+      chain.unsupported = true;
+      continue;
+    }
+    if (reached.stop) stops.push(reached.stop);
+    // The loop's joints whole; a follower's coupled motion only.
+    for (const id of chain.block.joints) {
+      const own = reached.values.get(id);
+      if (own) values.set(id, [...own]);
+    }
+    for (const m of chain.block.followerMotions) {
+      const own = reached.values.get(m.jointId)?.[m.dof];
+      const shown = values.get(m.jointId);
+      if (own !== undefined && shown) shown[m.dof] = own;
+    }
+  }
+  return { values, drivers: motionStudyDrivers(study), stops };
+}

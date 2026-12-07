@@ -4,6 +4,7 @@ import {
   MAX_ASSEMBLY_MAGNITUDE,
   MAX_ASSEMBLY_STUDY_SECONDS,
   MAX_ASSEMBLY_TRACKS,
+  assemblyJointForest,
   assemblySetError,
   coupledJointLimits,
   coupledJointValues,
@@ -20,6 +21,7 @@ import {
   type AssemblyJoint,
   type AssemblyJointKind,
   type AssemblyKeyframe,
+  type AssemblyLoopBlock,
   type AssemblyMotionStudy,
   type AssemblySet,
   type AssemblyTrack,
@@ -363,6 +365,70 @@ export function keyPoseAt(
   return { study: next, changed };
 }
 
+function blockMoves(
+  block: AssemblyLoopBlock,
+  motion: AssemblyCouplingEnd
+): boolean {
+  return (
+    block.joints.includes(motion.jointId) ||
+    block.followerMotions.some(
+      (m) => m.jointId === motion.jointId && m.dof === motion.dof
+    )
+  );
+}
+
+/**
+ * AS09 slice 4: a pose over a study's closed loops, made ready for
+ * {@link keyPoseAt}. A study keys one motion of a loop and the loop's
+ * closure gives the rest, so the values closure gave its other joints
+ * (and the motions coupled to it) are the solved pose, never keys. Of a
+ * loop the pose moved, only one motion is kept: the one the study already
+ * keys there, else the one that was moved, which then leads the drivers.
+ * A loop the pose did not move keeps nothing. Refused (with why) when the
+ * study already keys more than one motion of the loop, or when a motion
+ * that was moved would be dropped with a joint coupled to the loop.
+ */
+export function loopKeyPose(
+  set: AssemblySet,
+  study: AssemblyMotionStudy,
+  values: Readonly<Record<string, readonly number[]>>,
+  moved: readonly AssemblyCouplingEnd[],
+  staleComponents?: ReadonlySet<string>
+):
+  | { values: Record<string, number[]>; drivers: AssemblyCouplingEnd[] }
+  | { refusal: string } {
+  const out: Record<string, number[]> = Object.fromEntries(
+    Object.entries(values).map(([id, list]) => [id, [...list]])
+  );
+  let drivers = [...moved];
+  for (const block of assemblyJointForest(set, staleComponents).blocks) {
+    const inBlock = (m: AssemblyCouplingEnd) => blockMoves(block, m);
+    const movedHere = moved.find(inBlock);
+    const tracks = study.tracks.filter(inBlock);
+    if (movedHere && tracks.length > 1)
+      return {
+        refusal:
+          'That loop is keyed on more than one of its joints: remove all but one of their tracks to key it.'
+      };
+    const target = movedHere
+      ? tracks[0]
+        ? { jointId: tracks[0].jointId, dof: tracks[0].dof }
+        : movedHere
+      : null;
+    for (const id of [...block.joints, ...block.followers]) {
+      if (id === target?.jointId) continue;
+      if (moved.some((m) => m.jointId === id && !inBlock(m)))
+        return {
+          refusal:
+            'That move was not keyed: move a joint coupled to a loop on its own.'
+        };
+      delete out[id];
+    }
+    if (target) drivers = [target, ...drivers.filter((m) => !inBlock(m))];
+  }
+  return { values: out, drivers };
+}
+
 /**
  * A joint's Animate sweep as a study, for a project without studies to
  * play in View mode: its range from the low end to the high one with the
@@ -690,13 +756,19 @@ export function dofUnit(kind: AssemblyJointKind, dof: number): AssemblyDofUnit {
 /**
  * Joint motions that can take a track, in joint order: those without one
  * that are not coupled to a motion the study already tracks (that track
- * moves them, and would overrule a second).
+ * moves them, and would overrule a second), nor moved by a closed loop the
+ * study already keys (AS09: its closure moves them).
  */
 export function untrackedMotions(
   set: AssemblySet,
-  study: AssemblyMotionStudy
+  study: AssemblyMotionStudy,
+  staleComponents?: ReadonlySet<string>
 ): { joint: AssemblyJoint; dof: number }[] {
   const tracked = new Set(study.tracks.map((t) => `${t.jointId}/${t.dof}`));
+  // AS09: a study keys one motion of a closed loop; closure moves the rest.
+  const keyedLoops = assemblyJointForest(set, staleComponents).blocks.filter(
+    (block) => study.tracks.some((track) => blockMoves(block, track))
+  );
   const groups = couplingGroupKeys(set);
   const led = new Set<string>();
   for (const key of tracked) {
@@ -708,7 +780,13 @@ export function untrackedMotions(
     ASSEMBLY_JOINT_DOFS[joint.kind].forEach((_, dof) => {
       const key = `${joint.id}/${dof}`;
       const group = groups.get(key);
-      if (!tracked.has(key) && (group === undefined || !led.has(group)))
+      if (
+        !tracked.has(key) &&
+        (group === undefined || !led.has(group)) &&
+        !keyedLoops.some((block) =>
+          blockMoves(block, { jointId: joint.id, dof })
+        )
+      )
         result.push({ joint, dof });
     });
   return result;

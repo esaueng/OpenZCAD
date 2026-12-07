@@ -21,8 +21,6 @@ import {
 import { commandFactories, type AnyCommand } from '@openzcad/command-system';
 import {
   evaluateTrack,
-  motionStudyDrivers,
-  motionStudyValues,
   type AssemblyCouplingEnd,
   type AssemblyMotionStudy,
   type AssemblySet,
@@ -52,6 +50,7 @@ import {
   formatStudyTime,
   keyIndexAt,
   keyPoseAt,
+  loopKeyPose,
   keyValueY,
   moveKey,
   nextKeyTime,
@@ -67,6 +66,7 @@ import {
   untrackedMotions,
   updateKey
 } from '../../lib/assembly/motionStudy';
+import { loopStudyContext, loopStudyPose } from '../../lib/assembly/loopDrive';
 
 export interface MotionStudyTimelineProps {
   /** The open document's assembly section. */
@@ -164,13 +164,11 @@ function capture(element: HTMLElement, pointerId: number) {
   }
 }
 
-/** Shows the study's pose at `t` with the clock stopped. */
+/** Shows the study's pose at `t` with the clock stopped, its loops closed. */
 function showAt(set: AssemblySet, study: AssemblyMotionStudy, t: number) {
   assemblyRuntime.setStudyTime(t);
-  assemblyRuntime.setOverrides(
-    motionStudyValues(set, study, t),
-    motionStudyDrivers(study)
-  );
+  const pose = loopStudyPose(set, study, t);
+  assemblyRuntime.setOverrides(pose.overrides, pose.drivers, [], pose.notice);
 }
 
 /**
@@ -196,6 +194,8 @@ export function MotionStudyTimeline({
   const selectedStudyId = useAssemblyRuntime((s) => s.selectedStudyId);
   const studyTimeS = useAssemblyRuntime((s) => s.studyTimeS);
   const playback = useAssemblyRuntime((s) => s.playback);
+  // AS09: a loop the study holds at a stop, or a loop edit that stopped.
+  const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
   const saved = assembly?.studies.find((s) => s.id === selectedStudyId);
 
   const [speed, setSpeed] = useState<number>(1);
@@ -317,7 +317,12 @@ export function MotionStudyTimeline({
   const t = Math.min(studyTimeS, duration);
   const ticks = rulerTicks(duration);
   const jointById = new Map(set.joints.map((j) => [j.id, j]));
-  const untracked = untrackedMotions(set, saved);
+  const untracked = untrackedMotions(
+    set,
+    saved,
+    loopStudyContext().staleComponents
+  );
+  const shownNote = note ?? loopNotice?.message ?? null;
   const moves = saved.tracks.some((track) => track.keys.length > 1);
 
   function commit(
@@ -432,9 +437,22 @@ export function MotionStudyTimeline({
     drivers: readonly AssemblyCouplingEnd[]
   ): boolean {
     const at = Math.min(getAssemblyRuntime().studyTimeS, base.durationS);
+    // A closed loop is keyed on one motion; closure gives the rest (AS09).
+    const looped = loopKeyPose(
+      set,
+      base,
+      values,
+      drivers,
+      loopStudyContext().staleComponents
+    );
+    if ('refusal' in looped) {
+      setNote(looped.refusal);
+      showAt(set, base, at);
+      return true;
+    }
     let result: ReturnType<typeof keyPoseAt>;
     try {
-      result = keyPoseAt(set, base, at, values, drivers);
+      result = keyPoseAt(set, base, at, looped.values, looped.drivers);
     } catch (error) {
       // A pose that does not say which coupled part was moved is never
       // guessed at: nothing is keyed, the parts go back, and it is said.
@@ -847,13 +865,13 @@ export function MotionStudyTimeline({
           </div>
         )}
 
-        {!note && !selection && study.tracks.length === 0 && (
+        {!shownNote && !selection && study.tracks.length === 0 && (
           <span className="motion-timeline-hint">Add a joint to animate</span>
         )}
         {/* While a study is open, moving a part or typing a joint value
             keys it at the playhead instead of changing the rest pose: say
             so the whole time, not only before the first key (review I59). */}
-        {!note &&
+        {!shownNote &&
           !selection &&
           !readOnly &&
           !playing &&
@@ -864,9 +882,9 @@ export function MotionStudyTimeline({
               {moves ? '' : ' · move a part to set it, then Play'}
             </span>
           )}
-        {note && (
+        {shownNote && (
           <span className="motion-timeline-note" role="status">
-            {note}
+            {shownNote}
           </span>
         )}
         {!readOnly && (
