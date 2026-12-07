@@ -205,6 +205,26 @@ describe('ToastHost', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
   });
 
+  it('keeps a replacing notice’s clock when the old press ends', () => {
+    // Re-check of #2871: the release of a press on A, seconds into B,
+    // restarted B's lifetime.
+    const onDismiss = vi.fn();
+    const { rerender } = render(
+      <ToastHost toast={toast()} onDismiss={onDismiss} />
+    );
+    const at = { pointerType: 'touch', pointerId: 9 };
+    fireEvent.pointerDown(card()!, at);
+    rerender(<ToastHost toast={toast({ id: 2 })} onDismiss={onDismiss} />);
+    act(() => {
+      vi.advanceTimersByTime(TOAST_LIFETIME_MS - 1000);
+    });
+    fireEvent.pointerUp(card()!, at);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(onDismiss).toHaveBeenCalledWith(2);
+  });
+
   it('lets a press the card never saw end hold no later notice', () => {
     // Review of #2871: a swipe's notice cleared under the finger left the
     // card before the release, and the next notice never expired.

@@ -85,8 +85,11 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
   // it makes inert at full height, so Undo stays in reach there (U12).
   const noticeHost = useCompactNoticeHost();
 
+  // Whether a finger holds this notice: a press on one it replaced ending
+  // restarts no clock (the dependency only changes for this notice's own).
+  const fingerHeld = toast !== null && touchedId === toast.id;
   useEffect(() => {
-    if (!toast || held || touchedId === toast.id) {
+    if (!toast || held || fingerHeld) {
       return;
     }
     const timer = window.setTimeout(
@@ -94,7 +97,7 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
       TOAST_LIFETIME_MS
     );
     return () => window.clearTimeout(timer);
-  }, [toast, held, touchedId, onDismiss]);
+  }, [toast, held, fingerHeld, onDismiss]);
 
   // On a phone the card stands at the stage's top, where the status line
   // stands too: the line steps down by the card's height while it is up
