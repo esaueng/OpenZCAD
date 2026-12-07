@@ -1,6 +1,7 @@
 import type { Vector3 } from './index';
 import {
   ASSEMBLY_JOINT_DOFS,
+  MAX_ASSEMBLY_MAGNITUDE,
   couplingEndKey,
   type AssemblyCoupling,
   type AssemblyCouplingEnd,
@@ -508,8 +509,6 @@ interface BlockModel {
   inPlane: [Vector3, Vector3];
   /** Free coordinates: every block joint motion not pinned by a zero-width limit. */
   coordinates: Coordinate[];
-  /** Coupled groups pinned by their limits: members at `value` of the lead. */
-  pinned: { members: AssemblyCouplingMember[]; value: number }[];
 }
 
 type Values = Map<string, number[]>;
@@ -688,6 +687,12 @@ function normalized(v: Vector3): Vector3 {
  * not solved.
  */
 export const LOOP_MAX_LEAD_COMBINATIONS = 8;
+/**
+ * How far a coupled member may move per unit of its group's lead, relative
+ * to the lead (scaled units: radians, or block lengths), for the group to
+ * be solved.
+ */
+export const LOOP_COUPLED_RATIO_RANGE = [1e-3, 1e3] as const;
 
 /** The product of the coupled coordinates' member counts. */
 function leadCombinationCount(coordinates: readonly Coordinate[]): number {
@@ -733,10 +738,10 @@ function blockCoordinates(
   length: number,
   relax: (jointId: string, dof: number) => boolean = () => false
 ):
-  | { coordinates: Coordinate[]; pinned: BlockModel['pinned'] }
-  | { infeasible: AssemblyCouplingGroup } {
+  | Coordinate[]
+  | { infeasible: AssemblyCouplingGroup }
+  | { unsupported: string } {
   const coordinates: Coordinate[] = [];
-  const pinned: BlockModel['pinned'] = [];
   const done = new Set<AssemblyCouplingGroup>();
   const unitOf = (m: AssemblyCouplingEnd) =>
     ASSEMBLY_JOINT_DOFS[(joints.get(m.jointId) as AssemblyJoint).kind][
@@ -754,6 +759,23 @@ function blockCoordinates(
         { jointId: id, dof, scale: 1, shift: 0 }
       ];
       const members = releadGroup(stored, block, unitOf, length);
+      // Qualified envelope: every member moves between 1e-3 and 1e3 times
+      // as far as the lead (scaled units). Further apart, the rounding of
+      // one member's value moves the others by more than the closure
+      // tolerance, so the group is not solved.
+      const reachOf = (m: AssemblyCouplingMember) =>
+        Math.abs(m.scale) * (unitOf(m) === 'deg' ? DEG : 1 / length);
+      const leadReach = reachOf(members[0] as AssemblyCouplingMember);
+      if (
+        members.some(
+          (m) =>
+            !(reachOf(m) >= LOOP_COUPLED_RATIO_RANGE[0] * leadReach) ||
+            !(reachOf(m) <= LOOP_COUPLED_RATIO_RANGE[1] * leadReach)
+        )
+      )
+        return {
+          unsupported: 'its coupling ratios are too far apart to solve'
+        };
       const seed = members.find(
         (m) => m.jointId === stored[0]?.jointId && m.dof === stored[0]?.dof
       ) as AssemblyCouplingMember;
@@ -803,10 +825,12 @@ function blockCoordinates(
       ) as AssemblyCouplingMember;
       const toLead = (x: number) =>
         from === stored[0] ? x : from.scale * x + from.shift;
+      // A pinned motion keeps its (clamped) value. A coupled group held by
+      // its limits is not solved: the tree solve clamps each member to its
+      // own limit there, which no single lead value reproduces.
       if (min === max) {
-        // A pinned motion keeps its (clamped) value; a pinned group's
-        // members are set from the pin, as the tree solve sets them.
-        if (members.length > 1) pinned.push({ members, value: toLead(min) });
+        if (members.length > 1)
+          return { unsupported: 'its coupled joints are held by their limits' };
         continue;
       }
       if (from.scale < 0) {
@@ -814,6 +838,8 @@ function blockCoordinates(
         [min, max] = [toLead(max), toLead(min)];
         [minBound, maxBound] = [maxBound, minBound];
       } else [min, max] = [toLead(min), toLead(max)];
+      if (!(min < max))
+        return { unsupported: 'its coupled joints are held by their limits' };
       coordinates.push({
         jointId: lead.jointId,
         dof: lead.dof,
@@ -827,7 +853,7 @@ function blockCoordinates(
       });
     }
   }
-  return { coordinates, pinned };
+  return coordinates;
 }
 
 /**
@@ -953,9 +979,9 @@ function blockModel(
         const b = list[j] as Vector3;
         length = Math.max(length, Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z));
       }
-  const free = blockCoordinates(block, joints, couplings, length);
-  if ('infeasible' in free) return free;
-  const { coordinates, pinned } = free;
+  const coordinates = blockCoordinates(block, joints, couplings, length);
+  if ('unsupported' in coordinates) return coordinates.unsupported;
+  if ('infeasible' in coordinates) return coordinates;
   if (leadCombinationCount(coordinates) > LOOP_MAX_LEAD_COMBINATIONS)
     return 'its coupled joints can be led in too many ways to check';
 
@@ -972,8 +998,7 @@ function blockModel(
       { x: 1, y: 0, z: 0 },
       { x: 0, y: 1, z: 0 }
     ],
-    coordinates,
-    pinned
+    coordinates
   };
   const poses = relativePoses(partial, forest.links, joints, values);
   const axes: { joint: AssemblyJoint; axis: Vector3 }[] = [];
@@ -1071,8 +1096,8 @@ function writeCoordinates(
 
 /**
  * `base` with every coupled member set from its group's lead, as the tree
- * solve settles it: free groups from their seed member, pinned groups at
- * their pin. Uncoupled motions keep their values bit for bit.
+ * solve settles it from the seed member. Uncoupled motions keep their
+ * values bit for bit.
  */
 function followLeads(ctx: Context, base: Values): Values {
   const out = new Map(base);
@@ -1085,7 +1110,6 @@ function followLeads(ctx: Context, base: Values): Values {
   };
   for (const c of ctx.model.coordinates)
     if (c.members.length > 1) write(c.members, seedLead(c, base));
-  for (const group of ctx.model.pinned) write(group.members, group.value);
   return out;
 }
 
@@ -1759,6 +1783,16 @@ function solveBlock(input: {
   // caps how many), so rounding at an extreme ratio can never hand over a
   // pose that some lead would rebuild open.
   const leadings = leadCombinations(model.coordinates);
+  // A pose that would store a value past the document's magnitude bound
+  // could not be saved: refused like one that does not close.
+  const storable = (values: Values) =>
+    model.coordinates.every((c) =>
+      c.members.every(
+        (m) =>
+          Math.abs(values.get(m.jointId)?.[m.dof] ?? 0) <=
+          MAX_ASSEMBLY_MAGNITUDE
+      )
+    );
   const accepts = (values: Values) => {
     let worst = worstGap(gapsAt(values));
     for (const drivers of leadings) {
@@ -1771,7 +1805,8 @@ function solveBlock(input: {
     return {
       ok:
         worst.linear <= linearTolerance &&
-        worst.angular <= LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD,
+        worst.angular <= LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD &&
+        storable(values),
       worst
     };
   };
@@ -1818,19 +1853,18 @@ function solveBlock(input: {
     if (hard.length === 0) return plain;
     const budget = Math.max(input.maxIterations, LOOP_MAX_ITERATIONS);
     const attempt = (relax: (jointId: string, dof: number) => boolean) => {
-      const free = blockCoordinates(
+      const coordinates = blockCoordinates(
         block,
         joints,
         input.couplings,
         model.length,
         relax
       );
-      if ('infeasible' in free) return null;
-      const { coordinates, pinned } = free;
+      if (!Array.isArray(coordinates)) return null;
       const at = driver ? coordinateOf(coordinates, driver) : -1;
       const freed: Context = {
         ...ctx,
-        model: { ...model, coordinates, pinned },
+        model: { ...model, coordinates },
         passive: coordinates.map((_, k) => k).filter((k) => k !== at),
         driver: at,
         maxIterations: budget

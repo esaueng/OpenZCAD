@@ -561,13 +561,24 @@ with "a coupled loop is not solved yet":
   - Its range is the lead values every member's limit allows. The range is
     found in the stored lead's coordinate, exactly as `coupledJointValues`
     finds it (slack for limits that only just meet included), then carried
-    over. A group pinned by its limits is set from its pin.
+    over.
   - A pose is accepted only if it closes, through the tree solve, for
     every choice of leading member in every group. Preview and save lead a
     group from the motion being moved, an earlier one, or the first stored
     one, so rounding at an extreme ratio can never hand over a pose that
-    one of them would rebuild open. A block whose groups can be led in
-    more than `LOOP_MAX_LEAD_COMBINATIONS` (8) ways is not solved.
+    one of them would rebuild open. A pose is also refused if it would
+    store a value past the document's 1e9 magnitude bound.
+  - The qualified envelope, outside which a coupled loop is reported
+    `loop:unsupported` as before:
+    - every member moves between 1e-3 and 1e3 times as far as its group's
+      lead, in scaled units (`LOOP_COUPLED_RATIO_RANGE`); further apart,
+      rounding of one member's value moves another past the closure
+      tolerance;
+    - no group is held at one position by its limits: the tree solve
+      clamps each member to its own limit there, which no single lead
+      value reproduces;
+    - the groups can be led in at most `LOOP_MAX_LEAD_COMBINATIONS` (8)
+      ways.
 - **Followers.** A joint off the loop's cycles that a coupling ties to it
   (an open-chain wheel geared to the crank) moves with the loop. The forest
   lists it in the block's `followers`, and its tied motions in
@@ -628,9 +639,11 @@ Tests:
     - followers whose rounding differs by lead, with closure checked for
       every choice of lead;
     - one coupling stored either way round, driving alike;
-    - a pinned group settled from its pin;
-    - limits that only just meet in the stored coordinate, pinned as the
-      tree solve pins them.
+    - groups held by their limits (pinned, or only just meeting), left
+      unsolved rather than reported apart or open;
+    - ratios outside the envelope (2e7, and 1e-9 with a range that
+      collapses), left unsolved;
+    - a drive that would store a value past 1e9, refused.
 - [`test/assembly-forest.test.ts`](../../test/assembly-forest.test.ts)
   checks the block's followers.
 - `apps/web/src/lib/assembly/loopDrive.test.ts`, "coupled loops in

@@ -3132,6 +3132,11 @@ describe('coupled loops (AS09 slice 4)', () => {
         ])
       )
     ];
+    // Ratios this far apart are outside the qualified envelope now: not
+    // solved at all. Whatever is accepted must close for every lead.
+    expect(solveAssemblyLoops(seeded).blocks[0]?.diagnostic?.code).toBe(
+      'loop:unsupported'
+    );
     for (const value of [41, 45, 50]) {
       const result = solveAssemblyLoops(seeded, {
         driver: { jointId: 'crank', dof: 0, value }
@@ -3155,11 +3160,12 @@ describe('coupled loops (AS09 slice 4)', () => {
     }
   });
 
-  it('decides coupled limits that only just meet as the tree solve does', () => {
-    // Re-check finding: crank = wheel − 999960, the wheel pinned at 1e6 and
-    // the crank at 40.00001°. In the wheel's (stored) coordinate the limits
-    // meet within AS08's slack, so the tree solve pins the group there and
-    // the loop closes; the crank's coordinate must not call them apart.
+  it('leaves a coupled group its limits hold unsolved, not refused as apart', () => {
+    // Re-checks: crank = wheel − 999960, the wheel pinned at 1e6 and the
+    // crank at 40.00001°. The limits meet within AS08's slack, which the
+    // tree solve accepts, clamping each member to its own limit; no single
+    // lead value reproduces that, so the loop is not solved (never
+    // `coupling:limits`, never a false `loop:no-closure`).
     const { set: base } = fourBar(a, b, c, d, 40.00001, 1);
     const set: AssemblySet = {
       ...base,
@@ -3194,9 +3200,9 @@ describe('coupled loops (AS09 slice 4)', () => {
     };
     expect(couplingLimitsConflict(set)).toBeNull();
     const result = solveAssemblyLoops(set);
-    if (!result.ok) throw new Error(result.diagnostic.message);
-    expect(result.closed).toBe(true);
-    expectClosed(set, result.values, ['tie']);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:unsupported');
+    expect(result.diagnostic.message).toMatch(/held by their limits/);
   });
 
   it('never accepts a pose another member of the group would rebuild open', () => {
@@ -3255,9 +3261,10 @@ describe('coupled loops (AS09 slice 4)', () => {
       ).toBeLessThan(1e-9);
   });
 
-  it('settles a pinned coupled group from its pin, as the tree solve does', () => {
-    // crank = −2 × wheel + 60, the wheel pinned at 10°: the crank is 40°
-    // whatever an older file saved for it.
+  it('leaves a pinned coupled group unsolved rather than open', () => {
+    // crank = −2 × wheel + 60, the wheel pinned at 10°. An older file's
+    // crank at 60° settles to 40° in the tree solve; the loop is not solved
+    // (never a false `loop:no-closure` from the unsettled 60°).
     const start = coupled('wheel', 'crank', -2);
     const set: AssemblySet = {
       ...start,
@@ -3270,9 +3277,52 @@ describe('coupled loops (AS09 slice 4)', () => {
       )
     };
     const result = solveAssemblyLoops(set, { maxIterations: 0 });
-    if (!result.ok) throw new Error(result.diagnostic.message);
-    expect(result.closed).toBe(true);
-    expect(valueOf(result.values, 'crank')).toBe(40);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:unsupported');
+    expect(result.diagnostic.message).toMatch(/held by their limits/);
+  });
+
+  it('leaves coupling ratios outside the qualified envelope unsolved', () => {
+    // Re-check findings: a wheel at 2e7 × the crank, and a crank at
+    // 40 + 1e-9 × a wheel limited to [0, 1e-7] (a range that collapses to
+    // one crank value). Further than 1e3 apart (scaled units), rounding of
+    // one member moves another past tolerance: not solved.
+    const fast = coupled('crank', 'wheel', 2e7, 8e8);
+    const slow = coupled('wheel', 'crank', 1e-9, 0);
+    const slowLimited: AssemblySet = {
+      ...slow,
+      joints: slow.joints.map((j) =>
+        j.id === 'wheel' ? { ...j, limits: [{ min: 0, max: 1e-7 }] } : j
+      )
+    };
+    for (const set of [fast, slowLimited]) {
+      const result = solveAssemblyLoops(set, {
+        driver: { jointId: 'crank', dof: 0, value: 41 }
+      });
+      if (result.ok) throw new Error('expected a refusal');
+      expect(result.diagnostic.code).toBe('loop:unsupported');
+      expect(result.diagnostic.message).toMatch(/ratios are too far apart/);
+    }
+  });
+
+  it('never accepts a pose whose values the document could not store', () => {
+    // wheel = 1000 × crank + (1e9 − 45000): at the crank's 45° the wheel
+    // reaches the 1e9 magnitude bound a document stores.
+    const set = coupled('crank', 'wheel', 1000, 1e9 - 5000);
+    expect(set.couplings?.[0]?.offset).toBe(1e9 - 45000);
+    const near = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 44 },
+      maxSteps: 64
+    });
+    if (!near.ok) throw new Error(near.diagnostic.message);
+    expect(valueOf(near.values, 'wheel')).toBeCloseTo(1e9 - 1000, 3);
+    const past = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 51 },
+      maxSteps: 64
+    });
+    if (past.ok) throw new Error('expected a refusal');
+    for (const values of [past.reached].filter((v) => v !== null))
+      expect(Math.abs(valueOf(values, 'wheel'))).toBeLessThanOrEqual(1e9);
   });
 
   it('does not solve a loop coupled through a part that is not built (#2875)', () => {
