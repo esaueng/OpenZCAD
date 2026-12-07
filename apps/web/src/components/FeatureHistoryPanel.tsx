@@ -10,7 +10,11 @@ import {
 } from '@openzcad/shared';
 import { featureHistory } from '../lib/featureHistory';
 import { datumPlaneDescription } from '../lib/datumPlanes';
-import { builtOnFailedFeatures } from '../lib/featureRepair';
+import {
+  blockedByLabel,
+  builtOnFailedFeatures,
+  type BlockedFailure
+} from '../lib/featureRepair';
 import {
   refusingWarningDetail,
   type FeatureBuildError
@@ -31,6 +35,11 @@ interface Props {
    * refusal could only be shown in the adapter's words.
    */
   featureWarnings?: readonly FeatureWarning[];
+  /**
+   * Failed steps whose missing pick an earlier failure on the same body
+   * explains (`blockedFailures`): the details name that step first.
+   */
+  blockedFailures?: ReadonlyMap<FeatureId, BlockedFailure>;
   failure: FeatureBuildError | null;
   onSelect(id: string): void;
   onDismissFailure(): void;
@@ -42,6 +51,7 @@ export function FeatureHistoryPanel({
   selectedId,
   failedFeatureIds,
   featureWarnings,
+  blockedFailures,
   failure,
   onSelect,
   onDismissFailure
@@ -66,6 +76,10 @@ export function FeatureHistoryPanel({
         : undefined,
     [document, failedFeatureIds, selected]
   );
+  const blocked =
+    selected && !isFeatureSuppressed(selected)
+      ? blockedFailures?.get(selected.featureId)
+      : undefined;
   const culprit = failure?.featureId
     ? graph.features.find((feature) => feature.featureId === failure.featureId)
     : undefined;
@@ -116,11 +130,13 @@ export function FeatureHistoryPanel({
       ? 'Paused by rollback'
       : isFeatureSuppressed(selected)
         ? 'Suppressed'
-        : warning || missing.length > 0
-          ? 'Needs repair'
-          : upstreamFailure
-            ? 'Built on a failed step'
-            : null;
+        : blocked
+          ? `Blocked by ${blockedByLabel(blocked)}`
+          : warning || missing.length > 0
+            ? 'Needs repair'
+            : upstreamFailure
+              ? 'Built on a failed step'
+              : null;
   const showsUses = parents.length > 0 || missing.length > 0;
   // A datum's definition is its source: said in words, beside what it uses.
   const datumSource = selected
@@ -166,7 +182,24 @@ export function FeatureHistoryPanel({
         <div>
           {status && <p>{status}</p>}
           {datumSource && <p>Plane: {datumSource}</p>}
-          {warning && <p role="alert">{warning}</p>}
+          {blocked && (
+            <>
+              <p role="alert">
+                {blockedByLabel(blocked)} failed first, and this step’s pick was
+                made on the model it built. Until that step builds again, the
+                picked face or edge does not exist: repair it first.
+              </p>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => onSelect(blocked.root.id)}
+              >
+                Show {blockedByLabel(blocked)}
+              </button>
+              {warning && <p className="muted">{warning}</p>}
+            </>
+          )}
+          {!blocked && warning && <p role="alert">{warning}</p>}
           {!warning && upstreamFailure && (
             <p>
               “{upstreamFailure.name}” failed, so this step uses its input

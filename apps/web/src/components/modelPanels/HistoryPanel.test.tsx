@@ -6,6 +6,7 @@ import {
   addPrimitiveFeature,
   chamferEdges,
   createProjectDocument,
+  directEditBody,
   filletEdges,
   listFeaturesInOrder
 } from '@openzcad/document-core';
@@ -14,8 +15,14 @@ import type {
   BodyRepresentation,
   FeatureId,
   FeatureNode,
+  FeatureWarning,
   ProjectDocument
 } from '@openzcad/shared';
+import {
+  blockedFailures,
+  failedFeatureIds,
+  type BlockedFailure
+} from '../../lib/featureRepair';
 import {
   HistoryFindToggle,
   HistoryPanel,
@@ -40,13 +47,16 @@ function Harness({
   features = [feature(1), feature(2)],
   representations = {},
   ...overrides
-}: Partial<Omit<ComponentProps<typeof HistoryPanel>, 'find' | 'repair'>>) {
+}: Partial<Omit<ComponentProps<typeof HistoryPanel>, 'find' | 'repair'>> & {
+  blockedFailures?: ReadonlyMap<FeatureId, BlockedFailure>;
+}) {
   const find = useHistoryFind();
   const [selected, setSelected] = useState<string | null>(null);
   const repair = useHistoryRepair({
     features,
     representations,
     failedFeatureIds: overrides.failedFeatureIds,
+    blockedFailures: overrides.blockedFailures,
     geometryPending: overrides.geometryPending,
     previewPending: overrides.previewPending,
     document: overrides.document
@@ -326,6 +336,140 @@ describe('HistoryPanel', () => {
       act(() => frames.splice(0).forEach((frame) => frame(0)));
       expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
       vi.restoreAllMocks();
+    });
+  });
+
+  describe('failures an earlier failure blocks', () => {
+    const STALE =
+      'A selected face no longer exists. Re-select the face(s) and re-create this feature.';
+
+    /**
+     * Block, then in-place face offsets on it: Root is refused, Stale 1 and
+     * Stale 2 lose their picks to it, and Own fails for a reason of its own.
+     */
+    function history() {
+      let document = addPrimitiveFeature(
+        createProjectDocument('Blocked', toUserId('user_history')),
+        {
+          name: 'Block',
+          primitiveKind: 'box',
+          dimensions: { width: 10, height: 10, depth: 10 }
+        }
+      );
+      const block = document.bodyOrder[0]!;
+      for (const name of ['Root', 'Stale 1', 'Own', 'Stale 2']) {
+        document = directEditBody(document, {
+          name,
+          targetBodyId: block,
+          operation: {
+            kind: 'offset-face',
+            faceHash: 1234,
+            sourceSurfaceType: 'plane',
+            sourceArea: 100,
+            sourceCenter: { x: 0, y: 0, z: 0 },
+            sourceNormal: { x: 0, y: 0, z: 1 },
+            offset: -1
+          }
+        }).document;
+      }
+      const features = listFeaturesInOrder(document);
+      const node = (name: string) =>
+        features.find((feature) => feature.name === name)!;
+      const warn = (
+        name: string,
+        reason: string,
+        kind: FeatureWarning['kind'] = 'build-failed'
+      ): FeatureWarning => ({
+        featureId: node(name).featureId,
+        featureName: name,
+        message: `Feature "${name}": ${reason}`,
+        kind
+      });
+      const warnings = [
+        warn('Root', 'The offset would drag a rounded boss.', 'refusal'),
+        warn('Stale 1', STALE),
+        warn('Own', 'The offset collapses a neighbouring face.'),
+        warn('Stale 2', STALE)
+      ];
+      return {
+        document,
+        features,
+        node,
+        representations: { [block]: {} as BodyRepresentation },
+        failed: failedFeatureIds(warnings),
+        blocked: blockedFailures(document, warnings)
+      };
+    }
+
+    it('says which step blocks a lost pick, goes to it, and keeps an independent failure its own', async () => {
+      const user = userEvent.setup();
+      const { document, features, node, representations, failed, blocked } =
+        history();
+      const onSelectFeature = vi.fn<(nodeId: string) => void>();
+      render(
+        <Harness
+          document={document}
+          features={features}
+          representations={representations}
+          failedFeatureIds={failed}
+          blockedFailures={blocked}
+          onSelectFeature={onSelectFeature}
+        />
+      );
+      const row = (name: string) =>
+        screen.getByText(name).closest('.feature-row') as HTMLElement;
+      // Block is #1, so Root is #2.
+      for (const name of ['Stale 1', 'Stale 2']) {
+        expect(row(name)).toHaveClass('is-failure-downstream');
+        expect(
+          row(name).querySelector('.feature-row-main')
+        ).toHaveAccessibleName(
+          new RegExp(`^${name} needs repair\\s?, blocked by Root \\(#2\\)$`)
+        );
+        expect(row(name).querySelector('.feature-row-main')).toHaveAttribute(
+          'title',
+          expect.stringContaining(', blocked by Root (#2): ')
+        );
+      }
+      const badges = screen.getAllByRole('button', {
+        name: 'Blocked by Root (#2). Show it'
+      });
+      expect(badges).toHaveLength(2);
+      expect(badges[0]).toHaveTextContent('blocked by #2');
+      expect(badges[0]).toHaveClass('history-row-blocked');
+      // Own failed for its own reason: no badge, the usual wording.
+      expect(row('Own').querySelector('.history-row-blocked')).toBeNull();
+      expect(
+        row('Own').querySelector('.feature-row-main')
+      ).toHaveAccessibleName(/^Own needs repair\s?, after an earlier failure$/);
+      expect(row('Root').querySelector('.history-row-blocked')).toBeNull();
+
+      await user.click(badges[1]!);
+      expect(onSelectFeature).toHaveBeenLastCalledWith(node('Root').id);
+
+      // The chip leads with the root, then the failure of its own, and
+      // leaves the blocked picks for last.
+      const chip = screen.getByRole('button', {
+        name: /^4 steps need repair\. Show /
+      });
+      expect(chip).toHaveAttribute(
+        'title',
+        expect.stringContaining(
+          '4 steps need repair. 2 are blocked by an earlier failed step: fix that first.'
+        )
+      );
+      onSelectFeature.mockClear();
+      for (let press = 0; press < 4; press += 1) {
+        await user.click(
+          screen.getByRole('button', { name: /^4 steps need repair\. Show/ })
+        );
+      }
+      expect(onSelectFeature.mock.calls.map(([nodeId]) => nodeId)).toEqual([
+        node('Own').id,
+        node('Stale 1').id,
+        node('Stale 2').id,
+        node('Root').id
+      ]);
     });
   });
 });
