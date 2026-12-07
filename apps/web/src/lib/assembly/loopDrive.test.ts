@@ -1326,7 +1326,7 @@ describe('coupled loops in Assemble (AS09 slice 4)', () => {
     for (const wheel of [8, 4, 0]) {
       assemblyRuntime.setOverride('wheel', [wheel], 0);
       expect(getAssemblyRuntime().loopNotice).toBeNull();
-      expect(wheelShown()).toBe(wheel);
+      expect(wheelShown()).toBeCloseTo(wheel, 9);
       expect(
         Math.abs((crankShown() ?? NaN) - (60 - 2 * wheel))
       ).toBeLessThanOrEqual(1e-9);
@@ -1336,7 +1336,7 @@ describe('coupled loops in Assemble (AS09 slice 4)', () => {
     }
     assemblyRuntime.commitOverrides();
     const saved = live();
-    expect(savedValue(saved, 'wheel')).toBe(0);
+    expect(savedValue(saved, 'wheel')).toBeCloseTo(0, 9);
     expect(savedValue(saved, 'crank')).toBeCloseTo(60, 9);
     // Reopened from the file, the loop closes at the same pose.
     const reopened = JSON.parse(JSON.stringify(saved)) as ProjectDocument;
@@ -1439,6 +1439,122 @@ describe('coupled loops in Assemble (AS09 slice 4)', () => {
     expect(screen.getByText(notice.message)).toBeTruthy();
   });
 
+  // Review regressions (slice 4 review, gpt-6.2-sol).
+
+  it('edits the loop a follower’s motion belongs to, not the first it follows', () => {
+    // Two four-bars on one ground; a cylindrical joint's turn is coupled to
+    // A's crank and its slide (1° per mm) to B's crank.
+    const { live } = fourBarDocument(links, 40, 1);
+    const a = live().assembly;
+    if (!a) throw new Error('no assembly');
+    const lifted = (f: AssemblyFrame): AssemblyFrame => ({
+      ...f,
+      origin: v(f.origin.x, f.origin.y + 200)
+    });
+    const onGround = (id: string) => id === 'ground';
+    const set = {
+      ...a,
+      components: [
+        ...a.components,
+        ...a.components
+          .filter((c) => !c.grounded)
+          .map((c) => ({ ...c, id: `${c.id}2`, name: `${c.name} 2` })),
+        {
+          ...(a.components[1] as (typeof a.components)[number]),
+          id: 'slide',
+          name: 'Slide'
+        }
+      ],
+      joints: [
+        ...a.joints,
+        ...a.joints.map((j) => ({
+          ...j,
+          id: `${j.id}2`,
+          name: `${j.name}2`,
+          parent: onGround(j.parent.componentId)
+            ? { ...j.parent, frame: lifted(j.parent.frame) }
+            : { ...j.parent, componentId: `${j.parent.componentId}2` },
+          child: { ...j.child, componentId: `${j.child.componentId}2` }
+        })),
+        {
+          id: 'cyl',
+          name: 'cyl',
+          kind: 'cylindrical' as const,
+          parent: { componentId: 'ground', frame: frame(v(-50, 0)) },
+          child: { componentId: 'slide', frame: frame(v(0, 0)) },
+          values: [10, 0],
+          limits: [null, null]
+        }
+      ],
+      couplings: [
+        {
+          id: 'turn',
+          name: 'Turn',
+          driver: { jointId: 'cyl', dof: 0 },
+          driven: { jointId: 'crank', dof: 0 },
+          ratio: 1,
+          offset: 30
+        },
+        {
+          id: 'slide',
+          name: 'Slide',
+          driver: { jointId: 'cyl', dof: 1 },
+          driven: { jointId: 'crank2', dof: 0 },
+          ratio: 1,
+          offset: 40
+        }
+      ]
+    };
+    const outcome = driveLoop(
+      set,
+      new Map(),
+      { jointId: 'cyl', dof: 1, value: 5 },
+      'typed',
+      { millimetresPerUnit: 1 }
+    );
+    expect(outcome?.notice).toBeNull();
+    const shown = new Map(set.joints.map((j) => [j.id, j.values]));
+    for (const [id, values] of outcome?.overrides ?? []) shown.set(id, values);
+    expect(shown.get('crank2')?.[0]).toBeCloseTo(45, 9);
+    expect(shown.get('cyl')?.[1]).toBeCloseTo(5, 9);
+    expect(shown.get('crank')?.[0]).toBe(40);
+    for (const gap of assemblyLoopClosureGaps(set, shown, [
+      'tie',
+      'tie2'
+    ]).values()) {
+      expect(gap.linear).toBeLessThanOrEqual(LOOP_CLOSURE_LINEAR_TOLERANCE_MM);
+      expect(gap.angular).toBeLessThanOrEqual(
+        LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
+      );
+    }
+  });
+
+  it('locks only the motions a locked loop moves', () => {
+    const status = {
+      solved: new Set(['tie']),
+      blocks: [
+        {
+          closures: ['tie'],
+          joints: ['crank', 'coupler', 'rocker', 'tie'],
+          followers: ['cyl'],
+          followerMotions: [{ jointId: 'cyl', dof: 0 }],
+          closed: true,
+          diagnostic: null,
+          mobility: 0,
+          witness: null,
+          singularity: null,
+          linearResidual: 0,
+          angularResidual: 0,
+          dependent: []
+        }
+      ]
+    };
+    expect(loopJointNote(status, 'cyl', 0)?.kind).toBe('locked');
+    // The slide is no motion of the loop: it stays free.
+    expect(loopJointNote(status, 'cyl', 1)).toBeNull();
+    expect(loopJointNote(status, 'crank', 0)?.kind).toBe('locked');
+  });
+
   it('notes coupled limits that leave a loop no position', () => {
     const status = {
       solved: new Set<string>(),
@@ -1447,6 +1563,7 @@ describe('coupled loops in Assemble (AS09 slice 4)', () => {
           closures: ['tie'],
           joints: ['crank', 'coupler', 'rocker', 'tie'],
           followers: ['wheel'],
+          followerMotions: [{ jointId: 'wheel', dof: 0 }],
           closed: false,
           diagnostic: {
             code: 'coupling:limits' as const,

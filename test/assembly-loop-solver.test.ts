@@ -2781,7 +2781,7 @@ describe('coupled loops (AS09 slice 4)', () => {
     expect(results).toHaveLength(wheelTargets.length);
     for (const { value, result } of results) {
       if (!result.ok) throw new Error(result.diagnostic.message);
-      expect(valueOf(result.values, 'wheel')).toBe(value);
+      expect(valueOf(result.values, 'wheel')).toBeCloseTo(value, 9);
       expect(
         Math.abs(valueOf(result.values, 'crank') - (60 - 2 * value))
       ).toBeLessThanOrEqual(1e-9);
@@ -2984,6 +2984,163 @@ describe('coupled loops (AS09 slice 4)', () => {
       driver: { jointId: 'crank', dof: 0, value: 45 }
     });
     expect(result.ok ? null : result.diagnostic.code).toBe('loop:locked');
+  });
+
+  // Review regressions (slice 4 review, gpt-6.2-sol).
+
+  it('moves the loop a follower motion belongs to, and only that loop', () => {
+    // A cylindrical joint whose turn is coupled to loop A's crank and whose
+    // slide is coupled to loop B's crank (1° per mm): two blocks.
+    const { set: a } = fourBar(20, 70, 50, 60, 40, 1);
+    const shift = (frameOn: AssemblyFrame) => ({
+      ...frameOn,
+      origin: v(frameOn.origin.x, frameOn.origin.y + 200)
+    });
+    const second = a.joints.map((j) => ({
+      ...j,
+      id: `${j.id}2`,
+      name: `${j.id}2`,
+      parent: {
+        componentId:
+          j.parent.componentId === 'ground'
+            ? 'ground'
+            : `${j.parent.componentId}2`,
+        frame:
+          j.parent.componentId === 'ground'
+            ? shift(j.parent.frame)
+            : j.parent.frame
+      },
+      child: { ...j.child, componentId: `${j.child.componentId}2` }
+    }));
+    const set: AssemblySet = {
+      ...a,
+      components: [
+        ...a.components,
+        ...a.components
+          .filter((c) => c.id !== 'ground')
+          .map((c) => component(`${c.id}2`)),
+        component('slide')
+      ],
+      joints: [
+        ...a.joints,
+        ...second,
+        joint(
+          'cyl',
+          'cylindrical',
+          ['ground', frame(v(-50, 0))],
+          ['slide', frame(v(0, 0))],
+          [10, 0]
+        )
+      ],
+      couplings: [
+        {
+          id: 'turn',
+          name: 'Turn',
+          driver: { jointId: 'cyl', dof: 0 },
+          driven: { jointId: 'crank', dof: 0 },
+          ratio: 1,
+          offset: 30
+        },
+        {
+          id: 'slide',
+          name: 'Slide',
+          driver: { jointId: 'cyl', dof: 1 },
+          driven: { jointId: 'crank2', dof: 0 },
+          ratio: 1,
+          offset: 40
+        }
+      ]
+    };
+    const status = solveAssemblyLoops(set);
+    expect(status.ok && status.closed).toBe(true);
+    expect(status.blocks.map((b) => b.followerMotions)).toEqual([
+      [{ jointId: 'cyl', dof: 0 }],
+      [{ jointId: 'cyl', dof: 1 }]
+    ]);
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'cyl', dof: 1, value: 5 }
+    });
+    if (!result.ok) throw new Error(result.diagnostic.message);
+    expect(result.closed).toBe(true);
+    expect(valueOf(result.values, 'crank2')).toBeCloseTo(45, 9);
+    expect(valueOf(result.values, 'crank')).toBe(40);
+    expectClosed(set, result.values, ['tie', 'tie2']);
+  });
+
+  it('never accepts a pose another member of the group would rebuild open', () => {
+    // wheel = 1e-9 × crank + 9e8: the wheel's value cannot hold the crank's
+    // (9e8 has a 1.2e-7 step), so led from the wheel, as an edit of it is
+    // shown and saved, the crank comes back elsewhere. Never solved.
+    const start = coupled('crank', 'wheel', 1e-9, 9e8);
+    const set: AssemblySet = {
+      ...start,
+      couplings: start.couplings?.map((c) => ({ ...c, offset: 9e8 })),
+      joints: start.joints.map((j) =>
+        j.id === 'crank' ? { ...j, limits: [{ min: 0, max: 45 }] } : j
+      )
+    };
+    for (const driver of [
+      { jointId: 'wheel', dof: 0, value: 9e8 + 1.2e-7 },
+      { jointId: 'crank', dof: 0, value: 44 }
+    ]) {
+      const result = solveAssemblyLoops(set, { driver });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.reached).toBeNull();
+    }
+  });
+
+  it('drives the same coupling the same way whichever way it is stored', () => {
+    // rocker = 0.001 × wheel + c, and wheel = 1000 × rocker + c′.
+    const forward = coupled('wheel', 'rocker', 0.001);
+    const k = forward.couplings?.[0];
+    if (!k) throw new Error('no coupling');
+    const reversed: AssemblySet = {
+      ...forward,
+      couplings: [
+        {
+          ...k,
+          driver: k.driven,
+          driven: k.driver,
+          ratio: 1000,
+          offset: -k.offset * 1000
+        }
+      ]
+    };
+    const results = [forward, reversed].map((set) =>
+      solveAssemblyLoops(set, {
+        driver: { jointId: 'crank', dof: 0, value: 50 }
+      })
+    );
+    for (const [index, result] of results.entries()) {
+      if (!result.ok) throw new Error(result.diagnostic.message);
+      expectOnOracle(index === 0 ? forward : reversed, result.values);
+    }
+    const [one, two] = results;
+    if (!one?.ok || !two?.ok) throw new Error('refused');
+    for (const id of ['crank', 'coupler', 'rocker', 'tie'])
+      expect(
+        Math.abs(valueOf(one.values, id) - valueOf(two.values, id))
+      ).toBeLessThan(1e-9);
+  });
+
+  it('settles a pinned coupled group from its pin, as the tree solve does', () => {
+    // crank = −2 × wheel + 60, the wheel pinned at 10°: the crank is 40°
+    // whatever an older file saved for it.
+    const start = coupled('wheel', 'crank', -2);
+    const set: AssemblySet = {
+      ...start,
+      joints: start.joints.map((j) =>
+        j.id === 'wheel'
+          ? { ...j, limits: [{ min: 10, max: 10 }] }
+          : j.id === 'crank'
+            ? { ...j, values: [60] }
+            : j
+      )
+    };
+    const result = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!result.ok) throw new Error(result.diagnostic.message);
+    expect(result.closed).toBe(true);
+    expect(valueOf(result.values, 'crank')).toBe(40);
   });
 
   it('does not solve a loop coupled through a part that is not built (#2875)', () => {

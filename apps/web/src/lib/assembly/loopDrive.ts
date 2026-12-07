@@ -68,17 +68,21 @@ export function shownAssemblyDocument(): ProjectDocument | null {
 }
 
 /**
- * The loop block a joint belongs to, or null: a joint on its cycles, or
- * one its couplings move with it (AS09 slice 4).
+ * The loop block a joint motion belongs to, or null: a motion of a joint
+ * on its cycles, or a motion its couplings tie to it (AS09 slice 4). A
+ * follower's other motions belong to no block (or to another one).
  */
 function blockOf(
   forest: AssemblyJointForest,
-  jointId: string
+  motion: AssemblyCouplingEnd
 ): AssemblyLoopBlock | null {
   return (
     forest.blocks.find(
       (block) =>
-        block.joints.includes(jointId) || block.followers.includes(jointId)
+        block.joints.includes(motion.jointId) ||
+        block.followerMotions.some(
+          (m) => m.jointId === motion.jointId && m.dof === motion.dof
+        )
     ) ?? null
   );
 }
@@ -97,7 +101,7 @@ export function driveLoop(
   context: LoopDriveContext
 ): LoopDriveOutcome | null {
   const forest = assemblyJointForest(set, context.staleComponents);
-  const block = blockOf(forest, driver.jointId);
+  const block = blockOf(forest, driver);
   if (!block) return null;
   const seed = new Map<string, number[]>(
     set.joints.map((joint) => [
@@ -164,12 +168,18 @@ export function loopDragAnchored(
   // motion is set on its own.
   if (!drivenBlock(loops, jointId)) return true;
   const forest = assemblyJointForest(set, staleComponents);
-  const block = blockOf(forest, jointId);
-  if (!block) return true;
+  // Every loop the joint is in or follows: its axis must stay still while
+  // any of them moves.
+  const blocks = forest.blocks.filter(
+    (b) => b.joints.includes(jointId) || b.followers.includes(jointId)
+  );
+  if (blocks.length === 0) return true;
   const moving = new Set(
-    [...block.joints, ...block.followers].filter(
-      (id) => (set.joints.find((j) => j.id === id)?.values.length ?? 0) > 0
-    )
+    blocks
+      .flatMap((b) => [...b.joints, ...b.followers])
+      .filter(
+        (id) => (set.joints.find((j) => j.id === id)?.values.length ?? 0) > 0
+      )
   );
   for (
     let link: AssemblyForestLink | undefined = forest.links.get(upstreamId);
@@ -190,17 +200,21 @@ export interface LoopStatus {
 
 /**
  * The report of the loop a joint is in, or is coupled to, when the solver
- * drives that loop.
+ * drives that loop. With `dof`, only a loop that motion belongs to: a
+ * follower's uncoupled motion belongs to none.
  */
 export function drivenBlock(
   loops: LoopStatus,
-  jointId: string
+  jointId: string,
+  dof?: number
 ): AssemblyLoopBlockReport | null {
   return (
     loops.blocks.find(
       (report) =>
         (report.joints.includes(jointId) ||
-          report.followers.includes(jointId)) &&
+          report.followerMotions.some(
+            (m) => m.jointId === jointId && (dof === undefined || m.dof === dof)
+          )) &&
         report.diagnostic?.code !== 'loop:unsupported'
     ) ?? null
   );
@@ -230,9 +244,10 @@ export interface LoopJointNote {
  */
 export function loopJointNote(
   loops: LoopStatus,
-  jointId: string
+  jointId: string,
+  dof?: number
 ): LoopJointNote | null {
-  const report = drivenBlock(loops, jointId);
+  const report = drivenBlock(loops, jointId, dof);
   if (!report) return null;
   if (report.closed && report.mobility === 0)
     return {

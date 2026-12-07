@@ -411,6 +411,7 @@ describe('Assemble viewport', () => {
             closures: [],
             joints: ['joint_pivot'],
             followers: [],
+            followerMotions: [],
             closed: false,
             diagnostic: null,
             mobility: 1,

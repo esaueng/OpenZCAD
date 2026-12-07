@@ -1,6 +1,7 @@
 import type {
   AssemblyComponent,
   AssemblyCoupling,
+  AssemblyCouplingEnd,
   AssemblyJoint,
   AssemblyUnsolvedReason
 } from './assembly';
@@ -88,6 +89,11 @@ export interface AssemblyLoopBlock {
    * open-chain joint geared to a loop's crank), in saved order (AS09).
    */
   followers: string[];
+  /**
+   * The followers' motions the couplings tie to the block, in saved joint
+   * order: a follower's other motions are not the block's.
+   */
+  followerMotions: AssemblyCouplingEnd[];
   /** True when any closure in the block is ground-induced. */
   groundInduced: boolean;
 }
@@ -444,10 +450,15 @@ function loopBlocks(
     const blockCouplings = couplings.filter((c) =>
       groups.has(coupled.find(motionKey(c.driver.jointId, c.driver.dof)))
     );
+    const followerMotions = new Map<string, AssemblyCouplingEnd>();
+    for (const end of blockCouplings.flatMap((c) => [c.driver, c.driven]))
+      if (!blockJoints.has(end.jointId) && jointIndex.has(end.jointId))
+        followerMotions.set(motionKey(end.jointId, end.dof), {
+          jointId: end.jointId,
+          dof: end.dof
+        });
     const followers = new Set(
-      blockCouplings
-        .flatMap((c) => [c.driver.jointId, c.driven.jointId])
-        .filter((id) => !blockJoints.has(id) && jointIndex.has(id))
+      [...followerMotions.values()].map((end) => end.jointId)
     );
     result.push({
       closures: members
@@ -456,6 +467,9 @@ function loopBlocks(
       joints: [...blockJoints].sort(byJointOrder),
       couplings: blockCouplings.map((c) => c.id),
       followers: [...followers].sort(byJointOrder),
+      followerMotions: [...followerMotions.values()].sort(
+        (a, b) => byJointOrder(a.jointId, b.jointId) || a.dof - b.dof
+      ),
       groundInduced: members.some(
         (index) =>
           (closures[index] as AssemblyLoopClosure).kind === 'ground-induced'
