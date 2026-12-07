@@ -617,6 +617,49 @@ between those two; and a name is no promise that the kernel can blend the
 edge (it refuses a chamfer on a shoulder's rim and both blends on a cap's
 edge at one tooth, as geometry, with the edge resolved).
 
+## Amendment (M07, 2026-12-06): a group-route wall resize is read from construction history, with the M07 protection kept
+
+The H01/M07 amendment named Remus emitting construction provenance for boss
+resizes as the complete fix. The kernel now does: a wall resize that goes
+through the wall's blend group (remove the rounds, resize the sharp wall,
+round again) journals construction history whenever the group's own records
+name every rebuilt member, and its journaled result reports the route it took
+(`route: "local" | "group"`). Inferred history is still refused, as before.
+
+A construction relation is read by the kernel's own events, so the adapter
+now carries names across such a resize by journal: the wall, the faces the
+resize re-trims, the rebuilt rounds, and the boundary edges between carried
+faces. The predicted-carrier rule is no longer reached for it.
+
+**The M07 protection stays on this route.** Trusting the journal publishes
+each name on the face that really owns it, and the 2026-11-12 amendment
+measured what that does to a document saved from 2026-11-03 to 2026-11-12:
+its later features stored some names for a different face, so a wall resize
+resolves onto a plane and fails, and a plane-to-plane push moves the wrong
+face without an error. The kernel proving the pairs does not change what
+those documents stored. A group-route resize therefore still computes the
+retired positional reading of its journal (`retiredPositionalFaceMap`) and
+withholds a journal-mapped name that reading put on a different face, or a
+name from a face that reading gave another name. As on the predicted-carrier
+route, the reading never supplies a name, and a face whose exact witness is
+unchanged is not affected. A local-route resize, which was construction
+history already, is read exactly as before.
+
+What this buys and what it leaves, measured on the filleted box ∪ cylinder
+against the kernel build that carries the change: with only the seam
+rounded, the resize keeps 10 of 12 named faces (the retired reader swapped
+the two wall bands); with the boss rim rounded as well, 6 of 13, because the
+rebuilt solid's face order differs more. Without the protection both keep
+every name.
+
+Dropping the protection is a one-line change (pass the relation through
+without `retiredPlacements`) and an owner decision: it gives every boss
+resize all of its names, existing features included, and accepts for
+group-route resizes the edge the 2026-11-12 amendment already accepted for
+construction moves. The exact alternative is to record, on each resize
+feature, that it was authored after this amendment and trust the journal
+only for those; existing features would then keep the protection.
+
 ## Consequences
 
 - Schema-v5 references are additive inside current schema-v6 documents, and

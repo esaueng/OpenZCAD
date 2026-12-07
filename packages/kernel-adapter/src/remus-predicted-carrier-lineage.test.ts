@@ -7,6 +7,7 @@ import type {
 } from '@openzcad/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  deriveRemusMoveFacesDirectEditLineage,
   deriveRemusPredictedCarrierDirectEditLineage,
   type RemusLineageState,
   type RemusTopologyCandidate
@@ -419,5 +420,111 @@ describe('direct-edit lineage by exact predicted carrier', () => {
       }
     });
     expect(namesOf(edited).get(12)).toBeUndefined();
+  });
+});
+
+describe('group-route wall resize lineage by construction history', () => {
+  // The kernel journals a resize through the wall's blend group as
+  // construction history. The adapter reads the pairs, and still withholds
+  // a name the retired positional reader (2026-11-03 to 2026-11-12) placed
+  // on another face: a document saved then stores that name with the other
+  // face's witness.
+  const lower = plane([0, 0, UNIT], 0, 120_000_000, [0, 0, 0]);
+  const source = () =>
+    sourceOf({ top: [1, TOP], side: [2, SIDE], bottom: [3, lower] });
+  const results = [
+    face(11, { ...TOP, perimeter: 1 }),
+    face(12, { ...SIDE, perimeter: 2 }),
+    face(13, lower)
+  ];
+  const journal = new Map([
+    [1, 11],
+    [2, 12],
+    [3, 13]
+  ]);
+
+  it('carries every journal-mapped name when no retired reading is given', () => {
+    const { state, candidates } = source();
+    const lineage = deriveRemusMoveFacesDirectEditLineage({
+      source: state,
+      sourceCandidates: candidates,
+      resultCandidates: results,
+      relation: { faceMap: journal, conflictedSources: new Set() }
+    });
+    expect(namesOf(lineage)).toEqual(
+      new Map([
+        [11, 'top'],
+        [12, 'side'],
+        [13, 'bottom']
+      ])
+    );
+  });
+
+  it('withholds a journal-mapped name the retired positional reader placed elsewhere', () => {
+    const { state, candidates } = source();
+    // The retired reader swapped "top" and "side". The bottom's witness is
+    // unchanged, which proves it whatever that reading said of it.
+    const lineage = deriveRemusMoveFacesDirectEditLineage({
+      source: state,
+      sourceCandidates: candidates,
+      resultCandidates: results,
+      relation: {
+        faceMap: journal,
+        conflictedSources: new Set(),
+        retiredPlacements: new Map([
+          [1, 12],
+          [2, 11],
+          [3, 11]
+        ])
+      }
+    });
+    expect(namesOf(lineage)).toEqual(new Map([[13, 'bottom']]));
+    expect(lineage!.diagnostics.at(-1)!.message).toContain(
+      '2 withheld where the retired positional reader placed them differently'
+    );
+  });
+
+  it('withholds a name from a face the retired reader gave another name', () => {
+    // The retired reader agreed about "top" and said nothing of "side", but
+    // put "bottom" on the side's face: a saved "bottom" may mean that face,
+    // so "side" is not published on it, and "bottom" is not published on
+    // its real owner.
+    const moved = plane([0, 0, UNIT], 0, 110_000_000, [0, 0, 0]);
+    const { state, candidates } = source();
+    const lineage = deriveRemusMoveFacesDirectEditLineage({
+      source: state,
+      sourceCandidates: candidates,
+      resultCandidates: [results[0]!, results[1]!, face(13, moved)],
+      relation: {
+        faceMap: journal,
+        conflictedSources: new Set(),
+        retiredPlacements: new Map([
+          [1, 11],
+          [3, 12]
+        ])
+      }
+    });
+    expect(namesOf(lineage)).toEqual(new Map([[11, 'top']]));
+  });
+
+  it('publishes every name where the retired reading agrees', () => {
+    const { state, candidates } = source();
+    const lineage = deriveRemusMoveFacesDirectEditLineage({
+      source: state,
+      sourceCandidates: candidates,
+      resultCandidates: results,
+      relation: {
+        faceMap: journal,
+        conflictedSources: new Set(),
+        retiredPlacements: new Map(journal)
+      }
+    });
+    expect(namesOf(lineage)).toEqual(
+      new Map([
+        [11, 'top'],
+        [12, 'side'],
+        [13, 'bottom']
+      ])
+    );
   });
 });

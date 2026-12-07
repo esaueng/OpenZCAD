@@ -7,6 +7,7 @@ import {
   cylinderCarrier,
   moveFacesJournalFaceMap,
   planeCarrier,
+  retiredPositionalFaceMap,
   sameAnalyticCarrier
 } from './exact-lineage-builders';
 import type { RemusKernel } from './remus-runtime';
@@ -3218,9 +3219,9 @@ export function applyDirectEdit(
         Array.from(kernel.getSolidFaces(output))
       )
     : null;
-  // The exact sleeve route has no journal, and a boss resize is journaled
-  // from geometry only: neither is construction history (ADR-013, M07), so
-  // both carry names by the carrier the resize constructs.
+  // The exact sleeve route has no journal, and a resize the kernel journals
+  // from geometry is not construction history (ADR-013, M07), so both carry
+  // names by the carrier the resize constructs.
   if (!relation || relation.inferred) {
     return predictedCarrierEdit(
       kernel,
@@ -3236,7 +3237,23 @@ export function applyDirectEdit(
     source: target.lineage,
     sourceCandidates,
     resultCandidates: topologyCandidatesForSolid(kernel, output),
-    relation
+    // A resize through the wall's blend group was journaled by inference
+    // until the kernel proved the same pairs from its own records. Its names
+    // now cross by that history, and keep the protection the inferred
+    // journal had: one the retired positional reading disputes is withheld
+    // (ADR-013, amendment of 2026-12-06).
+    relation:
+      journal?.route === 'group'
+        ? {
+            ...relation,
+            retiredPlacements: retiredPositionalFaceMap(
+              kernel,
+              journal.op,
+              Array.from(kernel.getSolidFaces(solid)),
+              Array.from(kernel.getSolidFaces(output))
+            )
+          }
+        : relation
   });
   return {
     solids: [output],
