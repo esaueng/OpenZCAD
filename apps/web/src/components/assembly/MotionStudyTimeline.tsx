@@ -66,7 +66,7 @@ import {
   untrackedMotions,
   updateKey
 } from '../../lib/assembly/motionStudy';
-import { loopStudyContext, loopStudyPose } from '../../lib/assembly/loopDrive';
+import { loopStudyPose, studyLoopBlocks } from '../../lib/assembly/loopDrive';
 
 export interface MotionStudyTimelineProps {
   /** The open document's assembly section. */
@@ -221,6 +221,24 @@ export function MotionStudyTimeline({
   const playing =
     playback?.kind === 'study' && playback.studyId === selectedStudyId;
   const studyKey = useMemo(() => (saved ? JSON.stringify(saved) : ''), [saved]);
+  // What else the shown pose depends on (AS09): joints, their limits and
+  // saved values, couplings and grounding. A changed limit re-solves it.
+  const poseKey = useMemo(
+    () =>
+      assembly
+        ? JSON.stringify([
+            assembly.joints,
+            assembly.couplings,
+            assembly.components
+          ])
+        : '',
+    [assembly]
+  );
+  // The loops the study keys on one motion (AS09 slice 4).
+  const drivenLoops = useMemo(
+    () => (assembly ? studyLoopBlocks(assembly) : []),
+    [assembly]
+  );
 
   // Paused, the parts show the study at the playhead: on open, after every
   // edit, and when playback ends. Keyed on the study's content, so a pose
@@ -231,7 +249,7 @@ export function MotionStudyTimeline({
     const t = Math.min(getAssemblyRuntime().studyTimeS, saved.durationS);
     showAt(set, saved, t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [studyKey, playing]);
+  }, [studyKey, poseKey, playing]);
 
   // A study removed under the timeline (undo, another tab) closes it.
   useEffect(() => {
@@ -317,11 +335,7 @@ export function MotionStudyTimeline({
   const t = Math.min(studyTimeS, duration);
   const ticks = rulerTicks(duration);
   const jointById = new Map(set.joints.map((j) => [j.id, j]));
-  const untracked = untrackedMotions(
-    set,
-    saved,
-    loopStudyContext().staleComponents
-  );
+  const untracked = untrackedMotions(set, saved, drivenLoops);
   const shownNote = note ?? loopNotice?.message ?? null;
   const moves = saved.tracks.some((track) => track.keys.length > 1);
 
@@ -438,13 +452,7 @@ export function MotionStudyTimeline({
   ): boolean {
     const at = Math.min(getAssemblyRuntime().studyTimeS, base.durationS);
     // A closed loop is keyed on one motion; closure gives the rest (AS09).
-    const looped = loopKeyPose(
-      set,
-      base,
-      values,
-      drivers,
-      loopStudyContext().staleComponents
-    );
+    const looped = loopKeyPose(set, base, at, values, drivers, drivenLoops);
     if ('refusal' in looped) {
       setNote(looped.refusal);
       showAt(set, base, at);

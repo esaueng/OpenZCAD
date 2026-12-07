@@ -3554,6 +3554,36 @@ describe('motion studies of loops (AS09 slice 4)', () => {
     expect(late[1]?.stops[0]?.atS).toBe(late[2]?.stops[0]?.atS);
   });
 
+  it('starts from the saved pose closed, never shows it open at a stop', () => {
+    // Re-check: the rocker pinned where it is saved, the coupler saved 5°
+    // off. The seed closes at the saved crank, but the loop is locked, so
+    // the first key (20°) stops it. It holds the closed seed, not the
+    // open saved values.
+    const { set: base } = fourBar(...triple, 0, 1);
+    const set: AssemblySet = {
+      ...base,
+      joints: base.joints.map((j) =>
+        j.id === 'rocker'
+          ? {
+              ...j,
+              limits: [{ min: j.values[0] ?? 0, max: j.values[0] ?? 0 }]
+            }
+          : j.id === 'coupler'
+            ? { ...j, values: [(j.values[0] ?? 0) + 5] }
+            : j
+      )
+    };
+    const keyed = study('crank', [
+      [0, 20],
+      [2, 40]
+    ]);
+    for (const t of [0, 0.5, 2]) {
+      const frame = assemblyLoopStudyFrame(set, keyed, t, context);
+      expect(frame.stops).toHaveLength(1);
+      expectClosed(set, frame.values, ['tie']);
+    }
+  });
+
   it('leaves a loop keyed on two of its motions to the study’s own values', () => {
     const { set } = fourBar(...grashof, 40, 1);
     const two = study('crank', [

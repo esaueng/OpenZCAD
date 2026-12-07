@@ -1,4 +1,5 @@
 import {
+  assemblyDrivenLoopBlocks,
   assemblyJointForest,
   assemblyLoopStudyFrame,
   solveAssemblyLoops,
@@ -147,6 +148,11 @@ export function registerLoopStudyContext(
 }
 export function loopStudyContext(): LoopDriveContext {
   return studyContext?.() ?? { millimetresPerUnit: 1 };
+}
+
+/** The loops a study keys on one motion: those the solver drives. */
+export function studyLoopBlocks(set: AssemblySet): AssemblyLoopBlock[] {
+  return assemblyDrivenLoopBlocks(set, loopStudyContext());
 }
 
 /** A study's pose at one time, its loops closed (AS09 slice 4). */

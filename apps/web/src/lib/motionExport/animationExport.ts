@@ -74,6 +74,11 @@ export async function encodeStudy(
   if (Math.min(width, height) < 1 || Math.max(width, height) > source.maxSide)
     throw new Error('Choose a size supported by this viewport.');
 
+  // AS09: a loop the study cannot follow holds from its stop to the end,
+  // even where no frame falls: such a study is refused, never exported.
+  const end = loopStudyPose(set, study, study.durationS);
+  if (end.notice)
+    throw new Error(`“${study.name}” can’t be exported: ${end.notice.message}`);
   const schedule = motionFrameSchedule(study.durationS, options.fps);
   const { exploded, explodeOverrides } = getAssemblyRuntime();
   const offsets = new Map(

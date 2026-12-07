@@ -73,6 +73,11 @@ interface Chain {
   block: AssemblyLoopBlock;
   track: AssemblyTrack;
   times: number[];
+  /**
+   * The saved pose with the loop closed at its driver's saved value, once
+   * computed: where the keyed path starts.
+   */
+  seed?: Checkpoint;
   /** Checkpoints computed so far, in time order. */
   checkpoints: Checkpoint[];
   /** The solver does not drive this loop: the study's own values stand. */
@@ -118,6 +123,33 @@ export function assemblyLoopStudyTracks(
     if (tracks.length > 0) out.push({ block, tracks });
   }
   return out;
+}
+
+/**
+ * The loop blocks the solver drives (any but `loop:unsupported`), closed
+ * or not, at the saved values: the loops a study keys on one motion. Other
+ * blocks keep the behaviour they had before loops were solved.
+ */
+export function assemblyDrivenLoopBlocks(
+  set: AssemblySet,
+  context: AssemblyLoopStudyContext
+): AssemblyLoopBlock[] {
+  const forest = assemblyJointForest(set, context.staleComponents);
+  if (forest.blocks.length === 0) return [];
+  const result = solveAssemblyLoops(set, {
+    millimetresPerUnit: context.millimetresPerUnit,
+    maxIterations: 0,
+    ...(context.staleComponents
+      ? { staleComponents: context.staleComponents }
+      : {})
+  });
+  const key = (closures: readonly string[]) => closures.join('\n');
+  const driven = new Set(
+    result.blocks
+      .filter((report) => report.diagnostic?.code !== 'loop:unsupported')
+      .map((report) => key(report.closures))
+  );
+  return forest.blocks.filter((block) => driven.has(key(block.closures)));
 }
 
 /** The checkpoint times of a chain: 0, the track's key times and even steps. */
@@ -208,6 +240,40 @@ function follow(
 }
 
 /**
+ * Where a chain starts: the saved pose with the loop closed at its
+ * driver's saved value (a saved pose a rounding open is closed, not shown
+ * open). A seed that does not close stops there. Null when unsupported.
+ */
+function seedOf(
+  set: AssemblySet,
+  chain: Chain,
+  context: AssemblyLoopStudyContext
+): Checkpoint | null {
+  if (chain.seed) return chain.seed;
+  const saved = new Map(set.joints.map((j) => [j.id, [...j.values]]));
+  const result = solveAssemblyLoops(set, {
+    values: saved,
+    driver: {
+      jointId: chain.track.jointId,
+      dof: chain.track.dof,
+      value: saved.get(chain.track.jointId)?.[chain.track.dof] ?? 0
+    },
+    millimetresPerUnit: context.millimetresPerUnit,
+    ...(context.staleComponents
+      ? { staleComponents: context.staleComponents }
+      : {})
+  });
+  if (!result.ok && result.diagnostic.code === 'loop:unsupported') return null;
+  chain.seed = result.ok
+    ? { values: result.values, stop: null }
+    : {
+        values: result.reached ?? saved,
+        stop: { atS: 0, diagnostic: result.diagnostic }
+      };
+  return chain.seed;
+}
+
+/**
  * The checkpoint a chain holds at index `index` (computed in order and
  * kept). `undefined` when the loop turned out unsupported.
  */
@@ -219,20 +285,11 @@ function checkpointAt(
 ): Checkpoint | undefined {
   while (chain.checkpoints.length <= index) {
     const k = chain.checkpoints.length;
-    const previous: Checkpoint =
-      k === 0
-        ? {
-            values: new Map(set.joints.map((j) => [j.id, [...j.values]])),
-            stop: null
-          }
-        : (chain.checkpoints[k - 1] as Checkpoint);
-    const next = follow(
-      set,
-      chain,
-      previous,
-      chain.times[k] as number,
-      context
-    );
+    const previous =
+      k === 0 ? seedOf(set, chain, context) : chain.checkpoints[k - 1];
+    const next =
+      previous &&
+      follow(set, chain, previous, chain.times[k] as number, context);
     if (!next) {
       chain.unsupported = true;
       return undefined;
@@ -268,12 +325,9 @@ export function assemblyLoopStudyFrame(
       (chain.times[index + 1] as number) < at
     )
       index += 1;
-    const from: Checkpoint | undefined =
+    const from =
       index < 0
-        ? {
-            values: new Map(set.joints.map((j) => [j.id, [...j.values]])),
-            stop: null
-          }
+        ? seedOf(set, chain, context)
         : checkpointAt(set, chain, index, context);
     const reached = from ? follow(set, chain, from, at, context) : null;
     if (!reached) {

@@ -47,10 +47,18 @@ import {
   loopJointNote,
   loopStatus,
   loopStudyPose,
-  showAssemblyDocument
+  showAssemblyDocument,
+  studyLoopBlocks
 } from './loopDrive';
 import { withLiveBodies } from '../../test/assemblyFixture';
-import { keyPoseAt, loopKeyPose, untrackedMotions } from './motionStudy';
+import {
+  createDefaultStudy,
+  keyPoseAt,
+  loopKeyPose,
+  setKeyAt,
+  untrackedMotions
+} from './motionStudy';
+import { MotionStudyTimeline } from '../../components/assembly/MotionStudyTimeline';
 import { playbackFrame } from './assemblyPlayback';
 import { encodeStudy } from '../motionExport/animationExport';
 
@@ -565,7 +573,14 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     expect(Object.keys(pose.values).sort()).toEqual(
       ['coupler', 'crank', 'rocker', 'tie'].sort()
     );
-    const looped = loopKeyPose(set, study, pose.values, pose.moved);
+    const looped = loopKeyPose(
+      set,
+      study,
+      1,
+      pose.values,
+      pose.moved,
+      studyLoopBlocks(set)
+    );
     if ('refusal' in looped) throw new Error(looped.refusal);
     expect(Object.keys(looped.values)).toEqual(['crank']);
     const result = keyPoseAt(set, study, 1, looped.values, looped.drivers);
@@ -578,15 +593,19 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     expect(keys[1]?.value).toBeCloseTo(30, 9);
     // The rest of the loop can no longer take a track of its own.
     expect(
-      untrackedMotions(set, keyedStudy).map(({ joint }) => joint.id)
+      untrackedMotions(set, keyedStudy, studyLoopBlocks(set)).map(
+        ({ joint }) => joint.id
+      )
     ).toEqual([]);
     // Moving another joint of the loop re-keys the crank, the motion the
     // study already keys there.
     const rocker = loopKeyPose(
       set,
       keyedStudy,
+      1,
       { crank: [75], coupler: [1], rocker: [2], tie: [3] },
-      [{ jointId: 'rocker', dof: 0 }]
+      [{ jointId: 'rocker', dof: 0 }],
+      studyLoopBlocks(set)
     );
     if ('refusal' in rocker) throw new Error(rocker.refusal);
     expect(rocker.values).toEqual({ crank: [75] });
@@ -786,6 +805,165 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     }
   });
 
+  it('starts a new study with one track per loop the solver drives, and plays it closed', () => {
+    const { live } = fourBarDocument(grashof, 40, 1);
+    const document = live();
+    const set = document.assembly;
+    if (!set) throw new Error('no assembly');
+    attach(() => document);
+    const fresh = createDefaultStudy(
+      set,
+      'study',
+      undefined,
+      studyLoopBlocks(set)
+    );
+    expect(fresh.tracks.map((t) => t.jointId)).toEqual(['crank']);
+    // A key typed on that track moves the loop closed.
+    const keyed = setKeyAt(fresh, 0, 2, 60);
+    if (!keyed) throw new Error('not keyed');
+    const pose = loopStudyPose(set, keyed, 2);
+    expect(pose.notice).toBeNull();
+    assemblyRuntime.setOverrides(pose.overrides, pose.drivers);
+    expectClosedView(view(document));
+    expectNear(couplerTip(view(document), grashof[1]), oracle(grashof, 60, 1));
+    // A loop the solver does not drive (a tilted rocker axis) keeps a track
+    // per joint, as before loops were solved.
+    const tilt = Math.sin(5 * DEG);
+    const spatial = {
+      ...set,
+      joints: set.joints.map((j) =>
+        j.id === 'rocker'
+          ? {
+              ...j,
+              parent: {
+                ...j.parent,
+                frame: {
+                  ...j.parent.frame,
+                  zAxis: v(0, tilt, Math.sqrt(1 - tilt * tilt))
+                }
+              }
+            }
+          : j
+      )
+    };
+    expect(
+      createDefaultStudy(spatial, 'study', undefined, studyLoopBlocks(spatial))
+        .tracks.length
+    ).toBe(4);
+  });
+
+  it('re-solves a paused study when a limit changes under it', () => {
+    const { manager, live } = fourBarDocument(grashof, 40, 1);
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: crankStudy([
+          [0, 40],
+          [2, 100]
+        ])
+      })
+    );
+    const document = () => live();
+    attach(document);
+    assemblyRuntime.setActive(true);
+    assemblyRuntime.selectStudy('study');
+    assemblyRuntime.setStudyTime(2);
+    const element = () =>
+      createElement(MotionStudyTimeline, {
+        assembly: document().assembly,
+        execute: () => true
+      });
+    const timeline = render(element());
+    expectClosedView(view(document()));
+    // The rocker's new limit stops the loop short of the study's end.
+    const rocker = document().assembly?.joints.find((j) => j.id === 'rocker');
+    const shown = getAssemblyRuntime().editOverrides.get('rocker')?.[0] ?? NaN;
+    const saved = rocker?.values[0] ?? NaN;
+    const max = (saved + shown) / 2;
+    manager.execute(
+      commandFactories.updateAssemblyJoint({
+        jointId: 'rocker',
+        limits: [{ min: Math.min(saved, max) - 90, max: Math.max(saved, max) }]
+      })
+    );
+    act(() => timeline.rerender(element()));
+    expect(getAssemblyRuntime().loopNotice?.message).toMatch(/stops at/);
+    expectClosedView(view(document()));
+    timeline.unmount();
+  });
+
+  it('keys an independent motion of a joint coupled to a loop', () => {
+    const { live } = fourBarDocument(grashof, 40, 1);
+    const plain = live().assembly;
+    if (!plain) throw new Error('no assembly');
+    // A shaft beside the four-bar: its turn geared to the crank, its slide free.
+    const set = {
+      ...plain,
+      components: [
+        ...plain.components,
+        {
+          ...(plain.components[1] as (typeof plain.components)[number]),
+          id: 'shaft',
+          name: 'Shaft',
+          grounded: false
+        }
+      ],
+      joints: [
+        ...plain.joints,
+        {
+          id: 'shaft',
+          name: 'shaft',
+          kind: 'cylindrical' as const,
+          parent: { componentId: 'ground', frame: frame(v(-50, 0)) },
+          child: { componentId: 'shaft', frame: frame(v(0, 0)) },
+          values: [10, 0],
+          limits: [null, null]
+        }
+      ],
+      couplings: [
+        {
+          id: 'gear',
+          name: 'Gear',
+          driver: { jointId: 'crank', dof: 0 },
+          driven: { jointId: 'shaft', dof: 0 },
+          ratio: 1,
+          offset: -30
+        }
+      ],
+      studies: []
+    };
+    const blocks = studyLoopBlocks(set);
+    expect(blocks[0]?.followerMotions).toEqual([{ jointId: 'shaft', dof: 0 }]);
+    const study = crankStudy([
+      [0, 40],
+      [2, 40]
+    ]);
+    // The slide moved alone; the shaft's turn comes along as shown.
+    const values = {
+      crank: [40],
+      coupler: [...(set.joints[1]?.values ?? [])],
+      rocker: [...(set.joints[2]?.values ?? [])],
+      tie: [...(set.joints[3]?.values ?? [])],
+      shaft: [10, 5]
+    };
+    const looped = loopKeyPose(
+      set,
+      study,
+      1,
+      values,
+      [{ jointId: 'shaft', dof: 1 }],
+      blocks
+    );
+    if ('refusal' in looped) throw new Error(looped.refusal);
+    expect(looped.values).toEqual({ shaft: [10, 5] });
+    const keyed = keyPoseAt(set, study, 1, looped.values, looped.drivers);
+    expect(
+      keyed.study?.tracks.map((t) => [t.jointId, t.dof, t.keys.at(-1)?.value])
+    ).toEqual([
+      ['crank', 0, 40],
+      ['shaft', 1, 5]
+    ]);
+  });
+
   it('holds a study’s loop at its stop and says so, and refuses to export it', async () => {
     const { live } = fourBarDocument(triple, 0, 1);
     const document = withStudy(
@@ -841,6 +1019,23 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
         ]),
         source,
         { format: 'gif', size: 'viewport', fps: 10 },
+        new AbortController().signal,
+        () => {}
+      )
+    ).rejects.toThrow(/can’t be exported: The loop stops at/);
+    // A stop past the last frame (0.99 s, frames at 1/15 s) is refused too.
+    await expect(
+      encodeStudy(
+        set,
+        {
+          ...crankStudy([
+            [0, 0],
+            [1, 96]
+          ]),
+          durationS: 1
+        },
+        source,
+        { format: 'gif', size: 'viewport', fps: 15 },
         new AbortController().signal,
         () => {}
       )

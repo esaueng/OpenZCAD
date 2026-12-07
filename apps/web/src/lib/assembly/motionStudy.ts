@@ -4,7 +4,6 @@ import {
   MAX_ASSEMBLY_MAGNITUDE,
   MAX_ASSEMBLY_STUDY_SECONDS,
   MAX_ASSEMBLY_TRACKS,
-  assemblyJointForest,
   assemblySetError,
   coupledJointLimits,
   coupledJointValues,
@@ -117,14 +116,18 @@ export function currentJointValue(
  * A new study: two seconds, looping, one track per joint that moves (its
  * first motion), each holding one key at 0 with the joint's current value.
  * Joints coupled to one another share one track, the first joint's: a
- * second would only be overruled by it.
+ * second would only be overruled by it. So do the joints of a closed loop
+ * the solver drives (`driven`, AS09): closure moves the others.
  */
 export function createDefaultStudy(
   set: AssemblySet | undefined,
   id: string,
-  shown?: JointValueSource
+  shown?: JointValueSource,
+  driven: readonly AssemblyLoopBlock[] = []
 ): AssemblyMotionStudy {
   const tracks: AssemblyTrack[] = [];
+  // AS09: one track per loop the solver drives; closure moves the rest.
+  const keyedLoops = new Set<AssemblyLoopBlock>();
   const groups = set ? couplingGroupKeys(set) : new Map<string, string>();
   const led = new Set<string>();
   for (const joint of set?.joints ?? []) {
@@ -134,6 +137,13 @@ export function createDefaultStudy(
     if (group !== undefined) {
       if (led.has(group)) continue;
       led.add(group);
+    }
+    const loop = driven.find((block) =>
+      blockMoves(block, { jointId: joint.id, dof: 0 })
+    );
+    if (loop) {
+      if (keyedLoops.has(loop)) continue;
+      keyedLoops.add(loop);
     }
     tracks.push({
       jointId: joint.id,
@@ -379,21 +389,24 @@ function blockMoves(
 
 /**
  * AS09 slice 4: a pose over a study's closed loops, made ready for
- * {@link keyPoseAt}. A study keys one motion of a loop and the loop's
- * closure gives the rest, so the values closure gave its other joints
- * (and the motions coupled to it) are the solved pose, never keys. Of a
- * loop the pose moved, only one motion is kept: the one the study already
+ * {@link keyPoseAt}. A study keys one motion of a loop the solver drives
+ * (`driven`, from `assemblyDrivenLoopBlocks`) and closure gives the rest,
+ * so the values closure gave its other joints are the solved pose, never
+ * keys: those joints are left out, and a joint coupled to the loop gets
+ * back, for its coupled motion, what the study holds there at `t` (its
+ * other motions keep what the pose gave them, so moving them still keys).
+ * Of a loop the pose moved, one motion is kept: the one the study already
  * keys there, else the one that was moved, which then leads the drivers.
- * A loop the pose did not move keeps nothing. Refused (with why) when the
- * study already keys more than one motion of the loop, or when a motion
- * that was moved would be dropped with a joint coupled to the loop.
+ * Refused (with why) when the study already keys more than one motion of
+ * a loop the pose moved.
  */
 export function loopKeyPose(
   set: AssemblySet,
   study: AssemblyMotionStudy,
+  t: number,
   values: Readonly<Record<string, readonly number[]>>,
   moved: readonly AssemblyCouplingEnd[],
-  staleComponents?: ReadonlySet<string>
+  driven: readonly AssemblyLoopBlock[]
 ):
   | { values: Record<string, number[]>; drivers: AssemblyCouplingEnd[] }
   | { refusal: string } {
@@ -401,7 +414,8 @@ export function loopKeyPose(
     Object.entries(values).map(([id, list]) => [id, [...list]])
   );
   let drivers = [...moved];
-  for (const block of assemblyJointForest(set, staleComponents).blocks) {
+  let held: Map<string, number[]> | null = null;
+  for (const block of driven) {
     const inBlock = (m: AssemblyCouplingEnd) => blockMoves(block, m);
     const movedHere = moved.find(inBlock);
     const tracks = study.tracks.filter(inBlock);
@@ -415,14 +429,17 @@ export function loopKeyPose(
         ? { jointId: tracks[0].jointId, dof: tracks[0].dof }
         : movedHere
       : null;
-    for (const id of [...block.joints, ...block.followers]) {
-      if (id === target?.jointId) continue;
-      if (moved.some((m) => m.jointId === id && !inBlock(m)))
-        return {
-          refusal:
-            'That move was not keyed: move a joint coupled to a loop on its own.'
-        };
-      delete out[id];
+    for (const id of block.joints) if (id !== target?.jointId) delete out[id];
+    for (const m of block.followerMotions) {
+      const own = out[m.jointId];
+      if (!own || m.jointId === target?.jointId) continue;
+      held ??= motionStudyValues(
+        set,
+        study,
+        Math.min(study.durationS, Math.max(0, t))
+      );
+      const value = held.get(m.jointId)?.[m.dof];
+      if (value !== undefined) own[m.dof] = value;
     }
     if (target) drivers = [target, ...drivers.filter((m) => !inBlock(m))];
   }
@@ -756,18 +773,19 @@ export function dofUnit(kind: AssemblyJointKind, dof: number): AssemblyDofUnit {
 /**
  * Joint motions that can take a track, in joint order: those without one
  * that are not coupled to a motion the study already tracks (that track
- * moves them, and would overrule a second), nor moved by a closed loop the
- * study already keys (AS09: its closure moves them).
+ * moves them, and would overrule a second), nor moved by a loop the
+ * solver drives that the study already keys (AS09: closure moves them).
  */
 export function untrackedMotions(
   set: AssemblySet,
   study: AssemblyMotionStudy,
-  staleComponents?: ReadonlySet<string>
+  driven: readonly AssemblyLoopBlock[] = []
 ): { joint: AssemblyJoint; dof: number }[] {
   const tracked = new Set(study.tracks.map((t) => `${t.jointId}/${t.dof}`));
-  // AS09: a study keys one motion of a closed loop; closure moves the rest.
-  const keyedLoops = assemblyJointForest(set, staleComponents).blocks.filter(
-    (block) => study.tracks.some((track) => blockMoves(block, track))
+  // AS09: a study keys one motion of a loop the solver drives (`driven`);
+  // closure moves the rest.
+  const keyedLoops = driven.filter((block) =>
+    study.tracks.some((track) => blockMoves(block, track))
   );
   const groups = couplingGroupKeys(set);
   const led = new Set<string>();

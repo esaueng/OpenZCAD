@@ -19,6 +19,7 @@ import {
   shownJointValues,
   formatStudyTime
 } from '../../lib/assembly/motionStudy';
+import { studyLoopBlocks } from '../../lib/assembly/loopDrive';
 
 export interface AssemblyStudiesSectionProps {
   /** The open document's assembly section. */
@@ -75,7 +76,8 @@ export function AddStudyButton({
     const study = createDefaultStudy(
       assembly,
       newStudyId(),
-      shownJointValues(assembly, runtime.editOverrides, runtime.editDrivers)
+      shownJointValues(assembly, runtime.editOverrides, runtime.editDrivers),
+      assembly ? studyLoopBlocks(assembly) : []
     );
     if (
       !execute(

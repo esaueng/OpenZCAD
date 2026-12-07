@@ -674,8 +674,10 @@ rest, in Assemble, in the View-mode player and in animation export.
 
 - **The pose at a study time.** `assemblyLoopStudyFrame`
   ([`assembly-loop-study.ts`](../../packages/shared/src/assembly-loop-study.ts))
-  takes each loop whose motions carry exactly one track. It continues that
-  loop from the saved pose along the keyed path, through fixed checkpoints:
+  takes each loop whose motions carry exactly one track. It first closes
+  the loop at the saved pose, at the driver's saved value (a saved pose
+  that does not close is a stop at 0, never shown open), then continues it
+  along the keyed path, through fixed checkpoints:
   - 0, every key time of the track, and `LOOP_STUDY_CHECKPOINTS` (120) even
     steps of the study;
   - each checkpoint continues from the one before it, with at most
@@ -692,23 +694,32 @@ rest, in Assemble, in the View-mode player and in animation export.
   The frame lists the stop, and Assemble shows it as the loop notice:
   "The loop stops at 1.25 s: …". The notice is shown in the timeline and on
   the loop's joints, and is cleared with the pose. An animation export
-  refuses a study whose loop stops, rather than exporting the held pose.
+  refuses a study whose loop stops at any time up to its end, including
+  after its last exported frame, rather than exporting the held pose.
+- **Re-solved on edits.** A paused study's shown pose is re-solved when
+  the assembly's joints, couplings or components change (a limit edited
+  under it), not only when the study does.
 - **Outside the envelope, as before.** These loops keep the study's own
   values, as on `main`:
   - a loop the solver does not drive (`loop:unsupported`);
   - a loop whose motions carry more than one track (competing targets).
+- **Which loops.** "Loops the solver drives" are the forest blocks whose
+  solve is anything but `loop:unsupported` (`assemblyDrivenLoopBlocks`).
+  Keying, Add track and a new study's default tracks treat only those as
+  loops; other blocks keep `main`'s behaviour.
 - **Keying.** Loop edits are no longer refused while a study records: the
   drag, slider and typed value move the loop as they do without a study.
   `loopKeyPose` then prepares the pose for `keyPoseAt`:
-  - the values closure gave a loop's other joints, and the motions coupled
-    to it, are never keys;
+  - the values closure gave a loop's other joints are never keys; a joint
+    coupled to the loop keeps, for its coupled motion, what the study holds
+    at that time, while its other motions key what the pose gave them;
   - of a loop the pose moved, one motion is keyed: the one the study
     already keys there, else the one that was moved;
   - it refuses, with a note, when the study already keys more than one
-    motion of that loop, or when a moved motion of a joint coupled to the
-    loop would be dropped.
+    motion of a loop the pose moved.
 
-  Add track no longer offers the other motions of a loop the study keys.
+  Add track no longer offers the other motions of a loop the study keys,
+  and a new study gives each driven loop one track.
   The joint panel and viewport drags no longer lock loop joints while a
   study is open.
 - **Not in this part.** An Animate sweep of a loop joint stays off, as on
@@ -724,6 +735,7 @@ Tests:
   - the same poses, to the last bit, however the times are asked: forward,
     reversed, scattered, and from a reopened (JSON round-trip) document;
   - a non-Grashof crank keyed past its reach, held at its first stop;
+  - a saved pose that does not close, started closed or held, never open;
   - a loop keyed on two motions left to the study's own values.
 - `apps/web/src/lib/assembly/loopDrive.test.ts` covers:
   - a loop moved while a study records, keyed on the crank alone, the
@@ -731,7 +743,12 @@ Tests:
     loop, and the panel editable;
   - playback after skipped frames and on a ping-pong's way back, equal to
     the scrub of the same time and closed against the oracle;
-  - a stop held and noted, cleared by `stop()`, and an export refused.
+  - a new study with one track per driven loop (four for a spatial loop
+    the solver does not drive), played closed;
+  - a paused study re-solved when a limit changes under it;
+  - an independent motion of a joint coupled to a loop, keyed;
+  - a stop held and noted, cleared by `stop()`, and an export refused,
+    also when the stop falls after the last exported frame.
 - `apps/web/src/components/viewer/assemblyViewport.test.ts` checks that a
   loop joint drags with a study open and its release keys the pose.
 
