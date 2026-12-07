@@ -419,9 +419,13 @@ or a limit. At every step, the closure's own motions, continued from the
 step before, must close it again to 1e-2 of the acceptance tolerances
 (1e-5 mm and 1e-7 rad) without jumping branch. This is checked both on the
 planar residual and re-read in full 3D. A converged step that ends short at
-a limit is tested before the march stops. Where the rest stops closing in
-full 3D, for example along an axis inside the planar tolerance but off the
-plane, the travel beyond is unproven and the proof fails.
+a limit is tested before the march stops. Before any step, the rest is
+settled on its own from the accepted pose and the closure must agree there:
+a rest that cannot move takes no step, and a pose accepted within tolerance
+may only split a small disagreement between two closures. Where the rest
+stops closing in full 3D, for example along an axis inside the planar
+tolerance but off the plane, the travel beyond is unproven and the proof
+fails.
 
 This is numerical evidence, not a symbolic proof. A closure that only
 depends on the rest at one pose fails it within the travel, and so does a
@@ -481,7 +485,8 @@ Tests:
   - a closing slider tilted 9e-7 rad, which is not redundant, also when a
     second tilted closure stops the rest closing early;
   - proofs kept apart for distinct sets of left-out parts;
-  - two pins of zero width on a free pin's axis, which are redundant.
+  - two pins of zero width on a free pin's axis, which are redundant, and
+    the same pins 1.5e-5 rad apart, which are not.
 - `apps/web/src/lib/assembly/loopDrive.test.ts` covers the panel notes, the
   disabled inputs of a locked loop, and a drive and commit of the double
   parallelogram.

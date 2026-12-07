@@ -1241,6 +1241,39 @@ function marchesClosed(
     const g = svd(m);
     return { rank: rankOf(g.s), null: g };
   };
+  // Whether this closure's own motions, continued from `from`, close it
+  // again on the rest at `there` without jumping branch.
+  const follows = (there: readonly number[], from: readonly number[]) => {
+    const followed = correct(closing, base, there);
+    const jump = Math.max(
+      0,
+      ...own.map((index) =>
+        Math.abs((followed.x[index] as number) - (from[index] as number))
+      )
+    );
+    const ok =
+      jump <= BRANCH_JUMP &&
+      withinPlanarTolerance(
+        closing,
+        residualAt(closing, base, followed.x),
+        LOOP_REDUNDANT_AGREEMENT
+      ) &&
+      within(
+        gaps(writeCoordinates(closing, base, followed.x), [closure.jointId]),
+        LOOP_REDUNDANT_AGREEMENT
+      );
+    return ok ? followed.x : null;
+  };
+  // Step zero: the rest settled on its own from `x`, where the closure must
+  // already agree. A rest that cannot move takes no step below, and a pose
+  // accepted within tolerance may only split a small disagreement.
+  const settled = correct(sampling, base, x);
+  if (
+    !settled.converged ||
+    !within(gaps(writeCoordinates(sampling, base, settled.x), otherIds), 1) ||
+    !follows(settled.x, x)
+  )
+    return false;
   for (let k = rank; k < rest.length; k += 1) {
     let moved = false;
     for (const sense of [1, -1]) {
@@ -1275,28 +1308,8 @@ function marchesClosed(
           return false;
         const there = restRank(sample.x);
         if (there.rank !== rank) break;
-        const followed = correct(closing, base, sample.x);
-        const jump = Math.max(
-          0,
-          ...own.map((index) =>
-            Math.abs((followed.x[index] as number) - (current[index] as number))
-          )
-        );
-        if (
-          jump > BRANCH_JUMP ||
-          !withinPlanarTolerance(
-            closing,
-            residualAt(closing, base, followed.x),
-            LOOP_REDUNDANT_AGREEMENT
-          ) ||
-          !within(
-            gaps(writeCoordinates(closing, base, followed.x), [
-              closure.jointId
-            ]),
-            LOOP_REDUNDANT_AGREEMENT
-          )
-        )
-          return false;
+        const followed = follows(sample.x, current);
+        if (!followed) return false;
         moved = true;
         // A short step that converged reached a limit or a fold of the
         // rest: tested above, it ends the travel.
@@ -1316,7 +1329,7 @@ function marchesClosed(
           if (!(size > 0.5)) break;
           direction = next.map((value) => value / size);
         }
-        current = followed.x;
+        current = followed;
       }
     }
     if (!moved) return false;

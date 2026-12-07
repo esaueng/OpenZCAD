@@ -2374,6 +2374,35 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     expectClosed(set, status.values, ['j2', 'j3']);
   });
 
+  it('does not call pins redundant that a locked pose only splits (re-check 3)', () => {
+    // Re-check 3 finding: the same three pins, j3's parent frame turned
+    // 1.5e-5 rad about the axis, the free pin seeded halfway. Each pin then
+    // misses by 7.5e-6 rad, inside the 1e-5 rad acceptance, so the pose is
+    // accepted; but without j3 the rest settles on j2's pose, where j3
+    // misses by 1.5e-5 rad. Nothing moves, so the march took no step and
+    // checked nothing.
+    const e = 1.5e-5;
+    const set = coaxial([
+      ['j1', e / 2 / DEG, null],
+      ['j2', 0, { min: 0, max: 0 }],
+      ['j3', 0, { min: 0, max: 0 }]
+    ]);
+    const j3 = set.joints[2] as AssemblyJoint;
+    set.joints[2] = {
+      ...j3,
+      parent: {
+        ...j3.parent,
+        frame: frame(v(0, 0), v(0, 0, 1), v(Math.cos(e), Math.sin(e), 0))
+      }
+    };
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.closed).toBe(true);
+    expect(status.blocks[0]?.redundant).toEqual([]);
+    expect(status.blocks[0]?.dependent).toEqual(['j2', 'j3']);
+    expect(status.blocks[0]?.diagnostic?.code).not.toBe('loop:redundant');
+  });
+
   it('keeps a dyad between two moving parts out of redundancy', () => {
     // A four-bar with a second, generic rocker from ground to the coupler
     // (a dyad): it adds as many equations as motions and moves the same
