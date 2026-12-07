@@ -587,17 +587,22 @@ describe('QA 2026-11-14 P1 #7: pocket-floor fillet loops (esaueng/remus#1778)', 
     const pocketed = await built(document);
     const floor = loopAt(pocketed, last(document), 17);
     expect(floor).toHaveLength(4);
-    expectTypedRefusal(
-      await outcome(
-        filletEdges(document, {
-          name: 'Floor round',
-          targetBodyId: last(document),
-          ...pickEdges(floor),
-          size: 3
-        }).document
-      ),
-      'blend/internal/cliff-encountered',
-      'pocket floor loop R3 (equals pocket depth)'
+    const refused = await outcome(
+      filletEdges(document, {
+        name: 'Floor round',
+        targetBodyId: last(document),
+        ...pickEdges(floor),
+        size: 3
+      }).document
     );
+    // The cliff's category is `internal` on Remus up to 2026.1.199 and
+    // `unsupported` once esaueng/remus#2204 ships; either pin passes.
+    expect(
+      [
+        { kind: 'typed', code: 'blend/internal/cliff-encountered' },
+        { kind: 'typed', code: 'blend/unsupported/cliff-encountered' }
+      ],
+      'pocket floor loop R3 (equals pocket depth)'
+    ).toContainEqual(refused);
   }, 300_000);
 });
