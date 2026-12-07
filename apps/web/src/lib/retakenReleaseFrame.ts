@@ -20,7 +20,8 @@
  *
  * It follows a previewer's publishes. A cleared preview forgets its frames:
  * the previewer no longer shows anything, so showing one again could leave it
- * standing after the previewer's next clear.
+ * standing after the previewer's next clear. The check's frame is kept: it
+ * is the release's own rebuild, and the release still lands at that value.
  */
 export class RetakenReleaseFrame<TFrame> {
   private readonly valueOf: (frame: TFrame) => number;
@@ -35,6 +36,12 @@ export class RetakenReleaseFrame<TFrame> {
     before: TFrame | null;
     /** The set-aside release's check has not answered yet. */
     checking: boolean;
+    /**
+     * What the check built, kept for an exact drag (`exact`) even before it
+     * shows itself as one, and through a cleared preview: it is the let-go
+     * value's own rebuild, not a frame the previewer may take back.
+     */
+    checkFrame: TFrame | null;
     /** The hand waits at `value` for that check (`awaitCheck`). */
     waiting: boolean;
     /**
@@ -42,6 +49,8 @@ export class RetakenReleaseFrame<TFrame> {
      * other means (a viewport projection) is never shown the check's.
      */
     exact: boolean;
+    /** Stops following the release's rebuilds (`follow`). */
+    unfollow: (() => void) | null;
   } | null = null;
 
   constructor(valueOf: (frame: TFrame) => number) {
@@ -54,7 +63,7 @@ export class RetakenReleaseFrame<TFrame> {
     const held = this.held;
     if (!held) return;
     if (frame === null) {
-      held.frame = null;
+      held.frame = held.exact ? held.checkFrame : null;
       held.before = null;
     } else if (this.valueOf(frame) === held.value) held.frame = frame;
   }
@@ -66,6 +75,7 @@ export class RetakenReleaseFrame<TFrame> {
    */
   begin(value: number): number {
     const shown = this.shown;
+    this.held?.unfollow?.();
     this.sessions += 1;
     this.held = {
       session: this.sessions,
@@ -73,10 +83,52 @@ export class RetakenReleaseFrame<TFrame> {
       frame: shown !== null && this.valueOf(shown) === value ? shown : null,
       before: shown,
       checking: true,
+      checkFrame: null,
       waiting: false,
-      exact: false
+      exact: false,
+      unfollow: null
     };
     return this.sessions;
+  }
+
+  /**
+   * Follows every rebuild of the set-aside release of retake `session`
+   * (`DirectEditRebuilds`), each as the worker returns it: `answer` hears
+   * its geometry, or null when every rebuild failed. A rebuild that failed
+   * is not the end, since the release may still be rebuilt. Listening ends
+   * with the retake (`end`, or the next `begin`), or once `answer` returns
+   * false: the release landed or was dropped without the retake hearing of
+   * it. Nothing is answered after that.
+   */
+  follow<TDerived>(
+    session: number,
+    rebuilds: {
+      subscribe(listener: {
+        rebuilt(derived: TDerived): void;
+        failed(): void;
+      }): () => void;
+    },
+    answer: (derived: TDerived | null) => boolean
+  ): void {
+    const held = this.held;
+    if (held?.session !== session) return;
+    held.unfollow?.();
+    let listening = true;
+    let unsubscribe: (() => void) | null = null;
+    const stop = () => {
+      listening = false;
+      unsubscribe?.();
+    };
+    const hear = (derived: TDerived | null) => {
+      if (!listening) return;
+      if (this.held?.session !== session || !answer(derived)) stop();
+    };
+    held.unfollow = stop;
+    unsubscribe = rebuilds.subscribe({
+      rebuilt: (derived) => hear(derived),
+      failed: () => hear(null)
+    });
+    if (!listening) unsubscribe();
   }
 
   /** Whether the retake under way set aside a release let go at `value`. */
@@ -90,6 +142,27 @@ export class RetakenReleaseFrame<TFrame> {
   }
 
   /**
+   * The retake draws `value` with an exact frame: the frame of the release
+   * let go there, the check's included once it has answered (`frameFor`).
+   */
+  exactFrameFor(value: number): TFrame | null {
+    this.drawnExactly();
+    return this.frameFor(value);
+  }
+
+  /** Whether the retake under way draws with exact frames. */
+  drawsExactly(): boolean {
+    return this.held?.exact === true;
+  }
+
+  private drawnExactly(): void {
+    const held = this.held;
+    if (!held) return;
+    held.exact = true;
+    held.frame ??= held.checkFrame;
+  }
+
+  /**
    * The hand asks for an exact frame of `value`. True when it waits for the
    * set-aside release's check instead, the rebuild of that value already
    * under way, rather than ask for another. Any other value stops the wait.
@@ -97,7 +170,7 @@ export class RetakenReleaseFrame<TFrame> {
   awaitCheck(value: number): boolean {
     const held = this.held;
     if (!held) return false;
-    held.exact = true;
+    this.drawnExactly();
     held.waiting = held.value === value && held.frame === null && held.checking;
     return held.waiting;
   }
@@ -120,6 +193,7 @@ export class RetakenReleaseFrame<TFrame> {
     const held = this.held;
     if (!held || held.session !== session || !held.checking) return null;
     held.checking = false;
+    held.checkFrame = frame;
     const waited = held.waiting && handValue === held.value;
     held.waiting = false;
     if (held.frame !== null || !held.exact) return null;
@@ -140,8 +214,9 @@ export class RetakenReleaseFrame<TFrame> {
     return held.frame ?? held.before;
   }
 
-  /** The retake's drag ended. */
+  /** The retake's drag ended: its release's rebuilds are no longer followed. */
   end(): void {
+    this.held?.unfollow?.();
     this.held = null;
   }
 }

@@ -26,6 +26,16 @@ export interface DirectEditCommitOptions {
   /** Rebuilds a candidate document against the exact kernel. */
   derive(document: ProjectDocument): Promise<ProjectDocument['derived']>;
   /**
+   * The worker's own answer behind a rebuild `derive` (or a preview that
+   * shared one) returned, before anything else waits on it
+   * (`useRefusalHarvest.rebuiltOf`). Only {@link DirectEditRebuilds} reads
+   * it; the verdict always awaits the rebuild itself. Without it a rebuild
+   * answers for itself.
+   */
+  rebuilt?(
+    rebuild: Promise<ProjectDocument['derived']>
+  ): Promise<ProjectDocument['derived']>;
+  /**
    * Applies the command for real. False means it was refused. `derived` is
    * the exact rebuild the validation already produced for this command;
    * attaching it at commit time renders the new geometry immediately instead
@@ -68,6 +78,90 @@ export interface PrecomputedDirectEditDerived {
   baseProjectId: ProjectDocument['projectId'];
   baseVersion: number;
   derived: ProjectDocument['derived'] | Promise<ProjectDocument['derived']>;
+  /**
+   * A set-aside edit's own rebuilds ({@link SupersededDirectEdit}): a `run`
+   * that reuses `derived` publishes any rebuild it starts for the edit into
+   * the same channel, so whoever follows the edit hears of every one.
+   */
+  rebuilds?: DirectEditRebuilds;
+}
+
+/** Hears the rebuilds of one edit ({@link DirectEditRebuilds}). */
+export interface DirectEditRebuildListener {
+  /** The worker returned a rebuild of the edit. */
+  rebuilt(derived: ProjectDocument['derived']): void;
+  /** Every rebuild of the edit failed, and none is running. */
+  failed(): void;
+}
+
+/**
+ * Every exact rebuild of one edit against one document, each as soon as the
+ * worker returns it: the first rebuild, a fresh one after a shared rebuild
+ * failed, and those of a later `run` that reuses the edit's rebuild (a
+ * set-aside release that resumes). For a display that follows a set-aside
+ * release (a retaken radius drag's let-go frame); the commit never reads it.
+ *
+ * A validation that waits on something besides the worker (the refusal
+ * harvester) answers late, and one that failed may be retried by a later
+ * rebuild: following any single promise either showed the frame late or
+ * stopped at the failure. Every rebuild here is of the same command on the
+ * same document, so any one is the edit's geometry.
+ */
+export class DirectEditRebuilds {
+  private latest: { derived: ProjectDocument['derived'] } | null = null;
+  private failure = false;
+  private validation: Promise<unknown> | null = null;
+  private readonly listeners = new Set<DirectEditRebuildListener>();
+
+  /** A rebuild of the edit started; `rebuild` is the worker's answer. */
+  publish(
+    rebuild: ProjectDocument['derived'] | Promise<ProjectDocument['derived']>
+  ): void {
+    this.failure = false;
+    Promise.resolve(rebuild).then(
+      (derived) => {
+        this.latest = { derived };
+        this.failure = false;
+        for (const listener of [...this.listeners]) listener.rebuilt(derived);
+      },
+      () => undefined
+    );
+  }
+
+  /**
+   * `validation` decides the edit now, every rebuild of it included. Its
+   * failure says that no rebuild is coming, unless a later validation took
+   * over (and may still rebuild) or a rebuild already answered.
+   */
+  settleWith(validation: Promise<unknown>): void {
+    // It may rebuild the edit again: no failure stands until it answers.
+    this.failure = false;
+    this.validation = validation;
+    validation.then(undefined, () => {
+      if (this.validation !== validation || this.latest) return;
+      this.failure = true;
+      for (const listener of [...this.listeners]) listener.failed();
+    });
+  }
+
+  /**
+   * Hears every rebuild from now, and, soon after, the last one returned (or
+   * the failure) if there was one already. Returns the unsubscribe.
+   */
+  subscribe(listener: DirectEditRebuildListener): () => void {
+    this.listeners.add(listener);
+    const latest = this.latest;
+    const failure = this.failure;
+    if (latest || failure)
+      queueMicrotask(() => {
+        if (!this.listeners.has(listener)) return;
+        if (latest) listener.rebuilt(latest.derived);
+        else listener.failed();
+      });
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
 }
 
 /**
@@ -117,13 +211,8 @@ export interface SupersededDirectEdit {
   fallback?: DirectEditFallback;
   precomputed: PrecomputedDirectEditDerived & {
     derived: Promise<ProjectDocument['derived']>;
-    /**
-     * The rebuild `derived` awaits, as the host's `derive` or the preview
-     * that shared it returned it, before any fallback: for a display that
-     * reads the worker's answer as soon as its source gives it
-     * (`useRefusalHarvest.rebuiltOf`). Nothing decides on it.
-     */
-    rebuild?: Promise<ProjectDocument['derived']>;
+    /** Every rebuild of the edit, for a display that follows it. */
+    rebuilds: DirectEditRebuilds;
   };
 }
 
@@ -269,18 +358,38 @@ export function useDirectEditCommit(
           precomputed !== undefined &&
           precomputed.baseProjectId === current.projectId &&
           precomputed.baseVersion === current.version;
-        const rebuild = !reusable
-          ? host.derive(preview)
-          : precomputed.derived instanceof Promise
-            ? precomputed.derived
-            : Promise.resolve(precomputed.derived);
-        const pending =
-          reusable && precomputed.derived instanceof Promise
-            ? // A shared rebuild that failed outright (worker or kernel error,
-              // not a refusal) says nothing about this command: derive it
-              // afresh, exactly as a commit without a preview would.
-              rebuild.catch(() => host.derive(preview))
-            : rebuild;
+        // Every rebuild of this edit, published as the worker returns it. A
+        // set-aside edit run again keeps its channel: its rebuild may still
+        // be running, and is published there already.
+        const rebuilds =
+          reusable && precomputed.rebuilds
+            ? precomputed.rebuilds
+            : new DirectEditRebuilds();
+        const derive = () => {
+          const rebuilt = host.derive(preview);
+          rebuilds.publish(host.rebuilt?.(rebuilt) ?? rebuilt);
+          return rebuilt;
+        };
+        let pending: Promise<ProjectDocument['derived']>;
+        if (!reusable) pending = derive();
+        else {
+          const shared = precomputed.derived;
+          if (!precomputed.rebuilds)
+            rebuilds.publish(
+              shared instanceof Promise
+                ? (host.rebuilt?.(shared) ?? shared)
+                : shared
+            );
+          pending =
+            shared instanceof Promise
+              ? // A shared rebuild that failed outright (worker or kernel
+                // error, not a refusal) says nothing about this command:
+                // derive it afresh, exactly as a commit without a preview
+                // would.
+                shared.catch(derive)
+              : Promise.resolve(shared);
+        }
+        rebuilds.settleWith(pending);
         // Never an unhandled rejection: a set-aside edit is awaited by no one.
         pending.catch(() => undefined);
         record.edit = {
@@ -295,7 +404,7 @@ export function useDirectEditCommit(
             baseProjectId: current.projectId,
             baseVersion: current.version,
             derived: pending,
-            rebuild
+            rebuilds
           }
         };
         const derived = await pending;

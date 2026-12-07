@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   isSameRelease,
   releaseCheckCandidate,
@@ -146,6 +146,32 @@ describe('RetakenReleaseFrame: a release let go before its first frame', () => {
     expect(kept.frameFor(12)).toBe(letGo);
   });
 
+  it("keeps the check's frame through a cleared preview", () => {
+    // The hand passed back to the starting size with nothing shown, which
+    // clears the preview: the release still lands at its let-go value, and
+    // its check is that value's rebuild.
+    const kept = frames();
+    const session = kept.begin(12);
+    kept.awaitCheck(14);
+    const built = { radius: 12 };
+    expect(kept.checked(session, built, 14)).toBeNull();
+    kept.published(null);
+    expect(kept.landing(12)).toBe(built);
+    expect(kept.frameFor(12)).toBe(built);
+  });
+
+  it('shows a check that answered before the drag drew exactly once it does', () => {
+    const kept = frames();
+    const session = kept.begin(12);
+    const built = { radius: 12 };
+    expect(kept.checked(session, built, null)).toBeNull();
+    expect(kept.drawsExactly()).toBe(false);
+    expect(kept.landing(12)).toBeNull();
+    expect(kept.exactFrameFor(12)).toBe(built);
+    expect(kept.drawsExactly()).toBe(true);
+    expect(kept.landing(12)).toBe(built);
+  });
+
   it('ignores a check that answers after its retake ended', () => {
     const kept = frames();
     const earlier = kept.begin(12);
@@ -161,6 +187,81 @@ describe('RetakenReleaseFrame: a release let go before its first frame', () => {
     const checked = { radius: 12 };
     expect(kept.checked(next, checked, 12)).toBe('present');
     expect(kept.frameFor(12)).toBe(checked);
+  });
+});
+
+describe("RetakenReleaseFrame: following a release's rebuilds", () => {
+  /** A release's rebuilds (`DirectEditRebuilds`), told by hand. */
+  function channel() {
+    const listeners = new Set<{
+      rebuilt(derived: string): void;
+      failed(): void;
+    }>();
+    return {
+      listeners,
+      subscribe(listener: { rebuilt(derived: string): void; failed(): void }) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      rebuilt(derived: string) {
+        for (const listener of [...listeners]) listener.rebuilt(derived);
+      },
+      failed() {
+        for (const listener of [...listeners]) listener.failed();
+      }
+    };
+  }
+
+  it('hears every rebuild, a failure included, until the retake ends', () => {
+    const kept = frames();
+    const rebuilds = channel();
+    const session = kept.begin(12);
+    const heard: (string | null)[] = [];
+    kept.follow(session, rebuilds, (derived) => {
+      heard.push(derived);
+      return true;
+    });
+    rebuilds.failed();
+    rebuilds.rebuilt('retried');
+    expect(heard).toEqual([null, 'retried']);
+    kept.end();
+    expect(rebuilds.listeners.size).toBe(0);
+    rebuilds.rebuilt('late');
+    expect(heard).toEqual([null, 'retried']);
+  });
+
+  it('stops when the answer says the release is gone, or a new retake begins', () => {
+    const kept = frames();
+    const rebuilds = channel();
+    let held = true;
+    const answer = vi.fn(() => held);
+    kept.follow(kept.begin(12), rebuilds, answer);
+    held = false;
+    rebuilds.rebuilt('landed');
+    expect(rebuilds.listeners.size).toBe(0);
+    rebuilds.rebuilt('again');
+    expect(answer).toHaveBeenCalledTimes(1);
+
+    const replaced = vi.fn(() => true);
+    kept.follow(kept.begin(12), rebuilds, replaced);
+    kept.begin(12);
+    expect(rebuilds.listeners.size).toBe(0);
+    rebuilds.rebuilt('next');
+    expect(replaced).not.toHaveBeenCalled();
+  });
+
+  it('follows nothing for a retake that is not the one under way', () => {
+    const kept = frames();
+    const rebuilds = channel();
+    const stale = kept.begin(12);
+    kept.begin(12);
+    kept.follow(stale, rebuilds, () => true);
+    expect(rebuilds.listeners.size).toBe(0);
+    kept.end();
+    kept.follow(stale, rebuilds, () => true);
+    expect(rebuilds.listeners.size).toBe(0);
   });
 });
 
