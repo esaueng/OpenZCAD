@@ -317,19 +317,23 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
   function refusedOff(
     previous: DrawingAnnotation,
     edge: DrawingEdgeRef,
-    field: 'counterbore' | 'countersink'
+    field: 'counterbore' | 'countersink',
+    message = offItsEdge(field)
   ) {
     const repaired = repairedAnnotation(previous, repick(previous, edge))!;
     expect(repaired).toMatchObject({
       edge,
       [field]: (previous as unknown as Record<string, unknown>)[field]
     });
-    expect(repairRimRefusal(previous, repaired)).toBe(offItsEdge(field));
+    expect(repairRimRefusal(previous, repaired)).toBe(message);
     return repaired;
   }
-  /** What a re-pick says where no lineage proves the edge, for `field`. */
-  const unproven = (field: 'counterbore' | 'countersink') =>
-    `This callout's ${field} cannot follow a re-pick: the model keeps no lasting identity for this edge, so nothing proves the ${field} still belongs to it. Delete this callout and call the hole out again.`;
+  /** What a re-pick says where the picked edge has no lineage. */
+  const pickedUnproven = (field: 'counterbore' | 'countersink') =>
+    `This callout's ${field} cannot follow a re-pick: the model keeps no lasting identity for the picked edge, so nothing proves the ${field} still belongs to the picked edge. Delete this callout and call the hole out again.`;
+  /** What a re-pick says where the saved edge's lineage proves nothing. */
+  const savedUnproven = (field: 'counterbore' | 'countersink') =>
+    `This callout's ${field} cannot follow a re-pick: the edge it was saved on has no lasting identity on record, so nothing proves the ${field} still belongs to the picked edge. Delete this callout and call the hole out again.`;
   /** `previous` re-picked onto its own edge, which has no lineage: refused. */
   function refusedUnproven(
     previous: DrawingAnnotation & { edge: DrawingEdgeRef },
@@ -339,7 +343,7 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     const same = repairedAnnotation(previous, repick(previous, previous.edge))!;
     // The rim is kept on the re-picked callout, so the refusal drops nothing.
     expect(same).toEqual(previous);
-    expect(repairRimRefusal(previous, same)).toBe(unproven(field));
+    expect(repairRimRefusal(previous, same)).toBe(savedUnproven(field));
   }
 
   async function counterbored(): Promise<Model> {
@@ -434,8 +438,9 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
       )!;
     const bore = picked(20, 20, 3, 5);
     expect(bore.reference).toBeDefined();
+    const counterbore = picked(20, 20, 5.5, 8);
     const previous = diameter(bore, {
-      counterbore: picked(20, 20, 5.5, 8),
+      counterbore,
       count: 2,
       decimals: 1
     });
@@ -465,6 +470,46 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     expect(refusal(kept, model)).toMatch(
       / The re-pick keeps its counterbore: re-pick the edge it was placed on, or delete this callout and call the hole out again\.$/
     );
+
+    // A callout saved by hash alone, re-picked onto its edge, which has
+    // lineage now: the saved side proves nothing, and the refusal says so.
+    const hashOnly = diameter(
+      { bodyId: model.bodyId, hash: bore.hash },
+      { counterbore }
+    );
+    refusedOff(hashOnly, bore, 'counterbore', savedUnproven('counterbore'));
+
+    // Both bores resized to Ø5: the same edge by lineage, a new hash. The
+    // rim may no longer fit it, so the re-pick is refused as changed.
+    const resized = Object.values(document.nodes)
+      .filter(
+        (node) => node.kind === 'feature' && node.data.featureKind === 'hole'
+      )
+      .reduce(
+        (next, node) =>
+          updateFeature(next, {
+            featureId: (node as { featureId: FeatureId }).featureId,
+            data: { featureKind: 'hole', diameter: 5 }
+          }),
+        document
+      );
+    const after = await built(resized, model.bodyId);
+    const shrunk = edgeRefFor(
+      after.bodies,
+      after.bodyId,
+      circles(after, 20, 20, 2.5).find(
+        (edge) => Math.abs(edge.curve!.circle!.center.z - 5) < 1e-6
+      )!,
+      topView(after.bodyId)
+    )!;
+    expect(shrunk.hash).not.toBe(bore.hash);
+    expect(shrunk.reference?.lineageName).toBe(bore.reference?.lineageName);
+    refusedOff(
+      previous,
+      shrunk,
+      'counterbore',
+      `This callout's counterbore cannot follow a re-pick of an edge the model has changed since it was placed, so nothing proves the counterbore still fits it. Delete this callout and call the hole out again.`
+    );
   }, 180_000);
 
   it('refuses a sketch-cut counterbore’s rim even on its own edge, which has no lineage', async () => {
@@ -479,7 +524,12 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     expect(read(previous, model)).toBe('2× Ø6 THRU, CBORE Ø11 × 3 DEEP');
     refusedUnproven(previous, 'counterbore');
     // Onto the other hole's bore: refused, the rim kept and named.
-    refusedOff(previous, rim(model, 30, 15, 3), 'counterbore');
+    refusedOff(
+      previous,
+      rim(model, 30, 15, 3),
+      'counterbore',
+      savedUnproven('counterbore')
+    );
   }, 180_000);
 
   it('refuses a Countersink Hole feature’s rim even on its own edge, which has no lineage', async () => {
@@ -491,7 +541,12 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     }) as DrawingAnnotation & { edge: DrawingEdgeRef };
     expect(read(previous, model)).toBe('Ø6 THRU, CSK Ø12 × 90°');
     refusedUnproven(previous, 'countersink');
-    refusedOff(previous, rim(model, 20, 22.5, 3), 'countersink');
+    refusedOff(
+      previous,
+      rim(model, 20, 22.5, 3),
+      'countersink',
+      savedUnproven('countersink')
+    );
   }, 180_000);
 
   it('refuses a counterbore re-picked onto the same hole in another body (review)', async () => {
@@ -576,7 +631,12 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
       countersink: rim(model, 20, 15, 6)
     });
     expect(read(sunk, model)).toBe('Ø6 × 8 DEEP, CSK Ø12 × 90°');
-    refusedOff(sunk, rim(model, 20, 15, 4), 'countersink');
+    refusedOff(
+      sunk,
+      rim(model, 20, 15, 4),
+      'countersink',
+      savedUnproven('countersink')
+    );
     // Its own edge has no lineage either: refused, named, not dropped.
     refusedUnproven(
       sunk as DrawingAnnotation & { edge: DrawingEdgeRef },
@@ -617,7 +677,8 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     const onPost = refusedOff(
       previous,
       rimAt(model, 20, 15, 3, 6),
-      'counterbore'
+      'counterbore',
+      pickedUnproven('counterbore')
     );
     expect(read(onPost, model)).toBe('Ø6 THRU, CBORE Ø11 × 6 DEEP');
   }, 180_000);
@@ -711,11 +772,20 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     const previous = diameter(rimAt(model, 20, 15, 4, 2), {
       counterbore: rim(model, 20, 15, 5.5)
     });
-    refusedOff(previous, rimAt(model, 20, 15, 3, 6), 'counterbore');
+    refusedOff(
+      previous,
+      rimAt(model, 20, 15, 3, 6),
+      'counterbore',
+      savedUnproven('counterbore')
+    );
     // Without the rim, the inner wall reads as what it is: a plain Ø6.
     expect(read(diameter(rimAt(model, 20, 15, 3, 6), {}), model)).toBe('Ø6');
   }, 180_000);
-  it('refuses a countersink re-picked onto another bore that took its edge’s hash (re-check)', async () => {
+  /**
+   * A 40 × 30 × 20 plate drilled from below, a fixed countersink cone cut
+   * over one hole, and the two holes then swapped (re-check of #2815).
+   */
+  async function swappedBores() {
     // A 40 × 30 × 20 plate drilled from below: a Ø6 hole 4 deep at x 30,
     // a Ø6 hole through at x 20, then a fixed 90° countersink cone cut from
     // the top at x 20. The callout is placed on the through hole's bottom
@@ -817,11 +887,50 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     expect(blind.reference?.lineageName).not.toBe(
       stored.reference?.lineageName
     );
+    return { after, stored, blind, previous, picked, readBelow };
+  }
+
+  it('refuses a countersink re-picked onto another bore that took its edge’s hash (re-check)', async () => {
+    const { after, blind, previous, readBelow } = await swappedBores();
     // Re-picked onto the 4 deep hole, which the cone 12 above never meets.
     const kept = repairedAnnotation(previous, repick(previous, blind))!;
     // Kept, the rim would state a hole the part does not have.
     expect(readBelow(kept, after)).toBe('Ø6 THRU, CSK Ø12 × 90°');
     // Same body and hash, another lineage: refused, the rim named.
     refusedOff(previous, blind, 'countersink');
+  }, 180_000);
+
+  it('refuses a rim whose stored lineage does not prove its own edge (re-check)', async () => {
+    const { after, blind, picked, readBelow } = await swappedBores();
+    // A callout saved on the 4 deep hole's rim whose stored witness is
+    // another edge's: its body, hash and lineage name match the rim, but
+    // the reference does not fingerprint to its own hash.
+    // The through hole's bottom rim, now under no cone.
+    const through = after.bodies[after.bodyId]!.topology!.edges.find(
+      (edge) =>
+        edge.hash !== blind.hash &&
+        Math.abs((edge.curve?.circle?.radius ?? 0) - 3) < 1e-6 &&
+        Math.abs(edge.curve!.circle!.center.z) < 1e-6
+    )!;
+    const other = edgeRefFor(after.bodies, after.bodyId, through, {
+      viewId: topId
+    })!;
+    expect(other.reference).toBeDefined();
+    const forged = {
+      ...blind,
+      reference: { ...blind.reference!, witness: other.reference!.witness }
+    } as DrawingEdgeRef;
+    const countersink = picked(after, 20, 6, 20);
+    const previous = diameter(forged, { countersink });
+    expect(readBelow(previous, after)).not.toMatch(/^Ø/);
+    // Re-picked onto the rim it names, which supplies a valid witness.
+    const repaired = repairedAnnotation(previous, repick(previous, blind))!;
+    expect(repaired).toMatchObject({
+      edge: blind,
+      countersink
+    });
+    expect(repairRimRefusal(previous, repaired)).toBe(
+      savedUnproven('countersink')
+    );
   }, 180_000);
 });
