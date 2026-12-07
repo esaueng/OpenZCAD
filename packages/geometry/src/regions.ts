@@ -622,33 +622,86 @@ function collinearOverlap(
   if (lengthA <= tolerance || lengthB <= tolerance) {
     return false;
   }
-  const parallel = Math.abs(adx * bdy - ady * bdx);
-  const offset = Math.abs((b.ax - a.ax) * ady - (b.ay - a.ay) * adx);
+  // Judged against the longer segment's line (equal lengths: the one with
+  // the smaller coordinates), so the verdict is the same whichever segment
+  // is passed first. Overlaps are split and merged, so an order-dependent
+  // verdict would give a sketch a different arrangement in another order.
+  const coordinates = (seg: SegCurve) => [seg.ax, seg.ay, seg.bx, seg.by];
+  const aFirst =
+    lengthA !== lengthB
+      ? lengthA > lengthB
+      : (() => {
+          const left = coordinates(a);
+          const right = coordinates(b);
+          const index = left.findIndex((value, at) => value !== right[at]);
+          return index < 0 || left[index]! < right[index]!;
+        })();
+  // Both directions must agree too: a short segment crossing the other at a
+  // steep angle can keep both its ends within the tolerance of the line.
+  // The cross product and the longer length are symmetric in a and b.
   if (
-    parallel > tolerance * Math.max(lengthA, lengthB) ||
-    offset > tolerance * lengthA
+    Math.abs(adx * bdy - ady * bdx) >
+    tolerance * Math.max(lengthA, lengthB)
   ) {
     return false;
   }
-  const useX = Math.abs(adx) >= Math.abs(ady);
-  const project = (point: Vec2Like): number => (useX ? point.x : point.y);
-  const aMin = Math.min(
-    project({ x: a.ax, y: a.ay }),
-    project({ x: a.bx, y: a.by })
+  const reference = aFirst ? a : b;
+  const other = aFirst ? b : a;
+  const length = aFirst ? lengthA : lengthB;
+  const ux = (reference.bx - reference.ax) / length;
+  const uy = (reference.by - reference.ay) / length;
+  const offsetOf = (x: number, y: number): number =>
+    Math.abs((x - reference.ax) * uy - (y - reference.ay) * ux);
+  if (
+    offsetOf(other.ax, other.ay) > tolerance ||
+    offsetOf(other.bx, other.by) > tolerance
+  ) {
+    return false;
+  }
+  const along = (x: number, y: number): number =>
+    (x - reference.ax) * ux + (y - reference.ay) * uy;
+  const start = along(other.ax, other.ay);
+  const end = along(other.bx, other.by);
+  return (
+    Math.min(length, Math.max(start, end)) - Math.max(0, Math.min(start, end)) >
+    tolerance
   );
-  const aMax = Math.max(
-    project({ x: a.ax, y: a.ay }),
-    project({ x: a.bx, y: a.by })
-  );
-  const bMin = Math.min(
-    project({ x: b.ax, y: b.ay }),
-    project({ x: b.bx, y: b.by })
-  );
-  const bMax = Math.max(
-    project({ x: b.ax, y: b.ay }),
-    project({ x: b.bx, y: b.by })
-  );
-  return Math.min(aMax, bMax) - Math.max(aMin, bMin) > tolerance;
+}
+
+/**
+ * Whether `candidate` should stand for a stretch of boundary that `current`
+ * also covers: the smaller source id wins, then the smaller boundary token,
+ * so coincident geometry resolves the same way whatever the object order.
+ */
+function preferredSource(
+  candidate: { sourceObjectId: string; boundaryToken?: string },
+  current: { sourceObjectId: string; boundaryToken?: string }
+): boolean {
+  if (candidate.sourceObjectId !== current.sourceObjectId) {
+    return candidate.sourceObjectId < current.sourceObjectId;
+  }
+  return (candidate.boundaryToken ?? '') < (current.boundaryToken ?? '');
+}
+
+/**
+ * Where each segment must be cut so that the stretch it shares with an
+ * overlapping collinear segment becomes a piece of its own: the other
+ * segment's endpoints, projected onto it. Endpoints outside the segment (or
+ * at its ends) are dropped by `splitPositions`.
+ */
+function collinearOverlapCuts(
+  a: SegCurve,
+  b: SegCurve
+): { onA: number[]; onB: number[] } {
+  const parameterOn = (seg: SegCurve, x: number, y: number): number => {
+    const dx = seg.bx - seg.ax;
+    const dy = seg.by - seg.ay;
+    return ((x - seg.ax) * dx + (y - seg.ay) * dy) / (dx * dx + dy * dy);
+  };
+  return {
+    onA: [parameterOn(a, b.ax, b.ay), parameterOn(a, b.bx, b.by)],
+    onB: [parameterOn(b, a.ax, a.ay), parameterOn(b, a.bx, a.by)]
+  };
 }
 
 interface ResolvedSketchCurves {
@@ -750,12 +803,18 @@ function resolveSketchCurves(
         !key.startsWith('P:') || curvesCoincide(candidate, curve, tolerance)
     );
     if (existing) {
-      invalidEntityIds.add(existing.sourceObjectId);
-      invalidEntityIds.add(curve.sourceObjectId);
+      // One copy bounds the profile; the other adds nothing. The kept copy
+      // is the canonical (smallest) source id, so the result does not
+      // depend on object order.
+      if (preferredSource(curve, existing)) {
+        curves[curves.indexOf(existing)] = curve;
+        bucket[bucket.indexOf(existing)] = curve;
+      }
       diagnostics.push({
         code: 'duplicate-entity',
-        severity: 'error',
-        message: 'Duplicate sketch entities overlap exactly.',
+        severity: 'warning',
+        message:
+          'Duplicate sketch entities overlap exactly; one copy bounds the profile.',
         sourceEntityIds: [existing.sourceObjectId, curve.sourceObjectId].sort(),
         points: endpoints
       });
@@ -765,6 +824,11 @@ function resolveSketchCurves(
     curves.push(curve);
   }
 
+  // Overlapping collinear segments are split where they overlap and the
+  // shared stretch becomes a single boundary edge (see `buildSubCurves` and
+  // the edge merge in `extractSketchProfiles`). The diagnostic stays so
+  // editing tools can still tell a new line landed on an existing one.
+  const overlapPartners = new Map<Curve, SegCurve[]>();
   for (let left = 0; left < curves.length; left += 1) {
     const a = curves[left]!;
     if (a.kind !== 'seg') {
@@ -779,12 +843,13 @@ function resolveSketchCurves(
       ) {
         continue;
       }
-      invalidEntityIds.add(a.sourceObjectId);
-      invalidEntityIds.add(b.sourceObjectId);
+      overlapPartners.set(a, [...(overlapPartners.get(a) ?? []), b]);
+      overlapPartners.set(b, [...(overlapPartners.get(b) ?? []), a]);
       diagnostics.push({
         code: 'overlapping-segments',
-        severity: 'error',
-        message: 'Overlapping collinear segments make the profile ambiguous.',
+        severity: 'warning',
+        message:
+          'Overlapping collinear segments are merged into one boundary edge.',
         sourceEntityIds: [a.sourceObjectId, b.sourceObjectId].sort(),
         points: curveEndpoints(a)
       });
@@ -846,9 +911,21 @@ function resolveSketchCurves(
   const endpoints = curves.flatMap((curve) =>
     curveEndpoints(curve).map((point) => ({
       point,
+      curve,
       sourceObjectId: curve.sourceObjectId
     }))
   );
+  // An end inside a stretch it shares with an overlapping segment is joined
+  // there once the overlap is merged: it is not open.
+  const onOverlapPartner = (endpoint: (typeof endpoints)[number]): boolean =>
+    (overlapPartners.get(endpoint.curve) ?? []).some(
+      (partner) =>
+        pointSegmentDistance(
+          endpoint.point,
+          { x: partner.ax, y: partner.ay },
+          { x: partner.bx, y: partner.by }
+        ) <= tolerance
+    );
   const endpointDegrees = endpoints.map(
     (endpoint, index) =>
       endpoints.filter(
@@ -861,7 +938,7 @@ function resolveSketchCurves(
       ).length
   );
   endpoints.forEach((endpoint, index) => {
-    if ((endpointDegrees[index] ?? 0) > 0) {
+    if ((endpointDegrees[index] ?? 0) > 0 || onOverlapPartner(endpoint)) {
       return;
     }
     const near = endpoints.find((candidate, candidateIndex) => {
@@ -1541,7 +1618,12 @@ interface NodeRecord {
   outgoing: number[];
 }
 
-function splitPositions(curve: Curve, cuts: number[]): SubCurve[] {
+function splitPositions(
+  curve: Curve,
+  cuts: number[],
+  /** Shortest piece kept, as a fraction of the curve's range. */
+  minimumFraction = 1e-9
+): SubCurve[] {
   const [begin, end] = curveRange(curve);
   const period = end - begin;
   const closed = curveClosed(curve);
@@ -1557,7 +1639,10 @@ function splitPositions(curve: Curve, cuts: number[]): SubCurve[] {
   }
   const sorted = [...new Set(settled)]
     .filter((cut) =>
-      closed ? true : cut > begin + 1e-9 * period && cut < end - 1e-9 * period
+      closed
+        ? true
+        : cut > begin + minimumFraction * period &&
+          cut < end - minimumFraction * period
     )
     .sort((left, right) => left - right);
   const bounds: number[] = closed
@@ -1569,7 +1654,7 @@ function splitPositions(curve: Curve, cuts: number[]): SubCurve[] {
   for (let i = 0; i + 1 < bounds.length; i += 1) {
     const from = bounds[i]!;
     const to = bounds[i + 1]!;
-    if (to - from < 1e-9 * Math.max(period, 1e-300)) {
+    if (to - from < minimumFraction * Math.max(period, 1e-300)) {
       continue;
     }
     pieces.push({
@@ -1585,11 +1670,23 @@ function splitPositions(curve: Curve, cuts: number[]): SubCurve[] {
 
 function buildSubCurves(curves: Curve[], tolerance: number): SubCurve[] {
   const cuts: number[][] = curves.map(() => []);
+  const overlapping = new Set<number>();
   for (let i = 0; i < curves.length; i += 1) {
     for (let j = i + 1; j < curves.length; j += 1) {
       const a = curves[i]!;
       const b = curves[j]!;
       if (a.kind === 'seg' && b.kind === 'seg') {
+        if (
+          a.sourceObjectId !== b.sourceObjectId &&
+          collinearOverlap(a, b, tolerance)
+        ) {
+          const { onA, onB } = collinearOverlapCuts(a, b);
+          cuts[i]!.push(...onA);
+          cuts[j]!.push(...onB);
+          overlapping.add(i);
+          overlapping.add(j);
+          continue;
+        }
         for (const hit of segSegIntersections(a, b, tolerance)) {
           cuts[i]!.push(hit.ta);
           cuts[j]!.push(hit.tb);
@@ -1617,7 +1714,26 @@ function buildSubCurves(curves: Curve[], tolerance: number): SubCurve[] {
       }
     }
   }
-  return curves.flatMap((curve, index) => splitPositions(curve, cuts[index]!));
+  // The 1e-9 parameter cutoff is wider than the node-merge tolerance on a
+  // segment longer than about a metre, so it could swallow the cut that ends
+  // a short overlap and leave its two ends on separate nodes. On an
+  // overlapping segment, keep any cut the node merge can tell apart; a piece
+  // shorter than that merges into one node and is dropped as a sliver.
+  const mergeTolerance = Math.max(tolerance, 1e-7);
+  return curves.flatMap((curve, index) =>
+    splitPositions(
+      curve,
+      cuts[index]!,
+      curve.kind === 'seg' && overlapping.has(index)
+        ? Math.min(
+            1e-9,
+            mergeTolerance /
+              2 /
+              Math.hypot(curve.bx - curve.ax, curve.by - curve.ay)
+          )
+        : undefined
+    )
+  );
 }
 
 function departure(
@@ -2632,10 +2748,40 @@ function extractSketchProfiles(
     return id;
   };
 
+  // Pieces of overlapping collinear segments run between the same two nodes
+  // once `buildSubCurves` has cut them at each other's ends. A straight edge
+  // is fixed by its ends, so those pieces are one edge: keep the canonical
+  // source's piece, or the twin edges would trace zero-area slivers and leave
+  // the cells on either side unclosed.
+  const ends = subCurves.map((sub) => ({
+    start: nodeFor(sub.start),
+    end: nodeFor(sub.end)
+  }));
+  const straightEdges = new Map<string, SubCurve>();
+  subCurves.forEach((sub, index) => {
+    const { start, end } = ends[index]!;
+    if (sub.curve.kind !== 'seg' || start === end) return;
+    const key = start < end ? `${start}:${end}` : `${end}:${start}`;
+    const kept = straightEdges.get(key);
+    if (!kept || preferredSource(sub.curve, kept.curve)) {
+      straightEdges.set(key, sub);
+    }
+  });
+
   const halfEdges: HalfEdge[] = [];
-  for (const sub of subCurves) {
-    const startNode = nodeFor(sub.start);
-    const endNode = nodeFor(sub.end);
+  for (const [index, sub] of subCurves.entries()) {
+    const { start: startNode, end: endNode } = ends[index]!;
+    if (
+      sub.curve.kind === 'seg' &&
+      startNode !== endNode &&
+      straightEdges.get(
+        startNode < endNode
+          ? `${startNode}:${endNode}`
+          : `${endNode}:${startNode}`
+      ) !== sub
+    ) {
+      continue;
+    }
     const isClosedCircle =
       sub.curve.kind === 'arc' &&
       startNode === endNode &&

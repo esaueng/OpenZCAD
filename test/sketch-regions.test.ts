@@ -373,25 +373,235 @@ describe('computeSketchRegions', () => {
     ).toBe(true);
   });
 
-  it('rejects duplicate boundary segments with an explicit diagnostic', () => {
+  it('bounds a profile with one copy of a duplicate segment and says so', () => {
     const bottom = line(0, 0, 10, 0);
     const duplicate = line(10, 0, 0, 0);
+    const objects = [
+      bottom,
+      line(10, 0, 10, 10),
+      line(10, 10, 0, 10),
+      line(0, 10, 0, 0),
+      duplicate
+    ];
+    for (const ordered of [objects, [...objects].reverse()]) {
+      const analysis = computeSketchProfileAnalysis(ordered, resolve);
+      expect(analysis.profiles).toHaveLength(1);
+      expect(analysis.profiles[0]!.area).toBeCloseTo(100, 9);
+      // The canonical (smallest) id stands for the doubled edge in any order.
+      expect(analysis.profiles[0]!.sourceEntityIds).toContain(bottom.id);
+      expect(analysis.profiles[0]!.sourceEntityIds).not.toContain(
+        duplicate.id
+      );
+      expect(
+        analysis.diagnostics.find(
+          (diagnostic) => diagnostic.code === 'duplicate-entity'
+        )
+      ).toMatchObject({
+        severity: 'warning',
+        sourceEntityIds: [bottom.id, duplicate.id].sort()
+      });
+    }
+  });
+
+  it('merges partly overlapping collinear segments into one shared edge', () => {
+    // Two rectangles drawn line by line: the upper one's bottom edge
+    // (0..6 at y = 5) lies along the lower one's top edge (0..10 at y = 5).
+    const lowerTop = line(10, 5, 0, 5);
+    const upperBottom = line(0, 5, 6, 5);
+    const objects = [
+      line(0, 0, 10, 0),
+      line(10, 0, 10, 5),
+      lowerTop,
+      line(0, 5, 0, 0),
+      upperBottom,
+      line(6, 5, 6, 10),
+      line(6, 10, 0, 10),
+      line(0, 10, 0, 5)
+    ];
+    const signatures: string[][] = [];
+    for (const ordered of [objects, [...objects].reverse()]) {
+      const analysis = computeSketchProfileAnalysis(ordered, resolve);
+      expect(analysis.profiles.map((profile) => profile.area)).toEqual([
+        expect.closeTo(50, 9),
+        expect.closeTo(30, 9)
+      ]);
+      expect(
+        analysis.diagnostics.find(
+          (diagnostic) => diagnostic.code === 'overlapping-segments'
+        )
+      ).toMatchObject({
+        severity: 'warning',
+        sourceEntityIds: [lowerTop.id, upperBottom.id].sort()
+      });
+      signatures.push(analysis.profiles.map((profile) => profile.profileId));
+      // The two cells share the merged stretch, so they union cleanly.
+      const merged = mergeAdjacentProfiles(analysis.profiles);
+      expect(merged.area).toBeCloseTo(80, 9);
+      expect(merged.outer.curves.length).toBeGreaterThanOrEqual(6);
+      expect(merged.holes).toHaveLength(0);
+    }
+    expect(signatures[1]).toEqual(signatures[0]);
+  });
+
+  it('judges a near-collinear pair the same way in either object order', () => {
+    // A rectangle split at y = 0, and a long line that lies within the
+    // 1 µm tolerance of the divider's start but not of its end. Measured
+    // from the second segment's start alone, the overlap verdict flipped
+    // with object order: three profiles one way, none the other.
+    const objects = [
+      line(45, -5, 55, -5),
+      line(55, -5, 55, 5),
+      line(55, 5, 45, 5),
+      line(45, 5, 45, -5),
+      line(45, 0, 55, 0),
+      line(0, -0.0000015, 60, 0.0000015)
+    ];
+    const forward = computeSketchProfileAnalysis(objects, resolve);
+    const reversed = computeSketchProfileAnalysis(
+      [...objects].reverse(),
+      resolve
+    );
+    expect(reversed.profiles.map((profile) => profile.profileId)).toEqual(
+      forward.profiles.map((profile) => profile.profileId)
+    );
+    expect(forward.profiles).toHaveLength(3);
+    reversed.profiles.forEach((profile, index) => {
+      expect(profile.area).toBeCloseTo(forward.profiles[index]!.area, 9);
+    });
+  });
+
+  it('cuts a short steep crossing once, not as an overlap', () => {
+    // 2 µm long at 59° to the divider: both its ends lie within the 1 µm
+    // tolerance of the divider's line, but it crosses it rather than lying
+    // along it. Read as an overlap it put a 1.1 µm edge into the divider.
+    const objects = [
+      line(20, -5, 40, -5),
+      line(40, -5, 40, 5),
+      line(40, 5, 20, 5),
+      line(20, 5, 20, -5),
+      line(0, 0, 60, 0),
+      line(30, -0.0000009, 30.0000011, 0.0000009)
+    ];
+    for (const ordered of [objects, [...objects].reverse()]) {
+      const analysis = computeSketchProfileAnalysis(ordered, resolve);
+      expect(
+        analysis.diagnostics.map((diagnostic) => diagnostic.code)
+      ).not.toContain('overlapping-segments');
+      const divider = analysis.profiles.flatMap((profile) =>
+        profile.outer.curves.filter(
+          (curve) =>
+            curve.kind === 'line' &&
+            Math.abs(curve.a.y) < 1e-9 &&
+            Math.abs(curve.b.y) < 1e-9
+        )
+      );
+      // Each half sees the divider as two pieces split at the crossing.
+      expect(divider).toHaveLength(4);
+      for (const curve of divider) {
+        if (curve.kind !== 'line') continue;
+        expect(Math.abs(curve.b.x - curve.a.x)).toBeGreaterThan(9);
+      }
+    }
+  });
+
+  it('closes a profile when a short overlap ends a long segment', () => {
+    // The 5 µm overlap is above the 2 µm tolerance of a 20 m sketch but
+    // below a 1e-9 parameter step of a 10 m segment.
     const analysis = computeSketchProfileAnalysis(
       [
-        bottom,
-        line(10, 0, 10, 10),
-        line(10, 10, 0, 10),
-        line(0, 10, 0, 0),
-        duplicate
+        line(0, 0, 10000, 0),
+        line(9999.999995, 0, 20000, 0),
+        line(20000, 0, 20000, 10),
+        line(20000, 10, 0, 10),
+        line(0, 10, 0, 0)
       ],
       resolve
     );
-    expect(analysis.profiles).toHaveLength(0);
     expect(
       analysis.diagnostics.some(
-        (diagnostic) => diagnostic.code === 'duplicate-entity'
+        (diagnostic) => diagnostic.code === 'overlapping-segments'
       )
     ).toBe(true);
+    expect(analysis.profiles).toHaveLength(1);
+    expect(analysis.profiles[0]!.area).toBeCloseTo(200000, 3);
+  });
+
+  it('does not call an end inside an overlapping stretch open', () => {
+    const analysis = computeSketchProfileAnalysis(
+      [
+        line(0, 0, 8, 0),
+        line(3, 0, 10, 0),
+        line(10, 0, 10, 5),
+        line(10, 5, 0, 5),
+        line(0, 5, 0, 0)
+      ],
+      resolve
+    );
+    expect(analysis.profiles.map((profile) => profile.area)).toEqual([
+      expect.closeTo(50, 9)
+    ]);
+    expect(
+      analysis.diagnostics.filter(
+        (diagnostic) =>
+          diagnostic.code === 'open-endpoint' ||
+          diagnostic.code === 'gap-within-tolerance'
+      )
+    ).toEqual([]);
+  });
+
+  it('closes a sketch of rectangles stacked on existing lines (Sketch 22)', () => {
+    // A reduced copy of a sketch that reported no profile at all: rectangles
+    // drawn edge-on-edge over a longer line, a doubled divider drawn both
+    // ways, a top edge drawn as one long line and as two short ones (their
+    // y differ by float noise), and a doubled diagonal whose longer copy
+    // runs past the shape into open space.
+    const top = 17.621741059553926;
+    const topNoise = 17.621741059553983;
+    const mid = 9.996587118667236;
+    const objects = [
+      line(-16, mid, 5.1375, mid),
+      line(-5.1375, mid, 5.1375, mid),
+      line(5.1375, mid, 16, mid),
+      line(-16, topNoise, 16, topNoise),
+      line(5.1375, top, -16, top),
+      line(16, top, 5.1375, top),
+      line(-16, top, -16, mid),
+      line(16, mid, 16, top),
+      line(5.1375, mid, 5.1375, top),
+      line(5.1375, top, 5.1375, mid),
+      line(-5.1375, mid, -16, top),
+      line(
+        -16,
+        top,
+        -16 + 1.25 * (-5.1375 + 16),
+        top + 1.25 * (mid - top)
+      ),
+      // A rectangle below, hanging off the shared line.
+      line(-0.04, 6.36, 15.9, 6.36),
+      line(15.9, 6.36, 15.9, mid),
+      line(15.9, mid, -0.04, mid),
+      line(-0.04, mid, -0.04, 6.36)
+    ];
+    const analysis = computeSketchProfileAnalysis(objects, resolve);
+    expect(
+      analysis.diagnostics.filter(
+        (diagnostic) => diagnostic.severity === 'error'
+      )
+    ).toEqual([]);
+    const total = analysis.profiles.reduce(
+      (sum, profile) => sum + profile.area,
+      0
+    );
+    // Everything enclosed: the 32 × (top − mid) band plus the lower
+    // rectangle. The diagonal only subdivides it.
+    const band = 32 * (top - mid);
+    const lower = 15.94 * (mid - 6.36);
+    expect(total).toBeCloseTo(band + lower, 6);
+    // The lower rectangle is a profile of its own.
+    expect(regionAtPoint(analysis.profiles, { x: 8, y: 8 })?.area).toBeCloseTo(
+      lower,
+      9
+    );
   });
 
   it('rejects a self-intersecting polygon with a focused diagnostic', () => {

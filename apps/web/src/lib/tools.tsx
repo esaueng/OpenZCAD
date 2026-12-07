@@ -631,6 +631,13 @@ export function toolDescription(
 }
 
 /** Why a tool cannot run right now, or null when it can. */
+/**
+ * Why Extrude, Revolve or Sheet Metal cannot start: sketches exist but none
+ * has a closed profile. Extrude replaces it with its own guidance, which
+ * names the open sketch and why.
+ */
+export const CLOSE_SKETCH_PROFILE_FIRST = 'Close a sketch profile first';
+
 export function toolDisabledReason(
   tool: ToolId,
   avail: ToolAvailability
@@ -665,7 +672,7 @@ export function toolDisabledReason(
   ) {
     return avail.sketchCount === 0
       ? 'Create a sketch first'
-      : 'Close a sketch profile first';
+      : CLOSE_SKETCH_PROFILE_FIRST;
   }
   if (tool === 'loft' && closedProfiles < 2) {
     return 'Create at least two closed sketch profiles';
