@@ -5442,6 +5442,24 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           )
         : sourceCheckpointIndices;
     const checkpointIndexSet = new Set(checkpointIndices);
+    // A retained checkpoint at this sync's parent — the model a feature was
+    // appended to, such as an Extrude candidate Auto measures against each
+    // body — stays beside the new tail while the schedule has room.
+    // Discarded, every further candidate, and the return to the model
+    // itself, replayed from the last sparse checkpoint: a large history's
+    // imports, booleans and fillets for every body Auto measured. Scheduled
+    // before the restore scan, so a pair it forms with the previous tail is
+    // coalesced like a face edit's source and result when one more feature
+    // is appended, instead of ending the scan at the older of the two.
+    const parent = features.length - 2;
+    if (
+      checkpointIndices.length > 0 &&
+      parent >= 0 &&
+      !checkpointIndexSet.has(parent) &&
+      checkpointIndexSet.size < Math.floor(this.maxHistoryCheckpoints) &&
+      this.historyCheckpoints.some((entry) => entry.featureIndex === parent)
+    )
+      checkpointIndexSet.add(parent);
     const cachingEnabled = checkpointIndices.length > 0;
     const scopeKey = cachingEnabled ? historyScopeDigest(document) : null;
     const scope = cachingEnabled
@@ -5920,20 +5938,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             unavailableModeView = true;
             break;
           }
-        }
-        // A retained checkpoint at this sync's parent — the model a feature
-        // was appended to, such as an Extrude candidate Auto measures
-        // against each body — stays beside the new tail while the schedule
-        // has room. Discarded, every further candidate, and the return to
-        // the model itself, replayed from the last sparse checkpoint: a
-        // large history's imports, booleans and fillets for every body Auto
-        // measured.
-        if (
-          !checkpointIndexSet.has(entry.featureIndex) &&
-          entry.featureIndex === features.length - 2 &&
-          checkpointIndexSet.size < Math.floor(this.maxHistoryCheckpoints)
-        ) {
-          checkpointIndexSet.add(entry.featureIndex);
         }
         if (!checkpointIndexSet.has(entry.featureIndex)) {
           const next = this.historyCheckpoints[index + 1];

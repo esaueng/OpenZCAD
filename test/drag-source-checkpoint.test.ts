@@ -527,3 +527,64 @@ it('features appended to the model keep its tail, as Auto extrude candidates', a
     extrusions.restore();
   }
 });
+
+it('appending features one at a time builds only the newest', async () => {
+  // Each append keeps its parent beside its tail. The next append's parent
+  // is that tail, so the pair is coalesced and the scan restores it rather
+  // than stopping at the older checkpoint and replaying both.
+  let document = boxesThenExtrusion();
+  const events: RebuildCacheEvent[] = [];
+  const adapter = await createExactKernelAdapter({
+    onRebuildCacheEvent: (event) => events.push(event)
+  });
+  const extrusions = countCalls('extrude');
+  try {
+    await adapter.syncDocument(document);
+    const replays: unknown[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      const sketch = addSketchFeature(document, {
+        name: `Boss sketch ${index}`,
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [
+          {
+            objectKind: 'circle',
+            radius: 1,
+            centerX: 60 + 5 * index,
+            centerY: 0
+          }
+        ]
+      });
+      // The sketch on its own, then its extrusion: two appends per boss.
+      for (const next of [
+        sketch.document,
+        extrudeSketch(sketch.document, {
+          name: `Boss ${index}`,
+          sketchId: sketch.sketchId,
+          distance: 2
+        }).document
+      ]) {
+        const before = extrusions.count();
+        const derived = await adapter.syncDocument(next);
+        expect(derived.warnings).toEqual([]);
+        const { restored, replayed } = events.at(-1)!;
+        replays.push({
+          features: next.featureOrder.length,
+          restored,
+          replayed,
+          extrusions: extrusions.count() - before
+        });
+        document = next;
+      }
+    }
+    expect(replays).toEqual(
+      Array.from({ length: 8 }, (_, step) => ({
+        features: 22 + step,
+        restored: 21 + step,
+        replayed: 1,
+        extrusions: step % 2
+      }))
+    );
+  } finally {
+    extrusions.restore();
+  }
+});
