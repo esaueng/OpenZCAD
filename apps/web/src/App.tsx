@@ -16185,7 +16185,11 @@ export function App() {
     const nextTool = data?.featureKind ?? request.tool;
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
-      setStatus(`${TOOL_META[nextTool].label}: ${reason}.`);
+      setStatus(
+        feature
+          ? `${TOOL_META[nextTool].label}: ${reason}.`
+          : toolRefusalStatus(nextTool, reason)
+      );
       return;
     }
     if (applyMove && !confirmMove()) return;
@@ -16212,19 +16216,26 @@ export function App() {
     setModelingEditFeature(feature);
   }
 
+  /**
+   * The lane line for a tool that cannot start. With no closed profile
+   * anywhere, Extrude's own guidance says which shown sketch is open and
+   * why, or that every sketch is hidden. Both launch paths (the shortcut's
+   * tool switch and `openTool`) refuse through here.
+   */
+  function toolRefusalStatus(nextTool: ToolId, reason: string): string {
+    if (nextTool === 'extrude' && reason === CLOSE_SKETCH_PROFILE_FIRST) {
+      const { sketches, hidden } = currentExtrudeSketchStates();
+      if (!sketches.some(({ closed }) => closed)) {
+        return extrudeSketchGuidance(sketches, hidden);
+      }
+    }
+    return `${TOOL_META[nextTool].label}: ${reason}.`;
+  }
+
   function openTool(nextTool: ToolId): boolean {
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
-      // With no closed profile anywhere, Extrude's own guidance says which
-      // shown sketch is open and why, or that every sketch is hidden.
-      if (nextTool === 'extrude' && reason === CLOSE_SKETCH_PROFILE_FIRST) {
-        const { sketches, hidden } = currentExtrudeSketchStates();
-        if (!sketches.some(({ closed }) => closed)) {
-          setStatus(extrudeSketchGuidance(sketches, hidden));
-          return false;
-        }
-      }
-      setStatus(`${TOOL_META[nextTool].label}: ${reason}.`);
+      setStatus(toolRefusalStatus(nextTool, reason));
       return false;
     }
     // Any other tool takes the lane from the Move card; with nothing

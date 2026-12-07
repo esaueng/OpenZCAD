@@ -636,6 +636,15 @@ function collinearOverlap(
           const index = left.findIndex((value, at) => value !== right[at]);
           return index < 0 || left[index]! < right[index]!;
         })();
+  // Both directions must agree too: a short segment crossing the other at a
+  // steep angle can keep both its ends within the tolerance of the line.
+  // The cross product and the longer length are symmetric in a and b.
+  if (
+    Math.abs(adx * bdy - ady * bdx) >
+    tolerance * Math.max(lengthA, lengthB)
+  ) {
+    return false;
+  }
   const reference = aFirst ? a : b;
   const other = aFirst ? b : a;
   const length = aFirst ? lengthA : lengthB;

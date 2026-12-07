@@ -470,6 +470,40 @@ describe('computeSketchRegions', () => {
     });
   });
 
+  it('cuts a short steep crossing once, not as an overlap', () => {
+    // 2 µm long at 59° to the divider: both its ends lie within the 1 µm
+    // tolerance of the divider's line, but it crosses it rather than lying
+    // along it. Read as an overlap it put a 1.1 µm edge into the divider.
+    const objects = [
+      line(20, -5, 40, -5),
+      line(40, -5, 40, 5),
+      line(40, 5, 20, 5),
+      line(20, 5, 20, -5),
+      line(0, 0, 60, 0),
+      line(30, -0.0000009, 30.0000011, 0.0000009)
+    ];
+    for (const ordered of [objects, [...objects].reverse()]) {
+      const analysis = computeSketchProfileAnalysis(ordered, resolve);
+      expect(
+        analysis.diagnostics.map((diagnostic) => diagnostic.code)
+      ).not.toContain('overlapping-segments');
+      const divider = analysis.profiles.flatMap((profile) =>
+        profile.outer.curves.filter(
+          (curve) =>
+            curve.kind === 'line' &&
+            Math.abs(curve.a.y) < 1e-9 &&
+            Math.abs(curve.b.y) < 1e-9
+        )
+      );
+      // Each half sees the divider as two pieces split at the crossing.
+      expect(divider).toHaveLength(4);
+      for (const curve of divider) {
+        if (curve.kind !== 'line') continue;
+        expect(Math.abs(curve.b.x - curve.a.x)).toBeGreaterThan(9);
+      }
+    }
+  });
+
   it('closes a profile when a short overlap ends a long segment', () => {
     // The 5 µm overlap is above the 2 µm tolerance of a 20 m sketch but
     // below a 1e-9 parameter step of a 10 m segment.
