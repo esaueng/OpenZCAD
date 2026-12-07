@@ -4225,27 +4225,34 @@ const DRAWN_COINCIDENCE_MM = 0.05;
  * keep an earlier deflection through small edits: an R20 rim edited to R21
  * was measured 0.008 units off its canonical twin. A thousandth of the
  * largest body diagonal covers that with room; on paper the tolerance is
- * never tighter than {@link DRAWN_COINCIDENCE_MM}. Each body is sized as
- * the view draws it: a body drawn from another configuration row, the
- * view's own (F06) or a pinned part's (#2840), as that row builds it.
+ * never tighter than {@link DRAWN_COINCIDENCE_MM}. A body a view draws from
+ * another configuration row (its own, F06, or a pinned part's, #2840) is
+ * sized by the smaller of that row's build and the model's: never looser
+ * than either, so a leader never takes a neighbouring edge for the one it
+ * names, and is lost rather than guessed where they differ.
  */
 export function drawnCoincidence(
   bodies: AnnotationBodies,
   view: Pick<DrawingView, 'viewId' | 'bodyIds'>,
   paperPerModelUnit: number
 ): number {
+  const diagonalOf = (body: SourceBody | undefined): number | undefined => {
+    const box = body?.bbox;
+    return box
+      ? Math.hypot(
+          box.max.x - box.min.x,
+          box.max.y - box.min.y,
+          box.max.z - box.min.z
+        )
+      : undefined;
+  };
   let diagonal = 0;
   for (const bodyId of view.bodyIds) {
-    const box = viewModelBody(bodies, view, bodyId)?.bbox;
-    if (!box) continue;
-    diagonal = Math.max(
-      diagonal,
-      Math.hypot(
-        box.max.x - box.min.x,
-        box.max.y - box.min.y,
-        box.max.z - box.min.z
-      )
-    );
+    const sizes = [
+      diagonalOf(bodies[bodyId]),
+      diagonalOf(viewModelBody(bodies, view, bodyId))
+    ].filter((size): size is number => size !== undefined);
+    if (sizes.length > 0) diagonal = Math.max(diagonal, Math.min(...sizes));
   }
   return Math.max(DRAWN_COINCIDENCE_MM / paperPerModelUnit, 1e-3 * diagonal);
 }

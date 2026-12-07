@@ -285,4 +285,20 @@ describe('#2840: a leader’s drawn coincidence is the drawn body’s', () => {
       drawnCoincidence(bodies, { viewId: PLAIN, bodyIds: [part] }, 1)
     ).toBeCloseTo(2, 9);
   });
+
+  it('never loosens a view’s tolerance for a row that builds the body larger (re-check)', () => {
+    // The active row builds the part 20 long; the view draws it, from its
+    // own or its part's row, 4000 long. At 1:1 it stays at the paper's
+    // 0.05 mm, as it was: never 4 mm, which would take two drawn edges
+    // 0.3 mm apart for one.
+    const bodies: AnnotationBodies = {
+      [part]: box(20),
+      [rowViewBodyKey(TOP, part)]: box(4000)
+    };
+    expect(drawnCoincidence(bodies, view, 1)).toBeCloseTo(0.05, 9);
+    // A body only the row builds is sized as it builds it.
+    expect(
+      drawnCoincidence({ [rowViewBodyKey(TOP, part)]: box(4000) }, view, 1)
+    ).toBeCloseTo(4, 9);
+  });
 });
