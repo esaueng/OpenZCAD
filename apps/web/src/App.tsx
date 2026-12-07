@@ -34,6 +34,8 @@ import {
   repairLegacyBracketRecipe
 } from '@openzcad/document-core';
 import type { PrintClearanceState } from './components/PrintClearanceRow';
+import type { ImportStorage } from './components/ImportStorageDialog';
+import { settleOwnShaprPreview } from './lib/shaprPreviewSettle';
 import {
   DisplayUnitsProvider,
   displayEntryText,
@@ -143,7 +145,7 @@ import {
   toggleBodyIsolation,
   type BodyIsolation
 } from './lib/bodyIsolation';
-import { failedFeatureIds } from './lib/featureRepair';
+import { blockedFailures, failedFeatureIds } from './lib/featureRepair';
 import { featureHistory, relatedFeatureIds } from './lib/featureHistory';
 import {
   emptyExportMessage,
@@ -866,7 +868,10 @@ import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
 import { reportProjectListingFailure } from './lib/projectListingFailure';
-import { WORKSPACE_MODE_OPTIONS } from './lib/topBarPresentation';
+import {
+  WORKSPACE_MODE_OPTIONS,
+  knownDeviceOnlyProject
+} from './lib/topBarPresentation';
 import { PanelResizer } from './components/PanelResizer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PatternProgressSlot } from './components/PatternProgressSlot';
@@ -1960,6 +1965,11 @@ const LazySaveStateCompareDialog = lazyWithStaleChunkNotice(() =>
     default: module.SaveStateCompareDialog
   }))
 );
+const LazyImportStorageDialog = lazyWithStaleChunkNotice(() =>
+  import('./components/ImportStorageDialog').then((module) => ({
+    default: module.ImportStorageDialog
+  }))
+);
 const LazySaveRevisionDialog = lazyWithStaleChunkNotice(() =>
   import('./components/SaveRevisionDialog').then((module) => ({
     default: module.SaveRevisionDialog
@@ -2219,6 +2229,7 @@ const ResumeSessionDialog = withSuspense(LazyResumeSessionDialog);
 const SharedLinkCopyDialog = withSuspense(LazySharedLinkCopyDialog);
 
 const SaveRevisionDialog = withSuspense(LazySaveRevisionDialog);
+const ImportStorageDialog = withSuspense(LazyImportStorageDialog);
 
 const CommentsPanel = withSuspense(LazyCommentsPanel);
 function SaveStatePreviewNotice(
@@ -4268,6 +4279,16 @@ export function App() {
   >(new Set());
   /** Open while the user is naming a save point. */
   const [namingSave, setNamingSave] = useState(false);
+  /**
+   * The project a Library CAD import is about to make, while the user picks
+   * where it is kept (#2099); the ref settles the waiting import.
+   */
+  const [importStorageName, setImportStorageName] = useState<string | null>(
+    null
+  );
+  const importStorageSettleRef = useRef<
+    ((storage: ImportStorage | null) => void) | null
+  >(null);
   /** L08: the review comments panel, and what it holds for which project. */
   const [commentsOpen, setCommentsOpen] = useState(false);
   // The open project's Properties, from the compact project sheet.
@@ -4378,6 +4399,14 @@ export function App() {
   } | null>(null);
   // Named `doc` (not `document`) so the global DOM document is never shadowed.
   const [doc, setDoc] = useState<ProjectDocument | null>(null);
+  // A Shapr3D preview is of the project it was started in: leaving that
+  // project drops it, so it can never be applied to the next one opened.
+  const shaprPreviewProjectId = doc?.projectId ?? null;
+  useEffect(() => {
+    shaprPreviewAbortRef.current?.abort();
+    shaprPreviewAbortRef.current = null;
+    setPendingShaprImport(null);
+  }, [shaprPreviewProjectId]);
   // Counts Undo and Redo steps. A commit replaces `doc` too, so the rail's
   // held pick tells a rewind from a commit settling by this, not by `doc`.
   const [historyStep, setHistoryStep] = useState(0);
@@ -9198,10 +9227,10 @@ export function App() {
   // for its live session, and importing before then would only be refused.
   useEffect(() => {
     const pending = pendingStartImportRef.current;
-    if (!pending || !doc) return;
-    if (pending.projectId === null) {
-      pending.projectId = doc.projectId;
-    } else if (pending.projectId !== doc.projectId) {
+    // Waits for the project made for the files to name itself: another
+    // project opened meanwhile is not where they go.
+    if (!pending || !doc || pending.projectId === null) return;
+    if (pending.projectId !== doc.projectId) {
       pendingStartImportRef.current = null;
       return;
     }
@@ -10551,6 +10580,25 @@ export function App() {
    * over a navigation; the next one picks the change up instead.
    */
   const libraryShown = doc === null && !shareSession;
+  // The import question belongs to the Library: a project, a project being
+  // opened or a share page (loading, or the link's error) replacing it
+  // cancels the import rather than leaving it to reappear when the Library
+  // comes back.
+  const importQuestionHosted =
+    libraryShown && sharePage === null && openingProject === null;
+  const importQuestionHostedRef = useRef(importQuestionHosted);
+  importQuestionHostedRef.current = importQuestionHosted;
+  // Counts departures from the Library: an import that began before one is
+  // abandoned even if the Library is back by the time it resumes.
+  const libraryDeparturesRef = useRef(0);
+  useEffect(() => {
+    if (importQuestionHosted) return;
+    libraryDeparturesRef.current += 1;
+    const settle = importStorageSettleRef.current;
+    importStorageSettleRef.current = null;
+    setImportStorageName(null);
+    settle?.(null);
+  }, [importQuestionHosted]);
   /**
    * The shelf's re-list, for the account card's Retry: true when the
    * account answered, false when it still could not be reached, null when
@@ -11665,7 +11713,10 @@ export function App() {
       faceting.length
         ? [...(featureWarnings ?? []), ...faceting]
         : featureWarnings,
-      shown ?? null
+      shown ?? null,
+      shown && featureWarnings
+        ? blockedFailures(shown, featureWarnings)
+        : undefined
     );
   }, [
     warnings,
@@ -12388,6 +12439,15 @@ export function App() {
       doc && featureAttribution?.derived === doc.derived
         ? failedFeatureIds(featureAttribution.featureWarnings)
         : new Set<FeatureId>(),
+    [doc, featureAttribution]
+  );
+  // Failed picks an earlier failure on the same body explains: History and
+  // its details name that step instead of asking for each to be re-picked.
+  const blockedHistoryFailures = useMemo(
+    () =>
+      doc && featureAttribution?.derived === doc.derived
+        ? blockedFailures(doc, featureAttribution.featureWarnings)
+        : undefined,
     [doc, featureAttribution]
   );
   // #2254: saved bodies a failed feature built nothing for. Nothing of them
@@ -19040,7 +19100,16 @@ export function App() {
   async function handleCreateProject(
     name: string,
     units: UnitSystem,
-    offerRetry = false
+    offerRetry = false,
+    {
+      onDevice = false,
+      onCreated
+    }: {
+      /** Signed in, but the user chose to keep this project here (#2099). */
+      onDevice?: boolean;
+      /** Names the new project just before it opens. */
+      onCreated?(projectId: string): void;
+    } = {}
   ): Promise<boolean> {
     let opened = false;
     const isCurrent = beginProjectNavigation();
@@ -19057,6 +19126,7 @@ export function App() {
         const localDocument = createProjectDocument(name, userId, units);
         await saveLocalProject(localDocument);
         if (!isCurrent()) return;
+        onCreated?.(localDocument.projectId);
         hydrateDocument(localDocument, { activeProjectSince });
         opened = true;
         setProjects((current) => [
@@ -19083,6 +19153,15 @@ export function App() {
           await createLocal(localUserId);
           return opened;
         }
+        if (onDevice) {
+          // Nothing is sent: the project is the account user's, kept here
+          // until they choose Save to my account.
+          await createLocal(
+            session.userId,
+            `Created ${name} on this device only.`
+          );
+          return opened;
+        }
         // The browser builds the new document and the account stores it as
         // sent (ADR-024 Phase 1). The route trims the name it compares with.
         const response = await api.createProject({
@@ -19106,6 +19185,7 @@ export function App() {
         setCloudProjectIds((current) =>
           new Set(current).add(response.document.projectId)
         );
+        onCreated?.(response.document.projectId);
         hydrateDocument(response.document, { activeProjectSince });
         opened = true;
         setProjects((current) => [response.project, ...current]);
@@ -22078,10 +22158,18 @@ export function App() {
    * `reason` is what the history panel shows for it ever after, which is why
    * naming is worth a gesture of its own — see {@link SaveRevisionDialog}. The
    * default keeps Ctrl+S a reflex.
+   *
+   * `toAccount` is set only by the top bar's labelled "Save to my account".
+   * Every other save — Ctrl+S, File › Save revision and the naming dialog —
+   * keeps a device-only project on this device: sending it to the account is
+   * the user's choice to make, never a side effect of saving (#2084).
    */
   const accountSavePendingRef = useRef(false);
 
-  async function handleSave(reason: string = DEFAULT_SAVE_REASON) {
+  async function handleSave(
+    reason: string = DEFAULT_SAVE_REASON,
+    { toAccount = false }: { toAccount?: boolean } = {}
+  ) {
     if (accountSavePendingRef.current) return;
     const savingManager = managerRef.current;
     if (!doc || !savingManager) {
@@ -22227,9 +22315,19 @@ export function App() {
           );
         return;
       }
+      // Signed in, and the account does not hold this project: only the
+      // explicit account action adopts it; any other save stays here.
+      const keepOnDevice = Boolean(
+        cloudFunctionsEnabled &&
+        session &&
+        !toAccount &&
+        !cloudProjectIds.has(savingDocument.projectId) &&
+        !remoteVersionsRef.current.has(savingDocument.projectId)
+      );
       if (
         cloudFunctionsEnabled &&
         session &&
+        toAccount &&
         !cloudProjectIds.has(savingDocument.projectId)
       ) {
         const marked = createSavePoint(savingDocument, reason, author);
@@ -22261,6 +22359,7 @@ export function App() {
       if (
         cloudFunctionsEnabled &&
         session &&
+        !keepOnDevice &&
         listLocalOnlyImportSources(savingDocument).length > 0
       ) {
         accountWriteStarted = true;
@@ -22272,7 +22371,7 @@ export function App() {
       const expectedVersion = remoteVersionsRef.current.get(
         savingDocument.projectId
       );
-      if (!session || expectedVersion === undefined) {
+      if (!session || keepOnDevice || expectedVersion === undefined) {
         // No account will checkpoint this one, so the save point is made here.
         // Without it a device-only project could never gain a save beyond the
         // one it was born with — which would leave restore and branch with
@@ -23447,6 +23546,7 @@ export function App() {
     }
 
     const { runCadFileImport } = await stepImportRun();
+    if (!importStillBelongs(importManager.document.projectId, [file])) return;
     const abort = startImportAbort();
     // I06: an IGES B-rep is imported as the exact STEP it restates to.
     await runCadFileImport({
@@ -23461,6 +23561,11 @@ export function App() {
       marks: importMarks(),
       currentDocument: () => managerRef.current?.document ?? null,
       editDisabledReason: () => editDisabledReasonRef.current,
+      // Checked before the commit hook binds to the open project: a switch
+      // during inspection must not land this file in the project opened.
+      stillCurrent: () =>
+        managerRef.current?.document.projectId ===
+        importManager.document.projectId,
       newId: () => crypto.randomUUID()
     });
     finishImportAbort(abort);
@@ -23672,7 +23777,15 @@ export function App() {
    * and before this the browser opened or downloaded the file instead.
    */
   async function handleStartScreenFiles(files: File[], units: UnitSystem) {
+    const departures = libraryDeparturesRef.current;
     const { planStartScreenImport } = await import('./lib/startScreenImport');
+    // The Library may have been left, and even come back, while the
+    // planner loaded: the files were dropped on a Library that is gone.
+    if (
+      !importQuestionHostedRef.current ||
+      libraryDeparturesRef.current !== departures
+    )
+      return;
     const plan = planStartScreenImport(files);
     if (plan.kind === 'refuse') {
       setStatus(plan.message, { refusal: true });
@@ -23683,10 +23796,55 @@ export function App() {
       await handleImportProject(plan.file);
       return;
     }
-    pendingStartImportRef.current = { files: plan.files, projectId: null };
-    if (!(await handleCreateProject(plan.name, units))) {
+    // Signed in, the project would be made in the account. Ask first, so a
+    // file can be inspected or drafted privately without signing out (#2099).
+    let onDevice = false;
+    if (session) {
+      const storage = await chooseImportStorage(plan.name);
+      if (storage === null) return;
+      if (sessionRef.current?.userId !== session.userId) {
+        setStatus(
+          'The account changed before the import began. Import again.',
+          { refusal: true }
+        );
+        return;
+      }
+      onDevice = storage === 'device';
+    }
+    const pending: { files: File[]; projectId: string | null } = {
+      files: plan.files,
+      projectId: null
+    };
+    pendingStartImportRef.current = pending;
+    const created = await handleCreateProject(plan.name, units, false, {
+      onDevice,
+      // Bound to the project made for the files, never to whichever project
+      // happens to open first while the account is still creating it.
+      onCreated: (projectId) => {
+        pending.projectId = projectId;
+      }
+    });
+    if (!created && pendingStartImportRef.current === pending) {
       pendingStartImportRef.current = null;
     }
+  }
+
+  /** Asks where a Library import's project goes; null when canceled. */
+  function chooseImportStorage(
+    projectName: string
+  ): Promise<ImportStorage | null> {
+    importStorageSettleRef.current?.(null);
+    return new Promise((resolve) => {
+      importStorageSettleRef.current = resolve;
+      setImportStorageName(projectName);
+    });
+  }
+
+  function settleImportStorage(storage: ImportStorage | null) {
+    const settle = importStorageSettleRef.current;
+    importStorageSettleRef.current = null;
+    setImportStorageName(null);
+    settle?.(storage);
   }
 
   /**
@@ -23709,10 +23867,41 @@ export function App() {
     await handleImportProject(backups[0]!);
   }
 
+  /**
+   * After an await that a project switch can outlast: false, and says so,
+   * once another project is on screen, so a file never lands in a project it
+   * was not imported into.
+   */
+  function importStillBelongs(
+    projectId: string | null,
+    files: ReadonlyArray<File>
+  ): boolean {
+    if ((managerRef.current?.document.projectId ?? null) === projectId)
+      return true;
+    const what =
+      files.length === 1
+        ? files[0]!.name
+        : countLabel(files.length, 'file', 'files');
+    // The user asked for this import and it was not done: a refusal.
+    setStatus(`${what} was not imported: another project was opened.`, {
+      refusal: true
+    });
+    return false;
+  }
+
   async function handleImportFiles(files: File[]) {
+    // The files belong to the project on screen now. Loading the naming
+    // helper can outlast a switch to another project, whose manager the
+    // import below would otherwise read and write. A newer revision of the
+    // same project (a collaborator's edit) is still the right one.
+    const originProjectId = managerRef.current?.document.projectId ?? null;
     importNamingRef.current = doc
       ? (await import('./lib/importProjectName')).watchImportNaming(doc, files)
       : null;
+    if (!importStillBelongs(originProjectId, files)) {
+      importNamingRef.current = null;
+      return;
+    }
     const shaprFiles = files.filter((file) => /\.shapr$/i.test(file.name));
     if (shaprFiles.length === 0) {
       if (files.length !== 1) {
@@ -23815,6 +24004,8 @@ export function App() {
     ) {
       return;
     }
+    const applyProjectId = doc.projectId;
+    const shaprFiles = [pending.shaprFile, pending.sourceStepFile];
     const importId = toShaprImportId(`shapr_${crypto.randomUUID()}`);
     setPendingShaprImport((current) =>
       current
@@ -23850,8 +24041,13 @@ export function App() {
       stepFileName: pending.sourceStepFile.name,
       stepChecksumSha256: pending.inspection.stepChecksumSha256
     });
+    if (!importStillBelongs(applyProjectId, shaprFiles)) return;
     const shaprAbort = startImportAbort();
     const { runStepImport } = await stepImportRun();
+    if (!importStillBelongs(applyProjectId, shaprFiles)) {
+      finishImportAbort(shaprAbort);
+      return;
+    }
     const result = await runStepImport({
       file: pending.inspection.sanitizedStepFile,
       contentType:
@@ -23864,6 +24060,8 @@ export function App() {
       marks: importMarks(),
       currentDocument: () => managerRef.current?.document ?? null,
       editDisabledReason: () => editDisabledReasonRef.current,
+      stillCurrent: () =>
+        managerRef.current?.document.projectId === applyProjectId,
       newId: () => crypto.randomUUID(),
       commandFactory: (step) =>
         commandFactories.importShaprGuided({ step, migration, importId }),
@@ -23876,20 +24074,22 @@ export function App() {
           : '; sanitized STEP source saved locally.')
     });
     finishImportAbort(shaprAbort);
+    // A newer preview (another pair, perhaps in another project) is not this
+    // apply's to close or mark failed.
     if (result.outcome === 'committed') {
-      setPendingShaprImport(null);
+      setPendingShaprImport((current) =>
+        settleOwnShaprPreview(current, pending.shaprFile, () => null)
+      );
       return;
     }
     setPendingShaprImport((current) =>
-      current
-        ? {
-            ...current,
-            phase: 'preview',
-            progress: 'Preview ready.',
-            error:
-              'The exact STEP body was not committed. Review the status message, then retry or cancel.'
-          }
-        : null
+      settleOwnShaprPreview(current, pending.shaprFile, (own) => ({
+        ...own,
+        phase: 'preview',
+        progress: 'Preview ready.',
+        error:
+          'The exact STEP body was not committed. Review the status message, then retry or cancel.'
+      }))
     );
   }
 
@@ -42339,6 +42539,13 @@ export function App() {
         {settingsOverlay}
         {agentConnectOverlay}
         {confirmDialog}
+        {importStorageName !== null && (
+          <ImportStorageDialog
+            projectName={importStorageName}
+            onChoose={settleImportStorage}
+            onCancel={() => settleImportStorage(null)}
+          />
+        )}
         {pinResetDialog}
         {sharedInvitationDialog}
         <ToastHost toast={toast} onDismiss={dismissToast} />
@@ -44056,6 +44263,7 @@ export function App() {
     objectRepresentations: inPlaceEditObjectRows?.representations,
     pickOnlyBodyIds: inPlaceEditObjectRows?.pickOnly,
     failedFeatureIds: failedHistoryFeatureIds,
+    blockedFailures: blockedHistoryFailures,
     geometryPending: panelGeometryPending,
     geometryPendingShown: panelGeometryPendingShown,
     previewPending: !currentGeometrySnapshot,
@@ -44101,6 +44309,7 @@ export function App() {
         scope={parameterScope.scope}
         selectedId={selectedFeatureNodeId}
         failedFeatureIds={failedHistoryFeatureIds}
+        blockedFailures={blockedHistoryFailures}
         {...(featureAttribution?.derived === doc.derived
           ? { featureWarnings: featureAttribution.featureWarnings }
           : {})}
@@ -44784,6 +44993,7 @@ export function App() {
                 : {}),
               unavailableParts: componentRows.unavailable,
               checkingParts: componentRows.checking,
+              bomRowParts: componentRows.bom,
               ...(componentRows.stalled
                 ? { checkingStalled: componentRows.stalled }
                 : {}),
@@ -45177,12 +45387,12 @@ export function App() {
             !activeProjectIsCloud &&
             accountProjectListReached
           }
-          knownDeviceOnly={
-            cloudFunctionsEnabled &&
-            !!session &&
-            !activeProjectIsCloud &&
-            accountProjectListReached
-          }
+          knownDeviceOnly={knownDeviceOnlyProject({
+            signedIn: !!session,
+            cloudFunctionsEnabled,
+            inAccount: activeProjectIsCloud,
+            accountListReached: accountProjectListReached
+          })}
           localOnlySourceCount={localOnlySources.length}
           artifacts={storedFiles}
           meshCleanup={
@@ -45238,6 +45448,9 @@ export function App() {
           onWorkspaceMode={handleWorkspaceMode}
           onWorkspaceModeIntent={preloadWorkspaceMode}
           onSave={() => void handleSave()}
+          onSaveToAccount={() =>
+            void handleSave(DEFAULT_SAVE_REASON, { toAccount: true })
+          }
           onSaveAs={openSaveNameDialog}
           onImportFiles={(files) => void handleImportFiles(files)}
           onExportStep={() => void handleExportStep()}
@@ -46814,6 +47027,7 @@ export function App() {
                   : {})}
                 unavailableParts={componentRows.unavailable}
                 checkingParts={componentRows.checking}
+                bomRowParts={componentRows.bom}
                 {...(componentRows.stalled
                   ? { checkingStalled: componentRows.stalled }
                   : {})}
@@ -48556,6 +48770,15 @@ export function App() {
           {namingSave && doc && (
             <SaveRevisionDialog
               projectName={doc.name}
+              destination={
+                sharedAccountProject || encryptedMemberProject
+                  ? 'shared'
+                  : !session || !cloudFunctionsEnabled
+                    ? 'device'
+                    : activeProjectIsCloud
+                      ? 'account'
+                      : 'device-only'
+              }
               onCancel={() => setNamingSave(false)}
               onSave={(name) => {
                 setNamingSave(false);

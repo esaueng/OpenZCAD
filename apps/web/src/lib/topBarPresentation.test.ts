@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkspaceMode } from './panelState';
-import { nextWorkspaceMode } from './topBarPresentation';
+import {
+  knownDeviceOnlyProject,
+  nextWorkspaceMode
+} from './topBarPresentation';
 
 describe('nextWorkspaceMode (I21)', () => {
   const open = () => null;
@@ -25,5 +28,49 @@ describe('nextWorkspaceMode (I21)', () => {
         locked(['tweak', 'build', 'assemble', 'drawing'])
       )
     ).toBeNull();
+  });
+});
+
+// #2094: a signed-out local project read "Offline" on a reachable beta.
+describe('knownDeviceOnlyProject', () => {
+  const project = {
+    signedIn: false,
+    cloudFunctionsEnabled: true,
+    inAccount: false,
+    accountListReached: false
+  };
+
+  it('is device-only signed out, whatever the account list', () => {
+    expect(knownDeviceOnlyProject(project)).toBe(true);
+    expect(
+      knownDeviceOnlyProject({ ...project, cloudFunctionsEnabled: false })
+    ).toBe(true);
+  });
+
+  it('waits for the account list when signed in', () => {
+    const signedIn = { ...project, signedIn: true };
+    expect(knownDeviceOnlyProject(signedIn)).toBe(false);
+    expect(
+      knownDeviceOnlyProject({ ...signedIn, accountListReached: true })
+    ).toBe(true);
+    expect(
+      knownDeviceOnlyProject({
+        ...signedIn,
+        accountListReached: true,
+        cloudFunctionsEnabled: false
+      })
+    ).toBe(false);
+  });
+
+  it('never calls an account project device-only', () => {
+    for (const signedIn of [false, true])
+      expect(
+        knownDeviceOnlyProject({
+          ...project,
+          signedIn,
+          inAccount: true,
+          accountListReached: true
+        })
+      ).toBe(false);
   });
 });

@@ -55,6 +55,12 @@ test(
 
     expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
 
+    // Signed in, the project's home is asked before it is made (#2099).
+    await page
+      .getByRole('dialog', { name: 'Where should simple-block be kept?' })
+      .getByRole('button', { name: 'Save to my account' })
+      .click();
+
     // The import Import CAD files runs, with its own units question, in
     // the project made for it.
     const prompt = page.getByRole('dialog', {
@@ -69,6 +75,203 @@ test(
     await expect(
       page.getByRole('button', { name: 'Rename project simple-block' })
     ).toBeVisible();
+  }
+);
+
+// #2099: signed in, a Library import made an account project without
+// asking. "On this device only" makes it here and sends nothing; Cancel
+// makes nothing at all.
+test(
+  'a signed-in Library import can stay on this device only',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await stubApi(page);
+    // Any write to the account — a project, an artifact, an upload — counts:
+    // device-only must send none.
+    const created: string[] = [];
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() !== 'GET' && pathname.startsWith('/api/projects'))
+        created.push(`${request.method()} ${pathname}`);
+    });
+    await page.goto('/');
+    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+      1
+    );
+
+    expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+    const question = page.getByRole('dialog', {
+      name: 'Where should simple-block be kept?'
+    });
+    // A reflex Enter keeps the file here.
+    await expect(
+      question.getByRole('button', { name: 'On this device only' })
+    ).toBeFocused();
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await expect(question).toHaveCount(0);
+    await expect(page.locator('.start-screen')).toBeVisible();
+    await expect(
+      page.locator('.start-tile-name', { hasText: 'simple-block' })
+    ).toHaveCount(0);
+
+    expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+    await question.getByRole('button', { name: 'On this device only' }).click();
+    const prompt = page.getByRole('dialog', {
+      name: 'Units for simple-block.stl'
+    });
+    await prompt.getByRole('button', { name: 'Import in millimeters' }).click();
+    await expectBodyCount(page, 1);
+    await expect(
+      page.getByRole('button', { name: 'Rename project simple-block' })
+    ).toBeVisible();
+    // Kept here, with the account a labelled step away.
+    await expect(
+      page.getByRole('button', { name: 'Save to my account', exact: true })
+    ).toBeVisible();
+    expect(created).toEqual([]);
+  }
+);
+
+// Review of #2099: files waiting for the account to create their project
+// were imported into whichever project opened first, so leaving for an
+// existing project while the create was slow put the file there.
+test(
+  'a Library import waits for its own project, not the next one opened',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Existing part');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    await page.getByTitle('Back to projects').click();
+    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+      1
+    );
+
+    let releaseCreate!: () => void;
+    const createHeld = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    let createRequested!: () => void;
+    const createSeen = new Promise<void>((resolve) => {
+      createRequested = resolve;
+    });
+    await page.route('**/api/projects', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      createRequested();
+      await createHeld;
+      return route.fallback();
+    });
+
+    expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+    await page
+      .getByRole('dialog', { name: 'Where should simple-block be kept?' })
+      .getByRole('button', { name: 'Save to my account' })
+      .click();
+    await createSeen;
+    // The creating screen offers Back to projects; leave it before the
+    // account answers and open another one.
+    await page
+      .getByRole('status', { name: 'Creating project' })
+      .locator('..')
+      .getByRole('button', { name: 'Back to projects' })
+      .click();
+    await page
+      .locator('.start-tile-project', { hasText: 'Existing part' })
+      .locator('.start-tile-open')
+      .first()
+      .click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    const units = page.getByRole('dialog', {
+      name: 'Units for simple-block.stl'
+    });
+    // Opening another project is not where the file goes.
+    await page.waitForTimeout(1_000);
+    await expect(units).toHaveCount(0);
+    const created = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === '/api/projects' &&
+        response.request().method() === 'POST'
+    );
+    releaseCreate();
+    await created;
+    await page.waitForTimeout(1_000);
+    await expect(units).toHaveCount(0);
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    await expectBodyCount(page, 0);
+  }
+);
+
+// Re-check of #2099: the import read the live project after loading its
+// naming helper, so switching projects during that load imported the file
+// into the project switched to.
+test(
+  'an import started in its project does not follow a switch to another',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(90_000);
+    let releaseChunk!: () => void;
+    const chunkHeld = new Promise<void>((resolve) => {
+      releaseChunk = resolve;
+    });
+    let chunkRequested!: () => void;
+    const chunkSeen = new Promise<void>((resolve) => {
+      chunkRequested = resolve;
+    });
+    await page.route('**/assets/importProjectName-*.js', async (route) => {
+      chunkRequested();
+      await chunkHeld;
+      return route.fallback();
+    });
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Existing part');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    await page.getByTitle('Back to projects').click();
+    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+      1
+    );
+
+    expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+    await page
+      .getByRole('dialog', { name: 'Where should simple-block be kept?' })
+      .getByRole('button', { name: 'On this device only' })
+      .click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project simple-block' })
+    ).toBeVisible();
+    // The import has started and is waiting on the held helper.
+    await chunkSeen;
+    await page.getByTitle('Back to projects').click();
+    await page
+      .locator('.start-tile-project', { hasText: 'Existing part' })
+      .locator('.start-tile-open')
+      .first()
+      .click();
+    await expect(
+      page.getByRole('button', { name: 'Rename project Existing part' })
+    ).toBeVisible();
+    releaseChunk();
+    // The import says it stopped, rather than asking for units here.
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'simple-block.stl was not imported: another project was opened.'
+    );
+    await expect(
+      page.getByRole('dialog', { name: 'Units for simple-block.stl' })
+    ).toHaveCount(0);
+    await expectBodyCount(page, 0);
   }
 );
 

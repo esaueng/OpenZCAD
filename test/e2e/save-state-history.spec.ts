@@ -370,8 +370,9 @@ test('the top-bar status chips only report, and saving lives on File', async ({
   );
   await chip.click();
 
+  // A signed-out local project is not shared; nothing is offline (#2094).
   const sharing = actions.getByRole('button', {
-    name: 'Offline · Sign in to share'
+    name: 'Not shared · Sign in to share'
   });
   await expect(sharing).not.toHaveAttribute('aria-disabled', 'true');
   await sharing.hover();
