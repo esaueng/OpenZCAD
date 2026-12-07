@@ -701,15 +701,17 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
           edgeIds: [helperId]
         } as unknown as SketchPromotion
       ];
-      const bracket = fold(
-        tied,
-        'Bracket',
-        blank.sketchId,
-        { all: true, sourceEntityIds: [blankId!] },
-        bendId!
-      );
-      const stale = withStates(bracket.document, { [linkId!]: 'broken' });
-      expect(staleSheetMetalSource(stale, bracket.featureId)).toBeNull();
+      // Named or region-only (a profile saved before entity provenance,
+      // which the shared provenance reads as the whole sketch), the blank
+      // reads none of it.
+      for (const profile of [
+        { all: true as const, sourceEntityIds: [blankId!] },
+        regionOnly(0)
+      ]) {
+        const bracket = fold(tied, 'Bracket', blank.sketchId, profile, bendId!);
+        const stale = withStates(bracket.document, { [linkId!]: 'broken' });
+        expect(staleSheetMetalSource(stale, bracket.featureId)).toBeNull();
+      }
     });
   });
 });

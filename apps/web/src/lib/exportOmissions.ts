@@ -303,24 +303,24 @@ function staleProjectionAttributions(document: ProjectDocument): {
     );
     features.slice(index + 1).forEach((reader, offset) => {
       if (isFeatureSuppressed(reader)) return;
-      // The flat pattern's trace: what a sheet's pattern may be cut from,
-      // and what the shared provenance says any other feature reads.
-      const sheetOrigin = nearestForSheets([
-        ...featureStaleSketchReads(
-          document,
-          reader,
-          sketch,
-          sheetSources.keys()
-        ),
-        ...(reader.data.featureKind === 'sheet-metal'
+      // The flat pattern's trace: what a sheet's pattern may be cut from
+      // (every live profile curve and bend line, which covers all the
+      // shared provenance names), and what it says any other feature reads.
+      const sheetOrigin = nearestForSheets(
+        reader.data.featureKind === 'sheet-metal'
           ? sheetMetalStaleSketchReads(
               document,
               reader.data,
               sketch,
               sheetSources
             )
-          : [])
-      ]);
+          : featureStaleSketchReads(
+              document,
+              reader,
+              sketch,
+              sheetSources.keys()
+            )
+      );
       if (sheetOrigin) {
         for (const bodyId of branchBodyIds(document, features, reader))
           if (!sheetTraced.has(bodyId)) sheetTraced.set(bodyId, sheetOrigin);
