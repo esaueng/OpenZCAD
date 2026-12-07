@@ -122,8 +122,14 @@ const APPROVED_LAZY_ASSETS = [
     // after the I01 curve projection and M10 reference Align landed; the M11
     // multi-tool Split builder (#2729) takes it to 1,157,094. The tripwire
     // stays a tripwire.
+    //
+    // 2026-12-06: raised by 8 KiB, proposed for the maintainer's approval.
+    // The largest copy stood at 1,163,020 bytes on main a36430a59, 244 under
+    // the edge, so the merge queue refused the next adapter fix: the
+    // group-route resize lineage of #2844 adds 934 bytes and took its
+    // candidate to 1,164,041. The tripwire stays a tripwire.
     pattern: /^assets\/exact-[A-Za-z0-9_-]{8}\.js$/,
-    maxBytes: (1024 + 112) * 1024,
+    maxBytes: (1024 + 120) * 1024,
     reason: 'Exact geometry adapter, loaded behind its lazy boundary'
   },
   {
