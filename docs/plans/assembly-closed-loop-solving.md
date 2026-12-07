@@ -544,3 +544,72 @@ Tests:
 Slice 3 is complete. Next is slice 4: coupled loops (including a
 closing-edge driver of a coupling), studies and playback, then positions,
 export and interference.
+
+## Slice 4 record, first part: coupled loops
+
+A loop whose joints are coupled (AS08) is now solved instead of refused
+with "a coupled loop is not solved yet":
+- **One coordinate per coupled group.** The solver uses the couplings the
+  tree solve applies (none touching a stale joint or gear), grouped as AS08
+  groups them. A coupled group in a block is one coordinate: the group's
+  first member leads, and every member is `scale × lead + shift`, written
+  exactly. Its range is the lead values every member's limit allows, as
+  `coupledJointValues` clamps it, so preview, closure acceptance (through
+  the tree solve) and the saved values agree.
+- **Followers.** A joint off the loop's cycles that a coupling ties to it
+  (an open-chain wheel geared to the crank) moves with the loop. The forest
+  lists it in the block's `followers`, and so does the block report. Driving
+  it drives the loop, a commit saves it with the loop as one undo step, and
+  it is not swept on its own.
+- **Drivers.** Any member of a group can drive it, with the target mapped
+  through the member's ratio and clamped to the group's range. That
+  includes the closing joint, which drives a coupled loop as it drives an
+  uncoupled one. A stop message gives the value in the driven member's own
+  unit.
+- **Limits.** A passive group that runs into a member's limit stops as
+  `loop:over-constrained`, naming that member and its own side of the
+  limit (a negative ratio turns a member's maximum into the lead's
+  minimum). A group whose limits leave no position is refused with
+  `coupling:limits`, naming its joints. Editing already refuses such
+  limits; an older file can still hold them.
+- **A coupling through a part that is not built.** The tree solve drops
+  such a coupling, but saving a pose settles every coupling, so a pose
+  solved without it would save open (#2875). The loop is reported
+  `loop:unsupported` ("Gear couples it to a part that is not built") until
+  the part builds, and its joints keep the single-joint behaviour of any
+  loop this slice does not solve.
+
+A coupling that the loop already implies (a parallelogram's crank coupled
+1:1 to its rocker) removes no motion, and the loop still moves. One that
+removes the loop's only motion leaves it locked. A closing joint is still
+never coupled: `coupling:joint-not-solved` stays at edit time and in
+document validation. Validation does not solve loops, so it cannot yet tell
+a solved closing joint from an unsupported one.
+
+Tests:
+- [`test/assembly-loop-solver.test.ts`](../../test/assembly-loop-solver.test.ts),
+  "coupled loops", covers a Grashof four-bar (20/70/50/60 mm) at 40°:
+  - with an open-chain wheel coupled to the crank at −2, driven from the
+    wheel and from the crank. The coupling holds to 1e-9 and the joint
+    points match the circle-intersection oracle to 1e-4 mm;
+  - the same loop driven from its closing pin both ways, the crank on
+    θ(γ) to 1e-6°;
+  - a wheel coupled to the rocker at −1, stopping at the wheel's limit and
+    naming it on its own side;
+  - incompatible coupled limits, refused as `coupling:limits`;
+  - a parallelogram coupled 1:1 crank to rocker, still moving with
+    mobility 1, and a non-parallelogram coupled the same way, locked;
+  - a coupling through a stale part, refused as `loop:unsupported`.
+- [`test/assembly-forest.test.ts`](../../test/assembly-forest.test.ts)
+  checks the block's followers.
+- `apps/web/src/lib/assembly/loopDrive.test.ts`, "coupled loops in
+  Assemble", covers:
+  - the wheel driving the loop, committed as one undo step and reopened
+    closed;
+  - the closing pin of a coupled loop committed through `setAssemblyPose`,
+    saved closed with the coupling exact;
+  - a stale wheel leaving the loop not solved;
+  - a refused typed wheel value shown on the wheel's own panel;
+  - the note for `coupling:limits`.
+
+Next is slice 4's second part: studies and playback of loops.

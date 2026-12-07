@@ -62,7 +62,7 @@ export interface AssemblyViewModel {
   solution: AssemblySolution;
   /**
    * What the joint graph alone cannot move, solved loops included: what
-   * coupling checks read (a coupled loop is not solved yet).
+   * coupling checks read (a closing joint is still never coupled).
    */
   graphUnsolved: ReadonlyMap<string, AssemblyUnsolvedReason>;
   /** AS09: which loops close at the shown values. */
@@ -300,7 +300,7 @@ export function buildAssemblyView(
   );
   // AS09: a loop whose shown values close it is solved, not "can't move".
   // The joint graph still calls its closing joint a loop (`graphUnsolved`),
-  // which couplings keep reading until coupled loops are solved.
+  // which couplings keep reading: a closing joint is never coupled.
   const loops = loopStatus(set, solved.values, {
     millimetresPerUnit: millimetresPerUnit(document.units),
     staleComponents

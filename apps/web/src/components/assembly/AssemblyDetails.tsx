@@ -225,8 +225,14 @@ export function JointDetails({
   // drag picks the joint above a part.
   const closesLoop = model.loops.solved.has(joint.id);
   const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
+  // A joint coupled to the loop from outside it is no joint of the loop,
+  // but its own refused value is still its notice (AS09 slice 4).
   const notice =
-    loopNotice && loopNotice.joints.includes(joint.id) ? loopNotice : null;
+    loopNotice &&
+    (loopNotice.joints.includes(joint.id) ||
+      loopNotice.driver?.jointId === joint.id)
+      ? loopNotice
+      : null;
   // AS09: locked, or open (over-constrained or not closing), as it stands.
   const loopNote = loopJointNote(model.loops, joint.id);
   const lockedLoop = loopNote?.kind === 'locked';

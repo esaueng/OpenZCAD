@@ -181,9 +181,18 @@ function attach(doc: () => ProjectDocument, manager?: CommandManager) {
   });
   const commits: Record<string, number[]>[] = [];
   registerAssemblyCommitHandlers({
-    commitPose(values) {
+    commitPose(values, _placements, drivers) {
       commits.push(values);
-      manager?.execute(commandFactories.setAssemblyPose({ values }));
+      // As the workspace does: the moved motions lead coupled groups.
+      const coupled = (doc().assembly?.couplings?.length ?? 0) > 0;
+      manager?.execute(
+        commandFactories.setAssemblyPose({
+          values,
+          ...(coupled && drivers && drivers.length > 0
+            ? { drivers: drivers.map((d) => ({ ...d })) }
+            : {})
+        })
+      );
     },
     createJoint() {}
   });
@@ -445,19 +454,24 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     const { live } = fourBarDocument(grashof, 30, 1);
     const saved = live().assembly;
     if (!saved) throw new Error('no assembly');
-    // A coupling inside the loop: coupled loops are refused (slice 4).
+    // The rocker turns about a tilted axis: a spatial loop, not solved yet.
+    const tilt = Math.sin(5 * DEG);
     const set = {
       ...saved,
-      couplings: [
-        {
-          id: 'gear',
-          name: 'gear',
-          driver: { jointId: 'crank', dof: 0 },
-          driven: { jointId: 'rocker', dof: 0 },
-          ratio: 1,
-          offset: 0
-        }
-      ]
+      joints: saved.joints.map((j) =>
+        j.id === 'rocker'
+          ? {
+              ...j,
+              parent: {
+                ...j.parent,
+                frame: {
+                  ...j.parent.frame,
+                  zAxis: v(0, tilt, Math.sqrt(1 - tilt * tilt))
+                }
+              }
+            }
+          : j
+      )
     };
     const status = loopStatus(
       set,
@@ -586,32 +600,38 @@ describe('driving a closed four-bar from Assemble (AS09 slice 3)', () => {
     const plain = live();
     const saved = plain.assembly;
     if (!saved) throw new Error('no assembly');
-    const coupled: ProjectDocument = {
+    // The rocker turns about a tilted axis: a spatial loop, not solved yet.
+    const tilt = Math.sin(5 * DEG);
+    const spatial: ProjectDocument = {
       ...plain,
       assembly: {
         ...saved,
-        couplings: [
-          {
-            id: 'gear',
-            name: 'gear',
-            driver: { jointId: 'crank', dof: 0 },
-            driven: { jointId: 'rocker', dof: 0 },
-            ratio: 1,
-            offset: 0
-          }
-        ]
+        joints: saved.joints.map((j) =>
+          j.id === 'rocker'
+            ? {
+                ...j,
+                parent: {
+                  ...j.parent,
+                  frame: {
+                    ...j.parent.frame,
+                    zAxis: v(0, tilt, Math.sqrt(1 - tilt * tilt))
+                  }
+                }
+              }
+            : j
+        )
       }
     };
     assemblyRuntime.setActive(true);
     const hook = renderHook(({ document }) => useAssemblyView(document), {
-      initialProps: { document: coupled }
+      initialProps: { document: spatial }
     });
-    // A coupled loop is not solved: its crank still plays on its own.
+    // A spatial loop is not solved: its crank still plays on its own.
     act(() => {
-      expect(toggleJointPlayback(workspaceApp(coupled), 'crank')).toBe(true);
+      expect(toggleJointPlayback(workspaceApp(spatial), 'crank')).toBe(true);
     });
     expect(getAssemblyRuntime().playback).not.toBeNull();
-    // Removing the coupling makes the loop solvable: the sweep stops.
+    // Squaring the axis makes the loop solvable: the sweep stops.
     hook.rerender({ document: plain });
     expect(getAssemblyRuntime().playback).toBeNull();
     hook.unmount();
@@ -1214,5 +1234,243 @@ describe('driving a loop from its closing joint (AS09 slice 3)', () => {
     expect(getAssemblyRuntime().loopNotice).toBeNull();
     expect(tieShown()).toBeCloseTo(75, 9);
     expectAtTie(document, 75);
+  });
+});
+
+describe('coupled loops in Assemble (AS09 slice 4)', () => {
+  const links = [20, 70, 50, 60] as const;
+  const b = links[1];
+  const wheelShown = () => getAssemblyRuntime().editOverrides.get('wheel')?.[0];
+
+  /**
+   * The four-bar at 40° and a wheel on the ground beside it, coupled
+   * `wheel → driven` at `ratio` through the coupling command (which holds
+   * the pose: driven = ratio × wheel + offset, the wheel at 10°).
+   */
+  function coupledDocument(driven: 'crank' | 'rocker', ratio: number) {
+    const { manager } = fourBarDocument(links, 40, 1);
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Wheel',
+        primitiveKind: 'box',
+        dimensions: { width: 2, height: 2, depth: 2 }
+      })
+    );
+    const bodies = manager.document.bodyOrder;
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'wheel',
+            name: 'Wheel',
+            bodyId: bodies[4] as BodyId,
+            grounded: false
+          }
+        ]
+      })
+    );
+    manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          id: 'wheel',
+          name: 'wheel',
+          kind: 'revolute',
+          parent: { componentId: 'ground', frame: frame(v(-50, 0)) },
+          child: { componentId: 'wheel', frame: frame(v(0, 0)) },
+          values: [10],
+          limits: [null]
+        }
+      })
+    );
+    manager.execute(
+      commandFactories.addAssemblyCoupling({
+        coupling: {
+          id: 'gear',
+          name: 'Gear',
+          driver: { jointId: 'wheel', dof: 0 },
+          driven: { jointId: driven, dof: 0 },
+          ratio
+        }
+      })
+    );
+    const coupling = manager.document.assembly?.couplings?.[0];
+    if (!coupling) throw new Error('not coupled');
+    const names = ['Ground', 'Crank', 'Coupler', 'Rocker', 'Wheel'];
+    /** `stale`: the wheel's body is not built. */
+    const live = (stale = false) =>
+      withLiveBodies(
+        manager.document,
+        Object.fromEntries(
+          bodies
+            .slice(0, stale ? 4 : 5)
+            .map((id, i) => [id, names[i] as string])
+        )
+      );
+    return { manager, live, offset: coupling.offset };
+  }
+
+  const savedValue = (document: ProjectDocument, id: string) =>
+    document.assembly?.joints.find((j) => j.id === id)?.values[0] ?? NaN;
+
+  it('drives the loop from the coupled wheel and saves the loop and the wheel as one undo step', () => {
+    // crank = −2 × wheel + 60: turning the wheel back turns the crank on.
+    const { manager, live, offset } = coupledDocument('crank', -2);
+    expect(offset).toBeCloseTo(60, 9);
+    const before = structuredClone(manager.document.assembly?.joints);
+    attach(() => live(), manager);
+    expectClosedView(view(live()));
+    const set = live().assembly;
+    if (!set) throw new Error('no assembly');
+    // The wheel follows the loop: it is not swept on its own either.
+    expect(inDrivenLoop(set, 'wheel', { millimetresPerUnit: 1 })).toBe(true);
+    for (const wheel of [8, 4, 0]) {
+      assemblyRuntime.setOverride('wheel', [wheel], 0);
+      expect(getAssemblyRuntime().loopNotice).toBeNull();
+      expect(wheelShown()).toBe(wheel);
+      expect(
+        Math.abs((crankShown() ?? NaN) - (60 - 2 * wheel))
+      ).toBeLessThanOrEqual(1e-9);
+      const model = view(live());
+      expectNear(couplerTip(model, b), oracle(links, 60 - 2 * wheel, 1));
+      expectClosedView(model);
+    }
+    assemblyRuntime.commitOverrides();
+    const saved = live();
+    expect(savedValue(saved, 'wheel')).toBe(0);
+    expect(savedValue(saved, 'crank')).toBeCloseTo(60, 9);
+    // Reopened from the file, the loop closes at the same pose.
+    const reopened = JSON.parse(JSON.stringify(saved)) as ProjectDocument;
+    assemblyRuntime.reset();
+    const again = view(reopened);
+    expectClosedView(again);
+    expectNear(couplerTip(again, b), oracle(links, 60, 1));
+    manager.undo();
+    expect(manager.document.assembly?.joints.map((j) => j.values)).toEqual(
+      before?.map((j) => j.values)
+    );
+  });
+
+  it('saves a coupled loop driven from its closing pin closed, the coupling exact (#2875)', () => {
+    const { manager, live } = coupledDocument('crank', -2);
+    attach(() => live(), manager);
+    expect(assemblyRuntime.setOverride('tie', [60], 0, 'typed')).toBe(true);
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    expectClosedView(view(live()));
+    assemblyRuntime.commitOverrides();
+    const saved = live();
+    expect(savedValue(saved, 'tie')).toBeCloseTo(60, 9);
+    expect(
+      Math.abs(
+        savedValue(saved, 'crank') - (60 - 2 * savedValue(saved, 'wheel'))
+      )
+    ).toBeLessThanOrEqual(1e-9);
+    // What was saved is what was shown: the saved loop closes as it is.
+    assemblyRuntime.reset();
+    expectClosedView(
+      view(JSON.parse(JSON.stringify(saved)) as ProjectDocument)
+    );
+  });
+
+  it('does not solve a loop coupled to a part that is not built (#2875)', () => {
+    // Saving settles every coupling, the stale one too, so a pose solved
+    // without it would save open: the loop is not solved until it builds.
+    const { live } = coupledDocument('crank', -2);
+    const stale = live(true);
+    // Built parts as the viewport reads them: the wheel's body is missing.
+    const model = buildAssemblyView(
+      stale,
+      {
+        overrides: new Map(),
+        drivers: [],
+        placementOverrides: new Map(),
+        selectedJointId: null,
+        jointTool: null
+      },
+      (bodyId) => bodyId in stale.derived.bodyRepresentations
+    );
+    if (!model) throw new Error('no assembly');
+    expect(model.staleComponents.has('wheel')).toBe(true);
+    expect(model.loops.solved.has('tie')).toBe(false);
+    expect(model.loops.blocks[0]?.diagnostic?.code).toBe('loop:unsupported');
+    expect(model.loops.blocks[0]?.diagnostic?.message).toMatch(
+      /Gear couples it to a part that is not built/
+    );
+    const set = stale.assembly;
+    if (!set) throw new Error('no assembly');
+    expect(
+      driveLoop(
+        set,
+        new Map(),
+        { jointId: 'tie', dof: 0, value: 60 },
+        'typed',
+        {
+          millimetresPerUnit: 1,
+          staleComponents: model.staleComponents
+        }
+      )
+    ).toBeNull();
+  });
+
+  it('shows a refused typed value on the coupled joint’s own panel', () => {
+    // rocker = wheel + offset: the rocker swings well under 90°, so a wheel
+    // 90° on is out of the loop's reach.
+    const { live } = coupledDocument('rocker', 1);
+    const document = live();
+    const commits = attach(() => document);
+    expect(assemblyRuntime.setOverride('wheel', [100], 0, 'typed')).toBe(false);
+    const notice = getAssemblyRuntime().loopNotice;
+    expect(notice?.driver).toEqual({ jointId: 'wheel', dof: 0 });
+    expect(notice?.joints).not.toContain('wheel');
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    assemblyRuntime.commitOverrides();
+    expect(commits).toEqual([]);
+    const model = view(document);
+    const joint = model.set.joints.find((j) => j.id === 'wheel');
+    if (!joint || !notice) throw new Error('no wheel or notice');
+    render(
+      createElement(JointDetails, {
+        document,
+        execute: () => true,
+        onStatus: () => {},
+        model,
+        joint
+      })
+    );
+    expect(screen.getByText(notice.message)).toBeTruthy();
+  });
+
+  it('notes coupled limits that leave a loop no position', () => {
+    const status = {
+      solved: new Set<string>(),
+      blocks: [
+        {
+          closures: ['tie'],
+          joints: ['crank', 'coupler', 'rocker', 'tie'],
+          followers: ['wheel'],
+          closed: false,
+          diagnostic: {
+            code: 'coupling:limits' as const,
+            message:
+              'The limits of wheel and crank leave the coupled joints no position they can all reach.',
+            closures: ['tie'],
+            joints: ['crank', 'coupler', 'rocker', 'tie']
+          },
+          mobility: null,
+          witness: null,
+          singularity: null,
+          linearResidual: 0,
+          angularResidual: 0,
+          dependent: []
+        }
+      ]
+    };
+    expect(loopJointNote(status, 'crank')).toEqual({
+      kind: 'open',
+      message:
+        'The limits of wheel and crank leave the coupled joints no position they can all reach.',
+      warning: true
+    });
+    // The wheel follows the loop, so the loop's note is its note too.
+    expect(loopJointNote(status, 'wheel')?.kind).toBe('open');
   });
 });

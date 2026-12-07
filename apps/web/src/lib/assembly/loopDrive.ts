@@ -67,12 +67,20 @@ export function shownAssemblyDocument(): ProjectDocument | null {
   return shownDocument;
 }
 
-/** The loop block a joint's motion belongs to, or null. */
+/**
+ * The loop block a joint belongs to, or null: a joint on its cycles, or
+ * one its couplings move with it (AS09 slice 4).
+ */
 function blockOf(
   forest: AssemblyJointForest,
   jointId: string
 ): AssemblyLoopBlock | null {
-  return forest.blocks.find((block) => block.joints.includes(jointId)) ?? null;
+  return (
+    forest.blocks.find(
+      (block) =>
+        block.joints.includes(jointId) || block.followers.includes(jointId)
+    ) ?? null
+  );
 }
 
 /**
@@ -123,7 +131,8 @@ export function driveLoop(
       }
     };
   const take = (values: ReadonlyMap<string, readonly number[]>) => {
-    for (const id of block.joints) {
+    // The loop's joints and the joints coupled to them move together.
+    for (const id of [...block.joints, ...block.followers]) {
       const own = values.get(id);
       if (own) overrides.set(id, [...own]);
     }
@@ -150,14 +159,15 @@ export function loopDragAnchored(
   loops: LoopStatus,
   staleComponents?: ReadonlySet<string>
 ): boolean {
-  // A loop the solver declines (coupled, spatial, ground-induced) keeps
-  // the single-joint drag it had: the motion is set on its own.
+  // A loop the solver declines (spatial, ground-induced, coupled through
+  // a part that is not built) keeps the single-joint drag it had: the
+  // motion is set on its own.
   if (!drivenBlock(loops, jointId)) return true;
   const forest = assemblyJointForest(set, staleComponents);
   const block = blockOf(forest, jointId);
   if (!block) return true;
   const moving = new Set(
-    block.joints.filter(
+    [...block.joints, ...block.followers].filter(
       (id) => (set.joints.find((j) => j.id === id)?.values.length ?? 0) > 0
     )
   );
@@ -178,7 +188,10 @@ export interface LoopStatus {
   blocks: readonly AssemblyLoopBlockReport[];
 }
 
-/** The report of the loop a joint is in, when the solver drives that loop. */
+/**
+ * The report of the loop a joint is in, or is coupled to, when the solver
+ * drives that loop.
+ */
 export function drivenBlock(
   loops: LoopStatus,
   jointId: string
@@ -186,7 +199,8 @@ export function drivenBlock(
   return (
     loops.blocks.find(
       (report) =>
-        report.joints.includes(jointId) &&
+        (report.joints.includes(jointId) ||
+          report.followers.includes(jointId)) &&
         report.diagnostic?.code !== 'loop:unsupported'
     ) ?? null
   );
@@ -196,8 +210,9 @@ export function drivenBlock(
 export interface LoopJointNote {
   /**
    * `locked`: the loop closes but cannot move (its inputs are disabled).
-   * `open`: the loop does not close as it stands; the message says why,
-   * naming a limit or fixed joint when freeing it would close it nearby.
+   * `open`: the loop does not close as it stands, or its coupled limits
+   * leave it no position; the message says why, naming a limit or fixed
+   * joint when freeing it would close it nearby.
    */
   kind: 'locked' | 'open';
   message: string;
@@ -228,7 +243,8 @@ export function loopJointNote(
   if (
     !report.closed &&
     (report.diagnostic?.code === 'loop:over-constrained' ||
-      report.diagnostic?.code === 'loop:no-closure')
+      report.diagnostic?.code === 'loop:no-closure' ||
+      report.diagnostic?.code === 'coupling:limits')
   )
     return {
       kind: 'open',

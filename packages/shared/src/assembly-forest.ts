@@ -83,6 +83,11 @@ export interface AssemblyLoopBlock {
   joints: string[];
   /** Couplings whose group reaches a joint of the block, in saved order. */
   couplings: string[];
+  /**
+   * Joints off the block's cycles that those couplings move with it (an
+   * open-chain joint geared to a loop's crank), in saved order (AS09).
+   */
+  followers: string[];
   /** True when any closure in the block is ground-induced. */
   groundInduced: boolean;
 }
@@ -436,16 +441,21 @@ function loopBlocks(
     for (const index of members)
       for (const id of cycleJoints[index] as Set<string>) blockJoints.add(id);
     const groups = new Set([...blockJoints].flatMap(groupsOf));
+    const blockCouplings = couplings.filter((c) =>
+      groups.has(coupled.find(motionKey(c.driver.jointId, c.driver.dof)))
+    );
+    const followers = new Set(
+      blockCouplings
+        .flatMap((c) => [c.driver.jointId, c.driven.jointId])
+        .filter((id) => !blockJoints.has(id) && jointIndex.has(id))
+    );
     result.push({
       closures: members
         .map((index) => (closures[index] as AssemblyLoopClosure).jointId)
         .sort(byJointOrder),
       joints: [...blockJoints].sort(byJointOrder),
-      couplings: couplings
-        .filter((c) =>
-          groups.has(coupled.find(motionKey(c.driver.jointId, c.driver.dof)))
-        )
-        .map((c) => c.id),
+      couplings: blockCouplings.map((c) => c.id),
+      followers: [...followers].sort(byJointOrder),
       groundInduced: members.some(
         (index) =>
           (closures[index] as AssemblyLoopClosure).kind === 'ground-induced'
