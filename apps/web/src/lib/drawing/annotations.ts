@@ -4225,16 +4225,18 @@ const DRAWN_COINCIDENCE_MM = 0.05;
  * keep an earlier deflection through small edits: an R20 rim edited to R21
  * was measured 0.008 units off its canonical twin. A thousandth of the
  * largest body diagonal covers that with room; on paper the tolerance is
- * never tighter than {@link DRAWN_COINCIDENCE_MM}.
+ * never tighter than {@link DRAWN_COINCIDENCE_MM}. Each body is sized as
+ * the view draws it: a body drawn from another configuration row, the
+ * view's own (F06) or a pinned part's (#2840), as that row builds it.
  */
 export function drawnCoincidence(
   bodies: AnnotationBodies,
-  bodyIds: readonly string[],
+  view: Pick<DrawingView, 'viewId' | 'bodyIds'>,
   paperPerModelUnit: number
 ): number {
   let diagonal = 0;
-  for (const bodyId of bodyIds) {
-    const box = bodies[bodyId]?.bbox;
+  for (const bodyId of view.bodyIds) {
+    const box = viewModelBody(bodies, view, bodyId)?.bbox;
     if (!box) continue;
     diagonal = Math.max(
       diagonal,
@@ -6040,7 +6042,7 @@ export function markHiddenLeaders(
       resolution.resolved,
       entry,
       bodies,
-      drawnCoincidence(bodies, entry.view.bodyIds, k)
+      drawnCoincidence(bodies, entry.view, k)
     ).flatMap((piece) =>
       clip ? clipPieceToCircle(piece, toPage, clip) : [piece]
     );

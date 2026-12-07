@@ -27,6 +27,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  drawnCoincidence,
   holeCalloutLookup,
   holeCalloutSnapshot,
   resolveDrawingAnnotation,
@@ -255,5 +256,33 @@ describe('#2840: a part drawn from its own configuration reads its holes there',
     expect(thread?.length).toBeCloseTo(3, 9);
     // Its row's callouts unread: no thread, never Wide's.
     expect(read(null)).toEqual([]);
+  });
+});
+
+describe('#2840: a leader’s drawn coincidence is the drawn body’s', () => {
+  const box = (size: number) =>
+    ({
+      bbox: {
+        min: { x: 0, y: 0, z: 0 },
+        max: { x: size, y: 0, z: 0 }
+      }
+    }) as DerivedBodyRepresentation;
+  const part = 'body_part' as BodyId;
+  const view = { viewId: TOP, bodyIds: [part] };
+
+  it('sizes a body drawn from its part’s row as that row builds it (review)', () => {
+    // The active row builds the part 2000 long; the view draws it, from
+    // its part's row, 40 long. At 1:1 the drawn body's tolerance is the
+    // paper's 0.05 mm, never 2 mm off the active row's, which would take a
+    // neighbouring edge 0.1 mm away for the one a leader names.
+    const bodies: AnnotationBodies = {
+      [part]: box(2000),
+      [rowViewBodyKey(TOP, part)]: box(40)
+    };
+    expect(drawnCoincidence(bodies, view, 1)).toBeCloseTo(0.05, 9);
+    // A view drawing the active row's body keeps that body's.
+    expect(
+      drawnCoincidence(bodies, { viewId: PLAIN, bodyIds: [part] }, 1)
+    ).toBeCloseTo(2, 9);
   });
 });

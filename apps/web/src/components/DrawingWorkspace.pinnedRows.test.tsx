@@ -2711,6 +2711,10 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
         ).toBe(true)
       );
       expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+      // Nor is that drawing of a build still waiting on a font called up to
+      // date: it is drawn again once the font lands.
+      expect(screen.queryByText('Drawing up to date')).toBeNull();
+      expect(screen.getByText('Drawing the views…')).toBeTruthy();
       second.unmount();
       await act(async () => {});
       // Its next build has a feature that failed: not built.
@@ -2977,6 +2981,107 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await drawn(1);
       expect(screen.queryByText(/in the assembly/)).toBeNull();
       expect(visibleSpan(await exported('SVG'))).toBe(40);
+    });
+
+    it('holds an exploded view whose other part draws a cosmetic thread beside a pinned part (review)', async () => {
+      // A block beside the plate, at x = 45, with a through M6 tapped bore
+      // threaded cosmetically, in no configuration of its own.
+      let model = addPrimitiveFeature(sized.document, {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 28, depth: 7 }
+      });
+      const tap = holeBody(model, {
+        name: 'Tap',
+        targetBodyId: model.bodyOrder.at(-1)!,
+        faceHash: 101,
+        style: 'simple',
+        diameter: 5,
+        depthMode: 'through',
+        position: { u: 0, v: 0 },
+        standard: { system: 'iso', size: 'M6', kind: 'tap-drill' },
+        tapped: { cosmetic: true }
+      });
+      model = tap.document;
+      const blockId = tap.bodyId;
+      const tapId = listFeaturesInOrder(model).at(-1)!.featureId;
+      const tapped = withParts(
+        { ...model, bodyOrder: [bodyId, blockId] },
+        component('c_plate', 'Plate part', bodyId, NARROW),
+        component('c_block', 'Block part', blockId)
+      );
+      const block = (): BodyRepresentation => {
+        const body = lug();
+        const rim = (z: number, face: number, hash: number) => ({
+          topologyId: `e_rim${hash}`,
+          hash,
+          points: [47.5, 14, z, 50, 16.5, z, 52.5, 14, z, 50, 11.5, z],
+          adjacentFaceHashes: [350, face],
+          curve: {
+            type: 'CIRCLE',
+            circle: {
+              center: { x: 50, y: 14, z },
+              axis: { x: 0, y: 0, z: 1 },
+              radius: 2.5
+            }
+          }
+        });
+        return {
+          ...body,
+          bodyId: blockId,
+          name: 'Block',
+          topology: {
+            faces: [
+              ...body.topology!.faces,
+              {
+                topologyId: 'f_bore',
+                hash: 350,
+                triangleStart: 0,
+                triangleCount: 0,
+                reference: {
+                  kind: 'face',
+                  producingFeatureId: tapId,
+                  lineageName: 'hole.face.bore'
+                } as never,
+                geometry: {
+                  surfaceType: 'cylinder',
+                  area: Math.PI * 5 * 7,
+                  center: { x: 50, y: 14, z: 3.5 },
+                  axisStart: { x: 50, y: 14, z: 0 },
+                  axisEnd: { x: 50, y: 14, z: 7 },
+                  radius: 2.5
+                }
+              }
+            ],
+            edges: [...body.topology!.edges, rim(0, 300, 360), rim(7, 301, 361)]
+          }
+        };
+      };
+      const build: Build = (row) => ({
+        [bodyId]: plate(getParameterScope(row).scope.width!),
+        [blockId]: block()
+      });
+      const plain = front([bodyId, blockId]);
+      const exploded: DrawingSheet = {
+        ...plain,
+        annotations: [],
+        views: [{ ...plain.views[0]!, exploded: true }]
+      };
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      const first = render(
+        sizedWorkspace(tapped, exploded, { onCommand, build })
+      );
+      const update = await screen.findByRole('button', { name: 'Update' });
+      await waitFor(() => expect(update).toBeEnabled());
+      await userEvent.click(update);
+      const sheet = updatedSheet(exploded, onCommand);
+      first.unmount();
+      render(sizedWorkspace(tapped, sheet, { build }));
+      await drawn(1);
+      // The block's thread is drawn where the block was modelled, not where
+      // the view places it: the plate is named and the export held.
+      await held(unread);
+      expect(saved).toEqual([]);
     });
 
     it('holds the drawing kept of a part drawn from its row once that row is made active, until an Update (review)', async () => {

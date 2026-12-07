@@ -435,9 +435,10 @@ export function partRowSwapper(
  * - an annotation on the paper (no view) names the body: which view's
  *   drawing of it it reads is not known;
  * - the row's hole callouts cannot be read (`holesUnread`);
- * - the body is threaded (`threaded`, in its row) in an exploded view,
- *   where threads are drawn as the body was modelled, not where the view
- *   places it.
+ * - the view is exploded and draws a cosmetic thread (`threaded`: on this
+ *   body, in its row, or on any other body in the view), since an exploded
+ *   view draws threads where each body was modelled, not where it places
+ *   the body.
  *
  * Read from the stored annotations as text, so any reference counts.
  */

@@ -277,7 +277,7 @@ export function planAutoDimensions(
       }),
       tolerance: drawnCoincidence(
         bodies,
-        view.bodyIds,
+        view,
         viewPaperPerModelUnit(view, sheet, units)
       ),
       drawn: pageSegments(

@@ -6470,6 +6470,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       // now stands: a projection made without that answer drew the body as
       // the active row has it.
       const drawn = projections.get(view.viewId);
+      // An exploded view draws every cosmetic thread, on any body, where
+      // the body was modelled, not where the view places it.
+      const exploded = view.exploded === true;
+      const viewThreaded = exploded && viewThreads(view).threads.length > 0;
       for (const bodyId of parts.keys()) {
         // Not drawn yet, or not built: that holds the export itself.
         if (drawn?.state !== 'ready') {
@@ -6488,10 +6492,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         states.set(
           bodyId,
           partRowState(sheet, bodyId, {
-            exploded: view.exploded === true,
+            exploded,
             threaded:
-              !!holes &&
-              cosmeticThreads([entry.bodies[bodyId]], holes).length > 0,
+              viewThreaded ||
+              (!!holes &&
+                cosmeticThreads([entry.bodies[bodyId]], holes).length > 0),
             holesUnread: !holes
           })
         );
@@ -6499,7 +6504,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       out.set(view.viewId, states);
     }
     return out;
-  }, [sheet, keptDrawing, keyView, projections, liveRowBodies, liveRowHoles]);
+  }, [
+    sheet,
+    keptDrawing,
+    keyView,
+    projections,
+    liveRowBodies,
+    liveRowHoles,
+    viewThreads
+  ]);
   const partRowMismatches = useMemo(
     () =>
       sheet && !keptDrawing
@@ -9636,7 +9649,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const syncLabel =
     status.kind !== 'ready' || sourceFailureReason !== null
       ? null
-      : exportReason === 'Drawing the views…' ||
+      : // #2840: a view drawn from a build that waits on a font or a source
+        // is drawn again once one lands, whatever else holds the export.
+        drawsWaiting ||
+          exportReason === 'Drawing the views…' ||
           exportReason === WAITING_ROW_REASON
         ? 'Drawing the views…'
         : 'Drawing up to date';
