@@ -1596,14 +1596,16 @@ function trimDeviation(
  *
  * A gain under that corner margin is read face by face. On a face whose
  * trims stand on the exact surfaces they join (lines and circles do; a
- * fitted intersection curve stands off them), a point of the face's exact
- * surface proves it when it lies past the box by eight times the trims'
- * standoff and by four parts per million of the target, both classifiers
- * place it outside the target, and it lies on the trimmed face. The point
- * starts at the face's mesh corner nearest the side and climbs toward it
- * on the surface, so a curved face's chords do not hide the gain where the face's curvature is the target's size or
- * tighter. Faces whose trims stand off further are left to the search, as
- * is a result whose mesh outgrows {@link BEYOND_BOX_TRIANGLES}.
+ * fitted intersection curve stands off them), a point of the trimmed face
+ * proves it when it lies past the box by eight times the trims' standoff
+ * and by four parts per million of the target, and both classifiers place
+ * it outside the target. The point starts at the face's mesh corner
+ * nearest the side and climbs toward it, each step taken to the nearest
+ * point of the trimmed face, so a curved face's chords do not hide the gain
+ * where the face's curvature is the target's size or tighter, and a flat
+ * face is read at its edge. Faces whose trims stand off further, or that
+ * the kernel cannot measure, are left to the search, as is a result whose
+ * mesh outgrows {@link BEYOND_BOX_TRIANGLES}.
  *
  * `tool`, where given, sets the cut's own scale; without it the target's
  * stands in.
@@ -1762,36 +1764,19 @@ export function cutResultBeyondTargetBox(
   } catch {
     return null;
   }
-  // The body's mesh grouped by face says which faces come near a side. No
-  // face is meshed on its own: alone, the kernel meshed a face of 6,288
-  // triangles in the body's mesh as 493,240. Its positions are single
-  // precision, which 100 km off the origin rounds by 4 um, so its corners
-  // are read in double precision from the whole mesh, which lists the same
-  // vertices in the same order at the same deflection.
+  // The body's mesh grouped by face says which faces come near a side. Its
+  // positions are single precision, so its reach is widened by their
+  // rounding where the body sits. No face is meshed on its own: alone, the
+  // kernel meshed a face of 6,288 triangles in the body's mesh as 493,240.
   const grouped = groupedFacesOf(kernel, result, faces.length, deflection);
-  if (!grouped || grouped.positions.length !== positions.length) return null;
+  if (!grouped) return null;
+  const rounding = reach * 2 ** -22;
   const excessOf = (point: readonly number[]): number =>
     Math.max(
       ...sides.map((slot) =>
         slot < 3 ? outer[slot]! - point[slot]! : point[slot - 3]! - outer[slot]!
       )
     );
-  // A point of the face itself, not of surface a trim took away. The
-  // classifiers cannot tell: a projection onto the pole an R0.05 pocket
-  // cut out of a cube's side lies on the sphere's surface, so both called
-  // it the result's boundary, and it lay 0.086 mm from the mesh. The
-  // distance to the trimmed face measured it 0.0866 mm off, and 0 for
-  // points the face keeps.
-  const onFace = (face: number, point: readonly number[]): boolean => {
-    try {
-      return (
-        kernel.pointToFaceDistance(point[0]!, point[1]!, point[2]!, face)[0]! <=
-        slack
-      );
-    } catch {
-      return false;
-    }
-  };
   for (const [index, face] of faces.entries()) {
     // The corner of the face's triangles farthest past a side, and which.
     let best = -Infinity;
@@ -1803,16 +1788,7 @@ export function cutResultBeyondTargetBox(
       at += 1
     ) {
       const vertex = grouped.indices[at]! * 3;
-      const point = [0, 1, 2].map((axis) => positions[vertex + axis]!);
-      // A vertex the two meshes do not share proves nothing.
-      if (
-        point.some(
-          (value, axis) =>
-            Math.fround(value) !== grouped.positions[vertex + axis]
-        )
-      ) {
-        continue;
-      }
+      const point = [0, 1, 2].map((axis) => grouped.positions[vertex + axis]!);
       for (const slot of sides) {
         const excess =
           slot < 3
@@ -1826,7 +1802,7 @@ export function cutResultBeyondTargetBox(
       }
     }
     // A mesh stands inside a convex face by up to its deflection.
-    if (!(best > least - deflection)) continue;
+    if (!(best > least - deflection - rounding)) continue;
     const bar = Math.max(
       least,
       TRIM_DEVIATION_FACTOR * trimDeviation(kernel, map, face)
@@ -1836,7 +1812,13 @@ export function cutResultBeyondTargetBox(
     // target's size toward the side and put back again, step after step: on
     // a convex face the points climb to its extreme, which the chords stand
     // inside of, and each step cuts a cylinder's or a sphere's remaining
-    // turn to a third or less.
+    // turn to a third or less. Each point is then taken to the nearest point
+    // of the trimmed face, so no point of surface a trim took away is read:
+    // a projection onto the pole an R0.05 pocket cut out of a cube's side
+    // lies on the sphere's surface, 0.075 mm past the side, and both
+    // classifiers call it the result's boundary. On a flat face the push
+    // runs off the face and the nearest point is its edge, the face's
+    // extreme, read in double precision whatever the mesh's rounding.
     let point: [number, number, number] = [corner[0]!, corner[1]!, corner[2]!];
     for (let step = 0; step <= BEYOND_BOX_STEPS; step += 1) {
       const start = point.slice();
@@ -1848,17 +1830,21 @@ export function cutResultBeyondTargetBox(
           start[1]!,
           start[2]!
         );
-        point = [foot[2]!, foot[3]!, foot[4]!];
+        const near = kernel.pointToFaceDistance(
+          foot[2]!,
+          foot[3]!,
+          foot[4]!,
+          face
+        );
+        point = [near[1]!, near[2]!, near[3]!];
       } catch {
+        // Where the kernel cannot measure the trimmed face (an ellipse or
+        // a spline bounding a plane), the face proves nothing.
         break;
       }
+      if (!point.every(Number.isFinite)) break;
       const excess = excessOf(point);
-      if (
-        excess > bar &&
-        excess > (found?.excess ?? 0) &&
-        outside(point) &&
-        onFace(face, point)
-      ) {
+      if (excess > bar && excess > (found?.excess ?? 0) && outside(point)) {
         found = { point, excess };
       }
     }

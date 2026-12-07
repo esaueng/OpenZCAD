@@ -1826,6 +1826,60 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       ).toBeNull();
     }, 120_000);
 
+    it('proves a gain on a part whose two meshes list different vertices (#2476)', () => {
+      // An R40 × 6 disc with an M6 × 1 internal thread through its bore,
+      // a 1 mm pocket in its top, handed back in stock moved 0.9 um along
+      // x: under the 20 ppm corner margin of 2.3 um. The thread meshes with
+      // fewer vertices grouped by face than whole, so no vertex of one mesh
+      // can be looked up in the other.
+      const depth = 0.541265877365274;
+      const chamfer = { kind: 'chamfer', angle: 45 };
+      const plain = exactCut(
+        kernel,
+        kernel.makeCylinder(40, 6),
+        cylinder(3 - depth, 8, 0, 0, -1)
+      );
+      const threaded = Array.from(kernel.getSolidFaces(plain))
+        .map((face) =>
+          kernel.cutThreadDetailed(
+            plain,
+            face,
+            JSON.stringify({
+              pitch: 1,
+              depth,
+              crestWidth: 0.125,
+              upperFlankAngle: 30,
+              lowerFlankAngle: 30,
+              majorDiameter: 6,
+              length: 6,
+              start: chamfer,
+              end: chamfer
+            })
+          )
+        )
+        .find((outcome) => outcome.status === 'ok');
+      expect(threaded?.status).toBe('ok');
+      if (threaded?.status !== 'ok') return;
+      const target = threaded.value;
+      const tool = () => box(1, 1, 2, 30, -0.5, 5);
+      const stock = (dx: number) =>
+        kernel.copyAndTransformSolid(target, translation(dx, 0, 0));
+      const wrong = exactCut(kernel, stock(0.0009), tool());
+      expect(kernel.validateSolid(wrong)).toBe(0);
+      const witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+      expect(witness).not.toBeNull();
+      expect(witness!.excess).toBeGreaterThan(0.0008);
+      expect(witness!.excess).toBeLessThanOrEqual(0.0009 + 1e-9);
+      expect(
+        cutResultBeyondTargetBox(
+          kernel,
+          target,
+          exactCut(kernel, stock(0), tool()),
+          tool()
+        )
+      ).toBeNull();
+    }, 120_000);
+
     it('measures every face against the tool where the finest meshes outrun the budget', () => {
       // The block above under a torus, major radius 15 and minor 5, centred
       // on its top: the same 105 faces meet its box, and the pocket
