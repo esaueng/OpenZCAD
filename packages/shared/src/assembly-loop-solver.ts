@@ -183,6 +183,14 @@ export interface AssemblyLoopBlockReport {
   /** Worst full-3D closure gap (document length unit) and rotation (rad). */
   linearResidual: number;
   angularResidual: number;
+  /**
+   * Closing joints whose equations depend on the others at this pose, in
+   * saved order: by equation count, removing one leaves the rest moving as
+   * before (a double parallelogram's third crank, a pin on another's axis).
+   * A count at one pose, not a proof that the joint is redundant: reported
+   * only, with no diagnostic and no note. Empty for an open block.
+   */
+  dependent: string[];
 }
 
 export interface AssemblyLoopSolveRequest {
@@ -589,6 +597,35 @@ function normalized(v: Vector3): Vector3 {
   return { x: v.x / length, y: v.y / length, z: v.z / length };
 }
 
+/**
+ * The free coordinates of a block's joints: every motion not pinned by a
+ * zero-width limit, bounded by its limit. `relax` frees a motion of its
+ * limit (and a pinned one of its pin), for isolating which hard input
+ * keeps a loop from closing.
+ */
+function blockCoordinates(
+  block: AssemblyLoopBlock,
+  joints: ReadonlyMap<string, AssemblyJoint>,
+  relax: (jointId: string, dof: number) => boolean = () => false
+): Coordinate[] {
+  const coordinates: Coordinate[] = [];
+  for (const id of block.joints) {
+    const joint = joints.get(id) as AssemblyJoint;
+    ASSEMBLY_JOINT_DOFS[joint.kind].forEach((unit, dof) => {
+      const limit = relax(id, dof) ? null : (joint.limits[dof] ?? null);
+      if (limit && limit.min === limit.max) return;
+      coordinates.push({
+        jointId: id,
+        dof,
+        unit,
+        min: limit?.min ?? -Infinity,
+        max: limit?.max ?? Infinity
+      });
+    });
+  }
+  return coordinates;
+}
+
 /** Why a block is outside the first slice's envelope, or a model of it. */
 function blockModel(
   set: AssemblySet,
@@ -603,7 +640,6 @@ function blockModel(
   if (block.couplings.length > 0) return 'a coupled loop is not solved yet';
   if (block.closures.length > LOOP_MAX_BLOCK_CLOSURES)
     return `it has more than ${LOOP_MAX_BLOCK_CLOSURES} closing joints`;
-  const coordinates: Coordinate[] = [];
   let count = 0;
   for (const id of block.joints) {
     const joint = joints.get(id) as AssemblyJoint;
@@ -613,19 +649,9 @@ function blockModel(
       joint.kind !== 'rigid'
     )
       return `${joint.name} is a ${joint.kind} joint; only revolute, slider and rigid joints close a loop yet`;
-    ASSEMBLY_JOINT_DOFS[joint.kind].forEach((unit, dof) => {
-      count += 1;
-      const limit = joint.limits[dof] ?? null;
-      if (limit && limit.min === limit.max) return;
-      coordinates.push({
-        jointId: id,
-        dof,
-        unit,
-        min: limit?.min ?? -Infinity,
-        max: limit?.max ?? Infinity
-      });
-    });
+    count += ASSEMBLY_JOINT_DOFS[joint.kind].length;
   }
+  const coordinates = blockCoordinates(block, joints);
   if (count > LOOP_MAX_BLOCK_COORDINATES)
     return `it has more than ${LOOP_MAX_BLOCK_COORDINATES} joint motions`;
 
@@ -951,6 +977,17 @@ function effectiveRowCount(
   rows: number,
   here: Matrix
 ): number {
+  return liveRows(ctx, base, x, rows, here).filter(Boolean).length;
+}
+
+/** Per row, whether effectiveRowCount counts it. */
+function liveRows(
+  ctx: Context,
+  base: Values,
+  x: readonly number[],
+  rows: number,
+  here: Matrix
+): boolean[] {
   const probe = x.map((xi, col) => {
     const c = ctx.model.coordinates[col] as Coordinate;
     const lo = toScaled(c, c.min, ctx.model.length);
@@ -963,14 +1000,12 @@ function effectiveRowCount(
   const b = rowNorms(jacobian(ctx, base, probe, rows));
   const topA = Math.max(0, ...a);
   const topB = Math.max(0, ...b);
-  let count = 0;
-  for (let row = 0; row < rows; row += 1)
-    if (
+  return Array.from(
+    { length: rows },
+    (_, row) =>
       (a[row] as number) > LOOP_RANK_TOLERANCE * topA ||
       (b[row] as number) > LOOP_RANK_TOLERANCE * topB
-    )
-      count += 1;
-  return count;
+  );
 }
 
 function quality(
@@ -1002,6 +1037,61 @@ function quality(
     rank,
     jacobian: full
   };
+}
+
+/** The rows of `m` other than `skip`. */
+function rowsExcept(m: Matrix, skip: readonly number[]): Matrix {
+  const keep = Array.from({ length: m.rows }, (_, i) => i).filter(
+    (i) => !skip.includes(i)
+  );
+  const out = matrix(keep.length, m.cols);
+  keep.forEach((i, k) => {
+    for (let j = 0; j < m.cols; j += 1) put(out, k, j, at(m, i, j));
+  });
+  return out;
+}
+
+/**
+ * Closing joints whose equations depend on the rest of the block at a
+ * closed pose with quality `q`. Removing a closure takes away its three
+ * rows and the motions only its own cycle uses (the third crank of a
+ * double parallelogram; nothing for a pin repeated on another's axis); it
+ * adds `q.rank − rank(rest)` independent equations. It is dependent when
+ * that equals its own motions (the rest moves as it did without it) and is
+ * fewer than its three rows (some of its equations repeat the rest's). A
+ * dyad or a rigid triangle adds three for three rows and is not. Whether
+ * a dependent closure is redundant needs a proof this slice does not make
+ * (docs/plans/assembly-closed-loop-solving.md), so none is claimed.
+ */
+function dependentClosures(ctx: Context, q: PoseQuality): string[] {
+  const dependent: string[] = [];
+  const { model } = ctx;
+  const cycles = model.closures.map(
+    (closure) =>
+      new Set<string>([
+        closure.jointId,
+        ...closure.path.flatMap((step) => (step.jointId ? [step.jointId] : []))
+      ])
+  );
+  model.closures.forEach((closure, ci) => {
+    const own: number[] = [];
+    const rest: number[] = [];
+    model.coordinates.forEach((c, k) =>
+      (cycles[ci]?.has(c.jointId) &&
+      !cycles.some((cycle, cj) => cj !== ci && cycle.has(c.jointId))
+        ? own
+        : rest
+      ).push(k)
+    );
+    const skip = [3 * ci, 3 * ci + 1, 3 * ci + 2];
+    // A block of one closure leaves no rows: a zero row keeps every
+    // direction free.
+    const kept = rowsExcept(columns(q.jacobian, rest), skip);
+    const reduced = kept.rows > 0 ? kept : matrix(1, rest.length);
+    const added = q.rank - rankOf(svd(reduced).s);
+    if (added === own.length && added < 3) dependent.push(closure.jointId);
+  });
+  return dependent;
 }
 
 /**
@@ -1074,6 +1164,12 @@ function worstGap(
     angular = Math.max(angular, gap.angular);
   }
   return { linear, angular };
+}
+
+/** "a", "a and b", "a, b and c" (or "or"). */
+function listNames(names: readonly string[], word: 'and' | 'or'): string {
+  if (names.length <= 1) return names[0] ?? '';
+  return `${names.slice(0, -1).join(', ')} ${word} ${names[names.length - 1]}`;
 }
 
 function formatValue(value: number, unit: 'deg' | 'mm'): string {
@@ -1254,7 +1350,8 @@ function solveBlock(input: {
         witness: q?.witness ?? null,
         singularity: q?.singularity ?? null,
         linearResidual: worst.linear,
-        angularResidual: worst.angular
+        angularResidual: worst.angular,
+        dependent: []
       }
     };
   };
@@ -1302,6 +1399,124 @@ function solveBlock(input: {
     };
   };
 
+  /**
+   * Why a seed that does not close cannot. Freeing the block's hard inputs
+   * (limits, and motions pinned by a zero-width limit; never the driver's)
+   * one at a time from the same seed isolates the ones whose release alone
+   * closes it nearby, in full 3D and past that input. A local correction
+   * proves nothing about the rest of the travel (the loop may close within
+   * its limits elsewhere), so that is reported as `loop:no-closure` naming
+   * what would close it nearby. Only when nothing in the loop can move
+   * (every motion pinned, or the driver's) is the conflict proven:
+   * `loop:over-constrained`. Runs with a full corrector budget even for a
+   * status check, and only for a block that is open.
+   */
+  const unclosed = (): AssemblyLoopDiagnostic => {
+    const plain = describe(
+      'loop:no-closure',
+      'This loop does not close from its saved values.'
+    );
+    const hard: { jointId: string; dof: number; pinned: boolean }[] = [];
+    for (const id of blockJoints) {
+      const joint = joints.get(id) as AssemblyJoint;
+      ASSEMBLY_JOINT_DOFS[joint.kind].forEach((_, dof) => {
+        const limit = joint.limits[dof] ?? null;
+        const isDriver = driver?.jointId === id && driver.dof === dof;
+        if (limit && !isDriver)
+          hard.push({ jointId: id, dof, pinned: limit.min === limit.max });
+      });
+    }
+    if (hard.length === 0) return plain;
+    const budget = Math.max(input.maxIterations, LOOP_MAX_ITERATIONS);
+    const attempt = (relax: (jointId: string, dof: number) => boolean) => {
+      const coordinates = blockCoordinates(block, joints, relax);
+      const at = driver
+        ? coordinates.findIndex(
+            (c) => c.jointId === driver.jointId && c.dof === driver.dof
+          )
+        : -1;
+      const freed: Context = {
+        ...ctx,
+        model: { ...model, coordinates },
+        passive: coordinates.map((_, k) => k).filter((k) => k !== at),
+        driver: at,
+        maxIterations: budget
+      };
+      const result = correct(freed, base, readCoordinates(freed, base));
+      if (!result.converged) return null;
+      const closed = writeCoordinates(freed, base, result.x);
+      // Re-read in full 3D through the tree solve, which clamps to limits:
+      // with the freed ones lifted.
+      const lifted: AssemblySet = {
+        ...set,
+        joints: set.joints.map((j) =>
+          blockJoints.includes(j.id)
+            ? {
+                ...j,
+                limits: j.limits.map((limit, dof) =>
+                  relax(j.id, dof) ? null : limit
+                )
+              }
+            : j
+        )
+      };
+      const worst = worstGap(
+        assemblyLoopClosureGaps(lifted, closed, closures, input.staleComponents)
+      );
+      return worst.linear <= linearTolerance &&
+        worst.angular <= LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
+        ? closed
+        : null;
+    };
+    // A status check corrects nothing: the limits as they are might close
+    // it, which is no conflict at all.
+    if (input.maxIterations < budget && attempt(() => false)) return plain;
+    const blocking: AssemblyLoopBound[] = [];
+    for (const h of hard) {
+      const closed = attempt(
+        (jointId, dof) => jointId === h.jointId && dof === h.dof
+      );
+      if (!closed) continue;
+      const limit = joints.get(h.jointId)?.limits[h.dof];
+      const value = closed.get(h.jointId)?.[h.dof];
+      if (!limit || value === undefined) continue;
+      // Only an input the closed pose lies past is in the way.
+      if (value > limit.max)
+        blocking.push({ jointId: h.jointId, dof: h.dof, side: 'max' });
+      else if (value < limit.min)
+        blocking.push({ jointId: h.jointId, dof: h.dof, side: 'min' });
+    }
+    if (blocking.length === 0) return plain;
+    const name = (bound: AssemblyLoopBound) =>
+      joints.get(bound.jointId)?.name ?? 'a joint';
+    const pinned = (bound: AssemblyLoopBound) =>
+      hard.find((h) => h.jointId === bound.jointId && h.dof === bound.dof)
+        ?.pinned ?? false;
+    const only =
+      blocking.length === 1 ? (blocking[0] as AssemblyLoopBound) : null;
+    // Nothing moves but the inputs themselves: no other closed pose exists.
+    if (passive.length === 0)
+      return describe(
+        'loop:over-constrained',
+        only
+          ? `This loop cannot close: ${name(only)} is fixed where the rest of the loop cannot meet it.`
+          : `This loop cannot close: its fixed joints do not meet. Freeing any one of ${listNames(blocking.map(name), 'or')} would let it close.`,
+        only ? { bound: only } : {}
+      );
+    if (only)
+      return describe(
+        'loop:no-closure',
+        pinned(only)
+          ? `This loop does not close from its saved values. Freed, ${name(only)} would let it close nearby.`
+          : `This loop does not close from its saved values. Past the ${only.side === 'max' ? 'upper' : 'lower'} limit of ${name(only)} it would close nearby.`,
+        { bound: only }
+      );
+    return describe(
+      'loop:no-closure',
+      `This loop does not close from its saved values. Freeing any one of ${listNames(blocking.map(name), 'or')} would let it close nearby.`
+    );
+  };
+
   // Close the seed first, with the driver where it stands: a legacy file's
   // values, or a pose whose loop was edited. Opening never rewrites; this
   // only reports.
@@ -1311,13 +1526,7 @@ function solveBlock(input: {
     const seeded = correct(ctx, base, x);
     if (!seeded.converged)
       return refuse(
-        describe(
-          'loop:no-closure',
-          seeded.bound
-            ? `This loop cannot close within the limit of ${joints.get(seeded.bound.jointId)?.name ?? 'a joint'}.`
-            : 'This loop does not close from its saved values.',
-          seeded.bound ? { bound: seeded.bound } : {}
-        ),
+        unclosed(),
         null,
         writeCoordinates(ctx, base, seeded.x),
         null
@@ -1337,7 +1546,11 @@ function solveBlock(input: {
       null
     );
   const startQuality = quality(ctx, current, x, rows);
-  const report = (values: Values, q: PoseQuality): AssemblyLoopBlockReport => {
+  const report = (
+    values: Values,
+    at: readonly number[],
+    q: PoseQuality
+  ): AssemblyLoopBlockReport => {
     const worst = worstGap(gapsAt(values));
     return {
       closures,
@@ -1348,12 +1561,17 @@ function solveBlock(input: {
       witness: q.witness,
       singularity: q.singularity,
       linearResidual: worst.linear,
-      angularResidual: worst.angular
+      angularResidual: worst.angular,
+      dependent: dependentClosures(ctx, q)
     };
   };
 
   if (driverIndex < 0 || !driver)
-    return { ok: true, values: current, report: report(current, startQuality) };
+    return {
+      ok: true,
+      values: current,
+      report: report(current, x, startQuality)
+    };
 
   const coordinate = model.coordinates[driverIndex] as Coordinate;
   const target = toScaled(
@@ -1363,7 +1581,11 @@ function solveBlock(input: {
   );
   const from = x[driverIndex] as number;
   if (Math.abs(target - from) <= 1e-15)
-    return { ok: true, values: current, report: report(current, startQuality) };
+    return {
+      ok: true,
+      values: current,
+      report: report(current, x, startQuality)
+    };
   if (startQuality.mobility <= 0)
     return refuse(
       describe(
@@ -1490,7 +1712,7 @@ function solveBlock(input: {
     return {
       ok: true,
       values: accepted.values,
-      report: report(accepted.values, accepted.quality)
+      report: report(accepted.values, accepted.x, accepted.quality)
     };
   const driverName = joints.get(driver.jointId)?.name ?? 'The driver';
   const stopped = formatValue(

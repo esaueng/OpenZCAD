@@ -220,7 +220,8 @@ current accepted result. Keep the existing fast forest path for open chains.
    Extend closure grouping to a one-stage scissor lift. Check the
    symmetric lift's `height² + span² = linkLength²` using end pivots and
    require both slides and center pivots to agree. Cover conflicting
-   constraints, a proven redundant constraint and a locked but valid pose.
+   constraints, a proven redundant constraint (moved to #2867) and a locked
+   but valid pose.
 4. Enable qualified coupled loops and deterministic studies once the
    preview and commit contracts agree. Cover a signed ratio across a loop
    and an open chain, a closing-edge driver, incompatible limits and a
@@ -283,7 +284,8 @@ follows the formulation above, with these choices recorded for review:
   predicted to move more than 0.25 scaled units (radians or characteristic
   lengths). Steps therefore shorten toward a fold and lengthen when leaving it.
 - A passive limit that blocks motion reports `loop:over-constrained` and names
-  the bound. `loop:redundant` is not emitted yet.
+  the bound. `loop:redundant` is not reported yet: see slice 3's third
+  part and #2867.
 - A driver outside a loop still moves while another loop stays open. The
   result then says `closed: false` and lists that loop's closing joints in
   `open`. Export, interference and other callers that treat poses as
@@ -390,6 +392,108 @@ The scissor lift led to these solver changes:
   clamped pose closes to the 0.001 mm acceptance target rather than the
   polished one.
 
-The rest of slice 3 is still open: a proven redundant constraint,
-conflicting constraints, a locked but valid pose shown in the panel, and
-driving a loop from its closing joint.
+## Slice 3 record, third part: conflicting, locked and dependent loops
+
+This part delivers three things:
+- conflicts named in open loops;
+- locked loops shown as solved but unable to move;
+- a `dependent` list on every closed block report.
+
+It claims no redundancy. The `loop:redundant` code stays defined, but
+nothing reports it.
+
+**Dependent, and why redundancy moved.** Removing a closure takes away its
+three rows and the joint motions only its own cycle uses, such as the third
+crank of a double parallelogram. A pin repeated on another's axis uses no
+motion of its own beyond its angle. Counting equations, a closure adds
+`rank(all) − rank(rest)` independent ones. It is listed as `dependent` when
+it adds exactly as many as its own motions, so the rest moves as it did
+without it, and fewer than its three rows, so some repeat the rest. A dyad
+or a rigid triangle adds three for three rows and is not dependent.
+
+This count holds at one pose and proves nothing more. It carries no
+diagnostic and no note.
+
+The pull request first proved redundancy numerically, by marching the rest
+of the block along every direction it can move and requiring the closure
+to stay closed to 1e-2 of the tolerances. Four review rounds each found a
+tolerance-sized way to make it report a false "redundant":
+- a limit binding past the travel;
+- a cached proof reused for another block;
+- axes tilted inside the planar tolerance at long levers;
+- a locked pose that splits a small disagreement between two closures,
+  including one below the corrector's polish.
+
+A redundancy note that can be false is worse than a missing one, so the
+numerical proof was removed. A rule reporting only exact repeats (the same
+joint drawn twice on the same two parts) was also built. Saved documents
+cannot hold such a repeat, though: the schema check, the add-joint command
+and the joint editor all refuse two joints between the same two parts. So
+it was dropped too.
+
+Redundancy reporting with an exact proof is #2867. Its first part is exact
+repeats through rigid groups, which documents can hold. Its second part is
+general redundancy such as the double parallelogram, with the review
+rounds' cases as its acceptance tests. Issue #2811's coincident pins exist
+only in assemblies built directly for the solver; they are now listed as
+dependent.
+
+**Open loops and conflicts.** A local correction proves nothing about the
+rest of the travel: the loop may still close within its limits somewhere
+else. So a seed that does not close stays `loop:no-closure`. The solver
+then frees its hard inputs one at a time from the same seed. Hard inputs
+are every limit, and every motion a zero-width limit pins; the driver's own
+limit is never freed. The message names each input whose release alone
+closes the loop nearby, past that input, re-read in full 3D. When exactly
+one does, that input is the diagnostic's bound. The conflict is proven,
+and reported as `loop:over-constrained`, only when nothing else in the loop
+can move, because every motion is pinned or is the driver. A status check,
+which otherwise corrects nothing, first runs the same correction with the
+limits as they are.
+
+**Locked.** A closed block with zero mobility shows in the joint panel as
+solved and locked, with its inputs disabled; driving it is refused as
+`loop:locked`. A dependent closing joint carries no note. A loop that does
+not close shows its message, naming any limit or pin in the way, on every
+joint of the loop.
+
+Tests:
+- [`test/assembly-loop-solver.test.ts`](../../test/assembly-loop-solver.test.ts),
+  "dependent, conflicting and locked loops", covers:
+  - conflicts, unchanged from the numerical-proof version:
+    - a rocker limit wholly outside the rocker's travel, named as the limit
+      to pass in a full solve, a status check and a refused drive;
+    - a rocker range reachable elsewhere, which is not called a conflict;
+    - an out-of-plane loop whose freed limit still leaves a 3D gap, so no
+      limit is named;
+    - two pins that do not both hold while other joints still move;
+    - a fully pinned triangle, over-constrained and naming the one pin;
+    - a loop that no freed limit closes, which stays `loop:no-closure`;
+  - locked: a five-bar whose third pivot moved 10 mm, and a closed
+    triangle;
+  - dependent with no redundancy claim (no `redundant` list, no
+    `loop:redundant`):
+    - a double parallelogram, still driven from 60° to 120° against the
+      bar's translation oracle;
+    - coincident pins on a slider loop (#2811), three pins on one axis, a
+      repeated slider, and pins of zero width on a free pin's axis;
+    - a dyad on a four-bar, which is not dependent;
+  - every case from the review rounds, each dependent and never claimed:
+    - a 30 mm third crank parallel only at its seed;
+    - a crank 0.03 mm short;
+    - pins whose own limits may bind;
+    - a part left out of the block, or another set of parts;
+    - closing sliders tilted 9e-7 rad, alone and with a second tilted
+      closure;
+    - pins 1.5e-5 rad apart;
+    - a pin fitted below the corrector's polish;
+    - a pin 1e-6 mm off another's axis.
+- `apps/web/src/lib/assembly/loopDrive.test.ts` covers:
+  - the panel notes and the disabled inputs of a locked loop;
+  - the open-loop note;
+  - a double parallelogram that is listed as dependent, shows no note, and
+    drives and commits.
+
+The rest of slice 3 is still open: driving a loop from its closing joint.
+Two joints on the same two parts are already refused on insertion.
+Redundancy reporting is #2867.
