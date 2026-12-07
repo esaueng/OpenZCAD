@@ -10,6 +10,7 @@ import {
   assemblyOpenLoopMessage,
   assemblyOpenLoops,
   millimetresPerUnit,
+  ownEntry,
   type BodyId,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -33,14 +34,15 @@ import {
  * empty means every shown body, and a body a part's body was made into
  * (here or in a row the part is pinned to) may stand for that part. The
  * writer places the parts its own build holds, which this thread knows only
- * from the document's representations. So the loops are checked twice: with
- * the parts Assemble shows (built, not consumed, not hidden by a
- * parameter), and with every part a parameter does not hide, built,
- * consumed or not: the document's representations may be of another row
- * or an older build, and the writer places no part a parameter hides, so
- * it places no part outside that second set;
- * a part pinned to another configuration row counts as built in both. An
- * open loop in either refuses the export.
+ * from the document's representations, and those may be of another row or
+ * an older build. So the loops are checked with each of three candidate
+ * part sets, none of which is known to be the writer's: the parts Assemble
+ * shows (built, not consumed, not hidden by a parameter); every part a
+ * parameter does not hide and the document does not show consumed, built
+ * or not; and every part a parameter does not hide. A part pinned to
+ * another configuration row counts as built in each. An open loop in any
+ * refuses the export: a set can only add refusals. The writer's own set
+ * may still be none of these (#2898).
  * Kept out of the exact kernel's chunks: the geometry worker client asks
  * this, from its own lazy chunk, before it sends the export.
  */
@@ -97,10 +99,14 @@ export function exportLoopRefusal(
       staleComponents: stale
     })[0];
   };
+  const consumed = (bodyId: BodyId) =>
+    ownEntry(document.derived.bodyRepresentations, bodyId)?.consumed === true;
   const open =
     openWith(
       (bodyId) => isLiveAssemblyBody(document, bodyId) && !hidden.has(bodyId)
-    ) ?? openWith((bodyId) => !hidden.has(bodyId));
+    ) ??
+    openWith((bodyId) => !hidden.has(bodyId) && !consumed(bodyId)) ??
+    openWith((bodyId) => !hidden.has(bodyId));
   return open
     ? `${assemblyOpenLoopMessage(set, open)} Close it in Assemble to export the assembly.`
     : null;

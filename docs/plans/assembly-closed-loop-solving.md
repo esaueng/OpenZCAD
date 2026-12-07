@@ -797,19 +797,22 @@ loop through the solve or refuses, naming the loop.
   placement, so it is not refused; any body a part's body was made into (a
   split, a fillet) may stand for that part in the row it is pinned to, so
   it counts. The writer places the parts its own build holds, which the
-  main thread knows only from the document's representations. So the loops
-  are checked twice: with the parts Assemble shows (built, not consumed,
-  not hidden by a parameter), and with every part a parameter does not
-  hide, built, consumed or not. The document's representations may be of
-  another row or an older build (a consumed flag left from a row that used
-  the part as a boolean tool), and the writer places no part a parameter
-  hides, so it places no part outside that second set. A part consumed
-  into a body a parameter hides is therefore refused where `main` exports
-  the rest: over-refusal, never an open loop written. A part pinned to another configuration row counts as
-  built in both. An open loop in either refuses the export. A writer that
-  holds a set between the two (a part with a representation that fails in
-  the export's own build) is not covered. The fix is a check in the writer
-  itself, which adds code to the `exact` chunks (#2898).
+  main thread knows only from the document's representations, and those
+  may be of another row or an older build (a consumed flag left from a row
+  that used the part as a boolean tool). So the loops are checked with each
+  of three candidate part sets: the parts Assemble shows (built, not
+  consumed, not hidden by a parameter); every part a parameter does not
+  hide and the document does not show consumed, built or not; and every
+  part a parameter does not hide. A part pinned to another configuration
+  row counts as built in each. An open driven loop in any set refuses the
+  export, so a set can only add refusals. Each set has caught a case the
+  others missed. For example, with a consumed bypass link that merges a
+  four-bar into a block the solver declines, only the second set shows the
+  four-bar open. A part consumed into a body a parameter hides is refused
+  where `main` exports the rest: over-refusal, never an open loop written.
+  The writer's own set may be none of the three, and the main thread cannot
+  know it. Checking the set the writer actually places needs code in the
+  writer, in the `exact` chunks (#2898).
 - **Interference at rest.** `assemblyInterferenceOperands` returns `open`
   when a driven loop is open at the stored values. The panel then shows
   why and disables Check.
@@ -851,7 +854,8 @@ and interference of loops", covers:
 - another row's export refused, a row id the table does not hold taken as
   the active row, and a parameter-hidden part left out as the writer
   leaves it, a part consumed into a hidden body checked with the loop, and
-  a stale consumed flag not letting an open loop through;
+  a stale consumed flag not letting an open loop through, and a consumed
+  bypass that merges an open four-bar into a declined block refused;
 - another row's export refused for any loop, closed or not, also one the
   solver declines with every part built, and whatever bodies it asks for,
   while the active row exports a closed loop, and a declined one as on

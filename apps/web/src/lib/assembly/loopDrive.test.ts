@@ -2523,6 +2523,66 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     );
   });
 
+  it('refuses an open loop any candidate part set shows, consumed bypass and all (re-check)', () => {
+    // The open four-bar with a bypass link sharing its loop through a
+    // cylindrical joint: a block the solver declines while the bypass
+    // stands. The document shows the bypass consumed and holds no rocker,
+    // left from another row; the writer rebuilds the rocker, leaves the
+    // consumed bypass out, and would write the four-bar open.
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const crankBody = open.bodyOrder[1] as BodyId;
+    const bypassBody = 'body_bypass' as BodyId;
+    const made = withBodyMadeFrom(open, crankBody, bypassBody);
+    const set = made.assembly!;
+    const crank = set.components.find((c) => c.id === 'crank')!;
+    const pin = set.joints.find((j) => j.id === 'crank')!;
+    const pinned = set.joints.find((j) => j.id === 'coupler')!;
+    const rockerBody = open.bodyOrder[3] as BodyId;
+    const { [rockerBody]: _rocker, ...representations } =
+      made.derived.bodyRepresentations;
+    const document: ProjectDocument = {
+      ...made,
+      assembly: {
+        ...set,
+        components: [
+          ...set.components,
+          { ...crank, id: 'bypass', name: 'Bypass', bodyId: bypassBody }
+        ],
+        joints: [
+          ...set.joints,
+          {
+            ...pin,
+            id: 'bypass_pin',
+            name: 'bypass pin',
+            child: { ...pin.child, componentId: 'bypass' }
+          },
+          {
+            ...pinned,
+            id: 'bypass_slide',
+            name: 'bypass slide',
+            kind: 'cylindrical' as const,
+            parent: { ...pinned.parent, componentId: 'bypass' },
+            values: [pinned.values[0] ?? 0, 0],
+            limits: [null, null]
+          }
+        ]
+      },
+      derived: {
+        ...made.derived,
+        bodyRepresentations: {
+          ...representations,
+          [bypassBody]: {
+            ...made.derived.bodyRepresentations[crankBody]!,
+            consumed: true
+          }
+        }
+      }
+    };
+    expect(exportLoopRefusal(document, [])).toBe(
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.'
+    );
+  });
+
   it('counts only loops the solver drives as moved by a study (review)', () => {
     const plain = fourBarDocument(grashof, 40, 1).live();
     const set = plain.assembly!;
