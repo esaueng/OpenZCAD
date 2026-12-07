@@ -1553,6 +1553,358 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 180_000);
 
+    it('proves a gain under the corner margin on an edge that stands on its faces (#2476)', () => {
+      // A pocket cut into stock moved along x: the volume is right, and the
+      // moved stock reaches past the target's box. Each gain is under the
+      // corner margin of a micrometre and twenty parts per million, or (the
+      // R10 cylinder) hidden by the sag of the mesh that margin is read on:
+      // its 1.2 um shows as 0.5 um there, and the R1000 cylinder's 75 um
+      // shows nowhere past the box. Every edge past the box is a line or a
+      // circle, which stands on the surfaces it joins.
+      const turned = (r: number, h: number, seam: number) => (dx: number) => {
+        const c = Math.cos(seam);
+        const s = Math.sin(seam);
+        return kernel.copyAndTransformSolid(
+          kernel.makeCylinder(r, h),
+          Float64Array.of(c, -s, 0, dx, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+        );
+      };
+      for (const [label, stock, shift, tool, least] of [
+        [
+          'R10 × 20',
+          turned(10, 20, 0.01),
+          0.0012,
+          () => box(4, 4, 4, -2, -2, 16),
+          0.001
+        ],
+        [
+          '2,500 mm block',
+          (dx: number) => box(2500, 1000, 100, dx, 0, 0),
+          0.04,
+          () => box(10, 10, 5, 45, 5, 95),
+          0.04 - 1e-9
+        ],
+        [
+          '10,000 mm block',
+          (dx: number) => box(10000, 1000, 100, dx, 0, 0),
+          0.09,
+          () => box(10, 10, 5, 45, 5, 95),
+          0.09 - 1e-9
+        ],
+        [
+          'R1000 × 10,000',
+          turned(1000, 10000, 0.0126),
+          0.075,
+          () => box(100, 100, 100, -50, -50, 9900),
+          0.07
+        ]
+      ] as const) {
+        const target = stock(0);
+        const outer = Array.from(kernel.boundingBox(target));
+        const size = Math.hypot(
+          ...[0, 1, 2].map((axis) => outer[axis + 3]! - outer[axis]!)
+        );
+        // Under the corner margin, except the R10 cylinder's 1.2 um.
+        if (label !== 'R10 × 20') {
+          expect(shift, label).toBeLessThan(size * 2e-5);
+        }
+        const wrong = exactCut(kernel, stock(shift), tool());
+        expect(kernel.validateSolid(wrong), label).toBe(0);
+        expect(volume(target) - volume(wrong), label).toBeCloseTo(
+          volume(target) - volume(exactCut(kernel, stock(0), tool())),
+          3
+        );
+        const witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+        expect(witness, label).not.toBeNull();
+        expect(witness!.excess, label).toBeGreaterThan(least);
+        expect(witness!.excess, label).toBeLessThanOrEqual(shift + 1e-9);
+        expect(witness!.point[0], label).toBeGreaterThan(outer[3]!);
+        expect(kernel.classifyPoint(target, ...witness!.point, 1e-9)).toBe(
+          'outside'
+        );
+        expect(
+          cutGainedMaterialRefusalFor(kernel, 'subtract', target, tool(), wrong)
+            ?.kernelMessage,
+          label
+        ).toContain("outside the target's bounding box");
+        // The correct cut of the same target.
+        expect(
+          cutResultBeyondTargetBox(
+            kernel,
+            target,
+            exactCut(kernel, stock(0), tool()),
+            tool()
+          ),
+          label
+        ).toBeNull();
+      }
+    }, 180_000);
+
+    it('builds large cuts whose fitted trims stand off the bar, and cuts the kernel boxes past the target (#2476)', () => {
+      // Valid cuts main builds. An R80 bore at 22° through R200 bars of
+      // 4.8 and 9.6 m, at the origin and 100 km off it, and an R640 one
+      // through an R1600 × 9,600 bar: the fitted trims stand off the bar's
+      // surface, and the bore's wall reaches past the bar's box (9.1 um on
+      // the R200 bars, against a standoff of 16.7 um). Those edges keep the
+      // corner margin: eight times their standoff is past it.
+      const c = Math.cos((22 * Math.PI) / 180);
+      const s = Math.sin((22 * Math.PI) / 180);
+      for (const [radius, bore, length, ox] of [
+        [200, 80, 4800, 0],
+        [200, 80, 4800, 100000],
+        [200, 80, 9600, 0],
+        [1600, 640, 9600, 0]
+      ] as const) {
+        const label = `R${bore} in R${radius} × ${length} at x = ${ox}`;
+        const target = kernel.copyAndTransformSolid(
+          kernel.makeCylinder(radius, length),
+          alongX(ox - length / 2, 0, 0)
+        );
+        const reach = Math.max(length, 6 * radius);
+        const tool = () =>
+          kernel.copyAndTransformSolid(
+            kernel.makeCylinder(bore, reach),
+            Float64Array.of(
+              ...[1, 0, 0, ox],
+              ...[0, c, -s, (reach / 2) * s],
+              ...[0, s, c, -(reach / 2) * c],
+              ...[0, 0, 0, 1]
+            )
+          );
+        const result = exactCut(kernel, target, tool());
+        expect(kernel.validateSolid(result), label).toBe(0);
+        // The kernel boxes the result past the bar, over the bore's wall.
+        expect(kernel.boundingBox(result)[5], label).toBeGreaterThan(
+          radius + 1
+        );
+        expect(
+          cutResultBeyondTargetBox(kernel, target, result, tool()),
+          label
+        ).toBeNull();
+      }
+      // An R50 sphere centred on the end of a 2,500 mm block, at the origin
+      // and 100 km off it: the trims are circles on the block's end and
+      // the kernel boxes the result 50 mm past it.
+      for (const [ox, oy, oz] of [
+        [0, 0, 0],
+        [100000, -100000, 25000]
+      ] as const) {
+        const target = box(2500, 1000, 100, ox, oy, oz);
+        const tool = () =>
+          kernel.copyAndTransformSolid(
+            kernel.makeSphere(50, 32),
+            translation(ox + 2500, oy + 500, oz + 50)
+          );
+        const result = exactCut(kernel, target, tool());
+        expect(kernel.validateSolid(result)).toBe(0);
+        expect(kernel.boundingBox(result)[3]! - ox).toBeCloseTo(2550, 6);
+        expect(
+          cutResultBeyondTargetBox(kernel, target, result, tool()),
+          `at x = ${ox}`
+        ).toBeNull();
+      }
+    }, 300_000);
+
+    it('proves a gain on a face whose own mesh would outgrow any budget, without meshing it (#2476)', () => {
+      // An R200 sphere cut flat 90 mm below its centre, with a 4 mm pocket
+      // in its top, handed back in stock moved 8.314 um along x: under the
+      // 20 ppm corner margin of 9.9 um. The sphere's seam crosses its
+      // equator at +x, where the gain is read.
+      const stock = (dx: number) =>
+        exactCut(
+          kernel,
+          kernel.copyAndTransformSolid(
+            kernel.makeSphere(200, 32),
+            translation(dx, 0, 0)
+          ),
+          box(500, 500, 500, -250, -250, -590)
+        );
+      const tool = () => box(4, 4, 4, -2, -2, 198);
+      const target = stock(0);
+      const wrong = exactCut(kernel, stock(0.008314), tool());
+      expect(kernel.validateSolid(wrong)).toBe(0);
+      // Meshed alone, its two faces were 753,865 triangles in 7.9 s: the
+      // check meshes no face alone.
+      const spy = vi.spyOn(kernel, 'tessellateFace');
+      let witness: ReturnType<typeof cutResultBeyondTargetBox>;
+      try {
+        witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+      expect(witness).not.toBeNull();
+      expect(witness!.excess).toBeGreaterThan(0.008);
+      expect(witness!.excess).toBeLessThanOrEqual(0.008314 + 1e-9);
+      expect(witness!.point[0]).toBeGreaterThan(200);
+      expect(
+        cutResultBeyondTargetBox(
+          kernel,
+          target,
+          exactCut(kernel, stock(0), tool()),
+          tool()
+        )
+      ).toBeNull();
+    }, 120_000);
+
+    it('meshes no face alone where one face would outgrow the whole body (#2476)', () => {
+      // An R700 sphere cut flat 315 mm below its centre, less an R133
+      // sphere centred on its top: valid. The kernel boxes the result past
+      // the top over the small sphere's trimmed wall. The large spherical
+      // face meshed alone is more triangles than the whole body's mesh
+      // (515,503 built in 3.8 s, for 234,134): no face is meshed alone.
+      const target = exactCut(
+        kernel,
+        kernel.makeSphere(700, 32),
+        box(2000, 2000, 1000, -1000, -1000, -1315)
+      );
+      const tool = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeSphere(133, 32),
+          translation(0, 0, 700)
+        );
+      const result = exactCut(kernel, target, tool());
+      expect(kernel.validateSolid(result)).toBe(0);
+      expect(kernel.boundingBox(result)[5]).toBeGreaterThan(700);
+      const spy = vi.spyOn(kernel, 'tessellateFace');
+      try {
+        expect(
+          cutResultBeyondTargetBox(kernel, target, result, tool())
+        ).toBeNull();
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    }, 120_000);
+
+    it('takes no point of surface a trim took away for the result (#2476)', () => {
+      // A 20 mm cube less an R0.05 sphere centred 0.025 mm past its +x
+      // side: valid. The kernel boxes the result past that side over the
+      // sphere's wall, and the wall's exact surface carried on to its pole,
+      // 0.075 mm past the side, which the cut discarded. Both classifiers
+      // call the pole the result's boundary and it lies 0.086 mm from the
+      // mesh. Only the sphere's edges are read, and none passes the side.
+      const target = box(20, 20, 20);
+      const tool = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeSphere(0.05, 32),
+          translation(20.025, 10, 10)
+        );
+      const result = exactCut(kernel, target, tool());
+      expect(kernel.validateSolid(result)).toBe(0);
+      expect(kernel.boundingBox(result)[3]).toBeGreaterThan(20);
+      expect(
+        cutResultBeyondTargetBox(kernel, target, result, tool())
+      ).toBeNull();
+    }, 120_000);
+
+    it("takes no point of a cone's surface past its trim for the result (#2476)", () => {
+      // A 1,200 mm cube less a cone, R3 to R1.5 over 1,800 mm, turned 0.5
+      // rad about z and moved to (1198.2, 600, -300): valid. The kernel
+      // boxes the result past the cube's +x side over the cone's wall. A
+      // point of the cone's surface 15.6 um past that side, which the cut
+      // discarded, lies at 0 from the cone's trimmed face by the kernel's
+      // distance, and both classifiers call it the result's boundary. Only
+      // the cone's edges are read, and none passes the side.
+      const target = box(1200, 1200, 1200);
+      const tool = () =>
+        kernel.copyAndTransformSolid(
+          kernel.makeCone(3, 1.5, 1800),
+          aboutZ((0.5 * 180) / Math.PI, 1198.2, 600, -300)
+        );
+      const result = exactCut(kernel, target, tool());
+      expect(kernel.validateSolid(result)).toBe(0);
+      expect(kernel.boundingBox(result)[3]).toBeGreaterThan(1200);
+      expect(
+        cutResultBeyondTargetBox(kernel, target, result, tool())
+      ).toBeNull();
+      expect(
+        cutGainedMaterialRefusalFor(kernel, 'subtract', target, tool(), result)
+      ).toBeNull();
+    }, 120_000);
+
+    it('reads the corners at full precision 100 km from the origin (#2476)', () => {
+      // A 20 mm cube turned 15° about z and moved 100 km along x, with a
+      // 4 mm pocket in its top, handed back in stock moved a further
+      // 0.5 um along x. Single precision rounds the cube's farthest edge,
+      // at x = 100,019.3190, to 100,019.3203: 1.3 um past the true box,
+      // and so 0.8 um past the gain. The edge is read in double precision.
+      const at = (dx: number) => aboutZ(15, 100_000 + dx, 0, 0);
+      const stock = (dx: number) =>
+        kernel.copyAndTransformSolid(kernel.makeBox(20, 20, 20), at(dx));
+      const tool = () =>
+        kernel.copyAndTransformSolid(box(4, 4, 4, 8, 8, 18), at(0));
+      const target = stock(0);
+      const wrong = exactCut(kernel, stock(0.0005), tool());
+      expect(kernel.validateSolid(wrong)).toBe(0);
+      const witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+      expect(witness).not.toBeNull();
+      expect(witness!.excess).toBeGreaterThan(0.0004);
+      expect(witness!.excess).toBeLessThanOrEqual(0.0005 + 1e-9);
+      expect(
+        cutResultBeyondTargetBox(
+          kernel,
+          target,
+          exactCut(kernel, stock(0), tool()),
+          tool()
+        )
+      ).toBeNull();
+    }, 120_000);
+
+    it('proves a gain on a part whose two meshes list different vertices (#2476)', () => {
+      // An R40 × 6 disc with an M6 × 1 internal thread through its bore,
+      // a 1 mm pocket in its top, handed back in stock moved 0.9 um along
+      // x: under the 20 ppm corner margin of 2.3 um. The thread meshes with
+      // fewer vertices grouped by face than whole, so no vertex of one mesh
+      // can be looked up in the other; the disc's rim is read instead.
+      const depth = 0.541265877365274;
+      const chamfer = { kind: 'chamfer', angle: 45 };
+      const plain = exactCut(
+        kernel,
+        kernel.makeCylinder(40, 6),
+        cylinder(3 - depth, 8, 0, 0, -1)
+      );
+      const threaded = Array.from(kernel.getSolidFaces(plain))
+        .map((face) =>
+          kernel.cutThreadDetailed(
+            plain,
+            face,
+            JSON.stringify({
+              pitch: 1,
+              depth,
+              crestWidth: 0.125,
+              upperFlankAngle: 30,
+              lowerFlankAngle: 30,
+              majorDiameter: 6,
+              length: 6,
+              start: chamfer,
+              end: chamfer
+            })
+          )
+        )
+        .find((outcome) => outcome.status === 'ok');
+      expect(threaded?.status).toBe('ok');
+      if (threaded?.status !== 'ok') return;
+      const target = threaded.value;
+      const tool = () => box(1, 1, 2, 30, -0.5, 5);
+      const stock = (dx: number) =>
+        kernel.copyAndTransformSolid(target, translation(dx, 0, 0));
+      const wrong = exactCut(kernel, stock(0.0009), tool());
+      expect(kernel.validateSolid(wrong)).toBe(0);
+      const witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+      expect(witness).not.toBeNull();
+      expect(witness!.excess).toBeGreaterThan(0.0008);
+      expect(witness!.excess).toBeLessThanOrEqual(0.0009 + 1e-9);
+      expect(
+        cutResultBeyondTargetBox(
+          kernel,
+          target,
+          exactCut(kernel, stock(0), tool()),
+          tool()
+        )
+      ).toBeNull();
+    }, 120_000);
+
     it('measures every face against the tool where the finest meshes outrun the budget', () => {
       // The block above under a torus, major radius 15 and minor 5, centred
       // on its top: the same 105 faces meet its box, and the pocket
