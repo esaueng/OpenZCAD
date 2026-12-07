@@ -64,10 +64,15 @@ export interface AssemblyLoopStudyFrame {
 
 type Values = Map<string, number[]>;
 
-/** A checkpoint: the loop closed there, or stopped at or before it. */
+/**
+ * A checkpoint: the loop closed there, or stopped at or before it. A stop
+ * with `values` null has no closed pose to hold (the saved pose does not
+ * close): the loop keeps the study's own values, as before loops were
+ * solved, and the stop is still listed.
+ */
 type Checkpoint =
   | { values: Values; stop: null }
-  | { values: Values; stop: AssemblyLoopStudyStop };
+  | { values: Values | null; stop: AssemblyLoopStudyStop };
 
 interface Chain {
   block: AssemblyLoopBlock;
@@ -242,7 +247,9 @@ function follow(
 /**
  * Where a chain starts: the saved pose with the loop closed at its
  * driver's saved value (a saved pose a rounding open is closed, not shown
- * open). A seed that does not close stops there. Null when unsupported.
+ * open). A seed that does not close stops there, holding the closed pose
+ * the solver reached, or, when it reached none, no pose of its own (see
+ * {@link Checkpoint}). Null when unsupported.
  */
 function seedOf(
   set: AssemblySet,
@@ -267,7 +274,7 @@ function seedOf(
   chain.seed = result.ok
     ? { values: result.values, stop: null }
     : {
-        values: result.reached ?? saved,
+        values: result.reached ?? null,
         stop: { atS: 0, diagnostic: result.diagnostic }
       };
   return chain.seed;
@@ -303,8 +310,10 @@ function checkpointAt(
  * The study's pose at `t` with its loops closed: each loop whose motions
  * carry exactly one track follows that track from the saved pose (see the
  * module note). A loop it cannot follow to `t` holds its last closed pose
- * and is listed in `stops`. Loops the solver does not drive, and loops
- * keyed on more than one motion, keep the study's own values.
+ * and is listed in `stops`; a loop whose saved pose does not close has no
+ * closed pose to hold, so it keeps the study's own values and is listed.
+ * Loops the solver does not drive, and loops keyed on more than one
+ * motion, keep the study's own values.
  */
 export function assemblyLoopStudyFrame(
   set: AssemblySet,
@@ -335,6 +344,7 @@ export function assemblyLoopStudyFrame(
       continue;
     }
     if (reached.stop) stops.push(reached.stop);
+    if (!reached.values) continue;
     // The loop's joints whole; a follower's coupled motion only.
     for (const id of chain.block.joints) {
       const own = reached.values.get(id);

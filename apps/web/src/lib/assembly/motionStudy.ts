@@ -432,7 +432,10 @@ export function loopKeyPose(
     for (const id of block.joints) if (id !== target?.jointId) delete out[id];
     for (const m of block.followerMotions) {
       const own = out[m.jointId];
-      if (!own || m.jointId === target?.jointId) continue;
+      // Only the keyed motion itself is kept; the target joint's other
+      // coupled motions are closure's, like any follower's.
+      if (!own || (m.jointId === target?.jointId && m.dof === target.dof))
+        continue;
       held ??= motionStudyValues(
         set,
         study,

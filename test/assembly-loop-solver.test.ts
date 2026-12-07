@@ -9,6 +9,7 @@ import {
   assemblyLoopStudyFrame,
   coupledJointValues,
   couplingLimitsConflict,
+  motionStudyValues,
   solveAssembly,
   solveAssemblyLoops,
   transformPoint,
@@ -3581,6 +3582,32 @@ describe('motion studies of loops (AS09 slice 4)', () => {
       const frame = assemblyLoopStudyFrame(set, keyed, t, context);
       expect(frame.stops).toHaveLength(1);
       expectClosed(set, frame.values, ['tie']);
+    }
+  });
+
+  it('keeps the study’s own values, with the stop, when the saved pose does not close', () => {
+    // Re-check: the crank saved at 100°, past the loop's reach, the rest
+    // where 0° closes it. No closed pose exists to hold, so the loop keeps
+    // the study's own values (as before loops were solved), not the saved
+    // open pose, and every time lists the stop at 0.
+    const { set: base } = fourBar(...triple, 0, 1);
+    const set: AssemblySet = {
+      ...base,
+      joints: base.joints.map((j) =>
+        j.id === 'crank' ? { ...j, values: [100] } : j
+      )
+    };
+    const keyed = study('crank', [
+      [0, 0],
+      [2, 0]
+    ]);
+    for (const t of [0, 1, 2]) {
+      const frame = assemblyLoopStudyFrame(set, keyed, t, context);
+      expect(frame.stops.map((s) => [s.atS, s.diagnostic.code])).toEqual([
+        [0, 'loop:no-closure']
+      ]);
+      expect([...frame.values]).toEqual([...motionStudyValues(set, keyed, t)]);
+      expect(crankAt(frame.values)).toBe(0);
     }
   });
 

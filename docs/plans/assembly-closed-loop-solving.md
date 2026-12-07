@@ -675,9 +675,9 @@ rest, in Assemble, in the View-mode player and in animation export.
 - **The pose at a study time.** `assemblyLoopStudyFrame`
   ([`assembly-loop-study.ts`](../../packages/shared/src/assembly-loop-study.ts))
   takes each loop whose motions carry exactly one track. It first closes
-  the loop at the saved pose, at the driver's saved value (a saved pose
-  that does not close is a stop at 0, never shown open), then continues it
-  along the keyed path, through fixed checkpoints:
+  the loop at the saved pose, at the driver's saved value, so a saved pose
+  a rounding open is shown closed, then continues it along the keyed path,
+  through fixed checkpoints:
   - 0, every key time of the track, and `LOOP_STUDY_CHECKPOINTS` (120) even
     steps of the study;
   - each checkpoint continues from the one before it, with at most
@@ -701,6 +701,8 @@ rest, in Assemble, in the View-mode player and in animation export.
   under it), not only when the study does.
 - **Outside the envelope, as before.** These loops keep the study's own
   values, as on `main`:
+  - a loop whose saved pose the solver cannot close: there is no closed
+    pose to hold, so it is a stop at 0, noted, and refused for export;
   - a loop the solver does not drive (`loop:unsupported`);
   - a loop whose motions carry more than one track (competing targets).
 - **Which loops.** "Loops the solver drives" are the forest blocks whose
@@ -735,7 +737,9 @@ Tests:
   - the same poses, to the last bit, however the times are asked: forward,
     reversed, scattered, and from a reopened (JSON round-trip) document;
   - a non-Grashof crank keyed past its reach, held at its first stop;
-  - a saved pose that does not close, started closed or held, never open;
+  - a saved pose a rounding open, started closed;
+  - a saved pose past the loop's reach, left to the study's own values
+    with a stop at 0;
   - a loop keyed on two motions left to the study's own values.
 - `apps/web/src/lib/assembly/loopDrive.test.ts` covers:
   - a loop moved while a study records, keyed on the crank alone, the
@@ -746,7 +750,9 @@ Tests:
   - a new study with one track per driven loop (four for a spatial loop
     the solver does not drive), played closed;
   - a paused study re-solved when a limit changes under it;
-  - an independent motion of a joint coupled to a loop, keyed;
+  - an independent motion of a joint coupled to a loop, keyed, and a
+    keyed shaft coupled to a loop on both its motions keyed on its turn
+    alone;
   - a stop held and noted, cleared by `stop()`, and an export refused,
     also when the stop falls after the last exported frame.
 - `apps/web/src/components/viewer/assemblyViewport.test.ts` checks that a

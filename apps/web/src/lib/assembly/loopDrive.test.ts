@@ -14,6 +14,7 @@ import {
   LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
   assemblyLoopClosureGaps,
   solveAssembly,
+  solveAssemblyLoops,
   toUserId,
   transformPoint,
   type AssemblyCouplingEnd,
@@ -962,6 +963,106 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
       ['crank', 0, 40],
       ['shaft', 1, 5]
     ]);
+  });
+
+  it('keys the turn of a shaft coupled to a loop on both its motions (re-check)', () => {
+    const { live } = fourBarDocument(grashof, 40, 1);
+    const plain = live().assembly;
+    if (!plain) throw new Error('no assembly');
+    const rockerAt = plain.joints.find((j) => j.id === 'rocker')?.values[0];
+    if (rockerAt === undefined) throw new Error('no rocker');
+    // A shaft beside the four-bar: its turn geared to the crank and its
+    // slide to the rocker, two coupling groups of one loop.
+    const set = {
+      ...plain,
+      components: [
+        ...plain.components,
+        {
+          ...(plain.components[1] as (typeof plain.components)[number]),
+          id: 'shaft',
+          name: 'Shaft',
+          grounded: false
+        }
+      ],
+      joints: [
+        ...plain.joints,
+        {
+          id: 'shaft',
+          name: 'shaft',
+          kind: 'cylindrical' as const,
+          parent: { componentId: 'ground', frame: frame(v(-50, 0)) },
+          child: { componentId: 'shaft', frame: frame(v(0, 0)) },
+          values: [10, rockerAt / 10],
+          limits: [null, null]
+        }
+      ],
+      couplings: [
+        {
+          id: 'gear',
+          name: 'Gear',
+          driver: { jointId: 'crank', dof: 0 },
+          driven: { jointId: 'shaft', dof: 0 },
+          ratio: 1,
+          offset: -30
+        },
+        {
+          id: 'screw',
+          name: 'Screw',
+          driver: { jointId: 'rocker', dof: 0 },
+          driven: { jointId: 'shaft', dof: 1 },
+          ratio: 0.1,
+          offset: 0
+        }
+      ],
+      studies: []
+    };
+    const blocks = studyLoopBlocks(set);
+    expect(blocks[0]?.followerMotions).toEqual([
+      { jointId: 'shaft', dof: 0 },
+      { jointId: 'shaft', dof: 1 }
+    ]);
+    const study: AssemblyMotionStudy = {
+      id: 'study',
+      name: 'Shaft',
+      durationS: 2,
+      playback: 'ping-pong',
+      tracks: [
+        {
+          jointId: 'shaft',
+          dof: 0,
+          keys: [{ t: 0, value: 10, easing: 'linear' }]
+        }
+      ]
+    };
+    // The shaft's turn moved from 10° to 30°: the crank to 60°, and the
+    // rocker, so the slide, with it.
+    const solved = solveAssemblyLoops(set, {
+      driver: { jointId: 'shaft', dof: 0, value: 30 },
+      millimetresPerUnit: 1
+    });
+    if (!solved.ok) throw new Error(solved.diagnostic.message);
+    const values = Object.fromEntries(
+      [...solved.values].map(([id, list]) => [id, [...list]])
+    );
+    expect(values.shaft?.[1]).not.toBeCloseTo(rockerAt / 10, 3);
+    const looped = loopKeyPose(
+      set,
+      study,
+      1,
+      values,
+      [{ jointId: 'shaft', dof: 0 }],
+      blocks
+    );
+    if ('refusal' in looped) throw new Error(looped.refusal);
+    // The slide gets back what the study holds; only the turn is keyed.
+    expect(Object.keys(looped.values)).toEqual(['shaft']);
+    expect(looped.values.shaft?.[0]).toBeCloseTo(30, 9);
+    expect(looped.values.shaft?.[1]).toBe(rockerAt / 10);
+    const keyed = keyPoseAt(set, study, 1, looped.values, looped.drivers);
+    expect(keyed.study?.tracks.map((t) => [t.jointId, t.dof])).toEqual([
+      ['shaft', 0]
+    ]);
+    expect(keyed.study?.tracks[0]?.keys.at(-1)?.value).toBeCloseTo(30, 9);
   });
 
   it('holds a study’s loop at its stop and says so, and refuses to export it', async () => {
