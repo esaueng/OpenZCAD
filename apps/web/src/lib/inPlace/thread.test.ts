@@ -13,7 +13,11 @@ import {
   threadSummary,
   type ThreadRequest
 } from './thread';
-import { inPlacePanelSections, inPlacePanelState } from './panel';
+import {
+  inPlaceOptionChoices,
+  inPlacePanelSections,
+  inPlacePanelState
+} from './panel';
 import type { FacePick, InPlaceContext, InPlaceSlots } from './tools';
 
 const evaluate = (value: ParamValue) =>
@@ -1741,5 +1745,148 @@ describe('in-place thread edits keep a stored end kind (review #1458)', () => {
     });
     expect(moved.chamferStart).toBeUndefined();
     expect(moved.runoutStart).toBe(true);
+  });
+});
+
+describe('multi-start pipe threads keep no standard designation (#2212)', () => {
+  // The issue's sleeves: a 12 long upper bore of Ø10.90 takes 1/4 NPT and
+  // one of Ø10.70 takes Rc 1/4, each Auto size and Exact fit.
+  const bore = (diameter: number): FacePick => ({
+    ...BOSS,
+    point: { x: diameter / 2, y: 0, z: 11 },
+    cylinder: {
+      axisStart: { x: 0, y: 0, z: 0 },
+      axisEnd: { x: 0, y: 0, z: 12 },
+      radius: diameter / 2,
+      boss: false
+    }
+  });
+  // A 1/4 pipe boss takes NPT 1/4 or R 1/4.
+  const boss: FacePick = {
+    ...BOSS,
+    point: { x: 6.75, y: 0, z: 11 },
+    cylinder: {
+      axisStart: { x: 0, y: 0, z: 0 },
+      axisEnd: { x: 0, y: 0, z: 30 },
+      radius: 6.75,
+      boss: true
+    }
+  };
+  const cases = [
+    {
+      profile: 'npt',
+      face: bore(10.9),
+      type: 'Internal thread',
+      standard: '1/4-18 NPT',
+      variant: '1/4″ NPT profile',
+      pitch: '1.411 mm',
+      lead: '2.822 mm'
+    },
+    {
+      profile: 'bspt',
+      face: bore(10.7),
+      type: 'Internal thread',
+      standard: 'Rc 1/4',
+      variant: '1/4″ BSPT profile',
+      pitch: '1.337 mm',
+      lead: '2.674 mm'
+    },
+    {
+      profile: 'npt',
+      face: boss,
+      type: 'External thread',
+      standard: '1/4-18 NPT',
+      variant: '1/4″ NPT profile',
+      pitch: '1.411 mm',
+      lead: '2.822 mm'
+    },
+    {
+      profile: 'bspt',
+      face: boss,
+      type: 'External thread',
+      standard: 'R 1/4',
+      variant: '1/4″ BSPT profile',
+      pitch: '1.337 mm',
+      lead: '2.674 mm'
+    }
+  ] as const;
+  const read = (
+    profile: string,
+    face: FacePick,
+    starts: number,
+    pipeSize = 'auto'
+  ) => {
+    const slots = { ...SLOTS, faces: [face] };
+    const options = defaults({ profile, pipeSize, chamfer: 'both' });
+    const values = initialValues({ starts });
+    const request = threadSpec.request(slots, values, options, CTX);
+    const state = inPlacePanelState(threadSpec, options, numbersOf(values));
+    const pipeFit = (threadSpec.options ?? []).find(
+      (option) => option.id === 'pipeFit'
+    )!;
+    return {
+      request,
+      hint: threadSpec.hint(slots, options, CTX, request),
+      summary: threadSummary(state, 'mm', slots),
+      exactTip: inPlaceOptionChoices(pipeFit, state).find(
+        (choice) => choice.value === 'exact'
+      )!.tip
+    };
+  };
+
+  it.each(cases)(
+    'keeps $standard and its metal-fitting guidance with one start ($type)',
+    ({ profile, face, type, standard, pitch }) => {
+      const one = read(profile, face, 1);
+      expect(one.hint).toBe(
+        `${type} · ${standard} · ${pitch} pitch · Drag the arrow to stop the thread short · Enter to finish`
+      );
+      expect(one.summary).toMatch(
+        new RegExp(`^${standard.replace('/', '\\/')} from the Ø`, 'u')
+      );
+      expect(one.summary).not.toContain('starts');
+      expect(one.exactTip).toBe(
+        'No gap: the standard size, to mate with metal fittings'
+      );
+      // A chosen size reads the same.
+      expect(read(profile, face, 1, '1/4').hint).toContain(
+        `${type} · ${standard} · ${pitch} pitch`
+      );
+    }
+  );
+
+  it.each(cases)(
+    'names two starts as a $variant with its lead, mating only its like ($type)',
+    ({ profile, face, type, standard, variant, pitch, lead }) => {
+      const two = read(profile, face, 2);
+      expect(two.hint).toBe(
+        `${type} · ${variant} · 2 starts · ${pitch} pitch · ${lead} lead · Drag the arrow to stop the thread short · Enter to finish`
+      );
+      expect(two.summary).toMatch(
+        new RegExp(`^${variant} from the Ø.* · 2 starts$`, 'u')
+      );
+      expect(two.exactTip).toBe(
+        'No gap: the standard profile with 2 starts, to mate only with a 2-start thread of the same lead, not standard metal fittings'
+      );
+      for (const text of [two.hint, two.summary, two.exactTip]) {
+        expect(text).not.toContain(standard);
+        expect(text).not.toContain('mate with metal fittings');
+      }
+      // A chosen size is named the same way.
+      expect(read(profile, face, 2, '1/4').hint).toContain(
+        `${type} · ${variant} · 2 starts · ${pitch} pitch · ${lead} lead`
+      );
+    }
+  );
+
+  it('changes no stored field: the two-start build is the one it was', () => {
+    for (const { profile, face } of cases) {
+      const one = read(profile, face, 1).request;
+      const two = read(profile, face, 2).request;
+      expect(two).toEqual({
+        ...one,
+        thread: { ...(one as { thread: object }).thread, starts: 2 }
+      });
+    }
   });
 });

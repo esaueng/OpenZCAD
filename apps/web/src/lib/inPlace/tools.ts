@@ -411,6 +411,12 @@ export interface OptionSpec {
   switchesTool?: boolean;
   /** Whether the row means anything with the other choices as they stand. */
   when?(state: InPlacePanelState): boolean;
+  /**
+   * A choice's tooltip as the other choices and values stand, where what
+   * it promises depends on them (a pipe thread's Exact fit with several
+   * starts); undefined keeps its own `tip`.
+   */
+  tipWhen?(value: string, state: InPlacePanelState): string | undefined;
 }
 
 /** What a panel row's `when` reads: every option chosen, every value. */

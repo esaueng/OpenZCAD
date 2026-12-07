@@ -48,6 +48,19 @@ export function inPlacePanelState(
   return { options: chosen, numbers };
 }
 
+/** An option's choices with each tooltip as the panel stands (`tipWhen`). */
+export function inPlaceOptionChoices(
+  option: Pick<OptionSpec, 'choices' | 'tipWhen'>,
+  state: InPlacePanelState
+): OptionSpec['choices'] {
+  const { tipWhen } = option;
+  if (!tipWhen) return option.choices;
+  return option.choices.map((choice) => {
+    const tip = tipWhen(choice.value, state);
+    return tip === undefined ? choice : { ...choice, tip };
+  });
+}
+
 const AXIS_LABEL = /^(.+) ([XYZ])$/u;
 
 /**
