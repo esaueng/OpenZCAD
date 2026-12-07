@@ -32,7 +32,13 @@ import {
 } from '../../lib/localProjectStore';
 import type { PanelId } from '../../lib/panelLayout';
 import type { PatchSource } from './modelPanelProps';
-import { ModelPanel, type ModelPanelProps } from './ModelPanel';
+import { geometryContentKey } from '../../worker/exactRebuildCache';
+import type * as ExactRebuildCacheModule from '../../worker/exactRebuildCache';
+import {
+  historySettledFor,
+  ModelPanel,
+  type ModelPanelProps
+} from './ModelPanel';
 import { PINNED_HINT, TEMPORARY_HINT, type PanelControls } from './PanelFrame';
 import { HistoryTextHost } from './HistoryTextHost';
 import {
@@ -41,6 +47,13 @@ import {
   useObjectsView,
   type HistorySettled
 } from './panelViews';
+
+// Counts the content keys History's held verdict works out (see
+// `historySettledFor`), and otherwise computes them as before.
+vi.mock('../../worker/exactRebuildCache', async (importOriginal) => {
+  const actual = await importOriginal<typeof ExactRebuildCacheModule>();
+  return { ...actual, geometryContentKey: vi.fn(actual.geometryContentKey) };
+});
 
 function feature(
   index: number,
@@ -339,10 +352,12 @@ describe('ModelPanel', () => {
           .find((item) => within(item).queryByRole('button', { name }))!
       );
     expect(row('Block').getAllByRole('button')).toHaveLength(1);
-    expect(row('Block').queryByRole('button', { name: /Hide body/ })).toBeNull();
-    expect(row('Block').getByRole('button', { name: 'Block' })).not.toHaveAttribute(
-      'aria-keyshortcuts'
-    );
+    expect(
+      row('Block').queryByRole('button', { name: /Hide body/ })
+    ).toBeNull();
+    expect(
+      row('Block').getByRole('button', { name: 'Block' })
+    ).not.toHaveAttribute('aria-keyshortcuts');
     // A live row keeps its actions.
     expect(
       row('Spare').getByRole('button', { name: 'Hide body Spare' })
@@ -565,6 +580,54 @@ describe('ModelPanel', () => {
       screen.queryByRole('button', { name: /need(s)? repair/ })
     ).toBeNull();
     expect(flagged()).not.toHaveTextContent(/repair/);
+  });
+
+  // Re-check of the refinement fix: the first same-version refinement
+  // worked out two full content keys on the UI thread, about 120 ms for a
+  // 20,000-node sketch import, in the middle of the face drag it protects.
+  // Documents that share every authored field are the same model unhashed.
+  it("keeps History's settled verdict through a refinement without hashing the model", () => {
+    const keyed = vi.mocked(geometryContentKey);
+    const base = createProjectDocument('Bracket', toUserId('owner'));
+    const committed = widthRevision(base, '40 mm', 4);
+    const holder: { current: HistorySettled | null } = { current: null };
+    const settled = historySettledFor(
+      holder,
+      committed.projectId,
+      4,
+      committed
+    );
+    keyed.mockClear();
+    // `display-refined`, committed through `attachDerivedState`: the same
+    // authored document with a new body map.
+    const refined: ProjectDocument = {
+      ...committed,
+      derived: { ...committed.derived, bodyRepresentations: {} }
+    };
+    expect(historySettledFor(holder, committed.projectId, 4, refined)).toBe(
+      settled
+    );
+    // And refined again, from the document it now holds.
+    const again: ProjectDocument = {
+      ...refined,
+      derived: { ...refined.derived }
+    };
+    expect(historySettledFor(holder, committed.projectId, 4, again)).toBe(
+      settled
+    );
+    expect(keyed).not.toHaveBeenCalled();
+    // A copy rebuilt from elsewhere (a save's echo) is compared by content,
+    // and keeps the verdict when it is the same model.
+    const echo = structuredClone(again);
+    expect(historySettledFor(holder, committed.projectId, 4, echo)).toBe(
+      settled
+    );
+    expect(keyed).toHaveBeenCalled();
+    // A same-version replacement with other content starts afresh.
+    const cloud = widthRevision(base, '50 mm', 4);
+    expect(historySettledFor(holder, committed.projectId, 4, cloud)).not.toBe(
+      settled
+    );
   });
 
   it('says Objects details are preparing in its header, not above its rows (#1598)', () => {

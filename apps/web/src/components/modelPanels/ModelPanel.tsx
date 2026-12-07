@@ -120,6 +120,34 @@ function geometryContentOf(document: ProjectDocument): string {
 }
 
 /**
+ * Whether two documents describe the same model. A refinement or an
+ * adoption attaches derived state to the same authored document
+ * (`attachDerivedState` keeps every other field), so when every field but
+ * `derived` is the very same value they are, at a cost that does not grow
+ * with the model: the content key of a large model takes a stall in the
+ * middle of the drag it serves. `geometryContentKey` reads a subset of
+ * those fields, so sharing them all is sufficient. Only a document rebuilt
+ * from elsewhere (a save's echo, a cloud copy) is hashed, after a node count
+ * that differs has already told a replacement apart.
+ */
+function sameGeometryContent(
+  held: ProjectDocument,
+  document: ProjectDocument
+): boolean {
+  const fields = Object.keys(held) as (keyof ProjectDocument)[];
+  if (
+    fields.length === Object.keys(document).length &&
+    fields.every(
+      (field) => field === 'derived' || Object.is(held[field], document[field])
+    )
+  )
+    return true;
+  if (Object.keys(held.nodes).length !== Object.keys(document.nodes).length)
+    return false;
+  return geometryContentOf(held) === geometryContentOf(document);
+}
+
+/**
  * History's settled verdict for the model on screen, from where the
  * workspace holds it (`ModelPanelViews.historySettled`). Only History writes
  * it, and a live preview stands on the model on screen, so one settled on
@@ -148,7 +176,7 @@ export function historySettledFor(
     (held.document === document ||
       (held.document &&
         document &&
-        geometryContentOf(held.document) === geometryContentOf(document)))
+        sameGeometryContent(held.document, document)))
   ) {
     // The same model: the next comparison starts from this document.
     held.document = document;
