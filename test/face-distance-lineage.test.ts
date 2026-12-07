@@ -577,6 +577,19 @@ describe('move-faces journal decoding', () => {
     });
   });
 
+  it('reads the route a wall resize reports, and nothing else as one', () => {
+    expect(
+      decodeRemusMoveFacesJournal('{"solid":12,"op":4,"route":"group"}')
+    ).toEqual({ solid: 12, op: 4, route: 'group' });
+    expect(
+      decodeRemusMoveFacesJournal('{"solid":12,"op":4,"route":"local"}')
+    ).toEqual({ solid: 12, op: 4, route: 'local' });
+    // An unknown route is not a group resize: it reads as none reported.
+    expect(
+      decodeRemusMoveFacesJournal('{"solid":12,"op":4,"route":"other"}')
+    ).toEqual({ solid: 12, op: 4 });
+  });
+
   it.each(['null', '[]', '{"solid":-1,"op":0}', '{"solid":1}', 'not json', '42'])(
     'rejects %s',
     (payload) => {

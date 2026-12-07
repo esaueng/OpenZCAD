@@ -7,6 +7,7 @@ import type {
 } from '@openzcad/shared';
 import { describe, expect, it } from 'vitest';
 import {
+  deriveRemusMoveFacesDirectEditLineage,
   deriveRemusPredictedCarrierDirectEditLineage,
   type RemusLineageState,
   type RemusTopologyCandidate
@@ -419,5 +420,300 @@ describe('direct-edit lineage by exact predicted carrier', () => {
       }
     });
     expect(namesOf(edited).get(12)).toBeUndefined();
+  });
+});
+
+describe('group-route wall resize lineage by construction history', () => {
+  // The kernel journals a resize through the wall's blend group as
+  // construction history. The adapter reads the pairs, and still withholds
+  // a name the retired positional reader (2026-11-03 to 2026-11-12) placed
+  // on another face: a document saved then stores that name with the other
+  // face's witness.
+  const lower = plane([0, 0, UNIT], 0, 120_000_000, [0, 0, 0]);
+  const source = () =>
+    sourceOf({ top: [1, TOP], side: [2, SIDE], bottom: [3, lower] });
+  const results = [
+    face(11, { ...TOP, perimeter: 1 }),
+    face(12, { ...SIDE, perimeter: 2 }),
+    face(13, lower)
+  ];
+  const journal = new Map([
+    [1, 11],
+    [2, 12],
+    [3, 13]
+  ]);
+
+  it('carries every journal-mapped name when no retired reading is given', () => {
+    const { state, candidates } = source();
+    const lineage = deriveRemusMoveFacesDirectEditLineage({
+      source: state,
+      sourceCandidates: candidates,
+      resultCandidates: results,
+      relation: { faceMap: journal, conflictedSources: new Set() }
+    });
+    expect(namesOf(lineage)).toEqual(
+      new Map([
+        [11, 'top'],
+        [12, 'side'],
+        [13, 'bottom']
+      ])
+    );
+  });
+
+  it('withholds a journal-mapped name the retired positional reader placed elsewhere', () => {
+    const { state, candidates } = source();
+    // The retired reader swapped "top" and "side". The bottom's witness is
+    // unchanged, which proves it whatever that reading said of it.
+    const lineage = deriveRemusMoveFacesDirectEditLineage({
+      source: state,
+      sourceCandidates: candidates,
+      resultCandidates: results,
+      relation: {
+        faceMap: journal,
+        conflictedSources: new Set(),
+        retiredPlacements: new Map([
+          [1, 12],
+          [2, 11],
+          [3, 11]
+        ])
+      }
+    });
+    expect(namesOf(lineage)).toEqual(new Map([[13, 'bottom']]));
+    expect(lineage!.diagnostics.at(-1)!.message).toContain(
+      '2 withheld where the retired positional reader placed them differently'
+    );
+  });
+
+  it('withholds a name from a face the retired reader gave another name', () => {
+    // The retired reader agreed about "top" and said nothing of "side", but
+    // put "bottom" on the side's face: a saved "bottom" may mean that face,
+    // so "side" is not published on it, and "bottom" is not published on
+    // its real owner.
+    const moved = plane([0, 0, UNIT], 0, 110_000_000, [0, 0, 0]);
+    const { state, candidates } = source();
+    const lineage = deriveRemusMoveFacesDirectEditLineage({
+      source: state,
+      sourceCandidates: candidates,
+      resultCandidates: [results[0]!, results[1]!, face(13, moved)],
+      relation: {
+        faceMap: journal,
+        conflictedSources: new Set(),
+        retiredPlacements: new Map([
+          [1, 11],
+          [3, 12]
+        ])
+      }
+    });
+    expect(namesOf(lineage)).toEqual(new Map([[11, 'top']]));
+  });
+
+  describe('two source faces that share a name', () => {
+    // A saved reference holds only the name, so the name is published on
+    // neither face: wherever it went, it would draw a reference saved on
+    // the other. The reference falls back to its exact witness, as it did
+    // while these resizes were read by predicted carrier.
+    const twins = (
+      relation: {
+        faceMap: ReadonlyMap<number, number>;
+        retiredPlacements?: ReadonlyMap<number, number>;
+      },
+      results: readonly RemusTopologyCandidate[] = [
+        face(11, { ...TOP, perimeter: 1 }),
+        face(12, { ...TOP, perimeter: 2 }),
+        face(13, { ...SIDE, perimeter: 3 })
+      ]
+    ) => {
+      const state: RemusLineageState = {
+        faceReferences: new Map([
+          [1, reference('twin', TOP)],
+          [2, reference('twin', SIDE)],
+          [3, reference('other', WALL)]
+        ]),
+        edgeReferences: new Map(),
+        diagnostics: []
+      };
+      return deriveRemusMoveFacesDirectEditLineage({
+        source: state,
+        sourceCandidates: [face(1, TOP), face(2, SIDE), face(3, WALL)],
+        resultCandidates: results,
+        relation: { ...relation, conflictedSources: new Set() }
+      });
+    };
+
+    it('withholds the name where the retired reader placed the other face', () => {
+      // The retired reader put the faces on 11 and 12; the journal maps
+      // them to 12 and 13. Tested by the last face alone, its placement
+      // (12) would clear the first face's claim on 12, and a saved
+      // reference holding face 11's witness would resolve onto 12 by name.
+      const lineage = twins({
+        faceMap: new Map([
+          [1, 12],
+          [2, 13]
+        ]),
+        retiredPlacements: new Map([
+          [1, 11],
+          [2, 12]
+        ])
+      });
+      expect(namesOf(lineage)).toEqual(new Map());
+    });
+
+    it('withholds the name from a face the retired reader left unplaced', () => {
+      // The retired reader placed only face 2, on 12; the journal maps the
+      // faces to 11 and 13. Tested face by face, face 1 has no placement to
+      // dispute 11, and a saved reference holding face 12's witness would
+      // resolve onto 11 by name.
+      const lineage = twins({
+        faceMap: new Map([
+          [1, 11],
+          [2, 13]
+        ]),
+        retiredPlacements: new Map([[2, 12]])
+      });
+      expect(namesOf(lineage)).toEqual(new Map());
+    });
+
+    it('withholds the name from a twin whose exact witness is unchanged', () => {
+      // Face 12 changed; 11 and 13 keep the exact witnesses of sources 2
+      // and 3. The retired reader published the shared name on 12 alone.
+      // Published now on 11, where the journal and the unchanged witness
+      // agree, it would draw the reference saved on 12.
+      const lineage = twins(
+        {
+          faceMap: new Map([
+            [1, 12],
+            [2, 11],
+            [3, 13]
+          ]),
+          retiredPlacements: new Map([
+            [1, 12],
+            [2, 13],
+            [3, 11]
+          ])
+        },
+        [face(11, SIDE), face(12, { ...TOP, perimeter: 2 }), face(13, WALL)]
+      );
+      expect(namesOf(lineage)).toEqual(new Map([[13, 'other']]));
+      expect(
+        lineage?.diagnostics.some((diagnostic) =>
+          diagnostic.message.includes(
+            '2 withheld because more than one source face carries the name'
+          )
+        )
+      ).toBe(true);
+    });
+
+    it('withholds the name even on the one face the retired reader put it on', () => {
+      // The retired reader's only placement is face 2 on 12, and the
+      // journal's only pair is face 1 onto 12.
+      const lineage = twins({
+        faceMap: new Map([[1, 12]]),
+        retiredPlacements: new Map([[2, 12]])
+      });
+      expect(namesOf(lineage)).toEqual(new Map());
+    });
+
+    it('still reports a face the journal and its witness name differently', () => {
+      // The journal claims 11 for the shared name; the unchanged witness of
+      // source 3 claims it for `other`.
+      const lineage = twins(
+        {
+          faceMap: new Map([[1, 11]]),
+          retiredPlacements: new Map()
+        },
+        [face(11, WALL), face(12, { ...TOP, perimeter: 2 })]
+      );
+      expect(namesOf(lineage)).toEqual(new Map());
+      expect(
+        lineage?.diagnostics.some((diagnostic) =>
+          diagnostic.message.includes(
+            'named a result face twin where the measured witnesses named it other'
+          )
+        )
+      ).toBe(true);
+    });
+
+    it('does not take two names for one because their joined text is equal', () => {
+      const state: RemusLineageState = {
+        faceReferences: new Map([
+          [
+            1,
+            {
+              ...reference('cap:rim', TOP),
+              producingFeatureId: 'feat_A' as FeatureId
+            }
+          ],
+          [
+            2,
+            {
+              ...reference('rim', SIDE),
+              producingFeatureId: 'feat_A:cap' as FeatureId
+            }
+          ]
+        ]),
+        edgeReferences: new Map(),
+        diagnostics: []
+      };
+      const lineage = deriveRemusMoveFacesDirectEditLineage({
+        source: state,
+        sourceCandidates: [face(1, TOP), face(2, SIDE)],
+        resultCandidates: [
+          face(11, { ...TOP, perimeter: 1 }),
+          face(12, { ...SIDE, perimeter: 2 })
+        ],
+        relation: {
+          faceMap: new Map([
+            [1, 11],
+            [2, 12]
+          ]),
+          conflictedSources: new Set(),
+          retiredPlacements: new Map()
+        }
+      });
+      expect(namesOf(lineage)).toEqual(
+        new Map([
+          [11, 'cap:rim'],
+          [12, 'rim']
+        ])
+      );
+    });
+
+    it('leaves a relation with no retired reading as it was', () => {
+      // A local-route resize or a face move: construction history that
+      // never went through the retired reader keeps both names.
+      const lineage = twins({
+        faceMap: new Map([
+          [1, 12],
+          [2, 13]
+        ])
+      });
+      expect(namesOf(lineage)).toEqual(
+        new Map([
+          [12, 'twin'],
+          [13, 'twin']
+        ])
+      );
+    });
+  });
+
+  it('publishes every name where the retired reading agrees', () => {
+    const { state, candidates } = source();
+    const lineage = deriveRemusMoveFacesDirectEditLineage({
+      source: state,
+      sourceCandidates: candidates,
+      resultCandidates: results,
+      relation: {
+        faceMap: journal,
+        conflictedSources: new Set(),
+        retiredPlacements: new Map(journal)
+      }
+    });
+    expect(namesOf(lineage)).toEqual(
+      new Map([
+        [11, 'top'],
+        [12, 'side'],
+        [13, 'bottom']
+      ])
+    );
   });
 });

@@ -131,8 +131,12 @@ it('releases a boss resize from the checkpoint its preview prepared', async () =
       });
     prepared.mockClear();
     rebuilt.mockClear();
+    // One released document for both builds: each `resize` call mints its
+    // own feature id, and the edges a resize moves are named after the
+    // feature that moved them.
+    const released = resize(7);
     const release = await adapter.syncDocument(
-      resize(7),
+      released,
       undefined,
       undefined,
       undefined,
@@ -144,7 +148,7 @@ it('releases a boss resize from the checkpoint its preview prepared', async () =
     // Exactly what a cold, fully checked rebuild accepts.
     expect(accepted(release)).toEqual(
       accepted(
-        await fresh.syncDocument(resize(7), undefined, undefined, undefined, {
+        await fresh.syncDocument(released, undefined, undefined, undefined, {
           lineageDemand: [],
           proposeCarry: true
         })
