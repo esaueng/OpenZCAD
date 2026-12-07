@@ -669,6 +669,11 @@ export type GeometryExportResult =
        * this, never a scope the app held when the export began.
        */
       scope?: ExactExportFailures;
+      /**
+       * #2349, a section 'dxf': how many curves the file writes as straight
+       * segments (ellipses, splines), whatever the section's boundary says.
+       */
+      sampledCurves?: number;
     }
   | {
       type: 'export';
@@ -2144,8 +2149,14 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           );
         }
         const units = request.units ? { units: request.units } : {};
-        const text = request.sketchId
-          ? await exact.exportSketchDxf(document, request.sketchId, units)
+        const written = request.sketchId
+          ? {
+              text: await exact.exportSketchDxf(
+                document,
+                request.sketchId,
+                units
+              )
+            }
           : request.section
             ? await exact.exportSectionDxf(
                 document,
@@ -2156,14 +2167,20 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 request.bodyIds.length > 0 ? request.bodyIds : undefined,
                 units
               )
-            : await exact.exportFaceDxf(document, request.face!, units);
+            : {
+                text: await exact.exportFaceDxf(document, request.face!, units)
+              };
         post({
           type: 'export',
           ok: true,
           requestId: request.requestId,
           format: 'dxf',
-          text,
-          warnings: []
+          text: written.text,
+          warnings: [],
+          // #2349: the section says which curves became straight segments.
+          ...('sampledCurves' in written
+            ? { sampledCurves: written.sampledCurves }
+            : {})
         });
         post(stateFor('ready', request, { stale: false }));
         return;
