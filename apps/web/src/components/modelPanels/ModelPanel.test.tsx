@@ -8,6 +8,7 @@ import {
   waitFor,
   within
 } from '@testing-library/react';
+import { useRef } from 'react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -36,9 +37,9 @@ import { PINNED_HINT, TEMPORARY_HINT, type PanelControls } from './PanelFrame';
 import { HistoryTextHost } from './HistoryTextHost';
 import {
   useHistoryFind,
-  useHistorySettled,
   useHistoryText,
-  useObjectsView
+  useObjectsView,
+  type HistorySettled
 } from './panelViews';
 
 function feature(
@@ -122,7 +123,7 @@ function Panels({
     objects: useObjectsView(),
     historyFind: useHistoryFind(),
     historyText: useHistoryText(),
-    historySettled: useHistorySettled()
+    historySettled: useRef<HistorySettled | null>(null)
   };
   return (
     <>
@@ -386,6 +387,44 @@ describe('ModelPanel', () => {
     expect(flagged()).not.toHaveTextContent(/repair/);
   });
 
+  // Review of the follow-up: the held warnings were scoped to the project
+  // alone, and only History writes them. Fixed while History was closed (an
+  // undo), a step kept its old warning through the next live preview.
+  it("drops History's settled warnings for a revision rebuilt while it was closed", () => {
+    const failing = feature(2);
+    failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
+    const frame = controls();
+    const broken = source({
+      features: [feature(1), failing, feature(3)],
+      documentVersion: 4
+    });
+    const chip = { name: /^1 step needs repair\./ };
+    const flagged = () =>
+      screen.getByText('Feature 2').closest('.feature-row') as HTMLElement;
+    const { rerender } = render(
+      <Panels ids={['history']} props={broken} frame={frame} />
+    );
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    rerender(<Panels ids={[]} props={broken} frame={frame} />);
+    // Undone while History is closed: the rebuild of the new revision
+    // settles healthy, then a face drag's preview starts on it.
+    const healthy = source({ documentVersion: 5 });
+    rerender(<Panels ids={[]} props={healthy} frame={frame} />);
+    const previewing = {
+      ...healthy,
+      geometryPending: true,
+      geometryPendingShown: false,
+      previewPending: true
+    };
+    rerender(<Panels ids={[]} props={previewing} frame={frame} />);
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    expect(
+      screen.queryByRole('button', { name: /need(s)? repair/ })
+    ).toBeNull();
+    expect(flagged()).not.toHaveTextContent(/repair/);
+  });
+
   it('says Objects details are preparing in its header, not above its rows (#1598)', () => {
     const { container, rerender } = renderPanels(['bodies'], {
       geometryPending: true,
@@ -558,7 +597,7 @@ describe('ModelPanel', () => {
         objects: useObjectsView(),
         historyFind: useHistoryFind(),
         historyText: useHistoryText(),
-        historySettled: useHistorySettled()
+        historySettled: useRef<HistorySettled | null>(null)
       };
       const panels = (['bodies', 'history'] as const).map((id) => (
         <ModelPanel
@@ -722,7 +761,7 @@ describe('ModelPanel', () => {
         objects: useObjectsView(),
         historyFind: useHistoryFind(),
         historyText: useHistoryText(),
-        historySettled: useHistorySettled()
+        historySettled: useRef<HistorySettled | null>(null)
       };
       const panel = (
         <ModelPanel
@@ -798,7 +837,7 @@ describe('ModelPanel', () => {
       objects: useObjectsView(),
       historyFind: useHistoryFind(),
       historyText: useHistoryText(),
-      historySettled: useHistorySettled()
+      historySettled: useRef<HistorySettled | null>(null)
     };
     const panel = (
       <ModelPanel

@@ -1,6 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState, type ComponentProps } from 'react';
+import { useRef, useState, type ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
@@ -30,7 +30,8 @@ import {
   historyCount,
   useHistoryRepair
 } from './HistoryPanel';
-import { useHistoryFind } from './panelViews';
+import { historySettledFor } from './ModelPanel';
+import { useHistoryFind, type HistorySettled } from './panelViews';
 
 function feature(index: number): FeatureNode {
   return {
@@ -51,6 +52,7 @@ function Harness({
   blockedFailures?: ReadonlyMap<FeatureId, BlockedFailure>;
 }) {
   const find = useHistoryFind();
+  const held = useRef<HistorySettled | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const repair = useHistoryRepair({
     features,
@@ -59,7 +61,13 @@ function Harness({
     blockedFailures: overrides.blockedFailures,
     geometryPending: overrides.geometryPending,
     previewPending: overrides.previewPending,
-    document: overrides.document
+    document: overrides.document,
+    // Held as the workspace holds it (`HistoryFrame`).
+    settled: historySettledFor(
+      held,
+      overrides.document?.projectId,
+      overrides.document?.version ?? 0
+    ).repair
   });
   const select = (id: string) => {
     overrides.onSelectFeature?.(id);
@@ -132,6 +140,33 @@ describe('HistoryPanel', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('searchbox', { name: 'Find a step' })).toBeNull();
     expect(document.activeElement).toBe(toggle);
+  });
+
+  // Review of the drag-chrome follow-up: held for the project alone, a
+  // verdict settled before an undo made while History was closed flagged
+  // the healthy step again through the next live preview.
+  it("keeps History's settled verdict for its revision alone", () => {
+    const holder: { current: HistorySettled | null } = { current: null };
+    const step = 'feature-2' as FeatureId;
+    const hold = (projectId: string, version: number) => {
+      const held = historySettledFor(holder, projectId, version);
+      held.repair.current = {
+        needsRepair: new Set([step]),
+        blocked: new Map()
+      };
+      held.rows.current = new Map([[step, 'root']]);
+      return held;
+    };
+    const empty = (held: HistorySettled) => {
+      expect(held.repair.current).toBeNull();
+      expect(held.rows.current.size).toBe(0);
+    };
+    const held = hold('project-a', 4);
+    expect(historySettledFor(holder, 'project-a', 4)).toBe(held);
+    empty(historySettledFor(holder, 'project-a', 5));
+    hold('project-a', 5);
+    empty(historySettledFor(holder, 'project-b', 5));
+    expect(holder.current?.projectId).toBe('project-b');
   });
 
   it('counts features', () => {

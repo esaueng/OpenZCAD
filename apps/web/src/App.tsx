@@ -2771,9 +2771,9 @@ import {
 } from './lib/panelLayout';
 import {
   useHistoryFind,
-  useHistorySettled,
   useHistoryText,
-  useObjectsView
+  useObjectsView,
+  type HistorySettled
 } from './components/modelPanels/panelViews';
 import { HistoryTextHost } from './components/modelPanels/HistoryTextHost';
 import { commitCheckedPatch, patchApplyReport } from './lib/checkedPatchCommit';
@@ -4430,8 +4430,8 @@ export function App() {
   const historyFind = useHistoryFind(doc?.projectId ?? null);
   const historyText = useHistoryText(doc?.projectId ?? null);
   // History's last settled warnings, kept through a remount during a live
-  // preview (`HistorySettled`).
-  const historySettled = useHistorySettled(doc?.projectId ?? null);
+  // preview. History fills and scopes them (`historySettledFor`).
+  const historySettled = useRef<HistorySettled | null>(null);
   const modelPanelViews = {
     objects: objectsView,
     historyFind,

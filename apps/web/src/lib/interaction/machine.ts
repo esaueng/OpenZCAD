@@ -500,13 +500,12 @@ interface OperationLifecycle {
    */
   handValue?: number;
   /**
-   * In the failed phase: the refusal is a commit's (`validation-failed`), a
-   * typed value or a release the exact check refused. The model on screen
-   * is the committed one, not a size the hand holds (`sizeHeldByHand`).
-   * Every other way into the failed phase clears it, so it is read only
-   * there.
+   * The value is a typed one (`keypad-open`), not the hand's: refused at
+   * its commit, it leaves the committed model on screen (`sizeHeldByHand`).
+   * A drag, its release, or a refusal outside one drops it, so a released
+   * drag's refusal stays the hand's.
    */
-  refusedAtCommit?: true;
+  typed?: true;
 }
 
 export type InteractionState =
@@ -675,20 +674,22 @@ const ARMED: OperationLifecycle = {
   error: null
 };
 
-/** A drag's memory of the refusal it left and of the hand, dropped. */
+/**
+ * A drag's memory of the refusal it left and of the hand, dropped, with any
+ * mark of a typed value (`typed`).
+ */
 function withoutDragMemory<T extends OperationLifecycle>(state: T): T {
-  const { priorRefusal: _prior, handValue: _hand, ...rest } = state;
+  const {
+    priorRefusal: _prior,
+    handValue: _hand,
+    typed: _typed,
+    ...rest
+  } = state;
   return rest as T;
 }
 
 function withoutPriorRefusal<T extends OperationLifecycle>(state: T): T {
   const { priorRefusal: _prior, ...rest } = state;
-  return rest as T;
-}
-
-/** A refusal held by anything but a commit (`refusedAtCommit`), dropped. */
-function withoutCommitRefusal<T extends OperationLifecycle>(state: T): T {
-  const { refusedAtCommit: _commit, ...rest } = state;
   return rest as T;
 }
 
@@ -1097,7 +1098,7 @@ function reduceInteraction(
       // its way out take over only now that the hand is off the handle.
       return isOperationState(state) && state.phase === 'dragging'
         ? {
-            ...withoutCommitRefusal(withoutDragMemory(state)),
+            ...withoutDragMemory(state),
             phase: state.error ? 'failed' : 'armed'
           }
         : state;
@@ -1140,7 +1141,7 @@ function reduceInteraction(
         : state;
     case 'keypad-open':
       return isOperationState(state) && state.phase !== 'validating'
-        ? { ...state, phase: 'exact-entry', error: null }
+        ? { ...state, phase: 'exact-entry', error: null, typed: true }
         : state;
     case 'keypad-close':
       return isOperationState(state) && state.phase === 'exact-entry'
@@ -1161,8 +1162,7 @@ function reduceInteraction(
             ...state,
             phase: 'failed',
             lastValue: event.value ?? state.lastValue,
-            error: event.diagnostic,
-            refusedAtCommit: true
+            error: event.diagnostic
           }
         : state;
     case 'preview-refused':
@@ -1174,7 +1174,7 @@ function reduceInteraction(
             error: event.diagnostic
           }
         : {
-            ...withoutCommitRefusal(state),
+            ...withoutDragMemory(state),
             phase: 'failed',
             lastValue: event.value,
             error: event.diagnostic
@@ -1867,16 +1867,16 @@ export function pendingHistoryStepFor(
 
 /**
  * Whether the size an operation shows is the hand's rather than the
- * model's: mid-drag, or let go on a size the kernel refused (the drag's own
- * failed phase, its refused frame still held). A commit's refusal, a typed
- * value or a checked release, is not: the preview is gone and the model on
- * screen is the committed one (`refusedAtCommit`).
+ * model's: mid-drag, or let go on a size the kernel refused, in the drag
+ * (its refused frame still held) or by the release's exact check. A typed
+ * value's refusal is not: the model on screen is the committed one
+ * (`typed`).
  */
 export function sizeHeldByHand(state: InteractionState): boolean {
   return (
     isOperationState(state) &&
     (state.phase === 'dragging' ||
-      (state.phase === 'failed' && !state.refusedAtCommit))
+      (state.phase === 'failed' && !state.typed))
   );
 }
 

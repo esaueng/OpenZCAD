@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { AlertTriangle, FileCode2, Search } from 'lucide-react';
 import { isFeatureSuppressed } from '@openzcad/shared';
 import type { FeatureId, FeatureNode } from '@openzcad/shared';
@@ -111,11 +111,11 @@ export function useHistoryRepair({
   | 'document'
 > & {
   /**
-   * Where the last settled verdict is kept, when something that outlives
-   * the panel holds it (`HistorySettled`), so a remount during a live
-   * preview keeps it. Without it the hook keeps its own.
+   * Where the last settled verdict is kept: above the panel
+   * (`HistorySettled`), so a remount during a live preview keeps it, and
+   * for one revision of one project (`historySettledFor`).
    */
-  settled?: HistorySettled['repair'];
+  settled: HistorySettled['repair'];
 }): HistoryRepair {
   const [reveal, setReveal] = useState<HistoryRevealRequest | null>(null);
   const requestReveal = useCallback(
@@ -132,20 +132,8 @@ export function useHistoryRepair({
   // Other pending analysis (a step just added, an import) says nothing is
   // broken, as before: the render before it can judge a step whose mesh has
   // not arrived yet, and holding that would show a failure that is not one.
-  const ownSettled = useRef<{
-    projectId: string | undefined;
-    needsRepair: ReadonlySet<FeatureId>;
-    blocked: ReadonlyMap<FeatureId, BlockedFailure>;
-  } | null>(null);
-  const projectId = document?.projectId;
   const verdict = useMemo(() => {
-    // A held verdict is scoped to its project by its holder
-    // (`useHistorySettled`); the hook's own is checked here.
-    const settled = held
-      ? held.current
-      : ownSettled.current?.projectId === projectId
-        ? ownSettled.current
-        : null;
+    const settled = held.current;
     const needsRepair = new Set<FeatureId>(
       geometryPending
         ? (previewPending ? features : [])
@@ -164,10 +152,7 @@ export function useHistoryRepair({
         ...((geometryPending ? settled?.blocked : blockedFailures) ?? [])
       ].filter(([featureId]) => needsRepair.has(featureId))
     );
-    if (!geometryPending) {
-      if (held) held.current = { needsRepair, blocked };
-      else ownSettled.current = { projectId, needsRepair, blocked };
-    }
+    if (!geometryPending) held.current = { needsRepair, blocked };
     const lineage = document
       ? failureLineage(document, needsRepair)
       : new Map<FeatureId, FeatureNode>();
@@ -190,7 +175,6 @@ export function useHistoryRepair({
     geometryPending,
     previewPending,
     document,
-    projectId,
     held
   ]);
   return { ...verdict, reveal, requestReveal };

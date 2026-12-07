@@ -276,50 +276,70 @@ describe('interactionReducer', () => {
     expect(state).toEqual(IDLE);
   });
 
-  it('holds the hand\'s size through a refused drag, not a refused commit', () => {
+  it('holds the hand\'s size through a refused drag or release, not a refused typed size', () => {
     const refusal = { message: 'Radius would collapse the wall.' };
     const target = face({ surfaceType: 'cylindrical', radius: 4 });
-    let state = interactionReducer(IDLE, { type: 'select-face', target });
-    expect(sizeHeldByHand(state)).toBe(false);
+    const selected = interactionReducer(IDLE, { type: 'select-face', target });
+    expect(sizeHeldByHand(selected)).toBe(false);
+    // What a release dispatches (ModelViewer, then the commit it starts):
+    // the release, then the exact check of its value and its verdict.
+    const release = (state: InteractionState, value: number) => {
+      state = interactionReducer(state, { type: 'drag-release' });
+      state = interactionReducer(state, { type: 'validation-start', value });
+      return interactionReducer(state, {
+        type: 'validation-failed',
+        diagnostic: refusal,
+        value
+      });
+    };
+    // What a typed size dispatches: the keypad, then the same check.
+    const typed = (state: InteractionState, value: number) => {
+      state = interactionReducer(state, { type: 'keypad-open' });
+      state = interactionReducer(state, { type: 'validation-start', value });
+      return interactionReducer(state, {
+        type: 'validation-failed',
+        diagnostic: refusal,
+        value
+      });
+    };
     // Let go on a frame the kernel refused: the refused size is still the
-    // hand's, its frame held on screen.
-    state = interactionReducer(state, { type: 'drag-engage' });
+    // hand's, its frame held on screen, through the release's own check.
+    let state = interactionReducer(selected, { type: 'drag-engage' });
     expect(sizeHeldByHand(state)).toBe(true);
     state = interactionReducer(state, {
       type: 'preview-refused',
       diagnostic: refusal,
       value: 9
     });
-    state = interactionReducer(state, { type: 'drag-release' });
+    state = release(state, 9);
     expect(state.mode === 'face' && state.phase).toBe('failed');
     expect(sizeHeldByHand(state)).toBe(true);
-    // A typed size refused at commit leaves the committed model on screen.
-    state = interactionReducer(state, { type: 'keypad-open' });
-    state = interactionReducer(state, { type: 'validation-start', value: 9 });
-    state = interactionReducer(state, {
-      type: 'validation-failed',
-      diagnostic: refusal
-    });
-    expect(state.mode === 'face' && state.phase).toBe('failed');
-    expect(sizeHeldByHand(state)).toBe(false);
-    // The mark is the commit's alone: a later drag let go on a refused
-    // frame holds the hand's size again, as does a refusal outside a drag.
+    // Let go on a frame that built, at a size the exact check refuses: the
+    // release still holds the hand's size (#2780).
     state = interactionReducer(state, { type: 'recover' });
     state = interactionReducer(state, { type: 'drag-engage' });
-    state = interactionReducer(state, {
-      type: 'preview-refused',
-      diagnostic: refusal,
-      value: 10
-    });
-    state = interactionReducer(state, { type: 'drag-release' });
+    state = release(state, 10);
+    expect(state.mode === 'face' && state.phase).toBe('failed');
     expect(sizeHeldByHand(state)).toBe(true);
+    // A typed size refused at commit leaves the committed model on screen,
+    // from a refused release's card or from rest alike.
+    state = typed(state, 9);
+    expect(state.mode === 'face' && state.phase).toBe('failed');
+    expect(sizeHeldByHand(state)).toBe(false);
+    expect(sizeHeldByHand(typed(selected, 9))).toBe(false);
+    // A release that started no commit (let go where it began) leaves no
+    // mark on the typed size after it.
+    state = interactionReducer(selected, { type: 'drag-engage' });
+    state = interactionReducer(state, { type: 'drag-release' });
+    expect(sizeHeldByHand(typed(state, 9))).toBe(false);
+    // The typed mark is the commit's alone: a later drag let go on a
+    // refused size holds the hand's size again, as does a refusal outside
+    // a drag.
+    state = typed(selected, 9);
     state = interactionReducer(state, { type: 'recover' });
-    state = interactionReducer(state, { type: 'keypad-open' });
-    state = interactionReducer(state, { type: 'validation-start', value: 9 });
-    state = interactionReducer(state, {
-      type: 'validation-failed',
-      diagnostic: refusal
-    });
+    state = interactionReducer(state, { type: 'drag-engage' });
+    expect(sizeHeldByHand(release(state, 10))).toBe(true);
+    state = typed(selected, 9);
     state = interactionReducer(state, {
       type: 'preview-refused',
       diagnostic: refusal,

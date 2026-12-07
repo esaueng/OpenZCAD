@@ -215,9 +215,12 @@ export function useHistoryText(scope: unknown = null): HistoryTextView {
  * row's status (`HistoryTimeline`). Held above the panel, because closing
  * and reopening History or moving it remounts the panel: kept in it, a
  * remount during a held refused drag frame emptied the cache, and every
- * warning stayed blank until the preview ended.
+ * warning stayed blank until the preview ended. It belongs to the revision
+ * it settled on (`historySettledFor`).
  */
 export interface HistorySettled {
+  projectId: string | undefined;
+  version: number;
   repair: {
     current: {
       needsRepair: ReadonlySet<FeatureId>;
@@ -227,25 +230,15 @@ export interface HistorySettled {
   rows: { current: ReadonlyMap<FeatureId, HistoryRowStatus> };
 }
 
-export function emptyHistorySettled(): HistorySettled {
-  return { repair: { current: null }, rows: { current: new Map() } };
-}
-
-/** History's settled verdict for one project; another starts it empty. */
-export function useHistorySettled(scope: unknown = null): HistorySettled {
-  const [settled, setSettled] = useState(emptyHistorySettled);
-  const [shownScope, setShownScope] = useState(scope);
-  if (shownScope !== scope) {
-    setShownScope(scope);
-    setSettled(emptyHistorySettled());
-  }
-  return settled;
-}
-
 /** Every model panel's view state, held once for the workspace. */
 export interface ModelPanelViews {
   objects: ObjectsView;
   historyFind: HistoryFind;
   historyText: HistoryTextView;
-  historySettled: HistorySettled;
+  /**
+   * History's settled verdict, held for the workspace but made and scoped
+   * by History alone (`historySettledFor`), so the workspace carries none
+   * of its code.
+   */
+  historySettled: { current: HistorySettled | null };
 }

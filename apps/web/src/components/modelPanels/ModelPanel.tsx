@@ -11,7 +11,7 @@ import {
 import type { ModelPanelSource } from './modelPanelProps';
 import { modelBodies, ObjectsPanel, objectCount } from './ObjectsPanel';
 import { PanelFrame, type PanelControls } from './PanelFrame';
-import type { ModelPanelViews } from './panelViews';
+import type { HistorySettled, ModelPanelViews } from './panelViews';
 import { ParametersPanel, parameterCount } from './ParametersPanel';
 import {
   RevisionsPanel,
@@ -105,11 +105,40 @@ function ObjectsFrame(panel: ModelPanelProps) {
   );
 }
 
+/**
+ * History's settled verdict for the revision on screen, from where the
+ * workspace holds it (`ModelPanelViews.historySettled`). Only History writes
+ * it, and a live preview stands on the revision on screen, so one settled on
+ * another project or revision (an undo or edit made while History was
+ * closed) may no longer hold: it starts afresh. Kept here, with the panels
+ * the workspace loads on demand, rather than in the workspace itself.
+ */
+export function historySettledFor(
+  holder: { current: HistorySettled | null },
+  projectId: string | undefined,
+  version: number
+): HistorySettled {
+  const held = holder.current;
+  if (held && held.projectId === projectId && held.version === version)
+    return held;
+  return (holder.current = {
+    projectId,
+    version,
+    repair: { current: null },
+    rows: { current: new Map() }
+  });
+}
+
 function HistoryFrame(props: ModelPanelProps) {
   const find = props.views.historyFind;
   // The last settled verdict is held above the panel, so a remount during
-  // a live preview (History closed and reopened, or moved) keeps it.
-  const settled = props.views.historySettled;
+  // a live preview (History closed and reopened, or moved) keeps it, for the
+  // revision it settled on alone.
+  const settled = historySettledFor(
+    props.views.historySettled,
+    props.document?.projectId,
+    props.documentVersion
+  );
   const repair = useHistoryRepair({ ...props, settled: settled.repair });
   // The dialog itself is drawn once for the workspace (HistoryTextHost), so
   // it outlives this panel remounting in the dock or the phone lane.
