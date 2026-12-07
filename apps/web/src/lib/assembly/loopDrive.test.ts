@@ -2098,6 +2098,61 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     };
   }
 
+  /** A configuration table of two rows, the first active. */
+  function withRows(document: ProjectDocument): ProjectDocument {
+    const row = (id: string, name: string) => ({
+      id,
+      name,
+      parameters: {},
+      suppressed: {},
+      bodies: {}
+    });
+    return {
+      ...document,
+      configurations: {
+        columns: [],
+        rows: [row('row_a', 'Flat'), row('row_b', 'Lifted')],
+        activeRowId: 'row_a'
+      }
+    };
+  }
+
+  /** A body made from `source` by a feature that targets it (a boolean). */
+  function withBodyMadeFrom(
+    document: ProjectDocument,
+    source: BodyId,
+    bodyId: BodyId
+  ): ProjectDocument {
+    const sourceNode = Object.values(document.nodes).find(
+      (n) => n.kind === 'body' && n.bodyId === source
+    );
+    if (sourceNode?.kind !== 'body') throw new Error('no source body');
+    const featureNode = Object.values(document.nodes).find(
+      (n) => n.kind === 'feature' && n.featureId === sourceNode.featureId
+    );
+    if (featureNode?.kind !== 'feature') throw new Error('no source feature');
+    const featureId = `${featureNode.featureId}_${bodyId}` as FeatureId;
+    return {
+      ...document,
+      bodyOrder: [...document.bodyOrder, bodyId],
+      nodes: {
+        ...document.nodes,
+        [`node_${bodyId}_feature`]: {
+          ...featureNode,
+          id: `node_${bodyId}_feature` as typeof featureNode.id,
+          featureId,
+          data: { ...featureNode.data, targetBodyId: source }
+        },
+        [`node_${bodyId}`]: {
+          ...sourceNode,
+          id: `node_${bodyId}` as typeof sourceNode.id,
+          bodyId,
+          featureId
+        }
+      }
+    } as ProjectDocument;
+  }
+
   function withStudy(document: ProjectDocument, keyed: AssemblyMotionStudy) {
     const set = document.assembly;
     if (!set) throw new Error('no assembly');
@@ -2277,8 +2332,13 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     ).toBeNull();
     // Another row may build it: its loops can't be checked from here, so
     // the export is refused rather than written.
-    expect(exportLoopRefusal(unbuilt, [], 'row_other')).toBe(
-      'The loop closed by tie is checked only in the active configuration. Make this row active to export it.'
+    expect(exportLoopRefusal(withRows(unbuilt), [], 'row_b')).toBe(
+      'The loop closed by tie is checked only in the active configuration. Make Lifted active to export it.'
+    );
+    // A row id the table does not hold exports the active row, as the
+    // writer takes it (re-check).
+    expect(exportLoopRefusal(withRows(unbuilt), [], 'row_missing')).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close as it stands/
     );
     // A part a parameter hides is left out of the placements, as the
     // writer leaves it out: the visible coupler exports as on main.
@@ -2292,6 +2352,39 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(
       exportLoopRefusal(toggled, [open.bodyOrder[2] as BodyId])
     ).toBeNull();
+    // A boolean consumes the rocker's body into one a parameter hides: the
+    // writer places neither, so the coupler exports as on main (re-check).
+    const rockerBody = open.bodyOrder[3] as BodyId;
+    const remade = withBodyMadeFrom(
+      open,
+      rockerBody,
+      'body_rocker_cut' as BodyId
+    );
+    const consumed: ProjectDocument = {
+      ...remade,
+      derived: {
+        ...remade.derived,
+        bodyRepresentations: {
+          ...remade.derived.bodyRepresentations,
+          [rockerBody]: {
+            ...remade.derived.bodyRepresentations[rockerBody]!,
+            consumed: true
+          }
+        }
+      }
+    };
+    const cut = configureParameterToggle(consumed, {
+      name: 'Cut_on',
+      bodyIds: ['body_rocker_cut' as BodyId]
+    });
+    const cutToggle = listParameters(cut).find((p) => p.name === 'Cut_on');
+    if (!cutToggle) throw new Error('no toggle');
+    cutToggle.expression = '0';
+    expect(exportLoopRefusal(cut, [open.bodyOrder[2] as BodyId])).toBeNull();
+    // Shown, the cut stands for the rocker and closes the open loop.
+    expect(exportLoopRefusal(consumed, [open.bodyOrder[2] as BodyId])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
   });
 
   it('refuses another row’s export of any loop, closed or not (re-check)', () => {
@@ -2303,17 +2396,24 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(
       exportLoopRefusal(closed, [], closed.configurations?.activeRowId)
     ).toBeNull();
-    expect(exportLoopRefusal(closed, [], 'row_other')).toMatch(
+    expect(exportLoopRefusal(withRows(closed), [], 'row_a')).toBeNull();
+    expect(exportLoopRefusal(withRows(closed), [], 'row_b')).toMatch(
       /^The loop closed by tie is checked only in the active configuration/
     );
     // Another row is written whole, whatever bodies are asked for: asking
     // for a body no part was made from does not let it through (re-check).
     expect(
-      exportLoopRefusal(closed, ['body_elsewhere' as BodyId], 'row_other')
+      exportLoopRefusal(withRows(closed), ['body_elsewhere' as BodyId], 'row_b')
     ).toMatch(
       /^The loop closed by tie is checked only in the active configuration/
     );
     expect(exportLoopRefusal(closed, ['body_elsewhere' as BodyId])).toBeNull();
+    // A row the table does not hold, or no table: the active row, whose
+    // export of a body no part was made from is not refused (re-check).
+    for (const document of [closed, withRows(closed)])
+      expect(
+        exportLoopRefusal(document, ['body_elsewhere' as BodyId], 'row_missing')
+      ).toBeNull();
     // A cylindrical coupler pin: with every part built the solver declines
     // the loop, and the active row exports it as on main (#2892).
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
@@ -2335,7 +2435,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       }
     };
     expect(exportLoopRefusal(declined, [])).toBeNull();
-    expect(exportLoopRefusal(declined, [], 'row_other')).toMatch(
+    expect(exportLoopRefusal(withRows(declined), [], 'row_b')).toMatch(
       /^The loop closed by tie is checked only in the active configuration/
     );
   });

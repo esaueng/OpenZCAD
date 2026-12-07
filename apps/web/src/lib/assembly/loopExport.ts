@@ -10,6 +10,7 @@ import {
   assemblyOpenLoopMessage,
   assemblyOpenLoops,
   millimetresPerUnit,
+  ownEntry,
   type BodyId,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -22,7 +23,8 @@ import {
  * open loop: the export is refused instead, whole. A loop the solver does
  * not drive is exported as before.
  *
- * An export of another configuration row (`rowId`) writes that whole row,
+ * An export of another configuration row (`rowId` naming a row of the
+ * table other than the active one) writes that whole row,
  * whatever bodies are asked for, and builds parts this thread cannot see:
  * which loops it keeps, and whether they close, is unknown here. An
  * assembly with any loop is refused there, to be exported with that row
@@ -34,7 +36,8 @@ import {
  * writer places the parts its own build holds, which this thread knows only
  * from the document's representations. So the loops are checked twice: with
  * the parts Assemble shows (built, not consumed, not hidden by a
- * parameter), and with every part a parameter does not hide, built or not;
+ * parameter), and with every part a parameter does not hide and the
+ * document does not show consumed, built or not;
  * a part pinned to another configuration row counts as built in both. An
  * open loop in either refuses the export.
  * Kept out of the exact kernel's chunks: the geometry worker client asks
@@ -48,13 +51,20 @@ export function exportLoopRefusal(
   const set = document.assembly;
   if (!set || set.components.length === 0 || set.joints.length === 0)
     return null;
-  const activeRowId = document.configurations?.activeRowId;
-  if (typeof rowId === 'string' && rowId !== activeRowId) {
+  const table = document.configurations;
+  const activeRowId = table?.activeRowId;
+  // Another row exactly as the writer takes one: a row of the table that is
+  // not the active one. Any other id exports the active row.
+  const row =
+    typeof rowId === 'string' && rowId !== activeRowId
+      ? table?.rows.find((entry) => entry.id === rowId)
+      : undefined;
+  if (row) {
     const closure = assemblyJointForest(set).closures[0];
     if (!closure) return null;
     const name =
       set.joints.find((j) => j.id === closure.jointId)?.name ?? closure.jointId;
-    return `The loop closed by ${name} is checked only in the active configuration. Make this row active to export it.`;
+    return `The loop closed by ${name} is checked only in the active configuration. Make ${row.name} active to export it.`;
   }
   if (bodyIds.length > 0) {
     const parts = new Set<BodyId>(set.components.map((c) => c.bodyId));
@@ -89,7 +99,12 @@ export function exportLoopRefusal(
   const open =
     openWith(
       (bodyId) => isLiveAssemblyBody(document, bodyId) && !hidden.has(bodyId)
-    ) ?? openWith((bodyId) => !hidden.has(bodyId));
+    ) ??
+    openWith(
+      (bodyId) =>
+        !hidden.has(bodyId) &&
+        !ownEntry(document.derived.bodyRepresentations, bodyId)?.consumed
+    );
   return open
     ? `${assemblyOpenLoopMessage(set, open)} Close it in Assemble to export the assembly.`
     : null;
