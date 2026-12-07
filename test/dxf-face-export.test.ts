@@ -2,9 +2,11 @@ import { beforeAll, describe, expect, it } from 'vitest';
 
 import {
   addPrimitiveFeature,
+  booleanBodies,
   createProjectDocument,
   filletEdges,
-  holeBody
+  holeBody,
+  transformBody
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -15,6 +17,7 @@ import type {
   faceDxfEntities as faceDxfEntitiesFn
 } from '../packages/kernel-adapter/src/exact-dxf';
 import { toUserId } from '@openzcad/shared';
+import { writeFaceDxf } from '../apps/web/src/lib/faceDxf';
 import type {
   BodyId,
   DerivedState,
@@ -62,6 +65,13 @@ function entities(text: string): Array<{ type: string; groups: Map<number, strin
   return out;
 }
 
+/** The drawing alone, for the tests that read only its entities. */
+async function faceDxfText(
+  ...args: Parameters<ExactKernelAdapter['exportFaceDxf']>
+): Promise<string> {
+  return (await adapter.exportFaceDxf(...args)).text;
+}
+
 const num = (
   entity: { groups: Map<number, string[]> },
   code: number,
@@ -103,7 +113,7 @@ describe('exportFaceDxf', () => {
     expect(derived.warnings).toEqual([]);
     const top = planarFaceWithNormal(derived, bodyId, 1);
 
-    const text = await adapter.exportFaceDxf(document, {
+    const text = await faceDxfText(document, {
       bodyId,
       faceHash: top.hash,
       ...(top.reference ? { faceReference: top.reference } : {})
@@ -144,7 +154,7 @@ describe('exportFaceDxf', () => {
     expect(derived.warnings).toEqual([]);
     const boredTop = planarFaceWithNormal(derived, bored.bodyId, 1);
 
-    const text = await adapter.exportFaceDxf(bored.document, {
+    const text = await faceDxfText(bored.document, {
       bodyId: bored.bodyId,
       faceHash: boredTop.hash,
       ...(boredTop.reference ? { faceReference: boredTop.reference } : {})
@@ -188,7 +198,7 @@ describe('exportFaceDxf', () => {
       ...(roundedTop.reference ? { faceReference: roundedTop.reference } : {})
     };
 
-    const text = await adapter.exportFaceDxf(filleted.document, selector);
+    const text = await faceDxfText(filleted.document, selector);
     const all = entities(text);
     const lines = all.filter((e) => e.type === 'LINE');
     const arcs = all.filter((e) => e.type === 'ARC');
@@ -204,7 +214,7 @@ describe('exportFaceDxf', () => {
     }
 
     // Deterministic frame + span-true extraction: repeat export is identical.
-    const again = await adapter.exportFaceDxf(filleted.document, selector);
+    const again = await faceDxfText(filleted.document, selector);
     expect(again).toBe(text);
   });
 
@@ -287,5 +297,125 @@ describe('exportFaceDxf', () => {
     faceDxfEntities(stub, 1, 25.4, 25.4);
     expect(asked.slice(0, 4)).toEqual([0.02, 0.02, 0.02, 0.02]);
     expect(asked[4]).toBeCloseTo(0.02 / 25.4, 15);
+  });
+});
+
+/**
+ * #2833: a 20 x 10 x 6 bar bored through by a 2 mm cylinder leaning 30
+ * degrees about X. The bore meets the top face in an exact ellipse, which
+ * DXF R12 can only hold as a polyline.
+ */
+async function obliquelyBoredTop(): Promise<{
+  document: ProjectDocument;
+  bodyId: BodyId;
+  top: FaceTopology;
+}> {
+  let document = createProjectDocument('Oblique bore', toUserId('user_dxf'));
+  document = addPrimitiveFeature(document, {
+    name: 'bar',
+    primitiveKind: 'box',
+    dimensions: { width: 20, height: 10, depth: 6 }
+  });
+  document = addPrimitiveFeature(document, {
+    name: 'bore',
+    primitiveKind: 'cylinder',
+    dimensions: { radius: 2, height: 20 }
+  });
+  const barId = document.bodyOrder[0]!;
+  const boreId = document.bodyOrder.at(-1)!;
+  document = transformBody(document, {
+    name: 'Lean bore',
+    targetBodyId: boreId,
+    translation: { x: 10, y: 5, z: -7 },
+    rotationDeg: { x: 30, y: 0, z: 0 },
+    pivot: { x: 10, y: 5, z: 3 }
+  }).document;
+  const bored = booleanBodies(document, {
+    name: 'Bore',
+    operation: 'subtract',
+    targetBodyIds: [barId, boreId]
+  });
+  const derived = await adapter.syncDocument(bored.document);
+  expect(derived.warnings).toEqual([]);
+  return {
+    document: bored.document,
+    bodyId: bored.bodyId,
+    top: planarFaceWithNormal(derived, bored.bodyId, 1)
+  };
+}
+
+describe('face DXF of an exact curve the file holds as chords (#2833)', () => {
+  it('writes the elliptical rim as a polyline, counts it and says so', async () => {
+    const { document, bodyId, top } = await obliquelyBoredTop();
+    const face = {
+      bodyId,
+      faceHash: top.hash,
+      ...(top.reference ? { faceReference: top.reference } : {})
+    };
+    const written = await adapter.exportFaceDxf(document, face);
+    const types = entities(written.text).map((entity) => entity.type);
+    expect(types.filter((type) => type === 'POLYLINE')).toHaveLength(1);
+    expect(types).not.toContain('CIRCLE');
+    expect(types).not.toContain('ARC');
+    expect(written.sampledCurves).toBe(1);
+
+    // What the user reads, from the helper the File action runs, with the
+    // adapter's reply handed through as the worker hands it.
+    const announced: string[] = [];
+    let saved = '';
+    await writeFaceDxf({
+      geometry: {
+        exportModel: async (_format, drawn, _bodyIds, options) => ({
+          type: 'export',
+          ok: true,
+          requestId: 'test',
+          format: 'dxf',
+          warnings: [],
+          ...(await adapter.exportFaceDxf(drawn, options!.face!, {
+            units: options!.units ?? 'mm'
+          }))
+        })
+      },
+      document,
+      bodyId,
+      face,
+      units: 'mm',
+      stem: 'bar',
+      save: async (_name, _format, text) => {
+        saved = text;
+        return true;
+      },
+      announce: (message) => announced.push(message)
+    });
+    expect(saved).toBe(written.text);
+    expect(announced).toEqual([
+      'Exporting face outline as DXF…',
+      'Exported face outline to bar-face.dxf. Curved edges are written as straight segments.'
+    ]);
+  });
+
+  it('counts nothing for a face of lines and a circle', async () => {
+    const { document, bodyId } = boxDocument();
+    const first = await adapter.syncDocument(document);
+    const top = planarFaceWithNormal(first, bodyId, 1);
+    const bored = holeBody(document, {
+      name: 'Bore',
+      targetBodyId: bodyId,
+      faceHash: top.hash,
+      ...(top.reference ? { faceReference: top.reference } : {}),
+      style: 'simple',
+      diameter: 8,
+      depthMode: 'through',
+      position: { u: 0, v: 0 }
+    });
+    const derived = await adapter.syncDocument(bored.document);
+    const boredTop = planarFaceWithNormal(derived, bored.bodyId, 1);
+    const written = await adapter.exportFaceDxf(bored.document, {
+      bodyId: bored.bodyId,
+      faceHash: boredTop.hash,
+      ...(boredTop.reference ? { faceReference: boredTop.reference } : {})
+    });
+    expect(written.text).not.toContain('POLYLINE');
+    expect(written.sampledCurves).toBe(0);
   });
 });

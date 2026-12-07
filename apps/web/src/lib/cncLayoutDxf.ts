@@ -1,10 +1,12 @@
 import type { BodyId, ProjectDocument, UnitSystem } from '@openzcad/shared';
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
+import { sampledCurvesNote } from './dxfSampledCurves';
 
 /**
  * L09: File › CNC cut layout — the export's bodies laid flat on their
- * largest flat faces, their upward faces as exact DXF outlines, one layer
- * per face height, arranged apart in rows and labelled. Lazy, so the
+ * largest flat faces, their upward faces as DXF outlines (an ellipse or a
+ * spline as straight segments, which the status says), one layer per face
+ * height, arranged apart in rows and labelled. Lazy, so the
  * workspace's entry chunk carries none of it. Parts that cannot lie flat
  * are named in the status; with none left the adapter refuses by name and
  * that refusal is the status.
@@ -57,7 +59,7 @@ export async function writeCncLayoutDxf(input: {
       : '';
     const note = result.scope?.note ?? null;
     input.announce(
-      `Exported the CNC cut layout to ${fileName}, one layer per face height.${leftOut}${note ? ` ${note}` : ''}`
+      `Exported the CNC cut layout to ${fileName}, one layer per face height.${sampledCurvesNote(result.sampledCurves)}${leftOut}${note ? ` ${note}` : ''}`
     );
   } catch (error) {
     input.announce(

@@ -232,13 +232,13 @@ export type {
   SectionOutlineReport
 } from './exact-section';
 
-/** A section drawing, and what in it is not the kernel's exact curve. */
-export interface SectionDxfExport {
+/** A DXF drawing, and what in it is not the kernel's exact curve. */
+export interface DxfExport {
   readonly text: string;
   /**
    * Curves written as straight segments: ellipses and splines, which DXF R12
-   * has no entity for. Non-zero even when every boundary is exact, so the
-   * export must say so whatever the section reports (#2349).
+   * has no entity for. Non-zero even for exact geometry (an exact section,
+   * a planar face), so the export must say so (#2349, #2833).
    */
   readonly sampledCurves: number;
 }
@@ -1286,13 +1286,14 @@ export interface ExactKernelAdapter {
   /**
    * DXF R12 outline of one PLANAR face, in millimetres (or `options.units`)
    * — the laser-cutting export. Fails closed on non-planar faces and stale
-   * face references.
+   * face references. `sampledCurves` counts the edges written as straight
+   * segments (an ellipse, a spline), as for a section (#2833).
    */
   exportFaceDxf(
     document: ProjectDocument,
     face: DxfFaceSelector,
     options?: ExportUnitOptions
-  ): Promise<string>;
+  ): Promise<DxfExport>;
   /**
    * L09: the CNC-cut layout of `bodyIds` (every shown body when empty) as
    * DXF R12 in millimetres (or `options.units`): each solid laid flat on
@@ -1532,7 +1533,7 @@ export interface ExactKernelAdapter {
     plane: ExactSectionPlane,
     bodyIds?: BodyId[],
     options?: ExportUnitOptions
-  ): Promise<SectionDxfExport>;
+  ): Promise<DxfExport>;
   /**
    * One saved sketch's own 2D geometry as a DXF R12 drawing in millimetres
    * (or `options.units`) —
@@ -10470,7 +10471,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     document: ProjectDocument,
     face: DxfFaceSelector,
     options: ExportUnitOptions = {}
-  ): Promise<string> {
+  ): Promise<DxfExport> {
     const units = options.units ?? 'mm';
     return this.withExportBuild(document, (kernel, build) => {
       const shape = build.shapes.get(face.bodyId);
@@ -10493,7 +10494,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         exportLengthScale(document.units, units),
         millimetresPerUnit(document.units)
       );
-      return writeDxf(entities, { units });
+      return {
+        text: writeDxf(entities, { units }),
+        sampledCurves: sampledCurveCount(entities)
+      };
     });
   }
 
@@ -10502,12 +10506,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     bodyIds: BodyId[],
     options: ExportUnitOptions & { gapMm?: number } = {}
   ): Promise<CncLayoutExport> {
-    const { text, placements, refused, warnings } = await this.exportCncLayout(
-      document,
-      { rowId: null, ...(bodyIds.length > 0 ? { bodyIds } : {}) },
-      options
-    );
-    return { text, placements, refused, warnings };
+    const { text, placements, refused, warnings, sampledCurves } =
+      await this.exportCncLayout(
+        document,
+        { rowId: null, ...(bodyIds.length > 0 ? { bodyIds } : {}) },
+        options
+      );
+    return { text, placements, refused, warnings, sampledCurves };
   }
 
   async exportCncLayout(
@@ -10586,6 +10591,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         );
         return {
           text: writeDxf(layout.entities, { units, layers: layout.layers }),
+          sampledCurves: sampledCurveCount(layout.entities),
           placements: layout.placements,
           refused,
           warnings: refused.map(cncRefusalText),
@@ -10964,7 +10970,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     plane: ExactSectionPlane,
     bodyIds?: BodyId[],
     options: ExportUnitOptions = {}
-  ): Promise<SectionDxfExport> {
+  ): Promise<DxfExport> {
     const units = options.units ?? 'mm';
     const section = await loadSectionModule();
     return this.withExportBuild(document, (kernel, build) => {
