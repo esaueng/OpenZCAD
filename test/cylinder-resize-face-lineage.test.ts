@@ -398,8 +398,10 @@ describe(
             return JSON.stringify(route ? { ...result, route } : result);
           });
         provenReader.enabled = true;
-        const reopened = await createExactKernelAdapter();
+        let reopened:
+          Awaited<ReturnType<typeof createExactKernelAdapter>> | undefined;
         try {
+          reopened = await createExactKernelAdapter();
           const derived = await reopened.syncDocument(saved);
           return {
             warnings: derived.warnings,
@@ -408,7 +410,7 @@ describe(
         } finally {
           provenReader.enabled = false;
           reported.mockRestore();
-          reopened.dispose();
+          reopened?.dispose();
         }
       };
 

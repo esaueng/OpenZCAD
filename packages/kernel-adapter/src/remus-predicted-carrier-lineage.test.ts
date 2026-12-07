@@ -507,41 +507,70 @@ describe('group-route wall resize lineage by construction history', () => {
     expect(namesOf(lineage)).toEqual(new Map([[11, 'top']]));
   });
 
-  it('tests each of two source faces that share a name by its own placement', () => {
-    // Faces 1 and 2 carry one name. The retired reader put them on 11 and
-    // 12; the journal maps them to 12 and 13. Read by name, the second
-    // face's placement (12) would have cleared the first face's claim on
-    // 12, and a saved reference holding face 11's witness would then have
-    // resolved onto 12 by name.
-    const state: RemusLineageState = {
-      faceReferences: new Map([
-        [1, reference('twin', TOP)],
-        [2, reference('twin', SIDE)]
-      ]),
-      edgeReferences: new Map(),
-      diagnostics: []
+  describe('two source faces that share a name', () => {
+    // A saved reference holds only the name, so wherever the retired
+    // reader put either face disputes that name on every other face.
+    const twins = (
+      faceMap: ReadonlyMap<number, number>,
+      retiredPlacements: ReadonlyMap<number, number>
+    ) => {
+      const state: RemusLineageState = {
+        faceReferences: new Map([
+          [1, reference('twin', TOP)],
+          [2, reference('twin', SIDE)]
+        ]),
+        edgeReferences: new Map(),
+        diagnostics: []
+      };
+      return deriveRemusMoveFacesDirectEditLineage({
+        source: state,
+        sourceCandidates: [face(1, TOP), face(2, SIDE)],
+        resultCandidates: [
+          face(11, { ...TOP, perimeter: 1 }),
+          face(12, { ...TOP, perimeter: 2 }),
+          face(13, { ...SIDE, perimeter: 3 })
+        ],
+        relation: { faceMap, conflictedSources: new Set(), retiredPlacements }
+      });
     };
-    const lineage = deriveRemusMoveFacesDirectEditLineage({
-      source: state,
-      sourceCandidates: [face(1, TOP), face(2, SIDE)],
-      resultCandidates: [
-        face(11, { ...TOP, perimeter: 1 }),
-        face(12, { ...TOP, perimeter: 2 }),
-        face(13, { ...SIDE, perimeter: 3 })
-      ],
-      relation: {
-        faceMap: new Map([
+
+    it('withholds the name where the retired reader placed the other face', () => {
+      // The retired reader put the faces on 11 and 12; the journal maps
+      // them to 12 and 13. Tested by the last face alone, its placement
+      // (12) would clear the first face's claim on 12, and a saved
+      // reference holding face 11's witness would resolve onto 12 by name.
+      const lineage = twins(
+        new Map([
           [1, 12],
           [2, 13]
         ]),
-        conflictedSources: new Set(),
-        retiredPlacements: new Map([
+        new Map([
           [1, 11],
           [2, 12]
         ])
-      }
+      );
+      expect(namesOf(lineage)).toEqual(new Map());
     });
-    expect(namesOf(lineage)).toEqual(new Map());
+
+    it('withholds the name from a face the retired reader left unplaced', () => {
+      // The retired reader placed only face 2, on 12; the journal maps the
+      // faces to 11 and 13. Tested face by face, face 1 has no placement to
+      // dispute 11, and a saved reference holding face 12's witness would
+      // resolve onto 11 by name.
+      const lineage = twins(
+        new Map([
+          [1, 11],
+          [2, 13]
+        ]),
+        new Map([[2, 12]])
+      );
+      expect(namesOf(lineage)).toEqual(new Map());
+    });
+
+    it('publishes the name on the one face the retired reader put it on', () => {
+      const lineage = twins(new Map([[1, 12]]), new Map([[2, 12]]));
+      expect(namesOf(lineage)).toEqual(new Map([[12, 'twin']]));
+    });
   });
 
   it('publishes every name where the retired reading agrees', () => {
