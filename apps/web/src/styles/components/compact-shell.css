@@ -1875,10 +1875,10 @@
   gap: var(--sp-3);
 }
 
+/* The search scrolls away with the tools under it rather than pinning to
+   the sheet's top: pinned, it covered the first row of every group as the
+   list scrolled under it. Scrolling back to the top brings it back. */
 .compact-search {
-  position: sticky;
-  top: 0;
-  z-index: 1;
   box-sizing: border-box;
   min-height: var(--compact-target);
   display: flex;

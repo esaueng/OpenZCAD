@@ -136,3 +136,11 @@ describe('compact landscape (N11)', () => {
     expect(sideSheet).toMatch(/--cube-size:\s*88px/);
   });
 });
+
+describe('compact All tools search', () => {
+  it('scrolls away with the tools instead of pinning to the sheet', () => {
+    const search = rules(css, '.compact-search');
+    expect(search).toHaveLength(1);
+    expect(search[0]).not.toMatch(/position\s*:\s*(sticky|fixed)/);
+  });
+});
