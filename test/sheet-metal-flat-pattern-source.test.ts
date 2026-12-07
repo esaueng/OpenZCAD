@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  addDatumAxis,
   addPrimitiveFeature,
   addSketchConstraint,
   addSketchFeature,
@@ -8,7 +9,8 @@ import {
   extrudeSketch,
   findSketch,
   listFeaturesInOrder,
-  sheetMetalBody
+  sheetMetalBody,
+  transformBody
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -868,5 +870,262 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
         expect.objectContaining({ bodyId: joined.bodyId, sketchName: 'Blank' })
       );
     });
+
+    /**
+     * #2829: Rib → Blank (bent on a linked Rib edge) → Bracket, Block →
+     * Second (bent on a linked Block edge) → Cover, an Axis on a Bracket
+     * edge, and Turn: Block rotated in place about the Axis, before Second's
+     * sketch or after Cover. Edge references and links are real; the
+     * projection states are given.
+     */
+    async function turnedBlock(name: string, turnFirst: boolean) {
+      const { document: base, bodyId: ribId, reference } = await rib(name);
+      const withBlock = addPrimitiveFeature(base, {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 2, height: 20, depth: 5 }
+      });
+      const blockId = withBlock.bodyOrder.at(-1)!;
+      const blank = addSketchFeature(withBlock, {
+        name: 'Blank',
+        planeRef: plane,
+        objects: [rectangle(0), link(ribId, reference, 0, true)]
+      });
+      const [blankId, bendId] = findSketch(
+        blank.document,
+        blank.sketchId
+      )!.objectIds;
+      const bracket = fold(
+        blank.document,
+        'Bracket',
+        blank.sketchId,
+        { all: true, sourceEntityIds: [blankId!] },
+        bendId!
+      );
+      const turn = (document: ProjectDocument) => {
+        const axis = addDatumAxis(document, {
+          name: 'Axis',
+          definition: {
+            kind: 'edge',
+            source: {
+              type: 'edge',
+              bodyId: bracket.bodyId,
+              edgeReference: reference
+            }
+          }
+        });
+        return transformBody(axis.document, {
+          name: 'Turn',
+          targetBodyId: blockId,
+          translation: { x: 0, y: 0, z: 0 },
+          axisRotation: {
+            axis: { type: 'datum-axis', datumFeatureId: axis.featureId },
+            angleDeg: 90
+          }
+        }).document;
+      };
+      const second = addSketchFeature(
+        turnFirst ? turn(bracket.document) : bracket.document,
+        {
+          name: 'Second',
+          planeRef: plane,
+          objects: [rectangle(100), link(blockId, reference, 100, true)]
+        }
+      );
+      const [coverBlankId, coverBendId] = findSketch(
+        second.document,
+        second.sketchId
+      )!.objectIds;
+      const cover = fold(
+        second.document,
+        'Cover',
+        second.sketchId,
+        { all: true, sourceEntityIds: [coverBlankId!] },
+        coverBendId!
+      );
+      const document = turnFirst ? cover.document : turn(cover.document);
+      return {
+        stale: withStates(document, {
+          [bendId!]: 'broken',
+          [coverBendId!]: 'current'
+        }),
+        bracket,
+        cover,
+        blockId
+      };
+    }
+
+    it('does not reach back from a Move after a sketch to its link (#2829)', async () => {
+      const { stale, bracket, cover, blockId } = await turnedBlock(
+        'Flat pattern trace turned after',
+        false
+      );
+      expect(staleSheetMetalSource(stale, bracket.featureId)).toMatchObject({
+        sketchName: 'Blank'
+      });
+      // Second's link reads the Block before Turn, which the Bracket does
+      // not reach until then: the Cover follows the model.
+      expect(staleSheetMetalSource(stale, cover.featureId)).toBeNull();
+      const named = staleProjectionExportBodies(stale).map(
+        (entry) => entry.bodyId
+      );
+      expect(named).toContain(bracket.bodyId);
+      // The turned Block itself is downstream of the Bracket, and named.
+      expect(named).toContain(blockId);
+      expect(named).not.toContain(cover.bodyId);
+    });
+
+    it('still counts a link to a body a Move turned before the sketch (#2829)', async () => {
+      const { stale, cover } = await turnedBlock(
+        'Flat pattern trace turned before',
+        true
+      );
+      expect(staleSheetMetalSource(stale, cover.featureId)).toMatchObject({
+        sketchName: 'Blank'
+      });
+      expect(staleProjectionExportBodies(stale)).toContainEqual(
+        expect.objectContaining({ bodyId: cover.bodyId, sketchName: 'Blank' })
+      );
+    });
+  });
+
+  it('exports a sound sheet bent on a body a later Move about a stale sheet turns (#2829)', async () => {
+    // Rib → Blank → Bracket, bent on a linked Rib edge; Block → Second →
+    // Cover, bent on a linked Block edge; then Turn: the Block rotated in
+    // place about an Axis on a Bracket edge. With the Rib gone the Bracket
+    // folds from Blank's last valid line, and Turn is downstream of it; but
+    // Second's link reads the Block before Turn, so the Cover is sound.
+    let document = addPrimitiveFeature(
+      createProjectDocument('Flat pattern after a turn', user),
+      {
+        name: 'Rib',
+        primitiveKind: 'box',
+        dimensions: { width: 2, height: 20, depth: 5 }
+      }
+    );
+    const ribId = document.bodyOrder.at(-1)!;
+    const rib = listFeaturesInOrder(document).at(-1)!;
+    document = addPrimitiveFeature(document, {
+      name: 'Block',
+      primitiveKind: 'box',
+      dimensions: { width: 2, height: 20, depth: 5 }
+    });
+    const blockId = document.bodyOrder.at(-1)!;
+    const derived = await adapter.syncDocument(document);
+    /** A sheet bent on a linked top edge of `bodyId`, across a drawn blank. */
+    const sheetOn = (
+      from: ProjectDocument,
+      bodyId: BodyId,
+      sketchName: string,
+      sheetName: string
+    ) => {
+      const [line] = edgesAt(derived, bodyId, 5)
+        .map((edge) => linked(edge, bodyId, planeAt(8), true))
+        .filter(
+          (object) =>
+            object.objectKind === 'line' &&
+            Math.abs(Number(object.x1) - Number(object.x2)) < 1e-9
+        );
+      const box = extent([line!]);
+      const sketched = addSketchFeature(from, {
+        name: sketchName,
+        planeRef: planeAt(8),
+        objects: [
+          {
+            objectKind: 'rectangle',
+            width: 40,
+            height: box.y1 - box.y0,
+            centerX: box.x0,
+            centerY: (box.y0 + box.y1) / 2
+          },
+          line!
+        ]
+      });
+      const [blankId, bendId] = findSketch(
+        sketched.document,
+        sketched.sketchId
+      )!.objectIds;
+      const folded = sheetMetalBody(sketched.document, {
+        name: sheetName,
+        sketchId: sketched.sketchId,
+        profiles: [{ all: true, sourceEntityIds: [blankId!] }],
+        thickness: 1,
+        bendRadius: 1,
+        kFactor: 0.44,
+        relief: { shape: 'none' },
+        bends: [
+          {
+            id: 'b1',
+            line: { sketchId: sketched.sketchId, objectId: bendId! },
+            angleDeg: 90,
+            direction: 'up'
+          }
+        ]
+      });
+      const feature = listFeaturesInOrder(folded.document).at(-1)!;
+      return { ...folded, featureId: feature.featureId };
+    };
+    const bracket = sheetOn(document, ribId, 'Blank', 'Bracket');
+    const cover = sheetOn(bracket.document, blockId, 'Second', 'Cover');
+    const folded = await rebuild(cover.document);
+    const edge = folded.derived.bodyRepresentations[
+      bracket.bodyId
+    ]!.topology!.edges.find(
+      (entry) => entry.reference?.witness.curveType === 'LINE'
+    )!;
+    const axis = addDatumAxis(folded, {
+      name: 'Axis',
+      definition: {
+        kind: 'edge',
+        source: {
+          type: 'edge',
+          bodyId: bracket.bodyId,
+          edgeReference: edge.reference!
+        }
+      }
+    });
+    const turned = transformBody(axis.document, {
+      name: 'Turn',
+      targetBodyId: blockId,
+      translation: { x: 0, y: 0, z: 0 },
+      axisRotation: {
+        axis: { type: 'datum-axis', datumFeatureId: axis.featureId },
+        angleDeg: 90
+      }
+    }).document;
+    const sound = await rebuild(turned);
+    expect(
+      (sound.derived.featureWarnings ?? []).filter(
+        (warning) =>
+          warning.kind === 'build-failed' || warning.kind === 'refusal'
+      )
+    ).toEqual([]);
+    await expect(flatPattern(sound, cover.featureId)).resolves.toMatchObject({
+      featureId: cover.featureId
+    });
+
+    const stale = await rebuild(
+      deleteFeature(sound, { featureId: rib.featureId })
+    );
+    expect(
+      Object.values(stale.derived.sketchProjections ?? {}).map(
+        (state) => state.status
+      )
+    ).toEqual(expect.arrayContaining(['broken', 'current']));
+    await expect(flatPattern(stale, bracket.featureId)).rejects.toThrow(
+      '“Bracket” is folded from the last valid geometry of “Blank”'
+    );
+    const pattern = await flatPattern(stale, cover.featureId);
+    expect(pattern.bends).toHaveLength(1);
+    const [dxf, svg] = files(pattern);
+    expect(dxf).toContain('ENTITIES');
+    expect(svg).toContain('<svg');
+    // No false note for the Cover; the Bracket and the turned Block are
+    // built from last-valid geometry and named.
+    const named = staleProjectionExportBodies(stale).map(
+      (entry) => entry.bodyId
+    );
+    expect(named).toEqual(expect.arrayContaining([bracket.bodyId, blockId]));
+    expect(named).not.toContain(cover.bodyId);
   });
 });
