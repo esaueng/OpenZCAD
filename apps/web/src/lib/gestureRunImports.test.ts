@@ -32,6 +32,20 @@ function valueImports(source: string): string[] {
     );
 }
 
+/**
+ * Whether `source` loads `module` (a file name without its extension),
+ * statically or with `import()`, with or without an extension.
+ */
+function loadsModule(source: string, module: string): boolean {
+  const names = new RegExp(`/${module}(\\.(?:[cm]?[jt]sx?))?$`);
+  return (
+    valueImports(source).some((specifier) => names.test(specifier)) ||
+    [...source.matchAll(/import\(\s*'([^']+)'/g)].some((match) =>
+      names.test(match[1]!)
+    )
+  );
+}
+
 describe('gesture-only run modules', () => {
   it.each([
     ['App.tsx', './lib/projectDuplicateRun'],
@@ -90,17 +104,27 @@ describe('gesture-only run modules', () => {
       // (projectBackupTransfer, drawing/assistantPreflight).
       const loaders = sourceFiles()
         .filter((file) => file !== run)
-        .filter((file) => {
-          const source = read(file);
-          return (
-            valueImports(source).some((specifier) =>
-              specifier.endsWith(`/${module}`)
-            ) || new RegExp(`import\\(\\s*'[^']*/${module}'`).test(source)
-          );
-        });
+        .filter((file) => loadsModule(read(file), module));
       expect(loaders).toEqual([]);
     }
   );
+
+  it('finds a module however it is loaded', () => {
+    for (const source of [
+      "import { a } from './dxfImport';",
+      "import { a } from '../lib/dxfImport.js';",
+      "const m = await import('./dxfImport');",
+      "const m = await import(\n  './dxfImport.ts'\n);",
+      "export { a } from './dxfImport';"
+    ])
+      expect(loadsModule(source, 'dxfImport'), source).toBe(true);
+    for (const source of [
+      "import type { A } from './dxfImport';",
+      "import { a } from './dxfImportPlan';",
+      "const m = await import('./otherDxfImport');"
+    ])
+      expect(loadsModule(source, 'dxfImport'), source).toBe(false);
+  });
 
   it('reads value imports and skips type imports', () => {
     expect(
