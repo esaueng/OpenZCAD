@@ -800,7 +800,12 @@ loop through the solve or refuses, naming the loop.
   main thread knows only from the document's representations. So the loops
   are checked twice: with the parts Assemble shows (built, not consumed,
   not hidden by a parameter), and with every part a parameter does not
-  hide and the document does not show consumed, built or not. A part pinned to another configuration row counts as
+  hide, built, consumed or not. The document's representations may be of
+  another row or an older build (a consumed flag left from a row that used
+  the part as a boolean tool), and the writer places no part a parameter
+  hides, so it places no part outside that second set. A part consumed
+  into a body a parameter hides is therefore refused where `main` exports
+  the rest: over-refusal, never an open loop written. A part pinned to another configuration row counts as
   built in both. An open loop in either refuses the export. A writer that
   holds a set between the two (a part with a representation that fails in
   the export's own build) is not covered. The fix is a check in the writer
@@ -845,8 +850,8 @@ and interference of loops", covers:
   a body no part shows;
 - another row's export refused, a row id the table does not hold taken as
   the active row, and a parameter-hidden part left out as the writer
-  leaves it, also when a boolean consumed the part's body into one a
-  parameter hides;
+  leaves it, a part consumed into a hidden body checked with the loop, and
+  a stale consumed flag not letting an open loop through;
 - another row's export refused for any loop, closed or not, also one the
   solver declines with every part built, and whatever bodies it asks for,
   while the active row exports a closed loop, and a declined one as on

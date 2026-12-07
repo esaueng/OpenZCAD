@@ -2352,8 +2352,10 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(
       exportLoopRefusal(toggled, [open.bodyOrder[2] as BodyId])
     ).toBeNull();
-    // A boolean consumes the rocker's body into one a parameter hides: the
-    // writer places neither, so the coupler exports as on main (re-check).
+    // A boolean consumes the rocker's body into one a parameter hides. The
+    // writer places neither, but the document's consumed flag may be of
+    // another row or an older build, so the loop is checked with the rocker
+    // and refused: over-refusal, never an open loop written (re-check).
     const rockerBody = open.bodyOrder[3] as BodyId;
     const remade = withBodyMadeFrom(
       open,
@@ -2380,7 +2382,27 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     const cutToggle = listParameters(cut).find((p) => p.name === 'Cut_on');
     if (!cutToggle) throw new Error('no toggle');
     cutToggle.expression = '0';
-    expect(exportLoopRefusal(cut, [open.bodyOrder[2] as BodyId])).toBeNull();
+    expect(exportLoopRefusal(cut, [open.bodyOrder[2] as BodyId])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
+    // A consumed flag left from a row that used the rocker as a boolean
+    // tool: the writer rebuilds the rocker and would place the loop open.
+    const flagged: ProjectDocument = {
+      ...open,
+      derived: {
+        ...open.derived,
+        bodyRepresentations: {
+          ...open.derived.bodyRepresentations,
+          [rockerBody]: {
+            ...open.derived.bodyRepresentations[rockerBody]!,
+            consumed: true
+          }
+        }
+      }
+    };
+    expect(exportLoopRefusal(flagged, [open.bodyOrder[2] as BodyId])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
     // Shown, the cut stands for the rocker and closes the open loop.
     expect(exportLoopRefusal(consumed, [open.bodyOrder[2] as BodyId])).toMatch(
       /^The loop of crank, coupler, rocker and tie does not close/

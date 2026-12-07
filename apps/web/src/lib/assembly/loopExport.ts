@@ -10,7 +10,6 @@ import {
   assemblyOpenLoopMessage,
   assemblyOpenLoops,
   millimetresPerUnit,
-  ownEntry,
   type BodyId,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -36,8 +35,10 @@ import {
  * writer places the parts its own build holds, which this thread knows only
  * from the document's representations. So the loops are checked twice: with
  * the parts Assemble shows (built, not consumed, not hidden by a
- * parameter), and with every part a parameter does not hide and the
- * document does not show consumed, built or not;
+ * parameter), and with every part a parameter does not hide, built,
+ * consumed or not: the document's representations may be of another row
+ * or an older build, and the writer places no part a parameter hides, so
+ * it places no part outside that second set;
  * a part pinned to another configuration row counts as built in both. An
  * open loop in either refuses the export.
  * Kept out of the exact kernel's chunks: the geometry worker client asks
@@ -99,12 +100,7 @@ export function exportLoopRefusal(
   const open =
     openWith(
       (bodyId) => isLiveAssemblyBody(document, bodyId) && !hidden.has(bodyId)
-    ) ??
-    openWith(
-      (bodyId) =>
-        !hidden.has(bodyId) &&
-        !ownEntry(document.derived.bodyRepresentations, bodyId)?.consumed
-    );
+    ) ?? openWith((bodyId) => !hidden.has(bodyId));
   return open
     ? `${assemblyOpenLoopMessage(set, open)} Close it in Assemble to export the assembly.`
     : null;
