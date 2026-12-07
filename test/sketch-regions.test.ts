@@ -443,6 +443,78 @@ describe('computeSketchRegions', () => {
     expect(signatures[1]).toEqual(signatures[0]);
   });
 
+  it('judges a near-collinear pair the same way in either object order', () => {
+    // A rectangle split at y = 0, and a long line that lies within the
+    // 1 µm tolerance of the divider's start but not of its end. Measured
+    // from the second segment's start alone, the overlap verdict flipped
+    // with object order: three profiles one way, none the other.
+    const objects = [
+      line(45, -5, 55, -5),
+      line(55, -5, 55, 5),
+      line(55, 5, 45, 5),
+      line(45, 5, 45, -5),
+      line(45, 0, 55, 0),
+      line(0, -0.0000015, 60, 0.0000015)
+    ];
+    const forward = computeSketchProfileAnalysis(objects, resolve);
+    const reversed = computeSketchProfileAnalysis(
+      [...objects].reverse(),
+      resolve
+    );
+    expect(reversed.profiles.map((profile) => profile.profileId)).toEqual(
+      forward.profiles.map((profile) => profile.profileId)
+    );
+    expect(forward.profiles).toHaveLength(3);
+    reversed.profiles.forEach((profile, index) => {
+      expect(profile.area).toBeCloseTo(forward.profiles[index]!.area, 9);
+    });
+  });
+
+  it('closes a profile when a short overlap ends a long segment', () => {
+    // The 5 µm overlap is above the 2 µm tolerance of a 20 m sketch but
+    // below a 1e-9 parameter step of a 10 m segment.
+    const analysis = computeSketchProfileAnalysis(
+      [
+        line(0, 0, 10000, 0),
+        line(9999.999995, 0, 20000, 0),
+        line(20000, 0, 20000, 10),
+        line(20000, 10, 0, 10),
+        line(0, 10, 0, 0)
+      ],
+      resolve
+    );
+    expect(
+      analysis.diagnostics.some(
+        (diagnostic) => diagnostic.code === 'overlapping-segments'
+      )
+    ).toBe(true);
+    expect(analysis.profiles).toHaveLength(1);
+    expect(analysis.profiles[0]!.area).toBeCloseTo(200000, 3);
+  });
+
+  it('does not call an end inside an overlapping stretch open', () => {
+    const analysis = computeSketchProfileAnalysis(
+      [
+        line(0, 0, 8, 0),
+        line(3, 0, 10, 0),
+        line(10, 0, 10, 5),
+        line(10, 5, 0, 5),
+        line(0, 5, 0, 0)
+      ],
+      resolve
+    );
+    expect(analysis.profiles.map((profile) => profile.area)).toEqual([
+      expect.closeTo(50, 9)
+    ]);
+    expect(
+      analysis.diagnostics.filter(
+        (diagnostic) =>
+          diagnostic.code === 'open-endpoint' ||
+          diagnostic.code === 'gap-within-tolerance'
+      )
+    ).toEqual([]);
+  });
+
   it('closes a sketch of rectangles stacked on existing lines (Sketch 22)', () => {
     // A reduced copy of a sketch that reported no profile at all: rectangles
     // drawn edge-on-edge over a longer line, a doubled divider drawn both

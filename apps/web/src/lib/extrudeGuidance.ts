@@ -92,3 +92,36 @@ export function extrudeSketchGuidance(
   }
   return 'Extrude: click a shaded profile in the sketch to extrude it.';
 }
+
+/**
+ * Extrude's view of the part's sketches: the shown ones, with whether each
+ * has a closed profile and why not, plus how many are hidden. Only shown
+ * sketches have profiles to click; a consumed sketch hides itself and is
+ * neither "not closed" nor the sole sketch Extrude should pick.
+ */
+export function extrudeSketchStates<Id extends string>(
+  options: readonly { sketchId: Id; name: string }[],
+  shown: (sketchId: Id) => boolean,
+  viewOf: (
+    sketchId: Id
+  ) =>
+    | { regions: readonly unknown[]; profileProblem?: string | null }
+    | undefined
+): {
+  sketches: (ExtrudeSketchState & { sketchId: Id })[];
+  hidden: number;
+} {
+  const visible = options.filter((option) => shown(option.sketchId));
+  return {
+    sketches: visible.map((option) => {
+      const view = viewOf(option.sketchId);
+      return {
+        sketchId: option.sketchId,
+        name: option.name,
+        closed: Boolean(view?.regions.length),
+        problem: view?.profileProblem ?? null
+      };
+    }),
+    hidden: options.length - visible.length
+  };
+}

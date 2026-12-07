@@ -100,4 +100,53 @@ describe('extruding a sketch with overlapping lines', () => {
       expect.closeTo(6 * 5 * 2, 6)
     ]);
   });
+
+  it('accepts a closed edge drawn as two overlapping lines', async () => {
+    const manager = new CommandManager(
+      createProjectDocument('Overlap edge', toUserId('user_overlap'))
+    );
+    manager.execute(
+      composeCommands(
+        'Build',
+        commandsForCadPatch(
+          manager.document,
+          parseCadPatchProposal({
+            proposalId: 'overlap-edge',
+            summary: 'A rectangle whose bottom edge is drawn twice, overlapping.',
+            assumptions: [],
+            operations: [
+              {
+                kind: 'add_sketch',
+                name: 'Overlapping edge',
+                plane: 'XY',
+                offset: 0,
+                objects: [
+                  { objectKind: 'line', x1: 0, y1: 0, x2: 8, y2: 0 },
+                  { objectKind: 'line', x1: 3, y1: 0, x2: 10, y2: 0 },
+                  { objectKind: 'line', x1: 10, y1: 0, x2: 10, y2: 5 },
+                  { objectKind: 'line', x1: 10, y1: 5, x2: 0, y2: 5 },
+                  { objectKind: 'line', x1: 0, y1: 5, x2: 0, y2: 0 }
+                ],
+                localId: '$sketch'
+              },
+              {
+                kind: 'add_extrude',
+                name: 'Plate',
+                localId: '$plate',
+                sketchId: '$sketch',
+                distance: 1,
+                samplePoint: { x: 5, y: 2 }
+              }
+            ]
+          })
+        )
+      )
+    );
+    const document = manager.document;
+    const derived = await adapter.syncDocument(document);
+    expect(derived.warnings).toEqual([]);
+    expect(
+      derived.bodyRepresentations[document.bodyOrder[0]!]?.volume
+    ).toBeCloseTo(50, 6);
+  });
 });

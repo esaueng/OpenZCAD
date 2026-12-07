@@ -827,6 +827,7 @@ import {
 } from './lib/keymap';
 import { actionHandler, type ActionHandlers } from './lib/actions/handlers';
 import {
+  CLOSE_SKETCH_PROFILE_FIRST,
   TOOL_GROUPS,
   TOOL_META,
   editAvailability,
@@ -2577,7 +2578,8 @@ import {
 } from './lib/failedHistoryExport';
 import {
   extrudeProfileProblem,
-  extrudeSketchGuidance
+  extrudeSketchGuidance,
+  extrudeSketchStates
 } from './lib/extrudeGuidance';
 import {
   settleSuppressionNotice,
@@ -14623,6 +14625,21 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the mode change alone
   }, [interaction.mode]);
 
+  /**
+   * The sketches Extrude can take a profile from, for its guidance: only
+   * shown sketches (a consumed one hides itself and is not "not closed"),
+   * with whether each has a closed profile and, when not, why.
+   */
+  function currentExtrudeSketchStates() {
+    return extrudeSketchStates(
+      sketchOptions,
+      (sketchId) =>
+        sketchViewShown(sketchId, viewportHiddenSketchIds, movingSketch),
+      (sketchId) =>
+        sketchViews.find((candidate) => candidate.sketchId === sketchId)
+    );
+  }
+
   function startExtrude(sketchId: SketchId) {
     const view = sketchViews.find(
       (candidate) => candidate.sketchId === sketchId
@@ -16198,6 +16215,15 @@ export function App() {
   function openTool(nextTool: ToolId): boolean {
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
+      // With no closed profile anywhere, Extrude's own guidance says which
+      // shown sketch is open and why, or that every sketch is hidden.
+      if (nextTool === 'extrude' && reason === CLOSE_SKETCH_PROFILE_FIRST) {
+        const { sketches, hidden } = currentExtrudeSketchStates();
+        if (!sketches.some(({ closed }) => closed)) {
+          setStatus(extrudeSketchGuidance(sketches, hidden));
+          return false;
+        }
+      }
       setStatus(`${TOOL_META[nextTool].label}: ${reason}.`);
       return false;
     }
@@ -16271,6 +16297,9 @@ export function App() {
       return true;
     }
     if (nextTool === 'extrude') {
+      const { sketches, hidden } = currentExtrudeSketchStates();
+      // The only sketch to choose is the only shown one: a consumed sketch
+      // hides itself, and its outline is not the user's to close.
       const sketchId =
         (selectedProfiles[0]?.sketchId as SketchId | undefined) ??
         (liveInteraction.mode === 'sketch' && liveInteraction.session.sketchId
@@ -16278,33 +16307,10 @@ export function App() {
           : null) ??
         selectedSketchProfileId ??
         selectedSketch?.sketchId ??
-        (sketchOptions.length === 1 ? sketchOptions[0]!.sketchId : null);
+        (sketches.length === 1 ? sketches[0]!.sketchId : null);
       if (sketchId) {
         startExtrude(sketchId);
       } else {
-        // Only shown sketches have profiles to click; consumed ones hide
-        // themselves and are not "not closed".
-        const sketches = sketchOptions.flatMap((option) => {
-          if (
-            !sketchViewShown(
-              option.sketchId,
-              viewportHiddenSketchIds,
-              movingSketch
-            )
-          ) {
-            return [];
-          }
-          const view = sketchViews.find(
-            (candidate) => candidate.sketchId === option.sketchId
-          );
-          return [
-            {
-              name: option.name,
-              closed: Boolean(view?.regions.length),
-              problem: view?.profileProblem
-            }
-          ];
-        });
         const canPick = sketches.some(({ closed }) => closed);
         if (canPick) {
           setTool(null);
@@ -16312,10 +16318,7 @@ export function App() {
           extrudeReturnRef.current = null;
           dispatchInteraction({ type: 'pick-extrude-profiles' });
         }
-        const guidance = extrudeSketchGuidance(
-          sketches,
-          sketchOptions.length - sketches.length
-        );
+        const guidance = extrudeSketchGuidance(sketches, hidden);
         setStatus(
           canPick
             ? `${guidance} You can also drag a box around profiles.`

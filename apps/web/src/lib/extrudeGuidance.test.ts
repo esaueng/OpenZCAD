@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   extrudeProfileProblem,
-  extrudeSketchGuidance
+  extrudeSketchGuidance,
+  extrudeSketchStates
 } from './extrudeGuidance';
 
 describe('extrudeSketchGuidance', () => {
@@ -117,5 +118,58 @@ describe('extrudeProfileProblem', () => {
         { code: 'open-endpoint', severity: 'info' }
       ])
     ).toBeNull();
+  });
+});
+
+describe('extrudeSketchStates', () => {
+  const options = [
+    { sketchId: 'head', name: 'Head outline' },
+    { sketchId: 'grip', name: 'Grip section' },
+    { sketchId: 'new', name: 'Sketch 22' }
+  ];
+
+  it('keeps consumed (hidden) sketches out and counts them', () => {
+    const { sketches, hidden } = extrudeSketchStates(
+      options,
+      (id) => id === 'new',
+      (id) =>
+        id === 'new'
+          ? { regions: [], profileProblem: 'an outline crosses itself' }
+          : { regions: [{}] }
+    );
+    expect(hidden).toBe(2);
+    expect(sketches).toEqual([
+      {
+        sketchId: 'new',
+        name: 'Sketch 22',
+        closed: false,
+        problem: 'an outline crosses itself'
+      }
+    ]);
+    expect(extrudeSketchGuidance(sketches, hidden)).toBe(
+      'Extrude: Sketch 22 has no closed profile — an outline crosses itself.'
+    );
+  });
+
+  it('offers no sole sketch when the only one has hidden itself', () => {
+    const { sketches, hidden } = extrudeSketchStates(
+      [options[0]!],
+      () => false,
+      () => undefined
+    );
+    // The caller picks `sketches[0]` only when there is exactly one.
+    expect(sketches).toEqual([]);
+    expect(extrudeSketchGuidance(sketches, hidden)).toBe(
+      'Extrude: every sketch is hidden — show one from History to extrude its profiles.'
+    );
+  });
+
+  it('reads a shown sketch with no view yet as open, not closed', () => {
+    const { sketches } = extrudeSketchStates(
+      [options[2]!],
+      () => true,
+      () => undefined
+    );
+    expect(sketches[0]).toMatchObject({ closed: false, problem: null });
   });
 });
