@@ -2563,3 +2563,158 @@ describe('dependent, conflicting and locked loops (AS09 slice 3)', () => {
     expect(status.blocks[0]?.dependent).toEqual([]);
   });
 });
+
+describe('driving a loop from its closing joint (AS09 slice 3)', () => {
+  it('drives a four-bar from its closing pin against the diagonal oracle, stopping at both extremes', () => {
+    // Strict Grashof crank-rocker. The tie angle γ (coupler to rocker) sets
+    // the diagonal: |AD|² = b² + c² − 2bc cos γ = a² + d² − 2ad cos θ. The
+    // tie runs between the crank at 0° (|AD| = d − a) and 180° (a + d).
+    const [a, b, c, d] = [20, 70, 50, 60];
+    const crankFor = (tie: number) =>
+      Math.acos(
+        (a * a + d * d - b * b - c * c + 2 * b * c * Math.cos(tie * DEG)) /
+          (2 * a * d)
+      ) / DEG;
+    const extreme = (diagonal: number) =>
+      Math.acos((b * b + c * c - diagonal ** 2) / (2 * b * c)) / DEG;
+    const { set: start } = fourBar(a, b, c, d, 40, 1);
+    const tie0 = start.joints[3]?.values[0] as number;
+    for (const [sense, bound] of [
+      [1, extreme(a + d)],
+      [-1, extreme(d - a)]
+    ] as const) {
+      const targets = range(0, 60, 2).map((s) => tie0 + sense * s);
+      const { results } = sweep(start, 'tie', targets);
+      let witness: number | null | undefined;
+      for (const { value, result } of results) {
+        if (!result.ok) {
+          // The extreme: the last closed pose, on the near side of it.
+          expect(result.diagnostic.code).toBe('loop:singular');
+          const held = result.reached?.get('tie')?.[0] ?? NaN;
+          expect(sense * (bound - held)).toBeGreaterThanOrEqual(0);
+          expect(sense * (bound - held)).toBeLessThan(0.05);
+          expect(sense * (value - bound)).toBeGreaterThan(0);
+          break;
+        }
+        const theta = result.values.get('crank')?.[0] ?? NaN;
+        // Driven value and joint points, independently of the residual.
+        expect(Math.abs(theta - crankFor(value))).toBeLessThanOrEqual(1e-6);
+        const oracle = fourBarOracle(a, b, c, d, theta, 1);
+        if (!oracle) throw new Error('out of reach');
+        expectNear(
+          worldPoint(start, result.values, 'coupler', v(b, 0)),
+          oracle.P,
+          ORACLE_MM
+        );
+        expectNear(
+          worldPoint(start, result.values, 'rocker', v(c, 0)),
+          oracle.P,
+          ORACLE_MM
+        );
+        expectClosed(start, result.values, ['tie']);
+        witness ??= result.blocks[0]?.witness;
+        expect(result.blocks[0]?.witness).toBe(witness);
+      }
+      const last = results[results.length - 1];
+      expect(last?.result.ok).toBe(false);
+    }
+  });
+
+  it('drives a slider-crank from its closing slide against s² + r² − 2rs cos θ = l²', () => {
+    // The slide closes the loop here: it is listed last. It runs between
+    // l − r = 50 and l + r = 110 mm, where the crank stands at 180° and 0°.
+    const [r, l] = [30, 80];
+    const theta0 = 40;
+    const t = theta0 * DEG;
+    const s0 = r * Math.cos(t) + Math.sqrt(l * l - (r * Math.sin(t)) ** 2);
+    const rodDeg = angle(v(s0 - r * Math.cos(t), -r * Math.sin(t)));
+    const along = (origin: Vector3) => frame(origin, v(1, 0, 0), v(0, 1, 0));
+    const start: AssemblySet = {
+      components: [
+        component('ground', true),
+        component('crank'),
+        component('rod'),
+        component('block')
+      ],
+      joints: [
+        joint(
+          'crank',
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['crank', frame(v(0, 0))],
+          [theta0]
+        ),
+        joint(
+          'rod',
+          'revolute',
+          ['crank', frame(v(r, 0))],
+          ['rod', frame(v(0, 0))],
+          [rodDeg - theta0]
+        ),
+        joint(
+          'pin',
+          'revolute',
+          ['rod', frame(v(l, 0))],
+          ['block', frame(v(0, 0))],
+          [-rodDeg]
+        ),
+        joint(
+          'slide',
+          'slider',
+          ['ground', along(v(0, 0))],
+          ['block', along(v(0, 0))],
+          [s0]
+        )
+      ],
+      positions: [],
+      studies: []
+    };
+    const status = solveAssemblyLoops(start, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.closures).toEqual(['slide']);
+    for (const [sense, bound] of [
+      [1, l + r],
+      [-1, l - r]
+    ] as const) {
+      const targets = range(0, 70, 4).map((s) => s0 + sense * s);
+      const { results } = sweep(start, 'slide', targets);
+      for (const { value, result } of results) {
+        if (!result.ok) {
+          expect(result.diagnostic.code).toBe('loop:singular');
+          const held = result.reached?.get('slide')?.[0] ?? NaN;
+          expect(sense * (bound - held)).toBeGreaterThanOrEqual(0);
+          expect(sense * (bound - held)).toBeLessThan(0.05);
+          break;
+        }
+        const theta = result.values.get('crank')?.[0] ?? NaN;
+        expect(
+          Math.abs(
+            theta -
+              Math.acos((value ** 2 + r * r - l * l) / (2 * r * value)) / DEG
+          )
+        ).toBeLessThanOrEqual(1e-6);
+        expectNear(
+          worldPoint(start, result.values, 'rod', v(l, 0)),
+          v(value, 0),
+          ORACLE_MM
+        );
+        expectClosed(start, result.values, ['slide']);
+      }
+      expect(results[results.length - 1]?.result.ok).toBe(false);
+    }
+  });
+
+  it('refuses a typed closing value past its reach and keeps nothing', () => {
+    const { set } = fourBar(20, 70, 50, 60, 40, 1);
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'tie', dof: 0, value: 120 },
+      maxSteps: 64
+    });
+    if (result.ok) throw new Error('expected a stop');
+    expect(result.diagnostic.code).toBe('loop:singular');
+    expect(result.diagnostic.driver).toEqual({ jointId: 'tie', dof: 0 });
+    // The farthest closed pose is offered, never applied by the solver.
+    expect(set.joints[3]?.values[0]).toBeCloseTo(41.5516495, 6);
+    expectClosed(set, result.reached ?? new Map(), ['tie']);
+  });
+});
