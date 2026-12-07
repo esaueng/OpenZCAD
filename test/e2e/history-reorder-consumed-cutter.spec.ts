@@ -586,8 +586,8 @@ test(
  * 44px row a status's action takes. At 320px, with the cut on, a delete's
  * line ("Deleted … · Rebuilding geometry…") wraps beside "Turn off
  * section" and stands taller than that, and the notice came down over the
- * button: a tap at its centre reached the notice. The notice lifts by the
- * taller of the line and its action.
+ * button: a tap at its centre reached the notice. The notice now stands at
+ * the top of the stage, clear of the line at the sheet's foot (2026-12).
  */
 test(
   'keeps the Undo notice off Turn off section beside a wrapped line at 320×700 over a full sheet',

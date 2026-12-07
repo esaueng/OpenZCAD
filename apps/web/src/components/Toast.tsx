@@ -1,9 +1,13 @@
 import { TriangleAlert, X } from 'lucide-react';
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type KeyboardEvent,
+  type PointerEvent,
   type ReactNode
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -12,7 +16,11 @@ import { useDelayedUnmount } from '../hooks/useDelayedUnmount';
 import {
   TOAST_EXIT_MS,
   TOAST_LIFETIME_MS,
-  type ToastModel
+  toastSwipeAxis,
+  toastSwipeDismisses,
+  toastSwipeOffset,
+  type ToastModel,
+  type ToastSwipeAxis
 } from '../lib/toasts';
 
 interface ToastHostProps {
@@ -20,16 +28,49 @@ interface ToastHostProps {
   onDismiss(id: number): void;
 }
 
+/** A touch on the card, from its press until it lets go. */
+interface ToastGesture {
+  pointerId: number;
+  x: number;
+  y: number;
+  axis: ToastSwipeAxis | null;
+}
+
+/** Where a swipe has carried the card. `flung` once it is let go to leave. */
+interface ToastSwipe {
+  id: number;
+  x: number;
+  y: number;
+  flung: boolean;
+}
+
+/** The custom property the compact stage's status line clears the card by. */
+export const COMPACT_NOTICE_HEIGHT_PROPERTY = '--compact-notice-h';
+
 /**
- * One transient notice at the bottom of the viewport, above the selection
- * chip. It expires on its own, waits while the pointer or focus is on it, and
- * carries at most one action — the action a user reaches for right after the
- * thing the toast reports, which so far is always Undo.
+ * One transient notice over the viewport: at the foot of the regular stage,
+ * at the top of a phone's (compact-shell.css), as a phone's banners stand.
+ * It expires on its own, waits while a mouse pointer or the focus is on it
+ * (a finger only while it is down: a tap must not pin it for good), goes
+ * with a swipe sideways or up, and carries at most one action — the action
+ * a user reaches for right after the thing the toast reports, which so far
+ * is always Undo. Every notice is also in Settings › Activity log (App's
+ * `announce`).
  */
 export function ToastHost({ toast, onDismiss }: ToastHostProps) {
   const { rendered, closing } = useDelayedUnmount(toast, TOAST_EXIT_MS);
   const [held, setHeld] = useState(false);
+  // A finger down on the card holds it, as a hovering mouse does, but only
+  // until it lifts.
+  const [touching, setTouching] = useState(false);
+  const [swipe, setSwipe] = useState<ToastSwipe | null>(null);
+  const gestureRef = useRef<ToastGesture | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  const cardCallback = useCallback((element: HTMLDivElement | null) => {
+    cardRef.current = element;
+    setCard(element);
+  }, []);
   // Where focus was before it entered the card, for when the card leaves.
   const returnFocusRef = useRef<HTMLElement | null>(null);
   // The toast whose action has run: the card stays mounted for its exit
@@ -40,7 +81,7 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
   const noticeHost = useCompactNoticeHost();
 
   useEffect(() => {
-    if (!toast || held) {
+    if (!toast || held || touching) {
       return;
     }
     const timer = window.setTimeout(
@@ -48,7 +89,33 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
       TOAST_LIFETIME_MS
     );
     return () => window.clearTimeout(timer);
-  }, [toast, held, onDismiss]);
+  }, [toast, held, touching, onDismiss]);
+
+  // On a phone the card stands at the stage's top, where the status line
+  // stands too: the line steps down by the card's height while it is up
+  // (compact-shell.css). The card wraps, so its height is measured.
+  useLayoutEffect(() => {
+    const shell = noticeHost?.closest<HTMLElement>('.app-shell') ?? null;
+    if (!shell || !card) return;
+    const measure = () => {
+      const height = card.getBoundingClientRect().height;
+      if (height > 0)
+        shell.style.setProperty(
+          COMPACT_NOTICE_HEIGHT_PROPERTY,
+          `${Math.ceil(height)}px`
+        );
+    };
+    measure();
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(measure);
+    observer?.observe(card);
+    return () => {
+      observer?.disconnect();
+      shell.style.removeProperty(COMPACT_NOTICE_HEIGHT_PROPERTY);
+    };
+  }, [noticeHost, card]);
 
   const id = rendered?.id;
   /**
@@ -70,9 +137,81 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
       }
     }
     returnFocusRef.current = null;
+    gestureRef.current = null;
     setHeld(false);
+    setTouching(false);
     onDismiss(id);
   };
+  const endGesture = () => {
+    gestureRef.current = null;
+    setTouching(false);
+  };
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    // A mouse holds the card by hovering; its action and close are clicked.
+    if (event.pointerType === 'mouse' || closing || id === undefined) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest('button') !== null
+    )
+      return;
+    gestureRef.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      axis: null
+    };
+    setTouching(true);
+  };
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId || id === undefined)
+      return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    if (!gesture.axis) {
+      gesture.axis = toastSwipeAxis(dx, dy);
+      if (!gesture.axis) return;
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        // The pointer has already gone; the card follows what arrives.
+      }
+    }
+    setSwipe({ id, ...toastSwipeOffset(gesture.axis, dx, dy), flung: false });
+  };
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    endGesture();
+    if (!gesture.axis || id === undefined) return;
+    const dx = event.clientX - gesture.x;
+    const dy = event.clientY - gesture.y;
+    if (!toastSwipeDismisses(gesture.axis, dx, dy)) {
+      setSwipe(null);
+      return;
+    }
+    // Carried on out the way it was going while it fades.
+    const box = event.currentTarget.getBoundingClientRect();
+    setSwipe(
+      gesture.axis === 'x'
+        ? { id, x: Math.sign(dx) * box.width, y: 0, flung: true }
+        : { id, x: 0, y: -box.height, flung: true }
+    );
+    dismiss(false);
+  };
+  const onPointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    if (gestureRef.current?.pointerId !== event.pointerId) return;
+    endGesture();
+    setSwipe(null);
+  };
+  const swiped = swipe && swipe.id === id ? swipe : null;
+  const swipeStyle: CSSProperties | undefined = swiped
+    ? {
+        translate: `${swiped.x}px ${swiped.y}px`,
+        // Under the finger it follows at once; let go, it eases on out.
+        ...(swiped.flung ? {} : { transition: 'none' })
+      }
+    : undefined;
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
       event.stopPropagation();
@@ -92,14 +231,26 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
         ? withHost(
             noticeHost,
             <div
-              ref={cardRef}
+              ref={cardCallback}
               // The one toast look (primitives.css, U13 owner decision 8):
               // a line on a soft card, a glyph for a warning, a quiet
               // action and a close that shows on hover or focus.
               className={`toast oz-toast${rendered.tone === 'warning' ? ' warning' : ''}${closing ? ' closing' : ''}`}
               inert={closing}
-              onMouseEnter={() => setHeld(true)}
-              onMouseLeave={() => setHeld(false)}
+              style={swipeStyle}
+              // A touch screen sends a tap's mouse events too, and its
+              // leave only on the next tap elsewhere: held by those, a
+              // tapped notice stood until then.
+              onPointerEnter={(event) => {
+                if (event.pointerType === 'mouse') setHeld(true);
+              }}
+              onPointerLeave={(event) => {
+                if (event.pointerType === 'mouse') setHeld(false);
+              }}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerCancel}
               onFocus={(event) => {
                 const from = event.relatedTarget;
                 if (!(

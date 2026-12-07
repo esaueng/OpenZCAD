@@ -89,17 +89,132 @@ describe('ToastHost', () => {
   it('waits while the pointer is on it', () => {
     const onDismiss = vi.fn();
     render(<ToastHost toast={toast()} onDismiss={onDismiss} />);
-    fireEvent.mouseEnter(card()!);
+    fireEvent.pointerEnter(card()!, { pointerType: 'mouse' });
     act(() => {
       vi.advanceTimersByTime(TOAST_LIFETIME_MS * 2);
     });
     expect(onDismiss).not.toHaveBeenCalled();
 
-    fireEvent.mouseLeave(card()!);
+    fireEvent.pointerLeave(card()!, { pointerType: 'mouse' });
     act(() => {
       vi.advanceTimersByTime(TOAST_LIFETIME_MS);
     });
     expect(onDismiss).toHaveBeenCalledWith(1);
+  });
+
+  it('is not pinned by a tap: a finger holds it only while it is down', () => {
+    // A phone sends a tap's enter, and its leave only on the next tap
+    // elsewhere: held by that, a tapped notice never went (beta, 2026-12).
+    const onDismiss = vi.fn();
+    render(<ToastHost toast={toast()} onDismiss={onDismiss} />);
+    const target = card()!;
+    fireEvent.pointerEnter(target, { pointerType: 'touch' });
+    fireEvent.mouseEnter(target);
+    fireEvent.pointerDown(target, { pointerType: 'touch', pointerId: 4 });
+    act(() => {
+      vi.advanceTimersByTime(TOAST_LIFETIME_MS * 2);
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+    fireEvent.pointerUp(target, { pointerType: 'touch', pointerId: 4 });
+    act(() => {
+      vi.advanceTimersByTime(TOAST_LIFETIME_MS);
+    });
+    expect(onDismiss).toHaveBeenCalledWith(1);
+  });
+
+  it('goes with a swipe sideways or up, and snaps back from a short one', () => {
+    const onDismiss = vi.fn();
+    const { rerender } = render(
+      <ToastHost toast={toast()} onDismiss={onDismiss} />
+    );
+    const swipe = (to: { x: number; y: number }) => {
+      const target = card()!;
+      const at = { pointerType: 'touch', pointerId: 7 };
+      fireEvent.pointerDown(target, { ...at, clientX: 100, clientY: 100 });
+      fireEvent.pointerMove(target, {
+        ...at,
+        clientX: 100 + to.x,
+        clientY: 100 + to.y
+      });
+      fireEvent.pointerUp(target, {
+        ...at,
+        clientX: 100 + to.x,
+        clientY: 100 + to.y
+      });
+    };
+
+    // Too short: it follows the finger, then returns to its place.
+    const target = card()!;
+    fireEvent.pointerDown(target, {
+      pointerType: 'touch',
+      pointerId: 7,
+      clientX: 100,
+      clientY: 100
+    });
+    fireEvent.pointerMove(target, {
+      pointerType: 'touch',
+      pointerId: 7,
+      clientX: 130,
+      clientY: 102
+    });
+    expect(target.style.translate).toBe('30px 0px');
+    fireEvent.pointerUp(target, {
+      pointerType: 'touch',
+      pointerId: 7,
+      clientX: 130,
+      clientY: 102
+    });
+    expect(target.style.translate).toBe('');
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    // A pull down is no swipe.
+    swipe({ x: 0, y: 80 });
+    expect(card()!.style.translate).toBe('');
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    swipe({ x: -90, y: 4 });
+    expect(onDismiss).toHaveBeenCalledWith(1);
+
+    onDismiss.mockClear();
+    rerender(<ToastHost toast={toast({ id: 2 })} onDismiss={onDismiss} />);
+    swipe({ x: 2, y: -40 });
+    expect(onDismiss).toHaveBeenCalledWith(2);
+  });
+
+  it('takes no swipe from its buttons or a mouse', () => {
+    const onDismiss = vi.fn();
+    render(
+      <ToastHost
+        toast={toast({ action: { label: 'Undo', run: vi.fn() } })}
+        onDismiss={onDismiss}
+      />
+    );
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    fireEvent.pointerDown(undo, { pointerType: 'touch', pointerId: 1 });
+    fireEvent.pointerMove(undo, {
+      pointerType: 'touch',
+      pointerId: 1,
+      clientX: 200
+    });
+    fireEvent.pointerUp(undo, {
+      pointerType: 'touch',
+      pointerId: 1,
+      clientX: 200
+    });
+    const target = card()!;
+    fireEvent.pointerDown(target, { pointerType: 'mouse', pointerId: 2 });
+    fireEvent.pointerMove(target, {
+      pointerType: 'mouse',
+      pointerId: 2,
+      clientX: 200
+    });
+    fireEvent.pointerUp(target, {
+      pointerType: 'mouse',
+      pointerId: 2,
+      clientX: 200
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(target.style.translate).toBe('');
   });
 
   it('runs the action and then dismisses', () => {
@@ -303,6 +418,44 @@ describe('ToastHost after an action', () => {
     } finally {
       stage.remove();
       host.remove();
+    }
+  });
+
+  it('publishes its height on the compact shell for the status line to clear', () => {
+    // On a phone the card stands at the stage's top, where the status line
+    // stands: the line steps down by the card's (wrapped) height.
+    const shell = document.createElement('div');
+    shell.className = 'app-shell';
+    const host = document.createElement('div');
+    shell.append(host);
+    document.body.append(shell);
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        return new DOMRect(
+          0,
+          0,
+          200,
+          this.classList.contains('toast') ? 41.2 : 0
+        );
+      });
+    const view = (model: ToastModel | null) => (
+      <CompactNoticeHostContext.Provider value={host}>
+        <ToastHost toast={model} onDismiss={vi.fn()} />
+      </CompactNoticeHostContext.Provider>
+    );
+    try {
+      const { rerender } = render(view(toast()));
+      expect(shell.style.getPropertyValue('--compact-notice-h')).toBe('42px');
+      rerender(view(null));
+      act(() => {
+        vi.advanceTimersByTime(TOAST_EXIT_MS);
+      });
+      expect(card()).toBeNull();
+      expect(shell.style.getPropertyValue('--compact-notice-h')).toBe('');
+    } finally {
+      rect.mockRestore();
+      shell.remove();
     }
   });
 });

@@ -167,9 +167,10 @@ describe('WorkspaceReadout', () => {
     }
   });
 
-  it('follows a refusal onto a full compact sheet and lifts the notice there', () => {
-    // Over a full sheet the line is drawn in the notice host, under the
-    // action notice's Undo, which reads the line's height from the host.
+  it('follows a refusal onto a full compact sheet, where nothing lifts by it', () => {
+    // Over a full sheet the line is drawn in the notice host, at the
+    // sheet's foot; the notice stands at the top (compact-shell.css), so
+    // the line's height is published nowhere there.
     const refusal =
       'Cannot reorder: “Locate Offset vent” would run after “Subtract pocket and vent” already replaced “Offset vent”. Keep “Locate Offset vent” before “Subtract pocket and vent”.';
     const observed: Element[] = [];
@@ -224,19 +225,16 @@ describe('WorkspaceReadout', () => {
       expect(observed.at(-1)).toBe(
         viewer.querySelector('.workspace-toast-body')
       );
-      // The full sheet draws the line on the host: a new node, measured and
-      // watched there, and the stage it left keeps no stale height.
+      // The full sheet draws the line on the host: a new node, and the
+      // stage it left keeps no stale height.
       rerender(view(true));
       const moved = host.querySelector('.workspace-toast-body');
       expect(moved).not.toBeNull();
       expect(viewer.querySelector('.workspace-toast')).toBeNull();
-      expect(observed.at(-1)).toBe(moved);
       expect(viewer.style.getPropertyValue('--workspace-toast-live-h')).toBe(
         ''
       );
-      expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe(
-        '81px'
-      );
+      expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe('');
     } finally {
       rect.mockRestore();
       vi.unstubAllGlobals();
@@ -309,8 +307,7 @@ describe('WorkspaceReadout', () => {
   it('keeps a warning standing over a full compact sheet through its fade', () => {
     // #2434: over a full sheet a status with nothing to tap steps aside,
     // and a refusal or warning went with it. Marked as standing, it keeps
-    // its place and publishes its height on the notice host for the notice
-    // above, held until its fade has run.
+    // its place, held until its fade has run.
     vi.useFakeTimers();
     const rect = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
@@ -354,21 +351,14 @@ describe('WorkspaceReadout', () => {
       expect(host).toContainElement(toast);
       expect(toast).toHaveClass('is-standing');
       expect(toast).not.toHaveClass('is-refusal');
-      expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe(
-        '41px'
-      );
-      // Expired: fading out, still standing, the notice still clear of it.
+      // Expired: fading out, still standing.
       rerender(view(warning, 'warning', 0));
       expect(toast).toHaveClass('hidden');
       expect(toast).toHaveClass('is-standing');
-      expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe(
-        '41px'
-      );
       act(() => {
         vi.advanceTimersByTime(OVERLAY_EXIT_MS);
       });
       expect(toast).not.toHaveClass('is-standing');
-      expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe('');
       // An ordinary status may still step aside.
       rerender(view('Added box.', 'ready', Date.now()));
       expect(toast).not.toHaveClass('hidden');
@@ -428,56 +418,51 @@ describe('WorkspaceReadout', () => {
         /:not\(:has\(\.workspace-toast-undo\), \.is-standing\)/
       );
     }
-    const lift = rules.find(({ selectors }) =>
-      selectors.some((selector) =>
-        selector.includes(
-          '.compact-notice-host:has( .workspace-toast.is-standing:not(.has-action, .ready, [data-section-line]) ) .toast'
-        )
+    // The notice stands at the stage's top, never stacked on the line at
+    // the sheet's foot: no rule lifts it by the line any more.
+    expect(
+      rules.filter(
+        ({ selectors, body }) =>
+          /margin-bottom/.test(body) &&
+          selectors.some((selector) =>
+            selector.includes('.compact-notice-host:has(')
+          )
       )
-    );
-    expect(lift?.body).toMatch(
-      /margin-bottom:\s*calc\(var\(--workspace-toast-live-h, 28px\) \+ var\(--sp-1\)\)/
-    );
+    ).toEqual([]);
   });
 
-  it('lifts the notice by the taller of a wrapped line and its action over a full sheet', () => {
-    // Review of #2438: at 320px a delete's line wraps beside "Turn off
-    // section", taller than the 44px action the notice lifted by, and the
-    // notice came down over the button. On the host the line publishes the
-    // taller of itself and its action.
-    let bodyHeight = 90.2;
+  it('publishes nothing on the host for a line with an action over a full sheet', () => {
+    // Over a full sheet the line and its action (Turn off section) stand
+    // at the sheet's foot and the notice at the top (compact-shell.css):
+    // the notice no longer lifts by the line's height, so none is kept.
     const rect = vi
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function (this: HTMLElement) {
-        const height = this.classList.contains('workspace-toast-body')
-          ? bodyHeight
-          : this.classList.contains('workspace-toast-undo')
-            ? 44
-            : 0;
-        return new DOMRect(0, 0, 0, height);
+        return new DOMRect(
+          0,
+          0,
+          0,
+          this.classList.contains('workspace-toast-body') ? 90.2 : 0
+        );
       });
     const host = document.createElement('div');
     host.className = 'compact-notice-host';
     document.body.append(host);
     try {
-      const view = (geometry: boolean, status = 'Deleted Long name.') => (
+      render(
         <CompactCommandRowContext.Provider value={COMPACT}>
           <CompactNoticeHostContext.Provider value={host}>
             <CompactStatusHostContext.Provider value={host}>
               <div className="viewer-area">
                 <WorkspaceReadout
                   {...SUMMARY}
-                  status={status}
+                  status="Deleted Long name."
                   statusImmediate
                   tone="running"
-                  geometryStatus={
-                    geometry
-                      ? {
-                          phase: 'Rebuilding geometry…',
-                          projection: 'showing the previous result'
-                        }
-                      : null
-                  }
+                  geometryStatus={{
+                    phase: 'Rebuilding geometry…',
+                    projection: 'showing the previous result'
+                  }}
                   section={{
                     label: 'Section · XY',
                     note: null,
@@ -490,27 +475,9 @@ describe('WorkspaceReadout', () => {
           </CompactNoticeHostContext.Provider>
         </CompactCommandRowContext.Provider>
       );
-      const { rerender } = render(view(true));
       const toast = screen.getByRole('contentinfo');
       expect(host).toContainElement(toast);
-      expect(
-        screen.getByRole('button', { name: 'Turn off section view' })
-      ).toBeInTheDocument();
       expect(toast).toHaveClass('has-action');
-      expect(toast).not.toHaveClass('is-standing');
-      expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe(
-        '91px'
-      );
-      // A line shorter than its action: the action's row.
-      bodyHeight = 20;
-      rerender(view(true, 'Deleted box.'));
-      expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe(
-        '44px'
-      );
-      // The model ready, the cut's own line, not drawn over the sheet:
-      // nothing for the notice to clear.
-      rerender(view(false, ''));
-      expect(toast).toHaveAttribute('data-section-line');
       expect(host.style.getPropertyValue('--workspace-toast-live-h')).toBe('');
     } finally {
       rect.mockRestore();
@@ -522,8 +489,11 @@ describe('WorkspaceReadout', () => {
     )
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\s+/g, ' ');
+    expect(css).toMatch(
+      /\.app-shell\[data-shell='compact'\] \.compact-notice-host \.toast \{[^}]*top: var\(--sp-2\);[^}]*bottom: auto;/
+    );
     expect(css).toContain(
-      '.compact-notice-host:has( .workspace-toast.has-action:not(.hidden, .ready, [data-section-line]) ) .toast { margin-bottom: calc( max(var(--compact-target), var(--workspace-toast-live-h, 0px)) + var(--sp-1) ); }'
+      ".app-shell[data-shell='compact']:has(.compact-notice-host .toast:not(.closing)) .workspace.column-layout :is(.workspace-toast, .activity-lane) { top: calc(var(--sp-2) + var(--compact-notice-h, 28px) + var(--sp-1)); }"
     );
   });
 

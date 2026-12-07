@@ -579,44 +579,27 @@ export function WorkspaceReadout({
   }, [compactShell, refusal, expanded, shownStatus]);
   // A refusal or a warning is news to read whatever covers the stage: over
   // a full compact sheet, where an ordinary status with nothing to tap steps
-  // aside, it keeps its place under the action notice (compact-shell.css,
-  // #2434). Held through the fade as the refusal is, so the notice above
-  // stays clear of it until it has gone.
+  // aside, it keeps its place at the sheet's foot (compact-shell.css,
+  // #2434). Held through the fade as the refusal is.
   const standing =
     refusal ||
     (paced.tone === 'warning' && shownStatus !== '' && (shown || quiet));
   // Something to tap beside the line (Undo, Turn off section, Take over
-  // editing): over a full compact sheet the notice stands over it.
+  // editing).
   const hasAction = undoShown || statusActionShown || turnOffShown;
   // A wrapped refusal is taller than the 28px row the notice lane allows a
   // status, so the rows stacked above it (the Undo toast) lift by its real
-  // height, published as the activity pill publishes its own: on the viewer
-  // for the stage's lane, or, over a full compact sheet, on the notice host
-  // that draws the line beside the action notice. A phone wraps every
-  // status, so there a standing warning publishes its height too, and so
-  // does a line with an action: at 320px a long one wraps beside "Turn off
-  // section", and the notice, lifted by the 44px action alone, came down
-  // over the button. On the host the row is the taller of the line and its
-  // action. The body is taken by a callback ref: the sheet coming up to full
-  // moves the line onto that host as a new node, which the measure must
-  // follow.
+  // height, published on the viewer as the activity pill publishes its own.
+  // A phone's notice stands at the stage's top instead, clear of the line
+  // wherever it is (compact-shell.css), so nothing is published there. The
+  // body is taken by a callback ref: the sheet coming up to full moves the
+  // line onto the notice host as a new node, which the measure must follow.
   const [statusBody, setStatusBody] = useState<HTMLElement | null>(null);
-  // The cut's own line is not drawn over the sheet (compact-shell.css).
-  const lifted = standing || (hasAction && shown && !sectionShown);
   useLayoutEffect(() => {
-    if (!lifted || !statusBody) return;
-    const viewer = refusal
-      ? statusBody.closest<HTMLElement>('.viewer-area')
-      : null;
-    const host = statusHost?.contains(statusBody) ? statusHost : null;
+    if (!refusal || !statusBody) return;
+    const viewer = statusBody.closest<HTMLElement>('.viewer-area');
+    if (!viewer) return;
     const row = statusBody.parentElement;
-    if (!viewer && !host) return;
-    const actions = () =>
-      row
-        ? Array.from(
-            row.querySelectorAll<HTMLElement>(':scope > .workspace-toast-undo')
-          )
-        : [];
     // On the regular stage the line is one card with its actions: the
     // card is the row's height.
     const measured = row?.classList.contains('workspace-toast-pill')
@@ -625,22 +608,10 @@ export function WorkspaceReadout({
     const measure = () => {
       const height = measured.getBoundingClientRect().height;
       if (height <= 0) return;
-      if (viewer && refusal)
-        viewer.style.setProperty(
-          '--workspace-toast-live-h',
-          `${Math.ceil(height)}px`
-        );
-      if (host) {
-        const tallest = actions().reduce(
-          (most, action) =>
-            Math.max(most, action.getBoundingClientRect().height),
-          height
-        );
-        host.style.setProperty(
-          '--workspace-toast-live-h',
-          `${Math.ceil(tallest)}px`
-        );
-      }
+      viewer.style.setProperty(
+        '--workspace-toast-live-h',
+        `${Math.ceil(height)}px`
+      );
     };
     measure();
     const observer =
@@ -648,13 +619,11 @@ export function WorkspaceReadout({
         ? null
         : new ResizeObserver(measure);
     observer?.observe(measured);
-    if (host) for (const action of actions()) observer?.observe(action);
     return () => {
       observer?.disconnect();
-      viewer?.style.removeProperty('--workspace-toast-live-h');
-      host?.style.removeProperty('--workspace-toast-live-h');
+      viewer.style.removeProperty('--workspace-toast-live-h');
     };
-  }, [lifted, refusal, hasAction, statusBody, statusHost, shownStatus]);
+  }, [refusal, statusBody, shownStatus]);
   // On the stage, a refusal fades in once the Undo toast's glide up to its
   // row has made room (quiet-stage.css). Taking the place of a status
   // already drawn, it had no fade to wait: the taller text stood at once and

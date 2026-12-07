@@ -491,9 +491,26 @@ async function tapNoticeUndo(page: Page) {
         .map((animation) => animation.finished)
     )
   );
+  // The drawn button keeps the card one tight line; its 44px reach is
+  // drawn past the card (compact-shell.css): taps 21px either side of its
+  // centre, across and up and down, still reach it.
   const box = (await undo.boundingBox())!;
   expect(box.width).toBeGreaterThanOrEqual(43.5);
-  expect(box.height).toBeGreaterThanOrEqual(43.5);
+  const reach = await undo.evaluate((element) => {
+    const r = element.getBoundingClientRect();
+    const x = r.left + r.width / 2;
+    const y = r.top + r.height / 2;
+    return [
+      [x - 21, y],
+      [x + 21, y],
+      [x, y - 21],
+      [x, y + 21]
+    ].map(([px, py]) => {
+      const hit = document.elementFromPoint(px!, py!);
+      return hit !== null && element.contains(hit);
+    });
+  });
+  expect(reach).toEqual([true, true, true, true]);
   await undo.tap();
 }
 
