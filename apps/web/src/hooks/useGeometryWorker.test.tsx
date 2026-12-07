@@ -20,12 +20,18 @@ import { ProjectionSender } from '../lib/projectionStream';
 import { STALE_CHUNK_MESSAGE } from '../lib/staleChunk';
 import { geometryContentKey } from '../worker/exactRebuildCache';
 import { isWorkerDown, isWorkerOutage } from '../lib/backgroundWork';
+import { showAssembleDisplay } from '../lib/assembly/assembleDisplay';
 
 // AS09 slice 4: the loop check the client asks before an export that
 // places assembly parts (its own behaviour is tested in loopDrive.test.ts).
 const { exportLoopRefusal } = vi.hoisted(() => ({
   exportLoopRefusal: vi.fn(
-    (_document: unknown, _bodyIds: unknown): string | null => null
+    (
+      _document: unknown,
+      _bodyIds: unknown,
+      _rowId?: unknown,
+      _display?: unknown
+    ): string | null => null
   )
 }));
 vi.mock('../lib/assembly/loopExport', () => ({ exportLoopRefusal }));
@@ -1735,7 +1741,12 @@ describe('useGeometryWorker', () => {
       })
     ).rejects.toThrow(refusal);
     // The row it builds: another row's parts are not this thread's to see.
-    expect(exportLoopRefusal).toHaveBeenCalledWith(document, [body], 'row_b');
+    expect(exportLoopRefusal).toHaveBeenCalledWith(
+      document,
+      [body],
+      'row_b',
+      document
+    );
     expect(exports()).toHaveLength(0);
     // Every shown body: the check is asked about all of them.
     exportLoopRefusal.mockReturnValueOnce(refusal);
@@ -1744,7 +1755,12 @@ describe('useGeometryWorker', () => {
         allShownBodies: true
       })
     ).rejects.toThrow(refusal);
-    expect(exportLoopRefusal).toHaveBeenLastCalledWith(document, [], undefined);
+    expect(exportLoopRefusal).toHaveBeenLastCalledWith(
+      document,
+      [],
+      undefined,
+      document
+    );
     expect(exports()).toHaveLength(0);
     // Closed loops: the export is sent as before.
     // Left pending: the worker closes with the hook.
@@ -1759,6 +1775,51 @@ describe('useGeometryWorker', () => {
       .catch(() => {});
     expect(exportLoopRefusal).not.toHaveBeenCalled();
     expect(exports()).toHaveLength(2);
+  });
+
+  it('hands the loop check what Assemble showed as the export captured its document (AS09, re-check of 7dad23ef9)', async () => {
+    installWorker();
+    const base = createProjectDocument('Loop', toUserId('user'));
+    const document = {
+      ...base,
+      assembly: {
+        components: [],
+        joints: [{ id: 'tie' }],
+        positions: [],
+        studies: []
+      }
+    } as unknown as ProjectDocument;
+    const shown = { ...document, name: 'shown at capture' };
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => null,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const refusal =
+      'The loop of a and b does not close as it stands. Close it in Assemble to export the assembly.';
+    exportLoopRefusal.mockClear();
+    exportLoopRefusal.mockReturnValueOnce(refusal);
+    try {
+      showAssembleDisplay({ document, display: shown });
+      const pending = result.current.exportModel('step', document, [], {
+        allShownBodies: true
+      });
+      // While the check's chunk loads: a save echo registers an equal copy,
+      // then the panel shows another display for the same document. Neither
+      // reaches this export's check.
+      showAssembleDisplay({ document: { ...document }, display: document });
+      showAssembleDisplay({
+        document,
+        display: { ...document, name: 'shown later' }
+      });
+      await expect(pending).rejects.toThrow(refusal);
+      expect(exportLoopRefusal).toHaveBeenCalledTimes(1);
+      expect(exportLoopRefusal.mock.calls[0]![3]).toBe(shown);
+    } finally {
+      showAssembleDisplay(null);
+    }
   });
 
   it('aborting an export rejects it, tells the worker, and drops the late result', async () => {

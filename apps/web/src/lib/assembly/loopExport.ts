@@ -5,7 +5,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { panelAssemblyView } from './assemblyView';
-import { assembleDisplayFor, openLoopWarnings } from './loopDrive';
+import { openLoopWarnings } from './loopDrive';
 
 /**
  * AS09 slice 4: why an export cannot place the assembly's parts, or null.
@@ -15,9 +15,10 @@ import { assembleDisplayFor, openLoopWarnings } from './loopDrive';
  * describe it open: the export is refused instead, whole.
  *
  * Owner decision, option A: this is Assemble's own answer, not a guess at
- * the parts the exact writer builds. It reads the document Assemble's
- * panel shows (with the bodies of parts pinned to other rows, once built)
- * while that panel shows this very document, builds the view the panel
+ * the parts the exact writer builds. It reads `display`, the document
+ * Assemble's panel showed for `document` when the export captured it (with
+ * the bodies of parts pinned to other rows, once built; `assembleDisplayFor`
+ * at that moment, or `document` itself), builds the view the panel
  * builds (`panelAssemblyView`) at the saved values the export writes (a
  * drag or a scrubbed study frame is never written), and takes the loops
  * it warns about
@@ -35,7 +36,8 @@ import { assembleDisplayFor, openLoopWarnings } from './loopDrive';
 export function exportLoopRefusal(
   document: ProjectDocument,
   bodyIds: readonly BodyId[],
-  rowId?: string | null
+  rowId?: string | null,
+  display: ProjectDocument = document
 ): string | null {
   const set = document.assembly;
   if (!set || set.components.length === 0 || set.joints.length === 0)
@@ -63,7 +65,7 @@ export function exportLoopRefusal(
     };
     if (!bodyIds.some(ofPart)) return null;
   }
-  const view = panelAssemblyView(assembleDisplayFor(document));
+  const view = panelAssemblyView(display);
   const open = view && openLoopWarnings(view.loops)[0];
   return view && open
     ? `${assemblyOpenLoopMessage(view.set, open)} Close it in Assemble to export the assembly.`

@@ -92,6 +92,7 @@ import type {
 import type { SketchEntityFreedomReport } from '../lib/sketch/entityFreedom';
 
 import { prepareStepWorker } from '../lib/preparedStepWorker';
+import { assembleDisplayFor } from '../lib/assembly/assembleDisplay';
 
 function createGeometryWorker(): Worker {
   return observeWorker(
@@ -2155,21 +2156,27 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       // AS09 slice 4: an export that places the assembly's parts is refused
       // while a loop the solver drives is open (`exportLoopRefusal`), asked
       // from its own lazy chunk so the solver stays out of the entry chunk.
+      // What Assemble shows for this document is read now, as the export
+      // captures it: nothing the panel registers while the chunk loads (a
+      // save echo, an edit) changes the answer.
       if (
         PLACING_EXPORT_FORMATS.has(format) &&
         (document.assembly?.joints.length ?? 0) > 0
-      )
+      ) {
+        const display = assembleDisplayFor(document);
         return import('../lib/assembly/loopExport').then(
           ({ exportLoopRefusal }) => {
             const refusal = exportLoopRefusal(
               document,
               options?.allShownBodies ? [] : bodyIds,
-              options?.rowId
+              options?.rowId,
+              display
             );
             if (refusal) throw new Error(refusal);
             return postExport(format, document, bodyIds, options);
           }
         );
+      }
       return postExport(format, document, bodyIds, options);
     },
     meshQuality(document, bodyIds, deflection, options) {

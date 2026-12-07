@@ -794,10 +794,17 @@ loop through the solve or refuses, naming the loop.
   `loopJointNote` also reads, so a block the solver declines is never one).
   It reads the document the panel shows: the panel registers its display
   document, with the bodies of parts pinned to other rows once built
-  (`showAssembleDisplay`), and the check uses it while the panel shows the
-  very document the export captured. Otherwise, including when the
-  document changed while the check's chunk loaded, it judges the export's
-  own document, so it never mixes revisions. There is no filter of its own: a part a
+  (`showAssembleDisplay`, in the small registry
+  [`assembleDisplay.ts`](../../apps/web/src/lib/assembly/assembleDisplay.ts),
+  routed into the preloaded `model` chunk so the shared lazy chunks stay
+  where they are).
+  The geometry worker client reads it synchronously as the export captures
+  its document, before the check's chunk loads, and only while the panel
+  shows that very document object (otherwise the document itself), then
+  hands it to the check. The check judges the captured document with the
+  display captured with it, so nothing registered later (a save echo, an
+  edit, a row built meanwhile) changes the answer. There is no filter of
+  its own: a part a
   parameter hides keeps its built body, so Assemble keeps it in the loop,
   and while that loop is open the export is refused. Where Assemble shows
   no warning, the export goes through as on `main`. An export of bodies no
@@ -864,8 +871,9 @@ and interference of loops", covers:
 - a part suppressed in the active row and pinned to a row that builds it:
   refused once Assemble's panel shows that row's body, as Assemble warns;
   the panel registering that document and clearing it when closed; an
-  export judged on the document it captured when the panel shows a later
-  revision;
+  export judged on the document and display it captured when the panel
+  shows a later revision, an equal copy (a save echo) or another display
+  since, and the client reading the display at capture;
 - a saved loop that closes exported while a scrubbed study frame shows it
   open, and a saved open loop refused while a frame shows it closed;
 - the gate and Assemble's warning agreeing on a matrix: open, closed, a

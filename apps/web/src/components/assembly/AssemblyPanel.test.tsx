@@ -12,7 +12,7 @@ import {
   withLiveBodies
 } from '../../test/assemblyFixture';
 import { assemblyComponentRows } from '../../lib/assembly/componentRowDraw';
-import { assembleDisplayFor } from '../../lib/assembly/loopDrive';
+import { assembleDisplayFor } from '../../lib/assembly/assembleDisplay';
 import {
   assemblyRuntime,
   getAssemblyRuntime,

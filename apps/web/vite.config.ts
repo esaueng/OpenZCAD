@@ -739,6 +739,11 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
               id.includes('/apps/web/src/lib/editTrace.ts') ||
               id.includes('/apps/web/src/lib/topologyResolution.ts') ||
               id.includes('/apps/web/src/lib/topologyLabels.ts') ||
+              // AS09: what Assemble shows, read by the geometry worker client
+              // as an export captures its document and registered by the
+              // lazy Assemble panel. One variable, no runtime imports: keep it
+              // in this preloaded chunk so the shared lazy chunks stay put.
+              id.includes('/apps/web/src/lib/assembly/assembleDisplay.ts') ||
               // Room transport validation is shared by the eager socket hook
               // and named saves. Keep it in this already preloaded chunk.
               id.includes('/apps/web/src/lib/collaborationProtocol.ts') ||

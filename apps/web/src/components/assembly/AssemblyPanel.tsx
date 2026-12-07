@@ -46,7 +46,7 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
-import { showAssembleDisplay } from '../../lib/assembly/loopDrive';
+import { showAssembleDisplay } from '../../lib/assembly/assembleDisplay';
 import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRows';
 import {
   assemblyStatusChip,

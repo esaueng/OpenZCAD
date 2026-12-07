@@ -69,13 +69,13 @@ import {
   loopDragAnchored,
   loopJointNote,
   loopStatus,
-  showAssembleDisplay,
   loopStudyPose,
   savePositionLoopRefusal,
   showAssemblyDocument,
   studyLoopBlocks
 } from './loopDrive';
 import { exportLoopRefusal } from './loopExport';
+import { assembleDisplayFor, showAssembleDisplay } from './assembleDisplay';
 import { assemblyComponentRows } from './componentRowDraw';
 import { withLiveBodies } from '../../test/assemblyFixture';
 import {
@@ -2770,11 +2770,31 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(exportLoopRefusal(hidden, open.bodyOrder.slice(0, 3))).toBeNull();
   });
 
-  it('refuses the open loop Assemble shows with a part pinned to a row that builds it (re-check of 629e85a79)', () => {
+  const OPEN_FOUR_BAR =
+    'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.';
+
+  /**
+   * An export as the geometry worker client makes it: what Assemble shows
+   * for the document is read as the export captures it, and the check runs
+   * once its chunk has loaded (the returned call).
+   */
+  function captureExport(
+    document: ProjectDocument,
+    bodyIds: readonly BodyId[] = []
+  ) {
+    const display = assembleDisplayFor(document);
+    return () => exportLoopRefusal(document, bodyIds, undefined, display);
+  }
+
+  /**
+   * The open four-bar on a real table: the active row suppresses the
+   * rocker's feature, and the rocker is pinned to the row that builds it.
+   * `display` is what Assemble shows once that row is built, as App draws
+   * it (`assemblyComponentRows`).
+   */
+  function pinnedRocker() {
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
     const rockerBody = open.bodyOrder[3] as BodyId;
-    // A real table: the active row suppresses the rocker's feature, and the
-    // rocker is pinned to the row that builds it.
     const rocker = Object.values(open.nodes).find(
       (n) => n.kind === 'body' && n.bodyId === rockerBody
     );
@@ -2802,11 +2822,6 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(base.configurations?.rows.map((row) => row.id)).toContain(
       'row_full'
     );
-    // Before that row is built, Assemble leaves the rocker out: no loop.
-    expect(exportLoopRefusal(base, [])).toBeNull();
-    // Built, Assemble adds the rocker's body from its row, as App draws
-    // it (`assemblyComponentRows`), and shows the loop open: the export is
-    // refused with Assemble's message.
     const full = withLiveBodies(documentForConfiguration(base, 'row_full'), {
       [open.bodyOrder[0] as BodyId]: 'Ground',
       [open.bodyOrder[1] as BodyId]: 'Crank',
@@ -2841,22 +2856,46 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         }
       }
     };
+    return { base, display };
+  }
+
+  it('refuses the open loop Assemble shows with a part pinned to a row that builds it (re-check of 629e85a79)', () => {
+    const { base, display } = pinnedRocker();
+    // Before that row is built, Assemble leaves the rocker out: no loop.
+    expect(captureExport(base)()).toBeNull();
+    // Built, Assemble adds the rocker's body from its row and shows the
+    // loop open: the export is refused with Assemble's message.
     showAssembleDisplay({ document: base, display });
     try {
-      expect(exportLoopRefusal(base, [])).toBe(
-        'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.'
-      );
+      expect(captureExport(base)()).toBe(OPEN_FOUR_BAR);
       // Another project's export does not read this panel.
       expect(
-        exportLoopRefusal(
-          { ...base, projectId: 'project_other' } as ProjectDocument,
-          []
-        )
+        captureExport({
+          ...base,
+          projectId: 'project_other'
+        } as ProjectDocument)()
       ).toBeNull();
     } finally {
       showAssembleDisplay(null);
     }
-    expect(exportLoopRefusal(base, [])).toBeNull();
+    expect(captureExport(base)()).toBeNull();
+  });
+
+  it('refuses an export captured while Assemble shows its loop open, after a save echo replaces the document (re-check of 7dad23ef9)', () => {
+    const { base, display } = pinnedRocker();
+    showAssembleDisplay({ document: base, display });
+    try {
+      const pending = captureExport(base);
+      // The save echo installs an equal copy before the check's chunk
+      // loads, and the panel registers that copy.
+      showAssembleDisplay({
+        document: { ...base },
+        display: { ...display }
+      });
+      expect(pending()).toBe(OPEN_FOUR_BAR);
+    } finally {
+      showAssembleDisplay(null);
+    }
   });
 
   it('judges an export on the document it captured, never a revision the panel shows since (re-check of 9fe82ba20)', () => {
@@ -2877,13 +2916,33 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         }))
       }
     };
-    expect(exportLoopRefusal(repaired, [])).toBeNull();
-    showAssembleDisplay({ document: repaired, display: repaired });
     try {
-      expect(exportLoopRefusal(captured, [])).toBe(
-        'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.'
-      );
-      expect(exportLoopRefusal(repaired, [])).toBeNull();
+      showAssembleDisplay({ document: captured, display: captured });
+      const open = captureExport(captured);
+      showAssembleDisplay({ document: repaired, display: repaired });
+      expect(open()).toBe(OPEN_FOUR_BAR);
+      expect(captureExport(repaired)()).toBeNull();
+      // The mirror: captured closed, then the panel shows the loop open.
+      const shut = captureExport(repaired);
+      showAssembleDisplay({ document: captured, display: captured });
+      expect(shut()).toBeNull();
+    } finally {
+      showAssembleDisplay(null);
+    }
+  });
+
+  it('exports what Assemble showed at capture, though the panel shows the loop open since (re-check of 7dad23ef9)', () => {
+    // At capture the pinned row is not built yet: Assemble shows no loop.
+    // While the check's chunk loads, that row is built and the panel shows
+    // the same document's loop open. The export is judged on what it
+    // captured, so it goes through, as Assemble said then.
+    const { base, display } = pinnedRocker();
+    showAssembleDisplay({ document: base, display: base });
+    try {
+      const pending = captureExport(base);
+      showAssembleDisplay({ document: base, display });
+      expect(pending()).toBeNull();
+      expect(captureExport(base)()).toBe(OPEN_FOUR_BAR);
     } finally {
       showAssembleDisplay(null);
     }

@@ -367,32 +367,6 @@ export function openLoopWarnings(loops: LoopStatus): AssemblyLoopBlockReport[] {
 }
 
 /**
- * The document Assemble's panel shows for the document it edits: the
- * model's own, with the bodies parts pinned to other rows add once those
- * rows are built (F06). Null while no panel shows one.
- */
-let assembleShown: {
-  document: ProjectDocument;
-  display: ProjectDocument;
-} | null = null;
-export function showAssembleDisplay(
-  shown: { document: ProjectDocument; display: ProjectDocument } | null
-): void {
-  assembleShown = shown;
-}
-/**
- * What Assemble shows for `document`: its display document while the panel
- * shows that very revision, or `document` itself. Matched by identity, not
- * project, so an export never mixes revisions: one that captured a document
- * the panel has since replaced is judged on what it captured.
- */
-export function assembleDisplayFor(document: ProjectDocument): ProjectDocument {
-  return assembleShown && assembleShown.document === document
-    ? assembleShown.display
-    : document;
-}
-
-/**
  * Whether a joint is in a loop the solver drives: playing it alone (a
  * sweep, which sets that one motion) would open the loop, so it is moved
  * by hand until sweeps of loops land (slice 4).
