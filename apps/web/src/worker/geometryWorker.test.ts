@@ -3275,13 +3275,89 @@ describe('geometry worker rebuild coordination', () => {
         })
       )
     );
-    // The kernel's default facet angle: none sent.
+    // The kernel's default facet angle: none sent. #2498: the active row's
+    // bodies are read through its builds' failures, as its mesh file is.
     expect(meshQuality).toHaveBeenCalledWith(
       document,
       document.bodyOrder,
       0.08,
-      {}
+      { failures: ACTIVE_ROW_MESH_READING.failures }
     );
+  });
+
+  it("checks a row's mesh file over the bodies it writes, not the ones its build holds back (#2498)", async () => {
+    // A row whose Round failed: the unrounded Stock stands under its id,
+    // and the row's mesh file leaves it out (#2254).
+    let row = addPrimitiveFeature(
+      createProjectDocument('Row', toUserId('user')),
+      {
+        name: 'Base',
+        primitiveKind: 'box',
+        dimensions: { width: 6, height: 6, depth: 6 }
+      }
+    );
+    const base = row.bodyOrder.at(-1)!;
+    row = addPrimitiveFeature(row, {
+      name: 'Stock',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 5 }
+    });
+    const rounded = filletEdges(row, {
+      name: 'Round',
+      targetBodyId: row.bodyOrder.at(-1)!,
+      edgeHashes: [1],
+      size: 100
+    });
+    const round = listFeaturesInOrder(rounded.document).find(
+      (feature) => feature.name === 'Round'
+    )!;
+    const documentExportBuild = vi.fn(async () => ({
+      bodies: [
+        { bodyId: base, name: 'Base' },
+        { bodyId: rounded.bodyId, name: 'Stock' }
+      ],
+      built: [
+        { bodyId: base, consumed: false },
+        { bodyId: rounded.bodyId, consumed: false }
+      ],
+      featureWarnings: [
+        {
+          featureId: round.featureId,
+          featureName: 'Round',
+          kind: 'build-failed' as const,
+          message: 'failed'
+        }
+      ],
+      sketchProjections: {}
+    }));
+    const report = { watertight: true, bodies: [] };
+    const meshQuality = vi.fn(async () => report);
+    const { scope } = await installWorker(async () => derived('unused'), {
+      documentExportBuild,
+      meshQuality
+    });
+    post(scope, {
+      type: 'mesh-quality',
+      requestId: 'row-quality',
+      document: rounded.document,
+      bodyIds: [],
+      allShownBodies: true,
+      deflection: 0.08,
+      units: 'cm'
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'mesh-quality',
+          ok: true,
+          requestId: 'row-quality',
+          report
+        })
+      )
+    );
+    expect(meshQuality).toHaveBeenCalledWith(rounded.document, [base], 0.08, {
+      units: 'cm'
+    });
   });
 
   it('answers recognize-imported-face requests with the adapter summary', async () => {

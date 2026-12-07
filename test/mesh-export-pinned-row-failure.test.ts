@@ -276,4 +276,26 @@ describe('a mesh file of a part pinned to a row where its feature fails (#2825)'
     expect(measure.fileObjects).toBe(1);
     expect(measure.volume).toBeCloseTo(6 * 6 * 6, 1);
   }, 240_000);
+
+  it('checks the bodies the file writes: the Plate, never the Cylinder it holds back (#2498)', async () => {
+    const { document, cylinder, plate } = pinnedFailingRowModel();
+    const report = await adapter.meshQuality(
+      document,
+      [cylinder, plate],
+      0.05,
+      {
+        failures: exportFailureReader
+      }
+    );
+    expect(report.bodies.map((body) => body.bodyId)).toEqual([plate]);
+    expect(report.watertight).toBe(true);
+    // The Plate's 12 facets, as the file writes them.
+    expect(report.triangleCount).toBe(12);
+    // A check of the Cylinder alone is refused as its file is.
+    await expect(
+      adapter.meshQuality(document, [cylinder], 0.05, {
+        failures: exportFailureReader
+      })
+    ).rejects.toThrow(PINNED_CYLINDER_NOTE);
+  }, 120_000);
 });
