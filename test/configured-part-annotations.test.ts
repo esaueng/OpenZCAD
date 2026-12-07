@@ -296,9 +296,9 @@ describe('#2840: a leader’s drawn coincidence is the drawn body’s', () => {
       [rowViewBodyKey(TOP, part)]: box(4000)
     };
     expect(drawnCoincidence(bodies, view, 1)).toBeCloseTo(0.05, 9);
-    // A body only the row builds is sized as it builds it.
+    // Nor for a body only the row builds: 0.05 mm, as it was, never 4 mm.
     expect(
       drawnCoincidence({ [rowViewBodyKey(TOP, part)]: box(4000) }, view, 1)
-    ).toBeCloseTo(4, 9);
+    ).toBeCloseTo(0.05, 9);
   });
 });
