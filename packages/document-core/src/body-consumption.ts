@@ -288,6 +288,26 @@ export interface BodyPiece {
    * piece is followed by.
    */
   merge: BodyPieceMerge | null;
+  /**
+   * #2496: each Split that cut the piece's body, in history order, with the
+   * half the piece was followed into. A Split hands the whole piece to every
+   * half, as it cannot tell here which half the material is in; a reader
+   * that knows where in the piece it looks (a hole's bore) can tell by the
+   * Split's planes, where the piece stood then.
+   */
+  splits: BodyPieceSplit[];
+}
+
+/** One Split a {@link BodyPiece} went through (see {@link BodyPiece.splits}). */
+export interface BodyPieceSplit {
+  feature: FeatureNode;
+  /** The half the piece was followed into: one of the Split's pieces. */
+  bodyId: BodyId;
+  /**
+   * How many of the piece's `transforms` came before the Split; the rest
+   * moved or scaled the half.
+   */
+  transformsBefore: number;
 }
 
 /** Where a {@link BodyPiece} stopped being a body of its own material. */
@@ -301,7 +321,7 @@ export interface BodyPieceMerge {
 }
 
 /** One piece while {@link bodyPiecesAfter} follows it. */
-type TrackedPiece = Pick<BodyPiece, 'transforms' | 'merge'>;
+type TrackedPiece = Pick<BodyPiece, 'transforms' | 'merge' | 'splits'>;
 
 /**
  * Whether an active feature that is not a boolean joins material from
@@ -375,7 +395,8 @@ export interface BodyPieceOutcomes {
  *   "Keep original", a mirror, a copy) leaves the piece under its own id. The
  *   result holds a copy of the material, which is not followed, as a mirrored
  *   or transformed copy is not.
- * - A Split that consumes the body yields two pieces, one per half.
+ * - A Split that consumes the body yields two pieces, one per half, each
+ *   recording which half it went into ({@link BodyPiece.splits}).
  * - A union or an intersect carries every operand it consumes into its
  *   result, so one body can hold several pieces. A subtract's consumed tool
  *   ends: its material is no longer in the model.
@@ -401,7 +422,7 @@ export function bodyPiecesAfter(
   if (!origin.bodyId) return [];
   const features = listFeaturesInOrder(document);
   const live = new Map<BodyId, TrackedPiece[]>([
-    [origin.bodyId, [{ transforms: [], merge: null }]]
+    [origin.bodyId, [{ transforms: [], merge: null, splits: [] }]]
   ]);
   const ended: BodyPiece[] = [];
   const take = (bodyId: BodyId): TrackedPiece[] | undefined => {
@@ -450,16 +471,23 @@ export function bodyPiecesAfter(
       if (bodyId === replaced && feature.bodyId) {
         give(feature.bodyId, pieces);
       } else if (data.featureKind === 'split' && feature.bodyId) {
-        give(feature.bodyId, pieces);
-        for (const pieceBodyId of splitOtherBodyIds(data)) {
+        const into = (half: BodyId, piece: TrackedPiece): TrackedPiece => ({
+          ...piece,
+          transforms: [...piece.transforms],
+          splits: [
+            ...piece.splits,
+            {
+              feature,
+              bodyId: half,
+              transformsBefore: piece.transforms.length
+            }
+          ]
+        });
+        for (const half of [feature.bodyId, ...splitOtherBodyIds(data)])
           give(
-            pieceBodyId,
-            pieces.map((piece) => ({
-              ...piece,
-              transforms: [...piece.transforms]
-            }))
+            half,
+            pieces.map((piece) => into(half, piece))
           );
-        }
       } else if (
         data.featureKind === 'boolean' &&
         data.operation !== 'subtract' &&

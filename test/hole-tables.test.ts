@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
   addSketchFeature,
+  addSplitFeature,
   assertDocumentContentSchema,
   booleanBodies,
   createProjectDocument,
@@ -2092,6 +2093,320 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         oneHand
       )
     ).toMatchObject({ ok: true });
+  }, 180_000);
+
+  /** A 1/4-20 tap threaded `length` deep, as the #2496 part 4 cases drill. */
+  const tap = (length: number) => ({
+    standard: {
+      system: 'ansi' as const,
+      size: '1/4',
+      kind: 'tap-drill' as const
+    },
+    tapped: { length }
+  });
+
+  /**
+   * `document`'s plate split at `axis` = `at`, the half on `side` of it
+   * moved by (dx, dy), and the halves joined again.
+   */
+  function splitMoveJoin(
+    document: ProjectDocument,
+    axis: 'x' | 'y',
+    at: number,
+    side: '+' | '-',
+    dx: number,
+    dy: number
+  ) {
+    const split = addSplitFeature(document, {
+      name: 'Split',
+      targetBodyId: last(document),
+      plane: {
+        origin: { x: axis === 'x' ? at : 0, y: axis === 'y' ? at : 0, z: 0 },
+        normal: { x: axis === 'x' ? 1 : 0, y: axis === 'y' ? 1 : 0, z: 0 }
+      }
+    });
+    const moved = side === '+' ? split.bodyId : split.secondBodyId;
+    const next = transformBody(split.document, {
+      name: 'Move',
+      targetBodyId: moved,
+      translation: { x: dx, y: dy, z: 0 }
+    }).document;
+    return booleanBodies(next, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [split.secondBodyId, split.bodyId]
+    }).document;
+  }
+
+  /**
+   * The top view's hole table of `document`'s body `bodyId` (its last),
+   * built; the build's warnings past a modeled thread's print advisories
+   * must match `warned`, none by default.
+   */
+  async function tableOf(
+    document: ProjectDocument,
+    bodyId = last(document),
+    warned: RegExp[] = []
+  ) {
+    const derived = await adapter.syncDocument(document);
+    const warnings = derived.warnings.filter(
+      (w) => !/Printed upright|crest flat/.test(w)
+    );
+    expect(warnings).toHaveLength(warned.length);
+    warned.forEach((pattern, index) =>
+      expect(warnings[index]).toMatch(pattern)
+    );
+    const holes = calloutsOf(document, derived);
+    return {
+      holes,
+      resolved: resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, bodyId),
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      )
+    };
+  }
+
+  /** Where hole `holeId`'s bores stand in `bodyId`, in X and Y, or null. */
+  const axesOf = (
+    holes: HoleCalloutLookup,
+    holeId: FeatureId,
+    bodyId: BodyId
+  ) =>
+    holes.holePlacement!(holeId, bodyId).bores.map((bore) =>
+      bore.axis ? [bore.axis.point.x, bore.axis.point.y] : null
+    );
+
+  /** `document`'s last body split by the plane `axis` = `at`. */
+  const splitAt = (document: ProjectDocument, axis: 'x' | 'y', at: number) =>
+    addSplitFeature(document, {
+      name: 'Split',
+      targetBodyId: last(document),
+      plane: {
+        origin: { x: axis === 'x' ? at : 0, y: axis === 'y' ? at : 0, z: 0 },
+        normal: { x: axis === 'x' ? 1 : 0, y: axis === 'y' ? 1 : 0, z: 0 }
+      }
+    });
+
+  it('places a hole only in the split piece that holds it (#2496 part 4)', async () => {
+    // A 1/4-20 tap threaded 5 deep at (15, 22) in a 12 plate, the plate
+    // split at x = 50, the untapped strip beyond it moved by (−10, −5) and
+    // joined back, then an 8 deep tap at (5, 17): where the strip's copy of
+    // the first tap's axis would stand were the Split to hand it the hole.
+    let document = await drill(plateOf(12), 15, 22, tap(5));
+    document = splitMoveJoin(document, 'x', 50, '+', -10, -5);
+    document = await drill(document, 5, 17, tap(8));
+    const { holes, resolved } = await tableOf(document);
+    // Every bore read: main counted the 8 deep tap unread (`unread: 1`).
+    expect(resolved.ok && 'unread' in resolved.resolved).toBe(false);
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [
+          // From the body's corner, which the moved strip took 5 lower.
+          ['A1', '15', '27', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU'],
+          ['B1', '5', '22', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU']
+        ]
+      }
+    });
+    // Main also placed the hole where the other half's copy of its axis
+    // stood, and read the bore there unread. That half still owns it, with
+    // no axis (review).
+    const first = holes.holeIds!()[0]!;
+    expect(axesOf(holes, first, last(document))).toEqual([[15, 22], null]);
+  }, 180_000);
+
+  it('follows a hole into the split piece that is moved (#2496 part 4)', async () => {
+    // The tapped piece is the one moved: the plate split at y = 10, the
+    // half beyond it, which holds the 5 deep tap at (15, 22), moved by
+    // (10, −5) and joined back, then an 8 deep tap at (15, 22), where the
+    // unmoved strip's copy of the axis would stand.
+    let document = await drill(plateOf(12), 15, 22, tap(5));
+    document = splitMoveJoin(document, 'y', 10, '+', 10, -5);
+    document = await drill(document, 15, 22, tap(8));
+    const { holes, resolved } = await tableOf(document);
+    // Every bore read: main counted the 8 deep tap unread (`unread: 1`).
+    expect(resolved.ok && 'unread' in resolved.resolved).toBe(false);
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [
+          ['A1', '25', '17', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU'],
+          ['B1', '15', '22', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU']
+        ]
+      }
+    });
+    // Main also placed the hole where the other half's copy of its axis
+    // stood, and read the bore there unread. That half still owns it, with
+    // no axis (review).
+    const first = holes.holeIds!()[0]!;
+    expect(axesOf(holes, first, last(document))).toEqual([null, [25, 17]]);
+  }, 180_000);
+
+  it('keeps both pieces of a hole a Split cuts through (#2496 part 4)', async () => {
+    // The plate split at x = 16, through the cosmetic 1/4-20 tap at
+    // (15, 22) (a modeled thread is refused: the kernel does not split
+    // across its helical edges): both halves hold some of its bore, so
+    // neither is dropped, and the placements are main's.
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { cosmetic: true }
+    });
+    document = splitMoveJoin(document, 'x', 16, '+', -10, -5);
+    document = await drill(document, 5, 17, tap(8));
+    const { holes, resolved } = await tableOf(document);
+    // Every bore read, as on main.
+    expect(resolved.ok && 'unread' in resolved.resolved).toBe(false);
+    const first = holes.holeIds!()[0]!;
+    expect(
+      axesOf(holes, first, last(document))
+        .map((at) => at!)
+        .sort()
+    ).toEqual([
+      [15, 22],
+      [5, 17]
+    ]);
+    // As on main, which keeps both: the first tap's bore is filled where
+    // the moved half covers it, and the 8 deep tap is the one row.
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [['A1', '5', '22', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU']]
+      }
+    });
+  }, 180_000);
+
+  it('keeps owning the split half that holds only a pattern copy of a hole (#2496 part 4 review)', async () => {
+    // A tap threaded its whole length at (15, 22) patterned to (45, 22)
+    // (a pattern of a shorter thread is refused: its band cannot be proven
+    // clear), the plate split at x = 30. The half beyond the plane holds
+    // only the pattern's copy, which no placement follows: the hole still
+    // owns that half, with no axis, so the table reads the copy by its
+    // hole's callout where no placement stands on it, as on main (the
+    // Move test below reads one so). This kernel refuses the Split here
+    // ("the split did not conserve the model"), so only the placements the
+    // table would read are checked.
+    let document = await drill(plateOf(12), 15, 22, {
+      ...tap(5),
+      tapped: {}
+    });
+    document = patternBody(document, {
+      name: 'Row',
+      targetBodyId: last(document),
+      patternKind: 'linear',
+      count: 2,
+      axis: 'x',
+      spacing: 30,
+      sourceFeatureIds: [lastFeature(document)]
+    }).document;
+    const derived = await adapter.syncDocument(document);
+    const split = splitAt(document, 'x', 30);
+    const holes = calloutsOf(split.document, derived);
+    const first = holes.holeIds!()[0]!;
+    expect(holes.holePlacement!(first, split.bodyId).owned).toBe(true);
+    expect(axesOf(holes, first, split.bodyId)).toEqual([null]);
+    expect(axesOf(holes, first, split.secondBodyId)).toEqual([[15, 22]]);
+  }, 180_000);
+
+  it('reads a hole in its split half past a Move the build refuses (#2496 part 4 review)', async () => {
+    // A 5 deep tap at (15, 22), then a Move by a scale of −1 and 60 along
+    // x, which the build refuses, leaving the plate where it was, then a
+    // split at x = 30. The walk still carries the axis to x = 45, so no
+    // Split past that Move judges a piece (re-check): the half below the
+    // plane keeps owning the hole, and the tap is read by its callout, as
+    // on main.
+    let document = await drill(plateOf(12), 15, 22, tap(5));
+    document = transformBody(document, {
+      name: 'Flip',
+      targetBodyId: last(document),
+      translation: { x: 60, y: 0, z: 0 },
+      scale: -1
+    }).document;
+    const split = splitAt(document, 'x', 30);
+    const { holes, resolved } = await tableOf(
+      split.document,
+      split.secondBodyId,
+      [/scale/i]
+    );
+    expect(resolved.ok && 'unread' in resolved.resolved).toBe(false);
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU']]
+      }
+    });
+    // Placed as on main: no Split judges a piece past the refused Move.
+    const first = holes.holeIds!()[0]!;
+    expect(axesOf(holes, first, split.secondBodyId)).toEqual([[45, -22]]);
+  }, 180_000);
+
+  it('judges no split past a Move the build refuses (#2496 part 4 re-check)', async () => {
+    // Taps 5 deep at (15, 22) and 8 deep at (5, 10), then the refused
+    // Move above, a split at x = 30, and the half below the plane moved
+    // back by the same refused Move. The two Moves' matrices cancel, so the
+    // walk places both taps where they stand, as main does; at the Split it
+    // would put them at x = 45 and 55, which says nothing of where the
+    // plate was, so the Split judges no piece, and both taps are read by
+    // their axes, as on main.
+    const flip = (document: ProjectDocument, targetBodyId: BodyId) =>
+      transformBody(document, {
+        name: 'Flip',
+        targetBodyId,
+        translation: { x: 60, y: 0, z: 0 },
+        scale: -1
+      }).document;
+    let document = await drill(plateOf(12), 15, 22, tap(5));
+    document = await drill(document, 5, 10, tap(8));
+    document = flip(document, last(document));
+    const split = splitAt(document, 'x', 30);
+    document = flip(split.document, split.secondBodyId);
+    const { holes, resolved } = await tableOf(document, split.secondBodyId, [
+      /scale/i,
+      /scale/i
+    ]);
+    expect(resolved.ok && 'unread' in resolved.resolved).toBe(false);
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [
+          ['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU'],
+          ['B1', '5', '10', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU']
+        ]
+      }
+    });
+    const [first, second] = holes.holeIds!();
+    expect(axesOf(holes, first!, split.secondBodyId)).toEqual([[15, 22]]);
+    expect(axesOf(holes, second!, split.secondBodyId)).toEqual([[5, 10]]);
+  }, 180_000);
+
+  it('judges a split piece only by its first tool (#2496 part 4 review)', async () => {
+    // Taps 5 deep at (15, 22) and 8 deep at (15, 32), the plate split by
+    // x = 50 and then y = 22, stored as three pieces: the strip cut in two
+    // and the tapped piece left whole, labelled below y = 22. The build
+    // labels a piece a later tool cannot cut by its centre of mass, as here
+    // (below 22, though the 8 deep tap stands above it); the label is no
+    // proof of where a bore in it stands, so neither tap leaves it. (This
+    // kernel refuses the whole Split here instead, "could not cut the body
+    // here", so only the placements the table would read are checked.)
+    let document = await drill(plateOf(12), 15, 22, tap(5));
+    document = await drill(document, 15, 32, tap(8));
+    const derived = await adapter.syncDocument(document);
+    const split = addSplitFeature(document, {
+      name: 'Split',
+      targetBodyId: last(document),
+      plane: { origin: { x: 50, y: 0, z: 0 }, normal: { x: 1, y: 0, z: 0 } },
+      tools: [{ origin: { x: 0, y: 22, z: 0 }, normal: { x: 0, y: 1, z: 0 } }],
+      pieceSides: ['++', '+-', '--']
+    });
+    const tapped = last(split.document);
+    const holes = calloutsOf(split.document, derived);
+    const [first, second] = holes.holeIds!();
+    expect(axesOf(holes, first!, tapped)).toEqual([[15, 22]]);
+    expect(axesOf(holes, second!, tapped)).toEqual([[15, 32]]);
+    // The first tool still judges: both taps are out of the strip.
+    expect(axesOf(holes, second!, split.bodyId)).toEqual([null]);
   }, 180_000);
 });
 
