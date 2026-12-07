@@ -111,7 +111,14 @@ const CHECK = process.argv.includes('--check');
 // read from recorded provenance (#2148, about 880) and the history-ordered
 // stale trace (#2829, about 170). Moving gesture-only code out of the entry
 // chunk to pay this back is #2861. The tripwire stays a tripwire.
-const DEFAULT_RAW_BUDGET = (1024 + 104) * 1024;
+//
+// 2026-12-07, later: lowered by the same 8 KiB at the maintainer's direction,
+// back to 1,146,880. The three fixes landed, and #2870 then moved file
+// import, Library rename, Export project and the drawing assistant's Preview
+// and Apply onto their gestures: entry chunk 1,146,784 → 1,137,712 bytes.
+// Main stands at about 1,140,690 (Vite's rounded figure), some 6 KB under
+// the edge. The riskier moves that remain are listed in #2861.
+const DEFAULT_RAW_BUDGET = (1024 + 96) * 1024;
 const APPROVED_LAZY_ASSETS = [
   {
     // 2026-11-28: 24 KiB above the default at the maintainer's direction,
