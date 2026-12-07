@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -13,6 +13,14 @@ import { describe, expect, it } from 'vitest';
 const src = resolve(__dirname, '..');
 const read = (path: string) => readFileSync(resolve(src, path), 'utf8');
 
+/** Every non-test source file under `src`, relative to it. */
+function sourceFiles(): string[] {
+  return readdirSync(src, { recursive: true, encoding: 'utf8' })
+    .filter((file) => /\.(ts|tsx)$/.test(file))
+    .filter((file) => !/\.test\.(ts|tsx)$/.test(file))
+    .map((file) => file.split(sep).join('/'));
+}
+
 /** The specifiers `source` imports with a value (not `import type`). */
 function valueImports(source: string): string[] {
   return [...source.matchAll(/^import\s+(?!type\s)[^;]*?from\s+'([^']+)';/gms)]
@@ -24,6 +32,20 @@ function valueImports(source: string): string[] {
     );
 }
 
+/**
+ * Whether `source` loads `module` (a file name without its extension),
+ * statically or with `import()`, with or without an extension.
+ */
+function loadsModule(source: string, module: string): boolean {
+  const names = new RegExp(`/${module}(\\.(?:[cm]?[jt]sx?))?$`);
+  return (
+    valueImports(source).some((specifier) => names.test(specifier)) ||
+    [...source.matchAll(/import\(\s*'([^']+)'/g)].some((match) =>
+      names.test(match[1]!)
+    )
+  );
+}
+
 describe('gesture-only run modules', () => {
   it.each([
     ['App.tsx', './lib/projectDuplicateRun'],
@@ -33,6 +55,12 @@ describe('gesture-only run modules', () => {
     ['App.tsx', './lib/accountProjectRestoreRun'],
     ['App.tsx', './lib/signOutRun'],
     ['App.tsx', './lib/thumbnailRegenerationRun'],
+    ['App.tsx', './lib/fileImportRun'],
+    ['App.tsx', './lib/libraryRenameRun'],
+    ['App.tsx', './lib/drawing/assistantPreflight'],
+    ['App.tsx', './lib/importProjectName'],
+    ['App.tsx', './lib/libraryProjectRename'],
+    ['App.tsx', './lib/projectBackupTransfer'],
     ['components/ConvertUnitsDialog.tsx', '../lib/unitsConversion']
   ])('%s loads %s only on its gesture', (file, specifier) => {
     const source = read(file);
@@ -47,9 +75,55 @@ describe('gesture-only run modules', () => {
       './lib/cloudDataDeletionRun',
       './lib/accountProjectRestoreRun',
       './lib/signOutRun',
-      './lib/thumbnailRegenerationRun'
+      './lib/thumbnailRegenerationRun',
+      './lib/libraryRenameRun',
+      './lib/projectBackupTransfer',
+      './lib/drawing/assistantPreflight'
     ])
       expect(app).toContain(`import('${specifier}')`);
+    // The file-import run is loaded through one loader the handlers share.
+    expect(app).toContain(
+      "const fileImportRun = () => import('./lib/fileImportRun');"
+    );
+  });
+
+  it.each([
+    ['dxfImport', 'lib/fileImportRun.ts'],
+    ['meshImportWorkerClient', 'lib/fileImportRun.ts'],
+    ['shaprMigration', 'lib/fileImportRun.ts'],
+    ['importProjectName', 'lib/fileImportRun.ts'],
+    ['libraryProjectRename', 'lib/libraryRenameRun.ts']
+  ])(
+    '%s loads only through %s, so the two are cached together',
+    (module, run) => {
+      // A run module in front of the chunk its gesture used to load first is
+      // cached exactly when that chunk is only while nothing else loads the
+      // chunk. #2870 review: Download all data warms the backup writer, so
+      // under Save Data an offline export worked while a wrapper in front of
+      // it stayed cold. Such moves live in the chunk itself instead
+      // (projectBackupTransfer, drawing/assistantPreflight).
+      const loaders = sourceFiles()
+        .filter((file) => file !== run)
+        .filter((file) => loadsModule(read(file), module));
+      expect(loaders).toEqual([]);
+    }
+  );
+
+  it('finds a module however it is loaded', () => {
+    for (const source of [
+      "import { a } from './dxfImport';",
+      "import { a } from '../lib/dxfImport.js';",
+      "const m = await import('./dxfImport');",
+      "const m = await import(\n  './dxfImport.ts'\n);",
+      "export { a } from './dxfImport';"
+    ])
+      expect(loadsModule(source, 'dxfImport'), source).toBe(true);
+    for (const source of [
+      "import type { A } from './dxfImport';",
+      "import { a } from './dxfImportPlan';",
+      "const m = await import('./otherDxfImport');"
+    ])
+      expect(loadsModule(source, 'dxfImport'), source).toBe(false);
   });
 
   it('reads value imports and skips type imports', () => {

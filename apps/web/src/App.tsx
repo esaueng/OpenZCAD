@@ -35,7 +35,6 @@ import {
 } from '@openzcad/document-core';
 import type { PrintClearanceState } from './components/PrintClearanceRow';
 import type { ImportStorage } from './components/ImportStorageDialog';
-import { settleOwnShaprPreview } from './lib/shaprPreviewSettle';
 import {
   DisplayUnitsProvider,
   displayEntryText,
@@ -59,9 +58,7 @@ import {
   trackUsage,
   trackDetail,
   trackParts,
-  trackSize,
   isAnalyticsEnabled,
-  durationBucket,
   trackKernelRefusal
 } from './lib/analytics';
 import type { RefusalCapture } from './lib/refusalHarvest';
@@ -210,7 +207,6 @@ import {
   type EdgeModifierFormValue
 } from './lib/edgeModifierEdit';
 import {
-  MAX_MESH_SOLID_CONVERSION_TRIANGLES,
   datumPlaneSources,
   documentNodesWithHistory,
   documentTextBudgetError,
@@ -324,7 +320,10 @@ import {
   shareBuildModeLockReason,
   shareSessionKeepsView
 } from './lib/shareOwnProject';
-import type { AutoDimensionPreview } from './lib/drawing/assistantPreflight';
+import type {
+  AutoDimensionPreview,
+  DrawingPatchHost
+} from './lib/drawing/assistantPreflight';
 import type { PatchSource } from './components/modelPanels/modelPanelProps';
 import type {
   LiveAgentCheck,
@@ -404,7 +403,6 @@ import type { RowSubstitution } from '@openzcad/kernel-adapter/row-substitution'
 import type { RowOverrideOffer } from './components/RowOverrideDialog';
 import { activeRowPairs, rowOverrideOffer } from './lib/rowOverrideOffer';
 import type {
-  ArtifactKind,
   AccountDeletionScope,
   ArtifactRecord,
   BodyId,
@@ -429,7 +427,6 @@ import type {
   ProjectOrganization,
   ProjectStatus,
   ProjectSummary,
-  SaveProjectDocumentRequest,
   SketchConstraintData,
   SketchId,
   SketchNode,
@@ -687,6 +684,8 @@ import {
   uploadFailureClause
 } from './lib/accountImportSources';
 import type { ArchiveArtifactInput } from './lib/archiveArtifact';
+import type * as FileImportRun from './lib/fileImportRun';
+import type { FileImportHost, PendingShaprImport } from './lib/fileImportRun';
 import { cloudArchivable } from './lib/cloudArchivable';
 import {
   archiveLocalOnlyImportSources,
@@ -709,8 +708,6 @@ import {
   type LocalProjectWriteResult
 } from './lib/localProjectAutosave';
 // Shapr3D migration loads on the gesture that picks a .shapr + STEP pair.
-import type { ShaprPairInspection } from './lib/shaprImportWorkerClient';
-import type { shaprMigrationDraft as ShaprMigrationDraftFn } from './lib/shaprMigration';
 import {
   autosaveReportedSaveState,
   presentedWorkspaceSaveState
@@ -966,7 +963,6 @@ import type {
   SvgExportOptions
 } from './components/ImageExportDialog';
 import type { ViewportImageSource } from './components/viewer/viewportImage';
-import type { ShaprImportDialogPhase } from './components/ShaprImportDialog';
 import type { GeometryWorkerState } from './worker/geometryWorker';
 
 function workspaceModeLabel(mode: WorkspaceMode): string {
@@ -1146,7 +1142,6 @@ import { useConfirm } from './components/ConfirmDialog';
 import {
   describeFailure as describePlainFailure,
   describeProjectImportFailure,
-  describeShaprImportFailure,
   describeShareOpenFailure,
   unsupportedImportMessage
 } from './lib/plainFailure';
@@ -1572,6 +1567,11 @@ function focusedControlOwnsSpace(target: HTMLElement | null): boolean {
  * BEFORE it (unsupported extension, a lone `.shapr`) stay synchronous.
  */
 const stepImportRun = () => import('./lib/stepImportRun');
+/**
+ * A DXF, STL or 3MF/OBJ/glTF/PLY import, loaded where each of those imports
+ * already loaded its own reader (`dxfImport`, `meshImportWorkerClient`).
+ */
+const fileImportRun = () => import('./lib/fileImportRun');
 const featureDeletionRun = () => import('./lib/featureDeletionRun');
 const projectInsertRun = () => import('./lib/projectInsertRun');
 /** An account Duplicate or Branch; a device copy loads nothing (see the module). */
@@ -2394,9 +2394,7 @@ import {
   projectNeedsUpdate,
   resolveShelfThumbnail,
   cachedThumbnailSource,
-  measuredDocumentBytes,
-  summarizeLocalDocument,
-  withSavedVersion
+  summarizeLocalDocument
 } from './lib/projectShelf';
 import {
   createProjectCopyLandings,
@@ -3508,17 +3506,6 @@ async function readProjectSummaries(
  */
 const EMPTY_SKETCH_OVERLAYS: SketchOverlay[] = [];
 const EMPTY_BODY_IDS: string[] = [];
-
-interface PendingShaprImport {
-  shaprFile: File;
-  sourceStepFile: File;
-  phase: ShaprImportDialogPhase;
-  progress: string;
-  error: string | null;
-  /** The reader's raw words behind `error`, for its Details disclosure. */
-  errorDetail?: string | undefined;
-  inspection: ShaprPairInspection | null;
-}
 
 /** The document moved before a queued parameter check reached the worker. */
 class ParameterCheckStale extends Error {
@@ -20652,53 +20639,22 @@ export function App() {
     }
     setBusy(true);
     try {
-      const { renameLibraryProject } =
-        await import('./lib/libraryProjectRename');
-      const stored = await renameLibraryProject(project.projectId, name, {
-        actorUserId: session?.userId ?? localUserId,
-        loadLocal: loadLocalProject,
-        saveLocal: saveLocalProject,
-        ...(inAccount
-          ? {
-              account: {
-                load: (projectId: string) => api.loadProject(projectId),
-                save: (input: SaveProjectDocumentRequest) =>
-                  api.saveProjectDocument(input),
-                markSynced: saveLastSyncedVersion
-              }
-            }
-          : {})
-      });
-      if (inAccount) {
-        remoteVersionsRef.current.set(project.projectId, stored.version);
-      }
-      const storedBytes = measuredDocumentBytes(stored);
-      setProjects((current) =>
-        current.map((candidate) =>
-          candidate.projectId === project.projectId
-            ? {
-                ...withSavedVersion(candidate, stored, storedBytes),
-                name: stored.name
-              }
-            : candidate
-        )
+      const { renameInLibrary } = await import('./lib/libraryRenameRun');
+      return await renameInLibrary(
+        {
+          setStatus,
+          announce,
+          reportLibraryFailure,
+          setProjects,
+          remoteVersions: remoteVersionsRef.current
+        },
+        {
+          project,
+          name,
+          inAccount,
+          actorUserId: session?.userId ?? localUserId
+        }
       );
-      setStatus(`Renamed ${project.name} to ${stored.name}.`);
-      return true;
-    } catch (error) {
-      const { LibraryRenameRefusal } =
-        await import('./lib/libraryProjectRename');
-      if (error instanceof LibraryRenameRefusal) {
-        setStatus(error.message, { refusal: true });
-        announce(error.message, undefined, { tone: 'warning' });
-      } else if (error instanceof ApiError && error.status === 409) {
-        const message = `${project.name} changed in your account since this list was loaded. Open it to rename it.`;
-        setStatus(message);
-        announce(message, undefined, { tone: 'warning' });
-      } else {
-        reportLibraryFailure(error, `Could not rename ${project.name}.`);
-      }
-      return false;
     } finally {
       setBusy(false);
     }
@@ -22739,6 +22695,20 @@ export function App() {
     );
   }
 
+  /** What the assistant's drawing proposals read and show (lib/drawing/assistantPreflight). */
+  function drawingPatchHost(): DrawingPatchHost {
+    return {
+      liveDocument: () => managerRef.current?.document,
+      assistantSource: () =>
+        drawingModeRef.current ? drawingAssistantRef.current : null,
+      autoDimensionPreview: autoDimensionPreviewRef,
+      setDrawingPreview,
+      setStatus: (message) => setStatus(message),
+      requestTransaction: (label, commands) =>
+        requestTransaction(label, commands)
+    };
+  }
+
   async function handlePreviewPatch(
     proposal: CadPatchProposal | null,
     /**
@@ -22761,43 +22731,13 @@ export function App() {
     if (isDrawingProposal(proposal)) {
       setPreviewDoc(null);
       try {
-        const { preflightDrawingPatch } =
-          await import('./lib/drawing/assistantPreflight');
-        if (epoch !== aiPreviewEpochRef.current)
-          return { ok: false, reason: 'A newer preview replaced this one.' };
-        // L21: an agent's sheet check, which its own Apply commits.
-        const agent = agentCheck && (await agentCheck())?.drawing;
-        if (agentCheck && !agent)
-          return { ok: false, reason: 'The agent withdrew this check.' };
-        if (epoch !== aiPreviewEpochRef.current)
-          return { ok: false, reason: 'A newer preview replaced this one.' };
-        const { sheet, leftOut, commands } =
-          agent ??
-          preflightDrawingPatch(
-            current,
-            proposal,
-            drawingModeRef.current ? drawingAssistantRef.current : null
-          );
-        // Kept for Apply, which applies exactly this plan.
-        autoDimensionPreviewRef.current =
-          !agent &&
-          proposal.operations.some(
-            (operation) => operation.kind === 'auto_dimension_drawing'
-          )
-            ? { proposal, document: current, commands }
-            : null;
-        setDrawingPreview({
-          sheetId: sheet.sheetId,
-          annotations: sheet.annotations ?? [],
-          version: current.version
+        const run = await import('./lib/drawing/assistantPreflight');
+        return await run.previewDrawingPatch(drawingPatchHost(), {
+          current,
+          proposal,
+          stillCurrent: () => epoch === aiPreviewEpochRef.current,
+          agentCheck
         });
-        // An auto-dimension request says what its scope leaves out.
-        setStatus(
-          leftOut.length > 0
-            ? `Previewing the proposed annotations. Left out: ${leftOut.join('; ')}.`
-            : 'Previewing the proposed annotations.'
-        );
-        return { ok: true };
       } catch (error) {
         if (epoch === aiPreviewEpochRef.current) setDrawingPreview(null);
         const reason = errorMessage(error, 'Drawing preview failed.');
@@ -22912,27 +22852,12 @@ export function App() {
       return applied;
     }
     try {
-      const { previewedAutoDimensionCommands, preflightDrawingPatch } =
-        await import('./lib/drawing/assistantPreflight');
-      const live = managerRef.current?.document;
-      if (!live || live !== current)
-        throw new Error(
-          'The document changed while the proposal was checked. Review it again.'
-        );
-      const commands =
-        previewedAutoDimensionCommands(
-          proposal,
-          autoDimensionPreviewRef.current,
-          current
-        ) ??
-        preflightDrawingPatch(
-          current,
-          proposal,
-          drawingModeRef.current ? drawingAssistantRef.current : null
-        ).commands;
-      const applied = requestTransaction(label, commands);
-      if (applied) setDrawingPreview(null);
-      return applied;
+      const run = await import('./lib/drawing/assistantPreflight');
+      return run.applyDrawingPatch(drawingPatchHost(), {
+        current,
+        proposal,
+        label
+      });
     } catch (error) {
       setStatus(errorMessage(error, 'Annotations could not be added.'));
       return false;
@@ -23286,38 +23211,8 @@ export function App() {
     }
     if (lowerName.endsWith('.dxf')) {
       try {
-        const { dxfSketchImportPlan, inspectDxfUnits, refuseOversizedDxf } =
-          await import('./lib/dxfImport');
-        // By bytes, before the file is read into memory at all.
-        refuseOversizedDxf(file.size);
-        const text = await file.text();
-        if (managerRef.current !== importManager) return;
-        // The unit first, from the header alone; the geometry is then built
-        // and checked once, at the reading that will actually be stored.
-        const inspection = inspectDxfUnits(text);
-        let reading: UnitSystem = importManager.document.units;
-        if (!inspection.declaresUnits) {
-          const chosen = await readUnitlessImportAs({
-            fileName: file.name,
-            kind: 'dxf',
-            extent: inspection.extent,
-            documentUnits: importManager.document.units
-          });
-          if (!chosen) {
-            setStatus(`${file.name} was not imported: you cancelled it.`);
-            return;
-          }
-          if (managerRef.current !== importManager) return;
-          reading = chosen;
-        }
-        const plan = dxfSketchImportPlan(
-          importManager.document,
-          file.name,
-          text,
-          newFeatureName,
-          reading
-        );
-        if (requestCommand(plan.command)) setStatus(plan.status);
+        const { importDxfFile } = await fileImportRun();
+        await importDxfFile(fileImportHost(), file, importManager);
       } catch (error) {
         setStatus(errorMessage(error, `Could not import ${file.name}.`));
       }
@@ -23346,7 +23241,7 @@ export function App() {
       // outlive-its-project specs perform (PR #349 R-C2).
       const abort = startImportAbort();
       const progress = createImportProgressSink();
-      let meshCleanupFailure: unknown = null;
+      const cleanup: { failure: unknown } = { failure: null };
       progress.start({
         fileName: file.name,
         phases: ['reading', 'building', 'archiving']
@@ -23358,199 +23253,15 @@ export function App() {
           return;
         }
         progress.update({ phase: 'reading', fraction: null });
-        const { importStlInDisposableWorker } =
-          await import('./lib/meshImportWorkerClient');
-        const parsed = await importStlInDisposableWorker(file, abort.signal);
-        // STL states no unit: the file's numbers are read the way the user
-        // says (millimetres, as they always were, is the preselected answer).
-        const importUnits = await import('./lib/importUnits');
-        abort.signal.throwIfAborted();
-        if (managerRef.current !== importManager) {
-          throw new Error('The project changed while the import was reading.');
-        }
-        const reading = await readUnitlessImportAs({
-          fileName: file.name,
-          kind: 'mesh',
-          extent: parsed.extent,
-          documentUnits: doc.units
+        const { importStlFile } = await fileImportRun();
+        await importStlFile(fileImportHost(), {
+          file,
+          contentType,
+          importManager,
+          abort,
+          progress,
+          cleanup
         });
-        if (!reading || abort.signal.aborted) {
-          progress.finish({ tone: 'cancelled', message: 'nothing was added' });
-          setStatus(`${file.name} was not imported: you cancelled it.`);
-          return;
-        }
-        if (managerRef.current !== importManager) {
-          const message = 'The project changed while the import was waiting.';
-          progress.finish({ tone: 'warning', message });
-          setStatus(message);
-          return;
-        }
-        const readingNote =
-          reading === 'mm'
-            ? ''
-            : `, read as ${importUnits.IMPORT_UNIT_LABELS[reading].toLowerCase()}`;
-        const referenceNote =
-          parsed.triangleCount > MAX_MESH_SOLID_CONVERSION_TRIANGLES
-            ? ' as a mesh reference'
-            : '';
-        // Taken only around the validated run itself — never across the read.
-        // The run's own busy check still refuses a concurrent second drop,
-        // and the shelf stays navigable for the switch the run then refuses
-        // or cancels at commit.
-        const reservation = validatedFeature.reserve();
-        if (!reservation) {
-          const message =
-            'Another exact operation is still finishing. Try again once it completes.';
-          progress.finish({ tone: 'warning', message });
-          setStatus(message);
-          setFeatureFormError(message);
-          return;
-        }
-        try {
-          progress.update({ phase: 'building', fraction: null });
-          const [{ createBodyFeatureIds }, meshImport] = await Promise.all([
-            import('@openzcad/document-core'),
-            import('./lib/importedMeshPayload')
-          ]);
-          const previewIds = createBodyFeatureIds();
-          // One payload for the preview and the commit, adopted into this
-          // document's units and stored under the lock: the feature names it
-          // by reference, so neither the node, its command nor its undo entry
-          // repeats the mesh.
-          const hold = await meshImport.holdMeshImport(
-            parsed,
-            doc.units,
-            importMarks(),
-            reading
-          );
-          let outcome:
-            Awaited<ReturnType<typeof validatedFeature.run>> | 'failed' =
-            'failed';
-          let note = '.';
-          let rejection: string | null = null;
-          let meshArchive: Awaited<
-            ReturnType<typeof meshImport.archiveImportedMesh>
-          > | null = null;
-          const discardMeshPayload = (artifactId: string) =>
-            api.discardMeshPayload(doc.projectId, artifactId);
-          try {
-            outcome = await validatedFeature.run(
-              meshImport.importedMeshCommand(
-                { ...parsed, assumedUnits: reading },
-                hold.form,
-                `artifact_local_${crypto.randomUUID()}`,
-                previewIds
-              ),
-              {
-                featureName: parsed.name,
-                resultBodyId: previewIds.bodyId,
-                reservation,
-                cancelled: () => abort.signal.aborted,
-                signal: abort.signal,
-                validatingMessage: `Checking ${file.name} against exact geometry…`,
-                successMessage: () =>
-                  `Imported ${parsed.triangleCount} triangles from ${file.name}${referenceNote}${readingNote}${note}`,
-                // No revalidation: an import appends a feature to a project,
-                // and a project switch mid-rebuild must refuse (or cancel), not
-                // rebuild the candidate against a document it was never meant
-                // for. The hook still re-checks the project at commit, and
-                // drops a stale derived rather than blanking whatever else
-                // landed meanwhile.
-                revalidateOnDocumentMove: false,
-                // Imports own their refusal card; do not leave the diagnostic
-                // in whichever unrelated feature form happens to be open.
-                onFailure: (message) => {
-                  rejection = message;
-                },
-                finalize: async () => {
-                  const blockedReason = editDisabledReasonRef.current;
-                  if (blockedReason) {
-                    throw new Error(
-                      `Cannot import geometry: ${blockedReason}.`
-                    );
-                  }
-                  progress.update({ phase: 'archiving', fraction: 0 });
-                  // Best-effort; a cancelled upload rethrows so the run ends
-                  // cancelled and nothing commits.
-                  const archived = (meshArchive =
-                    await meshImport.archiveImportedMesh({
-                      hold,
-                      sourceName: parsed.name,
-                      original: {
-                        fileName: file.name,
-                        contentType,
-                        kind: 'stl-import',
-                        body: file
-                      },
-                      archive: archiveArtifact,
-                      discard: discardMeshPayload,
-                      signal: abort.signal,
-                      onCleanupFailure: (error) => {
-                        meshCleanupFailure = error;
-                      }
-                    }));
-                  note = archived.note;
-                  if (abort.signal.aborted) {
-                    throw new DOMException(
-                      'The import was cancelled.',
-                      'AbortError'
-                    );
-                  }
-                  return meshImport.importedMeshCommand(
-                    { ...parsed, assumedUnits: reading },
-                    hold.form,
-                    archived.artifactId,
-                    previewIds
-                  );
-                }
-              }
-            );
-          } finally {
-            meshCleanupFailure =
-              (await meshImport.cleanupUncommittedMeshArchive(
-                meshArchive,
-                outcome === 'committed',
-                discardMeshPayload
-              )) ?? meshCleanupFailure;
-            // Kept for a commit, removed for a refusal or a cancel — and
-            // never left behind by a run that threw on the way.
-            await hold.settle(
-              meshImport.meshImportRunResult(outcome, abort.signal.aborted),
-              managerRef.current?.document ?? null
-            );
-          }
-          // Every terminal result settles the card before its abort handle is
-          // retired. A committed mesh previously left "Archiving a copy"
-          // running forever; Cancel then had no live operation to withdraw.
-          if (outcome === 'committed') {
-            // Settles like any completed import, archived or not (EDGE-05): a
-            // payload that did not upload is a local-only source, which the
-            // save-state indicator and the File menu already offer to archive.
-            progress.finish({
-              tone: 'ok',
-              message: `${parsed.triangleCount} triangles${referenceNote}`,
-              landed: true
-            });
-          } else if (outcome === 'cancelled') {
-            progress.finish({
-              tone: 'cancelled',
-              message: 'nothing was added'
-            });
-            setStatus(`${file.name} was not imported: you cancelled it.`);
-          } else if (outcome === 'busy') {
-            progress.finish({
-              tone: 'warning',
-              message: 'another exact operation was still running'
-            });
-          } else {
-            progress.finish({
-              tone: outcome === 'superseded' ? 'warning' : 'error',
-              message: rejection ?? 'the file was refused'
-            });
-          }
-        } finally {
-          reservation.release();
-        }
       } catch (error) {
         if (abort.signal.aborted) {
           progress.finish({ tone: 'cancelled', message: 'nothing was added' });
@@ -23562,7 +23273,7 @@ export function App() {
         }
       } finally {
         finishImportAbort(abort);
-        reportMeshCleanupFailure(meshCleanupFailure);
+        reportMeshCleanupFailure(cleanup.failure);
       }
       return;
     }
@@ -23573,69 +23284,21 @@ export function App() {
       // terminated with the import, and the result becomes the same
       // `imported-mesh` feature — so a body from one of these files autosaves,
       // reopens, rebuilds and exports exactly like an imported STL.
-      let mesh;
-      // OBJ and PLY state no unit (3MF and glTF do, and arrive converted).
-      // The unit is settled before the import runs, from the file's raw
-      // extent, because the import's translator, tessellation and rebuild
-      // check all depend on the numbers they read: reading an inch file as
-      // millimetres and enlarging the result could change its triangles
-      // (#2096).
-      let reading: UnitSystem | null = null;
+      // 3MF, OBJ, glTF binary and PLY (see `importMeshFile`).
+      let run;
       try {
-        const {
-          importMeshFileInDisposableWorker,
-          inspectUnitlessMeshInDisposableWorker,
-          meshImportFormatForFileName
-        } = await import('./lib/meshImportWorkerClient');
-        const format = meshImportFormatForFileName(file.name);
-        if (!format) {
-          refuseImportOnCard(file.name, unsupportedImportMessage(file.name));
-          return;
-        }
-        if (format === 'obj' || format === 'ply') {
-          reading = await readUnitlessImportAs({
-            fileName: file.name,
-            kind: 'mesh',
-            extent: await inspectUnitlessMeshInDisposableWorker(file, format),
-            documentUnits: doc.units
-          });
-          if (!reading) {
-            setStatus(`${file.name} was not imported: you cancelled it.`);
-            return;
-          }
-        }
-        // The open document's units, not millimetres: the import runs the
-        // rebuild this document will run, and it has to run it on the numbers
-        // this document will store.
-        mesh = await importMeshFileInDisposableWorker(
-          file,
-          format,
-          doc.units,
-          undefined,
-          reading ?? undefined
-        );
+        run = await fileImportRun();
       } catch (error) {
         trackDetail('error_import');
         setStatus(errorMessage(error, `${file.name} import failed.`));
         return;
       }
-      if (reading) {
-        const { IMPORT_UNIT_LABELS } = await import('./lib/importUnits');
-        mesh = {
-          ...mesh,
-          assumedUnits: reading,
-          ...(reading === 'mm'
-            ? {}
-            : { sourceUnit: IMPORT_UNIT_LABELS[reading].toLowerCase() })
-        };
-      }
-      await commitImportedMesh({
+      await run.importMeshFile(
+        fileImportHost(),
         file,
         contentType,
-        artifactKind: 'mesh-import',
-        importManager,
-        mesh: { name: file.name, ...mesh }
-      });
+        importManager
+      );
       return;
     }
 
@@ -23665,115 +23328,30 @@ export function App() {
     finishImportAbort(abort);
   }
 
-  /**
-   * The kernel-read formats' half of a mesh import: store the payload, archive
-   * it and the original upload, and commit one `imported-mesh` feature in
-   * document units.
-   *
-   * STL commits through the validated-feature run instead, but builds the
-   * same command with the same `importedMeshCommand` — that shared builder,
-   * units included, is what keeps them the same feature: a mesh body from a
-   * 3MF is indistinguishable downstream from one out of an STL, including in
-   * autosave, reopen and export.
-   */
-  async function commitImportedMesh(input: {
-    file: File;
-    contentType: string;
-    artifactKind: Extract<ArtifactKind, 'stl-import' | 'mesh-import'>;
-    /**
-     * The manager this import belongs to, captured before the file was read.
-     */
-    importManager: CommandManager;
-    mesh: {
-      name: string;
-      triangleCount: number;
-      /** Millimetres, whatever the file declared. */
-      vertices: number[];
-      indices: number[];
-      /** Set when the file declared a unit that was converted to millimetres. */
-      sourceUnit?: string;
-      /** The unit a file that stated none was read in. */
-      assumedUnits?: UnitSystem;
+  /** What a DXF, STL or mesh import (`lib/fileImportRun`) reads and does. */
+  function fileImportHost(): FileImportHost {
+    return {
+      document: doc!,
+      manager: () => managerRef.current,
+      setStatus,
+      setFeatureFormError,
+      readUnitlessImportAs,
+      requestCommand: (command) => requestCommand(command),
+      newFeatureName,
+      refuseImportOnCard,
+      validatedFeature,
+      importMarks,
+      archiveArtifact,
+      editDisabledReason: () => editDisabledReasonRef.current,
+      reportMeshCleanupFailure,
+      importStillBelongs,
+      startImportAbort,
+      finishImportAbort,
+      createImportProgressSink: () => createImportProgressSink(),
+      setPendingShaprImport,
+      shaprApplyCouldNotStart,
+      shaprPreviewAbort: shaprPreviewAbortRef
     };
-  }): Promise<void> {
-    const { file, contentType, artifactKind, importManager, mesh } = input;
-    if (!doc) {
-      // Unreachable: every caller is past `handleImportFile`'s entry guard,
-      // and `doc` is the same render's value throughout.
-      return;
-    }
-    const meshImport = await import('./lib/importedMeshPayload');
-    // The payload by reference, in the units of the document that was open
-    // when the file was read (the rebuild check ran in them too).
-    const hold = await meshImport.holdMeshImport(
-      mesh,
-      doc.units,
-      importMarks()
-    );
-    let created = false;
-    let meshArchive: Awaited<
-      ReturnType<typeof meshImport.archiveImportedMesh>
-    > | null = null;
-    let meshCleanupFailure: unknown = null;
-    const discardMeshPayload = (artifactId: string) =>
-      api.discardMeshPayload(doc.projectId, artifactId);
-    try {
-      // Best-effort: a storage failure must not block the import.
-      const archived = (meshArchive = await meshImport.archiveImportedMesh({
-        hold,
-        sourceName: mesh.name,
-        original: {
-          fileName: file.name,
-          contentType,
-          kind: artifactKind,
-          body: file
-        },
-        archive: archiveArtifact,
-        discard: discardMeshPayload,
-        onCleanupFailure: (error) => {
-          meshCleanupFailure = error;
-        }
-      }));
-
-      // Between the entry check and here are several awaits, among them an
-      // upload of up to 128 MB. This path shows no busy state and no import
-      // card, so Home and the project shelf stay live throughout — and the
-      // import's rebuild check ran in the units of the document that was open
-      // when the file was read, which also scaled the vertices above, so
-      // landing them anywhere else is both the wrong project and the wrong
-      // size. The STEP path is guarded by `useValidatedFeatureCommit`; this
-      // one had nothing.
-      if (managerRef.current !== importManager) {
-        setStatus('The project changed while the import finished.');
-        return;
-      }
-      created = requestCommand(
-        meshImport.importedMeshCommand(mesh, hold.form, archived.artifactId)
-      );
-      if (created) {
-        // A converted file says so: the numbers in the document are not the
-        // numbers in the file, and nothing else on screen would reveal it.
-        const converted =
-          mesh.sourceUnit && mesh.sourceUnit !== 'millimeter'
-            ? `, converted from ${mesh.sourceUnit}`
-            : '';
-        setStatus(
-          `Imported ${mesh.triangleCount} triangles from ${file.name}${converted}${archived.note}`
-        );
-      }
-    } finally {
-      meshCleanupFailure =
-        (await meshImport.cleanupUncommittedMeshArchive(
-          meshArchive,
-          created,
-          discardMeshPayload
-        )) ?? meshCleanupFailure;
-      await hold.settle(
-        created ? 'committed' : 'refused',
-        managerRef.current?.document ?? null
-      );
-      reportMeshCleanupFailure(meshCleanupFailure);
-    }
   }
 
   /** This tab's notes about import source bytes, shared by every import. */
@@ -23989,9 +23567,11 @@ export function App() {
     // import below would otherwise read and write. A newer revision of the
     // same project (a collaborator's edit) is still the right one.
     const originProjectId = managerRef.current?.document.projectId ?? null;
-    importNamingRef.current = doc
-      ? (await import('./lib/importProjectName')).watchImportNaming(doc, files)
-      : null;
+    // The import run loads with the naming helper it carries, so a Shapr3D
+    // pair below finds it already loaded.
+    const run = doc ? await fileImportRun() : null;
+    importNamingRef.current =
+      doc && run ? run.watchImportNaming(doc, files) : null;
     if (!importStillBelongs(originProjectId, files)) {
       importNamingRef.current = null;
       return;
@@ -24021,71 +23601,15 @@ export function App() {
       );
       return;
     }
-    if (!managerRef.current || !doc || !ensureCanEdit('import geometry')) {
+    if (
+      !run ||
+      !managerRef.current ||
+      !doc ||
+      !ensureCanEdit('import geometry')
+    ) {
       return;
     }
-
-    shaprPreviewAbortRef.current?.abort();
-    const controller = new AbortController();
-    shaprPreviewAbortRef.current = controller;
-    const shaprFile = shaprFiles[0]!;
-    const sourceStepFile = stepFiles[0]!;
-    setPendingShaprImport({
-      shaprFile,
-      sourceStepFile,
-      phase: 'parsing',
-      progress: 'Starting the isolated parser worker…',
-      error: null,
-      inspection: null
-    });
-    try {
-      const { inspectShaprPair } =
-        await import('./lib/shaprImportWorkerClient');
-      const inspection = await inspectShaprPair(shaprFile, sourceStepFile, {
-        signal: controller.signal,
-        onProgress: (progress) => {
-          if (shaprPreviewAbortRef.current === controller) {
-            setPendingShaprImport((current) =>
-              current ? { ...current, progress } : null
-            );
-          }
-        }
-      });
-      if (shaprPreviewAbortRef.current !== controller) {
-        return;
-      }
-      setPendingShaprImport((current) =>
-        current
-          ? {
-              ...current,
-              phase: 'preview',
-              progress: 'Preview ready.',
-              inspection
-            }
-          : null
-      );
-    } catch (error) {
-      if (controller.signal.aborted) {
-        return;
-      }
-      const plain = describeShaprImportFailure(error);
-      setStatus(plain.message, plain.detail ? { detail: plain.detail } : {});
-      setPendingShaprImport((current) =>
-        current
-          ? {
-              ...current,
-              phase: 'preview',
-              progress: '',
-              error: plain.message,
-              errorDetail: plain.detail
-            }
-          : null
-      );
-    } finally {
-      if (shaprPreviewAbortRef.current === controller) {
-        shaprPreviewAbortRef.current = null;
-      }
-    }
+    await run.previewShaprPair(fileImportHost(), shaprFiles[0]!, stepFiles[0]!);
   }
 
   async function applyShaprImport() {
@@ -24113,77 +23637,32 @@ export function App() {
     );
     // Loaded here, after the card says it is applying, so a second click
     // during the load finds the apply already under way.
-    let shaprMigrationDraft: typeof ShaprMigrationDraftFn;
+    let run: typeof FileImportRun;
     try {
-      ({ shaprMigrationDraft } = await import('./lib/shaprMigration'));
+      run = await fileImportRun();
     } catch (error) {
-      setPendingShaprImport((current) =>
-        current
-          ? {
-              ...current,
-              phase: 'preview',
-              progress: 'Preview ready.',
-              error: errorMessage(error, 'The import could not start.')
-            }
-          : null
-      );
+      shaprApplyCouldNotStart(error);
       return;
     }
-    const migration = shaprMigrationDraft({
-      ir: pending.inspection.ir,
-      shaprFileName: pending.shaprFile.name,
-      stepFileName: pending.sourceStepFile.name,
-      stepChecksumSha256: pending.inspection.stepChecksumSha256
+    await run.applyShaprImport(fileImportHost(), {
+      pending: { ...pending, inspection: pending.inspection },
+      applyProjectId,
+      shaprFiles,
+      importId
     });
-    if (!importStillBelongs(applyProjectId, shaprFiles)) return;
-    const shaprAbort = startImportAbort();
-    const { runStepImport } = await stepImportRun();
-    if (!importStillBelongs(applyProjectId, shaprFiles)) {
-      finishImportAbort(shaprAbort);
-      return;
-    }
-    const result = await runStepImport({
-      file: pending.inspection.sanitizedStepFile,
-      contentType:
-        pending.inspection.sanitizedStepFile.type || 'application/step',
-      archive: archiveArtifact,
-      validatedFeature,
-      signal: shaprAbort.signal,
-      status: { setStatus, setFeatureFormError },
-      progress: createImportProgressSink(),
-      marks: importMarks(),
-      currentDocument: () => managerRef.current?.document ?? null,
-      editDisabledReason: () => editDisabledReasonRef.current,
-      stillCurrent: () =>
-        managerRef.current?.document.projectId === applyProjectId,
-      newId: () => crypto.randomUUID(),
-      commandFactory: (step) =>
-        commandFactories.importShaprGuided({ step, migration, importId }),
-      validatingMessage:
-        'Rebuilding the companion STEP and checking exact geometry…',
-      successMessage: ({ archived }) =>
-        `Imported ${pending.shaprFile.name}: exact STEP body rebuilt; recovered history saved as non-operative evidence` +
-        (archived
-          ? '; sanitized STEP source archived.'
-          : '; sanitized STEP source saved locally.')
-    });
-    finishImportAbort(shaprAbort);
-    // A newer preview (another pair, perhaps in another project) is not this
-    // apply's to close or mark failed.
-    if (result.outcome === 'committed') {
-      setPendingShaprImport((current) =>
-        settleOwnShaprPreview(current, pending.shaprFile, () => null)
-      );
-      return;
-    }
+  }
+
+  /** The Shapr3D apply's modules would not load: the card says so. */
+  function shaprApplyCouldNotStart(error: unknown) {
     setPendingShaprImport((current) =>
-      settleOwnShaprPreview(current, pending.shaprFile, (own) => ({
-        ...own,
-        phase: 'preview',
-        progress: 'Preview ready.',
-        error:
-          'The exact STEP body was not committed. Review the status message, then retry or cancel.'
-      }))
+      current
+        ? {
+            ...current,
+            phase: 'preview',
+            progress: 'Preview ready.',
+            error: errorMessage(error, 'The import could not start.')
+          }
+        : null
     );
   }
 
@@ -24478,49 +23957,30 @@ export function App() {
           ? 'Preparing this device’s copy of the project…'
           : 'Preparing complete project backup…'
       );
-      const { backupRetentionNote, createProjectBackup, downloadBackupFile } =
+      const { exportProjectBackup } =
         await import('./lib/projectBackupTransfer');
-      const text = await createProjectBackup(
-        snapshot,
-        cloudProjectIds.has(snapshot.projectId),
-        measurementHydratedProjectId === snapshot.projectId
-          ? buildMeasurementRecord(
-              snapshot.projectId,
-              measurements,
-              measurementDisplay,
-              new Date().toISOString()
-            )
-          : undefined,
-        localOnly ? { localOnly: true } : {}
+      await exportProjectBackup(
+        {
+          setStatus,
+          measurementRecord: () =>
+            measurementHydratedProjectId === snapshot.projectId
+              ? buildMeasurementRecord(
+                  snapshot.projectId,
+                  measurements,
+                  measurementDisplay,
+                  new Date().toISOString()
+                )
+              : undefined
+        },
+        {
+          snapshot,
+          inAccount: cloudProjectIds.has(snapshot.projectId),
+          localOnly,
+          fileName,
+          sink,
+          analyticsStarted
+        }
       );
-      sink.update({ phase: 'writing', fraction: null });
-      downloadBackupFile(
-        fileName,
-        new Blob([text], { type: 'application/json' })
-      );
-      trackUsage('export_completed');
-      if (analyticsStarted !== null) {
-        trackSize('project_size', new Blob([text]).size);
-        const bucket = durationBucket(performance.now() - analyticsStarted);
-        if (bucket) trackDetail('export_latency', bucket);
-      }
-      if (localOnly) {
-        // Only what this device holds: files kept only in the account
-        // (archived exports, save states never opened here) are not in it.
-        setStatus(
-          `Exported this device’s copy of ${snapshot.name}. Files stored only in your account are not included.${backupRetentionNote(snapshot)}`
-        );
-        sink.finish({
-          tone: 'ok',
-          message: 'this device’s copy',
-          landed: true
-        });
-      } else {
-        setStatus(
-          `Exported complete project ${snapshot.name}.${backupRetentionNote(snapshot)}`
-        );
-        sink.finish({ tone: 'ok', message: 'complete project', landed: true });
-      }
     } catch (error) {
       const message = errorMessage(error, 'Unable to create backup.');
       setStatus(`Project export failed: ${message}`);

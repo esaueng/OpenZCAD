@@ -13,6 +13,36 @@ import { describe, expect, it } from 'vitest';
  * `statusRefusalSources.test.ts` holds the refusal sources.
  */
 const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
+/**
+ * The sheet branch's body, in the module the gesture loads (#2861): App keeps the
+ * epoch and hands it over as `stillCurrent`.
+ */
+const drawingRun = readFileSync(
+  resolve(__dirname, '../drawing/assistantPreflight.ts'),
+  'utf8'
+);
+
+/** The drawing preview in `assistantPreflight.ts`, up to the apply. */
+function drawingPreviewSource(): string {
+  const at = drawingRun.indexOf('export async function previewDrawingPatch(');
+  expect(at).toBeGreaterThan(-1);
+  const stop = drawingRun.indexOf('export function applyDrawingPatch(', at);
+  expect(stop).toBeGreaterThan(at);
+  return drawingRun.slice(at, stop);
+}
+
+/** App's sheet branch of `handlePreviewPatch`, which hands over to it. */
+function appDrawingBranch(): string {
+  const handler = blockFrom(
+    'async function handlePreviewPatch(',
+    'function handleApplyPatch('
+  );
+  const at = handler.indexOf('if (isDrawingProposal(proposal)) {');
+  expect(at).toBeGreaterThan(-1);
+  const stop = handler.indexOf('if (drawingModeRef.current)\n      return {');
+  expect(stop).toBeGreaterThan(at);
+  return handler.slice(at, stop);
+}
 
 /** The source of the function or member that starts at `start`. */
 function blockFrom(start: string, end: string): string {
@@ -93,22 +123,18 @@ describe('the agent preview path in App.tsx', () => {
     // L21 B6: an agent's drawing check runs in the drawing branch, which
     // must return on a discarded (null) check before drawing a preview or a
     // status, and must not leave its plan for the assistant's Apply.
-    const handler = blockFrom(
-      'async function handlePreviewPatch(',
-      'function handleApplyPatch('
+    expect(appDrawingBranch()).toMatch(
+      /run\.previewDrawingPatch\(drawingPatchHost\(\), \{[\s\S]*agentCheck\s*\}\)/
     );
-    const branch = handler.slice(
-      handler.indexOf('if (isDrawingProposal(proposal)) {'),
-      handler.indexOf('if (drawingModeRef.current)\n      return {')
-    );
+    const branch = drawingPreviewSource();
     const checked = branch.indexOf('await agentCheck()');
     expect(checked).toBeGreaterThan(-1);
     const discarded = branch.search(/if \(agentCheck && !agent\)\s*return/);
     expect(discarded).toBeGreaterThan(checked);
     expect(branch.slice(checked, discarded)).not.toMatch(
-      /aiPreviewEpochRef\.current\s*(\+\+|\+=|=)|setPreviewDoc|setStatus|setDrawingPreview/
+      /stillCurrent\s*=|setPreviewDoc|setStatus|setDrawingPreview/
     );
-    expect(branch).toMatch(/autoDimensionPreviewRef\.current =\s*!agent &&/);
+    expect(branch).toMatch(/host\.autoDimensionPreview\.current =\s*!agent &&/);
   });
 
   it('undoes for the agent only on the document it read, never past a parked refusal', () => {
@@ -132,8 +158,8 @@ describe('the agent preview path in App.tsx', () => {
     );
     expect(app).toMatch(/previewAnnotations=\{shownDrawingPreview\}/);
     expect(app).not.toMatch(/previewAnnotations=\{drawingPreview\}/);
-    expect(app).toMatch(
-      /setDrawingPreview\(\{\s*sheetId: sheet\.sheetId,\s*annotations: sheet\.annotations \?\? \[\],\s*version: current\.version\s*\}\)/
+    expect(drawingPreviewSource()).toMatch(
+      /host\.setDrawingPreview\(\{\s*sheetId: sheet\.sheetId,\s*annotations: sheet\.annotations \?\? \[\],\s*version: current\.version\s*\}\)/
     );
     const hydrate = blockFrom(
       'function hydrateDocumentInner(',
@@ -144,24 +170,27 @@ describe('the agent preview path in App.tsx', () => {
     expect(hydrate).toMatch(
       /setDoc\(normalized\);\s*setPreviewDoc\(null\);[\s\S]*setDrawingPreview\(null\);\s*aiPreviewEpochRef\.current \+= 1;\s*$/
     );
-    const handler = blockFrom(
-      'async function handlePreviewPatch(',
-      'function handleApplyPatch('
-    );
-    const branch = handler.slice(
-      handler.indexOf('if (isDrawingProposal(proposal)) {'),
-      handler.indexOf('setDrawingPreview({')
-    );
-    // The sheet branch rechecks the epoch after each await, before it
-    // publishes anything.
-    const imported = branch.indexOf(
+    // The sheet branch rechecks the epoch after each await (the module's
+    // load in App, the agent's check in the run), before it publishes
+    // anything.
+    const appBranch = appDrawingBranch();
+    const imported = appBranch.indexOf(
       "await import('./lib/drawing/assistantPreflight')"
     );
-    const checked = branch.indexOf('await agentCheck()');
     expect(imported).toBeGreaterThan(-1);
-    for (const awaited of [imported, checked])
-      expect(
-        branch.slice(awaited).search(/epoch !== aiPreviewEpochRef\.current/)
-      ).toBeGreaterThan(-1);
+    expect(appBranch).toMatch(
+      /stillCurrent: \(\) => epoch === aiPreviewEpochRef\.current/
+    );
+    const branch = drawingPreviewSource();
+    const published = branch.indexOf('host.setDrawingPreview({');
+    const checked = branch.indexOf('await agentCheck()');
+    expect(checked).toBeGreaterThan(-1);
+    // Once on arrival (the load App awaited), once after the agent's check.
+    const loaded = branch.search(/if \(!stillCurrent\(\)\)/);
+    expect(loaded).toBeGreaterThan(-1);
+    expect(loaded).toBeLessThan(checked);
+    const rechecked = branch.slice(checked).search(/if \(!stillCurrent\(\)\)/);
+    expect(rechecked).toBeGreaterThan(-1);
+    expect(checked + rechecked).toBeLessThan(published);
   });
 });

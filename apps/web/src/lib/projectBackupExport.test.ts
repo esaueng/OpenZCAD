@@ -1,0 +1,130 @@
+import { Blob as NodeBlob } from 'node:buffer';
+import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createProjectDocument } from '@openzcad/document-core';
+import { toUserId } from '@openzcad/shared';
+import type { ImportProgressSink } from './importProgress';
+
+const saveFile = vi.fn<(name: string, blob: Blob) => Promise<unknown>>();
+
+vi.mock('./saveFile', () => ({
+  saveFile: (name: string, blob: Blob) => saveFile(name, blob)
+}));
+
+/**
+ * File → Export project loads `projectBackupTransfer` on the gesture
+ * (App.tsx), as it always did, and runs `exportProjectBackup` from it: the
+ * tests load it the same way, with this device's store and nothing else.
+ */
+const { exportProjectBackup } = await import('./projectBackupTransfer');
+
+beforeEach(() => {
+  globalThis.indexedDB = new IDBFactory();
+  vi.stubGlobal('Blob', NodeBlob);
+  saveFile.mockReset().mockResolvedValue(undefined);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const snapshot = () =>
+  createProjectDocument('Bracket', toUserId('user_export'), 'mm');
+
+function sink() {
+  const progress = { start: vi.fn(), update: vi.fn(), finish: vi.fn() };
+  return { progress, sink: progress as unknown as ImportProgressSink };
+}
+
+async function savedBackup(): Promise<{ format: string; document: unknown }> {
+  const blob = saveFile.mock.calls[0]![1];
+  return JSON.parse(await blob.text()) as {
+    format: string;
+    document: unknown;
+  };
+}
+
+describe('exportProjectBackup', () => {
+  it('downloads the complete project as one backup and says so', async () => {
+    const setStatus = vi.fn();
+    const { progress, sink: progressSink } = sink();
+    const document = snapshot();
+    await exportProjectBackup(
+      { setStatus, measurementRecord: () => undefined },
+      {
+        snapshot: document,
+        inAccount: false,
+        localOnly: false,
+        fileName: 'Bracket.openzcad',
+        sink: progressSink,
+        analyticsStarted: null
+      }
+    );
+    expect(saveFile.mock.calls[0]![0]).toBe('Bracket.openzcad');
+    const backup = await savedBackup();
+    expect(backup.format).toBe('openzcad-project');
+    expect(backup.document).toMatchObject({ projectId: document.projectId });
+    expect(progress.update).toHaveBeenCalledWith({
+      phase: 'writing',
+      fraction: null
+    });
+    expect(setStatus.mock.calls[0]![0]).toMatch(
+      /^Exported complete project Bracket\./
+    );
+    expect(progress.finish).toHaveBeenCalledWith({
+      tone: 'ok',
+      message: 'complete project',
+      landed: true
+    });
+  });
+
+  it('says a device-only export leaves out what only the account holds', async () => {
+    const setStatus = vi.fn();
+    const { progress, sink: progressSink } = sink();
+    await exportProjectBackup(
+      { setStatus, measurementRecord: () => undefined },
+      {
+        snapshot: snapshot(),
+        inAccount: true,
+        localOnly: true,
+        fileName: 'Bracket.openzcad',
+        sink: progressSink,
+        analyticsStarted: null
+      }
+    );
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(setStatus.mock.calls[0]![0]).toMatch(
+      /^Exported this device’s copy of Bracket\. Files stored only in your account are not included\./
+    );
+    expect(progress.finish).toHaveBeenCalledWith({
+      tone: 'ok',
+      message: 'this device’s copy',
+      landed: true
+    });
+  });
+
+  it('throws a backup it cannot build for the workspace to report, downloading nothing', async () => {
+    const { progress, sink: progressSink } = sink();
+    const failure = new Error('measurements unreadable');
+    await expect(
+      exportProjectBackup(
+        {
+          setStatus: vi.fn(),
+          measurementRecord: () => {
+            throw failure;
+          }
+        },
+        {
+          snapshot: snapshot(),
+          inAccount: false,
+          localOnly: false,
+          fileName: 'Bracket.openzcad',
+          sink: progressSink,
+          analyticsStarted: null
+        }
+      )
+    ).rejects.toBe(failure);
+    expect(saveFile).not.toHaveBeenCalled();
+    expect(progress.finish).not.toHaveBeenCalled();
+  });
+});
