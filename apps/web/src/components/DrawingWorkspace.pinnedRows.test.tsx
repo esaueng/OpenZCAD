@@ -25,6 +25,7 @@ import {
   setParameter
 } from '@openzcad/document-core';
 import {
+  IDENTITY_PLACEMENT,
   toUserId,
   type BodyId,
   type BodyRepresentation,
@@ -1740,7 +1741,9 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     );
     // The sheet now holds the substitution for its next export.
     await waitFor(() =>
-      expect(document.querySelector('.drawing-banner.is-substituting')).not.toBeNull()
+      expect(
+        document.querySelector('.drawing-banner.is-substituting')
+      ).not.toBeNull()
     );
     // The choice is the export's alone: Update still reads Narrow as it
     // is, so none is offered, nothing is saved, and the sheet is not
@@ -2208,6 +2211,232 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(
       screen.queryByText(/The geometry worker could not build/)
     ).toBeNull();
+  });
+
+  /**
+   * #2840: the assembly shows the plate's part as Narrow builds it. A view
+   * that draws the plate from another row, where the sheet speaks of the
+   * assembly (an exploded view, a parts list, a balloon), would draw one
+   * part and list another: the sheet names it and holds the export.
+   */
+  describe('a view drawing a part in another configuration than the assembly (#2840)', () => {
+    const assembled: ProjectDocument = {
+      ...sized.document,
+      assembly: {
+        components: [
+          {
+            id: 'c_plate',
+            name: 'Plate part',
+            bodyId,
+            grounded: true,
+            placement: IDENTITY_PLACEMENT,
+            configurationId: NARROW
+          }
+        ],
+        joints: [],
+        positions: [],
+        studies: []
+      }
+    };
+    const partsList: DrawingAnnotation = {
+      annotationId: 'dann_list' as DrawingAnnotationId,
+      kind: 'bom-table',
+      placementMm: { x: 30, y: 260 },
+      columns: ['item', 'quantity', 'part']
+    };
+    const listed = (sheet: DrawingSheet): DrawingSheet => ({
+      ...sheet,
+      annotations: [...(sheet.annotations ?? []), partsList]
+    });
+    const named =
+      'Front: Plate part shows Narrow in the assembly; this view draws Wide.';
+    const mismatch = `${named} The view’s Configuration can be set by hand.`;
+    const keptHeld =
+      'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
+
+    const held = async (reason: string) => {
+      for (const name of ['Export SVG', 'Export DXF']) {
+        const button = screen.getByRole('button', { name });
+        await waitFor(() => expect(button).toHaveAttribute('title', reason));
+        expect(button).toBeDisabled();
+      }
+      expect(
+        screen
+          .getAllByRole('status')
+          .some((entry) => entry.textContent?.includes(reason))
+      ).toBe(true);
+    };
+
+    it('names a plain view on a sheet with a parts list and holds the export until its Configuration is set to Narrow', async () => {
+      const sheet = listed(fronts(null));
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      const options = { onCommand };
+      const view = render(sizedWorkspace(assembled, sheet, options));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await held(mismatch);
+      // No row is offered (#2856): the view's Configuration is set by
+      // hand, and the fence with it once Narrow has built.
+      expect(
+        screen.queryByRole('button', { name: /^Draw this view in/ })
+      ).toBeNull();
+      await userEvent.click(
+        within(canvas).getByRole('button', { name: 'Front view' })
+      );
+      await userEvent.selectOptions(
+        screen.getByRole('combobox', { name: 'Configuration' }),
+        NARROW
+      );
+      await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+      const [edit, rebind] = onCommand.mock.calls
+        .at(-1)![0]
+        .commands!.map((entry) => entry.payload) as [
+        { viewId: DrawingViewId; configurationId: string },
+        { source: DrawingSheet['source'] }
+      ];
+      expect(edit).toMatchObject({
+        viewId: sheet.views[0]!.viewId,
+        configurationId: NARROW
+      });
+      const pinned: DrawingSheet = {
+        ...sheet,
+        source: rebind.source,
+        views: [{ ...sheet.views[0]!, configurationId: NARROW }]
+      };
+      view.rerender(sizedWorkspace(assembled, pinned, options));
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      // The notice is gone, and the export with it.
+      await waitFor(() =>
+        expect(screen.queryByText(new RegExp('in the assembly'))).toBeNull()
+      );
+      const svg = await exported('SVG');
+      expect(svgTexts(svg)).toContain('40');
+    });
+
+    it('holds the drawing kept of the mismatch once the part’s row is made active, until an Update (review)', async () => {
+      const sheet = listed(fronts(null));
+      const view = render(sizedWorkspace(assembled, sheet));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await held(mismatch);
+      // Narrow made active: the view would draw Narrow, as the part shows,
+      // but the sheet is out of date, and the Wide drawing it shows is the
+      // mismatch: it is not one to export.
+      const narrowActive = activateConfiguration(assembled, { rowId: NARROW });
+      view.rerender(sizedWorkspace(narrowActive, sheet));
+      await screen.findByText('Model changed');
+      await held(keptHeld);
+      expect(saved).toEqual([]);
+    });
+
+    it('says a failure that withholds the Update ahead of the hold on a kept drawing (re-check)', async () => {
+      const sheet = listed(fronts(null));
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      const view = render(sizedWorkspace(assembled, sheet, { onCommand }));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await held(mismatch);
+      // The model changes and a feature fails: the sheet shows the drawing
+      // it kept, whose Update the failure withholds. Updating cannot clear
+      // the hold, so the failure is what is said: fix it first.
+      view.rerender(
+        sizedWorkspace({ ...resized(), assembly: assembled.assembly }, sheet, {
+          onCommand,
+          failedFeatures: ['Revolve 1']
+        })
+      );
+      await held(
+        '“Revolve 1” failed to rebuild, so this sheet would not show the design. Fix or suppress the failed feature in History, then Update the sheet to export it.'
+      );
+      expect(screen.queryByText(keptHeld)).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+      expect(onCommand).not.toHaveBeenCalled();
+      expect(saved).toEqual([]);
+    });
+
+    it('holds the export of a drawing kept before a parts list was added, by the row it was drawn in (re-check)', async () => {
+      // Drawn and kept while the sheet listed nothing: no mismatch then.
+      const plain = fronts(null);
+      const view = render(sizedWorkspace(assembled, plain));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+      );
+      // A parts list is added: same model, same drawing.
+      const sheet = listed(plain);
+      view.rerender(sizedWorkspace(assembled, sheet));
+      await held(mismatch);
+      // Narrow made active: the sheet falls back on the Wide drawing kept
+      // before, which still draws the plate as the assembly does not show it.
+      const narrowActive = activateConfiguration(assembled, { rowId: NARROW });
+      view.rerender(sizedWorkspace(narrowActive, sheet));
+      await screen.findByText('Model changed');
+      await held(keptHeld);
+      // The part pinned to Wide now: the kept drawing still lists it as
+      // Narrow, as it was kept, beside the Wide plate it drew.
+      const repinned: ProjectDocument = {
+        ...narrowActive,
+        assembly: {
+          ...narrowActive.assembly!,
+          components: [
+            { ...narrowActive.assembly!.components[0]!, configurationId: WIDE }
+          ]
+        }
+      };
+      view.rerender(sizedWorkspace(repinned, sheet));
+      await held(keptHeld);
+      expect(saved).toEqual([]);
+    });
+
+    it('names the mismatch on the view’s own panel too', async () => {
+      render(sizedWorkspace(assembled, listed(fronts(null))));
+      const canvas = await drawn(1);
+      await userEvent.click(
+        within(canvas).getByRole('button', { name: 'Front view' })
+      );
+      const note = await screen.findByRole('note', {
+        name: (_name, element) =>
+          element.classList.contains('drawing-row-mismatch')
+      });
+      expect(note).toHaveTextContent(mismatch);
+      expect(within(note).queryByRole('button')).toBeNull();
+    });
+
+    it('changes nothing on a sheet with no parts list or balloon', async () => {
+      render(sizedWorkspace(assembled, fronts(null)));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      const svg = await exported('SVG');
+      expect(svgTexts(svg)).toContain('70');
+      expect(screen.queryByText(new RegExp('in the assembly'))).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: /^Draw this view in/ })
+      ).toBeNull();
+    });
+
+    it('names an exploded view and holds its export', async () => {
+      const plain = fronts(null);
+      const exploded: DrawingSheet = {
+        ...plain,
+        // An exploded view carries notes and balloons only.
+        annotations: [],
+        views: [{ ...plain.views[0]!, exploded: true }]
+      };
+      // Drawn and Updated as exploded, so the sheet is current.
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      const first = render(sizedWorkspace(assembled, exploded, { onCommand }));
+      const update = await screen.findByRole('button', { name: 'Update' });
+      await waitFor(() => expect(update).toBeEnabled());
+      await userEvent.click(update);
+      const sheet = updatedSheet(exploded, onCommand);
+      first.unmount();
+      render(sizedWorkspace(assembled, sheet));
+      await drawn(1);
+      await held(
+        `${named} An exploded view draws the active configuration only.`
+      );
+    });
   });
 });
 

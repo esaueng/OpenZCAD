@@ -264,6 +264,11 @@ import {
   type AnnotationResolution
 } from '../lib/drawing/annotations';
 import { sheetListsParts } from '../lib/drawing/sheetParts';
+import {
+  allPinnedPartBodies,
+  sheetDrawsAnyOf,
+  viewPartRowMismatches
+} from '../lib/drawing/viewPartRows';
 import { viewCosmeticThreads } from '../lib/drawing/cosmeticThreads';
 import {
   auditDrawingDimensions,
@@ -862,6 +867,11 @@ interface KeptDrawing {
    * model has since switched to.
    */
   configurations: ProjectDocument['configurations'];
+  /**
+   * #2840: every body a part then pinned to a configuration may have been
+   * drawn as (`allPinnedPartBodies`), so it is held while it draws one.
+   */
+  pinnedBodies: ReadonlySet<BodyId>;
   configurationKey: string;
   /**
    * F06: each other row's bodies its views measured, by cache key: only the
@@ -1837,6 +1847,14 @@ function rowsUnavailableMessage(
     names.length === 1 ? '' : 's'
   } ${names.join(', ')} (${rows[0]!.message.trim().replace(/[.\s]+$/, '')}). Try again once it is back.`;
 }
+
+/**
+ * #2840: a kept drawing of an out-of-date sheet draws a body a part pinned
+ * to a configuration may be drawn as: which configuration it drew that part
+ * in cannot be told from the drawing, so it waits on an Update.
+ */
+const KEPT_PINNED_PART_REASON =
+  'This sheet shows its drawing from before the model changed, and it draws a part the assembly pins to a configuration. Update the sheet to check that part, then export.';
 
 /**
  * #2463: why a sheet is not exported while a view is drawn from a row build
@@ -5967,6 +5985,38 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     keptDrawing,
     explodedMatrices
   ]);
+  // #2840: every body a pinned part may be drawn as, in the model now.
+  const pinnedBodies = useMemo(() => allPinnedPartBodies(document), [document]);
+  // #2840: a view may draw a part in another configuration than the one
+  // the assembly, its parts list and its balloons show it in; a row
+  // substituted for this export draws the active one. A kept drawing, shown
+  // in place of an out-of-date sheet, is held instead whenever a guarded
+  // view of it draws a body a part pinned then or now may be drawn as.
+  const partRowMismatches = useMemo(
+    () =>
+      sheet && !keptDrawing
+        ? viewPartRowMismatches(sheet, document, viewLabel, {
+            ...(substituting
+              ? {
+                  substituted: new Set(
+                    substituting.parts.map((part) => part.rowId)
+                  )
+                }
+              : {})
+          })
+        : [],
+    [sheet, document, substituting, keptDrawing]
+  );
+  const keptPartHeld = useMemo(
+    () =>
+      !!sheet &&
+      keptDrawing !== null &&
+      sheetDrawsAnyOf(
+        sheet,
+        new Set([...keptDrawing.pinnedBodies, ...pinnedBodies])
+      ),
+    [sheet, keptDrawing, pinnedBodies]
+  );
   // Each complete drawing of a ready sheet is kept, by view intent, with the
   // bodies it measured: it outlives this workspace, so a model edit made in
   // Build leaves the sheet as it was drawn until someone Updates it. Views
@@ -6019,6 +6069,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       explodedMatrices,
       bom: liveBomTable,
       configurations: document.configurations,
+      pinnedBodies,
       configurationKey,
       rowBodies,
       rowHoles: liveRowHoles,
@@ -6043,6 +6094,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     keyView,
     explodedMatrices,
     liveBomTable,
+    pinnedBodies,
     document.configurations,
     document.projectId,
     configurationKey,
@@ -8623,23 +8675,33 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   );
   // #2805: the parts list or a balloon reads a part not built yet.
   const bomWaiting = bomTable?.checking === true && sheetListsParts(sheet);
+  // #2840: a kept drawing held for its pinned parts waits on an Update; when
+  // a failed feature or a deleted body withholds the Update, that is said
+  // first, as what to do.
+  const partRowReason = keptPartHeld
+    ? (sourceFailureReason ??
+      (status?.kind === 'missing' ? message : null) ??
+      KEPT_PINNED_PART_REASON)
+    : (partRowMismatches[0]?.reason ?? null);
   const exportReason = failureBlocks
     ? exportFailureReason
     : !sheetReady
       ? message
       : refusalReason
         ? refusalReason
-        : drawsWaiting
-          ? WAITING_ROW_REASON
-          : bomWaiting
-            ? BOM_WAITING_REASON
-            : viewsPending
-            ? outdated
-              ? 'Update the sheet to draw every view, then export.'
-              : 'Drawing the views…'
-            : brokenCount > 0
-              ? `${brokenCount === 1 ? 'An annotation has' : `${brokenCount} annotations have`} lost what ${brokenCount === 1 ? 'it measures' : 'they measure'}. Re-pick or delete ${brokenCount === 1 ? 'it' : 'them'} to export.`
-              : offPaper;
+        : partRowReason
+          ? partRowReason
+          : drawsWaiting
+            ? WAITING_ROW_REASON
+            : bomWaiting
+              ? BOM_WAITING_REASON
+              : viewsPending
+                ? outdated
+                  ? 'Update the sheet to draw every view, then export.'
+                  : 'Drawing the views…'
+                : brokenCount > 0
+                  ? `${brokenCount === 1 ? 'An annotation has' : `${brokenCount} annotations have`} lost what ${brokenCount === 1 ? 'it measures' : 'they measure'}. Re-pick or delete ${brokenCount === 1 ? 'it' : 'them'} to export.`
+                  : offPaper;
 
   const setExportStatus = useRef(props.onStatus);
   setExportStatus.current = props.onStatus;
@@ -8650,10 +8712,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       (sheetReady &&
         !outdated &&
         !refusalReason &&
+        !partRowReason &&
         !drawsWaiting &&
         viewsPending) ||
       // #2805: the part's row lands by itself, and the export with it.
-      (sheetReady && !refusalReason && !drawsWaiting && bomWaiting));
+      (sheetReady &&
+        !refusalReason &&
+        !partRowReason &&
+        !drawsWaiting &&
+        bomWaiting));
   const pdfBatchFailure = !pdfBatch
     ? null
     : batchChanged
@@ -9100,7 +9167,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     ((!message || keptDrawing !== null) &&
       (brokenCount > 0 ||
         (exportReason !== null &&
-          (exportReason === offPaper || exportReason === refusalReason))));
+          (exportReason === offPaper ||
+            exportReason === refusalReason ||
+            exportReason === partRowReason))));
   const selection: 'annotation' | 'view' | null = selectedAnnotation
     ? 'annotation'
     : selectedView
@@ -9539,6 +9608,17 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               </select>
             </label>
           ))}
+        {(() => {
+          // #2840: the view draws a part as the assembly does not show it.
+          const mismatch = partRowMismatches.find(
+            (entry) => entry.view.viewId === selectedView.viewId
+          );
+          return mismatch ? (
+            <p className="drawing-hint drawing-row-mismatch" role="note">
+              {mismatch.reason}
+            </p>
+          ) : null;
+        })()}
         {(() => {
           // F06 (#2463): a view on another configuration row weighs that
           // row's own build, or says why it has none.
