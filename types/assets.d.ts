@@ -32,6 +32,10 @@ interface ImportMetaEnv {
 
 interface ImportMeta {
   readonly env: ImportMetaEnv;
+  /** Vite's lazy glob import, as `vite/client` declares it for the app. */
+  glob<Module = unknown>(
+    pattern: string | readonly string[]
+  ): Record<string, () => Promise<Module>>;
 }
 
 /**

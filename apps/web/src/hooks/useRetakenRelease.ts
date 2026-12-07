@@ -114,7 +114,8 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
       edit.submittedValue,
       edit.onSuccess,
       edit.validationTargets,
-      edit.precomputed
+      edit.precomputed,
+      edit.fallback
     );
     return true;
   }

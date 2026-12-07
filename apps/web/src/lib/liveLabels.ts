@@ -55,20 +55,49 @@ export function tagLiveDiameterDetail(
   else delete element.dataset.unitScale;
 }
 
-/** Fills `element` with `segments`, tagging the live-diameter node. */
+/**
+ * Marks a live-diameter node that a drag empties rather than rewrites; its
+ * value is the whitespace the node carries before its number. The
+ * workspace's selection bar, whose measurement line beside the name already
+ * follows the hand. Rewriting the name's number too churned it on every
+ * frame (beta recording, 2026-12).
+ */
+export const LIVE_DIAMETER_HIDES_ATTRIBUTE = 'data-live-diameter-hides';
+
+/**
+ * Fills `element` with `segments`, tagging the live-diameter node. With
+ * `hidesWhileLive`, a drag empties that node instead of rewriting it
+ * ({@link LIVE_DIAMETER_HIDES_ATTRIBUTE}).
+ */
 export function renderLabelSegments(
   element: HTMLElement,
-  segments: readonly LabelSegment[]
+  segments: readonly LabelSegment[],
+  options: { hidesWhileLive?: boolean } = {}
 ): void {
   const owner = element.ownerDocument;
   element.replaceChildren(
-    ...segments.map((segment) => {
+    ...segments.map((segment, index) => {
       if (segment.kind === 'text') {
-        return owner.createTextNode(segment.text);
+        // A hiding number takes the space before it along (below), so the
+        // emptied name does not end in one.
+        const next = segments[index + 1];
+        return owner.createTextNode(
+          options.hidesWhileLive && next?.kind === 'diameter'
+            ? segment.text.trimEnd()
+            : segment.text
+        );
       }
       const node = owner.createElement('span');
       node.setAttribute(LIVE_DIAMETER_ATTRIBUTE, String(segment.diameter));
-      node.textContent = formatDiameter(segment.diameter);
+      const before = segments[index - 1];
+      const lead =
+        options.hidesWhileLive && before?.kind === 'text'
+          ? before.text.slice(before.text.trimEnd().length)
+          : '';
+      if (options.hidesWhileLive) {
+        node.setAttribute(LIVE_DIAMETER_HIDES_ATTRIBUTE, lead);
+      }
+      node.textContent = lead + formatDiameter(segment.diameter);
       return node;
     })
   );
@@ -90,7 +119,13 @@ export function setLiveDiameter(
     if (!Number.isFinite(value)) {
       continue;
     }
-    node.textContent = formatDiameter(value);
+    const lead = node.getAttribute(LIVE_DIAMETER_HIDES_ATTRIBUTE);
+    node.textContent =
+      lead === null
+        ? formatDiameter(value)
+        : diameter !== null
+          ? ''
+          : lead + formatDiameter(value);
   }
   // The measurement line beside the name: a hole's name carries no number
   // ("Through hole"), so without this the bar held the old size for the

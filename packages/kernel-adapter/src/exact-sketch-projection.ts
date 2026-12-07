@@ -10,6 +10,7 @@ import {
 } from './gcs-sketch-document';
 import {
   bsplineFromPublished,
+  followingConic,
   orientLikeStored,
   projectEdgeToSketch,
   projectFaceSilhouette,
@@ -130,8 +131,10 @@ function solveProjectedSketch(
  * accepted, and no edge is chosen by proximity. A resolved edge that now
  * projects elsewhere overrides the stored geometry for every later feature
  * of this build (`result.sketchObjectOverrides`) and is reported `moved`, so
- * the app can write it back. An edge that cannot be re-found, or that no
- * longer projects to the same kind of curve, is reported `broken`: the
+ * the app can write it back. An ellipse that turns face-on follows as an
+ * ellipse with equal radii (`followingConic`, #2249). An edge that cannot be
+ * re-found, or that no longer projects to a curve of the stored kind, is
+ * reported `broken`: the
  * stored geometry — the last valid projection — keeps building, and the
  * sketch carries an advisory naming the object until the user re-picks or
  * unlinks it.
@@ -341,12 +344,15 @@ function resolveOne(
       );
     }
   }
-  if (outcome.data.objectKind !== stored.objectKind) {
+  // #2249: a stored ellipse follows its source into the round, as an
+  // ellipse with equal radii; any other change of kind is not followed.
+  const following = followingConic(stored, outcome.data);
+  if (!following) {
     return broken(
       `its source ${what} from "${sourceFeatureName}" now projects to ${article(outcome.data.objectKind)}, not ${article(stored.objectKind)}.`
     );
   }
-  const fresh = orientLikeStored(stored, outcome.data);
+  const fresh = orientLikeStored(stored, following);
   const approximation = outcome.approximation;
   if (
     sameProjectedGeometry(stored, fresh) &&

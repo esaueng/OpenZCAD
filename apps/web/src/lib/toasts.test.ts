@@ -4,7 +4,8 @@ import {
   deleteFeatureToastMessage,
   deleteFeaturesToastMessage,
   statusRepeatedByToast,
-  suppressFeatureToastMessage
+  suppressFeatureToastMessage,
+  toastOnDragStart
 } from './toasts';
 
 describe('deleteFeaturesToastMessage', () => {
@@ -85,5 +86,28 @@ describe('statusRepeatedByToast', () => {
         repeatsStatusAt: 1234
       })
     ).toEqual({ toastId: 8, statusAt: 1234 });
+  });
+});
+
+// Beta recording, 2026-12: the last edit's "no stable name" notice stood over
+// the next drag's value bar for the whole drag.
+describe('toastOnDragStart', () => {
+  it('clears a text-only notice when a drag starts', () => {
+    expect(
+      toastOnDragStart({ id: 3, message: '“Offset face”: this selection …' })
+    ).toBeNull();
+    expect(
+      toastOnDragStart({ id: 4, message: 'Failed', tone: 'warning' })
+    ).toBeNull();
+    expect(toastOnDragStart(null)).toBeNull();
+  });
+
+  it('keeps Undo in reach', () => {
+    const undo = {
+      id: 5,
+      message: 'Deleted Box 1',
+      action: { label: 'Undo', run() {} }
+    };
+    expect(toastOnDragStart(undo)).toBe(undo);
   });
 });

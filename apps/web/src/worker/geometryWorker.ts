@@ -651,6 +651,11 @@ export type GeometryExportResult =
        */
       bodyCount?: number;
       /**
+       * #2206, 'step': the chosen colour of each body the file writes (null
+       * for the default), in the order it writes them.
+       */
+      bodyColors?: (string | null)[];
+      /**
        * STEP and IGES: one sentence per body written with an outer shell in
        * separate parts that share no edge, naming the body. Kept apart from
        * `warnings`, which a STEP reads as its model PMI notes.
@@ -2222,6 +2227,9 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           warnings: written.format === 'step' ? written.report.warnings : [],
           // #2102: the bodies the file holds, as the kernel wrote them.
           bodyCount: report.bodyCount,
+          ...(written.format === 'step'
+            ? { bodyColors: written.report.bodyColors }
+            : {}),
           ...(plan.meshReferences.length > 0
             ? { omittedMeshReferences: plan.meshReferences }
             : {}),

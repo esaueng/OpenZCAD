@@ -1420,6 +1420,249 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     ).toEqual(['Ø6 × 8 DEEP']);
   }, 180_000);
 
+  it('reads a drill point that breaks through narrowly as through (#2496)', async () => {
+    // A Ø6 bore tapering over its last 0.6 to an open exit Ø0.2 wide: the
+    // cone's apex lies 0.0207 below the plate, so the point is cut off at
+    // the bottom face, not closed.
+    const apexBelow = 0.1 / (2.9 / 0.6);
+    const narrow = await roundTrip(
+      await cutPlate([
+        {
+          primitive: {
+            name: 'Bore',
+            primitiveKind: 'cylinder',
+            dimensions: { radius: 3, height: 12.4 }
+          },
+          at: { x: 20, y: 20, z: 0.6 }
+        },
+        {
+          primitive: {
+            name: 'Point',
+            primitiveKind: 'cone',
+            dimensions: {
+              bottomRadius: 0,
+              topRadius: 3,
+              height: 0.6 + apexBelow
+            }
+          },
+          at: { x: 20, y: 20, z: -apexBelow }
+        }
+      ])
+    );
+    const body = narrow.derived.bodyRepresentations[last(narrow.document)]!;
+    // The exact solid: an open rim Ø0.2 on the bottom face.
+    const exit = body.topology!.edges.find(
+      (edge) =>
+        edge.curve?.circle !== undefined &&
+        Math.abs(edge.curve.circle.center.z) < 1e-6
+    );
+    expect(exit?.curve?.circle?.radius).toBeCloseTo(0.1, 3);
+    expect(
+      sizes(resolveTop(narrow.document, narrow.derived.bodyRepresentations))
+    ).toEqual(['Ø6 THRU']);
+
+    // The same solid, its exit recorded as the curve a point breaking
+    // through a sloped face leaves (an ellipse, which Remus cannot yet cut
+    // exactly): still an open rim, read from where its points lie.
+    const id = last(narrow.document);
+    const sloped = {
+      ...narrow.derived.bodyRepresentations,
+      [id]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          edges: body.topology!.edges.map((edge) =>
+            edge === exit ? { ...edge, curve: { type: 'ELLIPSE' } } : edge
+          )
+        }
+      }
+    } as AnnotationBodies;
+    expect(sizes(resolveTop(narrow.document, sloped))).toEqual(['Ø6 THRU']);
+
+    // The same solid, its taper recorded as two patches of the one cone
+    // split round its middle, as some STEP writers record it (review): the
+    // patch the bore meets runs on into the other, not to its apex.
+    const cone = body.topology!.faces.find(
+      (face) => face.geometry?.surfaceType.toLowerCase() === 'cone'
+    )!;
+    const centre = exit!.curve!.circle!.center;
+    const middle = { ...centre, z: 0.3 };
+    const midRadius = ((0.3 + apexBelow) * 3) / (0.6 + apexBelow);
+    const half = Math.floor(cone.triangleCount / 2);
+    const lowerHash = 7;
+    const split = {
+      ...narrow.derived.bodyRepresentations,
+      [id]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          faces: [
+            ...body.topology!.faces.map((face) =>
+              face === cone ? { ...face, triangleCount: half } : face
+            ),
+            {
+              ...cone,
+              hash: lowerHash,
+              triangleStart: cone.triangleStart + half,
+              triangleCount: cone.triangleCount - half
+            }
+          ],
+          edges: [
+            ...body.topology!.edges.map((edge) =>
+              edge === exit
+                ? {
+                    ...edge,
+                    adjacentFaceHashes: edge.adjacentFaceHashes!.map((hash) =>
+                      hash === cone.hash ? lowerHash : hash
+                    )
+                  }
+                : edge
+            ),
+            {
+              topologyId: 'middle',
+              hash: 8,
+              adjacentFaceHashes: [cone.hash, lowerHash],
+              curve: {
+                type: 'CIRCLE',
+                circle: {
+                  center: middle,
+                  axis: { x: 0, y: 0, z: 1 },
+                  radius: midRadius
+                }
+              },
+              points: [
+                middle.x + midRadius,
+                middle.y,
+                middle.z,
+                middle.x - midRadius,
+                middle.y,
+                middle.z
+              ]
+            }
+          ]
+        }
+      }
+    } as AnnotationBodies;
+    expect(sizes(resolveTop(narrow.document, split))).toEqual(['Ø6 THRU']);
+  }, 180_000);
+
+  it('reads a drill point with a degenerate edge at its apex as blind (#2496)', async () => {
+    // A Ø6 bore 8 deep whose drill point ends inside the plate.
+    const pointed = await roundTrip(
+      await cutPlate([
+        {
+          primitive: {
+            name: 'Bore',
+            primitiveKind: 'cylinder',
+            dimensions: { radius: 3, height: 9 }
+          },
+          at: { x: 20, y: 20, z: 4 }
+        },
+        {
+          primitive: {
+            name: 'Point',
+            primitiveKind: 'cone',
+            dimensions: { bottomRadius: 0, topRadius: 3, height: 1.8 }
+          },
+          at: { x: 20, y: 20, z: 2.2 }
+        }
+      ])
+    );
+    const id = last(pointed.document);
+    const body = pointed.derived.bodyRepresentations[id]!;
+    const cone = body.topology!.faces.find(
+      (face) => face.geometry?.surfaceType.toLowerCase() === 'cone'
+    )!;
+    expect(
+      sizes(resolveTop(pointed.document, pointed.derived.bodyRepresentations))
+    ).toEqual(['Ø6 × 8 DEEP']);
+    // The same solid as a STEP file that closes a cone with a degenerate
+    // edge at its apex records it: a point, not a rim.
+    const apex = cone.geometry!.apex!;
+    const degenerate = {
+      ...pointed.derived.bodyRepresentations,
+      [id]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          edges: [
+            ...body.topology!.edges,
+            {
+              topologyId: 'apex',
+              hash: 1,
+              adjacentFaceHashes: [cone.hash, cone.hash],
+              curve: {
+                type: 'CIRCLE',
+                circle: { center: apex, axis: { x: 0, y: 0, z: 1 }, radius: 0 }
+              },
+              points: [apex.x, apex.y, apex.z, apex.x, apex.y, apex.z]
+            }
+          ]
+        }
+      }
+    } as AnnotationBodies;
+    expect(sizes(resolveTop(pointed.document, degenerate))).toEqual([
+      'Ø6 × 8 DEEP'
+    ]);
+
+    // The same point cut off 1/1000 short of its apex by a second, flatter
+    // cone that closes it 2e-6 further on (re-check): the second runs to its
+    // own apex past that tiny rim, so the point is still closed. Read against
+    // the bore's tolerance (3e-6 for Ø6) instead of the rim's, it was not.
+    const tipRadius = 1e-3;
+    const tipAt = apex.z + tipRadius / Math.tan(cone.geometry!.halfAngle!);
+    const tipHash = 9;
+    const tipped = {
+      ...pointed.derived.bodyRepresentations,
+      [id]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          faces: [
+            ...body.topology!.faces,
+            {
+              ...cone,
+              hash: tipHash,
+              triangleCount: 0,
+              geometry: {
+                ...cone.geometry!,
+                apex: { ...apex, z: tipAt - 2e-6 },
+                halfAngle: Math.atan(tipRadius / 2e-6)
+              }
+            }
+          ],
+          edges: [
+            ...body.topology!.edges,
+            {
+              topologyId: 'tip',
+              hash: 10,
+              adjacentFaceHashes: [cone.hash, tipHash],
+              curve: {
+                type: 'CIRCLE',
+                circle: {
+                  center: { ...apex, z: tipAt },
+                  axis: { x: 0, y: 0, z: 1 },
+                  radius: tipRadius
+                }
+              },
+              points: [
+                apex.x + tipRadius,
+                apex.y,
+                tipAt,
+                apex.x - tipRadius,
+                apex.y,
+                tipAt
+              ]
+            }
+          ]
+        }
+      }
+    } as AnnotationBodies;
+    expect(sizes(resolveTop(pointed.document, tipped))).toEqual([
+      'Ø6 × 8 DEEP'
+    ]);
+  }, 180_000);
+
   it('keeps a modeled tap’s callout in a mirrored or copied plate (round 4)', async () => {
     let document = await drill(plateOf(12), 15, 22, {
       standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
@@ -1473,6 +1716,107 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
       }
     });
   }, 180_000);
+  it('keeps a modeled tap’s callout down a chain of nested copies (#2496)', async () => {
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length: 5 }
+    });
+    // Each Move with Copy copies the newest plate.
+    for (let copy = 1; copy <= 6; copy += 1)
+      document = transformBody(document, {
+        name: `Copy ${copy}`,
+        targetBodyId: last(document),
+        translation: { x: 0, y: 60, z: 0 },
+        copy: true
+      }).document;
+    const derived = await adapter.syncDocument(document);
+    const resolved = resolveDrawingAnnotation(
+      table(TOP),
+      view(TOP, last(document)),
+      derived.bodyRepresentations,
+      'mm',
+      calloutsOf(document, derived)
+    );
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU']]
+      }
+    });
+    expect(
+      resolved.ok && resolved.resolved.kind === 'hole-table'
+        ? (resolved.resolved.unread ?? 0)
+        : resolved
+    ).toBe(0);
+    // A walk stopped at its budget knows not every place the hole is: a
+    // bore it may be reads unread, never matched to what was found (review).
+    const holes = calloutsOf(document, derived);
+    const stopped: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => holes(id),
+      {
+        holeIds: holes.holeIds,
+        holePlacement: (id: FeatureId, bodyId: BodyId) => ({
+          ...holes.holePlacement!(id, bodyId),
+          incomplete: true as const
+        })
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, last(document)),
+        derived.bodyRepresentations,
+        'mm',
+        stopped
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
+  }, 180_000);
+
+  it('says a walk past its budget of copies is incomplete (#2496 review)', async () => {
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length: 5 }
+    });
+    const plate = last(document);
+    const derived = await adapter.syncDocument(document);
+    const hole = lastFeature(document);
+    // Past the budget of 256: the walk says it stopped.
+    for (let copy = 1; copy <= 270; copy += 1)
+      document = transformBody(document, {
+        name: `Copy ${copy}`,
+        targetBodyId: plate,
+        translation: { x: 0, y: 60 * copy, z: 0 },
+        copy: true
+      }).document;
+    // Read from the plate as built, which places the hole; the copies need
+    // no build to be followed.
+    const holes = holeCalloutLookup({ ...document, derived });
+    expect(holes.holePlacement!(hole, plate)).toEqual({
+      owned: false,
+      bores: [],
+      incomplete: true
+    });
+    expect(holes.holePlacement!(hole, last(document)).incomplete).toBe(true);
+    // Without the last 70 copies, within it: every body placed, and said so.
+    const withinBudget = holeCalloutLookup({
+      ...document,
+      derived,
+      featureOrder: document.featureOrder.slice(0, -70),
+      nodes: Object.fromEntries(
+        Object.entries(document.nodes).filter(
+          ([, node]) =>
+            node.kind !== 'feature' ||
+            document.featureOrder.slice(0, -70).includes(node.featureId)
+        )
+      )
+    });
+    expect(withinBudget.holePlacement!(hole, plate)).toMatchObject({
+      owned: true,
+      bores: [{ mirrored: false }]
+    });
+    expect(withinBudget.holePlacement!(hole, plate).incomplete).toBeUndefined();
+  }, 180_000);
+
   it('keeps each bore’s thread hand where a plate and its mirror are joined (round 5)', async () => {
     // Two 1/4-20 taps through a 12 plate, threaded 5 deep at x 15 and 8
     // deep at x 40; the plate mirrored in x = 55, so the two overlap from
@@ -1546,6 +1890,208 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         unplaced
       )
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
+  }, 180_000);
+
+  it('tells a tap from its mirror on one axis by the face each enters (#2496)', async () => {
+    // An 8 deep 1/4-20 tap threaded 5 into the top of a 12 plate; the plate
+    // mirrored in its bottom face and joined to its mirror: one axis, a
+    // right-hand tap in from the top and a left-hand one in from the bottom.
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      depthMode: 'blind',
+      depth: 8,
+      tapped: { length: 5 }
+    });
+    const plate = last(document);
+    document = mirrorBody(document, {
+      name: 'Mirror',
+      targetBodyId: plate,
+      plane: {
+        origin: { x: 0, y: 0, z: 0 },
+        normal: { x: 0, y: 0, z: 1 }
+      }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    const joined = last(document);
+    const derived = await adapter.syncDocument(document);
+    expect(derived.bodyRepresentations[joined]?.consumed).toBe(false);
+    const holes = calloutsOf(document, derived);
+    const read = (orientation: 'top' | 'bottom') =>
+      resolveDrawingAnnotation(
+        table(TOP),
+        { ...view(TOP, joined), orientation },
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+    expect(sizes(read('top'))).toEqual(['1/4-20 UNC × 5 DEEP, Ø5.11 × 8 DEEP']);
+    expect(sizes(read('bottom'))).toEqual([
+      '1/4-20 UNC LH × 5 DEEP, Ø5.11 × 8 DEEP'
+    ]);
+
+    // A callout whose depth the solid no longer has (a later cut deepened
+    // the bore; Remus refuses to build that coaxial cut exactly, so the
+    // callout says 9 here instead): its entry and hand still match, but it
+    // is not taken for the 8 deep bore (review).
+    const stale: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => {
+        const callout = holes(id);
+        return callout ? { ...callout, depth: 9 } : callout;
+      },
+      { holeIds: holes.holeIds, holePlacement: holes.holePlacement }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, joined),
+        derived.bodyRepresentations,
+        'mm',
+        stale
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
+    // A left-hand tap since filled that entered where the right-hand one
+    // does, its depth the solid's, while the right-hand one's callout no
+    // longer is (re-check): neither is taken alone, so the hands conflict
+    // and the bore is unread, not called left-hand.
+    const filled = 'feat_filled_left_tap' as FeatureId;
+    const real = holes.holeIds!()[0]!;
+    const shared: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => {
+        const callout = holes(id === filled ? real : id);
+        return callout && id !== filled ? { ...callout, depth: 10 } : callout;
+      },
+      {
+        holeIds: () => [...holes.holeIds!(), filled],
+        holePlacement: (id: FeatureId, bodyId: BodyId) => {
+          const placement = holes.holePlacement!(
+            id === filled ? real : id,
+            bodyId
+          );
+          return id === filled
+            ? {
+                ...placement,
+                bores: placement.bores
+                  .filter((bore) => !bore.mirrored)
+                  .map((bore) => ({ ...bore, mirrored: true }))
+              }
+            : placement;
+        }
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, joined),
+        derived.bodyRepresentations,
+        'mm',
+        shared
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
+  }, 180_000);
+
+  it('tells equal taps of a plate joined to its mirror apart by hand alone (#2496)', async () => {
+    // One 1/4-20 tap threaded 5 deep at x 15 through a 12 plate, the plate
+    // mirrored in x = 55 and joined to its mirror: two bores of one hole,
+    // one size and one depth, told apart only by the hand of their thread.
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { length: 5 }
+    });
+    const plate = last(document);
+    document = mirrorBody(document, {
+      name: 'Mirror',
+      targetBodyId: plate,
+      plane: {
+        origin: { x: 55, y: 0, z: 0 },
+        normal: { x: 1, y: 0, z: 0 }
+      }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    const joined = last(document);
+    const derived = await adapter.syncDocument(document);
+    expect(derived.bodyRepresentations[joined]?.consumed).toBe(false);
+    const holes = calloutsOf(document, derived);
+    expect(
+      holes.holePlacement!(holes.holeIds!()[0]!, joined)
+        .bores.map((bore) => bore.mirrored)
+        .sort()
+    ).toEqual([false, true]);
+    const resolved = resolveDrawingAnnotation(
+      table(TOP),
+      view(TOP, joined),
+      derived.bodyRepresentations,
+      'mm',
+      holes
+    );
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [
+          ['A1', '95', '22', '1/4-20 UNC LH × 5 DEEP, Ø5.11 THRU'],
+          ['B1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU']
+        ]
+      }
+    });
+    // With no axis to hold them by, the hands are all that is left to tell
+    // them apart, and they differ: both bores unread, neither guessed.
+    const unplaced: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => holes(id),
+      {
+        holeIds: holes.holeIds,
+        holePlacement: (id: FeatureId, bodyId: BodyId) => {
+          const placement = holes.holePlacement!(id, bodyId);
+          return {
+            ...placement,
+            bores: placement.bores.map((bore) => ({ ...bore, axis: null }))
+          };
+        }
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, joined),
+        derived.bodyRepresentations,
+        'mm',
+        unplaced
+      )
+    ).toMatchObject({ ok: false, reason: 'holes-unread' });
+    // And were both placements right-handed, the fallback would list them:
+    // the assertion above is what tells the hands apart.
+    const oneHand: HoleCalloutLookup = Object.assign(
+      (id: FeatureId) => holes(id),
+      {
+        holeIds: holes.holeIds,
+        holePlacement: (id: FeatureId, bodyId: BodyId) => {
+          const placement = holes.holePlacement!(id, bodyId);
+          return {
+            ...placement,
+            bores: placement.bores.map((bore) => ({
+              ...bore,
+              axis: null,
+              mirrored: false
+            }))
+          };
+        }
+      }
+    );
+    expect(
+      resolveDrawingAnnotation(
+        table(TOP),
+        view(TOP, joined),
+        derived.bodyRepresentations,
+        'mm',
+        oneHand
+      )
+    ).toMatchObject({ ok: true });
   }, 180_000);
 });
 

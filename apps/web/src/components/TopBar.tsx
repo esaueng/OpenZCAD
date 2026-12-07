@@ -217,13 +217,20 @@ export interface TopBarProps {
   onWorkspaceModeIntent?(mode: WorkspaceMode): void;
   saveToAccount?: boolean;
   /**
-   * The account's project list was read and this project is not on it. Only
-   * then is "Not shared" a fact; an unreachable account cannot say whether
-   * the project is in it, and keeps the room's own status.
+   * The project is known to be on this device only (see
+   * `knownDeviceOnlyProject`): signed out and never in the account, or the
+   * account's project list was read without it. Only then is "Not shared" a
+   * fact; an unreachable account cannot say whether the project is in it,
+   * and keeps the room's own status.
    */
   knownDeviceOnly?: boolean;
   /** Saves a revision: File › Save revision and the save chip's actions. */
   onSave(): void;
+  /**
+   * The chip's "Save to my account": the one save that sends a device-only
+   * project to the account. Without it the chip falls back to `onSave`.
+   */
+  onSaveToAccount?(): void;
   /** Opens the naming dialog: File › Save revision as…. */
   onSaveAs(): void;
   onImportFiles(files: File[]): void;
@@ -402,6 +409,19 @@ function placeModeThumb(topbar: HTMLElement, snap = false) {
   }
 }
 
+/**
+ * The labels one ordinary edit cycles the save chip through: Checking while
+ * the edit's exact check runs, then Saving or Syncing, then Saved. The chip
+ * reserves the widest so the cycle never resizes it and never shoves the
+ * warning count beside it back and forth (beta recording, 2026-12). Other
+ * states (a conflict, a repair) are rare enough to take their own width.
+ */
+const ROUTINE_SAVE_LABELS = [
+  'Checking',
+  WORKSPACE_SAVE_STATE_PRESENTATION.saving.topBarLabel,
+  WORKSPACE_SAVE_STATE_PRESENTATION.syncing.topBarLabel,
+  WORKSPACE_SAVE_STATE_PRESENTATION.synced.topBarLabel
+] as const;
 export function TopBar({
   projectName,
   units,
@@ -445,6 +465,7 @@ export function TopBar({
   saveToAccount = false,
   knownDeviceOnly = false,
   onSave,
+  onSaveToAccount,
   onSaveAs,
   onImportFiles,
   projectTransferBusy,
@@ -750,7 +771,7 @@ export function TopBar({
       : `${presentation.title}${geometryPending ? (geometryFailed ? ' Exact geometry is unavailable; see the activity log.' : ' Preparing exact geometry. Face and edge edits wait for it.') : ''}`;
   const saveChipContent = (
     <>
-      <StableLabel reserve={[saveText]}>
+      <StableLabel reserve={[saveText, ...ROUTINE_SAVE_LABELS]}>
         {/* Keyed by the glyph, not the state: saving → syncing keeps the
             same ring turning, and only a change of kind pops. */}
         <span
@@ -1022,7 +1043,9 @@ export function TopBar({
                 ? onReviewEditFailure
                 : reviewConflict
                   ? onReviewConflict
-                  : onSave
+                  : saveToAccount && !editRefusal
+                    ? (onSaveToAccount ?? onSave)
+                    : onSave
             }
             aria-label={
               reviewConflict ? `${saveLabel}: choose a version` : saveLabel

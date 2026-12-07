@@ -18,7 +18,9 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  fragileAdvisoryDelivery,
   fragileSelectionAdvisory,
+  fragileSelectionNotice,
   fragileSelectionSteps,
   fragileSelectionSummary,
   hashOnlySelections
@@ -217,5 +219,83 @@ describe('the advisory a commit earns', () => {
         }
       })
     ).not.toBeNull();
+  });
+});
+
+// Beta recording, 2026-12: every direct edit raised the same notice again,
+// "Offset face" and then "Resize Cylinder", over the next drag.
+describe('fragileAdvisoryDelivery', () => {
+  const offsetUnion = 'Offset face\u0000body_union';
+  const offsetBracket = 'Offset face\u0000body_bracket';
+  const resizeUnion = 'Resize Cylinder\u0000body_union';
+  const fillet = 'Fillet 2\u0000feat_fillet';
+
+  it('raises a repeated pick once per project, then only logs it', () => {
+    const told = new Set<string>();
+    expect(fragileAdvisoryDelivery(told, 'project-a', [offsetUnion])).toBe(
+      'toast'
+    );
+    expect(fragileAdvisoryDelivery(told, 'project-a', [offsetUnion])).toBe(
+      'log'
+    );
+    expect(fragileAdvisoryDelivery(told, 'project-b', [offsetUnion])).toBe(
+      'toast'
+    );
+  });
+
+  it('still raises another body, another step, or a new pick among old ones', () => {
+    // Review of #2780: a project-wide slot let a cylinder resize silence a
+    // later fillet's unnamed edge, and keying on the sentence let one
+    // "Offset face" silence another on a different body.
+    const told = new Set<string>();
+    expect(fragileAdvisoryDelivery(told, 'project-a', [resizeUnion])).toBe(
+      'toast'
+    );
+    expect(fragileAdvisoryDelivery(told, 'project-a', [fillet])).toBe('toast');
+    expect(fragileAdvisoryDelivery(told, 'project-a', [offsetUnion])).toBe(
+      'toast'
+    );
+    expect(fragileAdvisoryDelivery(told, 'project-a', [offsetBracket])).toBe(
+      'toast'
+    );
+    // Two picks in one commit: one already told, one new.
+    expect(
+      fragileAdvisoryDelivery(told, 'project-a', [
+        offsetUnion,
+        'Offset face\u0000body_third'
+      ])
+    ).toBe('toast');
+    expect(
+      fragileAdvisoryDelivery(told, 'project-a', [resizeUnion, offsetBracket])
+    ).toBe('log');
+  });
+
+  it('toasts a repeated edit on one body once and the same edit on another body again', () => {
+    // Re-check of #2780: the keys come from the steps themselves, so a key
+    // per feature would toast every repeat and a key per sentence would
+    // silence the second body.
+    const told = new Set<string>();
+    const deliver = (before: ProjectDocument, after: ProjectDocument) => {
+      const notice = fragileSelectionNotice(before, after);
+      expect(notice).not.toBeNull();
+      return fragileAdvisoryDelivery(told, after.projectId, notice!.keys);
+    };
+    const { document, boxId } = box();
+    const first = drilled(document, boxId, 11, false);
+    expect(deliver(document, first)).toBe('toast');
+    const second = drilled(first, boxId, 12, false);
+    expect(deliver(first, second)).toBe('log');
+    const withOther = addPrimitiveFeature(second, {
+      name: 'Box 2',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const otherId = withOther.bodyOrder.find((id) => id !== boxId)!;
+    expect(otherId).toBeDefined();
+    const third = drilled(withOther, otherId, 13, false);
+    expect(fragileSelectionNotice(withOther, third)?.message).toBe(
+      fragileSelectionNotice(first, second)?.message
+    );
+    expect(deliver(withOther, third)).toBe('toast');
   });
 });

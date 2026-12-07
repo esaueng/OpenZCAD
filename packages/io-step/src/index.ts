@@ -191,3 +191,9 @@ export function parseStepMetadata(
 }
 
 export { flatStepProductNames } from './flat-product-names';
+export {
+  mayHoldStepSemanticPmi,
+  stepSemanticPmi,
+  stepSemanticPmiNotice,
+  type StepSemanticPmi
+} from './semantic-pmi';

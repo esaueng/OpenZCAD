@@ -1806,6 +1806,19 @@ export const isE2eeAssistantConsentStorageReady = cachedSchemaProbe(
   (row) => row?.ready === 10
 );
 
+/**
+ * Whether migration 0086's live-agent-consent table exists (roadmap L21
+ * slice B5). Only its routes, project purge, membership removal, the
+ * reverse migration and account erasure name it, each after asking this.
+ */
+export const isE2eeLiveAgentConsentStorageReady = cachedSchemaProbe(
+  `SELECT COUNT(*) AS ready FROM pragma_table_info('e2ee_live_agent_consents')
+   WHERE name IN ('user_id', 'project_id', 'allowed', 'copy_version', 'route',
+                  'record', 'record_mac', 'sequence', 'updated_at',
+                  'revoked_at')`,
+  (row) => row?.ready === 10
+);
+
 /** The tables migration 0038 adds, children before the invitations. */
 export const E2EE_INVITATION_TABLES = Object.freeze([
   'e2ee_welcomes',
@@ -9970,6 +9983,12 @@ export class D1R2PersistenceService implements PersistenceService {
       if (await isE2eeAssistantConsentStorageReady(this.env.DB)) {
         groupTables.push(
           'DELETE FROM e2ee_assistant_consents WHERE project_id IN'
+        );
+      }
+      // Live local agent consents (migration 0086).
+      if (await isE2eeLiveAgentConsentStorageReady(this.env.DB)) {
+        groupTables.push(
+          'DELETE FROM e2ee_live_agent_consents WHERE project_id IN'
         );
       }
       // Stored MLS proposals (migration 0039).

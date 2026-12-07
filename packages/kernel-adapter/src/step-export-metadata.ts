@@ -56,6 +56,12 @@ export interface StepBodiesExport {
   text: string;
   /** Every written body in file order, with the solids it declared. */
   bodies: { bodyId: BodyId; solidCount: number }[];
+  /**
+   * #2206: each written body's chosen colour, parallel to {@link bodies}
+   * (null for the default), resolved as the file colours it: in the
+   * body's own row for a part pinned to one. Absent from older producers.
+   */
+  colors?: (string | null)[];
   /** Shown bodies that had nothing to write. */
   skipped: { bodyId: BodyId; reason: StepBodySkipReason }[];
   /**
@@ -556,7 +562,10 @@ export function finishStepExport(
     /^FILE_DESCRIPTION\(\('remus STEP export'\), '2;1'\);$/,
     'file description',
     () =>
-      `FILE_DESCRIPTION((${['OpenZCAD STEP export', ...(metadata.description ?? [])]
+      `FILE_DESCRIPTION((${[
+        'OpenZCAD STEP export',
+        ...(metadata.description ?? [])
+      ]
         .map(stepStringLiteral)
         .join(', ')}), '2;1');`
   );

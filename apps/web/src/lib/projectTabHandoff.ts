@@ -46,8 +46,22 @@ export type ProjectHandoffMessage =
       /** Epoch ms after which the asking tab has stopped waiting. */
       deadline: number;
     }
-  | { type: 'declined'; projectId: string; requestId: string }
+  | {
+      type: 'declined';
+      projectId: string;
+      requestId: string;
+      /**
+       * Why the owner kept the project. `save-failed`: its pending edits
+       * could not be written to this device, so they exist only in that tab.
+       * Absent means busy (a save, a conversion) and from tabs that predate
+       * reasons, which a later request can get past.
+       */
+      reason?: ProjectHandoffDeclineReason;
+    }
   | { type: 'saved'; projectId: string; from: string };
+
+/** Why an owner kept the project ({@link ProjectHandoffMessage}). */
+export type ProjectHandoffDeclineReason = 'save-failed';
 
 export function isProjectHandoffMessage(
   value: unknown
@@ -63,7 +77,10 @@ export function isProjectHandoffMessage(
         typeof message.deadline === 'number'
       );
     case 'declined':
-      return typeof message.requestId === 'string';
+      return (
+        typeof message.requestId === 'string' &&
+        (message.reason === undefined || message.reason === 'save-failed')
+      );
     case 'saved':
       return typeof message.from === 'string';
     default:
@@ -112,6 +129,11 @@ export type ProjectEditingRequestResult =
   | 'owner'
   /** The owner said no (busy: a save, a conversion, a migration). */
   | 'declined'
+  /**
+   * The owner said no because its pending edits could not be written to
+   * this device: they are only in that tab, and asking again will not help.
+   */
+  | 'save-failed'
   /** The owner did not answer in time. */
   | 'timeout'
   /** Another tab is already asking, or this browser cannot hand over. */
@@ -125,9 +147,10 @@ export interface ProjectEditingHandlers {
   /**
    * The owner was asked to hand over. Stop taking edits and write everything
    * pending; true when the project can be let go now. A false answer must
-   * leave the tab as it was.
+   * leave the tab as it was; `save-failed` is a false answer whose pending
+   * edits could not be written to this device, and tells the asking tab so.
    */
-  prepareYield(): Promise<boolean>;
+  prepareYield(): Promise<boolean | 'save-failed'>;
   /**
    * The yield prepared for will not happen (the asking tab stopped waiting
    * meanwhile): take edits again.
@@ -219,8 +242,11 @@ export function trackProjectEditing(
     serving = true;
     try {
       let ready = false;
+      let reason: ProjectHandoffDeclineReason | undefined;
       try {
-        ready = await handlers.prepareYield();
+        const answer = await handlers.prepareYield();
+        ready = answer === true;
+        if (answer === 'save-failed') reason = answer;
       } catch {
         ready = false;
       }
@@ -232,7 +258,8 @@ export function trackProjectEditing(
         transport?.post({
           type: 'declined',
           projectId,
-          requestId: message.requestId
+          requestId: message.requestId,
+          ...(reason ? { reason } : {})
         });
         return;
       }
@@ -251,7 +278,9 @@ export function trackProjectEditing(
           return;
         case 'declined':
           if (waiting?.requestId === message.requestId) {
-            waiting.settle('declined');
+            waiting.settle(
+              message.reason === 'save-failed' ? 'save-failed' : 'declined'
+            );
           }
           return;
         case 'saved':

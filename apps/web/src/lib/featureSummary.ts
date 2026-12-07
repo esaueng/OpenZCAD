@@ -114,8 +114,8 @@ function faceDirectionName(
  */
 function directEditSummary(
   operation: DirectEditOperation,
-  /** A length's number in the shown unit. */
-  num: (value: ParamValue | undefined) => string | null,
+  /** A length's number in the shown unit, times `factor` (default 1). */
+  num: (value: ParamValue | undefined, factor?: number) => string | null,
   unit: string
 ): string | null {
   const signedOffset = (value: ParamValue): string | null => {
@@ -146,13 +146,16 @@ function directEditSummary(
       const distance = num(operation.distance);
       return distance === null ? null : `${distance} ${unit} apart`;
     }
-    case 'resize-cylindrical-face':
+    case 'resize-cylindrical-face': {
+      // Stored as a radius, but made as a diameter: the handle, its value
+      // chip and the selection's name all read Ø, so a drag released at
+      // "Ø 70 mm" read "r 35 mm" in the row it made (beta recording,
+      // 2026-12). Display only; the stored radius is unchanged.
+      const diameter = num(operation.radius, 2);
+      return diameter === null ? null : `Ø ${diameter} ${unit}`;
+    }
     case 'resize-blend': {
-      const radius = num(
-        operation.kind === 'resize-blend'
-          ? operation.newRadius
-          : operation.radius
-      );
+      const radius = num(operation.newRadius);
       return radius === null ? null : `r ${radius} ${unit}`;
     }
     case 'resize-through-hole':
@@ -200,13 +203,13 @@ export function featureValueSummary(
     const resolved = evalParamValue(value, scope);
     return resolved === null ? null : formatNumber(resolved);
   };
-  /** A length's number, in the shown unit. */
-  const len = (value: ParamValue | undefined): string | null => {
+  /** A length's number, in the shown unit, times `factor`. */
+  const len = (value: ParamValue | undefined, factor = 1): string | null => {
     if (value === undefined) {
       return null;
     }
     const resolved = evalParamValue(value, scope);
-    return resolved === null ? null : formatNumber(shown(resolved));
+    return resolved === null ? null : formatNumber(shown(resolved * factor));
   };
   const length = (value: ParamValue | undefined): string | null => {
     const text = len(value);

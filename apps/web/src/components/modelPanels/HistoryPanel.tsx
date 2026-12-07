@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, FileCode2, Search } from 'lucide-react';
 import { isFeatureSuppressed } from '@openzcad/shared';
 import type { FeatureId, FeatureNode } from '@openzcad/shared';
@@ -9,7 +9,8 @@ import { sketchesWithBrokenProjections } from '../../lib/sketch/projection';
 import {
   failedStepsInRepairOrder,
   failureLineage,
-  featureNeedsRepair
+  featureNeedsRepair,
+  type BlockedFailure
 } from '../../lib/featureRepair';
 
 /** The header's Find toggle, shown while the list has something to find. */
@@ -81,6 +82,11 @@ export interface HistoryRepair {
   order: readonly FeatureNode[];
   /** Steps that built, but on a failed step's unchanged input. */
   builtOnFailedCount: number;
+  /**
+   * Steps in `order` whose missing pick an earlier failure on the same body
+   * explains, each with that failure (`blockedFailures`).
+   */
+  blocked: ReadonlyMap<FeatureId, BlockedFailure>;
   reveal: HistoryRevealRequest | null;
   requestReveal(nodeId: string): void;
 }
@@ -89,14 +95,18 @@ export function useHistoryRepair({
   features,
   representations,
   failedFeatureIds,
+  blockedFailures,
   geometryPending = false,
+  previewPending = false,
   document
 }: Pick<
   ModelPanelSource,
   | 'features'
   | 'representations'
   | 'failedFeatureIds'
+  | 'blockedFailures'
   | 'geometryPending'
+  | 'previewPending'
   | 'document'
 >): HistoryRepair {
   const [reveal, setReveal] = useState<HistoryRevealRequest | null>(null);
@@ -105,24 +115,51 @@ export function useHistoryRepair({
       setReveal((current) => ({ nodeId, seq: (current?.seq ?? 0) + 1 })),
     []
   );
+  // The last settled verdict, for while a live preview is up. Pending
+  // geometry has no verdict of its own, and calling nothing broken then
+  // dropped the chip and every row's warning for the length of a face drag,
+  // only for them all to return at the commit (beta recording, 2026-12). A
+  // preview changes nothing in the history until it commits, so the panel
+  // keeps saying what it last knew, narrowed to the steps still there.
+  // Other pending analysis (a step just added, an import) says nothing is
+  // broken, as before: the render before it can judge a step whose mesh has
+  // not arrived yet, and holding that would show a failure that is not one.
+  const settledRef = useRef<{
+    projectId: string | undefined;
+    needsRepair: ReadonlySet<FeatureId>;
+    blocked: ReadonlyMap<FeatureId, BlockedFailure>;
+  } | null>(null);
+  const projectId = document?.projectId;
   const verdict = useMemo(() => {
-    // Pending geometry has no verdict yet: nothing is called broken, as on
-    // the rows.
+    const settled =
+      settledRef.current?.projectId === projectId ? settledRef.current : null;
     const needsRepair = new Set<FeatureId>(
       geometryPending
-        ? []
+        ? (previewPending ? features : [])
+            .filter((feature) => settled?.needsRepair.has(feature.featureId))
+            .map((feature) => feature.featureId)
         : features
             .filter((feature) =>
               featureNeedsRepair(feature, representations, failedFeatureIds)
             )
             .map((feature) => feature.featureId)
     );
+    // Only a step still needing repair is blocked; held like the verdict
+    // while a preview is up.
+    const blocked = new Map(
+      [
+        ...((geometryPending ? settled?.blocked : blockedFailures) ?? [])
+      ].filter(([featureId]) => needsRepair.has(featureId))
+    );
+    if (!geometryPending)
+      settledRef.current = { projectId, needsRepair, blocked };
     const lineage = document
       ? failureLineage(document, needsRepair)
       : new Map<FeatureId, FeatureNode>();
     return {
       lineage,
-      order: failedStepsInRepairOrder(features, needsRepair, lineage),
+      blocked,
+      order: failedStepsInRepairOrder(features, needsRepair, lineage, blocked),
       builtOnFailedCount: features.filter(
         (feature) =>
           lineage.has(feature.featureId) &&
@@ -130,7 +167,16 @@ export function useHistoryRepair({
           !isFeatureSuppressed(feature)
       ).length
     };
-  }, [features, representations, failedFeatureIds, geometryPending, document]);
+  }, [
+    features,
+    representations,
+    failedFeatureIds,
+    blockedFailures,
+    geometryPending,
+    previewPending,
+    document,
+    projectId
+  ]);
   return { ...verdict, reveal, requestReveal };
 }
 
@@ -155,11 +201,15 @@ export function HistoryRepairChip({
   selectedFeatureNodeId: string | null;
   onSelectFeature(nodeId: string): void;
 }) {
-  const { order, builtOnFailedCount } = repair;
+  const { order, builtOnFailedCount, blocked } = repair;
   if (order.length === 0) return null;
   const at = order.findIndex((feature) => feature.id === selectedFeatureNodeId);
   const next = order[(at + 1) % order.length]!;
   const summary = stepsNeedRepair(order.length);
+  const blockedNote =
+    blocked.size === 0
+      ? ''
+      : ` ${blocked.size} ${blocked.size === 1 ? 'is' : 'are'} blocked by an earlier failed step: fix that first.`;
   const builtOn =
     builtOnFailedCount === 0
       ? ''
@@ -169,7 +219,7 @@ export function HistoryRepairChip({
       type="button"
       className="history-repair-chip"
       aria-label={`${summary}. Show ${next.name}`}
-      title={`${summary}.${builtOn} Show ${next.name}.`}
+      title={`${summary}.${blockedNote}${builtOn} Show ${next.name}.`}
       onClick={() => {
         // Selecting the selected step would clear it: only bring it back
         // into view.
@@ -263,10 +313,12 @@ export function HistoryPanel({
         representations={representations}
         failedFeatureIds={failedFeatureIds}
         failureLineage={repair.lineage}
+        blockedFailures={repair.blocked}
         revealRequest={repair.reveal}
         relatedFeatureIds={relatedFeatureIds}
         geometryPending={geometryPending}
         geometryPendingShown={geometryPendingShown && !previewPending}
+        previewPending={previewPending}
         incoming={incoming}
         selectedFeatureNodeId={selectedFeatureNodeId}
         hiddenBodyIds={hiddenBodyIds}

@@ -977,6 +977,11 @@
   gap: var(--sp-2);
 }
 
+/* Three choices (#2099): wrap on a phone rather than overflow the card. */
+.import-storage-dialog .confirm-dialog-actions {
+  flex-wrap: wrap;
+}
+
 .delete-feature-confirm,
 .confirm-dialog-danger {
   min-height: 32px;

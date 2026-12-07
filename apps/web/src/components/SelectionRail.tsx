@@ -457,10 +457,14 @@ export function SelectionReadout({
     else name.removeAttribute('title');
   }, []);
   // Segmented like every other spelling of a pick, so a cylinder-radius drag
-  // can rewrite the diameter node in place (setLiveDiameter).
+  // can find the diameter node (setLiveDiameter). Here the drag empties it:
+  // the measurement line beside the name is the live figure, and a name
+  // that followed the hand rewrote itself on every frame.
   useLayoutEffect(() => {
     if (!nameRef.current) return;
-    renderLabelSegments(nameRef.current, label ?? []);
+    renderLabelSegments(nameRef.current, label ?? [], {
+      hidesWhileLive: true
+    });
     measureCut();
   }, [label, measureCut]);
   // The row widens and narrows with the window and the docks, and a name

@@ -92,6 +92,32 @@ export const COLLABORATION_LABEL_RESERVE = [
 ];
 export const ACCOUNT_LABEL_RESERVE = ['Checking', 'Signed out'];
 
+/**
+ * Whether the open project is known to be on this device only, which makes
+ * the sharing chip read "Not shared" instead of the room's status.
+ *
+ * Signed in, that is known only once the account's project list has been read
+ * without it: an unreachable account cannot say, and keeps the room's own
+ * status. Signed out, a project the account has never held has no room at
+ * all, so the room's default `offline` described a connection problem that
+ * did not exist (#2094).
+ */
+export function knownDeviceOnlyProject({
+  signedIn,
+  cloudFunctionsEnabled,
+  inAccount,
+  accountListReached
+}: {
+  signedIn: boolean;
+  cloudFunctionsEnabled: boolean;
+  inAccount: boolean;
+  accountListReached: boolean;
+}): boolean {
+  if (inAccount) return false;
+  if (!signedIn) return true;
+  return cloudFunctionsEnabled && accountListReached;
+}
+
 export type SaveGlyph = 'busy' | 'warning' | 'saved' | 'idle';
 export function saveGlyphFor(state: WorkspaceSaveState): SaveGlyph {
   if (state === 'saving' || state === 'syncing') return 'busy';

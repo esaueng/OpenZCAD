@@ -11,7 +11,11 @@ import {
   X
 } from 'lucide-react';
 import { commandFactories } from '@openzcad/command-system';
-import { listNodesByKind } from '@openzcad/document-core';
+import {
+  findBodyNode,
+  listNodesByKind,
+  type AssemblyBomRowPart
+} from '@openzcad/document-core';
 import {
   ownEntry,
   ASSEMBLY_JOINT_DOFS,
@@ -289,8 +293,8 @@ export function JointDetails({
       {studyLocksLoop ? (
         <p className="assembly-recording" role="note">
           <span>
-            A closed loop can’t be keyed in a motion study yet: close the
-            study to move it.
+            A closed loop can’t be keyed in a motion study yet: close the study
+            to move it.
           </span>
         </p>
       ) : null}
@@ -591,6 +595,7 @@ export function ComponentDetails({
   model,
   component,
   unavailable,
+  rowPart,
   onInstanceAdded,
   onRename
 }: AssemblyDetailsProps & {
@@ -601,6 +606,12 @@ export function ComponentDetails({
    * view leaves it out rather than draw the active row in its place.
    */
   unavailable?: AssemblyUnavailablePart;
+  /**
+   * #2390: the part's own configuration row as it shows it, when the part
+   * names another row: its body is named from that row's build, as the
+   * view draws it and the bill of materials lists it.
+   */
+  rowPart?: AssemblyBomRowPart;
   /** Renames it in its row: touch's way to the row's double-click. */
   onRename?(): void;
 }) {
@@ -611,9 +622,22 @@ export function ComponentDetails({
     ? model.set.joints.find((j) => j.id === link.jointId)?.name
     : undefined;
   const bodyId = model.bodyByComponent.get(component.id) ?? null;
-  const bodyName = bodyId
-    ? (ownEntry(document.derived.bodyRepresentations, bodyId)?.name ?? bodyId)
-    : null;
+  // #2390: a part pinned to another row is named from that row's build,
+  // which may show another body than the active row's. A body only such a
+  // row builds has no representation here; its body node still names it,
+  // never its raw id.
+  const shown =
+    rowPart?.bodyId && rowPart.document
+      ? { bodyId: rowPart.bodyId, built: rowPart.document }
+      : bodyId
+        ? { bodyId, built: document }
+        : null;
+  const bodyName =
+    bodyId && shown
+      ? (ownEntry(shown.built.derived.bodyRepresentations, shown.bodyId)
+          ?.name ??
+        (findBodyNode(shown.built, shown.bodyId)?.name.trim() || shown.bodyId))
+      : null;
   const sameSource = model.set.components.filter(
     (part) => part.bodyId === component.bodyId
   );

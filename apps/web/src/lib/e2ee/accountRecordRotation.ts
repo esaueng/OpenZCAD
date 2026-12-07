@@ -221,6 +221,14 @@ export async function carryOverAccountRecords(
       if (!ctx) throw new Error('Unlock encryption first.');
       if (!(await consent.resealConsentsAfterRotation(ctx, previousKey)))
         throw new Error('A consent is still to be carried over.');
+    }),
+    // A live local agent's consents (L21 B5): records of their own kind.
+    projectRecord(async () => {
+      const consent = await import('./assistantConsent');
+      const ctx = consent.liveAgentConsentContext(userId);
+      if (!ctx) throw new Error('Unlock encryption first.');
+      if (!(await consent.resealConsentsAfterRotation(ctx, previousKey)))
+        throw new Error('A live agent consent is still to be carried over.');
     })
   ];
   // All at once: each reads and writes a record of its own. Before a
