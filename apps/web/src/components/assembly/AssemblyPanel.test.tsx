@@ -12,7 +12,6 @@ import {
   withLiveBodies
 } from '../../test/assemblyFixture';
 import { assemblyComponentRows } from '../../lib/assembly/componentRowDraw';
-import { assembleDisplayFor } from '../../lib/assembly/assembleDisplay';
 import {
   assemblyRuntime,
   getAssemblyRuntime,
@@ -339,7 +338,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
     };
     const saveBomCsv = vi.fn();
     const onStatus = vi.fn();
-    const view = render(
+    render(
       <AssemblyPanel
         document={document}
         displayDocument={displayDocument}
@@ -351,32 +350,8 @@ describe('AssemblyPanel (one left sidebar)', () => {
         bomRowParts={rows.bom}
       />
     );
-    return {
-      fixture,
-      saveBomCsv,
-      onStatus,
-      copy,
-      document,
-      displayDocument,
-      view
-    };
+    return { fixture, saveBomCsv, onStatus, copy };
   }
-
-  it('registers the document it shows for an export’s loop check, and clears it when closed (AS09)', () => {
-    // Built, the pinned row adds Blade B's body, which the active row
-    // suppresses: an export of this document checks the loops of that.
-    const { fixture, document, displayDocument, view } = pinnedToLong(true);
-    expect(document.derived.bodyRepresentations[fixture.b]).toBeUndefined();
-    expect(
-      displayDocument.derived.bodyRepresentations[fixture.b]
-    ).toBeDefined();
-    expect(assembleDisplayFor(document)).toBe(displayDocument);
-    // Another revision of the same project reads its own document.
-    const next = { ...document };
-    expect(assembleDisplayFor(next)).toBe(next);
-    view.unmount();
-    expect(assembleDisplayFor(document)).toBe(document);
-  });
 
   it('lists a part shown in its own configuration as ready, on screen and in the CSV (#2390)', () => {
     select(() => assemblyRuntime.selectComponent('comp_b'));

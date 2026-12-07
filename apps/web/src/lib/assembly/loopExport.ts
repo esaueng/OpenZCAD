@@ -15,17 +15,19 @@ import { openLoopWarnings } from './loopDrive';
  * describe it open: the export is refused instead, whole.
  *
  * Owner decision, option A: this is Assemble's own answer, not a guess at
- * the parts the exact writer builds. It reads `display`, the document
- * Assemble's panel showed for `document` when the export captured it (with
- * the bodies of parts pinned to other rows, once built; `assembleDisplayFor`
- * at that moment, or `document` itself), builds the view the panel
- * builds (`panelAssemblyView`) at the saved values the export writes (a
- * drag or a scrubbed study frame is never written), and takes the loops
- * it warns about
- * (`openLoopWarnings`, the warning on each of their joints). Where
- * Assemble shows no warning, the export goes through as on `main`; where
- * the writer's own build differs from what Assemble shows, #2898. An
- * export of another configuration row is not checked (#2897).
+ * the parts the exact writer builds. It builds the view Assemble's panel
+ * builds (`panelAssemblyView`) of the document handed to the export, the
+ * one the worker writes, at the saved values the export writes (a drag or
+ * a scrubbed study frame is never written), and takes the loops it warns
+ * about (`openLoopWarnings`, the warning on each of their joints). Where
+ * Assemble shows no warning, the export goes through as on `main`.
+ *
+ * Not checked, as on `main` (#2898): an assembly with a part pinned to
+ * another configuration row. The panel draws that part from its row's
+ * build, which this document does not hold, so the loops it shows cannot be
+ * known here; a missing body can even turn a block the solver declines
+ * into an "open" one. Nor is an export of another configuration row
+ * (#2897).
  *
  * Only an export that may write a part is refused: `bodyIds` empty means
  * every shown body, and a body a part's body was made into may stand for
@@ -36,8 +38,7 @@ import { openLoopWarnings } from './loopDrive';
 export function exportLoopRefusal(
   document: ProjectDocument,
   bodyIds: readonly BodyId[],
-  rowId?: string | null,
-  display: ProjectDocument = document
+  rowId?: string | null
 ): string | null {
   const set = document.assembly;
   if (!set || set.components.length === 0 || set.joints.length === 0)
@@ -49,6 +50,18 @@ export function exportLoopRefusal(
     typeof rowId === 'string' &&
     rowId !== table?.activeRowId &&
     table?.rows.some((entry) => entry.id === rowId)
+  )
+    return null;
+  // A part pinned to another row, as Assemble draws it
+  // (`assemblyRowDrawnParts`): a row of the table that is not the active one.
+  if (
+    table &&
+    set.components.some(
+      (c) =>
+        c.configurationId !== undefined &&
+        c.configurationId !== table.activeRowId &&
+        table.rows.some((entry) => entry.id === c.configurationId)
+    )
   )
     return null;
   if (bodyIds.length > 0) {
@@ -65,7 +78,7 @@ export function exportLoopRefusal(
     };
     if (!bodyIds.some(ofPart)) return null;
   }
-  const view = panelAssemblyView(display);
+  const view = panelAssemblyView(document);
   const open = view && openLoopWarnings(view.loops)[0];
   return view && open
     ? `${assemblyOpenLoopMessage(view.set, open)} Close it in Assemble to export the assembly.`

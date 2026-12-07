@@ -1,6 +1,5 @@
 import {
   Suspense,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -46,7 +45,6 @@ import {
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
-import { showAssembleDisplay } from '../../lib/assembly/assembleDisplay';
 import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRows';
 import {
   assemblyStatusChip,
@@ -294,11 +292,6 @@ function AssemblyLists({
   touch = false
 }: AssemblyPanelProps) {
   const model = useAssemblyModel(displayDocument ?? document);
-  // AS09 slice 4: an export checks the loops this panel shows.
-  useEffect(() => {
-    showAssembleDisplay({ document, display: displayDocument ?? document });
-    return () => showAssembleDisplay(null);
-  }, [document, displayDocument]);
   const selectedComponentId = useAssemblyRuntime((s) => s.selectedComponentId);
   const selectedComponentIds = useAssemblyRuntime(
     (s) => s.selectedComponentIds

@@ -792,19 +792,19 @@ loop through the solve or refuses, naming the loop.
   (`panelAssemblyView`, the same built-and-not-consumed rule) and takes the
   blocks Assemble marks open (`openLoopWarnings`, which the joint warning
   `loopJointNote` also reads, so a block the solver declines is never one).
-  It reads the document the panel shows: the panel registers its display
-  document, with the bodies of parts pinned to other rows once built
-  (`showAssembleDisplay`, in the small registry
-  [`assembleDisplay.ts`](../../apps/web/src/lib/assembly/assembleDisplay.ts),
-  routed into the preloaded `model` chunk so the shared lazy chunks stay
-  where they are).
-  The geometry worker client reads it synchronously as the export captures
-  its document, before the check's chunk loads, and only while the panel
-  shows that very document object (otherwise the document itself), then
-  hands it to the check. The check judges the captured document with the
-  display captured with it, so nothing registered later (a save echo, an
-  edit, a row built meanwhile) changes the answer. There is no filter of
-  its own: a part a
+  It judges the document handed to the export, the one the worker writes,
+  so it is a pure function of what is exported, with no state of the
+  panel's to race against. In Assemble, the panel shows that same document
+  unless a part is pinned to another configuration row: it then draws that
+  part from its row's build, which the document does not hold. An
+  assembly with a part pinned to a row of the table other than the active
+  one (as `assemblyRowDrawnParts` decides) is therefore not checked, and
+  exports as on `main` (#2898): a missing body can even turn a block the
+  solver declines into an "open" one, so no guess is made. An earlier
+  round had the panel register the document it shows for the check to
+  read; every review round found another export path that captures its
+  document across an await before the check reads it, so it was removed.
+  There is no filter of its own: a part a
   parameter hides keeps its built body, so Assemble keeps it in the loop,
   and while that loop is open the export is refused. Where Assemble shows
   no warning, the export goes through as on `main`. An export of bodies no
@@ -815,7 +815,7 @@ loop through the solve or refuses, naming the loop.
   The writer places the parts its own build holds, and that can differ
   from what Assemble shows: a part whose representation is missing or
   marked consumed by another row or an older build, which the writer
-  rebuilds, or a part pinned to a row the panel has not built. Review
+  rebuilds, or a part pinned to another row. Review
   rounds found such cases where the export writes a loop open. A
   main-thread check against a union of guessed part sets caught them, but
   also refused ordinary exports `main` makes: a linkage with one link
@@ -865,28 +865,30 @@ and interference of loops", covers:
   consumed flag, or a consumed bypass with an unbuilt rocker (the last two
   are #2898's cases);
 - a part a parameter hides, or a body it was consumed into, kept in the
-  open loop Assemble shows and refused, also when pinned to another row;
-  a hidden bypass in a block Assemble declines exported; and a row id the
-  table does not hold taken as the active row and checked;
-- a part suppressed in the active row and pinned to a row that builds it:
-  refused once Assemble's panel shows that row's body, as Assemble warns;
-  the panel registering that document and clearing it when closed; an
-  export judged on the document and display it captured when the panel
-  shows a later revision, an equal copy (a save echo) or another display
-  since, and the client reading the display at capture;
+  open loop Assemble shows and refused; a hidden bypass in a block
+  Assemble declines exported; and a row id the table does not hold taken
+  as the active row and checked;
+- an assembly with a part pinned to another row exported unchecked: a
+  rocker suppressed in the active row and completing the loop from its
+  row, a hidden part, and a part outside the loop (pinned to the active
+  row, or to an id the table does not hold, it is checked);
+- both formats of a two-format mesh package given the same answer for the
+  same document;
 - a saved loop that closes exported while a scrubbed study frame shows it
   open, and a saved open loop refused while a frame shows it closed;
 - the gate and Assemble's warning agreeing on a matrix: open, closed, a
   link suppressed directly or by the active row, hidden by a parameter,
-  pinned to another row, removed, and a block Assemble declines;
+  removed, and a block Assemble declines, with a part pinned to another
+  row on the side not checked;
 - another configuration row exported, open, closed or declined, while the
   active row refuses its open loop and exports a declined one as on main
   (#2892);
 - a four-bar whose rocker is suppressed, directly or by the active row,
   exported with its other links moved, and refused again once a row that
   builds the rocker is active;
-- an export of a part hidden in the active row but pinned to another row
-  refused while its loop is open, also of a body made from that part's;
+- an export of a part a parameter hides refused while its loop is open,
+  also of a body made from that part's, and not checked once the part is
+  pinned to another row;
 - a study keying a declined loop moving only its keyed joint, as on main;
 - positions saved and applied when closed, refused when open, a refused
   chip in the panel executing nothing, and a save refused when the pose

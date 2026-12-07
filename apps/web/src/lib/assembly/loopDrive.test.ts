@@ -75,7 +75,7 @@ import {
   studyLoopBlocks
 } from './loopDrive';
 import { exportLoopRefusal } from './loopExport';
-import { assembleDisplayFor, showAssembleDisplay } from './assembleDisplay';
+import { packageMeshExport } from '../meshExportPackage';
 import { assemblyComponentRows } from './componentRowDraw';
 import { withLiveBodies } from '../../test/assemblyFixture';
 import {
@@ -2471,7 +2471,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(exportLoopRefusal(withRows(open), [], 'row_b')).toBeNull();
   });
 
-  it('refuses an export of a hidden part pinned to another row (re-check)', () => {
+  it('refuses an export of a hidden part, also of a body made from its body, and leaves it unchecked once toggled (re-check)', () => {
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
     const crankBody = open.bodyOrder[1] as BodyId;
     const toggled = configureParameterToggle(open, {
@@ -2481,41 +2481,32 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     const toggle = listParameters(toggled).find((p) => p.name === 'Crank_on');
     if (!toggle) throw new Error('no toggle');
     toggle.expression = '0';
-    // Hidden here and not pinned: Assemble still shows the crank in its
+    // Hidden here and not toggled: Assemble still shows the crank in its
     // open loop, so the export is refused (option A).
     expect(exportLoopRefusal(toggled, [crankBody])).toMatch(
       /^The loop of crank, coupler, rocker and tie does not close/
     );
-    // Pinned to a row that shows it: the writer places it from that row.
-    const set = toggled.assembly!;
-    const pinned = {
-      ...toggled,
-      assembly: {
-        ...set,
-        components: set.components.map((c) =>
-          c.bodyId === crankBody ? { ...c, configurationId: 'row_pin' } : c
-        )
-      }
-    };
-    expect(exportLoopRefusal(pinned, [crankBody])).toMatch(
-      /^The loop of crank, coupler, rocker and tie does not close/
-    );
-    // A body made from the crank's (a split, a fillet) stands for the crank
-    // in the row it is pinned to: exporting that body alone is refused too.
-    const crankNode = Object.values(pinned.nodes).find(
+    // Pinned to another row of the table, whose build places it: not
+    // checked, as on main (#2898).
+    expect(
+      exportLoopRefusal(pin(withRows(toggled), 'crank', 'row_b'), [crankBody])
+    ).toBeNull();
+    // A body made from the crank's (a split, a fillet) stands for the crank:
+    // exporting that body alone is refused too.
+    const crankNode = Object.values(toggled.nodes).find(
       (n) => n.kind === 'body' && n.bodyId === crankBody
     );
     if (crankNode?.kind !== 'body') throw new Error('no crank body');
-    const featureNode = Object.values(pinned.nodes).find(
+    const featureNode = Object.values(toggled.nodes).find(
       (n) => n.kind === 'feature' && n.featureId === crankNode.featureId
     );
     if (featureNode?.kind !== 'feature') throw new Error('no crank feature');
     const madeBody = 'body_crank_split' as BodyId;
     const madeFeature = `${featureNode.featureId}_split` as FeatureId;
     const made = {
-      ...pinned,
+      ...toggled,
       nodes: {
-        ...pinned.nodes,
+        ...toggled.nodes,
         node_crank_split_feature: {
           ...featureNode,
           id: 'node_crank_split_feature' as typeof featureNode.id,
@@ -2773,17 +2764,12 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
   const OPEN_FOUR_BAR =
     'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.';
 
-  /**
-   * An export as the geometry worker client makes it: what Assemble shows
-   * for the document is read as the export captures it, and the check runs
-   * once its chunk has loaded (the returned call).
-   */
-  function captureExport(
-    document: ProjectDocument,
-    bodyIds: readonly BodyId[] = []
-  ) {
-    const display = assembleDisplayFor(document);
-    return () => exportLoopRefusal(document, bodyIds, undefined, display);
+  /** Whether Assemble, showing `document` at its saved values, warns. */
+  function assembleWarns(document: ProjectDocument): boolean {
+    const view = panelAssemblyView(document);
+    return (view?.set.joints ?? []).some(
+      (joint) => loopJointNote(view!.loops, joint.id)?.kind === 'open'
+    );
   }
 
   /**
@@ -2859,92 +2845,79 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     return { base, display };
   }
 
-  it('refuses the open loop Assemble shows with a part pinned to a row that builds it (re-check of 629e85a79)', () => {
+  it('exports a loop completed by a part pinned to another row, not checked by design (re-check of 629e85a79, #2898)', () => {
     const { base, display } = pinnedRocker();
-    // Before that row is built, Assemble leaves the rocker out: no loop.
-    expect(captureExport(base)()).toBeNull();
-    // Built, Assemble adds the rocker's body from its row and shows the
-    // loop open: the export is refused with Assemble's message.
-    showAssembleDisplay({ document: base, display });
-    try {
-      expect(captureExport(base)()).toBe(OPEN_FOUR_BAR);
-      // Another project's export does not read this panel.
-      expect(
-        captureExport({
-          ...base,
-          projectId: 'project_other'
-        } as ProjectDocument)()
-      ).toBeNull();
-    } finally {
-      showAssembleDisplay(null);
-    }
-    expect(captureExport(base)()).toBeNull();
+    // Assemble, with the row's rocker in view, shows the loop open.
+    expect(assembleWarns(display)).toBe(true);
+    // The exported document cannot say what a pinned part contributes, so
+    // an assembly with one is not checked: it exports, as on main. A check
+    // inside the writer, against the parts it places, is #2898.
+    expect(exportLoopRefusal(base, [])).toBeNull();
+    expect(exportLoopRefusal(display, [])).toBeNull();
   });
 
-  it('refuses an export captured while Assemble shows its loop open, after a save echo replaces the document (re-check of 7dad23ef9)', () => {
-    const { base, display } = pinnedRocker();
-    showAssembleDisplay({ document: base, display });
-    try {
-      const pending = captureExport(base);
-      // The save echo installs an equal copy before the check's chunk
-      // loads, and the panel registers that copy.
-      showAssembleDisplay({
-        document: { ...base },
-        display: { ...display }
-      });
-      expect(pending()).toBe(OPEN_FOUR_BAR);
-    } finally {
-      showAssembleDisplay(null);
-    }
-  });
-
-  it('judges an export on the document it captured, never a revision the panel shows since (re-check of 9fe82ba20)', () => {
-    // A STEP export captures the saved open loop; while the gate's chunk
-    // loads, the loop is closed and the panel registers the repaired
-    // revision of the same project. The worker writes the captured open
-    // document, so the gate judges that one and refuses.
-    const captured = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
-    const closed = fourBarDocument(grashof, 40, 1).live().assembly!;
-    const set = captured.assembly!;
-    const repaired: ProjectDocument = {
-      ...captured,
+  it('leaves an assembly with any part pinned to another row unchecked, as main does (#2898)', () => {
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const groundBody = open.bodyOrder[0] as BodyId;
+    const spareBody = 'body_spare' as BodyId;
+    const made = withBodyMadeFrom(open, groundBody, spareBody);
+    const set = made.assembly!;
+    const ground = set.components.find((c) => c.id === 'ground')!;
+    const spare = withRows({
+      ...made,
       assembly: {
         ...set,
-        joints: set.joints.map((joint) => ({
-          ...joint,
-          values: closed.joints.find((j) => j.id === joint.id)!.values
-        }))
+        components: [
+          ...set.components,
+          { ...ground, id: 'spare', name: 'Spare', bodyId: spareBody }
+        ]
+      },
+      derived: {
+        ...made.derived,
+        bodyRepresentations: {
+          ...made.derived.bodyRepresentations,
+          [spareBody]: { ...made.derived.bodyRepresentations[groundBody]! }
+        }
       }
-    };
-    try {
-      showAssembleDisplay({ document: captured, display: captured });
-      const open = captureExport(captured);
-      showAssembleDisplay({ document: repaired, display: repaired });
-      expect(open()).toBe(OPEN_FOUR_BAR);
-      expect(captureExport(repaired)()).toBeNull();
-      // The mirror: captured closed, then the panel shows the loop open.
-      const shut = captureExport(repaired);
-      showAssembleDisplay({ document: captured, display: captured });
-      expect(shut()).toBeNull();
-    } finally {
-      showAssembleDisplay(null);
-    }
+    });
+    // Unpinned, the open loop is refused.
+    expect(exportLoopRefusal(spare, [])).toBe(OPEN_FOUR_BAR);
+    // A part outside the loop pinned to another row: not checked.
+    expect(exportLoopRefusal(pin(spare, 'spare', 'row_b'), [])).toBeNull();
+    // Pinned to the active row, or to an id the table does not hold,
+    // Assemble draws it from the model: the loop is checked.
+    expect(exportLoopRefusal(pin(spare, 'spare', 'row_a'), [])).toBe(
+      OPEN_FOUR_BAR
+    );
+    expect(exportLoopRefusal(pin(spare, 'spare', 'row_gone'), [])).toBe(
+      OPEN_FOUR_BAR
+    );
   });
 
-  it('exports what Assemble showed at capture, though the panel shows the loop open since (re-check of 7dad23ef9)', () => {
-    // At capture the pinned row is not built yet: Assemble shows no loop.
-    // While the check's chunk loads, that row is built and the panel shows
-    // the same document's loop open. The export is judged on what it
-    // captured, so it goes through, as Assemble said then.
-    const { base, display } = pinnedRocker();
-    showAssembleDisplay({ document: base, display: base });
-    try {
-      const pending = captureExport(base);
-      showAssembleDisplay({ document: base, display });
-      expect(pending()).toBeNull();
-      expect(captureExport(base)()).toBe(OPEN_FOUR_BAR);
-    } finally {
-      showAssembleDisplay(null);
+  it('gives every format of a mesh package the same answer for the same document (re-check of 536e793a1)', async () => {
+    // The check is a function of the document handed to each export, the
+    // one the worker writes: a two-format package asks it twice and gets
+    // the same refusal both times.
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    for (const [document, answer] of [
+      [open, OPEN_FOUR_BAR],
+      [closed, null]
+    ] as const) {
+      const answers: [string, string | null][] = [];
+      await packageMeshExport({
+        formats: ['stl-binary', '3mf'],
+        scopes: [{ bodyIds: [] as BodyId[], stem: 'Four-bar' }],
+        objMaterials: false,
+        write: (format, ids) => {
+          answers.push([format, exportLoopRefusal(document, ids)]);
+          return Promise.resolve({ data: new Uint8Array([1]), warnings: [] });
+        }
+      });
+      expect(answers).toEqual([
+        ['stl-binary', answer],
+        ['3mf', answer]
+      ]);
     }
   });
 
@@ -2993,19 +2966,22 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(exportLoopRefusal(open, [])).toBe(message);
   });
 
-  it('refuses a pinned part a parameter hides while Assemble still shows its loop open (re-check of 629e85a79)', () => {
-    // The parameter hides the rocker in both rows, but its body is built,
-    // so Assemble keeps it in the loop and warns: the export is refused,
-    // as Assemble says (option A takes Assemble's answer as it is).
+  it('refuses a part a parameter hides, and leaves it unchecked once pinned to another row (re-check of 629e85a79, #2898)', () => {
+    // The parameter hides the rocker, but its body is built, so Assemble
+    // keeps it in the loop and warns: the export is refused, as Assemble
+    // says (option A takes Assemble's answer as it is).
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
-    const hidden = pin(
-      hideBody(open, open.bodyOrder[3] as BodyId),
-      'rocker',
-      'row_full'
+    const hidden = hideBody(open, open.bodyOrder[3] as BodyId);
+    expect(exportLoopRefusal(hidden, open.bodyOrder.slice(0, 3))).toBe(
+      OPEN_FOUR_BAR
     );
-    expect(exportLoopRefusal(hidden, open.bodyOrder.slice(0, 3))).toMatch(
-      /^The loop of crank, coupler, rocker and tie does not close as it stands/
-    );
+    // Pinned to another row of the table: not checked, as on main (#2898).
+    expect(
+      exportLoopRefusal(
+        pin(withRows(hidden), 'rocker', 'row_b'),
+        open.bodyOrder.slice(0, 3)
+      )
+    ).toBeNull();
   });
 
   it('refuses an export exactly when Assemble warns that a loop does not close', () => {
@@ -3060,30 +3036,43 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         }
       };
     };
-    const cases: [string, ProjectDocument, boolean][] = [
-      ['open', open, true],
-      ['closed', closed, false],
-      ['S1 rocker suppressed directly', suppressRocker(open), false],
-      ['S2 rocker suppressed by the active row', byRow(open), false],
-      ['S3 rocker hidden by a parameter', hideBody(open, rockerBody), true],
+    // [case, document, Assemble warns on it, checked]: a checked export
+    // is refused exactly when Assemble warns. An assembly with a part
+    // pinned to another row is not checked (#2898).
+    const cases: [string, ProjectDocument, boolean, boolean][] = [
+      ['open', open, true, true],
+      ['closed', closed, false, true],
+      ['S1 rocker suppressed directly', suppressRocker(open), false, true],
+      ['S2 rocker suppressed by the active row', byRow(open), false, true],
+      [
+        'S3 rocker hidden by a parameter',
+        hideBody(open, rockerBody),
+        true,
+        true
+      ],
       [
         'S4 rocker removed from the assembly',
         deleteAssemblyComponent(open, { componentId: 'rocker' }),
+        false,
+        true
+      ],
+      [
+        'rocker pinned to another row',
+        pin(withRows(open), 'rocker', 'row_b'),
+        true,
         false
       ],
-      ['rocker pinned to another row', pin(open, 'rocker', 'row_full'), true],
-      ['unsupported block', declined(open), false]
+      ['unsupported block', declined(open), false, true]
     ];
-    for (const [name, document, refused] of cases) {
-      const view = panelAssemblyView(document);
-      const warned = (view?.set.joints ?? []).some(
-        (joint) => loopJointNote(view!.loops, joint.id)?.kind === 'open'
-      );
-      expect({ name, warned }).toEqual({ name, warned: refused });
+    for (const [name, document, warned, checked] of cases) {
+      expect({ name, warned: assembleWarns(document) }).toEqual({
+        name,
+        warned
+      });
       expect({
         name,
         refused: exportLoopRefusal(document, []) !== null
-      }).toEqual({ name, refused });
+      }).toEqual({ name, refused: checked && warned });
     }
   });
 
