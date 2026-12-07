@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { RetakenReleaseFrame } from './retakenReleaseFrame';
+import {
+  isSameRelease,
+  releaseCheckCandidate,
+  RetakenReleaseFrame,
+  type ReleaseIdentity
+} from './retakenReleaseFrame';
 
 interface Frame {
   radius: number;
@@ -185,5 +190,64 @@ describe('RetakenReleaseFrame: landing an abandoned retake', () => {
     expect(kept.landing(14)).toBeNull();
     kept.published(null);
     expect(kept.landing(12)).toBeNull();
+  });
+});
+
+describe('releaseCheckCandidate', () => {
+  interface Candidate extends ReleaseIdentity {
+    radius: number;
+  }
+  const wallA: ReleaseIdentity = {
+    selectionKey: 'resize-cylinder-radius:body-a:face-1:false',
+    baseProjectId: 'project-1',
+    baseVersion: 4
+  };
+
+  it('stamps the rebuilt candidate with the release, not the live selection', () => {
+    const candidate = releaseCheckCandidate<Candidate>(
+      wallA,
+      { ...wallA },
+      () => ({ radius: 12 })
+    );
+    expect(candidate).toEqual({ ...wallA, radius: 12 });
+  });
+
+  it('builds nothing once the selection moved to another wall', () => {
+    // Cylinder A's check answering after the selection moved to cylinder B
+    // but before the retake heard of it: A's rebuild is no frame of B.
+    let built = false;
+    const candidate = releaseCheckCandidate<Candidate>(
+      wallA,
+      {
+        ...wallA,
+        selectionKey: 'resize-cylinder-radius:body-b:face-1:false'
+      },
+      () => {
+        built = true;
+        return { radius: 12 };
+      }
+    );
+    expect(candidate).toBeNull();
+    expect(built).toBe(false);
+  });
+
+  it('builds nothing once the document or project moved on', () => {
+    const build = () => ({ radius: 12 });
+    expect(
+      releaseCheckCandidate<Candidate>(
+        wallA,
+        { ...wallA, baseVersion: 5 },
+        build
+      )
+    ).toBeNull();
+    expect(
+      releaseCheckCandidate<Candidate>(
+        wallA,
+        { ...wallA, baseProjectId: 'project-2' },
+        build
+      )
+    ).toBeNull();
+    expect(releaseCheckCandidate<Candidate>(wallA, null, build)).toBeNull();
+    expect(isSameRelease(wallA, { ...wallA })).toBe(true);
   });
 });

@@ -145,3 +145,43 @@ export class RetakenReleaseFrame<TFrame> {
     this.held = null;
   }
 }
+
+/**
+ * What a release was made under: the selection it edits and the document
+ * its check rebuilt from.
+ */
+export interface ReleaseIdentity {
+  selectionKey: string;
+  baseProjectId: string;
+  baseVersion: number;
+}
+
+/** Whether `live` is still what `release` was made under. */
+export function isSameRelease(
+  release: ReleaseIdentity,
+  live: ReleaseIdentity | null
+): boolean {
+  return (
+    live !== null &&
+    live.selectionKey === release.selectionKey &&
+    live.baseProjectId === release.baseProjectId &&
+    live.baseVersion === release.baseVersion
+  );
+}
+
+/**
+ * The candidate a set-aside release's check rebuilt, stamped with that
+ * release's own identity, or null once the live one (`live`) is no longer
+ * that release's. The live selection can move on before the retake hears of
+ * it: a candidate stamped from it would pass the rebuild of one wall for a
+ * frame of another.
+ */
+export function releaseCheckCandidate<TCandidate extends ReleaseIdentity>(
+  release: ReleaseIdentity,
+  live: ReleaseIdentity | null,
+  build: () => Omit<TCandidate, keyof ReleaseIdentity> | null
+): TCandidate | null {
+  if (!isSameRelease(release, live)) return null;
+  const candidate = build();
+  return candidate ? ({ ...candidate, ...release } as TCandidate) : null;
+}

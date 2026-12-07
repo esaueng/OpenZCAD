@@ -2431,7 +2431,12 @@ import {
   LivePreview,
   type LivePreviewOptions
 } from './lib/livePreview';
-import { RetakenReleaseFrame } from './lib/retakenReleaseFrame';
+import {
+  isSameRelease,
+  releaseCheckCandidate,
+  RetakenReleaseFrame,
+  type ReleaseIdentity
+} from './lib/retakenReleaseFrame';
 import { mergeSweptFaces, useInPlaceCommand } from './hooks/useInPlaceCommand';
 import { createPrimitiveCommand } from './lib/primitivePlacement';
 import { referenceAlignCommand } from './lib/inPlace/referenceAlign';
@@ -37862,7 +37867,14 @@ export function App() {
         followRetakenRadiusCheck(
           retakenRadiusFrame.begin(pending.value),
           pending.value,
-          edit
+          edit,
+          // The release's own identity, taken now: the live one may have
+          // moved on by the time its check answers.
+          {
+            selectionKey: `${current.op}:${current.target.bodyId}:${current.target.topologyId}:${Boolean(current.target.localFaceOffset)}`,
+            baseProjectId: edit.precomputed.baseProjectId,
+            baseVersion: edit.precomputed.baseVersion
+          }
         );
       else retakenRadiusFrame.end();
     }
@@ -37915,19 +37927,25 @@ export function App() {
    * Follows the check of a radius release taken again (retake `session`):
    * its geometry is the let-go radius's frame for the retake, shown at once
    * when the hand waits there (`RetakenReleaseFrame.checked`). Display only:
-   * the check still decides, and commits, through its own `run`.
+   * the check still decides, and commits, through its own `run`. Its frame
+   * is taken from the worker's answer (`rebuiltOf`), not after the refusal
+   * harvester has seen it: an Escape meanwhile lands the release with it.
    */
   function followRetakenRadiusCheck(
     session: number,
     radius: number,
-    edit: SupersededDirectEdit
+    edit: SupersededDirectEdit,
+    release: ReleaseIdentity
   ) {
     const op = 'resize-cylinder-radius';
     const settle = (derived: ProjectDocument['derived'] | null) => {
       // Landed, dropped or committed meanwhile: not this retake's any more.
       if (retakenRelease.heldEdit(op) !== edit) return;
+      const live = liveRadiusRelease();
       const candidate = derived
-        ? retakenRadiusCheckCandidate(radius, edit)
+        ? releaseCheckCandidate<RadiusPreviewCandidate>(release, live, () =>
+            retakenRadiusCheckCandidate(radius, edit)
+          )
         : null;
       const frame =
         derived &&
@@ -37943,7 +37961,9 @@ export function App() {
       const next = retakenRadiusFrame.checked(
         session,
         frame,
-        cylinderRadiusHandValue.current
+        // Another wall or document by now: the hand there waits for nothing
+        // of this release.
+        isSameRelease(release, live) ? cylinderRadiusHandValue.current : null
       );
       if (next === 'present' && frame)
         cylinderRadiusPreview.present(radius, frame.document, frame.derived);
@@ -37951,23 +37971,36 @@ export function App() {
       else if (next === 'request' && !cylinderRadiusPreview.request(radius))
         setPreviewVerdict({ value: radius, status: 'unchecked' });
     };
-    void edit.precomputed.derived.then(settle, () => settle(null));
+    void refusalHarvest
+      .rebuiltOf(edit.precomputed.rebuild ?? edit.precomputed.derived)
+      .then(settle, () => settle(null));
   }
-  /** The candidate a set-aside radius release's check rebuilt. */
-  function retakenRadiusCheckCandidate(
-    radius: number,
-    edit: SupersededDirectEdit
-  ): RadiusPreviewCandidate | null {
+  /** The selection and document a radius release made now would have. */
+  function liveRadiusRelease(): ReleaseIdentity | null {
     const base = managerRef.current?.document;
     const current = interactionRef.current;
     if (
       !base ||
       current.mode !== 'face' ||
-      current.op !== 'resize-cylinder-radius' ||
-      base.projectId !== edit.precomputed.baseProjectId ||
-      base.version !== edit.precomputed.baseVersion
+      current.op !== 'resize-cylinder-radius'
     )
       return null;
+    return {
+      selectionKey: `${current.op}:${current.target.bodyId}:${current.target.topologyId}:${Boolean(current.target.localFaceOffset)}`,
+      baseProjectId: base.projectId,
+      baseVersion: base.version
+    };
+  }
+  /**
+   * The candidate a set-aside radius release's check rebuilt, but for the
+   * release's identity (`releaseCheckCandidate` stamps it, once it is live).
+   */
+  function retakenRadiusCheckCandidate(
+    radius: number,
+    edit: SupersededDirectEdit
+  ): Omit<RadiusPreviewCandidate, keyof ReleaseIdentity> | null {
+    const base = managerRef.current?.document;
+    if (!base) return null;
     const plan = buildCylinderRadiusCommand(radius);
     let document: ProjectDocument;
     try {
@@ -37976,14 +38009,11 @@ export function App() {
       return null;
     }
     return {
-      selectionKey: `${current.op}:${current.target.bodyId}:${current.target.topologyId}:${Boolean(current.target.localFaceOffset)}`,
       document,
       command: edit.command,
       radius,
       bodyId: edit.targetBodyId,
       label: edit.command.label,
-      baseProjectId: base.projectId,
-      baseVersion: base.version,
       ...(plan?.sourceFeatureId
         ? {
             validationTargets: affectedFeatureTargets(

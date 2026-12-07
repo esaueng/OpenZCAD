@@ -1305,6 +1305,36 @@ describe('taking a handle again while its release validates', () => {
     expect(edit.host.commit).toHaveBeenCalledTimes(1);
   });
 
+  it("hands over the rebuild a set-aside release awaits, the host's own promise", async () => {
+    // A display follows the set-aside check by the promise its source
+    // returned (`useRefusalHarvest.rebuiltOf`), not a wrapper made here.
+    const edit = validatingRelease();
+    act(() => {
+      void edit.release(6.4);
+    });
+    let set: ReturnType<typeof edit.result.current.supersede> = null;
+    act(() => {
+      set = edit.result.current.supersede();
+    });
+    expect(set!.precomputed.rebuild).toBe(edit.derive.mock.results[0]!.value);
+
+    // Released again at a preview still rebuilding: that preview's promise,
+    // not the fallback wrapped around it.
+    const shared = edit.derive(edit.manager.document);
+    act(() => {
+      void edit.release(6.4, {
+        baseProjectId: edit.manager.document.projectId,
+        baseVersion: edit.manager.document.version,
+        derived: shared
+      });
+    });
+    act(() => {
+      set = edit.result.current.supersede();
+    });
+    expect(set!.precomputed.rebuild).toBe(shared);
+    expect(set!.precomputed.derived).not.toBe(shared);
+  });
+
   it('still reports a set-aside refusal when that release is committed after all', async () => {
     const edit = validatingRelease();
     act(() => {

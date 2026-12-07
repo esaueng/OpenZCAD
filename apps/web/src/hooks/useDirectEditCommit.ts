@@ -117,6 +117,13 @@ export interface SupersededDirectEdit {
   fallback?: DirectEditFallback;
   precomputed: PrecomputedDirectEditDerived & {
     derived: Promise<ProjectDocument['derived']>;
+    /**
+     * The rebuild `derived` awaits, as the host's `derive` or the preview
+     * that shared it returned it, before any fallback: for a display that
+     * reads the worker's answer as soon as its source gives it
+     * (`useRefusalHarvest.rebuiltOf`). Nothing decides on it.
+     */
+    rebuild?: Promise<ProjectDocument['derived']>;
   };
 }
 
@@ -262,14 +269,18 @@ export function useDirectEditCommit(
           precomputed !== undefined &&
           precomputed.baseProjectId === current.projectId &&
           precomputed.baseVersion === current.version;
-        const pending = !reusable
+        const rebuild = !reusable
           ? host.derive(preview)
           : precomputed.derived instanceof Promise
+            ? precomputed.derived
+            : Promise.resolve(precomputed.derived);
+        const pending =
+          reusable && precomputed.derived instanceof Promise
             ? // A shared rebuild that failed outright (worker or kernel error,
               // not a refusal) says nothing about this command: derive it
               // afresh, exactly as a commit without a preview would.
-              precomputed.derived.catch(() => host.derive(preview))
-            : Promise.resolve(precomputed.derived);
+              rebuild.catch(() => host.derive(preview))
+            : rebuild;
         // Never an unhandled rejection: a set-aside edit is awaited by no one.
         pending.catch(() => undefined);
         record.edit = {
@@ -283,7 +294,8 @@ export function useDirectEditCommit(
           precomputed: {
             baseProjectId: current.projectId,
             baseVersion: current.version,
-            derived: pending
+            derived: pending,
+            rebuild
           }
         };
         const derived = await pending;
