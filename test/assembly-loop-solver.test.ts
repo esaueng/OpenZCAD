@@ -2067,6 +2067,164 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     expectClosed(set, driven.values, ['j2', 'j3']);
   });
 
+  /** Revolutes on one axis between ground and part `a`, with limits. */
+  function coaxial(
+    pins: [string, number, { min: number; max: number } | null][]
+  ): AssemblySet {
+    return {
+      components: [component('ground', true), component('a')],
+      joints: pins.map(([id, value, limit]) => ({
+        ...joint(
+          id,
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['a', frame(v(0, 0))],
+          [value]
+        ),
+        limits: [limit]
+      })),
+      positions: [],
+      studies: []
+    };
+  }
+
+  it('claims no redundancy for a pin whose own limit may bind (re-check)', () => {
+    // Re-check finding: j3's 0–4.1° limit binds once the others reach 5°;
+    // the march stopped short of that endpoint. A limit on a closure's own
+    // motions makes it dependent only.
+    const set = coaxial([
+      ['j1', 0, { min: 0, max: 5 }],
+      ['j2', 0, { min: 0, max: 5 }],
+      ['j3', 0, { min: 0, max: 4.1 }]
+    ]);
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.redundant).toEqual([]);
+    expect(status.blocks[0]?.dependent).toEqual(['j2', 'j3']);
+    expect(status.blocks[0]?.diagnostic).toBeNull();
+    // The same proof at another pose of the same assembly: still none.
+    const half = coaxial([
+      ['j1', 90, null],
+      ['j2', 90, null],
+      ['j3', 90, { min: 0, max: 180 }]
+    ]);
+    for (const at of [90, 150]) {
+      const shown = solveAssemblyLoops(half, {
+        maxIterations: 0,
+        values: new Map([
+          ['j1', [at]],
+          ['j2', [at]],
+          ['j3', [at]]
+        ])
+      });
+      if (!shown.ok) throw new Error(shown.diagnostic.message);
+      expect(shown.blocks[0]?.redundant).toEqual(['j2']);
+      expect(shown.blocks[0]?.dependent).toEqual(['j3']);
+    }
+  });
+
+  it('does not reuse a proof when the block leaves a part out (re-check)', () => {
+    // Re-check finding: j2 (±20°) reaches part a through part m. With m
+    // built, j2 keeps j3 (±30°) from binding; with m stale, j3 limits the
+    // part to ±30°. A proof kept from the first solve must not carry over.
+    const pin = (
+      id: string,
+      parent: string,
+      limit: { min: number; max: number } | null
+    ): AssemblyJoint => ({
+      ...joint(
+        id,
+        'revolute',
+        [parent, frame(v(0, 0))],
+        ['a', frame(v(0, 0))],
+        [0]
+      ),
+      limits: [limit]
+    });
+    const set: AssemblySet = {
+      components: [component('ground', true), component('a'), component('m')],
+      joints: [
+        pin('j1', 'ground', null),
+        joint(
+          'jm',
+          'rigid',
+          ['ground', frame(v(0, 0))],
+          ['m', frame(v(0, 0))],
+          []
+        ),
+        pin('j2', 'm', { min: -20, max: 20 }),
+        pin('j3', 'ground', { min: -30, max: 30 }),
+        pin('j4', 'ground', null)
+      ],
+      positions: [],
+      studies: []
+    };
+    for (const staleComponents of [undefined, new Set(['m'])]) {
+      const status = solveAssemblyLoops(set, {
+        maxIterations: 0,
+        ...(staleComponents ? { staleComponents } : {})
+      });
+      if (!status.ok) throw new Error(status.diagnostic.message);
+      const block = status.blocks.find((b) => b.closures.includes('j3'));
+      expect(block?.redundant).not.toContain('j3');
+      expect(block?.dependent).toContain('j3');
+    }
+  });
+
+  it('does not call a slider tilted inside the planar tolerance redundant (re-check)', () => {
+    // Re-check finding: two closing sliders at the origin, one along X and
+    // one along (1, 0, 9e-7), both inside the planar qualification. Over
+    // 2,100 mm of slide the tilted one opens by about 0.0019 mm in 3D.
+    const tilt = 9e-7;
+    const norm = Math.hypot(1, tilt);
+    const along = (z: Vector3) => (origin: Vector3) =>
+      frame(origin, z, v(0, 1, 0));
+    const xAxis = along(v(1, 0, 0));
+    const tilted = along(v(1 / norm, 0, tilt / norm));
+    const set: AssemblySet = {
+      components: [component('ground', true), component('a'), component('b')],
+      joints: [
+        joint(
+          's',
+          'slider',
+          ['ground', xAxis(v(0, 0))],
+          ['a', xAxis(v(0, 0))],
+          [0]
+        ),
+        {
+          ...joint(
+            'pin',
+            'revolute',
+            ['a', frame(v(10000, 0))],
+            ['b', frame(v(10000, 0))],
+            [0]
+          ),
+          limits: [{ min: 0, max: 0 }]
+        },
+        joint(
+          'c1',
+          'slider',
+          ['b', xAxis(v(0, 0))],
+          ['ground', xAxis(v(0, 0))],
+          [0]
+        ),
+        joint(
+          'c2',
+          'slider',
+          ['b', tilted(v(0, 0))],
+          ['ground', tilted(v(0, 0))],
+          [0]
+        )
+      ],
+      positions: [],
+      studies: []
+    };
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.closed).toBe(true);
+    expect(status.blocks[0]?.redundant).not.toContain('c2');
+  });
+
   it('keeps a dyad between two moving parts out of redundancy', () => {
     // A four-bar with a second, generic rocker from ground to the coupler
     // (a dyad): it adds as many equations as motions and moves the same

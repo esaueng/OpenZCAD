@@ -407,7 +407,8 @@ of these hold:
 - some of the block remains to imply it.
 
 A dyad or a rigid triangle adds three equations for three rows, so neither
-is a candidate.
+is a candidate. A closure whose own motions carry a limit is listed only as
+dependent, because that limit may bind somewhere the proof did not reach.
 
 A candidate is proven redundant at a regular pose, outside the singularity
 band, by travel. The rest of the block is marched in steps of 0.1 scaled
@@ -415,7 +416,11 @@ units (radians or block lengths). It goes along every direction it can
 move, in both senses, for up to 1 scaled unit, or until it stops at a fold
 or a limit. At every step, the closure's own motions, continued from the
 step before, must close it again to 1e-2 of the acceptance tolerances
-(1e-5 mm and 1e-7 rad) without jumping branch.
+(1e-5 mm and 1e-7 rad) without jumping branch. This is checked both on the
+planar residual and re-read in full 3D. A converged step that ends short at
+a limit is tested before the march stops. The march also ends where the
+rest stops closing in full 3D, for example along an axis inside the planar
+tolerance but off the plane.
 
 This is numerical evidence, not a symbolic proof. A closure that only
 depends on the rest at one pose fails it within the travel, and so does a
@@ -425,8 +430,8 @@ the tolerance. A candidate that fails is listed as `dependent` and claims
 nothing. A closed block with proven redundant closures carries
 `loop:redundant`, but still solves and moves: it is reported, not refused.
 
-A proof is kept per assembly object and closing joint, so it runs again
-only after a document change. In Node the first proof for a double
+A proof is kept per assembly object, closing joint and set of left-out
+(stale) parts, so it runs again only after a document change. In Node the first proof for a double
 parallelogram takes about 7.5 ms, and a status check after that about
 0.2 ms. Only candidates pay for the march.
 
@@ -469,7 +474,10 @@ Tests:
   - a fully pinned triangle, over-constrained and naming the one pin;
   - a crank 0.03 mm short of the parallelogram, not redundant;
   - three pins on one axis, two of them redundant;
-  - a dyad on a four-bar, which is not a candidate.
+  - a dyad on a four-bar, which is not a candidate;
+  - pins whose own limits may bind, which are dependent at any pose;
+  - a proof not reused once a part leaves the block;
+  - a closing slider tilted 9e-7 rad, which is not redundant.
 - `apps/web/src/lib/assembly/loopDrive.test.ts` covers the panel notes, the
   disabled inputs of a locked loop, and a drive and commit of the double
   parallelogram.

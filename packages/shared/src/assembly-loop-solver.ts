@@ -1103,7 +1103,13 @@ function redundancy(
   base: Values,
   x: readonly number[],
   q: PoseQuality,
-  set: AssemblySet
+  set: AssemblySet,
+  /** Worst full-3D gap of `ids` at `values` (document unit, rad). */
+  gaps: (
+    values: Values,
+    ids: readonly string[]
+  ) => { linear: number; angular: number },
+  staleComponents: ReadonlySet<string> | undefined
 ): { redundant: string[]; dependent: string[] } {
   const redundant: string[] = [];
   const dependent: string[] = [];
@@ -1116,6 +1122,9 @@ function redundancy(
       ])
   );
   const proven = PROVEN_REDUNDANT.get(set) ?? new Set<string>();
+  // A proof holds for one block: the same assembly with the same parts
+  // left out.
+  const scope = [...(staleComponents ?? [])].sort().join('\u0000');
   model.closures.forEach((closure, ci) => {
     const own: number[] = [];
     const rest: number[] = [];
@@ -1135,19 +1144,26 @@ function redundancy(
     const rank = rankOf(f.s);
     const added = q.rank - rank;
     if (added !== own.length || added >= 3) return;
-    if (model.closures.length < 2 && rest.length === 0) {
+    // Nothing else to imply it, or a limit on its own motions, which may
+    // bind somewhere the proof's travel did not reach: dependent only.
+    const limited = own.some((k) => {
+      const c = model.coordinates[k] as Coordinate;
+      return Number.isFinite(c.min) || Number.isFinite(c.max);
+    });
+    if ((model.closures.length < 2 && rest.length === 0) || limited) {
       dependent.push(closure.jointId);
       return;
     }
-    if (proven.has(closure.jointId)) {
+    const key = `${scope}\u0001${closure.jointId}`;
+    if (proven.has(key)) {
       redundant.push(closure.jointId);
       return;
     }
     const ok =
       q.singularity >= LOOP_SINGULAR_BAND &&
-      marchesClosed(ctx, base, x, ci, own, rest, f, rank);
+      marchesClosed(ctx, base, x, ci, own, rest, f, rank, gaps);
     if (ok) {
-      proven.add(closure.jointId);
+      proven.add(key);
       PROVEN_REDUNDANT.set(set, proven);
     }
     (ok ? redundant : dependent).push(closure.jointId);
@@ -1174,10 +1190,23 @@ function marchesClosed(
   own: readonly number[],
   rest: readonly number[],
   f: Svd,
-  rank: number
+  rank: number,
+  gaps: (
+    values: Values,
+    ids: readonly string[]
+  ) => { linear: number; angular: number }
 ): boolean {
   const { model } = ctx;
   const closure = model.closures[ci] as AssemblyLoopClosure;
+  const otherIds = model.closures
+    .filter((_, k) => k !== ci)
+    .map((c) => c.jointId);
+  const within = (
+    worst: { linear: number; angular: number },
+    fraction: number
+  ) =>
+    worst.linear <= ctx.linearTolerance * fraction &&
+    worst.angular <= LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD * fraction;
   const others: BlockModel = {
     ...model,
     closures: model.closures.filter((_, k) => k !== ci)
@@ -1231,7 +1260,15 @@ function marchesClosed(
             Math.abs((sample.x[index] as number) - (current[index] as number))
           )
         );
-        if (!(step >= LOOP_REDUNDANT_STEP / 4)) break;
+        // No movement at all: the rest is held (a limit, the band).
+        if (!(step > 1e-9)) break;
+        // The rest itself must close in full 3D there; past where it stops
+        // doing so (an axis inside the planar tolerance but off the plane)
+        // the travel ends.
+        if (
+          !within(gaps(writeCoordinates(sampling, base, sample.x), otherIds), 1)
+        )
+          break;
         const there = restRank(sample.x);
         if (there.rank !== rank) break;
         const followed = correct(closing, base, sample.x);
@@ -1247,10 +1284,19 @@ function marchesClosed(
             closing,
             residualAt(closing, base, followed.x),
             LOOP_REDUNDANT_AGREEMENT
+          ) ||
+          !within(
+            gaps(writeCoordinates(closing, base, followed.x), [
+              closure.jointId
+            ]),
+            LOOP_REDUNDANT_AGREEMENT
           )
         )
           return false;
         moved = true;
+        // A short step that converged reached a limit or a fold of the
+        // rest: tested above, it ends the travel.
+        if (step < LOOP_REDUNDANT_STEP / 4) break;
         // The next direction: the last one, kept in the rest's null space.
         if (there.null) {
           const g = there.null;
@@ -1733,7 +1779,16 @@ function solveBlock(input: {
     q: PoseQuality
   ): AssemblyLoopBlockReport => {
     const worst = worstGap(gapsAt(values));
-    const { redundant, dependent } = redundancy(ctx, values, at, q, set);
+    const { redundant, dependent } = redundancy(
+      ctx,
+      values,
+      at,
+      q,
+      set,
+      (v, ids) =>
+        worstGap(assemblyLoopClosureGaps(set, v, ids, input.staleComponents)),
+      input.staleComponents
+    );
     const names = redundant.map((id) => joints.get(id)?.name ?? id);
     return {
       closures,
