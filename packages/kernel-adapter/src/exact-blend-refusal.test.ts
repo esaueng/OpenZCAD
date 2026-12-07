@@ -20,10 +20,11 @@ import {
  * `filletDetailed` / `chamferDetailed` / `chamferDistanceAngleDetailed`
  * answer as data — a status, a stable `blend_failure_code` code and a
  * category from the shared taxonomy — where the bare calls threw prose.
- * Measured on the pin, this family produces two refusal categories:
- * `internal` for the structural cases (the support-face cliff, the
- * shared-corner vertex blend, the refused-edge subset) and `invalid_input`
- * for malformed requests. Any other category is unobserved on this pin and
+ * Measured on the pin, this family produces three refusal categories:
+ * `internal` for the structural cases (the shared-corner vertex blend, the
+ * refused-edge subset), `invalid_input` for malformed requests, and the
+ * support-face cliff's own: `internal` up to Remus 2026.1.199, `unsupported`
+ * after esaueng/remus#2204. Any other category is unobserved on this pin and
  * therefore unasserted rather than guessed.
  */
 describe('typed blend outcome', { timeout: 60_000 }, () => {
@@ -79,7 +80,7 @@ describe('typed blend outcome', { timeout: 60_000 }, () => {
     ).toEqual({ approximate: true, approximateFaces: [3] });
   });
 
-  it('refuses an unfittable radius as internal with the cliff code', () => {
+  it('refuses an unfittable radius with the cliff code', () => {
     const kernel = new RemusKernel();
     const box = kernel.makeBox(30, 18, 24);
     const edge = Array.from(kernel.getSolidEdges(box))[0]!;
@@ -98,7 +99,9 @@ describe('typed blend outcome', { timeout: 60_000 }, () => {
     expect(outcome.refusal).toBeInstanceOf(BlendRefusal);
     expect(outcome.refusal.family).toBe('blend');
     expect(outcome.refusal.operation).toBe('fillet');
-    expect(outcome.refusal.category).toBe('internal');
+    // `internal` on Remus up to 2026.1.199; `unsupported` once
+    // esaueng/remus#2204 ships. Either pin passes until the updater lands.
+    expect(['internal', 'unsupported']).toContain(outcome.refusal.category);
     expect(outcome.refusal.kernelCode).toBe('cliff-encountered');
   });
 
@@ -212,7 +215,13 @@ describe('typed blend outcome', { timeout: 60_000 }, () => {
     });
     expect(blendRefusalOf(wrapped)).toBe(outcome.refusal);
     expect(kernelRefusalOf(wrapped)).toBe(outcome.refusal);
-    expect(kernelRefusalCategoryOf(wrapped)).toBe('internal');
+    expect(outcome.refusal.kernelCode).toBe('cliff-encountered');
+    // The cliff's category: `internal` up to Remus 2026.1.199, `unsupported`
+    // once esaueng/remus#2204 ships. The chain must report the refusal's own.
+    expect(['internal', 'unsupported']).toContain(
+      kernelRefusalCategoryOf(wrapped)
+    );
+    expect(kernelRefusalCategoryOf(wrapped)).toBe(outcome.refusal.category);
   });
 });
 
