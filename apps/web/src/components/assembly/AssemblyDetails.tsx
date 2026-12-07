@@ -220,16 +220,17 @@ export function JointDetails({
   const units = ASSEMBLY_JOINT_DOFS[joint.kind];
   const values = model.solution.values.get(joint.id) ?? joint.values;
   const unsolved = model.solution.unsolved.get(joint.id) ?? null;
-  // AS09: a solved loop's closing joint follows the loop; it is set by
-  // driving another joint of the loop (a closing-joint driver comes later).
-  const followsLoop = model.loops.solved.has(joint.id);
+  // AS09: a solved loop's closing joint drives the loop like any other of
+  // its joints (slice 3); it is still not dragged in the viewport, whose
+  // drag picks the joint above a part.
+  const closesLoop = model.loops.solved.has(joint.id);
   const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
   const notice =
     loopNotice && loopNotice.joints.includes(joint.id) ? loopNotice : null;
   // AS09: locked, or open (over-constrained or not closing), as it stands.
   const loopNote = loopJointNote(model.loops, joint.id);
   const lockedLoop = loopNote?.kind === 'locked';
-  const fixed = unsolved !== null || followsLoop || lockedLoop;
+  const fixed = unsolved !== null || lockedLoop;
   // A joint of a loop this slice solves: playback would skip the loop, so
   // it is driven by hand only (studies and sweeps of loops come later).
   const inSolvedLoop = drivenBlock(model.loops, joint.id) !== null;
@@ -300,12 +301,9 @@ export function JointDetails({
           <span>Can’t move: {unsolvedReasonText(unsolved)}.</span>
         </p>
       ) : null}
-      {followsLoop && !lockedLoop ? (
+      {closesLoop && !lockedLoop ? (
         <p className="assembly-recording" role="note">
-          <span>
-            Closes a loop and follows it: drive another joint of the loop to
-            move it.
-          </span>
+          <span>Closes a loop: setting it moves the whole loop.</span>
         </p>
       ) : null}
       {studyLocksLoop ? (
@@ -381,7 +379,7 @@ export function JointDetails({
                 unit={unit}
                 lengthUnit={lengthUnit}
                 label={label}
-                disabled={followsLoop || lockedLoop || studyLocksLoop}
+                disabled={lockedLoop || studyLocksLoop}
                 onCommit={(next) => {
                   // A value a closed loop refused saves nothing (AS09).
                   if (preview(dof, next, 'typed')) commit();

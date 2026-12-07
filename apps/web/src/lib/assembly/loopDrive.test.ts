@@ -956,7 +956,7 @@ describe('locked, dependent and over-constrained loops in Assemble (AS09 slice 3
     for (const id of ['ga', 'bg']) {
       const shown = panel(document, id);
       expect(screen.getByText(/Locked: this loop closes/)).toBeTruthy();
-      expect(screen.queryByText(/follows it/)).toBeNull();
+      expect(screen.queryByText(/setting it moves the whole loop/)).toBeNull();
       expect(screen.getByRole('textbox', { name: label })).toHaveProperty(
         'disabled',
         true
@@ -1003,7 +1003,9 @@ describe('locked, dependent and over-constrained loops in Assemble (AS09 slice 3
     const closing = closures[0] as string;
     const shown = panel(document, closing);
     expect(screen.queryByText(/redundant/i)).toBeNull();
-    expect(screen.getByText(/follows it/)).toBeTruthy();
+    expect(
+      screen.getByText('Closes a loop: setting it moves the whole loop.')
+    ).toBeTruthy();
     shown.unmount();
     // The crank drives the bar; all six joints commit together.
     expect(assemblyRuntime.setOverride('p1', [80], 0, 'typed')).toBe(true);
@@ -1078,5 +1080,139 @@ describe('locked, dependent and over-constrained loops in Assemble (AS09 slice 3
     expect(assemblyRuntime.setOverride('crank', [45], 0, 'typed')).toBe(false);
     expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:no-closure');
     expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+  });
+});
+
+describe('driving a loop from its closing joint (AS09 slice 3)', () => {
+  // Strict Grashof, crank-rocker: the tie (coupler-rocker pin) angle γ
+  // sets the diagonal |AD|² = b² + c² − 2bc cos γ = a² + d² − 2ad cos θ, so
+  // on the upper branch θ = acos((a² + d² − b² − c² + 2bc cos γ) / 2ad).
+  const links = [20, 70, 50, 60] as const;
+  const [a, b, c, d] = links;
+  const crankFor = (tieDeg: number) =>
+    Math.acos(
+      (a * a + d * d - b * b - c * c + 2 * b * c * Math.cos(tieDeg * DEG)) /
+        (2 * a * d)
+    ) / DEG;
+  // The tie's extremes: the crank at 180° (|AD| = 80) and at 0° (|AD| = 40).
+  const tieMax = Math.acos((b * b + c * c - (a + d) ** 2) / (2 * b * c)) / DEG;
+  const tieMin = Math.acos((b * b + c * c - (d - a) ** 2) / (2 * b * c)) / DEG;
+  const tieShown = () => getAssemblyRuntime().editOverrides.get('tie')?.[0];
+
+  /**
+   * The shown pose against the oracle: the diagonal from the crank and from
+   * the tie agree to 1e-6 mm, and the coupler tip sits where the crank puts
+   * it. Away from a fold (where dθ/dγ grows without bound) the crank also
+   * matches θ(γ) to 1e-6°.
+   */
+  function expectAtTie(
+    document: ProjectDocument,
+    tieDeg: number,
+    nearFold = false
+  ) {
+    const theta = crankShown() ?? NaN;
+    const fromCrank = Math.sqrt(
+      a * a + d * d - 2 * a * d * Math.cos(theta * DEG)
+    );
+    const fromTie = Math.sqrt(
+      b * b + c * c - 2 * b * c * Math.cos(tieDeg * DEG)
+    );
+    expect(Math.abs(fromCrank - fromTie)).toBeLessThanOrEqual(1e-6);
+    if (!nearFold)
+      expect(Math.abs(theta - crankFor(tieDeg))).toBeLessThanOrEqual(1e-6);
+    expectNear(couplerTip(view(document), b), oracle(links, theta, 1));
+    expectClosedView(view(document));
+  }
+
+  it('drives the four-bar from its closing pin in the panel and commits it as one undo step', () => {
+    const { manager, live } = fourBarDocument(links, 40, 1);
+    const before = structuredClone(manager.document.assembly?.joints);
+    attach(() => live(), manager);
+    const document = live();
+    const model = view(document);
+    expect(model.loops.solved.has('tie')).toBe(true);
+    const joint = model.set.joints.find((j) => j.id === 'tie');
+    if (!joint) throw new Error('no tie');
+    const shown = render(
+      createElement(JointDetails, {
+        document,
+        execute: () => true,
+        onStatus: () => {},
+        model,
+        joint
+      })
+    );
+    expect(
+      screen.getByText('Closes a loop: setting it moves the whole loop.')
+    ).toBeTruthy();
+    const label = dofLabel('revolute', 0);
+    const slider = screen.getByRole('slider', { name: `${label} slider` });
+    expect(slider).toHaveProperty('disabled', false);
+    expect(screen.getByRole('textbox', { name: label })).toHaveProperty(
+      'disabled',
+      false
+    );
+    // The slider is a gesture: the whole loop follows the tie.
+    fireEvent.change(slider, { target: { value: '60' } });
+    shown.unmount();
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    expect(tieShown()).toBeCloseTo(60, 9);
+    expectAtTie(live(), 60);
+    assemblyRuntime.commitOverrides();
+    const saved = manager.document.assembly?.joints ?? [];
+    for (const id of ['crank', 'coupler', 'rocker', 'tie'])
+      expect(saved.find((j) => j.id === id)?.values).not.toEqual(
+        before?.find((j) => j.id === id)?.values
+      );
+    expect(saved.find((j) => j.id === 'tie')?.values[0]).toBeCloseTo(60, 9);
+    // Reopened from the file, the loop closes at the same pose.
+    const reopened = JSON.parse(JSON.stringify(live())) as ProjectDocument;
+    assemblyRuntime.reset();
+    const again = view(reopened);
+    expectClosedView(again);
+    expectNear(couplerTip(again, b), oracle(links, crankFor(60), 1));
+    manager.undo();
+    expect(manager.document.assembly?.joints.map((j) => j.values)).toEqual(
+      before?.map((j) => j.values)
+    );
+  });
+
+  it('holds the last closed pose where the tie reaches its extreme, and recovers', () => {
+    const { live } = fourBarDocument(links, 40, 1);
+    const document = live();
+    attach(() => document);
+    const start = document.assembly?.joints.find((j) => j.id === 'tie')
+      ?.values[0] as number;
+    for (let tie = start + 4; tie <= tieMax + 6; tie += 4)
+      assemblyRuntime.setOverride('tie', [tie], 0);
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
+    expect(getAssemblyRuntime().loopNotice?.joints).toContain('tie');
+    const held = tieShown() as number;
+    expect(held).toBeLessThanOrEqual(tieMax);
+    expect(held).toBeGreaterThan(tieMax - 0.05);
+    expectAtTie(document, held, true);
+    // Back from the stop, on the same branch, sample by sample as a
+    // gesture moves (near the extreme the crank turns fastest).
+    for (let step = 1; step <= 5; step += 1) {
+      assemblyRuntime.setOverride('tie', [held - 2 * step], 0);
+      expect(getAssemblyRuntime().loopNotice).toBeNull();
+    }
+    expectAtTie(document, held - 10);
+  });
+
+  it('refuses a typed tie past its reach without changing anything', () => {
+    const { live } = fourBarDocument(links, 40, 1);
+    const document = live();
+    const commits = attach(() => document);
+    assemblyRuntime.setOverride('tie', [tieMin - 5], 0, 'typed');
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    assemblyRuntime.commitOverrides();
+    expect(commits).toEqual([]);
+    // A reachable typed value goes through in one request.
+    assemblyRuntime.setOverride('tie', [75], 0, 'typed');
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    expect(tieShown()).toBeCloseTo(75, 9);
+    expectAtTie(document, 75);
   });
 });

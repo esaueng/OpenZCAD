@@ -317,8 +317,9 @@ still read: `coupling:joint-not-solved` stays until coupled loops are solved
 (slice 4). In the viewport, only joints on a fixed axis drag: their upstream
 part is carried by no moving joint of the loop. A follower is set by name in
 its details. A loop the solver declines (coupled, spatial, ground-induced)
-keeps the single-joint drag it had. Driving the closing joint itself, and
-Animate sweeps, studies, positions and export of loops, remain for slice 4.
+keeps the single-joint drag it had. Driving the closing joint itself came
+with slice 3's fourth part. Animate sweeps, studies, positions and export of
+loops remain for slice 4.
 Until then a sweep never plays a joint of a solved loop on its own: the Play
 button, the row's Play, the shortcut and Set up motion all decline it. A
 sweep already playing stops when the shown loop becomes solvable, for example
@@ -494,6 +495,52 @@ Tests:
   - a double parallelogram that is listed as dependent, shows no note, and
     drives and commits.
 
-The rest of slice 3 is still open: driving a loop from its closing joint.
 Two joints on the same two parts are already refused on insertion.
 Redundancy reporting is #2867.
+
+## Slice 3 record, fourth part: driving a loop from its closing joint
+
+The solver already took any free coordinate of a block as the driver, and a
+closing joint's motions are coordinates of its block (see "Formulation").
+So this part changes only the joint panel. A solved loop's closing joint
+was shown as following its loop, with its slider and typed field disabled.
+It now drives the loop like any other joint of it:
+- its note reads "Closes a loop: setting it moves the whole loop.";
+- its slider is a gesture: it holds the farthest closed pose and explains
+  the stop;
+- its typed value is atomic: a refusal changes nothing.
+
+A commit saves the whole loop as one undo step, through the same edit layer
+as the other joints. A locked loop still disables it, and so does an open
+motion study.
+
+In the viewport a part's drag still picks the joint above that part, so a
+closing joint is set from its details, not dragged. A closing joint whose
+value is stationary where the loop stands is refused as
+`loop:driver-unavailable`, as for any driver. Near an extreme of the
+closing joint's travel, one gesture sample may run out of steps
+(`loop:budget`) and hold its pose: a small step of the tie there turns the
+crank a long way. The next sample continues from that pose.
+
+Tests:
+- [`test/assembly-loop-solver.test.ts`](../../test/assembly-loop-solver.test.ts),
+  "driving a loop from its closing joint", covers:
+  - a Grashof four-bar driven from its tie (coupler to rocker) pin, both
+    ways. The oracle is the diagonal, |AD|² = b² + c² − 2bc cos γ =
+    a² + d² − 2ad cos θ. The crank matches it to 1e-6°, and the coupler
+    and rocker tips to 1e-4 mm, with the branch witness held. The drive
+    stops as `loop:singular` within 0.05° of each extreme of the tie;
+  - a slider-crank driven from its closing slide, against
+    s² + r² − 2rs cos θ = l², stopping within 0.05 mm of l ± r;
+  - a typed tie past its reach, refused.
+- `apps/web/src/lib/assembly/loopDrive.test.ts`, "driving a loop from its
+  closing joint", covers:
+  - the panel's enabled controls and its note;
+  - a slider gesture that commits as one undo step and reopens closed;
+  - a hold at the tie's extreme, with the diagonal held to 1e-6 mm, and
+    recovery back from it;
+  - a typed refusal that saves nothing.
+
+Slice 3 is complete. Next is slice 4: coupled loops (including a
+closing-edge driver of a coupling), studies and playback, then positions,
+export and interference.
