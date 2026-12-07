@@ -2668,6 +2668,66 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await held(reason);
     });
 
+    it('never vouches for a kept projection with a later answer of its row that stands in (re-check)', async () => {
+      const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
+      // Drawn from Narrow's finished build, and exportable.
+      const first = render(sizedWorkspace(assembled, sheet));
+      await drawn(1);
+      expect(visibleSpan(await exported('SVG'))).toBe(40);
+      first.unmount();
+      await act(async () => {});
+      // Narrow's answer is let go while the projection is kept; its next
+      // build waits on a font and has no plate yet.
+      resetDrawRows();
+      const waiting = vi.fn(
+        drawRowFrom(
+          async (row) => ({
+            bodies:
+              row.configurations!.activeRowId === NARROW ? {} : sizedBodies(row)
+          }),
+          { waiting: (rowId) => rowId === NARROW }
+        )
+      );
+      const second = render(
+        sizedWorkspace(assembled, sheet, { requestDrawRow: waiting })
+      );
+      await waitFor(() => expect(waiting).toHaveBeenCalled());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+      const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+      expect(
+        canvas.querySelector('.drawing-view.is-placeholder')
+      ).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+      second.unmount();
+      await act(async () => {});
+      // Its next build has a feature that failed: not built.
+      resetDrawRows();
+      render(
+        sizedWorkspace(assembled, sheet, {
+          requestBodies: (row) =>
+            Promise.resolve({
+              bodies: sizedBodies(row),
+              ...(row.configurations!.activeRowId === NARROW
+                ? {
+                    failedBodies: new Map([[bodyId, { featureName: 'Bore 3' }]])
+                  }
+                : {})
+            })
+        })
+      );
+      const failed = await screen.findByRole('application', {
+        name: 'Sheet Sheet 1'
+      });
+      await waitFor(() =>
+        expect(
+          failed.querySelector('.drawing-view.is-not-built')
+        ).not.toBeNull()
+      );
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+    });
+
     it('draws a part whose row’s feature failed as not built, never from that build (review)', async () => {
       const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
       render(

@@ -860,6 +860,51 @@ function withoutPartRows<T extends Pick<DrawingSheet, 'views'>>(
 }
 
 /**
+ * #2840: how a view whose projection drew pinned parts from their rows
+ * (`ViewState.partRows`) stands against those rows' answers now, all of
+ * them in: null while each is the finished build it was drawn from (or the
+ * same waiting build, which the view is drawn again after); otherwise not
+ * built where a feature failed in the row or the row no longer shows the
+ * part, and projecting while a waiting build stands in for the one it was
+ * drawn from.
+ */
+function partRowsDrawnState(
+  drawn: Extract<ViewState, { state: 'ready' }>,
+  rows: ReadonlyMap<string, RowBodiesState>,
+  document: ProjectDocument
+): ViewState | null {
+  for (const [bodyId, rowKey] of drawn.partRows ?? []) {
+    const entry = rows.get(rowKey);
+    if (entry?.state !== 'ready') return { state: 'projecting' };
+    const rowName =
+      document.configurations?.rows.find(
+        (row) => row.id === rowKey.split(ROW_SEPARATOR)[0]
+      )?.name ?? rowKey.split(ROW_SEPARATOR)[0]!;
+    if (entry.standIn && !entry.waiting)
+      return {
+        state: 'error',
+        message: `${
+          entry.failedFeatures.length > 0
+            ? entry.failedFeatures.map((name) => `“${name}”`).join(', ')
+            : 'A feature'
+        } failed to rebuild in the configuration “${rowName}”, which a part this view draws shows.`,
+        notBuilt: true
+      };
+    // A waiting build the projection was not drawn from: drawn again once
+    // the row is built in full.
+    if (entry.standIn && drawn.waitingAt === undefined)
+      return { state: 'projecting' };
+    if (!partRowShows(entry.bodies, entry.row, bodyId))
+      return {
+        state: 'error',
+        message: `${entry.bodies[bodyId]?.name ?? bodyId} is not built in its part’s configuration “${rowName}”.`,
+        notBuilt: true
+      };
+  }
+  return null;
+}
+
+/**
  * #2840: whether a configuration row's build shows `bodyId`: built there,
  * not consumed and not hidden by a parameter. Where it does not, the part
  * the body is made for is not known for certain to be that body there, and
@@ -6037,7 +6082,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       if (rowKeys.size === 0 || !hasRowBodies) return liveProjections;
       // F06: a view on another row is drawn once what it measures is in,
       // so it is never dimensioned or exported from the active row's bodies.
-      // #2840: likewise each row a view drew a pinned part from.
+      // #2840: likewise each row a view drew a pinned part from, and only
+      // while that row's answer is the finished build the projection was
+      // drawn from: a projection kept past its answer is never vouched for
+      // by a later answer that stood in or no longer shows the part.
       const states = new Map(liveProjections);
       for (const view of sheet.views) {
         const drawn = states.get(view.viewId);
@@ -6049,19 +6097,23 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         ]
           .map((rowKey) => liveRowBodies.get(rowKey))
           .filter((entry) => entry?.state !== 'ready');
-        if (unready.length === 0) continue;
-        const rows =
-          unready.find((entry) => entry?.state === 'error') ??
-          unready.find((entry) => entry?.state === 'unavailable') ??
-          unready[0];
-        states.set(
-          view.viewId,
-          rows?.state === 'error'
-            ? { state: 'error', message: rows.message, notBuilt: true }
-            : rows?.state === 'unavailable'
-              ? { state: 'error', message: rows.message }
-              : { state: 'projecting' }
-        );
+        if (unready.length > 0) {
+          const rows =
+            unready.find((entry) => entry?.state === 'error') ??
+            unready.find((entry) => entry?.state === 'unavailable') ??
+            unready[0];
+          states.set(
+            view.viewId,
+            rows?.state === 'error'
+              ? { state: 'error', message: rows.message, notBuilt: true }
+              : rows?.state === 'unavailable'
+                ? { state: 'error', message: rows.message }
+                : { state: 'projecting' }
+          );
+          continue;
+        }
+        const partState = partRowsDrawnState(drawn, liveRowBodies, document);
+        if (partState) states.set(view.viewId, partState);
       }
       return states;
     }
@@ -6081,7 +6133,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     drawnKeyView,
     rowKeys,
     hasRowBodies,
-    liveRowBodies
+    liveRowBodies,
+    document
   ]);
   /** The bodies the drawing on screen measures: the kept model's, if kept. */
   const modelBodies = keptDrawing?.bodies ?? bodies;
