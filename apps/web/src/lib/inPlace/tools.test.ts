@@ -8,6 +8,7 @@ import type {
   BodyId,
   DatumAxisDefinition,
   FeatureId,
+  PatternPath,
   SketchId,
   SketchProfileReference,
   Vector3
@@ -2607,6 +2608,117 @@ describe('M02 feature patterns and skipped copies', () => {
     };
     expect(spec.ready(slots, {}, apart)).toBe(false);
     expect(spec.hint(slots, {}, apart)).toMatch(/join end to end/);
+  });
+
+  it('Path pattern: an edit that re-picks the same curves keeps the stored start (#2128)', () => {
+    const spec = IN_PLACE_TOOL_SPECS['path-pattern'];
+    const SKETCH = 'sketch_path' as SketchId;
+    const basis = {
+      origin: { x: 0, y: 0, z: 0 },
+      u: { x: 1, y: 0, z: 0 },
+      v: { x: 0, y: 1, z: 0 },
+      normal: { x: 0, y: 0, z: 1 }
+    };
+    // BODY's middle is (10, 5, 2). Open: a line from (10, 0) 90 along +x,
+    // then up 50. Closed: a 40 × 20 rectangle from (10, 0), four lines.
+    const lines: Record<string, [number, number, number, number]> = {
+      l_a: [10, 0, 100, 0],
+      l_b: [100, 0, 100, 50],
+      r_1: [10, 0, 50, 0],
+      r_2: [50, 0, 50, 20],
+      r_3: [50, 20, 10, 20],
+      r_4: [10, 20, 10, 0]
+    };
+    const ctx = (saved?: PatternPath): InPlaceContext => ({
+      ...CTX,
+      sketchPath: (sketchId, entityIds) =>
+        sketchId === SKETCH
+          ? {
+              basis,
+              curves: entityIds.map((id) => {
+                const [x1, y1, x2, y2] = lines[id]!;
+                return {
+                  kind: 'line' as const,
+                  id,
+                  start: { x: x1, y: y1 },
+                  end: { x: x2, y: y2 }
+                };
+              })
+            }
+          : null,
+      ...(saved
+        ? {
+            saved: {
+              featureKind: 'pattern' as const,
+              targetBodyId: 'body_a' as BodyId,
+              patternKind: 'path' as const,
+              count: 3,
+              axis: 'x' as const,
+              spacing: 30,
+              angleDeg: 360,
+              path: saved
+            }
+          }
+        : {})
+    });
+    const pick = (entityId: string) => ({ sketchId: SKETCH, entityId });
+    const numbers = { count: 3, spacing: 30 };
+    const run = (
+      ids: string[],
+      saved: PatternPath | undefined,
+      options: Record<string, string> = {}
+    ) => {
+      const slots = { ...EMPTY, bodies: [BODY], path: ids.map(pick) };
+      const request = spec.request(
+        slots,
+        numbers,
+        options,
+        ctx(saved),
+        numbers
+      );
+      const chips = spec
+        .handles(slots, numbers, ctx(saved), options)
+        .flatMap((handle) =>
+          handle.kind === 'instance' ? [handle.params.anchor] : []
+        );
+      return { path: request?.tool === 'pattern' ? request.path : null, chips };
+    };
+    const open: PatternPath = { sketchId: SKETCH, entityIds: ['l_a', 'l_b'] };
+    const fromLine = [
+      { x: 40, y: 5, z: 2 },
+      { x: 70, y: 5, z: 2 }
+    ];
+    expect(run(['l_a', 'l_b'], undefined).chips).toEqual(fromLine);
+    // The line clicked off and on again is listed last: the stored order,
+    // and with it the stored start, stands.
+    for (const ids of [
+      ['l_b', 'l_a'],
+      ['l_a', 'l_b']
+    ]) {
+      expect(run(ids, open)).toEqual({ path: open, chips: fromLine });
+    }
+    // Other end still flips it, from the stored start.
+    expect(run(['l_b', 'l_a'], open, { start: 'far' }).path).toEqual({
+      ...open,
+      reversed: true
+    });
+    // A curve added or taken away is a new path: the nearer end again.
+    expect(run(['l_a'], open).path).toEqual({
+      sketchId: SKETCH,
+      entityIds: ['l_a']
+    });
+    // A closed path starts where its first-listed curve begins, so a
+    // re-pick that lists another side first would move every copy.
+    const ring: PatternPath = {
+      sketchId: SKETCH,
+      entityIds: ['r_1', 'r_2', 'r_3', 'r_4']
+    };
+    const kept = run(['r_1', 'r_2', 'r_3', 'r_4'], ring);
+    expect(kept.chips).toEqual([
+      { x: 40, y: 5, z: 2 },
+      { x: 50, y: 25, z: 2 }
+    ]);
+    expect(run(['r_3', 'r_4', 'r_2', 'r_1'], ring)).toEqual(kept);
   });
 
   it('Mirror pattern: repeats the picked features reflected in a picked plane', () => {

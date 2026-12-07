@@ -7436,9 +7436,20 @@ function pathPatternPlan(
   const seed = patternSeed(slots, options, ctx);
   const sketchId = slots.path[0]?.sketchId;
   if (!seed || !sketchId) return null;
-  const entityIds = slots.path
+  const picked = slots.path
     .filter((pick) => pick.sketchId === sketchId)
     .map((pick) => pick.entityId);
+  const saved =
+    ctx?.saved?.featureKind === 'pattern' &&
+    ctx.saved.path?.sketchId === sketchId &&
+    samePathCurves(ctx.saved.path.entityIds, picked)
+      ? ctx.saved.path
+      : undefined;
+  // An edit that picks the same curves keeps their stored order: the
+  // stored start is read from that order (the earliest-listed end curve of
+  // an open path, the first-listed curve of a closed one), so removing and
+  // re-picking a curve must not move the start to another end (#2128).
+  const entityIds = saved ? [...saved.entityIds] : picked;
   const read = ctx?.sketchPath?.(sketchId, entityIds);
   if (read === null || read === undefined) return null;
   if (typeof read === 'string') return read;
@@ -7453,12 +7464,6 @@ function pathPatternPlan(
   const middle = centre(seed);
   const reach = (point: Vector3) =>
     Math.hypot(point.x - middle.x, point.y - middle.y, point.z - middle.z);
-  const saved =
-    ctx?.saved?.featureKind === 'pattern' &&
-    ctx.saved.path?.sketchId === sketchId &&
-    samePathCurves(ctx.saved.path.entityIds, entityIds)
-      ? ctx.saved.path
-      : undefined;
   // The nearer end, or the start an edit stored; Other end flips it.
   const near = saved
     ? saved.reversed === true
