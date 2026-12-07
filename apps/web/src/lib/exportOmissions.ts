@@ -232,6 +232,11 @@ function staleProjectionAttributions(document: ProjectDocument): {
 } {
   const traced = new Map<BodyId, StaleAttribution>();
   const sheets = new Map<FeatureId, { origin: StaleOrigin; rank: 0 | 1 }>();
+  // The same trace by the flat pattern's coarser rule: a superset of
+  // `traced`, so staleness a sheet's pattern counts (a stale construction
+  // bend line the shared provenance leaves out) follows a projection of that
+  // sheet's body, or of anything built from one, into a later sheet.
+  const sheetTraced = new Map<BodyId, StaleOrigin>();
   const broken = sketchesWithBrokenProjections(document);
   if (broken.size === 0) return { bodies: traced, sheets };
   const features = listFeaturesInOrder(document);
@@ -260,31 +265,73 @@ function staleProjectionAttributions(document: ProjectDocument): {
     const sources = staleSketchEntitySources(document, sketch, (bodyId) =>
       traced.has(bodyId)
     );
-    if (sources.size === 0) return;
+    const sheetSources =
+      sheetTraced.size === 0
+        ? sources
+        : staleSketchEntitySources(document, sketch, (bodyId) =>
+            sheetTraced.has(bodyId)
+          );
+    if (sheetSources.size === 0) return;
     const own = { sketchId: sketch.sketchId, sketchName: feature.name };
     // A broken projection names this sketch; one that resolves on a stale
     // solid, the broken sketch that solid traces back to.
-    const originOf = (entity: string) => {
-      const projection = sources.get(entity)!;
-      if (ownEntry(states, projection)?.status === 'broken') return own;
-      const source = linkedProjectionBody(document, projection);
-      return source === null ? undefined : traced.get(source)?.origin;
-    };
-    const nearest = (entities: readonly string[]) => {
-      const origins = entities.flatMap((entity) => originOf(entity) ?? []);
-      return origins.find((entry) => entry === own) ?? origins[0];
-    };
+    const originIn =
+      (
+        entries: ReadonlyMap<string, string>,
+        bodyOrigin: (bodyId: BodyId) => StaleOrigin | undefined
+      ) =>
+      (entity: string) => {
+        const projection = entries.get(entity)!;
+        if (ownEntry(states, projection)?.status === 'broken') return own;
+        const source = linkedProjectionBody(document, projection);
+        return source === null ? undefined : bodyOrigin(source);
+      };
+    const nearestBy =
+      (originOf: (entity: string) => StaleOrigin | undefined) =>
+      (entities: readonly string[]) => {
+        const origins = entities.flatMap((entity) => originOf(entity) ?? []);
+        return origins.find((entry) => entry === own) ?? origins[0];
+      };
+    const nearest = nearestBy(
+      originIn(sources, (bodyId) => traced.get(bodyId)?.origin)
+    );
+    const nearestForSheets = nearestBy(
+      originIn(
+        sheetSources,
+        (bodyId) => traced.get(bodyId)?.origin ?? sheetTraced.get(bodyId)
+      )
+    );
     features.slice(index + 1).forEach((reader, offset) => {
       if (isFeatureSuppressed(reader)) return;
-      if (reader.data.featureKind === 'sheet-metal') {
-        const origin = nearest(
-          sheetMetalStaleSketchReads(document, reader.data, sketch, sources)
-        );
-        const rank = origin === own ? 0 : 1;
-        const held = sheets.get(reader.featureId);
-        if (origin && (!held || rank < held.rank))
-          sheets.set(reader.featureId, { origin, rank });
+      // The flat pattern's trace: what a sheet's pattern may be cut from,
+      // and what the shared provenance says any other feature reads.
+      const sheetOrigin = nearestForSheets([
+        ...featureStaleSketchReads(
+          document,
+          reader,
+          sketch,
+          sheetSources.keys()
+        ),
+        ...(reader.data.featureKind === 'sheet-metal'
+          ? sheetMetalStaleSketchReads(
+              document,
+              reader.data,
+              sketch,
+              sheetSources
+            )
+          : [])
+      ]);
+      if (sheetOrigin) {
+        for (const bodyId of branchBodyIds(document, features, reader))
+          if (!sheetTraced.has(bodyId)) sheetTraced.set(bodyId, sheetOrigin);
+        if (reader.data.featureKind === 'sheet-metal') {
+          const rank = sheetOrigin === own ? 0 : 1;
+          const held = sheets.get(reader.featureId);
+          if (!held || rank < held.rank)
+            sheets.set(reader.featureId, { origin: sheetOrigin, rank });
+        }
       }
+      if (sources.size === 0) return;
       // Named for what the feature reads: this sketch's own broken
       // projection first, as the nearest repair, then the first it reads.
       const origin = nearest(
@@ -341,8 +388,9 @@ export function staleSheetMetalSource(
  * of the sketch, so a stale curve the profile does not name (a segment
  * replaced by a projection, a profile saved without provenance) can still
  * bound or split it. Every stale non-construction entity of the blank's
- * sketch counts, and every stale bend line, construction or not, by the id
- * its bend names.
+ * sketch counts (a live sketch object, not a retired id a relation still
+ * names), and every stale bend line, construction or not, by the id its
+ * bend names.
  */
 function sheetMetalStaleSketchReads(
   document: ProjectDocument,
@@ -356,11 +404,14 @@ function sheetMetalStaleSketchReads(
       .map((bend) => bend.line.objectId)
   );
   const blank = data.sketchId === sketch.sketchId;
+  const live = new Set<string>(sketch.objectIds);
   return [...stale.keys()].filter((id) => {
     if (lines.has(id)) return true;
-    if (!blank) return false;
+    if (!blank || !live.has(id)) return false;
+    // A live profile curve; not a retired id a relation still names (a
+    // converted shape's source), which bounds nothing.
     const node = ownEntry(document.nodes, id);
-    return !(node?.kind === 'sketch-object' && node.data.construction);
+    return node?.kind === 'sketch-object' && !node.data.construction;
   });
 }
 

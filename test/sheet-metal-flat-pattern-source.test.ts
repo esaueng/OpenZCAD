@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
+  addSketchConstraint,
   addSketchFeature,
   createProjectDocument,
   deleteFeature,
@@ -34,11 +35,15 @@ import {
   type FeatureId,
   type ParamValue,
   type ProjectDocument,
+  type SketchId,
   type SketchObjectData,
   type SketchPlaneRef,
-  type SketchProfileReference
+  type SketchProfileReference,
+  type SketchProjectionState,
+  type SketchPromotion
 } from '@openzcad/shared';
 import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
+import { staleSheetMetalSource } from '../apps/web/src/lib/exportOmissions';
 
 /**
  * #2458 (M16): a flat pattern goes straight to a laser or a punch, so it
@@ -490,5 +495,221 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
     await expect(flatPattern(stale, sheetDoc.featureId)).rejects.toThrow(
       '“Bracket” is folded from the last valid geometry of “Blank”, whose linked projection is broken'
     );
+  });
+
+  /**
+   * The trace behind the refusal (`staleSheetMetalSource`), on documents whose
+   * projection states are given rather than built: it reads only the stored
+   * links and the states the build recorded.
+   */
+  describe('stale-source trace', () => {
+    const plane = planeAt(0);
+    /**
+     * A Rib and one of its top edges' stored reference. A line below links to
+     * `bodyId` with that reference: only the link's body is read here, so a
+     * link may name another body than the edge's.
+     */
+    async function rib(name: string) {
+      const document = addPrimitiveFeature(createProjectDocument(name, user), {
+        name: 'Rib',
+        primitiveKind: 'box',
+        dimensions: { width: 2, height: 20, depth: 5 }
+      });
+      const bodyId = document.bodyOrder.at(-1)!;
+      const [edge] = edgesAt(await adapter.syncDocument(document), bodyId, 5);
+      return { document, bodyId, reference: edge!.reference! };
+    }
+    type EdgeReference = Awaited<ReturnType<typeof rib>>['reference'];
+    const link = (
+      bodyId: BodyId,
+      edgeReference: EdgeReference,
+      x: number,
+      construction: boolean
+    ): SketchObjectData => ({
+      objectKind: 'line',
+      x1: x,
+      y1: -10,
+      x2: x,
+      y2: 10,
+      construction,
+      projection: { mode: 'linked', source: { bodyId, edgeReference } }
+    });
+    const rectangle = (centerX: number): SketchObjectData => ({
+      objectKind: 'rectangle',
+      width: 40,
+      height: 20,
+      centerX,
+      centerY: 0
+    });
+    /** A region reference with no entity provenance, as saved before it. */
+    const regionOnly = (centerX: number): SketchProfileReference => ({
+      regionFingerprint: 1,
+      samplePoint: { x: centerX + 1, y: 0 },
+      sourceArea: 800
+    });
+    const fold = (
+      document: ProjectDocument,
+      name: string,
+      sketchId: SketchId,
+      profile: SketchProfileReference,
+      lineId: EntityId
+    ) => {
+      const folded = sheetMetalBody(document, {
+        name,
+        sketchId,
+        profiles: [profile],
+        thickness: 1,
+        bendRadius: 1,
+        kFactor: 0.44,
+        relief: { shape: 'none' },
+        bends: [
+          {
+            id: 'b1',
+            line: { sketchId, objectId: lineId },
+            angleDeg: 90,
+            direction: 'up'
+          }
+        ]
+      });
+      const feature = listFeaturesInOrder(folded.document).find(
+        (entry) => entry.bodyId === folded.bodyId
+      )!;
+      return { ...folded, featureId: feature.featureId };
+    };
+    const withStates = (
+      document: ProjectDocument,
+      states: Record<string, SketchProjectionState['status']>
+    ): ProjectDocument => ({
+      ...document,
+      derived: {
+        ...document.derived,
+        sketchProjections: Object.fromEntries(
+          Object.entries(states).map(([id, status]) => [
+            id,
+            status === 'broken'
+              ? { status, reason: 'The projected edge is gone.' }
+              : { status: 'current' }
+          ])
+        )
+      }
+    });
+
+    it('follows a stale construction bend line into a sheet bent on an edge of that sheet', async () => {
+      const {
+        document: base,
+        bodyId: ribId,
+        reference
+      } = await rib('Flat pattern trace chain');
+      // Bracket: a drawn blank saved without provenance, bent on a linked
+      // construction line (the shared provenance reads the whole sketch and
+      // leaves construction lines out).
+      const blank = addSketchFeature(base, {
+        name: 'Blank',
+        planeRef: plane,
+        objects: [rectangle(0), link(ribId, reference, 0, true)]
+      });
+      const [, bendId] = findSketch(blank.document, blank.sketchId)!.objectIds;
+      const bracket = fold(
+        blank.document,
+        'Bracket',
+        blank.sketchId,
+        regionOnly(0),
+        bendId!
+      );
+      // Cover: its own drawn blank, bent on a line linked to the Bracket.
+      const second = addSketchFeature(bracket.document, {
+        name: 'Second',
+        planeRef: plane,
+        objects: [rectangle(100), link(bracket.bodyId, reference, 100, true)]
+      });
+      const [coverBlankId, coverBendId] = findSketch(
+        second.document,
+        second.sketchId
+      )!.objectIds;
+      const cover = fold(
+        second.document,
+        'Cover',
+        second.sketchId,
+        { all: true, sourceEntityIds: [coverBlankId!] },
+        coverBendId!
+      );
+      const sound = withStates(cover.document, {
+        [bendId!]: 'current',
+        [coverBendId!]: 'current'
+      });
+      expect(staleSheetMetalSource(sound, bracket.featureId)).toBeNull();
+      expect(staleSheetMetalSource(sound, cover.featureId)).toBeNull();
+
+      // The Rib is gone: the Bracket bends on its last valid line, and the
+      // Cover's link resolves, but on a Bracket that no longer follows.
+      const stale = withStates(cover.document, {
+        [bendId!]: 'broken',
+        [coverBendId!]: 'current'
+      });
+      expect(staleSheetMetalSource(stale, bracket.featureId)).toMatchObject({
+        sketchName: 'Blank'
+      });
+      expect(staleSheetMetalSource(stale, cover.featureId)).toMatchObject({
+        sketchName: 'Blank'
+      });
+    });
+
+    it('does not count a retired id a relation ties to a broken construction link', async () => {
+      const {
+        document: base,
+        bodyId: blockId,
+        reference
+      } = await rib('Flat pattern trace retired id');
+      const helper: SketchObjectData = {
+        objectKind: 'line',
+        x1: 60,
+        y1: -10,
+        x2: 60,
+        y2: 10,
+        construction: true
+      };
+      const bendLine: SketchObjectData = { ...helper, x1: 0, x2: 0 };
+      const blank = addSketchFeature(base, {
+        name: 'Blank',
+        planeRef: plane,
+        objects: [
+          rectangle(0),
+          bendLine,
+          helper,
+          link(blockId, reference, 60, true)
+        ]
+      });
+      const [blankId, bendId, helperId, linkId] = findSketch(
+        blank.document,
+        blank.sketchId
+      )!.objectIds;
+      // The unused link is pinned to a construction line converted from a
+      // retired shape: the conversion record still names the retired id.
+      const tied = addSketchConstraint(blank.document, {
+        sketchId: blank.sketchId,
+        constraint: {
+          constraintKind: 'coincident',
+          a: { objectId: linkId!, point: 'start' },
+          b: { objectId: helperId!, point: 'start' }
+        }
+      }).document;
+      const sketch = findSketch(tied, blank.sketchId)!;
+      sketch.promotions = [
+        {
+          promotionId: 'promotion_retired',
+          sourceObjectId: 'ent_retired_rectangle',
+          edgeIds: [helperId]
+        } as unknown as SketchPromotion
+      ];
+      const bracket = fold(
+        tied,
+        'Bracket',
+        blank.sketchId,
+        { all: true, sourceEntityIds: [blankId!] },
+        bendId!
+      );
+      const stale = withStates(bracket.document, { [linkId!]: 'broken' });
+      expect(staleSheetMetalSource(stale, bracket.featureId)).toBeNull();
+    });
   });
 });
