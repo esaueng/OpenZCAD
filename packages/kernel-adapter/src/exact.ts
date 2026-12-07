@@ -11962,14 +11962,27 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // from its part's own row, scaled into the export unit and placed
       // where the assembly solved it (`exportBodySolidsFor`, posed), so the
       // check measures the file's facets rather than the unplaced part.
-      const { bodyIds: listed, rowSolids } = meshExportBodies(
-        document,
-        build,
-        rows,
-        requested,
-        NO_ROW_OVERRIDE,
-        tolerances.failures
-      );
+      const bodiesFor = (override: RowOverrideSet) =>
+        meshExportBodies(
+          document,
+          build,
+          rows,
+          requested,
+          override,
+          tolerances.failures
+        );
+      let selection: ReturnType<typeof bodiesFor>;
+      try {
+        selection = bodiesFor(NO_ROW_OVERRIDE);
+      } catch (error) {
+        // #2463: the export refuses a part pinned to a row that cannot be
+        // built until the user chooses the active row for it, which is
+        // then the only file it writes of the part: the check measures it.
+        const parts = substitutableOf(error);
+        if (parts.length === 0) throw error;
+        selection = bodiesFor(rowOverrideSet(parts));
+      }
+      const { bodyIds: listed, rowSolids } = selection;
       const hidden = getParameterHiddenBodyIds(document);
       const bodyIds = listed.filter(
         (id) =>
