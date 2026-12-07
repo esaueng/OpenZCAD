@@ -2285,6 +2285,8 @@ describe('geometry worker rebuild coordination', () => {
       placements: [],
       refused: [],
       warnings: ['Ball has no flat face to lay it on'],
+      // #2833: two outline curves written as straight segments.
+      sampledCurves: 2,
       rowName: 'Wide',
       failures
     }));
@@ -2385,6 +2387,10 @@ describe('geometry worker rebuild coordination', () => {
             requestId,
             scope: failures
           })
+        );
+      for (const requestId of ['row-layout', 'scoped-layout'])
+        expect(scope.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ requestId, sampledCurves: 2 })
         );
       expect(scope.postMessage).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -2746,7 +2752,10 @@ describe('geometry worker rebuild coordination', () => {
       text: '0\r\nSECTION\r\n',
       sampledCurves: 1
     }));
-    const exportFaceDxf = vi.fn(async () => 'face');
+    const exportFaceDxf = vi.fn(async () => ({
+      text: 'face',
+      sampledCurves: 0
+    }));
     const { scope } = await installWorker(async () => derived('unused'), {
       exportSectionDxf,
       exportFaceDxf
@@ -2792,6 +2801,48 @@ describe('geometry worker rebuild coordination', () => {
     expect(exportFaceDxf).not.toHaveBeenCalled();
   });
 
+  it('carries the face exporter’s count of curves written as chords', async () => {
+    // #2833: an elliptical rim on a planar face is a polyline in R12.
+    const exportFaceDxf = vi.fn(async () => ({
+      text: '0\r\nSECTION\r\n',
+      sampledCurves: 1
+    }));
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportFaceDxf
+    });
+    const document = addPrimitiveFeature(
+      createProjectDocument('Face DXF', toUserId('user')),
+      {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 20, depth: 30 }
+      }
+    );
+    const face = { bodyId: document.bodyOrder[0]!, faceHash: 7 };
+    post(scope, {
+      type: 'export',
+      requestId: 'dxf-face-1',
+      document,
+      bodyIds: document.bodyOrder,
+      format: 'dxf',
+      face
+    });
+
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'export',
+          ok: true,
+          format: 'dxf',
+          requestId: 'dxf-face-1',
+          text: '0\r\nSECTION\r\n',
+          sampledCurves: 1
+        })
+      )
+    );
+    expect(exportFaceDxf).toHaveBeenCalledWith(document, face, {});
+  });
+
   it('leaves the body selection to the adapter when the caller names none', async () => {
     const exportSectionDxf = vi.fn(async () => ({
       text: '0\r\nSECTION\r\n',
@@ -2834,7 +2885,10 @@ describe('geometry worker rebuild coordination', () => {
       text: 'section',
       sampledCurves: 0
     }));
-    const exportFaceDxf = vi.fn(async () => 'face');
+    const exportFaceDxf = vi.fn(async () => ({
+      text: 'face',
+      sampledCurves: 0
+    }));
     const { scope } = await installWorker(async () => derived('unused'), {
       exportSketchDxf,
       exportSectionDxf,

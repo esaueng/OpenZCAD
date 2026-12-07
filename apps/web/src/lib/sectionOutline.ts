@@ -14,6 +14,7 @@ import {
 } from '@openzcad/viewport/section-plane';
 import type { GeometryWorkerApi } from '../hooks/useGeometryWorker';
 import type { MeasurementViewportAnnotation } from './measurements';
+import { SAMPLED_CURVES_NOTE, sampledCurvesNote } from './dxfSampledCurves';
 import { formatMeasuredQuantity } from './model';
 import { sectionName } from './sectionPlaneLabels';
 import type {
@@ -754,11 +755,12 @@ export async function writeSectionDxf(
     // cut, this is about the file.
     const boundary = outline.kind === 'exact' ? outline.boundary : 'exact';
     const curves =
-      (result.sampledCurves ?? 0) > 0 || boundary === 'approximate'
-        ? ' Curved edges are written as straight segments.'
+      sampledCurvesNote(result.sampledCurves) ||
+      (boundary === 'approximate'
+        ? ` ${SAMPLED_CURVES_NOTE}`
         : boundary === 'checking'
           ? ' Curved edges may be written as straight segments.'
-          : '';
+          : '');
     announce(
       saved
         ? `Exported the ${sectionName(section)} section to ${fileName}.${curves}`

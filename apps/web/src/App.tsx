@@ -2536,6 +2536,7 @@ import {
   newBlendValidationTarget
 } from './lib/interaction/blendPreview';
 import { errorMessage } from './lib/errors';
+import { writeFaceDxf } from './lib/faceDxf';
 import {
   buildOffsetFaces,
   faceSetOffsetStart,
@@ -16222,10 +16223,12 @@ export function App() {
     const nextTool = data?.featureKind ?? request.tool;
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
+      // The tool (or the feature's edit) was not opened: a refusal.
       setStatus(
         feature
           ? `${TOOL_META[nextTool].label}: ${reason}.`
-          : toolRefusalStatus(nextTool, reason)
+          : toolRefusalStatus(nextTool, reason),
+        { refusal: true }
       );
       return;
     }
@@ -16272,7 +16275,7 @@ export function App() {
   function openTool(nextTool: ToolId): boolean {
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
-      setStatus(toolRefusalStatus(nextTool, reason));
+      setStatus(toolRefusalStatus(nextTool, reason), { refusal: true });
       return false;
     }
     // Any other tool takes the lane from the Move card; with nothing
@@ -24305,37 +24308,26 @@ export function App() {
       setStatus('The selected face is no longer available.');
       return;
     }
-    const stem = exportFileStem(doc.name);
     try {
-      setStatus('Exporting face outline as DXF…');
-      const result = await geometry.exportModel(
-        'dxf',
-        shown,
-        [target.bodyId as BodyId],
-        {
-          units: exportUnitsFor(doc.units),
-          face: {
-            bodyId: target.bodyId as BodyId,
-            faceHash: face.hash,
-            ...(face.reference?.kind === 'face'
-              ? { faceReference: face.reference }
-              : {})
-          }
-        }
-      );
-      if (!('text' in result)) {
-        throw new Error('The DXF export returned no text.');
-      }
-      const saved = await saveCadTextFile(
-        `${stem}-face.dxf`,
-        'dxf',
-        result.text
-      );
-      setStatus(
-        saved
-          ? `Exported face outline to ${stem}-face.dxf.`
-          : 'DXF export cancelled.'
-      );
+      // #2833: the helper says when the outline holds a curve as chords.
+      // Imported statically: the export worked offline before it, and a
+      // chunk fetched on first use would not.
+      await writeFaceDxf({
+        geometry,
+        document: shown,
+        bodyId: target.bodyId as BodyId,
+        face: {
+          bodyId: target.bodyId as BodyId,
+          faceHash: face.hash,
+          ...(face.reference?.kind === 'face'
+            ? { faceReference: face.reference }
+            : {})
+        },
+        units: exportUnitsFor(doc.units),
+        stem: exportFileStem(doc.name),
+        save: saveCadTextFile,
+        announce: setStatus
+      });
     } catch (error) {
       setStatus(errorMessage(error, 'DXF export failed.'));
     }
