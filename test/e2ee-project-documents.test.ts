@@ -73,6 +73,7 @@ import {
   device,
   edited,
   initialDocument,
+  largeDocument,
   makeAccount,
   newServer,
   reload,
@@ -2086,41 +2087,41 @@ describe('heads the Worker accepts but the browser does not trust', () => {
   });
 });
 
-describe('version bodies under reused keys (migration 0055)', () => {
-  /** A large next version of a fresh project, so its body goes to R2. */
-  async function largeNext(srv: Server) {
-    const laptop = device(srv, owner, 'owner_laptop');
-    const { document: v1 } = await createEncrypted(laptop);
-    const projectId = v1.projectId;
-    const head = rows<{ version_hash: string }>(
-      srv,
-      'SELECT version_hash FROM e2ee_project_versions WHERE project_id = ?',
-      projectId
-    )[0]!;
-    const payload = new Uint8Array(400_000);
-    for (let offset = 0; offset < payload.length; offset += 65_536) {
-      crypto.getRandomValues(
-        payload.subarray(offset, Math.min(payload.length, offset + 65_536))
-      );
-    }
-    const hand = await handVersion(
-      laptop,
-      projectId,
-      {
-        documentVersion: v1.version + 1,
-        keyEpoch: 0,
-        previousVersionHash: fromHex(head.version_hash)
-      },
-      { expectedVersion: v1.version, plaintext: payload }
+/** A large next version of a fresh project, so its body goes to R2. */
+async function largeNext(srv: Server) {
+  const laptop = device(srv, owner, 'owner_laptop');
+  const { document: v1 } = await createEncrypted(laptop);
+  const projectId = v1.projectId;
+  const head = rows<{ version_hash: string }>(
+    srv,
+    'SELECT version_hash FROM e2ee_project_versions WHERE project_id = ?',
+    projectId
+  )[0]!;
+  const payload = new Uint8Array(400_000);
+  for (let offset = 0; offset < payload.length; offset += 65_536) {
+    crypto.getRandomValues(
+      payload.subarray(offset, Math.min(payload.length, offset + 65_536))
     );
-    return {
-      projectId,
-      version: v1.version + 1,
-      hand,
-      prefix: `e2ee/${projectId}/v/${hand.hash}`
-    };
   }
+  const hand = await handVersion(
+    laptop,
+    projectId,
+    {
+      documentVersion: v1.version + 1,
+      keyEpoch: 0,
+      previousVersionHash: fromHex(head.version_hash)
+    },
+    { expectedVersion: v1.version, plaintext: payload }
+  );
+  return {
+    projectId,
+    version: v1.version + 1,
+    hand,
+    prefix: `e2ee/${projectId}/v/${hand.hash}`
+  };
+}
 
+describe('version bodies under reused keys (migration 0055)', () => {
   const bodyKeyAt = (srv: Server, projectId: string, version: number) =>
     rows<{ envelope_key: string | null }>(
       srv,
@@ -3644,4 +3645,192 @@ describe('recovering a save state the signed map lost (ADR-024 historical read)'
       'revision-mismatch'
     );
   });
+});
+
+describe('the commit deadline of pending bodies (#2628)', () => {
+  /** Every pending record, aged to exactly `ms` by D1's clock. */
+  const ageRecords = (srv: Server, ms: number) => {
+    srv.db
+      .prepare(
+        `UPDATE r2_pending_objects
+         SET created_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 - ?`
+      )
+      .run(ms);
+  };
+
+  async function sweep(srv: Server): Promise<void> {
+    const { drainPendingObjects, PENDING_OBJECT_GRACE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    await drainPendingObjects(
+      srv.env.DB as D1Database,
+      {
+        'project-storage': srv.bucket as never,
+        artifacts: srv.bucket as never
+      },
+      null,
+      { olderThanMs: PENDING_OBJECT_GRACE_MS }
+    );
+  }
+
+  /** Runs `meanwhile` just before the batch carrying `marker`. */
+  function atCommit(
+    srv: Server,
+    marker: string,
+    meanwhile: () => Promise<void> | void
+  ) {
+    const db = srv.env.DB as D1Database;
+    const batch = db.batch.bind(db);
+    let armed = true;
+    db.batch = async (statements: D1PreparedStatement[]) => {
+      if (
+        armed &&
+        statements.some((statement) =>
+          (statement as unknown as { sql?: string }).sql?.includes(marker)
+        )
+      ) {
+        armed = false;
+        await meanwhile();
+      }
+      return batch(statements);
+    };
+    return {
+      fired: () => !armed,
+      restore: () => {
+        db.batch = batch;
+      }
+    };
+  }
+
+  const bodiesUnder = (srv: Server, prefix: string) =>
+    [...srv.bucket.objects.keys()].filter((key) => key.startsWith(prefix));
+
+  const headBody = (srv: Server, projectId: string, version: number) =>
+    rows<{ envelope_key: string | null }>(
+      srv,
+      `SELECT envelope_key FROM e2ee_project_versions
+       WHERE project_id = ? AND document_version = ?`,
+      projectId,
+      version
+    )[0]?.envelope_key ?? null;
+
+  it('refuses a save stalled to its deadline with the retryable 503, and the sweep reclaims its body', async () => {
+    const { PENDING_OBJECT_COMMIT_DEADLINE_MS, PENDING_OBJECT_GRACE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    const srv = server();
+    const { projectId, version, hand, prefix } = await largeNext(srv);
+    // Its own rollback cannot delete the body: only the sweep can.
+    const deleteMock = srv.bucket.delete as unknown as Mock<
+      (key: string) => Promise<void>
+    >;
+    const remove = deleteMock.getMockImplementation()!;
+    deleteMock.mockImplementation(async () => {
+      throw new Error('R2 is down');
+    });
+    const stall = atCommit(srv, 'UPDATE projects SET document_version', () =>
+      ageRecords(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS)
+    );
+    let response: Response;
+    try {
+      response = await putVersion(srv, projectId, hand);
+    } finally {
+      stall.restore();
+      deleteMock.mockImplementation(remove);
+    }
+    expect(stall.fired()).toBe(true);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      code: 'PROJECT_STORAGE_UNAVAILABLE'
+    });
+    expect(headBody(srv, projectId, version)).toBeNull();
+    const [body] = bodiesUnder(srv, `${prefix}.`);
+    expect(body).toBeTruthy();
+    // Past the deadline but inside the grace: nothing commits it, and the
+    // sweep leaves it for now.
+    ageRecords(srv, PENDING_OBJECT_GRACE_MS - 60_000);
+    await sweep(srv);
+    expect(srv.bucket.objects.has(body!)).toBe(true);
+    ageRecords(srv, PENDING_OBJECT_GRACE_MS);
+    await sweep(srv);
+    expect(bodiesUnder(srv, `${prefix}.`)).toEqual([]);
+    expect(rows(srv, 'SELECT * FROM r2_pending_objects')).toEqual([]);
+    // The same save, retried, commits.
+    expect((await putVersion(srv, projectId, hand)).status).toBe(200);
+    expect(headBody(srv, projectId, version)).toMatch(`${prefix}.`);
+  });
+
+  it('commits a save before its deadline and keeps its body, though the sweep runs before and after its commit', async () => {
+    const { PENDING_OBJECT_COMMIT_DEADLINE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    const srv = server();
+    const { projectId, version, hand, prefix } = await largeNext(srv);
+    const stall = atCommit(
+      srv,
+      'UPDATE projects SET document_version',
+      async () => {
+        ageRecords(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS - 60_000);
+        await sweep(srv);
+        expect(bodiesUnder(srv, `${prefix}.`)).toHaveLength(1);
+      }
+    );
+    let response: Response;
+    try {
+      response = await putVersion(srv, projectId, hand);
+    } finally {
+      stall.restore();
+    }
+    expect(stall.fired()).toBe(true);
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = headBody(srv, projectId, version)!;
+    expect(body.startsWith(`${prefix}.`)).toBe(true);
+    srv.db.prepare('UPDATE r2_pending_objects SET created_at = 0').run();
+    await sweep(srv);
+    expect(new Uint8Array(srv.bucket.objects.get(body)!)).toEqual(
+      new Uint8Array(hand.envelope)
+    );
+  });
+
+  it('refuses an encrypted create stalled to its deadline, and commits one before it', async () => {
+    const { PENDING_OBJECT_COMMIT_DEADLINE_MS, PENDING_OBJECT_GRACE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    const srv = server();
+    const laptop = device(srv, owner, 'owner_laptop');
+    const document = largeDocument('Stalled');
+    const create = () =>
+      laptop.store.createProject({
+        name: 'Stalled',
+        initialDocument: document
+      });
+    const prefix = `e2ee/${document.projectId}/v/`;
+    const late = atCommit(srv, 'INSERT INTO projects', () =>
+      ageRecords(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS)
+    );
+    try {
+      await apiRefusal(create(), 503, 'PROJECT_STORAGE_UNAVAILABLE');
+    } finally {
+      late.restore();
+    }
+    expect(late.fired()).toBe(true);
+    expect(
+      rows(srv, 'SELECT id FROM projects WHERE id = ?', document.projectId)
+    ).toEqual([]);
+    // Its own rollback removed the body; nothing is left for the sweep.
+    expect(bodiesUnder(srv, prefix)).toEqual([]);
+    // In time, though the sweep runs meanwhile and right after.
+    const early = atCommit(srv, 'INSERT INTO projects', async () => {
+      ageRecords(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS - 60_000);
+      await sweep(srv);
+      expect(bodiesUnder(srv, prefix)).toHaveLength(1);
+    });
+    try {
+      await create();
+    } finally {
+      early.restore();
+    }
+    expect(early.fired()).toBe(true);
+    const body = headBody(srv, document.projectId, document.version)!;
+    expect(body.startsWith(prefix)).toBe(true);
+    ageRecords(srv, PENDING_OBJECT_GRACE_MS);
+    await sweep(srv);
+    expect(srv.bucket.objects.has(body)).toBe(true);
+  }, 60_000);
 });

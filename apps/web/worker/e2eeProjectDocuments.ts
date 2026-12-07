@@ -74,6 +74,8 @@ import {
   isPendingObjectStorageReady,
   PENDING_OBJECT_GRACE_MS,
   PENDING_OBJECTS_PER_PROJECT,
+  refuseExpiredPendingObjectsStatement,
+  requirePendingObjectsStatement,
   type PendingObjectAdmission,
   recordPendingObject,
   isE2eeContentBlobStorageReady,
@@ -665,6 +667,34 @@ interface StoredBody {
   inline: string | null;
   /** This write attempt's pending record of `key` (migration 0055). */
   attempt?: string;
+  /** Whether that record was written (migration 0055 is installed). */
+  recorded?: boolean;
+}
+
+/**
+ * Before the version naming a body (#2628): once `gate` (the version's own
+ * fence) holds, a body whose pending record is still attached but past its
+ * commit deadline aborts the batch (`r2_object_not_pending`, the retryable
+ * 503 this save already answers when a sweep took its record), so no
+ * version commits on a body the scheduled sweep may delete. A missing or
+ * detached record is left to migration 0055's version-body trigger, and a
+ * refused fence to the write's own answer, as before. None for an inline
+ * body.
+ */
+function requireBodyPending(
+  ctx: Context,
+  body: StoredBody,
+  gate?: { sql: string; binds: readonly unknown[] }
+): D1PreparedStatement[] {
+  return body.key && body.attempt && body.recorded
+    ? [
+        refuseExpiredPendingObjectsStatement(
+          ctx.db,
+          [[body.key, body.attempt]],
+          gate
+        )
+      ]
+    : [];
 }
 
 /** Puts a body where it belongs: inline when small, R2 otherwise. */
@@ -727,7 +757,7 @@ async function storeBody(
       'The account copy of this project could not be stored right now. Try again.'
     );
   }
-  return { key, inline: null, attempt };
+  return { key, inline: null, attempt, recorded: pending };
 }
 
 /**
@@ -1219,6 +1249,7 @@ async function writeVersion(
                   AND storage_format = 2)`,
     binds: [projectId, newVersion] as const
   };
+  const bodyPending = requireBodyPending(ctx, body, moved);
   const statements: D1PreparedStatement[] = [
     ctx.db
       .prepare(
@@ -1278,6 +1309,7 @@ async function writeVersion(
         projectId,
         input.expectedVersion
       ),
+    ...bodyPending,
     insertVersion(ctx, projectId, version, input, body, now, moved),
     ...(revisionId === null
       ? []
@@ -1320,12 +1352,14 @@ async function writeVersion(
     await discardBody(ctx, body);
     throw error;
   }
+  // The version's statement, after the body's pending check if any.
+  const versionAt = 2 + bodyPending.length;
   const accepted =
     (results[0]?.meta?.changes ?? 0) === 1 &&
     // At least: D1 counts trigger writes too, and the version's insert
     // clears its body's pending record (migration 0055).
-    (results[2]?.meta?.changes ?? 0) >= 1 &&
-    (revisionId === null || (results[3]?.meta?.changes ?? 0) === 1);
+    (results[versionAt]?.meta?.changes ?? 0) >= 1 &&
+    (revisionId === null || (results[versionAt + 1]?.meta?.changes ?? 0) === 1);
   if (!accepted) {
     await discardBody(ctx, body);
     if (await deviceListMoved(ctx.db, ctx.userId, version.signerList)) {
@@ -1446,6 +1480,7 @@ async function writeStagedVersion(
                     AND state = 'staging')`,
     binds: [projectId, newVersion] as const
   };
+  const bodyPending = requireBodyPending(ctx, body, moved);
   const statements: D1PreparedStatement[] = [
     ctx.db
       .prepare(
@@ -1501,6 +1536,7 @@ async function writeStagedVersion(
         projectId,
         input.expectedVersion
       ),
+    ...bodyPending,
     insertVersion(ctx, projectId, version, input, body, now, moved),
     ...(revisionId === null
       ? []
@@ -1540,12 +1576,14 @@ async function writeStagedVersion(
     await discardBody(ctx, body);
     throw error;
   }
+  // The version's statement, after the body's pending check if any.
+  const versionAt = 2 + bodyPending.length;
   const accepted =
     (results[0]?.meta?.changes ?? 0) === 1 &&
     // At least: D1 counts trigger writes too, and the version's insert
     // clears its body's pending record (migration 0055).
-    (results[2]?.meta?.changes ?? 0) >= 1 &&
-    (revisionId === null || (results[3]?.meta?.changes ?? 0) === 1);
+    (results[versionAt]?.meta?.changes ?? 0) >= 1 &&
+    (revisionId === null || (results[versionAt + 1]?.meta?.changes ?? 0) === 1);
   if (!accepted) {
     await discardBody(ctx, body);
     if (await deviceListMoved(ctx.db, ctx.userId, version.signerList)) {
@@ -1846,23 +1884,26 @@ async function createProject(
     binds: [projectId, version.header.documentVersion, version.hash] as const
   };
   // Every object this copy put is still its own pending write (migration
-  // 0055), checked inside the create's own transaction: a retry that
-  // committed the same keys (and was deleted since), or a sweep that
-  // reclaimed them, took them from this attempt, which then commits
-  // nothing. First, so the CHAINED statements below keep their order.
-  const pendingCopy =
-    copy && objects && copied.length > 0 && pendingReady
+  // 0055) within its commit deadline (#2628), checked inside the create's
+  // own transaction: a retry that committed the same keys (and was
+  // deleted since), or a sweep that reclaimed them or may yet, took them
+  // from this attempt, which then commits nothing. The version's body is
+  // refused once its record is past the deadline; the version-body
+  // trigger already requires the record itself. First, so the CHAINED
+  // statements below keep their order.
+  const pendingCheck = [
+    ...(copy && objects && copied.length > 0 && pendingReady
       ? [
-          db
-            .prepare(
-              `INSERT INTO r2_pending_objects_required (object_key, attempt)
-               SELECT value, ? FROM json_each(?)`
-            )
-            .bind(copyAttempt, JSON.stringify(copied))
+          requirePendingObjectsStatement(
+            db,
+            copied.map((key) => [key, copyAttempt] as const)
+          )
         ]
-      : [];
+      : []),
+    ...requireBodyPending(ctx, body)
+  ];
   const statements = [
-    ...pendingCopy,
+    ...pendingCheck,
     db
       .prepare(
         `INSERT INTO projects
@@ -1935,8 +1976,8 @@ async function createProject(
   ];
   // Rows that may change other than one row each, by statement index.
   const counts = new Map<number, number>();
-  // The pending check writes nothing.
-  if (pendingCopy.length) counts.set(0, 0);
+  // The pending checks write nothing.
+  pendingCheck.forEach((_, index) => counts.set(index, 0));
   if (copy && copy.blobIds.length > 0) {
     counts.set(statements.length, copy.blobIds.length);
     statements.push(insertCopiedBlobs(db, projectId, copy, now, CHAINED));

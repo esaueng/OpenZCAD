@@ -30,6 +30,8 @@ import {
   type VersionCutoff
 } from '@openzcad/crypto';
 import {
+  addPrimitiveFeature,
+  assertStorableDocument,
   createProjectDocument,
   withoutDerivedProjection
 } from '@openzcad/document-core';
@@ -681,6 +683,40 @@ export function initialDocument(
   return withoutDerivedProjection(
     createProjectDocument(name, toUserId(userId))
   );
+}
+
+/**
+ * A valid document large enough that its encrypted body is stored in R2
+ * rather than inline: thousands of distinct features, which compress
+ * poorly.
+ */
+export function largeDocument(name = 'Large', userId = OWNER): ProjectDocument {
+  const original = initialDocument(name, userId);
+  const document = structuredClone(original);
+  for (let index = 0; index < 4000; index++) {
+    const one = addPrimitiveFeature(original, {
+      name: `Block ${index}`,
+      primitiveKind: 'box',
+      dimensions: { width: index + 1, height: 10, depth: 10 }
+    });
+    for (const [id, node] of Object.entries(one.nodes)) {
+      if (!original.nodes[id]) document.nodes[id] = node;
+    }
+    document.featureOrder.push(...one.featureOrder);
+    document.bodyOrder.push(...one.bodyOrder);
+    (
+      document.nodes[document.activePartId] as unknown as {
+        childIds: string[];
+      }
+    ).childIds.push(
+      ...(
+        one.nodes[one.activePartId] as unknown as { childIds: string[] }
+      ).childIds.filter((id) => !original.nodes[id])
+    );
+  }
+  const large = withoutDerivedProjection(document);
+  assertStorableDocument(large);
+  return large;
 }
 
 export async function createEncrypted(d: Device, name = 'Bracket') {

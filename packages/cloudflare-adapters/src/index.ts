@@ -1031,16 +1031,112 @@ export async function forgetPendingObjects(
     .run();
 }
 
-/** Pending objects older than this belong to no write still in flight. */
+/**
+ * Pending objects older than this belong to no write still in flight: no
+ * write may commit a record this old (`PENDING_OBJECT_COMMIT_DEADLINE_MS`).
+ */
 export const PENDING_OBJECT_GRACE_MS = 60 * 60 * 1000;
+
+/**
+ * How long after its record (`created_at`) a write may still commit the
+ * object it put (#2628): a quarter hour inside `PENDING_OBJECT_GRACE_MS`.
+ * A commit requires each of its records younger than this, and an aged
+ * drain (the scheduled sweep among them) reclaims only records at least
+ * the grace old, both judged by D1's clock (`PENDING_OBJECT_CLOCK_SQL`) in
+ * the statement itself. That clock only moves forward between the two, so
+ * a record the sweep may reclaim can never commit again, and one that can
+ * still commit is never reclaimed: a request stalled past the deadline
+ * commits nothing and the sweep removes its upload, instead of the sweep
+ * deleting an object a late commit then names.
+ */
+export const PENDING_OBJECT_COMMIT_DEADLINE_MS = 45 * 60 * 1000;
+
+/**
+ * D1's own clock, in milliseconds (whole seconds), as migration 0055's
+ * triggers read it: the one clock both the commit deadline and the aged
+ * drain judge a record's age by (#2628). A Worker's `Date.now()` is read
+ * before its statement reaches D1, so a batch stalled in between would be
+ * judged by a time already past, and two Workers' clocks may disagree.
+ * `created_at` itself is stamped by the recording Worker; a skew there
+ * shifts a record's deadline and its grace alike, never one into the other.
+ */
+export const PENDING_OBJECT_CLOCK_SQL = `(CAST(strftime('%s', 'now') AS INTEGER) * 1000)`;
+
+/**
+ * Inside a commit's batch, before the rows that name its objects: aborts
+ * the whole batch (`r2_object_not_pending`) unless every listed record
+ * (object key, attempt) still exists, still attached to a project, and is
+ * younger than `PENDING_OBJECT_COMMIT_DEADLINE_MS` by D1's clock (#2628).
+ * One statement: migration 0055's `r2_pending_objects_required` check gets
+ * the record's own attempt while the record is within the deadline, and
+ * otherwise the empty attempt, which no record has (its CHECK), so it
+ * refuses. Writes nothing.
+ */
+export function requirePendingObjectsStatement(
+  db: D1Database,
+  records: readonly (readonly [key: string, attempt: string])[]
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO r2_pending_objects_required (object_key, attempt)
+       SELECT json_extract(d.value, '$[0]'),
+         CASE WHEN EXISTS (
+           SELECT 1 FROM r2_pending_objects p
+           WHERE p.object_key = json_extract(d.value, '$[0]')
+             AND p.attempt = json_extract(d.value, '$[1]')
+             AND p.created_at > ${PENDING_OBJECT_CLOCK_SQL} - ?2
+         ) THEN json_extract(d.value, '$[1]') ELSE '' END
+       FROM json_each(?1) d`
+    )
+    .bind(JSON.stringify(records), PENDING_OBJECT_COMMIT_DEADLINE_MS);
+}
+
+/**
+ * The commit deadline alone (#2628), for writes whose rows already require
+ * their records by another check (an encrypted version's body, through
+ * migration 0055's `r2_pending_version_body_required` trigger): aborts the
+ * batch (`r2_object_not_pending`) only when a listed record is still
+ * attached and no longer younger than `PENDING_OBJECT_COMMIT_DEADLINE_MS`
+ * by D1's clock, and only while `gate` (the write's own fence) holds. A
+ * record that is missing or detached, or a write its fence refuses, is
+ * left to those existing checks and answers exactly as before. Writes
+ * nothing.
+ */
+export function refuseExpiredPendingObjectsStatement(
+  db: D1Database,
+  records: readonly (readonly [key: string, attempt: string])[],
+  gate: { sql: string; binds: readonly unknown[] } = { sql: '1', binds: [] }
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO r2_pending_objects_required (object_key, attempt)
+       SELECT json_extract(d.value, '$[0]'), ''
+       FROM json_each(?) d
+       WHERE EXISTS (
+           SELECT 1 FROM r2_pending_objects p
+           WHERE p.object_key = json_extract(d.value, '$[0]')
+             AND p.attempt = json_extract(d.value, '$[1]')
+             AND p.project_id <> ''
+             AND p.created_at <= ${PENDING_OBJECT_CLOCK_SQL} - ?
+         )
+         AND ${gate.sql}`
+    )
+    .bind(
+      JSON.stringify(records),
+      PENDING_OBJECT_COMMIT_DEADLINE_MS,
+      ...gate.binds
+    );
+}
 
 /**
  * Deletes the R2 objects that failed writes left recorded as pending
  * (migration 0055), each under a key claim (fenced on `fence` when given),
  * then their records: those of `projectId`, or with null the oldest of any
- * project (the scheduled sweep). Only records at least `olderThanMs` old: a
- * younger one may belong to a write still in flight. True while more are
- * left.
+ * project (the scheduled sweep). Only records at least `olderThanMs` old,
+ * by D1's clock (`PENDING_OBJECT_CLOCK_SQL`, #2628): a younger one may
+ * belong to a write still in flight. Without `olderThanMs` (a purge of a
+ * project no write can commit to any more), every record recorded so far.
+ * True while more are left.
  */
 export async function drainPendingObjects(
   db: D1Database,
@@ -1056,12 +1152,17 @@ export async function drainPendingObjects(
 ): Promise<boolean> {
   if (!(await isPendingObjectStorageReady(db))) return false;
   const limit = options.limit ?? 64;
-  const cutoff = Date.now() - (options.olderThanMs ?? 0);
+  // An aged drain judges age by D1's clock, as a commit judges its
+  // deadline (#2628); a purge of every record keeps the Worker's time.
+  const aged = (options.olderThanMs ?? 0) > 0;
+  const cutoff = aged ? options.olderThanMs! : Date.now();
+  const cutoffSql = (bind: string) =>
+    aged ? `${PENDING_OBJECT_CLOCK_SQL} - ${bind}` : bind;
   const { results } = await db
     .prepare(
       `SELECT object_key, attempt, bucket, created_at FROM r2_pending_objects
        WHERE ${projectId === null ? '?1 IS NULL' : 'project_id = ?1'}
-         AND created_at <= ?2${
+         AND created_at <= ${cutoffSql('?2')}${
            options.ownerUserId === undefined ? '' : ' AND owner_user_id = ?4'
          }
        ORDER BY created_at LIMIT ?3`
@@ -1087,7 +1188,7 @@ export async function drainPendingObjects(
     .prepare(
       `SELECT DISTINCT attempt FROM r2_pending_objects
        WHERE object_key IN (SELECT value FROM json_each(?1))
-         AND created_at <= ?2`
+         AND created_at <= ${cutoffSql('?2')}`
     )
     .bind(
       JSON.stringify([...new Set(rows.map((row) => row.object_key))]),
@@ -9364,18 +9465,15 @@ export class D1R2PersistenceService implements PersistenceService {
       settle: () =>
         recorded.length
           ? [
-              // Every record still this write's own and attached (#2622),
-              // as the encrypted commits require theirs: once a sweep has
-              // reclaimed an object and settled its record, the batch
-              // aborts (r2_object_not_pending) instead of committing a
-              // head on missing bytes. A commit between the sweep's delete
-              // and its settle is the shared stalled-write race (#2628).
-              db
-                .prepare(
-                  `INSERT INTO r2_pending_objects_required (object_key, attempt)
-                   SELECT value, ? FROM json_each(?)`
-                )
-                .bind(attempt, JSON.stringify(recorded)),
+              // Every record still this write's own, attached and within
+              // its commit deadline (#2622, #2628), as the encrypted
+              // commits require theirs: once a sweep may reclaim an
+              // object, the batch aborts (r2_object_not_pending) instead
+              // of committing a head on bytes the sweep deletes.
+              requirePendingObjectsStatement(
+                db,
+                recorded.map((key) => [key, attempt] as const)
+              ),
               db
                 .prepare(
                   `DELETE FROM r2_pending_objects WHERE attempt = ?
