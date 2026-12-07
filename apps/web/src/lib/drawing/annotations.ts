@@ -1,8 +1,10 @@
 import {
+  assemblyBomRowChecking,
   assemblyBomTable,
   assemblyComponentBodies,
   deriveAssemblyBom,
   isLiveAssemblyBody,
+  type AssemblyBomRowPart,
   type AssemblyBomTable,
   getParameterScope,
   holeCallout,
@@ -5819,22 +5821,62 @@ export function drawnLines(
  */
 export interface SheetBom extends AssemblyBomTable {
   bodyByComponent: ReadonlyMap<string, BodyId>;
+  /**
+   * #2805: a part is still waiting for its own configuration row to build,
+   * so the table is not yet the assembly's: a line all of whose parts wait
+   * says `checking`, and the sheet does not export until they land.
+   */
+  checking: boolean;
 }
 
-/** The project's BOM for its sheets; absent with no assembly parts. */
-export function sheetBom(document: ProjectDocument): SheetBom | undefined {
+/**
+ * #2805: the assembly parts that show another configuration row, as
+ * Assemble reads them (`assemblyComponentRows`): each part's row reading,
+ * and the parts whose row is still being built.
+ */
+export interface SheetBomRows {
+  parts: ReadonlyMap<string, AssemblyBomRowPart>;
+  checking: ReadonlySet<string>;
+}
+
+/**
+ * The project's BOM for its sheets; absent with no assembly parts. With
+ * `rows`, a part pinned to another configuration is listed as its own row
+ * shows it, the same table Assemble lists and exports (#2805); without, as
+ * the active row builds it.
+ */
+export function sheetBom(
+  document: ProjectDocument,
+  rows?: SheetBomRows
+): SheetBom | undefined {
   const components = document.assembly?.components ?? [];
   if (components.length === 0) return undefined;
   const live = assemblyComponentBodies(document, (bodyId) =>
     isLiveAssemblyBody(document, bodyId)
   );
+  // The body a sheet's views draw for each part: the model's (or a view's
+  // own row's), which is where a balloon's leader lands.
   const bodyByComponent = new Map<string, BodyId>();
   for (const component of components)
     bodyByComponent.set(
       component.id,
       live.get(component.id) ?? component.bodyId
     );
-  return { ...assemblyBomTable(deriveAssemblyBom(document)), bodyByComponent };
+  const table = assemblyBomTable(
+    deriveAssemblyBom(document, undefined, rows?.parts)
+  );
+  // Any part still being built leaves the table provisional (its line may
+  // yet split or join others, and renumber the balloons); only a line all
+  // of whose parts wait says `checking`, as Assemble's does.
+  const checking = components.some(
+    (component) => rows?.checking.has(component.id) ?? false
+  );
+  const tableRows = table.rows.map((row) =>
+    assemblyBomRowChecking(row, rows?.checking)
+      ? { ...row, cells: { ...row.cells, status: 'checking' } }
+      : row
+  );
+  return { ...table, rows: tableRows, bodyByComponent, checking };
 }
 
 /** The listed component a body shows: the part a balloon on it names. */

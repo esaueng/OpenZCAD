@@ -953,6 +953,7 @@ import {
   type BuildRowGeometry,
   type ConfigurationRowsReport
 } from './lib/configurationRowGeometry';
+import { drawingsListParts } from './lib/drawing/sheetParts';
 import type {
   ExportProgress,
   MeshExportDialogFormat,
@@ -8987,6 +8988,29 @@ export function App() {
         configurationRowsStalled
       ),
     [configurationRowsReport, assembleMode, doc, configurationRowsStalled]
+  );
+  /**
+   * #2805: Draw builds each assembly part's own configuration row, as
+   * Assemble does, while a sheet has a parts list or a balloon, so those
+   * list each part as its row shows it. The background row check would
+   * build those rows anyway; it reads them from these builds instead.
+   */
+  const drawingPartRows = drawingMode && drawingsListParts(doc ?? null);
+  const drawingComponentRows = useMemo(
+    () =>
+      reportedComponentRows(
+        configurationRowsReport,
+        drawingPartRows ? (doc ?? null) : null,
+        configurationRowsStalled
+      ),
+    [configurationRowsReport, drawingPartRows, doc, configurationRowsStalled]
+  );
+  const drawingAssemblyRows = useMemo(
+    () => ({
+      parts: drawingComponentRows.bom,
+      checking: drawingComponentRows.checking
+    }),
+    [drawingComponentRows]
   );
   /** AS04: the pinned rows as drawn, which an interference result is of. */
   const assemblyInterferenceRows = useMemo(
@@ -47563,6 +47587,7 @@ export function App() {
                 requestDrawRow={(source, rowId, request, signal) =>
                   geometry.drawRow(source, rowId, request, { signal })
                 }
+                assemblyRows={drawingAssemblyRows}
                 resources={String(geometry.fontsArrived)}
                 workerSpawns={geometry.workerSpawns}
                 editDisabledReason={drawingEditDisabledReason}
@@ -49088,9 +49113,9 @@ export function App() {
       {doc?.configurations && configurationRowsHost.module && (
         <configurationRowsHost.module.default
           document={doc}
-          shown={viewMode || assembleMode}
+          shown={viewMode || assembleMode || drawingPartRows}
           viewRowId={viewMode ? viewerRowId : null}
-          assemble={assembleMode}
+          assemble={assembleMode || drawingPartRows}
           build={buildConfigurationRowGeometry}
           solve={solveConfigurationRowSketch}
           ready={exactGeometryReady}

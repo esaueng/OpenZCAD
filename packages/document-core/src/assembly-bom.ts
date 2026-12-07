@@ -366,6 +366,23 @@ export function assemblyBomTable(bom: AssemblyBom): AssemblyBomTable {
 }
 
 /**
+ * #2390: a Missing row every part of which is still waiting for its own
+ * configuration row to build (`checking`, by component id): not known to be
+ * missing. Every reader of the BOM says Checking for it, and nothing writes
+ * it out (a CSV, a sheet's export) until the row lands.
+ */
+export function assemblyBomRowChecking(
+  row: Pick<AssemblyBomTableRow, 'status' | 'componentIds'>,
+  checking: ReadonlySet<string> | undefined
+): boolean {
+  return (
+    row.status === 'missing' &&
+    row.componentIds.length > 0 &&
+    row.componentIds.every((id) => checking?.has(id) ?? false)
+  );
+}
+
+/**
  * The BOM as CSV, one line per row after the header, `\n` line ends and no
  * trailing newline. Cells that a spreadsheet would read as a formula are
  * prefixed with an apostrophe, the same guard the measurement CSV uses.
