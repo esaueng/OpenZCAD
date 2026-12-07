@@ -1584,3 +1584,342 @@ describe('one-stage scissor lift against height² + span² = link²', () => {
     }
   });
 });
+
+describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
+  /**
+   * A double parallelogram: three 40 mm cranks pivoted on ground at x = 0,
+   * 30 and 60 mm (the third at `third.pivot` when given) carry one bar at
+   * the same offsets. Every crank stands at θ; the bar translates without
+   * turning. `third.length` changes the third crank (its pivot then moves
+   * so that it still reaches the bar at θ).
+   */
+  function doubleParallelogram(
+    thetaDeg: number,
+    third: { length?: number; pivot?: Vector3 } = {}
+  ): AssemblySet {
+    const L3 = third.length ?? 40;
+    const t = thetaDeg * DEG;
+    const tip = v(60 + 40 * Math.cos(t), 40 * Math.sin(t));
+    const pivot =
+      third.pivot ?? v(tip.x - L3 * Math.cos(t), tip.y - L3 * Math.sin(t));
+    return {
+      components: [
+        component('ground', true),
+        component('c1'),
+        component('c2'),
+        component('c3'),
+        component('bar')
+      ],
+      joints: [
+        joint(
+          'p1',
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['c1', frame(v(0, 0))],
+          [thetaDeg]
+        ),
+        joint(
+          't1',
+          'revolute',
+          ['c1', frame(v(40, 0))],
+          ['bar', frame(v(0, 0))],
+          [-thetaDeg]
+        ),
+        joint(
+          'p2',
+          'revolute',
+          ['ground', frame(v(30, 0))],
+          ['c2', frame(v(0, 0))],
+          [thetaDeg]
+        ),
+        joint(
+          't2',
+          'revolute',
+          ['c2', frame(v(40, 0))],
+          ['bar', frame(v(30, 0))],
+          [-thetaDeg]
+        ),
+        joint(
+          'p3',
+          'revolute',
+          ['ground', frame(pivot)],
+          ['c3', frame(v(0, 0))],
+          [thetaDeg]
+        ),
+        joint(
+          't3',
+          'revolute',
+          ['c3', frame(v(L3, 0))],
+          ['bar', frame(v(60, 0))],
+          [-thetaDeg]
+        )
+      ],
+      positions: [],
+      studies: []
+    };
+  }
+
+  /** The bar at crank angle θ: its origin, and a level x axis. */
+  function expectBar(
+    set: AssemblySet,
+    values: ReadonlyMap<string, readonly number[]>,
+    thetaDeg: number
+  ) {
+    expectClosed(set, values, ['t2', 't3']);
+    const t = thetaDeg * DEG;
+    const origin = worldPoint(set, values, 'bar', v(0, 0));
+    expectNear(origin, v(40 * Math.cos(t), 40 * Math.sin(t)), ORACLE_MM);
+    const along = worldPoint(set, values, 'bar', v(60, 0));
+    expectNear(along, v(origin.x + 60, origin.y), ORACLE_MM);
+    for (const id of ['p1', 'p2', 'p3'])
+      expect(
+        Math.abs((values.get(id)?.[0] ?? NaN) - thetaDeg)
+      ).toBeLessThanOrEqual(1e-6);
+  }
+
+  it('reports a double parallelogram as redundant and still drives it', () => {
+    const set = doubleParallelogram(60);
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    const block = status.blocks[0];
+    expect(block?.closed).toBe(true);
+    expect(block?.mobility).toBe(1);
+    expect(block?.redundant).toEqual(['t2', 't3']);
+    expect(block?.dependent).toEqual([]);
+    expect(block?.diagnostic?.code).toBe('loop:redundant');
+    expect(block?.diagnostic?.message).toMatch(/t2 and t3 each close/);
+    // Reported, not refused: the crank still drives the whole bar.
+    const { set: moved, results } = sweep(set, 'p1', range(60, 120, 10));
+    expect(results).toHaveLength(6);
+    for (const { value, result } of results) {
+      if (!result.ok) throw new Error(result.diagnostic.message);
+      expectBar(set, result.values, value);
+      expect(result.blocks[0]?.redundant).toEqual(['t2', 't3']);
+    }
+    expect(moved.joints.find((j) => j.id === 'p1')?.values[0]).toBeCloseTo(
+      120,
+      12
+    );
+  });
+
+  it('calls a crank that only fits at this pose dependent, not redundant', () => {
+    // A 30 mm third crank parallel to the others at 60°: its rows depend on
+    // the rest there (the circles touch), but moving the bar opens it.
+    const set = doubleParallelogram(60, { length: 30 });
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    const block = status.blocks[0];
+    expect(block?.closed).toBe(true);
+    expect(block?.redundant).toEqual([]);
+    expect(block?.dependent).toEqual(['t2', 't3']);
+    expect(block?.diagnostic).toBeNull();
+  });
+
+  it('does not call a rigid extra crank redundant: the loop locks', () => {
+    // The third crank's pivot moved 10 mm along ground: a five-bar with
+    // no motion left once it closes.
+    const set = doubleParallelogram(60, { pivot: v(70, 0) });
+    const closed = solveAssemblyLoops(set);
+    if (!closed.ok) throw new Error(closed.diagnostic.message);
+    const block = closed.blocks[0];
+    expect(block?.mobility).toBe(0);
+    expect(block?.redundant).toEqual([]);
+    expect(block?.dependent).toEqual([]);
+    expectClosed(set, closed.values, ['t2', 't3']);
+    const driven = solveAssemblyLoops(withValues(set, closed.values), {
+      driver: { jointId: 'p1', dof: 0, value: 70 }
+    });
+    if (driven.ok) throw new Error('expected a refusal');
+    expect(driven.diagnostic.code).toBe('loop:locked');
+    expect(driven.reached).toBeNull();
+  });
+
+  it('reports two pins on one axis as redundant (issue #2811)', () => {
+    // Six sliders X, Y, X, Y, X, Y close to ground through two coincident
+    // pins held at 0°: either pin repeats the other.
+    const along = (z: Vector3) => (origin: Vector3) =>
+      frame(origin, z, z.x === 1 ? v(0, 1, 0) : v(1, 0, 0));
+    const x = along(v(1, 0, 0));
+    const y = along(v(0, 1, 0));
+    const ids = ['ground', 'a', 'b', 'c', 'd', 'e', 'f'];
+    const slides: [string, (o: Vector3) => AssemblyFrame, number][] = [
+      ['x1', x, 10],
+      ['y1', y, 20],
+      ['x2', x, -10],
+      ['y2', y, -20],
+      ['x3', x, 0],
+      ['y3', y, 0]
+    ];
+    const pin = (id: string): AssemblyJoint => ({
+      ...joint(
+        id,
+        'revolute',
+        ['f', frame(v(0, 0))],
+        ['ground', frame(v(0, 0))],
+        [0]
+      ),
+      limits: [{ min: 0, max: 0 }]
+    });
+    const set: AssemblySet = {
+      components: ids.map((id, i) => component(id, i === 0)),
+      joints: [
+        ...slides.map(([id, f, value], i) =>
+          joint(
+            id,
+            'slider',
+            [ids[i] as string, f(v(0, 0))],
+            [ids[i + 1] as string, f(v(0, 0))],
+            [value]
+          )
+        ),
+        pin('pinA'),
+        pin('pinB')
+      ],
+      positions: [],
+      studies: []
+    };
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.redundant).toEqual(['pinA', 'pinB']);
+    expect(status.blocks[0]?.diagnostic?.code).toBe('loop:redundant');
+    const driven = solveAssemblyLoops(set, {
+      driver: { jointId: 'x1', dof: 0, value: 10.1 }
+    });
+    if (!driven.ok) throw new Error(driven.diagnostic.message);
+    expectClosed(set, driven.values, ['pinA', 'pinB']);
+    expect(driven.values.get('x1')?.[0]).toBe(10.1);
+    expect(driven.blocks[0]?.redundant).toEqual(['pinA', 'pinB']);
+  });
+
+  it('keeps a closed triangle locked, not redundant', () => {
+    const set: AssemblySet = {
+      components: [component('ground', true), component('a'), component('b')],
+      joints: [
+        joint(
+          'ga',
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['a', frame(v(0, 0))],
+          [60]
+        ),
+        joint(
+          'ab',
+          'revolute',
+          ['a', frame(v(30, 0))],
+          ['b', frame(v(0, 0))],
+          [-120]
+        ),
+        joint(
+          'bg',
+          'revolute',
+          ['b', frame(v(30, 0))],
+          ['ground', frame(v(30, 0))],
+          [60]
+        )
+      ],
+      positions: [],
+      studies: []
+    };
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.closed).toBe(true);
+    expect(status.blocks[0]?.mobility).toBe(0);
+    expect(status.blocks[0]?.redundant).toEqual([]);
+    expect(status.blocks[0]?.diagnostic).toBeNull();
+  });
+
+  /** The Grashof crank-rocker's rocker travel (deg), from the oracle. */
+  function rockerTravel(branch: 1 | -1) {
+    let min = Infinity;
+    let max = -Infinity;
+    for (let theta = 0; theta < 360; theta += 0.25) {
+      const o = fourBarOracle(20, 70, 50, 60, theta, branch);
+      if (!o) throw new Error('Grashof crank out of reach');
+      const rocker = angle(v(o.P.x - 60, o.P.y));
+      min = Math.min(min, rocker);
+      max = Math.max(max, rocker);
+    }
+    return { min, max };
+  }
+
+  it('names a rocker limit no closed pose can meet (over-constrained)', () => {
+    const travel = rockerTravel(1);
+    const start = fourBar(20, 70, 50, 60, 30, 1);
+    // A limit wholly above the rocker's travel.
+    const limit = { min: travel.max + 10, max: travel.max + 20 };
+    const set: AssemblySet = {
+      ...start.set,
+      joints: start.set.joints.map((j) =>
+        j.id === 'rocker' ? { ...j, limits: [limit] } : j
+      )
+    };
+    for (const request of [
+      {},
+      { maxIterations: 0 },
+      { driver: { jointId: 'crank', dof: 0, value: 45 } }
+    ]) {
+      const result = solveAssemblyLoops(set, request);
+      if (result.ok) throw new Error('expected a refusal');
+      expect(result.diagnostic.code).toBe('loop:over-constrained');
+      expect(result.diagnostic.bound).toEqual({
+        jointId: 'rocker',
+        dof: 0,
+        side: 'min'
+      });
+      expect(result.diagnostic.message).toMatch(
+        /cannot close within the limit of rocker: past its lower limit/
+      );
+      expect(result.reached).toBeNull();
+      expect(result.blocks[0]?.closed).toBe(false);
+    }
+  });
+
+  it('names both pins of a four-bar pinned where it cannot close', () => {
+    const start = fourBar(20, 70, 50, 60, 30, 1);
+    const at60 = fourBar(20, 70, 50, 60, 60, 1).set.joints.find(
+      (j) => j.id === 'rocker'
+    )?.values[0] as number;
+    const set: AssemblySet = {
+      ...start.set,
+      joints: start.set.joints.map((j) =>
+        j.id === 'crank'
+          ? { ...j, limits: [{ min: 30, max: 30 }] }
+          : j.id === 'rocker'
+            ? { ...j, values: [at60], limits: [{ min: at60, max: at60 }] }
+            : j
+      )
+    };
+    const result = solveAssemblyLoops(set);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:over-constrained');
+    expect(result.diagnostic.bound).toBeUndefined();
+    expect(result.diagnostic.message).toMatch(
+      /freeing any one of crank or rocker would let it close/
+    );
+    // Pinning only the rocker there is no conflict: the crank finds it.
+    const one: AssemblySet = {
+      ...set,
+      joints: set.joints.map((j) =>
+        j.id === 'crank' ? { ...j, limits: [null] } : j
+      )
+    };
+    const closed = solveAssemblyLoops(one);
+    if (!closed.ok) throw new Error(closed.diagnostic.message);
+    expectClosed(one, closed.values, ['tie']);
+  });
+
+  it('keeps a loop that no freed limit closes as no-closure', () => {
+    // Out of plane by 5 mm: freeing the crank's limit closes nothing.
+    const start = fourBar(20, 70, 50, 60, 40, 1, { rockerZ: 5 });
+    const set: AssemblySet = {
+      ...start.set,
+      joints: start.set.joints.map((j) =>
+        j.id === 'crank' ? { ...j, limits: [{ min: 30, max: 50 }] } : j
+      )
+    };
+    const result = solveAssemblyLoops(set);
+    if (result.ok) throw new Error('expected a refusal');
+    expect(result.diagnostic.code).toBe('loop:no-closure');
+    expect(result.diagnostic.bound).toBeUndefined();
+  });
+});

@@ -416,7 +416,9 @@ describe('Assemble viewport', () => {
             witness: null,
             singularity: null,
             linearResidual: 0,
-            angularResidual: 0
+            angularResidual: 0,
+            redundant: [],
+            dependent: []
           }
         ]
       }
