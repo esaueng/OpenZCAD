@@ -35889,12 +35889,15 @@ export function App() {
       queueCylinderRadiusRestCheck(radius);
   }
 
-  function handleCylinderRadiusCancel() {
+  function handleCylinderRadiusCancel(options?: { keepShown?: boolean }) {
     if (managerRef.current)
       geometry.releaseEditPreview?.(managerRef.current.document);
     cylinderRadiusHandValue.current = null;
     stopCylinderRadiusRestCheck();
-    cylinderRadiusPreview.clear();
+    // A set-aside release lands at the radius already on screen: keep its
+    // exact frame up until the commit replaces it, as after a release.
+    if (options?.keepShown) cylinderRadiusPreview.stop();
+    else cylinderRadiusPreview.clear();
     reusableRadiusPreview.current = null;
     setPreviewDeferred(false);
     setLastValidPreview(null);
@@ -37842,7 +37845,14 @@ export function App() {
   function handleViewerCylinderRadiusCancel(atOriginal?: boolean): boolean {
     if (atOriginal) retakenRelease.drop('resize-cylinder-radius');
     const retaken = retakenRelease.take('resize-cylinder-radius');
-    handleCylinderRadiusCancel();
+    // The viewport keeps the handle at the let-go radius while that release
+    // lands. Clearing its exact frame there drew the committed wall beside
+    // it until the check answered.
+    handleCylinderRadiusCancel({
+      keepShown:
+        retaken !== null &&
+        currentFaceGeometryPreview?.radius === retaken.submittedValue
+    });
     return retaken ? retakenRelease.commit(retaken) : false;
   }
 

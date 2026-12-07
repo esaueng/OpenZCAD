@@ -115,6 +115,10 @@ vi.mock('three', async (importOriginal) => {
 });
 
 const rigEvents = vi.hoisted(() => [] as string[]);
+/** Every cylinder radius rig the viewer built, in order. */
+const cylinderRigs = vi.hoisted(
+  () => [] as ReturnType<typeof Viewport.buildCylinderRadiusHandle>[]
+);
 /** Every label element the viewer made, in order, to find the pick chip. */
 const madeLabels = vi.hoisted(() => [] as HTMLElement[]);
 /** The section overlap passes the viewer ran, by when (fake-clock ms). */
@@ -165,12 +169,15 @@ vi.mock('@openzcad/viewport', async (importOriginal) => {
       ...args: Parameters<typeof actual.buildCylinderRadiusHandle>
     ) => {
       rigEvents.push('build:cylinder-radius');
-      return track(actual.buildCylinderRadiusHandle(...args));
+      const rig = track(actual.buildCylinderRadiusHandle(...args));
+      cylinderRigs.push(rig);
+      return rig;
     }
   };
 });
 const THREE = await import('three');
-const { SettledAmbientOcclusion } = await import('@openzcad/viewport');
+const { SettledAmbientOcclusion, projectToScreen, screenDragAxis } =
+  await import('@openzcad/viewport');
 
 const { ModelViewer } = await import('./ModelViewer');
 const { prepareBody } = await import('./viewer/prepareBody');
@@ -377,6 +384,7 @@ afterEach(() => {
   overlapPasses.length = 0;
   sectionCuts.length = 0;
   rigEvents.length = 0;
+  cylinderRigs.length = 0;
   gl.state.created = 0;
   gl.state.disposed = 0;
   gl.state.renderers.length = 0;
@@ -718,6 +726,206 @@ describe('ModelViewer lifecycle', () => {
       }
     }
   );
+
+  it('starts a retaken radius drag with the solid and readout at the release being checked', () => {
+    // A handle let go at one size is taken again while that release is
+    // checked. The handle stood at the let-go size, but the press put the
+    // solid and the readout back at the document's size until the hand named
+    // another radius; past the line's vanishing point it names none, so they
+    // disagreed for the whole drag.
+    const callbacks = new Map<number, FrameRequestCallback>();
+    let next = 0;
+    const request = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback) => {
+        callbacks.set(++next, callback);
+        return next;
+      });
+    const cancel = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation((id) => {
+        callbacks.delete(id);
+      });
+    let camera: Three.Camera | null = null;
+    const aimRay = THREE.Raycaster.prototype.setFromCamera;
+    const aim = vi
+      .spyOn(THREE.Raycaster.prototype, 'setFromCamera')
+      .mockImplementation(function (this: Three.Raycaster, coords, used) {
+        camera = used;
+        return aimRay.call(this, coords, used);
+      });
+    const cylinder = {
+      bodyId: 'plate',
+      topologyId: 'wall',
+      point: { x: 18, y: 18, z: 0 },
+      radialDirection: { x: 1, y: 0, z: 0 },
+      originalRadius: 10,
+      axisStart: { x: 8, y: 18, z: 0 },
+      axisEnd: { x: 8, y: 18, z: 5 },
+      smoothPreview: true
+    };
+    const labels: (number | null)[] = [];
+    const commits: number[] = [];
+    const retakes: number[] = [];
+    const base = idleProps();
+    const props = {
+      ...base,
+      bodies: [
+        {
+          bodyId: 'plate',
+          name: 'Plate',
+          source: 'primitive',
+          color: '#334455',
+          faceCount: 1,
+          consumed: false,
+          exportableStep: true,
+          bbox: {
+            min: { x: -20, y: -20, z: 0 },
+            max: { x: 20, y: 20, z: 0 }
+          },
+          mesh: {
+            kind: 'mesh',
+            vertices: Float32Array.of(
+              -20,
+              -20,
+              0,
+              20,
+              -20,
+              0,
+              20,
+              20,
+              0,
+              -20,
+              20,
+              0
+            ),
+            indices: Uint32Array.of(0, 1, 2, 0, 2, 3)
+          }
+        }
+      ],
+      cylinderRadiusLabelSetterRef: {
+        current: (radius: number | null) => labels.push(radius)
+      },
+      onCylinderRadiusCommit: vi.fn((radius: number) => {
+        commits.push(radius);
+        return true;
+      }),
+      onRetakeLockedHandle: vi.fn(() => {
+        retakes.push(retakes.length);
+        return true;
+      })
+    } as unknown as ModelViewerProps;
+    const view = render(
+      createElement(ModelViewer, { ...props, cylinderRadiusHandle: cylinder })
+    );
+    const canvas = view.container.querySelector('canvas')!;
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
+    let at = performance.now();
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => at);
+    const occlusion = vi
+      .spyOn(SettledAmbientOcclusion.prototype, 'beforeRender')
+      .mockReturnValue({ animating: false, computedMs: null, state: 'off' });
+    const settle = () => {
+      let frames = 0;
+      while (callbacks.size > 0) {
+        expect(frames).toBeLessThan(500);
+        const [id, callback] = callbacks.entries().next().value!;
+        callbacks.delete(id);
+        act(() => callback((at += 16)));
+        frames += 1;
+      }
+    };
+    let pressed = false;
+    const pointer = (type: string, clientX: number, clientY: number) => {
+      if (type === 'pointerdown') pressed = true;
+      if (type === 'pointerup') pressed = false;
+      return fireEvent(
+        canvas,
+        new PointerEvent(type, {
+          clientX,
+          clientY,
+          button: 0,
+          buttons: pressed ? 1 : 0,
+          pointerId: 1,
+          pointerType: 'mouse',
+          bubbles: true
+        })
+      );
+    };
+    /** Where the handle is drawn now, and the way it drags on screen. */
+    const handle = () => {
+      const rig = cylinderRigs.at(-1)!;
+      expect(camera).not.toBeNull();
+      const scale = (rig.group.userData.gizmoScale as number | undefined) ?? 1;
+      const center = rig.group.position
+        .clone()
+        .addScaledVector(rig.direction, 0.4 * scale);
+      const at = projectToScreen(center, camera!, 800, 600)!;
+      const axis = screenDragAxis(
+        rig.group.position,
+        rig.direction,
+        camera!,
+        { width: 800, height: 600 },
+        1
+      );
+      return { ...at, dx: axis.directionX, dy: axis.directionY };
+    };
+    const proxyRadius = () => canvas.dataset.e2eCylinderProxyRadius;
+    try {
+      settle();
+      // Any pointer move aims the picking ray, which names the camera.
+      pointer('pointermove', 5, 5);
+      settle();
+      // Drag the wall out and let go: the check of that size starts.
+      let grip = handle();
+      pointer('pointerdown', grip.x, grip.y);
+      for (let step = 1; step <= 4; step += 1)
+        pointer(
+          'pointermove',
+          grip.x + grip.dx * 15 * step,
+          grip.y + grip.dy * 15 * step
+        );
+      settle();
+      pointer('pointerup', grip.x + grip.dx * 60, grip.y + grip.dy * 60);
+      settle();
+      expect(commits).toHaveLength(1);
+      const letGo = commits[0]!;
+      expect(letGo).toBeGreaterThan(cylinder.originalRadius);
+      expect(proxyRadius()).toBe(String(letGo));
+      // Checking: the same handle comes back locked, where it was let go.
+      view.rerender(
+        createElement(ModelViewer, {
+          ...props,
+          cylinderRadiusHandle: { ...cylinder, locked: true }
+        })
+      );
+      settle();
+      expect(cylinderRigs.at(-1)!.value()).toBe(letGo);
+      // Take it again and hold still: the solid and the readout stay at the
+      // let-go size with the handle.
+      labels.length = 0;
+      grip = handle();
+      pointer('pointerdown', grip.x, grip.y);
+      settle();
+      expect(retakes).toHaveLength(1);
+      expect(cylinderRigs.at(-1)!.value()).toBe(letGo);
+      expect(proxyRadius()).toBe(String(letGo));
+      expect(labels.at(-1)).toBe(letGo);
+      // Motion across the radial line names no other radius: still there.
+      pointer('pointermove', grip.x - grip.dy * 30, grip.y + grip.dx * 30);
+      settle();
+      expect(cylinderRigs.at(-1)!.value()).toBe(letGo);
+      expect(proxyRadius()).toBe(String(letGo));
+      expect(labels.at(-1)).toBe(letGo);
+    } finally {
+      view.unmount();
+      request.mockRestore();
+      cancel.mockRestore();
+      clock.mockRestore();
+      occlusion.mockRestore();
+      aim.mockRestore();
+    }
+  });
 
   it('retires the cylinder handle before building a planar handle in the same commit', () => {
     const props = idleProps();

@@ -410,6 +410,33 @@ export function cylinderDragRadialDelta(drag: {
 }
 
 /**
+ * Reads a pointer-placed radius drag against its grab. `named` is the travel
+ * along the handle's radial line that the pointer names now
+ * (`pointerAxisTravel` with no grab), or null past the line's vanishing
+ * point. `heldDelta` is the radial delta the handle stands at now.
+ *
+ * The first reading that names a point fixes the grab (`grabTravel`, where
+ * the pointer named less the delta the handle stood at), so taking the handle
+ * never moves it. That reading is usually the press. A press past the
+ * vanishing point names nothing: this happens when a handle let go far out
+ * along its line is taken again while that release is checked. The drag then
+ * holds the handle where it stands until a move names a point, and the grab
+ * is fixed there. Before, a press that named nothing left the whole drag on
+ * the press-time linear mapping, which past the vanishing point reached
+ * radii the pointer never named.
+ */
+export function cylinderDragPointerReading(
+  grabTravel: number | null,
+  named: number | null,
+  heldDelta: number
+): { grabTravel: number | null; pointerTravel: number | null } {
+  if (named === null) return { grabTravel, pointerTravel: null };
+  if (grabTravel === null)
+    return { grabTravel: named - heldDelta, pointerTravel: heldDelta };
+  return { grabTravel, pointerTravel: named - grabTravel };
+}
+
+/**
  * Unbounded zoom-adaptive radius snapping. The generic move gizmo intentionally
  * uses a finite table, but radius editing must remain usable for cylinders
  * below 0.01 units and above 1,000,000 units.

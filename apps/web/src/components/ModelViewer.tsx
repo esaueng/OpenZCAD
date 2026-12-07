@@ -414,6 +414,7 @@ import {
 } from './viewer/regionOverlay';
 import {
   boreRimAnchor,
+  cylinderDragPointerReading,
   cylinderDragRadialDelta,
   snapCylinderRadius,
   radiusFromRadialDelta
@@ -4965,7 +4966,10 @@ export function ModelViewer({
       /** Pressed while its release validated (`onRetakeLockedHandle`). */
       retaken: boolean;
     } | null = null;
-    /** Immutable radius-edit snapshot captured when the handle engages. */
+    /**
+     * Radius-edit snapshot captured when the handle engages. Only `grabTravel`
+     * changes after the press.
+     */
     let cylinderRadiusDrag: {
       pointerId: number;
       startX: number;
@@ -4984,13 +4988,18 @@ export function ModelViewer({
       /** Pressed while its release validated (`onRetakeLockedHandle`). */
       retaken: boolean;
       /**
-       * Where the press named along the handle's radial line, less the radial
-       * delta the handle stood at: the pointer's own position then places the
-       * handle (`pointerAxisTravel`). Null where the line is too
-       * foreshortened to read that way, and the screen mapping above answers
-       * instead.
+       * Where the pointer first named a point along the handle's radial line,
+       * less the radial delta the handle stood at then: the pointer's own
+       * position then places the handle (`pointerAxisTravel`). Fixed at the
+       * press, or at the first move that names a point when the press was
+       * past the line's vanishing point (`cylinderDragPointerReading`). The
+       * only field a drag writes after its press.
        */
       grabTravel: number | null;
+      /**
+       * The line reads from the pointer. False where it is too foreshortened
+       * to read that way, and the screen mapping above answers instead.
+       */
       readsFromPointer: boolean;
     } | null = null;
     /**
@@ -13117,20 +13126,26 @@ export function ModelViewer({
           // The press-time screen scale left it drifting well off the
           // pointer at large sizes, with its label under the cursor.
           let pointerTravel: number | null = null;
-          if (cylinderRadiusDrag.grabTravel !== null) {
+          if (cylinderRadiusDrag.readsFromPointer) {
             const rect = renderer.domElement.getBoundingClientRect();
-            pointerTravel = pointerAxisTravel(
-              { x: event.clientX - rect.left, y: event.clientY - rect.top },
-              context.activeCamera,
-              rect,
-              rig.origin,
-              rig.direction,
-              cylinderRadiusDrag,
-              cylinderRadiusDrag.grabTravel
+            const reading = cylinderDragPointerReading(
+              cylinderRadiusDrag.grabTravel,
+              pointerAxisTravel(
+                { x: event.clientX - rect.left, y: event.clientY - rect.top },
+                context.activeCamera,
+                rect,
+                rig.origin,
+                rig.direction,
+                cylinderRadiusDrag,
+                0
+              ),
+              rig.value() - cylinderRadiusDrag.originalRadius
             );
+            cylinderRadiusDrag.grabTravel = reading.grabTravel;
+            pointerTravel = reading.pointerTravel;
           }
           const accumulatedDelta = cylinderDragRadialDelta({
-            readsFromPointer: cylinderRadiusDrag.grabTravel !== null,
+            readsFromPointer: cylinderRadiusDrag.readsFromPointer,
             pointerTravel,
             linearDelta:
               cylinderRadiusDrag.initialRadius -
@@ -13910,13 +13925,24 @@ export function ModelViewer({
             originalRadius: cylinderTarget.originalRadius,
             initialRadius,
             retaken: cylinderTarget.locked === true,
-            grabTravel:
-              pressTravel === null
-                ? null
-                : pressTravel - (initialRadius - cylinderTarget.originalRadius),
+            grabTravel: cylinderDragPointerReading(
+              null,
+              pressTravel,
+              initialRadius - cylinderTarget.originalRadius
+            ).grabTravel,
             readsFromPointer: screen.readsFromPointer
           };
           beginCylinderRadiusProxy(cylinderTarget);
+          // A handle retaken while its release is checked stands at that
+          // release, not at the document's radius. The solid and the
+          // readouts start the drag there with it: the proxy just begun
+          // draws the document's mesh and labels, which left the solid and
+          // the readout at the original size beside the handle at the let-go
+          // one until the hand named another radius. Past the radial line's
+          // vanishing point it names none, so they disagreed for the whole
+          // drag.
+          if (initialRadius !== cylinderTarget.originalRadius)
+            queueCylinderRadiusProxy(initialRadius);
           cylinderRadiusDragActiveRef.current = true;
           onDirectManipulationChangeRef.current(true);
           gestures.capture(event);
