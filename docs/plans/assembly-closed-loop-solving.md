@@ -566,8 +566,10 @@ with "a coupled loop is not solved yet":
     every choice of leading member in every group. Preview and save lead a
     group from the motion being moved, an earlier one, or the first stored
     one, so rounding at an extreme ratio can never hand over a pose that
-    one of them would rebuild open. A pose is also refused if it would
-    store a value past the document's 1e9 magnitude bound.
+    one of them would rebuild open. A pose is also refused if, rebuilt
+    from any lead as saving rebuilds it, a coupled value would pass the
+    document's 1e9 magnitude bound. Uncoupled loops skip this check, as on
+    `main`: saving clamps each value to its own limit.
   - The qualified envelope, outside which a coupled loop is reported
     `loop:unsupported` as before:
     - every member moves between 1e-3 and 1e3 times as far as its group's
@@ -576,7 +578,9 @@ with "a coupled loop is not solved yet":
       tolerance;
     - no group is held at one position by its limits: the tree solve
       clamps each member to its own limit there, which no single lead
-      value reproduces;
+      value reproduces. A range narrower than the solver's difference step
+      (1e-6 in scaled units) counts as held, since a degree range can
+      collapse to one value in radians;
     - the groups can be led in at most `LOOP_MAX_LEAD_COMBINATIONS` (8)
       ways.
 - **Followers.** A joint off the loop's cycles that a coupling ties to it
@@ -643,7 +647,10 @@ Tests:
       unsolved rather than reported apart or open;
     - ratios outside the envelope (2e7, and 1e-9 with a range that
       collapses), left unsolved;
-    - a drive that would store a value past 1e9, refused.
+    - a drive that would store a value past 1e9, refused, including one
+      that only a different lead would rebuild past it;
+    - a range that collapses in radians, left unsolved;
+    - an uncoupled loop still driven to a limit at the 1e9 bound.
 - [`test/assembly-forest.test.ts`](../../test/assembly-forest.test.ts)
   checks the block's followers.
 - `apps/web/src/lib/assembly/loopDrive.test.ts`, "coupled loops in

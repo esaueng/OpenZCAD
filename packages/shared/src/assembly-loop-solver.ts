@@ -9,6 +9,7 @@ import {
   type AssemblySet
 } from './assembly';
 import {
+  coupledJointValues,
   couplingGroups,
   type AssemblyCouplingGroup,
   type AssemblyCouplingMember
@@ -838,7 +839,11 @@ function blockCoordinates(
         [min, max] = [toLead(max), toLead(min)];
         [minBound, maxBound] = [maxBound, minBound];
       } else [min, max] = [toLead(min), toLead(max)];
-      if (!(min < max))
+      // A range narrower than the solver's difference step (scaled units)
+      // holds the group as surely as one value: a degree range that
+      // collapses in radians would otherwise count as a phantom motion.
+      const width = (max - min) * (unitOf(lead) === 'deg' ? DEG : 1 / length);
+      if (!(min < max) || (members.length > 1 && !(width > DIFF_STEP)))
         return { unsupported: 'its coupled joints are held by their limits' };
       coordinates.push({
         jointId: lead.jointId,
@@ -1783,16 +1788,23 @@ function solveBlock(input: {
   // caps how many), so rounding at an extreme ratio can never hand over a
   // pose that some lead would rebuild open.
   const leadings = leadCombinations(model.coordinates);
-  // A pose that would store a value past the document's magnitude bound
-  // could not be saved: refused like one that does not close.
+  // A pose whose coupled values, rebuilt from any lead as saving rebuilds
+  // them, pass the document's magnitude bound could not be saved: refused
+  // like one that does not close. Uncoupled loops are left as they were
+  // (saving clamps each value to its own limit).
   const storable = (values: Values) =>
-    model.coordinates.every((c) =>
-      c.members.every(
-        (m) =>
-          Math.abs(values.get(m.jointId)?.[m.dof] ?? 0) <=
-          MAX_ASSEMBLY_MAGNITUDE
-      )
-    );
+    leadings.every((drivers) => {
+      const settled = coupledJointValues(set, values, drivers);
+      return model.coordinates.every(
+        (c) =>
+          c.members.length < 2 ||
+          c.members.every(
+            (m) =>
+              Math.abs(settled.get(m.jointId)?.[m.dof] ?? 0) <=
+              MAX_ASSEMBLY_MAGNITUDE
+          )
+      );
+    });
   const accepts = (values: Values) => {
     let worst = worstGap(gapsAt(values));
     for (const drivers of leadings) {

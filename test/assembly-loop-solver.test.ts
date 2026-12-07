@@ -4,7 +4,9 @@ import {
   LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD,
   LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
   UNIT_TO_MM,
+  MAX_ASSEMBLY_MAGNITUDE,
   assemblyLoopClosureGaps,
+  coupledJointValues,
   couplingLimitsConflict,
   solveAssembly,
   solveAssemblyLoops,
@@ -2715,14 +2717,15 @@ describe('coupled loops (AS09 slice 4)', () => {
     id: string
   ): number => values.get(id)?.[0] ?? NaN;
 
-  /** The four-bar at 40° with the wheel coupled `driver → driven`, holding the pose. */
+  /** The four-bar at `seed` (40°) with the wheel coupled `driver → driven`, holding the pose. */
   function coupled(
     driver: string,
     driven: string,
     ratio: number,
-    wheel = 10
+    wheel = 10,
+    seed = 40
   ): AssemblySet {
-    const { set } = fourBar(a, b, c, d, 40, 1);
+    const { set } = fourBar(a, b, c, d, seed, 1);
     const withWheel: AssemblySet = {
       ...set,
       components: [...set.components, component('wheel')],
@@ -3323,6 +3326,75 @@ describe('coupled loops (AS09 slice 4)', () => {
     if (past.ok) throw new Error('expected a refusal');
     for (const values of [past.reached].filter((v) => v !== null))
       expect(Math.abs(valueOf(values, 'wheel'))).toBeLessThanOrEqual(1e9);
+  });
+
+  it('never accepts a pose some lead would save past the magnitude bound', () => {
+    // Re-check: crank = 0.0012 × wheel − 1199959.998. At the crank's
+    // 40.002° the wheel is 1e9, but led from the crank (as saving that
+    // drive rebuilds it) the wheel comes back a rounding past 1e9, which
+    // the document refuses. Whatever pose is handed over saves from either
+    // lead.
+    const start = coupled('wheel', 'crank', 0.0012, 1199999.998 / 0.0012);
+    const set: AssemblySet = {
+      ...start,
+      couplings: start.couplings?.map((k) => ({ ...k, offset: -1199959.998 }))
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 40.002 }
+    });
+    const handed = result.ok ? result.values : result.reached;
+    if (!handed) return;
+    for (const lead of ['wheel', 'crank']) {
+      const saved = coupledJointValues(set, handed, [
+        { jointId: lead, dof: 0 }
+      ]);
+      for (const id of ['wheel', 'crank'])
+        expect(Math.abs(saved.get(id)?.[0] ?? NaN)).toBeLessThanOrEqual(
+          MAX_ASSEMBLY_MAGNITUDE
+        );
+    }
+  });
+
+  it('still drives an uncoupled loop to a limit at the magnitude bound', () => {
+    // Re-check: the crank limited to [999999990°, 1e9°] reaches its upper
+    // limit, as on main; saving clamps it to exactly 1e9.
+    const { set: base } = fourBar(a, b, c, d, 999999999, 1);
+    const set: AssemblySet = {
+      ...base,
+      joints: base.joints.map((j) =>
+        j.id === 'crank' ? { ...j, limits: [{ min: 999999990, max: 1e9 }] } : j
+      )
+    };
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 1e9 }
+    });
+    if (!result.ok) throw new Error(result.diagnostic.message);
+    expect(valueOf(result.values, 'crank')).toBeCloseTo(1e9, 3);
+  });
+
+  it('leaves a coupled group whose range collapses in radians unsolved', () => {
+    // Re-check: wheel = crank, the wheel limited to [60.00001°,
+    // 60.00001000000001°]. The ends differ in degrees but not in radians;
+    // counted as a motion, the crank stayed put while the wheel moved.
+    const start = coupled('crank', 'wheel', 1, 60.00001, 60.00001);
+    expect(start.couplings?.[0]?.offset).toBe(0);
+    const set: AssemblySet = {
+      ...start,
+      joints: start.joints.map((j) =>
+        j.id === 'wheel'
+          ? { ...j, limits: [{ min: 60.00001, max: 60.00001000000001 }] }
+          : j
+      )
+    };
+    for (const driver of [
+      undefined,
+      { jointId: 'wheel', dof: 0, value: 60.00001000000001 }
+    ]) {
+      const result = solveAssemblyLoops(set, driver ? { driver } : {});
+      if (result.ok) throw new Error('expected a refusal');
+      expect(result.diagnostic.code).toBe('loop:unsupported');
+      expect(result.diagnostic.message).toMatch(/held by their limits/);
+    }
   });
 
   it('does not solve a loop coupled through a part that is not built (#2875)', () => {
