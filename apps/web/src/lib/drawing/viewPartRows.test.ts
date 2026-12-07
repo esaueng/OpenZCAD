@@ -23,6 +23,7 @@ import {
 } from '@openzcad/shared';
 import {
   allPinnedPartBodies,
+  keptPartRowsHeld,
   partRowState,
   partRowSwapper,
   sheetDrawsAnyOf,
@@ -447,17 +448,20 @@ describe('partRowSwapper (#2840)', () => {
     expect(swapped(swapper(half)(sheet([front()])))).toEqual({});
   });
 
-  it('skips a section, a view on another row, and an exploded view the active build does not place', () => {
+  it('skips a view on another row and an exploded view the active build does not place, and swaps in a section (PR 3)', () => {
     const document = project({ plate: 'narrow' });
+    // A section cuts the part from its own row's build.
     expect(
-      swapper(document)(
-        sheet([
-          front({
-            section: {} as NonNullable<DrawingView['section']>
-          })
-        ])
-      ).size
-    ).toBe(0);
+      swapped(
+        swapper(document)(
+          sheet([
+            front({
+              section: {} as NonNullable<DrawingView['section']>
+            })
+          ])
+        )
+      )
+    ).toEqual({ dvw_front: ['body_plate→narrow'] });
     expect(
       swapper(document)(sheet([front({ configurationId: 'third' })])).size
     ).toBe(0);
@@ -472,6 +476,22 @@ describe('partRowSwapper (#2840)', () => {
         swapper(document, {
           explodedMatrices: new Map([[plate, [1, 0, 0, 0]]])
         })(exploded)
+      )
+    ).toEqual({ dvw_front: ['body_plate→narrow'] });
+  });
+
+  it('cuts nothing from a part’s row in a section of an exploded view, which places parts the cut does not (PR 3)', () => {
+    const document = project({ plate: 'narrow' });
+    const base = front({ exploded: true });
+    const cut = front({
+      viewId: 'dvw_cut' as DrawingViewId,
+      section: { sourceViewId: base.viewId, label: 'A', depth: 0 }
+    });
+    expect(
+      swapped(
+        swapper(document, {
+          explodedMatrices: new Map([[plate, [1, 0, 0, 0]]])
+        })(sheet([base, cut], []))
       )
     ).toEqual({ dvw_front: ['body_plate→narrow'] });
   });
@@ -649,5 +669,47 @@ describe('viewPartRowMismatches with parts drawn from their rows (#2840)', () =>
     ).toEqual([
       'Front: Plate shows Third in the assembly; this view draws Wide. The view’s Configuration can be set by hand.'
     ]);
+  });
+});
+
+describe('keptPartRowsHeld (#2840, PR 3)', () => {
+  const pinned = new Set([plate]);
+  const states = (
+    state?: 'right' | 'unread'
+  ): ReadonlyMap<DrawingViewId, ReadonlyMap<BodyId, 'right' | 'unread'>> =>
+    new Map(
+      state ? [['dvw_front' as DrawingViewId, new Map([[plate, state]])]] : []
+    );
+
+  it('releases a kept drawing that drew each pinned body from its part’s row, all read there', () => {
+    expect(keptPartRowsHeld(sheet([front()]), pinned, states('right'))).toBe(
+      false
+    );
+  });
+
+  it('holds one that drew a pinned body otherwise, or read something on it elsewhere', () => {
+    // Drawn as the active row has it (not recorded as drawn from its row).
+    expect(keptPartRowsHeld(sheet([front()]), pinned, states())).toBe(true);
+    expect(keptPartRowsHeld(sheet([front()]), pinned, states('unread'))).toBe(
+      true
+    );
+    // A section of the view drew it otherwise.
+    const cut = front({
+      viewId: 'dvw_cut' as DrawingViewId,
+      section: { sourceViewId: 'dvw_front', label: 'A', depth: 0 } as never
+    });
+    expect(
+      keptPartRowsHeld(sheet([front(), cut]), pinned, states('right'))
+    ).toBe(true);
+  });
+
+  it('says nothing of a sheet that lists no parts, or a view drawing no pinned body', () => {
+    expect(keptPartRowsHeld(sheet([front()], []), pinned, states())).toBe(
+      false
+    );
+    expect(
+      keptPartRowsHeld(sheet([front({ bodyIds: [pin] })]), pinned, states())
+    ).toBe(false);
+    expect(keptPartRowsHeld(sheet([front()]), new Set(), states())).toBe(false);
   });
 });

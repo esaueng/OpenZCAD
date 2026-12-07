@@ -3084,27 +3084,437 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       expect(saved).toEqual([]);
     });
 
-    it('holds the drawing kept of a part drawn from its row once that row is made active, until an Update (review)', async () => {
-      const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
-      const view = render(sizedWorkspace(assembled, sheet));
-      await drawn(1);
-      expect(visibleSpan(await exported('SVG'))).toBe(40);
+    /** Each row's cut of the plate: the whole plate, at that row's width. */
+    const plateCut = (row: ProjectDocument) => {
+      const whole = plate(getParameterScope(row).scope.width!);
+      return {
+        [bodyId]: {
+          ...projectionBodyInput(whole)!,
+          cutFaces: [1],
+          edgeTopology: whole.topology!.edges
+        }
+      };
+    };
+    /**
+     * A Front and a top section of it, on a sheet with a parts list, with
+     * a dimension across the cut plate's top front edge.
+     */
+    const sectioned = (): DrawingSheet => {
+      const base = front();
+      const source = base.views[0]!;
+      const section: DrawingView = {
+        viewId: 'dvw_section' as DrawingViewId,
+        orientation: 'top',
+        bodyIds: [bodyId],
+        centerMm: { x: source.centerMm.x, y: source.centerMm.y + 90 },
+        hiddenLines: false,
+        section: { sourceViewId: source.viewId, label: 'A', depth: -3.5 }
+      };
+      return partFenced(
+        {
+          ...base,
+          views: [source, section],
+          annotations: [
+            ...base.annotations!,
+            {
+              ...across(section.viewId, 'dann_cut'),
+              from: { edge: { bodyId, hash: 204 }, anchor: 'first' },
+              to: { edge: { bodyId, hash: 204 }, anchor: 'second' }
+            }
+          ]
+        },
+        assembled,
+        [[bodyId, NARROW]]
+      );
+    };
+
+    it('cuts a pinned part in a section from its own row, and exports it, current or kept (PR 3)', async () => {
+      const requestSection = vi.fn((row: ProjectDocument) =>
+        Promise.resolve(plateCut(row))
+      );
+      const sheet = sectioned();
+      const view = render(sizedWorkspace(assembled, sheet, { requestSection }));
+      const canvas = await drawn(2);
+      // Cut at Narrow's 40, from Narrow's build: never Wide's 70.
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      expect(dimension(canvas, 70)).toBeNull();
+      expect(screen.queryByText(/in the assembly/)).toBeNull();
+      const svg = await exported('SVG');
+      expect(svgTexts(svg)).toContain('40');
+      expect(svgTexts(svg)).not.toContain('70');
+      // Cut in Narrow's one build.
+      expect(
+        requestSection.mock.calls.some(
+          ([row]) => row.configurations!.activeRowId === NARROW
+        )
+      ).toBe(true);
       saved.length = 0;
-      // Narrow made active: the sheet is out of date, and the drawing it
-      // keeps draws the pinned part: held until an Update.
-      const narrowActive = activateConfiguration(assembled, { rowId: NARROW });
-      view.rerender(sizedWorkspace(narrowActive, sheet));
+      // Wide is resized: the sheet shows the drawing it kept, its section
+      // cut from Narrow's build, and exports it as drawn.
+      view.rerender(
+        sizedWorkspace({ ...resized(), assembly: assembled.assembly }, sheet, {
+          requestSection
+        })
+      );
+      await screen.findByText('Model changed');
+      expect(screen.queryByText(keptHeld)).toBeNull();
+      const kept = await exported('SVG');
+      expect(svgTexts(kept)).toContain('40');
+      expect(svgTexts(kept)).not.toContain('70');
+      expect(svgTexts(kept)).not.toContain('90');
+    });
+
+    it('draws a pinned part its row cannot cut as today, named and held (PR 3)', async () => {
+      const requestSection = vi.fn((row: ProjectDocument) =>
+        row.configurations!.activeRowId === NARROW
+          ? Promise.reject(new Error('The kernel could not cut it.'))
+          : Promise.resolve(plateCut(row))
+      );
+      render(sizedWorkspace(assembled, sectioned(), { requestSection }));
+      const canvas = await drawn(2);
+      // Cut as the active row has it, as before: named, and held.
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await waitFor(() =>
+        expect(
+          screen
+            .getAllByRole('status')
+            .some((entry) => entry.textContent?.includes('in the assembly'))
+        ).toBe(true)
+      );
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+      expect(saved).toEqual([]);
+    });
+
+    /** `body` as a section's cut of it: whole, its top face cut. */
+    const cutOf = (body: BodyRepresentation) => ({
+      ...projectionBodyInput(body)!,
+      cutFaces: [1],
+      edgeTopology: body.topology!.edges
+    });
+    /** `sheet` as Updated in a workspace on `document` built by `build`. */
+    const updated = async (
+      document: ProjectDocument,
+      sheet: DrawingSheet,
+      options: Parameters<typeof workspace>[1]
+    ): Promise<DrawingSheet> => {
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      const first = render(
+        sizedWorkspace(document, sheet, { ...options, onCommand })
+      );
+      const update = await screen.findByRole('button', { name: 'Update' });
+      await waitFor(() => expect(update).toBeEnabled());
+      await userEvent.click(update);
+      first.unmount();
+      await act(async () => {});
+      return updatedSheet(sheet, onCommand);
+    };
+    /** A top section, at z = 3.5, of `source`, drawing `bodies`. */
+    const topSection = (
+      source: DrawingView,
+      viewId: string,
+      bodies: BodyId[]
+    ): DrawingView => ({
+      viewId: viewId as DrawingViewId,
+      orientation: 'top',
+      bodyIds: bodies,
+      centerMm: { x: source.centerMm.x, y: source.centerMm.y + 90 },
+      hiddenLines: false,
+      section: { sourceViewId: source.viewId, label: 'A', depth: -3.5 }
+    });
+    /** A dimension across the plate's top front edge in `viewId`. */
+    const acrossTop = (
+      viewId: DrawingViewId,
+      id: string
+    ): DrawingLinearDimension => ({
+      ...across(viewId, id),
+      from: { edge: { bodyId, hash: 204 }, anchor: 'first' },
+      to: { edge: { bodyId, hash: 204 }, anchor: 'second' }
+    });
+
+    it('cuts a pinned part from its row beside a part the active row cuts whole, as one section (PR 3 review)', async () => {
+      // The lug is in no configuration, and lies wholly behind the plane:
+      // the kernel refuses a cut none of whose bodies the plane crosses.
+      const spaced = withParts(
+        { ...sized.document, bodyOrder: [bodyId, lugId] },
+        component('c_plate', 'Plate part', bodyId, NARROW),
+        component('c_lug', 'Indicator lug part', lugId)
+      );
+      const build: Build = (row) => ({
+        [bodyId]: plate(getParameterScope(row).scope.width!),
+        [lugId]: lug()
+      });
+      const requestSection = vi.fn(
+        (row: ProjectDocument, ids: readonly BodyId[]) =>
+          ids.includes(bodyId)
+            ? Promise.resolve(
+                Object.fromEntries(
+                  ids.map((id) => [id, cutOf(build(row)[id]!)])
+                )
+              )
+            : Promise.reject(
+                new Error(
+                  'The section line does not cut any body in this view.'
+                )
+              )
+      );
+      const base = front([bodyId, lugId]);
+      const source = base.views[0]!;
+      const section = topSection(source, 'dvw_section', [bodyId, lugId]);
+      const sheet = await updated(
+        spaced,
+        {
+          ...base,
+          views: [source, section],
+          annotations: [
+            ...base.annotations!,
+            acrossTop(section.viewId, 'dann_cut')
+          ]
+        },
+        { build, requestSection }
+      );
+      render(sizedWorkspace(spaced, sheet, { build, requestSection }));
+      const canvas = await drawn(2);
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      expect(screen.queryByText(/in the assembly/)).toBeNull();
+      expect(svgTexts(await exported('SVG'))).toContain('40');
+    });
+
+    it('never lets a part its row does not build spoil that row’s own section on the same plane (PR 3 review)', async () => {
+      // The plate and the lug are pinned to Narrow, which builds no lug; a
+      // Front on Narrow and its section cut the plate there.
+      const both = withParts(
+        { ...sized.document, bodyOrder: [bodyId, lugId] },
+        component('c_plate', 'Plate part', bodyId, NARROW),
+        component('c_lug', 'Indicator lug part', lugId, NARROW)
+      );
+      const build: Build = (row) => {
+        const width = getParameterScope(row).scope.width!;
+        return {
+          [bodyId]: plate(width),
+          ...(width === 40 ? {} : { [lugId]: lug() })
+        };
+      };
+      // As the kernel: a body the row does not build refuses the cut.
+      const requestSection = vi.fn(
+        (row: ProjectDocument, ids: readonly BodyId[]) => {
+          const built = build(row);
+          return ids.every((id) => built[id])
+            ? Promise.resolve(
+                Object.fromEntries(ids.map((id) => [id, cutOf(built[id]!)]))
+              )
+            : Promise.reject(
+                new Error('Body body_lug has no exact geometry to draw.')
+              );
+        }
+      );
+      const base = front([bodyId, lugId]);
+      const pinnedFront: DrawingView = {
+        ...base.views[0]!,
+        viewId: 'dvw_narrow' as DrawingViewId,
+        bodyIds: [bodyId],
+        configurationId: NARROW
+      };
+      const plainFront: DrawingView = {
+        ...base.views[0]!,
+        centerMm: { x: 300, y: 150 }
+      };
+      const own = topSection(pinnedFront, 'dvw_own_cut', [bodyId]);
+      const parts = topSection(plainFront, 'dvw_parts_cut', [bodyId, lugId]);
+      const sheet = await updated(
+        both,
+        {
+          ...base,
+          views: [pinnedFront, own, plainFront, parts],
+          annotations: [...base.annotations!, acrossTop(own.viewId, 'dann_own')]
+        },
+        { build, requestSection }
+      );
+      render(sizedWorkspace(both, sheet, { build, requestSection }));
+      const canvas = await drawn(4);
+      // Narrow's own section is cut, at 40.
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      const button = screen.getByRole('button', { name: 'Export SVG' });
+      expect(button.getAttribute('title') ?? '').not.toContain(
+        'cannot be drawn'
+      );
+    });
+
+    it('cuts a view’s own row’s section ahead of a part’s cut there, so the part’s never takes its allowance (PR 3 re-check)', async () => {
+      // Narrow's build has room for one cut: a part's cut asked first
+      // would leave Narrow's own section uncut.
+      const cutsIn = new WeakMap<ProjectDocument, number>();
+      const requestSection = vi.fn(
+        (row: ProjectDocument, ids: readonly BodyId[]) => {
+          if (row.configurations!.activeRowId === NARROW) {
+            const made = cutsIn.get(row) ?? 0;
+            cutsIn.set(row, made + 1);
+            if (made > 0)
+              return Promise.reject(
+                new Error('The drawing is too large to draw.')
+              );
+          }
+          const built = sizedBodies(row);
+          return Promise.resolve(
+            Object.fromEntries(ids.map((id) => [id, cutOf(built[id]!)]))
+          );
+        }
+      );
+      const base = front();
+      const plainFront = base.views[0]!;
+      const narrowFront: DrawingView = {
+        ...plainFront,
+        viewId: 'dvw_narrow' as DrawingViewId,
+        centerMm: { x: 300, y: 150 },
+        configurationId: NARROW
+      };
+      const parts = topSection(plainFront, 'dvw_parts_cut', [bodyId]);
+      const own = topSection(narrowFront, 'dvw_own_cut', [bodyId]);
+      const sheet = await updated(
+        assembled,
+        {
+          ...base,
+          views: [plainFront, parts, narrowFront, own],
+          annotations: [...base.annotations!, acrossTop(own.viewId, 'dann_own')]
+        },
+        { requestSection }
+      );
+      render(sizedWorkspace(assembled, sheet, { requestSection }));
+      const canvas = await drawn(4);
+      // Narrow's own section is cut, at 40.
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      expect(
+        screen
+          .getByRole('button', { name: 'Export SVG' })
+          .getAttribute('title') ?? ''
+      ).not.toContain('cannot be drawn');
+    });
+
+    it('keeps a kept projection’s reading of a part when its build is the one kept, on screen and in export (PR 3 re-check)', async () => {
+      const sheet = partFenced(listed(fronts(null)), assembled, [
+        [bodyId, NARROW]
+      ]);
+      const view = render(sizedWorkspace(assembled, sheet));
+      const before = await drawn(1);
+      await waitFor(() => expect(dimension(before, 40)).toBeTruthy());
+      // Hidden lines toggled and drawn again from the same build: kept too.
+      const toggled: DrawingSheet = {
+        ...sheet,
+        views: sheet.views.map((entry) => ({
+          ...entry,
+          hiddenLines: !entry.hiddenLines
+        }))
+      };
+      view.rerender(sizedWorkspace(assembled, toggled));
+      await waitFor(() => expect(dimension(before, 40)).toBeTruthy());
+      for (let i = 0; i < 5; i += 1) await act(async () => {});
+      // Out of date, hidden lines back: the first projection, read as it
+      // drew the plate, from Narrow's build: 40 on screen and exported.
+      view.rerender(
+        sizedWorkspace({ ...resized(), assembly: assembled.assembly }, sheet)
+      );
+      await screen.findByText('Model changed');
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      expect(dimension(canvas, 70)).toBeNull();
+      expect(visibleSpan(await exported('SVG'))).toBe(40);
+    });
+
+    it('holds a kept projection drawn from an earlier build of its row than the one kept with it (PR 3 review)', async () => {
+      const sheet = partFenced(listed(fronts(null)), assembled, [
+        [bodyId, NARROW]
+      ]);
+      const first = render(sizedWorkspace(assembled, sheet));
+      const before = await drawn(1);
+      await waitFor(() => expect(dimension(before, 40)).toBeTruthy());
+      first.unmount();
+      await act(async () => {});
+      // Narrow's answer is let go; its next build is 30 wide, drawn with
+      // hidden lines the other way, and kept too.
+      resetDrawRows();
+      const thinner: Build = (row) =>
+        row.configurations!.activeRowId === NARROW
+          ? { [bodyId]: plate(30) }
+          : sizedBodies(row);
+      const toggled: DrawingSheet = {
+        ...sheet,
+        views: sheet.views.map((view) => ({
+          ...view,
+          hiddenLines: !view.hiddenLines
+        }))
+      };
+      const second = render(
+        sizedWorkspace(assembled, toggled, { build: thinner })
+      );
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 30)).toBeTruthy());
+      second.unmount();
+      await act(async () => {});
+      // Out of date, hidden lines back: the kept projection of the 40 wide
+      // build, kept beside the 30 wide build's plate, is never exported.
+      render(
+        sizedWorkspace({ ...resized(), assembly: assembled.assembly }, sheet, {
+          build: thinner
+        })
+      );
       await screen.findByText('Model changed');
       await held(keptHeld);
       expect(saved).toEqual([]);
     });
 
-    it('says a failure that withholds the Update ahead of the hold on a kept drawing (re-check)', async () => {
+    it('holds a kept drawing whose sheet listed no parts when it was kept, once one is added (PR 3 review)', async () => {
+      const plain = front();
+      const exploded: DrawingSheet = {
+        ...plain,
+        annotations: [],
+        views: [{ ...plain.views[0]!, exploded: true }]
+      };
+      const sheet = await updated(assembled, exploded, {});
+      const view = render(sizedWorkspace(assembled, sheet));
+      await drawn(1);
+      expect(visibleSpan(await exported('SVG'))).toBe(40);
+      saved.length = 0;
+      // Out of date, and a parts list is added: the drawing kept read its
+      // parts list before the sheet listed parts.
+      view.rerender(
+        sizedWorkspace(
+          { ...resized(), assembly: assembled.assembly },
+          listed(sheet)
+        )
+      );
+      await screen.findByText('Model changed');
+      await held(keptHeld);
+      expect(saved).toEqual([]);
+    });
+
+    it('exports the drawing kept of a part drawn from its row once that row is made active, as drawn (PR 3)', async () => {
       const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
+      const view = render(sizedWorkspace(assembled, sheet));
+      await drawn(1);
+      expect(visibleSpan(await exported('SVG'))).toBe(40);
+      saved.length = 0;
+      // Narrow made active: the sheet is out of date, and shows the drawing
+      // it keeps, which drew the pinned part from Narrow's build and kept
+      // that build's plate: exported as drawn, never held for it.
+      const narrowActive = activateConfiguration(assembled, { rowId: NARROW });
+      view.rerender(sizedWorkspace(narrowActive, sheet));
+      await screen.findByText('Model changed');
+      expect(screen.queryByText(keptHeld)).toBeNull();
+      expect(visibleSpan(await exported('SVG'))).toBe(40);
+    });
+
+    it('says a failure that withholds the Update ahead of the hold on a kept drawing (re-check)', async () => {
+      // A note on the paper names the plate: the drawing kept of it is
+      // held (PR 3 releases one with nothing uncertain on the part).
+      const plain = front();
+      const sheet = partFenced(
+        { ...plain, annotations: [...plain.annotations!, paperNote] },
+        assembled,
+        [[bodyId, NARROW]]
+      );
       const onCommand = vi.fn<Props['onCommand']>(() => true);
       const view = render(sizedWorkspace(assembled, sheet, { onCommand }));
       await drawn(1);
-      expect(visibleSpan(await exported('SVG'))).toBe(40);
+      await held(unread);
       saved.length = 0;
       // The model changes and a feature fails: the sheet shows the drawing
       // it kept, whose Update the failure withholds. Updating cannot clear

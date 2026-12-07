@@ -150,6 +150,32 @@ export function sheetDrawsAnyOf(
 }
 
 /**
+ * #2840 (PR 3): whether a kept drawing, shown in place of an out-of-date
+ * sheet, is held: a guarded view of it draws a body in `pinned` (any body
+ * a part pinned then or now may be drawn as) that it did not draw from the
+ * part's own row, or did but with something on it not read from there for
+ * certain (`drawn`: how each view drew such bodies, as `PartRowState`).
+ * What a kept drawing drew from a part's row it measured, called out and
+ * listed from that same build, kept with it.
+ */
+export function keptPartRowsHeld(
+  sheet: Pick<DrawingSheet, 'views' | 'annotations'>,
+  pinned: ReadonlySet<BodyId>,
+  drawn: ReadonlyMap<DrawingViewId, ReadonlyMap<BodyId, PartRowState>>
+): boolean {
+  if (pinned.size === 0) return false;
+  const baseOf = baseViewOf(sheet);
+  return sheet.views.some(
+    (view) =>
+      inScope(sheet, view, baseOf(view)) &&
+      view.bodyIds.some(
+        (bodyId) =>
+          pinned.has(bodyId) && drawn.get(view.viewId)?.get(bodyId) !== 'right'
+      )
+  );
+}
+
+/**
  * #2840: the guarded views of `sheet` that may draw a pinned part in
  * another row than its own: a view that draws any body the part may be
  * drawn as (`pinnedPartBodies`), in a row other than the part's. A part
@@ -404,7 +430,11 @@ export function partRowSwapper(
     const baseOf = baseViewOf(sheet);
     const named = viewNamedRows(sheet, document);
     for (const view of sheet.views) {
-      if (view.section || !inScope(sheet, view, baseOf(view))) continue;
+      const base = baseOf(view);
+      if (!inScope(sheet, view, base)) continue;
+      // A section cuts each part from its own row's build (PR 3), but not
+      // one of an exploded view, which places parts the cut does not.
+      if (view.section && base.exploded) continue;
       const rowId = named.get(view.viewId);
       if (rowId && rowId !== table.activeRowId) continue;
       const swaps = new Map<BodyId, PartRowSwap>();
