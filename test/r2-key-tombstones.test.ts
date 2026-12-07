@@ -1896,3 +1896,178 @@ describe('pending admission under the write’s own authority (PR #1477 review, 
     ).toEqual([{ object_key: 'k/held' }]);
   });
 });
+
+describe('the commit deadline and the sweep grace of pending objects (#2628)', () => {
+  /** D1's clock, as the deadline and the grace read it. */
+  const D1_NOW = `(CAST(strftime('%s', 'now') AS INTEGER) * 1000)`;
+  const d1Second = (db: ReturnType<typeof database>) =>
+    (db.prepare(`SELECT strftime('%s', 'now') AS s`).get() as { s: string }).s;
+
+  /**
+   * Runs `check` (which places records relative to D1's clock and reads
+   * the outcome) until one run starts and ends within one second of that
+   * clock, so each boundary is exact rather than a second off.
+   */
+  async function withinOneSecond(
+    db: ReturnType<typeof database>,
+    check: () => Promise<void>
+  ): Promise<void> {
+    for (let tries = 0; ; tries++) {
+      const start = d1Second(db);
+      await check();
+      if (d1Second(db) === start) return;
+      if (tries >= 4) throw new Error('D1 clock kept ticking mid-check');
+    }
+  }
+
+  /** Sets a record's age, by D1's clock, to exactly `ageMs`. */
+  const setAge = (
+    db: ReturnType<typeof database>,
+    attempt: string,
+    ageMs: number
+  ) =>
+    db
+      .prepare(
+        `UPDATE r2_pending_objects SET created_at = ${D1_NOW} - ? WHERE attempt = ?`
+      )
+      .run(ageMs, attempt);
+
+  it('lets a write commit only while its record is younger than the deadline', async () => {
+    const {
+      PENDING_OBJECT_COMMIT_DEADLINE_MS,
+      PENDING_OBJECT_GRACE_MS,
+      recordPendingObject,
+      requirePendingObjectsStatement
+    } = await import('@openzcad/cloudflare-adapters');
+    // The two windows never meet: a quarter hour lies between them.
+    expect(PENDING_OBJECT_GRACE_MS - PENDING_OBJECT_COMMIT_DEADLINE_MS).toBe(
+      15 * 60 * 1000
+    );
+    const db = database();
+    const d1 = sqliteD1(db);
+    for (const [key, attempt] of [
+      ['e2ee/p1/v/hash.a', 'a'],
+      ['e2ee/p1/v/hash.b', 'b']
+    ] as const) {
+      expect(
+        await recordPendingObject(d1, {
+          key,
+          attempt,
+          projectId: 'p1',
+          ownerUserId: OWNER,
+          bytes: 3,
+          bucket: 'project-storage'
+        })
+      ).toBe('recorded');
+    }
+    const required = (records: (readonly [string, string])[]) =>
+      requirePendingObjectsStatement(d1, records).run();
+    // Just recorded: commits.
+    await expect(required([['e2ee/p1/v/hash.a', 'a']])).resolves.toBeTruthy();
+    await withinOneSecond(db, async () => {
+      // A millisecond inside the deadline still commits...
+      setAge(db, 'a', PENDING_OBJECT_COMMIT_DEADLINE_MS - 1);
+      setAge(db, 'b', PENDING_OBJECT_COMMIT_DEADLINE_MS - 1);
+      await expect(
+        required([
+          ['e2ee/p1/v/hash.a', 'a'],
+          ['e2ee/p1/v/hash.b', 'b']
+        ])
+      ).resolves.toBeTruthy();
+      // ...exactly at it, none does, and one such record refuses the
+      // whole commit.
+      setAge(db, 'b', PENDING_OBJECT_COMMIT_DEADLINE_MS);
+      await expect(required([['e2ee/p1/v/hash.b', 'b']])).rejects.toThrow(
+        'r2_object_not_pending'
+      );
+      await expect(
+        required([
+          ['e2ee/p1/v/hash.a', 'a'],
+          ['e2ee/p1/v/hash.b', 'b']
+        ])
+      ).rejects.toThrow('r2_object_not_pending');
+    });
+    // Nor past it, up to the grace and beyond.
+    setAge(db, 'a', PENDING_OBJECT_GRACE_MS);
+    await expect(required([['e2ee/p1/v/hash.a', 'a']])).rejects.toThrow(
+      'r2_object_not_pending'
+    );
+    // The check writes nothing: both records are still there.
+    expect(
+      db
+        .prepare('SELECT attempt FROM r2_pending_objects ORDER BY attempt')
+        .all()
+    ).toEqual([{ attempt: 'a' }, { attempt: 'b' }]);
+    // A record another attempt holds, or none at all, refuses as before.
+    await expect(required([['e2ee/p1/v/hash.a', 'b']])).rejects.toThrow(
+      'r2_object_not_pending'
+    );
+    await expect(required([['e2ee/p1/v/missing', 'a']])).rejects.toThrow(
+      'r2_object_not_pending'
+    );
+  });
+
+  it('reclaims a record exactly at the grace and none younger, whatever the Worker clock says', async () => {
+    const {
+      drainPendingObjects,
+      PENDING_OBJECT_COMMIT_DEADLINE_MS,
+      PENDING_OBJECT_GRACE_MS,
+      recordPendingObject
+    } = await import('@openzcad/cloudflare-adapters');
+    const { objectBucket } = await import('./support/e2ee-documents');
+    const db = database();
+    const d1 = sqliteD1(db);
+    const bucket = objectBucket();
+    const sweep = () =>
+      drainPendingObjects(d1, { 'project-storage': bucket as never }, null, {
+        olderThanMs: PENDING_OBJECT_GRACE_MS
+      });
+    const records = {
+      aged: 'e2ee/p1/v/hash.aged',
+      young: 'e2ee/p1/v/hash.young',
+      fresh: 'e2ee/p1/v/hash.fresh'
+    };
+    const place = async () => {
+      db.prepare('DELETE FROM r2_pending_objects').run();
+      for (const [attempt, key] of Object.entries(records)) {
+        expect(
+          await recordPendingObject(d1, {
+            key,
+            attempt,
+            projectId: 'p1',
+            ownerUserId: OWNER,
+            bytes: 3,
+            bucket: 'project-storage'
+          })
+        ).toBe('recorded');
+        bucket.objects.set(key, new Uint8Array([1, 2, 3]).buffer);
+      }
+    };
+    // A Worker whose clock runs two hours ahead of D1's reclaims nothing
+    // D1 holds young: the sweep reads D1's clock, as the commit does.
+    const ahead = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.now() + 2 * PENDING_OBJECT_GRACE_MS);
+    try {
+      await withinOneSecond(db, async () => {
+        await place();
+        // Exactly the grace old: reclaimed. A millisecond younger, or
+        // past the commit deadline but inside the grace: kept.
+        setAge(db, 'aged', PENDING_OBJECT_GRACE_MS);
+        setAge(db, 'young', PENDING_OBJECT_GRACE_MS - 1);
+        setAge(db, 'fresh', PENDING_OBJECT_COMMIT_DEADLINE_MS);
+        await sweep();
+        expect(bucket.objects.has(records.aged)).toBe(false);
+        expect(bucket.objects.has(records.young)).toBe(true);
+        expect(bucket.objects.has(records.fresh)).toBe(true);
+      });
+    } finally {
+      ahead.mockRestore();
+    }
+    expect(
+      db
+        .prepare('SELECT attempt FROM r2_pending_objects ORDER BY attempt')
+        .all()
+    ).toEqual([{ attempt: 'fresh' }, { attempt: 'young' }]);
+  });
+});

@@ -1025,3 +1025,139 @@ describe('the shared pending-object sweep (#2622)', () => {
     expect(srv.bucket.objects.has(key)).toBe(false);
   });
 });
+
+describe('the pending-object commit deadline (#2628)', () => {
+  /** Every pending record, aged to exactly `ms` by D1's clock. */
+  const age = (srv: Server, ms: number) => {
+    srv.db
+      .prepare(
+        `UPDATE r2_pending_objects
+         SET created_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 - ?`
+      )
+      .run(ms);
+  };
+
+  async function sweep(srv: Server): Promise<void> {
+    const { drainPendingObjects, PENDING_OBJECT_GRACE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    await drainPendingObjects(
+      srv.env.DB as D1Database,
+      { 'project-storage': srv.bucket as never },
+      null,
+      { olderThanMs: PENDING_OBJECT_GRACE_MS }
+    );
+  }
+
+  /** Runs `meanwhile` just before the write's commit batch. */
+  function atCommit(srv: Server, meanwhile: () => Promise<void> | void) {
+    const db = srv.env.DB as D1Database;
+    const batch = db.batch.bind(db);
+    let armed = true;
+    db.batch = async (statements: D1PreparedStatement[]) => {
+      if (
+        armed &&
+        statements.some((statement) =>
+          (statement as unknown as { sql?: string }).sql?.includes(
+            'INSERT INTO projects'
+          )
+        )
+      ) {
+        armed = false;
+        await meanwhile();
+      }
+      return batch(statements);
+    };
+    return {
+      fired: () => !armed,
+      restore: () => {
+        db.batch = batch;
+      }
+    };
+  }
+
+  it('refuses a plaintext create, adoption or copy stalled to its deadline, and the sweep reclaims its upload', async () => {
+    const { PENDING_OBJECT_COMMIT_DEADLINE_MS, PENDING_OBJECT_GRACE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    const { srv } = await classical();
+    const sourceId = await plaintextSource(srv);
+    for (const [label, path, body] of plaintextCreates(sourceId)) {
+      const before = storedProjectObjects(srv);
+      const projects = projectCount(srv);
+      // Its own cleanup fails too, so only the sweep can remove the upload.
+      const { delete: remove } = srv.bucket;
+      srv.bucket.delete = vi.fn(async () => {
+        throw new Error('R2 is down');
+      });
+      const stall = atCommit(srv, () =>
+        age(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS)
+      );
+      try {
+        const response = await srv.call('POST', path, { user: USER, body });
+        const text = await response.text();
+        expect(stall.fired(), label).toBe(true);
+        expect(response.status, `${label}: ${text}`).toBe(503);
+        expect(JSON.parse(text), label).toMatchObject({
+          code: 'PROJECT_STORAGE_CLEANUP_PENDING'
+        });
+      } finally {
+        stall.restore();
+        srv.bucket.delete = remove;
+      }
+      expect(projectCount(srv), label).toBe(projects);
+      const left = storedProjectObjects(srv).filter(
+        (key) => !before.includes(key)
+      );
+      expect(
+        left.length,
+        `${label}: its upload is still there`
+      ).toBeGreaterThan(0);
+      expect(untracked(srv, before), label).toEqual([]);
+      // Past the deadline but inside the grace: nobody may commit it and
+      // the sweep does not take it yet.
+      age(srv, PENDING_OBJECT_GRACE_MS - 60_000);
+      await sweep(srv);
+      expect(storedProjectObjects(srv), label).toEqual([...before, ...left]);
+      // At the grace, the sweep removes it.
+      age(srv, PENDING_OBJECT_GRACE_MS);
+      await sweep(srv);
+      expect(storedProjectObjects(srv), label).toEqual(before);
+      expect(
+        srv.db.prepare('SELECT COUNT(*) AS n FROM r2_pending_objects').get(),
+        label
+      ).toEqual({ n: 0 });
+    }
+  });
+
+  it('commits a plaintext create, adoption or copy before its deadline, though the sweep runs between its upload and its commit and right after', async () => {
+    const { PENDING_OBJECT_COMMIT_DEADLINE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    const { srv } = await classical();
+    const sourceId = await plaintextSource(srv);
+    for (const [label, path, body] of plaintextCreates(sourceId)) {
+      const before = storedProjectObjects(srv);
+      let uploaded: string[] = [];
+      const stall = atCommit(srv, async () => {
+        // A minute short of the deadline, the sweep runs: it takes nothing.
+        age(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS - 60_000);
+        uploaded = storedProjectObjects(srv);
+        await sweep(srv);
+        expect(storedProjectObjects(srv), label).toEqual(uploaded);
+      });
+      try {
+        const response = await srv.call('POST', path, { user: USER, body });
+        const text = await response.text();
+        expect(stall.fired(), label).toBe(true);
+        expect(response.status, `${label}: ${text}`).toBe(201);
+      } finally {
+        stall.restore();
+      }
+      expect(uploaded.length, label).toBeGreaterThan(before.length);
+      // Right after the commit, a sweep of everything aged keeps it.
+      srv.db.prepare('UPDATE r2_pending_objects SET created_at = 0').run();
+      await sweep(srv);
+      for (const key of uploaded) {
+        expect(srv.bucket.objects.has(key), `${label}: ${key}`).toBe(true);
+      }
+    }
+  });
+});

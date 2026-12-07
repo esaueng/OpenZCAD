@@ -40,6 +40,7 @@ import {
   databaseBefore,
   device,
   initialDocument,
+  largeDocument,
   makeAccount,
   newServer,
   rows,
@@ -3009,4 +3010,158 @@ describe('with the flag off or migration 0042 missing', () => {
     ).json()) as { migration: E2eeMigrationLeaseResponse['migration'] | null };
     expect(started.migration).toBeNull();
   });
+});
+
+describe('the commit deadline of a staged body (#2628)', () => {
+  /** Every pending record, aged to exactly `ms` by D1's clock. */
+  const ageRecords = (srv: Server, ms: number) => {
+    srv.db
+      .prepare(
+        `UPDATE r2_pending_objects
+         SET created_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 - ?`
+      )
+      .run(ms);
+  };
+
+  async function sweep(srv: Server): Promise<void> {
+    const { drainPendingObjects, PENDING_OBJECT_GRACE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    await drainPendingObjects(
+      srv.env.DB as D1Database,
+      {
+        'project-storage': srv.bucket as never,
+        artifacts: srv.bucket as never
+      },
+      null,
+      { olderThanMs: PENDING_OBJECT_GRACE_MS }
+    );
+  }
+
+  /**
+   * A large plaintext project staging its first version, whose body goes
+   * to R2; `meanwhile` runs just before that version's batch.
+   */
+  async function stageLarge(
+    meanwhile: (srv: Server, prefix: string) => Promise<void> | void
+  ) {
+    const srv = server();
+    const created = await srv.call('POST', '/api/projects', {
+      body: {
+        name: 'Large secret',
+        initialDocument: largeDocument('Large secret')
+      }
+    });
+    expect(created.status, await created.clone().text()).toBe(201);
+    const plain = ((await created.json()) as { document: ProjectDocument })
+      .document;
+    const s = await startStaging(srv, plain.projectId);
+    const prefix = `e2ee/${plain.projectId}/v/`;
+    // What the staged create answered (its first version's own answer
+    // when that failed), as the browser's store reports it only in part.
+    const answers: { status: number; code?: string }[] = [];
+    const fetcher = s.d.fetcher;
+    s.d.fetcher = async (path, init) => {
+      const response = await fetcher(path, init);
+      if (path === '/api/e2ee/projects') {
+        const body = (await response
+          .clone()
+          .json()
+          .catch(() => ({}))) as { code?: string };
+        answers.push({ status: response.status, code: body.code });
+      }
+      return response;
+    };
+    const db = srv.env.DB as D1Database;
+    const batch = db.batch.bind(db);
+    let armed = true;
+    db.batch = async (statements: D1PreparedStatement[]) => {
+      if (
+        armed &&
+        statements.some((statement) =>
+          /UPDATE e2ee_project_migrations\s+SET staged_version/.test(
+            (statement as unknown as { sql?: string }).sql ?? ''
+          )
+        )
+      ) {
+        armed = false;
+        await meanwhile(srv, prefix);
+      }
+      return batch(statements);
+    };
+    let failure: unknown = null;
+    try {
+      await s.d.store
+        .createProject({ name: plain.name, initialDocument: plain })
+        .catch((error: unknown) => {
+          failure = error ?? new Error('rejected');
+        });
+    } finally {
+      db.batch = batch;
+    }
+    expect(armed).toBe(false);
+    const bodies = () =>
+      [...srv.bucket.objects.keys()].filter((key) => key.startsWith(prefix));
+    return { srv, plain, failure, answers, bodies };
+  }
+
+  it('refuses a staged version stalled to its deadline, and the sweep reclaims its body', async () => {
+    const { PENDING_OBJECT_COMMIT_DEADLINE_MS, PENDING_OBJECT_GRACE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    let restore = () => {};
+    const { srv, plain, failure, answers, bodies } = await stageLarge((srv) => {
+      ageRecords(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS);
+      // Its own rollback fails as well: only the sweep can remove it.
+      const mock = vi.mocked(srv.bucket.delete);
+      const remove = mock.getMockImplementation()!;
+      mock.mockRejectedValue(new Error('R2 is down'));
+      restore = () => mock.mockImplementation(remove);
+    });
+    restore();
+    expect(failure).not.toBeNull();
+    expect(answers).toEqual([
+      { status: 503, code: 'PROJECT_STORAGE_UNAVAILABLE' }
+    ]);
+    expect(migrationRow(srv, plain.projectId)).toMatchObject({
+      staged_version: 0
+    });
+    expect(count(srv, 'e2ee_project_versions', plain.projectId)).toBe(0);
+    expect(bodies()).toHaveLength(1);
+    ageRecords(srv, PENDING_OBJECT_GRACE_MS - 60_000);
+    await sweep(srv);
+    expect(bodies()).toHaveLength(1);
+    ageRecords(srv, PENDING_OBJECT_GRACE_MS);
+    await sweep(srv);
+    expect(bodies()).toEqual([]);
+    expect(rows(srv, 'SELECT * FROM r2_pending_objects')).toEqual([]);
+  }, 60_000);
+
+  it('stages a version before its deadline and keeps its body, though the sweep runs before and after its commit', async () => {
+    const { PENDING_OBJECT_COMMIT_DEADLINE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    let between: string[] = [];
+    const { srv, plain, failure, answers, bodies } = await stageLarge(
+      async (srv, prefix) => {
+        ageRecords(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS - 60_000);
+        await sweep(srv);
+        between = [...srv.bucket.objects.keys()].filter((key) =>
+          key.startsWith(prefix)
+        );
+      }
+    );
+    expect(failure).toBeNull();
+    expect(answers.map((answer) => answer.status)).toEqual([201]);
+    expect(between).toHaveLength(1);
+    expect(migrationRow(srv, plain.projectId)).toMatchObject({
+      staged_version: plain.version
+    });
+    const body = rows<{ envelope_key: string | null }>(
+      srv,
+      'SELECT envelope_key FROM e2ee_project_versions WHERE project_id = ?',
+      plain.projectId
+    )[0]?.envelope_key;
+    expect(body).toBe(between[0]);
+    srv.db.prepare('UPDATE r2_pending_objects SET created_at = 0').run();
+    await sweep(srv);
+    expect(bodies()).toEqual(between);
+  }, 60_000);
 });

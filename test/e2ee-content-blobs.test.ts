@@ -823,6 +823,13 @@ describe('pending encrypted files', () => {
       now: Date.now() + E2EE_UNREFERENCED_BLOB_GRACE_MS,
       toFake: ['Date']
     });
+    // The sweep judges a pending record's age by D1's clock (#2628), which
+    // the fake Worker clock does not move: the record ages by as much.
+    srv.db
+      .prepare(
+        'UPDATE r2_pending_objects SET created_at = created_at - ? WHERE object_key = ?'
+      )
+      .run(E2EE_UNREFERENCED_BLOB_GRACE_MS, key);
     await worker.scheduled({}, srv.env);
     expect(srv.bucket.objects.has(key)).toBe(false);
     expect(

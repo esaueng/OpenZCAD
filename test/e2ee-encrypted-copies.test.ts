@@ -1541,4 +1541,79 @@ describe('a copy whose verified objects were taken from it before it commits (PR
     await copy();
     expect(srv.bucket.objects.has(key)).toBe(true);
   });
+
+  /** Every pending record, aged to exactly `ms` by D1's clock (#2628). */
+  const ageRecords = (srv: Server, ms: number) =>
+    srv.db
+      .prepare(
+        `UPDATE r2_pending_objects
+         SET created_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 - ?`
+      )
+      .run(ms);
+
+  async function sweep(srv: Server): Promise<void> {
+    const { drainPendingObjects, PENDING_OBJECT_GRACE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    await drainPendingObjects(
+      srv.env.DB as D1Database,
+      {
+        'project-storage': srv.bucket as never,
+        artifacts: srv.bucket as never
+      },
+      null,
+      { olderThanMs: PENDING_OBJECT_GRACE_MS }
+    );
+  }
+
+  it('a copy stalled to its commit deadline commits nothing, and the sweep reclaims what it copied (#2628)', async () => {
+    const { PENDING_OBJECT_COMMIT_DEADLINE_MS, PENDING_OBJECT_GRACE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    let restoreDelete = () => {};
+    const { srv, stalled, copyId, key, db, batch } = await stalledCopy(
+      async ({ srv, key }) => {
+        expect(srv.bucket.objects.has(key)).toBe(true);
+        ageRecords(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS);
+        // Its own rollback fails as well: only the sweep can remove it.
+        const mock = vi.mocked(srv.bucket.delete);
+        const remove = mock.getMockImplementation()!;
+        mock.mockRejectedValue(new Error('R2 is down'));
+        restoreDelete = () => mock.mockImplementation(remove);
+      }
+    );
+    try {
+      await refusedWith(stalled, 503, 'PROJECT_STORAGE_UNAVAILABLE');
+    } finally {
+      restoreDelete();
+      db.batch = batch;
+    }
+    expect(projectIds(srv)).not.toContain(copyId);
+    expect(e2eeRowsOf(srv, copyId)).toEqual(nothingLeft);
+    expect(srv.bucket.objects.has(key)).toBe(true);
+    // Past the deadline, inside the grace: kept for now.
+    ageRecords(srv, PENDING_OBJECT_GRACE_MS - 60_000);
+    await sweep(srv);
+    expect(srv.bucket.objects.has(key)).toBe(true);
+    ageRecords(srv, PENDING_OBJECT_GRACE_MS);
+    await sweep(srv);
+    expect(srv.bucket.objects.has(key)).toBe(false);
+    expect(rows(srv, 'SELECT object_key FROM r2_pending_objects')).toEqual([]);
+  });
+
+  it('a copy committing before its deadline keeps what it copied, though the sweep runs before and after its commit (#2628)', async () => {
+    const { PENDING_OBJECT_COMMIT_DEADLINE_MS } =
+      await import('@openzcad/cloudflare-adapters');
+    const { srv, stalled, copyId, key, db, batch } = await stalledCopy(
+      async ({ srv, key }) => {
+        ageRecords(srv, PENDING_OBJECT_COMMIT_DEADLINE_MS - 60_000);
+        await sweep(srv);
+        expect(srv.bucket.objects.has(key)).toBe(true);
+      }
+    );
+    await stalled;
+    db.batch = batch;
+    expect(projectIds(srv)).toContain(copyId);
+    srv.db.prepare('UPDATE r2_pending_objects SET created_at = 0').run();
+    await sweep(srv);
+    expect(srv.bucket.objects.has(key)).toBe(true);
+  });
 });
