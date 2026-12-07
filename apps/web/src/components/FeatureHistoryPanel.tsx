@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 import {
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
@@ -20,6 +20,7 @@ import {
   type FeatureBuildError
 } from '../lib/featureValidation';
 import { plainRefusalSentence } from '../lib/refusalLanguage';
+import { HistoryRevealContext } from './historyReveal';
 
 interface Props {
   document: ProjectDocument;
@@ -56,6 +57,7 @@ export function FeatureHistoryPanel({
   onSelect,
   onDismissFailure
 }: Props) {
+  const revealRow = useContext(HistoryRevealContext);
   const graph = useMemo(() => featureHistory(document), [document]);
   const selected = graph.features.find((feature) => feature.id === selectedId);
   const downstream = selected ? graph.downstream(selected.featureId) : [];
@@ -192,7 +194,10 @@ export function FeatureHistoryPanel({
               <button
                 type="button"
                 className="secondary"
-                onClick={() => onSelect(blocked.root.id)}
+                onClick={() => {
+                  onSelect(blocked.root.id);
+                  revealRow?.(blocked.root.id);
+                }}
               >
                 Show {blockedByLabel(blocked)}
               </button>

@@ -1268,19 +1268,39 @@ export function HistoryTimeline({
     onSelectFeature(id);
   }
 
-  function showBlockingStep(id: string) {
-    // Selecting the selected step would clear it: only bring it into view.
-    if (id !== selectedFeatureNodeId) {
-      selectHistoryFeature(id);
-      return;
-    }
-    const row = listRef.current?.querySelector<HTMLElement>(
+  /**
+   * Brings a row into view. A find filter that hides it is cleared first,
+   * as Show latest does, so the row is there to scroll to.
+   */
+  function revealRow(id: string) {
+    if (!features.some((feature) => feature.id === id)) return;
+    const visibleNow = listRef.current?.querySelector(
       `[data-node-id="${CSS.escape(id)}"]`
     );
-    if (row) {
-      markProgrammaticScroll();
-      row.scrollIntoView?.({ block: 'nearest' });
+    if (!visibleNow) {
+      onCloseFind();
+      setQuery('');
+      setRelatedOnly(false);
+      setProblemsOnly(false);
     }
+    if (refocusFrame.current !== null)
+      cancelAnimationFrame(refocusFrame.current);
+    refocusFrame.current = requestAnimationFrame(() => {
+      refocusFrame.current = null;
+      const row = listRef.current?.querySelector<HTMLElement>(
+        `[data-node-id="${CSS.escape(id)}"]`
+      );
+      if (row) {
+        markProgrammaticScroll();
+        row.scrollIntoView?.({ block: 'nearest' });
+      }
+    });
+  }
+
+  function showBlockingStep(id: string) {
+    // Selecting the selected step would clear it: only bring it into view.
+    if (id !== selectedFeatureNodeId) selectHistoryFeature(id);
+    revealRow(id);
   }
 
   /** A pointer press on a row's name or its icon. */
@@ -1541,30 +1561,7 @@ export function HistoryTimeline({
   useEffect(() => {
     if (!revealRequest || handledReveal.current === revealRequest.seq) return;
     handledReveal.current = revealRequest.seq;
-    const id = revealRequest.nodeId;
-    if (!features.some((feature) => feature.id === id)) return;
-    const visibleNow = listRef.current?.querySelector(
-      `[data-node-id="${CSS.escape(id)}"]`
-    );
-    if (!visibleNow) {
-      // A filter hides the row: clear it, as Show latest does.
-      onCloseFind();
-      setQuery('');
-      setRelatedOnly(false);
-      setProblemsOnly(false);
-    }
-    if (refocusFrame.current !== null)
-      cancelAnimationFrame(refocusFrame.current);
-    refocusFrame.current = requestAnimationFrame(() => {
-      refocusFrame.current = null;
-      const row = listRef.current?.querySelector<HTMLElement>(
-        `[data-node-id="${CSS.escape(id)}"]`
-      );
-      if (row) {
-        markProgrammaticScroll();
-        row.scrollIntoView?.({ block: 'nearest' });
-      }
-    });
+    revealRow(revealRequest.nodeId);
     // Only a new request reveals; the callbacks it reads are the latest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revealSeq]);

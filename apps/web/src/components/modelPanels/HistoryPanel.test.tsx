@@ -1,6 +1,6 @@
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState, type ComponentProps } from 'react';
+import { useContext, useState, type ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
@@ -23,6 +23,7 @@ import {
   failedFeatureIds,
   type BlockedFailure
 } from '../../lib/featureRepair';
+import { HistoryRevealContext } from '../historyReveal';
 import {
   HistoryFindToggle,
   HistoryPanel,
@@ -470,6 +471,73 @@ describe('HistoryPanel', () => {
         node('Stale 2').id,
         node('Root').id
       ]);
+    });
+
+    it('clears a find filter that hides the blocking step, from the badge or the details', async () => {
+      const user = userEvent.setup();
+      const { document, features, node, representations, failed, blocked } =
+        history();
+      const frames: FrameRequestCallback[] = [];
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation(
+        (callback) => {
+          frames.push(callback);
+          return frames.length;
+        }
+      );
+      // The details' Show button, as FeatureHistoryPanel draws it: it
+      // selects through the workspace and reveals through the list.
+      function Details() {
+        const reveal = useContext(HistoryRevealContext);
+        return (
+          <button type="button" onClick={() => reveal?.(node('Root').id)}>
+            Show Root (#2)
+          </button>
+        );
+      }
+      render(
+        <Harness
+          document={document}
+          features={features}
+          representations={representations}
+          failedFeatureIds={failed}
+          blockedFailures={blocked}
+          historyDetails={<Details />}
+        />
+      );
+      const rootRow = () =>
+        screen.getByText('Root').closest('.feature-row') as HTMLElement;
+      const hideRoot = async () => {
+        await user.click(screen.getByRole('button', { name: 'Find a step' }));
+        await user.type(
+          screen.getByRole('searchbox', { name: 'Find a step' }),
+          'Stale'
+        );
+        expect(screen.queryByText('Root')).toBeNull();
+        act(() => frames.splice(0).forEach((frame) => frame(0)));
+      };
+      const expectRevealed = () => {
+        expect(
+          screen.queryByRole('searchbox', { name: 'Find a step' })
+        ).toBeNull();
+        const scroll = vi.fn();
+        rootRow().scrollIntoView = scroll;
+        act(() => frames.splice(0).forEach((frame) => frame(0)));
+        expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+      };
+
+      await hideRoot();
+      await user.click(
+        screen.getAllByRole('button', {
+          name: 'Blocked by Root (#2). Show it'
+        })[0]!
+      );
+      expectRevealed();
+      expect(rootRow()).toHaveClass('selected');
+
+      await hideRoot();
+      await user.click(screen.getByRole('button', { name: 'Show Root (#2)' }));
+      expectRevealed();
+      vi.restoreAllMocks();
     });
   });
 });
