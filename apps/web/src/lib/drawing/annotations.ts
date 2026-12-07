@@ -426,6 +426,31 @@ function mirrorMatrix(
 }
 
 /**
+ * #2496 (re-check): whether the build refuses Move `data`, its scale not a
+ * positive number (as `resolveTransformFeature` does): the body stays where
+ * it was, while the Move's matrix says it moved.
+ */
+function moveRefused(
+  document: ProjectDocument,
+  data: FeatureData,
+  scope: Record<string, number>
+): boolean {
+  if (data.featureKind !== 'transform' || data.transform.scale === undefined)
+    return false;
+  try {
+    const k = resolveParamValue(
+      data.transform.scale,
+      scope,
+      'move',
+      document.units
+    );
+    return !(Number.isFinite(k) && k > 0);
+  } catch {
+    return true;
+  }
+}
+
+/**
  * #2496: whether Split `split` proves a hole's bore outside the half the
  * piece went into. The bore stands on `axis` where the piece stood at the
  * Split, and no point of it is further than `reach` from that axis. It is
@@ -603,11 +628,26 @@ function documentHolePlacements(
    * a bore of it the walk does not place (a feature pattern's copy, a Move
    * the build refused), which only that ownership lets the table read, as
    * before; the axis it would have stood on is what is left out, so it is
-   * never taken for a bore found there.
+   * never taken for a bore found there. No Split judges a piece placed by
+   * a Move the build refuses (re-check): where the bore stood at the Split
+   * is then not known, though a later Move may cancel the matrix out, as
+   * the bore's final placement assumes. `trusted` is false where `before`
+   * holds such a Move.
    */
-  const splitAway = (piece: BodyPiece, before: (number[] | null)[]) =>
+  const splitAway = (
+    piece: BodyPiece,
+    before: (number[] | null)[],
+    trusted: boolean
+  ) =>
     reach !== null &&
+    trusted &&
     piece.splits.some((split) => {
+      if (
+        piece.transforms
+          .slice(0, split.transformsBefore)
+          .some((move) => moveRefused(document, move.data, scope))
+      )
+        return false;
       const axis = placedBy([
         ...before,
         ...matricesOf(piece).slice(0, split.transformsBefore)
@@ -635,11 +675,14 @@ function documentHolePlacements(
     origin: FeatureNode,
     before: (number[] | null)[],
     mirrored: boolean,
-    away: boolean
+    away: boolean,
+    trusted: boolean
   ) => {
     budget -= 1;
     const pieces = piecesOf(document, origin).filter((piece) => piece.live);
-    const out = pieces.map((piece) => away || splitAway(piece, before));
+    const out = pieces.map(
+      (piece) => away || splitAway(piece, before, trusted)
+    );
     pieces.forEach((piece, index) => {
       const bodyId = piece.bodyId;
       // Pieces moved alike stand in one place: one placement for them, by
@@ -699,7 +742,9 @@ function documentHolePlacements(
       ).filter((piece) => piece.live && piece.bodyId === data.targetBodyId);
       // One that holds the bore where any does; else the copy holds none of
       // it either, and owns it with no axis, as its source does.
-      const holding = live.find((piece) => !away && !splitAway(piece, before));
+      const holding = live.find(
+        (piece) => !away && !splitAway(piece, before, trusted)
+      );
       const source = holding ?? live[0];
       if (!source) continue;
       const mirror = data.featureKind === 'mirror';
@@ -713,11 +758,16 @@ function documentHolePlacements(
             : moveMatrix(document, data, scope)
         ],
         mirror ? !mirrored : mirrored,
-        !holding
+        !holding,
+        trusted &&
+          !moveRefused(document, data, scope) &&
+          !source.transforms.some((move) =>
+            moveRefused(document, move.data, scope)
+          )
       );
     }
   };
-  follow(node, [], false, false);
+  follow(node, [], false, false, true);
   return stopped ? null : placements;
 }
 

@@ -2313,9 +2313,10 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
   it('reads a hole in its split half past a Move the build refuses (#2496 part 4 review)', async () => {
     // A 5 deep tap at (15, 22), then a Move by a scale of −1 and 60 along
     // x, which the build refuses, leaving the plate where it was, then a
-    // split at x = 30. The walk still carries the axis to x = 45 and judges
-    // the half below the plane out; it keeps owning the hole there, so the
-    // tap is read by its callout, as on main.
+    // split at x = 30. The walk still carries the axis to x = 45, so no
+    // Split past that Move judges a piece (re-check): the half below the
+    // plane keeps owning the hole, and the tap is read by its callout, as
+    // on main.
     let document = await drill(plateOf(12), 15, 22, tap(5));
     document = transformBody(document, {
       name: 'Flip',
@@ -2336,8 +2337,48 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         rows: [['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU']]
       }
     });
+    // Placed as on main: no Split judges a piece past the refused Move.
     const first = holes.holeIds!()[0]!;
-    expect(axesOf(holes, first, split.secondBodyId)).toEqual([null]);
+    expect(axesOf(holes, first, split.secondBodyId)).toEqual([[45, -22]]);
+  }, 180_000);
+
+  it('judges no split past a Move the build refuses (#2496 part 4 re-check)', async () => {
+    // Taps 5 deep at (15, 22) and 8 deep at (5, 10), then the refused
+    // Move above, a split at x = 30, and the half below the plane moved
+    // back by the same refused Move. The two Moves' matrices cancel, so the
+    // walk places both taps where they stand, as main does; at the Split it
+    // would put them at x = 45 and 55, which says nothing of where the
+    // plate was, so the Split judges no piece, and both taps are read by
+    // their axes, as on main.
+    const flip = (document: ProjectDocument, targetBodyId: BodyId) =>
+      transformBody(document, {
+        name: 'Flip',
+        targetBodyId,
+        translation: { x: 60, y: 0, z: 0 },
+        scale: -1
+      }).document;
+    let document = await drill(plateOf(12), 15, 22, tap(5));
+    document = await drill(document, 5, 10, tap(8));
+    document = flip(document, last(document));
+    const split = splitAt(document, 'x', 30);
+    document = flip(split.document, split.secondBodyId);
+    const { holes, resolved } = await tableOf(document, split.secondBodyId, [
+      /scale/i,
+      /scale/i
+    ]);
+    expect(resolved.ok && 'unread' in resolved.resolved).toBe(false);
+    expect(resolved).toMatchObject({
+      ok: true,
+      resolved: {
+        rows: [
+          ['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 THRU'],
+          ['B1', '5', '10', '1/4-20 UNC × 8 DEEP, Ø5.11 THRU']
+        ]
+      }
+    });
+    const [first, second] = holes.holeIds!();
+    expect(axesOf(holes, first!, split.secondBodyId)).toEqual([[15, 22]]);
+    expect(axesOf(holes, second!, split.secondBodyId)).toEqual([[5, 10]]);
   }, 180_000);
 
   it('judges a split piece only by its first tool (#2496 part 4 review)', async () => {
