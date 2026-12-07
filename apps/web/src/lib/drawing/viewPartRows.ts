@@ -281,7 +281,7 @@ export function viewPartRowMismatches(
       return `${listed(names)} as ${rowName.get(rowId)} builds ${names.length === 1 ? 'it' : 'them'}`;
     });
     const them = unread.length === 1 ? 'it' : 'them';
-    return `${label(view)} draws ${listed(said)}, as the assembly shows ${them}, but a dimension, note, balloon, hole table or cosmetic thread on ${them} is not read from that configuration yet, so the sheet does not export.`;
+    return `${label(view)} draws ${listed(said)}, as the assembly shows ${them}, but a note on the paper, a hole callout or an exploded cosmetic thread on ${them} cannot be read from that configuration for certain, so the sheet does not export.`;
   }
 }
 
@@ -305,9 +305,9 @@ export type SheetPartRowSwaps = ReadonlyMap<
  * #2840: how a view drawing a pinned part's body from the part's own row
  * stands, for the guard: `right` when everything the view shows of it is
  * that row's, so it is not named; `unread` when the body is drawn from that
- * row but something on it (a dimension, a note, a balloon, a hole table, a
- * cosmetic thread) is still read from the view's row, so it is named and
- * the export held. A body drawn as today has no state.
+ * row but something on it cannot be read from that row for certain
+ * (`partRowState`), so it is named and the export held. A body drawn as
+ * today has no state.
  */
 export type PartRowState = 'right' | 'unread';
 
@@ -427,29 +427,37 @@ export function partRowSwapper(
 
 /**
  * #2840: whether a pinned part's body drawn from its own row is drawn
- * `right` or is `unread` (`PartRowState`): unread when a dimension, a note
- * or a balloon on the sheet names the body (in this view, or on the paper),
- * a hole table lists the view's bores, or the body has a cosmetic thread
- * (`threaded`) in either row. Read from the stored annotations as text, so
- * any reference to the body counts.
+ * `right` or is `unread` (`PartRowState`). What a view's dimensions, notes,
+ * balloons, marks, hole callouts and hole table read of the body, and the
+ * cosmetic threads it draws on it, come from the build its outlines came
+ * from. It is unread only where that cannot be said for certain:
+ *
+ * - an annotation on the paper (no view) names the body: which view's
+ *   drawing of it it reads is not known;
+ * - the row's hole callouts cannot be read (`holesUnread`);
+ * - the body is threaded (`threaded`, in its row) in an exploded view,
+ *   where threads are drawn as the body was modelled, not where the view
+ *   places it.
+ *
+ * Read from the stored annotations as text, so any reference counts.
  */
 export function partRowState(
   sheet: Pick<DrawingSheet, 'annotations'>,
-  viewId: DrawingViewId,
   bodyId: BodyId,
-  threaded: boolean
+  {
+    exploded,
+    threaded,
+    holesUnread
+  }: { exploded: boolean; threaded: boolean; holesUnread: boolean }
 ): PartRowState {
-  if (threaded) return 'unread';
+  if (holesUnread || (exploded && threaded)) return 'unread';
   const named = JSON.stringify(bodyId);
-  for (const annotation of sheet.annotations ?? []) {
-    const on = (annotation as { viewId?: DrawingViewId }).viewId;
-    if (annotation.kind === 'hole-table' && on === viewId) return 'unread';
+  for (const annotation of sheet.annotations ?? [])
     if (
-      (on === undefined || on === viewId) &&
+      (annotation as { viewId?: DrawingViewId }).viewId === undefined &&
       JSON.stringify(annotation).includes(named)
     )
       return 'unread';
-  }
   return 'right';
 }
 

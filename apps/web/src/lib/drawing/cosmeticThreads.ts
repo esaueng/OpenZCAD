@@ -411,3 +411,35 @@ export function viewCosmeticThreads(
     occluded: (point) => occludedFromViewer(shown, point, direction)
   };
 }
+
+/**
+ * #2840: the cosmetic threads a view draws where some of its bodies are
+ * drawn from a pinned part's own configuration row (`partBodies`): each of
+ * those as that row builds it (`bodies`, by id: the body the view draws)
+ * and calls its holes out (`holes`, read for the view and that body), the
+ * rest as `viewCosmeticThreads` reads them. All of them stand in front of
+ * one another as drawn.
+ */
+export function partRowCosmeticThreads(
+  view: Pick<DrawingView, 'viewId' | 'bodyIds' | 'section' | 'configurationId'>,
+  bodies: Readonly<Record<string, ThreadSourceBody | undefined>>,
+  holes: HoleCalloutLookup,
+  direction: Vector3,
+  partBodies: ReadonlySet<string>
+): ViewCosmeticThreads {
+  if (view.section || view.configurationId)
+    return { threads: [], occluded: () => false };
+  const shown = view.bodyIds.map((bodyId) => bodies[bodyId]);
+  const threads = view.bodyIds.flatMap((bodyId) =>
+    cosmeticThreads(
+      [bodies[bodyId]],
+      partBodies.has(bodyId)
+        ? (featureId) => holes(featureId, view.viewId, bodyId)
+        : holes
+    )
+  );
+  return {
+    threads,
+    occluded: (point) => occludedFromViewer(shown, point, direction)
+  };
+}

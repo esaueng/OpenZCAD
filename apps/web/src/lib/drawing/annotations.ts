@@ -190,18 +190,21 @@ export function viewModelBody(
  * M01: a hole's callout data by the hole's feature id, else null. `viewId`
  * names the view the bore is read in: a view that draws another
  * configuration row reads that row's callout (F06, `viewHoleCallouts`), as it
- * draws that row's bore.
+ * draws that row's bore. `bodyId` names the body the bore is in: a body a
+ * view draws from a pinned part's own row reads that row's (#2840).
  */
 export type HoleCalloutLookup = ((
   featureId: FeatureId,
-  viewId?: DrawingViewId
+  viewId?: DrawingViewId,
+  bodyId?: string
 ) => HoleCallout | null) & {
   /**
-   * Every hole the lookup reads callouts of, for `viewId` as the lookup
-   * reads them: a hole table takes the callout of the one a modeled
-   * thread's bore matches, whose faces name no hole (#2170). Absent, none.
+   * Every hole the lookup reads callouts of, for `viewId` (and `bodyId`)
+   * as the lookup reads them: a hole table takes the callout of the one a
+   * modeled thread's bore matches, whose faces name no hole (#2170).
+   * Absent, none.
    */
-  holeIds?: (viewId?: DrawingViewId) => readonly FeatureId[];
+  holeIds?: (viewId?: DrawingViewId, bodyId?: string) => readonly FeatureId[];
   /**
    * Whether hole `featureId` drilled body `bodyId` as the history leaves it
    * (the hole's result, carried on by later features: `bodyPiecesAfter`),
@@ -659,24 +662,39 @@ export function holeCalloutSnapshot(
  * so the active row's size, depth or thread length beside it would be
  * another part's. Null there (the row could not be read) calls nothing
  * out, never the active row's in its place. Every other view reads `active`.
+ *
+ * #2840: a body a view draws from a pinned part's own row (`parts`, by
+ * view, then by body) reads that row's callouts, when the read names the
+ * body; a read in such a view that names no body has no one row to read,
+ * and calls nothing out.
  */
 export function viewHoleCallouts(
   active: HoleCalloutLookup,
-  rows: ReadonlyMap<DrawingViewId, HoleCalloutLookup | null>
+  rows: ReadonlyMap<DrawingViewId, HoleCalloutLookup | null>,
+  parts: ReadonlyMap<
+    DrawingViewId,
+    ReadonlyMap<string, HoleCalloutLookup | null>
+  > = new Map()
 ): HoleCalloutLookup {
-  if (rows.size === 0) return active;
-  const lookup: HoleCalloutLookup = (featureId, viewId) => {
-    if (viewId === undefined || !rows.has(viewId)) return active(featureId);
-    return rows.get(viewId)?.(featureId) ?? null;
+  if (rows.size === 0 && parts.size === 0) return active;
+  /** The lookup a read in `viewId` of `bodyId` takes; undefined: none. */
+  const of = (
+    viewId: DrawingViewId | undefined,
+    bodyId: string | undefined
+  ): HoleCalloutLookup | null | undefined => {
+    if (viewId === undefined) return active;
+    const byBody = parts.get(viewId);
+    if (byBody) {
+      if (bodyId === undefined) return undefined;
+      if (byBody.has(bodyId)) return byBody.get(bodyId);
+    }
+    return rows.has(viewId) ? rows.get(viewId) : active;
   };
-  lookup.holeIds = (viewId) =>
-    viewId === undefined || !rows.has(viewId)
-      ? (active.holeIds?.() ?? [])
-      : (rows.get(viewId)?.holeIds?.() ?? []);
+  const lookup: HoleCalloutLookup = (featureId, viewId, bodyId) =>
+    of(viewId, bodyId)?.(featureId) ?? null;
+  lookup.holeIds = (viewId, bodyId) => of(viewId, bodyId)?.holeIds?.() ?? [];
   lookup.holePlacement = (featureId, bodyId, viewId) =>
-    (viewId === undefined || !rows.has(viewId)
-      ? active.holePlacement?.(featureId, bodyId)
-      : rows.get(viewId)?.holePlacement?.(featureId, bodyId)) ?? NOT_HERE;
+    of(viewId, bodyId)?.holePlacement?.(featureId, bodyId) ?? NOT_HERE;
   return lookup;
 }
 
@@ -695,14 +713,16 @@ function boreCallout(
   radius: number,
   holes: HoleCalloutLookup,
   /** The view the bore is read in, whose row's callout it takes (F06). */
-  viewId: DrawingViewId | undefined
+  viewId: DrawingViewId | undefined,
+  /** The body the bore is in, whose part's row it may be read in (#2840). */
+  bodyId: string
 ): HoleCallout | null {
   const faces = body?.topology?.faces ?? [];
   for (const hash of edge.adjacentFaceHashes ?? []) {
     const face = faces.find((candidate) => candidate.hash === hash);
     const holeId = face?.reference ? holeOfBoreFace(face.reference) : null;
     if (!holeId) continue;
-    const callout = holes(holeId, viewId);
+    const callout = holes(holeId, viewId, bodyId);
     if (
       callout &&
       (callout.standard || callout.thread) &&
@@ -2996,7 +3016,8 @@ export function resolveDrawingAnnotation(
               found.edge,
               circle.radius,
               holes,
-              view.viewId
+              view.viewId,
+              annotation.edge.bodyId
             )
           : null;
       // v105: a thread class follows the tapped hole's designation, in its
@@ -4859,7 +4880,9 @@ function holeTable(
       const mouth = startsNearer ? geometry.axisStart : geometry.axisEnd;
       const end = startsNearer ? geometry.axisEnd : geometry.axisStart;
       const holeId = face.reference ? tableHoleOf(face.reference) : null;
-      const callout = holeId ? (holes?.(holeId, view.viewId) ?? null) : null;
+      const callout = holeId
+        ? (holes?.(holeId, view.viewId, bodyId) ?? null)
+        : null;
       if (
         !callout &&
         !(
@@ -5218,16 +5241,16 @@ function holeTable(
         )
         .find((id): id is FeatureId => id !== null);
       const nameCallout = nameOf
-        ? (holes?.(nameOf, view.viewId) ?? null)
+        ? (holes?.(nameOf, view.viewId, bodyId) ?? null)
         : null;
       if (nameOf && fits(nameCallout))
         owner = { holeId: nameOf, callout: nameCallout };
       if (!owner && threaded && holes) {
         // A modeled thread names no hole: the modeled tapped holes whose
         // drill and thread its crests and roots are.
-        const tapped = (holes.holeIds?.(view.viewId) ?? []).flatMap(
+        const tapped = (holes.holeIds?.(view.viewId, bodyId) ?? []).flatMap(
           (holeId) => {
-            const callout = holes(holeId, view.viewId);
+            const callout = holes(holeId, view.viewId, bodyId);
             const thread = callout?.thread;
             return fits(callout) &&
               thread &&
