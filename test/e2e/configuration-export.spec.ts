@@ -14,6 +14,10 @@ import type { Download, Page } from '@playwright/test';
 import { createProject, expect, stubApi, test } from './openzcad-fixtures';
 import { reimportSolids } from '../support/exchange-harness';
 import { rowExportScopeModel } from '../support/row-export-scope-fixture';
+import {
+  PINNED_CYLINDER_NOTE,
+  pinnedFailingRowModel
+} from '../support/pinned-failing-row-fixture';
 
 /**
  * F06 slice 2: any configuration exports exactly, without being shown. The
@@ -205,6 +209,69 @@ test(
       'Pad Body not exported: “Pad” failed to rebuild, so it has no geometry to write.'
     );
     await expect(page.getByRole('radio', { name: 'Use Sound' })).toBeChecked();
+    expect(errors).toEqual([]);
+  }
+);
+
+test(
+  'leaves a part its pinned row fails to build out of a mesh file and says so (#2825)',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(150_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    // Narrow (active) builds the Cylinder and the Plate; the Cylinder's part
+    // is pinned to Wide, where the Cylinder fails. Nothing here has built
+    // Wide: the export builds it.
+    await openProject(page, pinnedFailingRowModel('user_e2e').document);
+    await expect(
+      page
+        .getByRole('group', { name: 'Workspace status' })
+        .getByLabel(/ · \d+ features? · \d+ bod(y|ies)\. Sync /)
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('radio', { name: 'Use Narrow' })).toBeChecked();
+    const status = page.getByRole('contentinfo');
+
+    // File › Export mesh…, binary STL.
+    const fileMenu = page.locator('details.file-menu');
+    await fileMenu.locator('summary').click();
+    await fileMenu.getByRole('button', { name: /Export mesh/ }).click();
+    const dialog = page.getByRole('dialog', { name: 'Export mesh' });
+    await dialog.getByRole('radio', { name: 'STL (binary)' }).check();
+    const stl = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: /^Export STL/ }).click();
+    const stlFile = await stl;
+    // The Plate alone: 40 × 40 × 2 at z 30, never the Cylinder.
+    const stlMeasure = await reimportSolids('stl-binary', await bytes(stlFile));
+    expect(stlMeasure.volume).toBeCloseTo(3200, 0);
+    expect(stlMeasure.bounds.min[2]).toBeCloseTo(30, 3);
+    await expect(status).toContainText(
+      `Exported 1 body to ${stlFile.suggestedFilename()}.`
+    );
+    await expect(status).toContainText(PINNED_CYLINDER_NOTE);
+
+    // The command palette's Export mesh…, 3MF: the same answer.
+    const palette = page.getByRole('combobox', { name: 'Search commands' });
+    await palette.fill('Export mesh');
+    await page
+      .getByRole('listbox', { name: 'Commands' })
+      .getByRole('option', { name: /Export mesh/ })
+      .first()
+      .click();
+    await dialog.getByRole('radio', { name: '3MF', exact: true }).check();
+    const threeMf = page.waitForEvent('download');
+    await dialog.getByRole('button', { name: /^Export 3MF/ }).click();
+    const threeMfFile = await threeMf;
+    const threeMfMeasure = await reimportSolids(
+      '3mf',
+      await bytes(threeMfFile)
+    );
+    expect(threeMfMeasure.fileObjects).toBe(1);
+    expect(threeMfMeasure.volume).toBeCloseTo(3200, 0);
+    await expect(status).toContainText(
+      `Exported 1 body to ${threeMfFile.suggestedFilename()}.`
+    );
+    await expect(status).toContainText(PINNED_CYLINDER_NOTE);
     expect(errors).toEqual([]);
   }
 );
