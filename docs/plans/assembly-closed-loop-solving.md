@@ -781,38 +781,27 @@ loop through the solve or refuses, naming the loop.
   ([`loopExport.ts`](../../apps/web/src/lib/assembly/loopExport.ts)) from
   its own lazy chunk before it posts an export that could place parts.
   The client asks only when the assembly has joints and the format places
-  parts. While a driven loop is open, the export is refused whole with the
-  loop's message. An export of another configuration row (an id naming a
-  row of the table other than the active one; any other id exports the
-  active row, as the writer takes it) writes that whole row, whatever bodies are asked for, and builds parts the main
-  thread cannot see, so which loops it keeps, and whether they close on
-  the tree that row solves, is unknown there. Review rounds found ways for
-  finer rules to write such a loop open (a loop closed with every part
-  built opens past tolerance once a row drops a link). So that export is
-  refused whenever the assembly has a loop, and the message says to export
-  with that row active, where its loops are checked. Checking another
-  row's own parts is #2897.
+  parts. While a loop Assemble shows in the active configuration does not
+  close, the export is refused whole with the loop's message (owner
+  decision, option A, 2026-12-07). The check reads the state Assemble
+  shows: the parts whose body is built and not consumed, as the document's
+  representations hold them. It leaves out the parts the export leaves
+  out: a part a parameter hides, unless it is pinned to another
+  configuration row, whose row supplies it. An export of bodies no part was
+  made from carries no placement, so it is not refused. Any body a part's
+  body was made into (a split, a fillet) may stand for that part, so it
+  counts. An export of another configuration row is not checked (#2897).
 
-  Otherwise an export of bodies no part was made from carries no
-  placement, so it is not refused; any body a part's body was made into (a
-  split, a fillet) may stand for that part in the row it is pinned to, so
-  it counts. The writer places the parts its own build holds, which the
-  main thread knows only from the document's representations, and those
-  may be of another row or an older build (a consumed flag left from a row
-  that used the part as a boolean tool). So the loops are checked with each
-  of three candidate part sets: the parts Assemble shows (built, not
-  consumed, not hidden by a parameter); every part a parameter does not
-  hide and the document does not show consumed, built or not; and every
-  part a parameter does not hide. A part pinned to another configuration
-  row counts as built in each. An open driven loop in any set refuses the
-  export, so a set can only add refusals. Each set has caught a case the
-  others missed. For example, with a consumed bypass link that merges a
-  four-bar into a block the solver declines, only the second set shows the
-  four-bar open. A part consumed into a body a parameter hides is refused
-  where `main` exports the rest: over-refusal, never an open loop written.
-  The writer's own set may be none of the three, and the main thread cannot
-  know it. Checking the set the writer actually places needs code in the
-  writer, in the `exact` chunks (#2898).
+  The writer places the parts its own build holds, and that can differ
+  from what Assemble shows: a part whose representation is missing or
+  marked consumed by another row or an older build, which the writer
+  rebuilds. Review rounds found such cases where the export writes a loop
+  open. A main-thread check against a union of guessed part sets caught
+  them, but also refused ordinary exports `main` makes: a linkage with one
+  link suppressed, directly or by a configuration row, and the others
+  moved. The owner chose to check only what Assemble shows. Those cases
+  write what `main` writes, and a check inside the writer, against the set
+  it places, is #2898.
 - **Interference at rest.** `assemblyInterferenceOperands` returns `open`
   when a driven loop is open at the stored values. The panel then shows
   why and disables Check.
@@ -851,17 +840,17 @@ and interference of loops", covers:
 - the rest check passing a closed loop and refusing an open one;
 - an export of an open loop refused, also for one part's body, and not for
   a body no part shows;
-- another row's export refused, a row id the table does not hold taken as
-  the active row, and a parameter-hidden part left out as the writer
-  leaves it, a part consumed into a hidden body checked with the loop, and
-  a stale consumed flag not letting an open loop through, and a consumed
-  bypass that merges an open four-bar into a declined block refused;
-- another row's export refused for any loop, closed or not, also one the
-  solver declines with every part built, and whatever bodies it asks for,
-  while the active row exports a closed loop, and a declined one as on
-  main (#2892);
-- the active row's export refused where Assemble shows a loop part
-  unbuilt but the writer would build it, and a closed loop exported;
+- a loop Assemble shows broken exported: a part unbuilt, consumed into a
+  body a parameter hides, carrying a stale consumed flag, or a consumed
+  bypass with an unbuilt rocker (the last two are #2898's cases);
+- a parameter-hidden part left out as the writer leaves it, and a row id
+  the table does not hold taken as the active row and checked;
+- another configuration row exported, open, closed or declined, while the
+  active row refuses its open loop and exports a declined one as on main
+  (#2892);
+- a four-bar whose rocker is suppressed, directly or by the active row,
+  exported with its other links moved, and refused again once a row that
+  builds the rocker is active;
 - an export of a part hidden in the active row but pinned to another row
   refused while its loop is open, also of a body made from that part's;
 - a study keying a declined loop moving only its keyed joint, as on main;

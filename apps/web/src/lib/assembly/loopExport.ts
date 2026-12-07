@@ -6,11 +6,9 @@ import {
   staleAssemblyComponents
 } from '@openzcad/document-core';
 import {
-  assemblyJointForest,
   assemblyOpenLoopMessage,
   assemblyOpenLoops,
   millimetresPerUnit,
-  ownEntry,
   type BodyId,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -18,31 +16,23 @@ import {
 /**
  * AS09 slice 4: why an export cannot place the assembly's parts, or null.
  * An export writes each part a body shows at its solved pose from the
- * stored joint values (AS04). A loop the solver drives that does not close
- * at those values has no assembled pose, so the file would describe an
- * open loop: the export is refused instead, whole. A loop the solver does
- * not drive is exported as before.
+ * stored joint values (AS04). A loop Assemble shows as not closing in the
+ * active configuration has no assembled pose, so the file would describe
+ * it open: the export is refused instead, whole, with the message Assemble
+ * gives. A loop the solver does not drive is exported as before.
  *
- * An export of another configuration row (`rowId` naming a row of the
- * table other than the active one) writes that whole row,
- * whatever bodies are asked for, and builds parts this thread cannot see:
- * which loops it keeps, and whether they close, is unknown here. An
- * assembly with any loop is refused there, to be exported with that row
- * active, where its loops are checked (#2897).
+ * The check reads the state Assemble shows (owner decision, option A): the
+ * parts whose body is built and not consumed, as the document's
+ * representations hold them, less the parts the export leaves out (a part
+ * a parameter hides, unless it is pinned to another configuration row,
+ * whose row supplies it). It does not guess at the parts the exact writer's
+ * own build holds: where that differs from what Assemble shows, the export
+ * writes what it wrote before loops were solved, as `main` does (#2898).
+ * An export of another configuration row is not checked here (#2897).
  *
- * Otherwise only an export that may write a part is refused: `bodyIds`
- * empty means every shown body, and a body a part's body was made into
- * (here or in a row the part is pinned to) may stand for that part. The
- * writer places the parts its own build holds, which this thread knows only
- * from the document's representations, and those may be of another row or
- * an older build. So the loops are checked with each of three candidate
- * part sets, none of which is known to be the writer's: the parts Assemble
- * shows (built, not consumed, not hidden by a parameter); every part a
- * parameter does not hide and the document does not show consumed, built
- * or not; and every part a parameter does not hide. A part pinned to
- * another configuration row counts as built in each. An open loop in any
- * refuses the export: a set can only add refusals. The writer's own set
- * may still be none of these (#2898).
+ * Only an export that may write a part is refused: `bodyIds` empty means
+ * every shown body, and a body a part's body was made into (here or in a
+ * row the part is pinned to) may stand for that part.
  * Kept out of the exact kernel's chunks: the geometry worker client asks
  * this, from its own lazy chunk, before it sends the export.
  */
@@ -56,19 +46,14 @@ export function exportLoopRefusal(
     return null;
   const table = document.configurations;
   const activeRowId = table?.activeRowId;
-  // Another row exactly as the writer takes one: a row of the table that is
-  // not the active one. Any other id exports the active row.
-  const row =
-    typeof rowId === 'string' && rowId !== activeRowId
-      ? table?.rows.find((entry) => entry.id === rowId)
-      : undefined;
-  if (row) {
-    const closure = assemblyJointForest(set).closures[0];
-    if (!closure) return null;
-    const name =
-      set.joints.find((j) => j.id === closure.jointId)?.name ?? closure.jointId;
-    return `The loop closed by ${name} is checked only in the active configuration. Make ${row.name} active to export it.`;
-  }
+  // Another row as the writer takes one: a row of the table that is not
+  // the active one. Any other id exports the active row.
+  if (
+    typeof rowId === 'string' &&
+    rowId !== activeRowId &&
+    table?.rows.some((entry) => entry.id === rowId)
+  )
+    return null;
   if (bodyIds.length > 0) {
     const parts = new Set<BodyId>(set.components.map((c) => c.bodyId));
     const sources = bodySourceMap(document);
@@ -83,30 +68,29 @@ export function exportLoopRefusal(
     };
     if (!bodyIds.some(ofPart)) return null;
   }
+  const live = (bodyId: BodyId) => isLiveAssemblyBody(document, bodyId);
   const hidden = getParameterHiddenBodyIds(document);
-  const openWith = (isLive: (bodyId: BodyId) => boolean) => {
-    const stale = staleAssemblyComponents(
-      assemblyComponentBodies(document, isLive)
-    );
-    for (const component of set.components)
-      if (
-        component.configurationId &&
-        component.configurationId !== activeRowId
-      )
-        stale.delete(component.id);
-    return assemblyOpenLoops(set, {
-      millimetresPerUnit: millimetresPerUnit(document.units),
-      staleComponents: stale
-    })[0];
-  };
-  const consumed = (bodyId: BodyId) =>
-    ownEntry(document.derived.bodyRepresentations, bodyId)?.consumed === true;
-  const open =
-    openWith(
-      (bodyId) => isLiveAssemblyBody(document, bodyId) && !hidden.has(bodyId)
-    ) ??
-    openWith((bodyId) => !hidden.has(bodyId) && !consumed(bodyId)) ??
-    openWith((bodyId) => !hidden.has(bodyId));
+  // Stale as Assemble shows the parts, and stale where the export leaves a
+  // hidden part out, unless another row supplies it.
+  const stale = staleAssemblyComponents(
+    assemblyComponentBodies(document, live)
+  );
+  const left = staleAssemblyComponents(
+    assemblyComponentBodies(
+      document,
+      (bodyId) => live(bodyId) && !hidden.has(bodyId)
+    )
+  );
+  for (const component of set.components)
+    if (
+      left.has(component.id) &&
+      !(component.configurationId && component.configurationId !== activeRowId)
+    )
+      stale.add(component.id);
+  const open = assemblyOpenLoops(set, {
+    millimetresPerUnit: millimetresPerUnit(document.units),
+    staleComponents: stale
+  })[0];
   return open
     ? `${assemblyOpenLoopMessage(set, open)} Close it in Assemble to export the assembly.`
     : null;

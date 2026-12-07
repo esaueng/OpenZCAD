@@ -9,18 +9,25 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
+  activateConfiguration,
+  addConfigurationColumn,
+  addConfigurationRow,
   assemblyInterferenceOperands,
   assemblySweepPositions,
   configureParameterToggle,
+  createConfigurations,
+  setConfigurationCell,
   createProjectDocument,
   listParameters,
   planAssemblySweep,
   sweepMovedJoints
 } from '@openzcad/document-core';
 import {
+  FEATURE_SUPPRESSED_METADATA_KEY,
   LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD,
   LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
   assemblyLoopClosureGaps,
+  isFeatureSuppressed,
   solveAssembly,
   solveAssemblyLoops,
   toUserId,
@@ -2313,16 +2320,14 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(exportLoopRefusal(open, ['body_elsewhere' as BodyId])).toBeNull();
   });
 
-  it('refuses another row’s export of an open loop, and leaves parts out as the writer does (review)', () => {
+  it('checks the loops Assemble shows, and leaves parts out as the writer does (option A)', () => {
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
     // The rocker's representation missing in the active row: Assemble
-    // shows its loop broken, but the writer builds the rocker from its
-    // feature and would place the loop open, so it is refused (re-check).
+    // shows its loop broken, so the export is not refused (option A). A
+    // writer that rebuilds the rocker writes it open, as main does (#2898).
     const { stale: unbuilt } = staleRocker(open);
     for (const row of [undefined, null, open.configurations?.activeRowId])
-      expect(exportLoopRefusal(unbuilt, [], row)).toBe(
-        'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.'
-      );
+      expect(exportLoopRefusal(unbuilt, [], row)).toBeNull();
     // Closed, it exports.
     expect(
       exportLoopRefusal(
@@ -2330,14 +2335,12 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         []
       )
     ).toBeNull();
-    // Another row may build it: its loops can't be checked from here, so
-    // the export is refused rather than written.
-    expect(exportLoopRefusal(withRows(unbuilt), [], 'row_b')).toBe(
-      'The loop closed by tie is checked only in the active configuration. Make Lifted active to export it.'
-    );
+    // Another row is not checked here (option A, #2897).
+    expect(exportLoopRefusal(withRows(unbuilt), [], 'row_b')).toBeNull();
     // A row id the table does not hold exports the active row, as the
-    // writer takes it (re-check).
-    expect(exportLoopRefusal(withRows(unbuilt), [], 'row_missing')).toMatch(
+    // writer takes it, and is checked as the active row (re-check).
+    expect(exportLoopRefusal(withRows(unbuilt), [], 'row_missing')).toBeNull();
+    expect(exportLoopRefusal(withRows(open), [], 'row_missing')).toMatch(
       /^The loop of crank, coupler, rocker and tie does not close as it stands/
     );
     // A part a parameter hides is left out of the placements, as the
@@ -2353,9 +2356,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       exportLoopRefusal(toggled, [open.bodyOrder[2] as BodyId])
     ).toBeNull();
     // A boolean consumes the rocker's body into one a parameter hides. The
-    // writer places neither, but the document's consumed flag may be of
-    // another row or an older build, so the loop is checked with the rocker
-    // and refused: over-refusal, never an open loop written (re-check).
+    // writer places neither, so the coupler exports as on main (option A).
     const rockerBody = open.bodyOrder[3] as BodyId;
     const remade = withBodyMadeFrom(
       open,
@@ -2371,6 +2372,9 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
           [rockerBody]: {
             ...remade.derived.bodyRepresentations[rockerBody]!,
             consumed: true
+          },
+          ['body_rocker_cut' as BodyId]: {
+            ...remade.derived.bodyRepresentations[rockerBody]!
           }
         }
       }
@@ -2382,11 +2386,11 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     const cutToggle = listParameters(cut).find((p) => p.name === 'Cut_on');
     if (!cutToggle) throw new Error('no toggle');
     cutToggle.expression = '0';
-    expect(exportLoopRefusal(cut, [open.bodyOrder[2] as BodyId])).toMatch(
-      /^The loop of crank, coupler, rocker and tie does not close/
-    );
+    expect(exportLoopRefusal(cut, [open.bodyOrder[2] as BodyId])).toBeNull();
     // A consumed flag left from a row that used the rocker as a boolean
-    // tool: the writer rebuilds the rocker and would place the loop open.
+    // tool: Assemble shows the rocker consumed and the loop broken, so the
+    // export is not refused (option A). A writer that rebuilds the rocker
+    // writes it open, as main does (#2898).
     const flagged: ProjectDocument = {
       ...open,
       derived: {
@@ -2400,35 +2404,28 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         }
       }
     };
-    expect(exportLoopRefusal(flagged, [open.bodyOrder[2] as BodyId])).toMatch(
-      /^The loop of crank, coupler, rocker and tie does not close/
-    );
+    expect(
+      exportLoopRefusal(flagged, [open.bodyOrder[2] as BodyId])
+    ).toBeNull();
     // Shown, the cut stands for the rocker and closes the open loop.
     expect(exportLoopRefusal(consumed, [open.bodyOrder[2] as BodyId])).toMatch(
       /^The loop of crank, coupler, rocker and tie does not close/
     );
   });
 
-  it('refuses another row’s export of any loop, closed or not (re-check)', () => {
-    // Another row may build a subset of the parts, which re-solves the
-    // loops on another tree: a loop closed with every part built is not
-    // known to close there, so it is refused too.
+  it('exports another configuration row of a looped assembly, as main does (option A)', () => {
+    // Another row is not checked here: its parts are built where this
+    // thread cannot see them (#2897).
     const closed = fourBarDocument(grashof, 40, 1).live();
     expect(exportLoopRefusal(closed, [])).toBeNull();
     expect(
       exportLoopRefusal(closed, [], closed.configurations?.activeRowId)
     ).toBeNull();
     expect(exportLoopRefusal(withRows(closed), [], 'row_a')).toBeNull();
-    expect(exportLoopRefusal(withRows(closed), [], 'row_b')).toMatch(
-      /^The loop closed by tie is checked only in the active configuration/
-    );
-    // Another row is written whole, whatever bodies are asked for: asking
-    // for a body no part was made from does not let it through (re-check).
+    expect(exportLoopRefusal(withRows(closed), [], 'row_b')).toBeNull();
     expect(
       exportLoopRefusal(withRows(closed), ['body_elsewhere' as BodyId], 'row_b')
-    ).toMatch(
-      /^The loop closed by tie is checked only in the active configuration/
-    );
+    ).toBeNull();
     expect(exportLoopRefusal(closed, ['body_elsewhere' as BodyId])).toBeNull();
     // A row the table does not hold, or no table: the active row, whose
     // export of a body no part was made from is not refused (re-check).
@@ -2457,9 +2454,13 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       }
     };
     expect(exportLoopRefusal(declined, [])).toBeNull();
-    expect(exportLoopRefusal(withRows(declined), [], 'row_b')).toMatch(
-      /^The loop closed by tie is checked only in the active configuration/
+    expect(exportLoopRefusal(withRows(declined), [], 'row_b')).toBeNull();
+    // Open in the active row: that row's export is refused, another row's
+    // is not.
+    expect(exportLoopRefusal(withRows(open), [], 'row_a')).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close as it stands/
     );
+    expect(exportLoopRefusal(withRows(open), [], 'row_b')).toBeNull();
   });
 
   it('refuses an export of a hidden part pinned to another row (re-check)', () => {
@@ -2523,12 +2524,14 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     );
   });
 
-  it('refuses an open loop any candidate part set shows, consumed bypass and all (re-check)', () => {
+  it('exports a loop Assemble shows broken by a consumed bypass and an unbuilt rocker (option A)', () => {
     // The open four-bar with a bypass link sharing its loop through a
     // cylindrical joint: a block the solver declines while the bypass
     // stands. The document shows the bypass consumed and holds no rocker,
-    // left from another row; the writer rebuilds the rocker, leaves the
-    // consumed bypass out, and would write the four-bar open.
+    // left from another row, so Assemble shows no loop to close and the
+    // export is not refused (option A). A writer that rebuilds the rocker
+    // and leaves the bypass out writes the four-bar open, as main does
+    // (#2898).
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
     const crankBody = open.bodyOrder[1] as BodyId;
     const bypassBody = 'body_bypass' as BodyId;
@@ -2578,8 +2581,75 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         }
       }
     };
-    expect(exportLoopRefusal(document, [])).toBe(
-      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.'
+    expect(exportLoopRefusal(document, [])).toBeNull();
+  });
+
+  it('exports a loop broken by a suppressed link, directly or by the active row (option A)', () => {
+    // S1: the rocker's own feature suppressed, so the build holds no rocker
+    // and Assemble shows no loop; the tie keeps values that would not close
+    // with it. Ground, crank and coupler export, as on main.
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const rockerBody = open.bodyOrder[3] as BodyId;
+    const rest = open.bodyOrder.slice(0, 3);
+    const rockerNode = Object.values(open.nodes).find(
+      (n) => n.kind === 'body' && n.bodyId === rockerBody
+    );
+    if (rockerNode?.kind !== 'body') throw new Error('no rocker body');
+    const featureKey = Object.keys(open.nodes).find((key) => {
+      const node = open.nodes[key]!;
+      return node.kind === 'feature' && node.featureId === rockerNode.featureId;
+    });
+    if (!featureKey) throw new Error('no rocker feature');
+    const unbuilt = (document: ProjectDocument): ProjectDocument =>
+      staleRocker(document).stale;
+    const suppressed = unbuilt({
+      ...open,
+      nodes: {
+        ...open.nodes,
+        [featureKey]: {
+          ...open.nodes[featureKey]!,
+          metadata: {
+            ...open.nodes[featureKey]!.metadata,
+            [FEATURE_SUPPRESSED_METADATA_KEY]: true
+          }
+        }
+      }
+    });
+    expect(exportLoopRefusal(suppressed, rest)).toBeNull();
+    expect(exportLoopRefusal(suppressed, [])).toBeNull();
+    // S2: the active configuration row suppresses the rocker; another row
+    // builds it.
+    const feature = open.nodes[featureKey]!;
+    if (feature.kind !== 'feature') throw new Error('no rocker feature');
+    const column = {
+      kind: 'suppression' as const,
+      featureId: feature.featureId
+    };
+    let rows = createConfigurations(open, {
+      rowId: 'row_flat',
+      name: 'Without rocker'
+    });
+    rows = addConfigurationColumn(rows, { column });
+    rows = addConfigurationRow(rows, {
+      rowId: 'row_full',
+      name: 'With rocker'
+    });
+    rows = setConfigurationCell(rows, {
+      rowId: 'row_flat',
+      column,
+      value: true
+    });
+    const byRow = unbuilt(rows);
+    expect(isFeatureSuppressed(byRow.nodes[featureKey]!)).toBe(true);
+    for (const row of [undefined, 'row_flat'])
+      expect(exportLoopRefusal(byRow, rest, row)).toBeNull();
+    expect(exportLoopRefusal(byRow, [], 'row_full')).toBeNull();
+    // With the row that builds the rocker active and the rocker shown, the
+    // open loop is still refused.
+    const full = activateConfiguration(rows, { rowId: 'row_full' });
+    expect(isFeatureSuppressed(full.nodes[featureKey]!)).toBe(false);
+    expect(exportLoopRefusal(full, rest)).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close as it stands/
     );
   });
 
