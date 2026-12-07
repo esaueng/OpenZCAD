@@ -1378,13 +1378,16 @@ export interface ExactKernelAdapter {
    * exact faces, per body, at the given deflection (mm) and angular
    * tolerance. `units` is the space the writer tessellates in — the export
    * unit, or millimetres for GLB — so the float32 mesh measured is the one
-   * saved; deviations are still reported in millimetres.
+   * saved; deviations are still reported in millimetres. #2498: the
+   * bodies and solids are the mesh writers' own, each part posed where the
+   * assembly solved it, and `failures` reads the builds as they do.
    */
   meshQuality(
     document: ProjectDocument,
     bodyIds: BodyId[],
     deflection: number,
-    tolerances?: MeshExportTolerances
+    tolerances?: MeshExportTolerances &
+      Pick<MeshExportFailureOptions, 'failures'>
   ): Promise<MeshQualityReport>;
   /**
    * D01 drawing projection input: each body meshed at its nominal display
