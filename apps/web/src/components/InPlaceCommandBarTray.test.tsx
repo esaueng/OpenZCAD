@@ -1,10 +1,18 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import { Box } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  COMPACT_SHEET_LOWER_EVENT,
   COMPACT_SHEET_RAISE_EVENT,
-  CompactCommandTrayContext
+  CompactCommandTrayContext,
+  compactTrayOptions
 } from './compact/compactSlots';
 import { InPlaceCommandBar } from './InPlaceCommandBar';
 import { MoveOverlay } from './MoveOverlay';
@@ -136,6 +144,133 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
     expect(
       screen.getByRole('radiogroup', { name: 'Anchor' })
     ).toBeInTheDocument();
+  });
+
+  it('gives the room back as its Options close, and says when a refusal goes', async () => {
+    // The iPhone review: Rib's Options closed from the row left the sheet
+    // at half over nothing. Under a refusal the sheet holds the lowering
+    // until the refusal goes, which the bar says.
+    const lowered: string[] = [];
+    const onLower = (event: Event) => {
+      lowered.push((event as CustomEvent<{ reason: string }>).detail.reason);
+    };
+    document.addEventListener(COMPACT_SHEET_LOWER_EVENT, onLower);
+    try {
+      const props = {
+        title: 'Rib',
+        hint: 'Pick the rib profile curves',
+        canFinish: false,
+        options: [OPTION],
+        onDone: vi.fn(),
+        onCancel: vi.fn()
+      };
+      const { container, rerender } = render(
+        <div className="compact-sheet">
+          <div className="compact-sheet-body">
+            {inTray(<InPlaceCommandBar {...props} />)}
+          </div>
+        </div>
+      );
+      const details = compactTrayOptions(container)!;
+      expect(details).not.toBeNull();
+      const toggle = screen.getByRole('button', { name: 'Rib options' });
+      // The toggle event follows the change of `open`, as a browser's does.
+      const expanded = (value: string) =>
+        waitFor(() => expect(toggle).toHaveAttribute('aria-expanded', value));
+      fireEvent.click(toggle);
+      await expanded('true');
+      expect(lowered).toEqual([]);
+      fireEvent.click(toggle);
+      expect(details.open).toBe(false);
+      await expanded('false');
+      expect(lowered).toEqual(['options']);
+
+      rerender(
+        <div className="compact-sheet">
+          <div className="compact-sheet-body">
+            {inTray(
+              <InPlaceCommandBar
+                {...props}
+                refusal="The rib misses the body."
+              />
+            )}
+          </div>
+        </div>
+      );
+      fireEvent.click(toggle);
+      await expanded('true');
+      fireEvent.click(toggle);
+      await expanded('false');
+      expect(lowered).toEqual(['options', 'options']);
+      // Withdrawn while a newer value is checked, the refusal has not
+      // gone: the check may refuse again.
+      rerender(
+        <div className="compact-sheet">
+          <div className="compact-sheet-body">
+            {inTray(<InPlaceCommandBar {...props} previewPending />)}
+          </div>
+        </div>
+      );
+      expect(lowered).toEqual(['options', 'options']);
+      // The check built: the refusal is gone, and a lowering it held up
+      // may go ahead.
+      rerender(
+        <div className="compact-sheet">
+          <div className="compact-sheet-body">
+            {inTray(<InPlaceCommandBar {...props} />)}
+          </div>
+        </div>
+      );
+      expect(lowered).toEqual(['options', 'options', 'settled']);
+    } finally {
+      document.removeEventListener(COMPACT_SHEET_LOWER_EVENT, onLower);
+    }
+  });
+
+  it('hands its room to the keypad when a value there opens it', async () => {
+    // Extrude's Distance in Options closes them for the keypad: the sheet
+    // must keep the room for the keypad, not drop to the row under it.
+    const seen: string[] = [];
+    const onLower = (event: Event) =>
+      seen.push((event as CustomEvent<{ reason: string }>).detail.reason);
+    document.addEventListener(COMPACT_SHEET_LOWER_EVENT, onLower);
+    try {
+      const onValue = vi.fn();
+      render(
+        inTray(
+          <InPlaceCommandBar
+            title="Extrude"
+            hint="Tap a value"
+            canFinish={false}
+            values={[{ id: 'distance', label: 'Distance', text: '10 mm' }]}
+            onValue={onValue}
+            onDone={vi.fn()}
+            onCancel={vi.fn()}
+          />
+        )
+      );
+      const toggle = screen.getByRole('button', { name: 'Extrude options' });
+      fireEvent.click(toggle);
+      await waitFor(() =>
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Distance' }));
+      expect(onValue).toHaveBeenCalledTimes(1);
+      await waitFor(() =>
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      );
+      expect(seen).toEqual(['keypad']);
+      // The mark goes with that close: the next one gives the room back.
+      fireEvent.click(toggle);
+      await waitFor(() =>
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      );
+      fireEvent.click(toggle);
+      await waitFor(() => expect(seen).toHaveLength(2));
+      expect(seen[1]).toBe('options');
+    } finally {
+      document.removeEventListener(COMPACT_SHEET_LOWER_EVENT, onLower);
+    }
   });
 
   it('says a refusal in its chip and in full under the row, raising the sheet', () => {

@@ -510,6 +510,10 @@ test.describe('the compact workspace frame', () => {
         'inert',
         ''
       );
+      // Raised from its row, the tool's sheet opens its Options: the row
+      // alone stood over blank space (the iPhone review).
+      const options = bar.getByLabel('Hole options');
+      await expect(options).toHaveAttribute('aria-expanded', 'true');
 
       // The bar's exact entry opens the keypad on the diameter.
       const precise = bar.getByRole('button', { name: 'Precise values…' });
@@ -534,7 +538,7 @@ test.describe('the compact workspace frame', () => {
       await expectReachable(apply);
       await apply.click();
       await expect(keypad).toHaveCount(0);
-      await bar.getByLabel('Hole options').click();
+      await expect(options).toHaveAttribute('aria-expanded', 'true');
       await expect(
         bar.getByRole('textbox', { name: 'Diameter', exact: true })
       ).toHaveValue('7');

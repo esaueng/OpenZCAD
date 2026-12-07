@@ -645,6 +645,141 @@ test.describe('Build in the compact workspace', () => {
     await expect(bar).toHaveCount(0);
   });
 
+  test(
+    "keeps a running tool's Options and the sheet's height in step",
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      // The iPhone review (Rib): the row pulled up stood over blank space
+      // with a Close X above the tool's Cancel X; lowered, the Options
+      // stayed open under the fold, their button lit over nothing, and
+      // closed from the row they left the sheet at half over nothing.
+      test.setTimeout(120_000);
+      await openCompact(page, SIZES[0], null);
+      await launchFromAllTools(page, 'Create', 'Box');
+      const bar = sheet(page).getByRole('group', { name: 'Box command' });
+      const row = toolRow(page);
+      const options = row.getByRole('button', { name: 'Box options' });
+      const width = bar.getByRole('textbox', { name: 'Width', exact: true });
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+      await expect(options).toHaveAttribute('aria-expanded', 'false');
+      await waitForSheetToSettle(page);
+
+      // Pulled up by its row, the sheet opens the Options it rises for,
+      // and shows nothing else on the way: not Build's All tools.
+      const chip = (await row.locator('.compact-step-chip').boundingBox())!;
+      const from = { x: chip.x + chip.width / 2, y: chip.y + chip.height / 2 };
+      const cdp = await page.context().newCDPSession(page);
+      const touch = (type: string, y?: number) =>
+        cdp.send('Input.dispatchTouchEvent', {
+          type: type as 'touchStart',
+          touchPoints: y === undefined ? [] : [{ x: from.x, y }]
+        });
+      await touch('touchStart', from.y);
+      for (let step = 1; step <= 10; step++) {
+        await touch('touchMove', from.y - step * 32);
+      }
+      await expect(sheet(page)).toHaveClass(/is-dragging/);
+      await expect(sheet(page).locator('.compact-sheet-raise')).toHaveCount(0);
+      await expect(sheet(page)).not.toContainText('All tools');
+      await touch('touchEnd');
+      await cdp.detach();
+      await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
+      await expect(options).toHaveAttribute('aria-expanded', 'true');
+      await expect(width).toBeVisible();
+      // Its head lowers the sheet with a chevron, not a second X.
+      const lower = sheet(page).getByRole('button', { name: 'Close sheet' });
+      await expect(lower.locator('.lucide-chevron-down')).toHaveCount(1);
+      await expect(lower.locator('.lucide-x')).toHaveCount(0);
+
+      // Lowered by the grip, the Options close with it.
+      await waitForSheetToSettle(page);
+      const grabber = sheet(page).getByRole('slider', { name: 'Sheet height' });
+      await grabber.focus();
+      await page.keyboard.press('Home');
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+      await expect(options).toHaveAttribute('aria-expanded', 'false');
+
+      // Opened from the row they raise it; closed there, it comes back down.
+      await options.tap();
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+      await expect(options).toHaveAttribute('aria-expanded', 'true');
+      await options.tap();
+      await expect(options).toHaveAttribute('aria-expanded', 'false');
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+
+      // And lowered by the head's chevron, they close as well.
+      await options.tap();
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+      await lower.tap();
+      await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+      await expect(options).toHaveAttribute('aria-expanded', 'false');
+
+      await row.getByRole('button', { name: 'Cancel' }).tap();
+      await expect(bar).toHaveCount(0);
+    }
+  );
+
+  test("keeps the keypad's room while Options close under it, and a refusal's after it", async ({
+    page
+  }) => {
+    // The review of the iPhone fix: Options closed while the keypad they
+    // handed over to was up dropped the sheet to peek under the keypad,
+    // and a keypad dismissed into a refusal lowered it out of sight.
+    test.setTimeout(180_000);
+    await openCompact(page, SIZES[0], buildDocument('Compact extrude room'));
+    await buildTray(page).getByRole('button', { name: 'Extrude' }).tap();
+    const bar = sheet(page).getByRole('group', { name: 'Extrude command' });
+    await expect
+      .poll(
+        async () => {
+          if ((await bar.count()) === 0) {
+            const [centre] = await projected(page, [[40, 0, 0]]);
+            await page.touchscreen.tap(centre!.x, centre!.y);
+          }
+          return bar.count();
+        },
+        { timeout: 60_000 }
+      )
+      .toBe(1);
+    const options = toolRow(page).getByRole('button', {
+      name: /^Extrude options, /
+    });
+    await options.tap();
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+    await bar.getByRole('button', { name: 'Distance', exact: true }).tap();
+    const keypad = bar.getByRole('dialog', { name: /value$/ });
+    await expect(keypad).toBeVisible();
+    await expect(options).toHaveAttribute('aria-expanded', 'false');
+
+    // Options opened and closed again under the keypad: it keeps its room.
+    await options.tap();
+    await expect(options).toHaveAttribute('aria-expanded', 'true');
+    await options.tap();
+    await expect(options).toHaveAttribute('aria-expanded', 'false');
+    await expect(keypad).toBeVisible();
+    await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
+
+    // Dismissed into a refusal (no distance yet), the sheet stays up to
+    // show it rather than coming back to the row.
+    await keypad.getByRole('textbox').first().press('Escape');
+    await expect(keypad).toHaveCount(0);
+    // Restoring no distance is a refusal of its own, read in the sheet.
+    await expect(bar).toHaveClass(/\brefused\b/);
+    await expect(sheet(page)).toHaveAttribute('data-detent', /half|full/);
+
+    // A distance typed through Options and the keypad again: once the
+    // refusal goes there is nothing under the row, and the sheet comes
+    // back down to it (the re-check: it stayed at half over nothing).
+    await options.tap();
+    await expect(options).toHaveAttribute('aria-expanded', 'true');
+    await bar.getByRole('button', { name: 'Distance', exact: true }).tap();
+    await keypadEntry(page, bar.getByRole('dialog', { name: /value$/ }), '8');
+    await expect(bar).not.toHaveClass(/\brefused\b/, { timeout: 30_000 });
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
+    await toolRow(page).getByRole('button', { name: 'Cancel' }).tap();
+    await expect(bar).toHaveCount(0);
+  });
+
   test('lays a refused Fillet out in one column in the sheet, over the tabs', async ({
     page
   }) => {
@@ -915,6 +1050,9 @@ test.describe('Build in the compact workspace', () => {
     await expectLargeTargets(page);
     await expectReachable(done);
     await keypadEntry(page, keypad, '8');
+    // The keypad took the Options' room; applied, it gives it back: the
+    // row at peek, not at half over nothing (the iPhone review).
+    await expect(sheet(page)).toHaveAttribute('data-detent', 'peek');
     await expect(done).toBeEnabled({ timeout: 30_000 });
     await done.tap();
     await expect(bar).toHaveCount(0);

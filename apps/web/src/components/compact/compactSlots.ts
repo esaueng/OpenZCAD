@@ -113,6 +113,68 @@ export function raiseCompactSheet(
 }
 
 /**
+ * Tells the compact sheet holding `from` that the room it was raised for
+ * has gone (a running tool's Options closed from its row): a sheet standing
+ * at half over its tray row alone comes back down to peek, rather than
+ * staying up over blank space. A page open over the row, or a person's
+ * pull to full, keeps its height. Outside a sheet it goes nowhere.
+ *
+ * A keypad or a refusal still in the sheet keeps the room until it goes:
+ * the lowering waits for it. Its `reason`:
+ * - `options`: the Options closed from the row;
+ * - `keypad`: they closed for the keypad, which takes their room;
+ * - `settled`: a refusal went, so a lowering it held up may go ahead.
+ */
+export const COMPACT_SHEET_LOWER_EVENT = 'openzcad:compact-sheet-lower';
+
+export type CompactSheetLowerReason = 'options' | 'keypad' | 'settled';
+
+export interface CompactSheetLower {
+  reason: CompactSheetLowerReason;
+}
+
+export function lowerCompactSheet(
+  from: Element | null,
+  reason: CompactSheetLowerReason = 'options'
+): void {
+  from?.dispatchEvent(
+    new CustomEvent<CompactSheetLower>(COMPACT_SHEET_LOWER_EVENT, {
+      bubbles: true,
+      detail: { reason }
+    })
+  );
+}
+
+/**
+ * Marks a tool's Options closed because the keypad took over from them
+ * (a value's button there), so their closing hands the sheet's room to
+ * the keypad rather than giving it back.
+ */
+export const KEYPAD_HANDOFF_ATTRIBUTE = 'data-keypad-handoff';
+
+/**
+ * Marks the disclosure a running tool's tray row opens as its Options
+ * (`compactTrayOptions`), apart from any other it draws (a refusal's
+ * Technical details).
+ */
+export const TRAY_OPTIONS_ATTRIBUTE = 'data-tray-options';
+
+/**
+ * The Options of the running tool drawn as the tray in `root`'s sheet (its
+ * root page, not a page over it), or null when there is none: a tool with
+ * nothing to set, or no tool running.
+ */
+export function compactTrayOptions(
+  root: ParentNode | null | undefined
+): HTMLDetailsElement | null {
+  return (
+    root?.querySelector<HTMLDetailsElement>(
+      '.compact-sheet > .compact-sheet-body:not([data-page]) .in-place-command.is-tray > details[data-tray-options]'
+    ) ?? null
+  );
+}
+
+/**
  * Asks the compact sheet of the shell holding `from` to come down from full
  * height to half (U12 review), so the stage it holds inert takes focus and
  * taps again. What a global key opens on the stage (the command bar, the
