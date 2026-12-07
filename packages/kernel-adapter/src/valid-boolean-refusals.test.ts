@@ -1644,9 +1644,9 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       // Valid cuts main builds. An R80 bore at 22° through R200 bars of
       // 4.8 and 9.6 m, at the origin and 100 km off it, and an R640 one
       // through an R1600 × 9,600 bar: the fitted trims stand off the bar's
-      // surface and a mesh corner follows them past the bar's box (4.2 um
-      // on the R200 bars, 33 um on the R1600 one). On the 4.8 m bar that
-      // face is read face by face, against four times its trims' standoff.
+      // surface, and the bore's wall reaches past the bar's box (9.1 um on
+      // the R200 bars, against a standoff of 16.7 um). Those faces keep the
+      // corner margin: eight times their standoff is past it.
       const c = Math.cos((22 * Math.PI) / 180);
       const s = Math.sin((22 * Math.PI) / 180);
       for (const [radius, bore, length, ox] of [
@@ -1705,12 +1705,10 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 300_000);
 
-    it('reads a coarse corner where a finer mesh of its face would outgrow the budget (#2476)', () => {
+    it('proves a gain on a face whose own mesh would outgrow any budget, without meshing it (#2476)', () => {
       // An R200 sphere cut flat 90 mm below its centre, with a 4 mm pocket
       // in its top, handed back in stock moved 8.314 um along x: under the
-      // 20 ppm corner margin of 9.9 um. Its spherical face meshed finer
-      // would outgrow the budget; its mesh at the box check's deflection
-      // already shows the gain past the bar.
+      // 20 ppm corner margin of 9.9 um.
       const stock = (dx: number) =>
         exactCut(
           kernel,
@@ -1724,9 +1722,18 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       const target = stock(0);
       const wrong = exactCut(kernel, stock(0.008314), tool());
       expect(kernel.validateSolid(wrong)).toBe(0);
-      const witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+      // Meshed alone, its two faces were 753,865 triangles in 7.9 s: the
+      // check meshes no face alone.
+      const spy = vi.spyOn(kernel, 'tessellateFace');
+      let witness: ReturnType<typeof cutResultBeyondTargetBox>;
+      try {
+        witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
       expect(witness).not.toBeNull();
-      expect(witness!.excess).toBeGreaterThan(0.002);
+      expect(witness!.excess).toBeGreaterThan(0.008);
       expect(witness!.excess).toBeLessThanOrEqual(0.008314 + 1e-9);
       expect(witness!.point[0]).toBeGreaterThan(200);
       expect(
@@ -1739,12 +1746,12 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       ).toBeNull();
     }, 120_000);
 
-    it('meshes no face alone that does not come near a side the result is boxed past (#2476)', () => {
+    it('meshes no face alone where one face would outgrow the whole body (#2476)', () => {
       // An R700 sphere cut flat 315 mm below its centre, less an R133
       // sphere centred on its top: valid. The kernel boxes the result past
       // the top over the small sphere's trimmed wall. The large spherical
-      // face, meshed alone, is more triangles than the whole body's mesh,
-      // and stops 13 mm short of the top: it is never meshed alone.
+      // face meshed alone is more triangles than the whole body's mesh
+      // (515,503 built in 3.8 s, for 234,134): no face is meshed alone.
       const target = exactCut(
         kernel,
         kernel.makeSphere(700, 32),
@@ -1758,25 +1765,15 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       const result = exactCut(kernel, target, tool());
       expect(kernel.validateSolid(result)).toBe(0);
       expect(kernel.boundingBox(result)[5]).toBeGreaterThan(700);
-      const built: number[] = [];
-      const tessellateFace = kernel.tessellateFace.bind(kernel);
-      const spy = vi
-        .spyOn(kernel, 'tessellateFace')
-        .mockImplementation((face, deflection, angular) => {
-          const mesh = tessellateFace(face, deflection, angular);
-          built.push(mesh.triangleCount);
-          return mesh;
-        });
+      const spy = vi.spyOn(kernel, 'tessellateFace');
       try {
         expect(
           cutResultBeyondTargetBox(kernel, target, result, tool())
         ).toBeNull();
+        expect(spy).not.toHaveBeenCalled();
       } finally {
         spy.mockRestore();
       }
-      expect(built.reduce((sum, count) => sum + count, 0)).toBeLessThan(
-        250_000
-      );
     }, 120_000);
 
     it('measures every face against the tool where the finest meshes outrun the budget', () => {
