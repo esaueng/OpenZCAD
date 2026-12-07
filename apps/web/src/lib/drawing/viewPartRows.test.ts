@@ -247,12 +247,9 @@ describe('viewPartRowMismatches (#2840)', () => {
     const pinned = sheet([front({ configurationId: 'narrow' })]);
     expect(mismatches(document, pinned)).toHaveLength(1);
     expect(
-      viewPartRowMismatches(
-        pinned,
-        document,
-        drawingViewOrientationLabel,
-        new Set(['narrow'])
-      )
+      viewPartRowMismatches(pinned, document, drawingViewOrientationLabel, {
+        substituted: new Set(['narrow'])
+      })
     ).toEqual([]);
   });
 
@@ -316,7 +313,7 @@ describe('viewPartRowMismatches (#2840)', () => {
     ]);
   });
 
-  it('follows a part to a body made from its own that only another row builds, but never to another part’s (re-check)', () => {
+  it('follows a part to the body its own row shows it as, or while that row is not built to any made from its own (re-check)', () => {
     let document = createProjectDocument('Rig', toUserId('test'));
     document = addPrimitiveFeature(document, {
       name: 'Plate',
@@ -363,7 +360,8 @@ describe('viewPartRowMismatches (#2840)', () => {
     expect(mismatches(document, onThird).map((entry) => entry.reason)).toEqual([
       'Front: Plate shows Narrow in the assembly; this view draws Third.'
     ]);
-    // Once that body is a part of its own, it is that part's, not Plate's.
+    // Narrow, once built, shows the plate as that body, though it is the
+    // source of another part: Assemble draws it for Plate there.
     const ownPart = addAssemblyComponents(document, {
       components: [
         {
@@ -374,6 +372,23 @@ describe('viewPartRowMismatches (#2840)', () => {
         }
       ]
     });
-    expect(mismatches(ownPart, onThird)).toEqual([]);
+    const shows = (bodyId: BodyId) =>
+      new Map([
+        [
+          'c_plate',
+          { rowId: 'narrow', rowName: 'Narrow', bodyId, document: ownPart }
+        ]
+      ]);
+    const withRows = (bodyId: BodyId) =>
+      viewPartRowMismatches(onThird, ownPart, drawingViewOrientationLabel, {
+        rowParts: shows(bodyId)
+      });
+    expect(withRows(made.bodyId).map((entry) => entry.reason)).toEqual([
+      'Front: Plate shows Narrow in the assembly; this view draws Third.'
+    ]);
+    // Narrow shows the plate as its own body: the other body is Moved's.
+    expect(withRows(original)).toEqual([]);
+    // Until Narrow is built, any body made from the plate's may be it.
+    expect(mismatches(ownPart, onThird)).toHaveLength(1);
   });
 });

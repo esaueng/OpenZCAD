@@ -2,6 +2,7 @@ import {
   assemblyComponentBodies,
   bodySourceMap
 } from '@openzcad/document-core';
+import type { AssemblyBomRowPart } from '@openzcad/document-core';
 import type {
   BodyId,
   DrawingSheet,
@@ -42,7 +43,11 @@ export interface ViewPartRowMismatch {
  *
  * A part pinned to a row the table no longer holds follows the model, as
  * Assemble draws it; a part that is not pinned follows the model too, and
- * is not counted. A part stands for the body Assemble resolves it to.
+ * is not counted. A part stands for the body Assemble draws for it: in the
+ * active row, the body it resolves to there; in its own row, that row's body
+ * (`rowParts`, as the parts list reads it). While its row is not built, a
+ * view on a row (never an exploded one, which draws the active row) is
+ * counted as drawing it if it draws any body made from the part's own.
  * `label` names a view; `substituted` holds the rows an export draws using
  * the active configuration in their place (#2463).
  *
@@ -53,7 +58,13 @@ export function viewPartRowMismatches(
   sheet: Pick<DrawingSheet, 'views' | 'annotations'>,
   document: ProjectDocument,
   label: (view: DrawingView) => string,
-  substituted?: ReadonlySet<string>
+  {
+    substituted,
+    rowParts
+  }: {
+    substituted?: ReadonlySet<string>;
+    rowParts?: ReadonlyMap<string, AssemblyBomRowPart>;
+  } = {}
 ): ViewPartRowMismatch[] {
   const table = document.configurations;
   const components = document.assembly?.components ?? [];
@@ -92,28 +103,35 @@ export function viewPartRowMismatches(
       : undefined;
     return Boolean(body && !body.consumed);
   });
-  // And every body made from its own that no other part was made from: a
-  // row that consumes or remakes its body shows the part as one of those,
-  // which the active row may not build at all.
+  // The bodies each part's own row shows it as, or, while that row is not
+  // built, every body made from its own: the row may consume or remake it.
   const children = new Map<BodyId, BodyId[]>();
   for (const [bodyId, source] of bodySourceMap(document))
     if (source) children.set(source, [...(children.get(source) ?? []), bodyId]);
-  const partBodies = new Set(components.map((component) => component.bodyId));
-  const standsFor = new Map<string, Set<BodyId>>();
+  const activeBodies = new Map<string, Set<BodyId>>();
+  const rowBodies = new Map<string, Set<BodyId>>();
   for (const component of pinned) {
-    const bodies = new Set<BodyId>([component.bodyId]);
+    const own = new Set<BodyId>([component.bodyId]);
     const resolved = live.get(component.id);
-    if (resolved) bodies.add(resolved);
-    const seen = new Set<BodyId>([component.bodyId]);
-    const queue = [...(children.get(component.bodyId) ?? [])];
-    while (queue.length > 0) {
-      const next = queue.shift()!;
-      if (seen.has(next) || partBodies.has(next)) continue;
-      seen.add(next);
-      bodies.add(next);
-      queue.push(...(children.get(next) ?? []));
+    if (resolved) own.add(resolved);
+    activeBodies.set(component.id, own);
+    const part = rowParts?.get(component.id);
+    const bodies = new Set<BodyId>(own);
+    // Pinned to the active row, it is drawn as the model resolves it.
+    if (component.configurationId === table.activeRowId) {
+      // `own` alone.
+    } else if (part?.document) {
+      if (part.bodyId) bodies.add(part.bodyId);
+    } else {
+      const queue = [...(children.get(component.bodyId) ?? [])];
+      while (queue.length > 0) {
+        const next = queue.shift()!;
+        if (bodies.has(next)) continue;
+        bodies.add(next);
+        queue.push(...(children.get(next) ?? []));
+      }
     }
-    standsFor.set(component.id, bodies);
+    rowBodies.set(component.id, bodies);
   }
   const drawnRow = (view: DrawingView): string => {
     const rowId = named.get(view.viewId);
@@ -125,6 +143,8 @@ export function viewPartRowMismatches(
     const exploded = view.exploded === true || base.exploded === true;
     if (!exploded && !lists) return [];
     const drawn = new Set<BodyId>(view.bodyIds);
+    // An exploded view draws the active row's bodies alone.
+    const standsFor = exploded ? activeBodies : rowBodies;
     const shown = pinned.filter((component) =>
       [...standsFor.get(component.id)!].some((body) => drawn.has(body))
     );

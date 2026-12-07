@@ -866,6 +866,13 @@ interface KeptDrawing {
    * model has since switched to.
    */
   configurations: ProjectDocument['configurations'];
+  /**
+   * #2840: the assembly it was drawn with, and each pinned part's own row
+   * as it then showed it, so its views are checked against the parts as
+   * its parts list and balloons number them, not as they are pinned now.
+   */
+  assembly: ProjectDocument['assembly'];
+  rowParts: SheetBomRows['parts'] | undefined;
   configurationKey: string;
   /**
    * F06: each other row's bodies its views measured, by cache key: only the
@@ -5975,23 +5982,31 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // assembly, its parts list and its balloons show it in; a row substituted
   // for this export draws the active one. A kept drawing shown in place of
   // an out-of-date sheet drew its views by the table it was kept with
-  // (`keptProjectionSheet`), and is read by that table.
-  const partRowMismatches = useMemo(
-    () =>
-      sheet
-        ? viewPartRowMismatches(
-            sheet,
-            keptDrawing
-              ? { ...document, configurations: keptDrawing.configurations }
-              : document,
-            viewLabel,
-            substituting
-              ? new Set(substituting.parts.map((part) => part.rowId))
-              : undefined
-          )
-        : [],
-    [sheet, document, substituting, keptDrawing]
-  );
+  // (`keptProjectionSheet`) and numbers the parts as they were then pinned:
+  // it is read as it was kept.
+  const partRowMismatches = useMemo(() => {
+    if (!sheet) return [];
+    const rowParts = keptDrawing ? keptDrawing.rowParts : assemblyRows?.parts;
+    return viewPartRowMismatches(
+      sheet,
+      keptDrawing
+        ? {
+            ...document,
+            configurations: keptDrawing.configurations,
+            ...(keptDrawing.assembly ? { assembly: keptDrawing.assembly } : {})
+          }
+        : document,
+      viewLabel,
+      {
+        ...(substituting
+          ? {
+              substituted: new Set(substituting.parts.map((part) => part.rowId))
+            }
+          : {}),
+        ...(rowParts ? { rowParts } : {})
+      }
+    );
+  }, [sheet, document, substituting, keptDrawing, assemblyRows]);
   // Each complete drawing of a ready sheet is kept, by view intent, with the
   // bodies it measured: it outlives this workspace, so a model edit made in
   // Build leaves the sheet as it was drawn until someone Updates it. Views
@@ -6047,6 +6062,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       explodedMatrices,
       bom: liveBomTable,
       configurations: document.configurations,
+      assembly: document.assembly,
+      rowParts: assemblyRows?.parts,
       configurationKey,
       rowBodies,
       rowHoles: liveRowHoles,
@@ -6072,6 +6089,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     explodedMatrices,
     liveBomTable,
     partRowMismatches,
+    assemblyRows,
+    document.assembly,
     document.configurations,
     document.projectId,
     configurationKey,
