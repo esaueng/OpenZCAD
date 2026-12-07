@@ -42,6 +42,7 @@ import {
   exportFailureReader,
   rowExportScope
 } from '../apps/web/src/lib/rowExportScope';
+import { exportRowDraw } from '../apps/web/src/lib/modelExportScope';
 import { coincidentBoxSoup } from './support/mesh-import-fixtures';
 import { rowExportScopeModel } from './support/row-export-scope-fixture';
 import {
@@ -759,5 +760,189 @@ describe('the cut layout, scoped as STEP is', () => {
     expect(layout.warnings).toHaveLength(1);
     expect(layout.warnings[0]).toContain('has no flat face to lay it on');
     expect(layout.failures).toEqual({ heldOut: 0, stale: 0, note: null });
+  }, 120_000);
+});
+
+describe('a pinned or named row whose feature fails (#2463)', () => {
+  /**
+   * The filed case: a Cylinder of radius `r` (5 in Narrow, the active row,
+   * 0 in Wide, where the Cylinder fails with “The radius must be greater
+   * than zero”) beside an independent Plate, and a part for the Cylinder
+   * pinned to Wide.
+   */
+  function cylinderBesidePlate() {
+    let model = createProjectDocument(
+      'Cylinder beside plate',
+      toUserId('user_plan_2463')
+    );
+    model = setParameter(model, { name: 'r', expression: '5' });
+    model = addPrimitiveFeature(model, {
+      name: 'Cylinder',
+      bodyName: 'Cylinder',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 'r', height: 10 }
+    });
+    const cylinder = model.bodyOrder.at(-1)!;
+    model = addPrimitiveFeature(model, {
+      name: 'Plate',
+      bodyName: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 40, depth: 2 }
+    });
+    const plate = model.bodyOrder.at(-1)!;
+    model = transformBody(model, {
+      name: 'Plate placement',
+      targetBodyId: plate,
+      translation: { x: 0, y: 0, z: 30 }
+    }).document;
+    const parameterId = listParameters(model).find(
+      (entry) => entry.name === 'r'
+    )!.parameterId;
+    model = createConfigurations(model, { rowId: 'narrow', name: 'Narrow' });
+    model = addConfigurationColumn(model, {
+      column: { kind: 'parameter', parameterId }
+    });
+    model = addConfigurationRow(model, { rowId: 'wide', name: 'Wide' });
+    model = setConfigurationCell(model, {
+      rowId: 'wide',
+      column: { kind: 'parameter', parameterId },
+      value: '0'
+    });
+    let pinned = addAssemblyComponents(model, {
+      components: [
+        {
+          componentId: 'c_cylinder',
+          name: 'Cylinder part',
+          bodyId: cylinder,
+          grounded: true
+        }
+      ]
+    });
+    pinned = updateAssemblyComponent(pinned, {
+      componentId: 'c_cylinder',
+      configurationId: 'wide'
+    });
+    return { model, pinned, cylinder, plate };
+  }
+
+  /**
+   * Writes `target` as STEP and IGES, reads each file back, and returns the
+   * bounds ([minX, minY, minZ, maxX, maxY, maxZ]) of every solid in it.
+   */
+  async function writeBoth(
+    document: ProjectDocument,
+    target: Parameters<ExactKernelAdapter['exportExact']>[2],
+    plan: Awaited<ReturnType<ExactKernelAdapter['planExactExport']>>
+  ) {
+    const io = await loadRemusTranslators();
+    const files: Record<'step' | 'iges', number[][]> = { step: [], iges: [] };
+    for (const format of ['step', 'iges'] as const) {
+      const written = await adapter.exportExact(
+        format,
+        document,
+        target,
+        reading
+      );
+      expect(written.plan).toEqual(plan);
+      expect(written.report.bodyCount).toBe(1);
+      const bytes = new TextEncoder().encode(written.report.text);
+      files[format] = [
+        ...kernel.deserializeSolids(
+          format === 'step' ? io.importStep(bytes) : io.importIgesBrep(bytes)
+        )
+      ].map((solid) => Array.from(kernel.boundingBox(solid)));
+    }
+    return files;
+  }
+
+  /** Each file holds the Plate alone: 40 mm across, 2 mm thick, at z 30. */
+  function expectPlateAlone(files: Record<'step' | 'iges', number[][]>) {
+    for (const solids of Object.values(files)) {
+      expect(solids).toHaveLength(1);
+      const [minX, minY, minZ, maxX, maxY, maxZ] = solids[0]!;
+      expect(maxX! - minX!).toBeCloseTo(40, 3);
+      expect(maxY! - minY!).toBeCloseTo(40, 3);
+      expect(maxZ! - minZ!).toBeCloseTo(2, 3);
+      expect(minZ!).toBeGreaterThanOrEqual(29);
+    }
+  }
+
+  it('writes the Plate and names the Cylinder its pinned row failed to build', async () => {
+    const { pinned, cylinder, plate } = cylinderBesidePlate();
+    const note =
+      'Cylinder part not exported: “Cylinder” in Wide failed to rebuild, so it has no geometry to write. Fix or suppress the failed feature in that configuration to export it.';
+    // The active row's export, of both bodies or of the whole model.
+    for (const target of [
+      { rowId: null, bodyIds: [cylinder, plate] },
+      { rowId: null }
+    ]) {
+      const plan = await adapter.planExactExport(pinned, target, reading);
+      expect(plan.refusal).toBeNull();
+      expect(plan.bodyIds).toEqual([plate]);
+      expect(plan.failures).toEqual({ heldOut: 1, stale: 0, note });
+      expectPlateAlone(await writeBoth(pinned, target, plan));
+    }
+    // The Cylinder alone: nothing to write, and the export says why.
+    const alone = { rowId: null, bodyIds: [cylinder] };
+    const none = await adapter.planExactExport(pinned, alone, reading);
+    expect(none.bodyIds).toEqual([]);
+    expect(none.refusal).toBe(note);
+    await expect(
+      adapter.exportExact('step', pinned, alone, reading)
+    ).rejects.toThrow(note);
+
+    // File › Export's scope, as App builds it: the part's own Wide build
+    // records the failure, so the mesh formats hold the Cylinder out as a
+    // failed body (named), never as one its row hides.
+    const synced: ProjectDocument = {
+      ...pinned,
+      derived: await adapter.syncDocument(pinned)
+    };
+    const wideRow = documentForConfiguration(synced, 'wide');
+    const wideBuilt: ProjectDocument = {
+      ...wideRow,
+      derived: await adapter.syncDocument(wideRow)
+    };
+    const draw = exportRowDraw(synced, (rowId) =>
+      rowId === 'wide' ? wideBuilt : undefined
+    );
+    const failed = draw.failed.get(cylinder);
+    expect(failed).toMatchObject({
+      componentName: 'Cylinder part',
+      rowName: 'Wide'
+    });
+    expect(failed?.rowFailure?.featureName).toBe('Cylinder');
+  }, 120_000);
+
+  it('writes the Plate and names the Cylinder in an export of the Wide row', async () => {
+    const { model, pinned, plate } = cylinderBesidePlate();
+    const note =
+      'Cylinder not exported: “Cylinder” failed to rebuild, so it has no geometry to write. Fix or suppress the failed feature in History to export it.';
+    for (const document of [model, pinned]) {
+      const plan = await adapter.planExactExport(
+        document,
+        { rowId: 'wide' },
+        reading
+      );
+      expect(plan.refusal).toBeNull();
+      expect(plan.rowName).toBe('Wide');
+      expect(plan.bodyIds).toEqual([plate]);
+      expect(plan.failures).toEqual({ heldOut: 1, stale: 0, note });
+      expectPlateAlone(await writeBoth(document, { rowId: 'wide' }, plan));
+    }
+    // The row's mesh file reads the same build and says the same.
+    const row = documentForConfiguration(model, 'wide');
+    const report = await adapter.documentExportBuild(row);
+    expect(
+      report.featureWarnings
+        .filter((warning) => warning.kind === 'build-failed')
+        .map((warning) => warning.message)
+    ).toEqual([expect.stringContaining('radius must be greater than zero')]);
+    expect(rowExportScope(row, report)).toMatchObject({
+      written: 1,
+      heldOut: 1,
+      stale: 0,
+      note
+    });
   }, 120_000);
 });
