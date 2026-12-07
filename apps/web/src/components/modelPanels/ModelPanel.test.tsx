@@ -630,6 +630,28 @@ describe('ModelPanel', () => {
     );
   });
 
+  // Re-check of the fast path: equal field counts are not equal fields. A
+  // copy that drops an own `undefined` field and adds another shares every
+  // remaining value, and was taken for the same model without hashing.
+  it('hashes a same-version copy whose own fields differ, even at the same count', () => {
+    const keyed = vi.mocked(geometryContentKey);
+    const base = createProjectDocument('Bracket', toUserId('owner'));
+    const committed = widthRevision(base, '40 mm', 4);
+    const {
+      printClearance: _clearance,
+      editHistory: _history,
+      ...rest
+    } = committed;
+    const held = { ...rest, editHistory: undefined } as ProjectDocument;
+    const swapped = { ...rest, printClearance: 0.2 } as ProjectDocument;
+    expect(Object.keys(swapped)).toHaveLength(Object.keys(held).length);
+    const holder: { current: HistorySettled | null } = { current: null };
+    historySettledFor(holder, committed.projectId, 4, held);
+    keyed.mockClear();
+    historySettledFor(holder, committed.projectId, 4, swapped);
+    expect(keyed).toHaveBeenCalled();
+  });
+
   it('says Objects details are preparing in its header, not above its rows (#1598)', () => {
     const { container, rerender } = renderPanels(['bodies'], {
       geometryPending: true,

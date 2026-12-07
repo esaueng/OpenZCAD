@@ -123,7 +123,8 @@ function geometryContentOf(document: ProjectDocument): string {
  * Whether two documents describe the same model. A refinement or an
  * adoption attaches derived state to the same authored document
  * (`attachDerivedState` keeps every other field), so when every field but
- * `derived` is the very same value they are, at a cost that does not grow
+ * `derived` is the very same value, with the same own fields (an absent
+ * field and an own `undefined` one are not the same), they are, at a cost that does not grow
  * with the model: the content key of a large model takes a stall in the
  * middle of the drag it serves. `geometryContentKey` reads a subset of
  * those fields, so sharing them all is sufficient. Only a document rebuilt
@@ -138,7 +139,10 @@ function sameGeometryContent(
   if (
     fields.length === Object.keys(document).length &&
     fields.every(
-      (field) => field === 'derived' || Object.is(held[field], document[field])
+      (field) =>
+        field === 'derived' ||
+        (Object.hasOwn(document, field) &&
+          Object.is(held[field], document[field]))
     )
   )
     return true;
