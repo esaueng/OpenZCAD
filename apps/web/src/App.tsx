@@ -16197,10 +16197,12 @@ export function App() {
     const nextTool = data?.featureKind ?? request.tool;
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
+      // The tool (or the feature's edit) was not opened: a refusal.
       setStatus(
         feature
           ? `${TOOL_META[nextTool].label}: ${reason}.`
-          : toolRefusalStatus(nextTool, reason)
+          : toolRefusalStatus(nextTool, reason),
+        { refusal: true }
       );
       return;
     }
@@ -16247,7 +16249,7 @@ export function App() {
   function openTool(nextTool: ToolId): boolean {
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
-      setStatus(toolRefusalStatus(nextTool, reason));
+      setStatus(toolRefusalStatus(nextTool, reason), { refusal: true });
       return false;
     }
     // Any other tool takes the lane from the Move card; with nothing
