@@ -1704,10 +1704,13 @@ const keptRimAdvice = (field: 'counterbore' | 'countersink') =>
 /**
  * #2510: why a re-pick of hole callout `previous` cannot keep its
  * counterbore or countersink rim in `repaired`, or null. The rim stays only
- * on the callout's own edge (the same body and edge): on any other, even
- * one on its axis, nothing here proves it is that bore's (review), so the
- * re-pick is refused with the rim named rather than drop it or state a hole
- * the part may not have.
+ * on the callout's own edge: the same body, the same hash and the same
+ * lineage (producing feature and lineage name). On any other, even one on
+ * its axis, nothing here proves it is that bore's (review), so the re-pick
+ * is refused with the rim named rather than drop it or state a hole the
+ * part may not have. A hash alone does not prove it: after an edit another
+ * bore can take the edge's place and its hash (re-check), so an edge the
+ * model gives no lineage, picked or stored, is refused too.
  */
 export function repairRimRefusal(
   previous: DrawingAnnotation,
@@ -1720,14 +1723,23 @@ export function repairRimRefusal(
   )
     return null;
   const field = repaired.counterbore ? 'counterbore' : 'countersink';
-  const own =
-    previous.kind === 'diameter' &&
-    'edge' in previous &&
-    previous.edge.bodyId === repaired.edge.bodyId &&
-    previous.edge.hash === repaired.edge.hash;
-  return own
+  const leaves = `This callout's ${field} belongs to the edge it was placed on, which this re-pick leaves. ${keptRimAdvice(field)}`;
+  const was =
+    previous.kind === 'diameter' && 'edge' in previous ? previous.edge : null;
+  if (
+    was === null ||
+    was.bodyId !== repaired.edge.bodyId ||
+    was.hash !== repaired.edge.hash
+  )
+    return leaves;
+  const lineage = was.reference;
+  const picked = repaired.edge.reference;
+  if (lineage === undefined || picked === undefined)
+    return `This callout's ${field} cannot follow a re-pick: the model keeps no lasting identity for this edge, so nothing proves the ${field} still belongs to it. Delete this callout and call the hole out again.`;
+  return lineage.producingFeatureId === picked.producingFeatureId &&
+    lineage.lineageName === picked.lineageName
     ? null
-    : `This callout's ${field} belongs to the edge it was placed on, which this re-pick leaves. ${keptRimAdvice(field)}`;
+    : leaves;
 }
 
 /**
