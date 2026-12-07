@@ -1536,9 +1536,9 @@
 .app-shell[data-shell='compact'] .compact-notice-host .toast {
   --compact-notice-start: max(var(--sp-2), env(safe-area-inset-left));
   --compact-notice-end: calc(
-    max(var(--sp-2), env(safe-area-inset-right)) + var(--compact-cube-clear)
+    max(var(--sp-2), env(safe-area-inset-right)) + var(--compact-notice-clear)
   );
-  top: var(--sp-2);
+  top: var(--compact-notice-top);
   bottom: auto;
   left: var(--compact-notice-start);
   transform: none;
@@ -1556,9 +1556,14 @@
   line-height: 1.3;
   /* The card follows the finger that swipes it (Toast.tsx). */
   touch-action: none;
+  /* Too narrow for the words beside the action and the close, they go
+     under the words rather than squeeze them to nothing. */
+  flex-wrap: wrap;
 }
 
 .app-shell[data-shell='compact'] .compact-notice-host .toast-message {
+  flex: 1 1 0;
+  min-width: min(100%, 7.5em);
   overflow-wrap: anywhere;
 }
 
@@ -1568,6 +1573,7 @@
 .app-shell[data-shell='compact']:has(.compact-sheet[data-detent='full'])
   .compact-notice-host
   .toast {
+  --compact-notice-top: var(--sp-2);
   --compact-notice-end: max(var(--sp-2), env(safe-area-inset-right));
 }
 
@@ -1591,11 +1597,19 @@
 .app-shell[data-shell='compact'] {
   /* The view cube's corner and a gap: what the status keeps clear of. */
   --compact-cube-clear: 96px;
+  /* The notice stands in the same corner, clear of the same controls. */
+  --compact-notice-top: var(--sp-2);
+  --compact-notice-clear: var(--compact-cube-clear);
 }
 
-/* Draw's stage has no cube there but its sheet zoom, four 44px buttons. */
+/* Draw's stage has no cube there but its sheet zoom, four 44px buttons.
+   Beside those a 320px phone left the notice 96px, too little for its
+   words beside Undo and the close: it stands under the row of the sheet's
+   chip and zoom instead, across the stage. */
 .app-shell[data-shell='compact']:has(.drawing-workspace) {
   --compact-cube-clear: calc(var(--compact-target) * 4 + var(--sp-2) * 4);
+  --compact-notice-top: calc(var(--sp-2) * 2 + var(--compact-target));
+  --compact-notice-clear: 0px;
 }
 
 /* The line itself takes no tap, on the stage or on the sheet's layer: over
@@ -1707,7 +1721,9 @@
 .app-shell[data-shell='compact']:has(.compact-notice-host .toast:not(.closing))
   .workspace.column-layout
   :is(.workspace-toast, .activity-lane) {
-  top: calc(var(--sp-2) + var(--compact-notice-h, 28px) + var(--sp-1));
+  top: calc(
+    var(--compact-notice-top) + var(--compact-notice-h, 28px) + var(--sp-1)
+  );
 }
 
 /* As on the regular stage (quiet-stage.css), a settled status only repeats
@@ -2098,7 +2114,7 @@
     .compact-notice-host
     .toast {
     --compact-notice-end: calc(
-      var(--compact-side-sheet-w) + var(--sp-2) + var(--compact-cube-clear)
+      var(--compact-side-sheet-w) + var(--sp-2) + var(--compact-notice-clear)
     );
   }
 }

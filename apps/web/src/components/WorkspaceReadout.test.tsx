@@ -490,10 +490,10 @@ describe('WorkspaceReadout', () => {
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/\s+/g, ' ');
     expect(css).toMatch(
-      /\.app-shell\[data-shell='compact'\] \.compact-notice-host \.toast \{[^}]*top: var\(--sp-2\);[^}]*bottom: auto;/
+      /\.app-shell\[data-shell='compact'\] \.compact-notice-host \.toast \{[^}]*top: var\(--compact-notice-top\);[^}]*bottom: auto;/
     );
     expect(css).toContain(
-      ".app-shell[data-shell='compact']:has(.compact-notice-host .toast:not(.closing)) .workspace.column-layout :is(.workspace-toast, .activity-lane) { top: calc(var(--sp-2) + var(--compact-notice-h, 28px) + var(--sp-1)); }"
+      ".app-shell[data-shell='compact']:has(.compact-notice-host .toast:not(.closing)) .workspace.column-layout :is(.workspace-toast, .activity-lane) { top: calc( var(--compact-notice-top) + var(--compact-notice-h, 28px) + var(--sp-1) ); }"
     );
   });
 

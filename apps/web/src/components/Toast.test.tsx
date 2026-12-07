@@ -181,6 +181,100 @@ describe('ToastHost', () => {
     expect(onDismiss).toHaveBeenCalledWith(2);
   });
 
+  it('never dismisses a notice that came in under a swiping finger', () => {
+    // Review of #2871: B replaced A mid-swipe, and letting go dismissed B,
+    // its Undo with it.
+    const onDismiss = vi.fn();
+    const { rerender } = render(
+      <ToastHost toast={toast()} onDismiss={onDismiss} />
+    );
+    const at = { pointerType: 'touch', pointerId: 3 };
+    fireEvent.pointerDown(card()!, { ...at, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(card()!, { ...at, clientX: 160, clientY: 100 });
+    rerender(
+      <ToastHost
+        toast={toast({ id: 2, action: { label: 'Undo', run: vi.fn() } })}
+        onDismiss={onDismiss}
+      />
+    );
+    expect(card()!.style.translate).toBe('');
+    fireEvent.pointerMove(card()!, { ...at, clientX: 220, clientY: 100 });
+    expect(card()!.style.translate).toBe('');
+    fireEvent.pointerUp(card()!, { ...at, clientX: 220, clientY: 100 });
+    expect(onDismiss).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument();
+  });
+
+  it('lets a press the card never saw end hold no later notice', () => {
+    // Review of #2871: a swipe's notice cleared under the finger left the
+    // card before the release, and the next notice never expired.
+    const onDismiss = vi.fn();
+    const { rerender } = render(
+      <ToastHost toast={toast()} onDismiss={onDismiss} />
+    );
+    fireEvent.pointerDown(card()!, { pointerType: 'touch', pointerId: 5 });
+    rerender(<ToastHost toast={null} onDismiss={onDismiss} />);
+    act(() => {
+      vi.advanceTimersByTime(TOAST_EXIT_MS);
+    });
+    expect(card()).toBeNull();
+    rerender(<ToastHost toast={toast({ id: 2 })} onDismiss={onDismiss} />);
+    act(() => {
+      vi.advanceTimersByTime(TOAST_LIFETIME_MS);
+    });
+    expect(onDismiss).toHaveBeenCalledWith(2);
+  });
+
+  it('returns to its place when the swipe loses its pointer', () => {
+    const onDismiss = vi.fn();
+    render(<ToastHost toast={toast()} onDismiss={onDismiss} />);
+    const at = { pointerType: 'touch', pointerId: 6 };
+    fireEvent.pointerDown(card()!, { ...at, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(card()!, { ...at, clientX: 180, clientY: 100 });
+    expect(card()!.style.translate).toBe('80px 0px');
+    // The words' own capture, handed to the card, is no end to it.
+    fireEvent(
+      card()!.querySelector('.toast-message')!,
+      new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 6 })
+    );
+    expect(card()!.style.translate).toBe('80px 0px');
+    fireEvent(
+      card()!,
+      new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 6 })
+    );
+    expect(card()!.style.translate).toBe('');
+    act(() => {
+      vi.advanceTimersByTime(TOAST_LIFETIME_MS);
+    });
+    expect(onDismiss).toHaveBeenCalledWith(1);
+  });
+
+  it('holds while a finger is down on its action', () => {
+    // A press on Undo near the end of the lifetime must not see the card
+    // go inert before the tap lands.
+    const onDismiss = vi.fn();
+    const run = vi.fn();
+    render(
+      <ToastHost
+        toast={toast({ action: { label: 'Undo', run } })}
+        onDismiss={onDismiss}
+      />
+    );
+    const undo = screen.getByRole('button', { name: 'Undo' });
+    act(() => {
+      vi.advanceTimersByTime(TOAST_LIFETIME_MS - 10);
+    });
+    fireEvent.pointerDown(undo, { pointerType: 'touch', pointerId: 8 });
+    act(() => {
+      vi.advanceTimersByTime(TOAST_LIFETIME_MS);
+    });
+    expect(onDismiss).not.toHaveBeenCalled();
+    fireEvent.pointerUp(undo, { pointerType: 'touch', pointerId: 8 });
+    fireEvent.click(undo, { detail: 1 });
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledWith(1);
+  });
+
   it('takes no swipe from its buttons or a mouse', () => {
     const onDismiss = vi.fn();
     render(

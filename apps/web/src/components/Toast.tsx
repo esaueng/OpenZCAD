@@ -30,6 +30,10 @@ interface ToastHostProps {
 
 /** A touch on the card, from its press until it lets go. */
 interface ToastGesture {
+  /** The notice pressed: one that replaces it mid-press is not swiped. */
+  toastId: number;
+  /** False for a press on the action or the close: held, never swiped. */
+  swipable: boolean;
   pointerId: number;
   x: number;
   y: number;
@@ -61,8 +65,9 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
   const { rendered, closing } = useDelayedUnmount(toast, TOAST_EXIT_MS);
   const [held, setHeld] = useState(false);
   // A finger down on the card holds it, as a hovering mouse does, but only
-  // until it lifts.
-  const [touching, setTouching] = useState(false);
+  // until it lifts, and only the notice it pressed: a press whose release
+  // never reached the card (it left under the finger) holds no later one.
+  const [touchedId, setTouchedId] = useState<number | null>(null);
   const [swipe, setSwipe] = useState<ToastSwipe | null>(null);
   const gestureRef = useRef<ToastGesture | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -81,7 +86,7 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
   const noticeHost = useCompactNoticeHost();
 
   useEffect(() => {
-    if (!toast || held || touching) {
+    if (!toast || held || touchedId === toast.id) {
       return;
     }
     const timer = window.setTimeout(
@@ -89,7 +94,7 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
       TOAST_LIFETIME_MS
     );
     return () => window.clearTimeout(timer);
-  }, [toast, held, touching, onDismiss]);
+  }, [toast, held, touchedId, onDismiss]);
 
   // On a phone the card stands at the stage's top, where the status line
   // stands too: the line steps down by the card's height while it is up
@@ -139,32 +144,38 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
     returnFocusRef.current = null;
     gestureRef.current = null;
     setHeld(false);
-    setTouching(false);
+    setTouchedId(null);
     onDismiss(id);
   };
   const endGesture = () => {
     gestureRef.current = null;
-    setTouching(false);
+    setTouchedId(null);
   };
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     // A mouse holds the card by hovering; its action and close are clicked.
     if (event.pointerType === 'mouse' || closing || id === undefined) return;
-    if (
-      event.target instanceof Element &&
-      event.target.closest('button') !== null
-    )
-      return;
     gestureRef.current = {
+      toastId: id,
+      // A press on the action or the close holds the card until the tap
+      // lands, but is that button's, not a swipe.
+      swipable: !(
+        event.target instanceof Element &&
+        event.target.closest('button') !== null
+      ),
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       axis: null
     };
-    setTouching(true);
+    setTouchedId(id);
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const gesture = gestureRef.current;
-    if (!gesture || gesture.pointerId !== event.pointerId || id === undefined)
+    if (
+      !gesture?.swipable ||
+      gesture.pointerId !== event.pointerId ||
+      gesture.toastId !== id
+    )
       return;
     const dx = event.clientX - gesture.x;
     const dy = event.clientY - gesture.y;
@@ -183,7 +194,11 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
     const gesture = gestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
     endGesture();
-    if (!gesture.axis || id === undefined) return;
+    // A notice that came in under the finger is not the one swiped.
+    if (!gesture.swipable || !gesture.axis || gesture.toastId !== id) {
+      setSwipe(null);
+      return;
+    }
     const dx = event.clientX - gesture.x;
     const dy = event.clientY - gesture.y;
     if (!toastSwipeDismisses(gesture.axis, dx, dy)) {
@@ -199,6 +214,7 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
     );
     dismiss(false);
   };
+  // Cancelled, or its capture lost: the card returns to its place.
   const onPointerCancel = (event: PointerEvent<HTMLDivElement>) => {
     if (gestureRef.current?.pointerId !== event.pointerId) return;
     endGesture();
@@ -251,6 +267,13 @@ export function ToastHost({ toast, onDismiss }: ToastHostProps) {
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
               onPointerCancel={onPointerCancel}
+              onLostPointerCapture={(event) => {
+                // A touch starts captured by what it pressed (the words):
+                // handing the capture to the card loses that one, which is
+                // no end to the swipe.
+                if (event.target === event.currentTarget)
+                  onPointerCancel(event);
+              }}
               onFocus={(event) => {
                 const from = event.relatedTarget;
                 if (!(
