@@ -2537,6 +2537,7 @@ import {
   newBlendValidationTarget
 } from './lib/interaction/blendPreview';
 import { errorMessage } from './lib/errors';
+import { writeFaceDxf } from './lib/faceDxf';
 import {
   buildOffsetFaces,
   faceSetOffsetStart,
@@ -2669,6 +2670,11 @@ import {
   departureRecoveryHost,
   type DepartureRecoveryHost
 } from './lib/departureRecoveryCopy';
+import {
+  isRecoveryCopyKey,
+  readRecoveryCopies,
+  recordRecoveryCopy
+} from './lib/recoveryCopies';
 import { collaborationClientId } from './lib/collaborationProtocol';
 import { withCopyBranchPoint } from './lib/copyBranchPoint';
 import {
@@ -5250,6 +5256,10 @@ export function App() {
     DISABLED_COLLABORATION_ROLLOUT
   );
   const [session, setSession] = useState<AuthSession | null>(null);
+  // Settings reads an unanswered account check as an unreachable cloud, the
+  // way the Library does, never as a sign-in form for a signed-out device.
+  const settingsSessionUnavailable =
+    cloudFunctionsEnabled && sessionUnavailable && session === null;
   // The signed-in account's own answer to the built-in assistant's opt-in,
   // from its server record: never carried in settings, so another account
   // signing in on this device starts unasked.
@@ -6921,6 +6931,21 @@ export function App() {
           localSaveCallbacksRef.current.onDirtyChange(dirty)
       })
   );
+  /**
+   * The recovery copies this device made, read again when another tab of
+   * this browser records one (a takeover keeps the edit in the tab that
+   * lost the project).
+   */
+  const [recoveryCopies, setRecoveryCopies] = useState(() =>
+    readRecoveryCopies()
+  );
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (isRecoveryCopyKey(event.key)) setRecoveryCopies(readRecoveryCopies());
+    };
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, []);
   /** One recovery copy per refused departing edit, across navigations. */
   const [departureRecoveryCopies] = useState(
     () => new DepartureRecoveryCopies()
@@ -6943,7 +6968,9 @@ export function App() {
         carryEncryptionRequirement(sourceProjectId, copyProjectId, {
           account: false
         }),
-      save: saveLocalProject
+      save: saveLocalProject,
+      recordRecovery: (copy, source) =>
+        setRecoveryCopies(recordRecoveryCopy(copy.projectId, source.projectId))
     }),
     kept(copy, source) {
       // Listed at once, from the document just written, so the shelf the
@@ -10840,9 +10867,12 @@ export function App() {
               // Only a 401 is signed out. A rate limit or server error is
               // retried and otherwise left as "unreachable", never shown as
               // a signed-out device-only shelf.
-              const read = await readAccountSession(() => api.session(), {
-                isCurrent: () => !cancelled
-              });
+              const read = await readAccountSession(
+                (signal) => api.session({ signal }),
+                {
+                  isCurrent: () => !cancelled
+                }
+              );
               if (!cancelled)
                 setSessionUnavailable(read.state === 'unavailable');
               if (read.state === 'signed-in') return read.session;
@@ -16238,10 +16268,12 @@ export function App() {
     const nextTool = data?.featureKind ?? request.tool;
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
+      // The tool (or the feature's edit) was not opened: a refusal.
       setStatus(
         feature
           ? `${TOOL_META[nextTool].label}: ${reason}.`
-          : toolRefusalStatus(nextTool, reason)
+          : toolRefusalStatus(nextTool, reason),
+        { refusal: true }
       );
       return;
     }
@@ -16288,7 +16320,7 @@ export function App() {
   function openTool(nextTool: ToolId): boolean {
     const reason = toolDisabledReason(nextTool, availability);
     if (reason) {
-      setStatus(toolRefusalStatus(nextTool, reason));
+      setStatus(toolRefusalStatus(nextTool, reason), { refusal: true });
       return false;
     }
     // Any other tool takes the lane from the Move card; with nothing
@@ -18546,7 +18578,7 @@ export function App() {
         .authConfig()
         .then((config) => ({ config, status: 'ready' as const }))
         .catch(() => ({ config: null, status: 'unavailable' as const })),
-      readAccountSession(() => api.session(), { isCurrent })
+      readAccountSession((signal) => api.session({ signal }), { isCurrent })
     ]);
     if (!isCurrent()) {
       return;
@@ -24321,37 +24353,26 @@ export function App() {
       setStatus('The selected face is no longer available.');
       return;
     }
-    const stem = exportFileStem(doc.name);
     try {
-      setStatus('Exporting face outline as DXF…');
-      const result = await geometry.exportModel(
-        'dxf',
-        shown,
-        [target.bodyId as BodyId],
-        {
-          units: exportUnitsFor(doc.units),
-          face: {
-            bodyId: target.bodyId as BodyId,
-            faceHash: face.hash,
-            ...(face.reference?.kind === 'face'
-              ? { faceReference: face.reference }
-              : {})
-          }
-        }
-      );
-      if (!('text' in result)) {
-        throw new Error('The DXF export returned no text.');
-      }
-      const saved = await saveCadTextFile(
-        `${stem}-face.dxf`,
-        'dxf',
-        result.text
-      );
-      setStatus(
-        saved
-          ? `Exported face outline to ${stem}-face.dxf.`
-          : 'DXF export cancelled.'
-      );
+      // #2833: the helper says when the outline holds a curve as chords.
+      // Imported statically: the export worked offline before it, and a
+      // chunk fetched on first use would not.
+      await writeFaceDxf({
+        geometry,
+        document: shown,
+        bodyId: target.bodyId as BodyId,
+        face: {
+          bodyId: target.bodyId as BodyId,
+          faceHash: face.hash,
+          ...(face.reference?.kind === 'face'
+            ? { faceReference: face.reference }
+            : {})
+        },
+        units: exportUnitsFor(doc.units),
+        stem: exportFileStem(doc.name),
+        save: saveCadTextFile,
+        announce: setStatus
+      });
     } catch (error) {
       setStatus(errorMessage(error, 'DXF export failed.'));
     }
@@ -25114,6 +25135,19 @@ export function App() {
     setMeshExportOpen(true);
   }
 
+  /**
+   * #2825: a mesh file of the active row is asked for the scope STEP and
+   * IGES are (`exportRequestBodyIds`): the worker reads the failures of the
+   * builds the file is written from, each pinned row's included, leaves out
+   * what they hold back and says it, as the kernel's plan of STEP does.
+   * Another row's target is the row's, as it is.
+   */
+  function meshRequestTarget(target: ExportTarget): ExportTarget {
+    return target.allShownBodies
+      ? target
+      : { ...target, bodyIds: exportRequestBodyIds };
+  }
+
   /** F06: what an export of `rowId` writes (`exportTargetFor`). */
   function exportTarget(rowId: string | null): ExportTarget | null {
     if (!doc) return null;
@@ -25481,10 +25515,13 @@ export function App() {
     /** #2463: the parts the user chose to write using the active row. */
     chosen?: readonly RowSubstitution[]
   ) {
-    const target = readyExportTarget('export-mesh', exportRowId);
-    if (!target || !doc) {
+    const ready = readyExportTarget('export-mesh', exportRowId);
+    if (!ready || !doc) {
       return;
     }
+    // #2825: one file of the active row asks for the scope STEP asks for;
+    // one file per body splits the bodies on screen.
+    const target = tolerances.perBody ? ready : meshRequestTarget(ready);
     const source = doc;
     const rowId = exportRowId;
     // #2080: the unit is read at the click, the one the dialog showed and any
@@ -25552,10 +25589,11 @@ export function App() {
       ...tolerances
     }: { angularTolerance?: number; overLimit?: MeshToleranceOverrun } = {}
   ) {
-    const written = readyExportTarget('open-in-slicer', exportRowId);
-    if (!written || !doc) {
+    const ready = readyExportTarget('open-in-slicer', exportRowId);
+    if (!ready || !doc) {
       return;
     }
+    const written = meshRequestTarget(ready);
     const source = doc;
     const { bodyIds, allShownBodies, rowName } = written;
     const rowTarget = rowExportTarget(written, source, exportRowId);
@@ -42429,7 +42467,13 @@ export function App() {
           cloudFunctionsEnabled={cloudFunctionsEnabled}
           accountState={accountSettings}
           authConfig={authConfig}
-          authConfigStatus={authConfigStatus}
+          // An account check that went unanswered (a server error, or the
+          // startup deadline) says nothing about the account, so Settings
+          // shows the cloud as unreachable rather than a sign-in form, as
+          // the Library does.
+          authConfigStatus={
+            settingsSessionUnavailable ? 'unavailable' : authConfigStatus
+          }
           accountResolving={accountResolving}
           preferencesSave={preferencesSave}
           health={deploymentHealth}
@@ -42460,7 +42504,11 @@ export function App() {
           onTestAssistant={() => void handleTestAssistantConnection()}
           onRequestLoginCode={handleRequestLoginCode}
           onVerifyLoginCode={handleVerifyLoginCode}
-          onRefreshAuthConfig={handleRefreshAuthConfig}
+          onRefreshAuthConfig={
+            settingsSessionUnavailable
+              ? () => refreshCloudConnection()
+              : handleRefreshAuthConfig
+          }
           onStartDesktopLogin={handleStartDesktopLogin}
           onApproveDesktopLogin={handleApproveDesktopLogin}
           onLogout={handleLogout}
@@ -42567,6 +42615,7 @@ export function App() {
           accountProjectListReached={accountProjectListReached}
           accountListingPending={accountListingPending}
           conflictedProjectIds={conflictedProjectIds}
+          recoveryCopies={recoveryCopies}
           signedIn={Boolean(session)}
           cloudUnavailable={
             cloudFunctionsEnabled &&

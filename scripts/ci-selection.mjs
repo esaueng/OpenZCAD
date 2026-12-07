@@ -104,8 +104,13 @@ export function selectCI(
     event === 'schedule' ||
     event === 'workflow_dispatch' ||
     labels.includes('ci:full');
+  // Queue candidates run the complete unit projects: affected-file
+  // discovery follows imports only, so a test that reads a source file as
+  // text is invisible to it, and a gap in pull-request selection must not
+  // reach main (#2822). Browser coverage for the queue is unchanged.
   const unitFull =
     explicitFull ||
+    event === 'merge_group' ||
     labels.includes('kernel-bump') ||
     hasNonDocDeletion ||
     !paths.length ||

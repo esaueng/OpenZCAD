@@ -70,8 +70,9 @@ OpenZCAD project exported and imported again comes back with the same body
 names, colours and folders, inside one folder named after the project.
 Repeated parts become independent bodies (no shared definition), occurrence
 names and per-occurrence colour overrides are not read, and a face coloured
-differently from its body keeps only the body's colour. A file whose structure
-cannot be read (mapped-item assemblies, for one) is still imported with the
+differently from its body keeps only the body's colour. Assemblies placed
+through mapped items are read like any other. A file whose structure cannot be
+read (a mapped item that maps no shape, for one) is still imported with the
 flat reader, at each part's own origin, and the import says so.
 
 **STEP protocol:** Settings → Advanced → _STEP protocol_ picks what File ›

@@ -40,24 +40,35 @@ import {
  * is read from the build's own table (`featureReplacedInputBody`), so a
  * step that edits its body in place, or is paused by the rollback marker,
  * hands nothing on. `features` is the document's history order.
+ *
+ * Each id is given with the history index of the first step on the branch
+ * that builds it (#2829): an in-place edit downstream of `source` (a Move
+ * about a datum taken from it) changes its body only from that step on.
  */
 function branchBodyIds(
   document: ProjectDocument,
   features: readonly FeatureNode[],
   source: FeatureNode
-): Set<BodyId> {
-  const bodies = new Set<BodyId>([
+): Map<BodyId, number> {
+  const bodies = new Map<BodyId, number>();
+  const indexOf = (featureId: FeatureId) =>
+    features.findIndex((feature) => feature.featureId === featureId);
+  const add = (bodyId: BodyId, at: number) => {
+    if (!(bodies.get(bodyId)! <= at)) bodies.set(bodyId, at);
+  };
+  const addTargets = (from: ProjectDocument, featureId: FeatureId) => {
+    for (const target of affectedFeatureTargets(from, featureId))
+      add(target.resultBodyId, indexOf(target.featureId));
+  };
+  const from = indexOf(source.featureId);
+  for (const bodyId of [
     ...(source.bodyId ? [source.bodyId] : []),
     ...splitOtherBodyIds(source.data),
-    ...transformStampBodyIds(source.data),
-    ...affectedFeatureTargets(document, source.featureId).map(
-      (target) => target.resultBodyId
-    )
-  ]);
-  const from = features.findIndex(
-    (feature) => feature.featureId === source.featureId
-  );
-  for (const feature of features.slice(from + 1)) {
+    ...transformStampBodyIds(source.data)
+  ])
+    add(bodyId, from);
+  addTargets(document, source.featureId);
+  for (const [offset, feature] of features.slice(from + 1).entries()) {
     if (
       !isFeatureManuallySuppressed(feature) ||
       isFeatureRollbackSuppressed(feature) ||
@@ -66,7 +77,7 @@ function branchBodyIds(
       continue;
     const passed = featureReplacedInputBody(feature);
     if (passed === null || !bodies.has(passed)) continue;
-    bodies.add(feature.bodyId);
+    add(feature.bodyId, from + 1 + offset);
     // What builds on the stand-in is walked as it would be were the step
     // active: the same dependency rules, from the same result id.
     const { [FEATURE_SUPPRESSED_METADATA_KEY]: _suppressed, ...metadata } =
@@ -75,8 +86,7 @@ function branchBodyIds(
       ...document,
       nodes: { ...document.nodes, [feature.id]: { ...feature, metadata } }
     };
-    for (const target of affectedFeatureTargets(active, feature.featureId))
-      bodies.add(target.resultBodyId);
+    addTargets(active, feature.featureId);
   }
   return bodies;
 }
@@ -132,7 +142,7 @@ export function omittedFailedHistoryBodies(
   const omitted = new Map<BodyId, OmittedExportBody>();
   for (const feature of features) {
     if (!failed.has(feature.featureId)) continue;
-    for (const bodyId of branchBodyIds(document, features, feature)) {
+    for (const bodyId of branchBodyIds(document, features, feature).keys()) {
       if (omitted.has(bodyId) || consumed.has(bodyId)) continue;
       // A body on screen is the failed-history guard's to withhold.
       if (ownEntry(document.derived.bodyRepresentations, bodyId)) continue;
@@ -239,6 +249,16 @@ function staleProjectionAttributions(document: ProjectDocument): {
   // shared provenance counts (a retired id a whole-sketch read keeps) does
   // not. Neither trace reads the other, so `traced` is main's walk exactly.
   const sheetTraced = new Map<BodyId, StaleOrigin>();
+  // #2829: the history index from which each traced body is stale, in each
+  // trace. A sketch reads a body as it stands at the sketch, so a link to it
+  // is stale only if the body was by then; a later in-place edit that makes
+  // it stale (a Move about a datum taken from a stale part) does not reach
+  // back to a sketch before it.
+  const since = new Map<BodyId, number>();
+  const sheetSince = new Map<BodyId, number>();
+  const mark = (stale: Map<BodyId, number>, bodyId: BodyId, at: number) => {
+    if (!(stale.get(bodyId)! <= at)) stale.set(bodyId, at);
+  };
   const broken = sketchesWithBrokenProjections(document);
   if (broken.size === 0) return { bodies: traced, sheets };
   const features = listFeaturesInOrder(document);
@@ -250,10 +270,9 @@ function staleProjectionAttributions(document: ProjectDocument): {
         // body's own reads, the first sketch in history stays.
         next.rank === 2 && next.reader > held.reader;
   // Every body id built from last-valid geometry so far, on screen or not,
-  // with the broken sketch it traces back to. History order: a projection's
-  // source body is built before the sketch that projects it, and every
-  // sketch a body's features read is before it, so a body's attribution is
-  // settled before a sketch projecting it is read.
+  // with the broken sketch it traces back to. History order: every sketch a
+  // body's features read is before it, so whether a body is stale at a
+  // sketch projecting it (`since`) is settled before that sketch is read.
   const attribute = (bodyId: BodyId, next: StaleAttribution) => {
     const held = traced.get(bodyId);
     if (!held || nearer(next, held)) traced.set(bodyId, next);
@@ -264,11 +283,13 @@ function staleProjectionAttributions(document: ProjectDocument): {
     const sketch = findSketch(document, feature.data.sketchId);
     if (!sketch) return;
     // Each stale entity, with the projection it is stale through.
-    const sources = staleSketchEntitySources(document, sketch, (bodyId) =>
-      traced.has(bodyId)
-    );
-    const sheetSources = staleSketchEntitySources(document, sketch, (bodyId) =>
-      sheetTraced.has(bodyId)
+    const staleAt = (stale: Map<BodyId, number>) => (bodyId: BodyId) =>
+      (stale.get(bodyId) ?? Infinity) < index;
+    const sources = staleSketchEntitySources(document, sketch, staleAt(since));
+    const sheetSources = staleSketchEntitySources(
+      document,
+      sketch,
+      staleAt(sheetSince)
     );
     if (sources.size === 0 && sheetSources.size === 0) return;
     const own = { sketchId: sketch.sketchId, sketchName: feature.name };
@@ -318,8 +339,14 @@ function staleProjectionAttributions(document: ProjectDocument): {
             )
       );
       if (sheetOrigin) {
-        for (const bodyId of branchBodyIds(document, features, reader))
+        for (const [bodyId, from] of branchBodyIds(
+          document,
+          features,
+          reader
+        )) {
           if (!sheetTraced.has(bodyId)) sheetTraced.set(bodyId, sheetOrigin);
+          mark(sheetSince, bodyId, from);
+        }
         if (reader.data.featureKind === 'sheet-metal') {
           const rank = sheetOrigin === own ? 0 : 1;
           const held = sheets.get(reader.featureId);
@@ -337,13 +364,15 @@ function staleProjectionAttributions(document: ProjectDocument): {
       const at = index + 1 + offset;
       const built = new Set(readerResultBodyIds(reader));
       const rank = origin === own ? 0 : 1;
-      for (const bodyId of branchBodyIds(document, features, reader))
+      for (const [bodyId, from] of branchBodyIds(document, features, reader)) {
+        mark(since, bodyId, from);
         attribute(
           bodyId,
           built.has(bodyId)
             ? { origin, rank, reader: at }
             : { origin, rank: 2, reader: at }
         );
+      }
     });
   });
   return { bodies: traced, sheets };

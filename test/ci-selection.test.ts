@@ -5,7 +5,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -125,6 +125,111 @@ describe('critical and affected CI selection', () => {
       unit: 'smoke',
       e2e: 'smoke'
     });
+  });
+
+  it('runs both complete unit projects on every queue candidate (#2822)', () => {
+    // Affected-file discovery follows imports, so a test that reads a source
+    // file as text (statusRefusalSources.test.ts reads App.tsx) is selected
+    // only by the complete suites. Queue candidates take them whatever the
+    // change; browser coverage there keeps its own selection.
+    for (const paths of [
+      ['apps/web/src/App.tsx'],
+      ['docs/unit-test-suites.md'],
+      ['packages/shared/src/index.ts'],
+      ['test/unit-ci-files.json'],
+      ['.github/workflows/dependency-audit.yml'],
+      ['test/e2e/save-state-history.spec.ts']
+    ])
+      expect(selectCI(paths, { event: 'merge_group' }), paths[0]).toEqual({
+        unit: 'full',
+        e2e: 'smoke'
+      });
+    expect(
+      selectCI(['test/unit-ci-files.json'], {
+        event: 'merge_group',
+        manifestAdditions: true
+      }).unit
+    ).toBe('full');
+    expect(
+      selectCI(['test/e2e/deleted.spec.ts'], {
+        event: 'merge_group',
+        deleted: true
+      })
+    ).toEqual({ unit: 'full', e2e: 'full' });
+    // Pull requests keep the critical manifest plus affected files.
+    for (const event of ['pull_request', undefined])
+      expect(selectCI(['apps/web/src/App.tsx'], { event })).toEqual({
+        unit: 'smoke',
+        e2e: 'smoke'
+      });
+  });
+
+  it('reports complete units from the real CLI for a queue event and selection for a pull request', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-queue-selection-'));
+    const work = join(dir, 'work');
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [
+          '-c',
+          'user.name=example-user',
+          '-c',
+          'user.email=example-user@example.invalid',
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          `core.hooksPath=${join(dir, 'no-hooks')}`,
+          ...args
+        ],
+        { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+      ).trim();
+    try {
+      mkdirSync(join(work, 'apps/web/src'), { recursive: true });
+      git('init', '--quiet');
+      writeFileSync(join(work, 'apps/web/src/App.tsx'), 'export {};\n');
+      git('add', '.');
+      git('commit', '--quiet', '-m', 'base');
+      const base = git('rev-parse', 'HEAD');
+      writeFileSync(
+        join(work, 'apps/web/src/App.tsx'),
+        'export const status = 1;\n'
+      );
+      git('commit', '--quiet', '-am', 'head');
+      const run = (eventName: string, payload: object) => {
+        const eventPath = join(dir, `${eventName}.json`);
+        writeFileSync(eventPath, JSON.stringify(payload));
+        const outputs = join(dir, `${eventName}.out`);
+        const result = spawnSync(
+          process.execPath,
+          [resolve('scripts/ci-selection.mjs')],
+          {
+            cwd: work,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              GITHUB_EVENT_PATH: eventPath,
+              GITHUB_EVENT_NAME: eventName,
+              GITHUB_OUTPUT: outputs
+            }
+          }
+        );
+        expect(result.status, result.stderr).toBe(0);
+        expect(readFileSync(outputs, 'utf8')).toBe(result.stdout);
+        return result.stdout;
+      };
+      expect(
+        run('merge_group', {
+          merge_group: { base_sha: base, head_sha: 'a'.repeat(40) }
+        })
+      ).toBe(`base=${base}\nunit=full\ne2e=smoke\nseal2=false\n`);
+      expect(
+        run('pull_request', {
+          pull_request: { base: { sha: base }, labels: [] }
+        })
+      ).toBe(`base=${base}\nunit=smoke\ne2e=smoke\nseal2=false\n`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('reserves full browsers for explicit qualification and removed browser regressions', () => {

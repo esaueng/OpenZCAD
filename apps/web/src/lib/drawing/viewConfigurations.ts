@@ -29,7 +29,7 @@ export function viewConfigurationRows(
  * The row of the table each view names, through its source: the active row
  * included, which `viewConfigurationRows` leaves to the model.
  */
-function viewNamedRows(
+export function viewNamedRows(
   sheet: Pick<DrawingSheet, 'views'>,
   document: Pick<ProjectDocument, 'configurations'>
 ): Map<DrawingViewId, string> {

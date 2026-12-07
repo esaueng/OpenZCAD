@@ -22,13 +22,18 @@ import {
   type FeatureNode
 } from '@openzcad/shared';
 import { useDisplayUnits } from '../../lib/displayUnits';
-import { featureNeedsRepair } from '../../lib/featureRepair';
+import {
+  blockedByLabel,
+  featureNeedsRepair,
+  type BlockedFailure
+} from '../../lib/featureRepair';
 import { featureValueSummary } from '../../lib/featureSummary';
 import {
   featureIcon,
   findRollbackMarkerIndex,
   type HistoryRowActions
 } from '../HistoryTimeline';
+import { HistoryRevealContext } from '../historyReveal';
 import type {
   ModelPanelSource,
   PendingHistoryStep
@@ -49,6 +54,7 @@ export type CompactHistoryListProps = Pick<
   | 'features'
   | 'representations'
   | 'failedFeatureIds'
+  | 'blockedFailures'
   | 'geometryPending'
   | 'selectedFeatureNodeId'
   | 'parameterValues'
@@ -64,12 +70,13 @@ export type CompactHistoryListProps = Pick<
   | 'onDeleteFeatures'
   | 'pendingHistoryStep'
   | 'editingHistoryFeatureId'
-> & {
-  /** A tap on a row: opens the step's edit (a sketch opens to edit it). */
-  onEditStep(feature: FeatureNode): void;
-  /** History as text (L15), where the workspace can show it. */
-  historyText?: { open: boolean; toggle(): void } | null;
-};
+> &
+  Partial<Pick<ModelPanelSource, 'onSelectFeature'>> & {
+    /** A tap on a row: opens the step's edit (a sketch opens to edit it). */
+    onEditStep(feature: FeatureNode): void;
+    /** History as text (L15), where the workspace can show it. */
+    historyText?: { open: boolean; toggle(): void } | null;
+  };
 
 type RowStatus = 'suppressed' | 'paused' | 'failed' | null;
 
@@ -114,8 +121,10 @@ export function CompactHistoryList({
   features,
   representations,
   failedFeatureIds,
+  blockedFailures,
   geometryPending = false,
   selectedFeatureNodeId,
+  onSelectFeature,
   parameterValues,
   units,
   historyDetails,
@@ -157,6 +166,37 @@ export function CompactHistoryList({
       setRenamingId(null);
     }
   }, [features, open, renamingId]);
+
+  const revealFrame = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (revealFrame.current !== null)
+        cancelAnimationFrame(revealFrame.current);
+    },
+    []
+  );
+  /** Scrolls a step's row into view, next frame (after a selection). */
+  const revealRow = (id: string) => {
+    if (revealFrame.current !== null) cancelAnimationFrame(revealFrame.current);
+    revealFrame.current = requestAnimationFrame(() => {
+      revealFrame.current = null;
+      listRef.current
+        ?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"]`)
+        ?.scrollIntoView?.({ block: 'nearest' });
+    });
+  };
+  /**
+   * The step that blocks a row, as the regular History's badge shows it:
+   * selected and scrolled to. A step whose edit opens on selection (a
+   * Fillet's card, an in-place command) opens it, as it does in the regular
+   * History, and that command's row takes the sheet: the jump lands in the
+   * root's repair. Any other step's details open below the list.
+   */
+  const showBlockingStep = (id: string) => {
+    // Selecting the selected step would clear it: only bring it into view.
+    if (id !== selectedFeatureNodeId) onSelectFeature?.(id);
+    revealRow(id);
+  };
 
   const rollbackIndex = findRollbackMarkerIndex(features);
   const last = features.length - 1;
@@ -262,6 +302,12 @@ export function CompactHistoryList({
             (bodyId) => representations[bodyId]?.name,
             shownUnits
           );
+          // Only a step still needing repair is blocked, as in the regular
+          // History.
+          const blocked =
+            status === 'failed'
+              ? blockedFailures?.get(feature.featureId)
+              : undefined;
           return [
             <CompactHistoryRow
               key={feature.id}
@@ -269,6 +315,10 @@ export function CompactHistoryList({
               index={index}
               value={value ?? ''}
               status={status}
+              blocked={blocked ?? null}
+              onShowBlocking={() => {
+                if (blocked) showBlockingStep(blocked.root.id);
+              }}
               selected={feature.id === selectedFeatureNodeId}
               actions={actions}
               refusal={
@@ -331,7 +381,10 @@ export function CompactHistoryList({
         })}
         {pendingRow}
       </ol>
-      {historyDetails}
+      {/* The details' Show buttons scroll to their row in this list. */}
+      <HistoryRevealContext.Provider value={revealRow}>
+        {historyDetails}
+      </HistoryRevealContext.Provider>
     </div>
   );
 }
@@ -341,6 +394,10 @@ interface CompactHistoryRowProps {
   index: number;
   value: string;
   status: RowStatus;
+  /** The earlier failure that explains this step's lost pick. */
+  blocked: BlockedFailure | null;
+  /** Selects the step `blocked` names and scrolls to it. */
+  onShowBlocking(): void;
   selected: boolean;
   actions: HistoryRowActions;
   /** The refused edit of this step, while one is set aside. */
@@ -373,6 +430,8 @@ function CompactHistoryRow({
   index,
   value,
   status,
+  blocked,
+  onShowBlocking,
   selected,
   actions,
   refusal,
@@ -635,6 +694,7 @@ function CompactHistoryRow({
               {status ? (
                 <span className="visually-hidden">
                   , {STATUS_WORDS[status]}
+                  {blocked ? `, blocked by ${blockedByLabel(blocked)}` : ''}
                 </span>
               ) : null}
             </span>
@@ -673,6 +733,27 @@ function CompactHistoryRow({
           >
             <AlertTriangle size={16} aria-hidden="true" />
             <span>edit not applied</span>
+          </button>
+        ) : null}
+        {blocked && !renaming ? (
+          // Beside the row's button, as in the regular History: a tap on
+          // the row still opens this step, and this shows the step that
+          // failed first, which is the one to repair.
+          <button
+            type="button"
+            className="compact-row-blocked"
+            data-own-enter=""
+            title={`Blocked by ${blockedByLabel(blocked)}. Its pick was made on the model that step built: repair that step first.`}
+            aria-label={`Blocked by ${blockedByLabel(blocked)}. Show it`}
+            onClick={() => {
+              closeOpen();
+              onShowBlocking();
+            }}
+          >
+            {/* The words give way on a narrow phone, where the row's name
+                needs the room; the label keeps them for a screen reader. */}
+            <span className="compact-row-blocked-words">blocked by </span>#
+            {blocked.position}
           </button>
         ) : null}
         <button

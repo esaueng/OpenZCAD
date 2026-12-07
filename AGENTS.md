@@ -94,7 +94,10 @@ four duration-balanced partitions) and `validation` (the web Vitest project, the
 the build) run in parallel, each selecting its own tests. Together `unit` and `validation` are `pnpm test`.
 Root and web Vitest run the critical manifest plus the files a change affects;
 unknown inputs, dependency or configuration changes and kernel (Remus)
-updates select the complete suites. Local runs remain full. `pnpm test:full` explicitly runs both
+updates select the complete suites. Merge-queue candidates always run the
+complete root and web suites: "affected" follows imports only, so a test that
+reads a source file as text runs in a routine pull-request selection only if
+the manifest lists it, and the queue catches it before main. Local runs remain full. `pnpm test:full` explicitly runs both
 complete projects even with `CI` set (`test:unit:full` and `test:web:full` run
 either one). See [Unit test suites](docs/unit-test-suites.md) for the manifest,
 coverage tradeoff. The separate parity

@@ -325,14 +325,21 @@ it('round-trips OpenZCAD body names and colours through its own STEP', async () 
 }, 120_000);
 
 it('falls back to the flat reader, and says so, when the structure cannot be read', async () => {
-  // Mapped-item assemblies are outside the structure reader's subset.
-  // Put the plate's lower-numbered B-rep after the pin in the source.
+  // The root shape lists a mapped item whose map is a point, not a shape
+  // representation, so the structure reader refuses it rather than drop the
+  // geometry it was meant to place. (Since Remus 2026.1.201 it reads mapped
+  // items that do map shapes, esaueng/remus#2224.) Put the plate's
+  // lower-numbered B-rep after the pin in the source.
   const text = new TextDecoder()
     .decode(ASSEMBLY)
-    .replace("#41 = MANIFOLD_SOLID_BREP('',#42);", '');
+    .replace("#41 = MANIFOLD_SOLID_BREP('',#42);", '')
+    .replace(
+      "#10 = SHAPE_REPRESENTATION('',(#11,#15,#19,#23),#27);",
+      "#10 = SHAPE_REPRESENTATION('',(#11,#15,#19,#23,#9002),#27);"
+    );
   const at = text.lastIndexOf('ENDSEC;');
   const mapped = new TextEncoder().encode(
-    `${text.slice(0, at)}#41 = MANIFOLD_SOLID_BREP('',#42);\n#9001 = REPRESENTATION_MAP(#11,#40);\n#9002 = MAPPED_ITEM('',#9001,#15);\n${text.slice(at)}`
+    `${text.slice(0, at)}#41 = MANIFOLD_SOLID_BREP('',#42);\n#9001 = REPRESENTATION_MAP(#11,#12);\n#9002 = MAPPED_ITEM('',#9001,#11);\n${text.slice(at)}`
   );
   const adapter = await createExactKernelAdapter({
     resolveSourceBytes: async () => mapped
@@ -366,7 +373,9 @@ it('falls back to the flat reader, and says so, when the structure cannot be rea
     expect(status).toContain('assembly structure could not be read');
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain('Feature "Base plate":');
-    expect(warnings[0]).toContain('MAPPED_ITEM');
+    expect(warnings[0]).toContain(
+      'mapped item #9002 maps #12, which is not a shape representation'
+    );
     for (const node of Object.values(manager.document.nodes)) {
       if (node.kind === 'feature' && node.data.featureKind === 'imported-step')
         expect(node.data.stepReader).toBeUndefined();

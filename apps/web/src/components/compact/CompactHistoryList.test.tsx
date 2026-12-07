@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { useContext } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { FeatureId, FeatureNode } from '@openzcad/shared';
 import type { HistoryRowActions } from '../HistoryTimeline';
+import { HistoryRevealContext } from '../historyReveal';
 import {
   CompactHistoryList,
   type CompactHistoryListProps
@@ -437,6 +439,85 @@ describe('CompactHistoryList', () => {
     expect(container.querySelector('.compact-row-marker.is-pending')).toBe(
       null
     );
+  });
+
+  it('says which step blocks a lost pick and shows it, as the regular History does', () => {
+    const root = feature(1);
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback) => {
+        frames.push(callback);
+        return frames.length;
+      });
+    const onSelectFeature = vi.fn<(nodeId: string) => void>();
+    const { container, props } = list({
+      features: [root, feature(2), feature(3), feature(4)],
+      failedFeatureIds: new Set([
+        'feature-1',
+        'feature-3',
+        'feature-4'
+      ] as FeatureId[]),
+      // Step 3 lost its pick to step 1; step 4 failed for its own reason.
+      blockedFailures: new Map([
+        ['feature-3' as FeatureId, { root, position: 1 }]
+      ]),
+      onSelectFeature,
+      historyDetails: <p>Details</p>
+    });
+    const blocked = row(container, 2);
+    const badge = within(blocked).getByRole('button', {
+      name: `Blocked by ${root.name} (#1). Show it`
+    });
+    expect(badge).toHaveTextContent('blocked by #1');
+    expect(badge).toHaveClass('compact-row-blocked');
+    expect(badge).toHaveAttribute(
+      'title',
+      `Blocked by ${root.name} (#1). Its pick was made on the model that step built: repair that step first.`
+    );
+    expect(
+      within(blocked).getByRole('button', { name: /^Step number 3/ })
+    ).toHaveAccessibleName(
+      /needs repair\s?, blocked by Step number 1 with a long name \(#1\)$/
+    );
+    // The root and a failure of its own carry no badge.
+    expect(container.querySelectorAll('.compact-row-blocked')).toHaveLength(1);
+
+    const scroll = vi.fn();
+    row(container, 0).scrollIntoView = scroll;
+    fireEvent.click(badge);
+    // It selects the root and scrolls to it, staying in the sheet: the
+    // blocked step's own edit does not open.
+    expect(onSelectFeature).toHaveBeenCalledWith(root.id);
+    expect(props.onEditStep).not.toHaveBeenCalled();
+    act(() => frames.splice(0).forEach((frame) => frame(0)));
+    expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+    raf.mockRestore();
+  });
+
+  it('scrolls to the row a History details Show button names', () => {
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback) => {
+        frames.push(callback);
+        return frames.length;
+      });
+    function Details() {
+      const reveal = useContext(HistoryRevealContext);
+      return (
+        <button type="button" onClick={() => reveal?.('node-1')}>
+          Show step 1
+        </button>
+      );
+    }
+    const { container } = list({ historyDetails: <Details /> });
+    const scroll = vi.fn();
+    row(container, 0).scrollIntoView = scroll;
+    fireEvent.click(screen.getByRole('button', { name: 'Show step 1' }));
+    act(() => frames.splice(0).forEach((frame) => frame(0)));
+    expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+    raf.mockRestore();
   });
 
   it('trails the list with a new step that was not built, which reopens it', () => {

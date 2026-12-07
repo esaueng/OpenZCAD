@@ -25,6 +25,7 @@ import type {
   SheetMetalFlatPattern,
   SheetMetalFlatPatternBend
 } from './exact-sheet-metal';
+import { sampledCurveCount } from './exact-dxf';
 import { sketchSvgBounds, sketchSvgElement } from './exact-sketch-svg';
 
 export type { SheetMetalFlatPattern, SheetMetalFlatPatternBend };
@@ -184,6 +185,16 @@ export function flatPatternDxf(
     units,
     layers: FLAT_PATTERN_DXF_LAYERS
   });
+}
+
+/**
+ * How many outline curves the flat-pattern DXF writes as straight segments
+ * (an elliptical or spline cut-out), which the export must say (#2833).
+ */
+export function flatPatternSampledCurves(
+  pattern: SheetMetalFlatPattern
+): number {
+  return sampledCurveCount(outlineEntities(pattern));
 }
 
 /** The outline's exact extent in sketch coordinates (document units). */

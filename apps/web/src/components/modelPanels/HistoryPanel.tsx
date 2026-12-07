@@ -3,6 +3,7 @@ import { AlertTriangle, FileCode2, Search } from 'lucide-react';
 import { isFeatureSuppressed } from '@openzcad/shared';
 import type { FeatureId, FeatureNode } from '@openzcad/shared';
 import { HistoryTimeline, type HistoryRevealRequest } from '../HistoryTimeline';
+import { HistoryRevealContext } from '../historyReveal';
 import type { ModelPanelSource } from './modelPanelProps';
 import type { HistoryFind, HistorySettled } from './panelViews';
 import { sketchesWithBrokenProjections } from '../../lib/sketch/projection';
@@ -352,8 +353,12 @@ export function HistoryPanel({
         onDeleteFeatures={onDeleteFeatures}
         onEditSketch={onEditSketch}
       />
-      {/* Below the list, so selecting a row never pushes the rows down. */}
-      {historyDetails}
+      {/* Below the list, so selecting a row never pushes the rows down.
+          Its Show buttons reveal their row through the list, which clears
+          a find filter that hides it. */}
+      <HistoryRevealContext.Provider value={repair.requestReveal}>
+        {historyDetails}
+      </HistoryRevealContext.Provider>
     </>
   );
 }

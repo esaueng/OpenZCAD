@@ -232,13 +232,13 @@ export type {
   SectionOutlineReport
 } from './exact-section';
 
-/** A section drawing, and what in it is not the kernel's exact curve. */
-export interface SectionDxfExport {
+/** A DXF drawing, and what in it is not the kernel's exact curve. */
+export interface DxfExport {
   readonly text: string;
   /**
    * Curves written as straight segments: ellipses and splines, which DXF R12
-   * has no entity for. Non-zero even when every boundary is exact, so the
-   * export must say so whatever the section reports (#2349).
+   * has no entity for. Non-zero even for exact geometry (an exact section,
+   * a planar face), so the export must say so (#2349, #2833).
    */
   readonly sampledCurves: number;
 }
@@ -1286,13 +1286,14 @@ export interface ExactKernelAdapter {
   /**
    * DXF R12 outline of one PLANAR face, in millimetres (or `options.units`)
    * — the laser-cutting export. Fails closed on non-planar faces and stale
-   * face references.
+   * face references. `sampledCurves` counts the edges written as straight
+   * segments (an ellipse, a spline), as for a section (#2833).
    */
   exportFaceDxf(
     document: ProjectDocument,
     face: DxfFaceSelector,
     options?: ExportUnitOptions
-  ): Promise<string>;
+  ): Promise<DxfExport>;
   /**
    * L09: the CNC-cut layout of `bodyIds` (every shown body when empty) as
    * DXF R12 in millimetres (or `options.units`): each solid laid flat on
@@ -1346,7 +1347,9 @@ export interface ExactKernelAdapter {
     document: ProjectDocument,
     bodyIds: BodyId[],
     deflection?: number,
-    options?: MeshExportTolerances & MeshRowOverrideOptions
+    options?: MeshExportTolerances &
+      MeshRowOverrideOptions &
+      MeshExportFailureOptions
   ): Promise<string>;
   /**
    * Tessellated mesh export at a caller-chosen deflection (millimetres,
@@ -1366,7 +1369,8 @@ export interface ExactKernelAdapter {
        */
       objMaterials?: { stem: string };
     } & MeshExportTolerances &
-      MeshRowOverrideOptions
+      MeshRowOverrideOptions &
+      MeshExportFailureOptions
   ): Promise<Uint8Array<ArrayBuffer>>;
   /**
    * Pre-export check of the mesh the export would write: welded-mesh
@@ -1374,13 +1378,16 @@ export interface ExactKernelAdapter {
    * exact faces, per body, at the given deflection (mm) and angular
    * tolerance. `units` is the space the writer tessellates in — the export
    * unit, or millimetres for GLB — so the float32 mesh measured is the one
-   * saved; deviations are still reported in millimetres.
+   * saved; deviations are still reported in millimetres. #2498: the
+   * bodies and solids are the mesh writers' own, each part posed where the
+   * assembly solved it, and `failures` reads the builds as they do.
    */
   meshQuality(
     document: ProjectDocument,
     bodyIds: BodyId[],
     deflection: number,
-    tolerances?: MeshExportTolerances
+    tolerances?: MeshExportTolerances &
+      Pick<MeshExportFailureOptions, 'failures'>
   ): Promise<MeshQualityReport>;
   /**
    * D01 drawing projection input: each body meshed at its nominal display
@@ -1535,7 +1542,7 @@ export interface ExactKernelAdapter {
     plane: ExactSectionPlane,
     bodyIds?: BodyId[],
     options?: ExportUnitOptions
-  ): Promise<SectionDxfExport>;
+  ): Promise<DxfExport>;
   /**
    * One saved sketch's own 2D geometry as a DXF R12 drawing in millimetres
    * (or `options.units`) —
@@ -2248,6 +2255,29 @@ function rowSubstitution(
 export interface MeshRowOverrideOptions {
   activeRowFor?: readonly ActiveRowOverride[];
   onSubstituted?(substitutions: readonly RowSubstitution[]): void;
+}
+
+/**
+ * #2825: a mesh file of the active row reads its builds' failures as STEP
+ * and IGES of it do (`exactExportSelectionIn`): the model's, and those of
+ * the row each part in scope is pinned to, built here whether or not the
+ * app has built it. What a failure holds back is left out and said, and a
+ * file a failure leaves nothing of is refused with that reason.
+ */
+export interface MeshExportFailureOptions {
+  /** The reader STEP and IGES take (`ExactExportPlanOptions.failures`). */
+  failures?: ExactExportFailureReader;
+  /**
+   * Hears, before the file is written, how many bodies it holds and what
+   * the failures keep out of it or mark in it. Only with `failures`.
+   */
+  onScope?(scope: MeshExportScope): void;
+}
+
+/** #2825: what a mesh file of the active row holds and owes a note for. */
+export interface MeshExportScope {
+  bodyCount: number;
+  failures: ExactExportFailures;
 }
 
 /** Why a stand-in row refuses an export, in the refusal's words. */
@@ -3056,6 +3086,67 @@ function assemblyExportBodyIds(
  * already (`failedPinError`) unless it is out of scope or hidden, and is
  * then pending here, as on main.
  */
+/**
+ * #2825: the bodies a mesh file of the active row writes
+ * (`assemblyExportBodyIds`), less the ones its builds' failures hold back,
+ * read as STEP and IGES read them (`exactExportSelectionIn` with
+ * `failures`): a stand-in for a failed step, a body a failed feature built
+ * nothing for, and a part its own pinned row failed to build. With the
+ * scope the file owes a note for, and refused with that note when nothing
+ * is left. Without a reader, `assemblyExportBodyIds` as it is.
+ */
+function meshExportBodies(
+  document: ProjectDocument,
+  build: ExactBuildResult,
+  rows: AssemblyExportRows | null,
+  requested: readonly BodyId[],
+  override: RowOverrideSet,
+  failures: ExactExportFailureReader | undefined
+): ExportBodies & { scope?: MeshExportScope } {
+  const bodies = assemblyExportBodyIds(
+    document,
+    build,
+    rows,
+    requested,
+    false,
+    override
+  );
+  if (!failures) return bodies;
+  const selection = exactExportSelectionIn(
+    document,
+    build,
+    rows,
+    requested,
+    failures,
+    override,
+    true
+  );
+  if (selection.refusal !== null || !selection.failures) return bodies;
+  const heldOut = selection.heldOutIds ?? new Set<BodyId>();
+  const bodyIds = bodies.bodyIds.filter((bodyId) => !heldOut.has(bodyId));
+  // What the writers write: a part's row solid, or a built body the
+  // model shows (`exportBodySolidsFor` and `referenceExportMeshes` skip a
+  // hidden or consumed one).
+  const hidden = getParameterHiddenBodyIds(document);
+  const written = bodyIds.filter(
+    (bodyId) =>
+      bodies.rowSolids.has(bodyId) ||
+      (build.shapes.has(bodyId) &&
+        !hidden.has(bodyId) &&
+        !build.consumed.has(bodyId))
+  );
+  if (written.length === 0 && selection.heldOutNote !== null)
+    throw new Error(selection.heldOutNote);
+  return {
+    ...bodies,
+    bodyIds,
+    // What the file records of the parts it writes using the active
+    // configuration, read after the failures: never one held back.
+    substitutions: selection.substitutions ?? [],
+    scope: { bodyCount: written.length, failures: selection.failures }
+  };
+}
+
 function assemblyExportDraw(
   document: ProjectDocument,
   build: ExactBuildResult,
@@ -3146,6 +3237,11 @@ interface ExactExportSelection {
   /** The bodies a failure keeps out, said alone: why nothing is left. */
   heldOutNote: string | null;
   /**
+   * #2825: the scoped bodies a failure keeps out (`withheld` and `omitted`
+   * of the read), for a writer that takes its bodies from elsewhere.
+   */
+  heldOutIds?: ReadonlySet<BodyId>;
+  /**
    * Model bodies a part's own row draws nothing for (`AssemblyRowDraw`
    * `removed`): not in the file, whatever the model's own build shows.
    */
@@ -3190,7 +3286,13 @@ function exactExportSelectionIn(
   scope: readonly BodyId[] | undefined,
   failures: ExactExportFailureReader | undefined,
   /** #2463: the parts to write using the active configuration. */
-  override: RowOverrideSet = NO_ROW_OVERRIDE
+  override: RowOverrideSet = NO_ROW_OVERRIDE,
+  /**
+   * #2825: the file writes the model's mesh references too (a mesh file),
+   * so a failure's stand-in among them is read and held back with the
+   * exact bodies, and `meshes` lists only the ones written.
+   */
+  meshesWritten = false
 ): ExactExportSelection {
   const refuse = (
     refusal: string,
@@ -3342,10 +3444,28 @@ function exactExportSelectionIn(
   // model's failures (`rowWrittenParts`).
   const own = (bodyIds: readonly BodyId[]) =>
     bodyIds.filter((bodyId) => !rowSolids.has(bodyId));
-  const first = read(own(exact));
+  // #2825: in scope order, the model's own mesh references with the exact
+  // bodies when the file writes them; a part's row mesh is read there.
+  const position = new Map(requested.map((bodyId, index) => [bodyId, index]));
+  const modelMeshes = meshesWritten
+    ? meshes.map((mesh) => mesh.bodyId).filter((bodyId) => !fromRow.has(bodyId))
+    : [];
+  const first = read(
+    own(
+      modelMeshes.length > 0
+        ? [...exact, ...modelMeshes].sort(
+            (a, b) =>
+              (position.get(a) ?? Infinity) - (position.get(b) ?? Infinity)
+          )
+        : exact
+    )
+  );
   const withheld = new Set(first.withheld);
   const omitted = new Set(first.omitted);
   const kept = exact.filter((bodyId) => !withheld.has(bodyId));
+  const keptMeshes = meshesWritten
+    ? meshes.filter((mesh) => !withheld.has(mesh.bodyId))
+    : meshes;
   const said = ({
     heldOut,
     stale,
@@ -3357,14 +3477,19 @@ function exactExportSelectionIn(
   });
   return {
     bodyIds: kept,
-    meshes,
+    meshes: keptMeshes,
     refusal: null,
     unbuilt: unbuilt.find((bodyId) => !omitted.has(bodyId)) ?? null,
     rowSolids,
-    ...substitutionsIn(kept),
+    // #2825: recorded only for parts the file still holds once the
+    // failures are read: a part whose stand-in is held back is not in it.
+    ...substitutionsIn(
+      meshesWritten ? [...kept, ...keptMeshes.map((mesh) => mesh.bodyId)] : kept
+    ),
     ...(draw ? { rowRemoved: draw.removed } : {}),
     failures: said(first),
     heldOutNote: first.heldOutNote,
+    heldOutIds: new Set([...first.withheld, ...first.omitted]),
     failuresOf: (laid) => {
       const held = new Set(laid);
       return said(
@@ -10494,7 +10619,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     document: ProjectDocument,
     face: DxfFaceSelector,
     options: ExportUnitOptions = {}
-  ): Promise<string> {
+  ): Promise<DxfExport> {
     const units = options.units ?? 'mm';
     return this.withExportBuild(document, (kernel, build) => {
       const shape = build.shapes.get(face.bodyId);
@@ -10517,7 +10642,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         exportLengthScale(document.units, units),
         millimetresPerUnit(document.units)
       );
-      return writeDxf(entities, { units });
+      return {
+        text: writeDxf(entities, { units }),
+        sampledCurves: sampledCurveCount(entities)
+      };
     });
   }
 
@@ -10526,12 +10654,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     bodyIds: BodyId[],
     options: ExportUnitOptions & { gapMm?: number } = {}
   ): Promise<CncLayoutExport> {
-    const { text, placements, refused, warnings } = await this.exportCncLayout(
-      document,
-      { rowId: null, ...(bodyIds.length > 0 ? { bodyIds } : {}) },
-      options
-    );
-    return { text, placements, refused, warnings };
+    const { text, placements, refused, warnings, sampledCurves } =
+      await this.exportCncLayout(
+        document,
+        { rowId: null, ...(bodyIds.length > 0 ? { bodyIds } : {}) },
+        options
+      );
+    return { text, placements, refused, warnings, sampledCurves };
   }
 
   async exportCncLayout(
@@ -10610,6 +10739,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         );
         return {
           text: writeDxf(layout.entities, { units, layers: layout.layers }),
+          sampledCurves: sampledCurveCount(layout.entities),
           placements: layout.placements,
           refused,
           warnings: refused.map(cncRefusalText),
@@ -10988,7 +11118,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     plane: ExactSectionPlane,
     bodyIds?: BodyId[],
     options: ExportUnitOptions = {}
-  ): Promise<SectionDxfExport> {
+  ): Promise<DxfExport> {
     const units = options.units ?? 'mm';
     const section = await loadSectionModule();
     return this.withExportBuild(document, (kernel, build) => {
@@ -11252,9 +11382,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     document: ProjectDocument,
     requested: BodyId[],
     deflection: number = STL_EXPORT_DEFLECTION,
-    options: MeshExportTolerances & MeshRowOverrideOptions = {}
+    options: MeshExportTolerances &
+      MeshRowOverrideOptions &
+      MeshExportFailureOptions = {}
   ): Promise<string> {
-    const rows = await this.assemblyExportRows(document, requested);
+    // #2825: a failure reader reads each pinned row's build report.
+    const rows = await this.assemblyExportRows(
+      document,
+      requested,
+      undefined,
+      options.failures !== undefined
+    );
     const units = options.units ?? 'mm';
     const angular = explicitAngularTolerance(options.angularTolerance);
     // The deflection is physical millimetres; the solids are in `units`.
@@ -11262,17 +11400,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const io = await loadRemusTranslators();
     const records = await substitutionRecords(options.activeRowFor);
     return this.withExportBuild(document, (kernel, build) => {
-      const { bodyIds, rowSolids, substitutions } = assemblyExportBodyIds(
+      const { bodyIds, rowSolids, substitutions, scope } = meshExportBodies(
         document,
         build,
         rows,
         requested,
-        false,
-        rowOverrideSet(options.activeRowFor)
+        rowOverrideSet(options.activeRowFor),
+        options.failures
       );
       // #2463: STL keeps no record a reader reads, so nothing may stand in.
       if (records && substitutions.length > 0)
         throw new Error(records.unrecordedSubstitutionRefusal('stl-ascii'));
+      if (scope) options.onScope?.(scope);
       const referenceMeshes = this.referenceExportMeshes(
         kernel,
         build,
@@ -11345,7 +11484,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
        */
       objMaterials?: { stem: string };
     } & MeshExportTolerances &
-      MeshRowOverrideOptions
+      MeshRowOverrideOptions &
+      MeshExportFailureOptions
   ): Promise<Uint8Array<ArrayBuffer>> {
     const { format, deflection } = options;
     if (!Number.isFinite(deflection) || deflection <= 0) {
@@ -11362,28 +11502,41 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           ...(angular === null ? {} : { angularTolerance: angular }),
           ...(options.activeRowFor
             ? { activeRowFor: options.activeRowFor }
+            : {}),
+          ...(options.failures
+            ? {
+                failures: options.failures,
+                ...(options.onScope ? { onScope: options.onScope } : {})
+              }
             : {})
         })
       );
     }
-    const rows = await this.assemblyExportRows(document, requested);
+    // #2825: a failure reader reads each pinned row's build report.
+    const rows = await this.assemblyExportRows(
+      document,
+      requested,
+      undefined,
+      options.failures !== undefined
+    );
     const unitDeflection = deflection / millimetresPerUnit(units);
     const io = await loadRemusTranslators();
     const records = await substitutionRecords(options.activeRowFor);
     return this.withExportBuild(document, (kernel, build) => {
-      const { bodyIds, rowSolids, substitutions } = assemblyExportBodyIds(
+      const { bodyIds, rowSolids, substitutions, scope } = meshExportBodies(
         document,
         build,
         rows,
         requested,
-        false,
-        rowOverrideSet(options.activeRowFor)
+        rowOverrideSet(options.activeRowFor),
+        options.failures
       );
       // #2463: only 3MF records the parts written using the active
       // configuration (its metadata); no other mesh format may hold one.
       if (records && substitutions.length > 0 && format !== '3mf')
         throw new Error(records.unrecordedSubstitutionRefusal(format));
       if (substitutions.length > 0) options.onSubstituted?.(substitutions);
+      if (scope) options.onScope?.(scope);
       const meshes =
         format === 'stl-binary'
           ? this.referenceExportMeshes(
@@ -11780,9 +11933,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
 
   async meshQuality(
     document: ProjectDocument,
-    bodyIds: BodyId[],
+    requested: BodyId[],
     deflection: number,
-    tolerances: MeshExportTolerances = {}
+    /**
+     * #2498: `failures` as the mesh writers take it (`MeshExportFailureOptions`),
+     * so the check measures the bodies the file of the active row writes.
+     */
+    tolerances: MeshExportTolerances &
+      Pick<MeshExportFailureOptions, 'failures'> = {}
   ): Promise<MeshQualityReport> {
     if (!Number.isFinite(deflection) || deflection <= 0) {
       throw new Error('Mesh quality deflection must be a positive number.');
@@ -11793,13 +11951,73 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // `deflection` millimetres there.
     const unitMm = millimetresPerUnit(units);
     const unitDeflection = deflection / unitMm;
+    const rows = await this.assemblyExportRows(
+      document,
+      requested,
+      undefined,
+      tolerances.failures !== undefined
+    );
     return this.withExportBuild(document, (kernel, build) => {
-      const exportScale = exportLengthScale(document.units, units);
-      const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
-        const shape = build.shapes.get(bodyId);
-        if (!shape) {
+      // #2498: the bodies the mesh writers write, each as they write it:
+      // from its part's own row, scaled into the export unit and placed
+      // where the assembly solved it (`exportBodySolidsFor`, posed), so the
+      // check measures the file's facets rather than the unplaced part.
+      const bodiesFor = (override: RowOverrideSet) =>
+        meshExportBodies(
+          document,
+          build,
+          rows,
+          requested,
+          override,
+          tolerances.failures
+        );
+      let selection: ReturnType<typeof bodiesFor>;
+      try {
+        selection = bodiesFor(NO_ROW_OVERRIDE);
+      } catch (error) {
+        // #2463: the export refuses a part pinned to a row that cannot be
+        // built until the user chooses the active row for it, which is
+        // then the only file it writes of the part: the check measures it.
+        const parts = substitutableOf(error);
+        if (parts.length === 0) throw error;
+        selection = bodiesFor(rowOverrideSet(parts));
+      }
+      const { bodyIds: listed, rowSolids } = selection;
+      const hidden = getParameterHiddenBodyIds(document);
+      const bodyIds = listed.filter(
+        (id) =>
+          rowSolids.has(id) || (!hidden.has(id) && !build.consumed.has(id))
+      );
+      if (bodyIds.length === 0) {
+        throw new Error('Select at least one body to export.');
+      }
+      for (const bodyId of bodyIds) {
+        if (!rowSolids.has(bodyId) && !build.shapes.has(bodyId)) {
           throw new Error(`Body ${bodyId} has no exact geometry.`);
         }
+      }
+      // A mesh reference has no solid to measure, and a body with no solids
+      // nothing to print: both stay a failed check, as before.
+      const solidBodies = bodyIds.filter((bodyId) => {
+        if (rowSolids.has(bodyId)) return true;
+        const shape = build.shapes.get(bodyId)!;
+        return !shape.referenceMesh && shape.solids.length > 0;
+      });
+      const posed = new Map(
+        solidBodies.length === 0
+          ? []
+          : this.exportBodySolidsFor(
+              kernel,
+              build,
+              document,
+              solidBodies,
+              units,
+              true,
+              rowSolids
+            ).map(({ bodyId, solids }) => [bodyId, solids])
+      );
+      const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
+        const solids = posed.get(bodyId) ?? [];
         let boundaryEdges = 0;
         let nonManifoldEdges = 0;
         let triangleCount = 0;
@@ -11808,18 +12026,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         let totalTriangles = 0;
         // A body with no solids has nothing to print, which is a failed
         // check, not a vacuous pass.
-        let watertight = shape.solids.length > 0;
-        for (const solid of shape.solids) {
+        let watertight = solids.length > 0;
+        for (const measured of solids) {
           // Checked in the same space the export tessellates (scaled into
-          // the export unit before the float32 quantization the file
-          // stores), so the verdict describes the file about to be written.
-          const measured =
-            exportScale === 1
-              ? solid
-              : kernel.copyAndTransformSolid(
-                  solid,
-                  uniformScaleMatrix(exportScale)
-                );
+          // the export unit and posed before the float32 quantization the
+          // file stores), so the verdict describes the file being written.
           const quality = readMeshQuality(
             kernel.meshQuality(measured, unitDeflection, angular)
           );

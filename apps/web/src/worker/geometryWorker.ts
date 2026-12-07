@@ -40,6 +40,7 @@ import type {
   ExactSectionPlane,
   isPersistedHistorySession,
   kernelSnapshotBuildId,
+  MeshExportScope,
   MeshQualityReport,
   MassPropertiesRead,
   DrawRowRequest,
@@ -670,8 +671,9 @@ export type GeometryExportResult =
        */
       scope?: ExactExportFailures;
       /**
-       * #2349, a section 'dxf': how many curves the file writes as straight
-       * segments (ellipses, splines), whatever the section's boundary says.
+       * #2349, #2833, a section, face or CNC layout 'dxf': how many curves
+       * the file writes as straight segments (ellipses, splines), however
+       * exact the geometry they come from.
        */
       sampledCurves?: number;
     }
@@ -1024,6 +1026,23 @@ type ExactKernel = Awaited<ReturnType<typeof createExactKernelAdapter>>;
  * refused when its sheet folds from a broken linked projection.
  */
 const EXACT_EXPORT_PLAN_OPTIONS = { failures: exportFailureReader };
+
+/**
+ * F06, #2254, #2255: a configuration row's mesh file is every body the row
+ * shows, less the ones its own build holds back: read from that build, with
+ * the reader the exact plan uses. A row a failure leaves nothing of is
+ * refused, by reason. #2498: the printability check reads the same list.
+ */
+async function rowMeshBodies(exact: ExactKernel, document: ProjectDocument) {
+  const row = await exact.documentExportBuild(document);
+  const scope = rowExportScope(document, row);
+  return {
+    bodyIds: row.bodies
+      .map((body) => body.bodyId)
+      .filter((bodyId) => !scope.excludedBodyIds.includes(bodyId)),
+    scope
+  };
+}
 let exactKernelStatus: 'idle' | 'loading' | 'ready' | 'failed' = 'idle';
 let exactKernelError: unknown;
 let exactKernelPromise: Promise<ExactKernel | null> | null = null;
@@ -2089,13 +2108,19 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         return;
       }
       if (request.type === 'mesh-quality') {
+        // #2498: the bodies the mesh file writes, read as the export reads
+        // them: a row's, less what its build holds back; the active row's,
+        // through its builds' failures (#2825).
         const report = await exact.meshQuality(
           document,
           request.allShownBodies
-            ? await exact.documentExportBodyIds(document)
+            ? (await rowMeshBodies(exact, document)).bodyIds
             : request.bodyIds,
           request.deflection,
           {
+            ...(request.allShownBodies
+              ? {}
+              : { failures: exportFailureReader }),
             ...(request.units ? { units: request.units } : {}),
             ...(request.angularTolerance !== undefined
               ? { angularTolerance: request.angularTolerance }
@@ -2139,6 +2164,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           text: layout.text,
           // One warning per part left out, named as the status reads it.
           warnings: [...layout.warnings],
+          // #2833: the outline curves written as straight segments.
+          sampledCurves: layout.sampledCurves,
           ...(layout.failures ? { scope: layout.failures } : {})
         });
         post(stateFor('ready', request, { stale: false }));
@@ -2169,9 +2196,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 request.bodyIds.length > 0 ? request.bodyIds : undefined,
                 units
               )
-            : {
-                text: await exact.exportFaceDxf(document, request.face!, units)
-              };
+            : await exact.exportFaceDxf(document, request.face!, units);
         post({
           type: 'export',
           ok: true,
@@ -2179,7 +2204,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           format: 'dxf',
           text: written.text,
           warnings: [],
-          // #2349: the section says which curves became straight segments.
+          // #2349, #2833: which curves became straight segments.
           ...('sampledCurves' in written
             ? { sampledCurves: written.sampledCurves }
             : {})
@@ -2273,20 +2298,14 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         request.rowId !== undefined
           ? await exact.exportConfigurationRow(document, request.rowId)
           : document;
-      // F06, #2254, #2255: a configuration row's mesh file is every body the
-      // row shows, less the ones its own build holds back: read from that
-      // build here, with the reader the exact plan uses, and returned with
-      // the file. A row a failure leaves nothing of is refused, by reason.
+      // F06, #2254, #2255: a configuration row's mesh file holds what its
+      // own build does not hold back (`rowMeshBodies`), and its scope is
+      // returned with the file.
       const row = request.allShownBodies
-        ? await exact.documentExportBuild(meshDocument)
+        ? await rowMeshBodies(exact, meshDocument)
         : null;
-      const rowScope = row ? rowExportScope(meshDocument, row) : null;
-      const exportBodyIds =
-        row && rowScope
-          ? row.bodies
-              .map((body) => body.bodyId)
-              .filter((bodyId) => !rowScope.excludedBodyIds.includes(bodyId))
-          : request.bodyIds;
+      const rowScope = row?.scope ?? null;
+      const exportBodyIds = row ? row.bodyIds : request.bodyIds;
       const rowResult = rowScope
         ? {
             bodyCount: rowScope.written,
@@ -2308,9 +2327,28 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             }
           }
         : {};
+      // #2825: the active row's mesh file reads its builds' failures as
+      // STEP and IGES of it do, each pinned row's included, and says what
+      // it holds and what they keep out of it.
+      let activeScope: MeshExportScope | null = null;
+      const reading = row
+        ? {}
+        : {
+            failures: exportFailureReader,
+            onScope: (scope: MeshExportScope) => {
+              activeScope = scope;
+            }
+          };
+      const scopeResult = () => {
+        const read = activeScope;
+        return read
+          ? { bodyCount: read.bodyCount, scope: read.failures }
+          : rowResult;
+      };
       if (request.format !== 'stl') {
         const data = await exact.exportMesh(meshDocument, exportBodyIds, {
           ...override,
+          ...reading,
           format: request.format,
           deflection: request.deflection ?? DEFAULT_EXPORT_DEFLECTION,
           ...(request.objMaterials
@@ -2329,7 +2367,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             format: request.format,
             data,
             warnings: [],
-            ...rowResult,
+            ...scopeResult(),
             ...(substitutions.length > 0 ? { substitutions } : {})
           },
           [data.buffer]
@@ -2343,6 +2381,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         request.deflection,
         {
           ...override,
+          ...reading,
           ...(request.units ? { units: request.units } : {}),
           ...(request.angularTolerance !== undefined
             ? { angularTolerance: request.angularTolerance }
@@ -2356,7 +2395,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         format: request.format,
         text,
         warnings: [],
-        ...rowResult
+        ...scopeResult()
       };
       post(result);
       post(stateFor('ready', request, { stale: false }));

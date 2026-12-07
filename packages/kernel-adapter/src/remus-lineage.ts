@@ -343,6 +343,13 @@ export function deriveRemusBooleanCarrierLineage(input: {
 export interface RemusMoveFacesJournal {
   readonly solid: number;
   readonly op: number;
+  /**
+   * How a journaled wall resize reached its result, where the kernel says:
+   * `local` rebuilt the wall in place, `group` removed its blend group,
+   * resized the sharp wall and rebuilt the group. Absent from kernels that
+   * do not report it, and from every other journaled move.
+   */
+  readonly route?: 'local' | 'group';
 }
 
 /** Construction-derived face evolution for moves that change topology. */
@@ -474,7 +481,12 @@ export function decodeRemusMoveFacesJournal(
     ) {
       throw new Error('Move-faces journal must name a solid and a journal op.');
     }
-    return { solid: solid as number, op: op as number };
+    const { route } = root;
+    return {
+      solid: solid as number,
+      op: op as number,
+      ...(route === 'local' || route === 'group' ? { route } : {})
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'invalid payload';
     throw new Error(`Remus move-faces journal rejected: ${message}`, {
@@ -892,8 +904,58 @@ export interface RemusMoveFacesRelation {
    * is empty by refusal rather than because nothing was bound.
    */
   readonly inferred?: true;
-  /** For an inferred journal, the retired positional reading of it. */
+  /**
+   * The retired positional reading of the journal, for an inferred journal
+   * and for a group-route wall resize, which the kernel journaled by
+   * inference until it proved the same pairs from its own records. A name is
+   * withheld from a face this reading disputes ({@link retiredReaderDisputes}).
+   */
   readonly retiredPlacements?: ReadonlyMap<number, number>;
+}
+
+/**
+ * The M07 protection (ADR-013). From 2026-11-03 to 2026-11-12 the move-face
+ * reader published each name where the positional reading of the journal put
+ * it, and documents saved then store some names together with another face's
+ * witness. Given that retired reading (`retired`: source face to result
+ * face), the returned test says whether it disputes publishing a name on
+ * result face `handle`: it put that name on a different face, or another
+ * name on this one. A disputed name is withheld, so a saved reference to it
+ * keeps its exact-witness fallback instead of resolving onto the name's
+ * real owner. The reading never supplies a name.
+ *
+ * The test is by name, over every source face that carries it. Two source
+ * faces can carry one name; a saved reference holds only the name, so
+ * wherever the retired reading put either of them disputes any other face.
+ */
+function retiredReaderDisputes(
+  sourceReferences: ReadonlyMap<number, FaceTopologyReferenceV5>,
+  retired: ReadonlyMap<number, number>
+): (handle: number, reference: FaceTopologyReferenceV5) => boolean {
+  const nameOf = (reference: FaceTopologyReferenceV5) =>
+    `${reference.producingFeatureId}:${reference.lineageName}`;
+  const placements = new Map<string, Set<number>>();
+  // `retiredPositionalFaceMap` gives each result face to one source at most.
+  const claimants = new Map<number, string>();
+  for (const [sourceHandle, resultHandle] of retired) {
+    const reference = sourceReferences.get(sourceHandle);
+    if (!reference) continue;
+    const name = nameOf(reference);
+    placements.set(
+      name,
+      (placements.get(name) ?? new Set<number>()).add(resultHandle)
+    );
+    claimants.set(resultHandle, name);
+  }
+  return (handle, reference) => {
+    const name = nameOf(reference);
+    const placed = placements.get(name);
+    const claimant = claimants.get(handle);
+    return (
+      (placed !== undefined && (placed.size !== 1 || !placed.has(handle))) ||
+      (claimant !== undefined && claimant !== name)
+    );
+  };
 }
 
 /**
@@ -971,6 +1033,13 @@ function transformedFaceReference(
  * Sources the journal merged into one result, sources it left unbound, and
  * references whose witnesses changed without a journal claim stay hash-only,
  * exactly as before. Nothing is placed by proximity or traversal order.
+ *
+ * A relation that carries `retiredPlacements` (a group-route wall resize)
+ * keeps the M07 protection its inferred journal had: a journal-mapped name
+ * the retired positional reading disputes is withheld
+ * ({@link retiredReaderDisputes}). A face whose exact witness survived is
+ * not affected, and a name more than one source face carries is not
+ * published, both as on the predicted-carrier route.
  */
 export function deriveRemusMoveFacesDirectEditLineage(input: {
   readonly source: RemusLineageState | undefined;
@@ -1066,14 +1135,51 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
       conflictedIdentities.add(identityKey(reference));
     }
   }
+  const disputed = input.relation.retiredPlacements
+    ? retiredReaderDisputes(
+        source.faceReferences,
+        input.relation.retiredPlacements
+      )
+    : null;
+  // Under the protection a name more than one source face carries is not
+  // published at all, by the journal or by an unchanged witness, exactly as
+  // on the predicted-carrier route these resizes took before. A saved
+  // reference holds only the name: published on one twin's face, it would
+  // draw a reference saved on the other's.
+  // Keyed by the pair itself: joined with a separator, two different names
+  // can read as one.
+  const exactIdentity = (reference: FaceTopologyReferenceV5) =>
+    JSON.stringify([reference.producingFeatureId, reference.lineageName]);
+  const sharedIdentities = new Set<string>();
+  if (disputed) {
+    const seen = new Set<string>();
+    for (const reference of source.faceReferences.values()) {
+      const key = exactIdentity(reference);
+      (seen.has(key) ? sharedIdentities : seen).add(key);
+    }
+  }
+  const shared = (claim: FaceClaim | undefined) =>
+    claim !== undefined && sharedIdentities.has(exactIdentity(claim.reference));
   let carriedJournal = 0;
   let carriedUnchanged = 0;
+  let withheld = 0;
+  let withheldShared = 0;
   for (const handle of new Set([
     ...journalClaims.keys(),
     ...unchangedClaims.keys()
   ])) {
     const journal = journalClaims.get(handle);
     const unchanged = unchangedClaims.get(handle);
+    // A face the two name differently is refused below, with its own
+    // diagnostic, whichever name is shared.
+    const namedDifferently =
+      journal !== undefined &&
+      unchanged !== undefined &&
+      !sameLineageName(journal.reference, unchanged.reference);
+    if (!namedDifferently && (shared(journal) || shared(unchanged))) {
+      withheldShared += 1;
+      continue;
+    }
     if (journal && unchanged) {
       if (!sameLineageName(journal.reference, unchanged.reference)) {
         output.diagnostics.push({
@@ -1099,6 +1205,13 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
       continue;
     }
     if (journal) {
+      // Only the journal names this face, so the retired reading can
+      // dispute it. A face the unchanged witness names as well was
+      // published above: that witness proves it whatever a journal says.
+      if (disputed?.(handle, journal.reference)) {
+        withheld += 1;
+        continue;
+      }
       const result = resultFaces.get(handle)!;
       output.faceReferences.set(
         handle,
@@ -1161,7 +1274,15 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
     output.diagnostics.push({
       code: 'hash-only',
       operation: 'direct-edit',
-      message: `Direct-edit carried ${publishedIdentities.size} semantic references through move-faces construction history (${carriedJournal} journal-mapped, ${carriedUnchanged} unchanged); ${omitted} changed, conflicting or ambiguous references remain hash-only.`
+      message: `Direct-edit carried ${publishedIdentities.size} semantic references through move-faces construction history (${carriedJournal} journal-mapped, ${carriedUnchanged} unchanged${
+        withheld > 0
+          ? `, ${withheld} withheld where the retired positional reader placed them differently`
+          : ''
+      }${
+        withheldShared > 0
+          ? `, ${withheldShared} withheld because more than one source face carries the name`
+          : ''
+      }); ${omitted} changed, conflicting or ambiguous references remain hash-only.`
     });
   }
   return output;
@@ -1322,31 +1443,17 @@ export function deriveRemusPredictedCarrierDirectEditLineage(input: {
       );
     }
   }
-  const sourceOfIdentity = new Map<string, number>();
-  for (const [handle, reference] of source.faceReferences)
-    sourceOfIdentity.set(identityKey(reference), handle);
-  const retired = input.retiredPlacements;
-  const retiredTargets = new Map<number, number>();
-  for (const [sourceHandle, resultHandle] of retired ?? []) {
-    if (source.faceReferences.has(sourceHandle))
-      retiredTargets.set(resultHandle, sourceHandle);
-  }
+  const disputed = input.retiredPlacements
+    ? retiredReaderDisputes(source.faceReferences, input.retiredPlacements)
+    : null;
   const vetoedByRetiredReader = (
     handle: number,
     reference: FaceTopologyReferenceV5
-  ): boolean => {
+  ): boolean =>
     // An unchanged witness proves its face whatever any journal says.
-    if (!retired || unchanged.has(`${handle}:${identityKey(reference)}`))
-      return false;
-    const sourceHandle = sourceOfIdentity.get(identityKey(reference));
-    const placed =
-      sourceHandle === undefined ? undefined : retired.get(sourceHandle);
-    const claimant = retiredTargets.get(handle);
-    return (
-      (placed !== undefined && placed !== handle) ||
-      (claimant !== undefined && claimant !== sourceHandle)
-    );
-  };
+    disputed !== null &&
+    !unchanged.has(`${handle}:${identityKey(reference)}`) &&
+    disputed(handle, reference);
   const published = new Set<string>();
   let vetoed = 0;
   for (const [handle, references] of claims) {

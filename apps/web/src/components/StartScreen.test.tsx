@@ -29,7 +29,6 @@ import {
   formatLastEdited,
   formatRecoveryDate,
   LibrarySelectionBar,
-  recoveryCopyOf,
   StartScreen
 } from './StartScreen';
 import { localStorageEncryptedProjectPins } from '../lib/e2ee/encryptedProjectPins';
@@ -813,7 +812,10 @@ describe('StartScreen library discovery', () => {
           name: 'Pinned part (Recovery)'
         }
       ];
-      const { unmount } = renderStartScreen({ projects });
+      const { unmount } = renderStartScreen({
+        projects,
+        recoveryCopies: new Map([['recovery', pinned.projectId]])
+      });
       unmount();
       const { container } = renderStartScreen({
         projects: [],
@@ -996,13 +998,22 @@ describe('StartScreen cloud project status', () => {
       revisionCount: 1,
       updatedAt: '2026-10-05T05:00:00Z'
     };
-    const { unmount } = renderStartScreen({ projects: [project] });
+    const original = {
+      ...localProject,
+      projectId: toProjectId('project_original'),
+      name: 'Bracket'
+    };
+    const recoveryCopies = new Map([[project.projectId, original.projectId]]);
+    const { unmount } = renderStartScreen({
+      projects: [project, original],
+      recoveryCopies
+    });
     expect(
       screen.getByText(project.name).closest('button')
     ).not.toHaveTextContent('save');
     unmount();
     localStorage.setItem('openzcad.start.layout', 'list');
-    renderStartScreen({ projects: [project] });
+    renderStartScreen({ projects: [project, original], recoveryCopies });
     localStorage.removeItem('openzcad.start.layout');
     const tile = screen.getByText(project.name).closest('button')!;
     expect(tile).toHaveTextContent('1 save');
@@ -1026,13 +1037,18 @@ describe('StartScreen cloud project status', () => {
         'button',
         { name: /^Needs attention/ }
       );
-    const { unmount } = renderStartScreen({ projects: [localProject, copy] });
+    const recoveryCopies = new Map([['copy', localProject.projectId]]);
+    const { unmount } = renderStartScreen({
+      projects: [localProject, copy],
+      recoveryCopies
+    });
     expect(attention()).toHaveClass('is-attention');
     expect(attention()).not.toHaveClass('is-urgent');
     unmount();
 
     renderStartScreen({
       projects: [localProject, copy],
+      recoveryCopies,
       conflictedProjectIds: new Set([localProject.projectId])
     });
     expect(attention()).toHaveClass('is-urgent');
@@ -1486,6 +1502,11 @@ describe('StartScreen shelf filters, order and layout', () => {
       }
     })
   });
+  // project_r is the recovery copy this device recorded of project_b.
+  const recoveryCopies = new Map([['project_r', 'project_b']]);
+  const renderShelf = (
+    overrides: Partial<ComponentProps<typeof StartScreen>> = {}
+  ) => renderStartScreen({ recoveryCopies, ...overrides });
   const projects = [
     part('project_b', 'Bracket', '2026-08-01T00:00:00.000Z'),
     part('project_a', 'Axle', '2026-08-03T00:00:00.000Z'),
@@ -1506,7 +1527,7 @@ describe('StartScreen shelf filters, order and layout', () => {
 
   it('moves a card with Alt and the arrow keys, and leaves plain arrows alone', () => {
     const onReorder = vi.fn();
-    renderStartScreen({ projects, onReorder });
+    renderShelf({ projects, onReorder });
     expect(document.querySelector('.start-tile-grip')).toBeNull();
     fireEvent.keyDown(openButton('project_b'), { key: 'ArrowRight' });
     expect(onReorder).not.toHaveBeenCalled();
@@ -1523,7 +1544,7 @@ describe('StartScreen shelf filters, order and layout', () => {
   });
 
   it('comes back to the same shelf, sort and search in this tab', () => {
-    const { unmount } = renderStartScreen({ projects });
+    const { unmount } = renderShelf({ projects });
     fireEvent.click(screen.getByRole('tab', { name: /^Archive/ }));
     fireEvent.click(screen.getByRole('tab', { name: /^Projects/ }));
     fireEvent.change(screen.getByLabelText('Sort projects'), {
@@ -1533,7 +1554,7 @@ describe('StartScreen shelf filters, order and layout', () => {
       target: { value: 'Bra' }
     });
     unmount();
-    renderStartScreen({ projects });
+    renderShelf({ projects });
     expect(screen.getByLabelText('Sort projects')).toHaveValue('name');
     expect(screen.getByLabelText('Search projects')).toHaveValue('Bra');
     expect(tileNames()).toEqual(['Bracket', 'Bracket (Recovery)']);
@@ -1541,7 +1562,7 @@ describe('StartScreen shelf filters, order and layout', () => {
 
   it('lets the keyboard move a card this build cannot open', () => {
     const onReorder = vi.fn();
-    renderStartScreen({
+    renderShelf({
       projects: [{ ...projects[0]!, storageFormat: 99 }, ...projects.slice(1)],
       onReorder
     });
@@ -1558,7 +1579,7 @@ describe('StartScreen shelf filters, order and layout', () => {
   });
 
   it('marks a recovery copy on its date line instead of with a badge', () => {
-    renderStartScreen({ projects });
+    renderShelf({ projects });
     expect(screen.getAllByRole('img', { name: 'Recovery copy' })).toHaveLength(
       1
     );
@@ -1573,14 +1594,184 @@ describe('StartScreen shelf filters, order and layout', () => {
   });
 
   it('names the part a recovery copy came from', () => {
-    expect(recoveryCopyOf('Bracket (Recovery)')).toBe('Bracket');
-    expect(recoveryCopyOf('Merry Llama (Recovery) (copy)')).toBe('Merry Llama');
-    expect(recoveryCopyOf('Plate (Local copy) (copy 2)')).toBe('Plate');
-    expect(recoveryCopyOf('Recovery tool')).toBeNull();
+    renderShelf({ projects });
+    expect(screen.getByRole('img', { name: 'Recovery copy' })).toHaveAttribute(
+      'title',
+      'Recovery copy of Bracket'
+    );
+  });
+
+  // Review of #2792: the copy keeps the name it was made with, so searching
+  // for a renamed original's name must still bring its copies up.
+  it('shows a renamed original with its recovery copy', () => {
+    renderStartScreen({
+      projects: [
+        part('project_orig', 'Main Spindle', '2026-08-01T00:00:00.000Z'),
+        part(
+          'project_kept',
+          'Alpha Spindle (copy)',
+          '2026-08-02T00:00:00.000Z'
+        ),
+        part('project_x', 'Main Spindle notes', '2026-08-03T00:00:00.000Z'),
+        part('project_y', 'Gear', '2026-08-04T00:00:00.000Z')
+      ],
+      recoveryCopies: new Map([['project_kept', 'project_orig']])
+    });
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Show Main Spindle with its 1 recovery copy'
+      })
+    );
+    expect(tileNames()).toEqual(
+      expect.arrayContaining(['Main Spindle', 'Alpha Spindle (copy)'])
+    );
+    expect(tileNames()).not.toContain('Gear');
+  });
+
+  // Saving to the account gives a project a new id, and the link recorded
+  // under the old ids is deliberately not carried over (owner decision
+  // 2026-12-06). It is lost quietly: no badge, no count, nothing to attend
+  // to, and both projects still open.
+  it('drops the recovery badge quietly once the pair is saved to the account', () => {
+    const onOpen = vi.fn();
+    renderStartScreen({
+      onOpen,
+      projects: [
+        part('account_orig', 'Saved part', '2026-08-01T00:00:00.000Z'),
+        part('account_kept', 'Saved part (copy)', '2026-08-02T00:00:00.000Z')
+      ],
+      recoveryCopies: new Map([['device_kept', 'device_orig']])
+    });
+    expect(screen.queryByRole('img', { name: 'Recovery copy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /recovery cop/ })).toBeNull();
+    expect(
+      within(screen.getByRole('group', { name: 'Show projects' })).queryByRole(
+        'button',
+        { name: /Needs attention/ }
+      )
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole('button', { name: /^Saved part \(copy\)/ })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Saved part(?! \()/ }));
+    expect(onOpen.mock.calls).toEqual([
+      [toProjectId('account_kept')],
+      [toProjectId('account_orig')]
+    ]);
+  });
+
+  // Review of #2792: saving only the original moves it to a new id; the copy
+  // left behind loses its mark quietly rather than keep a half link.
+  it('drops the recovery mark when only the original is saved to the account', () => {
+    renderStartScreen({
+      projects: [
+        part('account_orig', 'Saved part', '2026-08-01T00:00:00.000Z'),
+        part('device_kept', 'Saved part (copy)', '2026-08-02T00:00:00.000Z')
+      ],
+      recoveryCopies: new Map([['device_kept', 'device_orig']])
+    });
+    expect(screen.queryByRole('img', { name: 'Recovery copy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /recovery cop/ })).toBeNull();
+    expect(
+      within(screen.getByRole('group', { name: 'Show projects' })).queryByRole(
+        'button',
+        { name: /Needs attention/ }
+      )
+    ).toBeNull();
+  });
+
+  // Review of #2792: a recovery copy taken over again has a copy of its own,
+  // and says so like any other original.
+  it('counts the recovery copies of a recovery copy', () => {
+    renderStartScreen({
+      projects: [
+        part('project_orig', 'Bracket', '2026-08-01T00:00:00.000Z'),
+        part('project_first', 'Bracket (copy)', '2026-08-02T00:00:00.000Z'),
+        part(
+          'project_second',
+          'Bracket (copy) (copy)',
+          '2026-08-03T00:00:00.000Z'
+        )
+      ],
+      recoveryCopies: new Map([
+        ['project_first', 'project_orig'],
+        ['project_second', 'project_first']
+      ])
+    });
+    expect(
+      screen.getByRole('button', {
+        name: 'Show Bracket with its 1 recovery copy'
+      })
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', {
+        name: 'Show Bracket (copy) with its 1 recovery copy'
+      })
+    ).toBeVisible();
+    expect(
+      screen
+        .getAllByRole('img', { name: 'Recovery copy' })
+        .map((mark) => mark.getAttribute('title'))
+    ).toEqual(['Recovery copy of Bracket', 'Recovery copy of Bracket (copy)']);
+  });
+
+  // #2148: a title is not provenance. A project renamed to look like a
+  // recovery copy stays an ordinary project, and its namesake gains no copy.
+  it('ignores a recovery-style name on an unrelated project', () => {
+    renderStartScreen({
+      projects: [
+        part('project_spindle', 'Alpha Spindle', '2026-08-01T00:00:00.000Z'),
+        part(
+          'project_sheet',
+          'Alpha Spindle (Recovery)',
+          '2026-08-02T00:00:00.000Z'
+        )
+      ]
+    });
+    expect(screen.queryByRole('img', { name: 'Recovery copy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /recovery cop/ })).toBeNull();
+    expect(
+      within(screen.getByRole('group', { name: 'Show projects' })).queryByRole(
+        'button',
+        { name: /Needs attention/ }
+      )
+    ).toBeNull();
+  });
+
+  // #2152: the copy a takeover keeps is named like a duplicate ("(copy)");
+  // its recorded provenance, not its name, makes it a recovery copy.
+  it('shows a recorded recovery copy named like a duplicate, and not a duplicate', () => {
+    renderStartScreen({
+      projects: [
+        part('project_orig', 'Taken part', '2026-08-01T00:00:00.000Z'),
+        part('project_kept', 'Taken part (copy)', '2026-08-02T00:00:00.000Z'),
+        part('project_dup', 'Other part (copy)', '2026-08-03T00:00:00.000Z'),
+        part('project_other', 'Other part', '2026-08-04T00:00:00.000Z')
+      ],
+      recoveryCopies: new Map([['project_kept', 'project_orig']])
+    });
+    const marks = screen.getAllByRole('img', { name: 'Recovery copy' });
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toHaveAttribute('title', 'Recovery copy of Taken part');
+    expect(
+      screen.getByRole('button', {
+        name: 'Show Taken part with its 1 recovery copy'
+      })
+    ).toBeVisible();
+    expect(
+      screen.queryByRole('button', { name: /Show Other part with/ })
+    ).toBeNull();
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'Show projects' })).getByRole(
+        'button',
+        { name: /Needs attention/ }
+      )
+    );
+    expect(tileNames()).toEqual(['Taken part (copy)']);
   });
 
   it('gathers recovery copies and conflicts under Needs attention', () => {
-    renderStartScreen({
+    renderShelf({
       projects,
       cloudProjectIds: new Set(projects.map((entry) => entry.projectId)),
       conflictedProjectIds: new Set([toProjectId('project_c')])
@@ -1607,7 +1798,7 @@ describe('StartScreen shelf filters, order and layout', () => {
       projects[2]!,
       projects[3]!
     ];
-    renderStartScreen({
+    renderShelf({
       projects: shared,
       cloudProjectIds: new Set(shared.map((entry) => entry.projectId))
     });
@@ -1637,18 +1828,14 @@ describe('StartScreen shelf filters, order and layout', () => {
     // The card's own name carries the detail the tooltip shows.
     expect(
       document.querySelector('[data-tile-id="project_b"] .start-tile-open')
-    ).toHaveAccessibleName(
-      /shared with you, you can edit it/
-    );
+    ).toHaveAccessibleName(/shared with you, you can edit it/);
     expect(
       document.querySelector('[data-tile-id="project_a"] .start-tile-open')
-    ).toHaveAccessibleName(
-      /shared by you with 2 people and by 1 live link/
-    );
+    ).toHaveAccessibleName(/shared by you with 2 people and by 1 live link/);
   });
 
   it('offers no Shared tab when nothing is shared', () => {
-    renderStartScreen({
+    renderShelf({
       projects,
       cloudProjectIds: new Set(projects.map((entry) => entry.projectId))
     });
@@ -1682,7 +1869,7 @@ describe('StartScreen shelf filters, order and layout', () => {
   });
 
   it('shows an original with its recovery copies from the tile', () => {
-    renderStartScreen({ projects });
+    renderShelf({ projects });
     fireEvent.click(
       screen.getByRole('button', {
         name: 'Show Bracket with its 1 recovery copy'
@@ -1693,7 +1880,7 @@ describe('StartScreen shelf filters, order and layout', () => {
   });
 
   it('orders by name or last edit with pinned parts first, still reorderable', () => {
-    renderStartScreen({
+    renderShelf({
       projects: [
         ...projects,
         part('project_p', 'Pinned plate', '2026-07-01T00:00:00.000Z', true)
@@ -1734,7 +1921,7 @@ describe('StartScreen shelf filters, order and layout', () => {
       Bracket: 1200,
       Clamp: 9000
     };
-    renderStartScreen({
+    renderShelf({
       projects: [
         ...projects.map((project) =>
           project.name in sizes
@@ -1768,7 +1955,7 @@ describe('StartScreen shelf filters, order and layout', () => {
 
   it('groups pinned parts by their flag, not their place in the listing', () => {
     // A part created this session is prepended ahead of pinned ones.
-    renderStartScreen({
+    renderShelf({
       projects: [
         part('project_new', 'New part', '2026-08-05T00:00:00.000Z'),
         part('project_p', 'Pinned plate', '2026-07-01T00:00:00.000Z', true),
@@ -1787,7 +1974,7 @@ describe('StartScreen shelf filters, order and layout', () => {
 
   it('switches to the list layout and remembers it on this device', () => {
     localStorage.removeItem('openzcad.start.layout');
-    const { unmount } = renderStartScreen({ projects });
+    const { unmount } = renderShelf({ projects });
     const layout = screen.getByRole('group', { name: 'Layout' });
     fireEvent.click(within(layout).getByRole('button', { name: 'List' }));
     expect(document.querySelector('.start-tile-grid.is-list')).not.toBeNull();
@@ -1795,7 +1982,7 @@ describe('StartScreen shelf filters, order and layout', () => {
       within(layout).getByRole('button', { name: 'List' })
     ).toHaveAttribute('aria-pressed', 'true');
     unmount();
-    renderStartScreen({ projects });
+    renderShelf({ projects });
     expect(document.querySelector('.start-tile-grid.is-list')).not.toBeNull();
     localStorage.removeItem('openzcad.start.layout');
   });
@@ -1804,7 +1991,7 @@ describe('StartScreen shelf filters, order and layout', () => {
     // F016: two parts sharing a long prefix clipped to the same visible
     // "QA-20261028-Profil…"; the full name was only in the accessible name.
     localStorage.setItem('openzcad.start.layout', 'list');
-    renderStartScreen({
+    renderShelf({
       projects: [
         part('project_p', 'QA-20261028-Profiles', '2026-08-01T00:00:00.000Z'),
         part(

@@ -302,6 +302,44 @@ describe('exportMesh (I04)', () => {
     expect(options).not.toHaveProperty('excludeBodyIds');
   });
 
+  it('returns the active row’s count and scope with a package of one scope, never one per body (#2825)', async () => {
+    // The worker reads an active-row file's failures from its own builds,
+    // a pinned row's included: a package of one scope says them once.
+    const scope = {
+      heldOut: 1,
+      stale: 0,
+      note: 'Cylinder part not exported: “Cylinder” in Wide failed to rebuild.'
+    };
+    const read = { bodyCount: 1, scope };
+    const whole = request({ options: { extraFormats: ['3mf'] } });
+    whole.exportModel.mockResolvedValue({
+      data: new Uint8Array([7]),
+      warnings: [],
+      ...read
+    });
+    exportMesh(whole.input);
+    const produced = await whole.jobs[0]!.produce({
+      signal: new AbortController().signal,
+      onState: () => {}
+    });
+    expect(whole.exportModel).toHaveBeenCalledTimes(2);
+    expect(produced).toMatchObject(read);
+    // One file per body is said from the scope on screen, as before.
+    const split = request({ options: { perBody: true } });
+    split.exportModel.mockResolvedValue({
+      data: new Uint8Array([7]),
+      warnings: [],
+      ...read
+    });
+    exportMesh(split.input);
+    const perBody = await split.jobs[0]!.produce({
+      signal: new AbortController().signal,
+      onState: () => {}
+    });
+    expect(perBody).not.toHaveProperty('scope');
+    expect(perBody).not.toHaveProperty('bodyCount');
+  });
+
   it('names a configuration in the label and the completion status', () => {
     const { input, jobs } = request({}, 'Wide');
     exportMesh(input);

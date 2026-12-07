@@ -133,6 +133,7 @@ import {
   useDeviceStorageEstimate
 } from './storageUsageShared';
 import { storageLevel, storageLimitOf, storedBytes } from '../lib/storageUsage';
+import type { RecoveryCopies } from '../lib/recoveryCopies';
 
 const ProjectPropertiesDialog = lazyWithStaleChunkNotice(async () => ({
   default: (await import('./ProjectPropertiesDialog')).ProjectPropertiesDialog
@@ -249,6 +250,12 @@ interface StartScreenProps {
    * user who closed the dialog needs a way back to it.
    */
   conflictedProjectIds: ReadonlySet<string>;
+  /**
+   * The recovery copies this device recorded when it made them (copy id →
+   * the project it was made from; `recoveryCopies.ts`). Only these are shown
+   * as recovery copies: a name never makes one.
+   */
+  recoveryCopies?: RecoveryCopies;
   signedIn: boolean;
   /**
    * Sign-in itself could not be reached. The footer then says the cloud is
@@ -605,17 +612,7 @@ function writeLibraryView(view: LibraryView) {
 /** The one encryption mark a card carries: the exception, not the norm. */
 const NOT_ENCRYPTED_LABEL = 'Not end-to-end encrypted';
 
-const RECOVERY_SUFFIX = / \((?:Recovery|Local copy)\)(?: \(copy(?: \d+)?\))*$/;
-
-/**
- * The project a recovery copy was made from, by name: conflict recovery and
- * local-copy saves append "(Recovery)" or "(Local copy)", and duplicating one
- * appends "(copy)". Null for an ordinary project.
- */
-export function recoveryCopyOf(name: string): string | null {
-  const match = RECOVERY_SUFFIX.exec(name);
-  return match ? name.slice(0, match.index) : null;
-}
+const NO_RECOVERY_COPIES: RecoveryCopies = new Map();
 
 function formatTime(date: Date): string {
   return date.toLocaleTimeString(undefined, {
@@ -873,6 +870,7 @@ export function StartScreen({
   accountProjectListReached,
   accountListingPending = false,
   conflictedProjectIds,
+  recoveryCopies = NO_RECOVERY_COPIES,
   signedIn,
   cloudUnavailable = false,
   onRetryCloud,
@@ -1454,18 +1452,41 @@ export function StartScreen({
   // trash like any other), but each original says how many it has, and the
   // Needs attention filter gathers them with the projects that diverged or
   // failed to save.
+  const projectNames = new Map(
+    projects.map((project) => [project.projectId as string, project.name])
+  );
+  /**
+   * The id a recovery copy was made from, while that project is listed under
+   * it; null otherwise. A record whose original has gone, or taken another id
+   * (saved to the account), is ignored: the link is lost quietly, never shown
+   * half-made.
+   */
+  const recoveryOriginalId = (project: ProjectSummary): string | null => {
+    const original = recoveryCopies.get(project.projectId);
+    return original !== undefined && projectNames.has(original)
+      ? original
+      : null;
+  };
+  // Keyed by the original's project id, as recorded when the copy was made:
+  // a title never makes a project a recovery copy (#2148).
   const recoveryCounts = new Map<string, number>();
   for (const project of shelfProjects) {
-    const original = recoveryCopyOf(project.name);
+    const original = recoveryOriginalId(project);
     if (original !== null) {
       recoveryCounts.set(original, (recoveryCounts.get(original) ?? 0) + 1);
     }
   }
+  /** A recovery copy's original, by its current name; null otherwise. */
+  const recoveryCopyOf = (project: ProjectSummary): string | null => {
+    const original = recoveryOriginalId(project);
+    return original === null ? null : (projectNames.get(original) ?? null);
+  };
+
   const needsDecision = (project: ProjectSummary) =>
     conflictedProjectIds.has(project.projectId) ||
     syncEntryById.get(project.projectId)?.state === 'failed';
   const needsAttention = (project: ProjectSummary) =>
-    needsDecision(project) || recoveryCopyOf(project.name) !== null;
+    needsDecision(project) || recoveryCopyOf(project) !== null;
   const filterMatches: Record<
     ShelfFilter,
     (project: ProjectSummary) => boolean
@@ -1546,10 +1567,15 @@ export function StartScreen({
       : baseProjects.filter(filterMatches[activeFilter]);
 
   const search = query.trim().toLowerCase();
+  // A recovery copy also answers to its original's current name, which is
+  // what "Show … with its recovery copies" searches for: the copy keeps the
+  // name it was given even after the original is renamed.
   const searchedProjects = search
-    ? filteredProjects.filter((project) =>
-        project.name.toLowerCase().includes(search)
-      )
+    ? filteredProjects.filter((project) => {
+        if (project.name.toLowerCase().includes(search)) return true;
+        const original = recoveryCopyOf(project);
+        return Boolean(original?.toLowerCase().includes(search));
+      })
     : filteredProjects;
   // Pinned projects stay at the front whatever the order: pinning is the one
   // ordering a person chose on purpose.
@@ -2713,9 +2739,9 @@ export function StartScreen({
       !encryptionHeldHere(project.projectId);
     const conflicted = conflictedProjectIds.has(project.projectId);
     const syncEntry = syncEntryById.get(project.projectId);
-    const recoveryOf = recoveryCopyOf(project.name);
-    const copies =
-      recoveryOf === null ? (recoveryCounts.get(project.name) ?? 0) : 0;
+    const recoveryOf = recoveryCopyOf(project);
+    // A recovery copy can have copies of its own (taken over again).
+    const copies = recoveryCounts.get(project.projectId) ?? 0;
     // Stored in a format this build cannot open (end-to-end encrypted, ADR-024
     // Phase 4): shown locked, never loaded, and offered only shelf actions.
     const locked = projectNeedsUpdate(project);
@@ -3578,7 +3604,7 @@ export function StartScreen({
   const footerPositions = shelfGroups
     .flatMap((group) => group.items)
     .flatMap((item, index) =>
-      item.project && recoveryCounts.has(item.project.name) ? [index] : []
+      item.project && recoveryCounts.has(item.project.projectId) ? [index] : []
     )
     .join(',');
   const groupLayout = JSON.stringify(
