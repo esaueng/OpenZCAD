@@ -33,6 +33,14 @@ describe('gesture-only run modules', () => {
     ['App.tsx', './lib/accountProjectRestoreRun'],
     ['App.tsx', './lib/signOutRun'],
     ['App.tsx', './lib/thumbnailRegenerationRun'],
+    ['App.tsx', './lib/fileImportRun'],
+    ['App.tsx', './lib/projectBackupRun'],
+    ['App.tsx', './lib/libraryRenameRun'],
+    ['App.tsx', './lib/drawing/assistantPatchRun'],
+    ['App.tsx', './lib/importProjectName'],
+    ['App.tsx', './lib/libraryProjectRename'],
+    ['App.tsx', './lib/projectBackupTransfer'],
+    ['lib/e2ee/accountRecordRotation.ts', './accountRecordCarryOver'],
     ['components/ConvertUnitsDialog.tsx', '../lib/unitsConversion']
   ])('%s loads %s only on its gesture', (file, specifier) => {
     const source = read(file);
@@ -47,9 +55,19 @@ describe('gesture-only run modules', () => {
       './lib/cloudDataDeletionRun',
       './lib/accountProjectRestoreRun',
       './lib/signOutRun',
-      './lib/thumbnailRegenerationRun'
+      './lib/thumbnailRegenerationRun',
+      './lib/projectBackupRun',
+      './lib/libraryRenameRun',
+      './lib/drawing/assistantPatchRun'
     ])
       expect(app).toContain(`import('${specifier}')`);
+    // The file-import run is loaded through one loader the handlers share.
+    expect(app).toContain(
+      "const fileImportRun = () => import('./lib/fileImportRun');"
+    );
+    expect(read('lib/e2ee/accountRecordRotation.ts')).toContain(
+      "await import('./accountRecordCarryOver')"
+    );
   });
 
   it('reads value imports and skips type imports', () => {

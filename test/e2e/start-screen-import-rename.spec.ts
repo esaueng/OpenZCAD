@@ -227,7 +227,9 @@ test(
     const chunkSeen = new Promise<void>((resolve) => {
       chunkRequested = resolve;
     });
-    await page.route('**/assets/importProjectName-*.js', async (route) => {
+    // The naming helper rides in the file-import run (#2861), loaded where
+    // the helper alone was.
+    await page.route('**/assets/fileImportRun-*.js', async (route) => {
       chunkRequested();
       await chunkHeld;
       return route.fallback();
