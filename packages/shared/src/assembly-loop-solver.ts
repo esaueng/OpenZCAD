@@ -490,6 +490,8 @@ function sameBound(
 interface Couplings {
   groups: Map<string, AssemblyCouplingGroup>;
   dead: AssemblyCoupling[];
+  /** Joints that follow more than one block. */
+  sharedFollowers: Set<string>;
 }
 
 interface BlockModel {
@@ -680,6 +682,38 @@ function normalized(v: Vector3): Vector3 {
   return { x: v.x / length, y: v.y / length, z: v.z / length };
 }
 
+/**
+ * Most ways a block's coupled groups can be led (the product of their
+ * member counts) that acceptance checks one by one; a block with more is
+ * not solved.
+ */
+export const LOOP_MAX_LEAD_COMBINATIONS = 8;
+
+/** The product of the coupled coordinates' member counts. */
+function leadCombinationCount(coordinates: readonly Coordinate[]): number {
+  let count = 1;
+  for (const c of coordinates)
+    if (c.members.length > 1) count *= c.members.length;
+  return count;
+}
+
+/**
+ * Every choice of one leading member per coupled coordinate, as tree-solve
+ * drivers. Empty when nothing in the block is coupled.
+ */
+function leadCombinations(
+  coordinates: readonly Coordinate[]
+): AssemblyCouplingEnd[][] {
+  const coupled = coordinates.filter((c) => c.members.length > 1);
+  if (coupled.length === 0) return [];
+  let combos: AssemblyCouplingEnd[][] = [[]];
+  for (const c of coupled)
+    combos = combos.flatMap((combo) =>
+      c.members.map((m) => [...combo, { jointId: m.jointId, dof: m.dof }])
+    );
+  return combos;
+}
+
 /** Relative slack for coupled limits that only just meet (as AS08's). */
 const COUPLED_LIMIT_SLACK = 1e-9;
 
@@ -723,11 +757,14 @@ function blockCoordinates(
       const seed = members.find(
         (m) => m.jointId === stored[0]?.jointId && m.dof === stored[0]?.dof
       ) as AssemblyCouplingMember;
+      // The range is found in the stored lead's coordinate, exactly as the
+      // tree solve's coupledJointValues finds it (its slack for limits
+      // that only just meet included), then carried over to this lead.
       let min = -Infinity;
       let max = Infinity;
       let minBound: AssemblyLoopBound | null = null;
       let maxBound: AssemblyLoopBound | null = null;
-      for (const m of members) {
+      for (const m of stored) {
         const limit = relax(m.jointId, m.dof)
           ? null
           : (joints.get(m.jointId)?.limits[m.dof] ?? null);
@@ -759,13 +796,24 @@ function blockCoordinates(
         // Limits that meet at one point, a rounding apart: pinned there.
         min = max = (min + max) / 2;
       }
+      const lead = members[0] as AssemblyCouplingMember;
+      // This lead as a member of the stored group: lead = s × stored + h.
+      const from = stored.find(
+        (m) => m.jointId === lead.jointId && m.dof === lead.dof
+      ) as AssemblyCouplingMember;
+      const toLead = (x: number) =>
+        from === stored[0] ? x : from.scale * x + from.shift;
       if (min === max) {
         // A pinned motion keeps its (clamped) value; a pinned group's
         // members are set from the pin, as the tree solve sets them.
-        if (members.length > 1) pinned.push({ members, value: min });
+        if (members.length > 1) pinned.push({ members, value: toLead(min) });
         continue;
       }
-      const lead = members[0] as AssemblyCouplingMember;
+      if (from.scale < 0) {
+        // A negative ratio to the stored lead swaps the range's ends.
+        [min, max] = [toLead(max), toLead(min)];
+        [minBound, maxBound] = [maxBound, minBound];
+      } else [min, max] = [toLead(min), toLead(max)];
       coordinates.push({
         jointId: lead.jointId,
         dof: lead.dof,
@@ -841,6 +889,13 @@ function blockModel(
     (c) => moving.has(c.driver.jointId) || moving.has(c.driven.jointId)
   );
   if (dead) return `${dead.name} couples it to a part that is not built`;
+  // A joint coupled to two loops would have to be solved with both at
+  // once: each loop's pose writes the whole joint.
+  const shared = block.followers.find((id) =>
+    couplings.sharedFollowers.has(id)
+  );
+  if (shared)
+    return `${joints.get(shared)?.name ?? 'a joint'} is coupled to more than one loop`;
   if (block.closures.length > LOOP_MAX_BLOCK_CLOSURES)
     return `it has more than ${LOOP_MAX_BLOCK_CLOSURES} closing joints`;
   let count = 0;
@@ -901,6 +956,8 @@ function blockModel(
   const free = blockCoordinates(block, joints, couplings, length);
   if ('infeasible' in free) return free;
   const { coordinates, pinned } = free;
+  if (leadCombinationCount(coordinates) > LOOP_MAX_LEAD_COMBINATIONS)
+    return 'its coupled joints can be led in too many ways to check';
 
   // Planar qualification at the seed: revolute axes parallel to one normal,
   // slider directions perpendicular to it.
@@ -1454,9 +1511,16 @@ export function solveAssemblyLoops(
     request.staleComponents
   );
   const liveIds = new Set(live.map((c) => c.id));
+  const followed = new Map<string, number>();
+  for (const block of forest.blocks)
+    for (const id of block.followers)
+      followed.set(id, (followed.get(id) ?? 0) + 1);
   const couplings: Couplings = {
     groups: new Map(),
-    dead: (set.couplings ?? []).filter((c) => !liveIds.has(c.id))
+    dead: (set.couplings ?? []).filter((c) => !liveIds.has(c.id)),
+    sharedFollowers: new Set(
+      [...followed].filter(([, n]) => n > 1).map(([id]) => id)
+    )
   };
   for (const group of couplingGroups({ joints: set.joints, couplings: live }))
     for (const member of group.members)
@@ -1691,23 +1755,10 @@ function solveBlock(input: {
   // A coupled group is shown and saved from whichever member leads it
   // there (the one being moved, an earlier one, or the first stored), and
   // the others are rebuilt from that member's value. A pose is accepted
-  // only if it closes from every one of them, so rounding at an extreme
-  // ratio can never hand over a pose that a different lead would open.
-  const coupled = model.coordinates.filter((c) => c.members.length > 1);
-  const leadings: AssemblyCouplingEnd[][] = [];
-  for (
-    let k = 0;
-    k < Math.max(0, ...coupled.map((c) => c.members.length));
-    k += 1
-  )
-    leadings.push(
-      coupled
-        .filter((c) => c.members.length > k)
-        .map((c) => {
-          const m = c.members[k] as AssemblyCouplingMember;
-          return { jointId: m.jointId, dof: m.dof };
-        })
-    );
+  // only if it closes for every choice of lead in every group (the model
+  // caps how many), so rounding at an extreme ratio can never hand over a
+  // pose that some lead would rebuild open.
+  const leadings = leadCombinations(model.coordinates);
   const accepts = (values: Values) => {
     let worst = worstGap(gapsAt(values));
     for (const drivers of leadings) {

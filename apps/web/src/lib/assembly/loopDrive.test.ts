@@ -1441,9 +1441,11 @@ describe('coupled loops in Assemble (AS09 slice 4)', () => {
 
   // Review regressions (slice 4 review, gpt-6.2-sol).
 
-  it('edits the loop a follower’s motion belongs to, not the first it follows', () => {
+  it('leaves loops that share a coupled joint to single-joint edits', () => {
     // Two four-bars on one ground; a cylindrical joint's turn is coupled to
-    // A's crank and its slide (1° per mm) to B's crank.
+    // A's crank and its slide (1° per mm) to B's crank. Each loop's pose
+    // would write the whole joint, so neither is solved (re-check): an
+    // edit of either motion, or a drag, is the single-joint one it was.
     const { live } = fourBarDocument(links, 40, 1);
     const a = live().assembly;
     if (!a) throw new Error('no assembly');
@@ -1505,28 +1507,23 @@ describe('coupled loops in Assemble (AS09 slice 4)', () => {
         }
       ]
     };
-    const outcome = driveLoop(
+    for (const dof of [0, 1])
+      expect(
+        driveLoop(set, new Map(), { jointId: 'cyl', dof, value: 5 }, 'typed', {
+          millimetresPerUnit: 1
+        })
+      ).toBeNull();
+    const status = loopStatus(
       set,
-      new Map(),
-      { jointId: 'cyl', dof: 1, value: 5 },
-      'typed',
+      new Map(set.joints.map((j) => [j.id, j.values])),
       { millimetresPerUnit: 1 }
     );
-    expect(outcome?.notice).toBeNull();
-    const shown = new Map(set.joints.map((j) => [j.id, j.values]));
-    for (const [id, values] of outcome?.overrides ?? []) shown.set(id, values);
-    expect(shown.get('crank2')?.[0]).toBeCloseTo(45, 9);
-    expect(shown.get('cyl')?.[1]).toBeCloseTo(5, 9);
-    expect(shown.get('crank')?.[0]).toBe(40);
-    for (const gap of assemblyLoopClosureGaps(set, shown, [
-      'tie',
-      'tie2'
-    ]).values()) {
-      expect(gap.linear).toBeLessThanOrEqual(LOOP_CLOSURE_LINEAR_TOLERANCE_MM);
-      expect(gap.angular).toBeLessThanOrEqual(
-        LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
-      );
-    }
+    expect(status.blocks.map((b) => b.diagnostic?.code)).toEqual([
+      'loop:unsupported',
+      'loop:unsupported'
+    ]);
+    expect(loopDragAnchored(set, 'cyl', 'ground', status)).toBe(true);
+    expect(inDrivenLoop(set, 'cyl', { millimetresPerUnit: 1 })).toBe(false);
   });
 
   it('locks only the motions a locked loop moves', () => {

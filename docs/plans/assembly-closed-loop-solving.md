@@ -558,23 +558,27 @@ with "a coupled loop is not solved yet":
     scaled like a single joint whichever way the ratios were stored.
   - The coordinate is seeded from the member the tree solve leads from at
     saved values, the group's first stored member.
-  - Its range is the lead values every member's limit allows, as
-    `coupledJointValues` clamps it. A group pinned by its limits is set
-    from its pin.
-  - A pose is accepted only if it closes, through the tree solve, with
-    each member of each group leading in turn. Preview and save lead a
+  - Its range is the lead values every member's limit allows. The range is
+    found in the stored lead's coordinate, exactly as `coupledJointValues`
+    finds it (slack for limits that only just meet included), then carried
+    over. A group pinned by its limits is set from its pin.
+  - A pose is accepted only if it closes, through the tree solve, for
+    every choice of leading member in every group. Preview and save lead a
     group from the motion being moved, an earlier one, or the first stored
     one, so rounding at an extreme ratio can never hand over a pose that
-    one of them would rebuild open.
+    one of them would rebuild open. A block whose groups can be led in
+    more than `LOOP_MAX_LEAD_COMBINATIONS` (8) ways is not solved.
 - **Followers.** A joint off the loop's cycles that a coupling ties to it
   (an open-chain wheel geared to the crank) moves with the loop. The forest
   lists it in the block's `followers`, and its tied motions in
   `followerMotions`; so does the block report. Driving one of those motions
-  drives that loop. A follower's other motions belong to no loop, or to the
-  loop they are tied to: a cylindrical joint turning with one loop and
-  sliding with another drives each from its own motion, and a locked loop
-  disables only the motions it moves. A commit saves the follower with the
-  loop as one undo step, and the follower is not swept on its own.
+  drives the loop. A follower's other motions belong to no loop, and a
+  locked loop disables only the motions it moves. A commit saves the
+  follower with the loop as one undo step, and the follower is not swept
+  on its own. A joint that follows two loops (a cylindrical joint turning
+  with one and sliding with another) would need both solved at once, since
+  each loop's pose writes the whole joint: both are reported
+  `loop:unsupported` for now.
 - **Drivers.** Any member of a group can drive it, with the target mapped
   through the member's ratio and clamped to the group's range. That
   includes the closing joint, which drives a coupled loop as it drives an
@@ -617,11 +621,16 @@ Tests:
   - a parallelogram coupled 1:1 crank to rocker, still moving with
     mobility 1, and a non-parallelogram coupled the same way, locked;
   - a coupling through a stale part, refused as `loop:unsupported`;
-  - from the review: a follower whose turn and slide are tied to two
-    loops, moving only the loop its driven motion belongs to; a 1e-9 ratio
-    whose rounding would rebuild the crank elsewhere, never accepted; one
-    coupling stored either way round, driving alike; a pinned group
-    settled from its pin.
+  - from the review and its re-check:
+    - two loops sharing a follower, not solved;
+    - a 1e-9 ratio whose rounding would rebuild the crank elsewhere, never
+      accepted;
+    - followers whose rounding differs by lead, with closure checked for
+      every choice of lead;
+    - one coupling stored either way round, driving alike;
+    - a pinned group settled from its pin;
+    - limits that only just meet in the stored coordinate, pinned as the
+      tree solve pins them.
 - [`test/assembly-forest.test.ts`](../../test/assembly-forest.test.ts)
   checks the block's followers.
 - `apps/web/src/lib/assembly/loopDrive.test.ts`, "coupled loops in
@@ -633,7 +642,7 @@ Tests:
   - a stale wheel leaving the loop not solved;
   - a refused typed wheel value shown on the wheel's own panel;
   - the note for `coupling:limits`;
-  - from the review: an edit of a follower's slide moving the loop that
-    slide is tied to, and a locked loop locking only the motions it moves.
+  - from the review: loops sharing a follower left to single-joint edits
+    and drags, and a locked loop locking only the motions it moves.
 
 Next is slice 4's second part: studies and playback of loops.

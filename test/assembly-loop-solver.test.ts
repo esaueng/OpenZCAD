@@ -5,6 +5,7 @@ import {
   LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
   UNIT_TO_MM,
   assemblyLoopClosureGaps,
+  couplingLimitsConflict,
   solveAssembly,
   solveAssemblyLoops,
   transformPoint,
@@ -2988,9 +2989,10 @@ describe('coupled loops (AS09 slice 4)', () => {
 
   // Review regressions (slice 4 review, gpt-6.2-sol).
 
-  it('moves the loop a follower motion belongs to, and only that loop', () => {
+  it('does not solve loops that share a coupled joint', () => {
     // A cylindrical joint whose turn is coupled to loop A's crank and whose
-    // slide is coupled to loop B's crank (1° per mm): two blocks.
+    // slide is coupled to loop B's crank (1° per mm): two blocks that each
+    // write the whole joint. Neither is solved (re-check finding).
     const { set: a } = fourBar(20, 70, 50, 60, 40, 1);
     const shift = (frameOn: AssemblyFrame) => ({
       ...frameOn,
@@ -3052,19 +3054,149 @@ describe('coupled loops (AS09 slice 4)', () => {
       ]
     };
     const status = solveAssemblyLoops(set);
-    expect(status.ok && status.closed).toBe(true);
     expect(status.blocks.map((b) => b.followerMotions)).toEqual([
       [{ jointId: 'cyl', dof: 0 }],
       [{ jointId: 'cyl', dof: 1 }]
     ]);
-    const result = solveAssemblyLoops(set, {
-      driver: { jointId: 'cyl', dof: 1, value: 5 }
+    expect(status.blocks.map((b) => b.diagnostic?.code)).toEqual([
+      'loop:unsupported',
+      'loop:unsupported'
+    ]);
+    expect(status.blocks[0]?.diagnostic?.message).toMatch(
+      /cyl is coupled to more than one loop/
+    );
+    for (const driver of [
+      { jointId: 'cyl', dof: 1, value: 5 },
+      { jointId: 'crank', dof: 0, value: 60 }
+    ]) {
+      const result = solveAssemblyLoops(set, { driver, maxSteps: 1 });
+      expect(result.ok ? null : result.diagnostic.code).toBe(
+        'loop:unsupported'
+      );
+    }
+  });
+
+  it('accepts a pose only if it closes for every choice of lead in every group', () => {
+    // Re-check finding: the crank leads a 1:1 follower and a lossy one, the
+    // rocker another lossy one (offsets 8192, so their values cannot hold
+    // the loop's). Led from both lossy followers, as preview or save may,
+    // a pose accepted with one lead per index opened by 1.2e-5 rad.
+    const { set: base } = fourBar(a, b, c, d, 40, 1);
+    const extra = ['f1', 'f2', 'f3'];
+    const at = (id: string) =>
+      base.joints.find((j) => j.id === id)?.values[0] ?? NaN;
+    const couple = (
+      id: string,
+      from: string,
+      ratio: number,
+      offset?: number
+    ) => ({
+      id,
+      name: id,
+      driver: { jointId: from, dof: 0 },
+      driven: { jointId: id, dof: 0 },
+      ratio,
+      offset: offset ?? 0
     });
+    const set: AssemblySet = {
+      ...base,
+      components: [...base.components, ...extra.map((id) => component(id))],
+      joints: [
+        ...base.joints,
+        ...extra.map((id, i) =>
+          joint(
+            id,
+            'revolute',
+            ['ground', frame(v(-50, 30 * i))],
+            [id, frame(v(0, 0))],
+            [0]
+          )
+        )
+      ],
+      couplings: [
+        couple('f1', 'crank', 1),
+        couple('f2', 'crank', 1.3642539898818037e-9, 8192),
+        couple('f3', 'rocker', 1.2808457681559677e-9, 8192)
+      ]
+    };
+    // Settle the followers as the tree solve would from the crank and rocker.
+    const settled = solveAssembly(set).values;
+    const seeded = withValues(set, settled);
+    expect(at('crank')).toBe(40);
+    const leads = [
+      [],
+      ...['crank', 'f1', 'f2'].flatMap((x) =>
+        ['rocker', 'f3'].map((y) => [
+          { jointId: x, dof: 0 },
+          { jointId: y, dof: 0 }
+        ])
+      )
+    ];
+    for (const value of [41, 45, 50]) {
+      const result = solveAssemblyLoops(seeded, {
+        driver: { jointId: 'crank', dof: 0, value }
+      });
+      if (!result.ok || !result.closed) continue;
+      for (const drivers of leads)
+        for (const gap of assemblyLoopClosureGaps(
+          seeded,
+          result.values,
+          ['tie'],
+          undefined,
+          drivers
+        ).values()) {
+          expect(gap.linear).toBeLessThanOrEqual(
+            LOOP_CLOSURE_LINEAR_TOLERANCE_MM
+          );
+          expect(gap.angular).toBeLessThanOrEqual(
+            LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
+          );
+        }
+    }
+  });
+
+  it('decides coupled limits that only just meet as the tree solve does', () => {
+    // Re-check finding: crank = wheel − 999960, the wheel pinned at 1e6 and
+    // the crank at 40.00001°. In the wheel's (stored) coordinate the limits
+    // meet within AS08's slack, so the tree solve pins the group there and
+    // the loop closes; the crank's coordinate must not call them apart.
+    const { set: base } = fourBar(a, b, c, d, 40.00001, 1);
+    const set: AssemblySet = {
+      ...base,
+      components: [...base.components, component('wheel')],
+      joints: [
+        ...base.joints.map((j) =>
+          j.id === 'crank'
+            ? { ...j, limits: [{ min: 40.00001, max: 40.00001 }] }
+            : j
+        ),
+        {
+          ...joint(
+            'wheel',
+            'revolute',
+            ['ground', frame(v(-50, 0))],
+            ['wheel', frame(v(0, 0))],
+            [1e6]
+          ),
+          limits: [{ min: 1e6, max: 1e6 }]
+        }
+      ],
+      couplings: [
+        {
+          id: 'gear',
+          name: 'Gear',
+          driver: { jointId: 'wheel', dof: 0 },
+          driven: { jointId: 'crank', dof: 0 },
+          ratio: 1,
+          offset: -999960
+        }
+      ]
+    };
+    expect(couplingLimitsConflict(set)).toBeNull();
+    const result = solveAssemblyLoops(set);
     if (!result.ok) throw new Error(result.diagnostic.message);
     expect(result.closed).toBe(true);
-    expect(valueOf(result.values, 'crank2')).toBeCloseTo(45, 9);
-    expect(valueOf(result.values, 'crank')).toBe(40);
-    expectClosed(set, result.values, ['tie', 'tie2']);
+    expectClosed(set, result.values, ['tie']);
   });
 
   it('never accepts a pose another member of the group would rebuild open', () => {
