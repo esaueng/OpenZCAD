@@ -508,29 +508,35 @@ describe('group-route wall resize lineage by construction history', () => {
   });
 
   describe('two source faces that share a name', () => {
-    // A saved reference holds only the name, so wherever the retired
-    // reader put either face disputes that name on every other face.
+    // A saved reference holds only the name, so the name is published on
+    // neither face: wherever it went, it would draw a reference saved on
+    // the other. The reference falls back to its exact witness, as it did
+    // while these resizes were read by predicted carrier.
     const twins = (
-      faceMap: ReadonlyMap<number, number>,
-      retiredPlacements: ReadonlyMap<number, number>
+      relation: {
+        faceMap: ReadonlyMap<number, number>;
+        retiredPlacements?: ReadonlyMap<number, number>;
+      },
+      results: readonly RemusTopologyCandidate[] = [
+        face(11, { ...TOP, perimeter: 1 }),
+        face(12, { ...TOP, perimeter: 2 }),
+        face(13, { ...SIDE, perimeter: 3 })
+      ]
     ) => {
       const state: RemusLineageState = {
         faceReferences: new Map([
           [1, reference('twin', TOP)],
-          [2, reference('twin', SIDE)]
+          [2, reference('twin', SIDE)],
+          [3, reference('other', WALL)]
         ]),
         edgeReferences: new Map(),
         diagnostics: []
       };
       return deriveRemusMoveFacesDirectEditLineage({
         source: state,
-        sourceCandidates: [face(1, TOP), face(2, SIDE)],
-        resultCandidates: [
-          face(11, { ...TOP, perimeter: 1 }),
-          face(12, { ...TOP, perimeter: 2 }),
-          face(13, { ...SIDE, perimeter: 3 })
-        ],
-        relation: { faceMap, conflictedSources: new Set(), retiredPlacements }
+        sourceCandidates: [face(1, TOP), face(2, SIDE), face(3, WALL)],
+        resultCandidates: results,
+        relation: { ...relation, conflictedSources: new Set() }
       });
     };
 
@@ -539,16 +545,16 @@ describe('group-route wall resize lineage by construction history', () => {
       // them to 12 and 13. Tested by the last face alone, its placement
       // (12) would clear the first face's claim on 12, and a saved
       // reference holding face 11's witness would resolve onto 12 by name.
-      const lineage = twins(
-        new Map([
+      const lineage = twins({
+        faceMap: new Map([
           [1, 12],
           [2, 13]
         ]),
-        new Map([
+        retiredPlacements: new Map([
           [1, 11],
           [2, 12]
         ])
-      );
+      });
       expect(namesOf(lineage)).toEqual(new Map());
     });
 
@@ -557,19 +563,61 @@ describe('group-route wall resize lineage by construction history', () => {
       // faces to 11 and 13. Tested face by face, face 1 has no placement to
       // dispute 11, and a saved reference holding face 12's witness would
       // resolve onto 11 by name.
-      const lineage = twins(
-        new Map([
+      const lineage = twins({
+        faceMap: new Map([
           [1, 11],
           [2, 13]
         ]),
-        new Map([[2, 12]])
-      );
+        retiredPlacements: new Map([[2, 12]])
+      });
       expect(namesOf(lineage)).toEqual(new Map());
     });
 
-    it('publishes the name on the one face the retired reader put it on', () => {
-      const lineage = twins(new Map([[1, 12]]), new Map([[2, 12]]));
-      expect(namesOf(lineage)).toEqual(new Map([[12, 'twin']]));
+    it('withholds the name from a twin whose exact witness is unchanged', () => {
+      // Face 12 changed; 11 and 13 keep the exact witnesses of sources 2
+      // and 3. The retired reader published the shared name on 12 alone.
+      // Published now on 11, where the journal and the unchanged witness
+      // agree, it would draw the reference saved on 12.
+      const lineage = twins(
+        {
+          faceMap: new Map([
+            [1, 12],
+            [2, 11],
+            [3, 13]
+          ]),
+          retiredPlacements: new Map([
+            [1, 12],
+            [2, 13],
+            [3, 11]
+          ])
+        },
+        [face(11, SIDE), face(12, { ...TOP, perimeter: 2 }), face(13, WALL)]
+      );
+      expect(namesOf(lineage)).toEqual(new Map([[13, 'other']]));
+      expect(
+        lineage?.diagnostics.some((diagnostic) =>
+          diagnostic.message.includes(
+            '2 withheld because more than one source face carries the name'
+          )
+        )
+      ).toBe(true);
+    });
+
+    it('leaves a relation with no retired reading as it was', () => {
+      // A local-route resize or a face move: construction history that
+      // never went through the retired reader keeps both names.
+      const lineage = twins({
+        faceMap: new Map([
+          [1, 12],
+          [2, 13]
+        ])
+      });
+      expect(namesOf(lineage)).toEqual(
+        new Map([
+          [12, 'twin'],
+          [13, 'twin']
+        ])
+      );
     });
   });
 

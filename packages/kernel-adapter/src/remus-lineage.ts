@@ -1038,7 +1038,8 @@ function transformedFaceReference(
  * keeps the M07 protection its inferred journal had: a journal-mapped name
  * the retired positional reading disputes is withheld
  * ({@link retiredReaderDisputes}). A face whose exact witness survived is
- * not affected, as on the predicted-carrier route.
+ * not affected, and a name more than one source face carries is not
+ * published, both as on the predicted-carrier route.
  */
 export function deriveRemusMoveFacesDirectEditLineage(input: {
   readonly source: RemusLineageState | undefined;
@@ -1140,15 +1141,35 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
         input.relation.retiredPlacements
       )
     : null;
+  // Under the protection a name more than one source face carries is not
+  // published at all, by the journal or by an unchanged witness, exactly as
+  // on the predicted-carrier route these resizes took before. A saved
+  // reference holds only the name: published on one twin's face, it would
+  // draw a reference saved on the other's.
+  const sharedIdentities = new Set<string>();
+  if (disputed) {
+    const seen = new Set<string>();
+    for (const reference of source.faceReferences.values()) {
+      const key = identityKey(reference);
+      (seen.has(key) ? sharedIdentities : seen).add(key);
+    }
+  }
+  const shared = (claim: FaceClaim | undefined) =>
+    claim !== undefined && sharedIdentities.has(identityKey(claim.reference));
   let carriedJournal = 0;
   let carriedUnchanged = 0;
   let withheld = 0;
+  let withheldShared = 0;
   for (const handle of new Set([
     ...journalClaims.keys(),
     ...unchangedClaims.keys()
   ])) {
     const journal = journalClaims.get(handle);
     const unchanged = unchangedClaims.get(handle);
+    if (shared(journal) || shared(unchanged)) {
+      withheldShared += 1;
+      continue;
+    }
     if (journal && unchanged) {
       if (!sameLineageName(journal.reference, unchanged.reference)) {
         output.diagnostics.push({
@@ -1246,6 +1267,10 @@ export function deriveRemusMoveFacesDirectEditLineage(input: {
       message: `Direct-edit carried ${publishedIdentities.size} semantic references through move-faces construction history (${carriedJournal} journal-mapped, ${carriedUnchanged} unchanged${
         withheld > 0
           ? `, ${withheld} withheld where the retired positional reader placed them differently`
+          : ''
+      }${
+        withheldShared > 0
+          ? `, ${withheldShared} withheld because more than one source face carries the name`
           : ''
       }); ${omitted} changed, conflicting or ambiguous references remain hash-only.`
     });

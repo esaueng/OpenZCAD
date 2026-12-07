@@ -642,8 +642,11 @@ retired positional reading of its journal (`retiredPositionalFaceMap`) and
 withholds a journal-mapped name that reading put on a different face, or a
 name from a face that reading gave another name. As on the predicted-carrier
 route, the reading never supplies a name, and a face whose exact witness is
-unchanged is not affected. A local-route resize, which was construction
-history already, is read exactly as before.
+unchanged is not affected. A name more than one source face carries is not
+published across the resize at all, also as on that route: a saved
+reference holds only the name, so on either face it would draw a reference
+saved on the other. A local-route resize, which was construction history
+already, is read exactly as before.
 
 What this buys and what it leaves, measured on the filleted box ∪ cylinder
 against the kernel build that carries the change: with only the seam
