@@ -1,4 +1,4 @@
-import { ChevronLeft, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, X } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -190,6 +190,13 @@ interface BottomSheetProps {
    */
   rowRaisePreview?: { title: string; content: ReactNode };
   /**
+   * Whether `onRowRaise` has something to show now, asked as the row is
+   * pressed and again as it is let go: a running tool's row opens its
+   * Options, and a tool with none holds at peek like a fitting row.
+   * Absent, `onRowRaise` always has.
+   */
+  canRowRaise?(): boolean;
+  /**
    * The open page dragged, or stepped, down to peek: the workspace puts
    * its pages away, back to its row (a sheet that holds only a tray), so
    * a pull down undoes a pull up. While dragged down the row shows
@@ -239,6 +246,7 @@ export function BottomSheet({
   onHeight,
   onRowRaise,
   rowRaisePreview,
+  canRowRaise,
   onPageLower,
   holdFittingRow = false
 }: BottomSheetProps) {
@@ -530,6 +538,7 @@ export function BottomSheet({
   /** The row raised to `next`: the workspace's to answer, if it will. */
   const rowRaised = (next: SheetDetent, dragged = false) => {
     if (!asRow || (next !== 'half' && next !== 'full')) return false;
+    if (canRowRaise?.() === false) return false;
     if (onRowRaise?.(next) !== true) return false;
     draggedInRef.current = dragged && rowRaisePreview !== undefined;
     return true;
@@ -559,7 +568,8 @@ export function BottomSheet({
       : false;
   /** The row holds at peek: its content fits there, with nothing under it. */
   const rowHolds = () => {
-    if (!asRow || !holdFittingRow || onRowRaise) return false;
+    if (!asRow || !holdFittingRow) return false;
+    if (onRowRaise && (canRowRaise?.() ?? true)) return false;
     const body = sheetRef.current?.querySelector<HTMLElement>(
       ':scope > .compact-sheet-body:not([data-page])'
     );
@@ -639,21 +649,37 @@ export function BottomSheet({
   // At peek the sheet is its one row (`asRow`): its grabber is a thin grip,
   // so the row's own surface drags it too, between and around its controls.
   // A tap there is nothing; only a drag moves the sheet.
-  const onSurfacePointerDown = (event: ReactPointerEvent<HTMLElement>) => {
-    if (!asRow || event.button !== 0 || !sheetRef.current) return;
+  const onSurfacePointerDown = (event: PointerEvent) => {
+    const sheet = sheetRef.current;
+    if (!asRow || event.button !== 0 || !sheet) return;
     const target = event.target as Element | null;
     if (target?.closest(SURFACE_DRAG_EXCLUDED)) return;
     dragRef.current = {
       pointerId: event.pointerId,
       startY: event.clientY,
-      startHeight: sheetRef.current.getBoundingClientRect().height,
+      startHeight: sheet.getBoundingClientRect().height,
       moved: false,
       tapIsNothing: true,
       morph: morphFrom(),
       hold: rowHolds()
     };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    // Captured by the sheet, the drag's moves and its end reach the
+    // sheet's own handlers wherever the finger goes.
+    sheet.setPointerCapture?.(event.pointerId);
   };
+  // Listened for natively: a running tool's row is portalled into the sheet
+  // from the stage's React tree, so React's press on it bubbles there and
+  // never reached the sheet's own handler. Its surface did not drag the
+  // sheet; only the thin grip above it did (the iPhone review).
+  const surfacePressRef = useRef(onSurfacePointerDown);
+  surfacePressRef.current = onSurfacePointerDown;
+  useEffect(() => {
+    const sheet = sheetRef.current;
+    if (!sheet) return;
+    const onPress = (event: PointerEvent) => surfacePressRef.current(event);
+    sheet.addEventListener('pointerdown', onPress);
+    return () => sheet.removeEventListener('pointerdown', onPress);
+  }, []);
 
   // A page swiped from its leading edge goes back. Only a swipe that
   // starts at the edge and runs sideways: one up or down is the page's
@@ -903,7 +929,6 @@ export function BottomSheet({
         hidden={detent === 'closed'}
         style={style}
         onKeyDown={onKeyDown}
-        onPointerDown={onSurfacePointerDown}
         onPointerMove={onGrabberPointerMove}
         onPointerUp={onGrabberPointerUp}
         onPointerCancel={onGrabberPointerCancel}
@@ -987,7 +1012,15 @@ export function BottomSheet({
               aria-label="Close sheet"
               onClick={() => dispatch({ type: 'close' })}
             >
-              <X size={20} aria-hidden="true" />
+              {/* Over the workspace's own content the button only lowers
+                  the sheet to its row: a chevron says so, where an X stood
+                  over a running tool's Cancel, the same X meaning
+                  something else (the iPhone review). */}
+              {hasRoot && page === null ? (
+                <ChevronDown size={20} aria-hidden="true" />
+              ) : (
+                <X size={20} aria-hidden="true" />
+              )}
             </button>
           )}
         </div>

@@ -14,8 +14,10 @@ import {
   type MutableRefObject
 } from 'react';
 import {
+  lowerCompactSheet,
   raiseCompactSheet,
   SHEET_OVERLAY_ATTRIBUTE,
+  TRAY_OPTIONS_ATTRIBUTE,
   useCompactKeypadSlot,
   useCompactCommandTray
 } from './compact/compactSlots';
@@ -488,10 +490,14 @@ export function MoveOverlay({
         ref={optionsRef}
         id={optionsId}
         className="in-place-command-options"
+        {...{ [TRAY_OPTIONS_ATTRIBUTE]: '' }}
         onToggle={(event) => {
           const open = event.currentTarget.open;
           setOptionsOpen(open);
-          if (open && tray) raiseCompactSheet(event.currentTarget, 'half');
+          if (!tray) return;
+          // As every in-place command's: raised for, lowered without.
+          if (open) raiseCompactSheet(event.currentTarget, 'half');
+          else lowerCompactSheet(event.currentTarget);
         }}
       >
         <summary

@@ -42,8 +42,11 @@ import {
 import { previewExpression } from '../lib/model';
 import { trayState, trayStep } from '../lib/compactTray';
 import {
+  KEYPAD_HANDOFF_ATTRIBUTE,
+  lowerCompactSheet,
   raiseCompactSheet,
   SHEET_OVERLAY_ATTRIBUTE,
+  TRAY_OPTIONS_ATTRIBUTE,
   useCompactKeypadSlot,
   useCompactCommandTray
 } from './compact/compactSlots';
@@ -806,11 +809,22 @@ export function InPlaceCommandBar({
           ref={optionsRef}
           id={optionsId}
           className="in-place-command-options in-place-command-parameters"
+          {...{ [TRAY_OPTIONS_ATTRIBUTE]: '' }}
           onToggle={(event) => {
-            const open = event.currentTarget.open;
+            const details = event.currentTarget;
+            const open = details.open;
+            const handoff = details.hasAttribute(KEYPAD_HANDOFF_ATTRIBUTE);
+            details.removeAttribute(KEYPAD_HANDOFF_ATTRIBUTE);
             setOptionsOpen(open);
-            // Options open in the sheet's flow, at half height at least.
-            if (open && tray) raiseCompactSheet(event.currentTarget, 'half');
+            if (!tray) return;
+            // Options open in the sheet's flow, at half height at least;
+            // closed, the sheet comes back down to the row rather than
+            // standing over blank space (the iPhone review), or, closed for
+            // the keypad, once that goes. A refusal keeps the room it is
+            // read in.
+            if (open) raiseCompactSheet(details, 'half');
+            else if (!refusal)
+              lowerCompactSheet(details, { afterKeypad: handoff });
           }}
         >
           {/* In the tray the row's Options button opens these; the summary
@@ -1179,7 +1193,12 @@ function KeypadValueRow({
           const box = event.currentTarget.getBoundingClientRect();
           // Exact entry takes over from Options. Leaving its flyout
           // open covers the keypad in the command lane's context.
-          event.currentTarget.closest('details')?.removeAttribute('open');
+          const details = event.currentTarget.closest('details');
+          if (details?.open) {
+            // In the compact tray the keypad takes the room they had.
+            details.setAttribute(KEYPAD_HANDOFF_ATTRIBUTE, '');
+            details.removeAttribute('open');
+          }
           onValue?.(value.id, { x: box.left, y: box.bottom });
         }}
       >

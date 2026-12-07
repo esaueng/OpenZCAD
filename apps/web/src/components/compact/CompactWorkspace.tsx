@@ -46,13 +46,16 @@ import { MenuList, type MenuRow } from './CompactMenuList';
 import { CompactPanelSheet, PANEL_ICONS } from './CompactPanelSheet';
 import { CompactSelectionPage } from './CompactSelectionPage';
 import {
+  COMPACT_SHEET_LOWER_EVENT,
   COMPACT_SHEET_RAISE_EVENT,
   COMPACT_SHEET_YIELD_EVENT,
+  compactTrayOptions,
   CompactAnalysisSlotContext,
   CompactTrayContext,
   SHEET_OVERLAY_ATTRIBUTE,
   SKETCH_SELECTION_PAGE,
   type CompactChromeProps,
+  type CompactSheetLower,
   type CompactSheetRaise,
   type CompactTraySlot
 } from './compactSlots';
@@ -313,11 +316,35 @@ export default function CompactWorkspace({
   // at (a running tool's row at peek), rather than staying up at half with
   // nothing under the row. Raised by the person meanwhile, it stays.
   const keypadWasUp = useRef(false);
+  // A tool's Options closed for the keypad (a value's button there): the
+  // keypad took their room, and the sheet gives it back once it goes.
+  const lowerAfterKeypad = useRef(false);
+  const lowerToRow = useCallback(() => {
+    const current = stateRef.current;
+    if (
+      current.detent !== 'half' ||
+      current.stack.length > 0 ||
+      current.restDetent !== undefined
+    ) {
+      return;
+    }
+    dispatch({ type: 'set-detent', detent: 'peek' });
+  }, [dispatch]);
   useEffect(() => {
     if (keypadUp) dispatch({ type: 'raise', detent: 'half', temporary: true });
-    else if (keypadWasUp.current) dispatch({ type: 'lower' });
+    else if (keypadWasUp.current) {
+      dispatch({ type: 'lower' });
+      if (lowerAfterKeypad.current) {
+        lowerAfterKeypad.current = false;
+        // Unless they were opened again meanwhile.
+        if (!compactTrayOptions(chromeRef.current)?.open) lowerToRow();
+      }
+    }
     keypadWasUp.current = keypadUp;
-  }, [dispatch, keypadUp]);
+  }, [dispatch, keypadUp, lowerToRow]);
+  useEffect(() => {
+    if (!commandRowPresent) lowerAfterKeypad.current = false;
+  }, [commandRowPresent]);
 
   // What in the sheet asks for room (a tool's Options, a refusal) raises it.
   useEffect(() => {
@@ -330,6 +357,36 @@ export default function CompactWorkspace({
     chrome.addEventListener(COMPACT_SHEET_RAISE_EVENT, onRaise);
     return () => chrome.removeEventListener(COMPACT_SHEET_RAISE_EVENT, onRaise);
   }, [dispatch]);
+
+  // A running tool's Options closed from its row: the room they asked for
+  // goes with them, so a sheet at half over the row alone comes back to
+  // peek (the iPhone review: closing them left the row over blank space).
+  // A page over the row, a temporary raise (the keypad) and a pull to full
+  // keep their heights; Options handed over to the keypad wait for it.
+  useEffect(() => {
+    const chrome = chromeRef.current;
+    if (!chrome) return;
+    const onLower = (event: Event) => {
+      if ((event as CustomEvent<CompactSheetLower>).detail?.afterKeypad) {
+        lowerAfterKeypad.current = true;
+        return;
+      }
+      lowerToRow();
+    };
+    chrome.addEventListener(COMPACT_SHEET_LOWER_EVENT, onLower);
+    return () => chrome.removeEventListener(COMPACT_SHEET_LOWER_EVENT, onLower);
+  }, [lowerToRow]);
+
+  // The sheet back at peek shows a running tool's row alone, so its Options
+  // close with it: left open under the fold, their button stayed lit over
+  // nothing, and the next tap on it closed what could not be seen (the
+  // iPhone review). Opened again, they raise the sheet as before.
+  const atRootPeek = state.detent === 'peek' && state.stack.length === 0;
+  useEffect(() => {
+    if (!atRootPeek) return;
+    const options = compactTrayOptions(chromeRef.current);
+    if (options?.open) options.open = false;
+  }, [atRootPeek]);
 
   // What a global key opens on the stage (the command bar) needs the stage
   // live: a full sheet comes down to half for it, pages and all.
@@ -516,13 +573,29 @@ export default function CompactWorkspace({
   // Build's tray pulled up opens All tools at the height it was pulled to:
   // the tray alone at half or full was a row over blank space (the space
   // review; the owner's choice).
+  //
+  // A running tool's row pulled up opens its Options, at the height it was
+  // pulled to: the row raised alone stood over blank space with a second
+  // Close above its Cancel (the iPhone review). A tool with nothing to set
+  // holds at peek, as a tray alone does (`canRowRaise`, `holdFittingRow`).
   const onRowRaise =
     build !== null && trayOnly
       ? (detent: 'half' | 'full') => {
           push('all-tools', detent);
           return true;
         }
-      : undefined;
+      : commandRowPresent
+        ? (detent: 'half' | 'full') => {
+            const options = compactTrayOptions(chromeRef.current);
+            if (!options) return false;
+            if (!options.open) options.open = true;
+            dispatch({ type: 'raise', detent });
+            return true;
+          }
+        : undefined;
+  const canRowRaise = commandRowPresent
+    ? () => compactTrayOptions(chromeRef.current) !== null
+    : undefined;
   // What that pull shows as it comes up: All tools, tile by tile under the
   // finger, so letting go only settles what is already in view.
   const rowRaisePreview =
@@ -1268,7 +1341,8 @@ export default function CompactWorkspace({
           onRowRaise={onRowRaise}
           rowRaisePreview={rowRaisePreview}
           onPageLower={onPageLower}
-          holdFittingRow={trayOnly}
+          canRowRaise={canRowRaise}
+          holdFittingRow={trayOnly || commandRowPresent}
         >
           {/* The mode's tray first: the row the sheet shows at peek. A
               running command's bar brings its own row, which stands in for

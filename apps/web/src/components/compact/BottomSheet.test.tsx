@@ -1015,6 +1015,83 @@ describe('BottomSheet at peek on its row', () => {
     expect(sheet().dataset.detent).toBe('half');
   });
 
+  it("raises a running tool's row only to what it opens, and holds one with nothing to open", () => {
+    // The iPhone review: Rib's row pulled up stood over blank space, a
+    // Close's X above the tool's Cancel X; its Options open instead, and a
+    // tool with none holds at peek as a fitting tray does.
+    let hasOptions = true;
+    const onRowRaise = vi.fn<(detent: 'half' | 'full') => boolean>();
+    function Running() {
+      const { state, dispatch } = useSheet(true);
+      useEffect(() => {
+        dispatch({ type: 'set-detent', detent: 'peek' });
+      }, [dispatch]);
+      return (
+        <BottomSheet
+          label="Workspace sheet"
+          state={state}
+          dispatch={dispatch}
+          hasRoot
+          renderPage={renderPage}
+          onRowRaise={(detent) => {
+            onRowRaise(detent);
+            dispatch({ type: 'raise', detent });
+            return true;
+          }}
+          canRowRaise={() => hasOptions}
+          holdFittingRow
+        >
+          <p>Row surface</p>
+        </BottomSheet>
+      );
+    }
+    render(<Running />);
+    const root = sheet().querySelector<HTMLElement>(
+      '.compact-sheet-body:not([data-page])'
+    )!;
+    Object.defineProperty(root, 'scrollHeight', {
+      configurable: true,
+      value: 52
+    });
+    Object.defineProperty(root, 'clientHeight', {
+      configurable: true,
+      value: 52
+    });
+    vi.spyOn(sheet(), 'getBoundingClientRect').mockReturnValue(rect(64));
+    vi.spyOn(sheet().parentElement!, 'getBoundingClientRect').mockReturnValue(
+      rect(800)
+    );
+    const surface = screen.getByText('Row surface');
+
+    // Nothing to open: the drag only stretches the row, and keys leave it.
+    hasOptions = false;
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientY: 700 });
+    fireEvent.pointerMove(surface, { pointerId: 1, clientY: 340 });
+    expect(parseFloat(sheet().style.height)).toBeLessThanOrEqual(104);
+    fireEvent.pointerUp(surface, { pointerId: 1, clientY: 340 });
+    const slider = screen.getByRole('slider', { name: 'Sheet height' });
+    fireEvent.keyDown(slider, { key: 'ArrowUp' });
+    expect(sheet().dataset.detent).toBe('peek');
+    expect(onRowRaise).not.toHaveBeenCalled();
+
+    // Options to open: the pull opens them at the height it reached.
+    hasOptions = true;
+    fireEvent.pointerDown(surface, { button: 0, pointerId: 2, clientY: 700 });
+    fireEvent.pointerMove(surface, { pointerId: 2, clientY: 340 });
+    expect(sheet().style.height).toBe('424px');
+    fireEvent.pointerUp(surface, { pointerId: 2, clientY: 340 });
+    expect(onRowRaise).toHaveBeenCalledWith('half');
+    expect(sheet().dataset.detent).toBe('half');
+
+    // Over the tool's row, the head's button lowers the sheet: a chevron,
+    // not a second X over the tool's Cancel.
+    const lower = screen.getByRole('button', { name: 'Close sheet' });
+    expect(lower.querySelector('.lucide-chevron-down')).not.toBeNull();
+    expect(lower.querySelector('.lucide-x')).toBeNull();
+    fireEvent.click(lower);
+    expect(sheet().dataset.detent).toBe('peek');
+  });
+
   it('goes back on a swipe from the page’s leading edge, and springs back short of it', () => {
     render(
       <Harness
