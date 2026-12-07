@@ -228,7 +228,7 @@ export function viewPartRowMismatches(
           : base === view
             ? ' The view’s Configuration can be set by hand.'
             : // A view made from another has no Configuration of its own.
-              ` The Configuration of ${label(base)}, which this view is made from, can be set by hand.`;
+              ` It takes its configuration from ${label(base)}, whose Configuration can be set by hand.`;
     mismatches.push({
       view,
       reason: `${label(view)}: ${listed(said)} in the assembly; this view draws ${draws}.${advice}`

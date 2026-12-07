@@ -203,7 +203,7 @@ describe('viewPartRowMismatches (#2840)', () => {
     );
     expect(found.map((entry) => entry.view.viewId)).toEqual(['dvw_top']);
     expect(found[0]!.reason).toBe(
-      'Top: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. The Configuration of Front, which this view is made from, can be set by hand.'
+      'Top: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. It takes its configuration from Front, whose Configuration can be set by hand.'
     );
     // Its source drawn in Narrow: so is the view.
     expect(
