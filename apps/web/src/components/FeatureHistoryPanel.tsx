@@ -193,7 +193,7 @@ export function FeatureHistoryPanel({
               </p>
               <button
                 type="button"
-                className="secondary"
+                className="secondary history-blocked-show"
                 onClick={() => {
                   onSelect(blocked.root.id);
                   revealRow?.(blocked.root.id);

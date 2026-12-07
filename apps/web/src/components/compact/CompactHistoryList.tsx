@@ -187,8 +187,10 @@ export function CompactHistoryList({
   };
   /**
    * The step that blocks a row, as the regular History's badge shows it:
-   * selected (its details open below the list) and scrolled to, without
-   * leaving the sheet as a tap on its row would.
+   * selected and scrolled to. A step whose edit opens on selection (a
+   * Fillet's card, an in-place command) opens it, as it does in the regular
+   * History, and that command's row takes the sheet: the jump lands in the
+   * root's repair. Any other step's details open below the list.
    */
   const showBlockingStep = (id: string) => {
     // Selecting the selected step would clear it: only bring it into view.
@@ -748,7 +750,10 @@ function CompactHistoryRow({
               onShowBlocking();
             }}
           >
-            blocked by #{blocked.position}
+            {/* The words give way on a narrow phone, where the row's name
+                needs the room; the label keeps them for a screen reader. */}
+            <span className="compact-row-blocked-words">blocked by </span>#
+            {blocked.position}
           </button>
         ) : null}
         <button
