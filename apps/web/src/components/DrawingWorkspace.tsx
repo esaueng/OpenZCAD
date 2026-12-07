@@ -937,6 +937,19 @@ function partRowsDrawnState(
 }
 
 /**
+ * #2840 (PR 3): the key of a section's cut of the parts it draws from one
+ * part row (`rowKey`), asked of that row's build apart from any other cut
+ * on the plane: a refusal of these parts (one the row does not build, say)
+ * is theirs alone, never a view's on that row (F06) or another's parts.
+ */
+function partSectionKey(view: DrawingView, rowKey: string): string {
+  const bodies = [...projectionViewPartRows(view)]
+    .flatMap(([bodyId, key]) => (key === rowKey ? [bodyId] : []))
+    .sort();
+  return `${sectionPlaneKey(view)}|parts:${bodies.join(',')}`;
+}
+
+/**
  * #2840: whether a configuration row's build shows `bodyId`: built there,
  * not consumed and not hidden by a parameter. Where it does not, the part
  * the body is made for is not known for certain to be that body there, and
@@ -1037,6 +1050,12 @@ interface KeptDrawing {
    * parts list and balloons stay those of the assembly its views drew.
    */
   bom: SheetBom | undefined;
+  /**
+   * #2840 (PR 3): whether its sheet listed parts (a parts list or a
+   * balloon) when it was kept: only then is `bom` read as the sheet's
+   * pinned parts show, from their own rows.
+   */
+  listsParts: boolean;
   /**
    * F06: the configuration table and model content it was drawn at, so
    * each view finds the row it drew then (`keptKeyView`), not the row the
@@ -1230,7 +1249,9 @@ function useViewProjections(
   resources = '',
   /** Counts the geometry worker's respawns. */
   workerSpawns = 0,
-  sharedSources = NO_SHARED_DRAWING_SOURCES
+  sharedSources = NO_SHARED_DRAWING_SOURCES,
+  /** Whether the active build shows a body (#2840, PR 3: a section's cut). */
+  isLive: (bodyId: BodyId) => boolean = () => true
 ): Map<DrawingViewId, ViewState> {
   const client = useRef<DrawingProjectionClient | null>(null);
   /** Aborted on close: abandons tessellations still queued or running. */
@@ -1262,14 +1283,16 @@ function useViewProjections(
     requestTessellation,
     requestSection,
     explodedMatrices,
-    drawRows
+    drawRows,
+    isLive
   });
   latest.current = {
     document,
     requestTessellation,
     requestSection,
     explodedMatrices,
-    drawRows
+    drawRows,
+    isLive
   };
   /** Failed requests per view, so a worker that keeps failing is not retried forever. */
   const failures = useRef(new Map<string, number>());
@@ -1553,20 +1576,16 @@ function useViewProjections(
           if (view.section) {
             // PR 3: a section cuts the part from the same build, by the
             // same plane; never the active row's cut beside its outlines.
-            const made = built.sections[sectionPlaneKey(view)!];
+            const made = built.sections[partSectionKey(view, rowKey)];
             // Not asked of this build yet: drawn once it is.
             if (!made) {
               waits = true;
               continue;
             }
             const body = 'bodies' in made ? made.bodies[bodyId] : undefined;
-            if (!body) {
-              refusal =
-                'refusal' in made
-                  ? made.refusal
-                  : `${built.bodies[bodyId]?.name ?? bodyId} is not cut in its part’s configuration.`;
-              break;
-            }
+            // Not cut there (refused: wholly to one side of the plane, or
+            // not built): drawn as the active row cuts it, and named.
+            if (!body) continue;
             partCuts.set(bodyId, { rowKey, body });
           } else if (!built.tessellations[bodyId]) {
             refusal =
@@ -1611,9 +1630,13 @@ function useViewProjections(
           bodyIds: new Set<BodyId>(),
           views: []
         };
-        // #2840 (PR 3): a part cut in its own row is not cut here.
+        // The active row cuts what it would without part rows (the kernel
+        // refuses a cut of bodies none of which the plane crosses, so the
+        // set is never narrowed), less a part cut in its own row that the
+        // model does not build (#2840, PR 3).
         for (const id of view.bodyIds)
-          if (!fromRow.has(id)) cut.bodyIds.add(id);
+          if (!fromRow.has(id) || latest.current.isLive(id))
+            cut.bodyIds.add(id);
         cut.views.push(view);
         cuts.set(planeKey, cut);
         sectionKeys.set(key, view);
@@ -5810,8 +5833,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         for (const view of entry.views) {
           const plain = view.section ? sectionPlaneKey(view) : null;
           if (!plain) continue;
-          // A view on the row cuts all its bodies there; #2840: a section
-          // drawing pinned parts from their own row cuts those there.
+          // A view on the row cuts all its bodies there; #2840 (PR 3): a
+          // section drawing pinned parts from their own row cuts those
+          // there, apart (`partSectionKey`).
           const mine =
             projectionViewCacheKey(view) === rowKey
               ? view.bodyIds
@@ -5819,7 +5843,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                   key === rowKey ? [bodyId] : []
                 );
           if (mine.length === 0) continue;
-          const cut = cuts.get(plain) ?? {
+          const at =
+            projectionViewCacheKey(view) === rowKey
+              ? plain
+              : partSectionKey(view, rowKey);
+          const cut = cuts.get(at) ?? {
             plane: drawingSectionCut(
               { ...view, section: view.section! },
               entry.views.find(
@@ -5829,7 +5857,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             bodyIds: new Set<BodyId>()
           };
           for (const id of mine) cut.bodyIds.add(id);
-          cuts.set(plain, cut);
+          cuts.set(at, cut);
         }
       const request = {
         bodyIds: (builtScopes.get(rowKey) ?? scope)
@@ -5911,7 +5939,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     props.requestDrawRow ? drawRows : null,
     props.resources,
     props.workerSpawns,
-    sharedSources
+    sharedSources,
+    isLiveBody
   );
   // The rows the sheet draws now: never one a move still being checked asks.
   const liveRowBodies = useMemo(
@@ -6612,6 +6641,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const keptPartHeld = useMemo(() => {
     if (!sheet || !keptDrawing) return false;
     const states = new Map<DrawingViewId, Map<BodyId, PartRowState>>();
+    const pinned = new Set([...keptDrawing.pinnedBodies, ...pinnedBodies]);
+    // Its parts list, read before the sheet listed parts, is not read as
+    // the pinned parts show: nothing of them is vouched for.
+    if (sheetListsParts(sheet) && !keptDrawing.listsParts)
+      return keptPartRowsHeld(sheet, pinned, states);
     for (const view of sheet.views) {
       const drawn = partRowsDrawn.get(view.viewId);
       if (!drawn) continue;
@@ -6638,11 +6672,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       }
       states.set(view.viewId, out);
     }
-    return keptPartRowsHeld(
-      sheet,
-      new Set([...keptDrawing.pinnedBodies, ...pinnedBodies]),
-      states
-    );
+    return keptPartRowsHeld(sheet, pinned, states);
   }, [
     sheet,
     keptDrawing,
@@ -6684,9 +6714,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       )
     );
     // #2840 (PR 3): and how each drew pinned parts from their own rows.
-    const keptPartRowsDrawn = new Map(
-      [...(same?.partRowsDrawn ?? [])].filter(([key]) => projections.has(key))
-    );
+    // Only this drawing's: its row bodies and hole callouts are the builds
+    // these projections drew, never those an earlier projection kept beside
+    // them drew, which is then not vouched for.
+    const keptPartRowsDrawn = new Map<string, ReadonlyMap<BodyId, string>>();
     for (const { view, projection } of drawnViews) {
       const intent = viewIntentKey(keyView(shownSheet.sheetId, view));
       projections.set(intent, projection);
@@ -6708,6 +6739,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       holes: liveHoleCallouts,
       explodedMatrices,
       bom: liveBomTable,
+      listsParts: sheetListsParts(shownSheet),
       configurations: document.configurations,
       pinnedBodies,
       configurationKey,
