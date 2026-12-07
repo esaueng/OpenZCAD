@@ -16,6 +16,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { FeatureHistoryPanel } from './FeatureHistoryPanel';
+import { HistoryRevealContext } from './historyReveal';
 import { blockedFailures, failedFeatureIds } from '../lib/featureRepair';
 import { FeatureBuildError } from '../lib/featureValidation';
 import {
@@ -358,17 +359,21 @@ it('names the earlier failure that blocks a lost pick, and goes to it', async ()
     }
   };
   const onSelect = vi.fn();
+  const reveal = vi.fn<(nodeId: string) => void>();
   render(
-    <FeatureHistoryPanel
-      document={document}
-      selectedId={blocked!.id}
-      failedFeatureIds={failedFeatureIds(featureWarnings)}
-      featureWarnings={featureWarnings}
-      blockedFailures={blockedFailures(document, featureWarnings)}
-      failure={null}
-      onSelect={onSelect}
-      onDismissFailure={vi.fn()}
-    />
+    // The History list it sits under reveals the row, past a find filter.
+    <HistoryRevealContext.Provider value={reveal}>
+      <FeatureHistoryPanel
+        document={document}
+        selectedId={blocked!.id}
+        failedFeatureIds={failedFeatureIds(featureWarnings)}
+        featureWarnings={featureWarnings}
+        blockedFailures={blockedFailures(document, featureWarnings)}
+        failure={null}
+        onSelect={onSelect}
+        onDismissFailure={vi.fn()}
+      />
+    </HistoryRevealContext.Provider>
   );
   expect(screen.getByText('Blocked by Push front (#2)')).toBeVisible();
   expect(screen.getByRole('alert')).toHaveTextContent(
@@ -382,6 +387,7 @@ it('names the earlier failure that blocks a lost pick, and goes to it', async ()
     screen.getByRole('button', { name: 'Show Push front (#2)' })
   );
   expect(onSelect).toHaveBeenCalledWith(root!.id);
+  expect(reveal).toHaveBeenCalledWith(root!.id);
 });
 
 // A failing step's card words a typed refusal from its code, as the command

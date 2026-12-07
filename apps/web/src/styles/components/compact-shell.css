@@ -3561,6 +3561,53 @@
   outline-offset: 2px;
 }
 
+/* A failed pick an earlier failure explains, as the regular History's
+   badge: it names that step and shows it. Quieter than a failure of its
+   own, at a finger's target height. */
+.compact-row-blocked {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--compact-target);
+  min-height: var(--compact-target);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text-subtle);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .compact-row-blocked:hover {
+    color: var(--color-error-text);
+    background: var(--color-surface-hover);
+  }
+}
+
+.compact-row-blocked:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* On a narrow phone the badge keeps only its step number (#N): with the
+   grip and More beside it, the full words left the row's name no room. */
+@media (max-width: 479px) {
+  .compact-row-blocked-words {
+    display: none;
+  }
+}
+
+/* The details' Show button for the step that failed first, at a finger's
+   target height in the sheet. */
+.compact-panel-list .history-blocked-show {
+  min-height: var(--compact-target);
+}
+
 .compact-row-marker.is-pending .compact-menu-icon {
   color: var(--color-error);
 }
