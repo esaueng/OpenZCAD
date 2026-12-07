@@ -123,16 +123,28 @@ const LIMIT_PUSH = 1e-6;
 /** How far (scaled units) the row probe moves every coordinate. */
 const LOOP_ROW_PROBE = 0.01;
 /**
- * Redundancy samples: how far (scaled units) each sample moves the block
- * along one direction it can move without the closure under test, and how
- * closed that closure must stay there, as a fraction of the acceptance
- * tolerances. A closure that only depends on the others at this pose opens
- * to second order, about LOOP_REDUNDANT_PROBE² block lengths (2.5e-3 of a
- * length, 2.5 µm on the 1 mm floor, against 1e-5 mm here); the samples
- * themselves close to 1e-3 of the tolerances.
+ * Redundancy proof by travel: the rest of the block (without the closure
+ * under test) is marched in steps of LOOP_REDUNDANT_STEP scaled units
+ * (rad, or block lengths) along every direction it can move, both senses,
+ * up to LOOP_REDUNDANT_TRAVEL or a fold or limit; at every step the
+ * closure's own motions must close it again to LOOP_REDUNDANT_AGREEMENT of
+ * the acceptance tolerances (1e-5 mm and 1e-7 rad). A closure that only
+ * depends on the rest at one pose, or that holds the rest to a slightly
+ * different path (a third crank 0.03 mm short of a parallelogram's), opens
+ * by more than that within the travel; one that stays inside it over the
+ * whole travel is redundant to that fraction of the tolerance there. This
+ * is numerical evidence, not a symbolic proof.
  */
-const LOOP_REDUNDANT_PROBE = 0.05;
+const LOOP_REDUNDANT_STEP = 0.1;
+const LOOP_REDUNDANT_TRAVEL = 1;
 const LOOP_REDUNDANT_AGREEMENT = 1e-2;
+/**
+ * Closures proven redundant, per assembly (its geometry and limits) and
+ * per closing joint. A proof covers the travel around the pose it started
+ * from, so it is kept for the same assembly and reused rather than marched
+ * again on every view.
+ */
+const PROVEN_REDUNDANT = new WeakMap<AssemblySet, Set<string>>();
 const DEG = Math.PI / 180;
 
 export type AssemblyLoopDiagnosticCode =
@@ -1074,26 +1086,24 @@ function rowsExcept(m: Matrix, skip: readonly number[]): Matrix {
 /**
  * Which closing joints the rest of the block already implies, at a closed
  * pose `x` with quality `q` (docs/plans/assembly-closed-loop-solving.md,
- * `loop:redundant`). Removing a closure removes its three rows and the
- * motions only its own cycle uses (the extra link of a double
- * parallelogram, say); it is a candidate when the block's mobility is the
- * same without them and some of its live rows repeat the others (rows are
- * live as in effectiveRowCount). It is proven redundant only at a regular pose
- * (outside the singularity band) and when, for every direction the block
- * without it can move, a sample LOOP_REDUNDANT_PROBE along that direction
- * (either sense; the other closures closed by the corrector, the limits
- * respected, the rank unchanged) lets its own motions close it again, to
- * LOOP_REDUNDANT_AGREEMENT of the acceptance tolerances, without leaving
- * their branch. That is agreement at independent nearby feasible samples:
- * numerical evidence, not a symbolic proof. A block that cannot move
- * without it implies it outright. Otherwise the candidate is only
- * dependent.
+ * `loop:redundant`). Removing a closure takes away its three rows and the
+ * motions only its own cycle uses (the third crank of a double
+ * parallelogram; nothing for a pin repeated on another's axis). Counting
+ * equations, a closure adds `q.rank − rank(rest)` independent ones. It is a
+ * candidate when that equals its own motions (the rest moves as it did
+ * without it) and is fewer than its three rows (some of its equations
+ * repeat the rest), and some of the block remains (otherwise there is no
+ * rest to imply it). A dyad or a rigid triangle adds three for three rows
+ * and is not one. A candidate is proven redundant at a regular pose when
+ * the travel described at LOOP_REDUNDANT_STEP keeps it closed; otherwise
+ * it is only dependent and claims nothing.
  */
 function redundancy(
   ctx: Context,
   base: Values,
   x: readonly number[],
-  q: PoseQuality
+  q: PoseQuality,
+  set: AssemblySet
 ): { redundant: string[]; dependent: string[] } {
   const redundant: string[] = [];
   const dependent: string[] = [];
@@ -1105,8 +1115,7 @@ function redundancy(
         ...closure.path.flatMap((step) => (step.jointId ? [step.jointId] : []))
       ])
   );
-  // Probed only once a closure passes the cheaper test below.
-  let live: boolean[] | null = null;
+  const proven = PROVEN_REDUNDANT.get(set) ?? new Set<string>();
   model.closures.forEach((closure, ci) => {
     const own: number[] = [];
     const rest: number[] = [];
@@ -1124,88 +1133,145 @@ function redundancy(
     const reduced = kept.rows > 0 ? kept : matrix(1, rest.length);
     const f = svd(reduced);
     const rank = rankOf(f.s);
-    // The equations this closure adds beyond the rest of the block. A
-    // candidate adds exactly as many as it has motions of its own (so the
-    // rest moves as it did without it) and fewer than its live rows (so
-    // some of them repeat the rest). A rigid triangle's closure adds three
-    // for three rows: it is not one.
     const added = q.rank - rank;
-    if (added !== own.length) return;
-    live ??= liveRows(ctx, base, x, model.closures.length * 3, q.jacobian);
-    const lives = live;
-    if (added >= skip.filter((row) => lives[row]).length) return;
-    const others: BlockModel = {
-      ...model,
-      closures: model.closures.filter((_, k) => k !== ci)
-    };
-    const budget = Math.max(ctx.maxIterations, LOOP_MAX_ITERATIONS);
-    // The block without this closure, its own motions held.
-    const sampling: Context = {
-      ...ctx,
-      model: others,
-      passive: rest,
-      driver: -1,
-      maxIterations: budget
-    };
-    // This closure alone, closed by its own motions.
-    const closing: Context = {
-      ...ctx,
-      model: { ...model, closures: [closure] },
-      passive: own,
-      driver: -1,
-      maxIterations: budget
-    };
-    const proven = (() => {
-      if (q.singularity < LOOP_SINGULAR_BAND) return false;
-      for (let k = rank; k < rest.length; k += 1) {
-        let agreed = false;
-        for (const sense of [1, -1]) {
-          const start = [...x];
-          rest.forEach((index, j) => {
-            start[index] =
-              (x[index] as number) +
-              sense * LOOP_REDUNDANT_PROBE * at(f.v, j, k);
-          });
-          const sample = correct(sampling, base, start);
-          if (!sample.converged) continue;
-          const moved = Math.max(
-            ...rest.map((index) =>
-              Math.abs((sample.x[index] as number) - (x[index] as number))
-            )
-          );
-          if (!(moved >= LOOP_REDUNDANT_PROBE / 2)) continue;
-          if (others.closures.length > 0) {
-            const there = columns(
-              jacobian(sampling, base, sample.x, others.closures.length * 3),
-              rest
-            );
-            if (rankOf(svd(there).s) !== rank) return false;
-          }
-          const followed = correct(closing, base, sample.x);
-          const jump = Math.max(
-            0,
-            ...own.map((index) =>
-              Math.abs((followed.x[index] as number) - (x[index] as number))
-            )
-          );
-          if (
-            !withinPlanarTolerance(
-              closing,
-              residualAt(closing, base, followed.x),
-              LOOP_REDUNDANT_AGREEMENT
-            ) ||
-            jump > BRANCH_JUMP
-          )
-            return false;
-          agreed = true;
-        }
-        if (!agreed) return false;
-      }
-      return true;
-    })();
-    (proven ? redundant : dependent).push(closure.jointId);
+    if (added !== own.length || added >= 3) return;
+    if (model.closures.length < 2 && rest.length === 0) {
+      dependent.push(closure.jointId);
+      return;
+    }
+    if (proven.has(closure.jointId)) {
+      redundant.push(closure.jointId);
+      return;
+    }
+    const ok =
+      q.singularity >= LOOP_SINGULAR_BAND &&
+      marchesClosed(ctx, base, x, ci, own, rest, f, rank);
+    if (ok) {
+      proven.add(closure.jointId);
+      PROVEN_REDUNDANT.set(set, proven);
+    }
+    (ok ? redundant : dependent).push(closure.jointId);
   });
   return { redundant, dependent };
+}
+
+/**
+ * The travel proof for closure `ci`: marches the rest of the block from `x`
+ * along each direction it can move (the null space of `f`, the rest's
+ * Jacobian without this closure, of rank `rank`), both senses, by
+ * LOOP_REDUNDANT_STEP up to LOOP_REDUNDANT_TRAVEL. The march of one sense
+ * ends early, without failing, where the rest stops converging, stalls on
+ * a limit or changes rank (a fold). At each step the closure's own motions,
+ * continued from the step before, must close it to
+ * LOOP_REDUNDANT_AGREEMENT of the tolerances without jumping branch.
+ * False when a step opens it, or when no sense of some direction moves.
+ */
+function marchesClosed(
+  ctx: Context,
+  base: Values,
+  x: readonly number[],
+  ci: number,
+  own: readonly number[],
+  rest: readonly number[],
+  f: Svd,
+  rank: number
+): boolean {
+  const { model } = ctx;
+  const closure = model.closures[ci] as AssemblyLoopClosure;
+  const others: BlockModel = {
+    ...model,
+    closures: model.closures.filter((_, k) => k !== ci)
+  };
+  const budget = Math.max(ctx.maxIterations, LOOP_MAX_ITERATIONS);
+  // The rest of the block, its own motions held.
+  const sampling: Context = {
+    ...ctx,
+    model: others,
+    passive: [...rest],
+    driver: -1,
+    maxIterations: budget
+  };
+  // This closure alone, closed by its own motions.
+  const closing: Context = {
+    ...ctx,
+    model: { ...model, closures: [closure] },
+    passive: [...own],
+    driver: -1,
+    maxIterations: budget
+  };
+  const restRank = (at: readonly number[]) => {
+    if (others.closures.length === 0) return { rank: 0, null: null };
+    const m = columns(
+      jacobian(sampling, base, at, others.closures.length * 3),
+      rest
+    );
+    const g = svd(m);
+    return { rank: rankOf(g.s), null: g };
+  };
+  for (let k = rank; k < rest.length; k += 1) {
+    let moved = false;
+    for (const sense of [1, -1]) {
+      let current = [...x];
+      let direction = rest.map((_, j) => sense * at(f.v, j, k));
+      for (
+        let travelled = 0;
+        travelled < LOOP_REDUNDANT_TRAVEL - 1e-12;
+        travelled += LOOP_REDUNDANT_STEP
+      ) {
+        const start = [...current];
+        rest.forEach((index, j) => {
+          start[index] =
+            (current[index] as number) +
+            LOOP_REDUNDANT_STEP * (direction[j] as number);
+        });
+        const sample = correct(sampling, base, start);
+        if (!sample.converged) break;
+        const step = Math.max(
+          ...rest.map((index) =>
+            Math.abs((sample.x[index] as number) - (current[index] as number))
+          )
+        );
+        if (!(step >= LOOP_REDUNDANT_STEP / 4)) break;
+        const there = restRank(sample.x);
+        if (there.rank !== rank) break;
+        const followed = correct(closing, base, sample.x);
+        const jump = Math.max(
+          0,
+          ...own.map((index) =>
+            Math.abs((followed.x[index] as number) - (current[index] as number))
+          )
+        );
+        if (
+          jump > BRANCH_JUMP ||
+          !withinPlanarTolerance(
+            closing,
+            residualAt(closing, base, followed.x),
+            LOOP_REDUNDANT_AGREEMENT
+          )
+        )
+          return false;
+        moved = true;
+        // The next direction: the last one, kept in the rest's null space.
+        if (there.null) {
+          const g = there.null;
+          const next = new Array<number>(rest.length).fill(0);
+          for (let a = rank; a < rest.length; a += 1) {
+            let dot = 0;
+            for (let j = 0; j < rest.length; j += 1)
+              dot += at(g.v, j, a) * (direction[j] as number);
+            for (let j = 0; j < rest.length; j += 1)
+              next[j] = (next[j] as number) + dot * at(g.v, j, a);
+          }
+          const size = norm(next);
+          if (!(size > 0.5)) break;
+          direction = next.map((value) => value / size);
+        }
+        current = followed.x;
+      }
+    }
+    if (!moved) return false;
+  }
+  return true;
 }
 
 /**
@@ -1515,14 +1581,22 @@ function solveBlock(input: {
   };
 
   /**
-   * Why a seed that does not close cannot: `loop:over-constrained` when
-   * freeing the block's hard inputs (limits, and motions pinned by a
-   * zero-width limit) lets it close from the same seed, naming the one
-   * input whose release alone does; null when it is not shown to be a
-   * conflict (local failure proves nothing). Runs with a full corrector
-   * budget even for a status check, and only for a block that is open.
+   * Why a seed that does not close cannot. Freeing the block's hard inputs
+   * (limits, and motions pinned by a zero-width limit; never the driver's)
+   * one at a time from the same seed isolates the ones whose release alone
+   * closes it nearby, in full 3D and past that input. A local correction
+   * proves nothing about the rest of the travel (the loop may close within
+   * its limits elsewhere), so that is reported as `loop:no-closure` naming
+   * what would close it nearby. Only when nothing in the loop can move
+   * (every motion pinned, or the driver's) is the conflict proven:
+   * `loop:over-constrained`. Runs with a full corrector budget even for a
+   * status check, and only for a block that is open.
    */
-  const conflict = (): AssemblyLoopDiagnostic | null => {
+  const unclosed = (): AssemblyLoopDiagnostic => {
+    const plain = describe(
+      'loop:no-closure',
+      'This loop does not close from its saved values.'
+    );
     const hard: { jointId: string; dof: number; pinned: boolean }[] = [];
     for (const id of blockJoints) {
       const joint = joints.get(id) as AssemblyJoint;
@@ -1533,7 +1607,7 @@ function solveBlock(input: {
           hard.push({ jointId: id, dof, pinned: limit.min === limit.max });
       });
     }
-    if (hard.length === 0) return null;
+    if (hard.length === 0) return plain;
     const budget = Math.max(input.maxIterations, LOOP_MAX_ITERATIONS);
     const attempt = (relax: (jointId: string, dof: number) => boolean) => {
       const coordinates = blockCoordinates(block, joints, relax);
@@ -1550,12 +1624,34 @@ function solveBlock(input: {
         maxIterations: budget
       };
       const result = correct(freed, base, readCoordinates(freed, base));
-      return result.converged ? writeCoordinates(freed, base, result.x) : null;
+      if (!result.converged) return null;
+      const closed = writeCoordinates(freed, base, result.x);
+      // Re-read in full 3D through the tree solve, which clamps to limits:
+      // with the freed ones lifted.
+      const lifted: AssemblySet = {
+        ...set,
+        joints: set.joints.map((j) =>
+          blockJoints.includes(j.id)
+            ? {
+                ...j,
+                limits: j.limits.map((limit, dof) =>
+                  relax(j.id, dof) ? null : limit
+                )
+              }
+            : j
+        )
+      };
+      const worst = worstGap(
+        assemblyLoopClosureGaps(lifted, closed, closures, input.staleComponents)
+      );
+      return worst.linear <= linearTolerance &&
+        worst.angular <= LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
+        ? closed
+        : null;
     };
-    // A status check corrects nothing: first make sure the limits as they
-    // are would not close it either.
-    if (input.maxIterations < budget && attempt(() => false)) return null;
-    if (!attempt(() => true)) return null;
+    // A status check corrects nothing: the limits as they are might close
+    // it, which is no conflict at all.
+    if (input.maxIterations < budget && attempt(() => false)) return plain;
     const blocking: AssemblyLoopBound[] = [];
     for (const h of hard) {
       const closed = attempt(
@@ -1565,33 +1661,40 @@ function solveBlock(input: {
       const limit = joints.get(h.jointId)?.limits[h.dof];
       const value = closed.get(h.jointId)?.[h.dof];
       if (!limit || value === undefined) continue;
-      // Proof only when the closed pose lies past that limit.
+      // Only an input the closed pose lies past is in the way.
       if (value > limit.max)
         blocking.push({ jointId: h.jointId, dof: h.dof, side: 'max' });
       else if (value < limit.min)
         blocking.push({ jointId: h.jointId, dof: h.dof, side: 'min' });
     }
+    if (blocking.length === 0) return plain;
     const name = (bound: AssemblyLoopBound) =>
       joints.get(bound.jointId)?.name ?? 'a joint';
+    const pinned = (bound: AssemblyLoopBound) =>
+      hard.find((h) => h.jointId === bound.jointId && h.dof === bound.dof)
+        ?.pinned ?? false;
     const only =
       blocking.length === 1 ? (blocking[0] as AssemblyLoopBound) : null;
-    if (only) {
-      const pinned = hard.find(
-        (h) => h.jointId === only.jointId && h.dof === only.dof
-      )?.pinned;
+    // Nothing moves but the inputs themselves: no other closed pose exists.
+    if (passive.length === 0)
       return describe(
         'loop:over-constrained',
-        pinned
-          ? `This loop cannot close with ${name(only)} fixed where it is: freed, it would close.`
-          : `This loop cannot close within the limit of ${name(only)}: past its ${only.side === 'max' ? 'upper' : 'lower'} limit it would close.`,
+        only
+          ? `This loop cannot close: ${name(only)} is fixed where the rest of the loop cannot meet it.`
+          : `This loop cannot close: its fixed joints do not meet. Freeing any one of ${listNames(blocking.map(name), 'or')} would let it close.`,
+        only ? { bound: only } : {}
+      );
+    if (only)
+      return describe(
+        'loop:no-closure',
+        pinned(only)
+          ? `This loop does not close from its saved values. Freed, ${name(only)} would let it close nearby.`
+          : `This loop does not close from its saved values. Past the ${only.side === 'max' ? 'upper' : 'lower'} limit of ${name(only)} it would close nearby.`,
         { bound: only }
       );
-    }
     return describe(
-      'loop:over-constrained',
-      blocking.length > 1
-        ? `This loop cannot close within its joints' limits: freeing any one of ${listNames(blocking.map(name), 'or')} would let it close.`
-        : `This loop cannot close within its joints' limits taken together.`
+      'loop:no-closure',
+      `This loop does not close from its saved values. Freeing any one of ${listNames(blocking.map(name), 'or')} would let it close nearby.`
     );
   };
 
@@ -1604,11 +1707,7 @@ function solveBlock(input: {
     const seeded = correct(ctx, base, x);
     if (!seeded.converged)
       return refuse(
-        conflict() ??
-          describe(
-            'loop:no-closure',
-            'This loop does not close from its saved values.'
-          ),
+        unclosed(),
         null,
         writeCoordinates(ctx, base, seeded.x),
         null
@@ -1634,7 +1733,7 @@ function solveBlock(input: {
     q: PoseQuality
   ): AssemblyLoopBlockReport => {
     const worst = worstGap(gapsAt(values));
-    const { redundant, dependent } = redundancy(ctx, values, at, q);
+    const { redundant, dependent } = redundancy(ctx, values, at, q, set);
     const names = redundant.map((id) => joints.get(id)?.name ?? id);
     return {
       closures,

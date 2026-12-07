@@ -1033,7 +1033,7 @@ describe('locked, redundant and over-constrained loops in Assemble (AS09 slice 3
     expect(loopJointNote(after.loops, closing)?.kind).toBe('redundant');
   });
 
-  it('names a rocker limit that keeps the loop open, and refuses a drive', () => {
+  it('names a rocker limit the loop would close past, and refuses a drive', () => {
     // Grashof 20/70/50/60 mm: the rocker never reaches 170°.
     const links = [20, 70, 50, 60] as const;
     let top = -Infinity;
@@ -1061,9 +1061,9 @@ describe('locked, redundant and over-constrained loops in Assemble (AS09 slice 3
     const model = view(document);
     expect(model.loops.solved.has('tie')).toBe(false);
     const note = loopJointNote(model.loops, 'crank');
-    expect(note?.kind).toBe('conflict');
+    expect(note?.kind).toBe('open');
     expect(note?.message).toMatch(
-      /cannot close within the limit of rocker: past its lower limit/
+      /does not close from its saved values\. Past the lower limit of rocker it would close nearby/
     );
     expect(model.loops.blocks[0]?.diagnostic?.bound).toEqual({
       jointId: 'rocker',
@@ -1074,7 +1074,7 @@ describe('locked, redundant and over-constrained loops in Assemble (AS09 slice 3
     expect(screen.getByRole('status').textContent).toMatch(/limit of rocker/);
     shown.unmount();
     expect(assemblyRuntime.setOverride('crank', [45], 0, 'typed')).toBe(false);
-    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:over-constrained');
+    expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:no-closure');
     expect(getAssemblyRuntime().editOverrides.size).toBe(0);
   });
 });

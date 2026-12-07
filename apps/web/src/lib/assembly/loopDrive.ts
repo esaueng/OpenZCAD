@@ -197,9 +197,10 @@ export interface LoopJointNote {
   /**
    * `locked`: the loop closes but cannot move (its inputs are disabled).
    * `redundant`: this closing joint adds no constraint (the loop moves).
-   * `conflict`: the loop cannot close within its joints' limits.
+   * `open`: the loop does not close as it stands; the message says why,
+   * naming a limit or fixed joint when freeing it would close it nearby.
    */
-  kind: 'locked' | 'redundant' | 'conflict';
+  kind: 'locked' | 'redundant' | 'open';
   message: string;
   /** A problem to fix (a warning), rather than a note. */
   warning: boolean;
@@ -209,8 +210,8 @@ export interface LoopJointNote {
  * The loop note for a joint at the shown values (AS09 slice 3,
  * docs/plans/assembly-closed-loop-solving.md, "Diagnostics and coupling"):
  * a closed loop with no mobility is solved and locked; a closing joint the
- * rest of its loop implies is redundant; a loop its limits keep open is
- * over-constrained, naming the limit when isolation proves it.
+ * rest of its loop implies is redundant; a loop that does not close says
+ * why, naming the limit or fixed joint in the way when isolation shows it.
  */
 export function loopJointNote(
   loops: LoopStatus,
@@ -234,9 +235,13 @@ export function loopJointNote(
       message: report.diagnostic.message,
       warning: false
     };
-  if (!report.closed && report.diagnostic?.code === 'loop:over-constrained')
+  if (
+    !report.closed &&
+    (report.diagnostic?.code === 'loop:over-constrained' ||
+      report.diagnostic?.code === 'loop:no-closure')
+  )
     return {
-      kind: 'conflict',
+      kind: 'open',
       message: report.diagnostic.message,
       warning: true
     };

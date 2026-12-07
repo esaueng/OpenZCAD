@@ -396,44 +396,58 @@ Every block report now lists `redundant` and `dependent` closing joints.
 
 **Redundant.** Removing a closure takes away its three rows and the joint
 motions that only its own cycle uses, such as the third crank of a double
-parallelogram. A closure is a candidate when two things hold:
-- the rest of the block keeps the same mobility without it, so the closure
-  adds exactly as many independent equations as it has motions of its own;
-- it adds fewer independent equations than it has live rows, so some of
-  them repeat the rest.
+parallelogram. A pin repeated on another pin's axis uses no motion of its
+own beyond its angle. Counting equations, a closure adds
+`rank(all) − rank(rest)` independent ones. It is a candidate when all three
+of these hold:
+- it adds exactly as many equations as it has motions of its own, so the
+  rest moves as it did without it;
+- it adds fewer equations than its three rows, so some of them repeat the
+  rest;
+- some of the block remains to imply it.
 
-A rigid triangle's closure adds three equations for three rows, so it is not
-a candidate. The triangle is locked, not redundant.
+A dyad or a rigid triangle adds three equations for three rows, so neither
+is a candidate.
 
-A candidate is proven redundant only when:
-- the pose lies outside the singularity band;
-- for each direction the rest of the block can move, a closed sample
-  0.05 scaled units along it, in either sense, keeps the rank unchanged;
-- at each such sample, the closure's own motions close it again to 1e-2 of
-  the acceptance tolerances without leaving their branch.
+A candidate is proven redundant at a regular pose, outside the singularity
+band, by travel. The rest of the block is marched in steps of 0.1 scaled
+units (radians or block lengths). It goes along every direction it can
+move, in both senses, for up to 1 scaled unit, or until it stops at a fold
+or a limit. At every step, the closure's own motions, continued from the
+step before, must close it again to 1e-2 of the acceptance tolerances
+(1e-5 mm and 1e-7 rad) without jumping branch.
 
-That is the plan's "agreement at independent nearby feasible samples":
-numerical evidence, not a symbolic proof. A candidate that fails it is
-listed as `dependent` and claims nothing. A closed block with proven
-redundant closures carries `loop:redundant`, but still solves and moves:
-it is reported, not refused. Only the samples cost extra, and only for a
-candidate. A redundant double parallelogram's status check takes about
-1 ms in Node.
+This is numerical evidence, not a symbolic proof. A closure that only
+depends on the rest at one pose fails it within the travel, and so does a
+third crank 0.03 mm short of a parallelogram's. A closure that stays inside
+1e-5 mm over the whole travel is reported as redundant to that fraction of
+the tolerance. A candidate that fails is listed as `dependent` and claims
+nothing. A closed block with proven redundant closures carries
+`loop:redundant`, but still solves and moves: it is reported, not refused.
 
-**Conflicting.** A seed that does not close is tried again with its hard
-inputs freed: every limit, and every motion a zero-width limit pins. The
-driver's own limit is never freed. If the freed block closes from the same
-seed, the loop is `loop:over-constrained`. The limits are then freed one at
-a time. When exactly one alone lets it close past that limit, its bound is
-named. When several do, the message lists them all, with no single bound.
-When freeing everything closes nothing, the loop stays `loop:no-closure`:
-a local failure proves no conflict. A status check corrects nothing, so it
-first runs the same correction with the limits as they are.
+A proof is kept per assembly object and closing joint, so it runs again
+only after a document change. In Node the first proof for a double
+parallelogram takes about 7.5 ms, and a status check after that about
+0.2 ms. Only candidates pay for the march.
+
+**Open loops and conflicts.** A local correction proves nothing about the
+rest of the travel: the loop may still close within its limits somewhere
+else. So a seed that does not close stays `loop:no-closure`. The solver
+then frees its hard inputs one at a time from the same seed. Hard inputs
+are every limit, and every motion a zero-width limit pins; the driver's own
+limit is never freed. The message names each input whose release alone
+closes the loop nearby, past that input, re-read in full 3D. When exactly
+one does, that input is the diagnostic's bound. The conflict is proven,
+and reported as `loop:over-constrained`, only when nothing else in the loop
+can move, because every motion is pinned or is the driver. A status check,
+which otherwise corrects nothing, first runs the same correction with the
+limits as they are.
 
 **Locked.** A closed block with zero mobility shows in the joint panel as
 solved and locked, with its inputs disabled; driving it is refused as
-`loop:locked`. A redundant closing joint carries a note. A loop held open
-by a named limit shows that warning on every joint of the loop.
+`loop:locked`. A redundant closing joint carries a note. A loop that does
+not close shows its message, naming any limit or pin in the way, on every
+joint of the loop.
 
 Tests:
 - [`test/assembly-loop-solver.test.ts`](../../test/assembly-loop-solver.test.ts),
@@ -446,10 +460,16 @@ Tests:
     redundant;
   - two coincident pins on a slider loop, which are redundant (issue #2811);
   - a closed triangle;
-  - a rocker limit wholly outside the rocker's travel, named in a full
-    solve, a status check and a refused drive;
-  - two pins that cannot both hold;
-  - an out-of-plane loop whose freed limit still closes nothing.
+  - a rocker limit wholly outside the rocker's travel, named as the limit
+    to pass in a full solve, a status check and a refused drive;
+  - a rocker range reachable elsewhere, which is not called a conflict;
+  - an out-of-plane loop whose freed limit still leaves a 3D gap, so no
+    limit is named;
+  - two pins that do not both hold while other joints still move;
+  - a fully pinned triangle, over-constrained and naming the one pin;
+  - a crank 0.03 mm short of the parallelogram, not redundant;
+  - three pins on one axis, two of them redundant;
+  - a dyad on a four-bar, which is not a candidate.
 - `apps/web/src/lib/assembly/loopDrive.test.ts` covers the panel notes, the
   disabled inputs of a locked loop, and a drive and commit of the double
   parallelogram.
