@@ -260,6 +260,7 @@ import {
   sectionBodyKey,
   explodedBodyKey,
   rowViewBodyKey,
+  partRowBodyKey,
   type SheetBom,
   type AnnotationBox,
   type AnnotationResolution
@@ -6399,8 +6400,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // #2840: a body a view draws from its part's own row measures that
     // row's, as a view on that row would.
     for (const [viewId, drawn] of partRowsDrawn)
-      for (const bodyId of drawn.keys())
-        merged[rowViewBodyKey(viewId, bodyId)] = partRowBody(viewId, bodyId);
+      for (const bodyId of drawn.keys()) {
+        const body = partRowBody(viewId, bodyId);
+        merged[rowViewBodyKey(viewId, bodyId)] = body;
+        merged[partRowBodyKey(viewId, bodyId)] = body;
+      }
     // F06: a view on another configuration row measures that row's bodies
     // (`rowViewBodyKey`); a body its row does not build is absent there,
     // never stood in for by the active row's.

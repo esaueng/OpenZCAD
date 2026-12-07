@@ -30,6 +30,7 @@ import {
   drawnCoincidence,
   holeCalloutLookup,
   holeCalloutSnapshot,
+  partRowBodyKey,
   resolveDrawingAnnotation,
   rowViewBodyKey,
   viewHoleCallouts,
@@ -269,36 +270,49 @@ describe('#2840: a leader’s drawn coincidence is the drawn body’s', () => {
     }) as DerivedBodyRepresentation;
   const part = 'body_part' as BodyId;
   const view = { viewId: TOP, bodyIds: [part] };
+  /** The part drawn in `TOP` from its own row, `drawn` long. */
+  const pinned = (drawn: number) => ({
+    [rowViewBodyKey(TOP, part)]: box(drawn),
+    [partRowBodyKey(TOP, part)]: box(drawn)
+  });
 
-  it('sizes a body drawn from its part’s row as that row builds it (review)', () => {
+  it('sizes a pinned part’s body drawn from its own row as that row builds it (review)', () => {
     // The active row builds the part 2000 long; the view draws it, from
     // its part's row, 40 long. At 1:1 the drawn body's tolerance is the
     // paper's 0.05 mm, never 2 mm off the active row's, which would take a
     // neighbouring edge 0.1 mm away for the one a leader names.
-    const bodies: AnnotationBodies = {
-      [part]: box(2000),
-      [rowViewBodyKey(TOP, part)]: box(40)
-    };
-    expect(drawnCoincidence(bodies, view, 1)).toBeCloseTo(0.05, 9);
+    expect(
+      drawnCoincidence({ [part]: box(2000), ...pinned(40) }, view, 1)
+    ).toBeCloseTo(0.05, 9);
+    // Drawn 4000 long where the active row builds it 20 long, or not at
+    // all: 4 mm, what any view of that row gives the same geometry.
+    expect(
+      drawnCoincidence({ [part]: box(20), ...pinned(4000) }, view, 1)
+    ).toBeCloseTo(4, 9);
+    expect(drawnCoincidence(pinned(4000), view, 1)).toBeCloseTo(4, 9);
     // A view drawing the active row's body keeps that body's.
     expect(
-      drawnCoincidence(bodies, { viewId: PLAIN, bodyIds: [part] }, 1)
+      drawnCoincidence(
+        { [part]: box(2000), ...pinned(40) },
+        { viewId: PLAIN, bodyIds: [part] },
+        1
+      )
     ).toBeCloseTo(2, 9);
   });
 
-  it('never loosens a view’s tolerance for a row that builds the body larger (re-check)', () => {
-    // The active row builds the part 20 long; the view draws it, from its
-    // own or its part's row, 4000 long. At 1:1 it stays at the paper's
-    // 0.05 mm, as it was: never 4 mm, which would take two drawn edges
-    // 0.3 mm apart for one.
-    const bodies: AnnotationBodies = {
-      [part]: box(20),
-      [rowViewBodyKey(TOP, part)]: box(4000)
-    };
-    expect(drawnCoincidence(bodies, view, 1)).toBeCloseTo(0.05, 9);
-    // Nor for a body only the row builds: 0.05 mm, as it was, never 4 mm.
+  it('keeps a view on another row’s tolerance as it was (re-check)', () => {
+    // A view with its own Configuration (F06) is sized by the model's
+    // bodies, whatever its row builds: 2 mm, 0.05 mm and 0.05 mm, as on
+    // main, never 0.05, 4 or 4.
+    const f06 = (drawn: number) => ({
+      [rowViewBodyKey(TOP, part)]: box(drawn)
+    });
     expect(
-      drawnCoincidence({ [rowViewBodyKey(TOP, part)]: box(4000) }, view, 1)
+      drawnCoincidence({ [part]: box(2000), ...f06(40) }, view, 1)
+    ).toBeCloseTo(2, 9);
+    expect(
+      drawnCoincidence({ [part]: box(20), ...f06(4000) }, view, 1)
     ).toBeCloseTo(0.05, 9);
+    expect(drawnCoincidence(f06(4000), view, 1)).toBeCloseTo(0.05, 9);
   });
 });
