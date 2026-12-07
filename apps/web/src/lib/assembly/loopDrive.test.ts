@@ -2471,7 +2471,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(exportLoopRefusal(withRows(open), [], 'row_b')).toBeNull();
   });
 
-  it('refuses an export of a hidden part, also of a body made from its body, and leaves it unchecked once toggled (re-check)', () => {
+  it('refuses an export of a part a parameter hides, also of a body made from its body, and leaves it unchecked once pinned to another row (re-check)', () => {
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
     const crankBody = open.bodyOrder[1] as BodyId;
     const toggled = configureParameterToggle(open, {
@@ -2481,13 +2481,15 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     const toggle = listParameters(toggled).find((p) => p.name === 'Crank_on');
     if (!toggle) throw new Error('no toggle');
     toggle.expression = '0';
-    // Hidden here and not toggled: Assemble still shows the crank in its
-    // open loop, so the export is refused (option A).
+    // Hidden by a parameter and not pinned: Assemble still shows the
+    // crank's built body in its open loop, so the export is refused
+    // (option A).
     expect(exportLoopRefusal(toggled, [crankBody])).toMatch(
       /^The loop of crank, coupler, rocker and tie does not close/
     );
-    // Pinned to another row of the table, whose build places it: not
-    // checked, as on main (#2898).
+    // Pinned to another row of the table (`row_b`, which overrides no
+    // parameter, so the crank is hidden there too): an assembly with a part
+    // pinned to another row is not checked, as on main (#2898).
     expect(
       exportLoopRefusal(pin(withRows(toggled), 'crank', 'row_b'), [crankBody])
     ).toBeNull();
@@ -2894,31 +2896,42 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     );
   });
 
-  it('gives every format of a mesh package the same answer for the same document (re-check of 536e793a1)', async () => {
-    // The check is a function of the document handed to each export, the
-    // one the worker writes: a two-format package asks it twice and gets
-    // the same refusal both times.
+  it('refuses a mesh package of an open loop at its first format, writing nothing, and writes every format of a closed one (re-check of 536e793a1)', async () => {
+    // Each write asks the check about the document handed to it, the one
+    // the worker writes, and a refused write rejects, as the geometry
+    // worker client's export does.
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
     const closed = fourBarDocument(grashof, 40, 1).live();
-    for (const [document, answer] of [
-      [open, OPEN_FOUR_BAR],
-      [closed, null]
-    ] as const) {
-      const answers: [string, string | null][] = [];
-      await packageMeshExport({
+    const run = (document: ProjectDocument) => {
+      const asked: string[] = [];
+      const written: string[] = [];
+      const files = packageMeshExport({
         formats: ['stl-binary', '3mf'],
         scopes: [{ bodyIds: [] as BodyId[], stem: 'Four-bar' }],
         objMaterials: false,
         write: (format, ids) => {
-          answers.push([format, exportLoopRefusal(document, ids)]);
+          asked.push(format);
+          const refusal = exportLoopRefusal(document, ids);
+          if (refusal) return Promise.reject(new Error(refusal));
+          written.push(format);
           return Promise.resolve({ data: new Uint8Array([1]), warnings: [] });
         }
       });
-      expect(answers).toEqual([
-        ['stl-binary', answer],
-        ['3mf', answer]
-      ]);
-    }
+      return { files, asked, written };
+    };
+    // Open: the package is rejected at its first format, and the second is
+    // never attempted.
+    const refused = run(open);
+    await expect(refused.files).rejects.toThrow(OPEN_FOUR_BAR);
+    expect(refused.asked).toEqual(['stl-binary']);
+    expect(refused.written).toEqual([]);
+    // Closed: both formats are written into the package.
+    const accepted = run(closed);
+    const result = await accepted.files;
+    expect(accepted.written).toEqual(['stl-binary', '3mf']);
+    expect(result.names).toEqual(
+      expect.arrayContaining(['Four-bar.stl', 'Four-bar.3mf'])
+    );
   });
 
   it('checks the saved values an export writes, not a study frame Assemble shows (re-check of 9fe82ba20)', () => {
