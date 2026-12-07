@@ -315,4 +315,65 @@ describe('viewPartRowMismatches (#2840)', () => {
       'Front: Plate shows Narrow in the assembly; this view draws Wide.'
     ]);
   });
+
+  it('follows a part to a body made from its own that only another row builds, but never to another part’s (re-check)', () => {
+    let document = createProjectDocument('Rig', toUserId('test'));
+    document = addPrimitiveFeature(document, {
+      name: 'Plate',
+      bodyName: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const [original] = document.bodyOrder as [BodyId];
+    const made = transformBody(document, {
+      name: 'Move',
+      targetBodyId: original,
+      translation: { x: 20, y: 0, z: 0 },
+      copy: true,
+      bodyName: 'Plate moved'
+    });
+    document = createConfigurations(made.document, {
+      rowId: 'wide',
+      name: 'Wide'
+    });
+    document = addConfigurationRow(document, {
+      rowId: 'narrow',
+      name: 'Narrow'
+    });
+    document = addConfigurationRow(document, { rowId: 'third', name: 'Third' });
+    document = addAssemblyComponents(document, {
+      components: [
+        {
+          componentId: 'c_plate',
+          name: 'Plate',
+          bodyId: original,
+          grounded: true
+        }
+      ]
+    });
+    document = updateAssemblyComponent(document, {
+      componentId: 'c_plate',
+      configurationId: 'narrow'
+    });
+    // The active row builds neither body; a view on Third draws the one
+    // made from the plate.
+    const onThird = sheet([
+      front({ bodyIds: [made.bodyId], configurationId: 'third' })
+    ]);
+    expect(mismatches(document, onThird).map((entry) => entry.reason)).toEqual([
+      'Front: Plate shows Narrow in the assembly; this view draws Third.'
+    ]);
+    // Once that body is a part of its own, it is that part's, not Plate's.
+    const ownPart = addAssemblyComponents(document, {
+      components: [
+        {
+          componentId: 'c_moved',
+          name: 'Moved',
+          bodyId: made.bodyId,
+          grounded: true
+        }
+      ]
+    });
+    expect(mismatches(ownPart, onThird)).toEqual([]);
+  });
 });

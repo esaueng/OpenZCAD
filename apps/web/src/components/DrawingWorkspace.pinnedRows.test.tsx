@@ -2328,6 +2328,28 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       expect(saved).toEqual([]);
     });
 
+    it('holds the export of a drawing kept before a parts list was added, by the row it was drawn in (re-check)', async () => {
+      // Drawn and kept while the sheet listed nothing: no mismatch then.
+      const plain = fronts(null);
+      const view = render(sizedWorkspace(assembled, plain));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+      );
+      // A parts list is added: same model, same drawing.
+      const sheet = listed(plain);
+      view.rerender(sizedWorkspace(assembled, sheet));
+      await held(mismatch);
+      // Narrow made active: the sheet falls back on the Wide drawing kept
+      // before, which still draws the plate as the assembly does not show it.
+      const narrowActive = activateConfiguration(assembled, { rowId: NARROW });
+      view.rerender(sizedWorkspace(narrowActive, sheet));
+      await screen.findByText('Model changed');
+      await held(mismatch);
+      expect(saved).toEqual([]);
+    });
+
     it('names the mismatch on the view’s own panel too', async () => {
       render(sizedWorkspace(assembled, listed(fronts(null))));
       const canvas = await drawn(1);

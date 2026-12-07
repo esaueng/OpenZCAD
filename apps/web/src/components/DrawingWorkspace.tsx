@@ -5973,20 +5973,24 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   ]);
   // #2840: a view draws a part in another configuration than the one the
   // assembly, its parts list and its balloons show it in; a row substituted
-  // for this export draws the active one.
+  // for this export draws the active one. A kept drawing shown in place of
+  // an out-of-date sheet drew its views by the table it was kept with
+  // (`keptProjectionSheet`), and is read by that table.
   const partRowMismatches = useMemo(
     () =>
       sheet
         ? viewPartRowMismatches(
             sheet,
-            document,
+            keptDrawing
+              ? { ...document, configurations: keptDrawing.configurations }
+              : document,
             viewLabel,
             substituting
               ? new Set(substituting.parts.map((part) => part.rowId))
               : undefined
           )
         : [],
-    [sheet, document, substituting]
+    [sheet, document, substituting, keptDrawing]
   );
   // Each complete drawing of a ready sheet is kept, by view intent, with the
   // bodies it measured: it outlives this workspace, so a model edit made in

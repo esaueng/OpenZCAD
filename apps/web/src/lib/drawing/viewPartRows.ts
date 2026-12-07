@@ -1,4 +1,7 @@
-import { assemblyComponentBodies } from '@openzcad/document-core';
+import {
+  assemblyComponentBodies,
+  bodySourceMap
+} from '@openzcad/document-core';
 import type {
   BodyId,
   DrawingSheet,
@@ -89,6 +92,29 @@ export function viewPartRowMismatches(
       : undefined;
     return Boolean(body && !body.consumed);
   });
+  // And every body made from its own that no other part was made from: a
+  // row that consumes or remakes its body shows the part as one of those,
+  // which the active row may not build at all.
+  const children = new Map<BodyId, BodyId[]>();
+  for (const [bodyId, source] of bodySourceMap(document))
+    if (source) children.set(source, [...(children.get(source) ?? []), bodyId]);
+  const partBodies = new Set(components.map((component) => component.bodyId));
+  const standsFor = new Map<string, Set<BodyId>>();
+  for (const component of pinned) {
+    const bodies = new Set<BodyId>([component.bodyId]);
+    const resolved = live.get(component.id);
+    if (resolved) bodies.add(resolved);
+    const seen = new Set<BodyId>([component.bodyId]);
+    const queue = [...(children.get(component.bodyId) ?? [])];
+    while (queue.length > 0) {
+      const next = queue.shift()!;
+      if (seen.has(next) || partBodies.has(next)) continue;
+      seen.add(next);
+      bodies.add(next);
+      queue.push(...(children.get(next) ?? []));
+    }
+    standsFor.set(component.id, bodies);
+  }
   const drawnRow = (view: DrawingView): string => {
     const rowId = named.get(view.viewId);
     // A row substituted for this export draws the active row.
@@ -99,10 +125,9 @@ export function viewPartRowMismatches(
     const exploded = view.exploded === true || base.exploded === true;
     if (!exploded && !lists) return [];
     const drawn = new Set<BodyId>(view.bodyIds);
-    const shown = pinned.filter((component) => {
-      const body = live.get(component.id);
-      return drawn.has(component.bodyId) || (body ? drawn.has(body) : false);
-    });
+    const shown = pinned.filter((component) =>
+      [...standsFor.get(component.id)!].some((body) => drawn.has(body))
+    );
     return [{ view, base, exploded, shown }];
   });
   // The rows each base view's family shows: they draw one row together, so
