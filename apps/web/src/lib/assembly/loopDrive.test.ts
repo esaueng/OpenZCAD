@@ -30,6 +30,7 @@ import {
   type AssemblyJoint,
   type AssemblyMotionStudy,
   type BodyId,
+  type FeatureId,
   type ProjectDocument,
   type Vector3
 } from '@openzcad/shared';
@@ -2264,10 +2265,10 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     const { stale: unbuilt } = staleRocker(open);
     expect(exportLoopRefusal(unbuilt, [])).toBeNull();
     expect(exportLoopRefusal(unbuilt, [], null)).toBeNull();
-    // Another row may build it: every part counts as built, so the open
-    // loop is refused rather than written.
-    expect(exportLoopRefusal(unbuilt, [], 'row_other')).toMatch(
-      /^The loop closed by tie does not close as it stands/
+    // Another row may build it: its loops can't be checked from here, so
+    // the export is refused rather than written.
+    expect(exportLoopRefusal(unbuilt, [], 'row_other')).toBe(
+      'The loop closed by tie is checked only in the active configuration. Make this row active to export it.'
     );
     // A part a parameter hides is left out of the placements, as the
     // writer leaves it out: the visible coupler exports as on main.
@@ -2283,14 +2284,26 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     ).toBeNull();
   });
 
-  it('refuses another row’s export of any open closing joint, driven or not (re-check)', () => {
+  it('refuses another row’s export of any loop, closed or not (re-check)', () => {
+    // Another row may build a subset of the parts, which re-solves the
+    // loops on another tree: a loop closed with every part built is not
+    // known to close there, so it is refused too.
     const closed = fourBarDocument(grashof, 40, 1).live();
-    expect(exportLoopRefusal(closed, [], 'row_other')).toBeNull();
+    expect(exportLoopRefusal(closed, [])).toBeNull();
+    expect(
+      exportLoopRefusal(closed, [], closed.configurations?.activeRowId)
+    ).toBeNull();
+    expect(exportLoopRefusal(closed, [], 'row_other')).toMatch(
+      /^The loop closed by tie is checked only in the active configuration/
+    );
+    // A body no part was made from still exports from any row.
+    expect(
+      exportLoopRefusal(closed, ['body_elsewhere' as BodyId], 'row_other')
+    ).toBeNull();
+    // A cylindrical coupler pin: with every part built the solver declines
+    // the loop, and the active row exports it as on main (#2892).
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
     const set = open.assembly!;
-    // A cylindrical coupler pin: with every part built the solver declines
-    // the loop, yet another row may keep a loop it drives. The active row
-    // exports it as on main (#2892); another row's export is refused.
     const declined = {
       ...open,
       assembly: {
@@ -2308,8 +2321,8 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       }
     };
     expect(exportLoopRefusal(declined, [])).toBeNull();
-    expect(exportLoopRefusal(declined, [], 'row_other')).toBe(
-      'The loop closed by tie does not close as it stands. Close it in Assemble to export the assembly.'
+    expect(exportLoopRefusal(declined, [], 'row_other')).toMatch(
+      /^The loop closed by tie is checked only in the active configuration/
     );
   });
 
@@ -2337,6 +2350,39 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       }
     };
     expect(exportLoopRefusal(pinned, [crankBody])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
+    // A body made from the crank's (a split, a fillet) stands for the crank
+    // in the row it is pinned to: exporting that body alone is refused too.
+    const crankNode = Object.values(pinned.nodes).find(
+      (n) => n.kind === 'body' && n.bodyId === crankBody
+    );
+    if (crankNode?.kind !== 'body') throw new Error('no crank body');
+    const featureNode = Object.values(pinned.nodes).find(
+      (n) => n.kind === 'feature' && n.featureId === crankNode.featureId
+    );
+    if (featureNode?.kind !== 'feature') throw new Error('no crank feature');
+    const madeBody = 'body_crank_split' as BodyId;
+    const madeFeature = `${featureNode.featureId}_split` as FeatureId;
+    const made = {
+      ...pinned,
+      nodes: {
+        ...pinned.nodes,
+        node_crank_split_feature: {
+          ...featureNode,
+          id: 'node_crank_split_feature' as typeof featureNode.id,
+          featureId: madeFeature,
+          data: { ...featureNode.data, targetBodyId: crankBody }
+        },
+        node_crank_split_body: {
+          ...crankNode,
+          id: 'node_crank_split_body' as typeof crankNode.id,
+          bodyId: madeBody,
+          featureId: madeFeature
+        }
+      }
+    } as ProjectDocument;
+    expect(exportLoopRefusal(made, [madeBody])).toMatch(
       /^The loop of crank, coupler, rocker and tie does not close/
     );
   });

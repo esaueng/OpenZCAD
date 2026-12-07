@@ -782,17 +782,19 @@ loop through the solve or refuses, naming the loop.
   its own lazy chunk before it posts an export that could place parts.
   The client asks only when the assembly has joints and the format places
   parts. While a driven loop is open, the export is refused whole with the
-  loop's message. An export of bodies no part shows carries no placement,
-  so it is not refused. Parts resolve as the writer resolves them: built,
-  not consumed and not hidden by a parameter, with a part pinned to another
-  configuration row counted as built, and its body counted as a part's
-  whatever the active row shows of it. An export of another configuration
+  loop's message. An export of bodies no part was made from carries no
+  placement, so it is not refused; any body a part's body was made into (a
+  split, a fillet) may stand for that part in the row it is pinned to, so
+  it counts. Parts resolve as the writer resolves them: built, not consumed
+  and not hidden by a parameter, with a part pinned to another
+  configuration row counted as built. An export of another configuration
   row builds parts the main thread cannot see, so which loops it keeps, and
-  which of them the solver drives, is unknown there. That export is held
-  to a stricter rule: with every part built, every closing joint must close
-  at the stored values, driven or not. Joints that all close with every
-  part built still close for any subset of the parts, so nothing that row
-  keeps is written open.
+  whether they close on the tree that row solves, is unknown there. Two
+  review rounds found ways for a finer rule to write such a loop open (a
+  loop closed with every part built opens within tolerance once a row drops
+  a link). So that export is refused whenever the assembly has a loop, and
+  the message says to export with that row active, where its loops are
+  checked. Checking another row's own parts is #2897.
 - **Interference at rest.** `assemblyInterferenceOperands` returns `open`
   when a driven loop is open at the stored values. The panel then shows
   why and disables Check.
@@ -833,11 +835,11 @@ and interference of loops", covers:
   a body no part shows;
 - another row's export refused where the active row leaves a loop part
   unbuilt, and a parameter-hidden part left out as the writer leaves it;
-- another row's export refused for any open closing joint, also of a loop
-  the solver declines with every part built, while the active row exports
-  that loop as on main (#2892);
+- another row's export refused for any loop, closed or not, also one the
+  solver declines with every part built, while the active row exports a
+  closed loop, and a declined one as on main (#2892);
 - an export of a part hidden in the active row but pinned to another row
-  refused while its loop is open;
+  refused while its loop is open, also of a body made from that part's;
 - a study keying a declined loop moving only its keyed joint, as on main;
 - positions saved and applied when closed, refused when open, a refused
   chip in the panel executing nothing, and a save refused when the pose
