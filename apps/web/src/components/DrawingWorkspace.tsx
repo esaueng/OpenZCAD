@@ -5971,6 +5971,23 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     keptDrawing,
     explodedMatrices
   ]);
+  // #2840: a view draws a part in another configuration than the one the
+  // assembly, its parts list and its balloons show it in; a row substituted
+  // for this export draws the active one.
+  const partRowMismatches = useMemo(
+    () =>
+      sheet
+        ? viewPartRowMismatches(
+            sheet,
+            document,
+            viewLabel,
+            substituting
+              ? new Set(substituting.parts.map((part) => part.rowId))
+              : undefined
+          )
+        : [],
+    [sheet, document, substituting]
+  );
   // Each complete drawing of a ready sheet is kept, by view intent, with the
   // bodies it measured: it outlives this workspace, so a model edit made in
   // Build leaves the sheet as it was drawn until someone Updates it. Views
@@ -5988,6 +6005,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     // #2805: nor one whose parts list or balloons read a part still being
     // built: the drawing kept from before stays the one to fall back on.
     if (liveBomTable?.checking && sheetListsParts(shownSheet)) return;
+    // #2840: nor one that draws a part as the assembly does not show it:
+    // once another row is made active, it would export as matching.
+    if (partRowMismatches.length > 0) return;
     const previous = keptDrawings.get(shownSheet.sheetId) ?? [];
     const same = previous.find(
       (entry) => entry.fingerprint === status.fingerprint
@@ -6047,6 +6067,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     keyView,
     explodedMatrices,
     liveBomTable,
+    partRowMismatches,
     document.configurations,
     document.projectId,
     configurationKey,
@@ -8637,11 +8658,6 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   );
   // #2805: the parts list or a balloon reads a part not built yet.
   const bomWaiting = bomTable?.checking === true && sheetListsParts(sheet);
-  // #2840: a view draws a part in another configuration than the one the
-  // assembly, its parts list and its balloons show it in.
-  const partRowMismatches = sheet
-    ? viewPartRowMismatches(sheet, document, viewLabel)
-    : [];
   const partRowReason = partRowMismatches[0]?.reason ?? null;
   const exportReason = failureBlocks
     ? exportFailureReason

@@ -2305,6 +2305,29 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       expect(svgTexts(svg)).toContain('40');
     });
 
+    it('keeps no drawing of the mismatch to export once the part’s row is made active (review)', async () => {
+      const sheet = listed(fronts(null));
+      const view = render(sizedWorkspace(assembled, sheet));
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await held(mismatch);
+      // Narrow made active: the view would draw Narrow, as the part shows,
+      // but the sheet is out of date, and the Wide drawing it shows is the
+      // mismatch: it is not one to export.
+      const narrowActive = activateConfiguration(assembled, { rowId: NARROW });
+      view.rerender(sizedWorkspace(narrowActive, sheet));
+      await screen.findByText('Model changed');
+      const button = screen.getByRole('button', { name: 'Export SVG' });
+      await waitFor(() =>
+        expect(button).toHaveAttribute(
+          'title',
+          'The model changed. Update to redraw the views.'
+        )
+      );
+      expect(button).toBeDisabled();
+      expect(saved).toEqual([]);
+    });
+
     it('names the mismatch on the view’s own panel too', async () => {
       render(sizedWorkspace(assembled, listed(fronts(null))));
       const canvas = await drawn(1);

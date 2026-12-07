@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addAssemblyComponents,
   addConfigurationRow,
+  addPrimitiveFeature,
   createConfigurations,
-  createProjectDocument
+  createProjectDocument,
+  transformBody,
+  updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
   IDENTITY_PLACEMENT,
@@ -10,6 +14,7 @@ import {
   toUserId,
   type AssemblyComponent,
   type BodyId,
+  type BodyRepresentation,
   type DrawingAnnotation,
   type DrawingAnnotationId,
   type DrawingSheet,
@@ -211,5 +216,103 @@ describe('viewPartRowMismatches (#2840)', () => {
         sheet([front({ bodyIds: [plate], configurationId: 'narrow' }), top])
       )
     ).toEqual([]);
+  });
+
+  it('offers a row only when every view made from the same base view shows it (review)', () => {
+    // Front draws the plate in Wide, as it shows; Top, folded from Front,
+    // draws the pin, which shows Narrow. Drawing Front in Narrow would only
+    // move the mismatch to the plate.
+    const top = front({
+      viewId: 'dvw_top' as DrawingViewId,
+      orientation: 'top',
+      bodyIds: [pin],
+      parentViewId: 'dvw_front' as DrawingViewId
+    });
+    const found = mismatches(
+      project({ plate: 'wide', pin: 'narrow' }),
+      sheet([front({ bodyIds: [plate], configurationId: 'wide' }), top])
+    );
+    expect(found.map((entry) => [entry.view.viewId, entry.offer])).toEqual([
+      ['dvw_top', null]
+    ]);
+    expect(found[0]!.reason).toBe(
+      'Top: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. The views made from Front draw one configuration together: draw these parts in a view of their own.'
+    );
+  });
+
+  it('reads a row this export substitutes as the active row (review)', () => {
+    // Drawn in Narrow, but Narrow cannot be built and this export draws the
+    // active Wide in its place: as the part shows.
+    const document = project({ pin: 'wide' });
+    const pinned = sheet([front({ configurationId: 'narrow' })]);
+    expect(mismatches(document, pinned)).toHaveLength(1);
+    expect(
+      viewPartRowMismatches(
+        pinned,
+        document,
+        drawingViewOrientationLabel,
+        new Set(['narrow'])
+      )
+    ).toEqual([]);
+  });
+
+  it('follows a part to the live body made from its own once that is consumed (review)', () => {
+    let document = createProjectDocument('Rig', toUserId('test'));
+    document = addPrimitiveFeature(document, {
+      name: 'Plate',
+      bodyName: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const [original] = document.bodyOrder as [BodyId];
+    const remade = transformBody(document, {
+      name: 'Move',
+      targetBodyId: original,
+      translation: { x: 20, y: 0, z: 0 },
+      copy: true,
+      bodyName: 'Plate moved'
+    });
+    document = createConfigurations(remade.document, {
+      rowId: 'wide',
+      name: 'Wide'
+    });
+    document = addConfigurationRow(document, {
+      rowId: 'narrow',
+      name: 'Narrow'
+    });
+    document = addAssemblyComponents(document, {
+      components: [
+        {
+          componentId: 'c_plate',
+          name: 'Plate',
+          bodyId: original,
+          grounded: true
+        }
+      ]
+    });
+    document = updateAssemblyComponent(document, {
+      componentId: 'c_plate',
+      configurationId: 'narrow'
+    });
+    const representation = (bodyId: BodyId, consumed: boolean) =>
+      ({ bodyId, name: bodyId, consumed }) as unknown as BodyRepresentation;
+    // The original is consumed: the part stands for the body made from it.
+    document = {
+      ...document,
+      derived: {
+        ...document.derived,
+        bodyRepresentations: {
+          [original]: representation(original, true),
+          [remade.bodyId]: representation(remade.bodyId, false)
+        }
+      }
+    };
+    const found = mismatches(
+      document,
+      sheet([front({ bodyIds: [remade.bodyId] })])
+    );
+    expect(found.map((entry) => entry.reason)).toEqual([
+      'Front: Plate shows Narrow in the assembly; this view draws Wide.'
+    ]);
   });
 });

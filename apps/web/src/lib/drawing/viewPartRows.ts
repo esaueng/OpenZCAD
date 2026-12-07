@@ -39,12 +39,18 @@ export interface ViewPartRowMismatch {
  *
  * A part pinned to a row the table no longer holds follows the model, as
  * Assemble draws it; a part that is not pinned follows the model too, and
- * is not counted. `label` names a view.
+ * is not counted. A part stands for the body Assemble resolves it to.
+ * `label` names a view; `substituted` holds the rows an export draws using
+ * the active configuration in their place (#2463).
+ *
+ * Views made from one base view draw its row together, so a row is offered
+ * only when every pinned part those views draw shows it.
  */
 export function viewPartRowMismatches(
   sheet: Pick<DrawingSheet, 'views' | 'annotations'>,
   document: ProjectDocument,
-  label: (view: DrawingView) => string
+  label: (view: DrawingView) => string,
+  substituted?: ReadonlySet<string>
 ): ViewPartRowMismatch[] {
   const table = document.configurations;
   const components = document.assembly?.components ?? [];
@@ -74,18 +80,42 @@ export function viewPartRowMismatches(
     }
   };
   const named = viewNamedRows(sheet, document);
-  const live = assemblyComponentBodies(document);
-  const mismatches: ViewPartRowMismatch[] = [];
-  for (const view of sheet.views) {
+  // As Assemble resolves each part: the newest live body made from its own
+  // where that one was consumed or remade.
+  const representations = document.derived.bodyRepresentations;
+  const live = assemblyComponentBodies(document, (bodyId) => {
+    const body = Object.hasOwn(representations, bodyId)
+      ? representations[bodyId]
+      : undefined;
+    return Boolean(body && !body.consumed);
+  });
+  const drawnRow = (view: DrawingView): string => {
+    const rowId = named.get(view.viewId);
+    // A row substituted for this export draws the active row.
+    return rowId && !substituted?.has(rowId) ? rowId : table.activeRowId;
+  };
+  const scoped = sheet.views.flatMap((view) => {
     const base = root(view);
     const exploded = view.exploded === true || base.exploded === true;
-    if (!exploded && !lists) continue;
-    const viewRow = named.get(view.viewId) ?? table.activeRowId;
+    if (!exploded && !lists) return [];
     const drawn = new Set<BodyId>(view.bodyIds);
     const shown = pinned.filter((component) => {
       const body = live.get(component.id);
       return drawn.has(component.bodyId) || (body ? drawn.has(body) : false);
     });
+    return [{ view, base, exploded, shown }];
+  });
+  // The rows each base view's family shows: they draw one row together, so
+  // an offer that sets it must suit every view made from it.
+  const familyRows = new Map<DrawingViewId, Set<string>>();
+  for (const { base, shown } of scoped) {
+    const rows = familyRows.get(base.viewId) ?? new Set<string>();
+    for (const component of shown) rows.add(component.configurationId!);
+    familyRows.set(base.viewId, rows);
+  }
+  const mismatches: ViewPartRowMismatch[] = [];
+  for (const { view, base, exploded, shown } of scoped) {
+    const viewRow = drawnRow(view);
     const off = shown.filter(
       (component) => component.configurationId !== viewRow
     );
@@ -93,6 +123,7 @@ export function viewPartRowMismatches(
     const rows = [
       ...new Set(shown.map((component) => component.configurationId!))
     ];
+    const family = familyRows.get(base.viewId)!;
     const byRow = rows.map((rowId) => ({
       rowId,
       names: [
@@ -114,12 +145,14 @@ export function viewPartRowMismatches(
       ? ' An exploded view draws the active configuration only.'
       : rows.length > 1
         ? ' One view draws one configuration: split it into a view for each.'
-        : '';
+        : family.size > 1
+          ? ` The views made from ${label(base)} draw one configuration together: draw these parts in a view of their own.`
+          : '';
     mismatches.push({
       view,
       reason: `${label(view)}: ${listed(said)} in the assembly; this view draws ${draws}.${advice}`,
       offer:
-        !exploded && rows.length === 1
+        !exploded && family.size === 1
           ? {
               baseViewId: base.viewId,
               rowId: rows[0]!,
