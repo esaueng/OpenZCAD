@@ -498,15 +498,20 @@ export function InPlaceCommandBar({
   useEffect(() => {
     if (tray && refusal) raiseCompactSheet(commandRef.current, 'half');
   }, [tray, refusal]);
-  // Gone, it lets a lowering it held up go ahead (the sheet decides).
-  const wasRefused = useRef(Boolean(refusal));
+  // Gone, it lets a lowering it held up go ahead (the sheet decides). A
+  // refusal withdrawn while a newer value is checked has not gone: the
+  // check may refuse again (the re-check: the sheet dropped to the row and
+  // rose again for the next refusal, then stayed up once one built).
+  const refusalHeld = useRef(Boolean(refusal));
   useEffect(() => {
-    const was = wasRefused.current;
-    wasRefused.current = Boolean(refusal);
-    if (tray && was && !refusal) {
-      lowerCompactSheet(commandRef.current, 'settled');
+    if (refusal) {
+      refusalHeld.current = true;
+      return;
     }
-  }, [tray, refusal]);
+    if (previewPending || !refusalHeld.current) return;
+    refusalHeld.current = false;
+    if (tray) lowerCompactSheet(commandRef.current, 'settled');
+  }, [tray, refusal, previewPending]);
 
   const hintRef = useRef<HTMLSpanElement>(null);
   const hintId = useId();

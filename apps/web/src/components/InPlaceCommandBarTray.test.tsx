@@ -202,7 +202,18 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
       fireEvent.click(toggle);
       await expanded('false');
       expect(lowered).toEqual(['options', 'options']);
-      // The refusal gone: a lowering it held up may go ahead.
+      // Withdrawn while a newer value is checked, the refusal has not
+      // gone: the check may refuse again.
+      rerender(
+        <div className="compact-sheet">
+          <div className="compact-sheet-body">
+            {inTray(<InPlaceCommandBar {...props} previewPending />)}
+          </div>
+        </div>
+      );
+      expect(lowered).toEqual(['options', 'options']);
+      // The check built: the refusal is gone, and a lowering it held up
+      // may go ahead.
       rerender(
         <div className="compact-sheet">
           <div className="compact-sheet-body">
