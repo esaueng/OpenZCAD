@@ -201,6 +201,39 @@ describe('FlatPatternDialog', () => {
     }
   );
 
+  it('says the DXF holds an elliptical cut-out as straight segments (#2833)', async () => {
+    // The adapter samples an ellipse into a polyline, as it does for any
+    // curve that is not a line or a circle; R12 has no ellipse entity.
+    const ellipse = Array.from({ length: 24 }, (_, index) => {
+      const angle = (index / 24) * 2 * Math.PI;
+      return [20 + 8 * Math.cos(angle), 15 + 4 * Math.sin(angle)] as [
+        number,
+        number
+      ];
+    });
+    const cutout = bracket();
+    cutout.loops.push({
+      outer: false,
+      entities: [{ kind: 'polyline', points: ellipse, closed: true }]
+    });
+    const props = renderDialog({
+      loadPattern: vi.fn<FlatPatternDialogProps['loadPattern']>(
+        async () => cutout
+      )
+    });
+    await screen.findByRole('table', { name: 'Bend table' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export DXF' }));
+    await waitFor(() => expect(props.onSave).toHaveBeenCalledTimes(1));
+    const dxf = props.onSave.mock.calls[0]![0] as { text: string };
+    expect(dxf.text).toContain('\r\nPOLYLINE\r\n');
+    expect(
+      await screen.findByText(
+        'Saved Shelf-Bracket-flat.dxf. Curved edges are written as straight segments.'
+      )
+    ).toBeVisible();
+  });
+
   it('exports the layered DXF and the SVG, and copies the bend table', async () => {
     const props = renderDialog();
     await screen.findByRole('table', { name: 'Bend table' });

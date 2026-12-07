@@ -670,8 +670,9 @@ export type GeometryExportResult =
        */
       scope?: ExactExportFailures;
       /**
-       * #2349, a section 'dxf': how many curves the file writes as straight
-       * segments (ellipses, splines), whatever the section's boundary says.
+       * #2349, #2833, a section, face or CNC layout 'dxf': how many curves
+       * the file writes as straight segments (ellipses, splines), however
+       * exact the geometry they come from.
        */
       sampledCurves?: number;
     }
@@ -2139,6 +2140,8 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           text: layout.text,
           // One warning per part left out, named as the status reads it.
           warnings: [...layout.warnings],
+          // #2833: the outline curves written as straight segments.
+          sampledCurves: layout.sampledCurves,
           ...(layout.failures ? { scope: layout.failures } : {})
         });
         post(stateFor('ready', request, { stale: false }));
@@ -2169,9 +2172,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
                 request.bodyIds.length > 0 ? request.bodyIds : undefined,
                 units
               )
-            : {
-                text: await exact.exportFaceDxf(document, request.face!, units)
-              };
+            : await exact.exportFaceDxf(document, request.face!, units);
         post({
           type: 'export',
           ok: true,
@@ -2179,7 +2180,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           format: 'dxf',
           text: written.text,
           warnings: [],
-          // #2349: the section says which curves became straight segments.
+          // #2349, #2833: which curves became straight segments.
           ...('sampledCurves' in written
             ? { sampledCurves: written.sampledCurves }
             : {})

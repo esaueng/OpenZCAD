@@ -44,6 +44,21 @@ describe('writeCncLayoutDxf', () => {
     );
   });
 
+  it('says when the layout writes a curve as straight segments (#2833)', async () => {
+    // An elliptical rim on an upward face is a polyline in R12; the note
+    // comes before what was left out, which is about other parts.
+    const exportModel = vi.fn(async () => ({
+      text: 'DXF',
+      warnings: ['Ball has no flat face to lay it on'],
+      sampledCurves: 2
+    }));
+    const { announce, done } = run(exportModel);
+    await done;
+    expect(announce).toHaveBeenLastCalledWith(
+      'Exported the CNC cut layout to Parts-cnc.dxf, one layer per face height. Curved edges are written as straight segments. Left out: Ball has no flat face to lay it on.'
+    );
+  });
+
   it('hands another configuration row to the worker to plan, as STEP does', async () => {
     // The open document and the row's id: the worker applies the row and
     // the kernel plans its layout, so nothing is built or scoped here.
