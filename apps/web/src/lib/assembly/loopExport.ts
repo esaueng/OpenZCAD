@@ -11,14 +11,16 @@ import { assembleDisplayFor, openLoopWarnings } from './loopDrive';
  * AS09 slice 4: why an export cannot place the assembly's parts, or null.
  * An export writes each part a body shows at its solved pose from the
  * stored joint values (AS04). While Assemble warns that a loop of the
- * active configuration does not close as it stands, the file would
+ * active configuration does not close at the saved values, the file would
  * describe it open: the export is refused instead, whole.
  *
  * Owner decision, option A: this is Assemble's own answer, not a guess at
  * the parts the exact writer builds. It reads the document Assemble's
- * panel shows (with the bodies of parts pinned to other rows, once built),
- * builds the view the panel builds (`panelAssemblyView`) at the saved
- * values the export writes, and takes the loops it warns about
+ * panel shows (with the bodies of parts pinned to other rows, once built)
+ * while that panel shows this very document, builds the view the panel
+ * builds (`panelAssemblyView`) at the saved values the export writes (a
+ * drag or a scrubbed study frame is never written), and takes the loops
+ * it warns about
  * (`openLoopWarnings`, the warning on each of their joints). Where
  * Assemble shows no warning, the export goes through as on `main`; where
  * the writer's own build differs from what Assemble shows, #2898. An

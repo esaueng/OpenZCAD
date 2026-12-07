@@ -380,10 +380,14 @@ export function showAssembleDisplay(
 ): void {
   assembleShown = shown;
 }
-/** What Assemble shows for `document`: its display document, or itself. */
+/**
+ * What Assemble shows for `document`: its display document while the panel
+ * shows that very revision, or `document` itself. Matched by identity, not
+ * project, so an export never mixes revisions: one that captured a document
+ * the panel has since replaced is judged on what it captured.
+ */
 export function assembleDisplayFor(document: ProjectDocument): ProjectDocument {
-  return assembleShown &&
-    assembleShown.document.projectId === document.projectId
+  return assembleShown && assembleShown.document === document
     ? assembleShown.display
     : document;
 }

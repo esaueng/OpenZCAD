@@ -17,6 +17,7 @@ import {
   configureParameterToggle,
   createConfigurations,
   deleteAssemblyComponent,
+  documentForConfiguration,
   setConfigurationCell,
   createProjectDocument,
   listParameters,
@@ -75,6 +76,7 @@ import {
   studyLoopBlocks
 } from './loopDrive';
 import { exportLoopRefusal } from './loopExport';
+import { assemblyComponentRows } from './componentRowDraw';
 import { withLiveBodies } from '../../test/assemblyFixture';
 import {
   createDefaultStudy,
@@ -2771,18 +2773,71 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
   it('refuses the open loop Assemble shows with a part pinned to a row that builds it (re-check of 629e85a79)', () => {
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
     const rockerBody = open.bodyOrder[3] as BodyId;
-    const base = pin(suppressRocker(open), 'rocker', 'row_full');
+    // A real table: the active row suppresses the rocker's feature, and the
+    // rocker is pinned to the row that builds it.
+    const rocker = Object.values(open.nodes).find(
+      (n) => n.kind === 'body' && n.bodyId === rockerBody
+    );
+    if (rocker?.kind !== 'body') throw new Error('no rocker body');
+    const column = {
+      kind: 'suppression' as const,
+      featureId: rocker.featureId
+    };
+    let rows = createConfigurations(open, {
+      rowId: 'row_flat',
+      name: 'Without rocker'
+    });
+    rows = addConfigurationColumn(rows, { column });
+    rows = addConfigurationRow(rows, {
+      rowId: 'row_full',
+      name: 'With rocker'
+    });
+    rows = setConfigurationCell(rows, {
+      rowId: 'row_flat',
+      column,
+      value: true
+    });
+    const base = pin(staleRocker(rows).stale, 'rocker', 'row_full');
+    expect(base.configurations?.activeRowId).toBe('row_flat');
+    expect(base.configurations?.rows.map((row) => row.id)).toContain(
+      'row_full'
+    );
     // Before that row is built, Assemble leaves the rocker out: no loop.
     expect(exportLoopRefusal(base, [])).toBeNull();
-    // Built, Assemble adds the rocker's body from its row and shows the
-    // loop open: the export is refused with Assemble's message.
-    const display = {
+    // Built, Assemble adds the rocker's body from its row, as App draws
+    // it (`assemblyComponentRows`), and shows the loop open: the export is
+    // refused with Assemble's message.
+    const full = withLiveBodies(documentForConfiguration(base, 'row_full'), {
+      [open.bodyOrder[0] as BodyId]: 'Ground',
+      [open.bodyOrder[1] as BodyId]: 'Crank',
+      [open.bodyOrder[2] as BodyId]: 'Coupler',
+      [rockerBody]: 'Rocker'
+    });
+    const drawn = assemblyComponentRows(base, {
+      builds: new Map([
+        [
+          'row_full',
+          {
+            document: full,
+            contentKey: 'k',
+            standIn: false,
+            waiting: false,
+            retry: '',
+            epoch: 0,
+            recoveries: 0
+          }
+        ]
+      ]),
+      contentKey: 'k'
+    });
+    expect(drawn.added.map((body) => body.bodyId)).toEqual([rockerBody]);
+    const display: ProjectDocument = {
       ...base,
       derived: {
         ...base.derived,
         bodyRepresentations: {
           ...base.derived.bodyRepresentations,
-          [rockerBody]: { ...open.derived.bodyRepresentations[rockerBody]! }
+          ...Object.fromEntries(drawn.added.map((body) => [body.bodyId, body]))
         }
       }
     };
@@ -2802,6 +2857,81 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       showAssembleDisplay(null);
     }
     expect(exportLoopRefusal(base, [])).toBeNull();
+  });
+
+  it('judges an export on the document it captured, never a revision the panel shows since (re-check of 9fe82ba20)', () => {
+    // A STEP export captures the saved open loop; while the gate's chunk
+    // loads, the loop is closed and the panel registers the repaired
+    // revision of the same project. The worker writes the captured open
+    // document, so the gate judges that one and refuses.
+    const captured = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const closed = fourBarDocument(grashof, 40, 1).live().assembly!;
+    const set = captured.assembly!;
+    const repaired: ProjectDocument = {
+      ...captured,
+      assembly: {
+        ...set,
+        joints: set.joints.map((joint) => ({
+          ...joint,
+          values: closed.joints.find((j) => j.id === joint.id)!.values
+        }))
+      }
+    };
+    expect(exportLoopRefusal(repaired, [])).toBeNull();
+    showAssembleDisplay({ document: repaired, display: repaired });
+    try {
+      expect(exportLoopRefusal(captured, [])).toBe(
+        'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.'
+      );
+      expect(exportLoopRefusal(repaired, [])).toBeNull();
+    } finally {
+      showAssembleDisplay(null);
+    }
+  });
+
+  it('checks the saved values an export writes, not a study frame Assemble shows (re-check of 9fe82ba20)', () => {
+    // The export places parts where `solveAssembly` puts them at the saved
+    // values (`exportAssemblyPlacements`, no overrides); a scrubbed study
+    // frame lives only in the runtime's overrides.
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const warns = (
+      document: ProjectDocument,
+      overrides: ReadonlyMap<string, readonly number[]>
+    ) => {
+      const view = panelAssemblyView(document, {
+        overrides,
+        placementOverrides: new Map(),
+        selectedJointId: null,
+        jointTool: null
+      });
+      return (view?.set.joints ?? []).some(
+        (joint) => loopJointNote(view!.loops, joint.id)?.kind === 'open'
+      );
+    };
+    const message =
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.';
+    // A legacy study keying the crank and the tie, scrubbed to a frame
+    // that turns the crank and holds the tie: Assemble warns at the frame.
+    // The saved loop closes, so the export, which writes it, goes through.
+    const tie = closed.assembly!.joints.find((j) => j.id === 'tie')!;
+    const scrubbed = new Map<string, readonly number[]>([
+      ['crank', [70]],
+      ['tie', [...tie.values]]
+    ]);
+    expect(warns(closed, scrubbed)).toBe(true);
+    expect(warns(closed, new Map())).toBe(false);
+    act(() => assemblyRuntime.setOverrides(scrubbed));
+    expect(exportLoopRefusal(closed, [])).toBeNull();
+    // The reverse: the saved loop is open, and a study frame happens to
+    // close it. The export writes the open saved values: refused.
+    const closing = new Map<string, readonly number[]>(
+      closed.assembly!.joints.map((j) => [j.id, [...j.values]])
+    );
+    expect(warns(open, closing)).toBe(false);
+    expect(warns(open, new Map())).toBe(true);
+    act(() => assemblyRuntime.setOverrides(closing));
+    expect(exportLoopRefusal(open, [])).toBe(message);
   });
 
   it('refuses a pinned part a parameter hides while Assemble still shows its loop open (re-check of 629e85a79)', () => {

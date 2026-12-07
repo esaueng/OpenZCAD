@@ -781,18 +781,23 @@ loop through the solve or refuses, naming the loop.
   ([`loopExport.ts`](../../apps/web/src/lib/assembly/loopExport.ts)) from
   its own lazy chunk before it posts an export that could place parts.
   The client asks only when the assembly has joints and the format places
-  parts. The export is refused, whole and with the loop's message, exactly
-  when Assemble warns that a loop of the active configuration does not
-  close (owner decision, option A, 2026-12-07). The check is Assemble's own
-  answer, not a copy of it. It builds the view Assemble's panel builds
+  parts. The gate is Assemble's warning evaluated at the saved values,
+  which are what the export writes: the export is refused, whole and with
+  the loop's message, exactly when Assemble, shown at the saved values,
+  warns that a loop of the active configuration does not close (owner
+  decision, option A, 2026-12-07). A drag or a scrubbed study frame is not
+  written (`exportAssemblyPlacements` solves the saved values), so it does
+  not decide the export. The check is Assemble's own answer, not a copy of
+  it. It builds the view Assemble's panel builds
   (`panelAssemblyView`, the same built-and-not-consumed rule) and takes the
   blocks Assemble marks open (`openLoopWarnings`, which the joint warning
   `loopJointNote` also reads, so a block the solver declines is never one).
-  It reads the document the panel shows: while Assemble's panel is open on
-  the same project, the panel registers its display document, with the
-  bodies of parts pinned to other rows once built (`showAssembleDisplay`);
-  otherwise the export's own document. It evaluates at the saved values,
-  which the export writes. There is no filter of its own: a part a
+  It reads the document the panel shows: the panel registers its display
+  document, with the bodies of parts pinned to other rows once built
+  (`showAssembleDisplay`), and the check uses it while the panel shows the
+  very document the export captured. Otherwise, including when the
+  document changed while the check's chunk loaded, it judges the export's
+  own document, so it never mixes revisions. There is no filter of its own: a part a
   parameter hides keeps its built body, so Assemble keeps it in the loop,
   and while that loop is open the export is refused. Where Assemble shows
   no warning, the export goes through as on `main`. An export of bodies no
@@ -858,6 +863,11 @@ and interference of loops", covers:
   table does not hold taken as the active row and checked;
 - a part suppressed in the active row and pinned to a row that builds it:
   refused once Assemble's panel shows that row's body, as Assemble warns;
+  the panel registering that document and clearing it when closed; an
+  export judged on the document it captured when the panel shows a later
+  revision;
+- a saved loop that closes exported while a scrubbed study frame shows it
+  open, and a saved open loop refused while a frame shows it closed;
 - the gate and Assemble's warning agreeing on a matrix: open, closed, a
   link suppressed directly or by the active row, hidden by a parameter,
   pinned to another row, removed, and a block Assemble declines;
