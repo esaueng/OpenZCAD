@@ -1079,6 +1079,13 @@ interface KeptDrawing {
   partRows: ReadonlyMap<DrawingViewId, ReadonlyMap<BodyId, string>>;
   partRowsDrawn: ReadonlyMap<string, ReadonlyMap<BodyId, string>>;
   /**
+   * #2840 (PR 3): the one build of each part row each projection was drawn
+   * from (`ViewState.partBuilds`), by view intent. Kept again only while
+   * each is the build whose bodies `rowBodies` keeps: a projection kept from
+   * another build is let go, never measured against it.
+   */
+  partBuilds: ReadonlyMap<string, ReadonlyMap<string, number>>;
+  /**
    * F06: each other row's bodies its views measured, by cache key: only the
    * bodies those views draw (`scopedRowBodies`).
    */
@@ -5737,9 +5744,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       for (const view of entry.views) {
         const key = projectionViewCacheKey(view);
         if (key) drawn.set(key, [...(drawn.get(key) ?? []), ...view.bodyIds]);
-        // #2840: a pinned part's body drawn from its own row.
-        for (const [bodyId, rowKey] of projectionViewPartRows(view))
-          drawn.set(rowKey, [...(drawn.get(rowKey) ?? []), bodyId]);
+        // #2840: a pinned part's body drawn from its own row; a section's
+        // only cut there (PR 3), which asks for no mesh of it ahead of the
+        // row's own views' meshes and cuts.
+        if (!view.section)
+          for (const [bodyId, rowKey] of projectionViewPartRows(view))
+            drawn.set(rowKey, [...(drawn.get(rowKey) ?? []), bodyId]);
       }
     return drawn;
   }, [keySheets]);
@@ -5863,11 +5873,19 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         bodyIds: (builtScopes.get(rowKey) ?? scope)
           .split('\n')
           .filter((id) => id !== '') as BodyId[],
-        sections: [...cuts].map(([key, cut]) => ({
-          key,
-          plane: cut.plane,
-          bodyIds: [...cut.bodyIds].sort()
-        }))
+        // #2840 (PR 3): parts' cuts after the row's own views' cuts, so
+        // what they take of the build's one allowance never leaves a view
+        // on the row (F06) uncut; a part left uncut is drawn as today.
+        sections: [...cuts]
+          .sort(
+            ([a], [b]) =>
+              Number(a.includes('|parts:')) - Number(b.includes('|parts:'))
+          )
+          .map(([key, cut]) => ({
+            key,
+            plane: cut.plane,
+            bodyIds: [...cut.bodyIds].sort()
+          }))
       };
       asks.set(rowKey, { key: drawRowKey(rowKey, request), request });
     }
@@ -6681,6 +6699,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     projections,
     viewThreads
   ]);
+  const drawnStates = projections;
   // Each complete drawing of a ready sheet is kept, by view intent, with the
   // bodies it measured: it outlives this workspace, so a model edit made in
   // Build leaves the sheet as it was drawn until someone Updates it. Views
@@ -6713,24 +6732,45 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           key.includes(`${ROW_SEPARATOR}${configurationKey}`)
       )
     );
-    // #2840 (PR 3): and how each drew pinned parts from their own rows.
-    // Only this drawing's: its row bodies and hole callouts are the builds
-    // these projections drew, never those an earlier projection kept beside
-    // them drew, which is then not vouched for.
+    // F06: with the other rows' bodies its views measure now; only those,
+    // since a sheet whose views all draw other rows keeps its fingerprint
+    // through every model edit.
+    const rowBodies = new Map<string, RowBodies>();
+    const rowSerials = new Map<string, number>();
+    for (const [key, entry] of liveRowBodies)
+      if (entry.state === 'ready') {
+        rowBodies.set(key, entry.bodies);
+        if (entry.serial !== undefined) rowSerials.set(key, entry.serial);
+      }
+    // #2840 (PR 3): and how each projection drew pinned parts from their
+    // own rows, from which build of each. One kept from before is kept on
+    // only while each such build is the one kept now: its row bodies and
+    // hole callouts are then those it drew, and otherwise it is let go.
     const keptPartRowsDrawn = new Map<string, ReadonlyMap<BodyId, string>>();
+    const keptPartBuilds = new Map<string, ReadonlyMap<string, number>>();
+    for (const [intent, builds] of same?.partBuilds ?? []) {
+      if (!projections.has(intent)) continue;
+      if (
+        ![...builds].every(([key, serial]) => rowSerials.get(key) === serial)
+      ) {
+        projections.delete(intent);
+        continue;
+      }
+      keptPartBuilds.set(intent, builds);
+      const drawn = same!.partRowsDrawn.get(intent);
+      if (drawn) keptPartRowsDrawn.set(intent, drawn);
+    }
     for (const { view, projection } of drawnViews) {
       const intent = viewIntentKey(keyView(shownSheet.sheetId, view));
       projections.set(intent, projection);
       const drawn = partRowsDrawn.get(view.viewId);
       if (drawn?.size) keptPartRowsDrawn.set(intent, drawn);
       else keptPartRowsDrawn.delete(intent);
+      const state = drawnStates.get(view.viewId);
+      const builds = state?.state === 'ready' ? state.partBuilds : undefined;
+      if (builds?.size) keptPartBuilds.set(intent, builds);
+      else keptPartBuilds.delete(intent);
     }
-    // F06: with the other rows' bodies its views measure now; only those,
-    // since a sheet whose views all draw other rows keeps its fingerprint
-    // through every model edit.
-    const rowBodies = new Map<string, RowBodies>();
-    for (const [key, entry] of liveRowBodies)
-      if (entry.state === 'ready') rowBodies.set(key, entry.bodies);
     keptStamp += 1;
     const drawing: KeptDrawing = {
       fingerprint: status.fingerprint,
@@ -6765,6 +6805,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         })
       ),
       partRowsDrawn: keptPartRowsDrawn,
+      partBuilds: keptPartBuilds,
       rowBodies,
       rowHoles: liveRowHoles,
       stamp: keptStamp,
@@ -6795,6 +6836,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     liveRowBodies,
     liveRowHoles,
     partRowsDrawn,
+    drawnStates,
     sourceFailure,
     rowErrors,
     drawsWaiting
