@@ -93,8 +93,20 @@ function NumberField({
 }) {
   const shown = Number((Math.round(value * 1000) / 1000).toString());
   const [draft, setDraft] = useState(String(shown));
-  useEffect(() => setDraft(String(shown)), [shown]);
+  // Whether the draft holds something typed and not yet committed. Only
+  // that is ever committed: comparing the draft with `shown` is not enough,
+  // because a new value from outside (a scrub moving a study's playhead)
+  // renders before the draft catches up, and the field's blur in between
+  // would key its stale text there (#2087).
+  const edited = useRef(false);
+  useEffect(() => {
+    // A value from outside replaces whatever was typed over the old one.
+    edited.current = false;
+    setDraft(String(shown));
+  }, [shown]);
   const commit = () => {
+    if (!edited.current) return;
+    edited.current = false;
     const parsed = Number(draft.trim());
     if (draft.trim() !== '' && Number.isFinite(parsed) && parsed !== shown)
       onCommit(parsed);
@@ -110,7 +122,10 @@ function NumberField({
         aria-label={label}
         value={draft}
         disabled={disabled}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          edited.current = true;
+          setDraft(event.target.value);
+        }}
         onBlur={commit}
         onKeyDown={(event) => {
           if (event.key === 'Enter') {
