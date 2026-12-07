@@ -1,5 +1,6 @@
 import { documentForConfiguration } from '@openzcad/document-core';
 import type {
+  BodyId,
   DrawingSheet,
   DrawingView,
   DrawingViewId,
@@ -71,29 +72,69 @@ export function sheetNamedRows(
 export const ROW_SEPARATOR = '\u0001';
 
 /**
+ * A view as projection keys read it (`projectionSheet`): with `partRows`,
+ * #2840, each body it draws from a pinned part's own configuration row in
+ * place of the active row's, as that body's tessellation key (`rowBodyKey`,
+ * on the row's cache key), sorted, one a line.
+ */
+export type ProjectionView = DrawingView & { partRows?: string };
+
+/**
  * The sheet as projection keys read it: each view that draws another row
  * carries that row and the model content it was built from in its
  * `configurationId`, so its projection is cached apart from the active
  * row's and made again when that row's geometry can have changed. Views on
  * the active row lose any `configurationId`, so their keys stay as they are.
+ * #2840: a view drawing a pinned part's body from the part's own row
+ * (`partRows`, by view: each body's row) carries those in `partRows`, keyed
+ * by the same model content.
  */
 export function projectionSheet(
   sheet: DrawingSheet,
   rows: ReadonlyMap<DrawingViewId, string>,
-  contentKey: string
+  contentKey: string,
+  partRows?: ReadonlyMap<DrawingViewId, ReadonlyMap<BodyId, string>>
 ): DrawingSheet {
-  if (rows.size === 0 && !sheet.views.some((view) => view.configurationId))
+  if (
+    rows.size === 0 &&
+    !partRows?.size &&
+    !sheet.views.some((view) => view.configurationId)
+  )
     return sheet;
   return {
     ...sheet,
     views: sheet.views.map((view) => {
       const rowId = rows.get(view.viewId);
       const { configurationId: _own, ...rest } = view;
-      return rowId
+      const keyed: ProjectionView = rowId
         ? { ...rest, configurationId: `${rowId}${ROW_SEPARATOR}${contentKey}` }
         : rest;
+      const parts = partRows?.get(view.viewId);
+      if (parts && parts.size > 0)
+        keyed.partRows = [...parts]
+          .map(([bodyId, partRow]) =>
+            rowBodyKey(`${partRow}${ROW_SEPARATOR}${contentKey}`, bodyId)
+          )
+          .sort()
+          .join('\n');
+      return keyed;
     })
   };
+}
+
+/**
+ * #2840: the bodies a projection-sheet view draws from pinned parts' own
+ * rows (`ProjectionView.partRows`), each with its row's cache key.
+ */
+export function projectionViewPartRows(view: DrawingView): Map<BodyId, string> {
+  const out = new Map<BodyId, string>();
+  const rows = (view as ProjectionView).partRows;
+  if (rows)
+    for (const line of rows.split('\n')) {
+      const cut = line.lastIndexOf(ROW_SEPARATOR);
+      out.set(line.slice(cut + 1) as BodyId, line.slice(0, cut));
+    }
+  return out;
 }
 
 /** The row a projection-sheet view draws, or null for the active row. */
@@ -275,6 +316,30 @@ export function rowSheetFingerprint(
       .map((rowId) => `${rowId}${ROW_SEPARATOR}${keyOf(rowId)}`)
       .join('\n')
   )}`;
+}
+
+/** Marks the pinned parts' part of a sheet's fence (`partSheetFingerprint`). */
+export const PART_FENCE = '|p:';
+
+/**
+ * #2840: a sheet's fence with what its views draw from pinned parts' own
+ * rows appended: each such body, its row and that row's content
+ * (`rowFenceKey`), or `base` when they draw none. A part moved to another
+ * row, or a row a part shows that would build differently, leaves the
+ * sheet stale until it is Updated.
+ */
+export function partSheetFingerprint(
+  base: string,
+  swaps: Iterable<readonly [BodyId, string]>,
+  keyOf: (rowId: string) => string
+): string {
+  const lines = new Set<string>();
+  for (const [bodyId, rowId] of swaps)
+    lines.add(
+      `${bodyId}${ROW_SEPARATOR}${rowId}${ROW_SEPARATOR}${keyOf(rowId)}`
+    );
+  if (lines.size === 0) return base;
+  return `${base}${PART_FENCE}${hashText([...lines].sort().join('\n'))}`;
 }
 
 /** `base` as `sheet`'s fence in `document` (`rowSheetFingerprint`). */

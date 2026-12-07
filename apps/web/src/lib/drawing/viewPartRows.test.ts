@@ -23,8 +23,11 @@ import {
 } from '@openzcad/shared';
 import {
   allPinnedPartBodies,
+  partRowState,
+  partRowSwapper,
   sheetDrawsAnyOf,
-  viewPartRowMismatches
+  viewPartRowMismatches,
+  type SheetPartRowSwaps
 } from './viewPartRows';
 
 /**
@@ -101,6 +104,65 @@ const mismatches = (
   document: ProjectDocument,
   on: Pick<DrawingSheet, 'views' | 'annotations'>
 ) => viewPartRowMismatches(on, document, drawingViewOrientationLabel);
+
+/**
+ * A plate A, a body B made from it and a body C made from B; the plate's
+ * part is pinned to Narrow, with Wide active. Which of them a row shows
+ * the part as is not read: a view of any counts as drawing the part.
+ */
+function lineage(options: { bIsAPart?: boolean } = {}) {
+  let document = createProjectDocument('Rig', toUserId('test'));
+  document = addPrimitiveFeature(document, {
+    name: 'Plate',
+    bodyName: 'Plate',
+    primitiveKind: 'box',
+    dimensions: { width: 10, height: 10, depth: 10 }
+  });
+  const [a] = document.bodyOrder as [BodyId];
+  const toB = transformBody(document, {
+    name: 'Move',
+    targetBodyId: a,
+    translation: { x: 20, y: 0, z: 0 },
+    copy: true,
+    bodyName: 'B'
+  });
+  const toC = transformBody(toB.document, {
+    name: 'Move again',
+    targetBodyId: toB.bodyId,
+    translation: { x: 20, y: 0, z: 0 },
+    copy: true,
+    bodyName: 'C'
+  });
+  document = createConfigurations(toC.document, {
+    rowId: 'wide',
+    name: 'Wide'
+  });
+  document = addConfigurationRow(document, {
+    rowId: 'narrow',
+    name: 'Narrow'
+  });
+  document = addConfigurationRow(document, { rowId: 'third', name: 'Third' });
+  document = addAssemblyComponents(document, {
+    components: [
+      { componentId: 'c_plate', name: 'Plate', bodyId: a, grounded: true },
+      ...(options.bIsAPart
+        ? [
+            {
+              componentId: 'c_b',
+              name: 'B part',
+              bodyId: toB.bodyId,
+              grounded: true
+            }
+          ]
+        : [])
+    ]
+  });
+  document = updateAssemblyComponent(document, {
+    componentId: 'c_plate',
+    configurationId: 'narrow'
+  });
+  return { document, a, b: toB.bodyId, c: toC.bodyId };
+}
 
 describe('viewPartRowMismatches (#2840)', () => {
   it('names the parts a view draws in another row, and says its Configuration can be set by hand', () => {
@@ -247,65 +309,6 @@ describe('viewPartRowMismatches (#2840)', () => {
     ).toEqual([]);
   });
 
-  /**
-   * A plate A, a body B made from it and a body C made from B; the plate's
-   * part is pinned to Narrow, with Wide active. Which of them a row shows
-   * the part as is not read: a view of any counts as drawing the part.
-   */
-  function lineage(options: { bIsAPart?: boolean } = {}) {
-    let document = createProjectDocument('Rig', toUserId('test'));
-    document = addPrimitiveFeature(document, {
-      name: 'Plate',
-      bodyName: 'Plate',
-      primitiveKind: 'box',
-      dimensions: { width: 10, height: 10, depth: 10 }
-    });
-    const [a] = document.bodyOrder as [BodyId];
-    const toB = transformBody(document, {
-      name: 'Move',
-      targetBodyId: a,
-      translation: { x: 20, y: 0, z: 0 },
-      copy: true,
-      bodyName: 'B'
-    });
-    const toC = transformBody(toB.document, {
-      name: 'Move again',
-      targetBodyId: toB.bodyId,
-      translation: { x: 20, y: 0, z: 0 },
-      copy: true,
-      bodyName: 'C'
-    });
-    document = createConfigurations(toC.document, {
-      rowId: 'wide',
-      name: 'Wide'
-    });
-    document = addConfigurationRow(document, {
-      rowId: 'narrow',
-      name: 'Narrow'
-    });
-    document = addConfigurationRow(document, { rowId: 'third', name: 'Third' });
-    document = addAssemblyComponents(document, {
-      components: [
-        { componentId: 'c_plate', name: 'Plate', bodyId: a, grounded: true },
-        ...(options.bIsAPart
-          ? [
-              {
-                componentId: 'c_b',
-                name: 'B part',
-                bodyId: toB.bodyId,
-                grounded: true
-              }
-            ]
-          : [])
-      ]
-    });
-    document = updateAssemblyComponent(document, {
-      componentId: 'c_plate',
-      configurationId: 'narrow'
-    });
-    return { document, a, b: toB.bodyId, c: toC.bodyId };
-  }
-
   it('counts a view of any body made from a pinned part’s own as drawing it, at any depth and past another part’s body', () => {
     // The rounds' cases: a consumed or remade body (B), a successor a row
     // alone builds (C, on Third), and one past another part's body.
@@ -360,5 +363,287 @@ describe('viewPartRowMismatches (#2840)', () => {
     expect(sheetDrawsAnyOf(sheet([front({ bodyIds: [plate] })]), bodies)).toBe(
       false
     );
+  });
+});
+
+/** Each view's swapped bodies as `body→row`, for compact expectations. */
+function swapped(swaps: SheetPartRowSwaps): Record<string, string[]> {
+  return Object.fromEntries(
+    [...swaps].map(([viewId, bodies]) => [
+      viewId,
+      [...bodies].map(([bodyId, swap]) => `${bodyId}→${swap.rowId}`).sort()
+    ])
+  );
+}
+
+describe('partRowSwapper (#2840)', () => {
+  const swapper = (
+    document: ProjectDocument,
+    options: {
+      isLive?: (bodyId: BodyId) => boolean;
+      explodedMatrices?: ReadonlyMap<BodyId, readonly number[]> | null;
+      substituted?: ReadonlySet<string>;
+    } = {}
+  ) =>
+    partRowSwapper(document, {
+      isLive: options.isLive ?? (() => true),
+      explodedMatrices: options.explodedMatrices ?? null,
+      ...(options.substituted ? { substituted: options.substituted } : {})
+    });
+
+  it('draws a pinned part’s own body from its row in a view on a sheet with a parts list', () => {
+    const swaps = swapper(project({ plate: 'narrow', pin: 'third' }))(
+      sheet([front()])
+    );
+    expect(swapped(swaps)).toEqual({
+      dvw_front: ['body_pin→third', 'body_plate→narrow']
+    });
+    // A body two parts stand for, pinned alike, is drawn for both.
+    expect(
+      [
+        ...swaps.get('dvw_front' as DrawingViewId)!.get(pin)!.componentIds
+      ].sort()
+    ).toEqual(['c_pin', 'c_pin2']);
+  });
+
+  it('draws nothing from a part’s row on a plain sheet, for an unpinned part, a deleted row, the active row or a substituted row', () => {
+    const plain = sheet([front()], []);
+    expect(swapper(project({ plate: 'narrow' }))(plain).size).toBe(0);
+    expect(swapper(project({}))(sheet([front()])).size).toBe(0);
+    expect(swapper(project({ plate: 'gone' }))(sheet([front()])).size).toBe(0);
+    expect(swapper(project({ plate: 'wide' }))(sheet([front()])).size).toBe(0);
+    expect(
+      swapper(project({ plate: 'narrow' }), {
+        substituted: new Set(['narrow'])
+      })(sheet([front()])).size
+    ).toBe(0);
+  });
+
+  it('draws nothing from a part’s row for a body parts pin to different rows, or one an unpinned part also stands for', () => {
+    const split = project({ pin: 'narrow' });
+    const mixed: ProjectDocument = {
+      ...split,
+      assembly: {
+        ...split.assembly!,
+        components: split.assembly!.components.map((component) =>
+          component.id === 'c_pin2'
+            ? { ...component, configurationId: 'third' }
+            : component
+        )
+      }
+    };
+    expect(swapped(swapper(mixed)(sheet([front()])))).toEqual({});
+    const half: ProjectDocument = {
+      ...split,
+      assembly: {
+        ...split.assembly!,
+        components: split.assembly!.components.map((component) => {
+          if (component.id !== 'c_pin2') return component;
+          const { configurationId: _row, ...rest } = component;
+          return rest;
+        })
+      }
+    };
+    expect(swapped(swapper(half)(sheet([front()])))).toEqual({});
+  });
+
+  it('skips a section, a view on another row, and an exploded view the active build does not place', () => {
+    const document = project({ plate: 'narrow' });
+    expect(
+      swapper(document)(
+        sheet([
+          front({
+            section: {} as NonNullable<DrawingView['section']>
+          })
+        ])
+      ).size
+    ).toBe(0);
+    expect(
+      swapper(document)(sheet([front({ configurationId: 'third' })])).size
+    ).toBe(0);
+    // A view naming the active row draws it as the active row.
+    expect(
+      swapped(swapper(document)(sheet([front({ configurationId: 'wide' })])))
+    ).toEqual({ dvw_front: ['body_plate→narrow'] });
+    const exploded = sheet([front({ exploded: true })], []);
+    expect(swapper(document)(exploded).size).toBe(0);
+    expect(
+      swapped(
+        swapper(document, {
+          explodedMatrices: new Map([[plate, [1, 0, 0, 0]]])
+        })(exploded)
+      )
+    ).toEqual({ dvw_front: ['body_plate→narrow'] });
+  });
+
+  it('draws nothing from a part’s row in an exploded view when a joint places it, as its pose there is solved from the active build (review)', () => {
+    const document = project({ plate: 'narrow' });
+    const frame = {
+      origin: { x: 0, y: 0, z: 0 },
+      zAxis: { x: 0, y: 0, z: 1 },
+      xAxis: { x: 1, y: 0, z: 0 }
+    };
+    const jointed: ProjectDocument = {
+      ...document,
+      assembly: {
+        ...document.assembly!,
+        joints: [
+          {
+            id: 'j_fix',
+            name: 'Fix',
+            kind: 'rigid',
+            parent: { componentId: 'c_pin', frame },
+            child: { componentId: 'c_plate', frame },
+            values: [],
+            limits: []
+          }
+        ]
+      }
+    };
+    const placed = new Map([[plate, [1, 0, 0, 0]]]);
+    const exploded = sheet([front({ exploded: true })], []);
+    expect(swapper(jointed, { explodedMatrices: placed })(exploded).size).toBe(
+      0
+    );
+    // Unexploded, its pose is not drawn: drawn from its row.
+    expect(swapped(swapper(jointed)(sheet([front()])))).toEqual({
+      dvw_front: ['body_plate→narrow']
+    });
+    // Unjointed, it keeps its placement in both: drawn from its row.
+    expect(
+      swapped(swapper(document, { explodedMatrices: placed })(exploded))
+    ).toEqual({ dvw_front: ['body_plate→narrow'] });
+  });
+
+  it('draws only the part’s own body from its row, never a body made from it', () => {
+    for (const bIsAPart of [false, true]) {
+      const { document, a, b, c } = lineage({ bIsAPart });
+      const swap = swapper(document);
+      expect(swapped(swap(sheet([front({ bodyIds: [a, b, c] })])))).toEqual({
+        dvw_front: [`${a}→narrow`]
+      });
+    }
+    // The part's own body gone from the active build: the body it is shown
+    // as now is a successor, so nothing is drawn from the row.
+    const { document, a, c } = lineage();
+    expect(
+      swapper(document, { isLive: (id) => id !== a })(
+        sheet([front({ bodyIds: [c] })])
+      ).size
+    ).toBe(0);
+  });
+});
+
+describe('partRowState (#2840)', () => {
+  const viewId = 'dvw_front' as DrawingViewId;
+  const balloon = (on: string, bodyId: BodyId): DrawingAnnotation => ({
+    annotationId: 'dann_b' as DrawingAnnotationId,
+    kind: 'balloon',
+    viewId: on as DrawingViewId,
+    leader: { bodyId, hash: 1 },
+    componentId: 'c_plate',
+    placementMm: { x: 10, y: 10 }
+  });
+
+  it('is right while nothing on the sheet reads the body', () => {
+    expect(partRowState(sheet([front()]), viewId, plate, false)).toBe('right');
+    // On another view, or naming another body.
+    expect(
+      partRowState(
+        sheet(
+          [front()],
+          [list, balloon('dvw_side', plate), balloon('dvw_front', pin)]
+        ),
+        viewId,
+        plate,
+        false
+      )
+    ).toBe('right');
+  });
+
+  it('is unread for an annotation on the body in the view or on the paper, a hole table of the view, or a thread', () => {
+    expect(
+      partRowState(
+        sheet([front()], [balloon('dvw_front', plate)]),
+        viewId,
+        plate,
+        false
+      )
+    ).toBe('unread');
+    const paper = {
+      annotationId: 'dann_p',
+      kind: 'note',
+      placementMm: { x: 1, y: 1 },
+      leader: { bodyId: plate, hash: 2 }
+    } as unknown as DrawingAnnotation;
+    expect(partRowState(sheet([front()], [paper]), viewId, plate, false)).toBe(
+      'unread'
+    );
+    const holes: DrawingAnnotation = {
+      annotationId: 'dann_h' as DrawingAnnotationId,
+      kind: 'hole-table',
+      viewId,
+      placementMm: { x: 1, y: 1 }
+    };
+    expect(partRowState(sheet([front()], [holes]), viewId, plate, false)).toBe(
+      'unread'
+    );
+    expect(partRowState(sheet([front()]), viewId, plate, true)).toBe('unread');
+  });
+});
+
+describe('viewPartRowMismatches with parts drawn from their rows (#2840)', () => {
+  const states = (state: 'right' | 'unread', bodies: BodyId[] = [pin]) =>
+    new Map([
+      [
+        'dvw_front' as DrawingViewId,
+        new Map(bodies.map((body) => [body, state]))
+      ]
+    ]);
+
+  it('names nothing for a part drawn right from its row', () => {
+    const document = project({ pin: 'narrow' });
+    expect(
+      viewPartRowMismatches(
+        sheet([front()]),
+        document,
+        drawingViewOrientationLabel,
+        {
+          drawn: states('right')
+        }
+      )
+    ).toEqual([]);
+  });
+
+  it('holds a part drawn from its row with something on it still read from the view’s row', () => {
+    const document = project({ pin: 'narrow' });
+    expect(
+      viewPartRowMismatches(
+        sheet([front()]),
+        document,
+        drawingViewOrientationLabel,
+        {
+          drawn: states('unread')
+        }
+      ).map((entry) => entry.reason)
+    ).toEqual([
+      'Front draws Pin and Pin 2 as Narrow builds them, as the assembly shows them, but a dimension, note, balloon, hole table or cosmetic thread on them is not read from that configuration yet, so the sheet does not export.'
+    ]);
+  });
+
+  it('still names a part drawn as today beside one drawn from its row', () => {
+    const document = project({ plate: 'third', pin: 'narrow' });
+    expect(
+      viewPartRowMismatches(
+        sheet([front()]),
+        document,
+        drawingViewOrientationLabel,
+        {
+          drawn: states('right')
+        }
+      ).map((entry) => entry.reason)
+    ).toEqual([
+      'Front: Plate shows Third in the assembly; this view draws Wide. The view’s Configuration can be set by hand.'
+    ]);
   });
 });

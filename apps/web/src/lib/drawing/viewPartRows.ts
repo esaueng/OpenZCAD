@@ -1,5 +1,9 @@
-import { bodySourceMap } from '@openzcad/document-core';
+import {
+  assemblyComponentBodies,
+  bodySourceMap
+} from '@openzcad/document-core';
 import type {
+  AssemblyComponent,
   BodyId,
   DrawingSheet,
   DrawingView,
@@ -162,7 +166,17 @@ export function viewPartRowMismatches(
   sheet: Pick<DrawingSheet, 'views' | 'annotations'>,
   document: ProjectDocument,
   label: (view: DrawingView) => string,
-  { substituted }: { substituted?: ReadonlySet<string> } = {}
+  {
+    substituted,
+    drawn
+  }: {
+    substituted?: ReadonlySet<string>;
+    /**
+     * Each view's bodies drawn from a pinned part's own row
+     * (`partRowSwapper`), with how they stand (`PartRowState`).
+     */
+    drawn?: ReadonlyMap<DrawingViewId, ReadonlyMap<BodyId, PartRowState>>;
+  } = {}
 ): ViewPartRowMismatch[] {
   const table = document.configurations;
   if (!table) return [];
@@ -179,16 +193,31 @@ export function viewPartRowMismatches(
   const scoped = sheet.views.flatMap((view) => {
     const base = baseOf(view);
     if (!inScope(sheet, view, base)) return [];
-    const drawn = new Set<BodyId>(view.bodyIds);
-    const shown = parts.filter(({ bodies }) =>
-      [...bodies].some((body) => drawn.has(body))
-    );
+    const states = drawn?.get(view.viewId);
+    // A part is drawn from its own row only when every body of the view it
+    // may be drawn as is.
+    const stateOf = (bodies: ReadonlySet<BodyId>): PartRowState | null => {
+      const mine = view.bodyIds.filter((body) => bodies.has(body));
+      if (!states || !mine.every((body) => states.has(body))) return null;
+      return mine.some((body) => states.get(body) === 'unread')
+        ? 'unread'
+        : 'right';
+    };
+    const shown: PinnedPart[] = [];
+    const unread: PinnedPart[] = [];
+    for (const { part, bodies } of parts) {
+      if (!view.bodyIds.some((body) => bodies.has(body))) continue;
+      const state = stateOf(bodies);
+      if (state === null) shown.push(part);
+      else if (state === 'unread') unread.push(part);
+    }
     return [
       {
         view,
         base,
         exploded: view.exploded === true || base.exploded === true,
-        shown: shown.map(({ part }) => part)
+        shown,
+        unread
       }
     ];
   });
@@ -200,10 +229,14 @@ export function viewPartRowMismatches(
     families.set(base.viewId, rows);
   }
   const mismatches: ViewPartRowMismatch[] = [];
-  for (const { view, base, exploded, shown } of scoped) {
+  for (const { view, base, exploded, shown, unread } of scoped) {
     const viewRow = drawnRow(view);
     const off = shown.filter((part) => part.rowId !== viewRow);
-    if (off.length === 0) continue;
+    if (off.length === 0) {
+      if (unread.length > 0)
+        mismatches.push({ view, reason: unreadReason(view, unread) });
+      continue;
+    }
     const rows = [...new Set(shown.map((part) => part.rowId))];
     const family = families.get(base.viewId)!;
     const said = rows.flatMap((rowId) => {
@@ -235,6 +268,189 @@ export function viewPartRowMismatches(
     });
   }
   return mismatches;
+
+  /** Parts drawn from their own row with something on them read elsewhere. */
+  function unreadReason(view: DrawingView, unread: PinnedPart[]): string {
+    const rows = [...new Set(unread.map((part) => part.rowId))];
+    const said = rows.map((rowId) => {
+      const names = [
+        ...new Set(
+          unread.filter((part) => part.rowId === rowId).map((part) => part.name)
+        )
+      ];
+      return `${listed(names)} as ${rowName.get(rowId)} builds ${names.length === 1 ? 'it' : 'them'}`;
+    });
+    const them = unread.length === 1 ? 'it' : 'them';
+    return `${label(view)} draws ${listed(said)}, as the assembly shows ${them}, but a dimension, note, balloon, hole table or cosmetic thread on ${them} is not read from that configuration yet, so the sheet does not export.`;
+  }
+}
+
+/**
+ * #2840: a body an in-scope view draws from the configuration row a pinned
+ * part shows, in place of the active row's: the row, and the parts it is
+ * drawn for.
+ */
+export interface PartRowSwap {
+  rowId: string;
+  componentIds: readonly string[];
+}
+
+/** Each view's bodies drawn from a pinned part's own row, by view. */
+export type SheetPartRowSwaps = ReadonlyMap<
+  DrawingViewId,
+  ReadonlyMap<BodyId, PartRowSwap>
+>;
+
+/**
+ * #2840: how a view drawing a pinned part's body from the part's own row
+ * stands, for the guard: `right` when everything the view shows of it is
+ * that row's, so it is not named; `unread` when the body is drawn from that
+ * row but something on it (a dimension, a note, a balloon, a hole table, a
+ * cosmetic thread) is still read from the view's row, so it is named and
+ * the export held. A body drawn as today has no state.
+ */
+export type PartRowState = 'right' | 'unread';
+
+/**
+ * #2840: which bodies each in-scope view of a sheet draws from a pinned
+ * part's own configuration row, for `document` as its active build has it
+ * (`isLive`). Only where the body that stands for the part is certain
+ * without reading any build:
+ *
+ * - the view is not a section (its cut is the active row's), draws the
+ *   active row, and is guarded (`inScope`);
+ * - the body is the part's own (`AssemblyComponent.bodyId`), and every part
+ *   made from it, or shown as it in the active build, is pinned to the same
+ *   row of the table, which is neither the active row nor one an export
+ *   substitutes (`substituted`);
+ * - no other pinned part may be drawn as it (`pinnedPartBodies`);
+ * - in an exploded view, the active build places it (`explodedMatrices`)
+ *   and no joint places a part that stands for it: Assemble solves joints
+ *   with each part as its own row shows it, so a jointed part's pose here,
+ *   solved from the active build, may not be the assembly's.
+ *
+ * Anything else is drawn as today, and the guard names it. Whether the
+ * row's build then shows the body is read once it lands: where it does
+ * not, the body is drawn as today too.
+ */
+export function partRowSwapper(
+  document: ProjectDocument,
+  {
+    isLive,
+    explodedMatrices,
+    substituted
+  }: {
+    isLive: (bodyId: BodyId) => boolean;
+    explodedMatrices: ReadonlyMap<BodyId, readonly number[]> | null;
+    substituted?: ReadonlySet<string>;
+  }
+): (sheet: Pick<DrawingSheet, 'views' | 'annotations'>) => SheetPartRowSwaps {
+  const none = (): SheetPartRowSwaps => new Map();
+  const table = document.configurations;
+  const set = document.assembly;
+  if (!table || !set) return none;
+  const pinned = pinnedPartBodies(document);
+  if (pinned.size === 0) return none;
+  const rows = new Set(table.rows.map((row) => row.id));
+  // The parts that claim each body: made from it, or shown as it now.
+  const live = assemblyComponentBodies(document, isLive);
+  const claims = new Map<BodyId, AssemblyComponent[]>();
+  for (const component of set.components)
+    for (const bodyId of new Set(
+      [component.bodyId, live.get(component.id)].filter(
+        (id): id is BodyId => !!id
+      )
+    ))
+      claims.set(bodyId, [...(claims.get(bodyId) ?? []), component]);
+  // The pinned parts that may be drawn as each body.
+  const mayBe = new Map<BodyId, Set<string>>();
+  for (const [componentId, { bodies }] of pinned)
+    for (const bodyId of bodies)
+      mayBe.set(bodyId, new Set([...(mayBe.get(bodyId) ?? []), componentId]));
+  // The parts a joint places: their pose depends on what each row builds.
+  const jointed = new Set(
+    set.joints.flatMap((joint) => [
+      joint.parent.componentId,
+      joint.child.componentId
+    ])
+  );
+  const certain = new Map<BodyId, PartRowSwap | null>();
+  const swapOf = (bodyId: BodyId): PartRowSwap | null => {
+    if (!certain.has(bodyId)) {
+      const by = claims.get(bodyId) ?? [];
+      const rowIds = new Set(
+        by.map((component) =>
+          component.configurationId && rows.has(component.configurationId)
+            ? component.configurationId
+            : ''
+        )
+      );
+      const rowId = [...rowIds][0] ?? '';
+      const ids = new Set(by.map((component) => component.id));
+      const sure =
+        by.length > 0 &&
+        rowIds.size === 1 &&
+        rowId !== '' &&
+        rowId !== table.activeRowId &&
+        !substituted?.has(rowId) &&
+        by.every((component) => component.bodyId === bodyId) &&
+        [...(mayBe.get(bodyId) ?? [])].every((id) => ids.has(id));
+      certain.set(bodyId, sure ? { rowId, componentIds: [...ids] } : null);
+    }
+    return certain.get(bodyId)!;
+  };
+  return (sheet) => {
+    const out = new Map<DrawingViewId, Map<BodyId, PartRowSwap>>();
+    const baseOf = baseViewOf(sheet);
+    const named = viewNamedRows(sheet, document);
+    for (const view of sheet.views) {
+      if (view.section || !inScope(sheet, view, baseOf(view))) continue;
+      const rowId = named.get(view.viewId);
+      if (rowId && rowId !== table.activeRowId) continue;
+      const swaps = new Map<BodyId, PartRowSwap>();
+      for (const bodyId of view.bodyIds) {
+        const swap = swapOf(bodyId);
+        if (!swap) continue;
+        if (
+          view.exploded &&
+          (!explodedMatrices?.has(bodyId) ||
+            swap.componentIds.some((id) => jointed.has(id)))
+        )
+          continue;
+        swaps.set(bodyId, swap);
+      }
+      if (swaps.size > 0) out.set(view.viewId, swaps);
+    }
+    return out;
+  };
+}
+
+/**
+ * #2840: whether a pinned part's body drawn from its own row is drawn
+ * `right` or is `unread` (`PartRowState`): unread when a dimension, a note
+ * or a balloon on the sheet names the body (in this view, or on the paper),
+ * a hole table lists the view's bores, or the body has a cosmetic thread
+ * (`threaded`) in either row. Read from the stored annotations as text, so
+ * any reference to the body counts.
+ */
+export function partRowState(
+  sheet: Pick<DrawingSheet, 'annotations'>,
+  viewId: DrawingViewId,
+  bodyId: BodyId,
+  threaded: boolean
+): PartRowState {
+  if (threaded) return 'unread';
+  const named = JSON.stringify(bodyId);
+  for (const annotation of sheet.annotations ?? []) {
+    const on = (annotation as { viewId?: DrawingViewId }).viewId;
+    if (annotation.kind === 'hole-table' && on === viewId) return 'unread';
+    if (
+      (on === undefined || on === viewId) &&
+      JSON.stringify(annotation).includes(named)
+    )
+      return 'unread';
+  }
+  return 'right';
 }
 
 /** "A", "A and B", "A, B and C". */
