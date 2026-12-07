@@ -3,9 +3,27 @@ import { Save } from 'lucide-react';
 import { MAX_CHECKPOINT_REASON_LENGTH } from '@openzcad/shared';
 import { useModalFocus } from '../lib/useModalFocus';
 
+/**
+ * Where the save point is kept, said before the user submits (#2084):
+ * `device` when no account is signed in, `device-only` when one is but the
+ * project stays on this device, `account` when the account holds it and
+ * `shared` when the project is another account's, shared with this one.
+ */
+export type SaveRevisionDestination =
+  'account' | 'shared' | 'device' | 'device-only';
+
+const DESTINATION_TEXT: Record<SaveRevisionDestination, string> = {
+  account: 'Saved with this project in your account.',
+  shared: 'Saved with this shared project.',
+  device: 'Saved on this device only.',
+  'device-only':
+    'Saved on this device only — not to your account. Use Save to my account to keep it there.'
+};
+
 export interface SaveRevisionDialogProps {
   /** Shown so the user can see which project they are marking. */
   projectName: string;
+  destination: SaveRevisionDestination;
   onCancel(): void;
   onSave(name: string): void;
 }
@@ -22,6 +40,7 @@ export interface SaveRevisionDialogProps {
  */
 export function SaveRevisionDialog({
   projectName,
+  destination,
   onCancel,
   onSave
 }: SaveRevisionDialogProps) {
@@ -47,6 +66,7 @@ export function SaveRevisionDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="save-revision-dialog-title"
+        aria-describedby="save-revision-destination"
         tabIndex={-1}
         onKeyDown={(event) => {
           if (event.key === 'Escape') {
@@ -60,6 +80,7 @@ export function SaveRevisionDialog({
           Name this save
         </h2>
         <p>A save point of {projectName} to restore or branch from later.</p>
+        <p id="save-revision-destination">{DESTINATION_TEXT[destination]}</p>
         <form onSubmit={submit}>
           <label className="save-revision-name">
             <span>Name</span>

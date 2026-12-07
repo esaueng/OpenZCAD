@@ -1368,6 +1368,35 @@ button.history-row-refused.is-reopen:focus-visible {
   outline-offset: 1px;
 }
 
+/* A failed pick an earlier failure on the same body explains: the badge
+   names that step and goes to it. Quieter than a failure of its own, since
+   fixing the step it names is the repair. */
+button.history-row-blocked {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  min-height: 22px;
+  padding: 1px 6px;
+  color: var(--color-text-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+button.history-row-blocked:hover {
+  color: var(--color-error-text);
+  background: color-mix(in srgb, var(--color-error) 10%, transparent);
+}
+
+button.history-row-blocked:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
 /* The row's actions open over the value's end on hover or keyboard focus
    and take no room of their own; the value fades for them. They stay laid
    out at rest (only transparent), so a pointer or a test finds them where

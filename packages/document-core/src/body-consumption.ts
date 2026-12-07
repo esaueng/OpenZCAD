@@ -1,17 +1,22 @@
 import {
+  BODY_COLOR_CHOSEN_METADATA_KEY,
+  BODY_COLOR_METADATA_KEY,
+  chosenBodyColor,
+  DEFAULT_BODY_COLOR,
   splitOtherBodyIds,
   transformStampBodyIds,
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
   isInPlaceTransform,
   type BodyId,
+  type BodyNode,
   type FeatureData,
   type FeatureId,
   type FeatureNode,
   type ProjectDocument
 } from '@openzcad/shared';
 import { listFeaturesInOrder } from './feature-order';
-import { booleanConsumedBodyIds, findBodyNode } from './index';
+import { booleanConsumedBodyIds, findBodyNode, findFeature } from './index';
 
 /**
  * The separate input body a feature REPLACES — consumes, and leaves its own
@@ -111,6 +116,79 @@ export function featureReplacedInputBody(feature: FeatureNode): BodyId | null {
   if (!feature.bodyId) return null;
   const source = replacedInputBodyId(feature.data);
   return source === feature.bodyId ? null : source;
+}
+
+/**
+ * The colour a body asks to be drawn and exported in (`chosenBodyColor`), or
+ * null for the neutral default. #2206: a manually suppressed step that
+ * replaces its input passes that input through under its own result id
+ * ({@link replacedInputBodyId}), so the result body shows the input's
+ * geometry while its node carries only the stamp the step wrote when it was
+ * added. Such a body with no colour of its own takes its input's, resolved
+ * with the input's own feature kind (an unmarked pre-G2 colour included) and
+ * through any further suppressed steps, exactly as the body would look had
+ * the step never been added. A colour chosen on the result body itself
+ * still wins: that is the body on screen, so it is where a pick lands.
+ *
+ * A rollback pause passes nothing through and so inherits nothing. The
+ * lookups are the caller's, so a loop over every body stays linear.
+ */
+export function passThroughChosenBodyColor(
+  body: BodyNode,
+  featureOf: (featureId: FeatureId) => FeatureNode | undefined,
+  bodyOf: (bodyId: BodyId) => BodyNode | undefined
+): string | null {
+  const seen = new Set<BodyId>();
+  let current: BodyNode | undefined = body;
+  while (current && !seen.has(current.bodyId)) {
+    seen.add(current.bodyId);
+    const feature = featureOf(current.featureId);
+    const own = chosenBodyColor(current.metadata, feature?.featureKind);
+    if (own !== null) return own;
+    if (
+      !feature ||
+      !isFeatureManuallySuppressed(feature) ||
+      isFeatureRollbackSuppressed(feature)
+    ) {
+      return null;
+    }
+    const source = featureReplacedInputBody(feature);
+    current = source === null ? undefined : bodyOf(source);
+  }
+  return null;
+}
+
+/**
+ * The body metadata that sets `bodyId`'s colour to `color`, marked as
+ * chosen, or for null returns it to the default. #2206: the result body of
+ * a step that replaces its input inherits that input's colour wherever the
+ * step is suppressed ({@link passThroughChosenBodyColor}), in this document
+ * or in any configuration row that suppresses it, so clearing its colour
+ * would not show the default there. Such a body records the default as
+ * its chosen colour instead, so "Reset to default" shows the default in
+ * every row; any other body has both keys cleared, as before.
+ */
+export function bodyColorMetadata(
+  document: ProjectDocument,
+  bodyId: BodyId,
+  color: string | null
+): Record<string, string | boolean | null> {
+  if (color !== null)
+    return {
+      [BODY_COLOR_METADATA_KEY]: color,
+      [BODY_COLOR_CHOSEN_METADATA_KEY]: true
+    };
+  const body = findBodyNode(document, bodyId);
+  const feature = body ? findFeature(document, body.featureId) : undefined;
+  return feature && featureReplacedInputBody(feature) !== null
+    ? {
+        [BODY_COLOR_METADATA_KEY]: DEFAULT_BODY_COLOR,
+        [BODY_COLOR_CHOSEN_METADATA_KEY]: true
+      }
+    : {
+        [BODY_COLOR_METADATA_KEY]: null,
+        [BODY_COLOR_CHOSEN_METADATA_KEY]: null
+      };
 }
 
 /**

@@ -53,7 +53,7 @@ interface Tab {
     [K in keyof ProjectEditingHandlers]: ReturnType<typeof vi.fn>;
   };
   /** Resolves `prepareYield`'s answer; defaults to true at once. */
-  prepare: { answer: () => Promise<boolean> };
+  prepare: { answer: () => Promise<boolean | 'save-failed'> };
 }
 
 function openTab(
@@ -65,7 +65,7 @@ function openTab(
     now?: () => number;
   } = {}
 ): Tab {
-  const prepare = { answer: () => Promise.resolve(true) };
+  const prepare: Tab['prepare'] = { answer: () => Promise.resolve(true) };
   const handlers = {
     onAnswered: vi.fn(),
     onPromoted: vi.fn(),
@@ -214,6 +214,28 @@ describe('project tab handoff', () => {
 
     await expect(b.tracker.requestEditing()).resolves.toBe('declined');
 
+    expect(a.tracker.ownership.owned).toBe(true);
+    expect(b.tracker.ownership.owned).toBe(false);
+    a.tracker.giveUp();
+    b.tracker.giveUp();
+  });
+
+  // #2151: an owner whose edits could not be written to this device was
+  // reported as finishing a save, and the asking tab said to try again.
+  it('says when the owner kept the project because its device save failed', async () => {
+    withLockManager();
+    const bus = new FakeBus();
+    const a = openTab(bus, 'a');
+    const b = openTab(bus, 'b');
+    await answered(a);
+    await answered(b);
+    a.prepare.answer = () => Promise.resolve('save-failed');
+
+    await expect(b.tracker.requestEditing()).resolves.toBe('save-failed');
+
+    expect(bus.sent.find((message) => message.type === 'declined')).toEqual(
+      expect.objectContaining({ reason: 'save-failed' })
+    );
     expect(a.tracker.ownership.owned).toBe(true);
     expect(b.tracker.ownership.owned).toBe(false);
     a.tracker.giveUp();
@@ -463,6 +485,30 @@ describe('project tab handoff', () => {
     ).toBe(true);
     expect(
       isProjectHandoffMessage({ type: 'request', projectId: 'p', from: 't' })
+    ).toBe(false);
+    // A busy owner, and one from before reasons, send no reason.
+    expect(
+      isProjectHandoffMessage({
+        type: 'declined',
+        projectId: 'p',
+        requestId: 'r'
+      })
+    ).toBe(true);
+    expect(
+      isProjectHandoffMessage({
+        type: 'declined',
+        projectId: 'p',
+        requestId: 'r',
+        reason: 'save-failed'
+      })
+    ).toBe(true);
+    expect(
+      isProjectHandoffMessage({
+        type: 'declined',
+        projectId: 'p',
+        requestId: 'r',
+        reason: 'other'
+      })
     ).toBe(false);
     expect(isProjectHandoffMessage({ type: 'other', projectId: 'p' })).toBe(
       false

@@ -217,13 +217,20 @@ export interface TopBarProps {
   onWorkspaceModeIntent?(mode: WorkspaceMode): void;
   saveToAccount?: boolean;
   /**
-   * The account's project list was read and this project is not on it. Only
-   * then is "Not shared" a fact; an unreachable account cannot say whether
-   * the project is in it, and keeps the room's own status.
+   * The project is known to be on this device only (see
+   * `knownDeviceOnlyProject`): signed out and never in the account, or the
+   * account's project list was read without it. Only then is "Not shared" a
+   * fact; an unreachable account cannot say whether the project is in it,
+   * and keeps the room's own status.
    */
   knownDeviceOnly?: boolean;
   /** Saves a revision: File › Save revision and the save chip's actions. */
   onSave(): void;
+  /**
+   * The chip's "Save to my account": the one save that sends a device-only
+   * project to the account. Without it the chip falls back to `onSave`.
+   */
+  onSaveToAccount?(): void;
   /** Opens the naming dialog: File › Save revision as…. */
   onSaveAs(): void;
   onImportFiles(files: File[]): void;
@@ -458,6 +465,7 @@ export function TopBar({
   saveToAccount = false,
   knownDeviceOnly = false,
   onSave,
+  onSaveToAccount,
   onSaveAs,
   onImportFiles,
   projectTransferBusy,
@@ -1035,7 +1043,9 @@ export function TopBar({
                 ? onReviewEditFailure
                 : reviewConflict
                   ? onReviewConflict
-                  : onSave
+                  : saveToAccount && !editRefusal
+                    ? (onSaveToAccount ?? onSave)
+                    : onSave
             }
             aria-label={
               reviewConflict ? `${saveLabel}: choose a version` : saveLabel

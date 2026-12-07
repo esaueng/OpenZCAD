@@ -3,13 +3,18 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   decodeAssistantConsent,
+  decodeLiveAgentConsent,
   encodeAssistantConsent,
+  encodeLiveAgentConsent,
   fromBase64Url,
   macAssistantConsent,
+  macLiveAgentConsent,
   toBase64Url
 } from '@openzcad/crypto';
 import {
   ASSISTANT_CONSENT_COPY_VERSION,
+  LIVE_AGENT_CONSENT_COPY_VERSION,
+  LIVE_AGENT_CONSENT_ROUTE,
   type E2eeAssistantConsentRecord,
   type E2eeSaveAssistantConsentRequest
 } from '@openzcad/shared';
@@ -18,8 +23,14 @@ import {
   type AssistantConsentApi
 } from '../lib/e2ee/assistantConsent';
 import { E2eeApiError } from '../lib/e2ee/e2eeApi';
+import {
+  LIVE_AGENT_CONSENT_STOPPED_EVENT,
+  liveAgentConsentStops,
+  resetLiveAgentConsentStopsForTests
+} from '../lib/agent/liveAgentConsentStops';
 import { lockAccount, rememberUnlockedAccount } from '../lib/e2ee/unlockedKeys';
 import { assistantConsentRoute } from '../lib/assistant/consentCopy';
+import { withLockManager } from '../test/fakeLockManager';
 import { AssistantAccessSettings, routeWords } from './AssistantAccessSettings';
 import { AssistantConsentSummary } from './assistant/AssistantConsentSummary';
 
@@ -357,5 +368,206 @@ describe('Settings › Encryption › Assistant access, once per mount', () => {
     expect(await screen.findByText('Secret bracket')).toBeTruthy();
     expect(api.list).toHaveBeenCalledTimes(1);
     expect(loadName.mock.calls).toEqual([['proj_a']]);
+  });
+});
+
+describe('Settings › Encryption › Local agent access (L21 B5)', () => {
+  async function agentRow(
+    projectId: string,
+    sequence: number
+  ): Promise<E2eeAssistantConsentRecord> {
+    const record = encodeLiveAgentConsent({
+      userId: USER,
+      projectId,
+      allowed: true,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      sequence
+    });
+    return {
+      projectId,
+      record: toBase64Url(record),
+      recordMac: toBase64Url(await macLiveAgentConsent(ACCOUNT_KEY, record)),
+      allowed: true,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: LIVE_AGENT_CONSENT_ROUTE,
+      sequence,
+      updatedAt: '2026-12-05T00:00:00.000Z',
+      revokedAt: null
+    };
+  }
+
+  it('lists the agent’s own records and revokes one without the assistant’s', async () => {
+    unlock();
+    const user = userEvent.setup();
+    const agent = fakeApi([await agentRow('proj_a', 2)]);
+    // The fake decodes the assistant's kind; the agent's has its own.
+    agent.api.save = vi.fn(
+      async (projectId: string, request: E2eeSaveAssistantConsentRequest) => {
+        const decoded = decodeLiveAgentConsent(fromBase64Url(request.record));
+        const entry: E2eeAssistantConsentRecord = {
+          projectId,
+          ...request,
+          allowed: decoded.allowed,
+          copyVersion: decoded.copyVersion,
+          route: decoded.route,
+          sequence: decoded.sequence,
+          updatedAt: '2026-12-05T01:00:00.000Z',
+          revokedAt: decoded.allowed ? null : '2026-12-05T01:00:00.000Z'
+        };
+        agent.rows.set(projectId, entry);
+        return { consent: entry };
+      }
+    );
+    const stopped = vi.fn();
+    window.addEventListener(LIVE_AGENT_CONSENT_STOPPED_EVENT, stopped);
+    try {
+      render(
+        <AssistantAccessSettings
+          userId={USER}
+          unlocked
+          kind="live-agent"
+          api={agent.api}
+          pins={memoryConsentPins()}
+          loadProjectName={loadProjectName}
+        />
+      );
+      expect(await screen.findByText('Local agent access')).toBeTruthy();
+      // The group shows once the list is read; its rows once verified.
+      expect(
+        await screen.findByText('Allowed for a local agent you connect.')
+      ).toBeTruthy();
+      await user.click(
+        await screen.findByRole('button', {
+          name: 'Revoke local agent access to Secret bracket'
+        })
+      );
+      await waitFor(() =>
+        expect(agent.rows.get('proj_a')).toMatchObject({
+          allowed: false,
+          sequence: 3
+        })
+      );
+      // This device's sessions end, and it asks again until an Allow here;
+      // the assistant's Stop generation is never touched.
+      expect(stopped).toHaveBeenCalledTimes(1);
+      expect(liveAgentConsentStops().stopped(USER, 'proj_a')).toBe(true);
+      expect(
+        Object.keys(localStorage).filter((key) =>
+          key.startsWith('openzcad:e2ee-assistant-')
+        )
+      ).toEqual([]);
+    } finally {
+      window.removeEventListener(LIVE_AGENT_CONSENT_STOPPED_EVENT, stopped);
+      localStorage.clear();
+      resetLiveAgentConsentStopsForTests();
+    }
+  });
+
+  it('pins a verified record under the consent lock when it is free', async () => {
+    unlock();
+    const locks = withLockManager();
+    resetLiveAgentConsentStopsForTests();
+    // Another device revoked: sequence 3. This device pinned 1 before.
+    const revoked = await agentRow('proj_a', 3);
+    const record = encodeLiveAgentConsent({
+      userId: USER,
+      projectId: 'proj_a',
+      allowed: false,
+      copyVersion: LIVE_AGENT_CONSENT_COPY_VERSION,
+      route: '',
+      sequence: 3
+    });
+    const agent = fakeApi([
+      {
+        ...revoked,
+        record: toBase64Url(record),
+        recordMac: toBase64Url(await macLiveAgentConsent(ACCOUNT_KEY, record)),
+        allowed: false,
+        route: '',
+        revokedAt: '2026-12-05T00:00:00.000Z'
+      }
+    ]);
+    const pins = memoryConsentPins('live-agent');
+    await pins.write(USER, 'proj_a', 1);
+    const name = `openzcad:live-agent-consent:v1:${USER}:proj_a`;
+    const write = pins.write.bind(pins);
+    let heldWhileWriting: boolean | null = null;
+    pins.write = async (...args) => {
+      heldWhileWriting = locks.isHeld(name);
+      return write(...args);
+    };
+    try {
+      render(
+        <AssistantAccessSettings
+          userId={USER}
+          unlocked
+          kind="live-agent"
+          api={agent.api}
+          pins={pins}
+          loadProjectName={loadProjectName}
+        />
+      );
+      // A later replay of the older allowance is then a rollback here.
+      await waitFor(async () =>
+        expect(await pins.read(USER, 'proj_a')).toBe(3)
+      );
+      expect(heldWhileWriting).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      resetLiveAgentConsentStopsForTests();
+    }
+  });
+
+  it('lists the agent’s records at once while the lock is held, and pins them once it frees', async () => {
+    unlock();
+    const locks = withLockManager();
+    resetLiveAgentConsentStopsForTests();
+    const agent = fakeApi([await agentRow('proj_a', 2)]);
+    const pins = memoryConsentPins('live-agent');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Another tab's Allow holds the project's lock.
+    void locks.request(
+      `openzcad:live-agent-consent:v1:${USER}:proj_a`,
+      () => held
+    );
+    try {
+      render(
+        <AssistantAccessSettings
+          userId={USER}
+          unlocked
+          kind="live-agent"
+          api={agent.api}
+          pins={pins}
+          loadProjectName={loadProjectName}
+        />
+      );
+      // The list shows (Revoke included) while the Allow holds the lock,
+      // and writes nothing: no re-MAC outside the lock.
+      expect(
+        await screen.findByText('Allowed for a local agent you connect.')
+      ).toBeTruthy();
+      expect(
+        await screen.findByRole('button', {
+          name: 'Revoke local agent access to Secret bracket'
+        })
+      ).toBeTruthy();
+      expect(agent.api.save).not.toHaveBeenCalled();
+      // Its writes wait for the lock, behind the Allow, and then land.
+      expect(
+        locks.pendingCount(`openzcad:live-agent-consent:v1:${USER}:proj_a`)
+      ).toBe(1);
+      expect(await pins.read(USER, 'proj_a')).toBeNull();
+      release();
+      await waitFor(async () =>
+        expect(await pins.read(USER, 'proj_a')).toBe(2)
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      resetLiveAgentConsentStopsForTests();
+    }
   });
 });

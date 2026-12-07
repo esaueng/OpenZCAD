@@ -26,6 +26,7 @@ import {
   type LocalHistoryAppend
 } from './lib/localHistoryAppend';
 import {
+  bodyColorMetadata,
   documentPrintClearance,
   effectiveConfigurationRow,
   documentForConfigurationExport,
@@ -33,6 +34,8 @@ import {
   repairLegacyBracketRecipe
 } from '@openzcad/document-core';
 import type { PrintClearanceState } from './components/PrintClearanceRow';
+import type { ImportStorage } from './components/ImportStorageDialog';
+import { settleOwnShaprPreview } from './lib/shaprPreviewSettle';
 import {
   DisplayUnitsProvider,
   displayEntryText,
@@ -142,7 +145,7 @@ import {
   toggleBodyIsolation,
   type BodyIsolation
 } from './lib/bodyIsolation';
-import { failedFeatureIds } from './lib/featureRepair';
+import { blockedFailures, failedFeatureIds } from './lib/featureRepair';
 import { featureHistory, relatedFeatureIds } from './lib/featureHistory';
 import {
   emptyExportMessage,
@@ -236,6 +239,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type ChangeEvent,
   type ComponentProps,
   type JSXElementConstructor
@@ -243,6 +247,7 @@ import {
 import { useRetryingImport } from './hooks/useRetryingImport';
 import { ExportDialogBoundary } from './components/ExportDialogBoundary';
 import {
+  Bot,
   Box,
   DraftingCompass,
   Camera,
@@ -325,6 +330,12 @@ import type {
   LiveAgentCheck,
   LiveAgentHost
 } from './lib/agent/liveAgentWorkspace';
+import {
+  agentConnectActive,
+  agentConnectState,
+  requestAgentConnectCode,
+  subscribeAgentConnect
+} from './lib/agent/agentConnectLink';
 import {
   appendRevision,
   createCheckpoint,
@@ -429,8 +440,6 @@ import type {
 } from '@openzcad/shared';
 import {
   applyOrganizationUpdate,
-  BODY_COLOR_CHOSEN_METADATA_KEY,
-  BODY_COLOR_METADATA_KEY,
   BODY_OPACITY_METADATA_KEY,
   compareProjectSummaries,
   DEFAULT_PROJECT_ORGANIZATION,
@@ -859,7 +868,10 @@ import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
 import { reportProjectListingFailure } from './lib/projectListingFailure';
-import { WORKSPACE_MODE_OPTIONS } from './lib/topBarPresentation';
+import {
+  WORKSPACE_MODE_OPTIONS,
+  knownDeviceOnlyProject
+} from './lib/topBarPresentation';
 import { PanelResizer } from './components/PanelResizer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { PatternProgressSlot } from './components/PatternProgressSlot';
@@ -1221,6 +1233,16 @@ import type {
 import type { SketchEditValidation } from './lib/sketch/editing';
 import { useSketchFilletDraft } from './lib/sketch/useSketchFilletDraft';
 import { planFaceOffset } from './lib/interaction/faceOffsetPlan';
+import {
+  followMovedEdges,
+  previewsOffsetBeforeBlendsFirst,
+  refusalInvitesOffsetBeforeBlends,
+  rememberOffsetBeforeBlends,
+  rememberedOffsetBeforeBlends,
+  type OffsetBeforeBlends,
+  type RebuiltForFollowing,
+  type RememberedOffsetBeforeBlends
+} from './lib/interaction/offsetBeforeBlends';
 import {
   withFaceSweepReading,
   type FaceSweepReading
@@ -1622,6 +1644,13 @@ const SharePage = preloadableSlot('Shared link', () =>
     default: module.SharePage
   }))
 );
+// L21: the live agent connect card and pills, loaded only once a link, a
+// connect-code request or a connection exists.
+const LiveAgentConnect = preloadableLazy(() =>
+  import('./components/agent/LiveAgentConnect').then((module) => ({
+    default: module.LiveAgentConnect
+  }))
+);
 const LazyNumericKeypad = preloadableLazy(() =>
   import('./components/NumericKeypad').then((module) => ({
     default: module.NumericKeypad
@@ -1936,6 +1965,11 @@ const LazySaveStateCompareDialog = lazyWithStaleChunkNotice(() =>
     default: module.SaveStateCompareDialog
   }))
 );
+const LazyImportStorageDialog = lazyWithStaleChunkNotice(() =>
+  import('./components/ImportStorageDialog').then((module) => ({
+    default: module.ImportStorageDialog
+  }))
+);
 const LazySaveRevisionDialog = lazyWithStaleChunkNotice(() =>
   import('./components/SaveRevisionDialog').then((module) => ({
     default: module.SaveRevisionDialog
@@ -2195,6 +2229,7 @@ const ResumeSessionDialog = withSuspense(LazyResumeSessionDialog);
 const SharedLinkCopyDialog = withSuspense(LazySharedLinkCopyDialog);
 
 const SaveRevisionDialog = withSuspense(LazySaveRevisionDialog);
+const ImportStorageDialog = withSuspense(LazyImportStorageDialog);
 
 const CommentsPanel = withSuspense(LazyCommentsPanel);
 function SaveStatePreviewNotice(
@@ -2511,8 +2546,10 @@ import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
 import {
   DIRECT_EDIT_BUSY,
-  useDirectEditCommit
+  useDirectEditCommit,
+  type DirectEditRoute
 } from './hooks/useDirectEditCommit';
+import { introducesBuildFailure } from './lib/directEditVerdict';
 import { useRetakenRelease } from './hooks/useRetakenRelease';
 import { useSettledFlag } from './hooks/useSettledFlag';
 import { useSteadySaveState } from './hooks/useSteadySaveState';
@@ -2897,6 +2934,13 @@ const PROJECT_EDITING_MOVING_NOTICE =
 const PROJECT_EDITING_DECLINED_NOTICE =
   'Editing is locked: the other tab is finishing a save. Click here to try again.';
 /**
+ * The owner tab kept the project because its latest edits could not be
+ * written to this device (#2151): they exist only in that tab, so the user
+ * is sent back there rather than told to wait for a save that failed.
+ */
+const PROJECT_EDITING_SAVE_FAILED_NOTICE =
+  'Editing is locked: the other tab couldn’t save its latest edits to this device. Go back to that tab to keep them.';
+/**
  * The tab editing the project never answered: it is frozen, or it loaded
  * before tabs could hand editing over. Neither ever will. Taking the project
  * anyway (Take over editing, beside this notice) loses whatever that tab
@@ -2915,6 +2959,7 @@ const PROJECT_HANDOFF_NOTICES: ReadonlySet<string> = new Set([
   PROJECT_OPEN_ELSEWHERE_NOTICE,
   PROJECT_EDITING_MOVING_NOTICE,
   PROJECT_EDITING_DECLINED_NOTICE,
+  PROJECT_EDITING_SAVE_FAILED_NOTICE,
   PROJECT_EDITING_UNANSWERED_NOTICE,
   PROJECT_EDITING_MOVED_NOTICE,
   PROJECT_EDITING_TAKEN_NOTICE
@@ -2962,7 +3007,35 @@ interface OffsetEditPlan {
   validationTargets?: AffectedFeatureTarget[];
   preflightRejection?: string;
   sweepReading?: () => FaceSweepReading | undefined;
+  /**
+   * The same face move placed before the fillets that end the body, for a
+   * local move the kernel refuses to carry them through
+   * (`offsetBeforeBlends`). Built only once it is wanted.
+   */
+  beforeBlends?: () => OffsetEditPlan | null;
+  /**
+   * That second route built at a smaller value of this drag, on this
+   * document: a preview tries it before the local move.
+   */
+  beforeBlendsFirst?: boolean;
+  /**
+   * On a plan that is that second route: the sentence its success message
+   * ends with, naming the fillet the row was placed before.
+   */
+  placementNote?: string;
+  /** On a plan that is that second route: the route. */
+  route?: OffsetBeforeBlends;
+  /**
+   * On a plan that is that second route: the same route with the picks of a
+   * fillet that lost its edge to the move rewritten (`followMovedEdges`).
+   */
+  follow?: (
+    refused: RebuiltForFollowing
+  ) => OffsetEditPlan | 'needs-topology' | null;
 }
+
+/** More rebuilds than any run of fillets needs; a bound, not a budget. */
+const OFFSET_BEFORE_BLENDS_REBUILDS = 8;
 
 interface OffsetPreviewCandidate {
   selectionKey: string;
@@ -2980,6 +3053,12 @@ interface OffsetPreviewCandidate {
   preflightRejection?: string;
   /** The display mesh's view of the path, read only after a collision refusal. */
   sweepReading?: () => FaceSweepReading | undefined;
+  /** The plan's second route (`OffsetEditPlan.beforeBlends`). */
+  beforeBlends?: () => OffsetEditPlan | null;
+  /** `OffsetEditPlan.beforeBlendsFirst`. */
+  beforeBlendsFirst?: boolean;
+  /** Set once the candidate is that route (`OffsetEditPlan.placementNote`). */
+  placementNote?: string;
   /**
    * A face set's leading-plane frame: the faces it moves. The rest of the
    * set stays where it is on the source body. Absent: every face moves.
@@ -4200,6 +4279,16 @@ export function App() {
   >(new Set());
   /** Open while the user is naming a save point. */
   const [namingSave, setNamingSave] = useState(false);
+  /**
+   * The project a Library CAD import is about to make, while the user picks
+   * where it is kept (#2099); the ref settles the waiting import.
+   */
+  const [importStorageName, setImportStorageName] = useState<string | null>(
+    null
+  );
+  const importStorageSettleRef = useRef<
+    ((storage: ImportStorage | null) => void) | null
+  >(null);
   /** L08: the review comments panel, and what it holds for which project. */
   const [commentsOpen, setCommentsOpen] = useState(false);
   // The open project's Properties, from the compact project sheet.
@@ -4310,6 +4399,14 @@ export function App() {
   } | null>(null);
   // Named `doc` (not `document`) so the global DOM document is never shadowed.
   const [doc, setDoc] = useState<ProjectDocument | null>(null);
+  // A Shapr3D preview is of the project it was started in: leaving that
+  // project drops it, so it can never be applied to the next one opened.
+  const shaprPreviewProjectId = doc?.projectId ?? null;
+  useEffect(() => {
+    shaprPreviewAbortRef.current?.abort();
+    shaprPreviewAbortRef.current = null;
+    setPendingShaprImport(null);
+  }, [shaprPreviewProjectId]);
   // Counts Undo and Redo steps. A commit replaces `doc` too, so the rail's
   // held pick tells a rewind from a commit settling by this, not by `doc`.
   const [historyStep, setHistoryStep] = useState(0);
@@ -5678,6 +5775,14 @@ export function App() {
   keypadRef.current = keypad;
   /** Latest pointer/entry value stays transient until an exact frame lands. */
   const offsetPreviewValueRef = useRef<number | null>(null);
+  /**
+   * What this drag found of the pick whose offset built only before the
+   * fillets that end its body (`RememberedOffsetBeforeBlends`). Dropped when
+   * the pick is put down.
+   */
+  const offsetBeforeBlendsRef = useRef<RememberedOffsetBeforeBlends | null>(
+    null
+  );
   /**
    * The offset the viewer's own mesh proxy draws the offset face at, as the
    * viewer reports it (`onOffsetProxyShown`); null while it draws the part.
@@ -7244,7 +7349,9 @@ export function App() {
               ...(plan.preflightRejection
                 ? { preflightRejection: plan.preflightRejection }
                 : {}),
-              ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {})
+              ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {}),
+              ...(plan.beforeBlends ? { beforeBlends: plan.beforeBlends } : {}),
+              ...(plan.beforeBlendsFirst ? { beforeBlendsFirst: true } : {})
             }
           : null;
       },
@@ -7252,18 +7359,98 @@ export function App() {
         if (candidate.preflightRejection) {
           throw new Error(candidate.preflightRejection);
         }
-        const derived = await geometry.previewGeometry(candidate.document, {
-          signal,
-          deferTopology: true,
-          prepareBodyId: candidate.bodyId,
-          // Built like the release check, so preview and commit agree.
-          proposeCarry: true
-        });
-        const live = managerRef.current;
-        const documentMoved =
-          !live ||
-          live.document.projectId !== candidate.baseProjectId ||
-          live.document.version !== candidate.baseVersion;
+        const preview = (document: ProjectDocument, topology = false) =>
+          geometry.previewGeometry(document, {
+            signal,
+            ...(topology ? {} : { deferTopology: true }),
+            prepareBodyId: candidate.bodyId,
+            // Built like the release check, so preview and commit agree.
+            proposeCarry: true
+          });
+        const moved = () => {
+          const live = managerRef.current;
+          return (
+            !live ||
+            live.document.projectId !== candidate.baseProjectId ||
+            live.document.version !== candidate.baseVersion
+          );
+        };
+        // The same move placed before the fillets beside the face. When it
+        // builds, the candidate becomes that route, so the frame shown is
+        // the edit it names; when it does not, nothing of it is kept.
+        const beforeBlends = async () => {
+          const base = managerRef.current?.document;
+          if (!base || !candidate.beforeBlends || moved()) return null;
+          try {
+            let plan = candidate.beforeBlends();
+            for (
+              let rebuilds = 0;
+              plan && rebuilds < OFFSET_BEFORE_BLENDS_REBUILDS;
+              rebuilds += 1
+            ) {
+              plan.command.validate(base);
+              const document = plan.command.apply(base);
+              const rebuilt = await preview(document);
+              if (
+                !offsetPreviewRejection({
+                  label: plan.command.label,
+                  bodyId: plan.bodyId,
+                  command: plan.command,
+                  ...(plan.validationTargets
+                    ? { validationTargets: plan.validationTargets }
+                    : {}),
+                  derived: rebuilt,
+                  documentMoved: moved()
+                }) &&
+                // Placed earlier in history, the route replays features the
+                // local move never touched: none of them may stop building.
+                !introducesBuildFailure(base.derived, rebuilt)
+              ) {
+                candidate.command = plan.command;
+                candidate.document = document;
+                candidate.label = plan.command.label;
+                candidate.successMessage = plan.successMessage;
+                if (plan.validationTargets)
+                  candidate.validationTargets = plan.validationTargets;
+                if (plan.placementNote)
+                  candidate.placementNote = plan.placementNote;
+                delete candidate.sweepReading;
+                delete candidate.beforeBlends;
+                if (plan.route)
+                  offsetBeforeBlendsRef.current = rememberOffsetBeforeBlends(
+                    offsetBeforeBlendsRef.current,
+                    {
+                      key: candidate.selectionKey,
+                      projectId: candidate.baseProjectId,
+                      version: candidate.baseVersion,
+                      offset: candidate.offset
+                    },
+                    plan.route
+                  );
+                return rebuilt;
+              }
+              if (moved()) return null;
+              // A fillet that lost its edge to the move is told which edge
+              // it is now. A drag frame defers the topology that shows it,
+              // so that one frame is rebuilt with it.
+              let next = plan.follow?.(rebuilt) ?? null;
+              if (next === 'needs-topology') {
+                rebuilds += 1;
+                next = plan.follow?.(await preview(document, true)) ?? null;
+              }
+              plan = next === 'needs-topology' ? null : next;
+            }
+          } catch (error) {
+            if (signal.aborted) throw error;
+          }
+          return null;
+        };
+        if (candidate.beforeBlendsFirst) {
+          const routed = await beforeBlends();
+          if (routed) return routed;
+        }
+        const derived = await preview(candidate.document);
+        const documentMoved = moved();
         const rejection = offsetPreviewRejection({
           label: candidate.label,
           bodyId: candidate.bodyId,
@@ -7274,6 +7461,18 @@ export function App() {
           derived,
           documentMoved
         });
+        // A local move refused for the fillets beside the face is tried once
+        // more before them; when that is refused too, the first refusal
+        // stands.
+        if (
+          rejection &&
+          !documentMoved &&
+          !candidate.beforeBlendsFirst &&
+          refusalInvitesOffsetBeforeBlends(rejection)
+        ) {
+          const routed = await beforeBlends();
+          if (routed) return routed;
+        }
         if (rejection) {
           // The whole diagnostic crosses the async boundary — its category,
           // the kernel's words and any limit — not just its sentence. A
@@ -9032,10 +9231,10 @@ export function App() {
   // for its live session, and importing before then would only be refused.
   useEffect(() => {
     const pending = pendingStartImportRef.current;
-    if (!pending || !doc) return;
-    if (pending.projectId === null) {
-      pending.projectId = doc.projectId;
-    } else if (pending.projectId !== doc.projectId) {
+    // Waits for the project made for the files to name itself: another
+    // project opened meanwhile is not where they go.
+    if (!pending || !doc || pending.projectId === null) return;
+    if (pending.projectId !== doc.projectId) {
       pendingStartImportRef.current = null;
       return;
     }
@@ -9749,9 +9948,11 @@ export function App() {
       setStatus(
         result === 'declined'
           ? PROJECT_EDITING_DECLINED_NOTICE
-          : result === 'timeout'
-            ? PROJECT_EDITING_UNANSWERED_NOTICE
-            : PROJECT_OPEN_ELSEWHERE_NOTICE,
+          : result === 'save-failed'
+            ? PROJECT_EDITING_SAVE_FAILED_NOTICE
+            : result === 'timeout'
+              ? PROJECT_EDITING_UNANSWERED_NOTICE
+              : PROJECT_OPEN_ELSEWHERE_NOTICE,
         { sticky: true }
       );
     });
@@ -9763,9 +9964,11 @@ export function App() {
   /**
    * The owner was asked for the project: stop taking edits, write everything
    * pending here and to the account, and become a read-only tab. False, with
-   * the tab left editing, when it is busy or a write did not land.
+   * the tab left editing, when it is busy or a write did not land;
+   * `save-failed` when its edits could not be written to this device, so
+   * the asking tab sends the user back here instead of saying to wait.
    */
-  async function prepareProjectYield(): Promise<boolean> {
+  async function prepareProjectYield(): Promise<boolean | 'save-failed'> {
     if (
       projectYieldBlockedRef.current ||
       projectYieldingRef.current ||
@@ -9801,9 +10004,9 @@ export function App() {
         resume();
         return false;
       }
-    } catch {
+    } catch (error) {
       resume();
-      return false;
+      return error instanceof LocalProjectSaveError ? 'save-failed' : false;
     }
     const manager = managerRef.current;
     if (manager) openedDocumentRef.current = manager.document;
@@ -10381,6 +10584,25 @@ export function App() {
    * over a navigation; the next one picks the change up instead.
    */
   const libraryShown = doc === null && !shareSession;
+  // The import question belongs to the Library: a project, a project being
+  // opened or a share page (loading, or the link's error) replacing it
+  // cancels the import rather than leaving it to reappear when the Library
+  // comes back.
+  const importQuestionHosted =
+    libraryShown && sharePage === null && openingProject === null;
+  const importQuestionHostedRef = useRef(importQuestionHosted);
+  importQuestionHostedRef.current = importQuestionHosted;
+  // Counts departures from the Library: an import that began before one is
+  // abandoned even if the Library is back by the time it resumes.
+  const libraryDeparturesRef = useRef(0);
+  useEffect(() => {
+    if (importQuestionHosted) return;
+    libraryDeparturesRef.current += 1;
+    const settle = importStorageSettleRef.current;
+    importStorageSettleRef.current = null;
+    setImportStorageName(null);
+    settle?.(null);
+  }, [importQuestionHosted]);
   /**
    * The shelf's re-list, for the account card's Retry: true when the
    * account answered, false when it still could not be reached, null when
@@ -11498,7 +11720,10 @@ export function App() {
       faceting.length
         ? [...(featureWarnings ?? []), ...faceting]
         : featureWarnings,
-      shown ?? null
+      shown ?? null,
+      shown && featureWarnings
+        ? blockedFailures(shown, featureWarnings)
+        : undefined
     );
   }, [
     warnings,
@@ -12221,6 +12446,15 @@ export function App() {
       doc && featureAttribution?.derived === doc.derived
         ? failedFeatureIds(featureAttribution.featureWarnings)
         : new Set<FeatureId>(),
+    [doc, featureAttribution]
+  );
+  // Failed picks an earlier failure on the same body explains: History and
+  // its details name that step instead of asking for each to be re-picked.
+  const blockedHistoryFailures = useMemo(
+    () =>
+      doc && featureAttribution?.derived === doc.derived
+        ? blockedFailures(doc, featureAttribution.featureWarnings)
+        : undefined,
     [doc, featureAttribution]
   );
   // #2254: saved bodies a failed feature built nothing for. Nothing of them
@@ -18030,10 +18264,9 @@ export function App() {
     const metadata: Record<string, string | number | boolean | null> = {};
     if (appearance.color !== undefined) {
       // Marked as chosen, so it is drawn even when it equals the stamp the
-      // body's feature wrote; null clears both and the default returns.
-      metadata[BODY_COLOR_METADATA_KEY] = appearance.color;
-      metadata[BODY_COLOR_CHOSEN_METADATA_KEY] =
-        appearance.color === null ? null : true;
+      // body's feature wrote; null returns the default (`bodyColorMetadata`:
+      // as a chosen default where clearing would inherit a colour).
+      Object.assign(metadata, bodyColorMetadata(doc, bodyId, appearance.color));
     }
     if (appearance.opacity !== undefined) {
       // null deletes the key, returning the body to fully opaque.
@@ -18874,7 +19107,16 @@ export function App() {
   async function handleCreateProject(
     name: string,
     units: UnitSystem,
-    offerRetry = false
+    offerRetry = false,
+    {
+      onDevice = false,
+      onCreated
+    }: {
+      /** Signed in, but the user chose to keep this project here (#2099). */
+      onDevice?: boolean;
+      /** Names the new project just before it opens. */
+      onCreated?(projectId: string): void;
+    } = {}
   ): Promise<boolean> {
     let opened = false;
     const isCurrent = beginProjectNavigation();
@@ -18891,6 +19133,7 @@ export function App() {
         const localDocument = createProjectDocument(name, userId, units);
         await saveLocalProject(localDocument);
         if (!isCurrent()) return;
+        onCreated?.(localDocument.projectId);
         hydrateDocument(localDocument, { activeProjectSince });
         opened = true;
         setProjects((current) => [
@@ -18917,6 +19160,15 @@ export function App() {
           await createLocal(localUserId);
           return opened;
         }
+        if (onDevice) {
+          // Nothing is sent: the project is the account user's, kept here
+          // until they choose Save to my account.
+          await createLocal(
+            session.userId,
+            `Created ${name} on this device only.`
+          );
+          return opened;
+        }
         // The browser builds the new document and the account stores it as
         // sent (ADR-024 Phase 1). The route trims the name it compares with.
         const response = await api.createProject({
@@ -18940,6 +19192,7 @@ export function App() {
         setCloudProjectIds((current) =>
           new Set(current).add(response.document.projectId)
         );
+        onCreated?.(response.document.projectId);
         hydrateDocument(response.document, { activeProjectSince });
         opened = true;
         setProjects((current) => [response.project, ...current]);
@@ -21912,10 +22165,18 @@ export function App() {
    * `reason` is what the history panel shows for it ever after, which is why
    * naming is worth a gesture of its own — see {@link SaveRevisionDialog}. The
    * default keeps Ctrl+S a reflex.
+   *
+   * `toAccount` is set only by the top bar's labelled "Save to my account".
+   * Every other save — Ctrl+S, File › Save revision and the naming dialog —
+   * keeps a device-only project on this device: sending it to the account is
+   * the user's choice to make, never a side effect of saving (#2084).
    */
   const accountSavePendingRef = useRef(false);
 
-  async function handleSave(reason: string = DEFAULT_SAVE_REASON) {
+  async function handleSave(
+    reason: string = DEFAULT_SAVE_REASON,
+    { toAccount = false }: { toAccount?: boolean } = {}
+  ) {
     if (accountSavePendingRef.current) return;
     const savingManager = managerRef.current;
     if (!doc || !savingManager) {
@@ -22061,9 +22322,19 @@ export function App() {
           );
         return;
       }
+      // Signed in, and the account does not hold this project: only the
+      // explicit account action adopts it; any other save stays here.
+      const keepOnDevice = Boolean(
+        cloudFunctionsEnabled &&
+        session &&
+        !toAccount &&
+        !cloudProjectIds.has(savingDocument.projectId) &&
+        !remoteVersionsRef.current.has(savingDocument.projectId)
+      );
       if (
         cloudFunctionsEnabled &&
         session &&
+        toAccount &&
         !cloudProjectIds.has(savingDocument.projectId)
       ) {
         const marked = createSavePoint(savingDocument, reason, author);
@@ -22095,6 +22366,7 @@ export function App() {
       if (
         cloudFunctionsEnabled &&
         session &&
+        !keepOnDevice &&
         listLocalOnlyImportSources(savingDocument).length > 0
       ) {
         accountWriteStarted = true;
@@ -22106,7 +22378,7 @@ export function App() {
       const expectedVersion = remoteVersionsRef.current.get(
         savingDocument.projectId
       );
-      if (!session || expectedVersion === undefined) {
+      if (!session || keepOnDevice || expectedVersion === undefined) {
         // No account will checkpoint this one, so the save point is made here.
         // Without it a device-only project could never gain a save beyond the
         // one it was born with — which would leave restore and branch with
@@ -22780,6 +23052,29 @@ export function App() {
         { base, commands }
       )
   };
+  // L21 B5: an `/agent-connect` link opened in another tab is handed to
+  // this one while it has a project open and nothing waiting.
+  const agentConnect = useSyncExternalStore(
+    subscribeAgentConnect,
+    agentConnectState
+  );
+  const agentCanTakeRef = useRef(false);
+  agentCanTakeRef.current = doc !== null && agentConnect.request === null;
+  useEffect(() => {
+    // The answering half loads after mount, out of the entry chunk.
+    let stop: (() => void) | null = null;
+    let live = true;
+    void import('./lib/agent/agentConnectHandoff')
+      .then((module) => {
+        if (live)
+          stop = module.listenForAgentConnect(() => agentCanTakeRef.current);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, []);
   useEffect(() => {
     // The in-process test pipe exists only in `VITE_E2E=1` builds; the
     // constant drops this import from every other bundle.
@@ -23258,6 +23553,7 @@ export function App() {
     }
 
     const { runCadFileImport } = await stepImportRun();
+    if (!importStillBelongs(importManager.document.projectId, [file])) return;
     const abort = startImportAbort();
     // I06: an IGES B-rep is imported as the exact STEP it restates to.
     await runCadFileImport({
@@ -23272,6 +23568,11 @@ export function App() {
       marks: importMarks(),
       currentDocument: () => managerRef.current?.document ?? null,
       editDisabledReason: () => editDisabledReasonRef.current,
+      // Checked before the commit hook binds to the open project: a switch
+      // during inspection must not land this file in the project opened.
+      stillCurrent: () =>
+        managerRef.current?.document.projectId ===
+        importManager.document.projectId,
       newId: () => crypto.randomUUID()
     });
     finishImportAbort(abort);
@@ -23483,7 +23784,15 @@ export function App() {
    * and before this the browser opened or downloaded the file instead.
    */
   async function handleStartScreenFiles(files: File[], units: UnitSystem) {
+    const departures = libraryDeparturesRef.current;
     const { planStartScreenImport } = await import('./lib/startScreenImport');
+    // The Library may have been left, and even come back, while the
+    // planner loaded: the files were dropped on a Library that is gone.
+    if (
+      !importQuestionHostedRef.current ||
+      libraryDeparturesRef.current !== departures
+    )
+      return;
     const plan = planStartScreenImport(files);
     if (plan.kind === 'refuse') {
       setStatus(plan.message, { refusal: true });
@@ -23494,10 +23803,55 @@ export function App() {
       await handleImportProject(plan.file);
       return;
     }
-    pendingStartImportRef.current = { files: plan.files, projectId: null };
-    if (!(await handleCreateProject(plan.name, units))) {
+    // Signed in, the project would be made in the account. Ask first, so a
+    // file can be inspected or drafted privately without signing out (#2099).
+    let onDevice = false;
+    if (session) {
+      const storage = await chooseImportStorage(plan.name);
+      if (storage === null) return;
+      if (sessionRef.current?.userId !== session.userId) {
+        setStatus(
+          'The account changed before the import began. Import again.',
+          { refusal: true }
+        );
+        return;
+      }
+      onDevice = storage === 'device';
+    }
+    const pending: { files: File[]; projectId: string | null } = {
+      files: plan.files,
+      projectId: null
+    };
+    pendingStartImportRef.current = pending;
+    const created = await handleCreateProject(plan.name, units, false, {
+      onDevice,
+      // Bound to the project made for the files, never to whichever project
+      // happens to open first while the account is still creating it.
+      onCreated: (projectId) => {
+        pending.projectId = projectId;
+      }
+    });
+    if (!created && pendingStartImportRef.current === pending) {
       pendingStartImportRef.current = null;
     }
+  }
+
+  /** Asks where a Library import's project goes; null when canceled. */
+  function chooseImportStorage(
+    projectName: string
+  ): Promise<ImportStorage | null> {
+    importStorageSettleRef.current?.(null);
+    return new Promise((resolve) => {
+      importStorageSettleRef.current = resolve;
+      setImportStorageName(projectName);
+    });
+  }
+
+  function settleImportStorage(storage: ImportStorage | null) {
+    const settle = importStorageSettleRef.current;
+    importStorageSettleRef.current = null;
+    setImportStorageName(null);
+    settle?.(storage);
   }
 
   /**
@@ -23520,10 +23874,41 @@ export function App() {
     await handleImportProject(backups[0]!);
   }
 
+  /**
+   * After an await that a project switch can outlast: false, and says so,
+   * once another project is on screen, so a file never lands in a project it
+   * was not imported into.
+   */
+  function importStillBelongs(
+    projectId: string | null,
+    files: ReadonlyArray<File>
+  ): boolean {
+    if ((managerRef.current?.document.projectId ?? null) === projectId)
+      return true;
+    const what =
+      files.length === 1
+        ? files[0]!.name
+        : countLabel(files.length, 'file', 'files');
+    // The user asked for this import and it was not done: a refusal.
+    setStatus(`${what} was not imported: another project was opened.`, {
+      refusal: true
+    });
+    return false;
+  }
+
   async function handleImportFiles(files: File[]) {
+    // The files belong to the project on screen now. Loading the naming
+    // helper can outlast a switch to another project, whose manager the
+    // import below would otherwise read and write. A newer revision of the
+    // same project (a collaborator's edit) is still the right one.
+    const originProjectId = managerRef.current?.document.projectId ?? null;
     importNamingRef.current = doc
       ? (await import('./lib/importProjectName')).watchImportNaming(doc, files)
       : null;
+    if (!importStillBelongs(originProjectId, files)) {
+      importNamingRef.current = null;
+      return;
+    }
     const shaprFiles = files.filter((file) => /\.shapr$/i.test(file.name));
     if (shaprFiles.length === 0) {
       if (files.length !== 1) {
@@ -23626,6 +24011,8 @@ export function App() {
     ) {
       return;
     }
+    const applyProjectId = doc.projectId;
+    const shaprFiles = [pending.shaprFile, pending.sourceStepFile];
     const importId = toShaprImportId(`shapr_${crypto.randomUUID()}`);
     setPendingShaprImport((current) =>
       current
@@ -23661,8 +24048,13 @@ export function App() {
       stepFileName: pending.sourceStepFile.name,
       stepChecksumSha256: pending.inspection.stepChecksumSha256
     });
+    if (!importStillBelongs(applyProjectId, shaprFiles)) return;
     const shaprAbort = startImportAbort();
     const { runStepImport } = await stepImportRun();
+    if (!importStillBelongs(applyProjectId, shaprFiles)) {
+      finishImportAbort(shaprAbort);
+      return;
+    }
     const result = await runStepImport({
       file: pending.inspection.sanitizedStepFile,
       contentType:
@@ -23675,6 +24067,8 @@ export function App() {
       marks: importMarks(),
       currentDocument: () => managerRef.current?.document ?? null,
       editDisabledReason: () => editDisabledReasonRef.current,
+      stillCurrent: () =>
+        managerRef.current?.document.projectId === applyProjectId,
       newId: () => crypto.randomUUID(),
       commandFactory: (step) =>
         commandFactories.importShaprGuided({ step, migration, importId }),
@@ -23687,20 +24081,22 @@ export function App() {
           : '; sanitized STEP source saved locally.')
     });
     finishImportAbort(shaprAbort);
+    // A newer preview (another pair, perhaps in another project) is not this
+    // apply's to close or mark failed.
     if (result.outcome === 'committed') {
-      setPendingShaprImport(null);
+      setPendingShaprImport((current) =>
+        settleOwnShaprPreview(current, pending.shaprFile, () => null)
+      );
       return;
     }
     setPendingShaprImport((current) =>
-      current
-        ? {
-            ...current,
-            phase: 'preview',
-            progress: 'Preview ready.',
-            error:
-              'The exact STEP body was not committed. Review the status message, then retry or cancel.'
-          }
-        : null
+      settleOwnShaprPreview(current, pending.shaprFile, (own) => ({
+        ...own,
+        phase: 'preview',
+        progress: 'Preview ready.',
+        error:
+          'The exact STEP body was not committed. Review the status message, then retry or cancel.'
+      }))
     );
   }
 
@@ -27242,6 +27638,9 @@ export function App() {
     offsetLeadPreview.clear();
     setPreviewDeferred(false);
     offsetPreviewValueRef.current = null;
+    // Putting the pick down forgets what its last drag found, so a pick
+    // taken up again starts from the local move.
+    offsetBeforeBlendsRef.current = null;
     setLastValidPreview(null);
   }, [offsetInteractionKey, offsetPreview, offsetLeadPreview]);
 
@@ -36800,6 +37199,8 @@ export function App() {
     // canceled gesture left it latched until the next one of those.
     setPreviewDeferred(false);
     offsetPreviewValueRef.current = null;
+    // A canceled drag leaves nothing for the next one to start from.
+    offsetBeforeBlendsRef.current = null;
     const current = interactionRef.current;
     if (current.mode === 'face' && current.op === 'offset-face') {
       // Re-selecting the same semantic target resets the existing lifecycle
@@ -37253,12 +37654,52 @@ export function App() {
           : {})
       };
     }
+    const known = rememberedOffsetBeforeBlends(offsetBeforeBlendsRef.current, {
+      key: faceOffsetPlanKey(current) ?? '',
+      projectId: base.projectId,
+      version: base.version
+    });
+    const routedPlan = (route: OffsetBeforeBlends): OffsetEditPlan => {
+      const placementNote = ` Placed before ${route.before.name}, which rebuilt on the moved face.`;
+      return {
+        command: route.command,
+        bodyId,
+        editedFeatureId: null,
+        successMessage: `${documentOffsetMessage(base, offset)}${placementNote}`,
+        placementNote,
+        // Every feature the earlier row replays under must still build.
+        validationTargets: affectedFeatureTargets(
+          route.command.apply(base),
+          route.featureId
+        ),
+        route,
+        follow: (refused) => {
+          const next = followMovedEdges(route, base, refused);
+          return next === null || next === 'needs-topology'
+            ? next
+            : routedPlan(next);
+        }
+      };
+    };
+    const beforeBlends = plan.beforeBlends
+      ? (): OffsetEditPlan | null => {
+          const route = plan.beforeBlends?.(known?.reuse);
+          return route ? routedPlan(route) : null;
+        }
+      : undefined;
     return {
       command: plan.command,
       bodyId,
       editedFeatureId: null,
       successMessage: documentOffsetMessage(base, offset),
-      ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {})
+      ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {}),
+      ...(beforeBlends ? { beforeBlends } : {}),
+      // Once the second route has built for this pick, the rest of the drag
+      // at that value or beyond previews it first: the local move would only
+      // be refused again before the same answer.
+      ...(beforeBlends && previewsOffsetBeforeBlendsFirst(known, offset)
+        ? { beforeBlendsFirst: true }
+        : {})
     };
   }
 
@@ -37457,10 +37898,13 @@ export function App() {
           ? offsetPreview.running.document
           : reusableOffsetPreviewRef.current?.candidate
         : undefined);
+    // A frame that showed the move placed before the fillets is not reused:
+    // every release tries the local move first, whatever the drag found.
     const reuse =
       !rimChoice &&
       candidate &&
       candidate.offset === offset &&
+      candidate.placementNote === undefined &&
       previewSelectionIsCurrent(candidate)
         ? candidate
         : null;
@@ -37478,7 +37922,7 @@ export function App() {
     }
     // A plain face offset released from a Total reading names that Total
     // beside the change its history row records.
-    const successMessage =
+    const totalMessage =
       plan.editedFeatureId === null &&
       options?.total !== undefined &&
       !current.target.offsetFaceSet
@@ -37487,16 +37931,46 @@ export function App() {
             offset,
             options.total
           )
-        : reuse
-          ? reuse.successMessage
-          : plan.successMessage;
+        : null;
+    const successMessage =
+      totalMessage ?? (reuse ? reuse.successMessage : plan.successMessage);
+    // The second route says what the first would have, and where it landed.
+    const asRoute = (route: OffsetEditPlan): DirectEditRoute => ({
+      command: route.command,
+      successMessage:
+        totalMessage !== null
+          ? `${totalMessage}${route.placementNote ?? ''}`
+          : route.successMessage,
+      ...(route.validationTargets
+        ? { validationTargets: route.validationTargets }
+        : {}),
+      retry: (refused) => {
+        const next = route.follow?.(refused);
+        return next && next !== 'needs-topology' ? asRoute(next) : null;
+      }
+    });
+    const secondRoute = plan.beforeBlends;
     void executeValidatedDirectEdit(
       reuse ? reuse.command : plan.command,
       reuse ? reuse.bodyId : plan.bodyId,
       successMessage,
       offset,
       undefined,
-      reuse ? reuse.validationTargets : plan.validationTargets
+      reuse ? reuse.validationTargets : plan.validationTargets,
+      undefined,
+      secondRoute
+        ? {
+            applies: refusalInvitesOffsetBeforeBlends,
+            build: () => {
+              const route = secondRoute();
+              return route ? asRoute(route) : null;
+            },
+            // Its row ids are the document's now.
+            onUsed: () => {
+              offsetBeforeBlendsRef.current = null;
+            }
+          }
+        : undefined
     );
     rewordSweepRefusal(reuse ? reuse.sweepReading : plan.sweepReading, offset);
     const release = pendingDirectEditRef.current;
@@ -41931,6 +42405,37 @@ export function App() {
     </div>
   ) : null;
 
+  const agentConnectOverlay = agentConnectActive(agentConnect) ? (
+    <Suspense fallback={null}>
+      <LiveAgentConnect
+        host={() => liveAgentHostRef.current}
+        project={
+          doc
+            ? {
+                id: doc.projectId,
+                name: doc.name,
+                encrypted: encryptedProjectOpen
+              }
+            : null
+        }
+        userId={session?.userId ?? null}
+        refusal={
+          shareSession
+            ? 'share'
+            : encryptedMemberRole === 'viewer' ||
+                collaboration.role === 'viewer'
+              ? 'viewer'
+              : // A device copy of encrypted data, or a project whose
+                // encryption is unsettled here: the assistant is off for
+                // it, and no consent can be stored for it.
+                assistantHeldEncrypted
+                ? 'unsettled'
+                : null
+        }
+      />
+    </Suspense>
+  ) : null;
+
   if (!doc) {
     return (
       <>
@@ -42049,7 +42554,15 @@ export function App() {
           workspace="Projects"
         />
         {settingsOverlay}
+        {agentConnectOverlay}
         {confirmDialog}
+        {importStorageName !== null && (
+          <ImportStorageDialog
+            projectName={importStorageName}
+            onChoose={settleImportStorage}
+            onCancel={() => settleImportStorage(null)}
+          />
+        )}
         {pinResetDialog}
         {sharedInvitationDialog}
         <ToastHost toast={toast} onDismiss={dismissToast} />
@@ -42936,6 +43449,18 @@ export function App() {
           } satisfies PaletteCommand
         ]
       : []),
+    ...(doc && session && !shareSession
+      ? [
+          {
+            id: 'agent-connect-code',
+            label: 'Connect an agent with a code',
+            group: 'General',
+            keywords: ['agent', 'mcp', 'live', 'claude', 'codex'],
+            icon: <Bot size={16} aria-hidden="true" />,
+            run: requestAgentConnectCode
+          } satisfies PaletteCommand
+        ]
+      : []),
     {
       id: 'app-settings',
       label: 'Open settings',
@@ -43755,6 +44280,7 @@ export function App() {
     objectRepresentations: inPlaceEditObjectRows?.representations,
     pickOnlyBodyIds: inPlaceEditObjectRows?.pickOnly,
     failedFeatureIds: failedHistoryFeatureIds,
+    blockedFailures: blockedHistoryFailures,
     geometryPending: panelGeometryPending,
     geometryPendingShown: panelGeometryPendingShown,
     previewPending: !currentGeometrySnapshot,
@@ -43800,6 +44326,7 @@ export function App() {
         scope={parameterScope.scope}
         selectedId={selectedFeatureNodeId}
         failedFeatureIds={failedHistoryFeatureIds}
+        blockedFailures={blockedHistoryFailures}
         {...(featureAttribution?.derived === doc.derived
           ? { featureWarnings: featureAttribution.featureWarnings }
           : {})}
@@ -44483,6 +45010,7 @@ export function App() {
                 : {}),
               unavailableParts: componentRows.unavailable,
               checkingParts: componentRows.checking,
+              bomRowParts: componentRows.bom,
               ...(componentRows.stalled
                 ? { checkingStalled: componentRows.stalled }
                 : {}),
@@ -44876,12 +45404,12 @@ export function App() {
             !activeProjectIsCloud &&
             accountProjectListReached
           }
-          knownDeviceOnly={
-            cloudFunctionsEnabled &&
-            !!session &&
-            !activeProjectIsCloud &&
-            accountProjectListReached
-          }
+          knownDeviceOnly={knownDeviceOnlyProject({
+            signedIn: !!session,
+            cloudFunctionsEnabled,
+            inAccount: activeProjectIsCloud,
+            accountListReached: accountProjectListReached
+          })}
           localOnlySourceCount={localOnlySources.length}
           artifacts={storedFiles}
           meshCleanup={
@@ -44937,6 +45465,9 @@ export function App() {
           onWorkspaceMode={handleWorkspaceMode}
           onWorkspaceModeIntent={preloadWorkspaceMode}
           onSave={() => void handleSave()}
+          onSaveToAccount={() =>
+            void handleSave(DEFAULT_SAVE_REASON, { toAccount: true })
+          }
           onSaveAs={openSaveNameDialog}
           onImportFiles={(files) => void handleImportFiles(files)}
           onExportStep={() => void handleExportStep()}
@@ -46513,6 +47044,7 @@ export function App() {
                   : {})}
                 unavailableParts={componentRows.unavailable}
                 checkingParts={componentRows.checking}
+                bomRowParts={componentRows.bom}
                 {...(componentRows.stalled
                   ? { checkingStalled: componentRows.stalled }
                   : {})}
@@ -48255,6 +48787,15 @@ export function App() {
           {namingSave && doc && (
             <SaveRevisionDialog
               projectName={doc.name}
+              destination={
+                sharedAccountProject || encryptedMemberProject
+                  ? 'shared'
+                  : !session || !cloudFunctionsEnabled
+                    ? 'device'
+                    : activeProjectIsCloud
+                      ? 'account'
+                      : 'device-only'
+              }
               onCancel={() => setNamingSave(false)}
               onSave={(name) => {
                 setNamingSave(false);
@@ -48502,6 +49043,7 @@ export function App() {
             />
           )}
           {settingsOverlay}
+          {agentConnectOverlay}
           {confirmDialog}
         </>
       }
