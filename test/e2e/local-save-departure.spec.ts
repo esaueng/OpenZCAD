@@ -622,8 +622,33 @@ test('keeps an unsaved edit apart when another tab takes the project over', asyn
     await page.keyboard.press('Shift');
     await page.waitForTimeout(1_500);
     expect((await storedProject(second, name))?.featureOrder).toEqual(taken);
-  } finally {
+
+    // #2152: the Library says the kept edit is a recovery copy of the
+    // project, not a duplicate, and keeps saying so after a reload.
     await second.close();
+    await page.getByTitle('Back to projects', { exact: true }).click();
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      const copyMark = page
+        .locator('.start-tile', { hasText: recoveryName })
+        .getByRole('img', { name: 'Recovery copy' });
+      await expect(copyMark).toHaveAttribute(
+        'title',
+        `Recovery copy of ${name}`
+      );
+      await expect(
+        page.getByRole('button', {
+          name: `Show ${name} with its 1 recovery copy`
+        })
+      ).toBeVisible();
+      await expect(
+        page
+          .getByRole('group', { name: 'Show projects' })
+          .getByRole('button', { name: /Needs attention/ })
+      ).toBeVisible();
+    }
+  } finally {
+    if (!second.isClosed()) await second.close();
   }
 });
 

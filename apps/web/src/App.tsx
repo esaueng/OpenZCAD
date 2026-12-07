@@ -2669,6 +2669,11 @@ import {
   departureRecoveryHost,
   type DepartureRecoveryHost
 } from './lib/departureRecoveryCopy';
+import {
+  isRecoveryCopyKey,
+  readRecoveryCopies,
+  recordRecoveryCopy
+} from './lib/recoveryCopies';
 import { collaborationClientId } from './lib/collaborationProtocol';
 import { withCopyBranchPoint } from './lib/copyBranchPoint';
 import {
@@ -6914,6 +6919,21 @@ export function App() {
           localSaveCallbacksRef.current.onDirtyChange(dirty)
       })
   );
+  /**
+   * The recovery copies this device made, read again when another tab of
+   * this browser records one (a takeover keeps the edit in the tab that
+   * lost the project).
+   */
+  const [recoveryCopies, setRecoveryCopies] = useState(() =>
+    readRecoveryCopies()
+  );
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (isRecoveryCopyKey(event.key)) setRecoveryCopies(readRecoveryCopies());
+    };
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, []);
   /** One recovery copy per refused departing edit, across navigations. */
   const [departureRecoveryCopies] = useState(
     () => new DepartureRecoveryCopies()
@@ -6936,7 +6956,9 @@ export function App() {
         carryEncryptionRequirement(sourceProjectId, copyProjectId, {
           account: false
         }),
-      save: saveLocalProject
+      save: saveLocalProject,
+      recordRecovery: (copy, source) =>
+        setRecoveryCopies(recordRecoveryCopy(copy.projectId, source.projectId))
     }),
     kept(copy, source) {
       // Listed at once, from the document just written, so the shelf the
@@ -42577,6 +42599,7 @@ export function App() {
           accountProjectListReached={accountProjectListReached}
           accountListingPending={accountListingPending}
           conflictedProjectIds={conflictedProjectIds}
+          recoveryCopies={recoveryCopies}
           signedIn={Boolean(session)}
           cloudUnavailable={
             cloudFunctionsEnabled &&
