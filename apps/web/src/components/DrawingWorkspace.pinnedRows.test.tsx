@@ -57,6 +57,7 @@ import {
   rowFencedFingerprint
 } from '../lib/drawing/viewConfigurations';
 import { rowBodiesBytes } from '../lib/drawing/rowBodies';
+import { resetDrawRows } from '../lib/drawing/drawRows';
 import type { ProjectionBodyInput } from '../lib/drawing/projectView';
 import type { RequestDrawRow } from '../lib/drawing/rowBuild';
 import type { DrawRowResult } from '@openzcad/kernel-adapter/exact';
@@ -2595,6 +2596,102 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await held(
         'Front: Plate part shows Third in the assembly; this view draws Wide. The view’s Configuration can be set by hand.'
       );
+    });
+
+    it('draws a part again from its row once a build that waited without it lands with it, never exporting what was drawn meanwhile (review)', async () => {
+      // Narrow's first build waits on a font and has no plate yet: the
+      // plate is drawn as Wide has it, named and held.
+      let fontLanded = false;
+      const requestDrawRow = drawRowFrom(
+        async (row) => ({
+          bodies:
+            row.configurations!.activeRowId === NARROW && !fontLanded
+              ? {}
+              : sizedBodies(row)
+        }),
+        { waiting: (rowId) => rowId === NARROW && !fontLanded }
+      );
+      const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
+      const shown = (resources: string) =>
+        sizedWorkspace(assembled, sheet, { requestDrawRow, resources });
+      const view = render(shown('0'));
+      await drawn(1);
+      await waitFor(() =>
+        expect(
+          screen
+            .getAllByRole('status')
+            .some((entry) => entry.textContent?.includes(named))
+        ).toBe(true)
+      );
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+      // The font lands and Narrow builds the plate: drawn again from it.
+      fontLanded = true;
+      view.rerender(shown('1'));
+      await drawn(1);
+      expect(visibleSpan(await exported('SVG'))).toBe(40);
+      expect(screen.queryByText(/in the assembly/)).toBeNull();
+    });
+
+    it('never reads a projection drawn without a part’s row as drawn from it while that row is built again (review)', async () => {
+      // Third suppresses the plate: drawn as Wide has it, named and held.
+      const build: Build = (row) =>
+        row.configurations!.activeRowId === THIRD ? {} : sizedBodies(row);
+      const document = withParts(
+        sized.document,
+        component('c_plate', 'Plate part', bodyId, THIRD)
+      );
+      const sheet = partFenced(front(), document, [[bodyId, THIRD]]);
+      const reason =
+        'Front: Plate part shows Third in the assembly; this view draws Wide. The view’s Configuration can be set by hand.';
+      const first = render(sizedWorkspace(document, sheet, { build }));
+      await drawn(1);
+      await held(reason);
+      first.unmount();
+      await act(async () => {});
+      // Third's answer is let go while the projection is kept; Draw opens
+      // again and asks for Third, which has not answered yet.
+      resetDrawRows();
+      render(
+        sizedWorkspace(document, sheet, {
+          build,
+          requestDrawRow: (_document, _rowId, _ask, signal) =>
+            new Promise<DrawRowResult>((_resolve, reject) =>
+              signal.addEventListener('abort', () =>
+                reject(
+                  Object.assign(new Error('Closed.'), { name: 'AbortError' })
+                )
+              )
+            )
+        })
+      );
+      await drawn(1);
+      await held(reason);
+    });
+
+    it('draws a part whose row’s feature failed as not built, never from that build (review)', async () => {
+      const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
+      render(
+        sizedWorkspace(assembled, sheet, {
+          requestBodies: (row) =>
+            Promise.resolve({
+              bodies: sizedBodies(row),
+              ...(row.configurations!.activeRowId === NARROW
+                ? {
+                    failedBodies: new Map([[bodyId, { featureName: 'Bore 3' }]])
+                  }
+                : {})
+            })
+        })
+      );
+      const canvas = await screen.findByRole('application', {
+        name: 'Sheet Sheet 1'
+      });
+      await waitFor(() =>
+        expect(
+          canvas.querySelector('.drawing-view.is-not-built')
+        ).not.toBeNull()
+      );
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
     });
 
     it('names a part two parts share at different rows, and holds the export', async () => {

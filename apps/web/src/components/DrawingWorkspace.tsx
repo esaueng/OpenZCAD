@@ -380,6 +380,7 @@ import {
   failedRowMessage,
   failedRowReason,
   isWaiting,
+  standInRowMessage,
   type DrawingRowBuild,
   type RequestDrawRow
 } from '../lib/drawing/rowBuild';
@@ -655,6 +656,13 @@ type ViewState =
        * view is drawn again, whether or not Draw is open then.
        */
       waitingAt?: string;
+      /**
+       * #2840: the bodies this projection drew from a pinned part's own
+       * row, each with that row's cache key. Read by everything else that
+       * asks how a part was drawn, so nothing trusts a row's later answer
+       * for a projection made without it.
+       */
+      partRows?: ReadonlyMap<BodyId, string>;
     }
   | { state: 'projecting' }
   | {
@@ -1333,6 +1341,8 @@ function useViewProjections(
     >();
     /** #2463: the fonts a row view's waiting build was drawn with. */
     const viewWaiting = new Map<string, string>();
+    /** #2840: each view's bodies drawn from a pinned part's own row. */
+    const viewPartRows = new Map<string, ReadonlyMap<BodyId, string>>();
     /** Whether this pass answered a view itself, with no request. */
     let answered = false;
     for (const view of sheet.views) {
@@ -1418,6 +1428,16 @@ function useViewProjections(
             break;
           }
           const built = entry.read.built;
+          // A feature failed in the row: none of its parts is drawn from
+          // it, nor as the active row has them, but as not built.
+          if (entry.read.kind === 'stand-in' && !isWaiting(entry.read)) {
+            refusal = standInRowMessage(model, entry.read);
+            break;
+          }
+          // A build that waited on a font or a source is drawn again once
+          // one lands, whether it shows the body yet or not.
+          if (entry.waitingAt !== undefined)
+            viewWaiting.set(key, entry.waitingAt);
           if (!partRowShows(built.bodies, entry.read.row, bodyId)) continue;
           if (!built.tessellations[bodyId]) {
             refusal =
@@ -1428,8 +1448,6 @@ function useViewProjections(
           const partRow = rowKey.split(ROW_SEPARATOR)[0]!;
           rowReads.set(partRow, entry.read);
           fromRow.set(bodyId, rowKey);
-          if (entry.waitingAt !== undefined)
-            viewWaiting.set(key, entry.waitingAt);
         }
         if (refusal !== null) {
           cache.current.set(key, {
@@ -1441,6 +1459,7 @@ function useViewProjections(
           continue;
         }
         if (waits) continue;
+        if (fromRow.size > 0) viewPartRows.set(key, fromRow);
       }
       /** A body's tessellation key: its part's row's, or its view's. */
       const bodyKey = (id: BodyId) =>
@@ -1794,6 +1813,9 @@ function useViewProjections(
                       projection: withSection(key, result.projection),
                       ...(viewWaiting.has(key)
                         ? { waitingAt: viewWaiting.get(key)! }
+                        : {}),
+                      ...(viewPartRows.has(key)
+                        ? { partRows: viewPartRows.get(key)! }
                         : {})
                     }
                   : { state: 'error', message: result.error }
@@ -1820,6 +1842,9 @@ function useViewProjections(
                       projection: withSection(view.key, result.projection),
                       ...(viewWaiting.has(view.key)
                         ? { waitingAt: viewWaiting.get(view.key)! }
+                        : {}),
+                      ...(viewPartRows.has(view.key)
+                        ? { partRows: viewPartRows.get(view.key)! }
                         : {})
                     }
                   : {
@@ -6012,12 +6037,23 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       if (rowKeys.size === 0 || !hasRowBodies) return liveProjections;
       // F06: a view on another row is drawn once what it measures is in,
       // so it is never dimensioned or exported from the active row's bodies.
+      // #2840: likewise each row a view drew a pinned part from.
       const states = new Map(liveProjections);
       for (const view of sheet.views) {
+        const drawn = states.get(view.viewId);
+        if (drawn?.state !== 'ready') continue;
         const key = projectionViewCacheKey(keyView(sheet.sheetId, view));
-        if (!key || states.get(view.viewId)?.state !== 'ready') continue;
-        const rows = liveRowBodies.get(key);
-        if (rows?.state === 'ready') continue;
+        const unready = [
+          ...(key ? [key] : []),
+          ...(drawn.partRows?.values() ?? [])
+        ]
+          .map((rowKey) => liveRowBodies.get(rowKey))
+          .filter((entry) => entry?.state !== 'ready');
+        if (unready.length === 0) continue;
+        const rows =
+          unready.find((entry) => entry?.state === 'error') ??
+          unready.find((entry) => entry?.state === 'unavailable') ??
+          unready[0];
         states.set(
           view.viewId,
           rows?.state === 'error'
@@ -6066,32 +6102,23 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   );
   /**
    * #2840: each view's bodies drawn from a pinned part's own row, with the
-   * row's cache key: those whose row's build is in and shows the body
-   * (`partRowShows`), as the projection drew them; the kept drawing's, if
-   * kept. What their annotations measure.
+   * row's cache key, as its projection drew them (`ViewState.partRows`),
+   * once that row's build is in; the kept drawing's, if kept. What their
+   * annotations measure.
    */
   const partRowsDrawn = useMemo((): ReadonlyMap<
     DrawingViewId,
     ReadonlyMap<BodyId, string>
   > => {
     if (keptDrawing) return keptDrawing.partRowsDrawn;
-    const out = new Map<DrawingViewId, Map<BodyId, string>>();
+    const out = new Map<DrawingViewId, ReadonlyMap<BodyId, string>>();
     for (const view of sheet?.views ?? []) {
-      const drawn = new Map<BodyId, string>();
-      for (const [bodyId, rowKey] of projectionViewPartRows(
-        keyView(sheet!.sheetId, view)
-      )) {
-        const entry = liveRowBodies.get(rowKey);
-        if (
-          entry?.state === 'ready' &&
-          partRowShows(entry.bodies, entry.row, bodyId)
-        )
-          drawn.set(bodyId, rowKey);
-      }
-      if (drawn.size > 0) out.set(view.viewId, drawn);
+      const drawn = projections.get(view.viewId);
+      if (drawn?.state === 'ready' && drawn.partRows?.size)
+        out.set(view.viewId, drawn.partRows);
     }
     return out;
-  }, [keptDrawing, sheet, keyView, liveRowBodies]);
+  }, [keptDrawing, sheet, projections]);
   /** #2840: a body a view drew from its part's own row, as measured. */
   const partRowBody = useCallback(
     (viewId: DrawingViewId, bodyId: BodyId) => {
@@ -6314,13 +6341,24 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           drawingViewFrame(view).direction
         ).threads.length > 0;
       const states = new Map<BodyId, PartRowState>();
-      for (const [bodyId, rowKey] of parts) {
+      // As the view's projection drew each body, never as its row's answer
+      // now stands: a projection made without that answer drew the body as
+      // the active row has it.
+      const drawn = projections.get(view.viewId);
+      for (const bodyId of parts.keys()) {
+        // Not drawn yet, or not built: that holds the export itself.
+        if (drawn?.state !== 'ready') {
+          states.set(bodyId, 'right');
+          continue;
+        }
+        const rowKey = drawn.partRows?.get(bodyId);
+        // Drawn as the active row has it: the guard names it.
+        if (rowKey === undefined) continue;
         const entry = liveRowBodies.get(rowKey);
         if (entry?.state !== 'ready') {
           states.set(bodyId, 'right');
           continue;
         }
-        if (!partRowShows(entry.bodies, entry.row, bodyId)) continue;
         const holes = liveRowHoles.get(rowKey);
         states.set(
           bodyId,
@@ -6341,6 +6379,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     sheet,
     keptDrawing,
     keyView,
+    projections,
     bodies,
     liveHoleCallouts,
     liveRowBodies,

@@ -476,6 +476,45 @@ describe('partRowSwapper (#2840)', () => {
     ).toEqual({ dvw_front: ['body_plate→narrow'] });
   });
 
+  it('draws nothing from a part’s row in an exploded view when a joint places it, as its pose there is solved from the active build (review)', () => {
+    const document = project({ plate: 'narrow' });
+    const frame = {
+      origin: { x: 0, y: 0, z: 0 },
+      zAxis: { x: 0, y: 0, z: 1 },
+      xAxis: { x: 1, y: 0, z: 0 }
+    };
+    const jointed: ProjectDocument = {
+      ...document,
+      assembly: {
+        ...document.assembly!,
+        joints: [
+          {
+            id: 'j_fix',
+            name: 'Fix',
+            kind: 'rigid',
+            parent: { componentId: 'c_pin', frame },
+            child: { componentId: 'c_plate', frame },
+            values: [],
+            limits: []
+          }
+        ]
+      }
+    };
+    const placed = new Map([[plate, [1, 0, 0, 0]]]);
+    const exploded = sheet([front({ exploded: true })], []);
+    expect(swapper(jointed, { explodedMatrices: placed })(exploded).size).toBe(
+      0
+    );
+    // Unexploded, its pose is not drawn: drawn from its row.
+    expect(swapped(swapper(jointed)(sheet([front()])))).toEqual({
+      dvw_front: ['body_plate→narrow']
+    });
+    // Unjointed, it keeps its placement in both: drawn from its row.
+    expect(
+      swapped(swapper(document, { explodedMatrices: placed })(exploded))
+    ).toEqual({ dvw_front: ['body_plate→narrow'] });
+  });
+
   it('draws only the part’s own body from its row, never a body made from it', () => {
     for (const bIsAPart of [false, true]) {
       const { document, a, b, c } = lineage({ bIsAPart });

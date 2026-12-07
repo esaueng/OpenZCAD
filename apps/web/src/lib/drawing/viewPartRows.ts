@@ -324,7 +324,10 @@ export type PartRowState = 'right' | 'unread';
  *   row of the table, which is neither the active row nor one an export
  *   substitutes (`substituted`);
  * - no other pinned part may be drawn as it (`pinnedPartBodies`);
- * - in an exploded view, the active build places it (`explodedMatrices`).
+ * - in an exploded view, the active build places it (`explodedMatrices`)
+ *   and no joint places a part that stands for it: Assemble solves joints
+ *   with each part as its own row shows it, so a jointed part's pose here,
+ *   solved from the active build, may not be the assembly's.
  *
  * Anything else is drawn as today, and the guard names it. Whether the
  * row's build then shows the body is read once it lands: where it does
@@ -364,6 +367,13 @@ export function partRowSwapper(
   for (const [componentId, { bodies }] of pinned)
     for (const bodyId of bodies)
       mayBe.set(bodyId, new Set([...(mayBe.get(bodyId) ?? []), componentId]));
+  // The parts a joint places: their pose depends on what each row builds.
+  const jointed = new Set(
+    set.joints.flatMap((joint) => [
+      joint.parent.componentId,
+      joint.child.componentId
+    ])
+  );
   const certain = new Map<BodyId, PartRowSwap | null>();
   const swapOf = (bodyId: BodyId): PartRowSwap | null => {
     if (!certain.has(bodyId)) {
@@ -401,7 +411,12 @@ export function partRowSwapper(
       for (const bodyId of view.bodyIds) {
         const swap = swapOf(bodyId);
         if (!swap) continue;
-        if (view.exploded && !explodedMatrices?.has(bodyId)) continue;
+        if (
+          view.exploded &&
+          (!explodedMatrices?.has(bodyId) ||
+            swap.componentIds.some((id) => jointed.has(id)))
+        )
+          continue;
         swaps.set(bodyId, swap);
       }
       if (swaps.size > 0) out.set(view.viewId, swaps);
