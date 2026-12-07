@@ -1553,6 +1553,158 @@ describe('exact Subtracts of valid geometry the pinned kernel refuses', () => {
       }
     }, 180_000);
 
+    it('proves a gain under the corner margin on a face whose trims are exact (#2476)', () => {
+      // A pocket cut into stock moved along x: the volume is right, and the
+      // moved stock reaches past the target's box. Each gain is under the
+      // corner margin of a micrometre and twenty parts per million, or (the
+      // R10 cylinder) hidden by the sag of the mesh that margin is read on:
+      // its 1.2 um shows as 0.5 um there, and the R1000 cylinder's 75 um
+      // shows nowhere past the box. Every face past the box is trimmed by
+      // lines and circles, which stand on the surfaces they join.
+      const turned = (r: number, h: number, seam: number) => (dx: number) => {
+        const c = Math.cos(seam);
+        const s = Math.sin(seam);
+        return kernel.copyAndTransformSolid(
+          kernel.makeCylinder(r, h),
+          Float64Array.of(c, -s, 0, dx, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+        );
+      };
+      for (const [label, stock, shift, tool, least] of [
+        [
+          'R10 × 20',
+          turned(10, 20, 0.01),
+          0.0012,
+          () => box(4, 4, 4, -2, -2, 16),
+          0.001
+        ],
+        [
+          '2,500 mm block',
+          (dx: number) => box(2500, 1000, 100, dx, 0, 0),
+          0.04,
+          () => box(10, 10, 5, 45, 5, 95),
+          0.04 - 1e-9
+        ],
+        [
+          '10,000 mm block',
+          (dx: number) => box(10000, 1000, 100, dx, 0, 0),
+          0.09,
+          () => box(10, 10, 5, 45, 5, 95),
+          0.09 - 1e-9
+        ],
+        [
+          'R1000 × 10,000',
+          turned(1000, 10000, 0.0126),
+          0.075,
+          () => box(100, 100, 100, -50, -50, 9900),
+          0.07
+        ]
+      ] as const) {
+        const target = stock(0);
+        const outer = Array.from(kernel.boundingBox(target));
+        const size = Math.hypot(
+          ...[0, 1, 2].map((axis) => outer[axis + 3]! - outer[axis]!)
+        );
+        // Under the corner margin, except the R10 cylinder's 1.2 um.
+        if (label !== 'R10 × 20') {
+          expect(shift, label).toBeLessThan(size * 2e-5);
+        }
+        const wrong = exactCut(kernel, stock(shift), tool());
+        expect(kernel.validateSolid(wrong), label).toBe(0);
+        expect(volume(target) - volume(wrong), label).toBeCloseTo(
+          volume(target) - volume(exactCut(kernel, stock(0), tool())),
+          3
+        );
+        const witness = cutResultBeyondTargetBox(kernel, target, wrong, tool());
+        expect(witness, label).not.toBeNull();
+        expect(witness!.excess, label).toBeGreaterThan(least);
+        expect(witness!.excess, label).toBeLessThanOrEqual(shift + 1e-9);
+        expect(witness!.point[0], label).toBeGreaterThan(outer[3]!);
+        expect(kernel.classifyPoint(target, ...witness!.point, 1e-9)).toBe(
+          'outside'
+        );
+        expect(
+          cutGainedMaterialRefusalFor(kernel, 'subtract', target, tool(), wrong)
+            ?.kernelMessage,
+          label
+        ).toContain("outside the target's bounding box");
+        // The correct cut of the same target.
+        expect(
+          cutResultBeyondTargetBox(
+            kernel,
+            target,
+            exactCut(kernel, stock(0), tool()),
+            tool()
+          ),
+          label
+        ).toBeNull();
+      }
+    }, 180_000);
+
+    it('builds large cuts whose fitted trims stand off the bar, and cuts the kernel boxes past the target (#2476)', () => {
+      // Valid cuts main builds. An R80 bore at 22° through R200 bars of
+      // 4.8 and 9.6 m, at the origin and 100 km off it, and an R640 one
+      // through an R1600 × 9,600 bar: the fitted trims stand off the bar's
+      // surface and a mesh corner follows them past the bar's box (4.2 um
+      // on the R200 bars, 33 um on the R1600 one). On the 4.8 m bar that
+      // face is read face by face, against four times its trims' standoff.
+      const c = Math.cos((22 * Math.PI) / 180);
+      const s = Math.sin((22 * Math.PI) / 180);
+      for (const [radius, bore, length, ox] of [
+        [200, 80, 4800, 0],
+        [200, 80, 4800, 100000],
+        [200, 80, 9600, 0],
+        [1600, 640, 9600, 0]
+      ] as const) {
+        const label = `R${bore} in R${radius} × ${length} at x = ${ox}`;
+        const target = kernel.copyAndTransformSolid(
+          kernel.makeCylinder(radius, length),
+          alongX(ox - length / 2, 0, 0)
+        );
+        const reach = Math.max(length, 6 * radius);
+        const tool = () =>
+          kernel.copyAndTransformSolid(
+            kernel.makeCylinder(bore, reach),
+            Float64Array.of(
+              ...[1, 0, 0, ox],
+              ...[0, c, -s, (reach / 2) * s],
+              ...[0, s, c, -(reach / 2) * c],
+              ...[0, 0, 0, 1]
+            )
+          );
+        const result = exactCut(kernel, target, tool());
+        expect(kernel.validateSolid(result), label).toBe(0);
+        // The kernel boxes the result past the bar, over the bore's wall.
+        expect(kernel.boundingBox(result)[5], label).toBeGreaterThan(
+          radius + 1
+        );
+        expect(
+          cutResultBeyondTargetBox(kernel, target, result, tool()),
+          label
+        ).toBeNull();
+      }
+      // An R50 sphere centred on the end of a 2,500 mm block, at the origin
+      // and 100 km off it: the trims are circles on the block's end and
+      // the kernel boxes the result 50 mm past it.
+      for (const [ox, oy, oz] of [
+        [0, 0, 0],
+        [100000, -100000, 25000]
+      ] as const) {
+        const target = box(2500, 1000, 100, ox, oy, oz);
+        const tool = () =>
+          kernel.copyAndTransformSolid(
+            kernel.makeSphere(50, 32),
+            translation(ox + 2500, oy + 500, oz + 50)
+          );
+        const result = exactCut(kernel, target, tool());
+        expect(kernel.validateSolid(result)).toBe(0);
+        expect(kernel.boundingBox(result)[3]! - ox).toBeCloseTo(2550, 6);
+        expect(
+          cutResultBeyondTargetBox(kernel, target, result, tool()),
+          `at x = ${ox}`
+        ).toBeNull();
+      }
+    }, 300_000);
+
     it('measures every face against the tool where the finest meshes outrun the budget', () => {
       // The block above under a torus, major radius 15 and minor 5, centred
       // on its top: the same 105 faces meet its box, and the pocket

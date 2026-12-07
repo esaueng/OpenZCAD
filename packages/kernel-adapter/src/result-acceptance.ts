@@ -27,7 +27,11 @@ import type { Vec3 } from '@openzcad/geometry';
 import { KernelRefusal, type KernelRefusalCategory } from './kernel-refusal';
 import type { RemusKernel } from './remus-runtime';
 import { measureFaceGeometry } from './exact-measure';
-import { edgeToFaceMapOf, surfaceTypeOf } from './exact-sync-memo';
+import {
+  edgeToFaceMapOf,
+  surfaceTypeOf,
+  type EdgeToFaceMap
+} from './exact-sync-memo';
 import { MEASUREMENT_DEFLECTION } from './exact-witnesses';
 
 /** The adapter's codes for a result it refused after the kernel built it. */
@@ -1478,6 +1482,79 @@ function beyondBoxDeflection(
 const CORNER_PLACEMENT_MM = 1e-3;
 
 /**
+ * Samples per edge, and how many times the largest sampled standoff of a
+ * face's trims a corner of it must lie past the target's box to prove
+ * gained material ({@link trimDeviation}).
+ */
+const TRIM_SAMPLES = 32;
+const TRIM_DEVIATION_FACTOR = 4;
+
+/**
+ * The least excess, in units of the box check's slack (a part per million
+ * of the target), that a corner of a face with exact trims must show.
+ * Measured on valid cuts whose result the kernel boxes past the target's
+ * (spheres and cylinders through the faces of cubes and of a 2,500 mm
+ * block, R80 to R640 bores through bars up to 9.6 m, at the origin and
+ * 100 km off it): no corner of such a face lay past the box at all.
+ */
+const BEYOND_BOX_SLACKS = 4;
+
+/**
+ * The largest mesh, of the result or of one face of it, that the
+ * face-by-face reading of the box reads or builds.
+ */
+const BEYOND_BOX_TRIANGLES = 250_000;
+
+/**
+ * The largest distance, sampled along every edge of `face`, from the edge's
+ * curve to the exact surface of each face the edge bounds; Infinity where
+ * the kernel cannot say.
+ *
+ * Where a boolean fits an intersection curve, the trim stands off the
+ * surfaces it joins, and a corner of either face can lie past the target's
+ * box by that much on a valid cut. Measured, sampled at 33 points an edge:
+ * an R4 bore at 22° through an R10 × 60 bar, corner 0.208 µm past the box,
+ * standoff 0.835 µm; an R6 bore at 35°, 0.160 and 0.402 µm; an R80 bore at
+ * 22° through an R200 bar, 4.17 and 16.7 µm; an R640 bore through an
+ * R1600 × 9,600 bar, 33.4 and 134 µm. Every corner lay within 0.4 of the
+ * standoff. Lines and circles that meet planes and cylinders exactly stand
+ * off them by 1e-12 or less. A sampled maximum, so an approximation of the
+ * largest standoff.
+ */
+function trimDeviation(
+  kernel: RemusKernel,
+  map: EdgeToFaceMap,
+  face: number
+): number {
+  try {
+    let worst = 0;
+    for (const edge of kernel.getFaceEdges(face)) {
+      const [from, to] = kernel.getEdgeParamSpan(edge);
+      for (let step = 0; step <= TRIM_SAMPLES; step += 1) {
+        const point = kernel.evaluateEdgeCurve(
+          edge,
+          from! + ((to! - from!) * step) / TRIM_SAMPLES
+        );
+        for (const other of map[String(edge)] ?? [face]) {
+          worst = Math.max(
+            worst,
+            kernel.projectPointOnSurface(
+              other,
+              point[0]!,
+              point[1]!,
+              point[2]!
+            )[5]!
+          );
+        }
+      }
+    }
+    return worst;
+  } catch {
+    return Infinity;
+  }
+}
+
+/**
  * A point of the cut's result outside the target's bounding box by more
  * than a part per million of the target's size, or null.
  *
@@ -1510,6 +1587,15 @@ const CORNER_PLACEMENT_MM = 1e-3;
  * measurement deflection stops at 9.99004, inside the target's box, and the
  * check found nothing. Null means only that this check proved nothing: the
  * search for gained material runs either way.
+ *
+ * A gain under that corner margin is read face by face: on a face whose
+ * trims stand on the exact surfaces they join (lines and circles do; a
+ * fitted intersection curve stands off them), a corner of a finer mesh
+ * that lies past the box by four times the trims' standoff, and by four
+ * parts per million of the target, proves it, once both classifiers place
+ * the corner on the result and outside the target. Faces whose trims stand
+ * off further are left to the search, as is a result whose mesh outgrows
+ * {@link BEYOND_BOX_TRIANGLES}.
  *
  * `tool`, where given, sets the cut's own scale; without it the target's
  * stands in.
@@ -1587,7 +1673,8 @@ export function cutResultBeyondTargetBox(
   // R200 × 1,200 bar 4.4 um past it (35 um on a 9.6 m bar), all valid cuts
   // main builds. So a corner proves gained material only past a
   // micrometre and past twenty parts per million of the target, five times
-  // the largest overrun measured. A smaller gain is left to the search.
+  // the largest overrun measured. A smaller gain is read face by face
+  // below, against the trims of the face it lies on.
   const proof = Math.max(slack, CORNER_PLACEMENT_MM, size * 2e-5);
   // The farthest corner of a triangle past each of the box's six sides.
   const farthest: (BeyondTargetBoxWitness | null)[] = Array.from(
@@ -1616,29 +1703,136 @@ export function cutResultBeyondTargetBox(
       }
     }
   }
-  const outside = (
+  const side = (
     method: 'classifyPoint' | 'classifyPointRobust',
+    solid: number,
     point: readonly number[]
-  ): boolean => {
+  ): string | null => {
     try {
-      return (
-        kernel[method](target, point[0]!, point[1]!, point[2]!, slack) ===
-        'outside'
-      );
+      return kernel[method](solid, point[0]!, point[1]!, point[2]!, slack);
     } catch {
-      return false;
+      return null;
     }
   };
-  return (
-    farthest
-      .filter((witness): witness is BeyondTargetBoxWitness => witness !== null)
-      .sort((a, b) => b.excess - a.excess)
-      .find(
-        ({ point }) =>
-          outside('classifyPoint', point) &&
-          outside('classifyPointRobust', point)
-      ) ?? null
+  const outside = (point: readonly number[]): boolean =>
+    side('classifyPoint', target, point) === 'outside' &&
+    side('classifyPointRobust', target, point) === 'outside';
+  const proved = farthest
+    .filter((witness): witness is BeyondTargetBoxWitness => witness !== null)
+    .sort((a, b) => b.excess - a.excess)
+    .find(({ point }) => outside(point));
+  // Each face is meshed again below, at a cost that grows with the body's
+  // mesh: an R4,000 sphere cut by an R400 one meshes as 1.97 million
+  // triangles in 10.5 s, and its spherical face alone in 24.7 s.
+  if (proved || indices.length > 3 * BEYOND_BOX_TRIANGLES) {
+    return proved ?? null;
+  }
+  // Below `proof`, face by face (#2476). The overrun above follows a fitted
+  // trim, so a face whose trims stand off the surfaces they join by less
+  // than a quarter of what a corner of it shows cannot account for that
+  // corner ({@link trimDeviation}). Measured: a pocket cut in stock moved
+  // 0.04 mm along a 2,500 mm block, and 0.09 mm along a 10,000 mm one,
+  // under the 54 and 201 um `proof` there; stock moved 1.2 um under an
+  // R10 × 20 cylinder's top pocket, and 75 um under an R1000 × 10,000
+  // one's, which the 0.08 mm mesh above showed nowhere past the box. Every
+  // face past the box has lines and circles for trims, and each shows
+  // 1.8 to 7.6 times its bar; the largest corner of a valid cut measured
+  // against its bar here, on an R80 bore's fitted trim through a 4.8 m
+  // bar, reached 0.062 of it.
+  const sides = [0, 1, 2, 3, 4, 5].filter((slot) =>
+    slot < 3
+      ? outer[slot]! - inner[slot]! > slack
+      : inner[slot]! - outer[slot]! > slack
   );
+  const least = BEYOND_BOX_SLACKS * slack;
+  const fine = Math.max(Math.min(claimed / 4, deflection), slack);
+  // The triangle corner of `face`'s mesh farthest past the sides the
+  // kernel's box claims, however short of them, and the mesh's size.
+  const farthestOf = (face: number, at: number) => {
+    try {
+      const faceMesh = kernel.tessellateFace(face, at);
+      try {
+        // Each read of a mesh's arrays copies them out of the kernel.
+        const at3 = faceMesh.positions;
+        const corners = faceMesh.indices;
+        let best = -Infinity;
+        let corner = -1;
+        for (const vertex of corners) {
+          for (const slot of sides) {
+            const excess =
+              slot < 3
+                ? outer[slot]! - at3[vertex * 3 + slot]!
+                : at3[vertex * 3 + slot - 3]! - outer[slot]!;
+            if (excess > best) {
+              best = excess;
+              corner = vertex * 3;
+            }
+          }
+        }
+        return corner < 0
+          ? null
+          : {
+              witness: {
+                point: [
+                  at3[corner]!,
+                  at3[corner + 1]!,
+                  at3[corner + 2]!
+                ] as const,
+                excess: best
+              },
+              triangles: corners.length / 3
+            };
+      } finally {
+        faceMesh.free();
+      }
+    } catch {
+      return null;
+    }
+  };
+  let found: BeyondTargetBoxWitness | null = null;
+  let faces: ArrayLike<number>;
+  let map: EdgeToFaceMap;
+  try {
+    faces = kernel.getSolidFaces(result);
+    // Read from the kernel, not a sync's memo: the result is not accepted
+    // yet, and its handle may be freed and reused.
+    map = JSON.parse(kernel.edgeToFaceMap(result)) as EdgeToFaceMap;
+  } catch {
+    return null;
+  }
+  for (const face of Array.from(faces)) {
+    const bar = Math.max(
+      least,
+      TRIM_DEVIATION_FACTOR * trimDeviation(kernel, map, face)
+    );
+    if (!(bar < proof)) continue;
+    // A coarse mesh stands inside a convex face by up to its deflection.
+    const near = farthestOf(face, deflection);
+    if (!near || !(near.witness.excess > bar - deflection)) continue;
+    const far =
+      fine < deflection
+        ? near.triangles * (deflection / fine) <= BEYOND_BOX_TRIANGLES
+          ? farthestOf(face, fine)
+          : null
+        : near;
+    const witness = far?.witness;
+    if (
+      witness &&
+      witness.excess > bar &&
+      witness.excess > (found?.excess ?? 0) &&
+      outside(witness.point) &&
+      // A point of the result, not of surface a trim took away.
+      ['boundary', 'inside'].includes(
+        side('classifyPoint', result, witness.point) ?? ''
+      ) &&
+      ['boundary', 'inside'].includes(
+        side('classifyPointRobust', result, witness.point) ?? ''
+      )
+    ) {
+      found = witness;
+    }
+  }
+  return found;
 }
 
 /** The sentence for a cut whose result holds material its target never had. */
