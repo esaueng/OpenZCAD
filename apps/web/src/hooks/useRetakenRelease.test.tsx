@@ -7,6 +7,7 @@ import {
   listFeaturesInOrder
 } from '@openzcad/document-core';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { RetakenReleaseFrame } from '../lib/retakenReleaseFrame';
 import { useDirectEditCommit } from './useDirectEditCommit';
 import {
   RETAKEN_DOCUMENT_CHANGED,
@@ -94,8 +95,9 @@ function retakeableBox() {
     onStatus: vi.fn()
   };
   const onStatus = vi.fn();
+  const onEnd = vi.fn();
   let live: CommandManager | null = manager;
-  const { result } = renderHook(() => {
+  const { result, unmount } = renderHook(() => {
     const directEdit = useDirectEditCommit({
       ...host,
       manager: () => live
@@ -103,7 +105,8 @@ function retakeableBox() {
     const retaken = useRetakenRelease({
       directEdit,
       document: () => live?.document,
-      onStatus
+      onStatus,
+      onEnd
     });
     return { directEdit, retaken };
   });
@@ -143,7 +146,9 @@ function retakeableBox() {
     checks,
     host,
     onStatus,
+    onEnd,
     result,
+    unmount,
     release,
     committedWidth,
     releaseAndRetake,
@@ -381,5 +386,103 @@ describe('a release taken again while it validates', () => {
       false
     );
     expect(box.result.current.retaken.holds('offset-face')).toBe(false);
+  });
+});
+
+describe('what follows a retaken release for its drag', () => {
+  /**
+   * A retake that follows its release's rebuilds into a let-go frame, wired
+   * as the radius drag is: the frame session ends with the held release.
+   * Its check has answered, so the channel has nothing more to say: only
+   * the end of the release can stop the listening.
+   */
+  async function followedRetake() {
+    const box = retakeableBox();
+    const frames = new RetakenReleaseFrame<number>((value) => value);
+    box.onEnd.mockImplementation(() => frames.end());
+    box.releaseAndRetake();
+    const held = box.result.current.retaken.heldEdit('offset-face')!;
+    const heard = vi.fn(() => true);
+    const session = frames.begin(23);
+    frames.follow(session, held.precomputed.rebuilds, heard);
+    frames.exactFrameFor(23);
+    await act(async () => {
+      box.checks[0]!.answer();
+    });
+    expect(heard).toHaveBeenCalledTimes(1);
+    const derived = await held.precomputed.derived;
+    frames.checked(session, 23, 23);
+    expect(frames.holds(23)).toBe(true);
+    /** Nothing of the retake is left: no frame, no listener on the channel. */
+    const expectNothingSurvives = async () => {
+      expect(frames.holds(23)).toBe(false);
+      expect(frames.drawsExactly()).toBe(false);
+      // A cleared preview keeps no check frame of a retake that ended.
+      frames.published(null);
+      expect(frames.landing(23)).toBeNull();
+      heard.mockClear();
+      held.precomputed.rebuilds.publish(derived);
+      await act(async () => {});
+      expect(heard).not.toHaveBeenCalled();
+      expect(box.onEnd).toHaveBeenCalledTimes(1);
+      expect(box.onEnd).toHaveBeenCalledWith('offset-face');
+    };
+    return { box, expectNothingSurvives };
+  }
+
+  it('ends with a release dropped by a release at the original value', async () => {
+    // A no-op release (one the host takes as the starting size) drops the
+    // release: its listener and its check frame go with it.
+    const { box, expectNothingSurvives } = await followedRetake();
+    act(() => {
+      box.result.current.retaken.drop('offset-face');
+    });
+    await expectNothingSurvives();
+  });
+
+  it('ends with a release its project left behind', async () => {
+    const { box, expectNothingSurvives } = await followedRetake();
+    box.closeProject();
+    act(() => {
+      box.result.current.retaken.follow({ mode: 'idle' });
+    });
+    await expectNothingSurvives();
+  });
+
+  it('ends with a release landed because the selection moved on', async () => {
+    const { box, expectNothingSurvives } = await followedRetake();
+    act(() => {
+      box.result.current.retaken.follow({
+        ...dragging,
+        target: { ...target, topologyId: 'face-8' }
+      });
+    });
+    await expectNothingSurvives();
+  });
+
+  it('ends with a release taken to land or be replaced', async () => {
+    const { box, expectNothingSurvives } = await followedRetake();
+    expect(box.result.current.retaken.take('offset-face')).not.toBeNull();
+    await expectNothingSurvives();
+  });
+
+  it('ends with the host', async () => {
+    const { box, expectNothingSurvives } = await followedRetake();
+    box.unmount();
+    await expectNothingSurvives();
+  });
+
+  it('does not end for another handle, or with nothing held', () => {
+    const box = retakeableBox();
+    box.releaseAndRetake();
+    expect(box.result.current.retaken.take('resize-cylinder-radius')).toBe(
+      null
+    );
+    box.result.current.retaken.drop('resize-cylinder-radius');
+    expect(box.onEnd).not.toHaveBeenCalled();
+    expect(box.result.current.retaken.take('offset-face')).not.toBeNull();
+    expect(box.result.current.retaken.take('offset-face')).toBeNull();
+    box.unmount();
+    expect(box.onEnd).toHaveBeenCalledTimes(1);
   });
 });

@@ -8190,7 +8190,12 @@ export function App() {
   const retakenRelease = useRetakenRelease({
     directEdit: directEditCommit,
     document: () => managerRef.current?.document,
-    onStatus: setStatus
+    onStatus: setStatus,
+    // However a radius retake's release goes (taken, dropped, landed, left
+    // behind by another project or wall, unmount), its frame session ends.
+    onEnd: (op) => {
+      if (op === 'resize-cylinder-radius') retakenRadiusFrame.end();
+    }
   });
   // Held whole rather than destructured, because the STEP import hands the
   // reservation it took back to the run that adopts it: two callbacks pulled
@@ -36116,8 +36121,7 @@ export function App() {
       isUnchangedCylinderRadius(radius, sourceRadius, plan.edit)
     ) {
       // Back on the original wall: a retaken release is dropped with it.
-      retakenRelease.drop('resize-cylinder-radius');
-      handleCylinderRadiusCancel();
+      handleViewerCylinderRadiusCancel(true);
       return true;
     }
     if (
@@ -36128,10 +36132,10 @@ export function App() {
       setStatus(CYLINDER_RADIUS_TOO_SMALL);
       return false;
     }
-    const retaken = retakenRelease.take('resize-cylinder-radius');
-    retakenRadiusFrame.end();
-    if (exact === undefined && retaken?.submittedValue === radius)
-      return retakenRelease.commit(retaken);
+    const taken = takeRetakenRadius();
+    // Let go again where it was: the set-aside release lands, as on Escape.
+    if (exact === undefined && taken.retaken?.submittedValue === radius)
+      return endRadiusRetake(taken);
     const restReuse =
       exact === undefined
         ? radiusRestRebuilds.reusable(
@@ -38111,13 +38115,36 @@ export function App() {
   /** The same for a radius drag; see {@link handleViewerOffsetCancel}. */
   function handleViewerCylinderRadiusCancel(atOriginal?: boolean): boolean {
     if (atOriginal) retakenRelease.drop('resize-cylinder-radius');
-    const retaken = retakenRelease.take('resize-cylinder-radius');
-    const letGoFrame = retaken
-      ? retakenRadiusFrame.landing(retaken.submittedValue)
+    return endRadiusRetake(takeRetakenRadius());
+  }
+  /**
+   * Takes a radius retake's set-aside release (`take`, which ends the
+   * retake's frame session), with what the retake showed for it and the
+   * live selection, both read first.
+   */
+  function takeRetakenRadius() {
+    const held = retakenRelease.heldEdit('resize-cylinder-radius');
+    const letGoFrame = held
+      ? retakenRadiusFrame.landing(held.submittedValue)
       : null;
     const exactRetake = retakenRadiusFrame.drawsExactly();
-    // The release's own identity, read before the cancel moves anything on.
     const live = liveRadiusRelease();
+    const retaken = retakenRelease.take('resize-cylinder-radius');
+    return { retaken, letGoFrame, exactRetake, live };
+  }
+  /**
+   * Every end of a radius drag that lands its set-aside release (`taken`)
+   * as it was let go, or has none to land: Escape, a cancelled pointer, a
+   * press that stayed put, a refused radius, a release back at the let-go
+   * radius or at the original one. One display for all of them.
+   */
+  function endRadiusRetake({
+    retaken,
+    letGoFrame,
+    exactRetake,
+    live
+  }: ReturnType<typeof takeRetakenRadius>): boolean {
+    // The release's own identity, read before the cancel moves anything on.
     const release =
       retaken && live
         ? {
@@ -38126,7 +38153,6 @@ export function App() {
             baseVersion: retaken.precomputed.baseVersion
           }
         : null;
-    retakenRadiusFrame.end();
     // The viewport keeps the handle at the let-go radius while that release
     // lands. Clearing its exact frame there drew the committed wall beside
     // it until the check answered; keeping a retake's frame further out drew
@@ -38136,7 +38162,7 @@ export function App() {
       retaken !== null &&
       currentFaceGeometryPreview?.radius === retaken.submittedValue;
     const show =
-      letGoFrame && previewSelectionIsCurrent(letGoFrame.document)
+      retaken && letGoFrame && previewSelectionIsCurrent(letGoFrame.document)
         ? letGoFrame
         : null;
     handleCylinderRadiusCancel({
