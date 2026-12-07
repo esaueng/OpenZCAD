@@ -499,6 +499,14 @@ interface OperationLifecycle {
    * release parks it depends on the hand (`commitParksRefusal`).
    */
   handValue?: number;
+  /**
+   * The commit being checked, or refused, was the keypad's, not the hand's
+   * (`validation-start`): refused, it leaves the committed model on screen
+   * (`sizeHeldByHand`). Each check says its own source, so an open keypad
+   * or a drag before it decides nothing; a drag, its release, or a refusal
+   * outside a commit drops it.
+   */
+  typed?: boolean;
 }
 
 export type InteractionState =
@@ -584,7 +592,9 @@ export type InteractionEvent =
   | { type: 'toggle-edge-op' }
   | { type: 'keypad-open' }
   | { type: 'keypad-close' }
-  | { type: 'validation-start'; value: number }
+  /** `typed`: the value came from the keypad, not the hand. */
+  | { type: 'validation-start'; value: number; typed?: boolean }
+  /** A commit's refusal keeps its check's source (`typed`). */
   | {
       type: 'validation-failed';
       diagnostic: CommandDiagnostic;
@@ -667,9 +677,17 @@ const ARMED: OperationLifecycle = {
   error: null
 };
 
-/** A drag's memory of the refusal it left and of the hand, dropped. */
+/**
+ * A drag's memory of the refusal it left and of the hand, dropped, with any
+ * mark of a typed value (`typed`): the size is the hand's again.
+ */
 function withoutDragMemory<T extends OperationLifecycle>(state: T): T {
-  const { priorRefusal: _prior, handValue: _hand, ...rest } = state;
+  const {
+    priorRefusal: _prior,
+    handValue: _hand,
+    typed: _typed,
+    ...rest
+  } = state;
   return rest as T;
 }
 
@@ -1138,7 +1156,8 @@ function reduceInteraction(
             ...state,
             phase: 'validating',
             lastValue: event.value,
-            error: null
+            error: null,
+            typed: event.typed
           }
         : state;
     case 'validation-failed':
@@ -1147,7 +1166,8 @@ function reduceInteraction(
             ...state,
             phase: 'failed',
             lastValue: event.value ?? state.lastValue,
-            error: event.diagnostic
+            error: event.diagnostic,
+            typed: state.phase === 'validating' && state.typed
           }
         : state;
     case 'preview-refused':
@@ -1159,7 +1179,7 @@ function reduceInteraction(
             error: event.diagnostic
           }
         : {
-            ...state,
+            ...withoutDragMemory(state),
             phase: 'failed',
             lastValue: event.value,
             error: event.diagnostic
@@ -1848,6 +1868,21 @@ export function pendingHistoryStepFor(
   return session?.phase === 'failed' && session.error
     ? { title: session.title, message: session.error.message }
     : null;
+}
+
+/**
+ * Whether the size an operation shows is the hand's rather than the
+ * model's: mid-drag, or let go on a size the kernel refused, in the drag
+ * (its refused frame still held) or by the release's exact check. A typed
+ * value's refusal is not: the model on screen is the committed one
+ * (`typed`).
+ */
+export function sizeHeldByHand(state: InteractionState): boolean {
+  return (
+    isOperationState(state) &&
+    (state.phase === 'dragging' ||
+      (state.phase === 'failed' && !state.typed))
+  );
 }
 
 /**

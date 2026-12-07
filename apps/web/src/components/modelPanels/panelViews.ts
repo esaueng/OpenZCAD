@@ -5,6 +5,9 @@ import {
   type RefObject,
   type SetStateAction
 } from 'react';
+import type { FeatureId, ProjectDocument } from '@openzcad/shared';
+import type { BlockedFailure } from '../../lib/featureRepair';
+import type { HistoryRowStatus } from '../HistoryTimeline';
 
 // The panels' own view state lives above wherever they are drawn: moving a
 // panel between the dock, the unpinned slot and the phone lane remounts it,
@@ -206,9 +209,41 @@ export function useHistoryText(scope: unknown = null): HistoryTextView {
   };
 }
 
+/**
+ * History's last settled verdict, kept for while a live preview's analysis
+ * is pending: the repair chip's steps (`useHistoryRepair`) and each problem
+ * row's status (`HistoryTimeline`). Held above the panel, because closing
+ * and reopening History or moving it remounts the panel: kept in it, a
+ * remount during a held refused drag frame emptied the cache, and every
+ * warning stayed blank until the preview ended. It belongs to the revision
+ * and model it settled on (`historySettledFor`).
+ */
+export interface HistorySettled {
+  projectId: string | undefined;
+  version: number;
+  /**
+   * The document it was last held for; another of the same geometry
+   * content keeps it.
+   */
+  document: ProjectDocument | null | undefined;
+  repair: {
+    current: {
+      needsRepair: ReadonlySet<FeatureId>;
+      blocked: ReadonlyMap<FeatureId, BlockedFailure>;
+    } | null;
+  };
+  rows: { current: ReadonlyMap<FeatureId, HistoryRowStatus> };
+}
+
 /** Every model panel's view state, held once for the workspace. */
 export interface ModelPanelViews {
   objects: ObjectsView;
   historyFind: HistoryFind;
   historyText: HistoryTextView;
+  /**
+   * History's settled verdict, held for the workspace but made and scoped
+   * by History alone (`historySettledFor`), so the workspace carries none
+   * of its code.
+   */
+  historySettled: { current: HistorySettled | null };
 }

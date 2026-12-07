@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { AlertTriangle, FileCode2, Search } from 'lucide-react';
 import { isFeatureSuppressed } from '@openzcad/shared';
 import type { FeatureId, FeatureNode } from '@openzcad/shared';
 import { HistoryTimeline, type HistoryRevealRequest } from '../HistoryTimeline';
 import { HistoryRevealContext } from '../historyReveal';
 import type { ModelPanelSource } from './modelPanelProps';
-import type { HistoryFind } from './panelViews';
+import type { HistoryFind, HistorySettled } from './panelViews';
 import { sketchesWithBrokenProjections } from '../../lib/sketch/projection';
 import {
   failedStepsInRepairOrder,
@@ -99,7 +99,8 @@ export function useHistoryRepair({
   blockedFailures,
   geometryPending = false,
   previewPending = false,
-  document
+  document,
+  settled: held
 }: Pick<
   ModelPanelSource,
   | 'features'
@@ -109,7 +110,14 @@ export function useHistoryRepair({
   | 'geometryPending'
   | 'previewPending'
   | 'document'
->): HistoryRepair {
+> & {
+  /**
+   * Where the last settled verdict is kept: above the panel
+   * (`HistorySettled`), so a remount during a live preview keeps it, and
+   * for one revision of one project (`historySettledFor`).
+   */
+  settled: HistorySettled['repair'];
+}): HistoryRepair {
   const [reveal, setReveal] = useState<HistoryRevealRequest | null>(null);
   const requestReveal = useCallback(
     (nodeId: string) =>
@@ -125,15 +133,8 @@ export function useHistoryRepair({
   // Other pending analysis (a step just added, an import) says nothing is
   // broken, as before: the render before it can judge a step whose mesh has
   // not arrived yet, and holding that would show a failure that is not one.
-  const settledRef = useRef<{
-    projectId: string | undefined;
-    needsRepair: ReadonlySet<FeatureId>;
-    blocked: ReadonlyMap<FeatureId, BlockedFailure>;
-  } | null>(null);
-  const projectId = document?.projectId;
   const verdict = useMemo(() => {
-    const settled =
-      settledRef.current?.projectId === projectId ? settledRef.current : null;
+    const settled = held.current;
     const needsRepair = new Set<FeatureId>(
       geometryPending
         ? (previewPending ? features : [])
@@ -152,8 +153,7 @@ export function useHistoryRepair({
         ...((geometryPending ? settled?.blocked : blockedFailures) ?? [])
       ].filter(([featureId]) => needsRepair.has(featureId))
     );
-    if (!geometryPending)
-      settledRef.current = { projectId, needsRepair, blocked };
+    if (!geometryPending) held.current = { needsRepair, blocked };
     const lineage = document
       ? failureLineage(document, needsRepair)
       : new Map<FeatureId, FeatureNode>();
@@ -176,7 +176,7 @@ export function useHistoryRepair({
     geometryPending,
     previewPending,
     document,
-    projectId
+    held
   ]);
   return { ...verdict, reveal, requestReveal };
 }
@@ -269,7 +269,12 @@ export type HistoryPanelProps = Pick<
   | 'onRenameFeature'
   | 'onEditSketch'
   | 'onDeleteFeatures'
-> & { find: HistoryFind; repair: HistoryRepair };
+> & {
+  find: HistoryFind;
+  repair: HistoryRepair;
+  /** The rows' last settled statuses, held above the panel. */
+  settled?: HistorySettled;
+};
 
 export function HistoryPanel({
   features,
@@ -303,7 +308,8 @@ export function HistoryPanel({
   onDeleteFeatures,
   onEditSketch,
   find,
-  repair
+  repair,
+  settled
 }: HistoryPanelProps) {
   return (
     <>
@@ -320,6 +326,7 @@ export function HistoryPanel({
         geometryPending={geometryPending}
         geometryPendingShown={geometryPendingShown && !previewPending}
         previewPending={previewPending}
+        settledStatuses={settled?.rows}
         incoming={incoming}
         selectedFeatureNodeId={selectedFeatureNodeId}
         hiddenBodyIds={hiddenBodyIds}

@@ -277,6 +277,12 @@ export interface HistoryTimelineProps {
    */
   previewPending?: boolean;
   /**
+   * Where the rows' last settled problem statuses are kept, when something
+   * that outlives this list holds them (`HistorySettled`), so a remount
+   * during a live preview keeps them. Without it the list keeps its own.
+   */
+  settledStatuses?: { current: ReadonlyMap<FeatureId, HistoryRowStatus> };
+  /**
    * A file on its way into the project: an empty history says it is coming
    * instead of "pick a tool".
    */
@@ -491,7 +497,7 @@ interface HistoryRowContext {
  * precedence order. Interaction states (selected, batch, editing) layer on
  * top in CSS.
  */
-type HistoryRowStatus =
+export type HistoryRowStatus =
   | 'suppressed'
   | 'paused'
   | 'preparing'
@@ -1126,6 +1132,7 @@ export function HistoryTimeline({
   geometryPending = false,
   geometryPendingShown = geometryPending,
   previewPending = false,
+  settledStatuses,
   incoming = null,
   selectedFeatureNodeId,
   hiddenBodyIds,
@@ -1166,9 +1173,10 @@ export function HistoryTimeline({
   const [previewEnd, setPreviewEnd] = useState<number | null>(null);
   const [draggingHandle, setDraggingHandle] = useState(false);
   /** Each problem row's last settled status (see `statuses`). */
-  const settledStatusRef = useRef<ReadonlyMap<FeatureId, HistoryRowStatus>>(
-    new Map()
-  );
+  const ownSettledStatuses = useRef<
+    ReadonlyMap<FeatureId, HistoryRowStatus>
+  >(new Map());
+  const settledStatusRef = settledStatuses ?? ownSettledStatuses;
   const listRef = useRef<HTMLDivElement>(null);
   const commitTimer = useRef<number | null>(null);
   const refocusFrame = useRef<number | null>(null);

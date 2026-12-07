@@ -8,6 +8,7 @@ import {
   waitFor,
   within
 } from '@testing-library/react';
+import { useRef } from 'react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -31,10 +32,28 @@ import {
 } from '../../lib/localProjectStore';
 import type { PanelId } from '../../lib/panelLayout';
 import type { PatchSource } from './modelPanelProps';
-import { ModelPanel, type ModelPanelProps } from './ModelPanel';
+import { geometryContentKey } from '../../worker/exactRebuildCache';
+import type * as ExactRebuildCacheModule from '../../worker/exactRebuildCache';
+import {
+  historySettledFor,
+  ModelPanel,
+  type ModelPanelProps
+} from './ModelPanel';
 import { PINNED_HINT, TEMPORARY_HINT, type PanelControls } from './PanelFrame';
 import { HistoryTextHost } from './HistoryTextHost';
-import { useHistoryFind, useHistoryText, useObjectsView } from './panelViews';
+import {
+  useHistoryFind,
+  useHistoryText,
+  useObjectsView,
+  type HistorySettled
+} from './panelViews';
+
+// Counts the content keys History's held verdict works out (see
+// `historySettledFor`), and otherwise computes them as before.
+vi.mock('../../worker/exactRebuildCache', async (importOriginal) => {
+  const actual = await importOriginal<typeof ExactRebuildCacheModule>();
+  return { ...actual, geometryContentKey: vi.fn(actual.geometryContentKey) };
+});
 
 function feature(
   index: number,
@@ -49,6 +68,22 @@ function feature(
     data: { featureKind: 'extrude' },
     ...overrides
   } as unknown as FeatureNode;
+}
+
+/** A document at `version` whose geometry content reads `width`. */
+function widthRevision(
+  base: ProjectDocument,
+  width: string,
+  version: number
+): ProjectDocument {
+  return {
+    ...setParameter(base, {
+      name: 'width',
+      expression: width,
+      quantity: 'length'
+    }),
+    version
+  };
 }
 
 function controls(overrides: Partial<PanelControls> = {}): PanelControls {
@@ -116,7 +151,8 @@ function Panels({
   const views = {
     objects: useObjectsView(),
     historyFind: useHistoryFind(),
-    historyText: useHistoryText()
+    historyText: useHistoryText(),
+    historySettled: useRef<HistorySettled | null>(null)
   };
   return (
     <>
@@ -316,10 +352,12 @@ describe('ModelPanel', () => {
           .find((item) => within(item).queryByRole('button', { name }))!
       );
     expect(row('Block').getAllByRole('button')).toHaveLength(1);
-    expect(row('Block').queryByRole('button', { name: /Hide body/ })).toBeNull();
-    expect(row('Block').getByRole('button', { name: 'Block' })).not.toHaveAttribute(
-      'aria-keyshortcuts'
-    );
+    expect(
+      row('Block').queryByRole('button', { name: /Hide body/ })
+    ).toBeNull();
+    expect(
+      row('Block').getByRole('button', { name: 'Block' })
+    ).not.toHaveAttribute('aria-keyshortcuts');
     // A live row keeps its actions.
     expect(
       row('Spare').getByRole('button', { name: 'Hide body Spare' })
@@ -334,6 +372,284 @@ describe('ModelPanel', () => {
       false
     );
     expect(props.onToggleBodyVisibility).not.toHaveBeenCalled();
+  });
+
+  // Follow-up to #2780: closing and reopening History while a live preview
+  // was pending (a refused drag frame held on screen) remounted the panel
+  // and emptied the warnings it held, so they stayed blank until the
+  // preview ended.
+  it("keeps History's settled warnings through a remount during a live preview", () => {
+    const failing = feature(2);
+    failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
+    const frame = controls();
+    const settled = source({ features: [feature(1), failing, feature(3)] });
+    const previewing = {
+      ...settled,
+      geometryPending: true,
+      geometryPendingShown: false,
+      previewPending: true
+    };
+    const chip = { name: /^1 step needs repair\./ };
+    const flagged = () =>
+      screen.getByText('Feature 2').closest('.feature-row') as HTMLElement;
+    const { rerender } = render(
+      <Panels ids={['history']} props={settled} frame={frame} />
+    );
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    // History closed and opened again while the preview is still up.
+    rerender(<Panels ids={[]} props={previewing} frame={frame} />);
+    expect(screen.queryByRole('button', chip)).toBeNull();
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    // The settled result decides once the preview ends: here the step built.
+    rerender(
+      <Panels
+        ids={['history']}
+        props={{ ...settled, features: [feature(1), feature(2), feature(3)] }}
+        frame={frame}
+      />
+    );
+    expect(
+      screen.queryByRole('button', { name: /need(s)? repair/ })
+    ).toBeNull();
+    expect(flagged()).not.toHaveTextContent(/repair/);
+  });
+
+  // Review of the follow-up: the held warnings were scoped to the project
+  // alone, and only History writes them. Fixed while History was closed (an
+  // undo), a step kept its old warning through the next live preview.
+  it("drops History's settled warnings for a revision rebuilt while it was closed", () => {
+    const failing = feature(2);
+    failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
+    const frame = controls();
+    const broken = source({
+      features: [feature(1), failing, feature(3)],
+      documentVersion: 4
+    });
+    const chip = { name: /^1 step needs repair\./ };
+    const flagged = () =>
+      screen.getByText('Feature 2').closest('.feature-row') as HTMLElement;
+    const { rerender } = render(
+      <Panels ids={['history']} props={broken} frame={frame} />
+    );
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    rerender(<Panels ids={[]} props={broken} frame={frame} />);
+    // Undone while History is closed: the rebuild of the new revision
+    // settles healthy, then a face drag's preview starts on it.
+    const healthy = source({ documentVersion: 5 });
+    rerender(<Panels ids={[]} props={healthy} frame={frame} />);
+    const previewing = {
+      ...healthy,
+      geometryPending: true,
+      geometryPendingShown: false,
+      previewPending: true
+    };
+    rerender(<Panels ids={[]} props={previewing} frame={frame} />);
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    expect(
+      screen.queryByRole('button', { name: /need(s)? repair/ })
+    ).toBeNull();
+    expect(flagged()).not.toHaveTextContent(/repair/);
+  });
+
+  // Re-check of the follow-up: keyed by version alone, the held warnings
+  // outlived a document replaced at the same version. Taking the cloud copy
+  // of a same-version conflict, one that repairs the step, while History
+  // was closed brought the old warning back through the next live preview.
+  it("drops History's settled warnings for a same-version replacement rebuilt while it was closed", () => {
+    const failing = feature(2);
+    failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
+    const frame = controls();
+    const base = createProjectDocument('Bracket', toUserId('owner'));
+    const broken = source({
+      features: [feature(1), failing, feature(3)],
+      documentVersion: 4,
+      document: widthRevision(base, '40 mm', 4),
+      representations: {}
+    });
+    const pending = {
+      geometryPending: true,
+      geometryPendingShown: false,
+      previewPending: true
+    };
+    const chip = { name: /^1 step needs repair\./ };
+    const flagged = () =>
+      screen.getByText('Feature 2').closest('.feature-row') as HTMLElement;
+    const { rerender } = render(
+      <Panels ids={['history']} props={broken} frame={frame} />
+    );
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    // A save's echo keeps the revision and its rebuild: through a remount
+    // during a live preview its warning stays (#2780).
+    const echo = { ...broken, ...pending };
+    rerender(<Panels ids={[]} props={echo} frame={frame} />);
+    rerender(<Panels ids={['history']} props={echo} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    // History closed; the cloud copy taken at the same version, and its
+    // rebuild settles healthy. A face drag's preview then starts on it.
+    rerender(<Panels ids={[]} props={broken} frame={frame} />);
+    const cloud = source({
+      documentVersion: 4,
+      document: widthRevision(base, '50 mm', 4),
+      representations: {}
+    });
+    rerender(<Panels ids={[]} props={cloud} frame={frame} />);
+    const previewing = { ...cloud, ...pending };
+    rerender(<Panels ids={[]} props={previewing} frame={frame} />);
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    expect(
+      screen.queryByRole('button', { name: /need(s)? repair/ })
+    ).toBeNull();
+    expect(flagged()).not.toHaveTextContent(/repair/);
+  });
+
+  // Re-check of the follow-up: keyed by the body map's identity, the held
+  // warnings were dropped when a committed face offset's draft display mesh
+  // was refined during the next face drag. The refinement installs a new
+  // body map at the same version for the same model, so the chip went blank
+  // while the preview was still pending, and stayed blank through a remount.
+  it("keeps History's settled warnings when a draft display mesh is refined during a live preview", () => {
+    const failing = feature(2);
+    failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
+    const frame = controls();
+    const committed = widthRevision(
+      createProjectDocument('Bracket', toUserId('owner')),
+      '40 mm',
+      4
+    );
+    const settled = source({
+      features: [feature(1), failing, feature(3)],
+      documentVersion: 4,
+      document: committed,
+      representations: committed.derived.bodyRepresentations
+    });
+    const previewing = {
+      ...settled,
+      geometryPending: true,
+      geometryPendingShown: false,
+      previewPending: true
+    };
+    const chip = { name: /^1 step needs repair\./ };
+    const flagged = () =>
+      screen.getByText('Feature 2').closest('.feature-row') as HTMLElement;
+    const { rerender } = render(
+      <Panels ids={['history']} props={settled} frame={frame} />
+    );
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    // The drag goes quiet and the worker's full-quality display of the
+    // committed draft lands (`display-refined`): the same revision and
+    // model, a new document and body map.
+    const refinedDocument: ProjectDocument = {
+      ...committed,
+      derived: { ...committed.derived, bodyRepresentations: {} }
+    };
+    const refined = {
+      ...previewing,
+      document: refinedDocument,
+      representations: refinedDocument.derived.bodyRepresentations
+    };
+    rerender(<Panels ids={['history']} props={refined} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    // History closed and opened again while the preview is still up.
+    rerender(<Panels ids={[]} props={refined} frame={frame} />);
+    rerender(<Panels ids={['history']} props={refined} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    // The settled result decides once the preview ends: here the step built.
+    rerender(
+      <Panels
+        ids={['history']}
+        props={{
+          ...settled,
+          document: refinedDocument,
+          representations: refinedDocument.derived.bodyRepresentations,
+          features: [feature(1), feature(2), feature(3)]
+        }}
+        frame={frame}
+      />
+    );
+    expect(
+      screen.queryByRole('button', { name: /need(s)? repair/ })
+    ).toBeNull();
+    expect(flagged()).not.toHaveTextContent(/repair/);
+  });
+
+  // Re-check of the refinement fix: the first same-version refinement
+  // worked out two full content keys on the UI thread, about 120 ms for a
+  // 20,000-node sketch import, in the middle of the face drag it protects.
+  // Documents that share every authored field are the same model unhashed.
+  it("keeps History's settled verdict through a refinement without hashing the model", () => {
+    const keyed = vi.mocked(geometryContentKey);
+    const base = createProjectDocument('Bracket', toUserId('owner'));
+    const committed = widthRevision(base, '40 mm', 4);
+    const holder: { current: HistorySettled | null } = { current: null };
+    const settled = historySettledFor(
+      holder,
+      committed.projectId,
+      4,
+      committed
+    );
+    keyed.mockClear();
+    // `display-refined`, committed through `attachDerivedState`: the same
+    // authored document with a new body map.
+    const refined: ProjectDocument = {
+      ...committed,
+      derived: { ...committed.derived, bodyRepresentations: {} }
+    };
+    expect(historySettledFor(holder, committed.projectId, 4, refined)).toBe(
+      settled
+    );
+    // And refined again, from the document it now holds.
+    const again: ProjectDocument = {
+      ...refined,
+      derived: { ...refined.derived }
+    };
+    expect(historySettledFor(holder, committed.projectId, 4, again)).toBe(
+      settled
+    );
+    expect(keyed).not.toHaveBeenCalled();
+    // A copy rebuilt from elsewhere (a save's echo) is compared by content,
+    // and keeps the verdict when it is the same model.
+    const echo = structuredClone(again);
+    expect(historySettledFor(holder, committed.projectId, 4, echo)).toBe(
+      settled
+    );
+    expect(keyed).toHaveBeenCalled();
+    // A same-version replacement with other content starts afresh.
+    const cloud = widthRevision(base, '50 mm', 4);
+    expect(historySettledFor(holder, committed.projectId, 4, cloud)).not.toBe(
+      settled
+    );
+  });
+
+  // Re-check of the fast path: equal field counts are not equal fields. A
+  // copy that drops an own `undefined` field and adds another shares every
+  // remaining value, and was taken for the same model without hashing.
+  it('hashes a same-version copy whose own fields differ, even at the same count', () => {
+    const keyed = vi.mocked(geometryContentKey);
+    const base = createProjectDocument('Bracket', toUserId('owner'));
+    const committed = widthRevision(base, '40 mm', 4);
+    const {
+      printClearance: _clearance,
+      editHistory: _history,
+      ...rest
+    } = committed;
+    const held = { ...rest, editHistory: undefined } as ProjectDocument;
+    const swapped = { ...rest, printClearance: 0.2 } as ProjectDocument;
+    expect(Object.keys(swapped)).toHaveLength(Object.keys(held).length);
+    const holder: { current: HistorySettled | null } = { current: null };
+    historySettledFor(holder, committed.projectId, 4, held);
+    keyed.mockClear();
+    historySettledFor(holder, committed.projectId, 4, swapped);
+    expect(keyed).toHaveBeenCalled();
   });
 
   it('says Objects details are preparing in its header, not above its rows (#1598)', () => {
@@ -507,7 +823,8 @@ describe('ModelPanel', () => {
       const views = {
         objects: useObjectsView(),
         historyFind: useHistoryFind(),
-        historyText: useHistoryText()
+        historyText: useHistoryText(),
+        historySettled: useRef<HistorySettled | null>(null)
       };
       const panels = (['bodies', 'history'] as const).map((id) => (
         <ModelPanel
@@ -670,7 +987,8 @@ describe('ModelPanel', () => {
       const views = {
         objects: useObjectsView(),
         historyFind: useHistoryFind(),
-        historyText: useHistoryText()
+        historyText: useHistoryText(),
+        historySettled: useRef<HistorySettled | null>(null)
       };
       const panel = (
         <ModelPanel
@@ -745,7 +1063,8 @@ describe('ModelPanel', () => {
     const views = {
       objects: useObjectsView(),
       historyFind: useHistoryFind(),
-      historyText: useHistoryText()
+      historyText: useHistoryText(),
+      historySettled: useRef<HistorySettled | null>(null)
     };
     const panel = (
       <ModelPanel

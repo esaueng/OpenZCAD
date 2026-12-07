@@ -1199,6 +1199,7 @@ import {
   refusalDiscardedByHistoryStep,
   isOperationState,
   isStaleSelectionError,
+  sizeHeldByHand,
   editedFeatureIdFor,
   faceOffsetPlanKey,
   type FaceOffsetPlanEdit,
@@ -2775,7 +2776,8 @@ import {
 import {
   useHistoryFind,
   useHistoryText,
-  useObjectsView
+  useObjectsView,
+  type HistorySettled
 } from './components/modelPanels/panelViews';
 import { HistoryTextHost } from './components/modelPanels/HistoryTextHost';
 import { commitCheckedPatch, patchApplyReport } from './lib/checkedPatchCommit';
@@ -4420,7 +4422,15 @@ export function App() {
   const objectsView = useObjectsView(doc?.projectId ?? null);
   const historyFind = useHistoryFind(doc?.projectId ?? null);
   const historyText = useHistoryText(doc?.projectId ?? null);
-  const modelPanelViews = { objects: objectsView, historyFind, historyText };
+  // History's last settled warnings, kept through a remount during a live
+  // preview. History fills and scopes them (`historySettledFor`).
+  const historySettled = useRef<HistorySettled | null>(null);
+  const modelPanelViews = {
+    objects: objectsView,
+    historyFind,
+    historyText,
+    historySettled
+  };
   const textOutlineBudgetError = useMemo(
     () => (doc ? documentTextBudgetError(doc) : null),
     [doc]
@@ -5773,6 +5783,8 @@ export function App() {
   } | null>(null);
   const keypadRef = useRef(keypad);
   keypadRef.current = keypad;
+  // A commit the keypad submitted, not the hand (`validation-start`).
+  const typedCommitRef = useRef(false);
   /** Latest pointer/entry value stays transient until an exact frame lands. */
   const offsetPreviewValueRef = useRef<number | null>(null);
   /**
@@ -8002,7 +8014,11 @@ export function App() {
             ...(resumed ? { rewordRefusal: carried.reword } : {})
           }
         : null;
-      dispatchInteraction({ type: 'validation-start', value });
+      dispatchInteraction({
+        type: 'validation-start',
+        value,
+        typed: typedCommitRef.current
+      });
     },
     onValidationFailed: (refusal, value) => {
       const pending = pendingDirectEditRef.current;
@@ -12688,10 +12704,10 @@ export function App() {
   const resizingCylinder =
     interaction.mode === 'face' && interaction.op === 'resize-cylinder-radius';
   // The size is the hand's, not the model's: mid-drag, or held at a size
-  // the kernel refused (the drag's own failed phase). A boolean, as above.
-  const cylinderSizeLive =
-    resizingCylinder &&
-    (interaction.phase === 'dragging' || interaction.phase === 'failed');
+  // the kernel refused (the drag's own failed phase). A typed size the
+  // kernel refused at commit is not: the model, and so the name, keep the
+  // committed size (`sizeHeldByHand`). A boolean, as above.
+  const cylinderSizeLive = resizingCylinder && sizeHeldByHand(interaction);
   // A rim the boolean split into arcs is one closed edge to the user, in
   // the readout, the prompt and the assistant's placeholder alike.
   const edgeSelectionNaming = useMemo(() => {
@@ -46333,10 +46349,14 @@ export function App() {
                             stored ? 'stored' : 'typed'
                           );
                         } else if (keypad.kind === 'radius') {
+                          // Its check starts in this call; refused, the
+                          // name keeps the committed size.
+                          typedCommitRef.current = true;
                           handleCylinderRadiusCommit(
                             value,
                             isExpression ? raw : undefined
                           );
+                          typedCommitRef.current = false;
                         } else {
                           handleOffsetCommit(
                             value,
