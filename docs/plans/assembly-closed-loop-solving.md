@@ -785,9 +785,14 @@ loop through the solve or refuses, naming the loop.
   loop's message. An export of bodies no part shows carries no placement,
   so it is not refused. Parts resolve as the writer resolves them: built,
   not consumed and not hidden by a parameter, with a part pinned to another
-  configuration row counted as built. An export of another configuration
-  row builds parts the main thread cannot see, so there every part counts
-  as built, and an open loop is refused rather than written.
+  configuration row counted as built, and its body counted as a part's
+  whatever the active row shows of it. An export of another configuration
+  row builds parts the main thread cannot see, so which loops it keeps, and
+  which of them the solver drives, is unknown there. That export is held
+  to a stricter rule: with every part built, every closing joint must close
+  at the stored values, driven or not. Joints that all close with every
+  part built still close for any subset of the parts, so nothing that row
+  keeps is written open.
 - **Interference at rest.** `assemblyInterferenceOperands` returns `open`
   when a driven loop is open at the stored values. The panel then shows
   why and disables Check.
@@ -828,6 +833,11 @@ and interference of loops", covers:
   a body no part shows;
 - another row's export refused where the active row leaves a loop part
   unbuilt, and a parameter-hidden part left out as the writer leaves it;
+- another row's export refused for any open closing joint, also of a loop
+  the solver declines with every part built, while the active row exports
+  that loop as on main (#2892);
+- an export of a part hidden in the active row but pinned to another row
+  refused while its loop is open;
 - a study keying a declined loop moving only its keyed joint, as on main;
 - positions saved and applied when closed, refused when open, a refused
   chip in the panel executing nothing, and a save refused when the pose

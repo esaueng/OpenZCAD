@@ -2267,7 +2267,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     // Another row may build it: every part counts as built, so the open
     // loop is refused rather than written.
     expect(exportLoopRefusal(unbuilt, [], 'row_other')).toMatch(
-      /^The loop of crank, coupler, rocker and tie does not close/
+      /^The loop closed by tie does not close as it stands/
     );
     // A part a parameter hides is left out of the placements, as the
     // writer leaves it out: the visible coupler exports as on main.
@@ -2281,6 +2281,64 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(
       exportLoopRefusal(toggled, [open.bodyOrder[2] as BodyId])
     ).toBeNull();
+  });
+
+  it('refuses another row’s export of any open closing joint, driven or not (re-check)', () => {
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    expect(exportLoopRefusal(closed, [], 'row_other')).toBeNull();
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const set = open.assembly!;
+    // A cylindrical coupler pin: with every part built the solver declines
+    // the loop, yet another row may keep a loop it drives. The active row
+    // exports it as on main (#2892); another row's export is refused.
+    const declined = {
+      ...open,
+      assembly: {
+        ...set,
+        joints: set.joints.map((j) =>
+          j.id === 'coupler'
+            ? {
+                ...j,
+                kind: 'cylindrical' as const,
+                values: [j.values[0] ?? 0, 0],
+                limits: [null, null]
+              }
+            : j
+        )
+      }
+    };
+    expect(exportLoopRefusal(declined, [])).toBeNull();
+    expect(exportLoopRefusal(declined, [], 'row_other')).toBe(
+      'The loop closed by tie does not close as it stands. Close it in Assemble to export the assembly.'
+    );
+  });
+
+  it('refuses an export of a hidden part pinned to another row (re-check)', () => {
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const crankBody = open.bodyOrder[1] as BodyId;
+    const toggled = configureParameterToggle(open, {
+      name: 'Crank_on',
+      bodyIds: [crankBody]
+    });
+    const toggle = listParameters(toggled).find((p) => p.name === 'Crank_on');
+    if (!toggle) throw new Error('no toggle');
+    toggle.expression = '0';
+    // Hidden here and not pinned: the writer leaves the crank out.
+    expect(exportLoopRefusal(toggled, [crankBody])).toBeNull();
+    // Pinned to a row that shows it: the writer places it from that row.
+    const set = toggled.assembly!;
+    const pinned = {
+      ...toggled,
+      assembly: {
+        ...set,
+        components: set.components.map((c) =>
+          c.bodyId === crankBody ? { ...c, configurationId: 'row_pin' } : c
+        )
+      }
+    };
+    expect(exportLoopRefusal(pinned, [crankBody])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
   });
 
   it('counts only loops the solver drives as moved by a study (review)', () => {
