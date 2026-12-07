@@ -429,11 +429,14 @@ function mirrorMatrix(
  * #2496: whether Split `split` proves a hole's bore outside the half the
  * piece went into. The bore stands on `axis` where the piece stood at the
  * Split, and no point of it is further than `reach` from that axis. It is
- * proven out only by a tool plane parallel to the axis that leaves the
- * whole bore, `reach` and a margin around its axis, on the side the half
- * does not lie on. A plane across the axis, through the bore or in a datum
- * says nothing here, so a piece is never dropped on a guess: it stays a
- * placement, as every Split's piece was before.
+ * proven out only by the Split's first tool plane, parallel to the axis,
+ * leaving the whole bore, `reach` and a margin around its axis, on the side
+ * the half does not lie on. Only the first tool (review): the build cuts
+ * the whole body by it or refuses the Split, while a later tool it cannot
+ * cut a piece by leaves that piece whole, labelled by its centre of mass,
+ * which says nothing of where a bore in it stands. A plane across the axis,
+ * through the bore or in a datum says nothing here either, so a piece is
+ * never judged out on a guess.
  */
 function splitLeavesBoreOut(
   document: ProjectDocument,
@@ -460,34 +463,33 @@ function splitLeavesBoreOut(
   // modelled edge (`readCountersink`): a bore further than that past its
   // reach from the plane is clear of it.
   const margin = 1e-6 * Math.max(1, norm(axis.point), reach);
-  return tools.some((tool, index) => {
-    if (isDatumPlaneRef(tool)) return false;
-    try {
-      const value = (stored: Parameters<typeof resolveParamValue>[0]) =>
-        resolveParamValue(stored, scope, 'split plane', document.units);
-      const n = {
-        x: value(tool.normal.x),
-        y: value(tool.normal.y),
-        z: value(tool.normal.z)
-      };
-      const length = norm(n);
-      if (!(length > 0)) return false;
-      const u = scale(n, 1 / length);
-      // Parallel to the axis to within the rounding of a few transforms of
-      // unit vectors; any steeper and the plane meets the axis somewhere.
-      if (Math.abs(dot(u, d)) > 1e-9) return false;
-      const origin = {
-        x: value(tool.origin.x),
-        y: value(tool.origin.y),
-        z: value(tool.origin.z)
-      };
-      const offset = dot(u, sub(axis.point, origin));
-      if (Math.abs(offset) <= reach + margin) return false;
-      return (offset > 0 ? '+' : '-') !== sides[index];
-    } catch {
-      return false;
-    }
-  });
+  const tool = tools[0];
+  if (!tool || isDatumPlaneRef(tool)) return false;
+  try {
+    const value = (stored: Parameters<typeof resolveParamValue>[0]) =>
+      resolveParamValue(stored, scope, 'split plane', document.units);
+    const n = {
+      x: value(tool.normal.x),
+      y: value(tool.normal.y),
+      z: value(tool.normal.z)
+    };
+    const length = norm(n);
+    if (!(length > 0)) return false;
+    const u = scale(n, 1 / length);
+    // Parallel to the axis to within the rounding of a few transforms of
+    // unit vectors; any steeper and the plane meets the axis somewhere.
+    if (Math.abs(dot(u, d)) > 1e-9) return false;
+    const origin = {
+      x: value(tool.origin.x),
+      y: value(tool.origin.y),
+      z: value(tool.origin.z)
+    };
+    const offset = dot(u, sub(axis.point, origin));
+    if (Math.abs(offset) <= reach + margin) return false;
+    return (offset > 0 ? '+' : '-') !== sides[0];
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -596,7 +598,12 @@ function documentHolePlacements(
   /**
    * #2496: whether a Split proves the piece, placed by `before` and then
    * its own moves, holds none of the bore: a Split hands every half the
-   * whole piece, and only the half the bore stands in holds the hole.
+   * whole piece, and only the half the bore stands in holds the hole. Such
+   * a piece still owns the hole, with no axis (review): its body may hold
+   * a bore of it the walk does not place (a feature pattern's copy, a Move
+   * the build refused), which only that ownership lets the table read, as
+   * before; the axis it would have stood on is what is left out, so it is
+   * never taken for a bore found there.
    */
   const splitAway = (piece: BodyPiece, before: (number[] | null)[]) =>
     reach !== null &&
@@ -627,33 +634,33 @@ function documentHolePlacements(
   const follow = (
     origin: FeatureNode,
     before: (number[] | null)[],
-    mirrored: boolean
+    mirrored: boolean,
+    away: boolean
   ) => {
     budget -= 1;
-    const pieces = piecesOf(document, origin).filter(
-      (piece) => piece.live && !splitAway(piece, before)
-    );
-    for (const piece of pieces) {
+    const pieces = piecesOf(document, origin).filter((piece) => piece.live);
+    const out = pieces.map((piece) => away || splitAway(piece, before));
+    pieces.forEach((piece, index) => {
       const bodyId = piece.bodyId;
-      // Pieces moved alike stand in one place.
+      // Pieces moved alike stand in one place: one placement for them, by
+      // one that holds the bore where any does.
       if (
         pieces.some(
-          (other) =>
-            other !== piece &&
-            pieces.indexOf(other) < pieces.indexOf(piece) &&
+          (other, earlier) =>
+            earlier < index &&
             other.bodyId === bodyId &&
-            movesOf(other) === movesOf(piece)
+            movesOf(other) === movesOf(piece) &&
+            (!out[earlier] || out[index])
         )
       )
-        continue;
-      const axis: HoleBorePlacement['axis'] = placedBy([
-        ...before,
-        ...matricesOf(piece)
-      ]);
+        return;
+      const axis: HoleBorePlacement['axis'] = out[index]
+        ? null
+        : placedBy([...before, ...matricesOf(piece)]);
       const known = placements.get(bodyId) ?? { owned: true, bores: [] };
       known.bores.push({ axis, mirrored });
       placements.set(bodyId, known);
-    }
+    });
     if (budget <= 0) {
       stopped = true;
       return;
@@ -677,7 +684,7 @@ function documentHolePlacements(
       // The history up to it: its earlier features alone (a feature left
       // out of the order would still be read, after the rest: round 5).
       const earlier = new Set(order.slice(0, index));
-      const source = piecesOf(
+      const live = piecesOf(
         {
           ...document,
           featureOrder: order.slice(0, index),
@@ -689,12 +696,11 @@ function documentHolePlacements(
           )
         },
         origin
-      ).find(
-        (piece) =>
-          piece.live &&
-          piece.bodyId === data.targetBodyId &&
-          !splitAway(piece, before)
-      );
+      ).filter((piece) => piece.live && piece.bodyId === data.targetBodyId);
+      // One that holds the bore where any does; else the copy holds none of
+      // it either, and owns it with no axis, as its source does.
+      const holding = live.find((piece) => !away && !splitAway(piece, before));
+      const source = holding ?? live[0];
       if (!source) continue;
       const mirror = data.featureKind === 'mirror';
       follow(
@@ -706,11 +712,12 @@ function documentHolePlacements(
             ? mirrorMatrix(document, data, scope)
             : moveMatrix(document, data, scope)
         ],
-        mirror ? !mirrored : mirrored
+        mirror ? !mirrored : mirrored,
+        !holding
       );
     }
   };
-  follow(node, [], false);
+  follow(node, [], false, false);
   return stopped ? null : placements;
 }
 
