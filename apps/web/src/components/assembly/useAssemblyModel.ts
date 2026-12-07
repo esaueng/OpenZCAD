@@ -3,7 +3,7 @@ import { isLiveAssemblyBody } from '@openzcad/document-core';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import { useAssemblyRuntime } from '../../lib/assembly/assemblyRuntime';
 import {
-  buildAssemblyView,
+  panelAssemblyView,
   type AssemblyViewModel
 } from '../../lib/assembly/assemblyView';
 
@@ -26,18 +26,14 @@ export function useAssemblyModel(
   const selectedJointId = useAssemblyRuntime((s) => s.selectedJointId);
   return useMemo(
     () =>
-      buildAssemblyView(
-        document,
-        {
-          overrides,
-          drivers,
-          placementOverrides,
-          selectedJointId,
-          jointTool: null,
-          motionSetup: null
-        },
-        (bodyId) => isLiveBody(document, bodyId)
-      ),
+      panelAssemblyView(document, {
+        overrides,
+        drivers,
+        placementOverrides,
+        selectedJointId,
+        jointTool: null,
+        motionSetup: null
+      }),
     [document, overrides, drivers, placementOverrides, selectedJointId]
   );
 }

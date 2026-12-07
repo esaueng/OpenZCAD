@@ -758,4 +758,143 @@ Tests:
 - `apps/web/src/components/viewer/assemblyViewport.test.ts` checks that a
   loop joint drags with a study open and its release keys the pose.
 
-Next is slice 4's third part: positions, export and interference.
+Slice 4's third part followed: positions, export and interference.
+
+## Slice 4 record, third part: positions, export and interference
+
+Nothing that treats a pose as the assembled product describes a loop the
+solver drives while that loop is open. Each such output either closes the
+loop through the solve or refuses, naming the loop.
+
+- **Which loops are open.** `assemblyOpenLoops`
+  ([`assembly-loop-study.ts`](../../packages/shared/src/assembly-loop-study.ts))
+  lists the loops the solver drives that do not close at given values. It
+  defaults to the saved values, and checks without corrector iterations,
+  as Assemble shows them. `assemblyOpenLoopMessage` names the loop's
+  joints, and the solver's reason when there is more to say than "does
+  not close". Loops the solver does not drive (`loop:unsupported`) are not
+  listed, so they behave as on `main` (#2892).
+- **File export.** STEP, IGES and the mesh formats place every part a body
+  shows at the tree solve of the stored values (AS04). That code runs in
+  the exact kernel's worker chunks. So the geometry worker client asks
+  `exportLoopRefusal`
+  ([`loopExport.ts`](../../apps/web/src/lib/assembly/loopExport.ts)) from
+  its own lazy chunk before it posts an export that could place parts.
+  The client asks only when the assembly has joints and the format places
+  parts. The gate is Assemble's warning evaluated at the saved values,
+  which are what the export writes: the export is refused, whole and with
+  the loop's message, exactly when Assemble, shown at the saved values,
+  warns that a loop of the active configuration does not close (owner
+  decision, option A, 2026-12-07). A drag or a scrubbed study frame is not
+  written (`exportAssemblyPlacements` solves the saved values), so it does
+  not decide the export. The check is Assemble's own answer, not a copy of
+  it. It builds the view Assemble's panel builds
+  (`panelAssemblyView`, the same built-and-not-consumed rule) and takes the
+  blocks Assemble marks open (`openLoopWarnings`, which the joint warning
+  `loopJointNote` also reads, so a block the solver declines is never one).
+  It judges the document handed to the export, the one the worker writes,
+  so it is a pure function of what is exported, with no state of the
+  panel's to race against. In Assemble, the panel shows that same document
+  unless a part is pinned to another configuration row: it then draws that
+  part from its row's build, which the document does not hold. An
+  assembly with a part pinned to a row of the table other than the active
+  one (as `assemblyRowDrawnParts` decides) is therefore not checked, and
+  exports as on `main` (#2898): a missing body can even turn a block the
+  solver declines into an "open" one, so no guess is made. An earlier
+  round had the panel register the document it shows for the check to
+  read; every review round found another export path that captures its
+  document across an await before the check reads it, so it was removed.
+  There is no filter of its own: a part a
+  parameter hides keeps its built body, so Assemble keeps it in the loop,
+  and while that loop is open the export is refused. Where Assemble shows
+  no warning, the export goes through as on `main`. An export of bodies no
+  part was made from carries no placement, so it is not refused. Any body a
+  part's body was made into (a split, a fillet) may stand for that part.
+  An export of another configuration row is not checked (#2897).
+
+  The writer places the parts its own build holds, and that can differ
+  from what Assemble shows: a part whose representation is missing or
+  marked consumed by another row or an older build, which the writer
+  rebuilds, or a part pinned to another row. Review
+  rounds found such cases where the export writes a loop open. A
+  main-thread check against a union of guessed part sets caught them, but
+  also refused ordinary exports `main` makes: a linkage with one link
+  suppressed, directly or by a configuration row, and the others moved.
+  The owner chose to check only what Assemble shows. Those cases write
+  what `main` writes, and a check inside the writer, against the set it
+  places, is #2898.
+- **Interference at rest.** `assemblyInterferenceOperands` returns `open`
+  when a driven loop is open at the stored values. The panel then shows
+  why and disables Check.
+- **Interference through motion.** `planAssemblySweep` refuses:
+  - a rest pose with a driven loop open;
+  - a joint sweep of a motion a driven loop moves (one motion set alone
+    would open the loop; #2894);
+  - a study keying more than one motion of a driven loop;
+  - a study whose loop stops: the frame at the study's end lists any stop,
+    since a stop holds every later time.
+
+  Otherwise a study's positions are posed from `assemblyLoopStudyFrame`,
+  the same closed frame the timeline, the player and animation export
+  use. `sweepMovedJoints` counts every joint of a driven loop a study
+  moves, and the joints coupled to it, as moved. So a link that turns by
+  closure alone (a rocker against the ground) is swept, never left with the
+  rest-pose verdict. A loop the solver does not drive keeps the study's own
+  values, so only its keyed joints move, as on `main`. "Show" poses a
+  position from the same frame, with the same units and stale parts.
+- **Positions.** Saving is refused while a driven loop is open at the shown
+  pose, checked when Save position is pressed and again when the name is
+  committed. Applying a position settles its values through the couplings,
+  as `setAssemblyPose` does, and is refused whole when they leave a driven
+  loop open. Both refusals are said as refusals in the status.
+- **Not in this part.** Drawing exploded views still draw the stored values
+  (#2893). Animating or sweeping a loop joint directly is #2894. The
+  solve's preview timing budget is unmeasured (#2895).
+
+Tests: `apps/web/src/lib/assembly/loopDrive.test.ts`, "positions, export
+and interference of loops", covers:
+
+- a study of a four-bar swept through 25 positions, each with the tie
+  closed within 0.001 mm and the whole loop counted as moved (the
+  ground–rocker pair swept);
+- the sweep refusals above, each with its message;
+- the rest check passing a closed loop and refusing an open one;
+- an export of an open loop refused, also for one part's body, and not for
+  a body no part shows;
+- a loop Assemble shows broken exported: a part unbuilt, carrying a stale
+  consumed flag, or a consumed bypass with an unbuilt rocker (the last two
+  are #2898's cases);
+- a part a parameter hides, or a body it was consumed into, kept in the
+  open loop Assemble shows and refused; a hidden bypass in a block
+  Assemble declines exported; and a row id the table does not hold taken
+  as the active row and checked;
+- an assembly with a part pinned to another row exported unchecked: a
+  rocker suppressed in the active row and completing the loop from its
+  row, a hidden part, and a part outside the loop (pinned to the active
+  row, or to an id the table does not hold, it is checked);
+- both formats of a two-format mesh package given the same answer for the
+  same document;
+- a saved loop that closes exported while a scrubbed study frame shows it
+  open, and a saved open loop refused while a frame shows it closed;
+- the gate and Assemble's warning agreeing on a matrix: open, closed, a
+  link suppressed directly or by the active row, hidden by a parameter,
+  removed, and a block Assemble declines, with a part pinned to another
+  row on the side not checked;
+- another configuration row exported, open, closed or declined, while the
+  active row refuses its open loop and exports a declined one as on main
+  (#2892);
+- a four-bar whose rocker is suppressed, directly or by the active row,
+  exported with its other links moved, and refused again once a row that
+  builds the rocker is active;
+- an export of a part a parameter hides refused while its loop is open,
+  also of a body made from that part's, and not checked once the part is
+  pinned to another row;
+- a study keying a declined loop moving only its keyed joint, as on main;
+- positions saved and applied when closed, refused when open, a refused
+  chip in the panel executing nothing, and a save refused when the pose
+  opened while the name was typed.
+
+`apps/web/src/hooks/useGeometryWorker.test.tsx` checks the client asks
+the loop check before a placing export, sends nothing on a refusal, asks
+about every shown body for an export of all of them, and does not ask for
+a sketch's DXF.

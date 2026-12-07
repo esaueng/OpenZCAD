@@ -8,11 +8,28 @@ import {
 } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
-import { createProjectDocument } from '@openzcad/document-core';
 import {
+  activateConfiguration,
+  addConfigurationColumn,
+  addConfigurationRow,
+  assemblyInterferenceOperands,
+  assemblySweepPositions,
+  configureParameterToggle,
+  createConfigurations,
+  deleteAssemblyComponent,
+  documentForConfiguration,
+  setConfigurationCell,
+  createProjectDocument,
+  listParameters,
+  planAssemblySweep,
+  sweepMovedJoints
+} from '@openzcad/document-core';
+import {
+  FEATURE_SUPPRESSED_METADATA_KEY,
   LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD,
   LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
   assemblyLoopClosureGaps,
+  isFeatureSuppressed,
   solveAssembly,
   solveAssemblyLoops,
   toUserId,
@@ -22,6 +39,7 @@ import {
   type AssemblyJoint,
   type AssemblyMotionStudy,
   type BodyId,
+  type FeatureId,
   type ProjectDocument,
   type Vector3
 } from '@openzcad/shared';
@@ -39,18 +57,26 @@ import {
 } from './assembleWorkspace';
 import { dofLabel } from './assemblyUi';
 import { useAssemblyView } from './useAssemblyView';
-import { JointDetails } from '../../components/assembly/AssemblyDetails';
-import { buildAssemblyView } from './assemblyView';
 import {
+  AssemblyPositions,
+  JointDetails
+} from '../../components/assembly/AssemblyDetails';
+import { buildAssemblyView, panelAssemblyView } from './assemblyView';
+import {
+  applyPositionLoopRefusal,
   driveLoop,
   inDrivenLoop,
   loopDragAnchored,
   loopJointNote,
   loopStatus,
   loopStudyPose,
+  savePositionLoopRefusal,
   showAssemblyDocument,
   studyLoopBlocks
 } from './loopDrive';
+import { exportLoopRefusal } from './loopExport';
+import { packageMeshExport } from '../meshExportPackage';
+import { assemblyComponentRows } from './componentRowDraw';
 import { withLiveBodies } from '../../test/assemblyFixture';
 import {
   createDefaultStudy,
@@ -2039,5 +2065,1153 @@ describe('coupled loops in Assemble (AS09 slice 4)', () => {
     });
     // The wheel follows the loop, so the loop's note is its note too.
     expect(loopJointNote(status, 'wheel')?.kind).toBe('open');
+  });
+});
+
+describe('positions, export and interference of loops (AS09 slice 4)', () => {
+  const grashof = [20, 70, 50, 60] as const;
+  const triple = [40, 30, 45, 60] as const;
+  const live = () => true;
+
+  /** The tie's gap between the coupler and rocker poses (column-major). */
+  function tieGap(
+    matrices: ReadonlyMap<string, readonly number[]> | Record<string, number[]>,
+    links: readonly [number, number, number, number]
+  ): number {
+    const get = (id: string) =>
+      (matrices instanceof Map
+        ? matrices.get(id)
+        : (matrices as Record<string, number[]>)[id]) as readonly number[];
+    const at = (m: readonly number[], p: Vector3): Vector3 =>
+      v(
+        m[0]! * p.x + m[4]! * p.y + m[8]! * p.z + m[12]!,
+        m[1]! * p.x + m[5]! * p.y + m[9]! * p.z + m[13]!,
+        m[2]! * p.x + m[6]! * p.y + m[10]! * p.z + m[14]!
+      );
+    const a = at(get('coupler'), v(links[1], 0));
+    const b = at(get('rocker'), v(links[2], 0));
+    return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  }
+
+  function study(
+    tracks: { jointId: string; keys: [number, number][] }[]
+  ): AssemblyMotionStudy {
+    return {
+      id: 'study',
+      name: 'Crank',
+      durationS: 2,
+      playback: 'ping-pong',
+      tracks: tracks.map(({ jointId, keys }) => ({
+        jointId,
+        dof: 0,
+        keys: keys.map(([t, value]) => ({ t, value, easing: 'linear' }))
+      }))
+    };
+  }
+
+  /** A configuration table of two rows, the first active. */
+  function withRows(document: ProjectDocument): ProjectDocument {
+    const row = (id: string, name: string) => ({
+      id,
+      name,
+      parameters: {},
+      suppressed: {},
+      bodies: {}
+    });
+    return {
+      ...document,
+      configurations: {
+        columns: [],
+        rows: [row('row_a', 'Flat'), row('row_b', 'Lifted')],
+        activeRowId: 'row_a'
+      }
+    };
+  }
+
+  /** A body made from `source` by a feature that targets it (a boolean). */
+  function withBodyMadeFrom(
+    document: ProjectDocument,
+    source: BodyId,
+    bodyId: BodyId
+  ): ProjectDocument {
+    const sourceNode = Object.values(document.nodes).find(
+      (n) => n.kind === 'body' && n.bodyId === source
+    );
+    if (sourceNode?.kind !== 'body') throw new Error('no source body');
+    const featureNode = Object.values(document.nodes).find(
+      (n) => n.kind === 'feature' && n.featureId === sourceNode.featureId
+    );
+    if (featureNode?.kind !== 'feature') throw new Error('no source feature');
+    const featureId = `${featureNode.featureId}_${bodyId}` as FeatureId;
+    return {
+      ...document,
+      bodyOrder: [...document.bodyOrder, bodyId],
+      nodes: {
+        ...document.nodes,
+        [`node_${bodyId}_feature`]: {
+          ...featureNode,
+          id: `node_${bodyId}_feature` as typeof featureNode.id,
+          featureId,
+          data: { ...featureNode.data, targetBodyId: source }
+        },
+        [`node_${bodyId}`]: {
+          ...sourceNode,
+          id: `node_${bodyId}` as typeof sourceNode.id,
+          bodyId,
+          featureId
+        }
+      }
+    } as ProjectDocument;
+  }
+
+  function withStudy(document: ProjectDocument, keyed: AssemblyMotionStudy) {
+    const set = document.assembly;
+    if (!set) throw new Error('no assembly');
+    return { ...document, assembly: { ...set, studies: [keyed] } };
+  }
+
+  it('sweeps a study of a loop through closed poses, the whole loop moving', () => {
+    const { live: doc } = fourBarDocument(grashof, 40, 1);
+    const document = withStudy(
+      doc(),
+      study([
+        {
+          jointId: 'crank',
+          keys: [
+            [0, 40],
+            [2, 200]
+          ]
+        }
+      ])
+    );
+    const source = { kind: 'study', studyId: 'study' } as const;
+    const planned = planAssemblySweep(document, source, live);
+    if (!planned.ok) throw new Error(planned.reason);
+    expect(sweepMovedJoints(document.assembly, source)).toEqual(
+      new Set(['crank', 'coupler', 'rocker', 'tie'])
+    );
+    // Every pair the loop moves is swept: the rocker turns against the
+    // ground by closure alone, so that pair is never left at rest.
+    expect(planned.plan.pairs).toContainEqual(['coupler', 'rocker']);
+    expect(planned.plan.pairs).toContainEqual(['ground', 'rocker']);
+    expect(planned.plan.rest).toEqual([]);
+    const positions = assemblySweepPositions(
+      document,
+      planned.plan,
+      planned.plan.positions.map((at) => ({ at, pairs: planned.plan.pairs }))
+    );
+    for (const position of positions)
+      expect(tieGap(position.matrices, grashof)).toBeLessThanOrEqual(
+        LOOP_CLOSURE_LINEAR_TOLERANCE_MM
+      );
+    // The crank turned from 40° to 200°, so the poses are not the rest one.
+    const last = positions.at(-1)!.matrices.crank!;
+    expect(Math.atan2(last[1]!, last[0]!) / DEG).toBeCloseTo(-160, 6);
+  });
+
+  it('refuses a sweep that would check an open loop, never sampling it', () => {
+    const plain = fourBarDocument(grashof, 40, 1).live();
+    // A joint of the loop swept on its own would open it.
+    const joint = planAssemblySweep(
+      plain,
+      { kind: 'joint', jointId: 'crank', dof: 0 },
+      live
+    );
+    expect(joint).toEqual({
+      ok: false,
+      reason:
+        'crank moves a closed loop: sweep a motion study that keys it instead.'
+    });
+    // A study keying two motions of one loop leaves it to its keys.
+    const two = planAssemblySweep(
+      withStudy(
+        plain,
+        study([
+          {
+            jointId: 'crank',
+            keys: [
+              [0, 40],
+              [2, 80]
+            ]
+          },
+          { jointId: 'rocker', keys: [[0, 10]] }
+        ])
+      ),
+      { kind: 'study', studyId: 'study' },
+      live
+    );
+    expect(two.ok).toBe(false);
+    expect(!two.ok && two.reason).toMatch(/keys more than one motion/);
+    // A loop that stops partway: the study cannot be followed to its end.
+    const stops = planAssemblySweep(
+      withStudy(
+        fourBarDocument(triple, 0, 1).live(),
+        study([
+          {
+            jointId: 'crank',
+            keys: [
+              [0, 0],
+              [2, 120]
+            ]
+          }
+        ])
+      ),
+      { kind: 'study', studyId: 'study' },
+      live
+    );
+    expect(stops.ok).toBe(false);
+    expect(!stops.ok && stops.reason).toMatch(
+      /^Crank can’t be swept\. The loop stops at \d+\.\d\d s: /
+    );
+    // A saved pose that does not close: no rest pose to start from.
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    for (const source of [
+      { kind: 'joint', jointId: 'crank', dof: 0 } as const,
+      { kind: 'study', studyId: 'study' } as const
+    ]) {
+      const planned = planAssemblySweep(
+        withStudy(
+          open,
+          study([
+            {
+              jointId: 'crank',
+              keys: [
+                [0, 40],
+                [2, 80]
+              ]
+            }
+          ])
+        ),
+        source,
+        live
+      );
+      expect(planned).toEqual({
+        ok: false,
+        reason:
+          'The loop of crank, coupler, rocker and tie does not close as it stands. Close it to check for interference.'
+      });
+    }
+  });
+
+  it('checks a closed loop at rest, and refuses one that does not close', () => {
+    const closed = assemblyInterferenceOperands(
+      fourBarDocument(grashof, 40, 1).live(),
+      live
+    );
+    expect(closed.open).toBeUndefined();
+    expect(closed.operands).toHaveLength(4);
+    const open = assemblyInterferenceOperands(
+      fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live(),
+      live
+    );
+    expect(open.open).toBe(
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it to check for interference.'
+    );
+  });
+
+  it('refuses an export that would place an open loop, and only that', () => {
+    expect(
+      exportLoopRefusal(fourBarDocument(grashof, 40, 1).live(), [])
+    ).toBeNull();
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    expect(exportLoopRefusal(open, [])).toBe(
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.'
+    );
+    expect(exportLoopRefusal(open, [open.bodyOrder[2] as BodyId])).toMatch(
+      /^The loop of crank/
+    );
+    // A body no part shows carries no placement.
+    expect(exportLoopRefusal(open, ['body_elsewhere' as BodyId])).toBeNull();
+  });
+
+  it('checks the loops Assemble shows, parts a parameter hides included (option A)', () => {
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    // The rocker's representation missing in the active row: Assemble
+    // shows its loop broken, so the export is not refused (option A). A
+    // writer that rebuilds the rocker writes it open, as main does (#2898).
+    const { stale: unbuilt } = staleRocker(open);
+    for (const row of [undefined, null, open.configurations?.activeRowId])
+      expect(exportLoopRefusal(unbuilt, [], row)).toBeNull();
+    // Closed, it exports.
+    expect(
+      exportLoopRefusal(
+        staleRocker(fourBarDocument(grashof, 40, 1).live()).stale,
+        []
+      )
+    ).toBeNull();
+    // Another row is not checked here (option A, #2897).
+    expect(exportLoopRefusal(withRows(unbuilt), [], 'row_b')).toBeNull();
+    // A row id the table does not hold exports the active row, as the
+    // writer takes it, and is checked as the active row (re-check).
+    expect(exportLoopRefusal(withRows(unbuilt), [], 'row_missing')).toBeNull();
+    expect(exportLoopRefusal(withRows(open), [], 'row_missing')).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close as it stands/
+    );
+    // A part a parameter hides keeps its built body, so it stays in the
+    // loop Assemble shows open: the export is refused, as Assemble warns
+    // (option A, Assemble's own answer).
+    const toggled = configureParameterToggle(open, {
+      name: 'Crank_on',
+      bodyIds: [open.bodyOrder[1] as BodyId]
+    });
+    const toggle = listParameters(toggled).find((p) => p.name === 'Crank_on');
+    if (!toggle) throw new Error('no toggle');
+    toggle.expression = '0';
+    expect(exportLoopRefusal(toggled, [open.bodyOrder[2] as BodyId])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close as it stands/
+    );
+    // A boolean consumes the rocker's body into one a parameter hides. The
+    // result is built, so Assemble shows it standing for the rocker in the
+    // open loop and warns: the export is refused, as Assemble says.
+    const rockerBody = open.bodyOrder[3] as BodyId;
+    const remade = withBodyMadeFrom(
+      open,
+      rockerBody,
+      'body_rocker_cut' as BodyId
+    );
+    const consumed: ProjectDocument = {
+      ...remade,
+      derived: {
+        ...remade.derived,
+        bodyRepresentations: {
+          ...remade.derived.bodyRepresentations,
+          [rockerBody]: {
+            ...remade.derived.bodyRepresentations[rockerBody]!,
+            consumed: true
+          },
+          ['body_rocker_cut' as BodyId]: {
+            ...remade.derived.bodyRepresentations[rockerBody]!
+          }
+        }
+      }
+    };
+    const cut = configureParameterToggle(consumed, {
+      name: 'Cut_on',
+      bodyIds: ['body_rocker_cut' as BodyId]
+    });
+    const cutToggle = listParameters(cut).find((p) => p.name === 'Cut_on');
+    if (!cutToggle) throw new Error('no toggle');
+    cutToggle.expression = '0';
+    expect(exportLoopRefusal(cut, [open.bodyOrder[2] as BodyId])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
+    // A consumed flag left from a row that used the rocker as a boolean
+    // tool: Assemble shows the rocker consumed and the loop broken, so the
+    // export is not refused (option A). A writer that rebuilds the rocker
+    // writes it open, as main does (#2898).
+    const flagged: ProjectDocument = {
+      ...open,
+      derived: {
+        ...open.derived,
+        bodyRepresentations: {
+          ...open.derived.bodyRepresentations,
+          [rockerBody]: {
+            ...open.derived.bodyRepresentations[rockerBody]!,
+            consumed: true
+          }
+        }
+      }
+    };
+    expect(
+      exportLoopRefusal(flagged, [open.bodyOrder[2] as BodyId])
+    ).toBeNull();
+    // Shown, the cut stands for the rocker in the open loop as well.
+    expect(exportLoopRefusal(consumed, [open.bodyOrder[2] as BodyId])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
+  });
+
+  it('exports another configuration row of a looped assembly, as main does (option A)', () => {
+    // Another row is not checked here: its parts are built where this
+    // thread cannot see them (#2897).
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    expect(exportLoopRefusal(closed, [])).toBeNull();
+    expect(
+      exportLoopRefusal(closed, [], closed.configurations?.activeRowId)
+    ).toBeNull();
+    expect(exportLoopRefusal(withRows(closed), [], 'row_a')).toBeNull();
+    expect(exportLoopRefusal(withRows(closed), [], 'row_b')).toBeNull();
+    expect(
+      exportLoopRefusal(withRows(closed), ['body_elsewhere' as BodyId], 'row_b')
+    ).toBeNull();
+    expect(exportLoopRefusal(closed, ['body_elsewhere' as BodyId])).toBeNull();
+    // A row the table does not hold, or no table: the active row, whose
+    // export of a body no part was made from is not refused (re-check).
+    for (const document of [closed, withRows(closed)])
+      expect(
+        exportLoopRefusal(document, ['body_elsewhere' as BodyId], 'row_missing')
+      ).toBeNull();
+    // A cylindrical coupler pin: with every part built the solver declines
+    // the loop, and the active row exports it as on main (#2892).
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const set = open.assembly!;
+    const declined = {
+      ...open,
+      assembly: {
+        ...set,
+        joints: set.joints.map((j) =>
+          j.id === 'coupler'
+            ? {
+                ...j,
+                kind: 'cylindrical' as const,
+                values: [j.values[0] ?? 0, 0],
+                limits: [null, null]
+              }
+            : j
+        )
+      }
+    };
+    expect(exportLoopRefusal(declined, [])).toBeNull();
+    expect(exportLoopRefusal(withRows(declined), [], 'row_b')).toBeNull();
+    // Open in the active row: that row's export is refused, another row's
+    // is not.
+    expect(exportLoopRefusal(withRows(open), [], 'row_a')).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close as it stands/
+    );
+    expect(exportLoopRefusal(withRows(open), [], 'row_b')).toBeNull();
+  });
+
+  it('refuses an export of a part a parameter hides, also of a body made from its body, and leaves it unchecked once pinned to another row (re-check)', () => {
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const crankBody = open.bodyOrder[1] as BodyId;
+    const toggled = configureParameterToggle(open, {
+      name: 'Crank_on',
+      bodyIds: [crankBody]
+    });
+    const toggle = listParameters(toggled).find((p) => p.name === 'Crank_on');
+    if (!toggle) throw new Error('no toggle');
+    toggle.expression = '0';
+    // Hidden by a parameter and not pinned: Assemble still shows the
+    // crank's built body in its open loop, so the export is refused
+    // (option A).
+    expect(exportLoopRefusal(toggled, [crankBody])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
+    // Pinned to another row of the table (`row_b`, which overrides no
+    // parameter, so the crank is hidden there too): an assembly with a part
+    // pinned to another row is not checked, as on main (#2898).
+    expect(
+      exportLoopRefusal(pin(withRows(toggled), 'crank', 'row_b'), [crankBody])
+    ).toBeNull();
+    // A body made from the crank's (a split, a fillet) stands for the crank:
+    // exporting that body alone is refused too.
+    const crankNode = Object.values(toggled.nodes).find(
+      (n) => n.kind === 'body' && n.bodyId === crankBody
+    );
+    if (crankNode?.kind !== 'body') throw new Error('no crank body');
+    const featureNode = Object.values(toggled.nodes).find(
+      (n) => n.kind === 'feature' && n.featureId === crankNode.featureId
+    );
+    if (featureNode?.kind !== 'feature') throw new Error('no crank feature');
+    const madeBody = 'body_crank_split' as BodyId;
+    const madeFeature = `${featureNode.featureId}_split` as FeatureId;
+    const made = {
+      ...toggled,
+      nodes: {
+        ...toggled.nodes,
+        node_crank_split_feature: {
+          ...featureNode,
+          id: 'node_crank_split_feature' as typeof featureNode.id,
+          featureId: madeFeature,
+          data: { ...featureNode.data, targetBodyId: crankBody }
+        },
+        node_crank_split_body: {
+          ...crankNode,
+          id: 'node_crank_split_body' as typeof crankNode.id,
+          bodyId: madeBody,
+          featureId: madeFeature
+        }
+      }
+    } as ProjectDocument;
+    expect(exportLoopRefusal(made, [madeBody])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close/
+    );
+  });
+
+  it('exports a loop Assemble shows broken by a consumed bypass and an unbuilt rocker (option A)', () => {
+    // The open four-bar with a bypass link sharing its loop through a
+    // cylindrical joint: a block the solver declines while the bypass
+    // stands. The document shows the bypass consumed and holds no rocker,
+    // left from another row, so Assemble shows no loop to close and the
+    // export is not refused (option A). A writer that rebuilds the rocker
+    // and leaves the bypass out writes the four-bar open, as main does
+    // (#2898).
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const crankBody = open.bodyOrder[1] as BodyId;
+    const bypassBody = 'body_bypass' as BodyId;
+    const made = withBodyMadeFrom(open, crankBody, bypassBody);
+    const set = made.assembly!;
+    const crank = set.components.find((c) => c.id === 'crank')!;
+    const pin = set.joints.find((j) => j.id === 'crank')!;
+    const pinned = set.joints.find((j) => j.id === 'coupler')!;
+    const rockerBody = open.bodyOrder[3] as BodyId;
+    const { [rockerBody]: _rocker, ...representations } =
+      made.derived.bodyRepresentations;
+    const document: ProjectDocument = {
+      ...made,
+      assembly: {
+        ...set,
+        components: [
+          ...set.components,
+          { ...crank, id: 'bypass', name: 'Bypass', bodyId: bypassBody }
+        ],
+        joints: [
+          ...set.joints,
+          {
+            ...pin,
+            id: 'bypass_pin',
+            name: 'bypass pin',
+            child: { ...pin.child, componentId: 'bypass' }
+          },
+          {
+            ...pinned,
+            id: 'bypass_slide',
+            name: 'bypass slide',
+            kind: 'cylindrical' as const,
+            parent: { ...pinned.parent, componentId: 'bypass' },
+            values: [pinned.values[0] ?? 0, 0],
+            limits: [null, null]
+          }
+        ]
+      },
+      derived: {
+        ...made.derived,
+        bodyRepresentations: {
+          ...representations,
+          [bypassBody]: {
+            ...made.derived.bodyRepresentations[crankBody]!,
+            consumed: true
+          }
+        }
+      }
+    };
+    expect(exportLoopRefusal(document, [])).toBeNull();
+  });
+
+  it('exports a loop broken by a suppressed link, directly or by the active row (option A)', () => {
+    // S1: the rocker's own feature suppressed, so the build holds no rocker
+    // and Assemble shows no loop; the tie keeps values that would not close
+    // with it. Ground, crank and coupler export, as on main.
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const rockerBody = open.bodyOrder[3] as BodyId;
+    const rest = open.bodyOrder.slice(0, 3);
+    const rockerNode = Object.values(open.nodes).find(
+      (n) => n.kind === 'body' && n.bodyId === rockerBody
+    );
+    if (rockerNode?.kind !== 'body') throw new Error('no rocker body');
+    const featureKey = Object.keys(open.nodes).find((key) => {
+      const node = open.nodes[key]!;
+      return node.kind === 'feature' && node.featureId === rockerNode.featureId;
+    });
+    if (!featureKey) throw new Error('no rocker feature');
+    const unbuilt = (document: ProjectDocument): ProjectDocument =>
+      staleRocker(document).stale;
+    const suppressed = unbuilt({
+      ...open,
+      nodes: {
+        ...open.nodes,
+        [featureKey]: {
+          ...open.nodes[featureKey]!,
+          metadata: {
+            ...open.nodes[featureKey]!.metadata,
+            [FEATURE_SUPPRESSED_METADATA_KEY]: true
+          }
+        }
+      }
+    });
+    expect(exportLoopRefusal(suppressed, rest)).toBeNull();
+    expect(exportLoopRefusal(suppressed, [])).toBeNull();
+    // S2: the active configuration row suppresses the rocker; another row
+    // builds it.
+    const feature = open.nodes[featureKey]!;
+    if (feature.kind !== 'feature') throw new Error('no rocker feature');
+    const column = {
+      kind: 'suppression' as const,
+      featureId: feature.featureId
+    };
+    let rows = createConfigurations(open, {
+      rowId: 'row_flat',
+      name: 'Without rocker'
+    });
+    rows = addConfigurationColumn(rows, { column });
+    rows = addConfigurationRow(rows, {
+      rowId: 'row_full',
+      name: 'With rocker'
+    });
+    rows = setConfigurationCell(rows, {
+      rowId: 'row_flat',
+      column,
+      value: true
+    });
+    const byRow = unbuilt(rows);
+    expect(isFeatureSuppressed(byRow.nodes[featureKey]!)).toBe(true);
+    for (const row of [undefined, 'row_flat'])
+      expect(exportLoopRefusal(byRow, rest, row)).toBeNull();
+    expect(exportLoopRefusal(byRow, [], 'row_full')).toBeNull();
+    // With the row that builds the rocker active and the rocker shown, the
+    // open loop is still refused.
+    const full = activateConfiguration(rows, { rowId: 'row_full' });
+    expect(isFeatureSuppressed(full.nodes[featureKey]!)).toBe(false);
+    expect(exportLoopRefusal(full, rest)).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close as it stands/
+    );
+  });
+
+  /** The rocker's own feature suppressed, and (built) its body gone. */
+  function suppressRocker(document: ProjectDocument): ProjectDocument {
+    const rockerBody = document.bodyOrder[3] as BodyId;
+    const body = Object.values(document.nodes).find(
+      (n) => n.kind === 'body' && n.bodyId === rockerBody
+    );
+    if (body?.kind !== 'body') throw new Error('no rocker body');
+    const key = Object.keys(document.nodes).find((k) => {
+      const node = document.nodes[k]!;
+      return node.kind === 'feature' && node.featureId === body.featureId;
+    });
+    if (!key) throw new Error('no rocker feature');
+    return staleRocker({
+      ...document,
+      nodes: {
+        ...document.nodes,
+        [key]: {
+          ...document.nodes[key]!,
+          metadata: {
+            ...document.nodes[key]!.metadata,
+            [FEATURE_SUPPRESSED_METADATA_KEY]: true
+          }
+        }
+      }
+    }).stale;
+  }
+
+  /** A part a parameter hides, by its body. */
+  function hideBody(document: ProjectDocument, bodyId: BodyId) {
+    const toggled = configureParameterToggle(document, {
+      name: 'Shown_on',
+      bodyIds: [bodyId]
+    });
+    const toggle = listParameters(toggled).find((p) => p.name === 'Shown_on');
+    if (!toggle) throw new Error('no toggle');
+    toggle.expression = '0';
+    return toggled;
+  }
+
+  /** A component pinned to another configuration row. */
+  function pin(document: ProjectDocument, componentId: string, rowId: string) {
+    const set = document.assembly!;
+    return {
+      ...document,
+      assembly: {
+        ...set,
+        components: set.components.map((c) =>
+          c.id === componentId ? { ...c, configurationId: rowId } : c
+        )
+      }
+    };
+  }
+
+  /** The open four-bar with a built bypass link sharing its loop. */
+  function withBypass(open: ProjectDocument): ProjectDocument {
+    const crankBody = open.bodyOrder[1] as BodyId;
+    const bypassBody = 'body_bypass' as BodyId;
+    const made = withBodyMadeFrom(open, crankBody, bypassBody);
+    const set = made.assembly!;
+    const crank = set.components.find((c) => c.id === 'crank')!;
+    const pinJoint = set.joints.find((j) => j.id === 'crank')!;
+    const slide = set.joints.find((j) => j.id === 'coupler')!;
+    return {
+      ...made,
+      assembly: {
+        ...set,
+        components: [
+          ...set.components,
+          { ...crank, id: 'bypass', name: 'Bypass', bodyId: bypassBody }
+        ],
+        joints: [
+          ...set.joints,
+          {
+            ...pinJoint,
+            id: 'bypass_pin',
+            name: 'bypass pin',
+            child: { ...pinJoint.child, componentId: 'bypass' }
+          },
+          {
+            ...slide,
+            id: 'bypass_slide',
+            name: 'bypass slide',
+            kind: 'cylindrical' as const,
+            parent: { ...slide.parent, componentId: 'bypass' },
+            values: [slide.values[0] ?? 0, 0],
+            limits: [null, null]
+          }
+        ]
+      },
+      derived: {
+        ...made.derived,
+        bodyRepresentations: {
+          ...made.derived.bodyRepresentations,
+          [bypassBody]: { ...made.derived.bodyRepresentations[crankBody]! }
+        }
+      }
+    };
+  }
+
+  it('exports a loop whose hidden bypass Assemble keeps in a block it declines (re-check of 629e85a79)', () => {
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const hidden = hideBody(withBypass(open), 'body_bypass' as BodyId);
+    expect(exportLoopRefusal(hidden, [])).toBeNull();
+    expect(exportLoopRefusal(hidden, open.bodyOrder.slice(0, 3))).toBeNull();
+  });
+
+  const OPEN_FOUR_BAR =
+    'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.';
+
+  /** Whether Assemble, showing `document` at its saved values, warns. */
+  function assembleWarns(document: ProjectDocument): boolean {
+    const view = panelAssemblyView(document);
+    return (view?.set.joints ?? []).some(
+      (joint) => loopJointNote(view!.loops, joint.id)?.kind === 'open'
+    );
+  }
+
+  /**
+   * The open four-bar on a real table: the active row suppresses the
+   * rocker's feature, and the rocker is pinned to the row that builds it.
+   * `display` is what Assemble shows once that row is built, as App draws
+   * it (`assemblyComponentRows`).
+   */
+  function pinnedRocker() {
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const rockerBody = open.bodyOrder[3] as BodyId;
+    const rocker = Object.values(open.nodes).find(
+      (n) => n.kind === 'body' && n.bodyId === rockerBody
+    );
+    if (rocker?.kind !== 'body') throw new Error('no rocker body');
+    const column = {
+      kind: 'suppression' as const,
+      featureId: rocker.featureId
+    };
+    let rows = createConfigurations(open, {
+      rowId: 'row_flat',
+      name: 'Without rocker'
+    });
+    rows = addConfigurationColumn(rows, { column });
+    rows = addConfigurationRow(rows, {
+      rowId: 'row_full',
+      name: 'With rocker'
+    });
+    rows = setConfigurationCell(rows, {
+      rowId: 'row_flat',
+      column,
+      value: true
+    });
+    const base = pin(staleRocker(rows).stale, 'rocker', 'row_full');
+    expect(base.configurations?.activeRowId).toBe('row_flat');
+    expect(base.configurations?.rows.map((row) => row.id)).toContain(
+      'row_full'
+    );
+    const full = withLiveBodies(documentForConfiguration(base, 'row_full'), {
+      [open.bodyOrder[0] as BodyId]: 'Ground',
+      [open.bodyOrder[1] as BodyId]: 'Crank',
+      [open.bodyOrder[2] as BodyId]: 'Coupler',
+      [rockerBody]: 'Rocker'
+    });
+    const drawn = assemblyComponentRows(base, {
+      builds: new Map([
+        [
+          'row_full',
+          {
+            document: full,
+            contentKey: 'k',
+            standIn: false,
+            waiting: false,
+            retry: '',
+            epoch: 0,
+            recoveries: 0
+          }
+        ]
+      ]),
+      contentKey: 'k'
+    });
+    expect(drawn.added.map((body) => body.bodyId)).toEqual([rockerBody]);
+    const display: ProjectDocument = {
+      ...base,
+      derived: {
+        ...base.derived,
+        bodyRepresentations: {
+          ...base.derived.bodyRepresentations,
+          ...Object.fromEntries(drawn.added.map((body) => [body.bodyId, body]))
+        }
+      }
+    };
+    return { base, display };
+  }
+
+  it('exports a loop completed by a part pinned to another row, not checked by design (re-check of 629e85a79, #2898)', () => {
+    const { base, display } = pinnedRocker();
+    // Assemble, with the row's rocker in view, shows the loop open.
+    expect(assembleWarns(display)).toBe(true);
+    // The exported document cannot say what a pinned part contributes, so
+    // an assembly with one is not checked: it exports, as on main. A check
+    // inside the writer, against the parts it places, is #2898.
+    expect(exportLoopRefusal(base, [])).toBeNull();
+    expect(exportLoopRefusal(display, [])).toBeNull();
+  });
+
+  it('leaves an assembly with any part pinned to another row unchecked, as main does (#2898)', () => {
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const groundBody = open.bodyOrder[0] as BodyId;
+    const spareBody = 'body_spare' as BodyId;
+    const made = withBodyMadeFrom(open, groundBody, spareBody);
+    const set = made.assembly!;
+    const ground = set.components.find((c) => c.id === 'ground')!;
+    const spare = withRows({
+      ...made,
+      assembly: {
+        ...set,
+        components: [
+          ...set.components,
+          { ...ground, id: 'spare', name: 'Spare', bodyId: spareBody }
+        ]
+      },
+      derived: {
+        ...made.derived,
+        bodyRepresentations: {
+          ...made.derived.bodyRepresentations,
+          [spareBody]: { ...made.derived.bodyRepresentations[groundBody]! }
+        }
+      }
+    });
+    // Unpinned, the open loop is refused.
+    expect(exportLoopRefusal(spare, [])).toBe(OPEN_FOUR_BAR);
+    // A part outside the loop pinned to another row: not checked.
+    expect(exportLoopRefusal(pin(spare, 'spare', 'row_b'), [])).toBeNull();
+    // Pinned to the active row, or to an id the table does not hold,
+    // Assemble draws it from the model: the loop is checked.
+    expect(exportLoopRefusal(pin(spare, 'spare', 'row_a'), [])).toBe(
+      OPEN_FOUR_BAR
+    );
+    expect(exportLoopRefusal(pin(spare, 'spare', 'row_gone'), [])).toBe(
+      OPEN_FOUR_BAR
+    );
+  });
+
+  it('refuses a mesh package of an open loop at its first format, writing nothing, and writes every format of a closed one (re-check of 536e793a1)', async () => {
+    // Each write asks the check about the document handed to it, the one
+    // the worker writes, and a refused write rejects, as the geometry
+    // worker client's export does.
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    const run = (document: ProjectDocument) => {
+      const asked: string[] = [];
+      const written: string[] = [];
+      const files = packageMeshExport({
+        formats: ['stl-binary', '3mf'],
+        scopes: [{ bodyIds: [] as BodyId[], stem: 'Four-bar' }],
+        objMaterials: false,
+        write: (format, ids) => {
+          asked.push(format);
+          const refusal = exportLoopRefusal(document, ids);
+          if (refusal) return Promise.reject(new Error(refusal));
+          written.push(format);
+          return Promise.resolve({ data: new Uint8Array([1]), warnings: [] });
+        }
+      });
+      return { files, asked, written };
+    };
+    // Open: the package is rejected at its first format, and the second is
+    // never attempted.
+    const refused = run(open);
+    await expect(refused.files).rejects.toThrow(OPEN_FOUR_BAR);
+    expect(refused.asked).toEqual(['stl-binary']);
+    expect(refused.written).toEqual([]);
+    // Closed: both formats are written into the package.
+    const accepted = run(closed);
+    const result = await accepted.files;
+    expect(accepted.written).toEqual(['stl-binary', '3mf']);
+    expect(result.names).toEqual(
+      expect.arrayContaining(['Four-bar.stl', 'Four-bar.3mf'])
+    );
+  });
+
+  it('checks the saved values an export writes, not a study frame Assemble shows (re-check of 9fe82ba20)', () => {
+    // The export places parts where `solveAssembly` puts them at the saved
+    // values (`exportAssemblyPlacements`, no overrides); a scrubbed study
+    // frame lives only in the runtime's overrides.
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const warns = (
+      document: ProjectDocument,
+      overrides: ReadonlyMap<string, readonly number[]>
+    ) => {
+      const view = panelAssemblyView(document, {
+        overrides,
+        placementOverrides: new Map(),
+        selectedJointId: null,
+        jointTool: null
+      });
+      return (view?.set.joints ?? []).some(
+        (joint) => loopJointNote(view!.loops, joint.id)?.kind === 'open'
+      );
+    };
+    const message =
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.';
+    // A legacy study keying the crank and the tie, scrubbed to a frame
+    // that turns the crank and holds the tie: Assemble warns at the frame.
+    // The saved loop closes, so the export, which writes it, goes through.
+    const tie = closed.assembly!.joints.find((j) => j.id === 'tie')!;
+    const scrubbed = new Map<string, readonly number[]>([
+      ['crank', [70]],
+      ['tie', [...tie.values]]
+    ]);
+    expect(warns(closed, scrubbed)).toBe(true);
+    expect(warns(closed, new Map())).toBe(false);
+    act(() => assemblyRuntime.setOverrides(scrubbed));
+    expect(exportLoopRefusal(closed, [])).toBeNull();
+    // The reverse: the saved loop is open, and a study frame happens to
+    // close it. The export writes the open saved values: refused.
+    const closing = new Map<string, readonly number[]>(
+      closed.assembly!.joints.map((j) => [j.id, [...j.values]])
+    );
+    expect(warns(open, closing)).toBe(false);
+    expect(warns(open, new Map())).toBe(true);
+    act(() => assemblyRuntime.setOverrides(closing));
+    expect(exportLoopRefusal(open, [])).toBe(message);
+  });
+
+  it('refuses a part a parameter hides, and leaves it unchecked once pinned to another row (re-check of 629e85a79, #2898)', () => {
+    // The parameter hides the rocker, but its body is built, so Assemble
+    // keeps it in the loop and warns: the export is refused, as Assemble
+    // says (option A takes Assemble's answer as it is).
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const hidden = hideBody(open, open.bodyOrder[3] as BodyId);
+    expect(exportLoopRefusal(hidden, open.bodyOrder.slice(0, 3))).toBe(
+      OPEN_FOUR_BAR
+    );
+    // Pinned to another row of the table: not checked, as on main (#2898).
+    expect(
+      exportLoopRefusal(
+        pin(withRows(hidden), 'rocker', 'row_b'),
+        open.bodyOrder.slice(0, 3)
+      )
+    ).toBeNull();
+  });
+
+  it('refuses an export exactly when Assemble warns that a loop does not close', () => {
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    const rockerBody = open.bodyOrder[3] as BodyId;
+    const byRow = (document: ProjectDocument) => {
+      const rocker = Object.values(document.nodes).find(
+        (n) => n.kind === 'body' && n.bodyId === rockerBody
+      );
+      if (rocker?.kind !== 'body') throw new Error('no rocker body');
+      const feature = Object.values(document.nodes).find(
+        (n) => n.kind === 'feature' && n.featureId === rocker.featureId
+      );
+      if (feature?.kind !== 'feature') throw new Error('no rocker feature');
+      const column = {
+        kind: 'suppression' as const,
+        featureId: feature.featureId
+      };
+      let rows = createConfigurations(document, {
+        rowId: 'row_flat',
+        name: 'Without rocker'
+      });
+      rows = addConfigurationColumn(rows, { column });
+      rows = addConfigurationRow(rows, {
+        rowId: 'row_full',
+        name: 'With rocker'
+      });
+      rows = setConfigurationCell(rows, {
+        rowId: 'row_flat',
+        column,
+        value: true
+      });
+      return staleRocker(rows).stale;
+    };
+    const declined = (document: ProjectDocument) => {
+      const set = document.assembly!;
+      return {
+        ...document,
+        assembly: {
+          ...set,
+          joints: set.joints.map((j) =>
+            j.id === 'coupler'
+              ? {
+                  ...j,
+                  kind: 'cylindrical' as const,
+                  values: [j.values[0] ?? 0, 0],
+                  limits: [null, null]
+                }
+              : j
+          )
+        }
+      };
+    };
+    // [case, document, Assemble warns on it, checked]: a checked export
+    // is refused exactly when Assemble warns. An assembly with a part
+    // pinned to another row is not checked (#2898).
+    const cases: [string, ProjectDocument, boolean, boolean][] = [
+      ['open', open, true, true],
+      ['closed', closed, false, true],
+      ['S1 rocker suppressed directly', suppressRocker(open), false, true],
+      ['S2 rocker suppressed by the active row', byRow(open), false, true],
+      [
+        'S3 rocker hidden by a parameter',
+        hideBody(open, rockerBody),
+        true,
+        true
+      ],
+      [
+        'S4 rocker removed from the assembly',
+        deleteAssemblyComponent(open, { componentId: 'rocker' }),
+        false,
+        true
+      ],
+      [
+        'rocker pinned to another row',
+        pin(withRows(open), 'rocker', 'row_b'),
+        true,
+        false
+      ],
+      ['unsupported block', declined(open), false, true]
+    ];
+    for (const [name, document, warned, checked] of cases) {
+      expect({ name, warned: assembleWarns(document) }).toEqual({
+        name,
+        warned
+      });
+      expect({
+        name,
+        refused: exportLoopRefusal(document, []) !== null
+      }).toEqual({ name, refused: checked && warned });
+    }
+  });
+
+  it('counts only loops the solver drives as moved by a study (review)', () => {
+    const plain = fourBarDocument(grashof, 40, 1).live();
+    const set = plain.assembly!;
+    // A cylindrical coupler pin: a loop the solver declines.
+    const declined = {
+      ...set,
+      joints: set.joints.map((j) =>
+        j.id === 'coupler'
+          ? {
+              ...j,
+              kind: 'cylindrical' as const,
+              values: [j.values[0] ?? 0, 0],
+              limits: [null, null]
+            }
+          : j
+      ),
+      studies: [
+        study([
+          {
+            jointId: 'rocker',
+            keys: [
+              [0, 10],
+              [2, 30]
+            ]
+          }
+        ])
+      ]
+    };
+    expect(studyLoopBlocks(declined)).toEqual([]);
+    // As on main: the study keys the rocker alone, and only it moves.
+    expect(
+      sweepMovedJoints(
+        declined,
+        { kind: 'study', studyId: 'study' },
+        { millimetresPerUnit: 1 }
+      )
+    ).toEqual(new Set(['rocker']));
+  });
+
+  it('saves and applies positions of a closed loop, and refuses open ones', () => {
+    const { live: doc } = fourBarDocument(grashof, 40, 1);
+    const plain = doc();
+    const set = plain.assembly!;
+    const closed = Object.fromEntries(set.joints.map((j) => [j.id, j.values]));
+    expect(
+      applyPositionLoopRefusal(set, { name: 'Rest', values: closed })
+    ).toBeNull();
+    expect(savePositionLoopRefusal(set, view(plain).loops)).toBeNull();
+    const opened = { ...closed, tie: [(closed.tie?.[0] ?? 0) + 5] };
+    expect(
+      applyPositionLoopRefusal(set, { name: 'Bent', values: opened })
+    ).toBe(
+      'The loop of crank, coupler, rocker and tie does not close at Bent. The position was not applied.'
+    );
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    expect(savePositionLoopRefusal(open.assembly!, view(open).loops)).toBe(
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it to save a position.'
+    );
+
+    // In the panel: the refused position is not applied, the other is.
+    const document = {
+      ...plain,
+      assembly: {
+        ...set,
+        positions: [
+          { id: 'bent', name: 'Bent', values: opened },
+          { id: 'rest', name: 'Rest', values: closed }
+        ]
+      }
+    };
+    const executed: string[] = [];
+    const statuses: [string, boolean][] = [];
+    render(
+      createElement(AssemblyPositions, {
+        model: view(document),
+        execute: (command) => {
+          executed.push(command.kind);
+          return true;
+        },
+        onStatus: (message, options) =>
+          statuses.push([message, options?.refusal === true])
+      })
+    );
+    fireEvent.click(screen.getByText('Bent'));
+    expect(executed).toEqual([]);
+    expect(statuses).toEqual([
+      [
+        'The loop of crank, coupler, rocker and tie does not close at Bent. The position was not applied.',
+        true
+      ]
+    ]);
+    fireEvent.click(screen.getByText('Rest'));
+    expect(executed).toHaveLength(1);
+  });
+
+  it('checks the loop again when a position is named, not only when asked (review)', () => {
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    const executed: string[] = [];
+    const statuses: [string, boolean][] = [];
+    const element = (document: ProjectDocument) =>
+      createElement(AssemblyPositions, {
+        model: view(document),
+        execute: (command) => {
+          executed.push(command.kind);
+          return true;
+        },
+        onStatus: (message, options) =>
+          statuses.push([message, options?.refusal === true])
+      });
+    const panel = render(element(closed));
+    fireEvent.click(screen.getByText('Save position'));
+    // The pose opens while the name is typed (a study playing on).
+    panel.rerender(element(open));
+    fireEvent.keyDown(screen.getByLabelText('Position name'), {
+      key: 'Enter'
+    });
+    expect(executed).toEqual([]);
+    expect(statuses).toEqual([
+      [
+        'The loop of crank, coupler, rocker and tie does not close as it stands. Close it to save a position.',
+        true
+      ]
+    ]);
   });
 });

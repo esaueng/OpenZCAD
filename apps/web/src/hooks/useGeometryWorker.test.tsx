@@ -10,7 +10,8 @@ import {
   toArtifactId,
   toBodyId,
   toUserId,
-  type GeometryReadyState
+  type GeometryReadyState,
+  type ProjectDocument
 } from '@openzcad/shared';
 import { CommandManager } from '@openzcad/command-system';
 import type { GeometryWorkerResult } from '../worker/geometryWorker';
@@ -19,6 +20,15 @@ import { ProjectionSender } from '../lib/projectionStream';
 import { STALE_CHUNK_MESSAGE } from '../lib/staleChunk';
 import { geometryContentKey } from '../worker/exactRebuildCache';
 import { isWorkerDown, isWorkerOutage } from '../lib/backgroundWork';
+
+// AS09 slice 4: the loop check the client asks before an export that
+// places assembly parts (its own behaviour is tested in loopDrive.test.ts).
+const { exportLoopRefusal } = vi.hoisted(() => ({
+  exportLoopRefusal: vi.fn(
+    (_document: unknown, _bodyIds: unknown): string | null => null
+  )
+}));
+vi.mock('../lib/assembly/loopExport', () => ({ exportLoopRefusal }));
 
 class FakeWorker {
   static instances: FakeWorker[] = [];
@@ -1687,6 +1697,68 @@ describe('useGeometryWorker', () => {
     });
     await exported;
     expect(onState).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an export that would place an open loop before posting it (AS09)', async () => {
+    installWorker();
+    const base = createProjectDocument('Loop', toUserId('user'));
+    // Only the joint count matters to the client: the check is mocked.
+    const document = {
+      ...base,
+      assembly: {
+        components: [],
+        joints: [{ id: 'tie' }],
+        positions: [],
+        studies: []
+      }
+    } as unknown as ProjectDocument;
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => null,
+        onDerived: vi.fn(),
+        onError: vi.fn()
+      })
+    );
+    const worker = FakeWorker.instances[0]!;
+    const exports = () =>
+      worker.postMessage.mock.calls.filter(
+        ([message]) => (message as { type?: string }).type === 'export'
+      );
+    const refusal =
+      'The loop of a and b does not close as it stands. Close it in Assemble to export the assembly.';
+    exportLoopRefusal.mockClear();
+    exportLoopRefusal.mockReturnValueOnce(refusal);
+    const body = toBodyId('body_a');
+    await expect(
+      result.current.exportModel('step', document, [body], {
+        rowId: 'row_b'
+      })
+    ).rejects.toThrow(refusal);
+    // The row it builds: another row's parts are not this thread's to see.
+    expect(exportLoopRefusal).toHaveBeenCalledWith(document, [body], 'row_b');
+    expect(exports()).toHaveLength(0);
+    // Every shown body: the check is asked about all of them.
+    exportLoopRefusal.mockReturnValueOnce(refusal);
+    await expect(
+      result.current.exportModel('3mf', document, [body], {
+        allShownBodies: true
+      })
+    ).rejects.toThrow(refusal);
+    expect(exportLoopRefusal).toHaveBeenLastCalledWith(document, [], undefined);
+    expect(exports()).toHaveLength(0);
+    // Closed loops: the export is sent as before.
+    // Left pending: the worker closes with the hook.
+    result.current.exportModel('stl', document, [body]).catch(() => {});
+    await vi.waitFor(() => expect(exports()).toHaveLength(1));
+    // A sketch's DXF places no part: not asked at all.
+    exportLoopRefusal.mockClear();
+    result.current
+      .exportModel('dxf', document, [], {
+        sketchId: 'sketch_a' as never
+      })
+      .catch(() => {});
+    expect(exportLoopRefusal).not.toHaveBeenCalled();
+    expect(exports()).toHaveLength(2);
   });
 
   it('aborting an export rejects it, tells the worker, and drops the late result', async () => {

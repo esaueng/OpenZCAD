@@ -1,18 +1,25 @@
 import {
   ASSEMBLY_JOINT_DOFS,
+  assemblyDrivenLoopBlocks,
+  assemblyLoopBlockMoves,
+  assemblyLoopStudyFrame,
+  assemblyLoopStudyTracks,
+  assemblyOpenLoopMessage,
+  assemblyOpenLoops,
   coupledJointLimits,
   couplingEndKey,
   couplingGroupLead,
   couplingGroups,
   jointSweepRange,
   limitHeldValue,
+  millimetresPerUnit as unitMillimetres,
   motionStudyDrivers,
-  motionStudyValues,
   solveAssembly,
   transformToMatrix4,
   type AssemblyCheckedConfiguration,
   type AssemblyCouplingEnd,
   type AssemblyInterferenceReport,
+  type AssemblyLoopStudyContext,
   type AssemblySet,
   type AssemblySweepPosition,
   type AssemblySweepPositionResult,
@@ -106,15 +113,25 @@ function sourceDrivers(
   return study ? motionStudyDrivers(study) : [];
 }
 
+/**
+ * The values that pose position `at`. A study's are its frame (AS09): the
+ * study's own values with each loop it keys on one motion closed along
+ * the keyed path, as the timeline shows it (`assemblyLoopStudyFrame`).
+ */
 function sourceValues(
   set: AssemblySet,
   source: AssemblySweepSource,
-  at: number
+  at: number,
+  millimetresPerUnit = 1,
+  staleComponents?: ReadonlySet<string>
 ): Map<string, number[]> {
   if (source.kind === 'study') {
     const study = set.studies.find((entry) => entry.id === source.studyId);
     if (!study) throw new Error('That motion study is not in the assembly.');
-    return motionStudyValues(set, study, at);
+    return assemblyLoopStudyFrame(set, study, at, {
+      millimetresPerUnit,
+      ...(staleComponents ? { staleComponents } : {})
+    }).values;
   }
   const values = new Map<string, number[]>();
   for (const joint of set.joints) values.set(joint.id, [...joint.values]);
@@ -128,11 +145,13 @@ export function assemblySweepPoses(
   set: AssemblySet,
   source: AssemblySweepSource,
   at: number,
-  staleComponents?: ReadonlySet<string>
+  staleComponents?: ReadonlySet<string>,
+  /** Millimetres per document length unit, for closing a study's loops. */
+  millimetresPerUnit = 1
 ): Map<string, number[]> {
   const solution = solveAssembly(
     set,
-    sourceValues(set, source, at),
+    sourceValues(set, source, at, millimetresPerUnit, staleComponents),
     sourceDrivers(set, source),
     staleComponents
   );
@@ -150,9 +169,19 @@ export function assemblySweepPoses(
 export function assemblySweepOverrides(
   set: AssemblySet,
   source: AssemblySweepSource,
-  at: number
+  at: number,
+  /** Millimetres per document length unit, for closing a study's loops. */
+  millimetresPerUnit = 1,
+  /** The parts the sweep posed as stale (its plan's `missing`). */
+  staleComponents?: ReadonlySet<string>
 ): { overrides: Map<string, number[]>; drivers: AssemblyCouplingEnd[] } {
-  const values = sourceValues(set, source, at);
+  const values = sourceValues(
+    set,
+    source,
+    at,
+    millimetresPerUnit,
+    staleComponents
+  );
   return {
     overrides:
       source.kind === 'joint'
@@ -192,7 +221,9 @@ export function assemblySweepOverrides(
  */
 export function sweepMovedJoints(
   set: AssemblySet,
-  source: AssemblySweepSource
+  source: AssemblySweepSource,
+  /** Units and stale parts, for which loops the solver drives (AS09). */
+  loops: AssemblyLoopStudyContext = { millimetresPerUnit: 1 }
 ): Set<string> {
   const moved: AssemblyCouplingEnd[] = [];
   // The track that sets each motion of a study: the last one keying it.
@@ -242,7 +273,61 @@ export function sweepMovedJoints(
   // A motion in no group moves on its own.
   for (const end of moved)
     if (!grouped.has(couplingEndKey(end))) joints.add(end.jointId);
+  // AS09: a study that moves a motion of a loop the solver drives moves
+  // the whole loop by closure, and the joints coupled to it. A loop the
+  // solver does not drive keeps the study's own values, as before.
+  if (source.kind === 'study')
+    for (const block of assemblyDrivenLoopBlocks(set, loops))
+      if (moved.some((end) => assemblyLoopBlockMoves(block, end)))
+        for (const id of [...block.joints, ...block.followers]) joints.add(id);
   return joints;
+}
+
+/**
+ * Why a motion cannot be swept through closed loops (AS09 slice 4), or
+ * null: a sweep never checks a pose whose loop is open. The saved pose
+ * must close the loops the solver drives. A joint sweep sets one motion,
+ * which would open a loop it belongs to. A study must key a loop on one
+ * motion, and follow it to its end without stopping.
+ */
+function sweepLoopRefusal(
+  set: AssemblySet,
+  source: AssemblySweepSource,
+  millimetresPerUnit: number,
+  staleComponents: ReadonlySet<string>
+): string | null {
+  const context = { millimetresPerUnit, staleComponents };
+  const open = assemblyOpenLoops(set, context)[0];
+  if (open)
+    return `${assemblyOpenLoopMessage(set, open)} Close it to check for interference.`;
+  const driven = assemblyDrivenLoopBlocks(set, context);
+  if (driven.length === 0) return null;
+  if (source.kind === 'joint') {
+    const motion = { jointId: source.jointId, dof: source.dof };
+    if (!driven.some((block) => assemblyLoopBlockMoves(block, motion)))
+      return null;
+    const name =
+      set.joints.find((joint) => joint.id === source.jointId)?.name ??
+      'That joint';
+    return `${name} moves a closed loop: sweep a motion study that keys it instead.`;
+  }
+  const study = set.studies.find((entry) => entry.id === source.studyId);
+  if (!study) return null;
+  const key = (closures: readonly string[]) => closures.join('\n');
+  const drivenKeys = new Set(driven.map((block) => key(block.closures)));
+  if (
+    assemblyLoopStudyTracks(set, study, staleComponents).some(
+      ({ block, tracks }) =>
+        tracks.length > 1 && drivenKeys.has(key(block.closures))
+    )
+  )
+    return `${study.name} keys more than one motion of a closed loop: keep one of their tracks to sweep it.`;
+  // A stop holds every later time, so the end lists any the study makes.
+  const stop = assemblyLoopStudyFrame(set, study, study.durationS, context)
+    .stops[0];
+  return stop
+    ? `${study.name} can’t be swept. The loop stops at ${stop.atS.toFixed(2)} s: ${stop.diagnostic.message}`
+    : null;
 }
 
 /**
@@ -265,6 +350,7 @@ export function planAssemblySweep(
   const checked = assemblyCheckComponents(document, isLive);
   const stale = new Set(checked.missing);
   const rest = solveAssembly(set, undefined, undefined, stale);
+  const millimetres = unitMillimetres(document.units);
   let unit: AssemblySweepPlan['unit'];
   let from: number;
   let to: number;
@@ -306,13 +392,15 @@ export function planAssemblySweep(
       Math.max(SWEEP_MIN_STEPS, Math.ceil(to * SWEEP_STUDY_STEPS_PER_S))
     );
   }
+  const loopRefusal = sweepLoopRefusal(set, source, millimetres, stale);
+  if (loopRefusal) return { ok: false, reason: loopRefusal };
   const positions = Array.from(
     { length: steps + 1 },
     (_, index) => from + ((to - from) * index) / steps
   );
   positions[steps] = to;
   const poses = positions.map((at) =>
-    assemblySweepPoses(set, source, at, stale)
+    assemblySweepPoses(set, source, at, stale, millimetres)
   );
   const missing = [...checked.missing];
   // A part the solver gives no pose somewhere along the motion cannot be
@@ -323,14 +411,17 @@ export function planAssemblySweep(
       components.push(component);
     else missing.push(component.componentId);
   }
-  const moved = sweepMovedJoints(set, source);
+  const moved = sweepMovedJoints(set, source, {
+    millimetresPerUnit: millimetres,
+    staleComponents: stale
+  });
   const jointsById = new Map(set.joints.map((joint) => [joint.id, joint]));
   // The values the motion solves with at its start, and the saved values
   // the static check reads. A joint the motion does not move keeps its
   // start value for the whole motion, so the start speaks for all of it.
   const along = solveAssembly(
     set,
-    sourceValues(set, source, from),
+    sourceValues(set, source, from, millimetres, stale),
     sourceDrivers(set, source),
     stale
   );
@@ -431,8 +522,9 @@ export function assemblySweepPositions(
 ): AssemblySweepPosition[] {
   const set = document.assembly!;
   const stale = new Set(plan.missing);
+  const millimetres = unitMillimetres(document.units);
   return asks.map(({ at, pairs }) => {
-    const poses = assemblySweepPoses(set, plan.source, at, stale);
+    const poses = assemblySweepPoses(set, plan.source, at, stale, millimetres);
     const named = new Set(pairs.flat());
     const matrices: Record<string, number[]> = {};
     for (const id of named) {
