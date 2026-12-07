@@ -5786,6 +5786,8 @@ export function App() {
   } | null>(null);
   const keypadRef = useRef(keypad);
   keypadRef.current = keypad;
+  // A commit the keypad submitted, not the hand (`validation-start`).
+  const typedCommitRef = useRef(false);
   /** Latest pointer/entry value stays transient until an exact frame lands. */
   const offsetPreviewValueRef = useRef<number | null>(null);
   /**
@@ -7998,7 +8000,11 @@ export function App() {
             ...(resumed ? { rewordRefusal: carried.reword } : {})
           }
         : null;
-      dispatchInteraction({ type: 'validation-start', value });
+      dispatchInteraction({
+        type: 'validation-start',
+        value,
+        typed: typedCommitRef.current
+      });
     },
     onValidationFailed: (refusal, value) => {
       const pending = pendingDirectEditRef.current;
@@ -46834,10 +46840,14 @@ export function App() {
                             stored ? 'stored' : 'typed'
                           );
                         } else if (keypad.kind === 'radius') {
+                          // Its check starts in this call; refused, the
+                          // name keeps the committed size.
+                          typedCommitRef.current = true;
                           handleCylinderRadiusCommit(
                             value,
                             isExpression ? raw : undefined
                           );
+                          typedCommitRef.current = false;
                         } else {
                           handleOffsetCommit(
                             value,

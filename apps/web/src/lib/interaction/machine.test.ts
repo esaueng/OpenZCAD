@@ -32,6 +32,7 @@ import {
   sizeHeldByHand,
   toolCardFor,
   type FaceTarget,
+  type InteractionEvent,
   type InteractionState,
   type RegionTarget,
   SKETCH_CURVE_MODES,
@@ -281,71 +282,87 @@ describe('interactionReducer', () => {
     const target = face({ surfaceType: 'cylindrical', radius: 4 });
     const selected = interactionReducer(IDLE, { type: 'select-face', target });
     expect(sizeHeldByHand(selected)).toBe(false);
-    // What a release dispatches (ModelViewer, then the commit it starts):
-    // the release, then the exact check of its value and its verdict.
-    const release = (state: InteractionState, value: number) => {
-      state = interactionReducer(state, { type: 'drag-release' });
-      state = interactionReducer(state, { type: 'validation-start', value });
-      return interactionReducer(state, {
-        type: 'validation-failed',
-        diagnostic: refusal,
-        value
-      });
+    const step = (state: InteractionState, ...events: InteractionEvent[]) =>
+      events.reduce(
+        (current, event) => interactionReducer(current, event),
+        state
+      );
+    // The exact check of a commit and its refusal. The check says where its
+    // value came from: App tags the keypad's commit (`typed`), nothing else.
+    const check = (state: InteractionState, value: number, typed = false) =>
+      step(
+        state,
+        { type: 'validation-start', value, ...(typed ? { typed } : {}) },
+        { type: 'validation-failed', diagnostic: refusal, value }
+      );
+    // What a release dispatches (ModelViewer, then the commit it starts).
+    const release = (state: InteractionState, value: number) =>
+      check(step(state, { type: 'drag-release' }), value);
+    // What a typed size dispatches: the keypad closes, its commit is checked.
+    const submit = (state: InteractionState, value: number) =>
+      check(step(state, { type: 'keypad-close' }), value, true);
+    const keypad = (state: InteractionState) =>
+      step(state, { type: 'keypad-open' });
+    const drag = (state: InteractionState) =>
+      step(state, { type: 'drag-engage' });
+    const refusedFrame = (state: InteractionState, value: number) =>
+      step(state, { type: 'preview-refused', diagnostic: refusal, value });
+    const failedWithHand = (state: InteractionState) => {
+      expect(state.mode === 'face' && state.phase).toBe('failed');
+      return sizeHeldByHand(state);
     };
-    // What a typed size dispatches: the keypad, then the same check.
-    const typed = (state: InteractionState, value: number) => {
-      state = interactionReducer(state, { type: 'keypad-open' });
-      state = interactionReducer(state, { type: 'validation-start', value });
-      return interactionReducer(state, {
-        type: 'validation-failed',
-        diagnostic: refusal,
-        value
-      });
-    };
+
+    // A typed size refused at commit, from rest: the committed model stays
+    // on screen.
+    expect(failedWithHand(submit(keypad(selected), 9))).toBe(false);
+    // The same after a drag with the keypad open: dragged back to the start
+    // and let go (no commit, the gesture cancelled), then typed (#2865
+    // re-check: the drag dropped a mark the keypad had set).
+    let state = step(
+      drag(keypad(selected)),
+      { type: 'drag-release' },
+      { type: 'reset-value' }
+    );
+    expect(failedWithHand(submit(state, 9))).toBe(false);
     // Let go on a frame the kernel refused: the refused size is still the
-    // hand's, its frame held on screen, through the release's own check.
-    let state = interactionReducer(selected, { type: 'drag-engage' });
-    expect(sizeHeldByHand(state)).toBe(true);
-    state = interactionReducer(state, {
-      type: 'preview-refused',
-      diagnostic: refusal,
-      value: 9
-    });
-    state = release(state, 9);
-    expect(state.mode === 'face' && state.phase).toBe('failed');
-    expect(sizeHeldByHand(state)).toBe(true);
+    // hand's, its frame held, through the release's own check.
+    expect(failedWithHand(release(refusedFrame(drag(selected), 9), 9))).toBe(
+      true
+    );
     // Let go on a frame that built, at a size the exact check refuses: the
     // release still holds the hand's size (#2780).
-    state = interactionReducer(state, { type: 'recover' });
-    state = interactionReducer(state, { type: 'drag-engage' });
-    state = release(state, 10);
-    expect(state.mode === 'face' && state.phase).toBe('failed');
-    expect(sizeHeldByHand(state)).toBe(true);
-    // A typed size refused at commit leaves the committed model on screen,
-    // from a refused release's card or from rest alike.
-    state = typed(state, 9);
-    expect(state.mode === 'face' && state.phase).toBe('failed');
-    expect(sizeHeldByHand(state)).toBe(false);
-    expect(sizeHeldByHand(typed(selected, 9))).toBe(false);
-    // A release that started no commit (let go where it began) leaves no
-    // mark on the typed size after it.
-    state = interactionReducer(selected, { type: 'drag-engage' });
-    state = interactionReducer(state, { type: 'drag-release' });
-    expect(sizeHeldByHand(typed(state, 9))).toBe(false);
-    // The typed mark is the commit's alone: a later drag let go on a
-    // refused size holds the hand's size again, as does a refusal outside
-    // a drag.
-    state = typed(selected, 9);
-    state = interactionReducer(state, { type: 'recover' });
-    state = interactionReducer(state, { type: 'drag-engage' });
-    expect(sizeHeldByHand(release(state, 10))).toBe(true);
-    state = typed(selected, 9);
-    state = interactionReducer(state, {
-      type: 'preview-refused',
-      diagnostic: refusal,
-      value: 11
-    });
-    expect(sizeHeldByHand(state)).toBe(true);
+    expect(failedWithHand(release(drag(selected), 10))).toBe(true);
+    // The same with the keypad open: the release is the hand's, not typed.
+    expect(
+      failedWithHand(release(refusedFrame(drag(keypad(selected)), 9), 9))
+    ).toBe(true);
+    expect(failedWithHand(release(drag(keypad(selected)), 10))).toBe(true);
+    // ...and after a typed refusal, whose mark the drag drops, whether its
+    // release is checked or let go on the refused frame.
+    const typedRefusal = submit(keypad(selected), 9);
+    state = drag(
+      step(typedRefusal, { type: 'recover' }, { type: 'keypad-open' })
+    );
+    expect(failedWithHand(release(state, 10))).toBe(true);
+    expect(
+      failedWithHand(step(refusedFrame(state, 11), { type: 'drag-release' }))
+    ).toBe(true);
+    // A typed size refused after a refused release's card: the card's
+    // keypad, a value that builds (recover), then the submit.
+    state = release(refusedFrame(drag(selected), 9), 9);
+    state = step(state, { type: 'recover' }, { type: 'keypad-open' });
+    expect(failedWithHand(submit(state, 8))).toBe(false);
+    // A refusal outside a commit (a preview's, the keypad's included) is
+    // no typed commit's, and drops the mark of one before it.
+    const preview = (state: InteractionState) =>
+      step(state, {
+        type: 'validation-failed',
+        diagnostic: refusal,
+        value: 12
+      });
+    expect(failedWithHand(preview(keypad(selected)))).toBe(true);
+    expect(failedWithHand(preview(typedRefusal))).toBe(true);
+    expect(failedWithHand(refusedFrame(typedRefusal, 11))).toBe(true);
   });
 
   it('arms Line for a new sketch and Select for a re-opened one (I36)', () => {

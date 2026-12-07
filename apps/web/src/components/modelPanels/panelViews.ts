@@ -216,11 +216,13 @@ export function useHistoryText(scope: unknown = null): HistoryTextView {
  * and reopening History or moving it remounts the panel: kept in it, a
  * remount during a held refused drag frame emptied the cache, and every
  * warning stayed blank until the preview ended. It belongs to the revision
- * it settled on (`historySettledFor`).
+ * and rebuild it settled on (`historySettledFor`).
  */
 export interface HistorySettled {
   projectId: string | undefined;
   version: number;
+  /** The rebuild it read: the document's body representations. */
+  rebuild: unknown;
   repair: {
     current: {
       needsRepair: ReadonlySet<FeatureId>;

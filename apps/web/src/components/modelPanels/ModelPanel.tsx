@@ -106,24 +106,36 @@ function ObjectsFrame(panel: ModelPanelProps) {
 }
 
 /**
- * History's settled verdict for the revision on screen, from where the
+ * History's settled verdict for the model on screen, from where the
  * workspace holds it (`ModelPanelViews.historySettled`). Only History writes
- * it, and a live preview stands on the revision on screen, so one settled on
- * another project or revision (an undo or edit made while History was
- * closed) may no longer hold: it starts afresh. Kept here, with the panels
- * the workspace loads on demand, rather than in the workspace itself.
+ * it, and a live preview stands on the model on screen, so one settled on
+ * another project, revision or rebuild may no longer hold: it starts
+ * afresh. A document can be replaced without a new version (the cloud copy
+ * of a same-version conflict), so the rebuild it read is part of the key:
+ * the document's body representations, which every rebuild and every
+ * replacement makes anew, while a live preview, a save's echo and a
+ * geometry-free edit keep them (`withMatchingLocalDerived`). Kept here, with
+ * the panels the workspace loads on demand, rather than in the workspace
+ * itself.
  */
 export function historySettledFor(
   holder: { current: HistorySettled | null },
   projectId: string | undefined,
-  version: number
+  version: number,
+  rebuild: unknown
 ): HistorySettled {
   const held = holder.current;
-  if (held && held.projectId === projectId && held.version === version)
+  if (
+    held &&
+    held.projectId === projectId &&
+    held.version === version &&
+    held.rebuild === rebuild
+  )
     return held;
   return (holder.current = {
     projectId,
     version,
+    rebuild,
     repair: { current: null },
     rows: { current: new Map() }
   });
@@ -133,11 +145,12 @@ function HistoryFrame(props: ModelPanelProps) {
   const find = props.views.historyFind;
   // The last settled verdict is held above the panel, so a remount during
   // a live preview (History closed and reopened, or moved) keeps it, for the
-  // revision it settled on alone.
+  // revision and rebuild it settled on alone.
   const settled = historySettledFor(
     props.views.historySettled,
     props.document?.projectId,
-    props.documentVersion
+    props.documentVersion,
+    props.representations
   );
   const repair = useHistoryRepair({ ...props, settled: settled.repair });
   // The dialog itself is drawn once for the workspace (HistoryTextHost), so

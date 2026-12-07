@@ -425,6 +425,52 @@ describe('ModelPanel', () => {
     expect(flagged()).not.toHaveTextContent(/repair/);
   });
 
+  // Re-check of the follow-up: keyed by version alone, the held warnings
+  // outlived a document replaced at the same version. Taking the cloud copy
+  // of a same-version conflict, one that repairs the step, while History
+  // was closed brought the old warning back through the next live preview.
+  it("drops History's settled warnings for a same-version replacement rebuilt while it was closed", () => {
+    const failing = feature(2);
+    failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
+    const frame = controls();
+    const broken = source({
+      features: [feature(1), failing, feature(3)],
+      documentVersion: 4,
+      representations: {}
+    });
+    const pending = {
+      geometryPending: true,
+      geometryPendingShown: false,
+      previewPending: true
+    };
+    const chip = { name: /^1 step needs repair\./ };
+    const flagged = () =>
+      screen.getByText('Feature 2').closest('.feature-row') as HTMLElement;
+    const { rerender } = render(
+      <Panels ids={['history']} props={broken} frame={frame} />
+    );
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    // A save's echo keeps the revision and its rebuild: through a remount
+    // during a live preview its warning stays (#2780).
+    const echo = { ...broken, ...pending };
+    rerender(<Panels ids={[]} props={echo} frame={frame} />);
+    rerender(<Panels ids={['history']} props={echo} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    // History closed; the cloud copy taken at the same version, and its
+    // rebuild settles healthy. A face drag's preview then starts on it.
+    rerender(<Panels ids={[]} props={broken} frame={frame} />);
+    const cloud = source({ documentVersion: 4, representations: {} });
+    rerender(<Panels ids={[]} props={cloud} frame={frame} />);
+    const previewing = { ...cloud, ...pending };
+    rerender(<Panels ids={[]} props={previewing} frame={frame} />);
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    expect(
+      screen.queryByRole('button', { name: /need(s)? repair/ })
+    ).toBeNull();
+    expect(flagged()).not.toHaveTextContent(/repair/);
+  });
+
   it('says Objects details are preparing in its header, not above its rows (#1598)', () => {
     const { container, rerender } = renderPanels(['bodies'], {
       geometryPending: true,

@@ -500,12 +500,13 @@ interface OperationLifecycle {
    */
   handValue?: number;
   /**
-   * The value is a typed one (`keypad-open`), not the hand's: refused at
-   * its commit, it leaves the committed model on screen (`sizeHeldByHand`).
-   * A drag, its release, or a refusal outside one drops it, so a released
-   * drag's refusal stays the hand's.
+   * The commit being checked, or refused, was the keypad's, not the hand's
+   * (`validation-start`): refused, it leaves the committed model on screen
+   * (`sizeHeldByHand`). Each check says its own source, so an open keypad
+   * or a drag before it decides nothing; a drag, its release, or a refusal
+   * outside a commit drops it.
    */
-  typed?: true;
+  typed?: boolean;
 }
 
 export type InteractionState =
@@ -591,7 +592,9 @@ export type InteractionEvent =
   | { type: 'toggle-edge-op' }
   | { type: 'keypad-open' }
   | { type: 'keypad-close' }
-  | { type: 'validation-start'; value: number }
+  /** `typed`: the value came from the keypad, not the hand. */
+  | { type: 'validation-start'; value: number; typed?: boolean }
+  /** A commit's refusal keeps its check's source (`typed`). */
   | {
       type: 'validation-failed';
       diagnostic: CommandDiagnostic;
@@ -676,7 +679,7 @@ const ARMED: OperationLifecycle = {
 
 /**
  * A drag's memory of the refusal it left and of the hand, dropped, with any
- * mark of a typed value (`typed`).
+ * mark of a typed value (`typed`): the size is the hand's again.
  */
 function withoutDragMemory<T extends OperationLifecycle>(state: T): T {
   const {
@@ -1141,7 +1144,7 @@ function reduceInteraction(
         : state;
     case 'keypad-open':
       return isOperationState(state) && state.phase !== 'validating'
-        ? { ...state, phase: 'exact-entry', error: null, typed: true }
+        ? { ...state, phase: 'exact-entry', error: null }
         : state;
     case 'keypad-close':
       return isOperationState(state) && state.phase === 'exact-entry'
@@ -1153,7 +1156,8 @@ function reduceInteraction(
             ...state,
             phase: 'validating',
             lastValue: event.value,
-            error: null
+            error: null,
+            typed: event.typed
           }
         : state;
     case 'validation-failed':
@@ -1162,7 +1166,8 @@ function reduceInteraction(
             ...state,
             phase: 'failed',
             lastValue: event.value ?? state.lastValue,
-            error: event.diagnostic
+            error: event.diagnostic,
+            typed: state.phase === 'validating' && state.typed
           }
         : state;
     case 'preview-refused':

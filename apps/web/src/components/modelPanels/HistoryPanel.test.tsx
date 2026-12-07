@@ -66,7 +66,8 @@ function Harness({
     settled: historySettledFor(
       held,
       overrides.document?.projectId,
-      overrides.document?.version ?? 0
+      overrides.document?.version ?? 0,
+      representations
     ).repair
   });
   const select = (id: string) => {
@@ -145,11 +146,14 @@ describe('HistoryPanel', () => {
   // Review of the drag-chrome follow-up: held for the project alone, a
   // verdict settled before an undo made while History was closed flagged
   // the healthy step again through the next live preview.
-  it("keeps History's settled verdict for its revision alone", () => {
+  // Re-check: a document replaced at the same version (a same-version
+  // conflict's cloud copy) is rebuilt, and its verdict starts afresh too.
+  it("keeps History's settled verdict for its revision and rebuild alone", () => {
     const holder: { current: HistorySettled | null } = { current: null };
     const step = 'feature-2' as FeatureId;
-    const hold = (projectId: string, version: number) => {
-      const held = historySettledFor(holder, projectId, version);
+    const rebuilt = {};
+    const hold = (projectId: string, version: number, rebuild = rebuilt) => {
+      const held = historySettledFor(holder, projectId, version, rebuild);
       held.repair.current = {
         needsRepair: new Set([step]),
         blocked: new Map()
@@ -162,10 +166,12 @@ describe('HistoryPanel', () => {
       expect(held.rows.current.size).toBe(0);
     };
     const held = hold('project-a', 4);
-    expect(historySettledFor(holder, 'project-a', 4)).toBe(held);
-    empty(historySettledFor(holder, 'project-a', 5));
+    expect(historySettledFor(holder, 'project-a', 4, rebuilt)).toBe(held);
+    empty(historySettledFor(holder, 'project-a', 4, {}));
+    hold('project-a', 4);
+    empty(historySettledFor(holder, 'project-a', 5, rebuilt));
     hold('project-a', 5);
-    empty(historySettledFor(holder, 'project-b', 5));
+    empty(historySettledFor(holder, 'project-b', 5, rebuilt));
     expect(holder.current?.projectId).toBe('project-b');
   });
 
