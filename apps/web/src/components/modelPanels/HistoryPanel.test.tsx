@@ -8,7 +8,8 @@ import {
   createProjectDocument,
   directEditBody,
   filletEdges,
-  listFeaturesInOrder
+  listFeaturesInOrder,
+  setParameter
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import type {
@@ -67,7 +68,7 @@ function Harness({
       held,
       overrides.document?.projectId,
       overrides.document?.version ?? 0,
-      representations
+      overrides.document
     ).repair
   });
   const select = (id: string) => {
@@ -147,13 +148,28 @@ describe('HistoryPanel', () => {
   // verdict settled before an undo made while History was closed flagged
   // the healthy step again through the next live preview.
   // Re-check: a document replaced at the same version (a same-version
-  // conflict's cloud copy) is rebuilt, and its verdict starts afresh too.
-  it("keeps History's settled verdict for its revision and rebuild alone", () => {
+  // conflict's cloud copy) starts afresh when its model differs, while a
+  // new document of the same model (a draft display mesh refined, a save's
+  // echo) keeps the verdict.
+  it("keeps History's settled verdict for its revision and model alone", () => {
     const holder: { current: HistorySettled | null } = { current: null };
     const step = 'feature-2' as FeatureId;
-    const rebuilt = {};
-    const hold = (projectId: string, version: number, rebuild = rebuilt) => {
-      const held = historySettledFor(holder, projectId, version, rebuild);
+    const base = createProjectDocument('Bracket', toUserId('owner'));
+    const model = (width: string, version = 4): ProjectDocument => ({
+      ...setParameter(base, {
+        name: 'width',
+        expression: width,
+        quantity: 'length'
+      }),
+      version
+    });
+    const committed = model('40 mm');
+    const hold = (
+      projectId: string,
+      version: number,
+      document: ProjectDocument = committed
+    ) => {
+      const held = historySettledFor(holder, projectId, version, document);
       held.repair.current = {
         needsRepair: new Set([step]),
         blocked: new Map()
@@ -166,12 +182,21 @@ describe('HistoryPanel', () => {
       expect(held.rows.current.size).toBe(0);
     };
     const held = hold('project-a', 4);
-    expect(historySettledFor(holder, 'project-a', 4, rebuilt)).toBe(held);
-    empty(historySettledFor(holder, 'project-a', 4, {}));
+    expect(historySettledFor(holder, 'project-a', 4, committed)).toBe(held);
+    // The same model with a new body map: a refined draft display mesh.
+    const refined: ProjectDocument = {
+      ...committed,
+      derived: { ...committed.derived, bodyRepresentations: {} }
+    };
+    expect(historySettledFor(holder, 'project-a', 4, refined)).toBe(held);
+    expect(historySettledFor(holder, 'project-a', 4, committed)).toBe(held);
+    expect(held.repair.current).not.toBeNull();
+    // Another model at the same version: a same-version cloud copy.
+    empty(historySettledFor(holder, 'project-a', 4, model('50 mm')));
     hold('project-a', 4);
-    empty(historySettledFor(holder, 'project-a', 5, rebuilt));
+    empty(historySettledFor(holder, 'project-a', 5, committed));
     hold('project-a', 5);
-    empty(historySettledFor(holder, 'project-b', 5, rebuilt));
+    empty(historySettledFor(holder, 'project-b', 5, committed));
     expect(holder.current?.projectId).toBe('project-b');
   });
 

@@ -5,7 +5,7 @@ import {
   type RefObject,
   type SetStateAction
 } from 'react';
-import type { FeatureId } from '@openzcad/shared';
+import type { FeatureId, ProjectDocument } from '@openzcad/shared';
 import type { BlockedFailure } from '../../lib/featureRepair';
 import type { HistoryRowStatus } from '../HistoryTimeline';
 
@@ -216,13 +216,16 @@ export function useHistoryText(scope: unknown = null): HistoryTextView {
  * and reopening History or moving it remounts the panel: kept in it, a
  * remount during a held refused drag frame emptied the cache, and every
  * warning stayed blank until the preview ended. It belongs to the revision
- * and rebuild it settled on (`historySettledFor`).
+ * and model it settled on (`historySettledFor`).
  */
 export interface HistorySettled {
   projectId: string | undefined;
   version: number;
-  /** The rebuild it read: the document's body representations. */
-  rebuild: unknown;
+  /**
+   * The document it was last held for; another of the same geometry
+   * content keeps it.
+   */
+  document: ProjectDocument | null | undefined;
   repair: {
     current: {
       needsRepair: ReadonlySet<FeatureId>;

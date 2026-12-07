@@ -57,6 +57,22 @@ function feature(
   } as unknown as FeatureNode;
 }
 
+/** A document at `version` whose geometry content reads `width`. */
+function widthRevision(
+  base: ProjectDocument,
+  width: string,
+  version: number
+): ProjectDocument {
+  return {
+    ...setParameter(base, {
+      name: 'width',
+      expression: width,
+      quantity: 'length'
+    }),
+    version
+  };
+}
+
 function controls(overrides: Partial<PanelControls> = {}): PanelControls {
   return {
     placement: 'docked',
@@ -433,9 +449,11 @@ describe('ModelPanel', () => {
     const failing = feature(2);
     failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
     const frame = controls();
+    const base = createProjectDocument('Bracket', toUserId('owner'));
     const broken = source({
       features: [feature(1), failing, feature(3)],
       documentVersion: 4,
+      document: widthRevision(base, '40 mm', 4),
       representations: {}
     });
     const pending = {
@@ -460,11 +478,89 @@ describe('ModelPanel', () => {
     // History closed; the cloud copy taken at the same version, and its
     // rebuild settles healthy. A face drag's preview then starts on it.
     rerender(<Panels ids={[]} props={broken} frame={frame} />);
-    const cloud = source({ documentVersion: 4, representations: {} });
+    const cloud = source({
+      documentVersion: 4,
+      document: widthRevision(base, '50 mm', 4),
+      representations: {}
+    });
     rerender(<Panels ids={[]} props={cloud} frame={frame} />);
     const previewing = { ...cloud, ...pending };
     rerender(<Panels ids={[]} props={previewing} frame={frame} />);
     rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    expect(
+      screen.queryByRole('button', { name: /need(s)? repair/ })
+    ).toBeNull();
+    expect(flagged()).not.toHaveTextContent(/repair/);
+  });
+
+  // Re-check of the follow-up: keyed by the body map's identity, the held
+  // warnings were dropped when a committed face offset's draft display mesh
+  // was refined during the next face drag. The refinement installs a new
+  // body map at the same version for the same model, so the chip went blank
+  // while the preview was still pending, and stayed blank through a remount.
+  it("keeps History's settled warnings when a draft display mesh is refined during a live preview", () => {
+    const failing = feature(2);
+    failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
+    const frame = controls();
+    const committed = widthRevision(
+      createProjectDocument('Bracket', toUserId('owner')),
+      '40 mm',
+      4
+    );
+    const settled = source({
+      features: [feature(1), failing, feature(3)],
+      documentVersion: 4,
+      document: committed,
+      representations: committed.derived.bodyRepresentations
+    });
+    const previewing = {
+      ...settled,
+      geometryPending: true,
+      geometryPendingShown: false,
+      previewPending: true
+    };
+    const chip = { name: /^1 step needs repair\./ };
+    const flagged = () =>
+      screen.getByText('Feature 2').closest('.feature-row') as HTMLElement;
+    const { rerender } = render(
+      <Panels ids={['history']} props={settled} frame={frame} />
+    );
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    // The drag goes quiet and the worker's full-quality display of the
+    // committed draft lands (`display-refined`): the same revision and
+    // model, a new document and body map.
+    const refinedDocument: ProjectDocument = {
+      ...committed,
+      derived: { ...committed.derived, bodyRepresentations: {} }
+    };
+    const refined = {
+      ...previewing,
+      document: refinedDocument,
+      representations: refinedDocument.derived.bodyRepresentations
+    };
+    rerender(<Panels ids={['history']} props={refined} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    // History closed and opened again while the preview is still up.
+    rerender(<Panels ids={[]} props={refined} frame={frame} />);
+    rerender(<Panels ids={['history']} props={refined} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    // The settled result decides once the preview ends: here the step built.
+    rerender(
+      <Panels
+        ids={['history']}
+        props={{
+          ...settled,
+          document: refinedDocument,
+          representations: refinedDocument.derived.bodyRepresentations,
+          features: [feature(1), feature(2), feature(3)]
+        }}
+        frame={frame}
+      />
+    );
     expect(
       screen.queryByRole('button', { name: /need(s)? repair/ })
     ).toBeNull();

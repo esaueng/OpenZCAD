@@ -1,4 +1,6 @@
+import type { ProjectDocument } from '@openzcad/shared';
 import type { PanelId } from '../../lib/panelLayout';
+import { geometryContentKey } from '../../worker/exactRebuildCache';
 import { DiagnosticsPanel, diagnosticCount } from './DiagnosticsPanel';
 import {
   HistoryFindToggle,
@@ -105,37 +107,57 @@ function ObjectsFrame(panel: ModelPanelProps) {
   );
 }
 
+/** Each document's geometry content key, worked out once per document. */
+const geometryContent = new WeakMap<ProjectDocument, string>();
+
+function geometryContentOf(document: ProjectDocument): string {
+  let key = geometryContent.get(document);
+  if (key === undefined) {
+    key = geometryContentKey(document);
+    geometryContent.set(document, key);
+  }
+  return key;
+}
+
 /**
  * History's settled verdict for the model on screen, from where the
  * workspace holds it (`ModelPanelViews.historySettled`). Only History writes
  * it, and a live preview stands on the model on screen, so one settled on
- * another project, revision or rebuild may no longer hold: it starts
- * afresh. A document can be replaced without a new version (the cloud copy
- * of a same-version conflict), so the rebuild it read is part of the key:
- * the document's body representations, which every rebuild and every
- * replacement makes anew, while a live preview, a save's echo and a
- * geometry-free edit keep them (`withMatchingLocalDerived`). Kept here, with
- * the panels the workspace loads on demand, rather than in the workspace
- * itself.
+ * another project, revision or model may no longer hold: it starts afresh.
+ * A document can be replaced without a new version (the cloud copy of a
+ * same-version conflict), so the model it read is part of the key: the
+ * document's geometry content, the inputs its rebuild read
+ * (`geometryContentKey`). A replacement that changes them starts afresh. A
+ * live preview, a save's echo, a geometry-free edit and the full-quality
+ * refinement of a draft display mesh keep them: the refinement installs a
+ * new body map at the same version, but only for the content it refined.
+ * Kept here, with the panels the workspace loads on demand, rather than in
+ * the workspace itself.
  */
 export function historySettledFor(
   holder: { current: HistorySettled | null },
   projectId: string | undefined,
   version: number,
-  rebuild: unknown
+  document: ProjectDocument | null | undefined
 ): HistorySettled {
   const held = holder.current;
   if (
     held &&
     held.projectId === projectId &&
     held.version === version &&
-    held.rebuild === rebuild
-  )
+    (held.document === document ||
+      (held.document &&
+        document &&
+        geometryContentOf(held.document) === geometryContentOf(document)))
+  ) {
+    // The same model: the next comparison starts from this document.
+    held.document = document;
     return held;
+  }
   return (holder.current = {
     projectId,
     version,
-    rebuild,
+    document,
     repair: { current: null },
     rows: { current: new Map() }
   });
@@ -145,12 +167,12 @@ function HistoryFrame(props: ModelPanelProps) {
   const find = props.views.historyFind;
   // The last settled verdict is held above the panel, so a remount during
   // a live preview (History closed and reopened, or moved) keeps it, for the
-  // revision and rebuild it settled on alone.
+  // revision and model it settled on alone.
   const settled = historySettledFor(
     props.views.historySettled,
     props.document?.projectId,
     props.documentVersion,
-    props.representations
+    props.document
   );
   const repair = useHistoryRepair({ ...props, settled: settled.repair });
   // The dialog itself is drawn once for the workspace (HistoryTextHost), so
@@ -178,12 +200,7 @@ function HistoryFrame(props: ModelPanelProps) {
         ) : undefined
       }
     >
-      <HistoryPanel
-        {...props}
-        find={find}
-        repair={repair}
-        settled={settled}
-      />
+      <HistoryPanel {...props} find={find} repair={repair} settled={settled} />
     </PanelFrame>
   );
 }
