@@ -1585,7 +1585,19 @@ describe('one-stage scissor lift against height² + span² = link²', () => {
   });
 });
 
-describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
+describe('dependent, conflicting and locked loops (AS09 slice 3)', () => {
+  /**
+   * Slice 3 claims no redundancy: no `redundant` list, no `loop:redundant`
+   * diagnostic. A closure whose equations repeat the rest's is listed as
+   * dependent only.
+   */
+  function expectNoRedundancy(
+    block: { diagnostic: { code: string } | null } | undefined
+  ) {
+    expect(block).toBeDefined();
+    expect(block).not.toHaveProperty('redundant');
+  }
+
   /**
    * A double parallelogram: three 40 mm cranks pivoted on ground at x = 0,
    * 30 and 60 mm (the third at `third.pivot` when given) carry one bar at
@@ -1677,24 +1689,23 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
       ).toBeLessThanOrEqual(1e-6);
   }
 
-  it('reports a double parallelogram as redundant and still drives it', () => {
+  it('calls a double parallelogram dependent: no exact repeat, and still drives it', () => {
     const set = doubleParallelogram(60);
     const status = solveAssemblyLoops(set, { maxIterations: 0 });
     if (!status.ok) throw new Error(status.diagnostic.message);
     const block = status.blocks[0];
     expect(block?.closed).toBe(true);
     expect(block?.mobility).toBe(1);
-    expect(block?.redundant).toEqual(['t2', 't3']);
-    expect(block?.dependent).toEqual([]);
-    expect(block?.diagnostic?.code).toBe('loop:redundant');
-    expect(block?.diagnostic?.message).toMatch(/t2 and t3 each close/);
+    expectNoRedundancy(block);
+    expect(block?.dependent).toEqual(['t2', 't3']);
+    expect(block?.diagnostic).toBeNull();
     // Reported, not refused: the crank still drives the whole bar.
     const { set: moved, results } = sweep(set, 'p1', range(60, 120, 10));
     expect(results).toHaveLength(6);
     for (const { value, result } of results) {
       if (!result.ok) throw new Error(result.diagnostic.message);
       expectBar(set, result.values, value);
-      expect(result.blocks[0]?.redundant).toEqual(['t2', 't3']);
+      expectNoRedundancy(result.blocks[0]);
     }
     expect(moved.joints.find((j) => j.id === 'p1')?.values[0]).toBeCloseTo(
       120,
@@ -1710,7 +1721,7 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     if (!status.ok) throw new Error(status.diagnostic.message);
     const block = status.blocks[0];
     expect(block?.closed).toBe(true);
-    expect(block?.redundant).toEqual([]);
+    expectNoRedundancy(block);
     expect(block?.dependent).toEqual(['t2', 't3']);
     expect(block?.diagnostic).toBeNull();
   });
@@ -1723,7 +1734,7 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     if (!closed.ok) throw new Error(closed.diagnostic.message);
     const block = closed.blocks[0];
     expect(block?.mobility).toBe(0);
-    expect(block?.redundant).toEqual([]);
+    expectNoRedundancy(block);
     expect(block?.dependent).toEqual([]);
     expectClosed(set, closed.values, ['t2', 't3']);
     const driven = solveAssemblyLoops(withValues(set, closed.values), {
@@ -1734,9 +1745,11 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     expect(driven.reached).toBeNull();
   });
 
-  it('reports two pins on one axis as redundant (issue #2811)', () => {
+  it('lists two coincident pins as dependent, claiming no redundancy (issue #2811)', () => {
     // Six sliders X, Y, X, Y, X, Y close to ground through two coincident
-    // pins held at 0°: either pin repeats the other.
+    // pins held at 0°: either pin repeats the other. A saved document
+    // cannot hold two joints on the same two parts, and slice 3 claims no
+    // redundancy: both are listed as dependent, and the loop still drives.
     const along = (z: Vector3) => (origin: Vector3) =>
       frame(origin, z, z.x === 1 ? v(0, 1, 0) : v(1, 0, 0));
     const x = along(v(1, 0, 0));
@@ -1780,15 +1793,16 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     };
     const status = solveAssemblyLoops(set, { maxIterations: 0 });
     if (!status.ok) throw new Error(status.diagnostic.message);
-    expect(status.blocks[0]?.redundant).toEqual(['pinA', 'pinB']);
-    expect(status.blocks[0]?.diagnostic?.code).toBe('loop:redundant');
+    expectNoRedundancy(status.blocks[0]);
+    expect(status.blocks[0]?.dependent).toEqual(['pinA', 'pinB']);
     const driven = solveAssemblyLoops(set, {
       driver: { jointId: 'x1', dof: 0, value: 10.1 }
     });
     if (!driven.ok) throw new Error(driven.diagnostic.message);
     expectClosed(set, driven.values, ['pinA', 'pinB']);
     expect(driven.values.get('x1')?.[0]).toBe(10.1);
-    expect(driven.blocks[0]?.redundant).toEqual(['pinA', 'pinB']);
+    expectNoRedundancy(driven.blocks[0]);
+    expect(driven.blocks[0]?.dependent).toEqual(['pinA', 'pinB']);
   });
 
   it('keeps a closed triangle locked, not redundant', () => {
@@ -1824,7 +1838,7 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     if (!status.ok) throw new Error(status.diagnostic.message);
     expect(status.blocks[0]?.closed).toBe(true);
     expect(status.blocks[0]?.mobility).toBe(0);
-    expect(status.blocks[0]?.redundant).toEqual([]);
+    expectNoRedundancy(status.blocks[0]);
     expect(status.blocks[0]?.diagnostic).toBeNull();
   });
 
@@ -2029,11 +2043,12 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     const set = doubleParallelogram(60, { length: 39.97 });
     const status = solveAssemblyLoops(set, { maxIterations: 0 });
     if (!status.ok) throw new Error(status.diagnostic.message);
-    expect(status.blocks[0]?.redundant).toEqual([]);
+    expectNoRedundancy(status.blocks[0]);
+    expect(status.blocks[0]?.dependent).toContain('t3');
     expect(status.blocks[0]?.diagnostic).toBeNull();
   });
 
-  it('reports a pin repeated on the same axis as redundant (review)', () => {
+  it('lists pins repeated on the same axis as dependent only (review)', () => {
     // Review finding: one free part on ground through three identical
     // revolutes at 60°. Each repeats the first.
     const pin = (id: string) =>
@@ -2054,8 +2069,8 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     if (!status.ok) throw new Error(status.diagnostic.message);
     const block = status.blocks[0];
     expect(block?.mobility).toBe(1);
-    expect(block?.redundant).toEqual(['j2', 'j3']);
-    expect(block?.diagnostic?.code).toBe('loop:redundant');
+    expectNoRedundancy(block);
+    expect(block?.dependent).toEqual(['j2', 'j3']);
     const driven = solveAssemblyLoops(set, {
       driver: { jointId: 'j1', dof: 0, value: 75 }
     });
@@ -2099,7 +2114,7 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     ]);
     const status = solveAssemblyLoops(set, { maxIterations: 0 });
     if (!status.ok) throw new Error(status.diagnostic.message);
-    expect(status.blocks[0]?.redundant).toEqual([]);
+    expectNoRedundancy(status.blocks[0]);
     expect(status.blocks[0]?.dependent).toEqual(['j2', 'j3']);
     expect(status.blocks[0]?.diagnostic).toBeNull();
     // The same proof at another pose of the same assembly: still none.
@@ -2118,12 +2133,12 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
         ])
       });
       if (!shown.ok) throw new Error(shown.diagnostic.message);
-      expect(shown.blocks[0]?.redundant).toEqual(['j2']);
-      expect(shown.blocks[0]?.dependent).toEqual(['j3']);
+      expectNoRedundancy(shown.blocks[0]);
+      expect(shown.blocks[0]?.dependent).toEqual(['j2', 'j3']);
     }
   });
 
-  it('does not reuse a proof when the block leaves a part out (re-check)', () => {
+  it('keeps a limited pin dependent with a part built or left out (re-check)', () => {
     // Re-check finding: j2 (±20°) reaches part a through part m. With m
     // built, j2 keeps j3 (±30°) from binding; with m stale, j3 limits the
     // part to ±30°. A proof kept from the first solve must not carry over.
@@ -2166,7 +2181,7 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
       });
       if (!status.ok) throw new Error(status.diagnostic.message);
       const block = status.blocks.find((b) => b.closures.includes('j3'));
-      expect(block?.redundant).not.toContain('j3');
+      expectNoRedundancy(block);
       expect(block?.dependent).toContain('j3');
     }
   });
@@ -2222,7 +2237,8 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     const status = solveAssemblyLoops(set, { maxIterations: 0 });
     if (!status.ok) throw new Error(status.diagnostic.message);
     expect(status.blocks[0]?.closed).toBe(true);
-    expect(status.blocks[0]?.redundant).not.toContain('c2');
+    expectNoRedundancy(status.blocks[0]);
+    expect(status.blocks[0]?.dependent).toContain('c2');
   });
 
   /**
@@ -2289,7 +2305,7 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     };
   }
 
-  it('fails the proof where the rest stops closing in 3D (re-check 2)', () => {
+  it('keeps a tilted closure dependent where the rest leaves 3D closure (re-check 2)', () => {
     // Re-check 2 finding: at a 40 m lever, c1 tilted 4e-7 rad leaves its 3D
     // tolerance on the first forward step, and the march used to stop there
     // and pass. At 1,500 mm of slide c1 still closes (0.0006 mm) while c2,
@@ -2301,13 +2317,13 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     const status = solveAssemblyLoops(set, { maxIterations: 0 });
     if (!status.ok) throw new Error(status.diagnostic.message);
     expect(status.blocks[0]?.closed).toBe(true);
-    expect(status.blocks[0]?.redundant).toEqual([]);
+    expectNoRedundancy(status.blocks[0]);
     expect(status.blocks[0]?.dependent).toContain('c2');
   });
 
-  it('keeps proofs for distinct sets of left-out parts apart (re-check 2)', () => {
+  it('keeps a tilted slider dependent in every set of left-out parts (re-check 2)', () => {
     // Re-check 2 finding: the scope ["dummy\u0000m"] and ["dummy", "m"]
-    // shared a cache key. With part m built, a pinned slider jl from m to a
+    // shared the travel proof's cache key. With part m built, a pinned slider jl from m to a
     // holds the block still, so c2 is trivially implied; with m left out
     // the block slides and c2's tilt opens it.
     const base = tiltedSliders(10000, [0, 9e-7]);
@@ -2343,24 +2359,24 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
       if (!status.ok) throw new Error(status.diagnostic.message);
       const block = status.blocks.find((b) => b.closures.includes('c2'));
       return {
-        redundant: block?.redundant.includes('c2'),
+        noted: block?.diagnostic?.code === 'loop:redundant',
         dependent: block?.dependent.includes('c2')
       };
     };
-    const held = c2(new Set(['dummy\u0000m']));
-    const fresh = c2(new Set(['dummy', 'm']), structuredClone(set));
-    const reused = c2(new Set(['dummy', 'm']));
-    expect(fresh).toEqual({ redundant: false, dependent: true });
-    expect(reused).toEqual(fresh);
-    // The held block is the control: it really does differ.
-    expect(held.redundant).toBe(true);
+    // No proof is kept between solves any more: with part m holding the
+    // block still or left out, c2 is dependent only.
+    for (const stale of [['dummy\u0000m'], ['dummy', 'm'], ['m']])
+      expect(c2(new Set(stale))).toEqual({ noted: false, dependent: true });
+    expect(c2(new Set(['dummy', 'm']), structuredClone(set))).toEqual({
+      noted: false,
+      dependent: true
+    });
   });
 
-  it('keeps pins of zero width redundant: they have no motion to bind (re-check 2)', () => {
-    // Re-check 2 finding, declined: three coaxial pins, the tree pin free
-    // and both closing pins pinned at 0. Either pin alone holds part a, so
-    // each is implied by the rest; a pin has no own motion whose limit
-    // could bind past the proof's travel (as issue #2811).
+  it('lists pins of zero width at one pose as dependent only (re-check 2)', () => {
+    // Re-check 2 finding: three coaxial pins, the tree pin free and both
+    // closing pins pinned at 0. Either pin alone holds part a; listed as
+    // dependent, with no claim.
     const set = coaxial([
       ['j1', 0, null],
       ['j2', 0, { min: 0, max: 0 }],
@@ -2370,7 +2386,8 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     if (!status.ok) throw new Error(status.diagnostic.message);
     expect(status.blocks[0]?.closed).toBe(true);
     expect(status.blocks[0]?.mobility).toBe(0);
-    expect(status.blocks[0]?.redundant).toEqual(['j2', 'j3']);
+    expectNoRedundancy(status.blocks[0]);
+    expect(status.blocks[0]?.dependent).toEqual(['j2', 'j3']);
     expectClosed(set, status.values, ['j2', 'j3']);
   });
 
@@ -2398,9 +2415,109 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     const status = solveAssemblyLoops(set, { maxIterations: 0 });
     if (!status.ok) throw new Error(status.diagnostic.message);
     expect(status.blocks[0]?.closed).toBe(true);
-    expect(status.blocks[0]?.redundant).toEqual([]);
+    expectNoRedundancy(status.blocks[0]);
     expect(status.blocks[0]?.dependent).toEqual(['j2', 'j3']);
-    expect(status.blocks[0]?.diagnostic?.code).not.toBe('loop:redundant');
+  });
+
+  it('keeps a pin dependent that a locked pose fits below the polish (re-check 4)', () => {
+    // Re-check 4 finding: a free pin j1 and a pin j2 fixed at 0 at the
+    // origin, and a free pin j3 200,000 mm out whose parent pivot is turned
+    // 9e-9 rad. Seeded at 9e-9 rad, j2 misses by less than the corrector's
+    // polish, so the rest was not moved, and j3 fitted it. Where j2 holds
+    // the part exactly, j3 misses by 0.0018 mm.
+    const e = 9e-9;
+    const r = 200000;
+    const set: AssemblySet = {
+      components: [component('ground', true), component('a')],
+      joints: [
+        joint(
+          'j1',
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['a', frame(v(0, 0))],
+          [e / DEG]
+        ),
+        {
+          ...joint(
+            'j2',
+            'revolute',
+            ['ground', frame(v(0, 0))],
+            ['a', frame(v(0, 0))],
+            [0]
+          ),
+          limits: [{ min: 0, max: 0 }]
+        },
+        joint(
+          'j3',
+          'revolute',
+          ['ground', frame(v(r * Math.cos(e), r * Math.sin(e)))],
+          ['a', frame(v(r, 0))],
+          [e / DEG]
+        )
+      ],
+      positions: [],
+      studies: []
+    };
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.closed).toBe(true);
+    expectNoRedundancy(status.blocks[0]);
+    expect(status.blocks[0]?.dependent).toContain('j3');
+  });
+
+  it('lists a slider repeated on the same axis as dependent only', () => {
+    // A pin on ground turns part a; part b slides along a's X axis, on s1
+    // and again on s2, and b is pinned to ground at (100, 0).
+    const along = (origin: Vector3) => frame(origin, v(1, 0, 0), v(0, 1, 0));
+    const slide = (id: string) =>
+      joint(id, 'slider', ['a', along(v(0, 0))], ['b', along(v(0, 0))], [100]);
+    const set: AssemblySet = {
+      components: [component('ground', true), component('a'), component('b')],
+      joints: [
+        joint(
+          'r1',
+          'revolute',
+          ['ground', frame(v(0, 0))],
+          ['a', frame(v(0, 0))],
+          [0]
+        ),
+        slide('s1'),
+        joint(
+          'r2',
+          'revolute',
+          ['b', frame(v(0, 0))],
+          ['ground', frame(v(100, 0))],
+          [0]
+        ),
+        slide('s2')
+      ],
+      positions: [],
+      studies: []
+    };
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    const block = status.blocks.find((b) => b.closures.includes('s2'));
+    expect(block?.closed).toBe(true);
+    expectNoRedundancy(block);
+    expect(block?.dependent).toEqual(['s2']);
+  });
+
+  it('claims no redundancy for a pin 1e-6 mm off another axis', () => {
+    // Inside every tolerance, and still not the same axis.
+    const set = coaxial([
+      ['j1', 0, null],
+      ['j2', 0, null]
+    ]);
+    const j2 = set.joints[1] as AssemblyJoint;
+    set.joints[1] = {
+      ...j2,
+      parent: { ...j2.parent, frame: frame(v(1e-6, 0)) },
+      child: { ...j2.child, frame: frame(v(1e-6, 0)) }
+    };
+    const status = solveAssemblyLoops(set, { maxIterations: 0 });
+    if (!status.ok) throw new Error(status.diagnostic.message);
+    expect(status.blocks[0]?.closed).toBe(true);
+    expectNoRedundancy(status.blocks[0]);
   });
 
   it('keeps a dyad between two moving parts out of redundancy', () => {
@@ -2442,7 +2559,7 @@ describe('redundant, conflicting and locked loops (AS09 slice 3)', () => {
     };
     const status = solveAssemblyLoops(set);
     if (!status.ok) throw new Error(status.diagnostic.message);
-    expect(status.blocks[0]?.redundant).toEqual([]);
+    expectNoRedundancy(status.blocks[0]);
     expect(status.blocks[0]?.dependent).toEqual([]);
   });
 });

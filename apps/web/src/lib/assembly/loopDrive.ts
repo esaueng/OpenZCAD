@@ -196,11 +196,10 @@ export function drivenBlock(
 export interface LoopJointNote {
   /**
    * `locked`: the loop closes but cannot move (its inputs are disabled).
-   * `redundant`: this closing joint adds no constraint (the loop moves).
    * `open`: the loop does not close as it stands; the message says why,
    * naming a limit or fixed joint when freeing it would close it nearby.
    */
-  kind: 'locked' | 'redundant' | 'open';
+  kind: 'locked' | 'open';
   message: string;
   /** A problem to fix (a warning), rather than a note. */
   warning: boolean;
@@ -209,9 +208,10 @@ export interface LoopJointNote {
 /**
  * The loop note for a joint at the shown values (AS09 slice 3,
  * docs/plans/assembly-closed-loop-solving.md, "Diagnostics and coupling"):
- * a closed loop with no mobility is solved and locked; a closing joint the
- * rest of its loop implies is redundant; a loop that does not close says
- * why, naming the limit or fixed joint in the way when isolation shows it.
+ * a closed loop with no mobility is solved and locked; a loop that does
+ * not close says why, naming the limit or fixed joint in the way when
+ * isolation shows it. Redundancy is not claimed: that needs a proof this
+ * slice does not make.
  */
 export function loopJointNote(
   loops: LoopStatus,
@@ -223,16 +223,6 @@ export function loopJointNote(
     return {
       kind: 'locked',
       message: 'Locked: this loop closes, but nothing in it can move.',
-      warning: false
-    };
-  if (
-    report.closed &&
-    report.diagnostic?.code === 'loop:redundant' &&
-    report.redundant.includes(jointId)
-  )
-    return {
-      kind: 'redundant',
-      message: report.diagnostic.message,
       warning: false
     };
   if (

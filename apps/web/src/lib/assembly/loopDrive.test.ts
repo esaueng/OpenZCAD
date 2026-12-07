@@ -870,7 +870,7 @@ describe('driving a scissor lift from Assemble (AS09 slice 3)', () => {
   });
 });
 
-describe('locked, redundant and over-constrained loops in Assemble (AS09 slice 3)', () => {
+describe('locked, dependent and over-constrained loops in Assemble (AS09 slice 3)', () => {
   /** Revolute joints on grounded `parts[0]`, built through the commands. */
   function linkageDocument(
     parts: string[],
@@ -986,21 +986,23 @@ describe('locked, redundant and over-constrained loops in Assemble (AS09 slice 3
       ]
     );
 
-  it('notes a redundant closing joint and still drives the loop', () => {
+  it('lists a double parallelogram as dependent, notes nothing, and still drives it', () => {
     const { manager, live } = parallelogram(60);
     attach(() => live(), manager);
     let document = live();
     const model = view(document);
-    const closures = model.loops.blocks[0]?.closures ?? [];
+    const block = model.loops.blocks[0];
+    const closures = block?.closures ?? [];
     expect(closures).toHaveLength(2);
-    for (const id of closures)
-      expect(loopJointNote(model.loops, id)?.kind).toBe('redundant');
-    expect(loopJointNote(model.loops, 'p1')).toBeNull();
+    // Slice 3 claims no redundancy: a dependent list, no diagnostic, no note.
+    expect(block).not.toHaveProperty('redundant');
+    expect(block?.dependent).toEqual(closures);
+    expect(block?.diagnostic).toBeNull();
+    for (const id of [...closures, 'p1'])
+      expect(loopJointNote(model.loops, id)).toBeNull();
     const closing = closures[0] as string;
     const shown = panel(document, closing);
-    expect(
-      screen.getByText(/close a redundant part of this loop/)
-    ).toBeTruthy();
+    expect(screen.queryByText(/redundant/i)).toBeNull();
     expect(screen.getByText(/follows it/)).toBeTruthy();
     shown.unmount();
     // The crank drives the bar; all six joints commit together.
@@ -1030,7 +1032,7 @@ describe('locked, redundant and over-constrained loops in Assemble (AS09 slice 3
         LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
       );
     }
-    expect(loopJointNote(after.loops, closing)?.kind).toBe('redundant');
+    expect(loopJointNote(after.loops, closing)).toBeNull();
   });
 
   it('names a rocker limit the loop would close past, and refuses a drive', () => {

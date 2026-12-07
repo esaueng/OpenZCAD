@@ -226,7 +226,7 @@ export function JointDetails({
   const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
   const notice =
     loopNotice && loopNotice.joints.includes(joint.id) ? loopNotice : null;
-  // AS09: locked, redundant or over-constrained, as the loop stands.
+  // AS09: locked, or open (over-constrained or not closing), as it stands.
   const loopNote = loopJointNote(model.loops, joint.id);
   const lockedLoop = loopNote?.kind === 'locked';
   const fixed = unsolved !== null || followsLoop || lockedLoop;

@@ -2,4 +2,21 @@
 row: AS09
 ---
 
-Slice 3, redundant, conflicting and locked loops. The planar loop solver reports a closing joint the rest of its block implies as `loop:redundant`, on a block that still solves and moves. A closure is a candidate when it adds as many independent equations as it has motions of its own and fewer than its rows. It is proven redundant by marching the rest of the block up to 1 scaled unit along every direction it can move from the rest settled on its own, while the closure's own motions keep it closed to 1e-2 of the tolerances, planar and re-read in full 3D; a candidate that fails, or whose own motions carry a limit, is listed as only dependent. Proofs are kept per assembly, closing joint and set of left-out parts. A loop that does not close names each limit or pin whose release alone would close it nearby, re-read in full 3D (`loop:no-closure`); it is `loop:over-constrained` only when nothing else in the loop can move. The joint panel shows a closed loop with zero mobility as locked, with its inputs disabled, and shows the redundant and open-loop notes. Tests: a double parallelogram driven 60°–120° against its translation oracle, three pins on one axis, coincident pins (issue #2811), and as not redundant: a crank parallel only at its seed, a crank 0.03 mm short, a locked five-bar, a triangle, a dyad, pins whose own limits may bind, a proof after a part leaves the block or another set of parts does, and a closing slider tilted 9e-7 rad, also where a second tilted closure stops the rest closing in 3D, and two pins 1.5e-5 rad apart on a locked pose that splits their gap; open loops with an unreachable rocker limit, a reachable rocker range, an out-of-plane loop, two pins, and a fully pinned triangle (`test/assembly-loop-solver.test.ts`); panel notes and a committed drive (`apps/web/src/lib/assembly/loopDrive.test.ts`).
+Slice 3, conflicting, locked and dependent loops. A loop that does not close
+names each limit or pin whose release alone would close it nearby, re-read in
+full 3D (`loop:no-closure`); it is `loop:over-constrained` only when nothing
+else in the loop can move. The joint panel shows a closed loop with zero
+mobility as locked, with its inputs disabled, and shows the open-loop note.
+Every closed block lists as `dependent` the closing joints whose equations
+repeat the rest's by count at that pose, with no diagnostic and no note.
+Redundancy is not reported: a numerical travel proof was reviewed in four
+rounds, each found a tolerance-sized false "redundant", and it was removed;
+redundancy reporting with an exact proof moved to #2867, and the double
+parallelogram is no longer reported as redundant. Tests
+(`test/assembly-loop-solver.test.ts`): six conflict cases (an unreachable
+rocker limit, a reachable rocker range, an out-of-plane loop, two pins, a fully
+pinned triangle, a loop no freed limit closes), locked five-bar and triangle,
+and as dependent with no claim a double parallelogram driven 60°–120°,
+coincident pins (#2811), three pins on one axis and every review round's
+tolerance case; panel notes and a double parallelogram drive that commits with
+no note (`apps/web/src/lib/assembly/loopDrive.test.ts`).
