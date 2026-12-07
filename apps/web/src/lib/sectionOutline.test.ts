@@ -245,6 +245,35 @@ describe('the exact section asks about the bodies on screen', () => {
     );
   });
 
+  it('says so when an exact section holds a curve the file writes as chords', async () => {
+    // #2349: an oblique cylinder cut through its wall is an exact ellipse,
+    // and the section badge rightly says exact; R12 has no ellipse, so the
+    // exporter writes it as a POLYLINE and counts it. The badge is about
+    // the cut, the notice is about the file.
+    const polyline =
+      '0\r\nSECTION\r\n2\r\nENTITIES\r\n0\r\nPOLYLINE\r\n0\r\nSEQEND\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n';
+    const exportModel = vi.fn(async () => ({
+      text: polyline,
+      sampledCurves: 1
+    }));
+    const save = vi.fn(async () => true);
+    const announced: string[] = [];
+    expect(exportable.kind === 'exact' && exportable.boundary).toBe('exact');
+    await writeSectionDxf(
+      { exportModel } as never,
+      onScreen(document, [toBodyId('body_a')]),
+      plane,
+      exportable,
+      save,
+      'part',
+      (message: string) => announced.push(message)
+    );
+    expect(save).toHaveBeenCalledWith('part-section.dxf', 'dxf', polyline);
+    expect(announced.at(-1)).toBe(
+      'Exported the XY section to part-section.dxf. Curved edges are written as straight segments.'
+    );
+  });
+
   it('writes nothing for a section the exporter would refuse', async () => {
     // The DXF button is shut in this state, so reaching the exporter means
     // a call that did not come from it — a keyboard shortcut, a future menu

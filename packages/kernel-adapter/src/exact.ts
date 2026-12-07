@@ -139,7 +139,7 @@ import {
   writeBinaryStl,
   type StlExportMesh
 } from '@openzcad/io-stl';
-import { faceDxfEntities } from './exact-dxf';
+import { faceDxfEntities, sampledCurveCount } from './exact-dxf';
 import type {
   CncLayoutExport,
   CncLayoutPart,
@@ -231,6 +231,17 @@ export type {
   SectionOutlineRegion,
   SectionOutlineReport
 } from './exact-section';
+
+/** A section drawing, and what in it is not the kernel's exact curve. */
+export interface SectionDxfExport {
+  readonly text: string;
+  /**
+   * Curves written as straight segments: ellipses and splines, which DXF R12
+   * has no entity for. Non-zero even when every boundary is exact, so the
+   * export must say so whatever the section reports (#2349).
+   */
+  readonly sampledCurves: number;
+}
 
 /** How `sectionOutline` runs; every field is optional. */
 export interface SectionOutlineOptions {
@@ -1512,13 +1523,16 @@ export interface ExactKernelAdapter {
    * that draw a section on screen should pass the same list to both — a
    * drawing of a different set of bodies from the one on screen is a
    * drawing of something the user never saw.
+   *
+   * `sampledCurves` counts the curves written as straight segments (an
+   * ellipse, a spline), which an exact boundary can still hold (#2349).
    */
   exportSectionDxf(
     document: ProjectDocument,
     plane: ExactSectionPlane,
     bodyIds?: BodyId[],
     options?: ExportUnitOptions
-  ): Promise<string>;
+  ): Promise<SectionDxfExport>;
   /**
    * One saved sketch's own 2D geometry as a DXF R12 drawing in millimetres
    * (or `options.units`) —
@@ -10950,7 +10964,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     plane: ExactSectionPlane,
     bodyIds?: BodyId[],
     options: ExportUnitOptions = {}
-  ): Promise<string> {
+  ): Promise<SectionDxfExport> {
     const units = options.units ?? 'mm';
     const section = await loadSectionModule();
     return this.withExportBuild(document, (kernel, build) => {
@@ -10999,16 +11013,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       }
       // The section reads the UNSCALED build solids; uniform unit scaling
       // commutes with plane projection, so the 2D output is scaled instead.
-      return writeDxf(
-        section.sectionDxfEntities(
-          kernel,
-          faces,
-          plane,
-          exportLengthScale(document.units, units),
-          millimetresPerUnit(document.units)
-        ),
-        { units }
+      const entities = section.sectionDxfEntities(
+        kernel,
+        faces,
+        plane,
+        exportLengthScale(document.units, units),
+        millimetresPerUnit(document.units)
       );
+      return {
+        text: writeDxf(entities, { units }),
+        sampledCurves: sampledCurveCount(entities)
+      };
     });
   }
 

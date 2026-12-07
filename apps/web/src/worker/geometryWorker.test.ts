@@ -2740,7 +2740,12 @@ describe('geometry worker rebuild coordination', () => {
   });
 
   it('routes a DXF export with a plane to the section exporter', async () => {
-    const exportSectionDxf = vi.fn(async () => '0\r\nSECTION\r\n');
+    // #2349: the exporter's count of curves written as chords rides on the
+    // reply, so the announcement can say so for an exact section too.
+    const exportSectionDxf = vi.fn(async () => ({
+      text: '0\r\nSECTION\r\n',
+      sampledCurves: 1
+    }));
     const exportFaceDxf = vi.fn(async () => 'face');
     const { scope } = await installWorker(async () => derived('unused'), {
       exportSectionDxf,
@@ -2771,7 +2776,8 @@ describe('geometry worker rebuild coordination', () => {
           ok: true,
           format: 'dxf',
           requestId: 'dxf-1',
-          text: '0\r\nSECTION\r\n'
+          text: '0\r\nSECTION\r\n',
+          sampledCurves: 1
         })
       )
     );
@@ -2787,7 +2793,10 @@ describe('geometry worker rebuild coordination', () => {
   });
 
   it('leaves the body selection to the adapter when the caller names none', async () => {
-    const exportSectionDxf = vi.fn(async () => '0\r\nSECTION\r\n');
+    const exportSectionDxf = vi.fn(async () => ({
+      text: '0\r\nSECTION\r\n',
+      sampledCurves: 0
+    }));
     const { scope } = await installWorker(async () => derived('unused'), {
       exportSectionDxf
     });
@@ -2821,7 +2830,10 @@ describe('geometry worker rebuild coordination', () => {
 
   it('routes a DXF export with a sketch to the sketch exporter', async () => {
     const exportSketchDxf = vi.fn(async () => '0\r\nSECTION\r\n');
-    const exportSectionDxf = vi.fn(async () => 'section');
+    const exportSectionDxf = vi.fn(async () => ({
+      text: 'section',
+      sampledCurves: 0
+    }));
     const exportFaceDxf = vi.fn(async () => 'face');
     const { scope } = await installWorker(async () => derived('unused'), {
       exportSketchDxf,

@@ -701,7 +701,8 @@ export async function resolveSectionBoundary(
  * Write the kernel's section — never the display caps — as a DXF drawing,
  * narrating both ends of it through `announce` (the status line). A section
  * with chords where curves belong is written as those chords, and the
- * announcement says so.
+ * announcement says so; so is an exact curve the file can only hold as
+ * chords, as the exporter counts them (#2349).
  *
  * It applies `sectionOutlineExportable` itself rather than trusting a
  * caller to: the exporter refuses a body it cannot section exactly rather
@@ -747,12 +748,17 @@ export async function writeSectionDxf(
       throw new Error('The DXF export returned no text.');
     }
     const saved = await save(fileName, 'dxf', result.text);
+    // #2349: an exact section can still hold a curve the file has no entity
+    // for (an ellipse, a spline), which the exporter writes as chords and
+    // counts. That is said whatever the boundary is: the badge is about the
+    // cut, this is about the file.
+    const boundary = outline.kind === 'exact' ? outline.boundary : 'exact';
     const curves =
-      outline.kind !== 'exact' || outline.boundary === 'exact'
-        ? ''
-        : outline.boundary === 'checking'
+      (result.sampledCurves ?? 0) > 0 || boundary === 'approximate'
+        ? ' Curved edges are written as straight segments.'
+        : boundary === 'checking'
           ? ' Curved edges may be written as straight segments.'
-          : ' Curved edges are written as straight segments.';
+          : '';
     announce(
       saved
         ? `Exported the ${sectionName(section)} section to ${fileName}.${curves}`

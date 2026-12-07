@@ -10,6 +10,7 @@ import {
 import { toBodyId, toUserId } from '@openzcad/shared';
 import type {
   BodyId,
+  BodyRepresentation,
   ImportedSourceReference,
   ProjectDocument,
   UnitSystem
@@ -23,7 +24,8 @@ import {
   describeSectionOutline,
   sectionOutlineFromReport,
   sectionPlaneSpec,
-  sectionPlaneSpecFor
+  sectionPlaneSpecFor,
+  writeSectionDxf
 } from '../apps/web/src/lib/sectionOutline';
 import {
   HISTORY_ARENA_RECYCLE_RETIRED_SLOTS,
@@ -163,6 +165,14 @@ function groups(text: string): Array<[number, string]> {
     pairs.push([Number(lines[i]), lines[i + 1]!]);
   }
   return pairs;
+}
+
+/** The drawing alone, for the tests that read only its entities. */
+async function sectionDxfText(
+  exact: ExactKernelAdapter,
+  ...args: Parameters<ExactKernelAdapter['exportSectionDxf']>
+): Promise<string> {
+  return (await exact.exportSectionDxf(...args)).text;
 }
 
 /** Every value carried by one group code, as a number. */
@@ -343,7 +353,7 @@ describe('the demo bracket cut at 4 mm (UX-013)', () => {
     const analytic = 80 * 40 - 2 * Math.PI * 3 ** 2;
     const areaError = Math.abs(region.area - analytic);
 
-    const drawn = groups(await exact.exportSectionDxf(bracket, cut))
+    const drawn = groups(await sectionDxfText(exact, bracket, cut))
       .filter(([group]) => group === 0)
       .map(([, value]) => value);
     const count = (kind: string) =>
@@ -370,7 +380,7 @@ describe('the demo bracket cut at 4 mm (UX-013)', () => {
 describe('exportSectionDxf', () => {
   it('writes the cut outline in millimetres with the unit header', async () => {
     const exact = await kernel();
-    const text = await exact.exportSectionDxf(boredBar(), XY_AT_3);
+    const text = await sectionDxfText(exact, boredBar(), XY_AT_3);
     const pairs = groups(text);
     expect(pairs[0]).toEqual([0, 'SECTION']);
     expect(pairs[1]).toEqual([2, 'HEADER']);
@@ -388,7 +398,7 @@ describe('exportSectionDxf', () => {
 
   it('scales an inch document into millimetres', async () => {
     const exact = await kernel();
-    const text = await exact.exportSectionDxf(boredBar('inch'), XY_AT_3);
+    const text = await sectionDxfText(exact, boredBar('inch'), XY_AT_3);
     // The document is 20 inches across; the drawing is 508 mm across.
     expect(extent(text, 10)).toBeCloseTo(20 * 25.4, 4);
     expect(extent(text, 20)).toBeCloseTo(10 * 25.4, 4);
@@ -397,7 +407,7 @@ describe('exportSectionDxf', () => {
   it('draws only the bodies it is given', async () => {
     const exact = await kernel();
     const { document, second } = twoBars();
-    const text = await exact.exportSectionDxf(document, XY_AT_3, [second]);
+    const text = await sectionDxfText(exact, document, XY_AT_3, [second]);
     // The small bar alone: 8 mm by 4 mm, with nothing of the 20 mm one.
     expect(extent(text, 10)).toBeCloseTo(8, 6);
     expect(extent(text, 20)).toBeCloseTo(4, 6);
@@ -467,7 +477,7 @@ describe('exportSectionDxf', () => {
     // requires authoritative cap clipping"); cut exactly from 2b99337. The
     // bar's 20 x 6 section at y = 5 less the bore's 4 mm slot: two 8 x 6
     // rectangles, eight lines, at 0, 8, 12 and 20 mm across.
-    const text = await exact.exportSectionDxf(boredBar(), {
+    const text = await sectionDxfText(exact, boredBar(), {
       origin: [0, 5, 0],
       normal: [0, 1, 0]
     });
@@ -508,6 +518,124 @@ describe('exportSectionDxf', () => {
         .map((pair) => pair.split(' ').sort().join(' '))
         .sort()
     );
+  }, 120_000);
+});
+
+describe('an exact section the drawing can only hold as chords (#2349)', () => {
+  /**
+   * A 2.5 mm by 7 mm cylinder tilted about X until its axis meets world Y
+   * at |cos| = 48/65 (sin 33/65), turned about its own midpoint. The Front
+   * (XZ) plane through that midpoint cuts the wall alone, both caps clear
+   * of it: an ellipse with semi-axes 2.5 and 2.5 * 65/48, of area
+   * pi * 2.5 * 2.5 * 65/48 = 26.589 mm². The kernel's cut is exact, and R12
+   * has no ellipse entity, so the file can only hold it as a polyline.
+   */
+  const TILT_DEG = (Math.asin(48 / 65) * 180) / Math.PI;
+  const ELLIPSE_AREA = (Math.PI * 2.5 * 2.5 * 65) / 48;
+  const FRONT = sectionPlaneSpec({ plane: 'XZ', offset: 0 });
+
+  function tiltedCylinder(): ProjectDocument {
+    let doc = createProjectDocument('Ellipse', toUserId('user_section'));
+    doc = addPrimitiveFeature(doc, {
+      name: 'rod',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 2.5, height: 7 }
+    });
+    return transformBody(doc, {
+      name: 'Tilt rod',
+      targetBodyId: doc.bodyOrder.at(-1)!,
+      translation: { x: 0, y: 0, z: 0 },
+      rotationDeg: { x: TILT_DEG, y: 0, z: 0 },
+      pivot: { x: 0, y: 0, z: 3.5 }
+    }).document;
+  }
+
+  it('reports the cut exact, writes one closed polyline, and counts it', async () => {
+    const exact = await kernel();
+    const document = tiltedCylinder();
+    const report = await exact.sectionOutline(document, FRONT);
+    expect(report.refusals).toEqual([]);
+    expect(report.regions).toHaveLength(1);
+    const region = report.regions[0]!;
+    // The badge stays exact: the cut is the kernel's ellipse.
+    expect(region.boundary).toBe('exact');
+    expect(region.area).toBeCloseTo(ELLIPSE_AREA, 4);
+    const outline = sectionOutlineFromReport(report);
+    expect(describeSectionOutline(outline, document.units).kind).toBe('exact');
+
+    const written = await exact.exportSectionDxf(document, FRONT);
+    const kinds = groups(written.text)
+      .filter(([group]) => group === 0)
+      .map(([, value]) => value);
+    expect(kinds.filter((kind) => kind === 'POLYLINE')).toHaveLength(1);
+    expect(kinds).not.toContain('LINE');
+    expect(kinds).not.toContain('ARC');
+    expect(kinds).not.toContain('CIRCLE');
+    // Group 70 bit 1 on the POLYLINE header: the ellipse is closed.
+    const pairs = groups(written.text);
+    const header = pairs.findIndex(([, value]) => value === 'POLYLINE');
+    const flags = pairs
+      .slice(header + 1)
+      .find(([group]) => group === 70 || group === 0)!;
+    expect(flags[0]).toBe(70);
+    expect(Number(flags[1]) & 1).toBe(1);
+    expect(written.sampledCurves).toBe(1);
+
+    // What the user reads: the export says the curve is now chords, though
+    // the section on screen is exact. The worker hands the adapter's count
+    // straight through on its reply, as here.
+    const announced: string[] = [];
+    let saved = '';
+    await writeSectionDxf(
+      {
+        exportModel: async (_format, drawn, bodyIds, options) => {
+          const result = await exact.exportSectionDxf(
+            drawn,
+            options!.section!,
+            bodyIds,
+            { units: options!.units ?? 'mm' }
+          );
+          return {
+            type: 'export',
+            ok: true,
+            requestId: 'test',
+            format: 'dxf',
+            warnings: [],
+            ...result
+          };
+        }
+      },
+      {
+        document,
+        bodies: document.bodyOrder.map(
+          (bodyId) => ({ bodyId }) as BodyRepresentation
+        ),
+        standIns: null,
+        drawnElsewhere: []
+      },
+      { plane: 'XZ', offset: 0 },
+      outline,
+      async (_name, _format, text) => {
+        saved = text;
+        return true;
+      },
+      'rod',
+      (message) => announced.push(message)
+    );
+    expect(saved).toBe(written.text);
+    expect(announced.at(-1)).toBe(
+      'Exported the XZ section to rod-section.dxf. Curved edges are written as straight segments.'
+    );
+  }, 120_000);
+
+  it('adds nothing for a section written as lines and circles', async () => {
+    const exact = await kernel();
+    const written = await exact.exportSectionDxf(boredBar(), XY_AT_3);
+    const kinds = groups(written.text)
+      .filter(([group]) => group === 0)
+      .map(([, value]) => value);
+    expect(kinds).not.toContain('POLYLINE');
+    expect(written.sampledCurves).toBe(0);
   }, 120_000);
 });
 
@@ -573,7 +701,7 @@ describe('a section plane at 45 degrees', () => {
     expect(frame.v[2]).toBeCloseTo(Math.SQRT1_2, 15);
 
     const exact = await kernel();
-    const text = await exact.exportSectionDxf(solidBar(), LEANING);
+    const text = await sectionDxfText(exact, solidBar(), LEANING);
     // Measured from the cut point (10, 6.5, 1.5): x from -10 to 10, and
     // the slope from (y 8, z 0) at -1.5 sqrt 2 to (y 2, z 6) at 4.5 sqrt 2.
     const xs = values(text, 10);

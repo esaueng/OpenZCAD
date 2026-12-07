@@ -217,6 +217,16 @@ export function edgeDxfEntities(
   return [{ kind: 'polyline', points, closed }];
 }
 
+/**
+ * How many of `entities` are curves written as straight segments. Every
+ * polyline {@link edgeDxfEntities} emits is a curve it sampled (lines are
+ * LINE, circles CIRCLE or ARC), so the count is what an export has to
+ * disclose: an exact ellipse is still a chain of chords in the file (#2349).
+ */
+export function sampledCurveCount(entities: readonly DxfEntity[]): number {
+  return entities.filter((entity) => entity.kind === 'polyline').length;
+}
+
 function circleEntities(
   kernel: DxfEdgeKernel,
   edge: number,
