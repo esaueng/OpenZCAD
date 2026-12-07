@@ -781,27 +781,36 @@ loop through the solve or refuses, naming the loop.
   ([`loopExport.ts`](../../apps/web/src/lib/assembly/loopExport.ts)) from
   its own lazy chunk before it posts an export that could place parts.
   The client asks only when the assembly has joints and the format places
-  parts. While a loop Assemble shows in the active configuration does not
-  close, the export is refused whole with the loop's message (owner
-  decision, option A, 2026-12-07). The check reads the state Assemble
-  shows: the parts whose body is built and not consumed, as the document's
-  representations hold them. It leaves out the parts the export leaves
-  out: a part a parameter hides, unless it is pinned to another
-  configuration row, whose row supplies it. An export of bodies no part was
-  made from carries no placement, so it is not refused. Any body a part's
-  body was made into (a split, a fillet) may stand for that part, so it
-  counts. An export of another configuration row is not checked (#2897).
+  parts. The export is refused, whole and with the loop's message, exactly
+  when Assemble warns that a loop of the active configuration does not
+  close (owner decision, option A, 2026-12-07). The check is Assemble's own
+  answer, not a copy of it. It builds the view Assemble's panel builds
+  (`panelAssemblyView`, the same built-and-not-consumed rule) and takes the
+  blocks Assemble marks open (`openLoopWarnings`, which the joint warning
+  `loopJointNote` also reads, so a block the solver declines is never one).
+  It reads the document the panel shows: while Assemble's panel is open on
+  the same project, the panel registers its display document, with the
+  bodies of parts pinned to other rows once built (`showAssembleDisplay`);
+  otherwise the export's own document. It evaluates at the saved values,
+  which the export writes. There is no filter of its own: a part a
+  parameter hides keeps its built body, so Assemble keeps it in the loop,
+  and while that loop is open the export is refused. Where Assemble shows
+  no warning, the export goes through as on `main`. An export of bodies no
+  part was made from carries no placement, so it is not refused. Any body a
+  part's body was made into (a split, a fillet) may stand for that part.
+  An export of another configuration row is not checked (#2897).
 
   The writer places the parts its own build holds, and that can differ
   from what Assemble shows: a part whose representation is missing or
   marked consumed by another row or an older build, which the writer
-  rebuilds. Review rounds found such cases where the export writes a loop
-  open. A main-thread check against a union of guessed part sets caught
-  them, but also refused ordinary exports `main` makes: a linkage with one
-  link suppressed, directly or by a configuration row, and the others
-  moved. The owner chose to check only what Assemble shows. Those cases
-  write what `main` writes, and a check inside the writer, against the set
-  it places, is #2898.
+  rebuilds, or a part pinned to a row the panel has not built. Review
+  rounds found such cases where the export writes a loop open. A
+  main-thread check against a union of guessed part sets caught them, but
+  also refused ordinary exports `main` makes: a linkage with one link
+  suppressed, directly or by a configuration row, and the others moved.
+  The owner chose to check only what Assemble shows. Those cases write
+  what `main` writes, and a check inside the writer, against the set it
+  places, is #2898.
 - **Interference at rest.** `assemblyInterferenceOperands` returns `open`
   when a driven loop is open at the stored values. The panel then shows
   why and disables Check.
@@ -840,11 +849,18 @@ and interference of loops", covers:
 - the rest check passing a closed loop and refusing an open one;
 - an export of an open loop refused, also for one part's body, and not for
   a body no part shows;
-- a loop Assemble shows broken exported: a part unbuilt, consumed into a
-  body a parameter hides, carrying a stale consumed flag, or a consumed
-  bypass with an unbuilt rocker (the last two are #2898's cases);
-- a parameter-hidden part left out as the writer leaves it, and a row id
-  the table does not hold taken as the active row and checked;
+- a loop Assemble shows broken exported: a part unbuilt, carrying a stale
+  consumed flag, or a consumed bypass with an unbuilt rocker (the last two
+  are #2898's cases);
+- a part a parameter hides, or a body it was consumed into, kept in the
+  open loop Assemble shows and refused, also when pinned to another row;
+  a hidden bypass in a block Assemble declines exported; and a row id the
+  table does not hold taken as the active row and checked;
+- a part suppressed in the active row and pinned to a row that builds it:
+  refused once Assemble's panel shows that row's body, as Assemble warns;
+- the gate and Assemble's warning agreeing on a matrix: open, closed, a
+  link suppressed directly or by the active row, hidden by a parameter,
+  pinned to another row, removed, and a block Assemble declines;
 - another configuration row exported, open, closed or declined, while the
   active row refuses its open loop and exports a declined one as on main
   (#2892);

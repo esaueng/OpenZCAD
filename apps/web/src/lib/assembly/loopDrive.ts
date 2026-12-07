@@ -328,7 +328,11 @@ export function loopJointNote(
   dof?: number
 ): LoopJointNote | null {
   const report = drivenBlock(loops, jointId, dof);
-  if (!report) return null;
+  return report ? loopReportNote(report) : null;
+}
+
+/** The note of one loop the solver drives, as `loopJointNote` shows it. */
+function loopReportNote(report: AssemblyLoopBlockReport): LoopJointNote | null {
   if (report.closed && report.mobility === 0)
     return {
       kind: 'locked',
@@ -347,6 +351,41 @@ export function loopJointNote(
       warning: true
     };
   return null;
+}
+
+/**
+ * AS09 slice 4: the loops Assemble warns do not close as they stand, the
+ * warning `loopJointNote` shows on each of their joints. An export is
+ * refused while there is one (`exportLoopRefusal`).
+ */
+export function openLoopWarnings(loops: LoopStatus): AssemblyLoopBlockReport[] {
+  return loops.blocks.filter(
+    (report) =>
+      report.diagnostic?.code !== 'loop:unsupported' &&
+      loopReportNote(report)?.kind === 'open'
+  );
+}
+
+/**
+ * The document Assemble's panel shows for the document it edits: the
+ * model's own, with the bodies parts pinned to other rows add once those
+ * rows are built (F06). Null while no panel shows one.
+ */
+let assembleShown: {
+  document: ProjectDocument;
+  display: ProjectDocument;
+} | null = null;
+export function showAssembleDisplay(
+  shown: { document: ProjectDocument; display: ProjectDocument } | null
+): void {
+  assembleShown = shown;
+}
+/** What Assemble shows for `document`: its display document, or itself. */
+export function assembleDisplayFor(document: ProjectDocument): ProjectDocument {
+  return assembleShown &&
+    assembleShown.document.projectId === document.projectId
+    ? assembleShown.display
+    : document;
 }
 
 /**

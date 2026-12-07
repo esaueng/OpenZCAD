@@ -1,5 +1,6 @@
 import {
   assemblyComponentBodies,
+  isLiveAssemblyBody,
   staleAssemblyComponents
 } from '@openzcad/document-core';
 import {
@@ -229,6 +230,29 @@ export function assemblyRenderBodies<T extends { bodyId: BodyId }>(
       bodyId
     }))
   ]);
+}
+
+/** Nothing on screen beyond the saved assembly. */
+const SAVED_VIEW: ViewRuntime = {
+  overrides: new Map(),
+  placementOverrides: new Map(),
+  selectedJointId: null,
+  jointTool: null
+};
+
+/**
+ * The assembly as Assemble's panels show it: their parts (built, not
+ * consumed), at the runtime's values, or at the saved ones. The panels
+ * read it through `useAssemblyModel`; an export reads it at the saved
+ * values (`exportLoopRefusal`), so both see the same loops.
+ */
+export function panelAssemblyView(
+  document: ProjectDocument,
+  runtime: ViewRuntime = SAVED_VIEW
+): AssemblyViewModel | null {
+  return buildAssemblyView(document, runtime, (bodyId) =>
+    isLiveAssemblyBody(document, bodyId)
+  );
 }
 
 export function buildAssemblyView(
