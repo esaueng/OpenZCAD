@@ -320,8 +320,10 @@ import {
   shareBuildModeLockReason,
   shareSessionKeepsView
 } from './lib/shareOwnProject';
-import type { AutoDimensionPreview } from './lib/drawing/assistantPreflight';
-import type { DrawingPatchHost } from './lib/drawing/assistantPatchRun';
+import type {
+  AutoDimensionPreview,
+  DrawingPatchHost
+} from './lib/drawing/assistantPreflight';
 import type { PatchSource } from './components/modelPanels/modelPanelProps';
 import type {
   LiveAgentCheck,
@@ -22664,7 +22666,7 @@ export function App() {
     );
   }
 
-  /** What the assistant's drawing proposals read and show (lib/drawing/assistantPatchRun). */
+  /** What the assistant's drawing proposals read and show (lib/drawing/assistantPreflight). */
   function drawingPatchHost(): DrawingPatchHost {
     return {
       liveDocument: () => managerRef.current?.document,
@@ -22700,7 +22702,7 @@ export function App() {
     if (isDrawingProposal(proposal)) {
       setPreviewDoc(null);
       try {
-        const run = await import('./lib/drawing/assistantPatchRun');
+        const run = await import('./lib/drawing/assistantPreflight');
         return await run.previewDrawingPatch(drawingPatchHost(), {
           current,
           proposal,
@@ -22821,7 +22823,7 @@ export function App() {
       return applied;
     }
     try {
-      const run = await import('./lib/drawing/assistantPatchRun');
+      const run = await import('./lib/drawing/assistantPreflight');
       return run.applyDrawingPatch(drawingPatchHost(), {
         current,
         proposal,
@@ -23926,7 +23928,8 @@ export function App() {
           ? 'Preparing this device’s copy of the project…'
           : 'Preparing complete project backup…'
       );
-      const { exportProjectBackup } = await import('./lib/projectBackupRun');
+      const { exportProjectBackup } =
+        await import('./lib/projectBackupTransfer');
       await exportProjectBackup(
         {
           setStatus,

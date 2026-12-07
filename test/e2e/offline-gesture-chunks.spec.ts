@@ -8,9 +8,9 @@ import {
 } from './openzcad-fixtures';
 
 /**
- * #2861 moved gesture-only code out of the entry chunk into modules each
+ * #2861 moved gesture-only code out of the entry chunk, into modules each
  * gesture loads where it already loaded an on-demand chunk (DXF reader,
- * backup writer, library rename). Offline, a device-only user still reaches
+ * library rename) or into that chunk itself (backup writer). Offline, a device-only user still reaches
  * them only because the production prefetch (`lib/lazyChunkPrefetch.ts`)
  * loads every chunk the page's `oz-lazy-chunks` list names, after the model
  * shows, and the browser serves them from cache. E2E builds skip that
@@ -132,7 +132,9 @@ test(
   async ({ page, context }) => {
     await newProject(page, 'Offline export');
     const listed = await warmListedChunks(page);
-    expect(listed.some((file) => /\/projectBackupRun-/.test(file))).toBe(true);
+    expect(listed.some((file) => /\/projectBackupTransfer-/.test(file))).toBe(
+      true
+    );
     const requested = chunkRequests(page);
     await context.setOffline(true);
     const menu = page.locator('details.file-menu');
@@ -173,5 +175,42 @@ test(
       page.locator('.start-tile-name', { hasText: 'Offline rename' })
     ).toHaveCount(0);
     expect(requested).toEqual([]);
+  }
+);
+
+// #2870 review: without the prefetch (Save Data, or E2E builds), Download
+// all data still loads the backup writer, and File → Export project then
+// worked offline. Export runs from that same chunk, so it still does.
+test(
+  'a project exports offline after Download all data loaded the backup writer, with no prefetch',
+  { tag: '@ci-smoke' },
+  async ({ page, context }) => {
+    await newProject(page, 'Offline after download');
+    await page.getByRole('button', { name: 'Open settings' }).click();
+    await page
+      .getByRole('button', { name: 'Privacy & data', exact: true })
+      .click();
+    const downloaded = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download all data' }).click();
+    await downloaded;
+    await page.getByRole('button', { name: 'Back to workspace' }).click();
+    await expect(
+      page.getByRole('region', { name: '3D viewport' })
+    ).toBeVisible();
+    const requested = chunkRequests(page);
+    await context.setOffline(true);
+    const menu = page.locator('details.file-menu');
+    await menu.locator('summary').click();
+    const pending = page.waitForEvent('download', { timeout: 15_000 });
+    await menu.getByRole('button', { name: /Export project/ }).click();
+    expect((await pending).suggestedFilename()).toMatch(/\.openzcad$/);
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'Exported complete project Offline after download.'
+    );
+    // Nothing is prefetched here, so the progress card's own chunk may be
+    // asked for as it always was; the export itself asks for nothing.
+    expect(
+      requested.filter((url) => /\/projectBackupTransfer-/.test(url))
+    ).toEqual([]);
   }
 );

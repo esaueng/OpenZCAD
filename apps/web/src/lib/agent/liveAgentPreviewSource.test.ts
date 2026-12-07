@@ -14,15 +14,15 @@ import { describe, expect, it } from 'vitest';
  */
 const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
 /**
- * The sheet branch's body, loaded on the gesture (#2861): App keeps the
+ * The sheet branch's body, in the module the gesture loads (#2861): App keeps the
  * epoch and hands it over as `stillCurrent`.
  */
 const drawingRun = readFileSync(
-  resolve(__dirname, '../drawing/assistantPatchRun.ts'),
+  resolve(__dirname, '../drawing/assistantPreflight.ts'),
   'utf8'
 );
 
-/** The drawing preview in `assistantPatchRun.ts`, up to the apply. */
+/** The drawing preview in `assistantPreflight.ts`, up to the apply. */
 function drawingPreviewSource(): string {
   const at = drawingRun.indexOf('export async function previewDrawingPatch(');
   expect(at).toBeGreaterThan(-1);
@@ -175,7 +175,7 @@ describe('the agent preview path in App.tsx', () => {
     // anything.
     const appBranch = appDrawingBranch();
     const imported = appBranch.indexOf(
-      "await import('./lib/drawing/assistantPatchRun')"
+      "await import('./lib/drawing/assistantPreflight')"
     );
     expect(imported).toBeGreaterThan(-1);
     expect(appBranch).toMatch(
