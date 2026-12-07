@@ -2244,7 +2244,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     };
     const listed = (sheet: DrawingSheet): DrawingSheet => ({
       ...sheet,
-      annotations: [...sheet.annotations, partsList]
+      annotations: [...(sheet.annotations ?? []), partsList]
     });
     const mismatch =
       'Front: Plate part shows Narrow in the assembly; this view draws Wide.';
