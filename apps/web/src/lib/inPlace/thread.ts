@@ -13,6 +13,7 @@ import {
   threadSpanOnFace,
   type FeatureData,
   type ParamValue,
+  type PipeThreadSize,
   type PipeThreadStandard,
   type ThreadAnchor,
   type ThreadProfile,
@@ -63,6 +64,28 @@ function pipeStandard(profile: string | undefined): PipeThreadStandard | null {
 
 const pipe = (state: InPlacePanelState) =>
   pipeStandard(state.options.profile) !== null;
+
+/** How many starts a thread has, as its build rounds them. */
+const startsOf = (numbers: Readonly<Record<string, number>>) =>
+  Math.round(numbers.starts ?? 1);
+
+/**
+ * Schema v57: what a pipe thread is called. With one start it is its
+ * standard's designation (`1/4-18 NPT`, `Rc 1/4`). More starts multiply its
+ * lead, so it is no longer that thread and mates with no standard fitting:
+ * it is named for its size and profile only (`1/4″ NPT profile`), as a
+ * custom ISO size is named for its diameter rather than an M size (#2212).
+ */
+function pipeThreadName(
+  standard: PipeThreadStandard,
+  size: PipeThreadSize,
+  kind: 'external' | 'internal',
+  starts: number
+): string {
+  return starts > 1
+    ? `${size}″ ${standard.toUpperCase()} profile`
+    : pipeThreadLabel(standard, size, kind);
+}
 const custom = (state: InPlacePanelState) => state.options.profile === 'custom';
 const customSize = (state: InPlacePanelState) =>
   !pipe(state) && state.options.size === 'custom';
@@ -229,9 +252,21 @@ function threadSizeHint(
   const standard = pipeStandard(request.profile);
   if (standard) {
     const spec = pipeSpecFor(standard, request.pipeSize, face, units);
-    return spec
-      ? `${type} · ${pipeThreadLabel(standard, spec.size, kind)} · ${length(spec.pitch / mm)} pitch`
-      : type;
+    if (!spec) return type;
+    const starts = Math.round(
+      (typeof request.starts === 'number'
+        ? request.starts
+        : request.starts === undefined
+          ? 1
+          : ctx?.evaluate?.(request.starts)) ?? 1
+    );
+    const pipePitch = spec.pitch / mm;
+    const name = pipeThreadName(standard, spec.size, kind, starts);
+    // Several starts: the lead the mating thread must share, beside the
+    // pitch (#2212).
+    return starts > 1
+      ? `${type} · ${name} · ${starts} starts · ${length(pipePitch)} pitch · ${length(starts * pipePitch)} lead`
+      : `${type} · ${name} · ${length(pipePitch)} pitch`;
   }
   const evaluate = (value: ParamValue | undefined) =>
     typeof value === 'string' ? (ctx?.evaluate?.(value) ?? null) : value;
@@ -690,7 +725,15 @@ const THREAD_OPTIONS: readonly OptionSpec[] = [
       { value: 'custom', label: 'Custom' }
     ],
     initial: 'exact',
-    when: pipe
+    when: pipe,
+    // Several starts multiply the standard's lead: no metal fitting mates
+    // with it, only a thread with as many starts and the same lead (#2212).
+    tipWhen(value, state) {
+      const starts = startsOf(state.numbers);
+      return value === 'exact' && starts > 1
+        ? `No gap: the standard profile with ${starts} starts, to mate only with a ${starts}-start thread of the same lead, not standard metal fittings`
+        : undefined;
+    }
   },
   {
     id: 'chamfer',
@@ -762,7 +805,7 @@ export function threadSummary(
         // build does.
         parts.push(
           spec && kind
-            ? `${pipeThreadLabel(standard, spec.size, kind)} from the Ø${round(2 * geometry.radius)} ${units} face`
+            ? `${pipeThreadName(standard, spec.size, kind, startsOf(state.numbers))} from the Ø${round(2 * geometry.radius)} ${units} face`
             : `Sized from the Ø${round(2 * geometry.radius)} ${units} face`
         );
       }
@@ -808,7 +851,7 @@ export function threadSummary(
     );
   }
   if (state.options.hand === 'left') parts.push('Left hand');
-  const starts = Math.round(state.numbers.starts ?? 1);
+  const starts = startsOf(state.numbers);
   if (starts > 1) parts.push(`${starts} starts`);
   const phase = Math.round((state.numbers.phaseDeg ?? 0) * 100) / 100;
   if (phase !== 0) parts.push(`Rotated ${phase}°`);

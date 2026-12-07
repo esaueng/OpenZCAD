@@ -1173,6 +1173,7 @@ import type { DimensionMode } from './lib/keypad';
 import { usePreviewVerdict } from './hooks/usePreviewVerdict';
 import { evaluateEntryWithStored, radialEntryValue } from './lib/keypad';
 import {
+  inPlaceOptionChoices,
   inPlacePanelSections,
   inPlacePanelState,
   inPlaceValueStep
@@ -33694,6 +33695,12 @@ export function App() {
     return {
       sections,
       values,
+      // Each choice's tooltip as the panel stands (`tipWhen`).
+      options: inPlace.optionSpecs.map((option) => ({
+        ...option,
+        choices: inPlaceOptionChoices(option, state),
+        value: inPlace.options[option.id] ?? option.initial
+      })),
       summary:
         inPlaceSpec.summary?.(
           { ...state, raws: inPlace.raws },
@@ -47836,10 +47843,7 @@ export function App() {
                     !inPlace.canFinish &&
                     inPlace.refusal === null
                   }
-                  options={inPlace.optionSpecs.map((option) => ({
-                    ...option,
-                    value: inPlace.options[option.id] ?? option.initial
-                  }))}
+                  options={inPlacePanel?.options ?? []}
                   profileOperation={
                     profileOperationTool
                       ? {
