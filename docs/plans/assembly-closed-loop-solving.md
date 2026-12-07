@@ -782,19 +782,28 @@ loop through the solve or refuses, naming the loop.
   its own lazy chunk before it posts an export that could place parts.
   The client asks only when the assembly has joints and the format places
   parts. While a driven loop is open, the export is refused whole with the
-  loop's message. An export of bodies no part was made from carries no
+  loop's message. An export of another configuration row writes that
+  whole row, whatever bodies are asked for, and builds parts the main
+  thread cannot see, so which loops it keeps, and whether they close on
+  the tree that row solves, is unknown there. Review rounds found ways for
+  finer rules to write such a loop open (a loop closed with every part
+  built opens past tolerance once a row drops a link). So that export is
+  refused whenever the assembly has a loop, and the message says to export
+  with that row active, where its loops are checked. Checking another
+  row's own parts is #2897.
+
+  Otherwise an export of bodies no part was made from carries no
   placement, so it is not refused; any body a part's body was made into (a
   split, a fillet) may stand for that part in the row it is pinned to, so
-  it counts. Parts resolve as the writer resolves them: built, not consumed
-  and not hidden by a parameter, with a part pinned to another
-  configuration row counted as built. An export of another configuration
-  row builds parts the main thread cannot see, so which loops it keeps, and
-  whether they close on the tree that row solves, is unknown there. Two
-  review rounds found ways for a finer rule to write such a loop open (a
-  loop closed with every part built opens within tolerance once a row drops
-  a link). So that export is refused whenever the assembly has a loop, and
-  the message says to export with that row active, where its loops are
-  checked. Checking another row's own parts is #2897.
+  it counts. The writer places the parts its own build holds, which the
+  main thread knows only from the document's representations. So the loops
+  are checked twice: with the parts Assemble shows (built, not consumed,
+  not hidden by a parameter), and with every part a parameter does not
+  hide, built or not. A part pinned to another configuration row counts as
+  built in both. An open loop in either refuses the export. A writer that
+  holds a set between the two (a part with a representation that fails in
+  the export's own build) is not covered. The fix is a check in the writer
+  itself, which adds code to the `exact` chunks (#2898).
 - **Interference at rest.** `assemblyInterferenceOperands` returns `open`
   when a driven loop is open at the stored values. The panel then shows
   why and disables Check.
@@ -833,11 +842,14 @@ and interference of loops", covers:
 - the rest check passing a closed loop and refusing an open one;
 - an export of an open loop refused, also for one part's body, and not for
   a body no part shows;
-- another row's export refused where the active row leaves a loop part
-  unbuilt, and a parameter-hidden part left out as the writer leaves it;
+- another row's export refused, and a parameter-hidden part left out as
+  the writer leaves it;
 - another row's export refused for any loop, closed or not, also one the
-  solver declines with every part built, while the active row exports a
-  closed loop, and a declined one as on main (#2892);
+  solver declines with every part built, and whatever bodies it asks for,
+  while the active row exports a closed loop, and a declined one as on
+  main (#2892);
+- the active row's export refused where Assemble shows a loop part
+  unbuilt but the writer would build it, and a closed loop exported;
 - an export of a part hidden in the active row but pinned to another row
   refused while its loop is open, also of a body made from that part's;
 - a study keying a declined loop moving only its keyed joint, as on main;

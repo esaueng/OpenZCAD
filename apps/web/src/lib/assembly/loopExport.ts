@@ -22,15 +22,21 @@ import {
  * open loop: the export is refused instead, whole. A loop the solver does
  * not drive is exported as before.
  *
- * Only an export that may write a part is refused: `bodyIds` empty means
- * every shown body, and a body a part's body was made into (here or in a
- * row the part is pinned to) may stand for that part. Parts are resolved as
- * the export resolves them: built, not consumed and not hidden by a
- * parameter, a part pinned to another configuration row counting as built.
- * An export of another configuration row builds parts this thread cannot
- * see, so which loops it keeps, and whether they close, is unknown here:
- * an assembly with any loop is refused there, to be exported with that row
- * active, where its loops are checked.
+ * An export of another configuration row (`rowId`) writes that whole row,
+ * whatever bodies are asked for, and builds parts this thread cannot see:
+ * which loops it keeps, and whether they close, is unknown here. An
+ * assembly with any loop is refused there, to be exported with that row
+ * active, where its loops are checked (#2897).
+ *
+ * Otherwise only an export that may write a part is refused: `bodyIds`
+ * empty means every shown body, and a body a part's body was made into
+ * (here or in a row the part is pinned to) may stand for that part. The
+ * writer places the parts its own build holds, which this thread knows only
+ * from the document's representations. So the loops are checked twice: with
+ * the parts Assemble shows (built, not consumed, not hidden by a
+ * parameter), and with every part a parameter does not hide, built or not;
+ * a part pinned to another configuration row counts as built in both. An
+ * open loop in either refuses the export.
  * Kept out of the exact kernel's chunks: the geometry worker client asks
  * this, from its own lazy chunk, before it sends the export.
  */
@@ -42,6 +48,14 @@ export function exportLoopRefusal(
   const set = document.assembly;
   if (!set || set.components.length === 0 || set.joints.length === 0)
     return null;
+  const activeRowId = document.configurations?.activeRowId;
+  if (typeof rowId === 'string' && rowId !== activeRowId) {
+    const closure = assemblyJointForest(set).closures[0];
+    if (!closure) return null;
+    const name =
+      set.joints.find((j) => j.id === closure.jointId)?.name ?? closure.jointId;
+    return `The loop closed by ${name} is checked only in the active configuration. Make this row active to export it.`;
+  }
   if (bodyIds.length > 0) {
     const parts = new Set<BodyId>(set.components.map((c) => c.bodyId));
     const sources = bodySourceMap(document);
@@ -56,27 +70,26 @@ export function exportLoopRefusal(
     };
     if (!bodyIds.some(ofPart)) return null;
   }
-  const activeRowId = document.configurations?.activeRowId;
-  if (typeof rowId === 'string' && rowId !== activeRowId) {
-    const closure = assemblyJointForest(set).closures[0];
-    if (!closure) return null;
-    const name =
-      set.joints.find((j) => j.id === closure.jointId)?.name ?? closure.jointId;
-    return `The loop closed by ${name} is checked only in the active configuration. Make this row active to export it.`;
-  }
   const hidden = getParameterHiddenBodyIds(document);
-  const shown = assemblyComponentBodies(
-    document,
-    (bodyId) => isLiveAssemblyBody(document, bodyId) && !hidden.has(bodyId)
-  );
-  const stale = staleAssemblyComponents(shown);
-  for (const component of set.components)
-    if (component.configurationId && component.configurationId !== activeRowId)
-      stale.delete(component.id);
-  const open = assemblyOpenLoops(set, {
-    millimetresPerUnit: millimetresPerUnit(document.units),
-    staleComponents: stale
-  })[0];
+  const openWith = (isLive: (bodyId: BodyId) => boolean) => {
+    const stale = staleAssemblyComponents(
+      assemblyComponentBodies(document, isLive)
+    );
+    for (const component of set.components)
+      if (
+        component.configurationId &&
+        component.configurationId !== activeRowId
+      )
+        stale.delete(component.id);
+    return assemblyOpenLoops(set, {
+      millimetresPerUnit: millimetresPerUnit(document.units),
+      staleComponents: stale
+    })[0];
+  };
+  const open =
+    openWith(
+      (bodyId) => isLiveAssemblyBody(document, bodyId) && !hidden.has(bodyId)
+    ) ?? openWith((bodyId) => !hidden.has(bodyId));
   return open
     ? `${assemblyOpenLoopMessage(set, open)} Close it in Assemble to export the assembly.`
     : null;

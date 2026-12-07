@@ -2260,11 +2260,21 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
 
   it('refuses another row’s export of an open loop, and leaves parts out as the writer does (review)', () => {
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
-    // The rocker unbuilt in the active row: its loop is broken there, so the
-    // active row's export places no loop, as on main.
+    // The rocker's representation missing in the active row: Assemble
+    // shows its loop broken, but the writer builds the rocker from its
+    // feature and would place the loop open, so it is refused (re-check).
     const { stale: unbuilt } = staleRocker(open);
-    expect(exportLoopRefusal(unbuilt, [])).toBeNull();
-    expect(exportLoopRefusal(unbuilt, [], null)).toBeNull();
+    for (const row of [undefined, null, open.configurations?.activeRowId])
+      expect(exportLoopRefusal(unbuilt, [], row)).toBe(
+        'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.'
+      );
+    // Closed, it exports.
+    expect(
+      exportLoopRefusal(
+        staleRocker(fourBarDocument(grashof, 40, 1).live()).stale,
+        []
+      )
+    ).toBeNull();
     // Another row may build it: its loops can't be checked from here, so
     // the export is refused rather than written.
     expect(exportLoopRefusal(unbuilt, [], 'row_other')).toBe(
@@ -2296,10 +2306,14 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     expect(exportLoopRefusal(closed, [], 'row_other')).toMatch(
       /^The loop closed by tie is checked only in the active configuration/
     );
-    // A body no part was made from still exports from any row.
+    // Another row is written whole, whatever bodies are asked for: asking
+    // for a body no part was made from does not let it through (re-check).
     expect(
       exportLoopRefusal(closed, ['body_elsewhere' as BodyId], 'row_other')
-    ).toBeNull();
+    ).toMatch(
+      /^The loop closed by tie is checked only in the active configuration/
+    );
+    expect(exportLoopRefusal(closed, ['body_elsewhere' as BodyId])).toBeNull();
     // A cylindrical coupler pin: with every part built the solver declines
     // the loop, and the active row exports it as on main (#2892).
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
