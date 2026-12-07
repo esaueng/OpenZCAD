@@ -34,7 +34,12 @@ import type { PatchSource } from './modelPanelProps';
 import { ModelPanel, type ModelPanelProps } from './ModelPanel';
 import { PINNED_HINT, TEMPORARY_HINT, type PanelControls } from './PanelFrame';
 import { HistoryTextHost } from './HistoryTextHost';
-import { useHistoryFind, useHistoryText, useObjectsView } from './panelViews';
+import {
+  useHistoryFind,
+  useHistorySettled,
+  useHistoryText,
+  useObjectsView
+} from './panelViews';
 
 function feature(
   index: number,
@@ -116,7 +121,8 @@ function Panels({
   const views = {
     objects: useObjectsView(),
     historyFind: useHistoryFind(),
-    historyText: useHistoryText()
+    historyText: useHistoryText(),
+    historySettled: useHistorySettled()
   };
   return (
     <>
@@ -336,6 +342,50 @@ describe('ModelPanel', () => {
     expect(props.onToggleBodyVisibility).not.toHaveBeenCalled();
   });
 
+  // Follow-up to #2780: closing and reopening History while a live preview
+  // was pending (a refused drag frame held on screen) remounted the panel
+  // and emptied the warnings it held, so they stayed blank until the
+  // preview ended.
+  it("keeps History's settled warnings through a remount during a live preview", () => {
+    const failing = feature(2);
+    failing.bodyId = 'body-missing' as FeatureNode['bodyId'];
+    const frame = controls();
+    const settled = source({ features: [feature(1), failing, feature(3)] });
+    const previewing = {
+      ...settled,
+      geometryPending: true,
+      geometryPendingShown: false,
+      previewPending: true
+    };
+    const chip = { name: /^1 step needs repair\./ };
+    const flagged = () =>
+      screen.getByText('Feature 2').closest('.feature-row') as HTMLElement;
+    const { rerender } = render(
+      <Panels ids={['history']} props={settled} frame={frame} />
+    );
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    // History closed and opened again while the preview is still up.
+    rerender(<Panels ids={[]} props={previewing} frame={frame} />);
+    expect(screen.queryByRole('button', chip)).toBeNull();
+    rerender(<Panels ids={['history']} props={previewing} frame={frame} />);
+    expect(screen.getByRole('button', chip)).toBeInTheDocument();
+    expect(flagged()).toHaveTextContent(/needs repair/);
+    // The settled result decides once the preview ends: here the step built.
+    rerender(
+      <Panels
+        ids={['history']}
+        props={{ ...settled, features: [feature(1), feature(2), feature(3)] }}
+        frame={frame}
+      />
+    );
+    expect(
+      screen.queryByRole('button', { name: /need(s)? repair/ })
+    ).toBeNull();
+    expect(flagged()).not.toHaveTextContent(/repair/);
+  });
+
   it('says Objects details are preparing in its header, not above its rows (#1598)', () => {
     const { container, rerender } = renderPanels(['bodies'], {
       geometryPending: true,
@@ -507,7 +557,8 @@ describe('ModelPanel', () => {
       const views = {
         objects: useObjectsView(),
         historyFind: useHistoryFind(),
-        historyText: useHistoryText()
+        historyText: useHistoryText(),
+        historySettled: useHistorySettled()
       };
       const panels = (['bodies', 'history'] as const).map((id) => (
         <ModelPanel
@@ -670,7 +721,8 @@ describe('ModelPanel', () => {
       const views = {
         objects: useObjectsView(),
         historyFind: useHistoryFind(),
-        historyText: useHistoryText()
+        historyText: useHistoryText(),
+        historySettled: useHistorySettled()
       };
       const panel = (
         <ModelPanel
@@ -745,7 +797,8 @@ describe('ModelPanel', () => {
     const views = {
       objects: useObjectsView(),
       historyFind: useHistoryFind(),
-      historyText: useHistoryText()
+      historyText: useHistoryText(),
+      historySettled: useHistorySettled()
     };
     const panel = (
       <ModelPanel

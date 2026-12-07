@@ -107,7 +107,10 @@ function ObjectsFrame(panel: ModelPanelProps) {
 
 function HistoryFrame(props: ModelPanelProps) {
   const find = props.views.historyFind;
-  const repair = useHistoryRepair(props);
+  // The last settled verdict is held above the panel, so a remount during
+  // a live preview (History closed and reopened, or moved) keeps it.
+  const settled = props.views.historySettled;
+  const repair = useHistoryRepair({ ...props, settled: settled.repair });
   // The dialog itself is drawn once for the workspace (HistoryTextHost), so
   // it outlives this panel remounting in the dock or the phone lane.
   const text = props.views.historyText;
@@ -133,7 +136,12 @@ function HistoryFrame(props: ModelPanelProps) {
         ) : undefined
       }
     >
-      <HistoryPanel {...props} find={find} repair={repair} />
+      <HistoryPanel
+        {...props}
+        find={find}
+        repair={repair}
+        settled={settled}
+      />
     </PanelFrame>
   );
 }

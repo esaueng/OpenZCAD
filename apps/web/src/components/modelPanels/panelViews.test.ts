@@ -1,6 +1,12 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { useHistoryFind, useHistoryText, useObjectsView } from './panelViews';
+import type { FeatureId } from '@openzcad/shared';
+import {
+  useHistoryFind,
+  useHistorySettled,
+  useHistoryText,
+  useObjectsView
+} from './panelViews';
 
 describe('model panel view state', () => {
   it('keeps the Objects view within a project and starts it afresh for another', () => {
@@ -22,6 +28,22 @@ describe('model panel view state', () => {
     expect(result.current.query).toBe('');
     expect(result.current.filter).toBe('all');
     expect(result.current.showConsumed).toBe(false);
+  });
+
+  it("keeps History's settled verdict within a project, not across projects", () => {
+    const { result, rerender } = renderHook(
+      ({ scope }) => useHistorySettled(scope),
+      { initialProps: { scope: 'project-a' } }
+    );
+    const held = result.current;
+    const step = 'feature-2' as FeatureId;
+    held.repair.current = { needsRepair: new Set([step]), blocked: new Map() };
+    held.rows.current = new Map([[step, 'root']]);
+    rerender({ scope: 'project-a' });
+    expect(result.current).toBe(held);
+    rerender({ scope: 'project-b' });
+    expect(result.current.repair.current).toBeNull();
+    expect(result.current.rows.current.size).toBe(0);
   });
 
   it('closes the History Find field for another project', () => {

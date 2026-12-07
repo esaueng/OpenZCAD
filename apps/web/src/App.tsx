@@ -1204,6 +1204,7 @@ import {
   refusalDiscardedByHistoryStep,
   isOperationState,
   isStaleSelectionError,
+  sizeHeldByHand,
   editedFeatureIdFor,
   faceOffsetPlanKey,
   type FaceOffsetPlanEdit,
@@ -2770,6 +2771,7 @@ import {
 } from './lib/panelLayout';
 import {
   useHistoryFind,
+  useHistorySettled,
   useHistoryText,
   useObjectsView
 } from './components/modelPanels/panelViews';
@@ -4427,7 +4429,15 @@ export function App() {
   const objectsView = useObjectsView(doc?.projectId ?? null);
   const historyFind = useHistoryFind(doc?.projectId ?? null);
   const historyText = useHistoryText(doc?.projectId ?? null);
-  const modelPanelViews = { objects: objectsView, historyFind, historyText };
+  // History's last settled warnings, kept through a remount during a live
+  // preview (`HistorySettled`).
+  const historySettled = useHistorySettled(doc?.projectId ?? null);
+  const modelPanelViews = {
+    objects: objectsView,
+    historyFind,
+    historyText,
+    historySettled
+  };
   const textOutlineBudgetError = useMemo(
     () => (doc ? documentTextBudgetError(doc) : null),
     [doc]
@@ -12671,10 +12681,10 @@ export function App() {
   const resizingCylinder =
     interaction.mode === 'face' && interaction.op === 'resize-cylinder-radius';
   // The size is the hand's, not the model's: mid-drag, or held at a size
-  // the kernel refused (the drag's own failed phase). A boolean, as above.
-  const cylinderSizeLive =
-    resizingCylinder &&
-    (interaction.phase === 'dragging' || interaction.phase === 'failed');
+  // the kernel refused (the drag's own failed phase). A typed size the
+  // kernel refused at commit is not: the model, and so the name, keep the
+  // committed size (`sizeHeldByHand`). A boolean, as above.
+  const cylinderSizeLive = resizingCylinder && sizeHeldByHand(interaction);
   // A rim the boolean split into arcs is one closed edge to the user, in
   // the readout, the prompt and the assistant's placeholder alike.
   const edgeSelectionNaming = useMemo(() => {

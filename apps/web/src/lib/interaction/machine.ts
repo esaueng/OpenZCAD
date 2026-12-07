@@ -499,6 +499,14 @@ interface OperationLifecycle {
    * release parks it depends on the hand (`commitParksRefusal`).
    */
   handValue?: number;
+  /**
+   * In the failed phase: the refusal is a commit's (`validation-failed`), a
+   * typed value or a release the exact check refused. The model on screen
+   * is the committed one, not a size the hand holds (`sizeHeldByHand`).
+   * Every other way into the failed phase clears it, so it is read only
+   * there.
+   */
+  refusedAtCommit?: true;
 }
 
 export type InteractionState =
@@ -675,6 +683,12 @@ function withoutDragMemory<T extends OperationLifecycle>(state: T): T {
 
 function withoutPriorRefusal<T extends OperationLifecycle>(state: T): T {
   const { priorRefusal: _prior, ...rest } = state;
+  return rest as T;
+}
+
+/** A refusal held by anything but a commit (`refusedAtCommit`), dropped. */
+function withoutCommitRefusal<T extends OperationLifecycle>(state: T): T {
+  const { refusedAtCommit: _commit, ...rest } = state;
   return rest as T;
 }
 
@@ -1083,7 +1097,7 @@ function reduceInteraction(
       // its way out take over only now that the hand is off the handle.
       return isOperationState(state) && state.phase === 'dragging'
         ? {
-            ...withoutDragMemory(state),
+            ...withoutCommitRefusal(withoutDragMemory(state)),
             phase: state.error ? 'failed' : 'armed'
           }
         : state;
@@ -1147,7 +1161,8 @@ function reduceInteraction(
             ...state,
             phase: 'failed',
             lastValue: event.value ?? state.lastValue,
-            error: event.diagnostic
+            error: event.diagnostic,
+            refusedAtCommit: true
           }
         : state;
     case 'preview-refused':
@@ -1159,7 +1174,7 @@ function reduceInteraction(
             error: event.diagnostic
           }
         : {
-            ...state,
+            ...withoutCommitRefusal(state),
             phase: 'failed',
             lastValue: event.value,
             error: event.diagnostic
@@ -1848,6 +1863,21 @@ export function pendingHistoryStepFor(
   return session?.phase === 'failed' && session.error
     ? { title: session.title, message: session.error.message }
     : null;
+}
+
+/**
+ * Whether the size an operation shows is the hand's rather than the
+ * model's: mid-drag, or let go on a size the kernel refused (the drag's own
+ * failed phase, its refused frame still held). A commit's refusal, a typed
+ * value or a checked release, is not: the preview is gone and the model on
+ * screen is the committed one (`refusedAtCommit`).
+ */
+export function sizeHeldByHand(state: InteractionState): boolean {
+  return (
+    isOperationState(state) &&
+    (state.phase === 'dragging' ||
+      (state.phase === 'failed' && !state.refusedAtCommit))
+  );
 }
 
 /**

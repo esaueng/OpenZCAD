@@ -29,6 +29,7 @@ import {
   nextSketchCircleMode,
   operationSelectionKey,
   pendingHistoryStepFor,
+  sizeHeldByHand,
   toolCardFor,
   type FaceTarget,
   type InteractionState,
@@ -273,6 +274,58 @@ describe('interactionReducer', () => {
     expect(state.mode === 'face' && state.phase).toBe('armed');
     state = interactionReducer(state, { type: 'commit-complete' });
     expect(state).toEqual(IDLE);
+  });
+
+  it('holds the hand\'s size through a refused drag, not a refused commit', () => {
+    const refusal = { message: 'Radius would collapse the wall.' };
+    const target = face({ surfaceType: 'cylindrical', radius: 4 });
+    let state = interactionReducer(IDLE, { type: 'select-face', target });
+    expect(sizeHeldByHand(state)).toBe(false);
+    // Let go on a frame the kernel refused: the refused size is still the
+    // hand's, its frame held on screen.
+    state = interactionReducer(state, { type: 'drag-engage' });
+    expect(sizeHeldByHand(state)).toBe(true);
+    state = interactionReducer(state, {
+      type: 'preview-refused',
+      diagnostic: refusal,
+      value: 9
+    });
+    state = interactionReducer(state, { type: 'drag-release' });
+    expect(state.mode === 'face' && state.phase).toBe('failed');
+    expect(sizeHeldByHand(state)).toBe(true);
+    // A typed size refused at commit leaves the committed model on screen.
+    state = interactionReducer(state, { type: 'keypad-open' });
+    state = interactionReducer(state, { type: 'validation-start', value: 9 });
+    state = interactionReducer(state, {
+      type: 'validation-failed',
+      diagnostic: refusal
+    });
+    expect(state.mode === 'face' && state.phase).toBe('failed');
+    expect(sizeHeldByHand(state)).toBe(false);
+    // The mark is the commit's alone: a later drag let go on a refused
+    // frame holds the hand's size again, as does a refusal outside a drag.
+    state = interactionReducer(state, { type: 'recover' });
+    state = interactionReducer(state, { type: 'drag-engage' });
+    state = interactionReducer(state, {
+      type: 'preview-refused',
+      diagnostic: refusal,
+      value: 10
+    });
+    state = interactionReducer(state, { type: 'drag-release' });
+    expect(sizeHeldByHand(state)).toBe(true);
+    state = interactionReducer(state, { type: 'recover' });
+    state = interactionReducer(state, { type: 'keypad-open' });
+    state = interactionReducer(state, { type: 'validation-start', value: 9 });
+    state = interactionReducer(state, {
+      type: 'validation-failed',
+      diagnostic: refusal
+    });
+    state = interactionReducer(state, {
+      type: 'preview-refused',
+      diagnostic: refusal,
+      value: 11
+    });
+    expect(sizeHeldByHand(state)).toBe(true);
   });
 
   it('arms Line for a new sketch and Select for a re-opened one (I36)', () => {
