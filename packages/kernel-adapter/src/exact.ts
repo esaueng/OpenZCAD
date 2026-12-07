@@ -11930,9 +11930,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
 
   async meshQuality(
     document: ProjectDocument,
-    bodyIds: BodyId[],
+    requested: BodyId[],
     deflection: number,
-    tolerances: MeshExportTolerances = {}
+    /**
+     * #2498: `failures` as the mesh writers take it (`MeshExportFailureOptions`),
+     * so the check measures the bodies the file of the active row writes.
+     */
+    tolerances: MeshExportTolerances &
+      Pick<MeshExportFailureOptions, 'failures'> = {}
   ): Promise<MeshQualityReport> {
     if (!Number.isFinite(deflection) || deflection <= 0) {
       throw new Error('Mesh quality deflection must be a positive number.');
@@ -11943,13 +11948,60 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // `deflection` millimetres there.
     const unitMm = millimetresPerUnit(units);
     const unitDeflection = deflection / unitMm;
+    const rows = await this.assemblyExportRows(
+      document,
+      requested,
+      undefined,
+      tolerances.failures !== undefined
+    );
     return this.withExportBuild(document, (kernel, build) => {
-      const exportScale = exportLengthScale(document.units, units);
-      const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
-        const shape = build.shapes.get(bodyId);
-        if (!shape) {
+      // #2498: the bodies the mesh writers write, each as they write it:
+      // from its part's own row, scaled into the export unit and placed
+      // where the assembly solved it (`exportBodySolidsFor`, posed), so the
+      // check measures the file's facets rather than the unplaced part.
+      const { bodyIds: listed, rowSolids } = meshExportBodies(
+        document,
+        build,
+        rows,
+        requested,
+        NO_ROW_OVERRIDE,
+        tolerances.failures
+      );
+      const hidden = getParameterHiddenBodyIds(document);
+      const bodyIds = listed.filter(
+        (id) =>
+          rowSolids.has(id) || (!hidden.has(id) && !build.consumed.has(id))
+      );
+      if (bodyIds.length === 0) {
+        throw new Error('Select at least one body to export.');
+      }
+      for (const bodyId of bodyIds) {
+        if (!rowSolids.has(bodyId) && !build.shapes.has(bodyId)) {
           throw new Error(`Body ${bodyId} has no exact geometry.`);
         }
+      }
+      // A mesh reference has no solid to measure, and a body with no solids
+      // nothing to print: both stay a failed check, as before.
+      const solidBodies = bodyIds.filter((bodyId) => {
+        if (rowSolids.has(bodyId)) return true;
+        const shape = build.shapes.get(bodyId)!;
+        return !shape.referenceMesh && shape.solids.length > 0;
+      });
+      const posed = new Map(
+        solidBodies.length === 0
+          ? []
+          : this.exportBodySolidsFor(
+              kernel,
+              build,
+              document,
+              solidBodies,
+              units,
+              true,
+              rowSolids
+            ).map(({ bodyId, solids }) => [bodyId, solids])
+      );
+      const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
+        const solids = posed.get(bodyId) ?? [];
         let boundaryEdges = 0;
         let nonManifoldEdges = 0;
         let triangleCount = 0;
@@ -11958,18 +12010,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         let totalTriangles = 0;
         // A body with no solids has nothing to print, which is a failed
         // check, not a vacuous pass.
-        let watertight = shape.solids.length > 0;
-        for (const solid of shape.solids) {
+        let watertight = solids.length > 0;
+        for (const measured of solids) {
           // Checked in the same space the export tessellates (scaled into
-          // the export unit before the float32 quantization the file
-          // stores), so the verdict describes the file about to be written.
-          const measured =
-            exportScale === 1
-              ? solid
-              : kernel.copyAndTransformSolid(
-                  solid,
-                  uniformScaleMatrix(exportScale)
-                );
+          // the export unit and posed before the float32 quantization the
+          // file stores), so the verdict describes the file being written.
           const quality = readMeshQuality(
             kernel.meshQuality(measured, unitDeflection, angular)
           );

@@ -512,12 +512,14 @@ export function ExportDialog({
   const uncheckedUnits = liveSession
     ? checkUnits.filter((units) => !liveSession.units[units])
     : [];
+  // #2498: a session that still stands is not stale because none of the
+  // files selected now was in it: those are "Not checked yet", below.
   const staleReason =
     session === null
       ? null
       : session.scope !== scope
         ? 'scope'
-        : knownChecks.length === 0
+        : liveSession === null
           ? 'quality'
           : null;
   // The deviation the files are meshed at: the one chosen, or the tighter one
@@ -1156,14 +1158,15 @@ export function ExportDialog({
               ))}
             </ul>
           ) : null}
-          {freshReport && uncheckedUnits.length > 0 ? (
+          {liveSession && uncheckedUnits.length > 0 ? (
             // A file meshed in a unit no check has measured: it does not hold
-            // the export, but the dialog keeps asking for the check.
+            // the export, but the dialog keeps asking for the check, also
+            // when no file selected now was measured at all (#2498).
             <p className="export-dialog-hint">
               {`Not checked yet: ${uncheckedUnits.map((units) => filesIn(packageFormats, exportUnit, units)).join('; ')}. Re-check to include it.`}
             </p>
           ) : null}
-          {freshReport ? null : (
+          {freshReport || liveSession ? null : (
             <p
               className={`export-dialog-hint${staleReason ? '' : ' is-optional-check'}`}
             >
