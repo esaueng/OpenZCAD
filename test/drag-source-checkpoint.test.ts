@@ -157,7 +157,8 @@ function boxesThenExtrusion(): ProjectDocument {
 /**
  * Four drag ticks offsetting the extrusion's top face, then the commit.
  * `displaced` syncs another document between the base sync and the drag,
- * so the base's last-feature checkpoint is gone when the drag starts.
+ * so the base's last-feature checkpoint is gone when the drag starts. It
+ * appends two features: one would keep the base's tail as its parent.
  */
 async function dragScenario(options: {
   historyCheckpointLimit?: number;
@@ -191,12 +192,14 @@ async function dragScenario(options: {
   try {
     const base = await adapter.syncDocument(document);
     if (options.displaced) {
-      await adapter.syncDocument(
-        addPrimitiveFeature(document, {
-          name: 'Late box',
+      const lateBox = (source: ProjectDocument, name: string) =>
+        addPrimitiveFeature(source, {
+          name,
           primitiveKind: 'box',
           dimensions: { width: 2, height: 2, depth: 2 }
-        })
+        });
+      await adapter.syncDocument(
+        lateBox(lateBox(document, 'Late box'), 'Later box')
       );
     }
     const top = base.bodyRepresentations[edited]!.topology!.faces.find(
@@ -478,4 +481,142 @@ it('a checked sync keeps a terminal face edit result for the next sync and drag'
     moves.restore();
     adapter.dispose();
   }
+});
+
+it('features appended to the model keep its tail, as Auto extrude candidates', async () => {
+  // Auto extrude builds its new body, then the same extrusion joined to
+  // each body it might add to — each an append on the model — and the app
+  // then syncs the model again. Every candidate discarded the model's tail
+  // checkpoint, so the next one, and the model itself, replayed from the
+  // last sparse checkpoint: seconds per candidate on an imported history.
+  const document = boxesThenExtrusion();
+  const events: RebuildCacheEvent[] = [];
+  const adapter = await createExactKernelAdapter({
+    onRebuildCacheEvent: (event) => events.push(event)
+  });
+  const extrusions = countCalls('extrude');
+  try {
+    await adapter.syncDocument(document);
+    const candidate = (width: number) =>
+      addPrimitiveFeature(document, {
+        name: 'Candidate',
+        primitiveKind: 'box',
+        dimensions: { width, height: 2, depth: 2 }
+      });
+    const replays: unknown[] = [];
+    for (const next of [candidate(2), candidate(3), document, candidate(4)]) {
+      const before = extrusions.count();
+      const derived = await adapter.syncDocument(next);
+      expect(derived.warnings).toEqual([]);
+      const { restored, replayed } = events.at(-1)!;
+      replays.push({
+        restored,
+        replayed,
+        extrusions: extrusions.count() - before
+      });
+    }
+    // The model's 21 features are restored every time; only the candidate
+    // itself is built, and the extrusion before it never again.
+    expect(replays).toEqual([
+      { restored: 21, replayed: 1, extrusions: 0 },
+      { restored: 21, replayed: 1, extrusions: 0 },
+      { restored: 21, replayed: 0, extrusions: 0 },
+      { restored: 21, replayed: 1, extrusions: 0 }
+    ]);
+  } finally {
+    extrusions.restore();
+  }
+});
+
+it('appending features one at a time builds only the newest', async () => {
+  // Each append keeps its parent beside its tail. The next append's parent
+  // is that tail, so the pair is coalesced and the scan restores it rather
+  // than stopping at the older checkpoint and replaying both.
+  let document = boxesThenExtrusion();
+  const events: RebuildCacheEvent[] = [];
+  const adapter = await createExactKernelAdapter({
+    onRebuildCacheEvent: (event) => events.push(event)
+  });
+  const extrusions = countCalls('extrude');
+  try {
+    await adapter.syncDocument(document);
+    const replays: unknown[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      const sketch = addSketchFeature(document, {
+        name: `Boss sketch ${index}`,
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [
+          {
+            objectKind: 'circle',
+            radius: 1,
+            centerX: 60 + 5 * index,
+            centerY: 0
+          }
+        ]
+      });
+      // The sketch on its own, then its extrusion: two appends per boss.
+      for (const next of [
+        sketch.document,
+        extrudeSketch(sketch.document, {
+          name: `Boss ${index}`,
+          sketchId: sketch.sketchId,
+          distance: 2
+        }).document
+      ]) {
+        const before = extrusions.count();
+        const derived = await adapter.syncDocument(next);
+        expect(derived.warnings).toEqual([]);
+        const { restored, replayed } = events.at(-1)!;
+        replays.push({
+          features: next.featureOrder.length,
+          restored,
+          replayed,
+          extrusions: extrusions.count() - before
+        });
+        document = next;
+      }
+    }
+    expect(replays).toEqual(
+      Array.from({ length: 8 }, (_, step) => ({
+        features: 22 + step,
+        restored: 21 + step,
+        replayed: 1,
+        extrusions: step % 2
+      }))
+    );
+  } finally {
+    extrusions.restore();
+  }
+});
+
+it('an earlier edit does not take a checkpoint at the kept parent', async () => {
+  // The parent is kept only when it is restored. Replaying it after an
+  // earlier edit must not checkpoint it as well: the byte budget would then
+  // evict every earlier checkpoint to admit the tail.
+  const model = boxesThenExtrusion();
+  const candidate = addPrimitiveFeature(model, {
+    name: 'Candidate',
+    primitiveKind: 'box',
+    dimensions: { width: 2, height: 2, depth: 2 }
+  });
+  const adapter = await createExactKernelAdapter();
+  const kernel = () =>
+    (adapter as unknown as { historyKernel: RemusKernel | null })
+      .historyKernel!;
+  await adapter.syncDocument(model);
+  await adapter.syncDocument(candidate);
+  // The candidate kept the model's tail (20) beside its own (21).
+  const schedule = historyCheckpointIndices(22, 32);
+  expect(kernel().checkpointCount()).toBe(schedule.length + 1);
+  // Lengthen the extrusion, feature 20, which the replay then rebuilds.
+  const edited = structuredClone(candidate);
+  const extrusion = Object.values(edited.nodes).find(
+    (node) => node.kind === 'feature' && node.data.featureKind === 'extrude'
+  )!;
+  if (extrusion.kind !== 'feature' || extrusion.data.featureKind !== 'extrude')
+    throw new Error('No extrusion.');
+  extrusion.data.distance = 5;
+  const derived = await adapter.syncDocument(edited);
+  expect(derived.warnings).toEqual([]);
+  expect(kernel().checkpointCount()).toBe(schedule.length);
 });
