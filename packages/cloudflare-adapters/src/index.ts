@@ -1092,6 +1092,43 @@ export function requirePendingObjectsStatement(
 }
 
 /**
+ * The commit deadline alone (#2628), for writes whose rows already require
+ * their records by another check (an encrypted version's body, through
+ * migration 0055's `r2_pending_version_body_required` trigger): aborts the
+ * batch (`r2_object_not_pending`) only when a listed record is still
+ * attached and no longer younger than `PENDING_OBJECT_COMMIT_DEADLINE_MS`
+ * by D1's clock, and only while `gate` (the write's own fence) holds. A
+ * record that is missing or detached, or a write its fence refuses, is
+ * left to those existing checks and answers exactly as before. Writes
+ * nothing.
+ */
+export function refuseExpiredPendingObjectsStatement(
+  db: D1Database,
+  records: readonly (readonly [key: string, attempt: string])[],
+  gate: { sql: string; binds: readonly unknown[] } = { sql: '1', binds: [] }
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO r2_pending_objects_required (object_key, attempt)
+       SELECT json_extract(d.value, '$[0]'), ''
+       FROM json_each(?) d
+       WHERE EXISTS (
+           SELECT 1 FROM r2_pending_objects p
+           WHERE p.object_key = json_extract(d.value, '$[0]')
+             AND p.attempt = json_extract(d.value, '$[1]')
+             AND p.project_id <> ''
+             AND p.created_at <= ${PENDING_OBJECT_CLOCK_SQL} - ?
+         )
+         AND ${gate.sql}`
+    )
+    .bind(
+      JSON.stringify(records),
+      PENDING_OBJECT_COMMIT_DEADLINE_MS,
+      ...gate.binds
+    );
+}
+
+/**
  * Deletes the R2 objects that failed writes left recorded as pending
  * (migration 0055), each under a key claim (fenced on `fence` when given),
  * then their records: those of `projectId`, or with null the oldest of any

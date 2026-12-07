@@ -3135,6 +3135,26 @@ describe('the commit deadline of a staged body (#2628)', () => {
     expect(rows(srv, 'SELECT * FROM r2_pending_objects')).toEqual([]);
   }, 60_000);
 
+  it('answers a lost lease as before when the abandon detached its young body (#2881 review)', async () => {
+    // Abandoned while the staged save was between its upload and its
+    // commit: the purge detached the still-young record and the lease is
+    // gone. The fence refuses the version, so the save reports the lost
+    // lease, not the pending check's 503.
+    const { srv, plain, failure, answers, bodies } = await stageLarge((srv) => {
+      srv.db.prepare("UPDATE r2_pending_objects SET project_id = ''").run();
+      srv.db
+        .prepare('UPDATE e2ee_project_migrations SET lease_expires_at = 1')
+        .run();
+    });
+    expect(failure).not.toBeNull();
+    expect(answers).toEqual([
+      { status: 409, code: 'E2EE_MIGRATION_LEASE_LOST' }
+    ]);
+    expect(count(srv, 'e2ee_project_versions', plain.projectId)).toBe(0);
+    // Its own rollback removed the body.
+    expect(bodies()).toEqual([]);
+  }, 60_000);
+
   it('stages a version before its deadline and keeps its body, though the sweep runs before and after its commit', async () => {
     const { PENDING_OBJECT_COMMIT_DEADLINE_MS } =
       await import('@openzcad/cloudflare-adapters');

@@ -74,6 +74,7 @@ import {
   isPendingObjectStorageReady,
   PENDING_OBJECT_GRACE_MS,
   PENDING_OBJECTS_PER_PROJECT,
+  refuseExpiredPendingObjectsStatement,
   requirePendingObjectsStatement,
   type PendingObjectAdmission,
   recordPendingObject,
@@ -671,18 +672,28 @@ interface StoredBody {
 }
 
 /**
- * Before the version naming a body (#2628): the body's pending record is
- * still attached and within its commit deadline, or the batch aborts
- * (`r2_object_not_pending`, the retryable 503 this save already answers
- * when a sweep took its record), so no version commits on a body the
- * scheduled sweep may delete. None for an inline body.
+ * Before the version naming a body (#2628): once `gate` (the version's own
+ * fence) holds, a body whose pending record is still attached but past its
+ * commit deadline aborts the batch (`r2_object_not_pending`, the retryable
+ * 503 this save already answers when a sweep took its record), so no
+ * version commits on a body the scheduled sweep may delete. A missing or
+ * detached record is left to migration 0055's version-body trigger, and a
+ * refused fence to the write's own answer, as before. None for an inline
+ * body.
  */
 function requireBodyPending(
   ctx: Context,
-  body: StoredBody
+  body: StoredBody,
+  gate?: { sql: string; binds: readonly unknown[] }
 ): D1PreparedStatement[] {
   return body.key && body.attempt && body.recorded
-    ? [requirePendingObjectsStatement(ctx.db, [[body.key, body.attempt]])]
+    ? [
+        refuseExpiredPendingObjectsStatement(
+          ctx.db,
+          [[body.key, body.attempt]],
+          gate
+        )
+      ]
     : [];
 }
 
@@ -1229,7 +1240,6 @@ async function writeVersion(
   // comes before the body is stored, so a refused save stores nothing.
   const rotationFence = await memberRotationFence(ctx.db, projectId, keyEpoch);
   const body = await storeBody(ctx, projectId, version);
-  const bodyPending = requireBodyPending(ctx, body);
   const now = new Date().toISOString();
   const newVersion = version.header.documentVersion;
   const signerFence = deviceListUnchanged(ctx.userId, version.signerList);
@@ -1239,6 +1249,7 @@ async function writeVersion(
                   AND storage_format = 2)`,
     binds: [projectId, newVersion] as const
   };
+  const bodyPending = requireBodyPending(ctx, body, moved);
   const statements: D1PreparedStatement[] = [
     ctx.db
       .prepare(
@@ -1458,7 +1469,6 @@ async function writeStagedVersion(
   // refusal comes before the body is stored.
   const rotationFence = await memberRotationFence(ctx.db, projectId, keyEpoch);
   const body = await storeBody(ctx, projectId, version);
-  const bodyPending = requireBodyPending(ctx, body);
   const now = new Date().toISOString();
   const newVersion = version.header.documentVersion;
   const fence = projectFence(access, projectId, ctx.userId, 'owner');
@@ -1470,6 +1480,7 @@ async function writeStagedVersion(
                     AND state = 'staging')`,
     binds: [projectId, newVersion] as const
   };
+  const bodyPending = requireBodyPending(ctx, body, moved);
   const statements: D1PreparedStatement[] = [
     ctx.db
       .prepare(
@@ -1873,23 +1884,24 @@ async function createProject(
     binds: [projectId, version.header.documentVersion, version.hash] as const
   };
   // Every object this copy put is still its own pending write (migration
-  // 0055), and so is the version's body, each within its commit deadline
-  // (#2628), checked inside the create's own transaction: a retry that
-  // committed the same keys (and was deleted since), or a sweep that
-  // reclaimed them or may yet, took them from this attempt, which then
-  // commits nothing. First, so the CHAINED statements below keep their
-  // order.
-  const pendingRecords = [
-    ...(body.key && body.attempt && body.recorded
-      ? [[body.key, body.attempt] as const]
+  // 0055) within its commit deadline (#2628), checked inside the create's
+  // own transaction: a retry that committed the same keys (and was
+  // deleted since), or a sweep that reclaimed them or may yet, took them
+  // from this attempt, which then commits nothing. The version's body is
+  // refused once its record is past the deadline; the version-body
+  // trigger already requires the record itself. First, so the CHAINED
+  // statements below keep their order.
+  const pendingCheck = [
+    ...(copy && objects && copied.length > 0 && pendingReady
+      ? [
+          requirePendingObjectsStatement(
+            db,
+            copied.map((key) => [key, copyAttempt] as const)
+          )
+        ]
       : []),
-    ...(copy && objects && pendingReady
-      ? copied.map((key) => [key, copyAttempt] as const)
-      : [])
+    ...requireBodyPending(ctx, body)
   ];
-  const pendingCheck = pendingRecords.length
-    ? [requirePendingObjectsStatement(db, pendingRecords)]
-    : [];
   const statements = [
     ...pendingCheck,
     db
@@ -1964,8 +1976,8 @@ async function createProject(
   ];
   // Rows that may change other than one row each, by statement index.
   const counts = new Map<number, number>();
-  // The pending check writes nothing.
-  if (pendingCheck.length) counts.set(0, 0);
+  // The pending checks write nothing.
+  pendingCheck.forEach((_, index) => counts.set(index, 0));
   if (copy && copy.blobIds.length > 0) {
     counts.set(statements.length, copy.blobIds.length);
     statements.push(insertCopiedBlobs(db, projectId, copy, now, CHAINED));

@@ -1914,8 +1914,18 @@ describe('the commit deadline and the sweep grace of pending objects (#2628)', (
   ): Promise<void> {
     for (let tries = 0; ; tries++) {
       const start = d1Second(db);
-      await check();
-      if (d1Second(db) === start) return;
+      let failure: Error | null = null;
+      try {
+        await check();
+      } catch (error) {
+        failure = error instanceof Error ? error : new Error(String(error));
+      }
+      // A tick mid-check moves every boundary by a second: run it again,
+      // whatever it found.
+      if (d1Second(db) === start) {
+        if (failure) throw failure;
+        return;
+      }
       if (tries >= 4) throw new Error('D1 clock kept ticking mid-check');
     }
   }
@@ -2005,6 +2015,45 @@ describe('the commit deadline and the sweep grace of pending objects (#2628)', (
     await expect(required([['e2ee/p1/v/missing', 'a']])).rejects.toThrow(
       'r2_object_not_pending'
     );
+  });
+
+  it('refuses a version body only once its attached record reaches the deadline, and only past its own fence', async () => {
+    const {
+      PENDING_OBJECT_COMMIT_DEADLINE_MS,
+      recordPendingObject,
+      refuseExpiredPendingObjectsStatement
+    } = await import('@openzcad/cloudflare-adapters');
+    const db = database();
+    const d1 = sqliteD1(db);
+    const key = 'e2ee/p1/v/hash.body';
+    expect(
+      await recordPendingObject(d1, {
+        key,
+        attempt: 'body',
+        projectId: 'p1',
+        ownerUserId: OWNER,
+        bytes: 3,
+        bucket: 'project-storage'
+      })
+    ).toBe('recorded');
+    const refuse = (gate?: { sql: string; binds: readonly unknown[] }) =>
+      refuseExpiredPendingObjectsStatement(d1, [[key, 'body']], gate).run();
+    await withinOneSecond(db, async () => {
+      setAge(db, 'body', PENDING_OBJECT_COMMIT_DEADLINE_MS - 1);
+      await expect(refuse()).resolves.toBeTruthy();
+      setAge(db, 'body', PENDING_OBJECT_COMMIT_DEADLINE_MS);
+      await expect(refuse()).rejects.toThrow('r2_object_not_pending');
+    });
+    // Its own fence refused the write: left to that fence's answer.
+    await expect(refuse({ sql: '? = 0', binds: [1] })).resolves.toBeTruthy();
+    await expect(refuse({ sql: '? = 1', binds: [1] })).rejects.toThrow(
+      'r2_object_not_pending'
+    );
+    // A detached or missing record is the version-body trigger's to refuse.
+    db.prepare("UPDATE r2_pending_objects SET project_id = ''").run();
+    await expect(refuse()).resolves.toBeTruthy();
+    db.prepare('DELETE FROM r2_pending_objects').run();
+    await expect(refuse()).resolves.toBeTruthy();
   });
 
   it('reclaims a record exactly at the grace and none younger, whatever the Worker clock says', async () => {
