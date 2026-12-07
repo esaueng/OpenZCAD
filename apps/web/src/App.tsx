@@ -25090,6 +25090,19 @@ export function App() {
     setMeshExportOpen(true);
   }
 
+  /**
+   * #2825: a mesh file of the active row is asked for the scope STEP and
+   * IGES are (`exportRequestBodyIds`): the worker reads the failures of the
+   * builds the file is written from, each pinned row's included, leaves out
+   * what they hold back and says it, as the kernel's plan of STEP does.
+   * Another row's target is the row's, as it is.
+   */
+  function meshRequestTarget(target: ExportTarget): ExportTarget {
+    return target.allShownBodies
+      ? target
+      : { ...target, bodyIds: exportRequestBodyIds };
+  }
+
   /** F06: what an export of `rowId` writes (`exportTargetFor`). */
   function exportTarget(rowId: string | null): ExportTarget | null {
     if (!doc) return null;
@@ -25457,10 +25470,13 @@ export function App() {
     /** #2463: the parts the user chose to write using the active row. */
     chosen?: readonly RowSubstitution[]
   ) {
-    const target = readyExportTarget('export-mesh', exportRowId);
-    if (!target || !doc) {
+    const ready = readyExportTarget('export-mesh', exportRowId);
+    if (!ready || !doc) {
       return;
     }
+    // #2825: one file of the active row asks for the scope STEP asks for;
+    // one file per body splits the bodies on screen.
+    const target = tolerances.perBody ? ready : meshRequestTarget(ready);
     const source = doc;
     const rowId = exportRowId;
     // #2080: the unit is read at the click, the one the dialog showed and any
@@ -25528,10 +25544,11 @@ export function App() {
       ...tolerances
     }: { angularTolerance?: number; overLimit?: MeshToleranceOverrun } = {}
   ) {
-    const written = readyExportTarget('open-in-slicer', exportRowId);
-    if (!written || !doc) {
+    const ready = readyExportTarget('open-in-slicer', exportRowId);
+    if (!ready || !doc) {
       return;
     }
+    const written = meshRequestTarget(ready);
     const source = doc;
     const { bodyIds, allShownBodies, rowName } = written;
     const rowTarget = rowExportTarget(written, source, exportRowId);

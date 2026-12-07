@@ -379,7 +379,7 @@ function exportMeshPackage(input: MeshExportRequest): void {
     target: input.target,
     label: 'Mesh package',
     produce: async (jobOptions) => {
-      // Every file of a row's package is the same row: the first says it.
+      // Every file of one scope is the same scope: the first says it.
       let scope: ReturnType<typeof fileScope> | null = null;
       const files = await packageMeshExport({
         formats: [input.format, ...(extraFormats ?? [])],
@@ -403,7 +403,9 @@ function exportMeshPackage(input: MeshExportRequest): void {
             ...extra,
             ...jobOptions
           });
-          if (target.allShownBodies) scope ??= fileScope(result);
+          // #2825: so does every file of the active row's one scope, read
+          // from its own builds; one file per body is said as on screen.
+          if (!perBody) scope ??= fileScope(result);
           return result;
         }
       });

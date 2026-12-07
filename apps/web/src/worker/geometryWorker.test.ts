@@ -142,6 +142,18 @@ function boxDocument(name: string, width = 1): ProjectDocument {
 
 const settle = (ms = 250) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * #2825: an active-row mesh file reads its builds' failures with the reader
+ * STEP and IGES take, and hears what it holds before it is written.
+ */
+const ACTIVE_ROW_MESH_READING = {
+  failures: expect.objectContaining({
+    read: expect.any(Function) as unknown,
+    rowFailure: expect.any(Function) as unknown
+  }) as unknown,
+  onScope: expect.any(Function) as unknown
+};
+
 beforeEach(() => {
   vi.resetModules();
   vi.unstubAllGlobals();
@@ -2439,6 +2451,80 @@ describe('geometry worker rebuild coordination', () => {
     });
   });
 
+  it('says what an active-row mesh file holds and leaves out, as the kernel read it (#2825)', async () => {
+    // The kernel reads the builds' failures, each pinned row's included,
+    // and says what the file holds before it writes it.
+    const said = {
+      bodyCount: 1,
+      failures: {
+        heldOut: 1,
+        stale: 0,
+        note: 'Cylinder part not exported: “Cylinder” in Wide failed to rebuild, so it has no geometry to write. Fix or suppress the failed feature in that configuration to export it.'
+      }
+    };
+    type Reading = { onScope?(scope: typeof said): void };
+    const exportMesh = vi.fn(
+      async (_document: unknown, _ids: unknown, options: Reading) => {
+        options.onScope?.(said);
+        return new Uint8Array([80, 75, 3, 4]);
+      }
+    );
+    const exportStl = vi.fn(
+      async (
+        _document: unknown,
+        _ids: unknown,
+        _deflection: unknown,
+        options: Reading
+      ) => {
+        options.onScope?.(said);
+        return 'solid model\nendsolid model\n';
+      }
+    );
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportMesh,
+      exportStl
+    });
+    const document = boxDocument('Pinned');
+    for (const [requestId, format] of [
+      ['active-3mf', '3mf'],
+      ['active-stl', 'stl']
+    ] as const)
+      post(scope, {
+        type: 'export',
+        requestId,
+        document,
+        bodyIds: document.bodyOrder,
+        format,
+        deflection: 0.05
+      });
+    const told = (requestId: string): unknown =>
+      expect.objectContaining({
+        type: 'export',
+        ok: true,
+        requestId,
+        bodyCount: 1,
+        scope: said.failures
+      });
+    await vi.waitFor(() => {
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        told('active-3mf'),
+        expect.objectContaining({ transfer: [expect.any(ArrayBuffer)] })
+      );
+      expect(scope.postMessage).toHaveBeenCalledWith(told('active-stl'));
+    });
+    expect(exportMesh).toHaveBeenCalledWith(
+      document,
+      document.bodyOrder,
+      expect.objectContaining(ACTIVE_ROW_MESH_READING)
+    );
+    expect(exportStl).toHaveBeenCalledWith(
+      document,
+      document.bodyOrder,
+      0.05,
+      expect.objectContaining(ACTIVE_ROW_MESH_READING)
+    );
+  });
+
   it('transfers binary mesh exports back with their request id', async () => {
     const exportMesh = vi.fn(async () => new Uint8Array([80, 75, 3, 4]));
     const { scope } = await installWorker(async () => derived('unused'), {
@@ -2476,7 +2562,8 @@ describe('geometry worker rebuild coordination', () => {
     );
     expect(exportMesh).toHaveBeenCalledWith(document, document.bodyOrder, {
       format: '3mf',
-      deflection: 0.05
+      deflection: 0.05,
+      ...ACTIVE_ROW_MESH_READING
     });
   });
 
@@ -2518,7 +2605,8 @@ describe('geometry worker rebuild coordination', () => {
     );
     expect(exportMesh).toHaveBeenCalledWith(document, document.bodyOrder, {
       format: 'ply',
-      deflection: 0.05
+      deflection: 0.05,
+      ...ACTIVE_ROW_MESH_READING
     });
   });
 
