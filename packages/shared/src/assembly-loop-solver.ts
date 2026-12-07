@@ -1788,21 +1788,20 @@ function solveBlock(input: {
   // caps how many), so rounding at an extreme ratio can never hand over a
   // pose that some lead would rebuild open.
   const leadings = leadCombinations(model.coordinates);
-  // A pose whose coupled values, rebuilt from any lead as saving rebuilds
-  // them, pass the document's magnitude bound could not be saved: refused
-  // like one that does not close. Uncoupled loops are left as they were
-  // (saving clamps each value to its own limit).
+  // A coupled loop's pose whose values, rebuilt from any lead as saving
+  // rebuilds them, pass the document's magnitude bound could not be saved:
+  // refused like one that does not close. Every motion is checked, coupled
+  // or not, since saving clamps a value only to its own limit. Uncoupled
+  // loops (no leads) are left as on main.
   const storable = (values: Values) =>
     leadings.every((drivers) => {
       const settled = coupledJointValues(set, values, drivers);
-      return model.coordinates.every(
-        (c) =>
-          c.members.length < 2 ||
-          c.members.every(
-            (m) =>
-              Math.abs(settled.get(m.jointId)?.[m.dof] ?? 0) <=
-              MAX_ASSEMBLY_MAGNITUDE
-          )
+      return model.coordinates.every((c) =>
+        c.members.every(
+          (m) =>
+            Math.abs(settled.get(m.jointId)?.[m.dof] ?? 0) <=
+            MAX_ASSEMBLY_MAGNITUDE
+        )
       );
     });
   const accepts = (values: Values) => {

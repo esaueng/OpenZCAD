@@ -3355,6 +3355,27 @@ describe('coupled loops (AS09 slice 4)', () => {
     }
   });
 
+  it('never accepts a coupled pose whose uncoupled motion would save past the bound', () => {
+    // Re-check: the rocker coupled 1:1 to the wheel, the crank unlimited
+    // at 999999999° and driven to 1e9°. Rounding left the crank a step
+    // past 1e9, which no limit clamps and the document refuses.
+    const set = coupled('rocker', 'wheel', 1, 10, 999999999);
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 1e9 }
+    });
+    const handed = result.ok ? result.values : result.reached;
+    if (!handed) return;
+    for (const lead of ['rocker', 'wheel']) {
+      const saved = coupledJointValues(set, handed, [
+        { jointId: lead, dof: 0 }
+      ]);
+      for (const id of ['crank', 'coupler', 'rocker', 'tie', 'wheel'])
+        expect(Math.abs(saved.get(id)?.[0] ?? NaN)).toBeLessThanOrEqual(
+          MAX_ASSEMBLY_MAGNITUDE
+        );
+    }
+  });
+
   it('still drives an uncoupled loop to a limit at the magnitude bound', () => {
     // Re-check: the crank limited to [999999990°, 1e9°] reaches its upper
     // limit, as on main; saving clamps it to exactly 1e9.

@@ -567,9 +567,10 @@ with "a coupled loop is not solved yet":
     group from the motion being moved, an earlier one, or the first stored
     one, so rounding at an extreme ratio can never hand over a pose that
     one of them would rebuild open. A pose is also refused if, rebuilt
-    from any lead as saving rebuilds it, a coupled value would pass the
-    document's 1e9 magnitude bound. Uncoupled loops skip this check, as on
-    `main`: saving clamps each value to its own limit.
+    from any lead as saving rebuilds it, any of the loop's values, coupled
+    or not, would pass the document's 1e9 magnitude bound. Uncoupled loops
+    skip this check, as on `main`: saving clamps each value to its own
+    limit.
   - The qualified envelope, outside which a coupled loop is reported
     `loop:unsupported` as before:
     - every member moves between 1e-3 and 1e3 times as far as its group's
@@ -648,7 +649,8 @@ Tests:
     - ratios outside the envelope (2e7, and 1e-9 with a range that
       collapses), left unsolved;
     - a drive that would store a value past 1e9, refused, including one
-      that only a different lead would rebuild past it;
+      that only a different lead would rebuild past it, or whose
+      uncoupled motion rounds past it;
     - a range that collapses in radians, left unsolved;
     - an uncoupled loop still driven to a limit at the 1e9 bound.
 - [`test/assembly-forest.test.ts`](../../test/assembly-forest.test.ts)
