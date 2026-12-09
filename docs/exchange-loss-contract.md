@@ -47,11 +47,14 @@ disabled. Show a body in the viewport to include it in the file.
   solid. Each format is measured on the mesh its writer makes: STL and 3MF
   write one shared-edge mesh of each solid, while OBJ, PLY and glTF mesh
   each face on its own (Remus), so they can sit farther from the faces at
-  the same tolerance. A package is measured by its worst format, and its
-  triangle count is its first file's, counted as that file keeps them
+  the same tolerance. A package is measured by its worst format, and the
+  triangle count is that of its first file in the unit shown (the worse
+  one when the files mesh in two units), counted as that file keeps them
   (binary STL and PLY drop triangles with no area at float32, 3MF at six
   decimals, an ASCII STL of one solid at every digit; OBJ, glTF and an STL
-  with a mesh reference keep every one). Curved
+  with a mesh reference keep every one). A check keeps standing when a file
+  is removed, but a file added in a checked unit, or a new first file,
+  reads _Not checked yet_ until it is checked again. Curved
   triangles are also measured at their centroid and edge midpoints. Above
   40,000 triangles the check measures a stride and says _(sampled)_.
 

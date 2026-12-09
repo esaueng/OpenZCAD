@@ -12205,7 +12205,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         const forms = formsOf(bodyId);
         let boundaryEdges = 0;
         let nonManifoldEdges = 0;
-        let triangleCount = 0;
+        // #2926: a mesh reference has no exact faces to measure, but STL
+        // (the only format that takes one) writes every facet it holds.
+        const reference = rowSolids.has(bodyId)
+          ? undefined
+          : build.shapes.get(bodyId)?.referenceMesh;
+        const firstFormat = tolerances.formats?.[0] ?? 'stl-binary';
+        let triangleCount =
+          reference &&
+          (firstFormat === 'stl-binary' || firstFormat === 'stl-ascii')
+            ? Math.floor(reference.indices.length / 3)
+            : 0;
         let maxDeviation = 0;
         let sampledTriangles = 0;
         let totalTriangles = 0;

@@ -349,8 +349,13 @@ describe(
         );
         const checked = report.bodies.find((body) => body.bodyId === cube)!;
         expect(checked.maxDeviation).toBe(off);
-        // A file with a mesh reference keeps every facet it is given.
+        // A file with a mesh reference keeps every facet it is given, the
+        // reference's own included.
         expect(checked.triangleCount).toBe(facets.length);
+        expect(
+          report.bodies.find((body) => body.bodyId === scan)!.triangleCount
+        ).toBe(scanCount);
+        expect(report.triangleCount).toBe(all.length);
       }
     });
 

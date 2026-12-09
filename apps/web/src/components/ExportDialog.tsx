@@ -290,6 +290,39 @@ interface CheckSession {
   meshDeflection: number;
   /** Each unit's check at `meshDeflection`. */
   units: Partial<Record<UnitSystem, MeshQualityReport>>;
+  /**
+   * #2926: the request each unit's check measured: its formats and how the
+   * bodies split into files. Formats in one unit can write different meshes
+   * (OBJ, PLY and glTF mesh face by face), so a check stands only for files
+   * it measured (`standingCheck`).
+   */
+  requests: Partial<Record<UnitSystem, MeshCheckRequest>>;
+}
+
+/** #2860: the export's request for the files meshed in one unit. */
+interface MeshCheckRequest {
+  formats: MeshExportDialogFormat[];
+  perBody?: boolean;
+  units?: UnitSystem;
+}
+
+/**
+ * #2926: whether a check of `checked` stands for the files of `current`.
+ * It does while the files split the same way, the first file (whose
+ * triangles the check counts) is the same, and every format is one it
+ * measured: the worst over more formats bounds the worst over fewer.
+ */
+function checkCovers(
+  checked: MeshCheckRequest | undefined,
+  current: MeshCheckRequest
+): boolean {
+  return (
+    checked !== undefined &&
+    checked.perBody === current.perBody &&
+    checked.units === current.units &&
+    checked.formats[0] === current.formats[0] &&
+    current.formats.every((format) => checked.formats.includes(format))
+  );
 }
 
 /** What the dialog shows of the checks that cover the files it writes. */
@@ -504,13 +537,18 @@ export function ExportDialog({
   // A package of both is two meshes, and the check measures each (#2080).
   const checkUnits = tessellationUnitsOf(packageFormats, exportUnit);
   /** #2860: the export's request for the files meshed in `units`. */
-  const checkRequest = (units: UnitSystem) => ({
+  const checkRequest = (units: UnitSystem): MeshCheckRequest => ({
     formats: packageFormats.filter(
       (entry) => (UNIT_FREE_FORMATS.has(entry) ? 'mm' : exportUnit) === units
     ),
     ...(splitBodies ? { perBody: true } : {}),
     ...(units === 'mm' ? {} : { units })
   });
+  /** A unit's check, if one stands for the files it writes now. */
+  const standingCheck = (current: CheckSession, units: UnitSystem) =>
+    checkCovers(current.requests[units], checkRequest(units))
+      ? (current.units[units] ?? null)
+      : null;
   const bodyName = (bodyId: string) =>
     bodies.find((body) => body.bodyId === bodyId)?.name ?? bodyId;
   // The checks stand for one scope, limit and facet angle. Within them each
@@ -523,12 +561,12 @@ export function ExportDialog({
   const liveSession = sessionValid ? session : null;
   const knownChecks: UnitMeshCheck[] = liveSession
     ? checkUnits.flatMap((units) => {
-        const result = liveSession.units[units];
+        const result = standingCheck(liveSession, units);
         return result ? [{ units, result }] : [];
       })
     : [];
   const uncheckedUnits = liveSession
-    ? checkUnits.filter((units) => !liveSession.units[units])
+    ? checkUnits.filter((units) => !standingCheck(liveSession, units))
     : [];
   // #2498: a session that still stands is not stale because none of the
   // files selected now was in it: those are "Not checked yet", below.
@@ -612,9 +650,10 @@ export function ExportDialog({
 
   /** Records one unit's check into the session it belongs to. */
   function recordCheck(
-    bound: Omit<CheckSession, 'units'>,
+    bound: Omit<CheckSession, 'units' | 'requests'>,
     units: UnitSystem,
-    result: MeshQualityReport
+    result: MeshQualityReport,
+    request: MeshCheckRequest
   ) {
     setSession((current) =>
       current &&
@@ -622,8 +661,16 @@ export function ExportDialog({
       current.limit === bound.limit &&
       current.angle === bound.angle &&
       current.meshDeflection === bound.meshDeflection
-        ? { ...current, units: { ...current.units, [units]: result } }
-        : { ...bound, units: { [units]: result } }
+        ? {
+            ...current,
+            units: { ...current.units, [units]: result },
+            requests: { ...current.requests, [units]: request }
+          }
+        : {
+            ...bound,
+            units: { [units]: result },
+            requests: { [units]: request }
+          }
     );
   }
 
@@ -694,7 +741,7 @@ export function ExportDialog({
           ...(angularTolerance === undefined ? {} : { angularTolerance }),
           ...checkRequest(unit)
         });
-        recordCheck(bound, unit, result);
+        recordCheck(bound, unit, result, checkRequest(unit));
       }
     } catch (checkError) {
       checkFailed(checkError, bound.scope, request);
@@ -730,12 +777,14 @@ export function ExportDialog({
         const next = tighterMeshDeflection(mesh, limit, measured);
         if (next === null) break;
         const results: Partial<Record<UnitSystem, MeshQualityReport>> = {};
+        const requests: Partial<Record<UnitSystem, MeshCheckRequest>> = {};
         for (const unit of units) {
           results[unit] = await onCheckQuality(next, {
             onProgress: setProgress,
             ...(angularTolerance === undefined ? {} : { angularTolerance }),
             ...checkRequest(unit)
           });
+          requests[unit] = checkRequest(unit);
         }
         // A unit added while this step ran was never meshed at `next`: the
         // files would be written there unchecked. Keep the checks in force.
@@ -745,7 +794,8 @@ export function ExportDialog({
           limit,
           angle: liveSession.angle,
           meshDeflection: next,
-          units: results
+          units: results,
+          requests
         });
         mesh = next;
         measured = Math.max(

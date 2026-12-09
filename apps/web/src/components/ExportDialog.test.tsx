@@ -952,9 +952,11 @@ describe('ExportDialog', () => {
 
   /**
    * #2080 review round 2: each unit's check stands on its own. A 3MF in
-   * centimetres within its limit keeps its verdict when an OBJ (the same
-   * mesh) is added; a glTF beside it is a millimetre mesh nobody checked,
-   * which does not hold the export but keeps the check asking.
+   * centimetres within its limit keeps its verdict when a glTF is added
+   * beside it: a millimetre mesh nobody checked, which does not hold the
+   * export but keeps the check asking. #2926: an OBJ added in the same unit
+   * is a different mesh (face by face), so that unit's check no longer
+   * stands for its files until it is re-checked.
    */
   it('keeps what each unit’s check found as the files change', async () => {
     const user = userEvent.setup();
@@ -979,6 +981,15 @@ describe('ExportDialog', () => {
     expect(onCheckQuality).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    expect(
+      screen.getByText(
+        'Not checked yet: 3MF and OBJ in centimeters. Re-check to include it.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeEnabled();
+    // Back to the 3MF alone: the check it asked about stands again.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
     expect(
       screen.getByText(/measured deviation 0\.071 mm of 0\.08 mm allowed$/)
     ).toBeInTheDocument();
@@ -1002,6 +1013,50 @@ describe('ExportDialog', () => {
       screen.getByRole('checkbox', { name: 'Also export glTF (GLB)' })
     );
     expect(screen.queryByText(/Not checked yet/)).toBeNull();
+  });
+
+  /**
+   * #2926: within one unit, formats write different meshes (an OBJ is
+   * meshed face by face, a 3MF from one shared-edge mesh), and the
+   * triangles shown are the first file's. A check stands for fewer files
+   * than it measured, never for a file it did not, nor once the counted
+   * first file changes.
+   */
+  it('lets a unit’s check stand only for files it measured', async () => {
+    const user = userEvent.setup();
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async () => ({ ...watertight('body_a', 'body_b'), maxDeviation: 0.0712 })
+    );
+    renderDialog({ onCheckQuality });
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/measured deviation 0\.071 mm/);
+    expect(onCheckQuality).toHaveBeenLastCalledWith(
+      0.08,
+      expect.objectContaining({ formats: ['3mf', 'obj'] })
+    );
+    // Fewer files, the same first one: the worst of both bounds the 3MF.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.getByText(/measured deviation 0\.071 mm/)).toBeVisible();
+    // A file the check never meshed.
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Also export PLY (binary)' })
+    );
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    expect(
+      screen.getByText(/^Not checked yet: 3MF and PLY \(binary\) in/)
+    ).toBeVisible();
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Also export PLY (binary)' })
+    );
+    expect(screen.getByText(/measured deviation 0\.071 mm/)).toBeVisible();
+    // Another first file: the OBJ was measured, but not counted.
+    await user.click(screen.getByRole('radio', { name: 'OBJ' }));
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    expect(screen.getByText(/^Not checked yet: OBJ in/)).toBeVisible();
+    expect(onCheckQuality).toHaveBeenCalledTimes(1);
   });
 
   /**
@@ -1171,7 +1226,8 @@ describe('ExportDialog', () => {
   /**
    * Round 2, P2: the files an overrun is blamed on are the ones selected
    * when the export runs. After the STL was removed, the summary still
-   * named it from the check.
+   * named it from the check. (#2926: the OBJ comes first, so the check of
+   * both still stands for it alone.)
    */
   it('names the files selected now, not those of the check', async () => {
     const user = userEvent.setup();
@@ -1187,15 +1243,15 @@ describe('ExportDialog', () => {
       onExportUnitsChange: vi.fn()
     });
     await user.click(screen.getByRole('radio', { name: 'glTF (GLB)' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
     await user.click(
       screen.getByRole('checkbox', { name: 'Also export STL (binary)' })
     );
-    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
     await user.click(
       screen.getByRole('button', { name: /Check watertightness/ })
     );
     await screen.findByText(
-      /worst in the STL \(binary\) and OBJ in centimeters$/
+      /worst in the OBJ and STL \(binary\) in centimeters$/
     );
 
     await user.click(
