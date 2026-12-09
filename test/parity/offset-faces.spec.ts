@@ -321,7 +321,7 @@ describe('offset a face set', { timeout: 180_000 }, () => {
       offsetFaces([source.tops[0]!, source.floor], 6)
     );
     expect(derived.warnings.join('\n')).toContain(
-      "Offsetting face 2 after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      "Offsetting face 2 (Top face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
     );
     expect(derived.bodyRepresentations[source.bodyId]!.volume).toBeCloseTo(
       SOURCE_VOLUME,
@@ -969,7 +969,7 @@ describe('offset a face set across directions', { timeout: 300_000 }, () => {
       offsetFaces([bossTop, pocketWallX], 16)
     );
     expect(derived.warnings.join('\n')).toContain(
-      "Offsetting face 2 after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      "Offsetting face 2 (Right face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
     );
     expect(derived.bodyRepresentations[bodyId]!.volume).toBeCloseTo(before, 6);
     // Stored the other way round, the geometry still leads with the top, so
@@ -978,7 +978,7 @@ describe('offset a face set across directions', { timeout: 300_000 }, () => {
       offsetFaces([pocketWallX, bossTop], 16)
     );
     expect(reversed.warnings.join('\n')).toContain(
-      "Offsetting face 1 after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      "Offsetting face 1 (Right face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
     );
   });
 });

@@ -145,6 +145,10 @@ function vertexPoints(body: {
     .sort();
 }
 
+function dot(a: Vector3, b: Vector3): number {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
 function snapshot(face: FaceTopology): OffsetFaceSnapshot {
   return {
     faceHash: face.hash,
@@ -327,12 +331,99 @@ describe('offsetting a face set', () => {
     );
     expect(derived.warnings).toHaveLength(1);
     expect(derived.warnings[0]).toContain(
-      "Offsetting face 2 after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      "Offsetting face 2 (Top face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
     );
     expect(derived.bodyRepresentations[bodyId]!.volume).toBeCloseTo(
       PLATE_VOLUME + 2 * POST_AREA * POST_HEIGHT,
       6
     );
+  }, 60_000);
+
+  /*
+    #2377: the refusal named "face 1" while the Inspector listed no face by
+    number, and face 1 was the back wall, picked last. It now names the
+    face as the Inspector lists it: its place in the set and its direction.
+  */
+  it('names a refused face by its place in the set and its direction', async () => {
+    adapter ??= await createExactKernelAdapter();
+    let document = addPrimitiveFeature(
+      createProjectDocument('Pocketed box', toUserId('user_offset_faces')),
+      {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 64, height: 42, depth: 16 }
+      }
+    );
+    const boxId = document.bodyOrder.at(-1)!;
+    document = addPrimitiveFeature(document, {
+      name: 'Pocket tool',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 8, depth: 8 }
+    });
+    const toolId = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: 'Seat tool',
+      targetBodyId: toolId,
+      translation: { x: 4, y: 30, z: 9 },
+      rotationDeg: { x: 0, y: 0, z: 0 }
+    }).document;
+    const pocketed = booleanBodies(document, {
+      name: 'Pocket',
+      operation: 'subtract',
+      targetBodyIds: [boxId, toolId]
+    });
+    const bodyId = pocketed.bodyId;
+    const derived = await adapter.syncDocument(pocketed.document);
+    expect(derived.warnings).toEqual([]);
+    const source = { ...pocketed.document, derived };
+    // The outside face along `normal`, at the box's far extent on that axis.
+    const outside = (normal: Vector3, extent: number) => {
+      const found = planar(
+        facesOf(source, bodyId),
+        normal,
+        (face) => Math.abs(dot(face.geometry!.center, normal) - extent) < 1e-9
+      );
+      expect(found).toHaveLength(1);
+      return found[0]!;
+    };
+    const right = outside({ x: 1, y: 0, z: 0 }, 64);
+    const top = outside({ x: 0, y: 0, z: 1 }, 16);
+    const back = outside({ x: 0, y: 1, z: 0 }, 42);
+    // Stored with the face picked last first, as the workspace stores it.
+    const committed = withEdit(
+      source,
+      bodyId,
+      offsetFaces([back, right, top], 1.25)
+    );
+    expect((await adapter.syncDocument(committed)).warnings).toEqual([]);
+    const step = listFeaturesInOrder(committed).at(-1)!;
+    if (
+      step.data.featureKind !== 'direct-edit' ||
+      step.data.operation.kind !== 'offset-faces'
+    ) {
+      throw new Error('not an offset set');
+    }
+    const { operation } = step.data;
+    const withOffset = (offset: number) =>
+      updateFeature(committed, {
+        featureId: step.featureId,
+        data: { operation: { ...operation, offset } }
+      });
+    // The back wall thins to 0.125 mm: still a closed solid.
+    expect((await adapter.syncDocument(withOffset(-3.875))).warnings).toEqual(
+      []
+    );
+    // Onto the pocket's wall (-4: the move closes the wall and leaves no
+    // journal, so the right face is lost after it) and through it (-4.5:
+    // the kernel refuses the move): either way the back wall, face 1, is
+    // the step to name, never the face the chain lost after it.
+    for (const offset of [-4, -4.5]) {
+      const refused = await adapter.syncDocument(withOffset(offset));
+      expect(refused.warnings).toHaveLength(1);
+      expect(refused.warnings[0]).toContain(
+        "Offsetting face 1 (Back face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      );
+    }
   }, 60_000);
 
   it('moves a post top with its own side wall: faces that meet at an edge', async () => {

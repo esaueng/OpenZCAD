@@ -24,7 +24,7 @@ import {
   kernelRefusalRecordOf
 } from './kernel-refusal';
 import { resolveParamValue } from '@openzcad/document-core';
-import { type Vec3 } from '@openzcad/geometry';
+import { axisFaceDirection, type Vec3 } from '@openzcad/geometry';
 import {
   type DirectEditOperation,
   type FaceGeometry,
@@ -1850,11 +1850,31 @@ function offsetSetFaceDrifted(index: number, cause?: unknown): Error {
   );
 }
 
-/** A later step of the chained move refused: the faces would collide. */
-function offsetSetStepRefused(index: number, cause: unknown): Error {
+/**
+ * A later step of the chained move refused: the faces would collide.
+ *
+ * The face is named twice, as the Inspector lists an offset set's faces: by
+ * its place in the stored set ("face 1") and, when it faces along an axis,
+ * by the direction name a picked face of that orientation reads by ("Back
+ * face"). Both come from the stored set, never from the body: the stored
+ * order need not be the order the faces were picked, so the number alone
+ * pointed at nothing the user could see (#2377).
+ */
+function offsetSetStepRefused(face: OffsetSetFace, cause?: unknown): Error {
+  const direction = axisFaceDirection(face.recordedNormal);
+  const name = direction
+    ? `face ${face.label} (${direction} face)`
+    : `face ${face.label}`;
   return new Error(
-    `Offsetting face ${index} after the others would change the body's topology. Offset fewer faces, or a smaller distance.`,
-    { cause }
+    `Offsetting ${name} after the others would change the body's topology. Offset fewer faces, or a smaller distance.`,
+    cause === undefined ? undefined : { cause }
+  );
+}
+
+/** The face of a chain step's group that comes first in the stored set. */
+function firstOfGroup(group: readonly OffsetSetFace[]): OffsetSetFace {
+  return group.reduce((first, entry) =>
+    entry.label < first.label ? entry : first
   );
 }
 
@@ -1874,6 +1894,8 @@ interface OffsetSetFace {
   readonly center: Vector3;
   /** Its measured outward unit normal. */
   readonly normal: Vector3;
+  /** The outward normal the operation recorded for it, which names it. */
+  readonly recordedNormal: Vector3;
 }
 
 /**
@@ -2078,7 +2100,8 @@ function offsetFaces(
       label: 1,
       source: face,
       center: geometry.center,
-      normal
+      normal,
+      recordedNormal: operation.sourceNormal
     }
   ];
   for (const [index, snapshot] of operation.additionalFaces.entries()) {
@@ -2114,7 +2137,8 @@ function offsetFaces(
       label,
       source: resolved.face,
       center: other.center,
-      normal: other.normal
+      normal: other.normal,
+      recordedNormal: snapshot.sourceNormal
     });
   }
   const handles = setFaces.map((entry) => entry.source);
@@ -2171,10 +2195,7 @@ function offsetFaces(
     } catch (error) {
       if (error instanceof KernelRefusal) throw error;
       if (step > 0) {
-        throw offsetSetStepRefused(
-          Math.min(...group.map((entry) => entry.label)),
-          error
-        );
+        throw offsetSetStepRefused(firstOfGroup(group), error);
       }
       // The first group uses the same blend-aware kernel move as a single face.
       const message = error instanceof Error ? error.message : String(error);
@@ -2210,6 +2231,18 @@ function offsetFaces(
         !carried.normal ||
         dot(carried.normal, later.normal) < OFFSET_SET_PARALLEL
       ) {
+        // A later step that leaves the body with a different number of faces
+        // changed its topology itself: a back wall pushed exactly onto a
+        // pocket's wall closes the wall between them and the kernel keeps
+        // no journal of the move (#2377). That step's face is the one to
+        // name, not the face the chain then lost track of.
+        if (
+          step > 0 &&
+          kernel.getSolidFaces(moved.solid).length !==
+            kernel.getSolidFaces(body).length
+        ) {
+          throw offsetSetStepRefused(firstOfGroup(group));
+        }
         throw offsetSetFaceLost(later.label);
       }
       current.set(later.source, image);

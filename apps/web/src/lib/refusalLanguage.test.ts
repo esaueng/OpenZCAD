@@ -822,6 +822,11 @@ describe('kernel refusals named in the 2026-11-14 production QA', () => {
       "Offsetting face 2 after the others would change the body's topology. Offset fewer faces, or a smaller distance.";
     expect(plainRefusal(sentence)).toEqual({ message: sentence });
     expect(plainRefusal(sentence, 'topology').message).toBe(sentence);
+    // #2377: with the face's direction, as the Inspector lists the set.
+    const named =
+      "Offsetting face 1 (Back face) after the others would change the body's topology. Offset fewer faces, or a smaller distance.";
+    expect(plainRefusal(named)).toEqual({ message: named });
+    expect(plainRefusal(named, 'topology').message).toBe(named);
     // The kernel's own entity numbers still read as kernel text.
     expect(plainRefusal('offsetting face 2 hit edge 7').message).not.toBe(
       'offsetting face 2 hit edge 7'
