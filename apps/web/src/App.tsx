@@ -2925,11 +2925,6 @@ const E2E_SLOW_FRAME_MS =
 
 /** How long the model panels wait before calling the model "preparing". */
 const PANEL_PENDING_DELAY_MS = 400;
-/**
- * #2471: the longest Finish Sketch waits on a sketch solve that has not
- * reached its commit before closing the sketch anyway.
- */
-const SKETCH_FINISH_SOLVE_WAIT_MS = 60_000;
 /** How long a rebuild runs before the tool palette reads it as waiting. */
 const TOOLS_WAITING_DELAY_MS = 400;
 /** How long a hole's radius handle rests before the kernel checks the size. */
@@ -28156,13 +28151,12 @@ export function App() {
       sketchEditsInFlightRef.current.size > 0 ||
       sketchSolvingCountRef.current > 0;
     if (!busy()) return;
-    // A solve only reports through its counter. Should one never clear it,
-    // Finish still closes the sketch after this long, as it did before.
-    const solveDeadline = Date.now() + SKETCH_FINISH_SOLVE_WAIT_MS;
+    // No cap: every `setSketchSolving(true)` is paired with a `false` in its
+    // handler's `finally`, so a solve always ends the wait (re-check of
+    // #2934). Leaving or switching sketches ends Finish's interest in it.
     while (busy()) {
       const inFlight = [...sketchEditsInFlightRef.current];
       if (inFlight.length > 0) await Promise.all(inFlight);
-      else if (Date.now() > solveDeadline) break;
       else await new Promise<void>((resolve) => setTimeout(resolve, 25));
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
@@ -29712,6 +29706,14 @@ export function App() {
     // settle before deciding what Finish reports. Finish closes the sketch
     // it was asked for: if the user left it or opened another meanwhile,
     // that later choice stands.
+    if (
+      sketchEditsInFlightRef.current.size > 0 ||
+      sketchSolvingCountRef.current > 0
+    ) {
+      setStatus('Finishing the sketch once its last edit settles…', {
+        unlogged: true
+      });
+    }
     await settleSketchEdits();
     const settled = openSketchIdentity();
     if (
@@ -29736,6 +29738,8 @@ export function App() {
       current.mode !== 'sketch' ||
       current.session.plane !== starting.session.plane ||
       sketchSessionGenerationRef.current !== generation ||
+      // Another sketch, or this one opened again, during the wait (#2471).
+      sketchEntryRef.current !== asked.entry ||
       managerRef.current !== manager ||
       // New work supersedes the pending exit.
       sketchDrawQueueRef.current !== queued ||

@@ -104,8 +104,12 @@ describe('Finish Sketch wiring (#2471)', () => {
     expect(settle).toMatch(
       /sketchEditsInFlightRef\.current\.size > 0 \|\|\s*sketchSolvingCountRef\.current > 0/
     );
-    // A solve that never clears its count cannot hold Finish for ever.
-    expect(settle).toMatch(/else if \(Date\.now\(\) > solveDeadline\) break;/);
+    // No deadline: a long solve's refusal still reaches Finish (re-check of
+    // #2934), and the wait is said on the status line.
+    expect(settle).not.toMatch(/Date\.now\(\)|deadline/i);
+    expect(finish).toMatch(
+      /setStatus\('Finishing the sketch once its last edit settles…'/
+    );
     // Counted, so an older solve ending does not clear a newer one; the
     // leave-sketch reset clears only what the bar shows (re-check of #2934).
     expect(app).toMatch(
@@ -117,6 +121,16 @@ describe('Finish Sketch wiring (#2471)', () => {
     );
     expect(app).toMatch(
       /trackSketchEdit\(geometry\.solveSketch\(\.\.\.args\)\)/
+    );
+  });
+
+  it('closes only the opening it was asked for after the drawing queue too', () => {
+    // Re-check of #2934: B opened and A reopened while inferred relations
+    // settle must not let the earlier Finish close the reopened A.
+    const queue = finish.indexOf('await queued;');
+    expect(queue).toBeGreaterThan(-1);
+    expect(finish.slice(queue)).toMatch(
+      /sketchSessionGenerationRef\.current !== generation \|\|\s*(?:\/\/[^\n]*\n\s*)*sketchEntryRef\.current !== asked\.entry \|\|/
     );
   });
 
