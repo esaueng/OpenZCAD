@@ -165,6 +165,171 @@ function splitRim(kernel: RemusKernel, solid: number, z: number) {
   return copy!;
 }
 
+/**
+ * A Ø10.9 bore over a Ø14 counterbore whose ceiling at Z=4 is partitioned
+ * into two coplanar faces: a small one between half the rim, two radial
+ * lines and an R6 arc, and the rest. Only the larger face reaches the
+ * counterbore's wall. Built by editing the arena, as nothing else here can.
+ */
+function partitionedCeiling(kernel: RemusKernel) {
+  let solid = kernel.cut(stock(kernel), cylinder(kernel, BORE, -1, 17));
+  solid = kernel.cut(solid, cylinder(kernel, 14, -1, 4));
+  interface Use {
+    edge: number;
+    forward: boolean;
+  }
+  interface Circle {
+    center: number[];
+    radius: number;
+    u_axis: number[];
+    v_axis: number[];
+  }
+  type Edge = {
+    start: number;
+    end: number;
+    curve: { Circle?: Circle } | string;
+    trim?: [number, number];
+    tolerance?: number | null;
+  };
+  const arena = JSON.parse(
+    new TextDecoder().decode(kernel.serializeSolids(Uint32Array.of(solid)))
+  ) as {
+    vertices: { point: number[]; tolerance?: number }[];
+    edges: Edge[];
+    wires: { edges: Use[]; closed: boolean }[];
+    faces: {
+      outer_wire: number;
+      inner_wires: number[];
+      surface: { Plane?: { d: number }; Cylinder?: { radius: number } };
+    }[];
+    shells: { faces: number[] }[];
+    boundary_authority: {
+      faces: { outer_loop: number; inner_loops: number[] }[];
+      loops: { coedges: number[]; closed: boolean }[];
+      coedges: Use[];
+    };
+  };
+  const circleOf = (edge: Edge) =>
+    typeof edge.curve === 'string' ? undefined : edge.curve.Circle;
+  const rim = arena.edges.findIndex((edge) => {
+    const circle = circleOf(edge);
+    return (
+      circle !== undefined &&
+      Math.abs(circle.center[2]! - 4) < 1e-9 &&
+      Math.abs(circle.radius - BORE / 2) < 1e-9
+    );
+  });
+  const ceiling = arena.faces.findIndex(
+    (face) =>
+      face.surface.Plane && Math.abs(Math.abs(face.surface.Plane.d) - 4) < 1e-9
+  );
+  const bore = arena.faces.findIndex(
+    (face) =>
+      face.surface.Cylinder &&
+      Math.abs(face.surface.Cylinder.radius - BORE / 2) < 1e-9
+  );
+  expect([rim, ceiling, bore].every((index) => index >= 0)).toBe(true);
+  const hole = arena.faces[ceiling]!.inner_wires.find((wire) =>
+    arena.wires[wire]!.edges.some((use) => use.edge === rim)
+  )!;
+  const boreWire = arena.faces[bore]!.outer_wire;
+  const edge = arena.edges[rim]!;
+  const circle = circleOf(edge)!;
+  const at = (radius: number, angle: number) =>
+    circle.center.map(
+      (value, axis) =>
+        value +
+        radius *
+          (circle.u_axis[axis]! * Math.cos(angle) +
+            circle.v_axis[axis]! * Math.sin(angle))
+    );
+  const vertex = (point: number[]) =>
+    arena.vertices.push({ point, tolerance: 1e-7 }) - 1;
+  const addEdge = (value: Edge) => arena.edges.push(value) - 1;
+  const [low] = edge.trim!;
+  const middle = vertex(at(circle.radius, low + Math.PI));
+  const outerStart = vertex(at(6, low));
+  const outerEnd = vertex(at(6, low + Math.PI));
+  arena.edges[rim] = { ...edge, end: middle, trim: [low, low + Math.PI] };
+  const rimB = addEdge({
+    ...edge,
+    start: middle,
+    trim: [low + Math.PI, low + 2 * Math.PI]
+  });
+  const line = (start: number, end: number) =>
+    addEdge({ start, end, curve: 'Line', tolerance: 1e-7 });
+  const out = line(edge.start, outerStart);
+  const arc = addEdge({
+    start: outerStart,
+    end: outerEnd,
+    curve: { Circle: { ...circle, radius: 6 } },
+    tolerance: 1e-7,
+    trim: [low, low + Math.PI]
+  });
+  const back = line(outerEnd, middle);
+  const authority = arena.boundary_authority;
+  const setLoop = (index: number, uses: [number, boolean][]) => {
+    const edges = uses.map(([edge, forward]) => ({ edge, forward }));
+    const coedges = edges.map(
+      (use) =>
+        authority.coedges.push({ ...use, periodic_winding: [0, 0] } as Use) - 1
+    );
+    if (index < 0) {
+      arena.wires.push({ edges, closed: true });
+      return authority.loops.push({ coedges, closed: true }) - 1;
+    }
+    arena.wires[index] = { edges, closed: true };
+    authority.loops[index] = { coedges, closed: true };
+    return index;
+  };
+  const boreSeam = arena.wires[boreWire]!.edges.filter(
+    (use) => use.edge !== rim
+  );
+  setLoop(hole, [
+    [rimB, false],
+    [back, false],
+    [arc, false],
+    [out, false]
+  ]);
+  setLoop(boreWire, [
+    [rim, true],
+    [rimB, true],
+    ...boreSeam.map((use): [number, boolean] => [use.edge, use.forward])
+  ]);
+  const small = setLoop(-1, [
+    [out, true],
+    [arc, true],
+    [back, true],
+    [rim, false]
+  ]);
+  arena.faces.push({
+    ...arena.faces[ceiling]!,
+    outer_wire: small,
+    inner_wires: []
+  });
+  authority.faces.push({ outer_loop: small, inner_loops: [] });
+  arena.shells[0]!.faces.push(arena.faces.length - 1);
+  // Drop the coedges no loop uses any more.
+  const kept: Use[] = [];
+  for (const loop of authority.loops)
+    loop.coedges = loop.coedges.map(
+      (index) => kept.push(authority.coedges[index]!) - 1
+    );
+  authority.coedges = kept;
+  const text = JSON.stringify(arena, (_key, value: unknown) =>
+    Object.is(value, -0) ? '__negative_zero__' : value
+  ).replaceAll('"__negative_zero__"', '-0.0');
+  const [copy] = kernel.deserializeSolids(new TextEncoder().encode(text));
+  expect(kernel.validateSolid(copy!)).toBe(0);
+  expect(
+    Array.from(kernel.getSolidFaces(copy!)).filter((face) => {
+      const g = measureFaceGeometry(kernel, face);
+      return g?.surfaceType === 'plane' && Math.abs(g.center.z - 4) < 1e-9;
+    })
+  ).toHaveLength(2);
+  return copy!;
+}
+
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 
 /** Every face's class, size and placement, and its area, to 1e-6. */
@@ -378,6 +543,21 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
     wallOf(kernel, resized.solid, WIDER, 4);
     expect(kernel.volume(resized.solid, 1e-5)).toBeCloseTo(
       volume - ring(WIDER, BORE) * 12,
+      6
+    );
+  });
+
+  it('holds a counterbore ceiling split into faces only one of which meets its wall', () => {
+    const kernel = new RemusKernel();
+    const solid = partitionedCeiling(kernel);
+    const volume = kernel.volume(solid, 1e-5);
+    const resized = resize(kernel, solid, { diameter: BORE, from: 4 }, 15);
+    expect(resized.held).toMatchObject({ start: true, end: false, steps: [7] });
+    expect(kernel.validateSolid(resized.solid)).toBe(0);
+    wallOf(kernel, resized.solid, 15, 4);
+    wallOf(kernel, resized.solid, 14, 0);
+    expect(kernel.volume(resized.solid, 1e-5)).toBeCloseTo(
+      volume - ring(15, BORE) * 12,
       6
     );
   });

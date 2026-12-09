@@ -699,13 +699,42 @@ function throughHoleHeldEnds(
       if (isHeld) heldAcross.push(...planes);
       return isHeld;
     }
-    // A rim split into arcs can meet several planes: each must be a
-    // shoulder or a pocket's ceiling, or half an open mouth would be cut as
-    // if it were a step.
+    // A rim split into arcs can meet several planes, all in the rim's plane.
+    // All of them shoulders: held. A shoulder beside a plane facing away is
+    // half an open mouth: not held. All facing away: held only when the
+    // connected coplanar region they belong to is a pocket's ceiling, bounded
+    // by a full circle of the pocket's wall (a ceiling can be split into
+    // faces only one of which reaches that wall).
+    const into = normals.map((normal) => dot(normal!, axis) * outward < 0);
+    if (into.every(Boolean)) return true;
+    if (into.some(Boolean)) return false;
+    const coplanar = (candidate: number) => {
+      const normal = squarePlane(candidate);
+      const measured = measureFaceGeometry(kernel, candidate);
+      return (
+        normal !== null &&
+        dot(normal, axis) * outward > 0 &&
+        measured !== undefined &&
+        Math.abs(
+          dot(subtract(measured.center, geometry.axisStart), axis) - at
+        ) <= tolerance
+      );
+    };
+    const region = new Set(planes);
+    const pending = [...planes];
+    while (pending.length > 0) {
+      const plane = pending.pop()!;
+      for (const edge of kernel.getFaceEdges(plane)) {
+        if (rim.has(edge)) continue;
+        for (const next of across(edge, plane))
+          if (!region.has(next) && coplanar(next)) {
+            region.add(next);
+            pending.push(next);
+          }
+      }
+    }
     const found: number[] = [];
-    const isHeld = planes.every((plane, index) => {
-      if (dot(normals[index]!, axis) * outward < 0) return true;
-      let ceiling = false;
+    for (const plane of region)
       for (const edge of kernel.getFaceEdges(plane)) {
         if (rim.has(edge)) continue;
         const circle = circleOf(edge);
@@ -716,15 +745,11 @@ function throughHoleHeldEnds(
           across(edge, plane).some((wall) =>
             pocketWall(wall, circle.radius, at, outward)
           )
-        ) {
-          ceiling = true;
+        )
           found.push(circle.radius);
-        }
       }
-      return ceiling;
-    });
-    if (isHeld) steps.push(...found);
-    return isHeld;
+    steps.push(...found);
+    return found.length > 0;
   };
   return {
     start: held(0, -1),
