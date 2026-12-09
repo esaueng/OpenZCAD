@@ -16,6 +16,7 @@ import {
 import { getAssemblyRuntime } from '../assembly/assemblyRuntime';
 import { loopStudyPose } from '../assembly/loopDrive';
 import { motionFrameSchedule } from './frameSchedule';
+import { avoidWindowsReservedName } from '../windowsReservedNames';
 
 export type AnimationFormat = 'gif' | 'webm';
 export type AnimationSize = 'viewport' | '720' | '1080';
@@ -39,7 +40,10 @@ export function animationFileName(
       .trim()
       .slice(0, 80)
       .replace(/[. ]+$/, '');
-  return `${clean(project) || 'Project'} - ${clean(study) || 'Animation'}.${format}`;
+  // #2508: `NUL.v2 - Spin.gif` would still name a device on Windows.
+  return avoidWindowsReservedName(
+    `${clean(project) || 'Project'} - ${clean(study) || 'Animation'}.${format}`
+  );
 }
 
 export async function encodeStudy(

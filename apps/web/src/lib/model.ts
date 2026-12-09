@@ -1,4 +1,5 @@
 import { saveFile } from './saveFile';
+import { avoidWindowsReservedName } from './windowsReservedNames';
 import {
   evaluateExpression,
   isValidParameterName,
@@ -268,11 +269,18 @@ export function downloadText(
   void saveFile(name, new Blob([value], { type: contentType }));
 }
 
-/** File-safe stem derived from the project name (e.g. for exports). */
+/**
+ * File-safe stem derived from the project name (e.g. for exports): ASCII,
+ * never empty and never a Windows reserved device name (#2508).
+ */
 export function exportFileStem(projectName: string): string {
   const cleaned = projectName
     .trim()
     .replace(/[^a-zA-Z0-9._ -]+/g, '')
     .replace(/\s+/g, '-');
-  return cleaned.length > 0 ? cleaned : 'openzcad-part';
+  // #2508: `NUL` or `con.v2` would name a device on Windows once an
+  // extension follows, so a reserved name keeps a `_` after it.
+  return cleaned.length > 0
+    ? avoidWindowsReservedName(cleaned)
+    : 'openzcad-part';
 }

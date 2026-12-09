@@ -1,3 +1,4 @@
+import { avoidWindowsReservedName } from './windowsReservedNames';
 import { saveFile } from './saveFile';
 import {
   durationBucket,
@@ -468,8 +469,10 @@ export async function downloadProjectArtifact(
   const bytes = local
     ? backupFileBytes(local)
     : await archivedBytes(artifact.artifactId, undefined, artifact.projectId);
+  // #2508: a stored name such as an imported `NUL.step` is saved with a
+  // `_` after the device name, as every export is.
   downloadBackupFile(
-    artifact.name,
+    avoidWindowsReservedName(artifact.name),
     new Blob([bytes], { type: artifact.contentType })
   );
 }
