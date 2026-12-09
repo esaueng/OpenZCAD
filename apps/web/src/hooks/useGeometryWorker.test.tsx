@@ -777,6 +777,40 @@ describe('useGeometryWorker', () => {
     });
     await rejected;
   });
+  it('reports a worker gone for good, and nothing a rebuild may retry (#2855)', async () => {
+    installWorker();
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    expect(result.current.terminalFailure).toBeNull();
+    // A rebuild the worker reports failed (a download it retries) is not
+    // the worker going away.
+    act(() =>
+      FakeWorker.instances[0]!.emit({
+        type: 'state',
+        phase: 'failed',
+        stale: true,
+        error: 'The STEP translator could not be downloaded.'
+      })
+    );
+    expect(result.current.state.phase).toBe('failed');
+    expect(result.current.terminalFailure).toBeNull();
+    // Each crash restarts the worker until the restarts run out.
+    for (let crash = 0; crash < 10; crash += 1) {
+      const live = FakeWorker.instances.at(-1)!;
+      await act(async () => {
+        live.onerror?.({} as ErrorEvent);
+      });
+      if (result.current.terminalFailure) break;
+    }
+    expect(result.current.terminalFailure).toMatch(
+      /could not be restarted; reload the page to recover\.$/
+    );
+    // An edit's invalidate() reads as starting again, but no worker is left
+    // to build it: the failure stands.
+    act(() => result.current.invalidate());
+    expect(result.current.state.phase).toBe('starting');
+    expect(result.current.terminalFailure).toMatch(/could not be restarted/);
+  });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {
     installWorker();
     const viewport = await import('@openzcad/viewport');

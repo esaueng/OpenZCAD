@@ -47095,11 +47095,7 @@ export function App() {
                 document={doc}
                 bodies={doc.derived.bodyRepresentations}
                 geometryPending={!geometry.isReadyFor(doc)}
-                geometryFailure={
-                  geometry.state.phase === 'failed'
-                    ? (geometry.state.error ?? 'The geometry worker failed.')
-                    : null
-                }
+                geometryFailure={geometry.terminalFailure ?? null}
                 failedBodies={failedHistoryBodies}
                 failedFeatures={failedHistoryFeatureNames}
                 rebuildProgress={

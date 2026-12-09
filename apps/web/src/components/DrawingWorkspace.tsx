@@ -485,10 +485,10 @@ export interface DrawingWorkspaceProps {
    */
   geometryPending: boolean;
   /**
-   * #2855: why the model could not be built, once no rebuild is under way
-   * (the geometry worker failed for good, or its rebuild failed): a sheet
-   * that waits for the model (`geometryPending`) is then never drawn, and
-   * says so. Null or absent while a rebuild may still finish.
+   * #2855: why the model can no longer be built (the geometry worker is
+   * gone for good, `terminalFailure`): a sheet that waits for the model
+   * (`geometryPending`) is then never drawn, and says so. Null or absent
+   * while a rebuild may still finish, a retried one included.
    */
   geometryFailure?: string | null;
   /**

@@ -283,6 +283,14 @@ export interface GeometryWorkerApi {
    */
   fontsArrived: number;
   /**
+   * #2855: why the geometry worker is gone for good (its restarts ran out,
+   * or the page must reload), so no rebuild will finish until a reload.
+   * Null while a rebuild may still finish: a worker running, restarting or
+   * waiting for the connection, or a failed rebuild it may retry. Not
+   * cleared by `invalidate()`, which no worker is left to answer.
+   */
+  terminalFailure?: string | null;
+  /**
    * F06 (#2463): the user's sketch solves under way. A configuration row's
    * background check yields to them (`solveSketch`'s `background`).
    */
@@ -812,6 +820,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     stale: true
   });
   const [fontsArrived, setFontsArrived] = useState(0);
+  const [terminalFailure, setTerminalFailure] = useState<string | null>(null);
   const [workerSpawns, setWorkerSpawns] = useState(0);
 
   // The host closes over React state that changes every render; reading it
@@ -999,11 +1008,11 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           stale: true,
           error: message
         });
-        hostRef.current.onError(
-          reloadRequired
-            ? message
-            : `${message} The geometry worker could not be restarted; reload the page to recover.`
-        );
+        const terminal = reloadRequired
+          ? message
+          : `${message} The geometry worker could not be restarted; reload the page to recover.`;
+        if (!disposed) setTerminalFailure(terminal);
+        hostRef.current.onError(terminal);
       }
     };
 
@@ -1026,6 +1035,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         return;
       }
       workerRef.current = worker;
+      setTerminalFailure(null);
       lastWorkerMessageAt = Date.now();
       livePhase = 'starting';
       workerPhase = 'starting';
@@ -1954,6 +1964,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   return {
     state,
     fontsArrived,
+    terminalFailure,
     workerSpawns,
     foregroundWork: foreground.current.work,
     prepareKernel() {
