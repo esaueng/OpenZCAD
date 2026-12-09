@@ -221,6 +221,7 @@ import {
 import type { SketchCompositeSummary } from './components/SketchEntityEditor';
 import { useWorkspaceResume } from './hooks/useWorkspaceResume';
 import { useWorkspaceResumeNotice } from './hooks/useWorkspaceResumeNotice';
+import { useStructurallyStable } from './hooks/useStructurallyStable';
 import { buildMeasurementRecord } from './lib/measurementRecord';
 import {
   loadProjectBackupFiles,
@@ -28930,38 +28931,46 @@ export function App() {
     interaction.mode === 'sketch'
       ? (interaction.session.selectedConstraintId ?? null)
       : null;
-  const sketchRelationChips = useMemo(
-    () =>
-      sketchModeState && doc
-        ? sketchRelationGlyphs(
-            sketchModeState.objects,
-            editingSketchNode?.constraints ?? [],
-            (value) =>
-              evalParamValue(value, parameterScope.scope, doc.units) ??
-              undefined,
-            {
-              visibility: appSettings.sketching.relationGlyphs,
-              selectedObjectId: sketchModeState.selectedObjectId,
-              selectedConstraintId: selectedSketchConstraintId,
-              hiddenKinds: new Set(appSettings.sketching.hiddenRelationGlyphs),
-              alsoShownConstraintIds: new Set(recentInferredConstraintIds),
-              conflictingConstraintIds: new Set(
-                sketchSolveStatus?.conflictingConstraintIds ?? []
-              )
-            }
-          )
-        : [],
-    [
-      sketchModeState,
-      doc,
-      editingSketchNode,
-      parameterScope.scope,
-      appSettings.sketching.relationGlyphs,
-      appSettings.sketching.hiddenRelationGlyphs,
-      selectedSketchConstraintId,
-      sketchSolveStatus,
-      recentInferredConstraintIds
-    ]
+  // Recomputed from every new document (a save, a sync stamp) but rarely
+  // different: kept as the same arrays while they hold the same data, so the
+  // viewer does not tear its glyph layer down and leave the chips off the
+  // page for a frame on each save.
+  const sketchRelationChips = useStructurallyStable(
+    useMemo(
+      () =>
+        sketchModeState && doc
+          ? sketchRelationGlyphs(
+              sketchModeState.objects,
+              editingSketchNode?.constraints ?? [],
+              (value) =>
+                evalParamValue(value, parameterScope.scope, doc.units) ??
+                undefined,
+              {
+                visibility: appSettings.sketching.relationGlyphs,
+                selectedObjectId: sketchModeState.selectedObjectId,
+                selectedConstraintId: selectedSketchConstraintId,
+                hiddenKinds: new Set(
+                  appSettings.sketching.hiddenRelationGlyphs
+                ),
+                alsoShownConstraintIds: new Set(recentInferredConstraintIds),
+                conflictingConstraintIds: new Set(
+                  sketchSolveStatus?.conflictingConstraintIds ?? []
+                )
+              }
+            )
+          : [],
+      [
+        sketchModeState,
+        doc,
+        editingSketchNode,
+        parameterScope.scope,
+        appSettings.sketching.relationGlyphs,
+        appSettings.sketching.hiddenRelationGlyphs,
+        selectedSketchConstraintId,
+        sketchSolveStatus,
+        recentInferredConstraintIds
+      ]
+    )
   );
   // A relation is picked from its glyph, so the pick lasts only while that
   // glyph is drawn: a filter that hides its kind, glyphs turned off, or an
@@ -28983,37 +28992,41 @@ export function App() {
     }
   }, [selectedSketchConstraintId, selectedSketchConstraintDrawn]);
   // The drawn curves relation glyphs keep clear of, only while any show.
-  const sketchRelationStrokeSegments = useMemo(
-    () =>
-      sketchModeState && doc && sketchRelationChips.length > 0
-        ? sketchRelationStrokes(
-            sketchModeState.objects,
-            (value) =>
-              evalParamValue(value, parameterScope.scope, doc.units) ??
-              undefined,
-            textOutlineBudgetError
-          )
-        : undefined,
-    [
-      sketchModeState,
-      doc,
-      parameterScope.scope,
-      sketchRelationChips.length,
-      textOutlineBudgetError
-    ]
+  const sketchRelationStrokeSegments = useStructurallyStable(
+    useMemo(
+      () =>
+        sketchModeState && doc && sketchRelationChips.length > 0
+          ? sketchRelationStrokes(
+              sketchModeState.objects,
+              (value) =>
+                evalParamValue(value, parameterScope.scope, doc.units) ??
+                undefined,
+              textOutlineBudgetError
+            )
+          : undefined,
+      [
+        sketchModeState,
+        doc,
+        parameterScope.scope,
+        sketchRelationChips.length,
+        textOutlineBudgetError
+      ]
+    )
   );
   // And every pickable point (centres, ends, the origin), likewise.
-  const sketchRelationKeepOutPoints = useMemo(
-    () =>
-      sketchModeState && doc && sketchRelationChips.length > 0
-        ? sketchRelationKeepOuts(
-            sketchModeState.objects,
-            (value) =>
-              evalParamValue(value, parameterScope.scope, doc.units) ??
-              undefined
-          )
-        : undefined,
-    [sketchModeState, doc, parameterScope.scope, sketchRelationChips.length]
+  const sketchRelationKeepOutPoints = useStructurallyStable(
+    useMemo(
+      () =>
+        sketchModeState && doc && sketchRelationChips.length > 0
+          ? sketchRelationKeepOuts(
+              sketchModeState.objects,
+              (value) =>
+                evalParamValue(value, parameterScope.scope, doc.units) ??
+                undefined
+            )
+          : undefined,
+      [sketchModeState, doc, parameterScope.scope, sketchRelationChips.length]
+    )
   );
   // The viewport's copy of the session also knows whether a solve or rebuild
   // owns the sketch, so a click cannot place text the card has disabled.
