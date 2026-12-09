@@ -787,6 +787,50 @@ describe('a coupled joint’s own free motion, edited in an open study', () => {
     expect(screen.queryByText(/That move was not keyed/)).toBeNull();
   });
 
+  it('keys the follower’s Distance after a draft that paused its mate’s sweep was dropped and its details reopened (#2957 re-check)', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { manager, details, study } = mounted();
+    act(() => assemblyRuntime.startJointSweep('turn_a', 0, 'ping-pong', 2));
+    act(() => assemblyRuntime.selectJoint('turn_b'));
+    const playback = getAssemblyRuntime().playback;
+    if (!playback) throw new Error('no sweep');
+    const next = playbackFrame(
+      manager.document.assembly!,
+      playback,
+      playback.startedAtMs + 500
+    );
+    if (!next) throw new Error('no frame');
+    act(() => assemblyRuntime.setOverrides(next.overrides, next.drivers));
+    const distance = () =>
+      within(details()).getByRole('textbox', { name: 'Distance' });
+    // A draft that is no number pauses the sweep and commits nothing.
+    act(() => distance().focus());
+    fireEvent.change(distance(), { target: { value: '-' } });
+    fireEvent.keyDown(distance(), { key: 'Enter' });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    // The details close and open again: they keep nothing of the pause.
+    act(() => assemblyRuntime.selectJoint(null));
+    expect(screen.queryByLabelText('Turn B details')).toBeNull();
+    act(() => assemblyRuntime.selectJoint('turn_b'));
+    act(() => distance().focus());
+    fireEvent.change(distance(), { target: { value: '7' } });
+    fireEvent.keyDown(distance(), { key: 'Enter' });
+
+    expect(study().tracks).toEqual([
+      { jointId: 'turn_a', dof: 0, keys: trackA },
+      {
+        jointId: 'turn_b',
+        dof: 1,
+        keys: [
+          { t: 0, value: 0, easing: 'linear' },
+          { t: 1, value: 7, easing: 'linear' }
+        ]
+      }
+    ]);
+    expect(logged).not.toHaveBeenCalled();
+    expect(screen.queryByText(/That move was not keyed/)).toBeNull();
+  });
+
   it('keys the Distance number field the same way, and the coupled turn still keys its gear', () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { details, study } = mounted();

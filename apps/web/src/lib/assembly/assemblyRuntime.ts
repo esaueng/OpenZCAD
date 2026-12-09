@@ -248,6 +248,12 @@ export type AssemblyLoopDriver = (
 ) => LoopDriveOutcome | null;
 let loopDriver: AssemblyLoopDriver | null = null;
 let lastPreviewId = 0;
+/**
+ * The edit values an Animate sweep showed when `pausePlayback` stopped it
+ * (#2957). Kept here, not in the details that paused it, so closing and
+ * reopening them does not forget it; any new edit values replace it.
+ */
+let pausedSweepLayer: ReadonlyMap<string, readonly number[]> | null = null;
 
 function emit(next: AssemblyRuntimeState): void {
   if (next === state) return;
@@ -322,6 +328,7 @@ export function registerStudyPoseSink(next: StudyPoseSink | null): void {
 export const assemblyRuntime = {
   /** Back to nothing selected, nothing playing, no tool: on project switch. */
   reset(): void {
+    pausedSweepLayer = null;
     emit({ ...INITIAL, active: state.active });
   },
   setActive(active: boolean): void {
@@ -597,7 +604,19 @@ export const assemblyRuntime = {
    */
   pausePlayback(): void {
     if (!state.playback) return;
+    pausedSweepLayer =
+      state.playback.kind === 'joint' ? state.editOverrides : null;
     patch({ playback: null });
+  },
+  /**
+   * Ends a sweep `pausePlayback` paused while the parts still show it, as
+   * `stop` ends a playing one: the saved values come back, since a sweep's
+   * pose is never an edit (#2957).
+   */
+  endPausedSweep(): void {
+    const layer = pausedSweepLayer;
+    pausedSweepLayer = null;
+    if (layer !== null && state.editOverrides === layer) assemblyRuntime.stop();
   },
   /** Stops playback; the parts return to their saved values. */
   stop(): void {
