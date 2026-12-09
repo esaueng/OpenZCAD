@@ -2632,6 +2632,52 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       ).toBeNull();
     });
 
+    it('neither breaks nor checks a saved dimension on a pinned part while its view is drawn (#2889 review)', async () => {
+      const sheet = partFenced(listed(fronts(null)), assembled, [
+        [bodyId, NARROW]
+      ]);
+      let release!: () => void;
+      const built = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      render(
+        sizedWorkspace(assembled, sheet, {
+          requestDrawRow: drawRowFrom(async (row) => {
+            await built;
+            return { bodies: sizedBodies(row) };
+          })
+        })
+      );
+      const unread = await screen.findByRole('list', {
+        name: 'Views not checked'
+      });
+      expect(unread).toHaveTextContent(
+        'a part it draws in its own configuration is still being built.'
+      );
+      // The dimension is whole, and the check says nothing of it until the
+      // view is drawn.
+      expect(document.querySelector('.drawing-sheet-item.is-broken')).toBeNull();
+      expect(screen.queryByText(/Not checked ·/)).toBeNull();
+      expect(
+        screen.queryByText(/does not measure anything/)
+      ).toBeNull();
+      expect(screen.queryByText(/x = 70/)).toBeNull();
+      await act(async () => {
+        release();
+        await built;
+      });
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('list', { name: 'Views not checked' })
+        ).toBeNull()
+      );
+      expect(document.querySelector('.drawing-sheet-item.is-broken')).toBeNull();
+      expect(screen.queryByText(/Not checked ·/)).toBeNull();
+      expect(screen.queryByText(/x = 70/)).toBeNull();
+    });
+
     it('leaves a view unchecked whose pinned part’s row failed, never checking the active row’s part (#2889)', async () => {
       const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
       render(
