@@ -6,6 +6,7 @@ import {
   waitFor,
   within
 } from '@testing-library/react';
+import { useCallback, useState, type ComponentProps } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AuthSession } from '@openzcad/shared';
 import type { WorkspaceSaveState } from '../lib/cloudProjectAutosave';
@@ -18,7 +19,10 @@ import {
   IDENTITY_DISCONTINUED_PROBLEM
 } from '../lib/e2ee/encryptionStatus';
 import { CAD_IMPORT_ACCEPT } from '../lib/appleTouch';
-import type { ExactExportControls } from '../lib/exactExportScope';
+import {
+  EXACT_EXPORT_CHECKING,
+  type ExactExportControls
+} from '../lib/exactExportScope';
 
 function renderTopBar(
   options: {
@@ -40,6 +44,11 @@ function renderTopBar(
     exactExport?: ExactExportControls | null;
     exactExportDisabledReason?: string | null;
     onExactExportShown?: () => () => void;
+    /**
+     * Props the TopBar's parent derives from its own state, as App derives
+     * STEP's Checking… from the hold `onExactExportShown` takes.
+     */
+    useParentProps?: () => Partial<ComponentProps<typeof TopBar>>;
     projectName?: string;
     encryption?: EncryptionIndicatorProps | null;
     shareSession?: {
@@ -76,61 +85,68 @@ function renderTopBar(
     onReviewConflict: vi.fn()
   };
   const { onReviewConflict, ...rest } = handlers;
-  render(
-    <TopBar
-      projectName={options.projectName ?? 'Plate'}
-      units="mm"
-      canExport={options.canExport ?? false}
-      exportScope={null}
-      exportWithheld={options.exportWithheld ?? null}
-      exportUnavailableReason={options.exportUnavailableReason ?? null}
-      exactExport={options.exactExport ?? null}
-      {...(options.onExactExportShown
-        ? { onExactExportShown: options.onExactExportShown }
-        : {})}
-      {...('exactExportDisabledReason' in options
-        ? { exactExportDisabledReason: options.exactExportDisabledReason }
-        : {})}
-      saveState={options.saveState ?? 'local'}
-      geometryPending={options.geometryPending}
-      geometryFailed={options.geometryFailed}
-      editPending={options.editPending}
-      editRefusal={options.editRefusal}
-      editRefusalReopens={options.editRefusalReopens}
-      warningCount={options.warningCount}
-      reloadPrompt={options.reloadPrompt ?? null}
-      saveToAccount={options.saveToAccount ?? false}
-      knownDeviceOnly={options.knownDeviceOnly ?? false}
-      localOnlySourceCount={options.localOnlySourceCount ?? 0}
-      artifacts={[]}
-      session={
-        options.signedIn
-          ? ({ userId: 'user-1', email: 'a@example.com' } as AuthSession)
-          : null
-      }
-      accountState={
-        options.accountState ?? (options.signedIn ? 'signed-in' : 'signed-out')
-      }
-      collaborationStatus={options.collaborationStatus ?? 'offline'}
-      collaborationFailure={options.collaborationFailure}
-      readOnlySeat={options.readOnlySeat}
-      collaboratorCount={0}
-      shareSession={options.shareSession ?? null}
-      projectSharingEnabled
-      workspaceMode="build"
-      canRenameProject
-      buildModeDisabledReason={options.buildModeDisabledReason ?? null}
-      tweakModeDisabledReason={options.tweakModeDisabledReason ?? null}
-      drawingModeDisabledReason={options.drawingModeDisabledReason ?? null}
-      assembleModeDisabledReason={options.assembleModeDisabledReason ?? null}
-      onArchiveLocalSources={vi.fn()}
-      onGoHome={vi.fn()}
-      onOpenSettings={vi.fn()}
-      encryption={options.encryption ?? null}
-      {...rest}
-      {...(options.conflictDeferred ? { onReviewConflict } : {})}
-    />
-  );
+  const useParentProps = options.useParentProps ?? (() => ({}));
+  function Parent() {
+    const parentProps = useParentProps();
+    return (
+      <TopBar
+        projectName={options.projectName ?? 'Plate'}
+        units="mm"
+        canExport={options.canExport ?? false}
+        exportScope={null}
+        exportWithheld={options.exportWithheld ?? null}
+        exportUnavailableReason={options.exportUnavailableReason ?? null}
+        exactExport={options.exactExport ?? null}
+        {...(options.onExactExportShown
+          ? { onExactExportShown: options.onExactExportShown }
+          : {})}
+        {...('exactExportDisabledReason' in options
+          ? { exactExportDisabledReason: options.exactExportDisabledReason }
+          : {})}
+        saveState={options.saveState ?? 'local'}
+        geometryPending={options.geometryPending}
+        geometryFailed={options.geometryFailed}
+        editPending={options.editPending}
+        editRefusal={options.editRefusal}
+        editRefusalReopens={options.editRefusalReopens}
+        warningCount={options.warningCount}
+        reloadPrompt={options.reloadPrompt ?? null}
+        saveToAccount={options.saveToAccount ?? false}
+        knownDeviceOnly={options.knownDeviceOnly ?? false}
+        localOnlySourceCount={options.localOnlySourceCount ?? 0}
+        artifacts={[]}
+        session={
+          options.signedIn
+            ? ({ userId: 'user-1', email: 'a@example.com' } as AuthSession)
+            : null
+        }
+        accountState={
+          options.accountState ??
+          (options.signedIn ? 'signed-in' : 'signed-out')
+        }
+        collaborationStatus={options.collaborationStatus ?? 'offline'}
+        collaborationFailure={options.collaborationFailure}
+        readOnlySeat={options.readOnlySeat}
+        collaboratorCount={0}
+        shareSession={options.shareSession ?? null}
+        projectSharingEnabled
+        workspaceMode="build"
+        canRenameProject
+        buildModeDisabledReason={options.buildModeDisabledReason ?? null}
+        tweakModeDisabledReason={options.tweakModeDisabledReason ?? null}
+        drawingModeDisabledReason={options.drawingModeDisabledReason ?? null}
+        assembleModeDisabledReason={options.assembleModeDisabledReason ?? null}
+        onArchiveLocalSources={vi.fn()}
+        onGoHome={vi.fn()}
+        onOpenSettings={vi.fn()}
+        encryption={options.encryption ?? null}
+        {...rest}
+        {...(options.conflictDeferred ? { onReviewConflict } : {})}
+        {...parentProps}
+      />
+    );
+  }
+  render(<Parent />);
   return handlers;
 }
 
@@ -935,6 +951,53 @@ describe('TopBar File menu', () => {
     fileMenu().open = false;
     await waitFor(() => expect(released).toHaveBeenCalledTimes(1));
     expect(shown).toHaveBeenCalledTimes(1);
+  });
+
+  it('says Checking… in the task that opens the File menu, not a task later (#2913)', async () => {
+    // As App does: the hold the open menu takes starts the plan's check,
+    // and STEP and IGES say Checking… until it is read.
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => {
+        const [held, setHeld] = useState(0);
+        const onExactExportShown = useCallback(() => {
+          setHeld((count) => count + 1);
+          return () => setHeld((count) => count - 1);
+        }, []);
+        return {
+          onExactExportShown,
+          exactExportDisabledReason: held > 0 ? EXACT_EXPORT_CHECKING : null
+        };
+      }
+    });
+    const step = screen.getByRole('button', { name: /^Export STEP/ });
+    expectExactExportOn(step);
+    // Outside act(), so React schedules its work as in a browser: the toggle
+    // is a discrete event, rendered in a microtask of its own task. Anything
+    // left to a later task (a passive effect's update) has not run when the
+    // microtasks below have.
+    const actEnvironment = (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT;
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      const toggled = new Promise<void>((resolve) =>
+        fileMenu().addEventListener('toggle', () => resolve(), { once: true })
+      );
+      fileMenu().open = true;
+      await toggled;
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expectExactExportOff(step, EXACT_EXPORT_CHECKING);
+    } finally {
+      (
+        globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      ).IS_REACT_ACT_ENVIRONMENT = actEnvironment;
+    }
+    // The closed menu lets the hold go, and STEP says its scope again.
+    fileMenu().open = false;
+    await waitFor(() => expectExactExportOn(step));
   });
 
   it('says why STEP and IGES of the row on screen cannot start (F06)', () => {
