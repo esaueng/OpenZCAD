@@ -30,6 +30,7 @@ import {
 import type { InPlacePanelSectionView } from '../lib/inPlace/panel';
 import { booleanOperandRole, type BodyPick } from '../lib/inPlace/tools';
 import { spokenValueName } from '../lib/inPlace/chipNames';
+import { ENTRY_PENDING_ATTRIBUTE } from '../lib/inPlace/optionsFold';
 import {
   blendSizesWithUnit,
   quotedBlendSizes,
@@ -1506,6 +1507,12 @@ function ValueField({
         autoComplete="off"
         aria-label={spokenValueName(label)}
         aria-invalid={refused || undefined}
+        // An entry typed and not yet applied, or refused and kept for
+        // correcting: leaving the field ends it, so the Options holding
+        // it stay open for a panel asked for meanwhile (#2472).
+        {...(draft !== null && draft !== field.text
+          ? { [ENTRY_PENDING_ATTRIBUTE]: '' }
+          : {})}
         aria-describedby={
           refused
             ? undefinedName && DefinePrompt

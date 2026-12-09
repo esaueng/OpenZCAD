@@ -1684,9 +1684,10 @@ describe('a typed Options value that does not evaluate', () => {
   });
 
   // #2472: on a phone the Options stand over the model panels' lane above
-  // the bar. A panel asked for there folds them, and only them, keeping
-  // what was typed; their summary opens them again as they were.
-  it('folds its Options for a panel, keeping the draft, the refusal and its Technical details', () => {
+  // the bar. A panel asked for there folds them, and only them; their
+  // summary opens them again as they were. An entry still being typed in
+  // them keeps them open: folding would take its focus and end it.
+  it('folds its Options for a panel, keeping the refusal, its Technical details and an entry in progress', () => {
     const onValueCommit = vi.fn(() => true);
     const onCancel = vi.fn();
     // Kernel words, so the refusal also carries its Technical details.
@@ -1740,10 +1741,33 @@ describe('a typed Options value that does not evaluate', () => {
     ].filter((details) => details !== options);
     expect(technical.length).toBeGreaterThan(0);
     for (const details of technical) details.open = true;
-    const field = screen.getByRole('textbox', { name: 'Corner radius' });
-    fireEvent.focus(field);
-    fireEvent.change(field, { target: { value: '2.5' } });
 
+    // Typing in the Options (Ctrl+\ reaches the workspace from a field):
+    // they stay open, and the entry stays the field's.
+    const field = screen.getByRole('textbox', { name: 'Corner radius' });
+    act(() => field.focus());
+    expect(field).toHaveFocus();
+    fireEvent.change(field, { target: { value: 'missingRadius' } });
+    expect(foldCommandOptions(container)).toBe(false);
+    expect(options.open).toBe(true);
+    expect(field).toHaveFocus();
+    expect(field).toHaveValue('missingRadius');
+    expect(onValueCommit).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: 'Escape' });
+    expect(field).toHaveValue('3');
+    // Focus back in the field with nothing typed (the palette hands it
+    // back): nothing is in progress, so the Options fold.
+    act(() => field.focus());
+    fireEvent.focus(field);
+    expect(field).toHaveFocus();
+    expect(foldCommandOptions(container)).toBe(true);
+    expect(options.open).toBe(false);
+    fireEvent.click(summary);
+    expect(options.open).toBe(true);
+
+    // Focus on a choice, not in a field: the Options fold for the panel.
+    const round = within(bar).getByRole('radio', { name: 'Round' });
+    act(() => round.focus());
     expect(foldCommandOptions(container)).toBe(true);
     expect(options.open).toBe(false);
     // Only the Options fold: the refusal's own disclosure stays as it was.
@@ -1755,10 +1779,11 @@ describe('a typed Options value that does not evaluate', () => {
     expect(onValueCommit).not.toHaveBeenCalled();
     expect(onCancel).not.toHaveBeenCalled();
 
-    // Opened again from the bar, the Options hold the unsaved entry.
+    // Opened again from the bar, the Options are as they were.
     fireEvent.click(summary);
     expect(options.open).toBe(true);
     expect(screen.getByRole('textbox', { name: 'Corner radius' })).toBe(field);
-    expect(field).toHaveValue('2.5');
+    expect(field).toHaveValue('3');
+    expect(round).toHaveAttribute('aria-checked', 'true');
   });
 });
