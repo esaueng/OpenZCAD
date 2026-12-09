@@ -1514,6 +1514,53 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     }
   });
 
+  it('keeps a fully pinned sheet’s drawing from before an Update through a row switch, for an Undo (#2435)', async () => {
+    const sheet = fronts(WIDE, NARROW);
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const view = render(sizedWorkspace(sized.document, sheet, { onCommand }));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    // Narrow is widened and the sheet Updated to it.
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    view.rerender(sizedWorkspace(edited, sheet, { onCommand }));
+    await screen.findByText('Model changed');
+    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
+    const updated = updatedSheet(sheet, onCommand);
+    view.rerender(sizedWorkspace(edited, updated, { onCommand }));
+    await waitFor(() => expect(dimension(canvas, 45)).toBeTruthy());
+    await drawn();
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Narrow is made active: the Updated sheet is drawn again, from the
+    // other active build, under the same saved fence.
+    view.rerender(
+      sizedWorkspace(
+        activateConfiguration(edited, { rowId: NARROW }),
+        updated,
+        { onCommand }
+      )
+    );
+    await drawn();
+    await waitFor(() => expect(dimension(canvas, 45)).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+    );
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Both undone: the sheet is stale again, and still shows and exports
+    // the drawing it had before the Update.
+    view.rerender(sizedWorkspace(edited, sheet, { onCommand }));
+    await screen.findByText('Model changed');
+    const kept = await drawn();
+    await waitFor(() => expect(dimension(kept, 40)).toBeTruthy());
+    expect(dimension(kept, 45)).toBeNull();
+    const texts = svgTexts(await exported('SVG'));
+    expect(texts).toEqual(expect.arrayContaining(['70', '40']));
+    expect(texts).not.toContain('45');
+  });
+
   it('marks a sheet whose every view is pinned stale once the active row it draws is edited (#2435)', async () => {
     const sheet = fronts(WIDE, NARROW);
     const narrow = activateConfiguration(sized.document, { rowId: NARROW });

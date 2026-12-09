@@ -6861,7 +6861,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       shownSheet.sheetId,
       [
         drawing,
-        ...previous.filter((entry) => entry.fingerprint !== status.fingerprint)
+        // #2435: one drawing per fence it can be shown for, the latest,
+        // whichever active build a view pinned to the active row drew.
+        ...previous.filter(
+          (entry) =>
+            withoutActiveDraw(entry.fingerprint) !==
+            withoutActiveDraw(status.fingerprint)
+        )
       ].slice(0, KEPT_DRAWINGS_PER_SHEET)
     );
     pruneKeptRowBodies(keptDrawings, drawing, builtRowBodies);
