@@ -3096,6 +3096,53 @@ export function isTransformCopy(data: FeatureData): data is Extract<
 }
 
 /**
+ * Which of move, rotate and scale a transform authors, read from its stored
+ * values so feedback can name the operation (#2395: a pure Scale said
+ * "Moved body" and History called it "Move / Rotate"). A component counts
+ * only when it is not the identity: a literal 0 translation or rotation, or
+ * a literal 1 scale, does nothing. An expression counts as authored, since
+ * its value is not known here; an alignment places the body, so it counts as
+ * a move and a turn.
+ */
+export interface TransformOperations {
+  moves: boolean;
+  rotates: boolean;
+  scales: boolean;
+}
+
+export function transformOperations(transform: {
+  translation: ParametricVector3;
+  rotationDeg?: ParametricVector3 | undefined;
+  scale?: ParamValue | undefined;
+  axisRotation?: unknown;
+  csysAlign?: unknown;
+  referenceAlign?: unknown;
+}): TransformOperations {
+  const placed =
+    transform.csysAlign !== undefined || transform.referenceAlign !== undefined;
+  const differs = (value: ParamValue, identity: number) =>
+    literalParamNumber(value) !== identity;
+  const vectorDiffers = (vector: ParametricVector3 | undefined) =>
+    vector !== undefined &&
+    (differs(vector.x, 0) || differs(vector.y, 0) || differs(vector.z, 0));
+  return {
+    moves: placed || vectorDiffers(transform.translation),
+    rotates:
+      placed ||
+      transform.axisRotation !== undefined ||
+      vectorDiffers(transform.rotationDeg),
+    scales: transform.scale !== undefined && differs(transform.scale, 1)
+  };
+}
+
+/** A parameter's value when it is a plain number literal; otherwise NaN. */
+function literalParamNumber(value: ParamValue): number {
+  if (typeof value === 'number') return value;
+  const trimmed = value.trim();
+  return trimmed === '' ? Number.NaN : Number(trimmed);
+}
+
+/**
  * M10 (schema v137): the further copies a linked transform copy stamps after
  * its first, in stamp order. Empty for every other feature.
  */

@@ -10,6 +10,11 @@ describe('command outcome messages', () => {
     expect(commandOutcomeMessage('Add box')).toBe('Added box.');
     expect(commandOutcomeMessage('Drill hole')).toBe('Drilled hole.');
     expect(commandOutcomeMessage('Transform body')).toBe('Moved body.');
+    // #2395: a pure Scale said "Moved body."; a combined one names both.
+    expect(commandOutcomeMessage('Scale body')).toBe('Scaled body.');
+    expect(commandOutcomeMessage('Move and scale body')).toBe(
+      'Moved and scaled body.'
+    );
     expect(commandOutcomeMessage('Fillet edges')).toBe('Filleted edges.');
     expect(commandOutcomeMessage('Sweep profile')).toBe('Swept profile.');
     expect(commandOutcomeMessage('Helical sweep profile')).toBe(

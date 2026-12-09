@@ -107,6 +107,7 @@ import {
   ownEntry,
   reservedIdentifierError,
   COMMAND_FEATURE_KINDS,
+  transformOperations,
   transformStampBodyIds,
   type FeatureKind
 } from '@openzcad/shared';
@@ -652,6 +653,18 @@ export type AnyCommand =
   | CommandDefinition<ModelPmiAddInput>
   | CommandDefinition<ModelPmiUpdateInput>
   | CommandDefinition<ModelPmiDeleteInput>;
+
+/**
+ * The Undo label of a transform, named for what it authors (#2395): a pure
+ * Scale is "Scale body", so its status reads "Scaled body." rather than
+ * "Moved body."; a scale with a move or turn names both.
+ */
+function transformCommandLabel(payload: TransformInput): string {
+  if (payload.copy) return 'Copy body';
+  const { moves, rotates, scales } = transformOperations(payload);
+  if (!scales) return 'Transform body';
+  return moves || rotates ? 'Move and scale body' : 'Scale body';
+}
 
 function makeCommand<TPayload>(
   kind: CommandKind,
@@ -3230,7 +3243,7 @@ export const commandFactories = {
     };
     return makeCommand(
       'feature.transform',
-      payload.copy ? 'Copy body' : 'Transform body',
+      transformCommandLabel(payload),
       withIds,
       (document) => transformBody(document, withIds).document,
       (document) => {

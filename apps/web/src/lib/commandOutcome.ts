@@ -55,6 +55,15 @@ export function commandOutcomeMessage(label: string): string {
   // "Helical sweep profile": what it adds is a coil, not a profile.
   if (/^helical sweep\b/i.test(trimmed)) return 'Coiled the profile.';
   const past = PAST_TENSE[verb!.toLowerCase()];
+  // "Move and scale body": both verbs take the past tense.
+  const second =
+    rest[0]?.toLowerCase() === 'and' && rest[1]
+      ? PAST_TENSE[rest[1].toLowerCase()]
+      : undefined;
+  if (past && second) {
+    const object = rest.slice(2).join(' ');
+    return `${past} and ${second.toLowerCase()}${object ? ` ${object}` : ''}.`;
+  }
   if (past && rest.length > 0) {
     return `${past} ${rest.join(' ')}.`;
   }
