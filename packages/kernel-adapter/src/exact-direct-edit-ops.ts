@@ -55,7 +55,7 @@ import {
   tryExactAnalyticCylinderCapOffset
 } from './exact-cylinder-ops';
 import { applyEdgeModifier } from './exact-edge-modifiers';
-import { brepEdgeCurve } from './exact-brep';
+import { analyticSurfaceRecord, brepEdgeCurve } from './exact-brep';
 import { recognizeImportedFeatureOnSolid } from './imported-feature-query';
 import type {
   BlindCylindricalHoleProof,
@@ -78,6 +78,7 @@ import {
   add,
   cross,
   dot,
+  finiteVec3,
   length,
   normalized,
   scale,
@@ -413,9 +414,15 @@ export function resolveFaceByFingerprint(
  *   as a full circle again, past its plane. A full circle bounding the plane
  *   face around the rim is that face's outer loop, so the cylinder is a
  *   pocket's concave wall; a raised pad's convex arc is not one.
- * Every other end (an open mouth, a countersink, a slanted or rounded end,
- * anything ambiguous) is left to the cut `main` always made. `steps` lists
- * the held pockets' radii, which a wider cut is staged through.
+ * An end is also held when every face across its rim is either such a
+ * shoulder or a coaxial cone or torus that turns in from the rim and lies,
+ * whole, inside the wall's radius and past its end (#2794): a conical step
+ * down to a narrower bore, a bead fused into the bore, or a round on the
+ * concave corner of a shoulder. The material just past such an end sits at
+ * the wall's own radius, so any overtravel would cut into the feature.
+ * Every other end (an open mouth, a countersink, a slanted or outward-rounded
+ * end, a groove, anything ambiguous) is left to the cut `main` always made.
+ * `steps` lists the held pockets' radii, which a wider cut is staged through.
  */
 function throughHoleHeldEnds(
   kernel: RemusKernel,
@@ -483,6 +490,142 @@ function throughHoleHeldEnds(
       );
     });
   };
+  // A coaxial cone or torus across the rim at `at` that runs from the rim
+  // inward and past the end, never wider than the wall nor back along it.
+  // Its boundary must be two full coaxial circles (the rim and one more)
+  // and seams; every tessellation vertex must lie on its profile in the
+  // axial half-plane, which confirms the surface is coaxial. A torus's two
+  // circles split its profile into two arcs, and a vertex picks which one
+  // is the face; the arc's extremes are then exact.
+  const turnsInward = (candidate: number, at: number, outward: number) => {
+    const type = surfaceTypeOf(kernel, candidate);
+    if (type !== 'cone' && type !== 'torus') return false;
+    const rings: { at: number; radius: number }[] = [];
+    for (const edge of kernel.getFaceEdges(candidate)) {
+      const circle = circleOf(edge);
+      if (circle) {
+        if (
+          !rings.some(
+            (ring) =>
+              Math.abs(ring.at - circle.at) <= tolerance &&
+              Math.abs(ring.radius - circle.radius) <= tolerance
+          )
+        )
+          rings.push(circle);
+      } else if (across(edge, candidate).length > 0) return false;
+    }
+    const rimIndex = rings.findIndex(
+      (ring) =>
+        Math.abs(ring.at - at) <= tolerance &&
+        Math.abs(ring.radius - geometry.radius) <= tolerance
+    );
+    if (rings.length !== 2 || rimIndex < 0) return false;
+    const other = rings[1 - rimIndex]!;
+    const past = (position: number) => (position - at) * outward >= -tolerance;
+    const profile: { at: number; radius: number }[] = [];
+    try {
+      const mesh = kernel.tessellateFace(
+        candidate,
+        Math.max(tolerance, geometry.radius * 1e-3)
+      );
+      try {
+        const positions = mesh.positions;
+        for (let index = 0; index + 2 < positions.length; index += 3) {
+          const offset = subtract(
+            {
+              x: positions[index]!,
+              y: positions[index + 1]!,
+              z: positions[index + 2]!
+            },
+            geometry.axisStart
+          );
+          const along = dot(offset, axis);
+          profile.push({
+            at: along,
+            radius: length(subtract(offset, scale(axis, along)))
+          });
+        }
+      } finally {
+        mesh.free();
+      }
+    } catch {
+      return false;
+    }
+    if (profile.length === 0) return false;
+    if (type === 'cone') {
+      // A cone's radius runs linearly along it, so its two circles are its
+      // extremes: one narrower than the wall, past the end.
+      const span = {
+        at: other.at - at,
+        radius: other.radius - geometry.radius
+      };
+      const reach = Math.hypot(span.at, span.radius);
+      return (
+        other.radius < geometry.radius - tolerance &&
+        (other.at - at) * outward > tolerance &&
+        profile.every(
+          (vertex) =>
+            Math.abs(
+              (vertex.at - at) * span.radius -
+                (vertex.radius - geometry.radius) * span.at
+            ) /
+              reach <=
+            tolerance
+        )
+      );
+    }
+    const record = analyticSurfaceRecord(kernel, candidate);
+    const centre = finiteVec3(record?.center);
+    const major = record?.majorRadius;
+    const minor = record?.minorRadius;
+    if (
+      !centre ||
+      typeof major !== 'number' ||
+      typeof minor !== 'number' ||
+      !(minor > tolerance)
+    )
+      return false;
+    const centreAt = dot(subtract(centre, geometry.axisStart), axis);
+    const angleOf = (point: { at: number; radius: number }) =>
+      Math.atan2(point.at - centreAt, point.radius - major);
+    const onProfile = (point: { at: number; radius: number }) =>
+      Math.abs(Math.hypot(point.at - centreAt, point.radius - major) - minor) <=
+      tolerance;
+    if (!rings.every(onProfile) || !profile.every(onProfile)) return false;
+    // Angles counter-clockwise from `from`, in [0, 2π).
+    const turn = (from: number, to: number) =>
+      (((to - from) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    const start = angleOf(rings[rimIndex]!);
+    const sweep = turn(start, angleOf(other));
+    // An angle closer than the tolerance's to either end of the arc does not
+    // tell the two arcs apart.
+    const margin = (4 * tolerance) / minor;
+    const sample = profile
+      .map((vertex) => turn(start, angleOf(vertex)))
+      .find(
+        (angle) =>
+          Math.abs(angle - sweep) > margin &&
+          angle > margin &&
+          angle < 2 * Math.PI - margin
+      );
+    if (sample === undefined) return false;
+    // The face is the arc from the rim to the other circle that holds the
+    // sample, running counter-clockwise or the other way round.
+    const forward = sample < sweep;
+    const contains = (angle: number) => {
+      const offset = turn(start, angle);
+      return forward ? offset <= sweep : offset === 0 || offset >= sweep;
+    };
+    const widest = contains(0)
+      ? major + minor
+      : Math.max(geometry.radius, other.radius);
+    return (
+      widest <= geometry.radius + tolerance &&
+      past(other.at) &&
+      (!contains(Math.PI / 2) || past(centreAt + minor)) &&
+      (!contains(-Math.PI / 2) || past(centreAt - minor))
+    );
+  };
   const rims = Array.from(kernel.getFaceEdges(face)).flatMap((edge) => {
     const circle = circleOf(edge);
     return circle && Math.abs(circle.radius - geometry.radius) <= tolerance
@@ -498,7 +641,12 @@ function throughHoleHeldEnds(
     const planes = [...new Set([...rim].flatMap((edge) => across(edge, face)))];
     if (planes.length === 0) return false;
     const normals = planes.map(squarePlane);
-    if (normals.some((normal) => normal === null)) return false;
+    if (normals.some((normal) => normal === null))
+      return planes.every((neighbour, index) =>
+        normals[index]
+          ? dot(normals[index], axis) * outward < 0
+          : turnsInward(neighbour, at, outward)
+      );
     let isHeld = false;
     planes.forEach((plane, index) => {
       if (dot(normals[index]!, axis) * outward < 0) {
