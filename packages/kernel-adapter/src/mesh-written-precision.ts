@@ -480,9 +480,9 @@ export function groupedFloat64Mesh(
  *   kept corner) with every corner within the weld, so one of another face
  *   is taken only if it is as near at every corner. An edge a weld made
  *   between two corners does not decide it, since another face may own
- *   that edge. A weld moves corners far less than the chord deflection,
- *   so a nearest triangle farther than that is not the one it was;
- * - one with no source triangle that near falls in the last group.
+ *   that edge. No distance cutoff applies: the import only moves corners
+ *   onto nearby ones, whatever the deflection;
+ * - one with no corner of the source left falls in the last group.
  */
 export function rebuiltWrittenMesh(
   kernel: Pick<
@@ -566,7 +566,7 @@ export function rebuiltWrittenMesh(
           best = { face: candidate.face, distance };
       }
     }
-    return best && best.distance <= deflection ? best.face : faceCount;
+    return best?.face ?? faceCount;
   };
   const float32: number[] = [];
   const float64: number[] = [];

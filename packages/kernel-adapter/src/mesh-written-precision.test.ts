@@ -301,7 +301,8 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
   const kernelOf = (
     meshes: Record<number, { positions: number[]; indices: number[] }>,
     float64: (solid: number) => unknown = (solid) =>
-      JSON.stringify({ ...meshes[solid], faceOffsets: [] })
+      JSON.stringify({ ...meshes[solid], faceOffsets: [] }),
+    expected = 0.1
   ) => {
     const freed: number[] = [];
     const kernel = {
@@ -310,11 +311,11 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
         deflection: number,
         angular: number | null
       ) => {
-        expect([deflection, angular]).toEqual([0.1, null]);
+        expect([deflection, angular]).toEqual([expected, null]);
         return float64(solid);
       },
       tessellateSolidGroupedBinary: (solid: number, deflection: number) => {
-        expect(deflection).toBe(0.1);
+        expect(deflection).toBe(expected);
         return {
           positions: Float32Array.from(meshes[solid]!.positions),
           indices: Uint32Array.from(meshes[solid]!.indices),
@@ -348,16 +349,18 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
   it('traces a welded triangle by the edge it kept', () => {
     // Face 1's apex welded to (0, 0.5, 0.30000001): its edge on the square
     // is shared with face 0, whose third corner is far; face 1's is not.
-    // A triangle with no source edge left is untraced.
+    // A triangle with no corner of the source left is untraced.
     const { kernel } = kernelOf({
       1: {
-        positions: [0, 0, 0, 0, 1, 0, 0, 0.5, 0.30000001, 5, 5, 5],
-        indices: [0, 1, 2, 3, 2, 0]
+        positions: [
+          0, 0, 0, 0, 1, 0, 0, 0.5, 0.30000001, 5, 5, 5, 6, 5, 5, 5, 6, 5
+        ],
+        indices: [0, 1, 2, 3, 4, 5]
       }
     });
     const mesh = rebuiltWrittenMesh(kernel, source, 2, [1], 0.1);
     expect([...mesh.faceOffsets]).toEqual([0, 0, 3, 6]);
-    expect([...mesh.indices]).toEqual([0, 1, 2, 3, 2, 0]);
+    expect([...mesh.indices]).toEqual([0, 1, 2, 3, 4, 5]);
   });
 
   it('does not trace a welded triangle by an edge the weld made', () => {
@@ -419,10 +422,13 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
       indices: Uint32Array.from([0, 1, 2, 3, 4, 1, 3, 1, 0]),
       faceOffsets: Uint32Array.from([0, 3, 9])
     };
-    const { kernel } = kernelOf({
-      1: { positions: [0, 0, 1, W, 0, 1, 0, 0, 2], indices: [0, 1, 2] }
-    });
-    const mesh = rebuiltWrittenMesh(kernel, wall, 2, [1], 0.1);
+    const { kernel } = kernelOf(
+      { 1: { positions: [0, 0, 1, W, 0, 1, 0, 0, 2], indices: [0, 1, 2] } },
+      undefined,
+      1e-8
+    );
+    // Whatever the deflection, even one finer than the weld.
+    const mesh = rebuiltWrittenMesh(kernel, wall, 2, [1], 1e-8);
     expect([...mesh.faceOffsets]).toEqual([0, 3, 3, 3]);
   });
 
