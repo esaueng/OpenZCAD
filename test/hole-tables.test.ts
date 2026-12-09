@@ -623,6 +623,31 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
     expect(sizes(resolved)).toEqual(['Ø8 THRU', 'Ø8 THRU']);
   });
 
+  it('keeps one hole’s bores with its body between them as two rows (#2824 review)', () => {
+    // One hole's named bores on one axis (a feature pattern's copies a
+    // whole-body pattern stacked): with a face of the body between them
+    // they are two bores; with only air between, one bore across a gap.
+    const stacked = (covers: Parameters<typeof body>[1]) =>
+      resolve(
+        {
+          body_stack: body(
+            [
+              { hole: 'feat_hole', x: 20, z0: 6, z1: 10 },
+              { hole: 'feat_hole', x: 20, z0: 0, z1: 4 }
+            ],
+            covers
+          )
+        },
+        () => eight({ depth: 4 }),
+        true
+      );
+    expect(sizes(stacked([{ x0: 10, x1: 30, y0: 10, y1: 30, z: 5 }]))).toEqual([
+      'Ø8 × 4 DEEP',
+      'Ø8 × 4 DEEP'
+    ]);
+    expect(sizes(stacked([]))).toEqual(['Ø8 × 4 DEEP']);
+  });
+
   it('hides a bore a thin cover just over it hides, far from the origin', () => {
     const covered = body(
       [{ hole: 'feat_far', x: 10_000, z0: 0, z1: 10 }],

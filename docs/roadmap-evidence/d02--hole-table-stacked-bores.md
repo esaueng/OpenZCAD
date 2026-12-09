@@ -2,10 +2,9 @@
 row: D02
 ---
 
-A hole table lists both bores of one hole stacked on an axis (#2824): two
-holes read from their geometry (a modeled thread's crests and roots) whose
-spans along the view are apart keep a row each even where they take one
-hole's callout, so a tap and its turned copy joined on one axis, with
-material between them, are no longer one row. Pieces of one bore, and named
-bore pieces, still list once. Evidence: `test/hole-tables.test.ts` (#2824
-cases).
+A hole table lists both bores of one hole stacked on an axis (#2824): pieces
+of one hole at one place are one row only where their spans along the view
+meet or only air lies between them; with any of their body between them
+they are a row each, so a tap and its turned copy joined on one axis, or a
+feature pattern's copies a whole-body pattern stacks, are no longer one row.
+Evidence: `test/hole-tables.test.ts` (#2824 cases).

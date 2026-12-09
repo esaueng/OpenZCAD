@@ -4861,6 +4861,16 @@ function widestGap(angles: readonly number[]): number {
   return widest;
 }
 
+/**
+ * Where a bore's cylinders run along a view, their ends the nearer the eye
+ * first, and a point on its axis.
+ */
+interface BoreSpan {
+  near: number;
+  far: number;
+  origin: Vector3;
+}
+
 /** A measured size as a table groups it: the model's, not float noise. */
 const measuredKey = (n: number) => Number(n.toPrecision(9));
 
@@ -4899,9 +4909,9 @@ const measuredKey = (n: number) => Number(n.toPrecision(9));
  * Only the bores the view shows (review): one whose opening the bodies
  * cover is left out unless the view draws hidden lines, and a detail lists
  * only the bores inside its circle. Bores at one place are one row only
- * when they are one hole's (a bore split at its seam); holes read from
- * their geometry with material between them are a row each, though they
- * take one hole's callout (#2824); a size is the
+ * when they are one hole's bore (split at its seam, or with only air
+ * between its pieces); one hole's bores with any of their body between
+ * them are a row each (#2824); a size is the
  * hole's model callout, not its printed text. A bore a whole-body pattern
  * copied names no hole, so it breaks the table rather than go missing.
  */
@@ -4930,11 +4940,8 @@ function holeTable(
     bodyId: string;
     /** Empty for a bore read from its geometry alone. */
     holeId: string;
-    /**
-     * Where along the view a hole read from its geometry runs, its ends
-     * the nearer the eye first; absent for one a bore's name lists.
-     */
-    span?: { near: number; far: number };
+    /** Where its cylinders run along the view, which listHole extends. */
+    span: BoreSpan;
   }[] = [];
   /** Where named bores run along the view, so their other pieces join them. */
   const named: {
@@ -4990,7 +4997,7 @@ function holeTable(
     holeId: string,
     callout: HoleCallout,
     at: { u: number; v: number },
-    span?: { near: number; far: number }
+    span: BoreSpan
   ) => {
     // A cosmetic thread is called out as the cut one is: one size.
     const group = canonicalJson({
@@ -5000,25 +5007,53 @@ function holeTable(
         ? { thread: { ...callout.thread, cosmetic: undefined } }
         : {})
     });
-    // Pieces of one bore (split at its seam) are one row. Two holes read
-    // from their geometry are two however alike (#2824): a hole and its
-    // turned copy on one axis, material between them, take one callout.
-    const apart = (other: { near: number; far: number } | undefined) =>
-      span !== undefined &&
-      other !== undefined &&
-      (span.near > other.far + tolerance(other.far) ||
-        other.near > span.far + tolerance(span.far));
-    if (
-      bores.some(
-        (bore) =>
-          bore.bodyId === bodyId &&
-          bore.holeId === holeId &&
-          bore.group === group &&
-          samePlace(bore, at) &&
-          !apart(bore.span)
-      )
-    )
+    // Pieces of one bore are one row: split at its seam, following on
+    // from each other, or with only air between them (a through bore
+    // across a slot). Pieces with any of their body between them are two
+    // bores however alike (#2824): a tap and its turned copy on one axis,
+    // or a feature pattern's copies a whole-body pattern stacks, take one
+    // hole's callout and are a row each.
+    const radius = callout.diameter / 2;
+    const inside = 1e-3 * Math.max(1, radius);
+    const mesh = annotationBody(bodies, view, bodyId)?.mesh;
+    const oneBore = (other: BoreSpan) => {
+      const [a, b] = other.near <= span.near ? [other, span] : [span, other];
+      if (b.near <= a.far + tolerance(a.far)) return true;
+      // Read off the axis, half way to the wall, so that no drill point's
+      // apex on the axis is grazed: from just inside the nearer piece's
+      // far end, the next surface lies beyond where the other begins.
+      if (!mesh) return false;
+      const reach = b.near - a.far + inside;
+      const t = a.far - inside;
+      const centre = add(a.origin, scale(frame.direction, t - along(a.origin)));
+      return [0, 1, 2].every((k) => {
+        const angle = (2 * Math.PI * k) / 3;
+        const from = add(
+          centre,
+          add(
+            scale(frame.x, 0.5 * radius * Math.cos(angle)),
+            scale(frame.up, 0.5 * radius * Math.sin(angle))
+          )
+        );
+        return rayHit([mesh], from, frame.direction, 0) >= reach;
+      });
+    };
+    const same = bores.find(
+      (bore) =>
+        bore.bodyId === bodyId &&
+        bore.holeId === holeId &&
+        bore.group === group &&
+        samePlace(bore, at) &&
+        oneBore(bore.span)
+    );
+    if (same) {
+      same.span = {
+        ...same.span,
+        near: Math.min(same.span.near, span.near),
+        far: Math.max(same.span.far, span.far)
+      };
       return;
+    }
     bores.push({
       u: at.u,
       v: at.v,
@@ -5029,7 +5064,7 @@ function holeTable(
       diameter: callout.diameter,
       bodyId,
       holeId,
-      ...(span ? { span } : {})
+      span
     });
   };
   for (const bodyId of view.bodyIds) {
@@ -5147,7 +5182,11 @@ function holeTable(
       // A bore its name says is a hole's, whose hole it cannot name (a
       // whole-body pattern's copy): never left out unsaid.
       if (!callout) return 'hole-unnamed';
-      listHole(bodyId, holeId!, callout, at);
+      listHole(bodyId, holeId!, callout, at, {
+        near: along(mouth),
+        far: along(end),
+        origin: geometry.axisStart
+      });
     }
     // The rest: per axis, the pieces that follow on from each other along
     // it are one hole; pieces with material between them are two.
@@ -5577,8 +5616,9 @@ function holeTable(
       }
       if (owner) {
         listHole(bodyId, owner.holeId, owner.callout, at, {
-          near: first,
-          far: last
+          near: Math.min(...cylinders.map((piece) => piece.near)),
+          far: Math.max(...cylinders.map((piece) => piece.far)),
+          origin
         });
         continue;
       }
@@ -5641,7 +5681,12 @@ function holeTable(
         }),
         diameter,
         bodyId,
-        holeId: ''
+        holeId: '',
+        span: {
+          near: Math.min(...cylinders.map((piece) => piece.near)),
+          far: Math.max(...cylinders.map((piece) => piece.far)),
+          origin
+        }
       });
     }
   }
