@@ -808,6 +808,7 @@ function contentTypeFor(name: string): string {
   const lower = name.toLowerCase();
   if (lower.endsWith('.stl')) return 'model/stl';
   if (lower.endsWith('.dxf')) return 'image/vnd.dxf';
+  if (lower.endsWith('.igs') || lower.endsWith('.iges')) return 'model/iges';
   return 'model/step';
 }
 

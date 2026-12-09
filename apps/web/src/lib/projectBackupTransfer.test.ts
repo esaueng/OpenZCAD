@@ -1002,7 +1002,7 @@ it('labels an IGES import source as its STEP translation, and restores the same 
   expect(backupFileBytes(stepSource)).toEqual(native);
   expect(stepSource.contentType).toBe('model/step');
   expect(stepSource).not.toHaveProperty('translatedFrom');
-  expect(backupRetentionNote(document)).toBe(
+  expect(backupRetentionNote(backup.sources)).toBe(
     ' plate.igs is included as its exact STEP translation; the original IGES file is not stored.'
   );
 
@@ -1033,6 +1033,112 @@ it('labels an IGES import source as its STEP translation, and restores the same 
     await createProjectBackup(reopened, false)
   );
   expect(again.sources).toEqual(backup.sources);
+});
+
+/** A project with one import per name, all reading the same STEP bytes. */
+async function sharedSourceBackup(sourceNames: readonly string[]) {
+  const bytes = stepBytes('shared translation');
+  const ref = await putSourceBlob(bytes);
+  let document = createProjectDocument('Shared source', toUserId('owner'));
+  for (const [index, sourceName] of sourceNames.entries())
+    document = importStepBody(document, {
+      name: `Import ${index + 1}`,
+      sourceName,
+      artifactId: `artifact_local_shared_${index}`,
+      stepSourceRef: ref
+    }).document;
+  await saveLocalProject(document);
+  const backup = await parseProjectBackup(
+    await createProjectBackup(document, false)
+  );
+  return { backup, bytes, ref, document };
+}
+
+it.each([
+  ['a native STEP import first', ['block.step', 'plate.igs']],
+  ['the IGES import first', ['plate.igs', 'block.step']]
+])(
+  'keeps one source and its IGES provenance with %s (#2430)',
+  async (_order, names) => {
+    const { backup, bytes, ref } = await sharedSourceBackup(names);
+    // One payload serves both imports...
+    expect(backup.sources).toHaveLength(1);
+    const [source] = backup.sources!;
+    expect(source!.sha256).toBe(ref.checksumSha256);
+    expect(backupFileBytes(source!)).toEqual(bytes);
+    expect(source!.contentType).toBe('model/step');
+    // ...and still says the IGES import's original is not stored, whichever
+    // import the writer met first.
+    expect(source!.translatedFrom).toEqual({
+      format: 'iges',
+      sourceName: 'plate.igs'
+    });
+    expect(backupRetentionNote(backup.sources)).toBe(
+      ' plate.igs is included as its exact STEP translation; the original IGES file is not stored.'
+    );
+  }
+);
+
+it('names every IGES import whose translation one source holds (#2430)', async () => {
+  const { backup } = await sharedSourceBackup([
+    'plate.igs',
+    'block.step',
+    'plate copy.IGES',
+    'plate.igs'
+  ]);
+  expect(backup.sources).toHaveLength(1);
+  expect(backup.sources![0]!.translatedFrom).toEqual({
+    format: 'iges',
+    sourceName: 'plate.igs',
+    sourceNames: ['plate.igs', 'plate copy.IGES']
+  });
+  expect(backupRetentionNote(backup.sources)).toBe(
+    ' 2 IGES imports are included as their exact STEP translations; the original IGES files are not stored.'
+  );
+  // The restored copy holds the bytes once and backs up to the same label.
+  const copy = importProjectCopy(backup, toUserId('new-owner'));
+  globalThis.indexedDB = new IDBFactory();
+  await saveImportedProject(copy);
+  const reopened = (await loadLocalProject(copy.document.projectId))!;
+  const again = await parseProjectBackup(
+    await createProjectBackup(reopened, false)
+  );
+  expect(again.sources).toEqual(backup.sources);
+});
+
+it('names the import whose source has invalid base64, not only the decoder (#2430)', async () => {
+  const { backup, document } = await sharedSourceBackup(['plate.igs']);
+  // Small STEP stays raw, which is where the decoder threw first.
+  expect(backup.sources![0]!.encoding).toBeUndefined();
+  const damaged = JSON.parse(JSON.stringify(backup)) as {
+    sources: { base64: string }[];
+  };
+  damaged.sources[0]!.base64 = `${damaged.sources[0]!.base64.slice(0, -4)}*@#!`;
+  await expect(parseProjectBackup(JSON.stringify(damaged))).rejects.toThrow(
+    'Damaged STEP source: Import 1. Export a new backup from the original project if you still have it.'
+  );
+  // An archived file says which one it is, too.
+  const withFile = JSON.parse(JSON.stringify(backup)) as {
+    files: Awaited<ReturnType<typeof packBackupFile>>[];
+  };
+  const file = await packBackupFile(
+    {
+      artifactId: toArtifactId('artifact_exported'),
+      projectId: document.projectId,
+      kind: 'step-export',
+      name: 'exported.step',
+      contentType: 'model/step',
+      bytes: 3,
+      objectKey: 'archive',
+      metadata: {},
+      createdAt: new Date().toISOString()
+    },
+    new Uint8Array([1, 2, 3]).buffer
+  );
+  withFile.files = [{ ...file, base64: 'AQI%' }];
+  await expect(parseProjectBackup(JSON.stringify(withFile))).rejects.toThrow(
+    'Archived file is damaged: exported.step'
+  );
 });
 
 it('restores a backup written before sources carried a content type', async () => {

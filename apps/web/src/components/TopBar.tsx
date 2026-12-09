@@ -697,6 +697,16 @@ export function TopBar({
     onExportIges?.();
   }
 
+  /**
+   * Export project, like a STEP export, reports in the status line: the
+   * backup's notice (an IGES import kept only as its STEP translation, #2430)
+   * sat under the open menu, nearly unreadable at phone width.
+   */
+  function exportProjectFromMenu() {
+    closeFileMenuForDialog();
+    onExportProject?.();
+  }
+
   function exportCncLayoutFromMenu() {
     closeFileMenuForDialog();
     onExportCncLayout?.();
@@ -1556,7 +1566,7 @@ export function TopBar({
                   type="button"
                   className="topbar-menu-item"
                   disabled={!projectName || projectTransferBusy}
-                  onClick={onExportProject}
+                  onClick={exportProjectFromMenu}
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>Export project</span>

@@ -922,9 +922,7 @@ describe('TopBar File menu', () => {
     renderTopBar({ canExport: true });
     fileMenu().open = true;
     expect(exactExportReasonLine()).toBeNull();
-    expectExactExportOn(
-      screen.getByRole('button', { name: /^Export STEP/ })
-    );
+    expectExactExportOn(screen.getByRole('button', { name: /^Export STEP/ }));
   });
 
   it("gates STEP and IGES by the row they export, not the active row's bodies (F06)", () => {
@@ -1084,6 +1082,21 @@ describe('TopBar File menu', () => {
     step.focus();
     fireEvent.click(step);
     expect(onExportStep).toHaveBeenCalledOnce();
+    expect(fileMenu().open).toBe(false);
+    expect(summary).toHaveFocus();
+  });
+
+  it('closes before a project export so its notice is not hidden behind it (#2430)', () => {
+    const onExportProject = vi.fn();
+    renderTopBar({ useParentProps: () => ({ onExportProject }) });
+    const summary = fileMenu().querySelector('summary')!;
+    fileMenu().open = true;
+    const exportProject = screen.getByRole('button', {
+      name: /^Export project/
+    });
+    exportProject.focus();
+    fireEvent.click(exportProject);
+    expect(onExportProject).toHaveBeenCalledOnce();
     expect(fileMenu().open).toBe(false);
     expect(summary).toHaveFocus();
   });
