@@ -58,6 +58,15 @@ type Point2 = { x: number; y: number };
  * and timed out in the merge queue (#2830).
  */
 function nearestDistanceTo(cloud: readonly Point2[]) {
+  const finite = ({ x, y }: Point2) => Number.isFinite(x) && Number.isFinite(y);
+  const bruteForce = (point: Point2) =>
+    Math.min(
+      ...cloud.map((other) => Math.hypot(point.x - other.x, point.y - other.y))
+    );
+  // A non-finite cloud coordinate defeats the x-gap bound, and a NaN fit
+  // sample must still fail the assertion, so such a cloud takes the plain
+  // scan. A non-finite query already gives the plain scan's answer (tested).
+  if (!cloud.every(finite)) return bruteForce;
   const sorted = [...cloud].sort((a, b) => a.x - b.x);
   return (point: Point2) => {
     let low = 0;
@@ -100,19 +109,42 @@ describe('nearest-distance oracle', () => {
         y: Math.sin(index / 40) * 1e-3
       }))
     ];
-    const nearest = nearestDistanceTo(cloud);
-    for (let query = 0; query < 300; query += 1) {
-      const point =
-        query < 100
-          ? cloud[query * 7]!
-          : { x: random() * 7 - 1, y: random() * 7 - 3.5 };
-      const brute = Math.min(
-        ...cloud.map((other) =>
+    const brute = (point: Point2, points: readonly Point2[]) =>
+      Math.min(
+        ...points.map((other) =>
           Math.hypot(point.x - other.x, point.y - other.y)
         )
       );
-      expect(nearest(point)).toBe(brute);
+    const nearest = nearestDistanceTo(cloud);
+    // Every cloud point (so both ends of the sorted order), then points off
+    // the cloud on every side of it.
+    const queries = [
+      ...cloud,
+      ...Array.from({ length: 200 }, () => ({
+        x: random() * 7 - 1,
+        y: random() * 7 - 3.5
+      }))
+    ];
+    for (const point of queries) {
+      expect(nearest(point)).toBe(brute(point, cloud));
     }
+    // A two-point cloud queried at its ends, and non-finite input, which
+    // must stay NaN or infinite exactly as the plain scan reports it.
+    const pair = [
+      { x: 0, y: 0 },
+      { x: 1, y: 0 }
+    ];
+    for (const point of pair) expect(nearestDistanceTo(pair)(point)).toBe(0);
+    const poisoned = [...cloud, { x: 1e6, y: Number.NaN }];
+    expect(nearestDistanceTo(poisoned)(cloud[0]!)).toBeNaN();
+    for (const point of [
+      { x: Number.NaN, y: 0 },
+      { x: Number.POSITIVE_INFINITY, y: 0 },
+      { x: 0, y: Number.NEGATIVE_INFINITY }
+    ]) {
+      expect(nearest(point)).toBe(brute(point, cloud));
+    }
+    expect(nearestDistanceTo([])(pair[0]!)).toBe(Infinity);
   });
 });
 
