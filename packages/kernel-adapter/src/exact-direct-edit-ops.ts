@@ -430,10 +430,11 @@ function throughHoleHeldEnds(
   face: number,
   geometry: ThroughHoleGeometry,
   tolerance: number
-): { start: boolean; end: boolean; steps: number[] } {
+): { start: boolean; end: boolean; steps: number[]; across: number[] } {
   const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
   if (!axis) throw new Error('The selected face has a degenerate axis.');
   const steps: number[] = [];
+  const heldAcross: number[] = [];
   const facesOfEdge = new Map<number, number[]>();
   for (const candidate of kernel.getSolidFaces(solid))
     for (const edge of kernel.getFaceEdges(candidate)) {
@@ -457,6 +458,55 @@ function throughHoleHeldEnds(
         2 * Math.PI * tolerance
       ? circle
       : null;
+  };
+  // Coaxial circles or arcs of them, grouped by axial position and radius;
+  // only groups whose arcs together run a full revolution are kept. A
+  // boolean can leave a rim split into pieces.
+  const fullRings = (edges: Iterable<number>, match: number) => {
+    const rings: {
+      at: number;
+      radius: number;
+      edges: number[];
+      run: number;
+    }[] = [];
+    const strays: number[] = [];
+    for (const edge of edges) {
+      const circle = coaxialEdgeCircle(
+        kernel,
+        edge,
+        geometry.axisStart,
+        axis,
+        tolerance
+      );
+      if (!circle) {
+        strays.push(edge);
+        continue;
+      }
+      let ring = rings.find(
+        (entry) =>
+          Math.abs(entry.at - circle.at) <= match &&
+          Math.abs(entry.radius - circle.radius) <= match
+      );
+      if (!ring) {
+        ring = { ...circle, edges: [], run: 0 };
+        rings.push(ring);
+      }
+      ring.edges.push(edge);
+      ring.run += kernel.edgeLength(edge);
+    }
+    return {
+      rings: rings.filter(
+        (ring) =>
+          Math.abs(ring.run - 2 * Math.PI * ring.radius) <=
+          2 * Math.PI * tolerance
+      ),
+      partial: rings.filter(
+        (ring) =>
+          Math.abs(ring.run - 2 * Math.PI * ring.radius) >
+          2 * Math.PI * tolerance
+      ),
+      strays
+    };
   };
   const squarePlane = (candidate: number) => {
     const measured = measureFaceGeometry(kernel, candidate);
@@ -492,41 +542,40 @@ function throughHoleHeldEnds(
   };
   // A coaxial cone or torus across the rim at `at` that runs from the rim
   // inward and past the end, never wider than the wall nor back along it.
-  // Its boundary must be two full coaxial circles (the rim and one more)
-  // and seams; every tessellation vertex must lie on its profile in the
-  // axial half-plane, which confirms the surface is coaxial. A torus's two
-  // circles split its profile into two arcs, and a vertex picks which one
-  // is the face; the arc's extremes are then exact.
+  // Its boundary must be two full coaxial circles (the rim and one more,
+  // each possibly split into arcs) and seams; every tessellation vertex must
+  // lie on its profile in the axial half-plane, which confirms the surface
+  // is coaxial. A torus's two circles split its profile into two arcs, and a
+  // vertex picks which one is the face; the arc's extremes are then exact.
+  // Radial and profile comparisons use a tolerance scaled by the wall's
+  // radius, not its length: on a long bore the rim tolerance would pass a
+  // shallow groove as a step in, or miss a shallow step.
+  const fine = Math.max(DIRECT_EDIT_TOLERANCE, geometry.radius * 1e-6);
   const turnsInward = (candidate: number, at: number, outward: number) => {
     const type = surfaceTypeOf(kernel, candidate);
     if (type !== 'cone' && type !== 'torus') return false;
-    const rings: { at: number; radius: number }[] = [];
-    for (const edge of kernel.getFaceEdges(candidate)) {
-      const circle = circleOf(edge);
-      if (circle) {
-        if (
-          !rings.some(
-            (ring) =>
-              Math.abs(ring.at - circle.at) <= tolerance &&
-              Math.abs(ring.radius - circle.radius) <= tolerance
-          )
-        )
-          rings.push(circle);
-      } else if (across(edge, candidate).length > 0) return false;
-    }
+    const { rings, partial, strays } = fullRings(
+      kernel.getFaceEdges(candidate),
+      fine
+    );
+    if (
+      partial.length > 0 ||
+      strays.some((edge) => across(edge, candidate).length > 0)
+    )
+      return false;
     const rimIndex = rings.findIndex(
       (ring) =>
         Math.abs(ring.at - at) <= tolerance &&
-        Math.abs(ring.radius - geometry.radius) <= tolerance
+        Math.abs(ring.radius - geometry.radius) <= fine
     );
     if (rings.length !== 2 || rimIndex < 0) return false;
     const other = rings[1 - rimIndex]!;
-    const past = (position: number) => (position - at) * outward >= -tolerance;
+    const past = (position: number) => (position - at) * outward >= -fine;
     const profile: { at: number; radius: number }[] = [];
     try {
       const mesh = kernel.tessellateFace(
         candidate,
-        Math.max(tolerance, geometry.radius * 1e-3)
+        Math.max(fine, geometry.radius * 1e-3)
       );
       try {
         const positions = mesh.positions;
@@ -561,8 +610,8 @@ function throughHoleHeldEnds(
       };
       const reach = Math.hypot(span.at, span.radius);
       return (
-        other.radius < geometry.radius - tolerance &&
-        (other.at - at) * outward > tolerance &&
+        other.radius < geometry.radius - fine &&
+        (other.at - at) * outward > fine &&
         profile.every(
           (vertex) =>
             Math.abs(
@@ -570,7 +619,7 @@ function throughHoleHeldEnds(
                 (vertex.radius - geometry.radius) * span.at
             ) /
               reach <=
-            tolerance
+            fine
         )
       );
     }
@@ -582,7 +631,7 @@ function throughHoleHeldEnds(
       !centre ||
       typeof major !== 'number' ||
       typeof minor !== 'number' ||
-      !(minor > tolerance)
+      !(minor > fine)
     )
       return false;
     const centreAt = dot(subtract(centre, geometry.axisStart), axis);
@@ -590,7 +639,7 @@ function throughHoleHeldEnds(
       Math.atan2(point.at - centreAt, point.radius - major);
     const onProfile = (point: { at: number; radius: number }) =>
       Math.abs(Math.hypot(point.at - centreAt, point.radius - major) - minor) <=
-      tolerance;
+      fine;
     if (!rings.every(onProfile) || !profile.every(onProfile)) return false;
     // Angles counter-clockwise from `from`, in [0, 2π).
     const turn = (from: number, to: number) =>
@@ -599,7 +648,7 @@ function throughHoleHeldEnds(
     const sweep = turn(start, angleOf(other));
     // An angle closer than the tolerance's to either end of the arc does not
     // tell the two arcs apart.
-    const margin = (4 * tolerance) / minor;
+    const margin = (4 * fine) / minor;
     const sample = profile
       .map((vertex) => turn(start, angleOf(vertex)))
       .find(
@@ -620,18 +669,18 @@ function throughHoleHeldEnds(
       ? major + minor
       : Math.max(geometry.radius, other.radius);
     return (
-      widest <= geometry.radius + tolerance &&
+      widest <= geometry.radius + fine &&
       past(other.at) &&
       (!contains(Math.PI / 2) || past(centreAt + minor)) &&
       (!contains(-Math.PI / 2) || past(centreAt - minor))
     );
   };
-  const rims = Array.from(kernel.getFaceEdges(face)).flatMap((edge) => {
-    const circle = circleOf(edge);
-    return circle && Math.abs(circle.radius - geometry.radius) <= tolerance
-      ? [{ edge, at: circle.at }]
-      : [];
-  });
+  const rims = fullRings(kernel.getFaceEdges(face), tolerance).rings.flatMap(
+    (ring) =>
+      Math.abs(ring.radius - geometry.radius) <= tolerance
+        ? ring.edges.map((edge) => ({ edge, at: ring.at }))
+        : []
+  );
   const held = (at: number, outward: number) => {
     const rim = new Set(
       rims
@@ -641,12 +690,15 @@ function throughHoleHeldEnds(
     const planes = [...new Set([...rim].flatMap((edge) => across(edge, face)))];
     if (planes.length === 0) return false;
     const normals = planes.map(squarePlane);
-    if (normals.some((normal) => normal === null))
-      return planes.every((neighbour, index) =>
+    if (normals.some((normal) => normal === null)) {
+      const isHeld = planes.every((neighbour, index) =>
         normals[index]
           ? dot(normals[index], axis) * outward < 0
           : turnsInward(neighbour, at, outward)
       );
+      if (isHeld) heldAcross.push(...planes);
+      return isHeld;
+    }
     let isHeld = false;
     planes.forEach((plane, index) => {
       if (dot(normals[index]!, axis) * outward < 0) {
@@ -674,7 +726,8 @@ function throughHoleHeldEnds(
   return {
     start: held(0, -1),
     end: held(geometry.axialLength, 1),
-    steps
+    steps,
+    across: heldAcross
   };
 }
 
@@ -706,13 +759,16 @@ function enlargeThroughHole(
   radius: number,
   newBore: number,
   extension: number,
-  held: { start: boolean; end: boolean; steps: number[] }
+  held: { start: boolean; end: boolean; steps: number[]; across: number[] }
 ): { solid: number; boundedCutter: boolean } {
   const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
   if (!axis) throw new Error('The selected face has a degenerate axis.');
   const boreEdges = new Set(kernel.getFaceEdges(face));
+  // A cone across a held end is a step in, not a countersunk mouth: the
+  // cutter stops on its rim, and it must not send the other end full depth.
   const hasConicalMouth = [...kernel.getSolidFaces(solid)].some(
     (candidate) =>
+      !held.across.includes(candidate) &&
       surfaceTypeOf(kernel, candidate) === 'cone' &&
       [...kernel.getFaceEdges(candidate)].some((edge) => boreEdges.has(edge))
   );

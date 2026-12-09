@@ -76,6 +76,95 @@ function groovedBore(kernel: RemusKernel) {
   );
 }
 
+/**
+ * The same solid with the Ø10.9 circle at `z` split into two semicircular
+ * edges, as a boolean or a STEP file can leave it: the surfaces are untouched.
+ */
+function splitRim(kernel: RemusKernel, solid: number, z: number) {
+  interface Circle {
+    center: number[];
+    radius: number;
+    u_axis: number[];
+    v_axis: number[];
+  }
+  interface Use {
+    edge: number;
+    forward: boolean;
+  }
+  const arena = JSON.parse(
+    new TextDecoder().decode(kernel.serializeSolids(Uint32Array.of(solid)))
+  ) as {
+    vertices: { point: number[] }[];
+    edges: {
+      start: number;
+      end: number;
+      curve: { Circle?: Circle } | string;
+      trim: [number, number];
+    }[];
+    wires: { edges: Use[] }[];
+    boundary_authority: {
+      loops: { coedges: number[] }[];
+      coedges: Use[];
+    };
+  };
+  const index = arena.edges.findIndex((edge) => {
+    const circle =
+      typeof edge.curve === 'string' ? undefined : edge.curve.Circle;
+    return (
+      circle !== undefined &&
+      Math.abs(circle.center[2]! - z) < 1e-9 &&
+      Math.abs(circle.radius - BORE / 2) < 1e-9
+    );
+  });
+  expect(index).toBeGreaterThanOrEqual(0);
+  const edge = arena.edges[index]!;
+  const circle = (edge.curve as { Circle: Circle }).Circle;
+  const [low, high] = edge.trim;
+  const mid = (low + high) / 2;
+  const vertex = arena.vertices.length;
+  arena.vertices.push({
+    ...arena.vertices[edge.start]!,
+    point: circle.center.map(
+      (value, axis) =>
+        value +
+        circle.radius *
+          (circle.u_axis[axis]! * Math.cos(mid) +
+            circle.v_axis[axis]! * Math.sin(mid))
+    )
+  });
+  const second = arena.edges.length;
+  arena.edges[index] = { ...edge, end: vertex, trim: [low, mid] };
+  arena.edges.push({ ...edge, start: vertex, trim: [mid, high] });
+  const split = (use: Use, next: Use): Use[] =>
+    use.forward ? [use, next] : [next, use];
+  for (const wire of arena.wires)
+    wire.edges = wire.edges.flatMap((use) =>
+      use.edge === index ? split(use, { ...use, edge: second }) : [use]
+    );
+  const authority = arena.boundary_authority;
+  for (const loop of authority.loops)
+    loop.coedges = loop.coedges.flatMap((coedge) => {
+      const use = authority.coedges[coedge]!;
+      if (use.edge !== index) return [coedge];
+      const added = authority.coedges.length;
+      authority.coedges.push({ ...use, edge: second });
+      return use.forward ? [coedge, added] : [added, coedge];
+    });
+  // The arena keeps signed zeros as floats; JSON would write them as 0.
+  const text = JSON.stringify(arena, (_key, value: unknown) =>
+    Object.is(value, -0) ? '__negative_zero__' : value
+  ).replaceAll('"__negative_zero__"', '-0.0');
+  const [copy] = kernel.deserializeSolids(new TextEncoder().encode(text));
+  expect(kernel.validateSolid(copy!)).toBe(0);
+  expect(
+    Array.from(kernel.getSolidEdges(copy!)).filter(
+      (candidate) =>
+        Math.abs(kernel.edgeLength(candidate) - (Math.PI * BORE) / 2) < 1e-6
+    )
+  ).toHaveLength(2);
+  return copy!;
+}
+
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 
 /** Every face's class, size and placement, and its area, to 1e-6. */
@@ -148,6 +237,24 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
     // [case, part, wall [from, to], the face across its far end]
     ['the upper wall above a bead', beadedBore, [5, 16], 'torus'],
     ['the lower wall below a bead', beadedBore, [0, 3], 'torus'],
+    [
+      'the upper wall above a bead whose rim is split in two',
+      (kernel: RemusKernel) => splitRim(kernel, beadedBore(kernel), 5),
+      [5, 16],
+      'torus'
+    ],
+    [
+      'the upper wall above a bead whose far rim is split in two',
+      (kernel: RemusKernel) => splitRim(kernel, beadedBore(kernel), 3),
+      [5, 16],
+      'torus'
+    ],
+    [
+      'the wall above a conical step whose rim is split in two',
+      (kernel: RemusKernel) => splitRim(kernel, conicalStep(kernel), 5),
+      [5, 16],
+      'cone'
+    ],
     ['the wall above a conical step down', conicalStep, [5, 16], 'cone'],
     [
       'the recess wall above a rounded shoulder',
@@ -186,8 +293,11 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
         ...before.filter(
           (face) =>
             face !== mouthBefore &&
-            !face.startsWith(
-              `cylinder ${BORE} ${round((from + to) / 2)} ${from}–${to} `
+            // The old wall, by diameter and span (a split rim's extra vertex
+            // moves its measured centre).
+            !(
+              face.startsWith(`cylinder ${BORE} `) &&
+              face.includes(` ${from}–${to} `)
             )
         ),
         wall,
@@ -213,6 +323,128 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
       { diameter: BORE, from: 5 },
       WIDER
     );
-    expect(resized.held).toEqual({ start: false, end: false, steps: [] });
+    expect(resized.held).toMatchObject({ start: false, end: false });
   });
+
+  it('stops at a conical step without cutting a coaxial bore past the open mouth', () => {
+    // A cone across the held end is not a countersunk mouth: the cut must not
+    // run the body's full depth through the open end into a collar beyond it.
+    const kernel = new RemusKernel();
+    const moved = (solid: number, x: number, z: number) =>
+      kernel.copyAndTransformSolid(
+        solid,
+        new Float64Array([1, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, z, 0, 0, 0, 1])
+      );
+    let solid = kernel.fuse(
+      kernel.fuse(stock(kernel), moved(kernel.makeBox(5, 4, 8), 10, 14)),
+      moved(kernel.makeCylinder(STOCK.radius, 4), 0, 20)
+    );
+    solid = kernel.cut(solid, cylinder(kernel, 7.5, -1, 25));
+    solid = kernel.cut(solid, cylinder(kernel, BORE, 5, 17));
+    solid = kernel.cut(
+      solid,
+      kernel.copyAndTransformSolid(kernel.makeCone(7.5 / 2, BORE / 2, 1), at(4))
+    );
+    const collar = `cylinder 7.5 22 20–24 ${round(Math.PI * 7.5 * 4)}`;
+    expect(facesOf(kernel, solid)).toContain(collar);
+    const volume = kernel.volume(solid, 1e-5);
+
+    const resized = resize(kernel, solid, { diameter: BORE, from: 5 }, WIDER);
+
+    expect(kernel.validateSolid(resized.solid)).toBe(0);
+    const after = facesOf(kernel, resized.solid);
+    expect(after).toContain(collar);
+    expect(after).toContain(
+      `cylinder ${WIDER} 10.5 5–16 ${round(Math.PI * WIDER * 11)}`
+    );
+    expect(kernel.volume(resized.solid, 1e-5)).toBeCloseTo(
+      volume - ring(WIDER, BORE) * 11,
+      6
+    );
+  });
+
+  // On a long bore the rim tolerance scales with the wall's length (0.04 mm
+  // at 4 m), far coarser than the radial size of a shallow feature.
+  const LONG = 4000;
+  const longBore = (kernel: RemusKernel) =>
+    kernel.cut(
+      kernel.makeCylinder(STOCK.radius, LONG),
+      cylinder(kernel, BORE, -1, LONG + 1)
+    );
+  it.each([
+    [
+      'an R0.1 bead',
+      (kernel: RemusKernel) =>
+        kernel.fuse(
+          longBore(kernel),
+          kernel.copyAndTransformSolid(
+            kernel.makeTorus(BORE / 2, 0.1, 64),
+            at(4)
+          )
+        ),
+      BORE,
+      4.1,
+      true
+    ],
+    [
+      'a 0.03 mm conical step down',
+      (kernel: RemusKernel) => {
+        let solid = kernel.makeCylinder(STOCK.radius, LONG);
+        solid = kernel.cut(solid, cylinder(kernel, 10.84, -1, LONG + 1));
+        solid = kernel.cut(solid, cylinder(kernel, BORE, 5, LONG + 1));
+        return kernel.cut(
+          solid,
+          kernel.copyAndTransformSolid(
+            kernel.makeCone(10.84 / 2, BORE / 2, 1),
+            at(4)
+          )
+        );
+      },
+      BORE,
+      5,
+      true
+    ],
+    [
+      'a 0.03 mm-deep groove',
+      (kernel: RemusKernel) =>
+        kernel.cut(
+          longBore(kernel),
+          kernel.copyAndTransformSolid(
+            kernel.makeTorus(BORE / 2 - 1 + 0.03, 1, 64),
+            at(4)
+          )
+        ),
+      BORE,
+      undefined,
+      false
+    ]
+  ] as const)(
+    'on a 4 m bore, an end at %s is held exactly when it is a step in',
+    (_name, part, diameter, from, isHeld) => {
+      const kernel = new RemusKernel();
+      const solid = part(kernel);
+      const wall =
+        from ??
+        Math.min(
+          ...Array.from(kernel.getSolidFaces(solid)).flatMap((face) => {
+            const g = measureFaceGeometry(kernel, face);
+            return g?.surfaceType === 'cylinder' &&
+              Math.abs(g.diameter! - diameter) < 1e-6 &&
+              Math.max(g.axisStart!.z, g.axisEnd!.z) === LONG
+              ? [Math.min(g.axisStart!.z, g.axisEnd!.z)]
+              : [];
+          })
+        );
+      const volume = kernel.volume(solid, 1e-5);
+      const resized = resize(kernel, solid, { diameter, from: wall }, WIDER);
+      expect(resized.held).toMatchObject({ start: isHeld, end: false });
+      if (!isHeld) return;
+      expect(kernel.validateSolid(resized.solid)).toBe(0);
+      wallOf(kernel, resized.solid, WIDER, wall);
+      expect(kernel.volume(resized.solid, 1e-5)).toBeCloseTo(
+        volume - ring(WIDER, diameter) * (LONG - wall),
+        3
+      );
+    }
+  );
 });
