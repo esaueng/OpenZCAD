@@ -7,6 +7,7 @@ import {
   meshWrittenPrecision,
   meshWrittenPrecisions,
   perFaceTessellation,
+  rebuiltWrittenMesh,
   sixDecimals,
   worstWrittenDeviation,
   writtenMeshPositions
@@ -170,16 +171,26 @@ describe('the mesh each format writes (#2926)', () => {
       });
   });
 
-  it('measures every format grouped at an explicit angle', () => {
+  it('measures every format rebuilt at an explicit angle (#2946)', () => {
     expect(
       meshWrittenForms(['obj', 'ply'], ONE_SOLID).map((f) => f.tessellation)
     ).toEqual(['per-face', 'per-face']);
     // The writers are handed solids re-made from the grouped mesh then.
     expect(
-      meshWrittenForms(['obj', 'ply'], ONE_SOLID, 0.2).map(
+      meshWrittenForms(['obj', 'ply', '3mf', 'stl-binary'], ONE_SOLID, 0.2).map(
         (f) => f.tessellation
       )
-    ).toEqual(['grouped', 'grouped']);
+    ).toEqual(['rebuilt', 'rebuilt', 'rebuilt', 'rebuilt']);
+    // Beside a mesh reference, STL is written from the grouped mesh at the
+    // angle itself (`referenceExportMeshes`), with no rebuild.
+    const withReference = { solidCount: 1, referenceMesh: true };
+    expect(
+      meshWrittenForms(
+        ['stl-binary', 'stl-ascii', '3mf'],
+        withReference,
+        0.2
+      ).map((f) => f.tessellation)
+    ).toEqual(['grouped', 'grouped', 'rebuilt']);
     expect(meshWrittenForms(undefined, ONE_SOLID)).toEqual([
       meshWrittenForm('stl-binary', ONE_SOLID)
     ]);
@@ -272,5 +283,191 @@ describe('the mesh each format writes (#2926)', () => {
     expect([...mesh.indices]).toEqual([0, 1, 2, 3, 4, 5, 3, 5, 6]);
     expect(mesh.positions).toHaveLength(21);
     expect(freed).toEqual([7, 3]);
+  });
+});
+
+describe('the mesh written from an angle’s rebuild (#2946)', () => {
+  // The solid's grouped mesh at the angle, float64 corners: a unit square in
+  // z = 0 (face 0: two triangles) and a triangle in x = 0 standing on the
+  // square's edge from (0, 0, 0) to (0, 1, 0) (face 1).
+  const source = {
+    positions: Float64Array.from([
+      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0.5, 0.3
+    ]),
+    indices: Uint32Array.from([0, 1, 2, 0, 2, 3, 0, 3, 4]),
+    faceOffsets: Uint32Array.from([0, 6, 9])
+  };
+  /** A fake kernel meshing each rebuilt solid as `meshes` lists it. */
+  const kernelOf = (
+    meshes: Record<number, { positions: number[]; indices: number[] }>,
+    float64: (solid: number) => unknown = (solid) =>
+      JSON.stringify({ ...meshes[solid], faceOffsets: [] }),
+    expected = 0.1
+  ) => {
+    const freed: number[] = [];
+    const kernel = {
+      tessellateSolidGrouped: (
+        solid: number,
+        deflection: number,
+        angular: number | null
+      ) => {
+        expect([deflection, angular]).toEqual([expected, null]);
+        return float64(solid);
+      },
+      tessellateSolidGroupedBinary: (solid: number, deflection: number) => {
+        expect(deflection).toBe(expected);
+        return {
+          positions: Float32Array.from(meshes[solid]!.positions),
+          indices: Uint32Array.from(meshes[solid]!.indices),
+          faceOffsets: Uint32Array.from([0, meshes[solid]!.indices.length]),
+          free: () => freed.push(solid)
+        };
+      }
+    } as unknown as Parameters<typeof rebuiltWrittenMesh>[0];
+    return { kernel, freed };
+  };
+
+  it('traces each rebuilt triangle to its face, in any order', () => {
+    // Two rebuilt solids, corners renumbered and triangles reordered, as
+    // `importIndexedMesh` hands them back.
+    const { kernel, freed } = kernelOf({
+      11: {
+        positions: [0, 0.5, 0.3, 1, 1, 0, 0, 0, 0, 0, 1, 0],
+        indices: [2, 3, 0, 1, 3, 2]
+      },
+      12: { positions: [1, 1, 0, 0, 0, 0, 1, 0, 0], indices: [2, 0, 1] }
+    });
+    const mesh = rebuiltWrittenMesh(kernel, source, 2, [11, 12], 0.1);
+    // Face 0: solid 12's triangle and solid 11's second; face 1: the first.
+    expect([...mesh.faceOffsets]).toEqual([0, 6, 9]);
+    expect([...mesh.indices]).toEqual([1, 3, 2, 6, 4, 5, 2, 3, 0]);
+    expect(mesh.float64).toHaveLength(21);
+    expect([...mesh.positions]).toEqual([...mesh.float64].map(Math.fround));
+    expect(freed).toEqual([11, 12]);
+  });
+
+  it('traces a triangle every corner of which the weld moved', () => {
+    // A unit cap (face 0) at z = 2 over a band 9e-8 high (face 1), and a
+    // wall triangle (face 2) under the band's bottom edge. The weld moves
+    // all four cap corners onto the band's bottom ring: the band's
+    // triangles lose their area, and the cap keeps none of its own corners.
+    const L = 2 - 9e-8;
+    const ring = (z: number) => [0, 0, z, 1, 0, z, 1, 1, z, 0, 1, z];
+    const capped = {
+      positions: Float64Array.from([...ring(L), ...ring(2), 0.5, 0, 0]),
+      indices: Uint32Array.from([
+        ...[4, 5, 6, 4, 6, 7],
+        ...[0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5],
+        ...[2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7],
+        ...[0, 1, 8]
+      ]),
+      faceOffsets: Uint32Array.from([0, 6, 30, 33])
+    };
+    const { kernel } = kernelOf(
+      {
+        1: {
+          positions: [...ring(L), 0.5, 0, 0],
+          indices: [0, 1, 2, 0, 2, 3, 0, 1, 4]
+        }
+      },
+      undefined,
+      1e-8
+    );
+    const mesh = rebuiltWrittenMesh(kernel, capped, 3, [1], 1e-8);
+    expect([...mesh.faceOffsets]).toEqual([0, 6, 6, 9]);
+    expect([...mesh.indices]).toEqual([0, 1, 2, 0, 2, 3, 0, 1, 4]);
+  });
+
+  it('refuses a triangle it cannot trace rather than guess its face', () => {
+    // Corners the source never held: measured against the nearest face,
+    // the triangle could read nearer than the one it came from.
+    const { kernel } = kernelOf({
+      1: {
+        positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 5, 5, 5, 6, 5, 5, 5, 6, 5],
+        indices: [0, 1, 2, 3, 4, 5]
+      }
+    });
+    expect(() => rebuiltWrittenMesh(kernel, source, 2, [1], 0.1)).toThrow(
+      /could not trace a triangle/
+    );
+  });
+
+  it('does not trace a welded triangle by an edge the weld made', () => {
+    // A band 5e-8 high (face 0) under a triangle (face 1) standing on its
+    // top edge. The rebuild welds the band's top corners onto its bottom
+    // ones: the band's triangles lose their area, and face 1's triangle
+    // now stands on the band's bottom edge, which only face 0 owns.
+    const EPS = 5e-8;
+    const band = {
+      positions: Float64Array.from([
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0,
+        EPS,
+        0,
+        0,
+        EPS,
+        0.5,
+        0,
+        1
+      ]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3, 3, 2, 4]),
+      faceOffsets: Uint32Array.from([0, 6, 9])
+    };
+    const { kernel } = kernelOf({
+      1: { positions: [0, 0, 0, 1, 0, 0, 0.5, 0, 1], indices: [0, 1, 2] }
+    });
+    const mesh = rebuiltWrittenMesh(kernel, band, 2, [1], 0.1);
+    expect([...mesh.faceOffsets]).toEqual([0, 0, 3]);
+  });
+
+  it('traces a welded triangle smaller than the weld moved it', () => {
+    // A wall triangle (face 0) whose 1.5e-7 mm bottom edge the rebuild
+    // moved 9e-8 mm down onto a band's (face 1): it is still the wall's.
+    const [W, H] = [1.5e-7, 1.00000009];
+    const wall = {
+      positions: Float64Array.from([
+        0,
+        0,
+        H,
+        W,
+        0,
+        H,
+        0,
+        0,
+        2,
+        0,
+        0,
+        1,
+        W,
+        0,
+        1
+      ]),
+      indices: Uint32Array.from([0, 1, 2, 3, 4, 1, 3, 1, 0]),
+      faceOffsets: Uint32Array.from([0, 3, 9])
+    };
+    const { kernel } = kernelOf(
+      { 1: { positions: [0, 0, 1, W, 0, 1, 0, 0, 2], indices: [0, 1, 2] } },
+      undefined,
+      1e-8
+    );
+    // Whatever the deflection, even one finer than the weld.
+    const mesh = rebuiltWrittenMesh(kernel, wall, 2, [1], 1e-8);
+    expect([...mesh.faceOffsets]).toEqual([0, 3, 3]);
+  });
+
+  it('refuses rather than trace triangles it cannot read at float64', () => {
+    const { kernel } = kernelOf(
+      { 1: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0], indices: [0, 1, 2] } },
+      () => null
+    );
+    expect(() => rebuiltWrittenMesh(kernel, source, 2, [1], 0.1)).toThrow(
+      /could not read this tessellation/
+    );
   });
 });
