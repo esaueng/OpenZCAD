@@ -52,21 +52,35 @@ const storedHeight = (page: Page) =>
       })
   );
 
+interface WorldBounds {
+  min: number[];
+  max: number[];
+}
+
+/**
+ * The drawn body's world bounds, or null while the viewer has none: before a
+ * rebuilt or restored body's mesh joins the scene, and before its first draw
+ * computes its bounds. The hook answers synchronously, so a read never waits
+ * on an answer that cannot come, and a poll retries until the body is drawn.
+ */
 const rendered = (canvas: Locator) =>
-  canvas.evaluate(
-    (element) =>
-      new Promise<{ min: number[]; max: number[] }>((resolve) => {
-        element.dispatchEvent(
-          new CustomEvent('openzcad:e2e-render-policy', {
-            detail: {
-              resolve: (state: {
-                bodyFaces: { worldBounds: { min: number[]; max: number[] } }[];
-              }) => resolve(state.bodyFaces[0]!.worldBounds)
-            }
-          })
-        );
+  canvas.evaluate((element): WorldBounds | null => {
+    let bounds: WorldBounds | null = null;
+    element.dispatchEvent(
+      new CustomEvent('openzcad:e2e-render-policy', {
+        detail: {
+          resolve: (state: { bodyFaces: { worldBounds?: WorldBounds }[] }) => {
+            bounds = state.bodyFaces[0]?.worldBounds ?? null;
+          }
+        }
       })
-  );
+    );
+    return bounds;
+  });
+
+/** The drawn body's top, or null until it is drawn. */
+const renderedTop = async (canvas: Locator) =>
+  (await rendered(canvas))?.max[2] ?? null;
 
 test(
   'gear height follows repeated drag reversals without exact worker previews',
@@ -168,12 +182,10 @@ test(
       const offset = Number(
         await canvas.getAttribute('data-e2e-height-proxy-offset')
       );
-      await expect
-        .poll(async () => (await rendered(canvas)).max[2]!)
-        .toBeCloseTo(26 + offset, 2);
+      await expect.poll(() => renderedTop(canvas)).toBeCloseTo(26 + offset, 2);
       await expect(chip).toContainText(String(26 + offset));
       await expect(chip).toHaveAttribute('data-variant', 'pin');
-      expect((await rendered(canvas)).min[2]).toBeCloseTo(0, 2);
+      expect((await rendered(canvas))?.min[2]).toBeCloseTo(0, 2);
       if (height === 76)
         await page.screenshot({
           path: test.info().outputPath('gear-76mm-preview.png')
@@ -184,9 +196,7 @@ test(
     await page.mouse.up();
     await page.keyboard.up('Shift');
     await expect(canvas).not.toHaveAttribute('data-e2e-height-proxy-offset');
-    await expect
-      .poll(async () => (await rendered(canvas)).max[2]!)
-      .toBeCloseTo(26, 2);
+    await expect.poll(() => renderedTop(canvas)).toBeCloseTo(26, 2);
 
     let currentHeight = 26;
     for (const height of [56, 26]) {
@@ -235,15 +245,13 @@ test(
         await page.screenshot({
           path: test.info().outputPath('gear-26mm-validating.png')
         });
-      expect((await rendered(canvas)).max[2]).toBeCloseTo(height, 2);
+      expect(await renderedTop(canvas)).toBeCloseTo(height, 2);
       const releasedAt = Date.now();
       await page.evaluate(() =>
         (window as unknown as PreviewWindow).releaseEdit()
       );
       await expect(canvas).not.toHaveAttribute('data-e2e-height-proxy-offset');
-      await expect
-        .poll(async () => (await rendered(canvas)).max[2]!)
-        .toBeCloseTo(height, 2);
+      await expect.poll(() => renderedTop(canvas)).toBeCloseTo(height, 2);
       await expect(chip).toContainText(String(height));
       await expect(canvas).not.toHaveAttribute('data-e2e-offset-ghost');
       await expect(
@@ -256,20 +264,14 @@ test(
       currentHeight = height;
     }
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
-    await expect
-      .poll(async () => (await rendered(canvas)).max[2]!)
-      .toBeCloseTo(56, 2);
+    await expect.poll(() => renderedTop(canvas)).toBeCloseTo(56, 2);
     await expect.poll(() => storedHeight(page)).toBe(56);
     await page.getByRole('button', { name: 'Redo', exact: true }).click();
-    await expect
-      .poll(async () => (await rendered(canvas)).max[2]!)
-      .toBeCloseTo(26, 2);
+    await expect.poll(() => renderedTop(canvas)).toBeCloseTo(26, 2);
     await expect.poll(() => storedHeight(page)).toBe(26);
     await page.reload();
     await expectBodyCount(page, 1);
-    await expect
-      .poll(async () => (await rendered(canvas)).max[2]!)
-      .toBeCloseTo(26, 2);
+    await expect.poll(() => renderedTop(canvas)).toBeCloseTo(26, 2);
     await page.screenshot({
       path: test.info().outputPath('gear-26mm-after-reload.png')
     });
