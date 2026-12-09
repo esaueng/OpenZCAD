@@ -98,7 +98,10 @@ import {
   readAssistantDataConsentWithTicket,
   writeAssistantDataConsent
 } from './assistantDataConsent';
-import { JsonComplexityGuard } from '@openzcad/shared';
+import {
+  avoidWindowsReservedName,
+  JsonComplexityGuard
+} from '@openzcad/shared';
 import {
   accountEntitlements,
   drainPendingObjects,
@@ -4036,7 +4039,8 @@ async function handleApiRequest(request: Request, env: Env): Promise<Response> {
       headers: {
         'content-type': contentType,
         ...(bytes !== undefined ? { 'content-length': String(bytes) } : {}),
-        'content-disposition': `attachment; filename="${download.artifact.name.replace(/["\\\r\n]/g, '_')}"`,
+        // #2508: a stored `NUL.step` is suggested as `NUL_.step`.
+        'content-disposition': `attachment; filename="${avoidWindowsReservedName(download.artifact.name).replace(/["\\\r\n]/g, '_')}"`,
         'x-content-type-options': 'nosniff'
       }
     });

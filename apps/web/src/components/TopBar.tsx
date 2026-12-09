@@ -39,6 +39,7 @@ import {
   Users
 } from 'lucide-react';
 import {
+  avoidWindowsReservedName,
   displayLengthName,
   UNIT_SYSTEM_NAMES,
   type ArtifactRecord,
@@ -1611,7 +1612,8 @@ export function TopBar({
                       ? { href: '#' }
                       : {
                           href: `/api/artifacts/${artifact.artifactId}/download`,
-                          download: artifact.name
+                          // #2508: never a device name, as the save is.
+                          download: avoidWindowsReservedName(artifact.name)
                         })}
                     onClick={
                       onDownloadArtifact

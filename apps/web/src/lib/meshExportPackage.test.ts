@@ -182,6 +182,14 @@ describe('packageMeshExport (I04)', () => {
    * is `Pin.ascii.stl` on a case-insensitive disk, so the second body moves
    * to a new stem in every format, each keeping its own extension.
    */
+  /** #2508: cutting a long stem never leaves a bare device name. */
+  it('keeps a device name a cut leaves bare out of the entry names', async () => {
+    expect(await packageNames([`NUL${'-'.repeat(155)}X`])).toEqual([
+      'NUL_.3mf',
+      'NUL_.stl'
+    ]);
+  });
+
   it('takes a stem only when all of its files are free', async () => {
     expect(
       await packageNames(['P-Pin.ASCII', 'P-Pin'], ['stl-binary', 'stl'])
@@ -497,6 +505,35 @@ describe('exportMesh (I04)', () => {
       expect(bytesOf(name)).toBeLessThanOrEqual(MAX_PACKAGE_ENTRY_NAME_BYTES);
       expect(name.startsWith(`${project}-A`)).toBe(false);
     }
+  });
+
+  /** #2508: no entry, ZIP or single file is named after a Windows device. */
+  it('keeps reserved device names out of every export name', async () => {
+    const single = request({ stemOf: stemOf('NUL') });
+    exportMesh(single.input);
+    expect(single.jobs[0]!.fileName).toBe('NUL_.stl');
+
+    const { fileName, names } = await packageOf(
+      'con',
+      { body_a: 'COM1', body_b: 'lpt9.v2', body_c: 'Aux ' },
+      { perBody: true, extraFormats: ['3mf'] }
+    );
+    expect(fileName).toBe('con_.zip');
+    expect(names).toEqual([
+      'con_-COM1_.stl',
+      'con_-COM1_.3mf',
+      'con_-lpt9_.v2.stl',
+      'con_-lpt9_.v2.3mf',
+      'con_-Aux_.stl',
+      'con_-Aux_.3mf'
+    ]);
+    const whole = await packageOf(
+      'PRN',
+      { body_a: 'Box' },
+      { extraFormats: ['3mf'] }
+    );
+    expect(whole.fileName).toBe('PRN_.zip');
+    expect(whole.names).toEqual(['PRN_.stl', 'PRN_.3mf']);
   });
 
   /** Whole-selection packages and one-file exports keep their names. */
