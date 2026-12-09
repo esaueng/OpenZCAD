@@ -107,6 +107,22 @@
   min-width: 0;
 }
 
+/* #2444: a menu shows its whole chosen value. In the Objects dock of a
+   390px window the 9em label left the menu 105px, which cut "A
+   (undeclared)" and "Regardless of size". The menu is as wide as its
+   value at least, the label giving way and wrapping by word; a wide panel
+   keeps the 9em label. Only where the menu can size to its value; elsewhere
+   it fills its track as before. */
+@supports (field-sizing: content) {
+  .pmi-field:has(> select) {
+    grid-template-columns: minmax(min-content, 9em) minmax(max-content, 1fr);
+  }
+
+  .pmi-field select {
+    field-sizing: content;
+  }
+}
+
 .pmi-check {
   display: flex;
   align-items: center;
