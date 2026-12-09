@@ -848,6 +848,15 @@ describe('ExportDialog', () => {
       formats: ['3mf'],
       units: 'cm'
     });
+    // Other formats are another request too: the refusal answered the
+    // package it was asked of, and comes back with it.
+    const glb = screen.getByRole('checkbox', {
+      name: 'Also export glTF (GLB)'
+    });
+    await user.click(glb);
+    expect(screen.queryByText(refusal)).toBeNull();
+    await user.click(glb);
+    expect(screen.getByRole('alert')).toHaveTextContent(refusal);
     // One file per body is another request: the refusal of one file of
     // them all says nothing of it, and the files it writes pass.
     await user.click(

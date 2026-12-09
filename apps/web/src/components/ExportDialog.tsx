@@ -627,10 +627,19 @@ export function ExportDialog({
     );
   }
 
+  // A refusal answers the scope and the formats it was asked for.
+  const requestKey = (checked: string) =>
+    `${checked}|${packageFormats.join(',')}`;
   const shownError =
-    error?.kind === 'refused' && refusedScope !== scope ? null : error;
+    error?.kind === 'refused' && refusedScope !== requestKey(scope)
+      ? null
+      : error;
 
-  function checkFailed(checkError: unknown, checkedScope: string) {
+  function checkFailed(
+    checkError: unknown,
+    checkedScope: string,
+    checkedRequest: string
+  ) {
     // #2860: the export would refuse what was checked: that refusal is the
     // answer for that request, and no earlier verdict of it stands beside it.
     if (
@@ -640,7 +649,7 @@ export function ExportDialog({
       setSession((current) =>
         current?.scope === checkedScope ? null : current
       );
-      setRefusedScope(checkedScope);
+      setRefusedScope(checkedRequest);
       setError({ kind: 'refused', message: checkError.message });
       return;
     }
@@ -671,6 +680,7 @@ export function ExportDialog({
       meshDeflection: liveSession?.meshDeflection ?? deflection
     };
     const units = checkUnits;
+    const request = requestKey(bound.scope);
     const angularTolerance = angularToleranceFor(angle);
     setPhase('checking');
     setError(null);
@@ -687,7 +697,7 @@ export function ExportDialog({
         recordCheck(bound, unit, result);
       }
     } catch (checkError) {
-      checkFailed(checkError, bound.scope);
+      checkFailed(checkError, bound.scope, request);
     } finally {
       setPhase('idle');
       setProgress(null);
@@ -707,6 +717,7 @@ export function ExportDialog({
     if (!liveSession || !worst || !overLimit || phase !== 'idle') return;
     const limit = liveSession.limit;
     const units = checkUnits;
+    const request = requestKey(liveSession.scope);
     const angularTolerance = angularToleranceFor(angle);
     let mesh = liveSession.meshDeflection;
     let measured = worst.result.maxDeviation;
@@ -748,7 +759,7 @@ export function ExportDialog({
         }
       }
     } catch (checkError) {
-      checkFailed(checkError, liveSession.scope);
+      checkFailed(checkError, liveSession.scope, request);
     } finally {
       setPhase('idle');
       setProgress(null);
