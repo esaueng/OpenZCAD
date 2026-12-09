@@ -2925,6 +2925,11 @@ const E2E_SLOW_FRAME_MS =
 
 /** How long the model panels wait before calling the model "preparing". */
 const PANEL_PENDING_DELAY_MS = 400;
+/**
+ * #2471: the longest Finish Sketch waits on a sketch solve that has not
+ * reached its commit before closing the sketch anyway.
+ */
+const SKETCH_FINISH_SOLVE_WAIT_MS = 60_000;
 /** How long a rebuild runs before the tool palette reads it as waiting. */
 const TOOLS_WAITING_DELAY_MS = 400;
 /** How long a hole's radius handle rests before the kernel checks the size. */
@@ -5738,9 +5743,19 @@ export function App() {
     detail: PickDetail;
   } | null>(null);
   /** Selection-first direct-manipulation mode machine (behind experiment flag). */
-  const [interaction, dispatchInteraction] = useReducer(
+  const [interaction, dispatchInteractionEvent] = useReducer(
     interactionReducer,
     IDLE
+  );
+  // #2471: each sketch opened, even straight from another one or the same
+  // one again, so a pending Finish closes only the opening it was asked for.
+  const sketchEntryRef = useRef(0);
+  const dispatchInteraction = useCallback(
+    (event: Parameters<typeof interactionReducer>[1]) => {
+      if (event.type === 'enter-sketch') sketchEntryRef.current += 1;
+      dispatchInteractionEvent(event);
+    },
+    []
   );
   // The live-preview coalescer survives for the App lifetime. Its build
   // callback must read the current mode/selection rather than the initial
@@ -5762,9 +5777,12 @@ export function App() {
   // even on the same plane. Counted here, with `interactionRef`, so async
   // work that reads one sees the other in step.
   const sketchSessionGenerationRef = useRef(0);
-  // #2471: the last sketch edit whose rebuild refused it ("Edit not saved"),
-  // and the sketch edits still being checked, which Finish waits for.
-  const sketchEditRefusalRef = useRef<SketchEditRefusalRecord | null>(null);
+  // #2471: each sketch's last edit whose rebuild refused it ("Edit not
+  // saved"), by sketch id, and the sketch edits still being checked, which
+  // Finish waits for.
+  const sketchEditRefusalsRef = useRef(
+    new Map<string, SketchEditRefusalRecord>()
+  );
   const sketchEditsInFlightRef = useRef(new Set<Promise<void>>());
   const lastInteractionModeRef = useRef(interaction.mode);
   if (interaction.mode !== lastInteractionModeRef.current) {
@@ -10438,7 +10456,7 @@ export function App() {
     // The compact project sheet's Properties belong to the project they
     // were opened for.
     setProjectPropertiesOpen(false);
-  }, [doc?.projectId]);
+  }, [doc?.projectId, dispatchInteraction]);
 
   useEffect(() => {
     // Read through the manager so the latch keys on the project alone: the
@@ -28135,11 +28153,16 @@ export function App() {
    */
   async function settleSketchEdits() {
     const busy = () =>
-      sketchEditsInFlightRef.current.size > 0 || sketchSolvingRef.current;
+      sketchEditsInFlightRef.current.size > 0 ||
+      sketchSolvingCountRef.current > 0;
     if (!busy()) return;
+    // A solve only reports through its counter. Should one never clear it,
+    // Finish still closes the sketch after this long, as it did before.
+    const solveDeadline = Date.now() + SKETCH_FINISH_SOLVE_WAIT_MS;
     while (busy()) {
       const inFlight = [...sketchEditsInFlightRef.current];
       if (inFlight.length > 0) await Promise.all(inFlight);
+      else if (Date.now() > solveDeadline) break;
       else await new Promise<void>((resolve) => setTimeout(resolve, 25));
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
@@ -28177,13 +28200,13 @@ export function App() {
         error instanceof FeatureBuildError &&
         (!validation || validation.isCurrent())
       ) {
-        sketchEditRefusalRef.current = {
+        sketchEditRefusalsRef.current.set(sketchId, {
           generation,
           sketchId,
           projectId: base.projectId,
           version: base.version,
           message: error.message
-        };
+        });
       }
       throw error;
     }
@@ -28244,13 +28267,13 @@ export function App() {
         onSuccess: () => finishFeatureEdit(feature, editSession),
         onFailure: (message) => {
           if (base && sketchId) {
-            sketchEditRefusalRef.current = {
+            sketchEditRefusalsRef.current.set(sketchId, {
               generation,
               sketchId,
               projectId: base.projectId,
               version: base.version,
               message
-            };
+            });
           }
           setFeatureFormError(message);
         },
@@ -29003,13 +29026,18 @@ export function App() {
     };
   }
   const [sketchSolving, setSketchSolvingState] = useState(false);
-  // #2471: read by Finish Sketch after an await, where the state it closed
-  // over is stale. A sketch edit is solving here before it reaches
-  // `commitSketchEdit`, and Finish waits for both.
-  const sketchSolvingRef = useRef(false);
+  // #2471: how many sketch edits are solving, read by Finish Sketch after
+  // an await. An edit solves before it reaches `commitSketchEdit`, and
+  // Finish waits for both. Counted, not a flag: each handler pairs its
+  // `true` with a `false` in `finally`, so an older solve that ends while a
+  // newer one runs does not clear the newer one.
+  const sketchSolvingCountRef = useRef(0);
   const setSketchSolving = useCallback((solving: boolean) => {
-    sketchSolvingRef.current = solving;
-    setSketchSolvingState(solving);
+    sketchSolvingCountRef.current = Math.max(
+      0,
+      sketchSolvingCountRef.current + (solving ? 1 : -1)
+    );
+    setSketchSolvingState(sketchSolvingCountRef.current > 0);
   }, []);
   const [sketchDimensionDraft, setSketchDimensionDraft] = useState<{
     kind: DrivingDimensionKind | 'radius' | 'offset';
@@ -29040,7 +29068,9 @@ export function App() {
       startedSketchRef.current = null;
       setRecentInferredConstraintIds([]);
       setSketchSolveStatus(null);
-      setSketchSolving(false);
+      // Only what the bar shows: a solve still running keeps its count
+      // until its own `finally` (#2471).
+      setSketchSolvingState(false);
       setSketchDimensionDraft(null);
       setSketchEditDraft(null);
       if (
@@ -29051,8 +29081,7 @@ export function App() {
         setKeypad(null);
       }
     }
-    // `setSketchSolving` is stable (#2471); listed for the hooks rule.
-  }, [interaction.mode, setSketchSolving]);
+  }, [interaction.mode]);
 
   const editingSketchNode =
     interaction.mode === 'sketch' && interaction.session.sketchId && doc
@@ -29136,7 +29165,11 @@ export function App() {
         constraintId: null
       });
     }
-  }, [selectedSketchConstraintId, selectedSketchConstraintDrawn]);
+  }, [
+    selectedSketchConstraintId,
+    selectedSketchConstraintDrawn,
+    dispatchInteraction
+  ]);
   // The drawn curves relation glyphs keep clear of, only while any show.
   const sketchRelationStrokeSegments = useStructurallyStable(
     useMemo(
@@ -29662,6 +29695,7 @@ export function App() {
     if (live.mode !== 'sketch') return null;
     return {
       generation: sketchSessionGenerationRef.current,
+      entry: sketchEntryRef.current,
       plane: live.session.plane,
       sketchId:
         live.session.sketchId ??
@@ -29683,6 +29717,7 @@ export function App() {
     if (
       !settled ||
       settled.generation !== asked.generation ||
+      settled.entry !== asked.entry ||
       settled.plane !== asked.plane ||
       (asked.sketchId !== null && settled.sketchId !== asked.sketchId)
     )
@@ -29726,13 +29761,16 @@ export function App() {
     // with History's reason rather than calling the sketch finished.
     const finished = sketchFinishStatus(
       sketch?.name ?? null,
-      currentSketchRefusal(sketchEditRefusalRef.current, {
-        generation,
-        sketchId,
-        document: manager?.document
-      })
+      currentSketchRefusal(
+        sketchId ? (sketchEditRefusalsRef.current.get(sketchId) ?? null) : null,
+        {
+          generation,
+          sketchId,
+          document: manager?.document
+        }
+      )
     );
-    sketchEditRefusalRef.current = null;
+    sketchEditRefusalsRef.current.clear();
     dispatchInteraction({ type: 'exit-sketch' });
     setTool(null);
     setSketchEditError(null);

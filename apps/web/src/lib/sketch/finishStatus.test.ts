@@ -97,16 +97,23 @@ describe('Finish Sketch wiring (#2471)', () => {
         'async function runSketchEditCommit('
       )
     ).toMatch(/trackSketchEdit\(\s*runSketchEditCommit\(/);
-    expect(
-      between(
-        'async function settleSketchEdits(',
-        'async function runSketchEditCommit('
-      )
-    ).toMatch(
-      /sketchEditsInFlightRef\.current\.size > 0 \|\| sketchSolvingRef\.current/
+    const settle = between(
+      'async function settleSketchEdits(',
+      'async function runSketchEditCommit('
     );
+    expect(settle).toMatch(
+      /sketchEditsInFlightRef\.current\.size > 0 \|\|\s*sketchSolvingCountRef\.current > 0/
+    );
+    // A solve that never clears its count cannot hold Finish for ever.
+    expect(settle).toMatch(/else if \(Date\.now\(\) > solveDeadline\) break;/);
+    // Counted, so an older solve ending does not clear a newer one; the
+    // leave-sketch reset clears only what the bar shows (re-check of #2934).
     expect(app).toMatch(
-      /const setSketchSolving = useCallback\(\(solving: boolean\) => \{\s*sketchSolvingRef\.current = solving;/
+      /sketchSolvingCountRef\.current = Math\.max\(\s*0,\s*sketchSolvingCountRef\.current \+ \(solving \? 1 : -1\)\s*\);/
+    );
+    expect(app).not.toMatch(/sketchSolvingCountRef\.current = 0/);
+    expect(app).toMatch(
+      /setSketchSolveStatus\(null\);\s*(?:\/\/[^\n]*\n\s*)+setSketchSolvingState\(false\);/
     );
     expect(app).toMatch(
       /trackSketchEdit\(geometry\.solveSketch\(\.\.\.args\)\)/
@@ -119,15 +126,16 @@ describe('Finish Sketch wiring (#2471)', () => {
     expect(before).toBeGreaterThan(-1);
     expect(before).toBeLessThan(finish.indexOf('await settleSketchEdits();'));
     expect(finish).toMatch(
-      /settled\.generation !== asked\.generation \|\|\s*settled\.plane !== asked\.plane \|\|\s*\(asked\.sketchId !== null && settled\.sketchId !== asked\.sketchId\)\s*\)\s*return;/
+      /settled\.generation !== asked\.generation \|\|\s*settled\.entry !== asked\.entry \|\|\s*settled\.plane !== asked\.plane \|\|\s*\(asked\.sketchId !== null && settled\.sketchId !== asked\.sketchId\)\s*\)\s*return;/
     );
   });
 
   it('takes its status from the refused edit to the sketch being finished', () => {
     expect(finish).toMatch(/sketchFinishStatus\(/);
     expect(finish).toMatch(
-      /currentSketchRefusal\(sketchEditRefusalRef\.current, \{\s*generation,\s*sketchId,/
+      /currentSketchRefusal\(\s*sketchId\s*\?\s*\(sketchEditRefusalsRef\.current\.get\(sketchId\) \?\? null\)\s*:\s*null,\s*\{\s*generation,\s*sketchId,/
     );
+    expect(finish).toMatch(/sketchEditRefusalsRef\.current\.clear\(\);/);
     expect(finish).toMatch(/finished\.refusal \? \{ refusal: true \}/);
     expect(finish).not.toMatch(/\$\{sketch\.name\} finished\./);
   });
@@ -144,7 +152,7 @@ describe('Finish Sketch wiring (#2471)', () => {
     expect(captured).toBeLessThan(commit.indexOf('await import('));
     // An abandoned edit (a fillet cancelled mid-rebuild) is not reported.
     expect(commit).toMatch(
-      /error instanceof FeatureBuildError &&\s*\(!validation \|\| validation\.isCurrent\(\)\)\s*\) \{\s*sketchEditRefusalRef\.current = \{\s*generation,\s*sketchId,\s*projectId: base\.projectId,\s*version: base\.version,\s*message: error\.message/
+      /error instanceof FeatureBuildError &&\s*\(!validation \|\| validation\.isCurrent\(\)\)\s*\) \{\s*sketchEditRefusalsRef\.current\.set\(sketchId, \{\s*generation,\s*sketchId,\s*projectId: base\.projectId,\s*version: base\.version,\s*message: error\.message/
     );
     // The same sketch's History Apply, refused by its rebuild, is recorded
     // and still reaches the feature form (re-check of #2934).
@@ -153,7 +161,7 @@ describe('Finish Sketch wiring (#2471)', () => {
       'async function handleUpdateSketchEntity('
     );
     expect(historyEdit).toMatch(
-      /onFailure: \(message\) => \{\s*if \(base && sketchId\) \{\s*sketchEditRefusalRef\.current = \{\s*generation,\s*sketchId,/
+      /onFailure: \(message\) => \{\s*if \(base && sketchId\) \{\s*sketchEditRefusalsRef\.current\.set\(sketchId, \{\s*generation,\s*sketchId,/
     );
     expect(historyEdit).toMatch(/setFeatureFormError\(message\);/);
     expect(historyEdit).toMatch(
@@ -163,7 +171,15 @@ describe('Finish Sketch wiring (#2471)', () => {
     // open is not this sketch's edit (review of #2934).
     expect(
       between('function recordHistoryFailure(', 'const validatedFeature =')
-    ).not.toMatch(/sketchEditRefusalRef/);
-    expect(app.match(/sketchEditRefusalRef\.current = \{/g)).toHaveLength(2);
+    ).not.toMatch(/sketchEditRefusals/);
+    // Kept per sketch, so another sketch's refused Apply cannot replace the
+    // open one's record (re-check of #2934).
+    expect(
+      app.match(/sketchEditRefusalsRef\.current\.set\(sketchId, /g)
+    ).toHaveLength(2);
+    // Every sketch opening counts, even straight from another sketch.
+    expect(app).toMatch(
+      /if \(event\.type === 'enter-sketch'\) sketchEntryRef\.current \+= 1;/
+    );
   });
 });
