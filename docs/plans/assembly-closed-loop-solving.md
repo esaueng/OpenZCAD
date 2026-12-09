@@ -921,7 +921,9 @@ it, is not open, so nothing that worked on `main` for it is refused.
   `assemblyOpenLoops` lists both, so the rest interference check and
   applying a position refuse a declined open loop with the slice 4
   messages; the message adds the solver's reason ("This loop is not
-  solved: …").
+  solved: …"). Saving a position also checks a declined loop as applying
+  the position would leave it, settled through the couplings, so a
+  position is never saved that could not be applied.
 - **Assemble and export.** `loopJointNote` warns on each joint of a
   declined loop that does not line up ("… Its parts do not line up as they
   stand."), and `openLoopWarnings` lists it. The export gate stays
@@ -933,14 +935,24 @@ it, is not open, so nothing that worked on `main` for it is refused.
   on its own. `planAssemblySweep` measures each declined loop (those
   declined at the saved values) at every evenly spaced position, posed
   with the motion's own values and drivers, and refuses the sweep at the
-  first position where it does not line up (a study names the time). The
-  refinement positions between them are not measured, as a sampled sweep
-  claims nothing between its positions.
-- **Keying.** A key that changes the tracks of a declined loop's motions
-  is refused when the study's frame at the key's time leaves that loop
-  open (`studyKeyLoopRefusal`, asked by Key pose and Key at playhead), so a
+  first position where it does not line up (a study names the time).
+  `runAssemblySweep` asks the same of every refinement position before it
+  is checked (`assemblySweepLoopRefusal`): a declined loop can line up at
+  two planned positions and be open between them, and that pose is never
+  checked; the sweep fails, naming the loop.
+- **Parts pinned to another row.** The interference checks cannot know
+  whether such a part has a body (only a build of its row says), so a
+  declined loop through one is not judged there
+  (`unresolvedComponents`). Driven loops are checked as before.
+- **Keying.** Every edit of a study's keys in the timeline (Key pose, Key
+  at playhead, a key's value, moving or deleting a key) asks
+  `studyKeyLoopRefusal`: each key of a declined loop's motions that the
+  edit adds, changes, moves or removes is checked at its own time in the
+  edited study, and the edit is refused when the loop is open there. A
   study is not given an open pose as a key, as a position is not saved
-  open. A key off the loop is not refused.
+  open. A key off the loop is not refused, and removing a key that left
+  the loop open is allowed. Add animation keys the shown pose without this
+  check, as on `main`.
 - **Not in this change.** Playback and animation export of a study that
   already interpolates a declined loop open between closed keys still show
   and write those frames, as on `main` (#2909); their interference sweep

@@ -956,7 +956,11 @@ export function AssemblyPositions({
           onCommit={(name) => {
             // Again as it is saved: the pose may have moved (a study
             // playing) while the name was typed.
-            const refusal = savePositionLoopRefusal(model.set, model.loops);
+            const refusal = savePositionLoopRefusal(
+              model.set,
+              model.loops,
+              currentValues()
+            );
             if (refusal) {
               onStatus(refusal, { refusal: true });
               return;
@@ -976,7 +980,11 @@ export function AssemblyPositions({
           className="assembly-link-button"
           title="Save where every joint is now, to come back to"
           onClick={() => {
-            const refusal = savePositionLoopRefusal(model.set, model.loops);
+            const refusal = savePositionLoopRefusal(
+              model.set,
+              model.loops,
+              currentValues()
+            );
             if (refusal) onStatus(refusal, { refusal: true });
             else setSaving(true);
           }}

@@ -31,7 +31,10 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { isLiveAssemblyBody } from './assembly-bom';
-import { assemblyCheckComponents } from './assembly-interference';
+import {
+  assemblyCheckComponents,
+  assemblyOtherRowParts
+} from './assembly-interference';
 
 /**
  * AS04 interference through motion (no schema change: a read-only query).
@@ -297,9 +300,10 @@ function sweepLoopRefusal(
   set: AssemblySet,
   source: AssemblySweepSource,
   millimetresPerUnit: number,
-  staleComponents: ReadonlySet<string>
+  staleComponents: ReadonlySet<string>,
+  unresolvedComponents: ReadonlySet<string>
 ): string | null {
-  const context = { millimetresPerUnit, staleComponents };
+  const context = { millimetresPerUnit, staleComponents, unresolvedComponents };
   const open = assemblyOpenLoops(set, context)[0];
   if (open)
     return `${assemblyOpenLoopMessage(set, open)} Close it to check for interference.`;
@@ -347,9 +351,10 @@ function sweepDeclinedLoopRefusal(
   source: AssemblySweepSource,
   positions: readonly number[],
   millimetresPerUnit: number,
-  staleComponents: ReadonlySet<string>
+  staleComponents: ReadonlySet<string>,
+  unresolvedComponents: ReadonlySet<string>
 ): string | null {
-  const context = { millimetresPerUnit, staleComponents };
+  const context = { millimetresPerUnit, staleComponents, unresolvedComponents };
   const declined = assemblyDeclinedLoops(set, context);
   if (declined.length === 0) return null;
   const drivers = sourceDrivers(set, source);
@@ -374,6 +379,30 @@ function sweepDeclinedLoopRefusal(
         )}`;
   }
   return null;
+}
+
+/**
+ * Why positions `at` of a planned sweep cannot be checked, or null: a
+ * loop the solver declines does not line up at one of them, posed as
+ * {@link assemblySweepPositions} poses it (#2892). The plan's own positions
+ * passed this when it was planned; a refinement between them is asked
+ * again before it is checked.
+ */
+export function assemblySweepLoopRefusal(
+  document: ProjectDocument,
+  plan: AssemblySweepPlan,
+  at: readonly number[]
+): string | null {
+  const set = document.assembly;
+  if (!set) return null;
+  return sweepDeclinedLoopRefusal(
+    set,
+    plan.source,
+    at,
+    unitMillimetres(document.units),
+    new Set(plan.missing),
+    assemblyOtherRowParts(document)
+  );
 }
 
 /**
@@ -438,7 +467,14 @@ export function planAssemblySweep(
       Math.max(SWEEP_MIN_STEPS, Math.ceil(to * SWEEP_STUDY_STEPS_PER_S))
     );
   }
-  const loopRefusal = sweepLoopRefusal(set, source, millimetres, stale);
+  const otherRow = assemblyOtherRowParts(document);
+  const loopRefusal = sweepLoopRefusal(
+    set,
+    source,
+    millimetres,
+    stale,
+    otherRow
+  );
   if (loopRefusal) return { ok: false, reason: loopRefusal };
   const positions = Array.from(
     { length: steps + 1 },
@@ -450,7 +486,8 @@ export function planAssemblySweep(
     source,
     positions,
     millimetres,
-    stale
+    stale,
+    otherRow
   );
   if (declinedRefusal) return { ok: false, reason: declinedRefusal };
   const poses = positions.map((at) =>
@@ -1086,6 +1123,15 @@ export async function runAssemblySweep(
       }))
       .filter(({ pairs }) => pairs.length > 0);
     if (asks.length === 0) return false;
+    // A refinement lies between the planned positions: a loop the solver
+    // declines can be open there while it lines up at both (#2892). Such a
+    // pose is never checked: the sweep is refused, naming the loop.
+    const open = assemblySweepLoopRefusal(
+      document,
+      plan,
+      asks.map(({ at }) => at)
+    );
+    if (open) throw new Error(open);
     for (const { at, pairs } of asks)
       for (const [a, b] of pairs) asked.add(`${at}:${pairKey(a, b)}`);
     const response = await check(

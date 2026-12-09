@@ -22,7 +22,9 @@ import {
   createProjectDocument,
   listParameters,
   planAssemblySweep,
-  sweepMovedJoints
+  runAssemblySweep,
+  sweepMovedJoints,
+  type AssemblySweepCheck
 } from '@openzcad/document-core';
 import {
   FEATURE_SUPPRESSED_METADATA_KEY,
@@ -3374,18 +3376,266 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       const before = study([{ jointId: 'crank', keys: [[0, 40]] }]);
       // The crank keyed alone to 60° at 1 s: the study sets it on its own.
       const opened = setKeyAt(before, 0, 1, 60)!;
-      expect(studyKeyLoopRefusal(set, before, opened, 1)).toBe(
-        `${LOOP} does not close at 1.00 s. ${WHY} The pose was not keyed.`
+      expect(studyKeyLoopRefusal(set, before, opened)).toBe(
+        `${LOOP} does not close at 1.00 s. ${WHY} The animation was not changed.`
       );
       // Keyed where it lines up: the saved angle.
       const kept = setKeyAt(before, 0, 1, 40)!;
-      expect(studyKeyLoopRefusal(set, before, kept, 1)).toBeNull();
+      expect(studyKeyLoopRefusal(set, before, kept)).toBeNull();
       // A key off the loop is not the loop's to refuse, even beside it.
       const armSet = withArm(document).assembly!;
       const arm = study([{ jointId: 'arm', keys: [[0, 0]] }]);
       expect(
-        studyKeyLoopRefusal(armSet, arm, setKeyAt(arm, 0, 1, 45)!, 1)
+        studyKeyLoopRefusal(armSet, arm, setKeyAt(arm, 0, 1, 45)!)
       ).toBeNull();
+    });
+
+    it('checks every key an edit changes at its own time, not the playhead (review)', () => {
+      const set = declinedFourBar().assembly!;
+      const keyed = (keys: [number, number][]) =>
+        study([{ jointId: 'crank', keys }]);
+      const lined = keyed([
+        [0, 40],
+        [1, 40]
+      ]);
+      // A key's value edited in place, at 1 s, with no playhead involved.
+      expect(
+        studyKeyLoopRefusal(
+          set,
+          lined,
+          keyed([
+            [0, 40],
+            [1, 60]
+          ])
+        )
+      ).toBe(
+        `${LOOP} does not close at 1.00 s. ${WHY} The animation was not changed.`
+      );
+      // A key replaced from a time beside it (1.0005 s): checked where it
+      // is stored, at 1.0005 s, as well as where the old one was.
+      expect(
+        studyKeyLoopRefusal(
+          set,
+          lined,
+          keyed([
+            [0, 40],
+            [1.0005, 60]
+          ])
+        )
+      ).toMatch(
+        /^The loop of crank, coupler, rocker and tie does not close at 1\.00 s\./
+      );
+      // A key moved where the loop still lines up, and a key removed that
+      // had left it open (a study made before #2892), are kept.
+      expect(
+        studyKeyLoopRefusal(
+          set,
+          lined,
+          keyed([
+            [0, 40],
+            [1.5, 40]
+          ])
+        )
+      ).toBeNull();
+      expect(
+        studyKeyLoopRefusal(
+          set,
+          keyed([
+            [0, 40],
+            [1, 60]
+          ]),
+          keyed([[0, 40]])
+        )
+      ).toBeNull();
+      // A playback change touches no key.
+      const open = keyed([
+        [0, 40],
+        [1, 60]
+      ]);
+      expect(
+        studyKeyLoopRefusal(set, open, { ...open, playback: 'once' })
+      ).toBeNull();
+    });
+
+    it('refuses a sweep whose refinement between closed positions is open (review)', async () => {
+      // The coupler pin slides out of the loop's plane and back between
+      // the first two planned positions (0 and 1/12 s): closed at every
+      // planned position, open at the midpoint a refinement asks for.
+      const document = withStudy(declinedFourBar(), {
+        id: 'study',
+        name: 'Slide',
+        durationS: 2,
+        playback: 'once',
+        tracks: [
+          {
+            jointId: 'coupler',
+            dof: 1,
+            keys: [
+              [0, 0],
+              [1 / 24, 5],
+              [1 / 12, 0],
+              [2, 0]
+            ].map(([t, value]) => ({ t: t!, value: value!, easing: 'linear' }))
+          }
+        ]
+      });
+      const planned = planAssemblySweep(
+        document,
+        { kind: 'study', studyId: 'study' },
+        live
+      );
+      if (!planned.ok) throw new Error(planned.reason);
+      expect(planned.plan.pairs.length).toBeGreaterThan(0);
+      const asked: number[] = [];
+      // Every pair overlaps at the start only, so the first gap is halved.
+      const check: AssemblySweepCheck = async (
+        _document,
+        _parts,
+        positions
+      ) => {
+        asked.push(...positions.map((p) => p.at));
+        return {
+          positions: positions.map((p) => ({
+            at: p.at,
+            pairs: p.pairs.map(([a, b]) => ({
+              a,
+              b,
+              verdict:
+                p.at === 0
+                  ? {
+                      kind: 'interference' as const,
+                      volume: 1,
+                      proof: 'intersect' as const,
+                      point: null,
+                      bounds: null,
+                      complete: true
+                    }
+                  : {
+                      kind: 'clear' as const,
+                      touching: false,
+                      distance: null,
+                      closest: null,
+                      atLeast: null
+                    }
+            }))
+          })),
+          missing: []
+        };
+      };
+      await expect(
+        runAssemblySweep(document, planned.plan, check)
+      ).rejects.toThrow(
+        `Slide can’t be swept. ${LOOP} does not close at 0.04 s. ${WHY}`
+      );
+      // The open midpoint was never sent to be checked.
+      expect(asked).not.toContain(1 / 24);
+      expect(asked).toHaveLength(planned.plan.positions.length);
+    });
+
+    it('refuses to save a position that applying would leave open through a coupling (review)', () => {
+      // A shaft on a part that is not built, geared to the rocker: the
+      // shown pose drops the coupling and closes the loop, but applying
+      // the saved values settles the rocker from the shaft.
+      const closedDocument = declinedFourBar();
+      const plain = closedDocument.assembly!;
+      const ground = plain.components.find((c) => c.id === 'ground')!;
+      const rocker = plain.joints.find((j) => j.id === 'rocker')!.values[0]!;
+      const withShaft = (offset: number) => ({
+        ...plain,
+        components: [
+          ...plain.components,
+          { ...ground, id: 'shaft', name: 'Shaft', grounded: false }
+        ],
+        joints: [
+          ...plain.joints,
+          {
+            id: 'shaft',
+            name: 'shaft',
+            kind: 'revolute' as const,
+            parent: { componentId: 'ground', frame: frame(v(-40, 0)) },
+            child: { componentId: 'shaft', frame: frame(v(0, 0)) },
+            values: [0],
+            limits: [null]
+          }
+        ],
+        couplings: [
+          {
+            id: 'gear',
+            name: 'Gear',
+            driver: { jointId: 'shaft', dof: 0 },
+            driven: { jointId: 'rocker', dof: 0 },
+            ratio: 1,
+            offset
+          }
+        ]
+      });
+      const context = {
+        millimetresPerUnit: 1,
+        staleComponents: new Set(['shaft'])
+      };
+      for (const [offset, refused] of [
+        [rocker + 10, true],
+        [rocker, false]
+      ] as const) {
+        const set = withShaft(offset);
+        const values = new Map(set.joints.map((j) => [j.id, j.values]));
+        const loops = loopStatus(set, values, context);
+        const saved = Object.fromEntries(values);
+        // As shown, the loop lines up.
+        expect(savePositionLoopRefusal(set, loops)).toBeNull();
+        const refusal = savePositionLoopRefusal(set, loops, saved);
+        if (refused) {
+          expect(refusal).toBe(
+            `${LOOP} does not close once its couplings are applied. ${WHY} Close it to save a position.`
+          );
+          expect(
+            applyPositionLoopRefusal(set, { name: 'Saved', values: saved })
+          ).toMatch(/does not close at Saved/);
+        } else {
+          expect(refusal).toBeNull();
+          expect(
+            applyPositionLoopRefusal(set, { name: 'Saved', values: saved })
+          ).toBeNull();
+        }
+      }
+    });
+
+    it('leaves a declined loop through a part pinned to another row unjudged by interference (review)', () => {
+      const pinned = (document: ProjectDocument) => {
+        const rows = withRows(document);
+        const set = rows.assembly!;
+        return {
+          ...rows,
+          assembly: {
+            ...set,
+            components: set.components.map((c) =>
+              c.id === 'rocker' ? { ...c, configurationId: 'row_b' } : c
+            )
+          }
+        };
+      };
+      // Only a build of row_b says whether the rocker is there at all.
+      const open = pinned(withArm(declinedFourBar(5)));
+      expect(assemblyInterferenceOperands(open, live).open).toBeUndefined();
+      const arm = planAssemblySweep(
+        open,
+        { kind: 'joint', jointId: 'arm', dof: 0 },
+        live
+      );
+      expect(arm.ok).toBe(true);
+      // Pinned to the active row, it is judged as before.
+      const active = {
+        ...open,
+        assembly: {
+          ...open.assembly,
+          components: open.assembly.components.map((c) =>
+            c.id === 'rocker' ? { ...c, configurationId: 'row_a' } : c
+          )
+        }
+      };
+      expect(assemblyInterferenceOperands(active, live).open).toMatch(
+        /^The loop of crank, coupler, rocker and tie does not close as it stands\./
+      );
     });
 
     it('keys nothing from the timeline when the key would leave a declined loop open', () => {
@@ -3412,7 +3662,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       fireEvent.click(screen.getByLabelText('Key at playhead'));
       expect(executed).toEqual([]);
       expect(screen.getByRole('status').textContent).toBe(
-        `${LOOP} does not close at 1.00 s. ${WHY} The pose was not keyed.`
+        `${LOOP} does not close at 1.00 s. ${WHY} The animation was not changed.`
       );
       // At the saved angle the loop lines up, and the key is added.
       act(() => {

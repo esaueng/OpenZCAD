@@ -14,6 +14,20 @@ import { assemblyComponentBodies, assemblyRowDrawnParts } from './assembly';
 import { isLiveAssemblyBody } from './assembly-bom';
 
 /**
+ * The parts pinned to a configuration row other than the active one
+ * (`assemblyRowDrawnParts`): only a build of that row says whether they
+ * have a body, so a loop the solver declines through one is not judged
+ * open by the checks here (#2892).
+ */
+export function assemblyOtherRowParts(document: ProjectDocument): Set<string> {
+  return new Set(
+    assemblyRowDrawnParts(document, () => undefined).map(
+      (part) => part.componentId
+    )
+  );
+}
+
+/**
  * AS04: the parts an interference check reads, in display order, each with
  * the model's live body it stands for; the rest are `missing`.
  *
@@ -84,7 +98,8 @@ export function assemblyInterferenceOperands(
   const solution = solveAssembly(set, undefined, undefined, stale);
   const loop = assemblyOpenLoops(set, {
     millimetresPerUnit: millimetresPerUnit(document.units),
-    staleComponents: stale
+    staleComponents: stale,
+    unresolvedComponents: assemblyOtherRowParts(document)
   })[0];
   const operands: AssemblyInterferenceOperand[] = [];
   for (const { componentId, bodyId } of components) {

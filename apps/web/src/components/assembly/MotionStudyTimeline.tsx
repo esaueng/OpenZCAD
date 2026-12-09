@@ -358,6 +358,19 @@ export function MotionStudyTimeline({
       setNote(error);
       return false;
     }
+    // A loop the solver declines is set joint by joint: an edit that
+    // leaves it open at a key it changes is refused, as a saved position
+    // is (#2892). The parts go back to what the study shows.
+    const loopRefusal = studyKeyLoopRefusal(set, base, next);
+    if (loopRefusal) {
+      setNote(loopRefusal);
+      showAt(
+        set,
+        base,
+        Math.min(getAssemblyRuntime().studyTimeS, base.durationS)
+      );
+      return false;
+    }
     setNote(null);
     return execute(commandFactories.setAssemblyStudy({ study: next }, label));
   }
@@ -432,14 +445,6 @@ export function MotionStudyTimeline({
       if (!next) break;
     }
     const keyed = next;
-    // A loop the solver declines is set joint by joint: a key that leaves
-    // it open there is refused, as a saved position is (#2892).
-    const loopRefusal = keyed && studyKeyLoopRefusal(set, base, keyed, at);
-    if (loopRefusal) {
-      setNote(loopRefusal);
-      showAt(set, base, at);
-      return;
-    }
     if (
       commit(
         keyed,
@@ -484,14 +489,6 @@ export function MotionStudyTimeline({
     }
     const { study: keyed, changed } = result;
     if (!changed) return true;
-    // A loop the solver declines is set joint by joint: a pose that leaves
-    // it open is not keyed, as it is not saved as a position (#2892).
-    const loopRefusal = keyed && studyKeyLoopRefusal(set, base, keyed, at);
-    if (loopRefusal) {
-      setNote(loopRefusal);
-      showAt(set, base, at);
-      return true;
-    }
     if (
       !commit(keyed, 'Key pose', 'This animation holds as many keys as it can.')
     )

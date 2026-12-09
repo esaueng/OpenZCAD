@@ -48,6 +48,32 @@ export interface AssemblyLoopStudyContext {
   /** Millimetres per document length unit (1 for mm documents). */
   millimetresPerUnit: number;
   staleComponents?: ReadonlySet<string>;
+  /**
+   * Parts whose body cannot be known where the loops are checked (a part
+   * pinned to another configuration row, which only a build of that row
+   * resolves). A loop the solver declines through one is not judged open
+   * or closed there (#2892): it may not be a loop at all. Loops the solver
+   * drives are unaffected.
+   */
+  unresolvedComponents?: ReadonlySet<string>;
+}
+
+/** Whether a declined loop passes through a part the context cannot resolve. */
+function throughUnresolved(
+  set: AssemblySet,
+  report: AssemblyLoopBlockReport,
+  context: AssemblyLoopStudyContext
+): boolean {
+  const unresolved = context.unresolvedComponents;
+  if (!unresolved || unresolved.size === 0) return false;
+  return report.joints.some((id) => {
+    const joint = set.joints.find((j) => j.id === id);
+    return (
+      !!joint &&
+      (unresolved.has(joint.parent.componentId) ||
+        unresolved.has(joint.child.componentId))
+    );
+  });
 }
 
 /** A loop the study could not follow to `t`: shown at its last closed pose. */
@@ -218,7 +244,11 @@ export function assemblyDeclinedLoops(
     ...(context.staleComponents
       ? { staleComponents: context.staleComponents }
       : {})
-  }).blocks.filter((report) => report.diagnostic?.code === 'loop:unsupported');
+  }).blocks.filter(
+    (report) =>
+      report.diagnostic?.code === 'loop:unsupported' &&
+      !throughUnresolved(set, report, context)
+  );
 }
 
 /**
@@ -268,8 +298,13 @@ export function assemblyOpenLoops(
       ? { staleComponents: context.staleComponents }
       : {})
   });
-  return result.blocks.filter((report) =>
-    assemblyLoopReportOpen(report, context.millimetresPerUnit)
+  return result.blocks.filter(
+    (report) =>
+      assemblyLoopReportOpen(report, context.millimetresPerUnit) &&
+      !(
+        report.diagnostic?.code === 'loop:unsupported' &&
+        throughUnresolved(set, report, context)
+      )
   );
 }
 

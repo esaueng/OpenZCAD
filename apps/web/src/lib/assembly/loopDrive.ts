@@ -165,16 +165,34 @@ export function studyLoopBlocks(set: AssemblySet): AssemblyLoopBlock[] {
  * AS09 slice 4: why the shown pose cannot be saved as a position: a loop
  * is open at it (a loop the solver drives does not close, or one it
  * declines does not line up, #2892). Null when every loop is closed.
+ *
+ * With `values`, the values the position would store: a loop the solver
+ * declines is also checked as applying them would leave it, settled
+ * through the couplings ({@link applyPositionLoopRefusal}). A coupling
+ * the shown pose does not apply (its lead on a part that is not built)
+ * still settles them, so a position that closes as shown could otherwise
+ * be saved and then never applied.
  */
 export function savePositionLoopRefusal(
   set: AssemblySet,
-  loops: LoopStatus
+  loops: LoopStatus,
+  values?: Readonly<Record<string, readonly number[]>>
 ): string | null {
   const open = loops.blocks.find((report) =>
     assemblyLoopReportOpen(report, loops.millimetresPerUnit ?? 1)
   );
-  return open
-    ? `${assemblyOpenLoopMessage(set, open)} Close it to save a position.`
+  if (open)
+    return `${assemblyOpenLoopMessage(set, open)} Close it to save a position.`;
+  if (!values) return null;
+  const settled = coupledJointValues(
+    set,
+    new Map(Object.entries(values).map(([id, v]) => [id, [...v]]))
+  );
+  const declined = assemblyOpenLoops(set, loopStudyContext(), settled).find(
+    (report) => report.diagnostic?.code === 'loop:unsupported'
+  );
+  return declined
+    ? `${assemblyOpenLoopMessage(set, declined, 'once its couplings are applied')} Close it to save a position.`
     : null;
 }
 
@@ -203,44 +221,70 @@ export function applyPositionLoopRefusal(
 }
 
 /**
- * #2892: why a key cannot be added to a study: with it, at `at`, a loop
- * the solver declines whose motions the key changed does not line up. A
- * declined loop is not solved, so a study sets each keyed joint of it on
- * its own; a key that leaves such a loop open there would make the study
- * describe it open, as a saved position would. `before` and `after` are
- * the study without and with the key. Null when every declined loop the
- * key touches lines up there, or the key touches none.
+ * #2892: why an edit of a study's keys cannot be made: with it, a loop the
+ * solver declines does not line up at the time of a key the edit changed.
+ * A declined loop is not solved, so a study sets each keyed joint of it on
+ * its own; a key that leaves such a loop open would make the study describe
+ * it open, as a saved position would. `before` and `after` are the study
+ * without and with the edit. Every key of the loop's motions that the edit
+ * adds, changes, moves or removes is checked at its own time (a removed or
+ * moved key at the time it had), in the study after the edit. Null when the
+ * loop lines up at each, or the edit changes no key of a declined loop.
  */
 export function studyKeyLoopRefusal(
   set: AssemblySet,
   before: Pick<AssemblyMotionStudy, 'tracks'>,
-  after: AssemblyMotionStudy,
-  at: number
+  after: AssemblyMotionStudy
 ): string | null {
   const context = loopStudyContext();
   const declined = assemblyDeclinedLoops(set, context);
   if (declined.length === 0) return null;
-  let frame: ReturnType<typeof assemblyLoopStudyFrame> | null = null;
+  const frames = new Map<number, ReturnType<typeof assemblyLoopStudyFrame>>();
+  const frameAt = (t: number) => {
+    let frame = frames.get(t);
+    if (!frame) {
+      frame = assemblyLoopStudyFrame(set, after, t, context);
+      frames.set(t, frame);
+    }
+    return frame;
+  };
   for (const report of declined) {
     const moves = (track: AssemblyMotionStudy['tracks'][number]) =>
       report.joints.includes(track.jointId) ||
       report.followerMotions.some(
         (m) => m.jointId === track.jointId && m.dof === track.dof
       );
-    const keyed = (study: Pick<AssemblyMotionStudy, 'tracks'>) =>
-      JSON.stringify(study.tracks.filter(moves));
-    if (keyed(before) === keyed(after)) continue;
-    frame ??= assemblyLoopStudyFrame(set, after, at, context);
-    if (
-      assemblyLoopOpenAt(
-        set,
-        report.closures,
-        frame.values,
-        context,
-        frame.drivers
+    // Each key of the loop's motions, by its track's place and motion.
+    const keys = (study: Pick<AssemblyMotionStudy, 'tracks'>) => {
+      const out = new Map<string, number>();
+      study.tracks.forEach((track, index) => {
+        if (!moves(track)) return;
+        for (const key of track.keys)
+          out.set(
+            JSON.stringify([index, track.jointId, track.dof, key]),
+            key.t
+          );
+      });
+      return out;
+    };
+    const was = keys(before);
+    const is = keys(after);
+    const times = new Set<number>();
+    for (const [id, t] of is) if (!was.has(id)) times.add(t);
+    for (const [id, t] of was) if (!is.has(id)) times.add(t);
+    for (const t of [...times].sort((a, b) => a - b)) {
+      const frame = frameAt(t);
+      if (
+        assemblyLoopOpenAt(
+          set,
+          report.closures,
+          frame.values,
+          context,
+          frame.drivers
+        )
       )
-    )
-      return `${assemblyOpenLoopMessage(set, report, `at ${at.toFixed(2)} s`)} The pose was not keyed.`;
+        return `${assemblyOpenLoopMessage(set, report, `at ${Math.min(after.durationS, Math.max(0, t)).toFixed(2)} s`)} The animation was not changed.`;
+    }
   }
   return null;
 }
