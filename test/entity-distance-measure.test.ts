@@ -517,7 +517,10 @@ describe('entity distances, review fixes', () => {
     expect(refreshed!.result.value).toBeCloseTo(20, 12);
   });
 
-  it('ends a radial difference on each picked rim', () => {
+  it('draws a radial difference along one radius, at the first rim', () => {
+    // #2357: ending each side on its own rim drew rims at different
+    // stations as a span along the axis. Both ends now sit in the first
+    // rim's plane, one on each radius, so the drawn span is the figure.
     const answer = parallelDistance(
       circle([0, 0, 0], 6),
       circle([0, 0, 10], 4),
@@ -526,6 +529,13 @@ describe('entity distances, review fixes', () => {
     expect(value(answer)).toBeCloseTo(2, 12);
     if ('refused' in answer) throw new Error(answer.refused);
     expect(answer.from.z).toBe(0);
-    expect(answer.to.z).toBe(10);
+    expect(answer.to.z).toBeCloseTo(0, 12);
+    expect(
+      Math.hypot(
+        answer.to.x - answer.from.x,
+        answer.to.y - answer.from.y,
+        answer.to.z - answer.from.z
+      )
+    ).toBeCloseTo(2, 12);
   });
 });
