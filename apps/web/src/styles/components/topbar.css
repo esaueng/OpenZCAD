@@ -265,6 +265,24 @@
   gap: 10px;
 }
 
+/* On a compact bar the lock sits far enough right of the island's edge
+   that a panel opening rightwards from it ran up to 76px past a 390px
+   phone's edge, clipping a refusal mid-sentence (#2401). Here it hangs from
+   the top bar instead, which already keeps the window's gutter: it opens
+   from the island's left edge, below the island, and is never wider than
+   the bar. */
+@media (max-width: 620px) {
+  .app-shell > .topbar .encryption-menu {
+    position: static;
+  }
+
+  .app-shell > .topbar .encryption-menu-panel {
+    top: calc(var(--topbar-island-h) + 8px);
+    left: 0;
+    width: min(300px, 100%);
+  }
+}
+
 .encryption-menu-head {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

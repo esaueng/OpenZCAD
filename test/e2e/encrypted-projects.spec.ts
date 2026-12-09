@@ -53,6 +53,35 @@ async function listing(server: E2eeServer) {
 const encryptionIndicator = (page: Page) =>
   page.locator('.topbar-identity .encryption-menu');
 
+/**
+ * Issue #2401: at a phone's 390px the open panel stays inside the viewport,
+ * a side gutter from each edge, and the page gains no horizontal scroll.
+ * Returns how far the panel strays from that box (0 when it fits).
+ */
+async function encryptionPanelOverflow(page: Page) {
+  const panel = encryptionIndicator(page).locator('.encryption-menu-panel');
+  await expect(panel).toBeVisible();
+  return page.evaluate(() => {
+    const box = document
+      .querySelector('.topbar-identity .encryption-menu-panel')!
+      .getBoundingClientRect();
+    const lock = document
+      .querySelector('.topbar-identity .encryption-indicator')!
+      .getBoundingClientRect();
+    const width = document.documentElement.clientWidth;
+    const gutter = 8;
+    return {
+      left: Math.max(0, Math.ceil(gutter - box.left)),
+      right: Math.max(0, Math.ceil(box.right - (width - gutter))),
+      pageScroll: document.documentElement.scrollWidth - width,
+      // It drops below the lock rather than covering it.
+      overLock: box.top < lock.bottom
+    };
+  });
+}
+
+const NO_OVERFLOW = { left: 0, right: 0, pageScroll: 0, overLock: false };
+
 const count = (server: E2eeServer, sql: string) =>
   (server.db.prepare(sql).get() as { n: number }).n;
 
@@ -204,6 +233,11 @@ test(
         })
       )
       .toBeLessThanOrEqual(12);
+    // Its panel opens inside the phone's viewport (#2401).
+    await lock.click();
+    expect(await encryptionPanelOverflow(page)).toEqual(NO_OVERFLOW);
+    await page.keyboard.press('Escape');
+    await expect(encryptionIndicator(page)).not.toHaveAttribute('open', '');
     // At a laptop's 1366px the lock's 28px left the name one pixel short of
     // whole; the wordmark gives way instead.
     await page.setViewportSize({ width: 1366, height: 800 });
@@ -355,6 +389,12 @@ test('refuses a withdrawn verification record until the owner restores it', asyn
   await expect(
     encryptionIndicator(page).getByText(/click Repair needed to retry/)
   ).toHaveCount(0);
+  // The refusal reads in full on a phone too: the panel stays inside the
+  // viewport rather than clipping its message at the right edge (#2401).
+  const desktopViewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await encryptionPanelOverflow(page)).toEqual(NO_OVERFLOW);
+  await page.setViewportSize(desktopViewport);
   expect(authorityRows()).toBe(0);
   expect(versions()).toBe(versionsBefore);
 
