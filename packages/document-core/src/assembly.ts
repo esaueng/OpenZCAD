@@ -910,7 +910,8 @@ export interface AssemblyRowDrawnPart {
   /**
    * #2808: the other parts, by id, that stand for `liveBodyId` too but are
    * not drawn as this part is: one that follows the model, or one pinned
-   * to another row or shown as another body of it. The row's body cannot
+   * to another row or shown as another body of it (two parts whose built
+   * rows both show nothing are drawn alike). The row's body cannot
    * be drawn in place of the live body without drawing it for them as
    * well, so Assemble draws it as the part's own body
    * (`AssemblyRowDraw.shared`), and an export, which writes the live body
@@ -1018,11 +1019,16 @@ export function assemblyRowDrawnParts(
     const others = (standFor.get(part.liveBodyId) ?? []).filter((id) => {
       if (id === part.componentId) return false;
       const other = drawnFromRow.get(id);
-      return (
-        !other ||
-        other.rowId !== part.rowId ||
-        other.rowBodyId !== part.rowBodyId
-      );
+      if (!other) return true;
+      // Two parts whose built rows both show nothing are drawn alike.
+      if (
+        !part.pending &&
+        !other.pending &&
+        part.rowBodyId === null &&
+        other.rowBodyId === null
+      )
+        return false;
+      return other.rowId !== part.rowId || other.rowBodyId !== part.rowBodyId;
     });
     if (others.length > 0) part.sharesLiveBodyWith = others;
   }

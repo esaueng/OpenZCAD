@@ -2966,13 +2966,15 @@ function rowWrittenParts(
     for (const id of ids) writtenAs.set(id, part.liveBodyId);
   }
   // #2808: a part whose live body another part stands for and draws
-  // otherwise has no body of its own to be written under.
+  // otherwise has no body of its own to be written under. One whose row
+  // shows nothing for it writes nothing, and leaves the body to the others.
   const scoped = scope ? new Set(scope) : null;
   const shared = [...draw.shared.values()].filter(
     (part) =>
-      !scoped ||
-      scoped.has(part.componentBodyId) ||
-      (part.liveBodyId !== null && scoped.has(part.liveBodyId))
+      part.rowBodyId !== null &&
+      (!scoped ||
+        scoped.has(part.componentBodyId) ||
+        (part.liveBodyId !== null && scoped.has(part.liveBodyId)))
   );
   const refusal =
     shared.length > 0

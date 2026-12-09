@@ -34,7 +34,10 @@ import {
   reportedRowHealth,
   type ConfigurationRowsReport
 } from '../configurationRowGeometry';
-import { rowDrawnHiddenBodyIds } from '../modelExportScope';
+import {
+  exportHiddenBodyIds,
+  rowDrawnHiddenBodyIds
+} from '../modelExportScope';
 import { assemblyRenderBodies, assemblyViewParts } from './assemblyView';
 import { assemblyComponentRows, NO_COMPONENT_ROWS } from './componentRowDraw';
 import { pendingComponentRows, rowDrawnViewerBodies } from './componentRows';
@@ -664,6 +667,58 @@ describe('a pinned part sharing its live body with another part (#2808)', () => 
       c_base: 'base@split',
       c_copy: 'joined@again'
     });
+  });
+
+  it('leaves the joined body out when both parts are pinned to rows that show nothing for them', () => {
+    const { active, split, again, base, copy, joinedId } = pinned({
+      c_base: 'split',
+      c_copy: 'again'
+    });
+    const nothing = (row: ProjectDocument) =>
+      tagged(row, {
+        [base]: 'consumed',
+        [copy]: 'consumed',
+        [joinedId]: 'consumed'
+      });
+    const rows = assemblyComponentRows(
+      active,
+      geometry({
+        builds: new Map([
+          ['split', rowBuild(nothing(split))],
+          ['again', rowBuild(nothing(again))]
+        ])
+      })
+    );
+    // Drawn alike (nothing), so not shared: the body is removed as before,
+    // and an export has no part to refuse.
+    expect(rows.draw.shared.size).toBe(0);
+    expect(rows.draw.removed.has(joinedId)).toBe(true);
+    expect(drawnParts(active, rows)).toEqual({
+      c_base: undefined,
+      c_copy: undefined
+    });
+  });
+
+  it('keeps the shared body in an export’s scope while the pinned part shows its row', () => {
+    const { active, split, joinedId } = pinned({ c_base: 'split' });
+    const rows = assemblyComponentRows(
+      active,
+      geometry({ builds: new Map([['split', rowBuild(split)]]) })
+    );
+    // The model hides the joined body; the pinned part is still on screen.
+    const modelHidden = new Set<string>([joinedId]);
+    expect(
+      exportHiddenBodyIds(modelHidden, new Set(), rows.draw).has(joinedId)
+    ).toBe(false);
+    // A hide in this browser still hides it.
+    expect(
+      exportHiddenBodyIds(modelHidden, modelHidden, rows.draw).has(joinedId)
+    ).toBe(true);
+    // The viewport itself still hides it for the part that follows the
+    // model, and draws the pinned part.
+    expect(
+      rowDrawnHiddenBodyIds(modelHidden, new Set(), rows.draw).has(joinedId)
+    ).toBe(true);
   });
 
   it('still swaps the shared body when every part sharing it shows the same row body', () => {

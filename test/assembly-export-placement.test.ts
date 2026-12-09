@@ -43,11 +43,11 @@ import { coincidentBoxSoup } from './support/mesh-import-fixtures';
 import { stepOccurrenceFrames } from './e2e/step-occurrence-frames';
 import { exportScope } from '../apps/web/src/lib/exportScope';
 import {
+  exportHiddenBodyIds,
   exportRowDraw,
   exportScopeBodies,
   exportTargetEmpty,
-  exportTargetFor,
-  rowDrawnHiddenBodyIds
+  exportTargetFor
 } from '../apps/web/src/lib/modelExportScope';
 import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
@@ -520,7 +520,8 @@ async function appScope(document: ProjectDocument, rows = true) {
       built.set(rowId, { ...row, derived: await adapter.syncDocument(row) });
     }
   const draw = exportRowDraw(synced, (rowId) => built.get(rowId));
-  const hidden = rowDrawnHiddenBodyIds(
+  // As File › Export reads it (App's export scope).
+  const hidden = exportHiddenBodyIds(
     getParameterHiddenBodyIds(synced),
     new Set(),
     draw
@@ -636,7 +637,7 @@ function joinedPinned() {
     componentId: 'c_base',
     configurationId: 'split'
   });
-  return { document, joinedId: joined.bodyId };
+  return { document, base, joinedId: joined.bodyId };
 }
 
 describe('assembly parts in another configuration (F06, #2389)', () => {
@@ -659,6 +660,27 @@ describe('assembly parts in another configuration (F06, #2389)', () => {
     await expect(adapter.exportStep(following, ids)).resolves.toMatch(
       /^ISO-10303-21;/
     );
+  }, 120_000);
+
+  it('refuses the pinned part though the model hides the shared body (#2808)', async () => {
+    const { document, joinedId } = joinedPinned();
+    // The active row hides the joined body; Base still shows Split's.
+    const hiding = shownIn(document, joinedId, { joined: false, split: true });
+    const { synced, ids } = await appScope(hiding);
+    expect(ids).toEqual([joinedId]);
+    await expect(adapter.exportStep(synced, ids)).rejects.toThrow(
+      /Assemble shows Base in Split, while Base 2 stands for the same body/
+    );
+  }, 120_000);
+
+  it('writes the shared body when the pinned part’s row shows nothing for it (#2808)', async () => {
+    const { document, base, joinedId } = joinedPinned();
+    // Split hides the base: Assemble shows only Base 2, as the joined body.
+    const hiding = shownIn(document, base, { joined: true, split: false });
+    const { synced, ids } = await appScope(hiding);
+    expect(ids).toEqual([joinedId]);
+    for (const result of await everyExport(synced, ids))
+      expect(result.status).toBe('fulfilled');
   }, 120_000);
 
   it('writes a part that shows another row as that row builds it, in every export (#2464)', async () => {
