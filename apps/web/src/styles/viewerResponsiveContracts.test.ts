@@ -382,3 +382,75 @@ describe('the notice lane beside the cube (#2608)', () => {
     ).toMatch(/-webkit-line-clamp:\s*2/);
   });
 });
+
+describe('the notice stack in a very short window (#2783)', () => {
+  it('ends the notice rows clear of the rail where its foot reaches them', () => {
+    // At 844 × 390 the rail, lifted to the top islands, covered a wrapped
+    // refusal's Dismiss. In the band where the cube already steps left past
+    // the rail, the rows end there too, and keep a width that holds the
+    // card's Dismiss on its line.
+    const band = media(
+      sheet('quiet-stage.css'),
+      '(min-width: 521px) and (max-width: 960px) and (max-height: 657px)'
+    );
+    expect(band.replace(/\s+/g, ' ')).toMatch(
+      /--notice-end: max\(var\(--lane-right\), var\(--lane-end\)\)/
+    );
+    expect(band.replace(/\s+/g, ' ')).toMatch(
+      /\.workspace\.column-layout \.viewer-area :is\(\.workspace-toast, \.activity-lane, \.toast\) \{ --notice-least-w: 240px; \}/
+    );
+  });
+
+  it('keeps the compact cube in a window 500px tall or less', () => {
+    const short = media(
+      sheet('quiet-stage.css'),
+      '(min-width: 521px) and (max-width: 960px) and (max-height: 500px)'
+    );
+    expect(rules(short, '.workspace.column-layout').join('\n')).toMatch(
+      /--cube-size:\s*88px/
+    );
+  });
+
+  it('caps a refusal below the lifted cube, its reason scrolling inside', () => {
+    // An Undo over a refusal grew the stack past the lift's cap under the
+    // top bar and took the cube's corner at 768 × 350. The card's lane
+    // starts below the room the lift reserves: the cube, its 8px and
+    // 10px of clearance, and the Undo's 66px while one is up.
+    const all = sheet('workspace-column.css').replace(/\s+/g, ' ');
+    const lane =
+      ".app-shell:not([data-shell='compact']) .workspace.column-layout .activity-lane:has(> .activity-pill.needs-attention)";
+    const at = all.indexOf(`${lane} {`);
+    expect(at).toBeGreaterThan(-1);
+    expect(blockAfter(all, at)).toMatch(
+      /top: calc\(var\(--stage-top\) \+ var\(--cube-size\) \+ 18px\); align-items: flex-end;/
+    );
+    const withUndo = all.indexOf(
+      ".app-shell:not([data-shell='compact']) .workspace.column-layout .viewer-area:has(.toast:not(.closing)) .activity-lane:has(> .activity-pill.needs-attention) {"
+    );
+    expect(withUndo).toBeGreaterThan(-1);
+    expect(blockAfter(all, withUndo)).toMatch(
+      /top: calc\(var\(--stage-top\) \+ var\(--cube-size\) \+ 74px\)/
+    );
+    const card =
+      ".app-shell:not([data-shell='compact']) .workspace.column-layout .activity-lane > .activity-pill.needs-attention";
+    expect(blockAfter(all, all.indexOf(`${card} {`))).toMatch(
+      /max-height: 100%/
+    );
+    // Only while Dismiss stands on the words' row: in a lane 220px wide or
+    // less it wraps under them, and the cap clipped it at 320 × 390.
+    const row = all.lastIndexOf('@container', all.indexOf(`${card} {`));
+    expect(row).toBeGreaterThan(at);
+    expect(all.slice(row, all.indexOf('{', row))).toBe(
+      '@container activity-lane (min-width: 221px) '
+    );
+    expect(blockAfter(all, row)).toContain(`${card} .activity-pill-main {`);
+    expect(
+      blockAfter(all, all.indexOf(`${card} .activity-pill-main {`))
+    ).toMatch(/align-self: stretch; min-height: 0; overflow-y: auto;/);
+    // At 960px and below only, where the cube stands over the stack.
+    const query = all.lastIndexOf('@media', at);
+    expect(all.slice(query, all.indexOf('{', query))).toBe(
+      '@media (max-width: 960px) '
+    );
+  });
+});
