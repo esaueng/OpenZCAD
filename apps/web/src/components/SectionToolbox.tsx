@@ -279,6 +279,8 @@ export function SectionToolbox({
   const [sourceOffset, setSourceOffset] = useState(section.offset);
   const [draft, setDraft] = useState(formatSectionOffset(section.offset));
   const cancelEdit = useRef(false);
+  // Set by Enter: the position in the field is confirmed, typed or not.
+  const confirmEdit = useRef(false);
   // Set by typing in the field: a value typed back to what it shows is
   // still an edit, and is committed exactly.
   const edited = useRef(false);
@@ -507,14 +509,29 @@ export function SectionToolbox({
   }, [inline]);
 
   function commitPosition() {
+    const confirmed = confirmEdit.current;
+    confirmEdit.current = false;
     if (cancelEdit.current) {
       cancelEdit.current = false;
       edited.current = false;
       return;
     }
+    // #2351: the plane has not moved, but the exact section it had is gone
+    // (hiding or isolating a body drops it) or was refused. A position
+    // confirmed in the field is an explicit request for it: cut again, here,
+    // on what is on screen now. An exact one already standing, or one on its
+    // way, is not asked for twice.
+    const sectionGone =
+      outline.kind === 'clipping' || outline.kind === 'refused';
     // Left untouched, the field keeps the stored offset: committing its
     // rounded text would nudge the cut by the digits it does not show.
-    if (!edited.current) return;
+    // Enter still confirms the cut where it is: text typed over itself (a
+    // "5" over a selected "5", a paste of what is shown) never changes the
+    // field's value, so it never reads as an edit.
+    if (!edited.current) {
+      if (confirmed && sectionGone) onCommit();
+      return;
+    }
     edited.current = false;
     const parsed = draft.trim() === '' ? NaN : Number(draft);
     const typed = Number.isFinite(parsed);
@@ -526,15 +543,7 @@ export function SectionToolbox({
       onOffset(next);
       // Pass the committed value: React has not rendered the new offset yet.
       onCommit(next);
-    } else if (
-      typed &&
-      (outline.kind === 'clipping' || outline.kind === 'refused')
-    ) {
-      // #2351: the plane has not moved, but the exact section it had is gone
-      // (hiding or isolating a body drops it) or was refused. A position
-      // typed and confirmed is an explicit request for it: cut again, here,
-      // on what is on screen now. An exact one already standing, or one on
-      // its way, is not asked for twice.
+    } else if (typed && sectionGone) {
       onCommit(next);
     }
   }
@@ -766,7 +775,10 @@ export function SectionToolbox({
             onBlur={commitPosition}
             onKeyDown={(event) => {
               event.stopPropagation();
-              if (event.key === 'Enter') event.currentTarget.blur();
+              if (event.key === 'Enter') {
+                confirmEdit.current = true;
+                event.currentTarget.blur();
+              }
               if (event.key === 'Escape') {
                 event.preventDefault();
                 cancelEdit.current = true;
