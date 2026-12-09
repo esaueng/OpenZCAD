@@ -451,6 +451,21 @@ describe('the project view held over a previewed version (#2431)', () => {
     expect(app).toMatch(/suspendProjectViewRef\.current = suspendProjectView;/);
   });
 
+  it('frames the project afresh when it ends with no pose to go back to', () => {
+    // The hold has no pose when nothing had reported one: the camera on
+    // screen framed the version, so closing it (or a refresh ending it)
+    // frames the project as an opening does rather than staying there.
+    expect(app).toMatch(
+      /if \(restored\.pose\)\s+requestView\(\{[\s\S]{0,200}?\}\);[\s\S]{0,400}?else \{[\s\S]{0,200}?reframeProject\(project\);/
+    );
+    expect(app).toMatch(
+      /if \(refreshed\?\.pose\)[\s\S]{0,400}?else if \(refreshed\) reframeProject\(normalized\);/
+    );
+    expect(app).toMatch(
+      /function reframeProject\([\s\S]{0,300}?requestFit\(\);\s+else requestView\(\{ reframe: true \}\);/
+    );
+  });
+
   it('is let go when a preview it was held for never comes on screen', () => {
     expect(app).toMatch(
       /if \(!savePreview \|\| savePreviewActive\) return;\s+setSavePreview\(null\);[\s\S]{0,240}?resumeProjectView\(\);/

@@ -92,7 +92,16 @@ export interface ProjectView {
      * `overrideSaved` is set.
      */
     initialHidden?: { bodyIds: readonly string[]; overrideSaved?: boolean }
-  ): { pose: ViewportCameraState; projection: ProjectionMode } | null;
+  ): {
+    /**
+     * The pose the mounted viewer lands on. Null only when this restore
+     * ended a hold (#2431) and the project has no pose at all: the camera
+     * frames a previewed version, so the viewer is to frame the project
+     * afresh, as an opening does.
+     */
+    pose: ViewportCameraState | null;
+    projection: ProjectionMode;
+  } | null;
   /** The viewport reported a live pose; keep it immediately available. */
   onCameraChange(projectId: string | null, camera: ViewportCameraState): void;
   /** The viewport pose settled; persist the final pose against this project. */
@@ -406,9 +415,9 @@ export function useProjectView(
         shownUnits && units && shownUnits !== units && shownCamera
           ? scaledCameraPose(shownCamera, storedUnitFactor(shownUnits, units))
           : // In the same unit, the viewer still frames the version: it is
-            // sent back to the project's pose.
-            held && shownCamera
-            ? shownCamera
+            // sent back to the project's pose, held or else remembered.
+            held
+            ? (shownCamera ?? camera)
             : null;
       const projection = saved?.projection ?? defaults.projection;
       cameraRef.current = refreshed ?? camera;
@@ -459,6 +468,7 @@ export function useProjectView(
           units
         });
       }
+      if (held) return { pose: refreshed, projection };
       return refreshed ? { pose: refreshed, projection } : null;
     },
     onCameraChange(_id, camera) {

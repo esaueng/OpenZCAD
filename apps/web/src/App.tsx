@@ -13822,12 +13822,15 @@ export function App() {
       // conversion made elsewhere): the mounted viewer does not reread its
       // initial view, so the live camera lands on the rescaled pose here.
       // The unit-change hook then finds the view already in this unit.
-      if (refreshed)
+      if (refreshed?.pose)
         requestView({
           pose: refreshed.pose,
           projection: refreshed.projection,
           instant: true
         });
+      // #2431: the refresh ended a preview, and the project has no pose to
+      // go back to: the camera on screen framed the version.
+      else if (refreshed) reframeProject(normalized);
     }
     if (rememberProject) {
       rememberActiveProject(
@@ -17192,6 +17195,22 @@ export function App() {
     }
   }
 
+  /**
+   * #2431: frames the project afresh, as an opening does, when the camera on
+   * screen framed something else (a previewed version) and the project has
+   * no pose of its own to go back to. A model with bodies is fitted; an
+   * empty one has its opening fit owed again, to the first bodies shown.
+   */
+  function reframeProject(document: ProjectDocument) {
+    if (
+      Object.values(document.derived.bodyRepresentations).some(
+        (body) => !body.consumed
+      )
+    )
+      requestFit();
+    else requestView({ reframe: true });
+  }
+
   function requestView(view: ViewRequestTarget) {
     setViewRequest({
       view,
@@ -17744,6 +17763,12 @@ export function App() {
           projection: restored.projection,
           instant: true
         });
+      // #2431: the project had no pose when the version was opened (nothing
+      // reported one yet), so the camera on screen framed the version.
+      else {
+        const project = managerRef.current?.document;
+        if (project?.projectId === projectId) reframeProject(project);
+      }
     };
     // Entered and left with the preview alone; the handlers are the entering
     // render's, which is the one that knows what to put back.
