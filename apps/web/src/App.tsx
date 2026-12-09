@@ -723,8 +723,16 @@ import {
 } from './lib/collaborationCheckpointFallback';
 import { currentCheckpointAuthor } from './lib/checkpointAuthor';
 import {
+  holdRow,
+  holdShown,
+  NO_EXACT_EXPORT_HOLDS,
+  openedPalette,
+  type ExactExportHolds
+} from './lib/exactExportHolds';
+import {
   cancelDesktopSignIn,
   DESKTOP_SLICERS,
+  desktopExactExportMenuEnabled,
   isDesktopApp,
   listenForDesktopMenu,
   openDesktopCadFile,
@@ -733,6 +741,7 @@ import {
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
+  setDesktopMenuItemEnabled,
   startDesktopSignIn,
   type CadBinaryExportFormat,
   type DesktopMenuCommand
@@ -24489,36 +24498,32 @@ export function App() {
   // a configuration row's export selector its own row. Only these are read,
   // and only while open: an edit with none open reads no plan, and builds
   // no row.
-  const [exactExportHolds, setExactExportHolds] = useState<{
-    shown: number;
-    rows: ReadonlyMap<string, number>;
-  }>(() => ({ shown: 0, rows: new Map() }));
+  const [exactExportHolds, setExactExportHolds] = useState<ExactExportHolds>(
+    () => NO_EXACT_EXPORT_HOLDS
+  );
   const holdShownExactExport = useCallback(() => {
     let held = true;
-    setExactExportHolds((holds) => ({ ...holds, shown: holds.shown + 1 }));
+    setExactExportHolds((holds) => holdShown(holds, 1));
     return () => {
       if (!held) return;
       held = false;
-      setExactExportHolds((holds) => ({ ...holds, shown: holds.shown - 1 }));
+      setExactExportHolds((holds) => holdShown(holds, -1));
     };
   }, []);
   const holdRowExactExport = useCallback((rowId: string) => {
     let held = true;
-    const count = (by: number) =>
-      setExactExportHolds((holds) => {
-        const rows = new Map(holds.rows);
-        const next = (rows.get(rowId) ?? 0) + by;
-        if (next > 0) rows.set(rowId, next);
-        else rows.delete(rowId);
-        return { ...holds, rows };
-      });
-    count(1);
+    setExactExportHolds((holds) => holdRow(holds, rowId, 1));
     return () => {
       if (!held) return;
       held = false;
-      count(-1);
+      setExactExportHolds((holds) => holdRow(holds, rowId, -1));
     };
   }, []);
+  // #2459: the palette's opening is counted as an entry point's; its
+  // closing is not.
+  useEffect(() => {
+    if (paletteOpen) setExactExportHolds(openedPalette);
+  }, [paletteOpen]);
   const exactExportWanted: ExactExportRequest[] = [];
   for (const rowId of [
     ...(exactExportHolds.shown > 0 || paletteOpen ? [shownExportRowId] : []),
@@ -24530,7 +24535,11 @@ export function App() {
   }
   const exactPlans = useExactExportPlans(
     geometry.planExactExport,
-    exactExportWanted
+    exactExportWanted,
+    // #2459: the desktop app's native menu keeps the row on screen shown,
+    // so an entry point opening over it is counted here, and a failed read
+    // or a transient plan is read again as it opens.
+    { openings: exactExportHolds.openings }
   );
   /**
    * What the STEP and IGES controls of `rowId` add to the shared scope:
@@ -24573,6 +24582,29 @@ export function App() {
     exactExportSyncReason(shownExportRowId) ??
     shownExactExportControls?.unavailableReason ??
     null;
+  // #2459: the native File menu shows the row on screen too, and it has no
+  // opening to read the plan on, so the desktop app holds that plan while it
+  // runs. Its Export STEP… follows the web rule: off for a mesh reference
+  // alone, back on once an exact solid is in scope.
+  useEffect(
+    () => (isDesktopApp() ? holdShownExactExport() : undefined),
+    [holdShownExactExport]
+  );
+  const shownExactExportRequest = exactExportRequest(shownExportRowId);
+  const desktopExportStepEnabled = desktopExactExportMenuEnabled(
+    exactExportSyncReason(shownExportRowId),
+    shownExactExportRequest
+      ? exactPlans.stateFor(shownExactExportRequest)
+      : { status: 'unknown' }
+  );
+  useEffect(() => {
+    void setDesktopMenuItemEnabled(
+      'export-step',
+      desktopExportStepEnabled
+    ).catch((error: unknown) => {
+      console.error('Could not update the desktop File menu.', error);
+    });
+  }, [desktopExportStepEnabled]);
 
   /**
    * F06: the document an export of what is on screen reads: the row View
