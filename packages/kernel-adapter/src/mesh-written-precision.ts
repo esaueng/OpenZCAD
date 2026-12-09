@@ -473,10 +473,14 @@ export function groupedFloat64Mesh(
  * by their float64 corners:
  *
  * - a triangle with all three corners of a source triangle is that one;
- * - a triangle the rebuild welded (a corner moved onto a nearby one) keeps
- *   an edge of the source triangle it was, whose third corner is the
- *   nearest of the triangles on that edge;
- * - one with no source edge left falls in the last group.
+ * - a triangle the rebuild welded (corners moved onto nearby ones) is the
+ *   source triangle, among those on a corner it kept, whose corners are
+ *   all nearest its own: the farthest of its corners from that triangle's
+ *   is the least. A weld moves a corner far less than the triangle's own
+ *   edges (or the triangle loses its area and is dropped), so the match is
+ *   taken only within half its shortest edge; an edge a weld made between
+ *   two corners does not decide it, since another face may own that edge;
+ * - one matching nothing that near falls in the last group.
  */
 export function rebuiltWrittenMesh(
   kernel: Pick<
@@ -505,7 +509,7 @@ export function rebuiltWrittenMesh(
   const sortedKey = (ids: readonly number[]) =>
     [...ids].sort((a, b) => a - b).join(',');
   const faceOfTriangle = new Map<string, number>();
-  const onEdge = new Map<string, { face: number; third: number }[]>();
+  const onCorner = new Map<number, { face: number; ids: number[] }[]>();
   for (let group = 0; group + 1 < source.faceOffsets.length; group += 1) {
     if (group >= faceCount) break;
     for (
@@ -516,11 +520,10 @@ export function rebuiltWrittenMesh(
       const ids = [0, 1, 2].map((k) => cornerId(source.indices[t + k]!));
       const key = sortedKey(ids);
       if (!faceOfTriangle.has(key)) faceOfTriangle.set(key, group);
-      for (let k = 0; k < 3; k += 1) {
-        const edge = sortedKey([ids[k]!, ids[(k + 1) % 3]!]);
-        let list = onEdge.get(edge);
-        if (!list) onEdge.set(edge, (list = []));
-        list.push({ face: group, third: ids[(k + 2) % 3]! });
+      for (const id of new Set(ids)) {
+        let list = onCorner.get(id);
+        if (!list) onCorner.set(id, (list = []));
+        list.push({ face: group, ids });
       }
     }
   }
@@ -532,22 +535,41 @@ export function rebuiltWrittenMesh(
       const face = faceOfTriangle.get(sortedKey(ids));
       if (face !== undefined) return face;
     }
+    const between = (
+      p: ArrayLike<number>,
+      i: number,
+      q: ArrayLike<number>,
+      j: number
+    ) =>
+      Math.hypot(
+        p[i * 3]! - q[j * 3]!,
+        p[i * 3 + 1]! - q[j * 3 + 1]!,
+        p[i * 3 + 2]! - q[j * 3 + 2]!
+      );
+    const shortest = Math.min(
+      ...vertices.map((vertex, k) =>
+        between(corners, vertex, corners, vertices[(k + 1) % 3]!)
+      )
+    );
     let best: { face: number; distance: number } | undefined;
-    for (let k = 0; k < 3; k += 1) {
-      const [a, b] = [ids[k], ids[(k + 1) % 3]];
-      if (a === undefined || b === undefined) continue;
-      const opposite = vertices[(k + 2) % 3]!;
-      for (const { face, third } of onEdge.get(sortedKey([a, b])) ?? []) {
-        const at = cornerAt[third]!;
-        const distance = Math.hypot(
-          source.positions[at * 3]! - corners[opposite * 3]!,
-          source.positions[at * 3 + 1]! - corners[opposite * 3 + 1]!,
-          source.positions[at * 3 + 2]! - corners[opposite * 3 + 2]!
+    for (const id of new Set(ids)) {
+      if (id === undefined) continue;
+      for (const candidate of onCorner.get(id) ?? []) {
+        // The farthest of this triangle's corners from the candidate's.
+        const distance = Math.max(
+          ...vertices.map((vertex) =>
+            Math.min(
+              ...candidate.ids.map((corner) =>
+                between(corners, vertex, source.positions, cornerAt[corner]!)
+              )
+            )
+          )
         );
-        if (!best || distance < best.distance) best = { face, distance };
+        if (!best || distance < best.distance)
+          best = { face: candidate.face, distance };
       }
     }
-    return best?.face ?? faceCount;
+    return best && best.distance < shortest / 2 ? best.face : faceCount;
   };
   const float32: number[] = [];
   const float64: number[] = [];

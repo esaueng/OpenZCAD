@@ -360,6 +360,40 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
     expect([...mesh.indices]).toEqual([0, 1, 2, 3, 2, 0]);
   });
 
+  it('does not trace a welded triangle by an edge the weld made', () => {
+    // A band 5e-8 high (face 0) under a triangle (face 1) standing on its
+    // top edge. The rebuild welds the band's top corners onto its bottom
+    // ones: the band's triangles lose their area, and face 1's triangle
+    // now stands on the band's bottom edge, which only face 0 owns.
+    const EPS = 5e-8;
+    const band = {
+      positions: Float64Array.from([
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0,
+        EPS,
+        0,
+        0,
+        EPS,
+        0.5,
+        0,
+        1
+      ]),
+      indices: Uint32Array.from([0, 1, 2, 0, 2, 3, 3, 2, 4]),
+      faceOffsets: Uint32Array.from([0, 6, 9])
+    };
+    const { kernel } = kernelOf({
+      1: { positions: [0, 0, 0, 1, 0, 0, 0.5, 0, 1], indices: [0, 1, 2] }
+    });
+    const mesh = rebuiltWrittenMesh(kernel, band, 2, [1], 0.1);
+    expect([...mesh.faceOffsets]).toEqual([0, 0, 3, 3]);
+  });
+
   it('refuses rather than trace triangles it cannot read at float64', () => {
     const { kernel } = kernelOf(
       { 1: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0], indices: [0, 1, 2] } },
