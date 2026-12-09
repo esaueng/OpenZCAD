@@ -13,9 +13,55 @@ function afterString(text: string, start: number): number {
   return end === -1 ? text.length : end + 1;
 }
 
-/** Scan Part 21 statements without tokenizing or retaining their geometry. */
+/**
+ * A DATA section header: edition 2's `DATA`, or edition 3's named
+ * `DATA('name',('SCHEMA'))` (ISO 10303-21:2016). No statement of a HEADER,
+ * ANCHOR, REFERENCE or SIGNATURE section reads as one.
+ */
+const DATA_HEADER = /^DATA(?:\s*\(|$)/i;
+/**
+ * What Part 21 ignores inside a keyword (§5.2, §5.6): control characters,
+ * DEL, and the octets 0xF5–0xFF a UTF-8 decoder turns into U+FFFD.
+ */
+// eslint-disable-next-line no-control-regex
+const IGNORED = /[\u0000-\u001f\u007f\ufffd]/g;
+// eslint-disable-next-line no-control-regex
+const IGNORED_CHAR = /[\u0000-\u001f\u007f\ufffd]/;
+
+/** A statement as a keyword reads: ignored octets dropped, then trimmed. */
+const keywordText = (statement: string) =>
+  statement.replace(IGNORED, '').trim();
+
+/** The first index from `at` on that Part 21 does not ignore. */
+function nextRead(text: string, at: number): number {
+  while (at < text.length && IGNORED_CHAR.test(text[at]!)) at += 1;
+  return at;
+}
+
+/**
+ * Where the comment opened at `at` ends (after its `*\/`), -1 when `at`
+ * opens none, or past the end when it is never closed. Its
+ * delimiters are read across ignored octets, as Part 21 requires (§5.6),
+ * so `/` and `*` split by a line break still open or close one.
+ */
+function commentEnd(text: string, at: number): number {
+  const star = nextRead(text, at + 1);
+  if (text[star] !== '*') return -1;
+  for (let from = star + 1; ;) {
+    const close = text.indexOf('*', from);
+    if (close === -1) return text.length + 1;
+    const slash = nextRead(text, close + 1);
+    if (text[slash] === '/') return slash + 1;
+    from = close + 1;
+  }
+}
+
+/**
+ * Scan the statements of every DATA section (edition 3 allows several)
+ * without tokenizing or retaining their geometry.
+ */
 function* dataStatements(text: string): Generator<string> {
-  const markers = /['";/]/g;
+  const markers = /['";/<]/g;
   let start = 0;
   let parts: string[] | undefined;
   let inData = false;
@@ -25,6 +71,13 @@ function* dataStatements(text: string): Generator<string> {
       case "'":
         markers.lastIndex = afterString(text, at);
         break;
+      case '<': {
+        // An edition 3 resource or anchor name: a URI may hold `;`, `'`, `/*`.
+        const end = text.indexOf('>', at + 1);
+        if (end === -1) return;
+        markers.lastIndex = end + 1;
+        break;
+      }
       case '"': {
         const end = text.indexOf('"', at + 1);
         if (end === -1) return;
@@ -32,11 +85,11 @@ function* dataStatements(text: string): Generator<string> {
         break;
       }
       case '/': {
-        if (text[at + 1] !== '*') break;
-        const end = text.indexOf('*/', at + 2);
-        if (end === -1) return;
+        const end = commentEnd(text, at);
+        if (end === -1) break;
+        if (end > text.length) return;
         (parts ??= []).push(text.slice(start, at));
-        start = markers.lastIndex = end + 2;
+        start = markers.lastIndex = end;
         break;
       }
       case ';': {
@@ -44,9 +97,15 @@ function* dataStatements(text: string): Generator<string> {
         const statement = (parts ? [...parts, tail].join(' ') : tail).trim();
         parts = undefined;
         start = at + 1;
-        if (!inData) inData = /^DATA$/i.test(statement);
-        else if (/^ENDSEC$/i.test(statement)) return;
-        else if (statement) yield statement;
+        if (!inData) inData = DATA_HEADER.test(keywordText(statement));
+        // An entity instance begins with `#`: only another statement, which
+        // is rare in a data section, is normalized to look for ENDSEC.
+        else if (
+          statement[0] !== '#' &&
+          /^ENDSEC$/i.test(keywordText(statement))
+        ) {
+          inData = false;
+        } else if (statement) yield statement;
       }
     }
   }
