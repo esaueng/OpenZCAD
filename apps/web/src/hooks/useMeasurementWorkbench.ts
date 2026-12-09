@@ -373,21 +373,27 @@ export function useMeasurementWorkbench({
    * A stored-unit conversion's check of the kept rows (#2361), waiting for
    * the converted document's own bodies: installed on the first refresh
    * against them, so they are held when an installed row next needs them
-   * (an undo re-attaches it back from them). Dropped once the document
-   * moves on from that version first (an undo, an edit, another project).
+   * (an undo re-attaches it back from them). Each installed reading is
+   * stamped with `version`, the converted document it was measured on, so
+   * a later revision reached first (a display-unit change, an edit) keeps
+   * the check and the refresh re-measures the row there. Dropped once the
+   * document is stored in another unit first (the conversion undone) or
+   * another project opens.
    */
   const pendingCheckRef = useRef<{
     projectId: string;
+    unit: UnitSystem;
     version: number;
     apply: (rows: Measurement[], revision: number) => Measurement[];
   } | null>(null);
   const installCheckedMeasurements = useCallback(
     (
       projectId: string,
+      unit: UnitSystem,
       version: number,
       apply: (rows: Measurement[], revision: number) => Measurement[]
     ) => {
-      pendingCheckRef.current = { projectId, version, apply };
+      pendingCheckRef.current = { projectId, unit, version, apply };
     },
     []
   );
@@ -417,12 +423,12 @@ export function useMeasurementWorkbench({
     const pending = pendingCheckRef.current;
     if (
       pending &&
-      (pending.projectId !== doc.projectId || pending.version !== doc.version)
+      (pending.projectId !== doc.projectId || pending.unit !== doc.units)
     )
       pendingCheckRef.current = null;
     else if (pending && measurementHydratedProjectId === doc.projectId) {
       pendingCheckRef.current = null;
-      setMeasurements((current) => pending.apply(current, doc.version));
+      setMeasurements((current) => pending.apply(current, pending.version));
     }
     if (!measurementApi) return;
     const previous = [...byUnit]

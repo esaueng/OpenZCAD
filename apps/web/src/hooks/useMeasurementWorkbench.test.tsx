@@ -534,6 +534,7 @@ describe('measurements across a stored-unit conversion', () => {
     act(() =>
       result.current.installCheckedMeasurements(
         doc.projectId,
+        'inch',
         converted.version,
         (rows, revision) => applyKeptMeasurementCheck(rows, check, revision)
       )
@@ -563,13 +564,36 @@ describe('measurements across a stored-unit conversion', () => {
     expect(result.current.measurements[0]!.targets[0]!.hash).toBe(921);
   });
 
-  it('drops the check once the document moves on before its bodies arrive (#2361)', async () => {
+  it('keeps the check through a later revision in the same unit (#2361)', async () => {
+    // A display-unit change (or an edit) bumps the version while the
+    // converted model is still building, with no mm bodies ever held.
     const { converted, result, ready } = await checkedAcrossConversion();
-    ready({ doc: { ...converted, version: converted.version + 1 } });
+    const later = { ...converted, version: converted.version + 1 };
+    ready({ doc: later });
     await waitFor(() =>
       expect(result.current.measurements[0]).toMatchObject({
-        status: 'unresolved',
-        sourceUnit: 'inch'
+        status: 'current',
+        sourceUnit: 'inch',
+        sourceRevision: later.version
+      })
+    );
+    expect(result.current.measurements[0]!.targets[0]!.hash).toBe(921);
+  });
+
+  it('drops the check when the conversion is undone before its bodies arrive (#2361)', async () => {
+    const { converted, result, ready } = await checkedAcrossConversion();
+    const mm = plate(1, 21);
+    // Undone: stored in mm again, on the original bodies.
+    ready({
+      doc: { ...converted, units: 'mm', version: converted.version + 1 },
+      representations: { 'body-1': mm },
+      renderedRepresentations: { 'body-1': mm },
+      viewerBodies: [mm]
+    });
+    await waitFor(() =>
+      expect(result.current.measurements[0]).toMatchObject({
+        status: 'current',
+        sourceUnit: 'mm'
       })
     );
     expect(result.current.measurements[0]!.targets[0]!.hash).toBe(21);

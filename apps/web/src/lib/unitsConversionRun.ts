@@ -19,7 +19,8 @@ import {
 import {
   DEFAULT_PROJECT_ORGANIZATION,
   type ProjectDocument,
-  type ProjectSummary
+  type ProjectSummary,
+  type UnitSystem
 } from '@openzcad/shared';
 import type {
   ConvertCopyStep,
@@ -81,12 +82,14 @@ export interface UnitsConversionHost {
     result: Extract<CommitUnitsConversionResult, { ok: true }>
   ): void;
   /**
-   * Installs the rows `apply` re-attached on the first refresh of
-   * `projectId` at document `version` (the converted one) against its own
-   * bodies, at that revision; dropped if the document moves on first.
+   * Installs the rows `apply` re-attached, measured at `version` (the
+   * converted document), on the first refresh of `projectId` against its
+   * own bodies in `unit`; dropped if the document is stored in another
+   * unit first (the conversion undone).
    */
   keepCheckedMeasurements(
     projectId: string,
+    unit: UnitSystem,
     version: number,
     apply: (current: Measurement[], revision: number) => Measurement[]
   ): void;
@@ -243,6 +246,7 @@ export async function convertStoredUnitsInPlace(
   if (check)
     host.keepCheckedMeasurements(
       check.projectId,
+      check.to,
       result.document.version,
       (current, revision) => applyKeptMeasurementCheck(current, check, revision)
     );
