@@ -2,9 +2,14 @@ import { Blob as NodeBlob } from 'node:buffer';
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createProjectDocument } from '@openzcad/document-core';
-import { toUserId } from '@openzcad/shared';
+import {
+  createCheckpoint,
+  createProjectDocument,
+  importStepBody
+} from '@openzcad/document-core';
+import { documentNodesWithHistory, toUserId } from '@openzcad/shared';
 import type { ImportProgressSink } from './importProgress';
+import { putSourceBlob, saveLocalProject } from './localProjectStore';
 
 const saveFile = vi.fn<(name: string, blob: Blob) => Promise<unknown>>();
 
@@ -101,6 +106,60 @@ describe('exportProjectBackup', () => {
       message: 'this device’s copy',
       landed: true
     });
+  });
+
+  it('names an IGES import kept only in a save state, as the backup holds it (#2430)', async () => {
+    const base = snapshot();
+    const ref = await putSourceBlob(
+      new TextEncoder().encode('ISO-10303-21;\nEND-ISO-10303-21;')
+    );
+    // Saved with the IGES import...
+    const saved = createCheckpoint(
+      importStepBody(base, {
+        name: 'Plate',
+        sourceName: 'plate.igs',
+        artifactId: 'artifact_local_plate',
+        stepSourceRef: ref
+      }).document,
+      'With plate'
+    );
+    await saveLocalProject(saved);
+    // ...then the import deleted and out of undo history: the open project
+    // has no trace of it, only its save state does.
+    const current = {
+      ...base,
+      version: saved.version,
+      revisions: saved.revisions,
+      checkpoints: saved.checkpoints
+    };
+    expect(
+      [...documentNodesWithHistory(current)].some(
+        (node) => node.kind === 'feature'
+      )
+    ).toBe(false);
+    const setStatus = vi.fn();
+    await exportProjectBackup(
+      { setStatus, measurementRecord: () => undefined },
+      {
+        snapshot: current,
+        inAccount: false,
+        localOnly: false,
+        fileName: 'Bracket.openzcad',
+        sink: sink().sink,
+        analyticsStarted: null
+      }
+    );
+    const backup = (await savedBackup()) as unknown as {
+      saveStates: unknown[];
+      sources: { translatedFrom?: unknown }[];
+    };
+    expect(backup.saveStates).toHaveLength(1);
+    expect(backup.sources.map((source) => source.translatedFrom)).toEqual([
+      { format: 'iges', sourceName: 'plate.igs' }
+    ]);
+    expect(setStatus).toHaveBeenCalledWith(
+      'Exported complete project Bracket. plate.igs is included as its exact STEP translation; the original IGES file is not stored.'
+    );
   });
 
   it('throws a backup it cannot build for the workspace to report, downloading nothing', async () => {

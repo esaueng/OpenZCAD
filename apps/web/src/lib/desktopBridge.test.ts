@@ -560,6 +560,15 @@ describe('desktop bridge', () => {
     expect(file.type).toBe('image/vnd.dxf');
   });
 
+  it('types a native IGES pick as IGES, not STEP (#2430)', () => {
+    expect(nativeCadFile({ name: 'plate.igs', bytes: [83] }).type).toBe(
+      'model/iges'
+    );
+    expect(nativeCadFile({ name: 'plate.IGES', bytes: [83] }).type).toBe(
+      'model/iges'
+    );
+  });
+
   it('keeps cloud credentials in Rust while returning a fetch response', async () => {
     markDesktopRuntime();
     vi.mocked(invoke).mockResolvedValue({
