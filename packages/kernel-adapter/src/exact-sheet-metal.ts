@@ -69,7 +69,7 @@ import { dxfSampleDeflection, edgeDxfEntities } from './exact-dxf';
 import { raiseFeatureWarning } from './exact-feature-warnings';
 import { withFacePairEdgeLineage } from './exact-gear-edges';
 import { topologyCandidatesForSolid } from './exact-lineage-builders';
-import { affineMatrix, uniformScaleMatrix } from './exact-math';
+import { affineMatrix } from './exact-math';
 import {
   buildRegionExtrude,
   regionSideSources
@@ -102,6 +102,34 @@ const VOLUME_TOLERANCE_RATIO = 1e-7;
 /** A zone box reaches this fraction of the thickness past its line's ends. */
 const ZONE_END_MARGIN_RATIO = 0.01;
 
+/** The centre of `solid`'s bounding box. */
+function boxCentre(kernel: RemusKernel, solid: number): V3 {
+  const box = kernel.boundingBox(solid);
+  return [
+    (box[0]! + box[3]!) / 2,
+    (box[1]! + box[4]!) / 2,
+    (box[2]! + box[5]!) / 2
+  ];
+}
+
+/**
+ * A copy of `solid` at its millimetre size, moved so `centre` is at the
+ * origin: `p ↦ millimetres · (p − centre)`. Volumes do not move with it.
+ */
+function millimetreCopy(
+  kernel: RemusKernel,
+  solid: number,
+  millimetres: number,
+  centre: V3
+): number {
+  const [x, y, z] = centre;
+  const s = millimetres;
+  return kernel.copyAndTransformSolid(
+    solid,
+    affineMatrix([s, 0, 0, -s * x, 0, s, 0, -s * y, 0, 0, s, -s * z])
+  );
+}
+
 /**
  * The volume of `solid`, in document units, read at its millimetre size.
  *
@@ -110,8 +138,10 @@ const ZONE_END_MARGIN_RATIO = 0.01;
  * mesh about 1e-5 light, while the same zone at millimetre numbers reads to
  * rounding (#2416). Reading every document's part at its millimetre size
  * keeps each volume, and the {@link VOLUME_TOLERANCE_RATIO} checks between
- * them, the same for one physical part in every stored unit. A millimetre
- * document reads its solid in place.
+ * them, the same for one physical part in every stored unit. The copy is
+ * centred on the origin as it is scaled, so a part far from the sketch
+ * origin keeps its digits rather than growing its offset with it. A
+ * millimetre document reads its solid in place.
  */
 function volumeOf(
   kernel: RemusKernel,
@@ -119,11 +149,13 @@ function volumeOf(
   millimetres: number
 ): number {
   if (millimetres === 1) return kernel.volume(solid, VOLUME_DEFLECTION);
-  const scaled = kernel.copyAndTransformSolid(
+  const copy = millimetreCopy(
+    kernel,
     solid,
-    uniformScaleMatrix(millimetres)
+    millimetres,
+    boxCentre(kernel, solid)
   );
-  return kernel.volume(scaled, VOLUME_DEFLECTION) / millimetres ** 3;
+  return kernel.volume(copy, VOLUME_DEFLECTION) / millimetres ** 3;
 }
 
 /** The reasons a sheet-metal build refuses, as `sheet-metal:<code>`. */
@@ -2329,10 +2361,12 @@ function sharedVolume(
   b: number,
   millimetres: number
 ): number {
+  // Both operands move by the same transform, so they meet as they did.
+  const centre = millimetres === 1 ? null : boxCentre(kernel, a);
   const atMillimetres = (solid: number) =>
-    millimetres === 1
+    centre === null
       ? solid
-      : kernel.copyAndTransformSolid(solid, uniformScaleMatrix(millimetres));
+      : millimetreCopy(kernel, solid, millimetres, centre);
   try {
     const common = kernel.intersect(atMillimetres(a), atMillimetres(b));
     return kernel.volume(common, VOLUME_DEFLECTION) / millimetres ** 3;

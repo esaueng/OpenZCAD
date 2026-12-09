@@ -2179,6 +2179,36 @@ describe(
     ]);
 
     it.each(['mm', 'cm', 'inch', 'm'] as const)(
+      'builds a tenth-size L bracket a kilometre from the origin in %s',
+      async (units) => {
+        // Volumes are read at millimetre size near the origin: scaled about
+        // the sketch origin, this 0.2 mm sheet sat at 1e6 and lost the
+        // digits the 1e-7 check needs.
+        const x0 = 1e6;
+        const part = inUnits(units, (mm, base) =>
+          sheet(
+            [rectangle(mm(x0), 0, mm(x0 + L_BLANK / 10), mm(WIDTH / 10))],
+            [
+              line(
+                mm(x0 + L_LINE / 10),
+                0,
+                mm(x0 + L_LINE / 10),
+                mm(WIDTH / 10)
+              )
+            ],
+            ([lineId], sketchId) => [bend('b1', sketchId, lineId!)],
+            { thickness: mm(T / 10), bendRadius: mm(R / 10) },
+            undefined,
+            base
+          )
+        );
+        const derived = await adapter.syncDocument(part.document);
+        expect(refusalCode(derived)).toBeUndefined();
+        expect(derived.bodyRepresentations[part.bodyId]).toBeDefined();
+      }
+    );
+
+    it.each(['mm', 'cm', 'inch', 'm'] as const)(
       'builds the L bracket stored in %s with its physical volume',
       async (units) => {
         const part = lBracket(units);
@@ -2232,10 +2262,10 @@ describe(
       async (units) => {
         const deep = await adapter.syncDocument(folding(units, 10).document);
         expect(refusalCode(deep)).toBe('sheet-metal:folded-overlap');
-        // 0.02 mm past the middle shares 0.024 mm³, about 2.5e-5 of a
-        // 970 mm³ flange: 250 times the check's 1e-7, and still refused.
+        // 0.004 mm past the middle shares 0.00096 mm³, about 1e-6 of a
+        // 970 mm³ flange: ten times the check's 1e-7, and still refused.
         const grazing = await adapter.syncDocument(
-          folding(units, 0.02).document
+          folding(units, 0.004).document
         );
         expect(refusalCode(grazing)).toBe('sheet-metal:folded-overlap');
       }
