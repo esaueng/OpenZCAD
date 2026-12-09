@@ -158,7 +158,7 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
       waiting: false,
       retry: '',
       epoch: 0,
-      recoveries: 0
+      workerDowns: 0
     };
     expect(
       drawn(document, geometry({ builds: new Map([['large', row]]) }))
@@ -330,7 +330,7 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
       waiting: false,
       retry: '',
       epoch: 0,
-      recoveries: 0
+      workerDowns: 0
     };
     const result = drawn(
       document,
@@ -354,7 +354,7 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
       waiting: false,
       retry: '',
       epoch: 0,
-      recoveries: 0
+      workerDowns: 0
     };
     const failure = { stage: 'build' as const, reason: 'Boss is gone.' };
     const result = drawn(
@@ -387,7 +387,7 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
       waiting: false,
       retry: '',
       epoch: 0,
-      recoveries: 0
+      workerDowns: 0
     });
     const current = build('k');
     expect(
@@ -539,7 +539,7 @@ function rowBuild(document: ProjectDocument): ConfigurationRowBuild {
     waiting: false,
     retry: '',
     epoch: 0,
-    recoveries: 0
+    workerDowns: 0
   };
 }
 

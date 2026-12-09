@@ -19,7 +19,11 @@ import { useGeometryWorker } from './useGeometryWorker';
 import { ProjectionSender } from '../lib/projectionStream';
 import { STALE_CHUNK_MESSAGE } from '../lib/staleChunk';
 import { geometryContentKey } from '../worker/exactRebuildCache';
-import { isWorkerDown, isWorkerOutage } from '../lib/backgroundWork';
+import {
+  isWorkerDown,
+  isWorkerOutage,
+  isWorkerQueued
+} from '../lib/backgroundWork';
 
 // AS09 slice 4: the loop check the client asks before an export that
 // places assembly parts (its own behaviour is tested in loopDrive.test.ts).
@@ -776,6 +780,55 @@ describe('useGeometryWorker', () => {
       FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
     });
     await rejected;
+  });
+  it('hints which requests were still queued behind the crash, and keeps them worker-down (#2473)', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const running = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const { requestId: runningId } =
+      FakeWorker.instances[0]!.postMessage.mock.calls.at(-1)![0] as {
+        requestId: string;
+      };
+    // A row's preview and its solve wait behind it.
+    const queued = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const queuedSolve = result.current.solveSketch(document, 'sk' as never, {
+      background: true
+    });
+    await act(async () => {
+      FakeWorker.instances[0]!.emit({
+        type: 'state',
+        phase: 'rebuilding',
+        projectId: document.projectId,
+        version: document.version,
+        requestId: runningId,
+        stale: true
+      });
+    });
+    const outcomes = Promise.allSettled([running, queued, queuedSolve]);
+    await act(async () => {
+      FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
+    });
+    const [ran, waited, waitedSolve] = await outcomes;
+    expect(ran).toMatchObject({ status: 'rejected' });
+    const ranReason: unknown = (ran as PromiseRejectedResult).reason;
+    expect(isWorkerDown(ranReason)).toBe(true);
+    expect(isWorkerQueued(ranReason)).toBe(false);
+    for (const outcome of [waited, waitedSolve]) {
+      expect(outcome).toMatchObject({ status: 'rejected' });
+      const reason: unknown = (outcome as PromiseRejectedResult).reason;
+      // Hinted as queued, but still worker-down: no bound on restarts
+      // rests on a hint.
+      expect(isWorkerDown(reason)).toBe(true);
+      expect(isWorkerQueued(reason)).toBe(true);
+    }
   });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {
     installWorker();

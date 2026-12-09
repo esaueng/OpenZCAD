@@ -302,7 +302,7 @@ describe('a row build’s health', () => {
       waiting: false,
       retry: '',
       epoch: 0,
-      recoveries: 0
+      workerDowns: 0
     });
     expect(
       rowHealthFromDisplay(

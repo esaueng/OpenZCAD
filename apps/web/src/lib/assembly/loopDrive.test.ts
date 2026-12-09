@@ -2827,7 +2827,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
             waiting: false,
             retry: '',
             epoch: 0,
-            recoveries: 0
+            workerDowns: 0
           }
         ]
       ]),

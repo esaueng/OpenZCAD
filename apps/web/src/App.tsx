@@ -8968,8 +8968,9 @@ export function App() {
   // check being asked for is a retry, every time. A text face landing in
   // the worker after a row was built without it, or the model itself
   // building to other geometry (a font or a source arrived for it too), is
-  // a recovery: one try per geometry, so a row that wedges the worker,
-  // whose restart lands fonts again, cannot restart it for ever.
+  // a recovery: a try for each one (#2473), held only for a row whose tries
+  // keep taking the worker down, so one that wedges the worker, whose
+  // restart lands fonts again, cannot restart it for ever.
   const liveBuildFingerprint = useMemo(
     () => (assembleMode && doc ? modelBuildFingerprint(doc) : ''),
     [assembleMode, doc]
