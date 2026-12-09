@@ -2947,10 +2947,16 @@ export function useInPlaceCommand(
     session?.planeEdges?.refused && session.options.planeMode !== 'typed'
       ? SPLIT_EDGE_PLANE_SENTENCES[session.planeEdges.refused]
       : null;
-  // #2393: values that together make nothing hold Done and say why.
+  // #2393: values that together make nothing hold Done and say why, once
+  // the picks are in: before then the hint names the pick still wanted,
+  // and the fields to blame are not shown (a typed plane's chips wait for
+  // a body).
   const standingRefusal = useMemo(
-    () => spec?.standingRefusal?.(numbers, chosen) ?? null,
-    [spec, numbers, chosen]
+    () =>
+      spec?.standingRefusal && spec.ready(slots, chosen, ctx)
+        ? spec.standingRefusal(numbers, chosen)
+        : null,
+    [spec, slots, numbers, chosen, ctx]
   );
   const previewIsCurrent =
     previewValid &&

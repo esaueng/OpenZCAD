@@ -5179,6 +5179,30 @@ describe('useInPlaceCommand: M11 Mirror of several bodies', () => {
     expect(built.length).toBeGreaterThan(before);
   });
 
+  it('#2393: with no body picked, a zero normal leaves the hint asking for one', async () => {
+    const { hook } = harness();
+    act(() => hook.result.current.start('mirror', [], [], [LEFT]));
+    act(() => hook.result.current.setOption('planeMode', 'typed'));
+    act(() => {
+      hook.result.current.setValue('planeNZ', 0);
+    });
+    expect(hook.result.current.standingRefusal).not.toBeNull();
+    // The only body taken off the picks: its chips, the Normal among them,
+    // go with it, so the bar asks for a body instead.
+    act(() => {
+      hook.result.current.pickBody(LEFT);
+    });
+    expect(hook.result.current.slots.bodies).toEqual([]);
+    expect(hook.result.current.standingRefusal).toBeNull();
+    expect(hook.result.current.refusal).toBeNull();
+    expect(hook.result.current.hint).toBe('Click the body to mirror');
+    // A body again: the normal is still 0, 0, 0, and says so.
+    act(() => {
+      hook.result.current.pickBody(LEFT);
+    });
+    expect(hook.result.current.refusal).toMatch(/plane normal needs/);
+  });
+
   it('#2348: a picked datum plane is not offered a slide', async () => {
     const { hook } = harness();
     act(() => hook.result.current.start('mirror', [], [], [LEFT]));
