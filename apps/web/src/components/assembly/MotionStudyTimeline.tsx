@@ -766,15 +766,13 @@ export function MotionStudyTimeline({
           ariaLabel="Duration in seconds"
           onCommit={(value) => {
             const next = setStudyDuration(saved, value);
-            if (
-              commit(
-                next,
-                'Change motion duration',
-                'Use a duration above 0 s and up to an hour that leaves room for every key.'
-              ) &&
-              getAssemblyRuntime().studyTimeS > value
-            )
-              seek(value);
+            const done = commit(
+              next,
+              'Change motion duration',
+              'Use a duration above 0 s and up to an hour that leaves room for every key.'
+            );
+            if (done && getAssemblyRuntime().studyTimeS > value) seek(value);
+            return done;
           }}
         />
         <span className="motion-playback">
@@ -832,7 +830,7 @@ export function MotionStudyTimeline({
                   selection.keyIndex,
                   value
                 );
-                commit(
+                return commit(
                   moved?.study ?? null,
                   'Move key',
                   'Use a time in the animation.'
@@ -1169,7 +1167,8 @@ interface NumberFieldProps {
   unit: string;
   disabled?: boolean;
   ariaLabel: string;
-  onCommit(value: number): void;
+  /** False when the value was refused: the field shows `value` again. */
+  onCommit(value: number): boolean | void;
 }
 
 /** A number typed freely and committed on Enter or blur; Escape reverts. */
@@ -1194,7 +1193,10 @@ function NumberField({
       setText(initial);
       return;
     }
-    if (String(parsed) !== initial) onCommit(parsed);
+    if (String(parsed) !== initial && onCommit(parsed) === false) {
+      settledRef.current = initial;
+      setText(initial);
+    }
   }
   return (
     <span className="motion-number">

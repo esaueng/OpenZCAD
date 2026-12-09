@@ -222,28 +222,36 @@ export function applyPositionLoopRefusal(
 
 /**
  * #2892: why an edit of a study's keys cannot be made: with it, a loop the
- * solver declines does not line up at the time of a key the edit changed.
- * A declined loop is not solved, so a study sets each keyed joint of it on
- * its own; a key that leaves such a loop open would make the study describe
- * it open, as a saved position would. `before` and `after` are the study
- * without and with the edit. Every key of the loop's motions that the edit
- * adds, changes, moves or removes is checked at its own time (a removed or
- * moved key at the time it had), in the study after the edit. Null when the
- * loop lines up at each, or the edit changes no key of a declined loop.
+ * solver declines is open at the time of a key the edit changed, where it
+ * was closed before the edit. A declined loop is not solved, so a study
+ * sets each keyed joint of it on its own; a key that opens such a loop
+ * would make the study describe it open, as a saved position would.
+ * `before` and `after` are the study without and with the edit. Every key
+ * of the loop's motions that the edit adds, changes, moves or removes
+ * (matched by its motion, not by its track's place) is checked at its own
+ * time. An edit at a time the study already showed the loop open there is
+ * not refused, so a study made open before #2892 can be repaired one key
+ * or track at a time. Null when no such key opens a loop.
  */
 export function studyKeyLoopRefusal(
   set: AssemblySet,
-  before: Pick<AssemblyMotionStudy, 'tracks'>,
+  before: AssemblyMotionStudy,
   after: AssemblyMotionStudy
 ): string | null {
   const context = loopStudyContext();
   const declined = assemblyDeclinedLoops(set, context);
   if (declined.length === 0) return null;
-  const frames = new Map<number, ReturnType<typeof assemblyLoopStudyFrame>>();
-  const frameAt = (t: number) => {
+  type Frame = ReturnType<typeof assemblyLoopStudyFrame>;
+  const cache = new Map<AssemblyMotionStudy, Map<number, Frame>>();
+  const frameAt = (study: AssemblyMotionStudy, t: number) => {
+    let frames = cache.get(study);
+    if (!frames) {
+      frames = new Map();
+      cache.set(study, frames);
+    }
     let frame = frames.get(t);
     if (!frame) {
-      frame = assemblyLoopStudyFrame(set, after, t, context);
+      frame = assemblyLoopStudyFrame(set, study, t, context);
       frames.set(t, frame);
     }
     return frame;
@@ -254,37 +262,40 @@ export function studyKeyLoopRefusal(
       report.followerMotions.some(
         (m) => m.jointId === track.jointId && m.dof === track.dof
       );
-    // Each key of the loop's motions, by its track's place and motion.
-    const keys = (study: Pick<AssemblyMotionStudy, 'tracks'>) => {
-      const out = new Map<string, number>();
-      study.tracks.forEach((track, index) => {
-        if (!moves(track)) return;
-        for (const key of track.keys)
-          out.set(
-            JSON.stringify([index, track.jointId, track.dof, key]),
-            key.t
-          );
-      });
+    // How many of each key the loop's motions hold, by motion and key.
+    const keys = (study: AssemblyMotionStudy) => {
+      const out = new Map<string, { t: number; count: number }>();
+      for (const track of study.tracks) {
+        if (!moves(track)) continue;
+        for (const key of track.keys) {
+          const id = JSON.stringify([track.jointId, track.dof, key]);
+          const seen = out.get(id);
+          if (seen) seen.count += 1;
+          else out.set(id, { t: key.t, count: 1 });
+        }
+      }
       return out;
     };
     const was = keys(before);
     const is = keys(after);
     const times = new Set<number>();
-    for (const [id, t] of is) if (!was.has(id)) times.add(t);
-    for (const [id, t] of was) if (!is.has(id)) times.add(t);
-    for (const t of [...times].sort((a, b) => a - b)) {
-      const frame = frameAt(t);
-      if (
-        assemblyLoopOpenAt(
-          set,
-          report.closures,
-          frame.values,
-          context,
-          frame.drivers
-        )
-      )
+    for (const [id, key] of is)
+      if ((was.get(id)?.count ?? 0) !== key.count) times.add(key.t);
+    for (const [id, key] of was)
+      if ((is.get(id)?.count ?? 0) !== key.count) times.add(key.t);
+    const openIn = (study: AssemblyMotionStudy, t: number) => {
+      const frame = frameAt(study, t);
+      return assemblyLoopOpenAt(
+        set,
+        report.closures,
+        frame.values,
+        context,
+        frame.drivers
+      );
+    };
+    for (const t of [...times].sort((a, b) => a - b))
+      if (openIn(after, t) && !openIn(before, t))
         return `${assemblyOpenLoopMessage(set, report, `at ${Math.min(after.durationS, Math.max(0, t)).toFixed(2)} s`)} The animation was not changed.`;
-    }
   }
   return null;
 }

@@ -1,4 +1,5 @@
 import {
+  isFeatureSuppressed,
   assemblyOpenLoopMessage,
   assemblyOpenLoops,
   millimetresPerUnit,
@@ -12,19 +13,57 @@ import {
 } from '@openzcad/shared';
 import { assemblyComponentBodies, assemblyRowDrawnParts } from './assembly';
 import { isLiveAssemblyBody } from './assembly-bom';
+import { documentForConfiguration } from './configurations';
 
 /**
- * The parts pinned to a configuration row other than the active one
- * (`assemblyRowDrawnParts`): only a build of that row says whether they
- * have a body, so a loop the solver declines through one is not judged
- * open by the checks here (#2892).
+ * The parts pinned to a configuration row other than the active one whose
+ * row does not build their body: the row has no body node for it, or
+ * suppresses the feature that makes it. Assemble does not show such a
+ * part, so a loop the solver declines through one is not judged open by
+ * the checks here (#2892). A pinned part its row may build is judged as
+ * any other: the worker resolves it from its row.
  */
 export function assemblyOtherRowParts(document: ProjectDocument): Set<string> {
-  return new Set(
-    assemblyRowDrawnParts(document, () => undefined).map(
-      (part) => part.componentId
+  const out = new Set<string>();
+  const set = document.assembly;
+  const table = document.configurations;
+  if (!set || !table) return out;
+  const rows = new Map<string, ProjectDocument | null>();
+  for (const component of set.components) {
+    const rowId = component.configurationId;
+    if (
+      !rowId ||
+      rowId === table.activeRowId ||
+      !table.rows.some((row) => row.id === rowId)
     )
-  );
+      continue;
+    let row = rows.get(rowId);
+    if (row === undefined) {
+      // A row that cannot be applied refuses the check itself; its part is
+      // judged as any other here.
+      try {
+        row = documentForConfiguration(document, rowId);
+      } catch {
+        row = null;
+      }
+      rows.set(rowId, row);
+    }
+    if (!row) continue;
+    const nodes = Object.values(row.nodes);
+    const body = nodes.find(
+      (node) => node.kind === 'body' && node.bodyId === component.bodyId
+    );
+    const feature =
+      body?.kind === 'body'
+        ? nodes.find(
+            (node) =>
+              node.kind === 'feature' && node.featureId === body.featureId
+          )
+        : undefined;
+    if (!body || (feature && isFeatureSuppressed(feature)))
+      out.add(component.id);
+  }
+  return out;
 }
 
 /**

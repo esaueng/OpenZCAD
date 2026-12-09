@@ -3457,6 +3457,43 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       ).toBeNull();
     });
 
+    it('lets a study made open before #2892 be repaired one track at a time (re-check)', () => {
+      const set = withArm(declinedFourBar()).assembly!;
+      const track = (jointId: string, dof: number, value: number) => ({
+        jointId,
+        dof,
+        keys: [
+          { t: 0, value, easing: 'linear' as const },
+          { t: 2, value, easing: 'linear' as const }
+        ]
+      });
+      const of = (
+        tracks: AssemblyMotionStudy['tracks']
+      ): AssemblyMotionStudy => ({ ...study([]), tracks });
+      // An arm track before an open crank track: removing the arm moves
+      // the crank's track up one place but changes none of its keys.
+      const armFirst = of([track('arm', 0, 30), track('crank', 0, 60)]);
+      expect(
+        studyKeyLoopRefusal(set, armFirst, of([track('crank', 0, 60)]))
+      ).toBeNull();
+      // Two tracks that each open the loop: removing either leaves it
+      // open where it was already open, so neither removal is refused.
+      const both = of([track('crank', 0, 60), track('coupler', 1, 5)]);
+      expect(
+        studyKeyLoopRefusal(set, both, of([track('coupler', 1, 5)]))
+      ).toBeNull();
+      expect(
+        studyKeyLoopRefusal(set, both, of([track('crank', 0, 60)]))
+      ).toBeNull();
+      // Opening a loop that was closed there is still refused.
+      const closed = of([track('crank', 0, 40)]);
+      expect(
+        studyKeyLoopRefusal(set, closed, of([track('crank', 0, 60)]))
+      ).toBe(
+        `${LOOP} does not close at 0.00 s. ${WHY} The animation was not changed.`
+      );
+    });
+
     it('refuses a sweep whose refinement between closed positions is open (review)', async () => {
       // The coupler pin slides out of the loop's plane and back between
       // the first two planned positions (0 and 1/12 s): closed at every
@@ -3600,42 +3637,63 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       }
     });
 
-    it('leaves a declined loop through a part pinned to another row unjudged by interference (review)', () => {
-      const pinned = (document: ProjectDocument) => {
-        const rows = withRows(document);
-        const set = rows.assembly!;
-        return {
-          ...rows,
-          assembly: {
-            ...set,
-            components: set.components.map((c) =>
-              c.id === 'rocker' ? { ...c, configurationId: 'row_b' } : c
-            )
-          }
-        };
-      };
-      // Only a build of row_b says whether the rocker is there at all.
-      const open = pinned(withArm(declinedFourBar(5)));
-      expect(assemblyInterferenceOperands(open, live).open).toBeUndefined();
-      const arm = planAssemblySweep(
-        open,
-        { kind: 'joint', jointId: 'arm', dof: 0 },
-        live
+    it('judges a declined loop through a part pinned to another row unless that row leaves it unbuilt (review)', () => {
+      const base = withArm(declinedFourBar(5));
+      const rockerBody = base.bodyOrder[3] as BodyId;
+      const rocker = Object.values(base.nodes).find(
+        (n) => n.kind === 'body' && n.bodyId === rockerBody
       );
-      expect(arm.ok).toBe(true);
-      // Pinned to the active row, it is judged as before.
-      const active = {
-        ...open,
+      if (rocker?.kind !== 'body') throw new Error('no rocker body');
+      const column = {
+        kind: 'suppression' as const,
+        featureId: rocker.featureId
+      };
+      // row_full (active) builds the rocker; row_flat suppresses it.
+      let rows = createConfigurations(base, {
+        rowId: 'row_full',
+        name: 'With rocker'
+      });
+      rows = addConfigurationColumn(rows, { column });
+      rows = addConfigurationRow(rows, {
+        rowId: 'row_flat',
+        name: 'Without rocker'
+      });
+      rows = setConfigurationCell(rows, {
+        rowId: 'row_flat',
+        column,
+        value: true
+      });
+      const pinTo = (rowId: string): ProjectDocument => ({
+        ...rows,
         assembly: {
-          ...open.assembly,
-          components: open.assembly.components.map((c) =>
-            c.id === 'rocker' ? { ...c, configurationId: 'row_a' } : c
+          ...rows.assembly!,
+          components: rows.assembly!.components.map((c) =>
+            c.id === 'rocker' ? { ...c, configurationId: rowId } : c
           )
         }
-      };
-      expect(assemblyInterferenceOperands(active, live).open).toMatch(
-        /^The loop of crank, coupler, rocker and tie does not close as it stands\./
+      });
+      const armSweep = (document: ProjectDocument) =>
+        planAssemblySweep(
+          document,
+          { kind: 'joint', jointId: 'arm', dof: 0 },
+          live
+        );
+      const OPEN_REST = new RegExp(
+        '^The loop of crank, coupler, rocker and tie does not close as it stands\\.'
       );
+      // Pinned to a row that suppresses it: Assemble does not show the
+      // rocker, so the loop is not judged, and the checks run.
+      const unbuilt = pinTo('row_flat');
+      expect(assemblyInterferenceOperands(unbuilt, live).open).toBeUndefined();
+      expect(armSweep(unbuilt).ok).toBe(true);
+      // Pinned to another row that builds it (a second row with no cells
+      // set): the worker resolves its body, so the open loop is refused.
+      rows = addConfigurationRow(rows, { rowId: 'row_copy', name: 'Copy' });
+      const built = pinTo('row_copy');
+      expect(assemblyInterferenceOperands(built, live).open).toMatch(OPEN_REST);
+      const swept = armSweep(built);
+      expect(swept.ok).toBe(false);
+      expect(!swept.ok && swept.reason).toMatch(OPEN_REST);
     });
 
     it('keys nothing from the timeline when the key would leave a declined loop open', () => {
