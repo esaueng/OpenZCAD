@@ -3,7 +3,7 @@
 **Single source of truth for priorities, dependencies and delivery status.**
 Consolidated 2026-09-12 against OpenZCAD `main` at `28d1551f` (PR #315) and
 reconciled 2026-09-17 against `main` at `3d7fdc33` (#316–#356).
-Facts refreshed 2026-12-09 against `main` at `cdfefe22e` (#2917). Canonical
+Facts refreshed 2026-12-09 against `main` at `d50eb27d6` (#2920). Canonical
 documents use schema v172 (`PROJECT_DOCUMENT_SCHEMA_VERSION` in
 [packages/shared/src/index.ts](packages/shared/src/index.ts); per-version
 history lives in that file and the evidence of the row that added it). The
@@ -85,6 +85,19 @@ updates also merged in [#2612](https://github.com/esaueng/OpenZCAD/pull/2612),
 [#2557](https://github.com/esaueng/OpenZCAD/pull/2557) and
 [#2560](https://github.com/esaueng/OpenZCAD/pull/2560).
 
+Reviewed 2026-12-09 against `main` at `d50eb27d6`, after
+[#2920](https://github.com/esaueng/OpenZCAD/pull/2920) folded 65 evidence fragments and six status corrections (AS02 and
+AS08 to Complete; AS09, I10, U12 and W02 to Partial). The delivery
+order is unchanged and this review changes no status. In the 72 merges since
+the 2026-12-06 pass, [AS09](#as09) went from a merged design to a runtime
+solver for grounded planar loops. The configured-part faults in drawings, the
+parts list and export closed
+([#2840](https://github.com/esaueng/OpenZCAD/issues/2840), [#2463](https://github.com/esaueng/OpenZCAD/issues/2463), [#2808](https://github.com/esaueng/OpenZCAD/issues/2808)). [L21](#l21)'s connect UI
+merged in [#2740](https://github.com/esaueng/OpenZCAD/pull/2740), and the Worker authorization issues the last pass listed
+are closed ([#2767](https://github.com/esaueng/OpenZCAD/pull/2767)). The review updates the exit signals, the bounded picks
+and the owner list below. The scheduled full qualification has not passed
+since the 2026-12-06 pass ([O01](#o01)).
+
 Start here to choose work. The documents in [Supporting plans](#supporting-plans)
 retain specifications, acceptance details and historical evidence; their old
 phase numbers, priorities and status tables no longer define independent queues.
@@ -108,14 +121,15 @@ a referenced extrude start plane ([F01](#f01)), variable-fillet radius
 stations ([M03](#m03)) and splits with several tools ([M11](#m11)). Sketches
 support multi-selection drag, drag-created relations and diameter dimensions
 ([S05](#s05), [S07](#s07)). Drawings have custom view angles, per-view scales
-and a PDF sheet set ([D01](#d01)). Assembly has shared-source instances and
-motion-study GIF/WebM export ([AS01](#as01), [AS08](#as08)).
+and a PDF sheet set ([D01](#d01)). Assembly has shared-source instances,
+motion-study GIF/WebM export and solved planar closed loops
+([AS01](#as01), [AS08](#as08), [AS09](#as09)).
 
 The main gaps are valid geometry that still receives a typed refusal
 ([K01](#k01), [K08](#k08), [K10](#k10)), edit and reopen time
 ([H02](#h02), [W01](#w01)), encryption release gates
 ([L11](#l11), [L20](#l20)), the part and sketch contracts listed below,
-closed-loop assembly solving ([AS09](#as09)) and native-CAD qualification
+the closed loops the planar solver declines ([AS09](#as09)) and native-CAD qualification
 ([I10](#i10)–[I14](#i14)). The iPad lane still needs device evidence.
 The baseline below records the earlier deliveries that made these workflows
 possible.
@@ -174,13 +188,13 @@ are disjoint.
 | Order | Lane or milestone | Exit signal |
 | --- | --- | --- |
 | Active 1 | Kernel correctness and edit speed ([K10](#k10) with [K01](#k01), [K07](#k07), [K08](#k08), [M03](#m03); [H02](#h02), [W01](#w01)) | Keep the K10 matrix free of wrong results and untyped refusals on paired pin bumps. Convert validated upstream fixes into exact-build regressions, including the P1 pocket-floor and through-blend split cases. Meet the 100 ms isolated-edit budget on the RX 6600 and measure H02/W01 on integrated graphics. Report STEP warm reopen through input ready. K11 remains paused. Revisit W03 threading only if the edit and reopen budgets require it. |
-| Active 2 | End-to-end encryption ([L11](#l11), with [L01](#l01) and [L10](#l10)) | Clear the Worker issues and [L20](#l20) switch blockers. Record L11 outside-review clearance with no open P0/P1 and qualify migration and legacy reads, then obtain the required authorizations for default-on, the plaintext freeze and deletion under [ADR-024](docs/adrs/ADR-024-end-to-end-encrypted-projects.md). Record L01 live cross-device acceptance and publish L10 free-tier terms. |
+| Active 2 | End-to-end encryption ([L11](#l11), with [L01](#l01) and [L10](#l10)) | Clear the remaining `sev:1` encryption issues, starting with the consent replay in [#2746](https://github.com/esaueng/OpenZCAD/issues/2746), and the [L20](#l20) switch blockers. Record L11 outside-review clearance with no open P0/P1 and qualify migration and legacy reads, then obtain the required authorizations for default-on, the plaintext freeze and deletion under [ADR-024](docs/adrs/ADR-024-end-to-end-encrypted-projects.md). Record L01 live cross-device acceptance and publish L10 free-tier terms. |
 | Active 3 | Part-modeling close-out ([M02](#m02), [M01](#m01), [F01](#f01), [M10](#m10), [M11](#m11)) | Qualify more patterned feature kinds and total-length grid spacing (M02), modeled tapped counterbores and through-thread measurement (M01), and the remaining exact to-face families (F01). Finish M10 scale and alignment behind their kernel prerequisites, and M11 sketch-profile and coplanar-edge split tools plus kept-body lineage. Coordinate per-tool interaction with U11. |
 | Active 4 | Sketch completeness ([S05](#s05), [S07](#s07), [S06](#s06), [I01](#i01)) | Close S05 selection rotate/scale and the ellipse residual, S07 multi-selection, intersection, origin and tangent drops, and S06 entry, hint and snap behavior plus its two prototypes. Finish I01 body-edge chain offset and the remaining curve editing families as the kernel qualifies them. |
-| Active 5 | Assembly depth ([AS09](#as09) and [AS01](#as01) close-out, building on [AS02](#as02) and [AS08](#as08)) | Implement AS09 using the merged closed-loop solver design. Qualify four-bar and scissor-lift mechanisms, continuity, coupling and persistence. Finish creating and switching between editable parts in one project (AS01). Shared-source instances, typed joints and motion-study export are already available. |
+| Active 5 | Assembly depth ([AS09](#as09) and [AS01](#as01) close-out, building on [AS02](#as02) and [AS08](#as08)) | AS09 now solves grounded planar loops at runtime: four-bars, slider-cranks, a one-stage scissor lift, coupled loops, studies, positions, export and interference. Close its listed remainder, starting with the loops the solver declines ([#2892](https://github.com/esaueng/OpenZCAD/issues/2892), [#2893](https://github.com/esaueng/OpenZCAD/issues/2893)) and the solver edge cases ([#2810](https://github.com/esaueng/OpenZCAD/issues/2810)–[#2813](https://github.com/esaueng/OpenZCAD/issues/2813)), then measure the preview budget ([#2895](https://github.com/esaueng/OpenZCAD/issues/2895)). Finish creating and switching between editable parts in one project (AS01). Shared-source instances, typed joints and motion-study export are already available. |
 | Active 6 | iPad, touch and Apple Pencil ([L02](#l02)) | Close the existing eight slices with real-iPad evidence for Apple Pencil, Safari and Home Screen behavior and measured rendering budgets. Preserve mouse and trackpad behavior. |
 | Alongside | Workspace, drawings and gears ([U05](#u05)–[U07](#u07), [U10](#u10), [U11](#u11), [U13](#u13), [D01](#d01), [M16](#m16), [M14](#m14), [I07](#i07)) | Close remaining keyboard and workspace conventions (U05–U07), real-iPad lookdev timing (U10), per-tool interaction (U11), unified platform design (U13), exact drawing silhouettes and custom-view follow-ons (D01), and the open sheet-metal, gear and SVG slices (M16, M14, I07). |
-| Next | Platform and exchange | Qualify the I10 offline translator path and TEST-4 SQLite fixture checks before I11–I14. Licence and hosting decisions remain with the owner. L21 B5 ([#2740](https://github.com/esaueng/OpenZCAD/pull/2740)) waits on [#2746](https://github.com/esaueng/OpenZCAD/issues/2746). Continue the existing L16, M04, M08, M05/M07, F03, F05, F02, I05 and L13 remainders as their prerequisites clear. |
+| Next | Platform and exchange | Qualify the I10 offline translator path and TEST-4 SQLite fixture checks before I11–I14. Licence and hosting decisions remain with the owner. [L21](#l21) slices B1–B6 are merged; the consent replay fix ([#2746](https://github.com/esaueng/OpenZCAD/issues/2746)), durable relay refunds ([#2755](https://github.com/esaueng/OpenZCAD/issues/2755)) and the outside review of its channel and relay remain. Continue the existing L16, M04, M08, M05/M07, F03, F05, F02, I05 and L13 remainders as their prerequisites clear. |
 | 0 | Close the shipped workflow gaps | Run H01’s walkthrough with the owner’s source, close reproduced U01/U02 command and feedback issues, and record L01 live acceptance. H02 edit performance runs in Active 1. |
 | 1 | Complete the modeling foundation | S01–S04, S08, R01 and F06 are Complete. Finish the S05–S07 sketch, F01–F05 modeling and U05–U07 workspace contracts through the active and alongside lanes. |
 | 2 | Deepen part modeling and inspection | M06, M09, M12, M15, M17, I02, I04 and I06 are Complete. Close the remaining part, inspection and exchange contracts with their kernel prerequisites proved across creation, revision and export. |
@@ -192,25 +206,25 @@ AS06 and AS07 merged (#1182). L02 moved from Later when it was selected on
 2026-11-05. Drawings (milestone 3) closed as a milestone when D02–D04, D06
 and D07 were Complete.
 
-**Next bounded picks (reviewed 2026-12-06)**
+**Next bounded picks (reviewed 2026-12-09)**
 
-1. [O01](#o01). Verify the next scheduled full qualification. The two smoke
-   fixes merged in [#2764](https://github.com/esaueng/OpenZCAD/pull/2764) and
-   [#2756](https://github.com/esaueng/OpenZCAD/issues/2756) is closed. The
-   post-fix scheduled result is still pending. Reproduce the separate
-   Vite 8.4.1 viewport drag regression before taking that dependency update
-   ([#2768](https://github.com/esaueng/OpenZCAD/issues/2768)).
-2. [K10](#k10), [K08](#k08), [K01](#k01). Qualify upstream fixes for sealed
-   cavities ([#2383](https://github.com/esaueng/OpenZCAD/issues/2383),
-   [#2384](https://github.com/esaueng/OpenZCAD/issues/2384),
-   [#2385](https://github.com/esaueng/OpenZCAD/issues/2385) and
-   [#2386](https://github.com/esaueng/OpenZCAD/issues/2386)),
-   [#2333](https://github.com/esaueng/OpenZCAD/issues/2333),
-   [#2161](https://github.com/esaueng/OpenZCAD/issues/2161),
-   [#2175](https://github.com/esaueng/OpenZCAD/issues/2175) and the V6 booleans
-   [#2041](https://github.com/esaueng/OpenZCAD/issues/2041),
-   [#2042](https://github.com/esaueng/OpenZCAD/issues/2042) and
-   [#2043](https://github.com/esaueng/OpenZCAD/issues/2043).
+1. [O01](#o01). Verify the first scheduled full qualification on a head that
+   contains [#2911](https://github.com/esaueng/OpenZCAD/pull/2911). The scheduled runs of 2026-12-07 and 2026-12-08
+   failed on `069a7d14b`; [#2911](https://github.com/esaueng/OpenZCAD/pull/2911) repaired the specs they named and closed
+   [#2904](https://github.com/esaueng/OpenZCAD/issues/2904). Then settle the tests that still time out or race
+   ([#2830](https://github.com/esaueng/OpenZCAD/issues/2830), [#2847](https://github.com/esaueng/OpenZCAD/issues/2847), [#2848](https://github.com/esaueng/OpenZCAD/issues/2848), [#2912](https://github.com/esaueng/OpenZCAD/issues/2912), [#2913](https://github.com/esaueng/OpenZCAD/issues/2913)) and the
+   `commit-privacy` stall that holds the merge queue ([#2872](https://github.com/esaueng/OpenZCAD/issues/2872)).
+   Reproduce the separate Vite 8.4.1 viewport drag regression before taking
+   that dependency update ([#2768](https://github.com/esaueng/OpenZCAD/issues/2768)).
+2. [K10](#k10), [K08](#k08), [K01](#k01). The pin is Remus 2026.1.201
+   ([#2864](https://github.com/esaueng/OpenZCAD/pull/2864)); the 2026.1.202 update in [#2883](https://github.com/esaueng/OpenZCAD/pull/2883) is open and asks for a
+   kernel-size review. Qualify upstream fixes for sealed cavities
+   ([#2383](https://github.com/esaueng/OpenZCAD/issues/2383), [#2384](https://github.com/esaueng/OpenZCAD/issues/2384), [#2385](https://github.com/esaueng/OpenZCAD/issues/2385) and [#2386](https://github.com/esaueng/OpenZCAD/issues/2386)),
+   [#2333](https://github.com/esaueng/OpenZCAD/issues/2333), [#2161](https://github.com/esaueng/OpenZCAD/issues/2161), [#2175](https://github.com/esaueng/OpenZCAD/issues/2175) and the V6 booleans
+   [#2041](https://github.com/esaueng/OpenZCAD/issues/2041), [#2042](https://github.com/esaueng/OpenZCAD/issues/2042) and [#2043](https://github.com/esaueng/OpenZCAD/issues/2043). All are still open, and this pass
+   adds a cap on a shoulder plane ([#2790](https://github.com/esaueng/OpenZCAD/issues/2790)), a second modeled tap on one
+   face ([#2832](https://github.com/esaueng/OpenZCAD/issues/2832)) and splits through a modeled thread
+   ([#2902](https://github.com/esaueng/OpenZCAD/issues/2902), [#2903](https://github.com/esaueng/OpenZCAD/issues/2903)).
    [The P1 regression suite](test/qa-2026-11-14-p1.test.ts) pins a typed refusal
    for the 3 mm pocket floor at R3 and for one split through a blended shell.
    Update each expectation when the installed pin builds it and passes its oracle.
@@ -221,49 +235,61 @@ and D07 were Complete.
    brought the laptop probe from 198 ms to 121 ms. Profile the isolated edit
    further if the RX 6600 rerun exceeds the budget. Measure the V6 reopen and
    blind-hole preview, manifold subtract and filleted-body face offset
-   ([#2036](https://github.com/esaueng/OpenZCAD/issues/2036),
-   [#2037](https://github.com/esaueng/OpenZCAD/issues/2037),
-   [#2076](https://github.com/esaueng/OpenZCAD/issues/2076),
-   [#2520](https://github.com/esaueng/OpenZCAD/issues/2520)).
+   ([#2036](https://github.com/esaueng/OpenZCAD/issues/2036), [#2037](https://github.com/esaueng/OpenZCAD/issues/2037), [#2076](https://github.com/esaueng/OpenZCAD/issues/2076), [#2520](https://github.com/esaueng/OpenZCAD/issues/2520)).
    The [large STEP plan](docs/plans/large-step-project-plan-2026-12-03.md)
    recorded 11.3 s to input ready on warm reopen. Measure the remaining
    decode and reopen tasks, and track the upstream thread scaling cost
    ([Remus #2140](https://github.com/esaueng/remus/issues/2140)).
-4. [L11](#l11), [L01](#l01). Verify delivery of the remaining Worker
-   upload-admission and session checks
-   ([#2682](https://github.com/esaueng/OpenZCAD/issues/2682),
-   [#2683](https://github.com/esaueng/OpenZCAD/issues/2683),
-   [#2684](https://github.com/esaueng/OpenZCAD/issues/2684)).
-   [#2767](https://github.com/esaueng/OpenZCAD/pull/2767) tracks delivery of
-   those fixes. Commit and thumbnail accounting
-   ([#2649](https://github.com/esaueng/OpenZCAD/issues/2649),
-   [#2681](https://github.com/esaueng/OpenZCAD/issues/2681)) shipped in
-   [#2765](https://github.com/esaueng/OpenZCAD/pull/2765).
-5. [L20](#l20). Resolve the six implementation entries in the
-   [post-quantum release checklist](https://github.com/esaueng/OpenZCAD/issues/2618).
-   [#2769](https://github.com/esaueng/OpenZCAD/pull/2769) addresses the
-   tombstone follow-up. The checklist also requires outside-review sign-off
-   before enabling the switch or opening its canary list.
+4. [L11](#l11), [L01](#l01). The Worker upload-admission and session checks
+   are delivered: [#2767](https://github.com/esaueng/OpenZCAD/pull/2767) merged and closed [#2682](https://github.com/esaueng/OpenZCAD/issues/2682), [#2683](https://github.com/esaueng/OpenZCAD/issues/2683) and
+   [#2684](https://github.com/esaueng/OpenZCAD/issues/2684). Implement the consent replay fix that [#2771](https://github.com/esaueng/OpenZCAD/pull/2771) proposed for
+   ADR-024 ([#2746](https://github.com/esaueng/OpenZCAD/issues/2746)), which [L21](#l21) also needs. Then take the other
+   open `sev:1` items: the native collaboration ticket in the WebSocket URL
+   ([#2690](https://github.com/esaueng/OpenZCAD/issues/2690)), the sealed-settings reset and its follow-ups
+   ([#2702](https://github.com/esaueng/OpenZCAD/issues/2702), [#2704](https://github.com/esaueng/OpenZCAD/issues/2704)) and the deferred viewer rotation ([#2705](https://github.com/esaueng/OpenZCAD/issues/2705)).
+5. [L20](#l20). The entries the 2026-12-06 pass listed in the
+   [post-quantum release checklist](https://github.com/esaueng/OpenZCAD/issues/2618) are closed
+   ([#2769](https://github.com/esaueng/OpenZCAD/pull/2769), [#2774](https://github.com/esaueng/OpenZCAD/pull/2774), [#2775](https://github.com/esaueng/OpenZCAD/pull/2775), [#2776](https://github.com/esaueng/OpenZCAD/pull/2776), [#2779](https://github.com/esaueng/OpenZCAD/pull/2779)). Their final
+   checks added six entries that are still open, beside the ADR release
+   gates. Resolve those six. The checklist also requires outside-review
+   sign-off before enabling the switch or opening its canary list.
 6. Pick one bounded contract from Active 3 or 4, such as M02 grid total-length
    controls or S06 idle world-plane tiles, with history or browser evidence.
-7. [AS09](#as09). Start with the planar mechanism fixtures in the
-   [solver design](docs/plans/assembly-closed-loop-solving.md), then expose
-   a loop solve with explicit diagnostics and undo/replay coverage.
-8. [I10](#i10). Build the synthetic TEST-4 fixture checks and prepare the
-   offline geometry corpus described in the
-   [qualification design](docs/plans/native-cad-translator-qualification.md).
-   Licence and hosting decisions still gate commercial evaluation and service
-   work. [L21](#l21) can take B5 through review once the ADR-024 amendment
-   and shared consent prerequisite in
-   [#2746](https://github.com/esaueng/OpenZCAD/issues/2746) clear.
+   The merges in these lanes since the 2026-12-06 pass were fixes; none
+   closed a listed remainder.
+7. [M05](#m05), [M07](#m07). Bore resizing produced seven new reports in
+   this pass. Take the three `sev:2` cases first: a filleted shoulder that
+   keeps its old round ([#2785](https://github.com/esaueng/OpenZCAD/issues/2785)), a countersunk bore that cuts into other
+   features ([#2793](https://github.com/esaueng/OpenZCAD/issues/2793)) and a wall that cuts into a bead, round or conical
+   step ([#2794](https://github.com/esaueng/OpenZCAD/issues/2794)).
+8. [AS09](#as09). Slices 1–4 of the
+   [solver design](docs/plans/assembly-closed-loop-solving.md) are merged.
+   Close the row's listed remainder: refuse open outputs of loops the solver
+   declines ([#2892](https://github.com/esaueng/OpenZCAD/issues/2892), [#2893](https://github.com/esaueng/OpenZCAD/issues/2893); [#2910](https://github.com/esaueng/OpenZCAD/pull/2910) is on hold for the owner), fix
+   the solver edge cases ([#2810](https://github.com/esaueng/OpenZCAD/issues/2810)–[#2813](https://github.com/esaueng/OpenZCAD/issues/2813)) and measure the loop solve
+   against the plan's preview budget ([#2895](https://github.com/esaueng/OpenZCAD/issues/2895)).
+9. [D02](#d02). Clear the `sev:2` drawing reports that follow the
+   configured-part work: stacked bores in a hole table ([#2824](https://github.com/esaueng/OpenZCAD/issues/2824)), the
+   sheet-set PDF that never finishes ([#2855](https://github.com/esaueng/OpenZCAD/issues/2855)), the per-view edge tolerance
+   ([#2891](https://github.com/esaueng/OpenZCAD/issues/2891)) and the countersunk THRU callout ([#2842](https://github.com/esaueng/OpenZCAD/issues/2842)). Fixes for the
+   first three are open and on hold for the owner.
+10. [I10](#i10). Build the synthetic TEST-4 fixture checks and prepare the
+    offline geometry corpus described in the
+    [qualification design](docs/plans/native-cad-translator-qualification.md).
+    Licence and hosting decisions still gate commercial evaluation and service
+    work.
 
 **Waiting on the owner and outside verification**
 
+- Decisions on four fixes held with the `hold` label: [#2906](https://github.com/esaueng/OpenZCAD/pull/2906), [#2908](https://github.com/esaueng/OpenZCAD/pull/2908),
+  [#2910](https://github.com/esaueng/OpenZCAD/pull/2910) and [#2918](https://github.com/esaueng/OpenZCAD/pull/2918). Each PR states the disputed review finding or
+  the scope question it waits on.
 - W01 RX 6600 confirmation and H02/W01 integrated-GPU runs, L02 real-iPad/Pencil
   and rendering checks, U10 real-iPad frame timings, L13 SpaceMouse Pro and the
   H01 source walkthrough.
-- L11 outside review, including the L20 amendment, and separate authorization
-  for the L11 rollout gates. [#2667](https://github.com/esaueng/OpenZCAD/issues/2667)
+- L11 outside review, including the L20 amendment and the [L21](#l21) channel
+  and relay, and separate authorization for the L11 rollout gates.
+  [#2667](https://github.com/esaueng/OpenZCAD/issues/2667)
   records the owner's decisions and their implementation follow-ups, including
   the pending signed settings reset. Verify deployment of any required migration
   separately from the merged source.
