@@ -54,6 +54,32 @@ describe('structurallyEqual', () => {
     expect(structurallyEqual({ [tag]: 1 }, { [tag]: 1 })).toBe(true);
   });
 
+  it('reads enumerability, inheritance and the prototype as data', () => {
+    expect(
+      structurallyEqual(
+        { glyph: 1 },
+        Object.defineProperty({}, 'glyph', { value: 1 })
+      )
+    ).toBe(false);
+    const inherited = new Array(1);
+    Object.setPrototypeOf(
+      inherited,
+      Object.assign(Object.create(Array.prototype) as object, { 0: 'glyph' })
+    );
+    expect(structurallyEqual(inherited, ['glyph'])).toBe(false);
+    expect(
+      structurallyEqual(
+        Object.assign(Object.create(null) as object, { x: 1 }),
+        {
+          x: 1
+        }
+      )
+    ).toBe(false);
+    expect(structurallyEqual(Object.assign([1], { extra: 2 }), [1])).toBe(
+      false
+    );
+  });
+
   it('holds anything but plain data equal only to itself', () => {
     expect(structurallyEqual(new Map([[1, 1]]), new Map([[1, 1]]))).toBe(false);
     expect(structurallyEqual(new Set([1]), new Set([1]))).toBe(false);

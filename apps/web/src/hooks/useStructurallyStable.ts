@@ -34,33 +34,27 @@ export function structurallyEqual(left: unknown, right: unknown): boolean {
     }
     return true;
   }
-  if (Array.isArray(left) || Array.isArray(right)) {
-    if (
-      !Array.isArray(left) ||
-      !Array.isArray(right) ||
-      left.length !== right.length
-    ) {
-      return false;
-    }
-    // Indexed, not `every`: that skips holes, so `[, ]` would equal `[x]`.
-    for (let index = 0; index < left.length; index += 1) {
-      if (index in left !== index in right) return false;
-      if (!structurallyEqual(left[index], right[index])) return false;
-    }
-    return true;
+  // Arrays and plain objects, by their own keys: every one, symbols and
+  // non-enumerables included, each with the same enumerability, so a hole
+  // (`[, x]`) never matches a value, an inherited entry never stands in for
+  // an own one, and a key spread would leave out never matches one it keeps.
+  const prototype = Object.getPrototypeOf(left) as unknown;
+  if (
+    prototype !== Object.getPrototypeOf(right) ||
+    (prototype !== Array.prototype &&
+      prototype !== Object.prototype &&
+      prototype !== null) ||
+    Array.isArray(left) !== Array.isArray(right)
+  ) {
+    return false;
   }
-  const plain = (value: object) => {
-    const prototype = Object.getPrototypeOf(value) as unknown;
-    return prototype === Object.prototype || prototype === null;
-  };
-  if (!plain(left) || !plain(right)) return false;
-  // Every own key, symbols and non-enumerables too: what `Object.keys`
-  // leaves out could still differ.
   const leftKeys = Reflect.ownKeys(left);
   if (leftKeys.length !== Reflect.ownKeys(right).length) return false;
+  const enumerable = Object.prototype.propertyIsEnumerable;
   return leftKeys.every(
     (key) =>
       Object.prototype.hasOwnProperty.call(right, key) &&
+      enumerable.call(left, key) === enumerable.call(right, key) &&
       structurallyEqual(
         (left as Record<PropertyKey, unknown>)[key],
         (right as Record<PropertyKey, unknown>)[key]
