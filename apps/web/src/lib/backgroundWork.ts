@@ -60,9 +60,10 @@ export function workerOutage(message: string, down = false): Error {
 }
 
 /**
- * The worker went down (crashed, or went silent) while the request was out:
- * it may be what took the worker down. A worker that was simply not there,
- * or closed with the page, is not.
+ * The worker went down (crashed, or went silent) while the request was
+ * under way: it may be what took the worker down. A worker that was simply
+ * not there, or closed with the page, is not; nor is one that went down
+ * while the request still waited in its queue (#2473).
  */
 export function isWorkerDown(error: unknown): boolean {
   return (

@@ -771,11 +771,70 @@ describe('useGeometryWorker', () => {
     expect(
       FakeWorker.instances[0]!.postMessage.mock.calls.at(-1)![0]
     ).toMatchObject({ type: 'preview-geometry', background: true });
+    // The worker starts it, as it starts every job it takes from its queue.
+    const { requestId } = FakeWorker.instances[0]!.postMessage.mock.calls.at(
+      -1
+    )![0] as { requestId: string };
+    await act(async () => {
+      FakeWorker.instances[0]!.emit({
+        type: 'state',
+        phase: 'starting',
+        projectId: document.projectId,
+        version: document.version,
+        requestId,
+        stale: true
+      });
+    });
     const rejected = expect(preview).rejects.toSatisfy(isWorkerDown);
     await act(async () => {
       FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
     });
     await rejected;
+  });
+  it('never says a request still queued behind the crash took the worker down (#2473)', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const running = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const { requestId: runningId } =
+      FakeWorker.instances[0]!.postMessage.mock.calls.at(-1)![0] as {
+        requestId: string;
+      };
+    // A row's preview and its solve wait behind it.
+    const queued = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const queuedSolve = result.current.solveSketch(document, 'sk' as never, {
+      background: true
+    });
+    await act(async () => {
+      FakeWorker.instances[0]!.emit({
+        type: 'state',
+        phase: 'rebuilding',
+        projectId: document.projectId,
+        version: document.version,
+        requestId: runningId,
+        stale: true
+      });
+    });
+    const outcomes = Promise.allSettled([running, queued, queuedSolve]);
+    await act(async () => {
+      FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
+    });
+    const [ran, waited, waitedSolve] = await outcomes;
+    expect(ran).toMatchObject({ status: 'rejected' });
+    expect(isWorkerDown((ran as PromiseRejectedResult).reason)).toBe(true);
+    for (const outcome of [waited, waitedSolve]) {
+      expect(outcome).toMatchObject({ status: 'rejected' });
+      const reason: unknown = (outcome as PromiseRejectedResult).reason;
+      expect(isWorkerOutage(reason)).toBe(true);
+      expect(isWorkerDown(reason)).toBe(false);
+    }
   });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {
     installWorker();

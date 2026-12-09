@@ -848,6 +848,36 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
     );
   });
 
+  it('keeps trying a row that was only queued behind each crash', async () => {
+    // Three times another job takes the worker down while this row's
+    // preview still waits in its queue: an outage, but not this row's.
+    let calls = 0;
+    const build = vi.fn<BuildRowGeometry>(() => {
+      calls += 1;
+      return calls <= 3
+        ? Promise.reject(workerOutage('Geometry worker crashed.'))
+        : Promise.resolve(clean);
+    });
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ ready }) =>
+        useConfigurationRowGeometry(document, ['large'], build, ready),
+      { initialProps: { ready: true } }
+    );
+    await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
+    for (let restart = 1; restart <= 3; restart += 1) {
+      rerender({ ready: false });
+      rerender({ ready: true });
+      await waitFor(() => expect(build).toHaveBeenCalledTimes(restart + 1));
+    }
+    await waitFor(() =>
+      expect(result.current.builds.get('large')).toMatchObject({
+        standIn: false,
+        workerDowns: 0
+      })
+    );
+  });
+
   it('keeps a row named afresh owed its try when another pin stops that try', async () => {
     const pending: AbortSignal[] = [];
     let largeCalls = 0;
