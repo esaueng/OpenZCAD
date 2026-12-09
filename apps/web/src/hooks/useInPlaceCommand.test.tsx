@@ -5381,3 +5381,104 @@ describe('useInPlaceCommand: a Split by several tools', () => {
     expect(hook.result.current.slots.splitTools).toBeUndefined();
   });
 });
+
+describe('useInPlaceCommand: #2346 a point offset from an earlier point', () => {
+  const from = {
+    type: 'datum-point' as const,
+    datumFeatureId: 'point_1' as FeatureId
+  };
+  const sourceAt = (at: { x: number; y: number; z: number }) => ({
+    kind: 'point' as const,
+    key: 'datum-point:point_1',
+    source: from,
+    at
+  });
+  const seed = (at: { x: number; y: number; z: number }): InPlaceEditSeed => ({
+    featureId: 'point_2' as FeatureId,
+    nodeId: 'node_2',
+    name: 'Point 2',
+    data: {
+      featureKind: 'datum-point',
+      definition: { kind: 'offset', from, offset: { x: 0, y: 0, z: 3.25 } }
+    },
+    resultBodyId: undefined,
+    ownBodyIds: [],
+    slots: {
+      profiles: [],
+      axisId: null,
+      path: [],
+      guide: [],
+      faces: [],
+      bodies: [],
+      plane: null,
+      edges: [],
+      refs: [sourceAt(at)]
+    },
+    values: { x: 0, y: 0, z: 3.25 },
+    raws: {},
+    touched: ['x', 'y', 'z'],
+    options: {},
+    axes: [],
+    choices: {},
+    lockedOptions: [],
+    notice: null
+  });
+
+  it('edits the height and commits it from the same point', async () => {
+    const { hook, commit } = setup();
+    act(() =>
+      hook.result.current.edit('datum-point', seed({ x: 4, y: 5, z: 6 }))
+    );
+    expect(hook.result.current.slots.refs).toEqual([
+      sourceAt({ x: 4, y: 5, z: 6 })
+    ]);
+    expect(hook.result.current.values).toMatchObject({ x: 0, y: 0, z: 3.25 });
+    expect(hook.result.current.hint).toBe('Drag X, Y, Z from the picked point');
+    act(() => {
+      hook.result.current.setValue('z', 7.5);
+    });
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    act(() => {
+      hook.result.current.done();
+    });
+    expect(commit.mock.calls.at(-1)?.[0]).toEqual({
+      tool: 'datum-point',
+      definition: { kind: 'offset', from, offset: { x: 0, y: 0, z: 7.5 } }
+    });
+    expect(commit.mock.calls.at(-1)?.[1]).toBe('Point 2');
+  });
+
+  it('follows the source point while it is not picked again', () => {
+    let at = { x: 4, y: 5, z: 6 };
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      reseed: () => ({ tool: 'datum-point', seed: seed(at) })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() => hook.result.current.edit('datum-point', seed(at)));
+    // An undo moves the earlier point: the handles stand on it again.
+    at = { x: 4, y: 5, z: 9 };
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.slots.refs).toEqual([sourceAt(at)]);
+    // Another point picked is the user's own, and stays.
+    const other = {
+      kind: 'point' as const,
+      key: 'datum-point:point_0',
+      source: {
+        type: 'datum-point' as const,
+        datumFeatureId: 'point_0' as FeatureId
+      },
+      at: { x: 1, y: 1, z: 1 }
+    };
+    act(() => {
+      void hook.result.current.pickRef(other);
+    });
+    at = { x: 4, y: 5, z: 12 };
+    hook.rerender({ ...options, baseVersion: 3 });
+    expect(hook.result.current.slots.refs).toEqual([other]);
+  });
+});

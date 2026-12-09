@@ -15516,6 +15516,8 @@ export function App() {
           (datum) => datum.featureId === featureId
         ),
       datumAxis: (featureId) => current.derived.datumAxes?.[featureId] ?? null,
+      datumPoint: (featureId) =>
+        current.derived.datumPoints?.[featureId] ?? null,
       bodyVertices: (bodyId) => representations[bodyId]?.mesh.vertices ?? null,
       bodyName: (bodyId) => findBodyNode(current, bodyId)?.name ?? null,
       // The feature's own typed refusal in the rebuild `current` carries:
@@ -38237,6 +38239,25 @@ export function App() {
       )
     ) {
       const featureId = clicked.featureId;
+      // #2346: an edited datum stands only on what is built before it; its
+      // own row or a later one would make it depend on itself.
+      const editing = inPlaceRef.current.editing;
+      const order = editing
+        ? listFeaturesInOrder(current).map((feature) => feature.featureId)
+        : [];
+      if (
+        editing &&
+        !(
+          order.indexOf(featureId) >= 0 &&
+          order.indexOf(featureId) < order.indexOf(editing.featureId)
+        )
+      ) {
+        setStatus(
+          `${editing.name} can only stand on a datum built before it in History.`,
+          { refusal: true }
+        );
+        return;
+      }
       pickDatumRef((picks, document) =>
         picks.datumFeatureRef(document, featureId)
       );
