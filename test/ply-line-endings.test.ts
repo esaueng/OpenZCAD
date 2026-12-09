@@ -163,6 +163,57 @@ describe('plyWithLineFeeds', () => {
     expect(cr.body[0]).toBe(0x0a);
     expect(plyWithLineFeeds(cr.bytes)).toEqual(lf.bytes);
   });
+
+  it('leaves a file whose ply line ends in a line feed alone', () => {
+    // A CR inside an LF file is white space to the reader, not a line end:
+    // this vertex row is "0 0 0".
+    const embedded = encoder.encode(
+      new TextDecoder()
+        .decode(asciiPly(1, '\n'))
+        .replace('\n0 0 0\n', '\n0\r0 0\n')
+    );
+    expect(plyWithLineFeeds(embedded)).toBe(embedded);
+    // Mixed endings after an LF ply line: not this function's to guess.
+    const mixed = binaryPly(1, '\r');
+    mixed.bytes[3] = 0x0a;
+    expect(plyWithLineFeeds(mixed.bytes)).toBe(mixed.bytes);
+  });
+
+  it('keeps a lone CR inside a line of a CRLF file as white space', () => {
+    const text = new TextDecoder()
+      .decode(asciiPly(1, '\r\n'))
+      .replace('\r\n0 0 0\r\n', '\r\n0\r0 0\r\n');
+    expect(
+      new TextDecoder().decode(plyWithLineFeeds(encoder.encode(text)))
+    ).toBe(text.replaceAll('\r\n', '\n'));
+  });
+
+  it('reads the format as the reader does: after end_header, and past any white space', () => {
+    // Declarations after an end_header line are not read: still binary.
+    const lines = headerLines('binary_little_endian');
+    lines.splice(
+      lines.length - 1,
+      1,
+      'end_header ',
+      'format ascii 1.0',
+      'end_header'
+    );
+    const header = encoder.encode(lines.join('\r\n') + '\r\n');
+    const body = new Uint8Array([0x0d, 0x0a, 0x0d, 0x41]);
+    const file = new Uint8Array(header.length + body.length);
+    file.set(header);
+    file.set(body, header.length);
+    expect(endsWith(plyWithLineFeeds(file), body)).toBe(true);
+    // A format word set off by a non-breaking space is still ASCII.
+    const nbsp = encoder.encode(
+      new TextDecoder()
+        .decode(asciiPly(1, '\r'))
+        .replace('format ascii', 'format\u00a0ascii')
+    );
+    expect(new TextDecoder().decode(plyWithLineFeeds(nbsp))).toBe(
+      new TextDecoder().decode(nbsp).replaceAll('\r', '\n')
+    );
+  });
 });
 
 describe('unitlessMeshExtent reads a CRLF PLY (#2436)', () => {
@@ -263,6 +314,20 @@ describe(
           'inch'
         )
       );
+    });
+
+    it('imports what the reader read before as it did', async () => {
+      const lf = new TextDecoder().decode(asciiPly(1, '\n'));
+      const expected = await importMeshFile('ply', encoder.encode(lf), 'mm');
+      for (const text of [
+        lf.replace('\n0 0 0\n', '\n0\r0 0\n'),
+        lf.replaceAll('\n', '\r\n').replace('\r\n0 0 0\r\n', '\r\n0\r0 0\r\n'),
+        lf.replaceAll('\n', '\r').replace('format ascii', 'format\u00a0ascii')
+      ]) {
+        expect(await importMeshFile('ply', encoder.encode(text), 'mm')).toEqual(
+          expected
+        );
+      }
     });
   }
 );

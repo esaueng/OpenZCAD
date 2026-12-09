@@ -619,87 +619,59 @@ function recountObjVertices(data: Uint8Array, refuse: Refuse): Extent {
 const CARRIAGE_RETURN = 0x0d;
 
 /**
- * A `format` line's second word, read a few bytes at a time — a header line
- * may be megabytes long — or null for any other line.
- */
-function plyFormatWord(
-  data: Uint8Array,
-  start: number,
-  end: number
-): string | null {
-  const word = (from: number): [string, number] => {
-    let at = from;
-    while (at < end && isAsciiSpace(data[at]!)) at += 1;
-    let text = '';
-    while (at < end && !isAsciiSpace(data[at]!) && text.length <= 32) {
-      text += String.fromCharCode(data[at]!);
-      at += 1;
-    }
-    return [text, at];
-  };
-  const [keyword, after] = word(start);
-  if (keyword !== 'format' || (after < end && !isAsciiSpace(data[after]!))) {
-    return null;
-  }
-  return word(after)[0];
-}
-
-/**
- * The PLY with Windows (CRLF) and old Mac (lone CR) line endings turned into
- * line feeds, where the translator reads lines (#2436).
+ * The PLY with Windows (CRLF) or old Mac (lone CR) line endings turned into
+ * line feeds where the translator reads lines (#2436).
  *
  * The pinned reader ends the header only at `end_header` followed by a line
  * feed, so a CRLF file — what many Windows tools write — was refused with
  * "PLY header missing end_header", and a lone-CR file is one line long.
  *
- * The header is found the way the translator will find it in the result: at
- * the first line, under any of the three endings, that ends in `end_header`.
- * Its line endings become line feeds, and so do an ASCII body's. A binary
- * body is copied byte for byte: `0x0d` there is data, not a line ending. Its
- * `end_header` line ends in CR LF unless the file's first line ends in a
- * lone CR, in which case a line feed after it is the body's first byte.
+ * The file's style is the ending of its first line, the `ply` line:
  *
- * A file with no carriage return where one matters is returned as is, and so
- * is one with no `end_header` under any ending, for the reader to refuse.
+ * - A line feed: the file is returned as is. The reader already reads it,
+ *   and a carriage return inside it is white space to the reader, not a line
+ *   ending to be made one.
+ * - CR LF: each CR LF in the header, and in an ASCII body, becomes a line
+ *   feed. A lone CR stays the white space it already was.
+ * - A lone CR: each CR LF and each lone CR in the header, and in an ASCII
+ *   body, becomes a line feed. The CR alone ends `end_header`, so a binary
+ *   body's leading line feed byte stays the body's.
+ *
+ * The header ends where the reader will end it in the result, and its
+ * encoding is read as the reader reads it (declarations after an
+ * `end_header` line ignored). A binary body is copied byte for byte. A file
+ * with no `end_header` the reader would find is returned as is, for the
+ * reader to refuse.
  */
 export function plyWithLineFeeds(data: Uint8Array): Uint8Array {
-  let lineStart = 0;
-  let headerHasReturn = false;
-  let firstLineLoneReturn: boolean | null = null;
-  let ascii = false;
-  let headerEnd = -1;
-  let bodyStart = -1;
-  while (bodyStart < 0) {
-    let end = lineStart;
-    while (
-      end < data.length &&
-      data[end] !== LINE_FEED &&
-      data[end] !== CARRIAGE_RETURN
-    ) {
-      end += 1;
-    }
-    if (end >= data.length) return data;
-    const crlf = data[end] === CARRIAGE_RETURN && data[end + 1] === LINE_FEED;
-    if (data[end] === CARRIAGE_RETURN) headerHasReturn = true;
-    firstLineLoneReturn ??= data[end] === CARRIAGE_RETURN && !crlf;
-    const format = plyFormatWord(data, lineStart, end);
-    if (format !== null) ascii = format === 'ascii';
-    const endsHeader =
-      end - lineStart >= END_HEADER.length &&
-      END_HEADER.every(
-        (byte, index) => data[end - END_HEADER.length + index] === byte
-      );
-    const next = crlf ? end + 2 : end + 1;
-    if (endsHeader) {
-      headerEnd = end;
-      // A binary body may begin with 0x0a: the file's own line ending says
-      // whether it belongs to the header.
-      bodyStart = crlf && !ascii && firstLineLoneReturn ? end + 1 : next;
-    }
-    lineStart = next;
+  let firstEnd = 0;
+  while (
+    firstEnd < data.length &&
+    data[firstEnd] !== LINE_FEED &&
+    data[firstEnd] !== CARRIAGE_RETURN
+  ) {
+    firstEnd += 1;
   }
-  const bodyHasReturn = ascii && data.indexOf(CARRIAGE_RETURN, bodyStart) >= 0;
-  if (!headerHasReturn && !bodyHasReturn) return data;
+  if (firstEnd >= data.length || data[firstEnd] === LINE_FEED) return data;
+  const loneReturns = data[firstEnd + 1] !== LINE_FEED;
+
+  // Where the reader, after the header's endings are made line feeds, finds
+  // its first `end_header` + line feed.
+  let marker = -1;
+  for (let from = 0; marker < 0;) {
+    const at = data.indexOf(END_HEADER[0]!, from);
+    if (at < 0) return data;
+    const after = at + END_HEADER.length;
+    if (
+      END_HEADER.every((byte, index) => data[at + index] === byte) &&
+      (data[after] === LINE_FEED ||
+        (data[after] === CARRIAGE_RETURN &&
+          (loneReturns || data[after + 1] === LINE_FEED)))
+    ) {
+      marker = after;
+    }
+    from = at + 1;
+  }
 
   const out = new Uint8Array(data.length);
   let length = 0;
@@ -708,13 +680,26 @@ export function plyWithLineFeeds(data: Uint8Array): Uint8Array {
       const byte = data[at]!;
       if (byte !== CARRIAGE_RETURN) {
         out[length++] = byte;
-      } else if (data[at + 1] !== LINE_FEED || at + 1 >= to) {
+      } else if (at + 1 < to && data[at + 1] === LINE_FEED) {
+        // CR LF: the line feed that follows is the line's ending.
+      } else if (loneReturns) {
         out[length++] = LINE_FEED;
+      } else {
+        out[length++] = byte;
       }
     }
   };
-  copyWithLineFeeds(0, headerEnd);
+  copyWithLineFeeds(0, marker);
   out[length++] = LINE_FEED;
+  const ascii = plyEncoding(out.subarray(0, length)) === 'ascii';
+  let bodyStart = marker + 1;
+  if (
+    data[marker] === CARRIAGE_RETURN &&
+    data[marker + 1] === LINE_FEED &&
+    (ascii || !loneReturns)
+  ) {
+    bodyStart += 1;
+  }
   if (ascii) {
     copyWithLineFeeds(bodyStart, data.length);
   } else {
@@ -722,6 +707,30 @@ export function plyWithLineFeeds(data: Uint8Array): Uint8Array {
     length += data.length - bodyStart;
   }
   return out.subarray(0, length);
+}
+
+/**
+ * The `format` a header ending in `end_header` + line feed declares, read
+ * line by line as {@link readPlyLayout} reads it, or null if it names none
+ * or cannot be read.
+ */
+function plyEncoding(header: Uint8Array): string | null {
+  const refuse = refusalFor('PLY');
+  let encoding: string | null = null;
+  try {
+    let lineStart = header.indexOf(LINE_FEED) + 1;
+    while (lineStart > 0 && lineStart < header.length) {
+      const lineEnd = header.indexOf(LINE_FEED, lineStart);
+      const words = plyHeaderWords(header, lineStart, lineEnd, refuse);
+      if (words?.[0] === 'end_header') break;
+      if (words?.[0] === 'format') encoding = words[1] ?? null;
+      lineStart = lineEnd + 1;
+    }
+  } catch (error) {
+    if (error instanceof UnitlessMeshRefusal) return null;
+    throw error;
+  }
+  return encoding;
 }
 
 type PlyScalar =
