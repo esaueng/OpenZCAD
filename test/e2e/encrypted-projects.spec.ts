@@ -348,7 +348,9 @@ test('refuses a withdrawn verification record until the owner restores it', asyn
   await expect(toggle).toBeChecked();
   await page.keyboard.press('Escape');
   await expect(settings).toHaveCount(0);
-  await page.getByLabel('Project name').fill('Secret bracket');
+  // Long enough to fill the identity island wherever the bar gives it room.
+  const projectName = 'Secret bracket for the north gearbox housing';
+  await page.getByLabel('Project name').fill(projectName);
   await page.getByRole('button', { name: 'New project' }).click();
   await expect(page.locator('.workspace-reveal')).toHaveClass(/is-ready/, {
     timeout: SYNC_BUDGET_MS
@@ -378,7 +380,7 @@ test('refuses a withdrawn verification record until the owner restores it', asyn
   );
   // The work is still here, and nothing was sent or restored on its own.
   await expect(
-    page.getByRole('button', { name: 'Rename project Secret bracket' })
+    page.getByRole('button', { name: `Rename project ${projectName}` })
   ).toBeVisible();
   await encryptionIndicator(page).locator('summary').click();
   await expect(
@@ -392,8 +394,20 @@ test('refuses a withdrawn verification record until the owner restores it', asyn
   // The refusal reads in full on a phone too: the panel stays inside the
   // viewport rather than clipping its message at the right edge (#2401).
   const desktopViewport = page.viewportSize()!;
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(await encryptionPanelOverflow(page)).toEqual(NO_OVERFLOW);
+  // So it does on a landscape phone and either side of the bar's centred
+  // layout (760px), where a long name carries the lock furthest right.
+  for (const size of [
+    { width: 390, height: 844 },
+    { width: 667, height: 375 },
+    { width: 759, height: 844 },
+    { width: 760, height: 844 }
+  ]) {
+    await page.setViewportSize(size);
+    expect(
+      await encryptionPanelOverflow(page),
+      `${size.width} × ${size.height}`
+    ).toEqual(NO_OVERFLOW);
+  }
   await page.setViewportSize(desktopViewport);
   expect(authorityRows()).toBe(0);
   expect(versions()).toBe(versionsBefore);
@@ -415,7 +429,7 @@ test('refuses a withdrawn verification record until the owner restores it', asyn
   const { id: projectId } = server.db
     .prepare('SELECT id FROM projects WHERE storage_format = 2')
     .get() as { id: string };
-  const named = `Secret bracket (project ID ${projectId})`;
+  const named = `${projectName} (project ID ${projectId})`;
   await expect(
     settings.getByText(`Project ID ${projectId}`, { exact: true })
   ).toBeVisible();
