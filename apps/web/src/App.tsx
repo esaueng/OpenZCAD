@@ -569,6 +569,8 @@ import {
   allowKeySession,
   announceKeySessionChange,
   blockKeySession,
+  blockKeySessionUnanswered,
+  captureKeySession,
   getKeySessionRevision,
   isCurrentKeySession,
   subscribeKeySession,
@@ -10875,6 +10877,9 @@ export function App() {
         // organization mirror standing instead of publishing its own answer.
         const handoffSession = () =>
           startupRead ? startupDefersTo(startupRead, sessionRef.current) : null;
+        // Startup's check gave up without an answer: it blocks keys, but
+        // does not supersede a session read still on its way (#2938).
+        const sessionUnanswered = () => startupRead?.state === 'unavailable';
         const sessionPromise = bootCloudFunctionsEnabledRef.current
           ? timedAsync('startup.session', async () => {
               // Only a 401 is signed out. A rate limit or server error is
@@ -11114,6 +11119,7 @@ export function App() {
           setCloudAvailable(canUseCloud);
           if (getKeySessionRevision() === keySessionRevision) {
             if (activeSession) allowKeySession(keySessionRevision);
+            else if (sessionUnanswered()) blockKeySessionUnanswered();
             else blockKeySession();
             sessionRef.current = activeSession;
             setSession(activeSession);
@@ -18591,14 +18597,18 @@ export function App() {
     if (!cloudFunctionsEnabledRef.current) {
       return;
     }
-    const keySessionRevision = getKeySessionRevision();
+    const keySession = captureKeySession();
     const ownsMode = cloudConfigurationReads.current.captureMode();
     const ownsAuth = cloudConfigurationReads.current.begin('auth');
     const ownsHealth = cloudConfigurationReads.current.begin('health');
     const isCurrent = () =>
-      cloudFunctionsEnabledRef.current &&
-      ownsMode() &&
-      getKeySessionRevision() === keySessionRevision;
+      cloudFunctionsEnabledRef.current && ownsMode() && keySession.current();
+    // The session read's own answer also stands when only startup's
+    // unanswered check blocked the key session since it began (#2938): that
+    // block says nothing about the account, while a sign-out, an account
+    // switch or a definite answer since then still discards it.
+    const sessionReadIsCurrent = () =>
+      cloudFunctionsEnabledRef.current && ownsMode() && keySession.follow();
     setAuthConfigStatus('loading');
     // Re-enabling cloud features (or a refresh with no session yet) waits on
     // the account as a reload does; a signed-in refresh keeps its rows.
@@ -18608,10 +18618,11 @@ export function App() {
     const listedAccount = reuseProjectList ? sessionRef.current?.userId : null;
     try {
       await refreshCloudAccount(
-        keySessionRevision,
+        keySession.revision,
         ownsAuth,
         ownsHealth,
         isCurrent,
+        sessionReadIsCurrent,
         () => endAccountResolution(accountResolution),
         listedAccount
       );
@@ -18621,10 +18632,11 @@ export function App() {
   }
 
   async function refreshCloudAccount(
-    keySessionRevision: number,
+    keySessionRevision: () => number,
     ownsAuth: () => boolean,
     ownsHealth: () => boolean,
     isCurrent: () => boolean,
+    sessionReadIsCurrent: () => boolean,
     accountKnown: () => void,
     listedAccount: UserId | null | undefined
   ) {
@@ -18641,9 +18653,11 @@ export function App() {
         .authConfig()
         .then((config) => ({ config, status: 'ready' as const }))
         .catch(() => ({ config: null, status: 'unavailable' as const })),
-      readAccountSession((signal) => api.session({ signal }), { isCurrent })
+      readAccountSession((signal) => api.session({ signal }), {
+        isCurrent: sessionReadIsCurrent
+      })
     ]);
-    if (!isCurrent()) {
+    if (!sessionReadIsCurrent()) {
       return;
     }
     if (ownsAuth()) {
@@ -18681,7 +18695,7 @@ export function App() {
       );
       return;
     }
-    allowKeySession(keySessionRevision);
+    allowKeySession(keySessionRevision());
     setCollaborationRollout(DISABLED_COLLABORATION_ROLLOUT);
     try {
       const [remoteSettings, collaborationCapabilities] = await Promise.all([

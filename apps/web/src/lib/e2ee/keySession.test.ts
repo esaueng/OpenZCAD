@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateEncryptionKeyPair } from '@openzcad/crypto';
+import type { AuthSession } from '@openzcad/shared';
+import {
+  readAccountSession,
+  SESSION_READ_DEADLINE_MS,
+  type AccountSessionRead
+} from '../accountSession';
 import { createKeySessionSignals } from './keySession';
 
 afterEach(() => vi.restoreAllMocks());
@@ -152,5 +158,147 @@ describe('cross-tab key-session teardown', () => {
         Object.defineProperty(window, 'BroadcastChannel', descriptor);
       else Reflect.deleteProperty(window, 'BroadcastChannel');
     }
+  });
+});
+
+describe('a session read in flight across startup’s unavailable answer (#2938)', () => {
+  const session = { userId: 'user_1', email: 'a@example.com' } as AuthSession;
+  const stalled = () => new Promise<AuthSession>(() => undefined);
+  const answersAt = (ms: number, outcome: AuthSession) => () =>
+    new Promise<AuthSession>((resolve) =>
+      setTimeout(() => resolve(outcome), ms)
+    );
+
+  /**
+   * The key session and published session as App's startup and Settings'
+   * refresh write them. Startup blocks keys on an answer without a session,
+   * and only an unavailable answer blocks as unanswered. The refresh keeps
+   * its read's answer while `follow` holds and allows keys at the revision
+   * it followed to.
+   */
+  function page() {
+    let receive!: (notice: unknown) => void;
+    let id = 0;
+    const keys = createKeySessionSignals({
+      id: () => `operation_${++id}`,
+      post: () => undefined,
+      subscribe: (listener) => {
+        receive = listener;
+      }
+    });
+    const published = { session: null as AuthSession | null };
+    return {
+      keys,
+      published,
+      remote: (notice: unknown) => receive(notice),
+      async startup(read: Promise<AccountSessionRead>) {
+        const revision = keys.revision();
+        const answer = await read;
+        if (keys.revision() !== revision) return;
+        if (answer.state === 'signed-in') {
+          keys.allow(revision);
+          published.session = answer.session;
+          return;
+        }
+        if (answer.state === 'unavailable') keys.blockUnanswered();
+        else keys.block();
+        published.session = null;
+      },
+      settings(readAt: (signal: AbortSignal) => Promise<AuthSession>) {
+        const guard = keys.capture();
+        return (async () => {
+          const answer = await readAccountSession(readAt, {
+            isCurrent: guard.follow
+          });
+          if (!guard.follow() || answer.state === 'unavailable') return false;
+          if (answer.state === 'signed-out') {
+            keys.block();
+            published.session = null;
+            return true;
+          }
+          published.session = answer.session;
+          return keys.allow(guard.revision());
+        })();
+      }
+    };
+  }
+
+  /** The issue's timeline up to Settings' answer, with `between` at 8.5 s. */
+  async function timeline(between: (app: ReturnType<typeof page>) => void) {
+    const app = page();
+    // An E2EE read the page began before startup answered.
+    const earlier = app.keys.revision();
+    const startup = app.startup(readAccountSession(stalled));
+    await vi.advanceTimersByTimeAsync(7000);
+    const settings = app.settings(answersAt(2000, session));
+    await vi.advanceTimersByTimeAsync(SESSION_READ_DEADLINE_MS - 7000);
+    await startup;
+    expect(app.published.session).toBeNull();
+    expect(app.keys.active()).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    between(app);
+    await vi.advanceTimersByTimeAsync(500);
+    return { app, kept: await settings, earlier };
+  }
+
+  it('signs in from the newer read that answers after startup’s unavailable answer', async () => {
+    vi.useFakeTimers();
+    try {
+      const { app, kept, earlier } = await timeline(() => undefined);
+      expect(kept).toBe(true);
+      expect(app.published.session).toEqual(session);
+      expect(app.keys.active()).toBe(true);
+      expect(app.keys.current(app.keys.revision())).toBe(true);
+      // Startup's block still fenced what began before it.
+      expect(app.keys.current(earlier)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['a sign-out', (app: ReturnType<typeof page>) => app.keys.begin()],
+    ['an account switch', (app: ReturnType<typeof page>) => app.keys.changed()],
+    [
+      'a definite signed-out answer',
+      (app: ReturnType<typeof page>) => app.keys.block()
+    ],
+    [
+      'another tab’s teardown',
+      (app: ReturnType<typeof page>) =>
+        app.remote({ id: 'tab_2', operation: 'tab_2', phase: 'ended' })
+    ]
+  ])('still discards the read after %s since it began', async (_, between) => {
+    vi.useFakeTimers();
+    try {
+      const { app, kept } = await timeline(between);
+      expect(kept).toBe(false);
+      expect(app.published.session).toBeNull();
+      expect(app.keys.active()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('follows only unanswered blocks and never a revision it did not see', () => {
+    const app = page();
+    const before = app.keys.capture();
+    app.keys.block();
+    const after = app.keys.capture();
+    app.keys.blockUnanswered();
+    app.keys.blockUnanswered();
+    // A definite block before the capture does not reject it; one after does.
+    expect(before.follow()).toBe(false);
+    expect(before.current()).toBe(false);
+    expect(after.current()).toBe(false);
+    expect(after.follow()).toBe(true);
+    expect(after.revision()).toBe(app.keys.revision());
+    expect(after.current()).toBe(true);
+    // The followed revision is the one keys are allowed at; the older one
+    // is not, so nothing begun before startup's block is revived.
+    expect(app.keys.allow(after.revision() - 1)).toBe(false);
+    expect(app.keys.allow(after.revision())).toBe(true);
+    app.keys.begin();
+    expect(after.follow()).toBe(false);
   });
 });

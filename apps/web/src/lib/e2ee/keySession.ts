@@ -34,6 +34,10 @@ export function createKeySessionSignals(transport: Transport) {
   let revision = 0;
   let version = 0;
   let blocked = false;
+  // The revision of the last change that said something about the account:
+  // a teardown, a switch, another tab's notice or a definite block. A block
+  // for a session check that answered nothing (#2938) leaves it alone.
+  let informed = 0;
   const seen = new Set<string>();
   const completed = new Set<string>();
   const listeners = new Set<(event: KeySessionEvent) => void>();
@@ -59,6 +63,7 @@ export function createKeySessionSignals(transport: Transport) {
     if (value.phase === 'prepare' && completed.has(value.operation)) return;
     if (value.phase !== 'prepare') boundedAdd(completed, value.operation);
     revision++;
+    informed = revision;
     blocked = true;
     notify(value.phase, remote);
   };
@@ -77,8 +82,38 @@ export function createKeySessionSignals(transport: Transport) {
     retry: () => publish('retry'),
     block: () => {
       revision++;
+      informed = revision;
       blocked = true;
       notify('blocked', false);
+    },
+    /**
+     * Blocks keys because a session check answered nothing (#2938). Like
+     * `block`, it fences every operation begun at an earlier revision, but
+     * it does not supersede a session read begun before it: see `capture`.
+     */
+    blockUnanswered: () => {
+      revision++;
+      blocked = true;
+      notify('blocked', false);
+    },
+    /**
+     * Captures the revision one session read belongs to. `current` holds
+     * while nothing has moved the revision. `follow` also holds when only
+     * unanswered blocks moved it, and adopts the newer revision so that
+     * `allow` and later `current` checks use it; any teardown, switch,
+     * remote notice or definite block since the capture still rejects it.
+     */
+    capture: () => {
+      let expected = revision;
+      return {
+        revision: () => expected,
+        current: () => revision === expected,
+        follow: () => {
+          if (expected < informed || expected > revision) return false;
+          expected = revision;
+          return true;
+        }
+      };
     },
     allow: (expected: number) => {
       if (revision !== expected) return false;
@@ -157,6 +192,8 @@ export const requestKeySessionRecheck = () => {
   signals().retry();
 };
 export const blockKeySession = () => signals().block();
+export const blockKeySessionUnanswered = () => signals().blockUnanswered();
+export const captureKeySession = () => signals().capture();
 export const allowKeySession = (revision: number) => signals().allow(revision);
 export const getKeySessionRevision = () => signals().revision();
 export const getKeySessionVersion = () => signals().version();
