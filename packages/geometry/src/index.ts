@@ -18,6 +18,11 @@ export {
   isNearlyZero
 } from './tolerance';
 export {
+  axisFaceDirection,
+  dominantNormalAxis,
+  type AxisFaceDirection
+} from './face-direction';
+export {
   chainPathCurves,
   pathPatternCurves,
   pathPatternFitProblem,
