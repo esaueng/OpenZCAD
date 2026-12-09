@@ -25,6 +25,7 @@ import {
 } from './kernel-refusal';
 import { resolveParamValue } from '@openzcad/document-core';
 import { axisFaceDirection, type Vec3 } from '@openzcad/geometry';
+import { kernelRefusedMovingFace } from './exact-offset-set-refusal';
 import {
   type DirectEditOperation,
   type FaceGeometry,
@@ -1886,17 +1887,10 @@ function offsetSetStepRefused(
 }
 
 /**
- * Remus names the face its move refused at ("would change topology at face
- * Some(Id(200))"), by its handle on the solid the step moved.
- */
-const MOVE_REFUSED_AT_FACE =
-  /would change topology at face Some\(Id\((\d+)\)\)/;
-
-/**
- * The faces of a refused step to name: the face the kernel's refusal names,
- * when it is one of the step's faces, otherwise all of them. A step moves
- * every face on one plane, and the face that collides need not be the first
- * in the set.
+ * The faces of a refused step to name: the moving face the kernel's refusal
+ * blames (`kernelRefusedMovingFace`), when it is one of the step's faces,
+ * otherwise all of them. A step moves every face on one plane, and the face
+ * that collides need not be the first in the set.
  */
 function refusedStepFaces(
   group: readonly OffsetSetFace[],
@@ -1909,9 +1903,8 @@ function refusedStepFaces(
       : typeof error === 'string'
         ? error
         : '';
-  const named = MOVE_REFUSED_AT_FACE.exec(message);
-  if (named) {
-    const handle = Number(named[1]);
+  const handle = kernelRefusedMovingFace(message);
+  if (handle !== undefined) {
     const face = group.filter((entry) => handleOf(entry) === handle);
     if (face.length === 1) return face;
   }
