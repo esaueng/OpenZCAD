@@ -11,6 +11,9 @@ import {
   motionStudyValues
 } from './assembly-kinematics';
 import {
+  assemblyLoopClosureGaps,
+  LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD,
+  LOOP_CLOSURE_LINEAR_TOLERANCE_MM,
   solveAssemblyLoops,
   type AssemblyLoopBlockReport,
   type AssemblyLoopDiagnostic
@@ -161,12 +164,94 @@ export function assemblyDrivenLoopBlocks(
 }
 
 /**
- * The loops the solver drives that do not close at `values` (default the
- * saved values), checked without corrector iterations, as Assemble shows
- * them: poses an export, an interference check or a saved position must
- * not describe (AS09 slice 4). Loops the solver does not drive
- * (`loop:unsupported`) are not listed: they keep the behaviour they had
- * before loops were solved.
+ * Whether a closure gap, measured in full 3D through the tree solve
+ * (`assemblyLoopClosureGaps`), is past the tolerance the solver accepts a
+ * closed loop within.
+ */
+function gapOpen(
+  gap: { linear: number; angular: number },
+  millimetresPerUnit: number
+): boolean {
+  // Not `>`: a gap that is not a number is not taken as closed.
+  return !(
+    gap.linear <= LOOP_CLOSURE_LINEAR_TOLERANCE_MM / millimetresPerUnit &&
+    gap.angular <= LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
+  );
+}
+
+/**
+ * Whether a loop block's report describes an open loop (AS09). A loop the
+ * solver drives is open when it does not close. A loop it declines
+ * (`loop:unsupported`: spatial, ground-induced, joint kinds outside the
+ * planar envelope, a follower coupled to two loops) is never solved, so it
+ * is open only when its closing joints do not line up at the values the
+ * report measured: its full-3D closure gap is past the solver's own
+ * tolerance (#2892). A declined loop built closed, or moved only as a
+ * whole, is not open.
+ */
+export function assemblyLoopReportOpen(
+  report: AssemblyLoopBlockReport,
+  millimetresPerUnit: number
+): boolean {
+  if (report.closed) return false;
+  if (report.diagnostic?.code !== 'loop:unsupported') return true;
+  return gapOpen(
+    { linear: report.linearResidual, angular: report.angularResidual },
+    millimetresPerUnit
+  );
+}
+
+/**
+ * The loops the solver declines (`loop:unsupported`) at the saved values,
+ * in block order: their reports name their joints and say why they are
+ * not solved.
+ */
+export function assemblyDeclinedLoops(
+  set: AssemblySet,
+  context: AssemblyLoopStudyContext
+): AssemblyLoopBlockReport[] {
+  if (assemblyJointForest(set, context.staleComponents).blocks.length === 0)
+    return [];
+  return solveAssemblyLoops(set, {
+    millimetresPerUnit: context.millimetresPerUnit,
+    maxIterations: 0,
+    ...(context.staleComponents
+      ? { staleComponents: context.staleComponents }
+      : {})
+  }).blocks.filter((report) => report.diagnostic?.code === 'loop:unsupported');
+}
+
+/**
+ * Whether a loop's closing joints do not line up at `values`, posed with
+ * `drivers` as the tree solve poses them (#2892): the check a loop the
+ * solver declines gets at a pose it did not measure, such as a sweep's
+ * position or a study's frame.
+ */
+export function assemblyLoopOpenAt(
+  set: AssemblySet,
+  closures: readonly string[],
+  values: ReadonlyMap<string, readonly number[]>,
+  context: AssemblyLoopStudyContext,
+  drivers?: readonly AssemblyCouplingEnd[]
+): boolean {
+  for (const gap of assemblyLoopClosureGaps(
+    set,
+    values,
+    closures,
+    context.staleComponents,
+    drivers
+  ).values())
+    if (gapOpen(gap, context.millimetresPerUnit)) return true;
+  return false;
+}
+
+/**
+ * The loops that are open at `values` (default the saved values), checked
+ * without corrector iterations, as Assemble shows them: poses an export,
+ * an interference check or a saved position must not describe (AS09
+ * slice 4). A loop the solver drives is open when it does not close; a
+ * loop it declines (`loop:unsupported`) when its closing joints do not
+ * line up ({@link assemblyLoopReportOpen}, #2892).
  */
 export function assemblyOpenLoops(
   set: AssemblySet,
@@ -183,8 +268,8 @@ export function assemblyOpenLoops(
       ? { staleComponents: context.staleComponents }
       : {})
   });
-  return result.blocks.filter(
-    (report) => !report.closed && report.diagnostic?.code !== 'loop:unsupported'
+  return result.blocks.filter((report) =>
+    assemblyLoopReportOpen(report, context.millimetresPerUnit)
   );
 }
 

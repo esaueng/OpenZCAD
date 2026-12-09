@@ -72,6 +72,7 @@ import {
   loopStudyPose,
   savePositionLoopRefusal,
   showAssemblyDocument,
+  studyKeyLoopRefusal,
   studyLoopBlocks
 } from './loopDrive';
 import { exportLoopRefusal } from './loopExport';
@@ -2164,6 +2165,32 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     } as ProjectDocument;
   }
 
+  /**
+   * The four-bar with its coupler pin made cylindrical: a joint kind
+   * outside the planar envelope, so the solver declines the loop
+   * (`loop:unsupported`). Its values are the revolute's, so it closes
+   * exactly when the four-bar does.
+   */
+  function cylindricalCoupler(document: ProjectDocument): ProjectDocument {
+    const set = document.assembly!;
+    return {
+      ...document,
+      assembly: {
+        ...set,
+        joints: set.joints.map((j) =>
+          j.id === 'coupler'
+            ? {
+                ...j,
+                kind: 'cylindrical' as const,
+                values: [j.values[0] ?? 0, 0],
+                limits: [null, null]
+              }
+            : j
+        )
+      }
+    };
+  }
+
   function withStudy(document: ProjectDocument, keyed: AssemblyMotionStudy) {
     const set = document.assembly;
     if (!set) throw new Error('no assembly');
@@ -2442,27 +2469,16 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         exportLoopRefusal(document, ['body_elsewhere' as BodyId], 'row_missing')
       ).toBeNull();
     // A cylindrical coupler pin: with every part built the solver declines
-    // the loop, and the active row exports it as on main (#2892).
+    // the loop. Its tie does not line up, so the active row's export is
+    // refused (#2892); another row's is not checked (#2897).
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
-    const set = open.assembly!;
-    const declined = {
-      ...open,
-      assembly: {
-        ...set,
-        joints: set.joints.map((j) =>
-          j.id === 'coupler'
-            ? {
-                ...j,
-                kind: 'cylindrical' as const,
-                values: [j.values[0] ?? 0, 0],
-                limits: [null, null]
-              }
-            : j
-        )
-      }
-    };
-    expect(exportLoopRefusal(declined, [])).toBeNull();
+    const declined = cylindricalCoupler(open);
+    expect(exportLoopRefusal(declined, [])).toMatch(
+      /^The loop of crank, coupler, rocker and tie does not close as it stands. This loop is not solved: /
+    );
     expect(exportLoopRefusal(withRows(declined), [], 'row_b')).toBeNull();
+    // Built closed, the declined loop exports in every row.
+    expect(exportLoopRefusal(cylindricalCoupler(closed), [])).toBeNull();
     // Open in the active row: that row's export is refused, another row's
     // is not.
     expect(exportLoopRefusal(withRows(open), [], 'row_a')).toMatch(
@@ -2756,11 +2772,23 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     };
   }
 
-  it('exports a loop whose hidden bypass Assemble keeps in a block it declines (re-check of 629e85a79)', () => {
+  it('checks a loop whose hidden bypass Assemble keeps in a block it declines by its closure (re-check of 629e85a79, #2892)', () => {
+    // The block is declined, so it is refused only when its closing joints
+    // do not line up: the open four-bar's tie does not, the closed one's do.
     const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
     const hidden = hideBody(withBypass(open), 'body_bypass' as BodyId);
-    expect(exportLoopRefusal(hidden, [])).toBeNull();
-    expect(exportLoopRefusal(hidden, open.bodyOrder.slice(0, 3))).toBeNull();
+    expect(exportLoopRefusal(hidden, [])).toMatch(
+      /^The loop of crank, coupler, rocker, tie, bypass pin and bypass slide does not close as it stands. This loop is not solved: /
+    );
+    expect(exportLoopRefusal(hidden, open.bodyOrder.slice(0, 3))).toMatch(
+      /^The loop of crank/
+    );
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    const closedHidden = hideBody(withBypass(closed), 'body_bypass' as BodyId);
+    expect(exportLoopRefusal(closedHidden, [])).toBeNull();
+    expect(
+      exportLoopRefusal(closedHidden, closed.bodyOrder.slice(0, 3))
+    ).toBeNull();
   });
 
   const OPEN_FOUR_BAR =
@@ -3030,25 +3058,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       });
       return staleRocker(rows).stale;
     };
-    const declined = (document: ProjectDocument) => {
-      const set = document.assembly!;
-      return {
-        ...document,
-        assembly: {
-          ...set,
-          joints: set.joints.map((j) =>
-            j.id === 'coupler'
-              ? {
-                  ...j,
-                  kind: 'cylindrical' as const,
-                  values: [j.values[0] ?? 0, 0],
-                  limits: [null, null]
-                }
-              : j
-          )
-        }
-      };
-    };
+    const declined = cylindricalCoupler;
     // [case, document, Assemble warns on it, checked]: a checked export
     // is refused exactly when Assemble warns. An assembly with a part
     // pinned to another row is not checked (#2898).
@@ -3075,7 +3085,10 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         true,
         false
       ],
-      ['unsupported block', declined(open), false, true]
+      // A block the solver declines warns, and is refused, only when its
+      // closing joints do not line up (#2892).
+      ['unsupported block, open', declined(open), true, true],
+      ['unsupported block, built closed', declined(closed), false, true]
     ];
     for (const [name, document, warned, checked] of cases) {
       expect({ name, warned: assembleWarns(document) }).toEqual({
@@ -3182,6 +3195,233 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     ]);
     fireEvent.click(screen.getByText('Rest'));
     expect(executed).toHaveLength(1);
+  });
+
+  describe('loops the solver declines (#2892)', () => {
+    /** The cylindrical-pin four-bar, built closed or with its tie 5° off. */
+    const declinedFourBar = (tieOffset?: number) =>
+      cylindricalCoupler(
+        fourBarDocument(
+          grashof,
+          40,
+          1,
+          tieOffset === undefined ? {} : { tieOffset }
+        ).live()
+      );
+    const LOOP = 'The loop of crank, coupler, rocker and tie';
+    const WHY =
+      'This loop is not solved: coupler is a cylindrical joint; only revolute, slider and rigid joints close a loop yet.';
+
+    it('declines both fixtures, and measures only the open one past tolerance', () => {
+      for (const [document, open] of [
+        [declinedFourBar(), false],
+        [declinedFourBar(5), true]
+      ] as const) {
+        const report = view(document).loops.blocks[0]!;
+        expect(report.diagnostic?.code).toBe('loop:unsupported');
+        expect(report.closed).toBe(false);
+        expect(
+          report.angularResidual > LOOP_CLOSURE_ANGULAR_TOLERANCE_RAD
+        ).toBe(open);
+      }
+    });
+
+    it('warns in Assemble, and refuses an export, only while the loop does not line up', () => {
+      const open = declinedFourBar(5);
+      const closed = declinedFourBar();
+      for (const joint of ['crank', 'coupler', 'rocker', 'tie'])
+        expect(loopJointNote(view(open).loops, joint)).toEqual({
+          kind: 'open',
+          message: `${WHY} Its parts do not line up as they stand.`,
+          warning: true
+        });
+      for (const joint of ['crank', 'coupler', 'rocker', 'tie'])
+        expect(loopJointNote(view(closed).loops, joint)).toBeNull();
+      expect(exportLoopRefusal(open, [])).toBe(
+        `${LOOP} does not close as it stands. ${WHY} Close it in Assemble to export the assembly.`
+      );
+      expect(exportLoopRefusal(open, [open.bodyOrder[2] as BodyId])).toMatch(
+        /^The loop of crank/
+      );
+      expect(exportLoopRefusal(closed, [])).toBeNull();
+      expect(
+        exportLoopRefusal(closed, [closed.bodyOrder[2] as BodyId])
+      ).toBeNull();
+    });
+
+    it('refuses the static interference check of an open declined loop, and checks a closed one', () => {
+      const open = assemblyInterferenceOperands(declinedFourBar(5), live);
+      expect(open.open).toBe(
+        `${LOOP} does not close as it stands. ${WHY} Close it to check for interference.`
+      );
+      const closed = assemblyInterferenceOperands(declinedFourBar(), live);
+      expect(closed.open).toBeUndefined();
+      expect(closed.operands).toHaveLength(4);
+    });
+
+    /** A fifth part on the ground, off the loop, turning through 90°. */
+    function withArm(document: ProjectDocument): ProjectDocument {
+      const set = document.assembly!;
+      const ground = set.components.find((c) => c.id === 'ground')!;
+      return {
+        ...document,
+        assembly: {
+          ...set,
+          components: [
+            ...set.components,
+            { ...ground, id: 'arm', name: 'Arm', grounded: false }
+          ],
+          joints: [
+            ...set.joints,
+            {
+              id: 'arm',
+              name: 'arm',
+              kind: 'revolute',
+              parent: { componentId: 'ground', frame: frame(v(-40, 0)) },
+              child: { componentId: 'arm', frame: frame(v(0, 0)) },
+              values: [0],
+              limits: [{ min: 0, max: 90 }]
+            }
+          ]
+        }
+      };
+    }
+
+    it('refuses a sweep that sets a declined loop open, and sweeps one that leaves it closed', () => {
+      const closed = withArm(declinedFourBar());
+      // The crank swept alone: the solver does not close the loop, so the
+      // swept poses would describe it open.
+      expect(
+        planAssemblySweep(
+          closed,
+          { kind: 'joint', jointId: 'crank', dof: 0 },
+          live
+        )
+      ).toEqual({
+        ok: false,
+        reason: `crank can’t be swept. ${LOOP} does not close along its sweep. ${WHY}`
+      });
+      // A study keying the crank: the frames after its start are open.
+      const keyed = withStudy(
+        closed,
+        study([
+          {
+            jointId: 'crank',
+            keys: [
+              [0, 40],
+              [2, 80]
+            ]
+          }
+        ])
+      );
+      const planned = planAssemblySweep(
+        keyed,
+        { kind: 'study', studyId: 'study' },
+        live
+      );
+      expect(planned.ok).toBe(false);
+      expect(!planned.ok && planned.reason).toBe(
+        `Crank can’t be swept. ${LOOP} does not close at 0.08 s. ${WHY}`
+      );
+      // A joint off the loop leaves it closed: swept as on main.
+      const arm = planAssemblySweep(
+        closed,
+        { kind: 'joint', jointId: 'arm', dof: 0 },
+        live
+      );
+      if (!arm.ok) throw new Error(arm.reason);
+      expect(arm.plan.pairs).toContainEqual(['ground', 'arm']);
+      // The same arm sweep with the declined loop open at rest is refused.
+      expect(
+        planAssemblySweep(
+          withArm(declinedFourBar(5)),
+          { kind: 'joint', jointId: 'arm', dof: 0 },
+          live
+        )
+      ).toEqual({
+        ok: false,
+        reason: `${LOOP} does not close as it stands. ${WHY} Close it to check for interference.`
+      });
+    });
+
+    it('saves and applies positions of a closed declined loop, and refuses open ones', () => {
+      const closedDocument = declinedFourBar();
+      const set = closedDocument.assembly!;
+      const values = Object.fromEntries(
+        set.joints.map((j) => [j.id, j.values])
+      );
+      expect(
+        savePositionLoopRefusal(set, view(closedDocument).loops)
+      ).toBeNull();
+      expect(
+        applyPositionLoopRefusal(set, { name: 'Rest', values })
+      ).toBeNull();
+      const opened = { ...values, tie: [(values.tie?.[0] ?? 0) + 5] };
+      expect(
+        applyPositionLoopRefusal(set, { name: 'Bent', values: opened })
+      ).toBe(
+        `${LOOP} does not close at Bent. ${WHY} The position was not applied.`
+      );
+      const open = declinedFourBar(5);
+      expect(savePositionLoopRefusal(open.assembly!, view(open).loops)).toBe(
+        `${LOOP} does not close as it stands. ${WHY} Close it to save a position.`
+      );
+    });
+
+    it('refuses a key that leaves a declined loop open, and keys one that lines up', () => {
+      const document = declinedFourBar();
+      const set = document.assembly!;
+      const before = study([{ jointId: 'crank', keys: [[0, 40]] }]);
+      // The crank keyed alone to 60° at 1 s: the study sets it on its own.
+      const opened = setKeyAt(before, 0, 1, 60)!;
+      expect(studyKeyLoopRefusal(set, before, opened, 1)).toBe(
+        `${LOOP} does not close at 1.00 s. ${WHY} The pose was not keyed.`
+      );
+      // Keyed where it lines up: the saved angle.
+      const kept = setKeyAt(before, 0, 1, 40)!;
+      expect(studyKeyLoopRefusal(set, before, kept, 1)).toBeNull();
+      // A key off the loop is not the loop's to refuse, even beside it.
+      const armSet = withArm(document).assembly!;
+      const arm = study([{ jointId: 'arm', keys: [[0, 0]] }]);
+      expect(
+        studyKeyLoopRefusal(armSet, arm, setKeyAt(arm, 0, 1, 45)!, 1)
+      ).toBeNull();
+    });
+
+    it('keys nothing from the timeline when the key would leave a declined loop open', () => {
+      const document = withStudy(
+        declinedFourBar(),
+        study([{ jointId: 'crank', keys: [[0, 40]] }])
+      );
+      const executed: string[] = [];
+      assemblyRuntime.setActive(true);
+      assemblyRuntime.selectStudy('study');
+      assemblyRuntime.setStudyTime(1);
+      const element = () =>
+        createElement(MotionStudyTimeline, {
+          assembly: document.assembly,
+          execute: (command) => {
+            executed.push(command.kind);
+            return true;
+          }
+        });
+      const timeline = render(element());
+      act(() => {
+        assemblyRuntime.setOverride('crank', [60], 0);
+      });
+      fireEvent.click(screen.getByLabelText('Key at playhead'));
+      expect(executed).toEqual([]);
+      expect(screen.getByRole('status').textContent).toBe(
+        `${LOOP} does not close at 1.00 s. ${WHY} The pose was not keyed.`
+      );
+      // At the saved angle the loop lines up, and the key is added.
+      act(() => {
+        assemblyRuntime.setOverride('crank', [40], 0);
+      });
+      fireEvent.click(screen.getByLabelText('Key at playhead'));
+      expect(executed).toEqual(['assembly.study.set']);
+      timeline.unmount();
+    });
   });
 
   it('checks the loop again when a position is named, not only when asked (review)', () => {

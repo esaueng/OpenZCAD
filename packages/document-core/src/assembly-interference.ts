@@ -63,9 +63,10 @@ export function assemblyCheckComponents(
  * enters it. A component whose body is gone is reported in `missing` rather
  * than dropped, so a broken reference never reads as "no interference".
  *
- * AS09: a loop the solver drives that does not close at the stored values
- * has no assembled pose to check, so `open` says why and the check must
- * not run (a loop the solver does not drive is checked as before).
+ * AS09: a loop that is open at the stored values has no assembled pose to
+ * check, so `open` says why and the check must not run: a loop the solver
+ * drives that does not close, or a loop it declines whose closing joints
+ * do not line up (#2892). A declined loop built closed is checked.
  */
 export function assemblyInterferenceOperands(
   document: ProjectDocument,

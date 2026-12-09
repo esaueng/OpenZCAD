@@ -1,6 +1,9 @@
 import {
+  assemblyDeclinedLoops,
   assemblyDrivenLoopBlocks,
   assemblyJointForest,
+  assemblyLoopOpenAt,
+  assemblyLoopReportOpen,
   assemblyLoopStudyFrame,
   assemblyOpenLoopMessage,
   assemblyOpenLoops,
@@ -160,14 +163,15 @@ export function studyLoopBlocks(set: AssemblySet): AssemblyLoopBlock[] {
 
 /**
  * AS09 slice 4: why the shown pose cannot be saved as a position: a loop
- * the solver drives does not close at it. Null when every such loop does.
+ * is open at it (a loop the solver drives does not close, or one it
+ * declines does not line up, #2892). Null when every loop is closed.
  */
 export function savePositionLoopRefusal(
   set: AssemblySet,
   loops: LoopStatus
 ): string | null {
-  const open = loops.blocks.find(
-    (report) => !report.closed && report.diagnostic?.code !== 'loop:unsupported'
+  const open = loops.blocks.find((report) =>
+    assemblyLoopReportOpen(report, loops.millimetresPerUnit ?? 1)
   );
   return open
     ? `${assemblyOpenLoopMessage(set, open)} Close it to save a position.`
@@ -177,8 +181,9 @@ export function savePositionLoopRefusal(
 /**
  * AS09 slice 4: why a saved position cannot be applied: the values it
  * writes, settled through the couplings as applying it settles them, leave
- * a loop the solver drives open. Applying is then refused whole. Null when
- * every such loop closes there.
+ * a loop open (a loop the solver drives, or one it declines whose closing
+ * joints do not line up, #2892). Applying is then refused whole. Null when
+ * every loop is closed there.
  */
 export function applyPositionLoopRefusal(
   set: AssemblySet,
@@ -195,6 +200,49 @@ export function applyPositionLoopRefusal(
   return open
     ? `${assemblyOpenLoopMessage(set, open, `at ${position.name}`)} The position was not applied.`
     : null;
+}
+
+/**
+ * #2892: why a key cannot be added to a study: with it, at `at`, a loop
+ * the solver declines whose motions the key changed does not line up. A
+ * declined loop is not solved, so a study sets each keyed joint of it on
+ * its own; a key that leaves such a loop open there would make the study
+ * describe it open, as a saved position would. `before` and `after` are
+ * the study without and with the key. Null when every declined loop the
+ * key touches lines up there, or the key touches none.
+ */
+export function studyKeyLoopRefusal(
+  set: AssemblySet,
+  before: Pick<AssemblyMotionStudy, 'tracks'>,
+  after: AssemblyMotionStudy,
+  at: number
+): string | null {
+  const context = loopStudyContext();
+  const declined = assemblyDeclinedLoops(set, context);
+  if (declined.length === 0) return null;
+  let frame: ReturnType<typeof assemblyLoopStudyFrame> | null = null;
+  for (const report of declined) {
+    const moves = (track: AssemblyMotionStudy['tracks'][number]) =>
+      report.joints.includes(track.jointId) ||
+      report.followerMotions.some(
+        (m) => m.jointId === track.jointId && m.dof === track.dof
+      );
+    const keyed = (study: Pick<AssemblyMotionStudy, 'tracks'>) =>
+      JSON.stringify(study.tracks.filter(moves));
+    if (keyed(before) === keyed(after)) continue;
+    frame ??= assemblyLoopStudyFrame(set, after, at, context);
+    if (
+      assemblyLoopOpenAt(
+        set,
+        report.closures,
+        frame.values,
+        context,
+        frame.drivers
+      )
+    )
+      return `${assemblyOpenLoopMessage(set, report, `at ${at.toFixed(2)} s`)} The pose was not keyed.`;
+  }
+  return null;
 }
 
 /** A study's pose at one time, its loops closed (AS09 slice 4). */
@@ -276,6 +324,11 @@ export interface LoopStatus {
   solved: ReadonlySet<string>;
   /** Per loop block, in block order. */
   blocks: readonly AssemblyLoopBlockReport[];
+  /**
+   * Millimetres per document length unit the blocks were checked in, for
+   * the closure tolerance of a loop the solver declines (default 1).
+   */
+  millimetresPerUnit?: number;
 }
 
 /**
@@ -300,13 +353,36 @@ export function drivenBlock(
   );
 }
 
+/**
+ * The report of the loop a joint is in, or is coupled to, when the solver
+ * declines that loop (`loop:unsupported`), as {@link drivenBlock} finds a
+ * driven one.
+ */
+function declinedBlock(
+  loops: LoopStatus,
+  jointId: string,
+  dof?: number
+): AssemblyLoopBlockReport | null {
+  return (
+    loops.blocks.find(
+      (report) =>
+        (report.joints.includes(jointId) ||
+          report.followerMotions.some(
+            (m) => m.jointId === jointId && (dof === undefined || m.dof === dof)
+          )) &&
+        report.diagnostic?.code === 'loop:unsupported'
+    ) ?? null
+  );
+}
+
 /** What the joint panel says about a joint's loop, beyond "follows it". */
 export interface LoopJointNote {
   /**
    * `locked`: the loop closes but cannot move (its inputs are disabled).
    * `open`: the loop does not close as it stands, or its coupled limits
    * leave it no position; the message says why, naming a limit or fixed
-   * joint when freeing it would close it nearby.
+   * joint when freeing it would close it nearby. A loop the solver
+   * declines is `open` when its closing joints do not line up (#2892).
    */
   kind: 'locked' | 'open';
   message: string;
@@ -320,19 +396,33 @@ export interface LoopJointNote {
  * a closed loop with no mobility is solved and locked; a loop that does
  * not close says why, naming the limit or fixed joint in the way when
  * isolation shows it. Redundancy is not claimed: that needs a proof this
- * slice does not make.
+ * slice does not make. A loop the solver declines gets a note only when
+ * its closing joints do not line up (#2892): that pose is not exported,
+ * checked for interference or saved as a position.
  */
 export function loopJointNote(
   loops: LoopStatus,
   jointId: string,
   dof?: number
 ): LoopJointNote | null {
-  const report = drivenBlock(loops, jointId, dof);
-  return report ? loopReportNote(report) : null;
+  const report =
+    drivenBlock(loops, jointId, dof) ?? declinedBlock(loops, jointId, dof);
+  return report ? loopReportNote(report, loops.millimetresPerUnit ?? 1) : null;
 }
 
-/** The note of one loop the solver drives, as `loopJointNote` shows it. */
-function loopReportNote(report: AssemblyLoopBlockReport): LoopJointNote | null {
+/** The note of one loop, as `loopJointNote` shows it. */
+function loopReportNote(
+  report: AssemblyLoopBlockReport,
+  millimetresPerUnit: number
+): LoopJointNote | null {
+  if (report.diagnostic?.code === 'loop:unsupported')
+    return assemblyLoopReportOpen(report, millimetresPerUnit)
+      ? {
+          kind: 'open',
+          message: `${report.diagnostic.message} Its parts do not line up as they stand.`,
+          warning: true
+        }
+      : null;
   if (report.closed && report.mobility === 0)
     return {
       kind: 'locked',
@@ -355,14 +445,15 @@ function loopReportNote(report: AssemblyLoopBlockReport): LoopJointNote | null {
 
 /**
  * AS09 slice 4: the loops Assemble warns do not close as they stand, the
- * warning `loopJointNote` shows on each of their joints. An export is
- * refused while there is one (`exportLoopRefusal`).
+ * warning `loopJointNote` shows on each of their joints: loops the solver
+ * drives that do not close, and loops it declines whose closing joints do
+ * not line up (#2892). An export is refused while there is one
+ * (`exportLoopRefusal`).
  */
 export function openLoopWarnings(loops: LoopStatus): AssemblyLoopBlockReport[] {
   return loops.blocks.filter(
     (report) =>
-      report.diagnostic?.code !== 'loop:unsupported' &&
-      loopReportNote(report)?.kind === 'open'
+      loopReportNote(report, loops.millimetresPerUnit ?? 1)?.kind === 'open'
   );
 }
 
@@ -406,5 +497,9 @@ export function loopStatus(
   const solved = new Set<string>();
   for (const report of result.blocks)
     if (report.closed) for (const id of report.closures) solved.add(id);
-  return { solved, blocks: result.blocks };
+  return {
+    solved,
+    blocks: result.blocks,
+    millimetresPerUnit: context.millimetresPerUnit
+  };
 }

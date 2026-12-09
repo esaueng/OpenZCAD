@@ -772,8 +772,10 @@ loop through the solve or refuses, naming the loop.
   defaults to the saved values, and checks without corrector iterations,
   as Assemble shows them. `assemblyOpenLoopMessage` names the loop's
   joints, and the solver's reason when there is more to say than "does
-  not close". Loops the solver does not drive (`loop:unsupported`) are not
-  listed, so they behave as on `main` (#2892).
+  not close". Loops the solver does not drive (`loop:unsupported`) were
+  not listed here, so they behaved as on `main`; they are listed when
+  their closing joints do not line up since #2892 (see "Loops the solver
+  declines" below).
 - **File export.** STEP, IGES and the mesh formats place every part a body
   shows at the tree solve of the stored values (AS04). That code runs in
   the exact kernel's worker chunks. So the geometry worker client asks
@@ -881,8 +883,8 @@ and interference of loops", covers:
   removed, and a block Assemble declines, with a part pinned to another
   row on the side not checked;
 - another configuration row exported, open, closed or declined, while the
-  active row refuses its open loop and exports a declined one as on main
-  (#2892);
+  active row refuses its open loop (and, since #2892, a declined loop that
+  does not line up, exporting one built closed);
 - a four-bar whose rocker is suppressed, directly or by the active row,
   exported with its other links moved, and refused again once a row that
   builds the rocker is active;
@@ -898,3 +900,56 @@ and interference of loops", covers:
 the loop check before a placing export, sends nothing on a refusal, asks
 about every shown body for an export of all of them, and does not ask for
 a sketch's DXF.
+
+## Loops the solver declines (#2892)
+
+A loop the solver declines (`loop:unsupported`: spatial loops,
+ground-induced closures, joint kinds outside the planar envelope, loops
+sharing a coupled follower) is never solved, so its joints keep whatever
+values they are given. Slice 4's outputs left such loops as on `main`. They
+now take the refusal route: a declined loop is **open** when its closing
+joints do not line up, measured in full 3D through the tree solve
+(`assemblyLoopClosureGaps`, which works for any joint kind) against the
+solver's own acceptance tolerance (0.001 mm and 1e-5 rad per closing
+joint). A declined loop built closed, or carried as a whole by a joint off
+it, is not open, so nothing that worked on `main` for it is refused.
+
+- **Which loops are open.** `assemblyLoopReportOpen`
+  ([`assembly-loop-study.ts`](../../packages/shared/src/assembly-loop-study.ts))
+  takes a block report: a driven loop is open when it does not close, a
+  declined one when the gap the report measured is past tolerance.
+  `assemblyOpenLoops` lists both, so the rest interference check and
+  applying a position refuse a declined open loop with the slice 4
+  messages; the message adds the solver's reason ("This loop is not
+  solved: …").
+- **Assemble and export.** `loopJointNote` warns on each joint of a
+  declined loop that does not line up ("… Its parts do not line up as they
+  stand."), and `openLoopWarnings` lists it. The export gate stays
+  Assemble's own warning (option A), so STEP, IGES and the mesh formats are
+  refused exactly when Assemble warns, with the same message as a driven
+  loop. Saving a position reads the same reports.
+- **Interference through motion.** A sweep never sets a declined loop's
+  joints together: a joint sweep sets one motion, a study each keyed joint
+  on its own. `planAssemblySweep` measures each declined loop (those
+  declined at the saved values) at every evenly spaced position, posed
+  with the motion's own values and drivers, and refuses the sweep at the
+  first position where it does not line up (a study names the time). The
+  refinement positions between them are not measured, as a sampled sweep
+  claims nothing between its positions.
+- **Keying.** A key that changes the tracks of a declined loop's motions
+  is refused when the study's frame at the key's time leaves that loop
+  open (`studyKeyLoopRefusal`, asked by Key pose and Key at playhead), so a
+  study is not given an open pose as a key, as a position is not saved
+  open. A key off the loop is not refused.
+- **Not in this change.** Playback and animation export of a study that
+  already interpolates a declined loop open between closed keys still show
+  and write those frames, as on `main`; their interference sweep is
+  refused.
+
+Tests: `apps/web/src/lib/assembly/loopDrive.test.ts`, "loops the solver
+declines (#2892)": a cylindrical-pin four-bar, built closed and with its
+tie 5° off, for Assemble's warning, export, the rest check, a joint sweep
+and a study sweep (and an arm swept off the loop), positions saved and
+applied, and a key refused and kept, also from the timeline. The option A
+matrix has an open and a closed declined block, and the bypass case is
+refused while its declined block is open and exported once built closed.
