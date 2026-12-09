@@ -4,6 +4,10 @@ import type { BodyId } from '@openzcad/shared';
 interface CutBody {
   /** Whether the kernel says the cut took material (`DrawingSectionBody`). */
   crossed?: true;
+  /** The faces the drawing hatches: those lying in a cutting plane. */
+  cutFaces?: readonly number[];
+  /** Why it is cut from its mesh, which the drawing then clips. */
+  approximate?: string;
 }
 
 /**
@@ -38,6 +42,16 @@ function crossed(body: CutBody): boolean {
 }
 
 /**
+ * Whether the drawing would show a body as cut: hatched faces in a cutting
+ * plane, or a mesh it clips. Of a body the kernel did not measure as
+ * crossed, that would be a cut that took nothing (a face the body already
+ * had, lying flush with a step's plane, say).
+ */
+function shownCut(body: CutBody): boolean {
+  return (body.cutFaces?.length ?? 0) > 0 || body.approximate !== undefined;
+}
+
+/**
  * The bodies a section view draws, each from its pinned part's own cut
  * where it has one and otherwise from the plane's cut, or why it is not
  * drawn. A body the plane's cut does not hold is left out of the map: the
@@ -45,10 +59,10 @@ function crossed(body: CutBody): boolean {
  *
  * #2900: where the plane misses every body the view's row cuts (it crosses
  * none of them, nothing failed), a view whose every body is cut in its own
- * part row, at least one of them crossed, is drawn from those cuts alone:
- * the plane's cut held nothing the view draws. Any other refusal, or a
- * body left to the view's row, keeps the view refused: what lies behind
- * the plane is not known of a miss.
+ * part row, at least one of them crossed and none shown cut that was not,
+ * is drawn from those cuts alone: the plane's cut held nothing the view
+ * draws. Any other refusal, or a body left to the view's row, keeps the
+ * view refused: what lies behind the plane is not known of a miss.
  */
 export function sectionViewCut<B extends CutBody>(
   bodyIds: readonly BodyId[],
@@ -68,7 +82,11 @@ export function sectionViewCut<B extends CutBody>(
     plane?.missed === true &&
     bodyIds.length > 0 &&
     bodyIds.every((id) => parts?.has(id)) &&
-    bodyIds.some((id) => crossed(parts!.get(id)!.body))
+    bodyIds.some((id) => crossed(parts!.get(id)!.body)) &&
+    bodyIds.every((id) => {
+      const { body } = parts!.get(id)!;
+      return crossed(body) || !shownCut(body);
+    })
   )
     return {
       bodies: new Map(

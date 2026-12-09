@@ -926,8 +926,8 @@ export function drawingSectionOfShape(
 
 /**
  * #2900: whether a cut took some but not all of the material of a source
- * solid: each kept solid measured against the one it was cut from. A
- * volume the kernel cannot measure counts as nothing removed.
+ * solid: each kept solid a tool made measured against the one it was cut
+ * from. A volume the kernel cannot measure counts as nothing removed.
  */
 function removedMaterial(
   kernel: RemusKernel,
@@ -938,6 +938,8 @@ function removedMaterial(
   try {
     for (const [index, solid] of solids.entries()) {
       const origin = origins[index]!;
+      // Kept as it was (never handed to a tool): nothing taken from it.
+      if (solid === origin) continue;
       kept.set(
         origin,
         (kept.get(origin) ?? 0) + kernel.volume(solid, MEASUREMENT_DEFLECTION)

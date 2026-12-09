@@ -90,6 +90,43 @@ describe('sectionViewCut (#2900)', () => {
     });
   });
 
+  it('never draws a body shown cut that the kernel did not measure crossed beside one it did (re-check)', () => {
+    // A face the first body had, flush with a step's plane, would be
+    // hatched though nothing was cut from it.
+    const flush: DrawingSectionBody = { ...body(false), cutFaces: [0] };
+    expect(
+      sectionViewCut(
+        [plate, lug],
+        missed,
+        parts([plate, flush], [lug, body(true)])
+      )
+    ).toEqual({ refusal: MISSED });
+    // Nor one cut only from its mesh, clipped as though it were crossed.
+    const approximate = { ...body(false), approximate: 'Cut from its mesh.' };
+    expect(
+      sectionViewCut(
+        [plate, lug],
+        missed,
+        parts([plate, approximate], [lug, body(true)])
+      )
+    ).toEqual({ refusal: MISSED });
+    // A body wholly behind the plane, shown uncut, is drawn beside it.
+    const behind = body(false);
+    const crossedLug = body(true);
+    expect(
+      sectionViewCut(
+        [plate, lug],
+        missed,
+        parts([plate, behind], [lug, crossedLug])
+      )
+    ).toEqual({
+      bodies: new Map([
+        [plate, { body: behind, rowKey: ROW }],
+        [lug, { body: crossedLug, rowKey: ROW }]
+      ])
+    });
+  });
+
   it('counts a body the kernel says is crossed with no face in the plane, as a stepped cut’s jog leaves it (review)', () => {
     const jogged: DrawingSectionBody = { ...body(false), crossed: true };
     const drawn = sectionViewCut([plate], missed, parts([plate, jogged]));
