@@ -708,12 +708,13 @@ function throughHoleHeldEnds(
     const into = normals.map((normal) => dot(normal!, axis) * outward < 0);
     if (into.every(Boolean)) return true;
     if (into.some(Boolean)) return false;
-    // Exactly in the rim's plane: the face's own analytic plane passes
-    // within the radius-scaled tolerance of the rim's plane everywhere over
-    // the face's boundary. Boundary points are projected onto that plane
-    // first, so an edge lying off it inside its own tolerance does not count.
-    // The rim tolerance scales with the wall's length and would let the
-    // search climb a shallow ramp.
+    // In the rim's plane: both the face's boundary and its own analytic
+    // plane, over that boundary, lie within the radius-scaled part of the rim
+    // tolerance of the rim's plane. Checking both admits a ceiling whose seam
+    // or plane sits off Z by an edge-tolerance sliver. The full rim tolerance
+    // scales with the wall's length and would let the search climb a shallow
+    // ramp.
+    const level = Math.max(DIRECT_EDIT_TOLERANCE, geometry.radius * 1e-5);
     const coplanar = (candidate: number) => {
       const normal = squarePlane(candidate);
       if (normal === null || dot(normal, axis) * outward <= 0) return false;
@@ -743,8 +744,9 @@ function throughHoleHeldEnds(
             y: point.y - off * unit.y,
             z: point.z - off * unit.z
           };
-          const along = dot(subtract(onPlane, geometry.axisStart), axis);
-          if (Math.abs(along - at) > fine) return false;
+          const height = (value: Vec3) =>
+            Math.abs(dot(subtract(value, geometry.axisStart), axis) - at);
+          if (height(point) > level || height(onPlane) > level) return false;
         }
         return points.length >= 3;
       });

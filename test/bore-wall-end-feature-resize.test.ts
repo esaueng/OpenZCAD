@@ -334,9 +334,10 @@ function partitionedCeiling(kernel: RemusKernel) {
  * The same counterbore with its ceiling split by a full R6 ring into an
  * inner annulus on the bore's rim and an outer one on the counterbore's
  * wall, so only a search across the ring finds the pocket. Both faces lie
- * on Z=4 exactly; the ring is lifted by `lift` inside its tolerance.
+ * on Z=4 exactly unless `shift` raises the outer face's plane; the ring is
+ * lifted by `lift`. Either offset stays inside the edges' declared tolerance.
  */
-function ringedCeiling(kernel: RemusKernel, lift: number) {
+function ringedCeiling(kernel: RemusKernel, lift: number, shift = 0) {
   let solid = kernel.cut(stock(kernel), cylinder(kernel, BORE, -1, 17));
   solid = kernel.cut(solid, cylinder(kernel, 14, -1, 4));
   interface Use {
@@ -363,7 +364,7 @@ function ringedCeiling(kernel: RemusKernel, lift: number) {
     faces: {
       outer_wire: number;
       inner_wires: number[];
-      surface: { Plane?: { d: number } };
+      surface: { Plane?: { d: number; normal?: number[] } };
     }[];
     shells: { faces: number[] }[];
     boundary_authority: {
@@ -382,7 +383,7 @@ function ringedCeiling(kernel: RemusKernel, lift: number) {
   const uses = authority.loops[outer]!.coedges.map(
     (index) => authority.coedges[index]!
   );
-  const tolerance = Math.max(1e-7, 5 * lift);
+  const tolerance = Math.max(1e-7, 5 * lift, 5 * shift);
   const vertices = new Map<number, number>();
   const ringVertex = (index: number, center: number[]) => {
     if (!vertices.has(index)) {
@@ -441,6 +442,17 @@ function ringedCeiling(kernel: RemusKernel, lift: number) {
       .reverse()
   );
   const face = arena.faces[ceiling]!;
+  if (shift !== 0) {
+    const plane = face.surface.Plane!;
+    const normal = plane.normal!;
+    face.surface = { Plane: { ...plane, d: plane.d + shift * normal[2]! } };
+    for (const use of uses) {
+      const edge = arena.edges[use.edge]!;
+      edge.tolerance = tolerance;
+      for (const index of [edge.start, edge.end])
+        arena.vertices[index]!.tolerance = tolerance;
+    }
+  }
   const holes = authority.faces[ceiling]!.inner_loops;
   arena.faces.push({
     ...face,
@@ -804,6 +816,18 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
       );
     }
   );
+
+  it('refuses rather than sink a ceiling whose outer plane sits just above its rings', () => {
+    // Rings on Z=4 bound an outer face whose plane is 0.00001 mm higher,
+    // inside the edges' 0.00005 mm tolerance. The step is held, and the cut
+    // stopping at the rim is refused instead of overtravelling into the
+    // counterbore.
+    const kernel = new RemusKernel();
+    const solid = ringedCeiling(kernel, 0, 1e-5);
+    expect(() =>
+      resize(kernel, solid, { diameter: BORE, from: 4 }, 15)
+    ).toThrow(/could not be cut exactly where the hole steps/);
+  });
 
   it('does not climb a shallow ramp to take the stock wall for a pocket', () => {
     const kernel = new RemusKernel();
