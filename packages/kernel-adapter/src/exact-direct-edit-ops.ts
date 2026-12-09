@@ -708,17 +708,30 @@ function throughHoleHeldEnds(
     const into = normals.map((normal) => dot(normal!, axis) * outward < 0);
     if (into.every(Boolean)) return true;
     if (into.some(Boolean)) return false;
+    // Exactly in the rim's plane: every point of the face's boundary lies on
+    // it to the radius-scaled tolerance. The rim tolerance scales with the
+    // wall's length and would let the search climb a shallow ramp.
     const coplanar = (candidate: number) => {
       const normal = squarePlane(candidate);
-      const measured = measureFaceGeometry(kernel, candidate);
-      return (
-        normal !== null &&
-        dot(normal, axis) * outward > 0 &&
-        measured !== undefined &&
-        Math.abs(
-          dot(subtract(measured.center, geometry.axisStart), axis) - at
-        ) <= tolerance
-      );
+      if (normal === null || dot(normal, axis) * outward <= 0) return false;
+      return Array.from(kernel.getFaceEdges(candidate)).every((edge) => {
+        const points = kernel.tessellateEdge(edge, tolerance);
+        for (let index = 0; index + 2 < points.length; index += 3) {
+          const along = dot(
+            subtract(
+              {
+                x: points[index]!,
+                y: points[index + 1]!,
+                z: points[index + 2]!
+              },
+              geometry.axisStart
+            ),
+            axis
+          );
+          if (Math.abs(along - at) > fine) return false;
+        }
+        return points.length >= 3;
+      });
     };
     const region = new Set(planes);
     const pending = [...planes];

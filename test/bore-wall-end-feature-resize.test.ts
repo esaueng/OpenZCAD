@@ -330,6 +330,87 @@ function partitionedCeiling(kernel: RemusKernel) {
   return copy!;
 }
 
+/**
+ * A Ø1000 × 4000.006 stock whose Ø10.9 through bore opens onto an 80 mm
+ * square floor at Z=4000, ringed by four ramps rising 0.006 mm to the top.
+ * The ramps are within the long wall's rim tolerance of the floor's plane,
+ * and the top's outer rim is merged into one full circle by an arena edit,
+ * so a search that climbs them would take the stock's own wall for a pocket.
+ */
+function shallowDepression(kernel: RemusKernel) {
+  const square = (half: number, z: number) =>
+    kernel.makePlanarFaceFromWire(
+      kernel.makePolygonWire(
+        Float64Array.of(
+          -half,
+          -half,
+          z,
+          half,
+          -half,
+          z,
+          half,
+          half,
+          z,
+          -half,
+          half,
+          z
+        )
+      )
+    );
+  const cutter = kernel.loft(
+    Uint32Array.of(square(40, 4000), square(440, 4000.012))
+  );
+  const plate = kernel.cut(kernel.makeCylinder(500, 4000.006), cutter);
+  const bored = kernel.cut(plate, cylinder(kernel, BORE, -1, 4001));
+  interface Use {
+    edge: number;
+  }
+  const arena = JSON.parse(
+    new TextDecoder().decode(kernel.serializeSolids(Uint32Array.of(bored)))
+  ) as {
+    edges: {
+      start: number;
+      end: number;
+      curve: { Circle?: { center: number[]; radius: number } } | string;
+      trim: [number, number];
+    }[];
+    wires: { edges: Use[] }[];
+    boundary_authority: { loops: { coedges: number[] }[]; coedges: Use[] };
+  };
+  const arcs = arena.edges.flatMap((edge, index) => {
+    const circle =
+      typeof edge.curve === 'string' ? undefined : edge.curve.Circle;
+    return circle &&
+      Math.abs(circle.radius - 500) < 1e-9 &&
+      Math.abs(circle.center[2]! - 4000.006) < 1e-9
+      ? [index]
+      : [];
+  });
+  expect(arcs).toHaveLength(4);
+  // Keep the last arc: it starts the top face's outer loop.
+  const kept = arcs[arcs.length - 1]!;
+  const dropped = arcs.slice(0, -1);
+  const whole = arena.edges[kept]!;
+  whole.end = whole.start;
+  whole.trim = [whole.trim[0], whole.trim[0] + 2 * Math.PI];
+  const keep = (use: Use) => !dropped.includes(use.edge);
+  for (const wire of arena.wires) wire.edges = wire.edges.filter(keep);
+  const authority = arena.boundary_authority;
+  const coedges: Use[] = [];
+  for (const loop of authority.loops)
+    loop.coedges = loop.coedges
+      .map((index) => authority.coedges[index]!)
+      .filter(keep)
+      .map((use) => coedges.push(use) - 1);
+  authority.coedges = coedges;
+  const text = JSON.stringify(arena, (_key, value: unknown) =>
+    Object.is(value, -0) ? '__negative_zero__' : value
+  ).replaceAll('"__negative_zero__"', '-0.0');
+  const [solid] = kernel.deserializeSolids(new TextEncoder().encode(text));
+  expect(kernel.validateSolid(solid!)).toBe(0);
+  return solid!;
+}
+
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
 
 /** Every face's class, size and placement, and its area, to 1e-6. */
@@ -560,6 +641,34 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
       volume - ring(15, BORE) * 12,
       6
     );
+  });
+
+  it('does not climb a shallow ramp to take the stock wall for a pocket', () => {
+    const kernel = new RemusKernel();
+    const solid = shallowDepression(kernel);
+    const face = Array.from(kernel.getSolidFaces(solid)).find((candidate) => {
+      const g = measureFaceGeometry(kernel, candidate);
+      return (
+        g?.surfaceType === 'cylinder' && Math.abs(g.diameter! - BORE) < 1e-6
+      );
+    })!;
+    const source = requireThroughHole(kernel, solid, face);
+    const resized = resizeThroughHole(
+      kernel,
+      solid,
+      face,
+      {
+        kind: 'resize-through-hole',
+        faceHash: 0,
+        sourceDiameter: source.diameter,
+        sourceAxisStart: source.axisStart,
+        sourceAxisEnd: source.axisEnd,
+        diameter: 160
+      },
+      {}
+    );
+    expect(resized.held).toMatchObject({ start: false, end: false, steps: [] });
+    expect(kernel.validateSolid(resized.solid)).toBe(0);
   });
 
   it('does not hold a mouth whose split rim is only half a shoulder', () => {
