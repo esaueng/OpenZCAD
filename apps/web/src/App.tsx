@@ -538,6 +538,11 @@ import {
 import type { CompositeShape } from './lib/sketch/composites';
 import type { SketchSnapHint } from './lib/sketch/inference';
 import type { DrawnEntity } from './lib/sketch/inferenceCommit';
+import {
+  currentSketchRefusal,
+  sketchFinishStatus,
+  type SketchEditRefusalRecord
+} from './lib/sketch/finishStatus';
 import { resolvedSketchPlaneBasis } from './lib/sketch/planeBasis';
 import { sketchEntityEditTarget } from './lib/sketch/editTarget';
 import {
@@ -5757,6 +5762,8 @@ export function App() {
   // even on the same plane. Counted here, with `interactionRef`, so async
   // work that reads one sees the other in step.
   const sketchSessionGenerationRef = useRef(0);
+  // #2471: the last sketch edit History filed as "Edit not saved".
+  const sketchEditRefusalRef = useRef<SketchEditRefusalRecord | null>(null);
   const lastInteractionModeRef = useRef(interaction.mode);
   if (interaction.mode !== lastInteractionModeRef.current) {
     if (lastInteractionModeRef.current === 'sketch') {
@@ -8227,6 +8234,16 @@ export function App() {
       version: current.version,
       error
     });
+    // #2471: a sketch edit refused in this session is what Finish reports,
+    // not a completion, while the model is still the one it left.
+    if (interactionRef.current.mode === 'sketch') {
+      sketchEditRefusalRef.current = {
+        generation: sketchSessionGenerationRef.current,
+        projectId: current.projectId,
+        version: current.version,
+        message: error.message
+      };
+    }
     // The record and its dismiss control live in History: bring it into
     // view (unpinned if closed, out of the parking slot if parked).
     setPanelLayout((layout) =>
@@ -29583,11 +29600,22 @@ export function App() {
       manager && sketchId
         ? findSketch(manager.document, sketchId as SketchId)
         : null;
+    // #2471: an edit this session refused left the model as it was; say so
+    // with History's reason rather than calling the sketch finished.
+    const finished = sketchFinishStatus(
+      sketch?.name ?? null,
+      currentSketchRefusal(
+        sketchEditRefusalRef.current,
+        generation,
+        manager?.document
+      )
+    );
+    sketchEditRefusalRef.current = null;
     dispatchInteraction({ type: 'exit-sketch' });
     setTool(null);
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
-    setStatus(sketch ? `${sketch.name} finished.` : 'Sketch closed.');
+    setStatus(finished.text, finished.refusal ? { refusal: true } : undefined);
   }
 
   /**
