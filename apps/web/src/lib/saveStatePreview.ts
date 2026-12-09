@@ -208,6 +208,32 @@ export function previewCameraPose(
 }
 
 /**
+ * #2431: the move for the camera as a version opens for preview. Only the
+ * project's own pose, still the one on screen, is in the project's unit and
+ * moves into the version's. When the project had none (nothing framed yet),
+ * the viewer frames the version as it arrives, in the version's unit
+ * already, and its pose stays as it is.
+ */
+export function previewOpeningCameraPose(state: {
+  camera: ViewportCameraState | null;
+  /** The project's pose when its view was held for the preview. */
+  projectPose: ViewportCameraState | null;
+  projectUnits: UnitSystem;
+  viewportUnits: UnitSystem;
+}): ViewportCameraState | null {
+  const { camera, projectPose } = state;
+  if (!camera || !projectPose || !samePose(camera, projectPose)) return null;
+  return previewCameraPose(camera, state.projectUnits, state.viewportUnits);
+}
+
+function samePose(a: ViewportCameraState, b: ViewportCameraState): boolean {
+  return (
+    a.position.every((value, axis) => value === b.position[axis]) &&
+    a.target.every((value, axis) => value === b.target[axis])
+  );
+}
+
+/**
  * #2431: what the previewed version has, by the ids the model panels key
  * their rows by. Objects and History list the project while a version is on
  * screen (their actions are the project's, and refused meanwhile), so a row

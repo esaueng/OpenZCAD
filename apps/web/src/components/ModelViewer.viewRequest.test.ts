@@ -60,21 +60,6 @@ describe('startRequestedView', () => {
     expect(scene.cancelCameraTween).not.toHaveBeenCalled();
   });
 
-  // #2431: a preview closed with no project pose to return to.
-  it('owes the opening fit again for a reframe, cancelling any glide', () => {
-    const scene = { ...context(), hasFitCamera: true };
-    startRequestedView(
-      scene as never,
-      { view: { reframe: true }, nonce: 1 } as never,
-      { current: null }
-    );
-    expect(scene.hasFitCamera).toBe(false);
-    expect(scene.cancelCameraTween).toHaveBeenCalledTimes(1);
-    expect(scene.startCameraTween).not.toHaveBeenCalled();
-    expect(scene.restoreView).not.toHaveBeenCalled();
-    expect(scene.requestRender).toHaveBeenCalled();
-  });
-
   // Review of #2712: a clearance asked for before a view the user picked
   // (the side sheet still rising) must not replace that view's glide.
   it('marks the view as asked for, so earlier clearances yield', () => {

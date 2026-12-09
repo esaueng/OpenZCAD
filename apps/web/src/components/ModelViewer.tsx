@@ -3016,21 +3016,13 @@ export function startRequestedView(
     return;
   }
   handled.current = { context, nonce: request.nonce };
-  const target = request.view;
-  if (typeof target === 'object' && 'reframe' in target) {
-    // #2431: what the camera framed is gone and nothing replaces its pose;
-    // the opening fit is owed again, to the next bodies shown.
-    context.cancelCameraTween();
-    context.hasFitCamera = false;
-    context.requestRender();
-    return;
-  }
   // An explicit view selection owns the camera even if it arrives before the
   // first body. Otherwise that body's automatic fit can cancel this glide.
   context.hasFitCamera = true;
   // Nor may a clearance asked for before it replace it (`autoCameraMove`).
   noteCameraRequest(context, request.requestedAt);
   const { camera, controls } = context;
+  const target = request.view;
   if (typeof target === 'object' && 'pose' in target && target.instant) {
     context.cancelCameraTween();
     context.restoreView(target.pose, target.projection);

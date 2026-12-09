@@ -21,6 +21,7 @@ import {
   SAVE_PREVIEW_VIEW_REASON,
   previewCameraPose,
   previewLiveOutputRefusal,
+  previewOpeningCameraPose,
   previewedVersionContents,
   previewedVersionPanelNote,
   projectSectionView,
@@ -379,6 +380,41 @@ describe('the camera over a previewed version (#2431)', () => {
     expect(back.orthographicHalfHeight).toBeCloseTo(1.25, 9);
   });
 
+  it('moves the project’s pose as a version opens, never a pose the viewer framed the version with', () => {
+    const opening = {
+      projectUnits: 'inch' as const,
+      viewportUnits: 'mm' as const
+    };
+    // The project's pose is still on screen: it moves into millimetres.
+    const moved = previewOpeningCameraPose({
+      ...opening,
+      camera: { ...inches },
+      projectPose: inches
+    })!;
+    expect(moved.position[0]).toBeCloseTo(50.8, 9);
+    // The project had none: the viewer framed the version as it arrived,
+    // in the version's millimetres already, so it is not scaled again.
+    const framed: ViewportCameraState = {
+      ...inches,
+      position: [50.8, -76.2, 38.1]
+    };
+    expect(
+      previewOpeningCameraPose({
+        ...opening,
+        camera: framed,
+        projectPose: null
+      })
+    ).toBeNull();
+    // Nor when something else moved it from the project's pose meanwhile.
+    expect(
+      previewOpeningCameraPose({
+        ...opening,
+        camera: framed,
+        projectPose: inches
+      })
+    ).toBeNull();
+  });
+
   it('leaves the camera alone in the same unit, or with no pose yet', () => {
     expect(previewCameraPose(inches, 'inch', 'inch')).toBeNull();
     expect(previewCameraPose(null, 'inch', 'mm')).toBeNull();
@@ -451,18 +487,18 @@ describe('the project view held over a previewed version (#2431)', () => {
     expect(app).toMatch(/suspendProjectViewRef\.current = suspendProjectView;/);
   });
 
-  it('frames the project afresh when it ends with no pose to go back to', () => {
+  it('keeps the view in the project’s unit when it ends with no pose to go back to', () => {
     // The hold has no pose when nothing had reported one: the camera on
-    // screen framed the version, so closing it (or a refresh ending it)
-    // frames the project as an opening does rather than staying there.
+    // screen framed the version, in its unit. Closing it (or a refresh
+    // ending it) keeps that view, moved into the project's unit at once.
     expect(app).toMatch(
-      /if \(restored\.pose\)\s+requestView\(\{[\s\S]{0,200}?\}\);[\s\S]{0,400}?else \{[\s\S]{0,200}?reframeProject\(project\);/
+      /if \(restored\.pose\)\s+requestView\(\{[\s\S]{0,200}?\}\);[\s\S]{0,400}?else \{[\s\S]{0,200}?keepPreviewedViewIn\(project\.units\);/
     );
     expect(app).toMatch(
-      /if \(refreshed\?\.pose\)[\s\S]{0,400}?else if \(refreshed\) reframeProject\(normalized\);/
+      /if \(refreshed\?\.pose\)[\s\S]{0,400}?else if \(refreshed\) keepPreviewedViewIn\(normalized\.units\);/
     );
     expect(app).toMatch(
-      /function reframeProject\([\s\S]{0,300}?requestFit\(\);\s+else requestView\(\{ reframe: true \}\);/
+      /function keepPreviewedViewIn\(units: UnitSystem\) \{\s+const shownUnits = previewCameraUnitsRef\.current;[\s\S]{0,200}?previewCameraPose\(shownCameraPose\(\), shownUnits, units\)[\s\S]{0,120}?instant: true/
     );
   });
 

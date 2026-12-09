@@ -96,8 +96,8 @@ export interface ProjectView {
     /**
      * The pose the mounted viewer lands on. Null only when this restore
      * ended a hold (#2431) and the project has no pose at all: the camera
-     * frames a previewed version, so the viewer is to frame the project
-     * afresh, as an opening does.
+     * on screen frames a previewed version, in that version's unit, and the
+     * caller keeps that view in the project's unit.
      */
     pose: ViewportCameraState | null;
     projection: ProjectionMode;

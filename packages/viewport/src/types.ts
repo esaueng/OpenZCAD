@@ -48,14 +48,6 @@ export type ViewRequestTarget =
        * belongs to neither unit.
        */
       instant?: boolean;
-    }
-  | {
-      /**
-       * #2431: the camera on screen framed something else (a previewed
-       * saved version) and there is no pose to go back to: the next bodies
-       * shown are framed as an opening frames them.
-       */
-      reframe: true;
     };
 
 export type ProjectionMode = 'perspective' | 'orthographic';
