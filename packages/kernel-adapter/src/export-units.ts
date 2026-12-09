@@ -178,9 +178,10 @@ export const DEVIATION_SAMPLE_TRIANGLES = 40_000;
 
 /**
  * Largest distance from the tessellation to the exact faces it stands for.
- * Every triangle is measured at its corners: the stored (float32) vertex
- * positions, which on a tilted or distant plane can sit off the exact
- * carrier by more than any chord tolerance. A triangle on a curved face is
+ * Every triangle is measured at its corners: the vertex positions as the
+ * file stores them (float32, or the text a format writes; #2858), which on
+ * a tilted or distant plane can sit off the exact carrier by more than any
+ * chord tolerance. A triangle on a curved face is
  * also measured at its centroid and edge midpoints, where a flat facet strays
  * furthest from a convex or concave carrier; on a plane those interior points
  * are interpolations of the corners and add nothing. Shared corners are

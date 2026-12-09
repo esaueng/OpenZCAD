@@ -438,7 +438,6 @@ import {
   declareThreeMfUnit,
   explicitAngularTolerance,
   exportLengthScale,
-  measureMeshDeviation,
   type ExportUnitOptions,
   type MeshExportTolerances
 } from './export-units';
@@ -1377,8 +1376,10 @@ export interface ExactKernelAdapter {
    * watertightness, triangle count and the measured deviation from the
    * exact faces, per body, at the given deflection (mm) and angular
    * tolerance. `units` is the space the writer tessellates in — the export
-   * unit, or millimetres for GLB — so the float32 mesh measured is the one
-   * saved; deviations are still reported in millimetres. #2498: the
+   * unit, or millimetres for GLB — so the mesh measured is the one saved;
+   * deviations are still reported in millimetres. #2858: its corners are
+   * measured as each of `formats` stores them (float32, six decimals or
+   * every digit; float32 without formats). #2498: the
    * bodies and solids are the mesh writers' own, each part posed where the
    * assembly solved it, and `failures` reads the builds as they do.
    * #2860: of the export's whole request (`MeshQualityOptions`); what the
@@ -12070,6 +12071,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       tolerances.failures !== undefined
     ).catch(refused);
     const records = await substitutionRecords(tolerances.activeRowFor);
+    // #2858: loaded on a check's request, so the exact chunk does not carry
+    // the writers' precision rules.
+    const written = await import('./mesh-written-precision');
     return this.withExportBuild(document, (kernel, build) => {
       // #2498: the bodies the mesh writers write, each as they write it:
       // from its part's own row, scaled into the export unit and placed
@@ -12081,6 +12085,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // a format cannot record (`exportMesh`, `exportStl`).
       const listed: BodyId[] = [];
       const rowSolids = new Map<BodyId, RowWrittenBody>();
+      // #2858: the bodies of the file each body is written in.
+      const fileOf = new Map<BodyId, BodyId[]>();
       try {
         for (const file of tolerances.perBody
           ? requested.map((bodyId) => [bodyId])
@@ -12098,8 +12104,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           );
           if (records && selection.substitutions.length > 0 && unrecorded)
             throw new Error(records.unrecordedSubstitutionRefusal(unrecorded));
-          for (const bodyId of selection.bodyIds)
+          for (const bodyId of selection.bodyIds) {
             if (!listed.includes(bodyId)) listed.push(bodyId);
+            fileOf.set(bodyId, selection.bodyIds);
+          }
           for (const [bodyId, solid] of selection.rowSolids)
             rowSolids.set(bodyId, solid);
         }
@@ -12146,8 +12154,26 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const posed = new Map(
         prepared.map(({ bodyId, solids }) => [bodyId, solids])
       );
+      // #2858: the precision each selected format stores a body's corners
+      // at, from the file it is written in. Without formats, float32: the
+      // coarsest any writer stores.
+      const precisionsOf = (bodyId: BodyId) => {
+        const file = (fileOf.get(bodyId) ?? [bodyId]).filter((id) =>
+          bodyIds.includes(id)
+        );
+        return written.meshWrittenPrecisions(tolerances.formats, {
+          solidCount: file.reduce(
+            (sum, id) => sum + (posed.get(id)?.length ?? 0),
+            0
+          ),
+          referenceMesh: file.some(
+            (id) => !rowSolids.has(id) && !!build.shapes.get(id)?.referenceMesh
+          )
+        });
+      };
       const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
         const solids = posed.get(bodyId) ?? [];
+        const precisions = precisionsOf(bodyId);
         let boundaryEdges = 0;
         let nonManifoldEdges = 0;
         let triangleCount = 0;
@@ -12159,8 +12185,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         let watertight = solids.length > 0;
         for (const measured of solids) {
           // Checked in the same space the export tessellates (scaled into
-          // the export unit and posed before the float32 quantization the
-          // file stores), so the verdict describes the file being written.
+          // the export unit and posed before the quantization the file
+          // stores), so the verdict describes the file being written.
           const quality = readMeshQuality(
             kernel.meshQuality(measured, unitDeflection, angular)
           );
@@ -12176,15 +12202,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             angular
           );
           try {
-            const deviation = measureMeshDeviation({
-              positions: grouped.positions,
-              indices: grouped.indices,
-              faceOffsets: grouped.faceOffsets,
-              faces: kernel.getSolidFaces(measured),
-              isPlanar: (face) => kernel.getSurfaceType(face) === 'plane',
-              distance: (x, y, z, face) =>
-                kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0
-            });
+            // #2858: at the corners each selected format stores, worst
+            // kept: what the files promise.
+            const deviation = written.measureWrittenDeviation(
+              kernel,
+              measured,
+              grouped,
+              precisions,
+              { deflection: unitDeflection, angular }
+            );
             // Counted the way the sanitizers filter the written file (zero
             // area at float32, the precision STL and PLY store), not the
             // kernel's welded count, which drops a different set.

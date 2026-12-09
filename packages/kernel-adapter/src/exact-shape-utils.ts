@@ -567,7 +567,8 @@ export interface BodyMeshQuality {
   triangleCount: number;
   /**
    * Largest measured distance, in millimetres, from those triangles (their
-   * stored vertices, and on curved faces their interiors) to the exact faces.
+   * vertices as the checked formats store them, and on curved faces their
+   * interiors) to the exact faces. #2858: of several formats, the coarsest.
    */
   maxDeviation: number;
   /** Triangles measured, and how many there were. */
