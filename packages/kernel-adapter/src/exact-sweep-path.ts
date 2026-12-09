@@ -343,8 +343,10 @@ interface ChainedPiece {
 
 /**
  * How many chain steps {@link chainSampledCurves} may try before it gives
- * the path up as not one chain. A path's ends rarely meet more than one
- * other end, so a chain is found in about as many steps as it has curves.
+ * the path up as not one chain: this many, and eight for every pair of
+ * curve ends. A path's ends rarely meet more than one other end, so the
+ * search from every end of an unbranched chain of n curves takes about
+ * 2n · n steps, well inside it.
  */
 const CHAIN_SEARCH_LIMIT = 20_000;
 
@@ -357,11 +359,10 @@ const CHAIN_SEARCH_LIMIT = 20_000;
  * come in never decides. A curve shorter than the tolerance still joins
  * its neighbours at the ends that meet them.
  *
- * Null when no run takes in every curve, when an open run's free end meets
- * one of its joints at least as closely as the two ends joined there (three
- * curves meet: the path branches), or when the search would run past
- * {@link CHAIN_SEARCH_LIMIT}. A closed run through one point twice (a
- * figure of eight) is one path, and is taken as one.
+ * Null when no run takes in every curve, when a third curve's end meets a
+ * joint (as near both ends joined there as they are to each other: three
+ * or more curves meet, so the path branches, as `chainPathCurves` reads
+ * it), or when the search would run past {@link CHAIN_SEARCH_LIMIT}.
  */
 function chainSampledCurves(
   curves: readonly PathCurve2[],
@@ -369,6 +370,7 @@ function chainSampledCurves(
 ): { pieces: ChainedPiece[]; closed: boolean } | null {
   const count = curves.length;
   if (count === 0) return null;
+  const limit = CHAIN_SEARCH_LIMIT + 8 * (2 * count) ** 2;
   /** Curve end `curve * 2 + side`; side 0 is the curve's start. */
   const point = (end: number) =>
     pieceStart({ curve: curves[end >> 1]!, forward: (end & 1) === 0 });
@@ -407,7 +409,7 @@ function chainSampledCurves(
   const used = new Set<number>();
   const extend = (): boolean => {
     steps += 1;
-    if (steps > CHAIN_SEARCH_LIMIT) return false;
+    if (steps > limit) return false;
     if (entries.length === count) {
       const joints = entries
         .slice(1)
@@ -445,18 +447,17 @@ function chainSampledCurves(
   }
   const chosen = best as Run | null;
   if (!chosen) return null;
-  // A branch: an open run's free end meets one of its joints as closely as
-  // the two ends joined there meet each other (three curves meet).
-  if (!chosen.closed) {
-    const free = [chosen.entries[0]!, chosen.entries[count - 1]! ^ 1];
-    for (let index = 1; index < count; index += 1) {
-      const exit = chosen.entries[index - 1]! ^ 1;
-      const entry = chosen.entries[index]!;
-      const joined = gap(exit, entry);
-      for (const end of free) {
-        if (gap(end, exit) <= joined || gap(end, entry) <= joined) {
-          return null;
-        }
+  // A branch: a third curve's end meets a joint, as near both ends joined
+  // there as they are to each other.
+  for (let index = chosen.closed ? 0 : 1; index < count; index += 1) {
+    const exit = chosen.entries[(index + count - 1) % count]! ^ 1;
+    const entry = chosen.entries[index]!;
+    const joined = gap(exit, entry);
+    for (let other = 0; other < count * 2; other += 1) {
+      const curve = other >> 1;
+      if (curve === exit >> 1 || curve === entry >> 1) continue;
+      if (gap(other, exit) <= joined && gap(other, entry) <= joined) {
+        return null;
       }
     }
   }

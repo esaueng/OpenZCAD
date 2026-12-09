@@ -932,6 +932,64 @@ describe('sampled sweep path runs (#2841)', () => {
     }
   });
 
+  it('takes a branch at an inner joint as no chain, and a figure of eight too', () => {
+    const triangle = [
+      line('a', 0, 0, 5, 0),
+      line('b', 5, 0, 5, 5),
+      line('c', 5, 5, 0, 0)
+    ];
+    // Two tails into one corner: four ends meet there.
+    expect(
+      runsOf(
+        [line('t', -5, 0, 0, 0), ...triangle, line('u', 0, 0, 0, -5)],
+        fromOrigin
+      )
+    ).toBeNull();
+    // Two loops through one point.
+    expect(
+      runsOf(
+        [
+          ...triangle,
+          line('d', 0, 0, -5, 0),
+          line('e', -5, 0, -5, -5),
+          line('f', -5, -5, 0, 0)
+        ],
+        fromOrigin
+      )
+    ).toBeNull();
+  });
+
+  it('joins a short curve far out whose own ends lie nearer each other than the joint', () => {
+    // At 1e10 the join distance is 10: a (1 long) joins b across a gap of 2.
+    const far = 1e10;
+    const curves = [line('a', far, 0, far, 1), line('b', far, 3, far, 30)];
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.abs(point.y)] as const;
+    const along = [
+      { id: 'a', forward: true },
+      { id: 'b', forward: true }
+    ];
+    const tolerance = pathJoinTolerance(far);
+    expect(sampledSweepPathRuns(curves, near, tolerance)).toEqual(along);
+    expect(
+      sampledSweepPathRuns([...curves].reverse(), near, tolerance)
+    ).toEqual(along);
+  });
+
+  it('chains a long unbranched path within the search limit', () => {
+    const curves = Array.from({ length: 300 }, (_, index) =>
+      line(`s${String(index).padStart(3, '0')}`, index, 0, index + 1, 0)
+    );
+    const runs = sampledSweepPathRuns(
+      [...curves].reverse(),
+      fromOrigin,
+      pathJoinTolerance(300)
+    );
+    expect(runs).toEqual(
+      curves.map((curve) => ({ id: curve.id, forward: true }))
+    );
+  });
+
   it('finds the run through every curve when the nearest ends would not make one', () => {
     // At a join distance of 1, a's end is nearest b's end (0.41), but only
     // a → b → c (gaps of 0.76) runs through all three.
