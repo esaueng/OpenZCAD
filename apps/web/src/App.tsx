@@ -650,7 +650,11 @@ import {
   retryWhileStorageCleanupPending,
   isProjectFormatUnsupportedError
 } from './lib/api';
-import { readAccountSession } from './lib/accountSession';
+import {
+  readAccountSession,
+  startupDefersTo,
+  type AccountSessionRead
+} from './lib/accountSession';
 import {
   useEncryptedPins,
   type PinResetTarget
@@ -10817,6 +10821,10 @@ export function App() {
         const verifiedMetadata = new Map<string, ProjectSummary>();
         const local = listLocalProjects();
         let listingPublished = false;
+        // The shelf as startup found it. Once another read has confirmed the
+        // account (#2799), startup shows this device's rows only on a shelf
+        // no listing has replaced since.
+        const shelfAtStartup = latestProjects.current;
         const prepareLibrary = async (
           projects: ProjectSummary[],
           accountId: string | null
@@ -10863,6 +10871,13 @@ export function App() {
           }
         });
         let sessionLookupFailed = false;
+        let startupRead: AccountSessionRead | null = null;
+        // The session another read (Settings' refresh, a sign-in) confirmed
+        // while startup's own check was out and came back unavailable
+        // (#2799). Startup then leaves that session, its keys, listing and
+        // organization mirror standing instead of publishing its own answer.
+        const handoffSession = () =>
+          startupRead ? startupDefersTo(startupRead, sessionRef.current) : null;
         const sessionPromise = bootCloudFunctionsEnabledRef.current
           ? timedAsync('startup.session', async () => {
               // Only a 401 is signed out. A rate limit or server error is
@@ -10874,7 +10889,8 @@ export function App() {
                   isCurrent: () => !cancelled
                 }
               );
-              if (!cancelled)
+              startupRead = read;
+              if (!cancelled && !handoffSession())
                 setSessionUnavailable(read.state === 'unavailable');
               if (read.state === 'signed-in') return read.session;
               sessionLookupFailed = true;
@@ -10890,6 +10906,10 @@ export function App() {
           sessionPromise
         ]);
         if (!isCurrent()) return;
+        // Settled before the listing: a startup that defers lists no shelf of
+        // its own, so it neither replaces the account's listing nor moves the
+        // organization mirror to the signed-out scope.
+        let handoff = handoffSession();
         // Signed out is known now; there is no account left to wait for, so
         // the sign-in form need not wait on the project listing below.
         if (!activeSession) endAccountResolution(accountResolution);
@@ -10897,9 +10917,9 @@ export function App() {
         // listing/decryption still proceeds progressively, with actions gated.
         void local
           .then(async (projects) => {
-            if (startupProjectId) return;
+            if (startupProjectId || handoff) return;
             await prepareLibrary(projects, activeSession?.userId ?? null);
-            if (!isCurrent() || listingPublished) return;
+            if (!isCurrent() || listingPublished || handoffSession()) return;
             setStartupLibraryAccountId(activeSession?.userId ?? null);
             setProjects(projects);
             mark('startup.localLibrary.ready');
@@ -10939,20 +10959,22 @@ export function App() {
               .collaborationCapabilities()
               .catch(() => DISABLED_COLLABORATION_ROLLOUT)
           : Promise.resolve(DISABLED_COLLABORATION_ROLLOUT);
-        const listedPromise = timedAsync('startup.projectList', () =>
-          loadProjectSummaries(
-            activeSession?.userId ?? null,
-            !sessionLookupFailed,
-            { local, progress }
-          )
-        );
+        const listedPromise = handoff
+          ? null
+          : timedAsync('startup.projectList', () =>
+              loadProjectSummaries(
+                activeSession?.userId ?? null,
+                !sessionLookupFailed,
+                { local, progress }
+              )
+            );
         const lastSyncedVersionPromise = startupProjectId
           ? loadLastSyncedVersion(startupProjectId)
           : Promise.resolve(null);
         const [listed, rememberedRemoteResult, lastSyncedVersion] =
           await Promise.all([
             listedPromise,
-            activeSession && startupProjectId
+            activeSession && startupProjectId && listedPromise
               ? lastSyncedVersionPromise.then((baseline) =>
                   loadAccountProjectResult(startupProjectId, {
                     localDocument: rememberedLocal,
@@ -10966,7 +10988,7 @@ export function App() {
             lastSyncedVersionPromise
           ]);
         if (!isCurrent()) return;
-        const merged = listed.projects.map((project) =>
+        const merged = (listed?.projects ?? []).map((project) =>
           withVerifiedShelfMetadata(
             project,
             verifiedMetadata.get(project.projectId)
@@ -10974,7 +10996,7 @@ export function App() {
         );
         const rememberedRemote = rememberedRemoteResult.document;
         const accountOwnsStartupProject = Boolean(
-          startupProjectId && listed.cloudProjectIds.has(startupProjectId)
+          startupProjectId && listed?.cloudProjectIds.has(startupProjectId)
         );
         const accountDocumentNeedsRepair = Boolean(
           accountOwnsStartupProject &&
@@ -10987,7 +11009,7 @@ export function App() {
         const accountMayOwnStartupProject = Boolean(
           accountOwnsStartupProject ||
           (startupProjectId &&
-            !listed.remoteReached &&
+            !listed?.remoteReached &&
             lastSyncedVersion !== null)
         );
         const accountDocumentLoadFailed = Boolean(
@@ -11044,24 +11066,61 @@ export function App() {
             rememberedRemote.version
           );
         }
-        if (!startupProjectId) {
+        if (!startupProjectId && listed && !handoff) {
           await prepareLibrary(merged, activeSession?.userId ?? null);
           if (!isCurrent()) return;
         }
+        // Asked again as startup publishes: Settings can confirm the account
+        // after startup's check gave up and its device listing began.
+        handoff ??= handoffSession();
         listingPublished = true;
-        setStartupLibraryAccountId(activeSession?.userId ?? null);
-        // The session this startup installs just below is the shelf's.
-        const kept = keepingLandedCopies(listed, activeSession?.userId ?? null);
-        if (!kept) return;
-        setProjects(kept.projects(merged));
-        setCloudProjectIds(kept.cloudProjectIds());
-        setAccountProjectListReached(listed.remoteReached);
-        setCloudAvailable(canUseCloud);
-        if (getKeySessionRevision() === keySessionRevision) {
-          if (activeSession) allowKeySession(keySessionRevision);
-          else blockKeySession();
-          sessionRef.current = activeSession;
-          setSession(activeSession);
+        if (handoff || !listed) {
+          // The confirmed session, its keys, cloud state and account listing
+          // stand. Startup adds only this device's rows, and only to a shelf
+          // nothing has listed since startup began (the confirming read may
+          // have failed before it listed), never over the account's listing.
+          // Read as a listing reads it: a device without IndexedDB has no
+          // projects of its own, while a blocked upgrade (an older tab holding
+          // the database) reaches the catch below to say so.
+          const accountId = handoff?.userId ?? null;
+          const rows = listed
+            ? merged
+            : await local.catch((error: unknown) => {
+                if (isLocalStorageBlockedError(error)) throw error;
+                return [];
+              });
+          if (!startupProjectId) {
+            await prepareLibrary(rows, accountId);
+            if (!isCurrent()) return;
+          }
+          // Shelf moves made on these rows go to the confirmed account, as
+          // they do on the rows a signed-in startup shows before its listing:
+          // the confirming read set the mirror's scope but may have stopped
+          // before its own listing named the account.
+          if (accountId !== null && sessionRef.current?.userId === accountId)
+            shelfListingAccount = accountId;
+          setStartupLibraryAccountId(accountId);
+          setProjects((current) =>
+            current === shelfAtStartup ? rows : current
+          );
+        } else {
+          setStartupLibraryAccountId(activeSession?.userId ?? null);
+          // The session this startup installs just below is the shelf's.
+          const kept = keepingLandedCopies(
+            listed,
+            activeSession?.userId ?? null
+          );
+          if (!kept) return;
+          setProjects(kept.projects(merged));
+          setCloudProjectIds(kept.cloudProjectIds());
+          setAccountProjectListReached(listed.remoteReached);
+          setCloudAvailable(canUseCloud);
+          if (getKeySessionRevision() === keySessionRevision) {
+            if (activeSession) allowKeySession(keySessionRevision);
+            else blockKeySession();
+            sessionRef.current = activeSession;
+            setSession(activeSession);
+          }
         }
         void collaborationPromise.then((capabilities) => {
           if (
@@ -11181,11 +11240,13 @@ export function App() {
           clearActiveProject(undefined, startupPointer);
         }
         // The mode only: the shelf heading beside this footer counts the
-        // parts, and a second count here said the same thing twice.
+        // parts, and a second count here said the same thing twice. A
+        // confirmed session startup deferred to writes its own.
+        if (handoff) return;
         setStatus(
           !bootCloudFunctionsEnabledRef.current
             ? LIBRARY_MODE_STATUS.offlineMode
-            : activeSession && listed.remoteReached
+            : activeSession && listed?.remoteReached
               ? LIBRARY_MODE_STATUS.cloudReady
               : sessionLookupFailed
                 ? LIBRARY_MODE_STATUS.offline
