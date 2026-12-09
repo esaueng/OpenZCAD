@@ -1637,6 +1637,54 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
     ]);
   });
 
+  it('builds as main does when parting every doubtful joint at once leaves nothing joined (#2503 review 3)', async () => {
+    // Both joints start in doubt. Main parts the vertical chain first,
+    // which moves its reliefs, and the horizontal joint then holds; parting
+    // both at once leaves bend 3 short of the material and nothing joined,
+    // so that refusal must still give way to main's plan.
+    const part = sheet(
+      polygon([
+        [0, -10000],
+        [10, -10000],
+        [10, 0],
+        [48, 0],
+        [48, 40],
+        [10, 40],
+        [10, 180],
+        [48, 180],
+        [48, 220],
+        [10, 220],
+        [10, 222],
+        [48, 222],
+        [48, 260],
+        [0, 260]
+      ]),
+      [
+        line(24, 0, 24, 110),
+        line(24.000095, 110, 24.000095, 220),
+        line(0, 230, 20.737986599415347, 230),
+        line(20.737986599415347, 230, 48, 230)
+      ],
+      ([a, b, c, d], sketchId) => {
+        const relief = {
+          shape: 'rectangular' as const,
+          width: 14,
+          extension: 1
+        };
+        return [
+          bend('a', sketchId, a!, { relief }),
+          bend('b', sketchId, b!, { relief }),
+          bend('c', sketchId, c!, { relief: { shape: 'none' } }),
+          bend('d', sketchId, d!, { relief: { shape: 'none' } })
+        ];
+      },
+      { fixedPoint: [5, 245] },
+      [{ x: 5, y: 5 }]
+    );
+    const derived = await adapter.syncDocument(part.document);
+    expect(refusalCode(derived)).toBeUndefined();
+  });
+
   it('reads a joint from both guides’ ends, whatever the order of the bend table (#2503 review)', async () => {
     // Guide ends 1.25e-6 apart, inside the join tolerance (1e-8 of the
     // blank's diagonal, 1.6e-6), by the lower tab's edge at y = 40: A's end

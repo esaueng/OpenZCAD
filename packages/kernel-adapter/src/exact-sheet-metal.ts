@@ -1752,9 +1752,13 @@ function planSheetMetal(
         if (joints.size + rows.size === before) return planApart(input);
         continue;
       }
+      // #2503 review: a joints plan that differs from the chains plan does
+      // not decide a refusal, even with nothing left joined; the chains plan
+      // does, with its own fallbacks.
+      if (parting === 'joints' && (joints.size > 0 || relaxed)) {
+        return planSheetMetal(input, 'chains');
+      }
       if (!attempt.joined || !(error instanceof KernelRefusal)) throw error;
-      // #2503 review: the chains plan decides, with its own fallbacks.
-      if (joints.size > 0 || relaxed) return planSheetMetal(input, 'chains');
       try {
         return planApart(input);
       } catch (second) {
