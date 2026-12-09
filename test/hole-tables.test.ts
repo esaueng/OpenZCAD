@@ -502,6 +502,21 @@ describe('M01 hole tables: rows and sizes (review)', () => {
     expect(sizes(resolved)).toEqual(['Ø6 THRU', 'Ø12 THRU']);
   });
 
+  it('keeps one hole’s bore split at its seam, or by a gap, one row (#2824)', () => {
+    const resolved = resolveDrawingAnnotation(
+      table(TOP),
+      topView,
+      bores([
+        { hole: 'feat_thru', x: 20, z0: 0, z1: 10 },
+        { hole: 'feat_thru', x: 20, z0: 10, z1: 0 },
+        { hole: 'feat_thru', x: 20, z0: -10, z1: -20 }
+      ]),
+      'mm',
+      () => callout(6)
+    );
+    expect(sizes(resolved)).toEqual(['Ø6 THRU']);
+  });
+
   it('tells sizes apart by the model, not by the printed digits', () => {
     const resolved = resolveDrawingAnnotation(
       table(TOP),
@@ -1992,6 +2007,99 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         shared
       )
     ).toMatchObject({ ok: false, reason: 'holes-unread' });
+  }, 180_000);
+
+  it('lists both bores of one tap a turned copy stacks on its axis (#2824)', async () => {
+    // An 8 deep 1/4-20 tap threaded 5 into the top of a 12 plate at
+    // (15, 22); the plate copied turned half a turn about X round
+    // (0, 22, 0) and joined to it: one axis, two right-hand taps of one
+    // hole, one in from the top and one from the bottom, 8 of material
+    // between them.
+    let document = await drill(plateOf(12), 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      depthMode: 'blind',
+      depth: 8,
+      tapped: { length: 5 }
+    });
+    const plate = last(document);
+    document = transformBody(document, {
+      name: 'Turned copy',
+      targetBodyId: plate,
+      translation: { x: 0, y: 0, z: 0 },
+      rotationDeg: { x: 180, y: 0, z: 0 },
+      pivot: { x: 0, y: 22, z: 0 },
+      copy: true
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    const joined = last(document);
+    const derived = await adapter.syncDocument(document);
+    expect(derived.bodyRepresentations[joined]?.consumed).toBe(false);
+    const holes = calloutsOf(document, derived);
+    const read = (hiddenLines: boolean) =>
+      resolveDrawingAnnotation(
+        table(TOP),
+        { ...view(TOP, joined), hiddenLines },
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+    // With hidden lines both bores show: each its own row, at one place.
+    const seen = read(true);
+    expect(seen.ok).toBe(true);
+    if (!seen.ok || seen.resolved.kind !== 'hole-table') return;
+    expect(seen.resolved.rows).toEqual([
+      ['A1', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 × 8 DEEP'],
+      ['A2', '15', '22', '1/4-20 UNC × 5 DEEP, Ø5.11 × 8 DEEP']
+    ]);
+    expect(seen.resolved.unread).toBeUndefined();
+    // Without them only the top one's opening shows.
+    expect(sizes(read(false))).toEqual(['1/4-20 UNC × 5 DEEP, Ø5.11 × 8 DEEP']);
+  }, 180_000);
+
+  it('keeps one modeled tap through a joined plate one row (#2824)', async () => {
+    // The plate and its turned copy joined first, then one 1/4-20 tap
+    // threaded through all 24 of it: one bore, one row, seen either way.
+    let document = plateOf(12);
+    const plate = last(document);
+    document = transformBody(document, {
+      name: 'Turned copy',
+      targetBodyId: plate,
+      translation: { x: 0, y: 0, z: 0 },
+      rotationDeg: { x: 180, y: 0, z: 0 },
+      pivot: { x: 0, y: 22, z: 0 },
+      copy: true
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: {}
+    });
+    const joined = last(document);
+    const derived = await adapter.syncDocument(document);
+    const holes = calloutsOf(document, derived);
+    for (const hiddenLines of [false, true]) {
+      const resolved = resolveDrawingAnnotation(
+        table(TOP),
+        { ...view(TOP, joined), hiddenLines },
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+      expect(resolved.ok).toBe(true);
+      if (!resolved.ok || resolved.resolved.kind !== 'hole-table') return;
+      expect(resolved.resolved.rows).toEqual([
+        ['A1', '15', '22', '1/4-20 UNC THRU']
+      ]);
+      expect(resolved.resolved.unread).toBeUndefined();
+    }
   }, 180_000);
 
   it('tells equal taps of a plate joined to its mirror apart by hand alone (#2496)', async () => {

@@ -4899,7 +4899,9 @@ const measuredKey = (n: number) => Number(n.toPrecision(9));
  * Only the bores the view shows (review): one whose opening the bodies
  * cover is left out unless the view draws hidden lines, and a detail lists
  * only the bores inside its circle. Bores at one place are one row only
- * when they are one hole's (a bore split at its seam); a size is the
+ * when they are one hole's (a bore split at its seam); holes read from
+ * their geometry with material between them are a row each, though they
+ * take one hole's callout (#2824); a size is the
  * hole's model callout, not its printed text. A bore a whole-body pattern
  * copied names no hole, so it breaks the table rather than go missing.
  */
@@ -4928,6 +4930,11 @@ function holeTable(
     bodyId: string;
     /** Empty for a bore read from its geometry alone. */
     holeId: string;
+    /**
+     * Where along the view a hole read from its geometry runs, its ends
+     * the nearer the eye first; absent for one a bore's name lists.
+     */
+    span?: { near: number; far: number };
   }[] = [];
   /** Where named bores run along the view, so their other pieces join them. */
   const named: {
@@ -4982,7 +4989,8 @@ function holeTable(
     bodyId: string,
     holeId: string,
     callout: HoleCallout,
-    at: { u: number; v: number }
+    at: { u: number; v: number },
+    span?: { near: number; far: number }
   ) => {
     // A cosmetic thread is called out as the cut one is: one size.
     const group = canonicalJson({
@@ -4992,13 +5000,22 @@ function holeTable(
         ? { thread: { ...callout.thread, cosmetic: undefined } }
         : {})
     });
+    // Pieces of one bore (split at its seam) are one row. Two holes read
+    // from their geometry are two however alike (#2824): a hole and its
+    // turned copy on one axis, material between them, take one callout.
+    const apart = (other: { near: number; far: number } | undefined) =>
+      span !== undefined &&
+      other !== undefined &&
+      (span.near > other.far + tolerance(other.far) ||
+        other.near > span.far + tolerance(span.far));
     if (
       bores.some(
         (bore) =>
           bore.bodyId === bodyId &&
           bore.holeId === holeId &&
           bore.group === group &&
-          samePlace(bore, at)
+          samePlace(bore, at) &&
+          !apart(bore.span)
       )
     )
       return;
@@ -5011,7 +5028,8 @@ function holeTable(
       group,
       diameter: callout.diameter,
       bodyId,
-      holeId
+      holeId,
+      ...(span ? { span } : {})
     });
   };
   for (const bodyId of view.bodyIds) {
@@ -5558,7 +5576,10 @@ function holeTable(
         }
       }
       if (owner) {
-        listHole(bodyId, owner.holeId, owner.callout, at);
+        listHole(bodyId, owner.holeId, owner.callout, at, {
+          near: first,
+          far: last
+        });
         continue;
       }
       // Its geometry alone. A counterbore is one wider cylinder, all of it
