@@ -723,6 +723,13 @@ import {
 } from './lib/collaborationCheckpointFallback';
 import { currentCheckpointAuthor } from './lib/checkpointAuthor';
 import {
+  holdRow,
+  holdShown,
+  NO_EXACT_EXPORT_HOLDS,
+  openedPalette,
+  type ExactExportHolds
+} from './lib/exactExportHolds';
+import {
   cancelDesktopSignIn,
   DESKTOP_SLICERS,
   desktopExactExportMenuEnabled,
@@ -24491,42 +24498,32 @@ export function App() {
   // a configuration row's export selector its own row. Only these are read,
   // and only while open: an edit with none open reads no plan, and builds
   // no row.
-  const [exactExportHolds, setExactExportHolds] = useState<{
-    shown: number;
-    /** #2459: every opening of the row on screen's entry points so far. */
-    openings: number;
-    rows: ReadonlyMap<string, number>;
-  }>(() => ({ shown: 0, openings: 0, rows: new Map() }));
+  const [exactExportHolds, setExactExportHolds] = useState<ExactExportHolds>(
+    () => NO_EXACT_EXPORT_HOLDS
+  );
   const holdShownExactExport = useCallback(() => {
     let held = true;
-    setExactExportHolds((holds) => ({
-      ...holds,
-      shown: holds.shown + 1,
-      openings: holds.openings + 1
-    }));
+    setExactExportHolds((holds) => holdShown(holds, 1));
     return () => {
       if (!held) return;
       held = false;
-      setExactExportHolds((holds) => ({ ...holds, shown: holds.shown - 1 }));
+      setExactExportHolds((holds) => holdShown(holds, -1));
     };
   }, []);
   const holdRowExactExport = useCallback((rowId: string) => {
     let held = true;
-    const count = (by: number) =>
-      setExactExportHolds((holds) => {
-        const rows = new Map(holds.rows);
-        const next = (rows.get(rowId) ?? 0) + by;
-        if (next > 0) rows.set(rowId, next);
-        else rows.delete(rowId);
-        return { ...holds, rows };
-      });
-    count(1);
+    setExactExportHolds((holds) => holdRow(holds, rowId, 1));
     return () => {
       if (!held) return;
       held = false;
-      count(-1);
+      setExactExportHolds((holds) => holdRow(holds, rowId, -1));
     };
   }, []);
+  // #2459: the palette's opening is counted as an entry point's; its
+  // closing is not.
+  useEffect(() => {
+    if (paletteOpen) setExactExportHolds(openedPalette);
+  }, [paletteOpen]);
   const exactExportWanted: ExactExportRequest[] = [];
   for (const rowId of [
     ...(exactExportHolds.shown > 0 || paletteOpen ? [shownExportRowId] : []),
@@ -24540,9 +24537,9 @@ export function App() {
     geometry.planExactExport,
     exactExportWanted,
     // #2459: the desktop app's native menu keeps the row on screen shown,
-    // so the File menu or the palette opening over it is counted here, and
-    // a failed read or a transient plan is read again as it opens.
-    { openings: exactExportHolds.openings * 2 + (paletteOpen ? 1 : 0) }
+    // so an entry point opening over it is counted here, and a failed read
+    // or a transient plan is read again as it opens.
+    { openings: exactExportHolds.openings }
   );
   /**
    * What the STEP and IGES controls of `rowId` add to the shared scope:
