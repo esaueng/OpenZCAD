@@ -303,10 +303,10 @@ function sessionFromSeed(
       plane: seed.slots.plane,
       edges: seed.slots.edges,
       axisLine: null,
-      // A datum, a picture or a primitive is never edited here: no sources,
-      // no image, no placement.
+      // A picture or a primitive is never edited here: no image, no
+      // placement. A datum point holds the earlier point it stands on.
       placement: null,
-      refs: [],
+      refs: seed.slots.refs ? [...seed.slots.refs] : [],
       image: null
     },
     options: { ...seed.options },
@@ -1856,6 +1856,20 @@ export function useInPlaceCommand(
             splitTools = liveHeld.length ? [...liveHeld] : undefined;
             changed = true;
           }
+        }
+        // #2346: so does a datum point's source point while the user has
+        // not picked another, and where it stands now (an undo may have
+        // moved it). Compared whole, its place included.
+        const refsIdentity = (refs: readonly RefPick[] | undefined) =>
+          JSON.stringify(refs ?? []);
+        if (
+          refsIdentity(slots.refs) === refsIdentity(baseline.slots.refs) &&
+          refsIdentity(live.slots.refs) !== refsIdentity(slots.refs)
+        ) {
+          const liveRefs = live.slots.refs ?? [];
+          nextBaseline.slots = { ...nextBaseline.slots, refs: liveRefs };
+          slots = { ...slots, refs: [...liveRefs] };
+          changed = true;
         }
         // Whether a later edit reshapes the body is the feature's now too.
         const reshaped = live.reshapedLater === true;

@@ -15516,6 +15516,8 @@ export function App() {
           (datum) => datum.featureId === featureId
         ),
       datumAxis: (featureId) => current.derived.datumAxes?.[featureId] ?? null,
+      datumPoint: (featureId) =>
+        current.derived.datumPoints?.[featureId] ?? null,
       bodyVertices: (bodyId) => representations[bodyId]?.mesh.vertices ?? null,
       bodyName: (bodyId) => findBodyNode(current, bodyId)?.name ?? null,
       // The feature's own typed refusal in the rebuild `current` carries:
@@ -38215,12 +38217,21 @@ export function App() {
     handleSelectFeatureFromTree(nodeId, false);
   }
 
-  function handleSelectFeatureFromTree(nodeId: string, toggle = true) {
+  /**
+   * `asPick` false opens the row's own editor even while a running command
+   * takes datum rows as picks: Edit properties edits the datum, it never
+   * picks it (#2346).
+   */
+  function handleSelectFeatureFromTree(
+    nodeId: string,
+    toggle = true,
+    asPick = true
+  ) {
     const current = managerRef.current?.document;
     if (!current) return;
     // A datum plane's row is a plane an in-place Mirror or Split can take:
     // the way to reach one a body hides in the viewport.
-    const clicked = ownEntry(current.nodes, nodeId);
+    const clicked = asPick ? ownEntry(current.nodes, nodeId) : undefined;
     // So is it a Plane's or Axis's source, or a plane for a picture.
     // M10: an Align by references takes a datum axis's or point's row as
     // its target too.
@@ -38237,6 +38248,25 @@ export function App() {
       )
     ) {
       const featureId = clicked.featureId;
+      // #2346: an edited datum stands only on what is built before it; its
+      // own row or a later one would make it depend on itself.
+      const editing = inPlaceRef.current.editing;
+      const order = editing
+        ? listFeaturesInOrder(current).map((feature) => feature.featureId)
+        : [];
+      if (
+        editing &&
+        !(
+          order.indexOf(featureId) >= 0 &&
+          order.indexOf(featureId) < order.indexOf(editing.featureId)
+        )
+      ) {
+        setStatus(
+          `${editing.name} can only stand on a datum built before it in History.`,
+          { refusal: true }
+        );
+        return;
+      }
       pickDatumRef((picks, document) =>
         picks.datumFeatureRef(document, featureId)
       );
@@ -40411,7 +40441,10 @@ export function App() {
         run: () => {
           // In the compact workspace the edit form is the sheet's next page.
           if (compactShell) openCompactPanel(null);
-          handleSelectFeatureFromTree(feature.id);
+          // Already open in its editor: it stays open, its draft kept.
+          if (inPlaceRef.current.editing?.featureId === feature.featureId)
+            return;
+          handleSelectFeatureFromTree(feature.id, true, false);
         }
       },
       ...(featureEditsInPlace(feature)

@@ -152,7 +152,7 @@ function untouched(
     bodies: armed.seed.slots.bodies,
     plane: armed.seed.slots.plane,
     edges: armed.seed.slots.edges,
-    refs: [],
+    refs: armed.seed.slots.refs ?? [],
     image: null,
     ...(armed.seed.slots.splitTools
       ? { splitTools: armed.seed.slots.splitTools }
@@ -4079,5 +4079,118 @@ describe('what a Boolean edit picks from', () => {
     expect(representations[bodies.block]!.consumed).toBe(true);
     const mirror = { ...edit, data: { featureKind: 'mirror' } as FeatureData };
     expect(inPlaceEditObjects(representations, document, mirror)).toBeNull();
+  });
+});
+
+describe('editing a point offset from an earlier datum point (#2346)', () => {
+  const EARLIER = 'point_1' as FeatureId;
+  const stored: FeatureData = {
+    featureKind: 'datum-point',
+    definition: {
+      kind: 'offset',
+      from: { type: 'datum-point', datumFeatureId: EARLIER },
+      offset: { x: 0, y: 'wall', z: 3.25 }
+    }
+  };
+  const ctx: InPlaceEditContext = {
+    ...EDIT_CTX,
+    datumPoint: (featureId) =>
+      featureId === EARLIER ? { x: 4, y: 5, z: 6 } : null
+  };
+
+  it('reopens the Point command, not an empty card', () => {
+    expect(inPlaceToolForFeature(stored)).toBe('datum-point');
+    expect(featureEditsInPlace(feature(stored))).toBe(true);
+  });
+
+  it('holds the earlier point as its pick and the offsets on X, Y and Z', () => {
+    const armed = inPlaceEditSeed(feature(stored), ctx)!;
+    expect(armed.tool).toBe('datum-point');
+    expect(armed.seed.slots.refs).toEqual([
+      {
+        kind: 'point',
+        key: `datum-point:${EARLIER}`,
+        source: { type: 'datum-point', datumFeatureId: EARLIER },
+        at: { x: 4, y: 5, z: 6 }
+      }
+    ]);
+    expect(armed.seed.values).toMatchObject({ x: 0, y: 2.5, z: 3.25 });
+    // A typed expression stays typed.
+    expect(armed.seed.raws).toEqual({ y: 'wall' });
+    expect(armed.seed.notice).toBeNull();
+    // The handles stand on the earlier point.
+    const handles = IN_PLACE_TOOL_SPECS['datum-point'].handles(
+      { ...EMPTY_SLOTS_FOR_EDIT, refs: armed.seed.slots.refs! },
+      armed.seed.values,
+      {
+        sketchViews: [],
+        datumAxes: undefined,
+        datumLabel: () => 'Axis',
+        evaluate: EDIT_CTX.evaluate
+      },
+      {}
+    );
+    expect(
+      handles.map((handle) => (handle.params as { origin?: unknown }).origin)
+    ).toEqual([
+      { x: 4, y: 5, z: 6 },
+      { x: 4, y: 5, z: 6 },
+      { x: 4, y: 5, z: 6 }
+    ]);
+  });
+
+  it('writes an untouched edit back as stored', () => {
+    const request = untouched(feature(stored), {}, ctx);
+    expect(request).toEqual({
+      tool: 'datum-point',
+      definition: stored.definition
+    });
+  });
+
+  it('commits a new height and keeps the source point', () => {
+    const request = untouched(feature(stored), { z: 7.5 }, ctx)!;
+    expect(request).toEqual({
+      tool: 'datum-point',
+      definition: {
+        kind: 'offset',
+        from: { type: 'datum-point', datumFeatureId: EARLIER },
+        offset: { x: 0, y: 'wall', z: 7.5 }
+      }
+    });
+    if (request.tool !== 'datum-point') throw new Error('not a point');
+    expect(
+      inPlaceFeatureUpdate(
+        { featureId: 'feat_1' as FeatureId, name: 'Stored', data: stored },
+        request
+      )
+    ).toEqual({
+      featureId: 'feat_1',
+      name: 'Stored',
+      data: {
+        featureKind: 'datum-point',
+        definition: {
+          kind: 'offset',
+          from: { type: 'datum-point', datumFeatureId: EARLIER },
+          offset: { x: 0, y: 'wall', z: 7.5 }
+        }
+      }
+    });
+  });
+
+  it('keeps a source point that does not resolve now, and says so', () => {
+    const armed = inPlaceEditSeed(feature(stored), EDIT_CTX)!;
+    expect(armed.seed.slots.refs).toEqual([
+      expect.objectContaining({
+        kind: 'point',
+        source: { type: 'datum-point', datumFeatureId: EARLIER }
+      })
+    ]);
+    expect(armed.seed.notice).toBe(
+      'Stored: its saved point no longer resolves · pick it again.'
+    );
+    expect(untouched(feature(stored), {}, EDIT_CTX)).toEqual({
+      tool: 'datum-point',
+      definition: stored.definition
+    });
   });
 });
