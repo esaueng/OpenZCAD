@@ -173,8 +173,9 @@ function importChunkUrl<T>(url: string): Promise<T> {
  * `chunk` itself is retried so: one naming another file (a dependency of
  * it, a stylesheet) or none (Safari names none) is tried the plain way
  * again, as before, since a fresh copy of another module would be the
- * wrong module. For chunks with no stylesheet of their own: the fresh
- * import skips the build's stylesheet preload.
+ * wrong module. A fresh try that fails is reported as a stale chunk, as
+ * the build's own import would be. For chunks with no stylesheet of their
+ * own: the fresh import skips the build's stylesheet preload.
  */
 export function loadChunkRetryingFresh<T>(
   chunk: string,
@@ -194,7 +195,14 @@ export function loadChunkRetryingFresh<T>(
     retries += 1;
     const fresh = new URL(failed.href);
     fresh.searchParams.set('retry', String(retries));
-    return importUrl(fresh.href);
+    // Vite's preload helper announces a failed import, which offers the
+    // Reload (`watchPreloadErrors`); a fresh import goes around it, so its
+    // failure is reported here. A dependency of the chunk that failed is
+    // kept failed by the same browsers, and only a reload clears it.
+    return importUrl(fresh.href).catch((error: unknown) => {
+      if (isChunkLoadError(error)) reportStaleChunk(error);
+      throw error;
+    });
   };
 }
 

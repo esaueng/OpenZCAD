@@ -79,14 +79,36 @@ export function isWorkerDown(error: unknown): boolean {
  * it posted one, or the crash was handled first), so it is still
  * worker-down, and anything bounding restarts still counts it.
  */
-export function workerQueuedOutage(message: string): Error {
-  return Object.assign(workerOutage(message, true), { workerQueued: true });
+export function workerQueuedOutage(
+  message: string,
+  behindStarted = false
+): Error {
+  return Object.assign(workerOutage(message, true), {
+    workerQueued: true,
+    ...(behindStarted ? { workerQueuedBehindStarted: true } : {})
+  });
 }
 
 export function isWorkerQueued(error: unknown): boolean {
   return (
     isWorkerDown(error) &&
     (error as { workerQueued?: unknown }).workerQueued === true
+  );
+}
+
+/**
+ * A queued outage (`isWorkerQueued`) where another request the worker had
+ * said it started was still out at the crash (#2550). The worker runs one
+ * job at a time, and a job's result reaches the host before anything the
+ * worker does after it, so the queued request cannot have been the one
+ * running: the hint is all but certain, and the started request is the
+ * one that may have taken the worker down.
+ */
+export function isWorkerQueuedBehindStarted(error: unknown): boolean {
+  return (
+    isWorkerQueued(error) &&
+    (error as { workerQueuedBehindStarted?: unknown })
+      .workerQueuedBehindStarted === true
   );
 }
 

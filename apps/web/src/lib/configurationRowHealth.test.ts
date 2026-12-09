@@ -716,6 +716,42 @@ describe('the background row check', () => {
     expect(scheduler.health(document, 'large')).toEqual(WORKER_DOWN);
   });
 
+  it('never holds a row queued behind a request the worker had started, however often that request takes it down (#2550)', async () => {
+    // A user's export that crashes the worker, tried again after each
+    // restart, while this row's check waits behind it every time.
+    const evaluate = vi
+      .fn<EvaluateRowHealth>()
+      .mockRejectedValueOnce(
+        workerQueuedOutage('Geometry worker crashed.', true)
+      )
+      .mockRejectedValueOnce(
+        workerQueuedOutage('Geometry worker crashed.', true)
+      )
+      .mockRejectedValueOnce(
+        workerQueuedOutage('Geometry worker crashed.', true)
+      )
+      .mockResolvedValue({ kind: 'ok' });
+    const scheduler = new RowValidationScheduler({
+      evaluate,
+      contentKeyOf: (document) => document.name,
+      onChange: () => {},
+      debounceMs: 10
+    });
+    const document = model('a');
+    scheduler.schedule(document, ['large'], true);
+    await vi.advanceTimersByTimeAsync(10);
+    for (let restart = 0; restart < 3; restart += 1) {
+      expect(scheduler.health(document, 'large')).toEqual({
+        kind: 'checking'
+      });
+      scheduler.schedule(document, ['large'], false);
+      scheduler.schedule(document, ['large'], true);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(evaluate).toHaveBeenCalledTimes(4);
+    expect(scheduler.health(document, 'large')).toEqual({ kind: 'ok' });
+  });
+
   it('builds a row that waited on a font again once fonts land, and keeps a final answer', async () => {
     const waiting: ConfigurationRowHealth = {
       kind: 'stand-in',

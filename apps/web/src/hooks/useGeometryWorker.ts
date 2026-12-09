@@ -924,9 +924,17 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       // A request the worker had not said it started (its clock never left
       // null) was most likely still queued behind the job that took the
       // worker down: said so, as a hint (`isWorkerQueued`), but still
-      // worker-down, so no bound on restarts depends on it (#2473).
+      // worker-down, so no bound on restarts depends on it (#2473). Said
+      // more firmly when another request the worker had started was still
+      // out (#2550): that one was running, so a queued one was not.
+      const started = pendingRequests().some((pending) =>
+        [...pending.keys()].some(
+          (requestId) =>
+            (requestClocks.current.get(requestId)?.phase ?? null) !== null
+        )
+      );
       const queued = isWorkerDown(error)
-        ? workerQueuedOutage(error.message)
+        ? workerQueuedOutage(error.message, started)
         : error;
       for (const pending of pendingRequests()) {
         for (const [requestId, request] of pending) {

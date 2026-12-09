@@ -22,7 +22,8 @@ import { geometryContentKey } from '../worker/exactRebuildCache';
 import {
   isWorkerDown,
   isWorkerOutage,
-  isWorkerQueued
+  isWorkerQueued,
+  isWorkerQueuedBehindStarted
 } from '../lib/backgroundWork';
 
 // AS09 slice 4: the loop check the client asks before an export that
@@ -889,6 +890,33 @@ describe('useGeometryWorker', () => {
       // rests on a hint.
       expect(isWorkerDown(reason)).toBe(true);
       expect(isWorkerQueued(reason)).toBe(true);
+      // Behind a request the worker had started (#2550).
+      expect(isWorkerQueuedBehindStarted(reason)).toBe(true);
+    }
+  });
+  it('hints queued requests without a started one ahead of them only as queued (#2550)', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    // Neither said it started: either may be what took the worker down.
+    const first = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const second = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const outcomes = Promise.allSettled([first, second]);
+    await act(async () => {
+      FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
+    });
+    for (const outcome of await outcomes) {
+      expect(outcome).toMatchObject({ status: 'rejected' });
+      const reason: unknown = (outcome as PromiseRejectedResult).reason;
+      expect(isWorkerQueued(reason)).toBe(true);
+      expect(isWorkerQueuedBehindStarted(reason)).toBe(false);
     }
   });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {

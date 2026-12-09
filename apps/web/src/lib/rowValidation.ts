@@ -2,6 +2,7 @@ import type { ProjectDocument } from '@openzcad/shared';
 import {
   isWorkerDown,
   isWorkerQueued,
+  isWorkerQueuedBehindStarted,
   type ForegroundWork
 } from './backgroundWork';
 import type {
@@ -81,9 +82,13 @@ export const WORKER_DOWN: ConfigurationRowHealth = {
  * host's hint (`isWorkerQueued`), still queued behind other work before the
  * row is taken as `WORKER_DOWN` (#2550). A build that was queued could not
  * have taken the worker down, so it is built again once the worker is back
- * rather than left unchecked until the next edit. The hint can be wrong (a
- * build that crashed before its first word arrived), so a row the hint
+ * rather than left unchecked until the next edit. The bare hint can be
+ * wrong (a build that crashed before its first word arrived), so a row it
  * keeps sparing restarts the worker at most once more than one it names.
+ * A build queued behind a request the worker had started
+ * (`isWorkerQueuedBehindStarted`) is never counted: that request was the
+ * one running, and the row's check posts nothing that would bring it back
+ * after a restart, so no loop can rest on it.
  */
 const QUEUED_DOWNS_BEFORE_HOLD = 2;
 
@@ -294,7 +299,10 @@ export class RowValidationScheduler {
           // (#2550): someone else's job took it down. Nothing is cached, so
           // the row is built again once the restarted worker has built the
           // model (`ready` again), and says `checking` until then.
-          if (isWorkerQueued(error) && this.spareQueuedDown(key)) {
+          if (
+            isWorkerQueued(error) &&
+            (isWorkerQueuedBehindStarted(error) || this.spareQueuedDown(key))
+          ) {
             if (abort.signal.aborted) return;
             continue;
           }

@@ -363,6 +363,31 @@ describe('loadChunkRetryingFresh (#2550)', () => {
     ]);
   });
 
+  it('reports a fresh try that fails as a stale chunk, as the build’s own import is', async () => {
+    // The fresh import goes around Vite's preload helper and its
+    // `vite:preloadError`: a dependency kept failed by the browser would
+    // otherwise retry for ever with no Reload offered.
+    const listener = vi.fn();
+    const stop = onStaleChunk(listener);
+    const fetcher = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(''));
+    try {
+      const loader = loadChunkRetryingFresh(
+        'ConfigurationRowsHost',
+        () => Promise.reject(failure('ConfigurationRowsHost-AbC.js')),
+        () => Promise.reject(failure('ConfigurationRowsHost-AbC.js?retry=1'))
+      );
+      await expect(loader()).rejects.toThrow();
+      expect(listener).not.toHaveBeenCalled();
+      await expect(loader()).rejects.toThrow();
+      expect(listener).toHaveBeenCalledOnce();
+    } finally {
+      stop();
+      fetcher.mockRestore();
+    }
+  });
+
   it('tries the plain import again when the failure names another file or none', async () => {
     // A fresh copy of a dependency would be the wrong module.
     for (const error of [
