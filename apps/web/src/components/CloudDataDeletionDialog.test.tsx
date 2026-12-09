@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountDeletionPreview } from '@openzcad/shared';
@@ -423,7 +423,9 @@ describe('CloudDataDeletionDialog', () => {
       />
     );
     const field = await screen.findByLabelText('Deletion confirmation');
-    expect(field).toHaveFocus();
+    // The field commits before the effect that moves focus onto it runs, so
+    // a slow runner can find it while Cancel still has focus (#2848).
+    await waitFor(() => expect(field).toHaveFocus());
     expect(field).toHaveAttribute('type', 'text');
     // A prefix of the address is not yet a mismatch.
     await user.type(field, 'person@');
