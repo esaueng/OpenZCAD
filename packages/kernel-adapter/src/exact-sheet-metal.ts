@@ -30,6 +30,7 @@ import {
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
   isInPlaceTransform,
+  millimetresPerUnit,
   minimumFlangeLength,
   minimumHoleToBendDistance,
   minimumReliefWidth,
@@ -87,7 +88,10 @@ type P2 = readonly [number, number];
 type V3 = SheetMetalVec3;
 
 const DEG = Math.PI / 180;
-/** The kernel's volume of planes and cylinders is analytic at any value. */
+/**
+ * The kernel's volume of planes and cylinders is analytic at any value, in
+ * millimetres: every volume here is read at the part's millimetre size.
+ */
 const VOLUME_DEFLECTION = 1e-4;
 /** Lengths this close, as a fraction of the blank's diagonal, coincide. */
 const LENGTH_TOLERANCE_RATIO = 1e-8;
@@ -97,6 +101,62 @@ const DIRECTION_TOLERANCE = 1e-9;
 const VOLUME_TOLERANCE_RATIO = 1e-7;
 /** A zone box reaches this fraction of the thickness past its line's ends. */
 const ZONE_END_MARGIN_RATIO = 0.01;
+
+/** The centre of `solid`'s bounding box. */
+function boxCentre(kernel: RemusKernel, solid: number): V3 {
+  const box = kernel.boundingBox(solid);
+  return [
+    (box[0]! + box[3]!) / 2,
+    (box[1]! + box[4]!) / 2,
+    (box[2]! + box[5]!) / 2
+  ];
+}
+
+/**
+ * A copy of `solid` at its millimetre size, moved so `centre` is at the
+ * origin: `p ↦ millimetres · (p − centre)`. Volumes do not move with it.
+ */
+function millimetreCopy(
+  kernel: RemusKernel,
+  solid: number,
+  millimetres: number,
+  centre: V3
+): number {
+  const [x, y, z] = centre;
+  const s = millimetres;
+  return kernel.copyAndTransformSolid(
+    solid,
+    affineMatrix([s, 0, 0, -s * x, 0, s, 0, -s * y, 0, 0, s, -s * z])
+  );
+}
+
+/**
+ * The volume of `solid`, in document units, read at its millimetre size.
+ *
+ * The kernel's exact volume routes depend on absolute coordinates: a bend
+ * zone 2 mm thick at metre-stored numbers (0.002) falls through to a chorded
+ * mesh about 1e-5 light, while the same zone at millimetre numbers reads to
+ * rounding (#2416). Reading every document's part at its millimetre size
+ * keeps each volume, and the {@link VOLUME_TOLERANCE_RATIO} checks between
+ * them, the same for one physical part in every stored unit. The copy is
+ * centred on the origin as it is scaled, so a part far from the sketch
+ * origin keeps its digits rather than growing its offset with it. A
+ * millimetre document reads its solid in place.
+ */
+function volumeOf(
+  kernel: RemusKernel,
+  solid: number,
+  millimetres: number
+): number {
+  if (millimetres === 1) return kernel.volume(solid, VOLUME_DEFLECTION);
+  const copy = millimetreCopy(
+    kernel,
+    solid,
+    millimetres,
+    boxCentre(kernel, solid)
+  );
+  return kernel.volume(copy, VOLUME_DEFLECTION) / millimetres ** 3;
+}
 
 /** The reasons a sheet-metal build refuses, as `sheet-metal:<code>`. */
 export type SheetMetalRefusalCode =
@@ -342,6 +402,8 @@ interface SheetMetalPlan {
   z0: number;
   z1: number;
   tolerance: number;
+  /** Millimetres per document unit: volumes are read at this size. */
+  millimetres: number;
   /** The flat sheet `F` in the sketch frame. */
   flat: number;
   flatVolume: number;
@@ -1207,7 +1269,8 @@ function zonePieces(
 function cutRegions(
   kernel: RemusKernel,
   flat: number,
-  boxes: readonly number[]
+  boxes: readonly number[],
+  millimetres: number
 ): number[] {
   if (boxes.length === 0) return [kernel.copySolid(flat)];
   let remaining = flat;
@@ -1226,9 +1289,9 @@ function cutRegions(
         Uint32Array.from(faces.map((face) => kernel.copyFace(face)))
       )
     );
-    const whole = kernel.volume(cut, VOLUME_DEFLECTION);
+    const whole = volumeOf(kernel, cut, millimetres);
     const parts = solids.reduce(
-      (sum, solid) => sum + kernel.volume(solid, VOLUME_DEFLECTION),
+      (sum, solid) => sum + volumeOf(kernel, solid, millimetres),
       0
     );
     if (
@@ -1351,12 +1414,16 @@ function abuttingBend(
   return null;
 }
 
-function regionsOf(kernel: RemusKernel, solids: readonly number[]): Region[] {
+function regionsOf(
+  kernel: RemusKernel,
+  solids: readonly number[],
+  millimetres: number
+): Region[] {
   return solids.map((solid) => {
     kernel.unifyFaces(solid);
     return {
       flat: solid,
-      volume: kernel.volume(solid, VOLUME_DEFLECTION),
+      volume: volumeOf(kernel, solid, millimetres),
       vertices: vertexPositions(kernel, kernel.getSolidVertices(solid))
     };
   });
@@ -1586,6 +1653,7 @@ function discoverSides(
   tolerance: number
 ): Map<number, 1 | -1> {
   const { kernel, data } = input;
+  const millimetres = millimetresPerUnit(input.document.units);
   const thickness = z1 - z0;
   const zones = bends.map((bend) => zoneOf(bend, 1, true));
   const boxes = bends.map((bend, index) =>
@@ -1598,12 +1666,12 @@ function discoverSides(
   );
   let solids: number[];
   try {
-    solids = cutRegions(kernel, blank, boxes);
+    solids = cutRegions(kernel, blank, boxes, millimetres);
   } catch {
     // A zone that misses the sheet is reported by the build proper.
     return new Map();
   }
-  const regions = regionsOf(kernel, solids);
+  const regions = regionsOf(kernel, solids, millimetres);
   const contacts = zoneContacts(kernel, regions, bends, zones, tolerance);
   const crossings = crossingsOf(contacts, bends.length, tolerance);
   const root = provisionalRoot(
@@ -1830,7 +1898,8 @@ function planWithSides(
 
   const sources = [...blank.sources];
   const flat = cutReliefs(kernel, blank.solid, bends, zones, z0, z1, sources);
-  const flatVolume = kernel.volume(flat, VOLUME_DEFLECTION);
+  const millimetres = millimetresPerUnit(document.units);
+  const flatVolume = volumeOf(kernel, flat, millimetres);
 
   // Zone pieces: F ∩ Zᵢ must be rectangular prisms across the zone, inside
   // the line's own length. They are read from F's own edge faces rather than
@@ -1886,7 +1955,7 @@ function planWithSides(
 
   let regionSolids: number[];
   try {
-    regionSolids = cutRegions(kernel, flat, boxes);
+    regionSolids = cutRegions(kernel, flat, boxes, millimetres);
   } catch (error) {
     refuse(
       'fold-failed',
@@ -1894,7 +1963,7 @@ function planWithSides(
       'internal'
     );
   }
-  const regions = regionsOf(kernel, regionSolids);
+  const regions = regionsOf(kernel, regionSolids, millimetres);
   // F is its regions plus its zones' material, so the zones hold exactly
   // the pieces' prisms only if the volumes say so: a hole, notch or angled
   // edge anywhere in a zone shows here whatever the edge scan made of it.
@@ -2085,6 +2154,7 @@ function planWithSides(
     z0,
     z1,
     tolerance,
+    millimetres,
     flat,
     flatVolume,
     sources,
@@ -2261,7 +2331,7 @@ function foldSheetMetal(
       'internal'
     );
   }
-  const volume = kernel.volume(solid, VOLUME_DEFLECTION);
+  const volume = volumeOf(kernel, solid, plan.millimetres);
   const components = faceComponentsOf(kernel, solid);
   if (
     kernel.validateSolid(solid) !== 0 ||
@@ -2279,10 +2349,27 @@ function foldSheetMetal(
   return { solid, transforms, bends: folded };
 }
 
-/** The volume two solids share; 0 where the kernel finds none. */
-function sharedVolume(kernel: RemusKernel, a: number, b: number): number {
+/**
+ * The volume two solids share, in document units; 0 where the kernel finds
+ * none. Like {@link volumeOf}, it is taken at the parts' millimetre size:
+ * at metre-stored numbers the kernel finds no common material in flanges
+ * that cross by millimetres, and only the folded part's total caught them.
+ */
+function sharedVolume(
+  kernel: RemusKernel,
+  a: number,
+  b: number,
+  millimetres: number
+): number {
+  // Both operands move by the same transform, so they meet as they did.
+  const centre = millimetres === 1 ? null : boxCentre(kernel, a);
+  const atMillimetres = (solid: number) =>
+    centre === null
+      ? solid
+      : millimetreCopy(kernel, solid, millimetres, centre);
   try {
-    return kernel.volume(kernel.intersect(a, b), VOLUME_DEFLECTION);
+    const common = kernel.intersect(atMillimetres(a), atMillimetres(b));
+    return kernel.volume(common, VOLUME_DEFLECTION) / millimetres ** 3;
   } catch {
     // No common material: the kernel refuses an empty intersection.
     return 0;
@@ -2313,7 +2400,12 @@ function refuseFoldedOverlap(
       const right = parts[b]!;
       if (neighbours(left, right)) continue;
       if (!boxesOverlap(boxes[a]!, boxes[b]!, tolerance)) continue;
-      const shared = sharedVolume(kernel, left.solid, right.solid);
+      const shared = sharedVolume(
+        kernel,
+        left.solid,
+        right.solid,
+        plan.millimetres
+      );
       if (
         shared >
         VOLUME_TOLERANCE_RATIO * Math.min(left.volume, right.volume)
