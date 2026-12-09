@@ -30,22 +30,67 @@ export function nextSectionStepAt(
 }
 
 /**
+ * Whether `at` lies off the cutting line that `bounds` spans (the source's
+ * extent along it), by more than {@link MODEL_LENGTH_TOLERANCE}. A step at
+ * either end is on the line.
+ */
+export function sectionStepOffLine(
+  at: number,
+  bounds: readonly [number, number]
+): boolean {
+  const [low, high] = bounds;
+  return (
+    at < low - MODEL_LENGTH_TOLERANCE || at > high + MODEL_LENGTH_TOLERANCE
+  );
+}
+
+/**
  * Why step `index` cannot move to `at`, or null when it can: every step
  * needs its own position along the line (the document refuses two at one,
- * and two within {@link MODEL_LENGTH_TOLERANCE} are one position).
+ * and two within {@link MODEL_LENGTH_TOLERANCE} are one position), and
+ * (#2479) a position on the line, which runs over the source's extent
+ * (`bounds`, when the source is drawn): a step past either end would draw
+ * its jog off the part and cut nothing.
  */
 export function sectionStepPositionError(
   steps: readonly DrawingSectionStep[],
   index: number,
   at: number,
-  format: (value: number) => string
+  format: (value: number) => string,
+  bounds: readonly [number, number] | null = null
 ): string | null {
+  if (bounds && sectionStepOffLine(at, bounds))
+    return `Each step goes on the cutting line, which runs from ${format(bounds[0])} to ${format(bounds[1])}.`;
   const other = steps.findIndex(
     (step, i) => i !== index && Math.abs(step.at - at) <= MODEL_LENGTH_TOLERANCE
   );
   return other < 0
     ? null
     : `Each step needs its own position along the line: step ${other + 1} is already at ${format(at)}.`;
+}
+
+/**
+ * #2479: what the properties panel says of a document's steps that lie off
+ * the cutting line (`bounds`), or null when every step is on it. A saved
+ * step stays as it is, as the document holds it (the part may have
+ * shrunk under it): the panel says so, and a position typed on the line
+ * moves it back.
+ */
+export function sectionStepsOffLineWarning(
+  steps: readonly DrawingSectionStep[],
+  bounds: readonly [number, number],
+  format: (value: number) => string
+): string | null {
+  const off = steps.flatMap((step, index) =>
+    sectionStepOffLine(step.at, bounds) ? [index + 1] : []
+  );
+  if (off.length === 0) return null;
+  const names =
+    off.length === 1
+      ? `Step ${off[0]} is`
+      : `Steps ${off.slice(0, -1).join(', ')} and ${off.at(-1)} are`;
+  const them = off.length === 1 ? 'it' : 'them';
+  return `${names} off the cutting line (${format(bounds[0])} to ${format(bounds[1])}): move ${them} onto the line or remove ${them}.`;
 }
 
 /** A section's steps, each with the id the properties panel knows it by. */

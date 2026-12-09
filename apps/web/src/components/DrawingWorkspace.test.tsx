@@ -34,6 +34,7 @@ import {
   type DrawingAnnotationId,
   type DrawingLinearDimension,
   type DrawingEdgeRef,
+  type DrawingSectionStep,
   type DrawingSheet,
   type DrawingTolerance,
   type DrawingFeatureControlFrame,
@@ -3565,6 +3566,118 @@ describe('DrawingWorkspace section views (D03)', () => {
       'Each step needs its own position along the line: step 1 is already at 3 mm.'
     );
     expect(Number(second.value)).toBe(10);
+  });
+
+  it('refuses a step past the end of the line, and names a saved one there (#2479)', async () => {
+    resetRetainedProjections();
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const plain = withSection(fingerprint);
+    const sheet: DrawingSheet = {
+      ...plain,
+      views: plain.views.map((view) =>
+        view.section
+          ? {
+              ...view,
+              section: {
+                ...view.section,
+                // The cube runs 0 to 10 along the line: a file saved with
+                // the last step past its end still opens.
+                steps: [
+                  { at: 3, depth: -7 },
+                  { at: 12, depth: -8 }
+                ]
+              }
+            }
+          : view
+      )
+    };
+    const { onCommand } = renderSheet(sheet, () =>
+      Promise.resolve({ [bodyId]: halfCube() })
+    );
+    await userEvent.click(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getByRole('option', { name: 'Section A-A' })
+    );
+    const panel = screen.getByRole('complementary', {
+      name: 'Drawing properties'
+    });
+    const warning =
+      'Step 2 is off the cutting line (0 mm to 10 mm): move it onto the line or remove it.';
+    await waitFor(() => expect(within(panel).getByText(warning)).toBeTruthy());
+    onCommand.mockClear();
+    // Typed past the end, step 1 is refused and stays where it was.
+    const first =
+      within(panel).getByLabelText<HTMLInputElement>('Step 1 at (mm)');
+    await userEvent.clear(first);
+    await userEvent.type(first, '11{Enter}');
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(within(panel).getByRole('alert').textContent).toBe(
+      'Each step goes on the cutting line, which runs from 0 mm to 10 mm.'
+    );
+    expect(Number(first.value)).toBe(3);
+    // Moved back onto the line, step 2 commits.
+    const second =
+      within(panel).getByLabelText<HTMLInputElement>('Step 2 at (mm)');
+    await userEvent.clear(second);
+    await userEvent.type(second, '8{Enter}');
+    const command = onCommand.mock.calls.at(-1)![0];
+    expect(command.kind).toBe('drawing.view.update');
+    expect(
+      (command.payload as { sectionSteps: DrawingSectionStep[] }).sectionSteps
+    ).toEqual([
+      { at: 3, depth: -7 },
+      { at: 8, depth: -8 }
+    ]);
+  });
+
+  it('keeps the on-screen name of a section clear of its printed caption (#2479)', async () => {
+    resetRetainedProjections();
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const plain = withSection(fingerprint);
+    const front = plain.views.find((view) => !view.section)!;
+    // A vertical section through the Front view, placed to its right: its
+    // caption prints over it, where the name would otherwise go.
+    const sheet: DrawingSheet = {
+      ...plain,
+      views: plain.views.map((view) =>
+        view.section
+          ? {
+              ...view,
+              centerMm: { x: front.centerMm.x + 60, y: front.centerMm.y }
+            }
+          : view
+      )
+    };
+    renderSheet(sheet, () => Promise.resolve({ [bodyId]: halfCube() }));
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    await waitFor(() =>
+      expect(
+        canvas.querySelectorAll('.drawing-strokes.is-hatch polyline').length
+      ).toBeGreaterThan(0)
+    );
+    const caption = within(canvas).getByText('SECTION A-A');
+    const name = [...canvas.querySelectorAll('.drawing-view-label')].find(
+      (label) => label.textContent === 'Section A-A'
+    )!;
+    // Both in SVG y (down): the caption's capitals stand its printed size
+    // (its font size times the cap height) over its baseline, and the name
+    // reaches a quarter of its size under its own.
+    const captionTop =
+      Number(caption.getAttribute('y')) -
+      Number(caption.getAttribute('font-size')) * 0.718;
+    const nameBaseline = Number(name.getAttribute('y'));
+    const nameSize = Number(name.getAttribute('font-size'));
+    const nameBottom = nameBaseline + 0.25 * nameSize;
+    const nameTop = nameBaseline - 0.8 * nameSize;
+    const captionBottom =
+      Number(caption.getAttribute('y')) +
+      0.25 * Number(caption.getAttribute('font-size')) * 0.718;
+    expect(nameBottom < captionTop || nameTop > captionBottom).toBe(true);
   });
 
   it('commits a value typed for one section to it when the canvas selects another first (review of #2462)', async () => {

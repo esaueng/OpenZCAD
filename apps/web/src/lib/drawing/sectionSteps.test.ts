@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   nextSectionStepAt,
   sectionStepIds,
-  sectionStepPositionError
+  sectionStepOffLine,
+  sectionStepPositionError,
+  sectionStepsOffLineWarning
 } from './sectionSteps';
 
 describe('nextSectionStepAt', () => {
@@ -70,6 +72,64 @@ describe('sectionStepPositionError', () => {
       /step 1 is already at/
     );
     expect(sectionStepPositionError(inch, 1, 0.31, String)).toBeNull();
+  });
+});
+
+describe('a step off the cutting line (#2479)', () => {
+  const steps = [
+    { at: 7, depth: 5 },
+    { at: 14, depth: 9 },
+    { at: 21, depth: 20 }
+  ];
+  const mm = (value: number) => `${value} mm`;
+
+  it('refuses a position past either end of the line, with the line’s run', () => {
+    // A 24 mm-high Front view: step 3 typed at 25 mm.
+    expect(sectionStepPositionError(steps, 2, 25, mm, [0, 24])).toBe(
+      'Each step goes on the cutting line, which runs from 0 mm to 24 mm.'
+    );
+    expect(sectionStepPositionError(steps, 0, -1, mm, [0, 24])).toBe(
+      'Each step goes on the cutting line, which runs from 0 mm to 24 mm.'
+    );
+    // On the line, either end included, it moves.
+    expect(sectionStepPositionError(steps, 2, 23, mm, [0, 24])).toBeNull();
+    expect(sectionStepPositionError(steps, 2, 24, mm, [0, 24])).toBeNull();
+    // An end a float off (a value typed in another unit) is still the end.
+    expect(
+      sectionStepPositionError(steps, 2, 24 + 1e-9, mm, [0, 24])
+    ).toBeNull();
+    // With the source not drawn there is no run to hold it to.
+    expect(sectionStepPositionError(steps, 2, 25, mm)).toBeNull();
+  });
+
+  it('still names a duplicate on the line', () => {
+    expect(sectionStepPositionError(steps, 2, 14, mm, [0, 24])).toBe(
+      'Each step needs its own position along the line: step 2 is already at 14 mm.'
+    );
+  });
+
+  it('names the saved steps off the line, and none on it', () => {
+    expect(sectionStepOffLine(24.5, [0, 24])).toBe(true);
+    expect(sectionStepOffLine(0, [0, 24])).toBe(false);
+    expect(sectionStepsOffLineWarning(steps, [0, 24], mm)).toBeNull();
+    expect(
+      sectionStepsOffLineWarning(
+        [...steps.slice(0, 2), { at: 25, depth: 20 }],
+        [0, 24],
+        mm
+      )
+    ).toBe(
+      'Step 3 is off the cutting line (0 mm to 24 mm): move it onto the line or remove it.'
+    );
+    expect(
+      sectionStepsOffLineWarning(
+        [{ at: -2, depth: 1 }, ...steps.slice(1), { at: 30, depth: 2 }],
+        [0, 24],
+        mm
+      )
+    ).toBe(
+      'Steps 1 and 4 are off the cutting line (0 mm to 24 mm): move them onto the line or remove them.'
+    );
   });
 });
 
