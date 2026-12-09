@@ -4477,35 +4477,35 @@ export interface CoincidentClaim<T> {
  * top edge behind its front one) and is nearer the viewer: two edges
  * coincide within a tenth of the smaller of their tolerances (#2891), so a
  * large body's loose tolerance never ties its edge with a small body's.
- * Every candidate is measured against the closest edge, never against each
- * other in turn, so the owner does not depend on the order the edges are
- * listed in (review: a pairwise rule can cycle across three edges). A
- * claim listed earlier wins an exact tie; nearer means nearer by more than
- * `depthTolerance(depth)`.
+ *
+ * Every edge is measured against the closest distance, never against the
+ * others in turn, so which edges compete does not depend on the order they
+ * are listed in (review: a pairwise rule can cycle across three edges).
+ * Where several edges are equally closest, the loosest of their tolerances
+ * sets the band, whichever comes first. Of the competing edges the nearest
+ * owns the segment: a later one takes it from an earlier one only by being
+ * nearer by more than `depthTolerance(depth)`, so the first listed keeps a
+ * tie, as before (a leader lists its own edge first).
  */
 export function coincidentOwner<T>(
   claims: readonly CoincidentClaim<T>[],
   depthTolerance: (depth: number) => number = () => 0
 ): T | null {
   const lying = claims.filter((claim) => claim.stray <= claim.tolerance);
-  let closest: CoincidentClaim<T> | null = null;
-  for (const claim of lying)
-    if (
-      !closest ||
-      claim.stray < closest.stray ||
-      (claim.stray === closest.stray && claim.depth < closest.depth)
-    )
-      closest = claim;
-  if (!closest) return null;
-  let owner = closest;
-  for (const claim of lying)
-    if (
-      claim.stray - closest.stray <=
-        0.1 * Math.min(claim.tolerance, closest.tolerance) &&
-      claim.depth < owner.depth - depthTolerance(owner.depth)
-    )
+  if (lying.length === 0) return null;
+  const closest = Math.min(...lying.map((claim) => claim.stray));
+  const band = Math.max(
+    ...lying
+      .filter((claim) => claim.stray === closest)
+      .map((claim) => claim.tolerance)
+  );
+  let owner: CoincidentClaim<T> | null = null;
+  for (const claim of lying) {
+    if (claim.stray - closest > 0.1 * Math.min(claim.tolerance, band)) continue;
+    if (!owner || claim.depth < owner.depth - depthTolerance(owner.depth))
       owner = claim;
-  return owner.edge;
+  }
+  return owner!.edge;
 }
 
 function nearestOnPieces(pieces: readonly XY[][], to: XY): XY | null {

@@ -1892,6 +1892,53 @@ describe('D02 page and export', () => {
           { edge: 'near', stray: 0.1, depth: 1, tolerance: 2 }
         ])
       ).toBe('far');
+
+      // Re-check: two equally closest edges of different bodies, the
+      // loosest setting the band whichever comes first, so a nearer edge
+      // of the large body 0.006 off them competes in every order.
+      const tied = [
+        { edge: 'A', stray: 0, depth: 5, tolerance: 2 },
+        { edge: 'B', stray: 0, depth: 5, tolerance: 0.05 },
+        { edge: 'C', stray: 0.006, depth: 1, tolerance: 2 }
+      ];
+      for (const order of permutations(tied))
+        expect(coincidentOwner(order)).toBe('C');
+      // Two edges of one body at one depth within the band: the first
+      // listed keeps it, as main's picking did, whichever lies closer.
+      const level = (edge: string, stray: number) => ({
+        edge,
+        stray,
+        depth: 2,
+        tolerance: 0.05
+      });
+      expect(coincidentOwner([level('first', 0.002), level('second', 0)])).toBe(
+        'first'
+      );
+      expect(coincidentOwner([level('first', 0), level('second', 0.002)])).toBe(
+        'first'
+      );
+      // A leader's edge, listed first, keeps a segment from a rival on it
+      // that is nearer by less than the depth tolerance, as on main.
+      const leaderDepth = (depth: number) =>
+        1e-6 * Math.max(1, Math.abs(depth));
+      expect(
+        coincidentOwner(
+          [
+            { edge: 'leader', stray: 0, depth: 1, tolerance: 0.05 },
+            { edge: 'rival', stray: 0, depth: 0.9999995, tolerance: 0.05 }
+          ],
+          leaderDepth
+        )
+      ).toBe('leader');
+      expect(
+        coincidentOwner(
+          [
+            { edge: 'leader', stray: 0, depth: 1, tolerance: 0.05 },
+            { edge: 'rival', stray: 0, depth: 0.99, tolerance: 0.05 }
+          ],
+          leaderDepth
+        )
+      ).toBe('rival');
     });
 
     it('picks the same edge off one drawn line whatever order the edges come in', () => {
