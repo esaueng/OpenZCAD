@@ -197,6 +197,97 @@ async function edit(
   return adapter!.syncDocument(withEdit(document, bodyId, operation));
 }
 
+/**
+ * The #2377 body: a 64 x 42 x 16 box with a shallow pocket 4 mm in front of
+ * its back face (X 4-14, Y 30-38, floor at Z 9), and optionally a notch
+ * through the back at X 24-30 that splits the back face in two.
+ */
+async function pocketedBox(notched: boolean) {
+  adapter ??= await createExactKernelAdapter();
+  let document = addPrimitiveFeature(
+    createProjectDocument('Pocketed box', toUserId('user_offset_faces')),
+    {
+      name: 'Box',
+      primitiveKind: 'box',
+      dimensions: { width: 64, height: 42, depth: 16 }
+    }
+  );
+  const boxId = document.bodyOrder.at(-1)!;
+  const tools: BodyId[] = [];
+  const cuts = [
+    { size: { width: 10, height: 8, depth: 8 }, at: { x: 4, y: 30, z: 9 } },
+    ...(notched
+      ? [
+          {
+            size: { width: 6, height: 20, depth: 18 },
+            at: { x: 24, y: 23, z: -1 }
+          }
+        ]
+      : [])
+  ];
+  for (const [index, cut] of cuts.entries()) {
+    document = addPrimitiveFeature(document, {
+      name: `Tool ${index + 1}`,
+      primitiveKind: 'box',
+      dimensions: cut.size
+    });
+    const toolId = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: `Seat tool ${index + 1}`,
+      targetBodyId: toolId,
+      translation: cut.at,
+      rotationDeg: { x: 0, y: 0, z: 0 }
+    }).document;
+    tools.push(toolId);
+  }
+  const cut = booleanBodies(document, {
+    name: 'Cut',
+    operation: 'subtract',
+    targetBodyIds: [boxId, ...tools]
+  });
+  const bodyId = cut.bodyId;
+  const derived = await adapter.syncDocument(cut.document);
+  expect(derived.warnings).toEqual([]);
+  const source = { ...cut.document, derived };
+  return {
+    /** The `count` faces along `normal` at `extent` on that axis. */
+    outside(normal: Vector3, extent: number, count: number) {
+      const found = planar(
+        facesOf(source, bodyId),
+        normal,
+        (face) => Math.abs(dot(face.geometry!.center, normal) - extent) < 1e-9
+      );
+      expect(found).toHaveLength(count);
+      return found;
+    },
+    /**
+     * Commits the faces offset by +1.25 and returns a reader of the warnings
+     * the step gives when its value is edited, as History edits it.
+     */
+    async offsetTo(faces: FaceTopology[]) {
+      const committed = withEdit(source, bodyId, offsetFaces(faces, 1.25));
+      expect((await adapter!.syncDocument(committed)).warnings).toEqual([]);
+      const step = listFeaturesInOrder(committed).at(-1)!;
+      if (
+        step.data.featureKind !== 'direct-edit' ||
+        step.data.operation.kind !== 'offset-faces'
+      ) {
+        throw new Error('not an offset set');
+      }
+      const { operation } = step.data;
+      return async (offset: number) =>
+        (
+          await adapter!.syncDocument(
+            updateFeature(committed, {
+              featureId: step.featureId,
+              data: { operation: { ...operation, offset } }
+            })
+          )
+        ).warnings;
+    }
+  };
+}
+
 describe('offsetting a face set', () => {
   it('grows and shrinks both post tops together, exactly', async () => {
     const { document, bodyId } = await built();
@@ -345,84 +436,46 @@ describe('offsetting a face set', () => {
     face as the Inspector lists it: its place in the set and its direction.
   */
   it('names a refused face by its place in the set and its direction', async () => {
-    adapter ??= await createExactKernelAdapter();
-    let document = addPrimitiveFeature(
-      createProjectDocument('Pocketed box', toUserId('user_offset_faces')),
-      {
-        name: 'Box',
-        primitiveKind: 'box',
-        dimensions: { width: 64, height: 42, depth: 16 }
-      }
-    );
-    const boxId = document.bodyOrder.at(-1)!;
-    document = addPrimitiveFeature(document, {
-      name: 'Pocket tool',
-      primitiveKind: 'box',
-      dimensions: { width: 10, height: 8, depth: 8 }
-    });
-    const toolId = document.bodyOrder.at(-1)!;
-    document = transformBody(document, {
-      name: 'Seat tool',
-      targetBodyId: toolId,
-      translation: { x: 4, y: 30, z: 9 },
-      rotationDeg: { x: 0, y: 0, z: 0 }
-    }).document;
-    const pocketed = booleanBodies(document, {
-      name: 'Pocket',
-      operation: 'subtract',
-      targetBodyIds: [boxId, toolId]
-    });
-    const bodyId = pocketed.bodyId;
-    const derived = await adapter.syncDocument(pocketed.document);
-    expect(derived.warnings).toEqual([]);
-    const source = { ...pocketed.document, derived };
-    // The outside face along `normal`, at the box's far extent on that axis.
-    const outside = (normal: Vector3, extent: number) => {
-      const found = planar(
-        facesOf(source, bodyId),
-        normal,
-        (face) => Math.abs(dot(face.geometry!.center, normal) - extent) < 1e-9
-      );
-      expect(found).toHaveLength(1);
-      return found[0]!;
-    };
-    const right = outside({ x: 1, y: 0, z: 0 }, 64);
-    const top = outside({ x: 0, y: 0, z: 1 }, 16);
-    const back = outside({ x: 0, y: 1, z: 0 }, 42);
+    const { outside, offsetTo } = await pocketedBox(false);
+    const [back] = outside({ x: 0, y: 1, z: 0 }, 42, 1);
+    const [right] = outside({ x: 1, y: 0, z: 0 }, 64, 1);
+    const [top] = outside({ x: 0, y: 0, z: 1 }, 16, 1);
     // Stored with the face picked last first, as the workspace stores it.
-    const committed = withEdit(
-      source,
-      bodyId,
-      offsetFaces([back, right, top], 1.25)
-    );
-    expect((await adapter.syncDocument(committed)).warnings).toEqual([]);
-    const step = listFeaturesInOrder(committed).at(-1)!;
-    if (
-      step.data.featureKind !== 'direct-edit' ||
-      step.data.operation.kind !== 'offset-faces'
-    ) {
-      throw new Error('not an offset set');
-    }
-    const { operation } = step.data;
-    const withOffset = (offset: number) =>
-      updateFeature(committed, {
-        featureId: step.featureId,
-        data: { operation: { ...operation, offset } }
-      });
+    const at = await offsetTo([back!, right!, top!]);
     // The back wall thins to 0.125 mm: still a closed solid.
-    expect((await adapter.syncDocument(withOffset(-3.875))).warnings).toEqual(
-      []
-    );
+    expect(await at(-3.875)).toEqual([]);
     // Onto the pocket's wall (-4: the move closes the wall and leaves no
     // journal, so the right face is lost after it) and through it (-4.5:
     // the kernel refuses the move): either way the back wall, face 1, is
     // the step to name, never the face the chain lost after it.
     for (const offset of [-4, -4.5]) {
-      const refused = await adapter.syncDocument(withOffset(offset));
-      expect(refused.warnings).toHaveLength(1);
-      expect(refused.warnings[0]).toContain(
+      const warnings = await at(offset);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(
         "Offsetting face 1 (Back face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
       );
+    }
+  }, 60_000);
+
+  it('names the face of a plane the kernel refused at, not the first', async () => {
+    // A notch through the back splits it into two walls on one plane, moved
+    // in one step. Only the left wall backs the pocket, and it is face 2.
+    const { outside, offsetTo } = await pocketedBox(true);
+    const backs = outside({ x: 0, y: 1, z: 0 }, 42, 2).sort(
+      (a, b) => b.geometry!.center.x - a.geometry!.center.x
+    );
+    const [right] = outside({ x: 1, y: 0, z: 0 }, 64, 1);
+    const [top] = outside({ x: 0, y: 0, z: 1 }, 16, 1);
+    const at = await offsetTo([...backs, top!, right!]);
+    const without = await offsetTo([backs[0]!, top!, right!]);
+    for (const offset of [-4, -4.5]) {
+      const warnings = await at(offset);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(
+        "Offsetting face 2 (Back face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      );
+      // Without face 2 the same edit builds.
+      expect(await without(offset)).toEqual([]);
     }
   }, 60_000);
 

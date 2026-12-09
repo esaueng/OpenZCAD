@@ -1853,29 +1853,69 @@ function offsetSetFaceDrifted(index: number, cause?: unknown): Error {
 /**
  * A later step of the chained move refused: the faces would collide.
  *
- * The face is named twice, as the Inspector lists an offset set's faces: by
- * its place in the stored set ("face 1") and, when it faces along an axis,
- * by the direction name a picked face of that orientation reads by ("Back
+ * The faces are named as the Inspector lists an offset set's faces: by their
+ * place in the stored set ("face 1") and, when they face along an axis, by
+ * the direction name a picked face of that orientation reads by ("Back
  * face"). Both come from the stored set, never from the body: the stored
- * order need not be the order the faces were picked, so the number alone
- * pointed at nothing the user could see (#2377).
+ * order need not be the order the faces were picked, so a number alone
+ * pointed at nothing the user could see (#2377). `faces` are the faces the
+ * refusal can be pinned on: the one the kernel named when it named one in
+ * the step, otherwise every face the step moved.
  */
-function offsetSetStepRefused(face: OffsetSetFace, cause?: unknown): Error {
-  const direction = axisFaceDirection(face.recordedNormal);
-  const name = direction
-    ? `face ${face.label} (${direction} face)`
-    : `face ${face.label}`;
+function offsetSetStepRefused(
+  faces: readonly OffsetSetFace[],
+  cause?: unknown
+): Error {
+  const labels = faces.map((face) => face.label).sort((a, b) => a - b);
+  const directions = new Set(
+    faces.map((face) => axisFaceDirection(face.recordedNormal))
+  );
+  const [direction] = directions;
+  const several = labels.length > 1;
+  const numbers = several
+    ? `faces ${labels.slice(0, -1).join(', ')} and ${labels.at(-1)!}`
+    : `face ${labels[0]!}`;
+  const name =
+    directions.size === 1 && direction
+      ? `${numbers} (${direction} face${several ? 's' : ''})`
+      : numbers;
   return new Error(
     `Offsetting ${name} after the others would change the body's topology. Offset fewer faces, or a smaller distance.`,
     cause === undefined ? undefined : { cause }
   );
 }
 
-/** The face of a chain step's group that comes first in the stored set. */
-function firstOfGroup(group: readonly OffsetSetFace[]): OffsetSetFace {
-  return group.reduce((first, entry) =>
-    entry.label < first.label ? entry : first
-  );
+/**
+ * Remus names the face its move refused at ("would change topology at face
+ * Some(Id(200))"), by its handle on the solid the step moved.
+ */
+const MOVE_REFUSED_AT_FACE =
+  /would change topology at face Some\(Id\((\d+)\)\)/;
+
+/**
+ * The faces of a refused step to name: the face the kernel's refusal names,
+ * when it is one of the step's faces, otherwise all of them. A step moves
+ * every face on one plane, and the face that collides need not be the first
+ * in the set.
+ */
+function refusedStepFaces(
+  group: readonly OffsetSetFace[],
+  handleOf: (face: OffsetSetFace) => number | undefined,
+  error?: unknown
+): readonly OffsetSetFace[] {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : '';
+  const named = MOVE_REFUSED_AT_FACE.exec(message);
+  if (named) {
+    const handle = Number(named[1]);
+    const face = group.filter((entry) => handleOf(entry) === handle);
+    if (face.length === 1) return face;
+  }
+  return group;
 }
 
 /** A face the chained move must still move has no exact image to move. */
@@ -2195,7 +2235,10 @@ function offsetFaces(
     } catch (error) {
       if (error instanceof KernelRefusal) throw error;
       if (step > 0) {
-        throw offsetSetStepRefused(firstOfGroup(group), error);
+        throw offsetSetStepRefused(
+          refusedStepFaces(group, (entry) => current.get(entry.source), error),
+          error
+        );
       }
       // The first group uses the same blend-aware kernel move as a single face.
       const message = error instanceof Error ? error.message : String(error);
@@ -2241,7 +2284,7 @@ function offsetFaces(
           kernel.getSolidFaces(moved.solid).length !==
             kernel.getSolidFaces(body).length
         ) {
-          throw offsetSetStepRefused(firstOfGroup(group));
+          throw offsetSetStepRefused(group);
         }
         throw offsetSetFaceLost(later.label);
       }

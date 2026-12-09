@@ -1142,11 +1142,12 @@ export function plainRefusal(
   // name, so the name is matched up to the last `" imported, but`. A face
   // set offset's later step names its face by its place in the set and,
   // when it faces along an axis, by its direction ("Offsetting face 1 (Back
-  // face) after the others…"), the two the Inspector lists the set's faces
-  // by. That reads as a kernel entity number but is the adapter's own
+  // face) after the others…", or "faces 1 and 2 (Back faces)" for a plane
+  // the kernel did not pin on one face), the two the Inspector lists the
+  // set's faces by. That reads as a kernel entity number but is the adapter's own
   // sentence.
   if (
-    /no longer exists|^parse error:|^STEP file contains no |^Body ".*" imported, but |^Offsetting face \d+ (?:\((?:Top|Bottom|Right|Left|Back|Front) face\) )?after the others /.test(
+    /no longer exists|^parse error:|^STEP file contains no |^Body ".*" imported, but |^Offsetting (?:face \d+|faces \d+(?:, \d+)* and \d+) (?:\((?:Top|Bottom|Right|Left|Back|Front) faces?\) )?after the others /.test(
       sentence
     )
   ) {
