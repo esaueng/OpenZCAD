@@ -11,6 +11,7 @@ import {
   deriveWithNativeDeviceKey,
   deleteNativeDeviceKeys,
   desktopCollaborationUrl,
+  desktopExactExportMenuEnabled,
   desktopFetch,
   isDesktopApp,
   NativeDeviceKeysError,
@@ -23,6 +24,7 @@ import {
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
+  setDesktopMenuItemEnabled,
   signPqWithNativeDeviceKey,
   signWithNativeDeviceKey
 } from './desktopBridge';
@@ -35,6 +37,8 @@ import { sharedBlobPath } from './e2ee/sharedSnapshotLoader';
 import { createContentBlobsApi } from './e2ee/encryptedContentBlobs';
 import { LEGACY_PROJECT_FRAME_CONTENT_TYPE } from '@openzcad/shared';
 import { projectRequest } from './projectWriteGate';
+import type { BodyId } from '@openzcad/shared';
+import type { ExactExportPlan } from '@openzcad/kernel-adapter/exact';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }));
@@ -281,6 +285,118 @@ describe('desktop bridge', () => {
         'utf8'
       )
     ).toMatch(/generate_handler!\[[^\]]*\bopen_in_slicer\b/);
+  });
+
+  describe('the native File menu follows the STEP and IGES rule (#2459)', () => {
+    function ready(overrides: Partial<ExactExportPlan>) {
+      return {
+        status: 'ready' as const,
+        plan: {
+          bodyIds: ['a'] as BodyId[],
+          meshReferences: [],
+          note: null,
+          refusal: null,
+          rowName: null,
+          ...overrides
+        }
+      };
+    }
+    const meshOnly =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+
+    it('turns Export STEP… off for a mesh reference alone', () => {
+      expect(
+        desktopExactExportMenuEnabled(
+          null,
+          ready({ bodyIds: [], meshReferences: ['Scan'], refusal: meshOnly })
+        )
+      ).toBe(false);
+      // An exact solid beside the mesh reference writes a file.
+      expect(
+        desktopExactExportMenuEnabled(
+          null,
+          ready({
+            meshReferences: ['Scan'],
+            note: 'Mesh reference “Scan” is left out of STEP and IGES.'
+          })
+        )
+      ).toBe(true);
+      expect(desktopExactExportMenuEnabled(null, ready({}))).toBe(true);
+    });
+
+    it('turns it off for a reason known without the kernel', () => {
+      expect(
+        desktopExactExportMenuEnabled('Nothing to export', ready({}))
+      ).toBe(false);
+      expect(
+        desktopExactExportMenuEnabled('Nothing to export', {
+          status: 'unknown'
+        })
+      ).toBe(false);
+    });
+
+    it('leaves it on until a plan refuses, and for a refusal the click answers', () => {
+      for (const state of [
+        { status: 'unknown' as const },
+        { status: 'checking' as const },
+        { status: 'failed' as const, error: 'The worker restarted.' }
+      ])
+        expect(desktopExactExportMenuEnabled(null, state)).toBe(true);
+      // #2463: the click asks which row the part uses, as the web rows do.
+      expect(
+        desktopExactExportMenuEnabled(
+          null,
+          ready({
+            refusal: 'Part “Arm” is pinned to a row that cannot be built.',
+            substitutable: [
+              {
+                componentId: 'arm',
+                componentName: 'Arm',
+                rowId: 'long',
+                rowName: 'Long',
+                activeRowName: 'Short',
+                kind: 'failed',
+                reason: 'Row “Long” cannot be built.'
+              }
+            ]
+          })
+        )
+      ).toBe(true);
+    });
+
+    it('sets the item in the desktop app only', async () => {
+      await setDesktopMenuItemEnabled('export-step', false);
+      expect(invoke).not.toHaveBeenCalled();
+
+      markDesktopRuntime();
+      vi.mocked(invoke).mockResolvedValue(undefined);
+      await setDesktopMenuItemEnabled('export-step', false);
+      expect(invoke).toHaveBeenCalledWith('set_menu_item_enabled', {
+        id: 'export-step',
+        enabled: false
+      });
+      vi.mocked(invoke).mockRejectedValueOnce(
+        'That menu item cannot be changed.'
+      );
+      await expect(
+        setDesktopMenuItemEnabled('export-step', true)
+      ).rejects.toThrow('That menu item cannot be changed.');
+    });
+
+    it('is a command the shell registers, for an item it lets the page toggle', () => {
+      const shell = readFileSync(
+        resolve(process.cwd(), '../desktop/src-tauri/src/lib.rs'),
+        'utf8'
+      );
+      expect(shell).toMatch(
+        /generate_handler!\[[^\]]*\bset_menu_item_enabled\b/
+      );
+      expect(shell).toMatch(
+        /WORKSPACE_TOGGLED_MENU_ITEMS: \[&str; 1\] = \["export-step"\]/
+      );
+      // The toggled item is the built one, not a fixed `.text` entry.
+      expect(shell).not.toMatch(/\.text\("export-step"/);
+    });
   });
 
   it('downloads binary exports through a blob anchor in the browser', async () => {

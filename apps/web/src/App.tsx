@@ -725,6 +725,7 @@ import { currentCheckpointAuthor } from './lib/checkpointAuthor';
 import {
   cancelDesktopSignIn,
   DESKTOP_SLICERS,
+  desktopExactExportMenuEnabled,
   isDesktopApp,
   listenForDesktopMenu,
   openDesktopCadFile,
@@ -733,6 +734,7 @@ import {
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
+  setDesktopMenuItemEnabled,
   startDesktopSignIn,
   type CadBinaryExportFormat,
   type DesktopMenuCommand
@@ -24573,6 +24575,29 @@ export function App() {
     exactExportSyncReason(shownExportRowId) ??
     shownExactExportControls?.unavailableReason ??
     null;
+  // #2459: the native File menu shows the row on screen too, and it has no
+  // opening to read the plan on, so the desktop app holds that plan while it
+  // runs. Its Export STEP… follows the web rule: off for a mesh reference
+  // alone, back on once an exact solid is in scope.
+  useEffect(
+    () => (isDesktopApp() ? holdShownExactExport() : undefined),
+    [holdShownExactExport]
+  );
+  const shownExactExportRequest = exactExportRequest(shownExportRowId);
+  const desktopExportStepEnabled = desktopExactExportMenuEnabled(
+    exactExportSyncReason(shownExportRowId),
+    shownExactExportRequest
+      ? exactPlans.stateFor(shownExactExportRequest)
+      : { status: 'unknown' }
+  );
+  useEffect(() => {
+    void setDesktopMenuItemEnabled(
+      'export-step',
+      desktopExportStepEnabled
+    ).catch((error: unknown) => {
+      console.error('Could not update the desktop File menu.', error);
+    });
+  }, [desktopExportStepEnabled]);
 
   /**
    * F06: the document an export of what is on screen reads: the row View

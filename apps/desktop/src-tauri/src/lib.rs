@@ -2,8 +2,8 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri::{
-    menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder},
-    Emitter,
+    menu::{MenuBuilder, MenuItem, MenuItemBuilder, SubmenuBuilder},
+    Emitter, Wry,
 };
 
 mod desktop_auth;
@@ -197,6 +197,38 @@ async fn save_cad_binary_file(
     Ok(true)
 }
 
+/// #2459: the native menu items the workspace turns on and off as its
+/// state changes, by id. Export STEP… is off while the scope on screen has
+/// no exact solid to write (a mesh reference alone), as the web File menu's
+/// STEP and IGES rows are; every other item is fixed.
+const WORKSPACE_TOGGLED_MENU_ITEMS: [&str; 1] = ["export-step"];
+
+fn workspace_toggles_menu_item(id: &str) -> bool {
+    WORKSPACE_TOGGLED_MENU_ITEMS.contains(&id)
+}
+
+/// The built items of `WORKSPACE_TOGGLED_MENU_ITEMS`.
+struct ToggledMenuItems(Vec<MenuItem<Wry>>);
+
+/// #2459: turns one of `WORKSPACE_TOGGLED_MENU_ITEMS` on or off; any other
+/// id is refused, so the page cannot disable Quit or the edit commands.
+#[tauri::command]
+fn set_menu_item_enabled(
+    items: tauri::State<'_, ToggledMenuItems>,
+    id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    if !workspace_toggles_menu_item(&id) {
+        return Err("That menu item cannot be changed.".to_string());
+    }
+    let item = items
+        .0
+        .iter()
+        .find(|item| item.id().0 == id)
+        .ok_or_else(|| "That menu item is not installed.".to_string())?;
+    item.set_enabled(enabled).map_err(|error| error.to_string())
+}
+
 fn install_menu(app: &mut tauri::App) -> tauri::Result<()> {
     let open_model = MenuItemBuilder::with_id("open-model", "Open Model…")
         .accelerator("CmdOrCtrl+O")
@@ -204,6 +236,7 @@ fn install_menu(app: &mut tauri::App) -> tauri::Result<()> {
     let save_project = MenuItemBuilder::with_id("save-project", "Save Project")
         .accelerator("CmdOrCtrl+S")
         .build(app)?;
+    let export_step = MenuItemBuilder::with_id("export-step", "Export STEP…").build(app)?;
     let undo = MenuItemBuilder::with_id("undo", "Undo")
         .accelerator("CmdOrCtrl+Z")
         .build(app)?;
@@ -231,7 +264,7 @@ fn install_menu(app: &mut tauri::App) -> tauri::Result<()> {
         .item(&open_model)
         .separator()
         .item(&save_project)
-        .text("export-step", "Export STEP…")
+        .item(&export_step)
         .text("export-mesh", "Export Mesh…")
         .separator()
         .close_window()
@@ -260,6 +293,7 @@ fn install_menu(app: &mut tauri::App) -> tauri::Result<()> {
         .items(&[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu])
         .build()?;
     app.set_menu(menu)?;
+    app.manage(ToggledMenuItems(vec![export_step]));
     Ok(())
 }
 
@@ -348,6 +382,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_cad_file,
+            set_menu_item_enabled,
             set_wired_space_mouse,
             wired_space_mouse_page,
             save_cad_file,
@@ -395,8 +430,28 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{export_path, supported_import};
+    use super::{export_path, supported_import, workspace_toggles_menu_item};
     use std::path::Path;
+
+    #[test]
+    fn lets_the_workspace_toggle_only_export_step() {
+        // #2459: the page may turn Export STEP… off for a mesh-only scope,
+        // but never Quit, Save or the edit commands.
+        assert!(workspace_toggles_menu_item("export-step"));
+        for id in [
+            "export-mesh",
+            "open-model",
+            "save-project",
+            "undo",
+            "redo",
+            "settings",
+            "quit-app",
+            "EXPORT-STEP",
+            "",
+        ] {
+            assert!(!workspace_toggles_menu_item(id), "{id}");
+        }
+    }
 
     #[test]
     fn accepts_only_supported_import_extensions() {
