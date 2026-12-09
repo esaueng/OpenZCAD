@@ -429,11 +429,6 @@ import {
   sanitizeThreeMf,
   sanitizeThreeMfModel
 } from './mesh-export-sanitize';
-import {
-  meshWrittenPrecision,
-  writtenMeshPositions,
-  type MeshWrittenPrecision
-} from './mesh-written-precision';
 import { zipSync } from 'fflate';
 import { mergeGlbBodies, orientGlbForGltf } from './glb-scene';
 import { mergeObjBodies } from './obj-labels';
@@ -12077,6 +12072,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       tolerances.failures !== undefined
     ).catch(refused);
     const records = await substitutionRecords(tolerances.activeRowFor);
+    // #2858: loaded on a check's request, so the exact chunk does not carry
+    // the writers' precision rules.
+    const written = await import('./mesh-written-precision');
     return this.withExportBuild(document, (kernel, build) => {
       // #2498: the bodies the mesh writers write, each as they write it:
       // from its part's own row, scaled into the export unit and placed
@@ -12160,11 +12158,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // #2858: the precision each selected format stores a body's corners
       // at, from the file it is written in. Without formats, float32: the
       // coarsest any writer stores.
-      const precisionsOf = (bodyId: BodyId): MeshWrittenPrecision[] => {
+      const precisionsOf = (bodyId: BodyId) => {
         const file = (fileOf.get(bodyId) ?? [bodyId]).filter((id) =>
           bodyIds.includes(id)
         );
-        const written = {
+        return written.meshWrittenPrecisions(tolerances.formats, {
           solidCount: file.reduce(
             (sum, id) => sum + (posed.get(id)?.length ?? 0),
             0
@@ -12172,14 +12170,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           referenceMesh: file.some(
             (id) => !rowSolids.has(id) && !!build.shapes.get(id)?.referenceMesh
           )
-        };
-        return [
-          ...new Set(
-            (tolerances.formats ?? ['stl-binary']).map((format) =>
-              meshWrittenPrecision(format, written)
-            )
-          )
-        ];
+        });
       };
       const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
         const solids = posed.get(bodyId) ?? [];
@@ -12215,34 +12206,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             const faces = kernel.getSolidFaces(measured);
             // #2858: measured at the corners each selected format stores;
             // the worst of them is what the files promise.
-            const float64 = precisions.some((p) => p !== 'float32')
-              ? groupedFloat64Positions(kernel, measured, grouped, {
+            const deviation = written.worstWrittenDeviation(
+              precisions,
+              grouped.positions,
+              () =>
+                written.groupedFloat64Positions(kernel, measured, grouped, {
                   deflection: unitDeflection,
                   angular
+                }),
+              (positions) =>
+                measureMeshDeviation({
+                  positions,
+                  indices: grouped.indices,
+                  faceOffsets: grouped.faceOffsets,
+                  faces,
+                  isPlanar: (face) => kernel.getSurfaceType(face) === 'plane',
+                  distance: (x, y, z, face) =>
+                    kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0
                 })
-              : null;
-            let deviation: ReturnType<typeof measureMeshDeviation> | null =
-              null;
-            for (const precision of precisions) {
-              const measuredDeviation = measureMeshDeviation({
-                positions:
-                  precision === 'float32' || !float64
-                    ? grouped.positions
-                    : writtenMeshPositions(float64, grouped.indices, precision),
-                indices: grouped.indices,
-                faceOffsets: grouped.faceOffsets,
-                faces,
-                isPlanar: (face) => kernel.getSurfaceType(face) === 'plane',
-                distance: (x, y, z, face) =>
-                  kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0
-              });
-              if (
-                !deviation ||
-                measuredDeviation.maxDeviation > deviation.maxDeviation
-              )
-                deviation = measuredDeviation;
-            }
-            if (!deviation) throw new Error('No mesh precision to measure.');
+            );
             // Counted the way the sanitizers filter the written file (zero
             // area at float32, the precision STL and PLY store), not the
             // kernel's welded count, which drops a different set.
@@ -12792,41 +12774,6 @@ export interface ExportBuildReport {
 }
 
 /** What `build` of `document` says of an export of it. */
-/**
- * #2858: the float64 corners of a solid's grouped tessellation, which the
- * float32 binary mesh (`grouped`) narrows. Null, so the check keeps the
- * float32 corners (the coarsest any writer stores), when the float64
- * tessellation is not that same mesh.
- */
-function groupedFloat64Positions(
-  kernel: RemusKernel,
-  solid: number,
-  grouped: { positions: Float32Array; indices: Uint32Array },
-  tolerance: { deflection: number; angular: number | null }
-): Float64Array | null {
-  const raw: unknown = kernel.tessellateSolidGrouped(
-    solid,
-    tolerance.deflection,
-    tolerance.angular
-  );
-  const mesh = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
-    positions?: unknown;
-    indices?: unknown;
-  };
-  if (!Array.isArray(mesh.positions) || !Array.isArray(mesh.indices))
-    return null;
-  const positions = Float64Array.from(mesh.positions as number[]);
-  const indices = mesh.indices as number[];
-  if (
-    positions.length !== grouped.positions.length ||
-    indices.length !== grouped.indices.length ||
-    positions.some((value, i) => Math.fround(value) !== grouped.positions[i]) ||
-    indices.some((value, i) => value !== grouped.indices[i])
-  )
-    return null;
-  return positions;
-}
-
 function exportBuildReport(
   document: ProjectDocument,
   build: ExactBuildResult

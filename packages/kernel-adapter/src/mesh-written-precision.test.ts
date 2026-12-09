@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   meshWrittenPrecision,
-  threeMfWritesRoundTrip,
-  triangleHasExactArea,
+  meshWrittenPrecisions,
+  sixDecimals,
+  worstWrittenDeviation,
   writtenMeshPositions
 } from './mesh-written-precision';
 
@@ -11,87 +12,81 @@ const TWO_SOLIDS = { solidCount: 2, referenceMesh: false };
 
 describe('the precision each mesh format writes (#2858)', () => {
   it('names each writer’s stored precision', () => {
-    expect(meshWrittenPrecision('stl-binary', ONE_SOLID)).toBe('float32');
-    expect(meshWrittenPrecision('ply', ONE_SOLID)).toBe('float32');
-    expect(meshWrittenPrecision('glb', ONE_SOLID)).toBe('float32');
-    expect(meshWrittenPrecision('obj', TWO_SOLIDS)).toBe('six-decimals');
-    expect(meshWrittenPrecision('3mf', TWO_SOLIDS)).toBe('three-mf');
+    expect(meshWrittenPrecision('stl-binary', ONE_SOLID)).toEqual(['float32']);
+    expect(meshWrittenPrecision('ply', ONE_SOLID)).toEqual(['float32']);
+    expect(meshWrittenPrecision('glb', ONE_SOLID)).toEqual(['float32']);
+    expect(meshWrittenPrecision('obj', TWO_SOLIDS)).toEqual(['six-decimals']);
+    // 3MF writes six decimals, or every digit for a solid with an
+    // underflowing facet area: both are measured.
+    expect(meshWrittenPrecision('3mf', TWO_SOLIDS)).toEqual([
+      'six-decimals',
+      'float64'
+    ]);
     // ASCII STL: Remus writes one solid at round-trip precision; several
     // go through `writeAsciiStl` from float32 meshes, as do mesh references.
-    expect(meshWrittenPrecision('stl-ascii', ONE_SOLID)).toBe('float64');
-    expect(meshWrittenPrecision('stl-ascii', TWO_SOLIDS)).toBe('float32');
+    expect(meshWrittenPrecision('stl-ascii', ONE_SOLID)).toEqual(['float64']);
+    expect(meshWrittenPrecision('stl-ascii', TWO_SOLIDS)).toEqual(['float32']);
     expect(
       meshWrittenPrecision('stl-ascii', { solidCount: 1, referenceMesh: true })
-    ).toBe('float32');
+    ).toEqual(['float32']);
+    // A package is every precision its formats write; none means float32.
+    expect(meshWrittenPrecisions(['3mf', 'obj', 'ply'], ONE_SOLID)).toEqual([
+      'six-decimals',
+      'float64',
+      'float32'
+    ]);
+    expect(meshWrittenPrecisions(undefined, ONE_SOLID)).toEqual(['float32']);
   });
 
   it('stores each corner as the file reads it back', () => {
     // 25 km out in centimetres, as the tilted plate of #2498 sits.
     const positions = [25000.123456789, -18000.0000004, 9000.9999996];
-    const indices = [0, 0, 0];
-    expect([...writtenMeshPositions(positions, indices, 'float64')]).toEqual(
-      positions
-    );
-    expect([...writtenMeshPositions(positions, indices, 'float32')]).toEqual(
+    expect([...writtenMeshPositions(positions, 'float64')]).toEqual(positions);
+    expect([...writtenMeshPositions(positions, 'float32')]).toEqual(
       positions.map(Math.fround)
     );
-    expect([
-      ...writtenMeshPositions(positions, indices, 'six-decimals')
-    ]).toEqual([25000.123457, -18000, 9001]);
-    // A mesh with ordinary areas: 3MF writes six decimals too.
-    expect([...writtenMeshPositions(positions, indices, 'three-mf')]).toEqual([
+    expect([...writtenMeshPositions(positions, 'six-decimals')]).toEqual([
       25000.123457, -18000, 9001
     ]);
     // Six decimals sit far closer than float32 out there.
-    const float32Error = Math.abs(
-      Math.fround(25000.123456789) - 25000.123456789
-    );
-    expect(float32Error).toBeGreaterThan(1e-4);
+    expect(
+      Math.abs(Math.fround(25000.123456789) - 25000.123456789)
+    ).toBeGreaterThan(1e-4);
   });
 
-  it('keeps a 3MF mesh at round-trip precision where an area underflows', () => {
-    // A real triangle whose squared cross product underflows to zero: six
-    // decimals would write it as a point, so the writer keeps every digit.
-    const tiny = [0, 0, 0, 1e-160, 0, 0, 0, 1e-160, 0];
-    expect(threeMfWritesRoundTrip(tiny, [0, 1, 2])).toBe(true);
-    expect([...writtenMeshPositions(tiny, [0, 1, 2], 'three-mf')]).toEqual(
-      tiny
-    );
-    // A collinear one at that scale has no area: the writer drops it and
-    // keeps six decimals.
-    const collinear = [0, 0, 0, 1e-160, 0, 0, 3e-160, 0, 0];
-    expect(threeMfWritesRoundTrip(collinear, [0, 1, 2])).toBe(false);
-    expect([...writtenMeshPositions(collinear, [0, 1, 2], 'three-mf')]).toEqual(
-      [0, 0, 0, 0, 0, 0, 0, 0, 0]
-    );
-    // An ordinary triangle keeps six decimals.
-    expect(threeMfWritesRoundTrip([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2])).toBe(
-      false
-    );
+  it('rounds an exact six-decimal tie to the even digit, as Rust does', () => {
+    // 2^-7 = 0.0078125 exactly: `toFixed` writes 0.007813, Rust 0.007812.
+    expect((0.0078125).toFixed(6)).toBe('0.007813');
+    expect(sixDecimals(0.0078125)).toBe(0.007812);
+    expect(sixDecimals(-0.0078125)).toBe(-0.007812);
+    // 3 × 2^-7 = 0.0234375: the even digit is the upper one.
+    expect(sixDecimals(0.0234375)).toBe(0.023438);
+    // 12345 + 2^-8 = 12345.00390625: no tie at six decimals.
+    expect(sixDecimals(12345.00390625)).toBe(12345.003906);
+    // 2^-21 = 0.000000476837158203125: below half a millionth, no tie.
+    expect(sixDecimals(2 ** -21)).toBe(0);
+    // Off a tie, both agree.
+    expect(sixDecimals(0.1234565)).toBe(Number((0.1234565).toFixed(6)));
+    expect(sixDecimals(2 ** 60)).toBe(2 ** 60);
+    expect(sixDecimals(0)).toBe(0);
   });
 
-  it('decides a triangle’s area exactly, as Remus does', () => {
-    expect(triangleHasExactArea([0, 0, 0], [1, 0, 0], [0, 1, 0])).toBe(true);
-    expect(triangleHasExactArea([0, 0, 0], [1, 1, 1], [3, 3, 3])).toBe(false);
-    // Negative and subnormal coordinates keep their exact values.
+  it('keeps the worst precision, and float32 without float64 corners', () => {
+    const float32 = Float32Array.from([0.1]);
+    const measure = (positions: ArrayLike<number>) => ({
+      maxDeviation: Math.abs(positions[0]! - 0.1)
+    });
+    const exact = () => Float64Array.from([0.1]);
     expect(
-      triangleHasExactArea([-5e-324, 0, 0], [5e-324, 0, 0], [0, 5e-324, 0])
-    ).toBe(true);
-    // Coordinates 2^-60 apart out at 2^30: the area is exact, not lost.
+      worstWrittenDeviation(['float64'], float32, exact, measure).maxDeviation
+    ).toBe(0);
     expect(
-      triangleHasExactArea(
-        [2 ** 30, 0, 0],
-        [2 ** 30 + 2 ** -22, 0, 0],
-        [2 ** 30, 2 ** -60, 0]
-      )
-    ).toBe(true);
-    // All zero, a non-finite corner and an 800-binade span decide nothing.
-    expect(triangleHasExactArea([0, 0, 0], [0, 0, 0], [0, 0, 0])).toBe(false);
-    expect(triangleHasExactArea([0, 0, 0], [Infinity, 0, 0], [0, 1, 0])).toBe(
-      false
-    );
-    expect(triangleHasExactArea([0, 0, 0], [1e-200, 0, 0], [0, 1e100, 0])).toBe(
-      false
-    );
+      worstWrittenDeviation(['float64', 'float32'], float32, exact, measure)
+        .maxDeviation
+    ).toBe(Math.abs(Math.fround(0.1) - 0.1));
+    expect(
+      worstWrittenDeviation(['float64'], float32, () => null, measure)
+        .maxDeviation
+    ).toBe(Math.abs(Math.fround(0.1) - 0.1));
   });
 });
