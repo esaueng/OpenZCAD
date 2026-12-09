@@ -517,13 +517,24 @@ export function SectionToolbox({
     if (!edited.current) return;
     edited.current = false;
     const parsed = draft.trim() === '' ? NaN : Number(draft);
-    const next = Number.isFinite(parsed)
+    const typed = Number.isFinite(parsed);
+    const next = typed
       ? Math.min(range.max, Math.max(range.min, parsed))
       : section.offset;
     setDraft(formatSectionOffset(next));
     if (next !== section.offset) {
       onOffset(next);
       // Pass the committed value: React has not rendered the new offset yet.
+      onCommit(next);
+    } else if (
+      typed &&
+      (outline.kind === 'clipping' || outline.kind === 'refused')
+    ) {
+      // #2351: the plane has not moved, but the exact section it had is gone
+      // (hiding or isolating a body drops it) or was refused. A position
+      // typed and confirmed is an explicit request for it: cut again, here,
+      // on what is on screen now. An exact one already standing, or one on
+      // its way, is not asked for twice.
       onCommit(next);
     }
   }
