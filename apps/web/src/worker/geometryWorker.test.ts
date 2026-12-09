@@ -3436,6 +3436,70 @@ describe('geometry worker rebuild coordination', () => {
     });
   });
 
+  it("says a row's check as its file's refusal when the row's build holds back every body (#2860 review)", async () => {
+    // The row's only body is a Stock whose Round failed: its mesh file is
+    // refused with the failed feature's reason, and so is its check.
+    const stock = addPrimitiveFeature(
+      createProjectDocument('Row', toUserId('user')),
+      {
+        name: 'Stock',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 5 }
+      }
+    );
+    const rounded = filletEdges(stock, {
+      name: 'Round',
+      targetBodyId: stock.bodyOrder.at(-1)!,
+      edgeHashes: [1],
+      size: 100
+    });
+    const round = listFeaturesInOrder(rounded.document).find(
+      (feature) => feature.name === 'Round'
+    )!;
+    const documentExportBuild = vi.fn(async () => ({
+      bodies: [{ bodyId: rounded.bodyId, name: 'Stock' }],
+      built: [{ bodyId: rounded.bodyId, consumed: false }],
+      featureWarnings: [
+        {
+          featureId: round.featureId,
+          featureName: 'Round',
+          kind: 'build-failed' as const,
+          message: 'failed'
+        }
+      ],
+      sketchProjections: {}
+    }));
+    const meshQuality = vi.fn();
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportConfigurationRow: vi.fn(async () => rounded.document),
+      documentExportBuild,
+      meshQuality
+    });
+    post(scope, {
+      type: 'mesh-quality',
+      requestId: 'held-row',
+      document: rounded.document,
+      bodyIds: [],
+      allShownBodies: true,
+      rowId: 'rounded',
+      deflection: 0.08
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'mesh-quality',
+          ok: false,
+          requestId: 'held-row',
+          error: expect.stringContaining(
+            '“Round” failed to rebuild'
+          ) as unknown,
+          exportRefusal: true
+        })
+      )
+    );
+    expect(meshQuality).not.toHaveBeenCalled();
+  });
+
   it('marks a check the kernel refuses as the export’s refusal, and a failed check as none (#2860)', async () => {
     const meshQuality = vi
       .fn()

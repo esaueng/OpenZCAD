@@ -848,7 +848,16 @@ describe('ExportDialog', () => {
       formats: ['3mf'],
       units: 'cm'
     });
-    // One file per body is another request: the files it writes pass.
+    // One file per body is another request: the refusal of one file of
+    // them all says nothing of it, and the files it writes pass.
+    await user.click(
+      screen.getByRole('checkbox', { name: 'One file per body' })
+    );
+    expect(screen.queryByText(refusal)).toBeNull();
+    await user.click(
+      screen.getByRole('checkbox', { name: 'One file per body' })
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(refusal);
     await user.click(
       screen.getByRole('checkbox', { name: 'One file per body' })
     );

@@ -245,6 +245,13 @@ describe('assembly placements in formats without structure (AS04, #2391)', () =>
     await expect(adapter.exportStep(withInstance, other)).resolves.toContain(
       'ISO-10303-21'
     );
+    // #2860: the mesh check gives the writers' refusal as the export's.
+    await expect(
+      adapter.meshQuality(withInstance, ids, 0.08)
+    ).rejects.toMatchObject({
+      message: `This export cannot write shared-source assembly instances: ${original.name}, Additional base.`,
+      exportRefusal: true
+    });
   }, 120_000);
 
   it('writes each IGES solid where the assembly solved its part', async () => {

@@ -1050,6 +1050,20 @@ const EXACT_EXPORT_PLAN_OPTIONS = { failures: exportFailureReader };
  * the reader the exact plan uses. A row a failure leaves nothing of is
  * refused, by reason. #2498: the printability check reads the same list.
  */
+/**
+ * #2860: `error`, thrown where a mesh export of the same request is
+ * refused, marked as that refusal for the check (`exportRefusal`). A
+ * cancellation is not one.
+ */
+function exportRefused(error: unknown): never {
+  if (
+    error instanceof Error &&
+    (error as { category?: unknown }).category !== 'cancelled'
+  )
+    Object.assign(error, { exportRefusal: true });
+  throw error;
+}
+
 async function rowMeshBodies(exact: ExactKernel, document: ProjectDocument) {
   const row = await exact.documentExportBuild(document);
   const scope = rowExportScope(document, row);
@@ -2131,22 +2145,16 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
           request.rowId !== undefined
             ? await exact
                 .exportConfigurationRow(document, request.rowId)
-                .catch((error: unknown) => {
-                  if (
-                    error instanceof Error &&
-                    (error as { category?: unknown }).category !== 'cancelled'
-                  )
-                    Object.assign(error, { exportRefusal: true });
-                  throw error;
-                })
+                .catch(exportRefused)
             : document;
         // #2498: the bodies the mesh file writes, read as the export reads
-        // them: a row's, less what its build holds back; the active row's,
-        // through its builds' failures (#2825).
+        // them: a row's, less what its build holds back (refused, as its
+        // file is, when that is all of it); the active row's, through its
+        // builds' failures (#2825).
         const report = await exact.meshQuality(
           checked,
           request.allShownBodies
-            ? (await rowMeshBodies(exact, checked)).bodyIds
+            ? (await rowMeshBodies(exact, checked).catch(exportRefused)).bodyIds
             : request.bodyIds,
           request.deflection,
           {

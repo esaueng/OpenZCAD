@@ -12057,18 +12057,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         const shape = build.shapes.get(bodyId)!;
         return !shape.referenceMesh && shape.solids.length > 0;
       });
+      // The writers' own preparation: what it refuses (shared-source
+      // instances, a placement it cannot bake) the export refuses too.
+      let prepared: { bodyId: BodyId; solids: number[] }[] = [];
+      try {
+        if (solidBodies.length > 0)
+          prepared = this.exportBodySolidsFor(
+            kernel,
+            build,
+            document,
+            solidBodies,
+            units,
+            true,
+            rowSolids
+          );
+      } catch (error) {
+        refused(error);
+      }
       const posed = new Map(
-        solidBodies.length === 0
-          ? []
-          : this.exportBodySolidsFor(
-              kernel,
-              build,
-              document,
-              solidBodies,
-              units,
-              true,
-              rowSolids
-            ).map(({ bodyId, solids }) => [bodyId, solids])
+        prepared.map(({ bodyId, solids }) => [bodyId, solids])
       );
       const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
         const solids = posed.get(bodyId) ?? [];

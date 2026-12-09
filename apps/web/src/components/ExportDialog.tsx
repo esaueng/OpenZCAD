@@ -432,6 +432,9 @@ export function ExportDialog({
   // A failed check is not a failed export: it says so, and keeps the
   // kernel's own words under Details rather than as the message.
   const [error, setError] = useState<PlainFailure | null>(null);
+  // #2860: the request scope an export refusal answered; it says nothing of
+  // another (one file per body after one file of them all).
+  const [refusedScope, setRefusedScope] = useState<string | null>(null);
   const [session, setSession] = useState<CheckSession | null>(null);
   // #2080: an over-limit mesh exports only once the user accepts it, and only
   // the overrun they accepted: a worse one, or a new check, asks again.
@@ -624,14 +627,20 @@ export function ExportDialog({
     );
   }
 
-  function checkFailed(checkError: unknown) {
+  const shownError =
+    error?.kind === 'refused' && refusedScope !== scope ? null : error;
+
+  function checkFailed(checkError: unknown, checkedScope: string) {
     // #2860: the export would refuse what was checked: that refusal is the
-    // answer, and no earlier verdict stands beside it.
+    // answer for that request, and no earlier verdict of it stands beside it.
     if (
       checkError instanceof Error &&
       (checkError as { exportRefusal?: unknown }).exportRefusal === true
     ) {
-      setSession(null);
+      setSession((current) =>
+        current?.scope === checkedScope ? null : current
+      );
+      setRefusedScope(checkedScope);
       setError({ kind: 'refused', message: checkError.message });
       return;
     }
@@ -678,7 +687,7 @@ export function ExportDialog({
         recordCheck(bound, unit, result);
       }
     } catch (checkError) {
-      checkFailed(checkError);
+      checkFailed(checkError, bound.scope);
     } finally {
       setPhase('idle');
       setProgress(null);
@@ -739,7 +748,7 @@ export function ExportDialog({
         }
       }
     } catch (checkError) {
-      checkFailed(checkError);
+      checkFailed(checkError, liveSession.scope);
     } finally {
       setPhase('idle');
       setProgress(null);
@@ -1246,10 +1255,10 @@ export function ExportDialog({
         {/* One slot with a reserved line: a progress or error row that
             appeared here pushed the buttons down under the pointer. */}
         <div className="export-dialog-status">
-          {error ? (
+          {shownError ? (
             <div className="export-dialog-check-failed" role="alert">
-              <p>{error.message}</p>
-              <FailureDetails detail={error.detail} />
+              <p>{shownError.message}</p>
+              <FailureDetails detail={shownError.detail} />
             </div>
           ) : phase !== 'idle' && progress ? (
             <p className="export-dialog-progress" role="status">
