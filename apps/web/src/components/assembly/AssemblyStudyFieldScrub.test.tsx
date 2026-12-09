@@ -512,13 +512,15 @@ describe('a joint value field while a motion study records (#2087)', () => {
       '12'
     );
     expect(distance.value).toBe('5');
+    // More typed after the sweep ended is still the draft typed over it.
+    fireEvent.change(distance, { target: { value: '5.5' } });
     fireEvent.keyDown(distance, { key: 'Enter' });
 
     expect(
       fixture.manager.document.assembly?.joints.find(
         (joint) => joint.id === 'joint_pin'
       )?.values
-    ).toEqual([12, 5]);
+    ).toEqual([12, 5.5]);
   });
 
   it('a value typed during a sweep is saved even when Enter comes as the sweep shows that value (#2957)', () => {

@@ -123,6 +123,7 @@ function NumberField({
     if (edited.current && held.current) return;
     // A value from outside replaces whatever was typed over the old one.
     edited.current = false;
+    held.current = false;
     setDraft(String(shown));
   }, [shown]);
   const commit = () => {
@@ -152,8 +153,10 @@ function NumberField({
         value={draft}
         disabled={disabled}
         onChange={(event) => {
+          // Once typed over a sweep, the draft stays so until it commits or
+          // is replaced, however many keystrokes come after the sweep ends.
+          held.current = (edited.current && held.current) || holdDraft;
           edited.current = true;
-          held.current = holdDraft;
           setDraft(event.target.value);
           onEdit?.();
         }}
