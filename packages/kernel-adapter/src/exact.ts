@@ -10061,18 +10061,38 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     deflection: number,
     angularTolerance: number
   ): number[] {
-    return solids.flatMap((solid) => {
-      const mesh = kernel.tessellateSolid(solid, deflection, angularTolerance);
-      try {
-        return [
-          ...kernel.deserializeSolids(
-            io.importIndexedMesh(mesh.positions, mesh.indices)
-          )
-        ];
-      } finally {
-        mesh.free();
-      }
-    });
+    return solids.flatMap(
+      (solid) =>
+        this.angularExportSolid(kernel, io, solid, deflection, angularTolerance)
+          .solids
+    );
+  }
+
+  /**
+   * One solid of {@link angularExportSolids}, with the mesh it was re-made
+   * from. #2946: the mesh check runs this same rebuild, so it measures (or
+   * is refused as) what the writers are handed.
+   */
+  private angularExportSolid(
+    kernel: RemusKernel,
+    io: RemusIo,
+    solid: number,
+    deflection: number,
+    angularTolerance: number
+  ): { solids: number[]; positions: Float64Array; indices: Uint32Array } {
+    const mesh = kernel.tessellateSolid(solid, deflection, angularTolerance);
+    try {
+      const { positions, indices } = mesh;
+      return {
+        solids: [
+          ...kernel.deserializeSolids(io.importIndexedMesh(positions, indices))
+        ],
+        positions,
+        indices
+      };
+    } finally {
+      mesh.free();
+    }
   }
 
   async exportIges(
@@ -12170,6 +12190,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // #2858: loaded on a check's request, so the exact chunk does not carry
     // the writers' precision rules.
     const written = await import('./mesh-written-precision');
+    // #2946: with an angle, the check runs the writers' own rebuild.
+    const io = angular === null ? null : await loadRemusTranslators();
     return this.withExportBuild(document, (kernel, build) => {
       // #2498: the bodies the mesh writers write, each as they write it:
       // from its part's own row, scaled into the export unit and placed
@@ -12307,16 +12329,69 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         // A body with no solids has nothing to print, which is a failed
         // check, not a vacuous pass.
         let watertight = solids.length > 0;
+        // #2946: with an angle, the writers are handed mesh-backed solids
+        // re-made from the mesh at that angle (`angularExportSolids`).
+        const rebuilds =
+          angular !== null &&
+          forms.some((form) => form.tessellation === 'rebuilt');
+        const direct = forms.some((form) => form.tessellation !== 'rebuilt');
         for (const measured of solids) {
+          // The writers' own rebuild: what it refuses, the export refuses.
+          let rebuild: {
+            solids: number[];
+            positions: Float64Array;
+            indices: Uint32Array;
+          } | null = null;
+          if (rebuilds) {
+            try {
+              rebuild = this.angularExportSolid(
+                kernel,
+                io!,
+                measured,
+                unitDeflection,
+                angular
+              );
+            } catch (error) {
+              refused(error);
+            }
+          }
           // Checked in the same space the export tessellates (scaled into
           // the export unit and posed before the quantization the file
-          // stores), so the verdict describes the file being written.
-          const quality = readMeshQuality(
-            kernel.meshQuality(measured, unitDeflection, angular)
+          // stores), so the verdict describes the file being written: each
+          // mesh a selected format writes, the worst kept.
+          const qualities: ReturnType<typeof readMeshQuality>[] = [];
+          if (direct)
+            qualities.push(
+              readMeshQuality(
+                kernel.meshQuality(measured, unitDeflection, angular)
+              )
+            );
+          if (rebuild) {
+            const rebuilt = rebuild.solids.map((solid) =>
+              readMeshQuality(kernel.meshQuality(solid, unitDeflection))
+            );
+            qualities.push({
+              boundaryEdges: rebuilt.reduce(
+                (sum, each) => sum + each.boundaryEdges,
+                0
+              ),
+              nonManifoldEdges: rebuilt.reduce(
+                (sum, each) => sum + each.nonManifoldEdges,
+                0
+              ),
+              isWatertight:
+                rebuilt.length > 0 && rebuilt.every((each) => each.isWatertight)
+            });
+          }
+          boundaryEdges += Math.max(
+            0,
+            ...qualities.map((quality) => quality.boundaryEdges)
           );
-          boundaryEdges += quality.boundaryEdges;
-          nonManifoldEdges += quality.nonManifoldEdges;
-          watertight &&= quality.isWatertight;
+          nonManifoldEdges += Math.max(
+            0,
+            ...qualities.map((quality) => quality.nonManifoldEdges)
+          );
+          watertight &&= qualities.every((quality) => quality.isWatertight);
           // The same tessellation, grouped by face, measured against the
           // exact faces: what the tolerance promises, checked rather than
           // assumed.
@@ -12326,6 +12401,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             angular
           );
           try {
+            // #2946: the rebuilt solids' triangles, grouped by the exact
+            // face each came from.
+            const rebuilt = rebuild
+              ? written.rebuiltWrittenMesh(
+                  kernel,
+                  rebuild,
+                  grouped,
+                  kernel.getSolidFaces(measured).length,
+                  rebuild.solids,
+                  unitDeflection
+                )
+              : undefined;
             // #2858, #2926: each selected format's own mesh, at the corners
             // it stores, worst kept: what the files promise. The triangles
             // are counted as the first format's file keeps them (its
@@ -12336,7 +12423,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               measured,
               grouped,
               forms,
-              { deflection: unitDeflection, angular }
+              {
+                deflection: unitDeflection,
+                angular,
+                ...(rebuilt ? { rebuilt } : {})
+              }
             );
             triangleCount += deviation.triangleCount;
             maxDeviation = Math.max(
