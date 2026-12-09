@@ -1797,8 +1797,9 @@ test('a workspace view sync notice gives way to a live drag and is not reissued'
   // The notice expires TOAST_LIFETIME_MS (8 s) after the mouse last left
   // it, which also happens when a layout change lifts it from under a still
   // pointer. Record in the page every enter and leave on the card, when the
-  // drag pressed and when the card left the page: a removal sooner than 8 s
-  // after the last leave, once the drag is under way, is the drag's.
+  // drag pressed the viewport, and when the card began to leave (its exit
+  // fade, `closing`, starts at the dismissal itself): a dismissal sooner than
+  // 8 s after the last leave, once the drag is under way, is the drag's.
   await page.evaluate(() => {
     const log = window as unknown as {
       __notice: {
@@ -1828,18 +1829,29 @@ test('a workspace view sync notice gives way to a live drag and is not reissued'
     );
     document.addEventListener(
       'pointerdown',
-      () => {
-        notice.down ??= performance.now();
+      (event) => {
+        // The drag's press, not the workspace button's.
+        if (
+          event.target instanceof Element &&
+          event.target.matches('.viewer-host canvas')
+        )
+          notice.down ??= performance.now();
       },
       true
     );
     const observer = new MutationObserver(() => {
-      if (!document.querySelector('.viewer-area .toast')) {
+      const card = document.querySelector('.viewer-area .toast');
+      if (!card || card.classList.contains('closing')) {
         notice.gone = performance.now();
         observer.disconnect();
       }
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class']
+    });
   });
   // Hold the notice while preparing a real drag so its normal expiry cannot
   // be what removes it on a slow runner: only the drag may.
@@ -1889,8 +1901,8 @@ test('a workspace view sync notice gives way to a live drag and is not reissued'
           }
         ).__notice
     );
-    // The hover took hold, the card was still up when the drag pressed,
-    // and it went sooner than its own expiry could take it.
+    // The hover took hold, the card was still up when the drag pressed the
+    // viewport, and it was dismissed sooner than its own expiry could.
     expect(notice.enter).toBeDefined();
     expect(notice.down).toBeDefined();
     expect(notice.gone).toBeDefined();
