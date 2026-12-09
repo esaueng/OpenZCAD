@@ -90,6 +90,20 @@ const LOOP = [
   line(30, 0, 0, 0)
 ];
 
+/** The loop with its first side drawn the other way. */
+const LOOP_ONE_SIDE_DRAWN_BACK = [line(0, 20, 0, 0), ...LOOP.slice(1)];
+
+/**
+ * Three lines through Z = 0 → 7 → 7.00001 → 20: joined exactly, but with a
+ * middle line shorter than the chaining tolerance, so they read as no one
+ * chain and go in drawing order.
+ */
+const SLIVER = [
+  line(0, 0, 0, 7),
+  line(0, 7, 0, 7.00001),
+  line(0, 7.00001, 0, 20)
+];
+
 let adapter: ExactKernelAdapter;
 beforeAll(async () => {
   adapter = await createExactKernelAdapter();
@@ -277,6 +291,29 @@ describe('sampled sweep path order (#2841)', { timeout: 300_000 }, () => {
     }
   });
 
+  it('sweeps a closed loop the same whichever way each side was drawn', async () => {
+    const drawn = await built(sampledSweep(LOOP, [0, 1, 2, 3], true));
+    const oneBack = await built(
+      sampledSweep(LOOP_ONE_SIDE_DRAWN_BACK, [0, 1, 2, 3], true)
+    );
+    expect(digest(oneBack)).toBe(digest(drawn));
+  });
+
+  it('runs a line through the profile the same whichever way it was drawn', async () => {
+    const up = await built(sampledSweep([line(0, -10, 0, 10)], [0], true));
+    const down = await built(sampledSweep([line(0, 10, 0, -10)], [0], true));
+    expect(digest(down)).toBe(digest(up));
+  });
+
+  it('takes curves that are not one chain in drawing order, whatever the pick order', async () => {
+    const drawn = digest(await built(sampledSweep(SLIVER, [0, 1, 2], true)));
+    for (const order of orders(3)) {
+      expect(digest(await built(sampledSweep(SLIVER, order, true)))).toBe(
+        drawn
+      );
+    }
+  });
+
   it('refuses a path order on an exact sweep, and in a document older than v173', () => {
     const { document, section, sketchId, ids } = fixture(TWO_LINES);
     expect(() =>
@@ -297,6 +334,27 @@ describe('sampled sweep path order (#2841)', { timeout: 300_000 }, () => {
         // One below the gate, as a literal: never the constant minus one.
         schemaVersion: 172
       } as unknown as ProjectDocument)
+    ).toThrow(/Sampled sweep path orders require project schema v173/);
+    // Created or patched in place, the gate holds as it does on load.
+    const older = {
+      ...document,
+      schemaVersion: 172
+    } as unknown as ProjectDocument;
+    const input = {
+      name: 'Sweep',
+      profile: section,
+      path: { sketchId, entityIds: [...ids] },
+      mode: 'standard' as const
+    };
+    expect(() =>
+      sweepProfile(older, { ...input, pathOrder: 'chained' })
+    ).toThrow(/Sampled sweep path orders require project schema v173/);
+    const legacy = sweepProfile(older, input);
+    expect(() =>
+      updateFeature(legacy.document, {
+        featureId: listFeaturesInOrder(legacy.document).at(-1)!.featureId,
+        data: { pathOrder: 'chained' }
+      })
     ).toThrow(/Sampled sweep path orders require project schema v173/);
   });
 });

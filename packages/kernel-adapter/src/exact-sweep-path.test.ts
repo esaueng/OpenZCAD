@@ -694,7 +694,7 @@ describe('sampled sweep path runs (#2841)', () => {
     ]);
   });
 
-  it('settles a tie by the order the curves come in, the drawing order', () => {
+  it('settles a tie by where the ends lie, never by how the curves were entered', () => {
     const tie = () => [0, 0] as const;
     expect(
       sampledSweepPathRuns(
@@ -705,25 +705,52 @@ describe('sampled sweep path runs (#2841)', () => {
       { id: 'a', forward: true },
       { id: 'b', forward: true }
     ]);
+    // Listed and drawn the other way: the end with the smaller x still leads.
+    expect(
+      sampledSweepPathRuns(
+        [line('b', 20, 0, 10, 0), line('a', 10, 0, 0, 0)],
+        tie
+      )
+    ).toEqual([
+      { id: 'a', forward: false },
+      { id: 'b', forward: false }
+    ]);
+    // A lone line through the profile, equally far from both ends.
+    expect(sampledSweepPathRuns([line('a', 0, 10, 0, -10)], tie)).toEqual([
+      { id: 'a', forward: false }
+    ]);
+    expect(sampledSweepPathRuns([line('a', 0, -10, 0, 10)], tie)).toEqual([
+      { id: 'a', forward: true }
+    ]);
   });
 
-  it('starts a closed path at the joint nearest the profile', () => {
+  it('runs a closed path counter-clockwise from the joint nearest the profile', () => {
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.hypot(point.x - 30, point.y - 20)] as const;
+    // Drawn clockwise: up, across, down, back.
     const loop = [
       line('a', 0, 0, 0, 20),
       line('b', 0, 20, 30, 20),
       line('c', 30, 20, 30, 0),
       line('d', 30, 0, 0, 0)
     ];
+    expect(sampledSweepPathRuns(loop, near)).toEqual([
+      { id: 'b', forward: false },
+      { id: 'a', forward: false },
+      { id: 'd', forward: false },
+      { id: 'c', forward: false }
+    ]);
+    // One side drawn the other way, and listed in another order: the same.
     expect(
-      sampledSweepPathRuns(loop, (point) => [
-        0,
-        Math.hypot(point.x - 30, point.y - 20)
-      ])
+      sampledSweepPathRuns(
+        [loop[2]!, line('a', 0, 20, 0, 0), loop[3]!, loop[1]!],
+        near
+      )
     ).toEqual([
-      { id: 'c', forward: true },
-      { id: 'd', forward: true },
+      { id: 'b', forward: false },
       { id: 'a', forward: true },
-      { id: 'b', forward: true }
+      { id: 'd', forward: false },
+      { id: 'c', forward: false }
     ]);
   });
 

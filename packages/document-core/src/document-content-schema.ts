@@ -1337,6 +1337,13 @@ export function assertProfileOperationContentSchema(
       PROFILE_OPERATION_SCHEMA_VERSION,
       `${kind} targetBodyId fields`
     );
+  // #2841: checked where a sweep is created or patched, as well as on load.
+  if (kind === 'sweep' && data.pathOrder !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      SWEEP_PATH_ORDER_SCHEMA_VERSION,
+      'Sampled sweep path orders'
+    );
 }
 
 /** Inspect only known command carriers, including saved undo/redo log copies. */

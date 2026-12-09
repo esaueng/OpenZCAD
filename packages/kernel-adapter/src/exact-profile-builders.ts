@@ -2894,9 +2894,10 @@ export function sweepPathEdges(
 /**
  * #2841: a sampled sweep's path edges with its curves chained end to end
  * from the end nearer the profile (`pathOrder: 'chained'`, see
- * {@link sampledSweepPathRuns}), arcs split into quarter turns as always. A
- * path that is not one chain of lines and arcs is taken as stored, so it is
- * refused, or swept, exactly as before.
+ * {@link sampledSweepPathRuns}), arcs split into quarter turns as always.
+ * Lines and arcs that are not one chain go in drawing order. A path holding
+ * anything else, or a value that does not resolve, is taken as stored, so
+ * it is refused exactly as before.
  */
 function chainedSampledPathEdges(
   kernel: RemusKernel,
@@ -2997,7 +2998,7 @@ function sampledPathRuns(
     // A value that does not resolve is refused by the build, as before.
     return null;
   }
-  return sampledSweepPathRuns(curves, (point) => {
+  const runs = sampledSweepPathRuns(curves, (point) => {
     const world = planePoint3(basis, point);
     const offset = {
       x: world.x - profilePlane.origin.x,
@@ -3013,6 +3014,10 @@ function sampledPathRuns(
       )
     ];
   });
+  // Not one chain (apart, or joined only within the chaining tolerance):
+  // the curves go in drawing order, so the pick order still decides
+  // nothing, and the kernel answers for the gaps as it always has.
+  return runs ?? drawn.map((id) => ({ id, forward: true }));
 }
 
 /** The kernel's canonical NURBS form of an edge, unpacked for a guided sweep. */

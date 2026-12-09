@@ -278,18 +278,16 @@ export interface SampledPathRun {
  * another solid (a 4 × 2 rectangle along Z 0 → 7 → 20 is 160 in order and
  * about 303 out of it).
  *
- * `curves` come in the sketch's own drawing order, which settles every tie
- * the same way whatever the pick order. An open path runs from the end
- * nearer the profile, as the exact sweep's does: nearer its plane, then
- * nearer the profile itself, then from the free end of the earliest-drawn
- * end curve. A closed path starts at the joint nearest the profile by the
- * same measures, or the earliest-drawn curve's start, and runs the way the
- * earliest-drawn curve does.
+ * Every choice is read from where the curves lie, never from how they were
+ * entered. An open path runs from the end nearer the profile, as the exact
+ * sweep's does: nearer its plane, then nearer the profile itself, then the
+ * end with the smaller sketch x, then y. A closed path runs
+ * counter-clockwise in its sketch and starts at the joint nearest the
+ * profile by the same measures.
  *
  * `nearness` measures a point of the sketch from the profile as
  * `[distance from its plane, distance from the profile]`. Null when the
- * curves are not one chain (apart, or branching): the sweep then takes
- * them as stored, and the kernel answers for them as it always has.
+ * curves are not one chain (apart, or branching).
  */
 export function sampledSweepPathRuns(
   curves: readonly PathCurve2[],
@@ -297,42 +295,69 @@ export function sampledSweepPathRuns(
 ): SampledPathRun[] | null {
   const chain = chainPathCurves(curves);
   if (typeof chain === 'string') return null;
-  /** Negative when `a` is nearer the profile than `b`, zero on a tie. */
-  const nearer = (a: Point2, b: Point2) => {
+  const same = (x: number, y: number) =>
+    Math.abs(x - y) <= GEOMETRY_EPSILON * Math.max(1, Math.abs(x), Math.abs(y));
+  /** Negative when the path should rather start at `a` than at `b`. */
+  const before = (a: Point2, b: Point2) => {
     const [planeA, pointA] = nearness(a);
     const [planeB, pointB] = nearness(b);
-    const same = (x: number, y: number) =>
-      Math.abs(x - y) <=
-      GEOMETRY_EPSILON * Math.max(1, Math.abs(x), Math.abs(y));
     if (!same(planeA, planeB)) return planeA - planeB;
-    return same(pointA, pointB) ? 0 : pointA - pointB;
+    if (!same(pointA, pointB)) return pointA - pointB;
+    if (!same(a.x, b.x)) return a.x - b.x;
+    return same(a.y, b.y) ? 0 : a.y - b.y;
   };
   const runs = (pieces: PathChain['pieces']) =>
     pieces.map((piece) => ({ id: piece.curve.id, forward: piece.forward }));
+  const reversed = () => {
+    const back = chainPathCurves(curves, true);
+    return typeof back === 'string' ? null : back.pieces;
+  };
   if (!chain.closed) {
     const first = chain.pieces[0]!;
     const last = chain.pieces[chain.pieces.length - 1]!;
     const start = pieceStart(first);
     const end = pieceStart({ ...last, forward: !last.forward });
-    if (nearer(end, start) < 0) {
-      const reversed = chainPathCurves(curves, true);
-      if (typeof reversed === 'string') return null;
-      return runs(reversed.pieces);
+    if (before(end, start) < 0) {
+      const back = reversed();
+      return back ? runs(back) : null;
     }
     return runs(chain.pieces);
   }
+  // Counter-clockwise: the outline through each curve's entry and middle
+  // encloses a positive area.
+  const outline = chain.pieces.flatMap((piece) => [
+    pieceStart(piece),
+    pieceMiddle(piece)
+  ]);
+  const area = outline.reduce((total, point, index) => {
+    const next = outline[(index + 1) % outline.length]!;
+    return total + point.x * next.y - next.x * point.y;
+  }, 0);
+  const pieces = area < 0 ? reversed() : chain.pieces;
+  if (!pieces) return null;
   let best = 0;
-  for (let index = 1; index < chain.pieces.length; index += 1) {
-    if (
-      nearer(
-        pieceStart(chain.pieces[index]!),
-        pieceStart(chain.pieces[best]!)
-      ) < 0
-    ) {
+  for (let index = 1; index < pieces.length; index += 1) {
+    if (before(pieceStart(pieces[index]!), pieceStart(pieces[best]!)) < 0) {
       best = index;
     }
   }
-  return runs([...chain.pieces.slice(best), ...chain.pieces.slice(0, best)]);
+  return runs([...pieces.slice(best), ...pieces.slice(0, best)]);
+}
+
+/** The middle of a chained curve, whichever way it is run. */
+function pieceMiddle(piece: PathChain['pieces'][number]): Point2 {
+  const { curve } = piece;
+  if (curve.kind === 'line') {
+    return {
+      x: (curve.start.x + curve.end.x) / 2,
+      y: (curve.start.y + curve.end.y) / 2
+    };
+  }
+  const angle = curve.startAngle + curve.sweep / 2;
+  return {
+    x: curve.center.x + curve.radius * Math.cos(angle),
+    y: curve.center.y + curve.radius * Math.sin(angle)
+  };
 }
 
 /** Where the path enters a chained curve. */
