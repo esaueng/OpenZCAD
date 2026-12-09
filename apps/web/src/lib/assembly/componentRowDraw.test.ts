@@ -4,12 +4,16 @@ import {
   addConfigurationColumn,
   addConfigurationRow,
   addPrimitiveFeature,
+  booleanBodies,
   createConfigurations,
   createProjectDocument,
+  deriveAssemblyBom,
   documentForConfiguration,
+  listFeaturesInOrder,
   listParameters,
   setConfigurationCell,
   setParameter,
+  transformBody,
   updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
@@ -30,8 +34,13 @@ import {
   reportedRowHealth,
   type ConfigurationRowsReport
 } from '../configurationRowGeometry';
-import { rowDrawnHiddenBodyIds } from '../modelExportScope';
+import {
+  exportHiddenBodyIds,
+  rowDrawnHiddenBodyIds
+} from '../modelExportScope';
+import { assemblyRenderBodies, assemblyViewParts } from './assemblyView';
 import { assemblyComponentRows, NO_COMPONENT_ROWS } from './componentRowDraw';
+import { pendingComponentRows, rowDrawnViewerBodies } from './componentRows';
 
 /**
  * A plate (20 wide in the active Small, 45 in Large) and a stop, both
@@ -118,9 +127,12 @@ function drawn(
 ) {
   const parts = assemblyComponentRows(document, rows, health);
   const hidden = rowDrawnHiddenBodyIds(new Set(), new Set(), parts.draw);
-  const bodies = Object.values(document.derived.bodyRepresentations)
-    .filter((body) => !hidden.has(body.bodyId))
-    .map((body) => parts.swaps.get(body.bodyId) ?? body);
+  const bodies = rowDrawnViewerBodies(
+    Object.values(document.derived.bodyRepresentations),
+    hidden,
+    new Set(),
+    parts
+  );
   return {
     widths: Object.fromEntries(
       bodies.map((body) => [
@@ -438,5 +450,315 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
     expect(assemblyComponentRows(unpinned, geometry({}))).toBe(
       NO_COMPONENT_ROWS
     );
+  });
+});
+
+/**
+ * #2808: a base and its rigid copy, joined with the copy as the first
+ * operand, so both parts stand for the joined body in the active Joined
+ * row. Split suppresses the join; Again keeps it. Each body carries a tag
+ * saying which build drew it.
+ */
+function joinedFixture() {
+  let document = createProjectDocument('Joined', toUserId('user_row_shared'));
+  document = addPrimitiveFeature(document, {
+    name: 'Base',
+    bodyName: 'Base',
+    primitiveKind: 'box',
+    dimensions: { width: 10, height: 10, depth: 10 }
+  });
+  const base = document.bodyOrder[0] as BodyId;
+  const copied = transformBody(document, {
+    name: 'Copy',
+    targetBodyId: base,
+    translation: { x: 5, y: 0, z: 0 },
+    copy: true,
+    bodyName: 'Base copy'
+  });
+  const copy = copied.bodyId;
+  const joined = booleanBodies(copied.document, {
+    name: 'Join',
+    operation: 'union',
+    targetBodyIds: [copy, base]
+  });
+  document = joined.document;
+  const join = listFeaturesInOrder(document).find(
+    (feature) => feature.bodyId === joined.bodyId
+  )!.featureId;
+  const column = { kind: 'suppression' as const, featureId: join };
+  document = createConfigurations(document, {
+    rowId: 'joined',
+    name: 'Joined'
+  });
+  document = addConfigurationColumn(document, { column });
+  document = addConfigurationRow(document, { rowId: 'split', name: 'Split' });
+  document = setConfigurationCell(document, {
+    rowId: 'split',
+    column,
+    value: true
+  });
+  document = addConfigurationRow(document, { rowId: 'again', name: 'Again' });
+  document = addAssemblyComponents(document, {
+    components: [
+      { componentId: 'c_base', name: 'Base', bodyId: base, grounded: true },
+      { componentId: 'c_copy', name: 'Base 2', bodyId: copy, grounded: true }
+    ]
+  });
+  return { document, base, copy, joinedId: joined.bodyId };
+}
+
+/** `document` as a build left it: each body's tag, or consumed. */
+function tagged(
+  document: ProjectDocument,
+  bodies: Record<string, string>
+): ProjectDocument {
+  return {
+    ...document,
+    derived: {
+      ...document.derived,
+      bodyRepresentations: Object.fromEntries(
+        Object.entries(bodies).map(([bodyId, tag]) => [
+          bodyId,
+          {
+            bodyId,
+            name: bodyId,
+            consumed: tag === 'consumed',
+            tag
+          } as unknown as BodyRepresentation
+        ])
+      )
+    }
+  };
+}
+
+function rowBuild(document: ProjectDocument): ConfigurationRowBuild {
+  return {
+    document,
+    contentKey: 'k',
+    standIn: false,
+    waiting: false,
+    retry: '',
+    epoch: 0,
+    recoveries: 0
+  };
+}
+
+/**
+ * What the viewport draws for each part, as App and the viewer fold it:
+ * the shown bodies (`rowDrawnViewerBodies`), placed per part under the ids
+ * `assemblyViewParts` gives them, with copies for parts sharing a body.
+ */
+function drawnParts(
+  document: ProjectDocument,
+  rows: ReturnType<typeof assemblyComponentRows>
+): Record<string, string | undefined> {
+  const hidden = rowDrawnHiddenBodyIds(new Set(), new Set(), rows.draw);
+  const shown = rowDrawnViewerBodies(
+    Object.values(document.derived.bodyRepresentations).filter(
+      (body) => !body.consumed
+    ),
+    hidden,
+    new Set(),
+    rows
+  );
+  const view = assemblyViewParts(
+    document,
+    (bodyId) => {
+      const body = document.derived.bodyRepresentations[bodyId];
+      return !!body && !body.consumed;
+    },
+    rows.own
+  );
+  const rendered = assemblyRenderBodies(shown, view.copiesByBody);
+  // Nothing is drawn that no part places.
+  for (const body of rendered)
+    expect(view.componentByBody.has(body.bodyId)).toBe(true);
+  return Object.fromEntries(
+    document.assembly!.components.map((component) => {
+      const id = view.renderBodyByComponent.get(component.id);
+      const body = rendered.find((entry) => entry.bodyId === id);
+      return [component.id, (body as unknown as { tag?: string })?.tag];
+    })
+  );
+}
+
+describe('a pinned part sharing its live body with another part (#2808)', () => {
+  function pinned(rowIds: Record<string, string>) {
+    const fixture = joinedFixture();
+    let document = fixture.document;
+    for (const [componentId, rowId] of Object.entries(rowIds))
+      document = updateAssemblyComponent(document, {
+        componentId,
+        configurationId: rowId
+      });
+    const { base, copy, joinedId } = fixture;
+    const active = tagged(document, {
+      [base]: 'consumed',
+      [copy]: 'consumed',
+      [joinedId]: 'joined@active'
+    });
+    const split = tagged(documentForConfiguration(document, 'split'), {
+      [base]: 'base@split',
+      [copy]: 'copy@split'
+    });
+    const again = tagged(documentForConfiguration(document, 'again'), {
+      [base]: 'consumed',
+      [copy]: 'consumed',
+      [joinedId]: 'joined@again'
+    });
+    return { ...fixture, active, split, again };
+  }
+
+  it('draws only the pinned part from its row; the other keeps the joined body', () => {
+    const { active, split, joinedId } = pinned({ c_base: 'split' });
+    const rows = assemblyComponentRows(
+      active,
+      geometry({ builds: new Map([['split', rowBuild(split)]]) })
+    );
+    expect(drawnParts(active, rows)).toEqual({
+      c_base: 'base@split',
+      c_copy: 'joined@active'
+    });
+    // The joined body is the model's, not swapped or drawn from a row.
+    expect(rows.swaps.has(joinedId)).toBe(false);
+    expect(rows.draw.fromRow.has(joinedId)).toBe(false);
+    expect([...rows.own.keys()]).toEqual(['c_base']);
+  });
+
+  it('keeps the joined body for the other part when the row shows nothing for the pinned one', () => {
+    const { active, split, base, copy, joinedId } = pinned({
+      c_base: 'split'
+    });
+    // Split's build shows nothing the base part follows to: it draws
+    // nothing at all.
+    const hiding = tagged(split, { [base]: 'consumed', [copy]: 'consumed' });
+    for (const rows of [
+      assemblyComponentRows(
+        active,
+        geometry({ builds: new Map([['split', rowBuild(hiding)]]) })
+      ),
+      // Still being built: left out, never the joined body's geometry.
+      assemblyComponentRows(active, geometry({})),
+      pendingComponentRows(active)
+    ]) {
+      expect(drawnParts(active, rows)).toEqual({
+        c_base: undefined,
+        c_copy: 'joined@active'
+      });
+      expect(rows.draw.removed.has(joinedId)).toBe(false);
+    }
+  });
+
+  it('draws each part from its own row when both are pinned to rows that split them', () => {
+    const { active, split, again } = pinned({
+      c_base: 'split',
+      c_copy: 'again'
+    });
+    const rows = assemblyComponentRows(
+      active,
+      geometry({
+        builds: new Map([
+          ['split', rowBuild(split)],
+          ['again', rowBuild(again)]
+        ])
+      })
+    );
+    expect(drawnParts(active, rows)).toEqual({
+      c_base: 'base@split',
+      c_copy: 'joined@again'
+    });
+  });
+
+  it('leaves the joined body out when both parts are pinned to rows that show nothing for them', () => {
+    const { active, split, again, base, copy, joinedId } = pinned({
+      c_base: 'split',
+      c_copy: 'again'
+    });
+    const nothing = (row: ProjectDocument) =>
+      tagged(row, {
+        [base]: 'consumed',
+        [copy]: 'consumed',
+        [joinedId]: 'consumed'
+      });
+    const rows = assemblyComponentRows(
+      active,
+      geometry({
+        builds: new Map([
+          ['split', rowBuild(nothing(split))],
+          ['again', rowBuild(nothing(again))]
+        ])
+      })
+    );
+    // Drawn alike (nothing), so not shared: the body is removed as before,
+    // and an export has no part to refuse.
+    expect(rows.draw.shared.size).toBe(0);
+    expect(rows.draw.removed.has(joinedId)).toBe(true);
+    expect(drawnParts(active, rows)).toEqual({
+      c_base: undefined,
+      c_copy: undefined
+    });
+  });
+
+  it('keeps the shared body in an export’s scope while the pinned part shows its row', () => {
+    const { active, split, joinedId } = pinned({ c_base: 'split' });
+    const rows = assemblyComponentRows(
+      active,
+      geometry({ builds: new Map([['split', rowBuild(split)]]) })
+    );
+    // The model hides the joined body; the pinned part is still on screen.
+    const modelHidden = new Set<string>([joinedId]);
+    expect(
+      exportHiddenBodyIds(modelHidden, new Set(), rows.draw).has(joinedId)
+    ).toBe(false);
+    // A hide in this browser still hides it.
+    expect(
+      exportHiddenBodyIds(modelHidden, modelHidden, rows.draw).has(joinedId)
+    ).toBe(true);
+    // The viewport itself still hides it for the part that follows the
+    // model, and draws the pinned part.
+    expect(
+      rowDrawnHiddenBodyIds(modelHidden, new Set(), rows.draw).has(joinedId)
+    ).toBe(true);
+  });
+
+  it('still swaps the shared body when every part sharing it shows the same row body', () => {
+    const { active, again, joinedId } = pinned({
+      c_base: 'again',
+      c_copy: 'again'
+    });
+    const rows = assemblyComponentRows(
+      active,
+      geometry({ builds: new Map([['again', rowBuild(again)]]) })
+    );
+    expect(rows.own.size).toBe(0);
+    expect(rows.swaps.has(joinedId)).toBe(true);
+    expect(drawnParts(active, rows)).toEqual({
+      c_base: 'joined@again',
+      c_copy: 'joined@again'
+    });
+  });
+
+  it('lists the pinned part from its row and the other as the joined body', () => {
+    const { active, split, base } = pinned({ c_base: 'split' });
+    const rows = assemblyComponentRows(
+      active,
+      geometry({ builds: new Map([['split', rowBuild(split)]]) })
+    );
+    expect(rows.bom.get('c_base')).toMatchObject({
+      rowId: 'split',
+      bodyId: base
+    });
+    const bom = deriveAssemblyBom(active, undefined, rows.bom);
+    expect(
+      bom.rows.map((row) => [
+        row.name,
+        row.quantity,
+        row.instances.map((i) => i.componentId)
+      ])
+    ).toEqual([
+      ['Base (Split)', 1, ['c_base']],
+      // The join keeps its first operand's name.
+      ['Base copy', 1, ['c_copy']]
+    ]);
   });
 });

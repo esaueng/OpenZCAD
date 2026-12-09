@@ -22,7 +22,8 @@ import type { ExportScopeBody } from './exportScope';
 export const NO_ROW_DRAW: AssemblyRowDraw = {
   fromRow: new Map(),
   removed: new Set(),
-  failed: new Map()
+  failed: new Map(),
+  shared: new Map()
 };
 
 /**
@@ -116,9 +117,18 @@ export function exportHiddenBodyIds(
   draw: AssemblyRowDraw
 ): ReadonlySet<string> {
   const hidden = rowDrawnHiddenBodyIds(base, local, draw);
-  if (draw.failed.size === 0) return hidden;
+  // #2808: a part drawn from its row as its own body, while the body it
+  // stands for is shared, is on screen even where the model hides that
+  // body: the body stays in scope, so the export names the part (it cannot
+  // write it) rather than leave it out unsaid.
+  const shown = [...draw.shared.values()].flatMap((part) =>
+    part.liveBodyId !== null && (part.pending || part.rowBodyId !== null)
+      ? [part.liveBodyId]
+      : []
+  );
+  if (draw.failed.size === 0 && shown.length === 0) return hidden;
   const counted = new Set(hidden);
-  for (const bodyId of draw.failed.keys())
+  for (const bodyId of [...draw.failed.keys(), ...shown])
     if (!local.has(bodyId)) counted.delete(bodyId);
   return counted;
 }

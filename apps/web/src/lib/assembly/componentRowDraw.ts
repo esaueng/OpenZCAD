@@ -11,6 +11,7 @@ import type { ConfigurationRowGeometry } from '../configurationRowGeometry';
 import type { ConfigurationRowHealth } from '../configurationRowHealth';
 import {
   NO_COMPONENT_ROWS,
+  ownRowBodies,
   type AssemblyComponentRows,
   type AssemblyUnavailablePart
 } from './componentRows';
@@ -90,11 +91,15 @@ export function assemblyComponentRows(
       document: built
     });
   }
+  const shownFor = (part: (typeof parts)[number]) =>
+    (part.rowBodyId !== null
+      ? current(part.rowId)?.derived.bodyRepresentations[part.rowBodyId]
+      : undefined) ?? null;
+  const draw = assemblyRowDraw(parts);
   for (const part of parts) {
-    const shown =
-      part.rowBodyId !== null
-        ? current(part.rowId)?.derived.bodyRepresentations[part.rowBodyId]
-        : undefined;
+    // #2808: drawn as its own body, the live one left to the parts sharing it.
+    if (draw.shared.has(part.componentId)) continue;
+    const shown = shownFor(part);
     if (part.liveBodyId !== null)
       swaps.set(
         part.liveBodyId,
@@ -102,10 +107,12 @@ export function assemblyComponentRows(
       );
     else if (shown) added.push(shown);
   }
+  const byId = new Map(parts.map((part) => [part.componentId, part]));
   return {
     swaps,
     added,
-    draw: assemblyRowDraw(parts),
+    ...ownRowBodies(draw, (componentId) => shownFor(byId.get(componentId)!)),
+    draw,
     unavailable,
     checking,
     bom

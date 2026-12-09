@@ -29,7 +29,10 @@ import {
   registerAssemblyLoopDriver,
   registerStudyPoseSink
 } from '../../lib/assembly/assemblyRuntime';
-import { buildAssemblyView } from '../../lib/assembly/assemblyView';
+import {
+  assemblyViewParts,
+  buildAssemblyView
+} from '../../lib/assembly/assemblyView';
 import { AssemblyPlayer } from '../assembly/AssemblyPlayer';
 import { AssemblyViewport } from './assemblyViewport';
 
@@ -274,6 +277,49 @@ describe('Assemble viewport', () => {
     pointer('pointerdown', 40, 0, { metaKey: true });
     pointer('pointerup', 40, 0);
     expect(getAssemblyRuntime().selectedComponentIds).toEqual(['comp_a']);
+    viewport.dispose();
+  });
+
+  it('gives a capture each visible part by the id it is posed under (#2808)', () => {
+    const { document: doc, b } = scissors();
+    // Blade B shown by two parts: the second is a copy of the first.
+    const manager = new CommandManager(doc);
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'comp_b2',
+            name: 'Blade B 2',
+            bodyId: b,
+            grounded: true
+          }
+        ]
+      })
+    );
+    const shared = manager.document;
+    const { viewport, objects } = harness(b, () => null);
+    for (const own of [undefined, new Set(['comp_b'])]) {
+      const view = buildAssemblyView(
+        shared,
+        { ...VIEW_RUNTIME, overrides: new Map() },
+        undefined,
+        assemblyViewParts(shared, () => true, own)
+      )!;
+      for (const id of view.renderBodyByComponent.values())
+        if (!objects.has(id)) objects.set(id, new THREE.Object3D());
+      viewport.setView(view);
+      const bodies = viewport.visibleComponentBodies();
+      expect(bodies.get('comp_b')).toBe(
+        view.renderBodyByComponent.get('comp_b')
+      );
+      expect(bodies.get('comp_b2')).toBe(
+        view.renderBodyByComponent.get('comp_b2')
+      );
+      expect(bodies.get('comp_b')).not.toBe(bodies.get('comp_b2'));
+      // Each id a capture poses is one the view poses.
+      for (const id of bodies.values())
+        expect(view.matrices.has(id)).toBe(true);
+    }
     viewport.dispose();
   });
 

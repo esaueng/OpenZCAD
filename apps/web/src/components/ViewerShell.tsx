@@ -23,6 +23,7 @@ import {
 import { commentPinsOf } from '../lib/commentPins';
 import type { ProjectComment } from '@openzcad/shared';
 import { useAssemblyView } from '../lib/assembly/useAssemblyView';
+import type { AssemblyOwnRowParts } from '../lib/assembly/assemblyView';
 import type { ReferenceImageDisplay } from '../lib/referenceImageDisplay';
 import type { AutoFrameRequest } from '../lib/autoFrame';
 import {
@@ -174,6 +175,11 @@ interface ViewerShellProps {
    * different models.
    */
   view: ViewportGeometry<ParameterPreviewBody>;
+  /**
+   * #2808: Assemble parts drawn as their own row body among `view.bodies`
+   * (`AssemblyComponentRows.own`), not as a live body other parts share.
+   */
+  assemblyOwnRowParts?: AssemblyOwnRowParts;
   sketches: SketchOverlay[];
   measurementAnnotations: MeasurementViewportAnnotation[];
   measurementCloudSync?: MeasurementCloudSyncState;
@@ -561,6 +567,7 @@ const AnalysisPanel = createLazyPanel<
 export function ViewerShell({
   projectId,
   view,
+  assemblyOwnRowParts,
   sketches,
   measurementAnnotations,
   measurementCloudSync,
@@ -821,7 +828,7 @@ export function ViewerShell({
     return () => onSectionOverlapNote?.(null);
   }, [onSectionOverlapNote, sectionOverlapText]);
   // Assemble's posed view of the same document; null outside Assemble.
-  const assemblyView = useAssemblyView(view.document);
+  const assemblyView = useAssemblyView(view.document, assemblyOwnRowParts);
   // D07: the selected face, for Objects' PMI rows (a click keeps its point).
   // Loaded on demand: none of the PMI code is in an eagerly loaded chunk.
   useEffect(() => {

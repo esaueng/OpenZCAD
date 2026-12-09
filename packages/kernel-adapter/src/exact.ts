@@ -2980,22 +2980,42 @@ function rowWrittenParts(
     });
     for (const id of ids) writtenAs.set(id, part.liveBodyId);
   }
+  // #2808: a part whose live body another part stands for and draws
+  // otherwise has no body of its own to be written under. Nor can one
+  // whose row shows nothing for it be left out: the writers place and
+  // count the live body by every part that stands for it, and its row's
+  // failure, if any, is not the body's.
+  // One that shows nothing matters only where that body is written: in
+  // scope and not hidden by the model, which the writers skip.
+  const scoped = scope ? new Set(scope) : null;
+  const modelHidden = getParameterHiddenBodyIds(document);
+  const shared = [...draw.shared.values()].filter((part) =>
+    part.rowBodyId === null
+      ? part.liveBodyId !== null &&
+        !modelHidden.has(part.liveBodyId) &&
+        (!scoped || scoped.has(part.liveBodyId))
+      : !scoped ||
+        scoped.has(part.componentBodyId) ||
+        (part.liveBodyId !== null && scoped.has(part.liveBodyId))
+  );
   const refusal =
-    unfinished.length > 0
-      ? failedPinRefusal(
-          'Export refused',
-          document,
-          unfinished.map((part) => ({
-            name: part.componentName,
-            rowId: part.rowId,
-            reason: rows.built.get(part.rowId)!.waiting
-              ? 'it is still waiting on a font or an imported file. Try again in a moment'
-              : STAND_IN_ROW_REASON
-          }))
-        )
-      : unwritable.length > 0
-        ? assemblyExportRowRefusal(document, unwritable)
-        : null;
+    shared.length > 0
+      ? assemblySharedRowRefusal(document, shared)
+      : unfinished.length > 0
+        ? failedPinRefusal(
+            'Export refused',
+            document,
+            unfinished.map((part) => ({
+              name: part.componentName,
+              rowId: part.rowId,
+              reason: rows.built.get(part.rowId)!.waiting
+                ? 'it is still waiting on a font or an imported file. Try again in a moment'
+                : STAND_IN_ROW_REASON
+            }))
+          )
+        : unwritable.length > 0
+          ? assemblyExportRowRefusal(document, unwritable)
+          : null;
   return {
     solids,
     writtenAs,
@@ -3231,6 +3251,40 @@ function assemblyExportRowRefusal(
 }
 
 /**
+ * #2808: why an export cannot write `parts`, each drawn from its own row
+ * while another part stands for the same body of the model and is drawn
+ * otherwise (`AssemblyRowDraw.shared`), or showing nothing for it: a file
+ * writes that body once, placed and counted by every part standing for it,
+ * so it would hold one part's geometry, or place, for both.
+ */
+function assemblySharedRowRefusal(
+  document: ProjectDocument,
+  parts: readonly AssemblyRowDrawnPart[]
+): string {
+  const names = new Map(
+    (document.assembly?.components ?? []).map((c) => [c.id, c.name])
+  );
+  const list = (items: readonly string[]) =>
+    items.length === 1
+      ? items[0]!
+      : `${items.slice(0, -1).join(', ')} and ${items.at(-1)!}`;
+  const shown = parts.map((part) => {
+    const others = list(
+      (part.sharesLiveBodyWith ?? []).map((id) => names.get(id) ?? id)
+    );
+    const drawn = part.rowBodyId === null ? 'nothing for ' : '';
+    const failed = part.rowFailure
+      ? ` (where ${part.rowFailure.featureName} failed to build it)`
+      : '';
+    return `${drawn}${part.componentName} in ${part.rowName}${failed}, while ${others} ${
+      (part.sharesLiveBodyWith?.length ?? 0) === 1 ? 'stands' : 'stand'
+    } for the same body`;
+  });
+  const own = parts.length === 1 ? 'its' : 'their';
+  return `Export refused: Assemble shows ${list(shown)}, but an export writes that body once. Set ${own} Configuration to follow the model, then export again.`;
+}
+
+/**
  * What an export of a scope takes from the builds it is written from,
  * before a writer makes it a file (`exactExportSelectionIn`).
  */
@@ -3341,8 +3395,17 @@ function exactExportSelectionIn(
         ...new Set([
           ...documentShownBodies(document, build).map((body) => body.bodyId),
           // A whole-model export: a part drawn from its row is in it too,
-          // and so is one its row failed to build, to be named.
-          ...(draw ? [...draw.fromRow.keys(), ...draw.failed.keys()] : [])
+          // and so is one its row failed to build, to be named, and one
+          // that shares its live body with another part (#2808).
+          ...(draw
+            ? [
+                ...draw.fromRow.keys(),
+                ...draw.failed.keys(),
+                ...[...draw.shared.values()].flatMap((part) =>
+                  part.rowBodyId === null ? [] : [part.componentBodyId]
+                )
+              ]
+            : [])
         ])
       ];
   const bodyNodes = new Map(
