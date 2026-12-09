@@ -121,7 +121,7 @@ export const SAVE_PREVIEW_SKETCH_REASON =
   'Finish the sketch before previewing a saved version.';
 
 export const SAVE_PREVIEW_EDIT_LANDING_REASON =
-  'An edit is still being saved · preview the version once it lands.';
+  'A change is still being applied · preview the version once it lands.';
 
 /**
  * What a preview still building was asked over. Anything that leaves that
