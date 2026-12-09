@@ -1224,6 +1224,9 @@ describe('ExportDialog', () => {
       expect.objectContaining({ formats: ['3mf', 'obj'] })
     );
     expect(exportButton()).toBeDisabled();
+    // No earlier passing verdict stands beside the refusal (#2860).
+    expect(screen.queryByText('Watertight')).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Bodies' })).toBeNull();
     // 4. The OBJ out: the refusal belonged to the other request, but the
     // overrun known for the 3MF stands and holds it.
     await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
@@ -1231,6 +1234,7 @@ describe('ExportDialog', () => {
     expect(
       screen.getByText(/measured deviation 0\.099 mm exceeds/)
     ).toBeVisible();
+    expect(screen.getByText('Over tolerance')).toBeVisible();
     expect(exportButton()).toBeDisabled();
     await user.click(exportButton());
     expect(props.onExport).not.toHaveBeenCalled();
@@ -1245,6 +1249,60 @@ describe('ExportDialog', () => {
     expect(props.onExport).toHaveBeenCalledWith('3mf', 0.08, {
       overLimit: { measured: 0.0991, limit: 0.08, units: 'mm' }
     });
+  });
+
+  /**
+   * #2950 review: a refine adopted a tighter mesh because the one chosen
+   * measured over the limit. A refused re-check must not drop the files
+   * back to that mesh unaccepted: they still export at the refined one.
+   */
+  it('keeps a refined mesh through a refused re-check (#2950)', async () => {
+    const user = userEvent.setup();
+    const refusal =
+      'Export refused: OBJ cannot record the active-configuration substitution.';
+    const props = renderDialog({
+      onCheckQuality: vi.fn<ExportDialogProps['onCheckQuality']>(
+        async (deflection, options) => {
+          if (options?.formats?.includes('obj')) {
+            throw Object.assign(new Error(refusal), { exportRefusal: true });
+          }
+          const maxDeviation = deflection >= 0.08 ? 0.0991 : 0.0712;
+          return {
+            ...watertight('body_a', 'body_b'),
+            maxDeviation,
+            formats: [{ maxDeviation, triangleCount: 24, sampled: false }]
+          };
+        }
+      )
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Refine mesh' })
+    );
+    await screen.findByText(
+      '0.071 mm measured, 0.08 mm allowed, meshed at 0.0581 mm'
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    expect(props.onCheckQuality).toHaveBeenLastCalledWith(
+      0.0581,
+      expect.objectContaining({ formats: ['3mf', 'obj'] })
+    );
+    // The refused request's passing verdict is gone (#2860).
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.queryByText(refusal)).toBeNull();
+    // The 3MF is written at the refined mesh, never at the 0.08 mm one a
+    // check found over the limit.
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeEnabled();
+    await user.click(exportButton);
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.0581);
   });
 
   /**
