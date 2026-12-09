@@ -8,6 +8,7 @@ import {
   getAssemblyRuntime,
   registerAssemblyCommitHandlers
 } from '../../lib/assembly/assemblyRuntime';
+import { playbackFrame } from '../../lib/assembly/assemblyPlayback';
 import { createDefaultStudy } from '../../lib/assembly/motionStudy';
 import { AssemblyPanel } from './AssemblyPanel';
 import { MotionStudyTimeline } from './MotionStudyTimeline';
@@ -119,6 +120,37 @@ async function pressRulerFrom(
   }
 }
 
+/**
+ * The playback driver's frames, as `assemblyPlayback` publishes them, at
+ * `elapsedS` seconds of playback; nothing once playback has stopped.
+ */
+function playbackFrames(fixture: ReturnType<typeof mount>['fixture']) {
+  // A whole-millisecond start, so a frame's time is exact.
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  return (elapsedS: number) => {
+    const playback = getAssemblyRuntime().playback;
+    const set = fixture.manager.document.assembly;
+    if (!playback || !set) return;
+    const from = playback.kind === 'study' ? playback.fromS : 0;
+    const next = playbackFrame(
+      set,
+      playback,
+      playback.startedAtMs + (elapsedS - from) * 1000
+    );
+    if (!next) return;
+    act(() => {
+      assemblyRuntime.setOverrides(
+        next.overrides,
+        next.drivers,
+        [],
+        next.notice ?? null
+      );
+      if (next.studyTimeS !== undefined)
+        assemblyRuntime.setStudyTime(next.studyTimeS);
+    });
+  };
+}
+
 beforeEach(() => {
   act(() => {
     assemblyRuntime.reset();
@@ -129,6 +161,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   act(() => {
     assemblyRuntime.reset();
     assemblyRuntime.setActive(false);
@@ -356,16 +389,11 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ]);
   });
 
-  it('typing a value while the study plays pauses it, so the value is keyed at the time it was typed (#2835)', async () => {
-    const { ruler, keys } = mount();
-    // The playback driver's frames, as `assemblyPlayback` advances them.
-    const frame = (t: number) => {
-      if (getAssemblyRuntime().playback)
-        act(() => assemblyRuntime.setStudyTime(t));
-    };
+  it('typing a value while the study plays pauses it where it shows, so the value is keyed at the time it was typed (#2835)', async () => {
+    const { fixture, ruler, keys } = mount();
+    const frame = playbackFrames(fixture);
     act(() => assemblyRuntime.startStudy('study_1', 1, 0.5));
     frame(0.5);
-    expect(getAssemblyRuntime().playback).not.toBeNull();
     const angle = screen.getByLabelText<HTMLInputElement>('Angle');
     act(() => angle.focus());
     fireEvent.change(angle, { target: { value: '80' } });
@@ -383,5 +411,52 @@ describe('a joint value field while a motion study records (#2087)', () => {
       { t: 0, value: 12 },
       { t: 0.5, value: 80 }
     ]);
+  });
+
+  it('typing while the study plays a moving track keeps the draft and the pose it paused on (#2835)', () => {
+    const { fixture, keys } = mount();
+    const frame = playbackFrames(fixture);
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '80' } });
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+    act(() => angle().blur());
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0));
+    frame(1);
+    expect(angle().value).toBe('46');
+
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '60' } });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual([46]);
+    expect(angle().value).toBe('60');
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 1, value: 60 },
+      { t: 2, value: 80 }
+    ]);
+  });
+
+  it('typing during an Animate sweep, with no study open, still saves the typed value', () => {
+    const { fixture } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    expect(angle().value).not.toBe('12');
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '80' } });
+    expect(angle().value).toBe('80');
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([80]);
   });
 });

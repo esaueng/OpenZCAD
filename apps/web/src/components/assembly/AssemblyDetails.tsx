@@ -42,7 +42,6 @@ import {
 } from '../../lib/assembly/assembleWorkspace';
 import {
   assemblyRuntime,
-  getAssemblyRuntime,
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { AssemblyViewModel } from '../../lib/assembly/assemblyView';
@@ -389,12 +388,10 @@ export function JointDetails({
                 lengthUnit={lengthUnit}
                 label={label}
                 disabled={lockedDof(dof)}
-                // Typing pauses playback, so the value is keyed at the
-                // time it was typed at, not wherever the clock has run on
-                // to by the time it commits (#2835).
-                onEdit={() => {
-                  if (getAssemblyRuntime().playback) assemblyRuntime.stop();
-                }}
+                // Typing pauses a playing study where it shows, so the
+                // value is keyed at the time it was typed at, not wherever
+                // the clock has run on to by the time it commits (#2835).
+                onEdit={() => assemblyRuntime.pauseStudy()}
                 onCommit={(next) => {
                   // A value a closed loop refused saves nothing (AS09).
                   if (preview(dof, next, 'typed')) commit();
