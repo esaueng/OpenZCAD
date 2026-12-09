@@ -481,6 +481,7 @@ function workspace(
     resources,
     workerSpawns,
     geometryPending = false,
+    geometryFailure,
     requestTessellation,
     rowOptions
   }: {
@@ -503,6 +504,8 @@ function workspace(
     rowOptions?: DrawRowOptions;
     /** The model is being built (a worker restart, say). */
     geometryPending?: boolean;
+    /** Why the model could not be built, with no rebuild under way. */
+    geometryFailure?: string;
     requestTessellation?: Props['requestTessellation'];
   } = {}
 ) {
@@ -511,6 +514,7 @@ function workspace(
       document={document}
       bodies={build(document)}
       geometryPending={geometryPending}
+      {...(geometryFailure ? { geometryFailure } : {})}
       defaultBodyIds={[bodyId]}
       {...(failedFeatures ? { failedFeatures } : {})}
       requestTessellation={requestTessellation ?? tessellateWith(build)}
@@ -813,6 +817,69 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     );
     expect(savePdf).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Cancel export' })).toBeNull();
+  });
+
+  it('stops all sheets at once on a model that can no longer be built (#2855 review)', async () => {
+    // The geometry worker failed for good: the model is pending with no
+    // rebuild under way, so no sheet will ever be drawn.
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    render(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets } },
+        {
+          onStatus,
+          geometryPending: true,
+          geometryFailure: 'The geometry worker could not be restarted.'
+        }
+      )
+    );
+    savePdf.mockClear();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        'Sheet 1: The model could not be built, so the views cannot be drawn: The geometry worker could not be restarted.'
+      )
+    );
+    expect(savePdf).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel export' })).toBeNull();
+  });
+
+  it('stops all sheets when a sheet it has yet to prepare is removed (#2855 review)', async () => {
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    // Narrow is never answered: Sheet 2 waits for it, as it should.
+    const requestDrawRow: Props['requestDrawRow'] = () =>
+      new Promise<never>(() => {});
+    const view = render(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets } },
+        { onStatus, requestDrawRow }
+      )
+    );
+    await drawn(1);
+    savePdf.mockClear();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await screen.findByText('Preparing sheet 2 of 2: Sheet 2');
+    // A collaborator deletes Sheet 2: one sheet is left, and one page is
+    // collected, but it is not the set the batch was asked for.
+    view.rerender(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets: [sheets[0]!] } },
+        { onStatus, requestDrawRow }
+      )
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        'The drawing changed during export. Export all sheets again.'
+      )
+    );
+    expect(savePdf).not.toHaveBeenCalled();
+    expect(screen.queryByText('Saving drawing PDF…')).toBeNull();
   });
 
   it('checks and Auto-dimensions a pinned view from its own row (#2236)', async () => {

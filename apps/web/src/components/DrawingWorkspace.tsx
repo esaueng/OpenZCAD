@@ -485,6 +485,13 @@ export interface DrawingWorkspaceProps {
    */
   geometryPending: boolean;
   /**
+   * #2855: why the model could not be built, once no rebuild is under way
+   * (the geometry worker failed for good, or its rebuild failed): a sheet
+   * that waits for the model (`geometryPending`) is then never drawn, and
+   * says so. Null or absent while a rebuild may still finish.
+   */
+  geometryFailure?: string | null;
+  /**
    * #2382: bodies standing in for a feature that failed to rebuild, by id
    * (`failedHistoryExportBodies`): each is the failed feature's unfinished
    * input, not the design. A sheet that draws one is never marked current,
@@ -9448,10 +9455,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       (status?.kind === 'missing' ? message : null) ??
       KEPT_PINNED_PART_REASON)
     : (partRowMismatches[0]?.reason ?? null);
+  // #2855: a sheet waiting for a model that can no longer be built.
+  const geometryFailed =
+    status?.kind === 'pending' && props.geometryFailure
+      ? `The model could not be built, so the views cannot be drawn: ${props.geometryFailure}`
+      : null;
   const exportReason = failureBlocks
     ? exportFailureReason
     : !sheetReady
-      ? message
+      ? (geometryFailed ?? message)
       : refusalReason
         ? refusalReason
         : partRowReason
@@ -9472,7 +9484,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   setExportStatus.current = props.onStatus;
   const exportPending =
     !failureBlocks &&
-    (status?.kind === 'pending' ||
+    ((status?.kind === 'pending' && geometryFailed === null) ||
       rowsBuilding ||
       (sheetReady &&
         !outdated &&
@@ -9498,6 +9510,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ? page
       : null;
   const batchOutdated = keptDrawing !== null;
+  /** The sheets the batch exports: its document's, whatever is now. */
+  const batchTotal = pdfBatch?.document.drawings?.sheets.length ?? 0;
   /** The batch step already taken: each step settles once. */
   const batchStepped = useRef<typeof pdfBatch>(null);
   // #2855: after every commit, not on a change of what it reads. The sheet
@@ -9508,7 +9522,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // `batchStepped` keeps it to one step per batch state.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (!pdfBatch || pdfBatch.pages.length === sheets.length) return;
+    // Counted against the batch's own sheets: a sheet removed mid-export
+    // leaves the batch short of them, and changed (`pdfBatchFailure`).
+    if (!pdfBatch || pdfBatch.pages.length >= batchTotal) return;
     if (batchStepped.current === pdfBatch) return;
     if (pdfBatchFailure) {
       batchStepped.current = pdfBatch;
@@ -9588,14 +9604,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   }, [pdfBatch, batchChanged]);
 
   if (pdfBatch) {
-    const saving = pdfBatch.pages.length >= sheets.length;
+    const saving = pdfBatch.pages.length >= batchTotal;
     return (
       <section className="drawing-workspace" aria-label="Drawings">
         <div className="drawing-empty">
           <p role="status">
             {saving
               ? 'Saving drawing PDF…'
-              : `Preparing sheet ${pdfBatch.pages.length + 1} of ${sheets.length}: ${sheet?.name ?? ''}`}
+              : `Preparing sheet ${pdfBatch.pages.length + 1} of ${batchTotal}: ${sheet?.name ?? ''}`}
           </p>
           {!saving && (
             <button
