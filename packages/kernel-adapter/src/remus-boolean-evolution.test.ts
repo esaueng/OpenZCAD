@@ -363,24 +363,27 @@ describe('boolean entity evolution against the pinned kernel', () => {
       kernel,
       evolution.solid
     );
-    const derived = deriveRemusBooleanEvolutionLineage({
-      producingFeatureId: FEATURE_ID,
-      evolution,
-      resultSolid: evolution.solid,
-      operands: [
-        {
-          lineage: nameEverything(boxCandidates, 'box'),
-          candidates: boxCandidates,
-          role: 'target'
-        },
-        {
-          lineage: nameEverything(boreCandidates, 'bore'),
-          candidates: boreCandidates,
-          role: 'tool'
-        }
-      ],
-      resultCandidates
-    });
+    const derive = (operation?: 'cut') =>
+      deriveRemusBooleanEvolutionLineage({
+        producingFeatureId: FEATURE_ID,
+        evolution,
+        ...(operation ? { operation } : {}),
+        resultSolid: evolution.solid,
+        operands: [
+          {
+            lineage: nameEverything(boxCandidates, 'box'),
+            candidates: boxCandidates,
+            role: 'target'
+          },
+          {
+            lineage: nameEverything(boreCandidates, 'bore'),
+            candidates: boreCandidates,
+            role: 'tool'
+          }
+        ],
+        resultCandidates
+      });
+    const derived = derive('cut');
     for (const handle of evolution.edges.unresolved) {
       expect(derived.edgeReferences.has(handle)).toBe(false);
     }
@@ -397,9 +400,16 @@ describe('boolean entity evolution against the pinned kernel', () => {
       (handle) => derived.edgeReferences.get(handle)?.lineageName
     );
     for (const name of rimNames) {
-      expect(name).toMatch(/^boolean\.edge\.between\./);
+      expect(name).toMatch(/^boolean\.edge\.between\..*\.by\.cut$/);
     }
     expect(new Set(rimNames).size).toBe(2);
+    // A full circle's name says which boolean made it, so a cut's rim and a
+    // fuse's foot on the same two faces never share one (review); unknown,
+    // the circle is not named.
+    const blind = derive();
+    for (const handle of evolution.edges.generated.keys()) {
+      expect(blind.edgeReferences.has(handle)).toBe(false);
+    }
     // A modified edge carries when its exact witness is unchanged, or when it
     // is a straight remainder lying on its source's line (the adapter's
     // trimmed-edge rule). Since Remus 669d1e2 the bore's seam is reported as

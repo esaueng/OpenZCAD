@@ -144,8 +144,8 @@
       "witnessedFaces": 7,
       "witnessedEdges": 14,
       "lineageNames": [
-        "boolean.edge.between.operand.0.import.step.face.0c7f072b|operand.1.primitive.cylinder.face.wall",
-        "boolean.edge.between.operand.0.import.step.face.d3a10e97|operand.1.primitive.cylinder.face.wall",
+        "boolean.edge.between.operand.0.import.step.face.0c7f072b|operand.1.primitive.cylinder.face.wall.by.cut",
+        "boolean.edge.between.operand.0.import.step.face.d3a10e97|operand.1.primitive.cylinder.face.wall.by.cut",
         "boolean.edge.operand.0.import.step.edge.0d300e54",
         "boolean.edge.operand.0.import.step.edge.36d88107",
         "boolean.edge.operand.0.import.step.edge.7ade824f",

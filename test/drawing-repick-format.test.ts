@@ -730,6 +730,152 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     expect(read(onPost, model)).toBe('Ø6 THRU, CBORE Ø11 × 6 DEEP');
   }, 180_000);
 
+  it('refuses a bore rim re-picked onto the post a Subtract edited into a Union leaves in its place (review)', async () => {
+    // A 12 plate with a Ø11 recess 6 deep, and a Ø6 pin 6 long from 4.5 up
+    // subtracted from its floor: a counterbored blind hole. Edited into a
+    // Union, the same pin stands on the floor as a post, its foot exactly
+    // where the bore's rim was, with its hash and between the same faces.
+    let document = plateOf(12);
+    let plate = document.bodyOrder.at(-1)!;
+    const at = (z: number) => ({ x: 20, y: 15, z });
+    for (const [name, radius, height, z] of [
+      ['Recess', 5.5, 7, 6],
+      ['Pin', 3, 6, 4.5]
+    ] as const) {
+      const added = await placed(
+        document,
+        {
+          name,
+          primitiveKind: 'cylinder',
+          dimensions: { radius, height }
+        },
+        at(z)
+      );
+      ({ document, bodyId: plate } = combine(added.document, name, 'subtract', [
+        plate,
+        added.bodyId
+      ]));
+    }
+    const model = await built(document, plate);
+    const previous = diameter(picked(model, 20, 15, 3, 6), {
+      counterbore: picked(model, 20, 15, 5.5, 12)
+    }) as DrawingAnnotation & { edge: DrawingEdgeRef };
+    keptOnOwnEdge(previous, model, read(previous, model));
+
+    const pin = Object.values(document.nodes).find(
+      (node) =>
+        node.kind === 'feature' &&
+        node.name === 'Pin' &&
+        node.data.featureKind === 'boolean'
+    ) as { featureId: FeatureId; data: { targetBodyIds: BodyId[] } };
+    const edited = updateFeature(document, {
+      featureId: pin.featureId,
+      data: {
+        featureKind: 'boolean',
+        operation: 'union',
+        targetBodyIds: pin.data.targetBodyIds
+      }
+    });
+    const after = await built(edited, plate);
+    const foot = picked(after, 20, 15, 3, 6);
+    expect(foot.hash).toBe(previous.edge.hash);
+    // The cut's rim and the fuse's foot are named apart, so the re-pick
+    // leaves the callout's own edge: refused, the counterbore named.
+    expect(foot.reference?.lineageName).not.toBe(
+      previous.edge.reference?.lineageName
+    );
+    refusedOff(previous, foot, 'counterbore');
+  }, 180_000);
+
+  it('names no countersink a Hole did not cut: a coaxial cone already on the part keeps its own (review)', async () => {
+    // A 12 plate with a Ø5 through hole countersunk Ø12 × 90° from below,
+    // a Ø14 pocket 4 deep from the top, and a Ø6 × 5 blind hole countersunk
+    // Ø12 × 90° from the top face. The pocket clears the top countersink, so
+    // the top Hole cuts only its bore, but the bottom cone lies on the
+    // double cone about the apex the top countersink would have had.
+    let document = plateOf(12);
+    let plate = document.bodyOrder.at(-1)!;
+    const planeAt = async (z: number, up: boolean) => {
+      const synced = await adapter.syncDocument(document);
+      return synced.bodyRepresentations[plate]!.topology!.faces.find(
+        (face) =>
+          face.geometry?.surfaceType === 'plane' &&
+          (up ? 1 : -1) * (face.geometry.normal?.z ?? 0) > 0.999 &&
+          Math.abs((face.geometry.centroid ?? face.geometry.center).z - z) <
+            1e-6
+      )!;
+    };
+    const drill = (
+      face: Awaited<ReturnType<typeof planeAt>>,
+      name: string,
+      hole: Partial<Parameters<typeof holeBody>[1]>
+    ) => {
+      const drilled = holeBody(document, {
+        name,
+        targetBodyId: plate,
+        faceHash: face.hash,
+        ...(face.reference ? { faceReference: face.reference } : {}),
+        style: 'countersink',
+        countersinkDiameter: 12,
+        countersinkAngleDeg: 90,
+        diameter: 6,
+        depthMode: 'through',
+        position: { u: 0, v: 0 },
+        positionAnchor: 'outer-centroid',
+        ...hole
+      });
+      document = drilled.document;
+      plate = drilled.bodyId;
+    };
+    drill(await planeAt(0, false), 'Bottom', { diameter: 5 });
+    const pocket = await placed(
+      document,
+      {
+        name: 'Pocket',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 7, height: 5 }
+      },
+      { x: 20, y: 15, z: 8 }
+    );
+    ({ document, bodyId: plate } = combine(
+      pocket.document,
+      'Pocket',
+      'subtract',
+      [plate, pocket.bodyId]
+    ));
+    drill(await planeAt(12, true), 'Top', { depthMode: 'blind', depth: 5 });
+    const model = await built(document, plate);
+    const top = Object.values(document.nodes).find(
+      (node) =>
+        node.kind === 'feature' &&
+        node.name === 'Top' &&
+        node.data.featureKind === 'hole'
+    ) as { featureId: FeatureId };
+    const topology = model.bodies[plate]!.topology!;
+    // The top Hole cut its bore…
+    expect(
+      topology.faces.some(
+        (face) =>
+          face.reference?.producingFeatureId === top.featureId &&
+          face.reference.lineageName === 'hole.face.bore'
+      )
+    ).toBe(true);
+    // …but no cone: neither the bottom cone nor its rims take its name.
+    const topCone = JSON.stringify([top.featureId, 'hole.face.countersink']);
+    expect(
+      topology.faces.filter(
+        (face) =>
+          face.reference?.producingFeatureId === top.featureId &&
+          face.reference.lineageName === 'hole.face.countersink'
+      )
+    ).toEqual([]);
+    expect(
+      topology.edges.filter((edge) =>
+        edge.reference?.lineageName.includes(JSON.stringify(topCone))
+      )
+    ).toEqual([]);
+  }, 180_000);
+
   it('refuses a countersink re-picked onto a stem flaring into a head (re-check)', async () => {
     // A solid Ø6 stem 10 tall flaring at 90° into a flat Ø11 head: a boss,
     // no hole at all.
