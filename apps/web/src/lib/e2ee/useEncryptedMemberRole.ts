@@ -15,6 +15,10 @@
  */
 import { useEffect, useState } from 'react';
 import type { ProjectAccessRole } from '@openzcad/shared';
+import {
+  isKnownProjectOwner,
+  rememberKnownProjectOwner
+} from './knownProjectOwners';
 
 /**
  * Judgment: a demotion reaches an open, visible page within this, at the
@@ -24,16 +28,6 @@ export const REFRESH_MS = 20_000;
 
 const listeners = new Set<(projectId: string) => void>();
 
-/**
- * Projects this page read the account as the owner of, by account: shown
- * at once when the project opens again. Only `owner` is kept, since it
- * never moves on an encrypted project; a member's role, which may have,
- * is read afresh each time.
- */
-const knownOwners = new Set<string>();
-const ownerKey = (accountId: string, projectId: string) =>
-  `${accountId}\n${projectId}`;
-
 /** Ask every page guard showing `projectId` to read its role again. */
 export function refreshEncryptedMemberRole(projectId: string): void {
   for (const listener of listeners) listener(projectId);
@@ -42,8 +36,9 @@ export function refreshEncryptedMemberRole(projectId: string): void {
 /**
  * The account's role in `projectId` while `enabled`, null until known (the
  * page then shows "Waiting for project access"). A read that fails keeps
- * the last answer. With `accountId`, an owner this page already read is
- * known at once.
+ * the last answer. With `accountId`, an owner this page already read, or a
+ * project this page just created for the account, is known at once
+ * (`knownProjectOwners.ts`).
  */
 export function useEncryptedMemberRole(
   projectId: string | null,
@@ -75,7 +70,7 @@ export function useEncryptedMemberRole(
         const role = await encryptedMemberRole(projectId, account ?? undefined);
         if (cancelled) return;
         if (account && role === 'owner')
-          knownOwners.add(ownerKey(account, projectId));
+          rememberKnownProjectOwner(account, projectId);
         setKnown({ projectId, accountId: account, role });
       } catch {
         // Keep the last answer; the next read tries again.
@@ -113,7 +108,5 @@ export function useEncryptedMemberRole(
   if (!enabled || !projectId) return null;
   if (known && known.projectId === projectId && known.accountId === account)
     return known.role;
-  return account && knownOwners.has(ownerKey(account, projectId))
-    ? 'owner'
-    : null;
+  return account && isKnownProjectOwner(account, projectId) ? 'owner' : null;
 }

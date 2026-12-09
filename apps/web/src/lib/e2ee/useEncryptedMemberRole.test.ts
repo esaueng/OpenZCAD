@@ -5,6 +5,7 @@ import {
   refreshEncryptedMemberRole,
   useEncryptedMemberRole
 } from './useEncryptedMemberRole';
+import { rememberKnownProjectOwner } from './knownProjectOwners';
 
 const encryptedMemberRole = vi.hoisted(() => vi.fn());
 vi.mock('./memberships', () => ({ encryptedMemberRole }));
@@ -105,6 +106,25 @@ it('knows an owner it read at once on a later open, for that account only', asyn
     useEncryptedMemberRole('project_owned', true, 'user_b')
   );
   expect(otherAccount.result.current).toBeNull();
+});
+
+// #2912: right after New project the owner's own project waited for its
+// role read, and an import made then was refused.
+it('knows a project this page just created as its owner’s before any read', () => {
+  rememberKnownProjectOwner('user_a', 'project_created');
+  encryptedMemberRole.mockReturnValue(new Promise(() => undefined));
+  const created = renderHook(() =>
+    useEncryptedMemberRole('project_created', true, 'user_a')
+  );
+  expect(created.result.current).toBe('owner');
+  const otherAccount = renderHook(() =>
+    useEncryptedMemberRole('project_created', true, 'user_b')
+  );
+  expect(otherAccount.result.current).toBeNull();
+  const otherProject = renderHook(() =>
+    useEncryptedMemberRole('project_not_created', true, 'user_a')
+  );
+  expect(otherProject.result.current).toBeNull();
 });
 
 it('reads a member’s role afresh on a later open', async () => {
