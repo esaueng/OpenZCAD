@@ -10,6 +10,8 @@
 export interface SketchEditRefusalRecord {
   /** The sketch session it was refused in (`sketchSessionGenerationRef`). */
   generation: number;
+  /** The sketch the edit was to; moving to another keeps the session. */
+  sketchId: string;
   projectId: string;
   /** The document version the refusal left in place. */
   version: number;
@@ -24,18 +26,25 @@ export interface SketchFinishStatus {
 }
 
 /**
- * The refusal still describes the model only while the document is the one
- * it left: the same project at the same version, in the same session. A
- * later edit that saved, or a refusal from an earlier session, says nothing
+ * The refusal describes this Finish only when it was an edit to the sketch
+ * being finished, in this session, and the document is still the one it
+ * left: the same project at the same version. A later edit that saved (any
+ * saved change moves the version, so Finish then falls back to "finished"),
+ * another sketch opened in between, or an earlier session says nothing
  * about this Finish.
  */
 export function currentSketchRefusal(
   record: SketchEditRefusalRecord | null,
-  generation: number,
-  document: { projectId: string; version: number } | null | undefined
+  finishing: {
+    generation: number;
+    sketchId: string | null | undefined;
+    document: { projectId: string; version: number } | null | undefined;
+  }
 ): SketchEditRefusalRecord | null {
-  if (!record || !document) return null;
+  const { generation, sketchId, document } = finishing;
+  if (!record || !document || !sketchId) return null;
   return record.generation === generation &&
+    record.sketchId === sketchId &&
     record.projectId === document.projectId &&
     record.version === document.version
     ? record

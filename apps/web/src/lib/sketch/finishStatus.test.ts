@@ -12,6 +12,7 @@ const REASON =
 
 const refused: SketchEditRefusalRecord = {
   generation: 3,
+  sketchId: 'sketch-10',
   projectId: 'project-1',
   version: 12,
   message: REASON
@@ -50,48 +51,78 @@ describe('sketchFinishStatus (#2471)', () => {
 
 describe('currentSketchRefusal (#2471)', () => {
   const document = { projectId: 'project-1', version: 12 };
+  const finishing: Parameters<typeof currentSketchRefusal>[1] = {
+    generation: 3,
+    sketchId: 'sketch-10',
+    document
+  };
 
-  it('holds while the document is the one the refusal left, in its session', () => {
-    expect(currentSketchRefusal(refused, 3, document)).toBe(refused);
+  it('holds for the sketch it refused, in its session, on the model it left', () => {
+    expect(currentSketchRefusal(refused, finishing)).toBe(refused);
   });
 
-  it('drops a refusal a later saved edit, another session or project replaced', () => {
-    expect(currentSketchRefusal(refused, 3, { ...document, version: 13 })).toBe(
-      null
-    );
-    expect(currentSketchRefusal(refused, 4, document)).toBe(null);
-    expect(
-      currentSketchRefusal(refused, 3, { ...document, projectId: 'other' })
-    ).toBe(null);
-    expect(currentSketchRefusal(refused, 3, undefined)).toBe(null);
-    expect(currentSketchRefusal(null, 3, document)).toBe(null);
+  it('drops a refusal a later save, another sketch, session or project replaced', () => {
+    const at = (change: Partial<typeof finishing>) =>
+      currentSketchRefusal(refused, { ...finishing, ...change });
+    expect(at({ document: { ...document, version: 13 } })).toBe(null);
+    // Another sketch opened from History keeps the session (review of #2934).
+    expect(at({ sketchId: 'sketch-11' })).toBe(null);
+    expect(at({ sketchId: null })).toBe(null);
+    expect(at({ generation: 4 })).toBe(null);
+    expect(at({ document: { ...document, projectId: 'other' } })).toBe(null);
+    expect(at({ document: undefined })).toBe(null);
+    expect(currentSketchRefusal(null, finishing)).toBe(null);
   });
 });
 
 describe('Finish Sketch wiring (#2471)', () => {
   const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
-  const finish = app.slice(
-    app.indexOf('async function finishSketchSession('),
-    app.indexOf('function startLineLengthDimension(')
+  const between = (from: string, to: string) =>
+    app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
+  const finish = between(
+    'async function finishSketchSession(',
+    'function startLineLengthDimension('
   );
 
-  it('takes its status from the session’s refused edit', () => {
+  it('waits for sketch edits still rebuilding before it decides', () => {
+    const wait = finish.indexOf('sketchEditsInFlightRef.current.size > 0');
+    expect(wait).toBeGreaterThan(-1);
+    expect(wait).toBeLessThan(finish.indexOf('const starting ='));
+    expect(
+      between(
+        'function commitSketchEdit(',
+        'async function runSketchEditCommit('
+      )
+    ).toMatch(/inFlight\.add\(settled\)/);
+  });
+
+  it('takes its status from the refused edit to the sketch being finished', () => {
     expect(finish).toMatch(/sketchFinishStatus\(/);
     expect(finish).toMatch(
-      /currentSketchRefusal\(\s*sketchEditRefusalRef\.current,\s*generation,/
+      /currentSketchRefusal\(sketchEditRefusalRef\.current, \{\s*generation,\s*sketchId,/
     );
     expect(finish).toMatch(/finished\.refusal \? \{ refusal: true \}/);
     expect(finish).not.toMatch(/\$\{sketch\.name\} finished\./);
   });
 
-  it('records a refused edit filed in History while a sketch is open', () => {
-    const record = app.slice(
-      app.indexOf('function recordHistoryFailure('),
-      app.indexOf('const validatedFeature = useValidatedFeatureCommit(')
+  it('records only a sketch edit’s own rebuild refusal, not every History failure', () => {
+    const commit = between(
+      'async function runSketchEditCommit(',
+      'function applySketchHistoryEdit('
     );
-    expect(record).toMatch(
-      /interactionRef\.current\.mode === 'sketch'\) \{\s*sketchEditRefusalRef\.current = \{\s*generation: sketchSessionGenerationRef\.current,/
+    const captured = commit.indexOf(
+      'const generation = sketchSessionGenerationRef.current;'
     );
-    expect(record).toMatch(/message: error\.message/);
+    expect(captured).toBeGreaterThan(-1);
+    expect(captured).toBeLessThan(commit.indexOf('await import('));
+    expect(commit).toMatch(
+      /error instanceof FeatureBuildError\) \{\s*sketchEditRefusalRef\.current = \{\s*generation,\s*sketchId,\s*projectId: base\.projectId,\s*version: base\.version,\s*message: error\.message/
+    );
+    // A History reorder or feature edit refused while a sketch is open is
+    // not this sketch's edit (review of #2934).
+    expect(
+      between('function recordHistoryFailure(', 'const validatedFeature =')
+    ).not.toMatch(/sketchEditRefusalRef/);
+    expect(app.match(/sketchEditRefusalRef\.current = \{/g)).toHaveLength(1);
   });
 });

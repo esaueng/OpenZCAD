@@ -5762,8 +5762,10 @@ export function App() {
   // even on the same plane. Counted here, with `interactionRef`, so async
   // work that reads one sees the other in step.
   const sketchSessionGenerationRef = useRef(0);
-  // #2471: the last sketch edit History filed as "Edit not saved".
+  // #2471: the last sketch edit whose rebuild refused it ("Edit not saved"),
+  // and the sketch edits still being checked, which Finish waits for.
   const sketchEditRefusalRef = useRef<SketchEditRefusalRecord | null>(null);
+  const sketchEditsInFlightRef = useRef(new Set<Promise<void>>());
   const lastInteractionModeRef = useRef(interaction.mode);
   if (interaction.mode !== lastInteractionModeRef.current) {
     if (lastInteractionModeRef.current === 'sketch') {
@@ -8234,16 +8236,6 @@ export function App() {
       version: current.version,
       error
     });
-    // #2471: a sketch edit refused in this session is what Finish reports,
-    // not a completion, while the model is still the one it left.
-    if (interactionRef.current.mode === 'sketch') {
-      sketchEditRefusalRef.current = {
-        generation: sketchSessionGenerationRef.current,
-        projectId: current.projectId,
-        version: current.version,
-        message: error.message
-      };
-    }
     // The record and its dismiss control live in History: bring it into
     // view (unpinned if closed, out of the parking slot if parked).
     setPanelLayout((layout) =>
@@ -28107,7 +28099,38 @@ export function App() {
     );
   }
 
-  async function commitSketchEdit(
+  /**
+   * Every sketch edit runs through here, so Finish Sketch can wait for the
+   * ones still rebuilding (#2471) rather than call a sketch finished while
+   * its last edit may yet be refused.
+   */
+  function commitSketchEdit(
+    base: ProjectDocument,
+    sketchId: SketchId,
+    commands: AnyCommand[],
+    label: string,
+    objectId?: string,
+    validation?: SketchEditValidation
+  ): Promise<boolean> {
+    const run = runSketchEditCommit(
+      base,
+      sketchId,
+      commands,
+      label,
+      objectId,
+      validation
+    );
+    const inFlight = sketchEditsInFlightRef.current;
+    const settled = run.then(
+      () => undefined,
+      () => undefined
+    );
+    inFlight.add(settled);
+    void settled.then(() => inFlight.delete(settled));
+    return run;
+  }
+
+  async function runSketchEditCommit(
     base: ProjectDocument,
     sketchId: SketchId,
     commands: AnyCommand[],
@@ -28115,15 +28138,35 @@ export function App() {
     objectId?: string,
     validation?: SketchEditValidation
   ) {
+    // The session the edit was made in, before any await: a refusal that
+    // lands after the user moved to another sketch still belongs to this one.
+    const generation = sketchSessionGenerationRef.current;
     const { checkSketchEdit, sketchEditRaceRefusal } =
       await import('./lib/sketch/editing');
-    const derived = await checkSketchEdit(
-      base,
-      sketchId,
-      commands,
-      (document) => syncCandidate(document),
-      validation?.checkCandidate
-    );
+    let derived: Awaited<ReturnType<typeof checkSketchEdit>>;
+    try {
+      derived = await checkSketchEdit(
+        base,
+        sketchId,
+        commands,
+        (document) => syncCandidate(document),
+        validation?.checkCandidate
+      );
+    } catch (error) {
+      // #2471: the rebuild after this edit failed, so the edit was not saved
+      // and the model is the one `base` holds. Finish reports it with the
+      // reason History's "Edit not saved" card gives.
+      if (error instanceof FeatureBuildError) {
+        sketchEditRefusalRef.current = {
+          generation,
+          sketchId,
+          projectId: base.projectId,
+          version: base.version,
+          message: error.message
+        };
+      }
+      throw error;
+    }
     if (validation && !validation.isCurrent()) return false;
     const refusal = sketchEditRaceRefusal(
       base,
@@ -29565,6 +29608,14 @@ export function App() {
   );
 
   async function finishSketchSession() {
+    if (interactionRef.current.mode !== 'sketch') return;
+    // #2471: an edit still rebuilding may yet be refused. Let every one
+    // settle, then yield a task so the callers' own handlers (their refusal
+    // status and error) have run, before deciding what Finish reports.
+    while (sketchEditsInFlightRef.current.size > 0) {
+      await Promise.all([...sketchEditsInFlightRef.current]);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
     const starting = interactionRef.current;
     if (starting.mode !== 'sketch') return;
     const generation = sketchSessionGenerationRef.current;
@@ -29604,11 +29655,11 @@ export function App() {
     // with History's reason rather than calling the sketch finished.
     const finished = sketchFinishStatus(
       sketch?.name ?? null,
-      currentSketchRefusal(
-        sketchEditRefusalRef.current,
+      currentSketchRefusal(sketchEditRefusalRef.current, {
         generation,
-        manager?.document
-      )
+        sketchId,
+        document: manager?.document
+      })
     );
     sketchEditRefusalRef.current = null;
     dispatchInteraction({ type: 'exit-sketch' });
