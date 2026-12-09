@@ -22,8 +22,18 @@
  * that list (a stamp of a linked copy, in a backup), and a stamp no list
  * named would cut the history at the copy (review). A body in the history
  * that no earlier feature declares holds the guard: its origin is unknown.
+ *
+ * A feature's references reach past its own data (#2506): the sketch it
+ * names brings in the body face it is attached to and the edges it projects,
+ * and a datum it names, by feature id, is walked like a body's maker. An
+ * operand a feature only reads and leaves live (a Boolean's kept tool, a
+ * Split's kept original) does not make that feature part of the operand's
+ * history: the operand is unchanged under its own id.
  */
-import { listFeaturesInOrder } from '@openzcad/document-core';
+import {
+  featureKeepsInputBody,
+  listFeaturesInOrder
+} from '@openzcad/document-core';
 import {
   splitOtherBodyIds,
   transformStampBodyIds,
@@ -47,21 +57,36 @@ function isMultiToolSubtract(feature: FeatureNode): boolean {
 const BODY_KEY = /bodyids?$/i;
 
 /**
+ * Keys whose entries are named by the user rather than the schema: a custom
+ * feature's script and its inputs. A key there that happens to end in
+ * `BodyId` (`fixtureBodyId: '0.1 mm'`) declares no body (#2506).
+ */
+const USER_NAMED_KEYS = new Set(['script', 'inputs']);
+
+/**
  * Every string the value holds, at any depth, into `all`; those under a
- * body-id key into `keyed` too.
+ * body-id key into `keyed` too. Under a user-named key only `all` is fed: a
+ * real body id there still counts as a mention, but no new id is declared.
  */
 function stringsOf(
   value: unknown,
   all: Set<string>,
   keyed: Set<string>,
-  underKey = false
+  underKey = false,
+  userNamed = false
 ): void {
   if (typeof value === 'string') {
     all.add(value);
-    if (underKey) keyed.add(value);
+    if (underKey && !userNamed) keyed.add(value);
   } else if (value && typeof value === 'object') {
     for (const [key, entry] of Object.entries(value)) {
-      stringsOf(entry, all, keyed, underKey || BODY_KEY.test(key));
+      stringsOf(
+        entry,
+        all,
+        keyed,
+        underKey || BODY_KEY.test(key),
+        userNamed || USER_NAMED_KEYS.has(key)
+      );
     }
   }
 }
@@ -93,8 +118,26 @@ export function descendsFromMultiToolSubtract(
   for (const node of Object.values(document.nodes)) {
     if (node.kind === 'body') publish(node.featureId, node.bodyId);
   }
+  // Each sketch by id, with the objects it draws: its plane (a body face or
+  // a datum) and its projections name bodies and features its users read.
+  const sketches = new Map<string, unknown[]>();
+  for (const node of Object.values(document.nodes)) {
+    if (node.kind !== 'sketch') continue;
+    sketches.set(node.sketchId, [
+      node,
+      ...node.objectIds.map((id) => document.nodes[id])
+    ]);
+  }
   const known = new Set<string>([bodyId, ...document.bodyOrder]);
-  const strings = features.map((feature) => {
+  const featureIds = new Set<string>(
+    features.map((feature) => feature.featureId)
+  );
+  // Per feature: every string its data holds, and every string the sketches
+  // it names hold. Only the data says which bodies the feature writes; the
+  // sketches are read.
+  const strings: Set<string>[] = [];
+  const sketchStrings: Set<string>[] = [];
+  for (const feature of features) {
     const data = feature.data;
     publish(
       feature.featureId,
@@ -104,27 +147,57 @@ export function descendsFromMultiToolSubtract(
     );
     const all = new Set<string>();
     stringsOf(data, all, known);
-    return all;
-  });
+    const read = new Set<string>();
+    for (const value of all) {
+      for (const node of sketches.get(value) ?? [])
+        stringsOf(node, read, known);
+    }
+    strings.push(all);
+    sketchStrings.push(read);
+  }
   for (const list of outputs.values()) for (const id of list) known.add(id);
   const lineage = new Set<string>([bodyId]);
   const published = new Set<string>();
+  // Features the history names by id (a datum a sketch or a cut stands on),
+  // and those the walk has reached.
+  const named = new Set<string>();
+  const reached = new Set<string>();
   for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
     const feature = features[earlier]!;
     const own = outputs.get(feature.featureId)!;
-    const mentioned = [
-      ...own,
-      ...[...strings[earlier]!].filter((value) => known.has(value))
-    ];
+    const data = feature.data;
+    const mentioned = [...strings[earlier]!].filter((value) =>
+      known.has(value)
+    );
     // A feature contributes when it publishes a body in the history: its
     // own result, a split's second half, a copy's stamps, or the body an
-    // in-place feature rewrites. Every body it mentions is then an input.
-    if (!mentioned.some((id) => lineage.has(id))) continue;
+    // in-place feature rewrites; or when the history names it by id. A body
+    // it only reads and keeps live (a kept Boolean operand) is not one it
+    // rewrites, so naming that body alone does not draw it in.
+    if (
+      !named.has(feature.featureId) &&
+      !own.some((id) => lineage.has(id)) &&
+      !mentioned.some(
+        (id) => lineage.has(id) && !featureKeepsInputBody(data, id as BodyId)
+      )
+    ) {
+      continue;
+    }
     if (isMultiToolSubtract(feature)) return true;
-    for (const id of own) published.add(id);
-    for (const id of mentioned) lineage.add(id);
+    reached.add(feature.featureId);
+    // Every body and feature it mentions, or its sketches do, is an input.
+    for (const id of own) {
+      published.add(id);
+      lineage.add(id);
+    }
+    for (const value of [...strings[earlier]!, ...sketchStrings[earlier]!]) {
+      if (known.has(value)) lineage.add(value);
+      if (featureIds.has(value)) named.add(value);
+    }
   }
-  // A body in the history no earlier feature declares has an unknown origin.
+  // A body in the history no earlier feature declares has an unknown origin,
+  // and so does a named feature the walk never reached (not earlier).
   for (const id of lineage) if (!published.has(id)) return true;
+  for (const id of named) if (!reached.has(id)) return true;
   return false;
 }
