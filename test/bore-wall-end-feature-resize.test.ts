@@ -442,6 +442,17 @@ function ringedCeiling(kernel: RemusKernel, lift: number, shift = 0) {
       .reverse()
   );
   const face = arena.faces[ceiling]!;
+  const holes = authority.faces[ceiling]!.inner_loops;
+  arena.faces.push({
+    ...face,
+    outer_wire: inside,
+    inner_wires: face.inner_wires
+  });
+  authority.faces.push({ outer_loop: inside, inner_loops: holes });
+  face.inner_wires = [around];
+  authority.faces[ceiling]!.inner_loops = [around];
+  arena.shells[0]!.faces.push(arena.faces.length - 1);
+  // After the inner face copies the surface, so only the outer plane moves.
   if (shift !== 0) {
     const plane = face.surface.Plane!;
     const normal = plane.normal!;
@@ -453,16 +464,6 @@ function ringedCeiling(kernel: RemusKernel, lift: number, shift = 0) {
         arena.vertices[index]!.tolerance = tolerance;
     }
   }
-  const holes = authority.faces[ceiling]!.inner_loops;
-  arena.faces.push({
-    ...face,
-    outer_wire: inside,
-    inner_wires: face.inner_wires
-  });
-  authority.faces.push({ outer_loop: inside, inner_loops: holes });
-  face.inner_wires = [around];
-  authority.faces[ceiling]!.inner_loops = [around];
-  arena.shells[0]!.faces.push(arena.faces.length - 1);
   const text = JSON.stringify(arena, (_key, value: unknown) =>
     Object.is(value, -0) ? '__negative_zero__' : value
   ).replaceAll('"__negative_zero__"', '-0.0');
