@@ -1388,6 +1388,30 @@ describe('agent relay durable refunds', () => {
     ]);
   });
 
+  it('offers a refund at once only if no earlier pass has tried it', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(76);
+    const { tab } = await pair(relays, slot);
+    const account = relays.account('user_a');
+    const refund = vi
+      .spyOn(account, 'refund')
+      .mockRejectedValue(new Error('unavailable'));
+    await clientCloses(relays, slot, tab);
+    const [owed] = pendingRefunds(relays, slot)!;
+    expect(owed).toEqual(expect.objectContaining({ attempts: 1 }));
+    // A first offer that waited behind the pass which already tried this
+    // refund (as one queued behind an alarm's pass does) leaves its backoff.
+    const relay = relays.relay(slot) as unknown as {
+      flushRefunds(now: readonly string[]): Promise<void>;
+    };
+    await relay.flushRefunds([owed!.id]);
+    expect(refund).toHaveBeenCalledTimes(1);
+    expect(pendingRefunds(relays, slot)).toEqual([owed]);
+    expect(relays.relayContexts.get(slot)!.alarm()).toBe(
+      START + AGENT_RELAY_REFUND_RETRY_MS
+    );
+  });
+
   it('keeps the tombstone while a refund is owed, until its month closes', async () => {
     const relays = new RelayNamespaces();
     const slot = slotId(73);

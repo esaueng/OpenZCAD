@@ -511,7 +511,7 @@ export class AgentRelay extends DurableObject {
   }
 
   /**
-   * Offers every due refund, and those in `now` whatever their schedule, to
+   * Offers every due refund, and those in `now` not yet tried at all, to
    * its account. An acknowledged one, or one charged to a month that has
    * closed (which takes no refund), is dropped; a failed one waits for its
    * next attempt on the alarm. Refunds not due keep their schedule.
@@ -537,7 +537,10 @@ export class AgentRelay extends DurableObject {
         settled.add(entry.id);
         continue;
       }
-      if (entry.retryAt > now && !forced.has(entry.id)) continue;
+      // `now` is a refund's first offer only: once any pass has tried it
+      // (an earlier pass this one waited behind), its backoff holds.
+      const first = forced.has(entry.id) && entry.attempts === 0;
+      if (entry.retryAt > now && !first) continue;
       try {
         await this.accounts(entry.accountId).refund(
           entry.accountId,
