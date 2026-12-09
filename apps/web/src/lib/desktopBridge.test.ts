@@ -569,6 +569,119 @@ describe('desktop bridge', () => {
     );
   });
 
+  // Safari before 17.4 combines signals by hand; every browser request with
+  // a caller signal left a listener on the offline switch (#2816).
+  describe('without AbortSignal.any', () => {
+    function withoutAny() {
+      vi.stubGlobal(
+        'AbortSignal',
+        new Proxy(AbortSignal, {
+          get: (target, key) =>
+            key === 'any' ? undefined : (Reflect.get(target, key) as unknown)
+        })
+      );
+    }
+
+    it('releases read-out requests from the offline switch', async () => {
+      withoutAny();
+      const fetch = vi.fn(async () => Response.json({ ok: true }));
+      vi.stubGlobal('fetch', fetch);
+      for (let index = 0; index < 20; index += 1) {
+        const response = await desktopFetch('/api/settings', {
+          signal: new AbortController().signal
+        });
+        expect(await response.json()).toEqual({ ok: true });
+      }
+      const failing = vi.fn(async () => {
+        throw new TypeError('offline');
+      });
+      vi.stubGlobal('fetch', failing);
+      await expect(
+        desktopFetch('/api/settings', { signal: new AbortController().signal })
+      ).rejects.toThrow('offline');
+      const signals = [...fetch.mock.calls, ...failing.mock.calls].map(
+        (call) => (call as unknown as [string, RequestInit])[1].signal!
+      );
+
+      setCloudFunctionsEnabled(false);
+
+      expect(signals).toHaveLength(21);
+      expect(signals.filter((signal) => signal.aborted)).toEqual([]);
+    });
+
+    it('still aborts a body being read when cloud features go off', async () => {
+      withoutAny();
+      let sent: AbortSignal | undefined;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          sent = init!.signal!;
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              sent!.addEventListener('abort', () =>
+                controller.error(sent!.reason)
+              );
+              controller.enqueue(new TextEncoder().encode('first'));
+            }
+          });
+          return new Response(body, { status: 200 });
+        })
+      );
+      const response = await desktopFetch('/api/assistant', {
+        signal: new AbortController().signal
+      });
+      const reader = response.body!.getReader();
+      expect((await reader.read()).done).toBe(false);
+
+      setCloudFunctionsEnabled(false);
+
+      expect(sent!.aborted).toBe(true);
+      // A reader paused between reads learns at once, without reading again.
+      await expect(reader.closed).rejects.toBeDefined();
+      await expect(reader.read()).rejects.toBeDefined();
+    });
+
+    it('releases refused responses whose body is never read', async () => {
+      withoutAny();
+      const fetch = vi.fn(async () =>
+        Response.json({ error: 'rate_limited' }, { status: 429 })
+      );
+      vi.stubGlobal('fetch', fetch);
+      for (let index = 0; index < 20; index += 1) {
+        const response = await desktopFetch('/api/assistant/status', {
+          signal: new AbortController().signal
+        });
+        expect(response.status).toBe(429);
+      }
+      const signals = fetch.mock.calls.map(
+        (call) => (call as unknown as [string, RequestInit])[1].signal!
+      );
+
+      setCloudFunctionsEnabled(false);
+
+      expect(signals.filter((signal) => signal.aborted)).toEqual([]);
+    });
+
+    it('still follows the caller’s own abort', async () => {
+      withoutAny();
+      let sent: AbortSignal | undefined;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          sent = init!.signal!;
+          return new Promise<Response>(() => undefined);
+        })
+      );
+      const caller = new AbortController();
+      void desktopFetch('/api/settings', { signal: caller.signal });
+      await vi.waitFor(() => expect(sent).toBeDefined());
+
+      caller.abort(new Error('closed'));
+
+      expect((sent!.reason as Error).message).toBe('closed');
+    });
+  });
+
   it('keeps cloud credentials in Rust while returning a fetch response', async () => {
     markDesktopRuntime();
     vi.mocked(invoke).mockResolvedValue({

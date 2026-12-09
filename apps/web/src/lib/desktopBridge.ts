@@ -4,7 +4,11 @@ import {
   LEGACY_PROJECT_FRAME_CONTENT_TYPE,
   SHARE_LINK_TOKEN_HEADER
 } from '@openzcad/shared';
-import { assertCloudFunctionsEnabled, cloudRequestSignal } from './cloudMode';
+import {
+  assertCloudFunctionsEnabled,
+  openCloudRequest,
+  releaseAfterBody
+} from './cloudMode';
 import { hasSendCheck, runSendCheck } from './sendChecks';
 import {
   NATIVE_PREPARED_HEADER,
@@ -576,7 +580,31 @@ async function sendCloudRequest(
   init: RequestInit,
   request: ResolvedProjectRequest
 ): Promise<Response> {
-  const signal = cloudRequestSignal(init.signal);
+  // Released once the response settles and its body is read out, so a
+  // caller that never aborts its own signal leaves nothing listening on the
+  // offline switch (#2816).
+  const lifetime = openCloudRequest(init.signal);
+  let response: Response;
+  try {
+    response = await sendCloudRequestWith(
+      input,
+      init,
+      request,
+      lifetime.signal
+    );
+  } catch (error) {
+    lifetime.release();
+    throw error;
+  }
+  return releaseAfterBody(response, lifetime);
+}
+
+async function sendCloudRequestWith(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  request: ResolvedProjectRequest,
+  signal: AbortSignal
+): Promise<Response> {
   if (isIosShell()) {
     return sendShellRequest(input, init, request, signal);
   }
