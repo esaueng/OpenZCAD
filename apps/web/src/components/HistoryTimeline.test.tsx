@@ -1651,6 +1651,29 @@ describe('HistoryTimeline over a previewed version (#2431)', () => {
     );
   });
 
+  it('keeps a live-only failure in Problems, so previewing does not turn its filter off', async () => {
+    // The project's only failure was added after the version: marking it
+    // live-only must not hide it from Problems, whose filter turns off at
+    // zero problems and would stay off once the preview closed.
+    const user = userEvent.setup();
+    const { container, rerender, props } = renderTimeline({
+      findOpen: true,
+      failedFeatureIds: new Set(['feature-4' as FeatureId])
+    });
+    const toggle = screen.getByRole('button', { name: 'Problems' });
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    rerender(<HistoryTimeline {...props} previewedVersion={version} />);
+    expect(toggle).toBeEnabled();
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    const rows = container.querySelectorAll('.feature-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveClass('is-live-only');
+    rerender(<HistoryTimeline {...props} />);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(container.querySelectorAll('.feature-row')).toHaveLength(1);
+  });
+
   it('marks nothing, and adds no note, while no version is previewed', () => {
     renderTimeline();
     expect(document.querySelector('.is-live-only')).toBeNull();

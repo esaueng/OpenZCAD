@@ -571,5 +571,13 @@ describe('CompactHistoryList over a previewed version (#2431)', () => {
         'not in the previewed version'
       );
     }
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'Listing the project, not the previewed version · 2 steps not in it'
+    );
+  });
+
+  it('adds no note while no version is previewed', () => {
+    list();
+    expect(screen.queryByRole('note')).toBeNull();
   });
 });

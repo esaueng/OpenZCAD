@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CirclePause,
+  CircleDashed,
   CirclePlay,
   FileCode2,
   GripVertical,
@@ -50,7 +51,8 @@ import { SheetHeadAction } from './sheetHeadAction';
 import { SwipeActionTaps } from './swipeActionTap';
 import {
   SAVE_PREVIEW_LIVE_ONLY_NOTE,
-  SAVE_PREVIEW_LIVE_ONLY_TAG
+  SAVE_PREVIEW_LIVE_ONLY_TAG,
+  previewedVersionPanelNote
 } from '../../lib/saveStatePreview';
 
 export type CompactHistoryListProps = Pick<
@@ -260,6 +262,17 @@ export function CompactHistoryList({
     );
   }
 
+  // #2431: as the regular History says, the list is the project's.
+  const previewNote = previewedVersionPanelNote(
+    previewedVersion,
+    previewedVersion
+      ? features.filter(
+          (feature) => !previewedVersion.featureIds.has(feature.featureId)
+        ).length
+      : 0,
+    { one: 'step', many: 'steps' }
+  );
+
   return (
     <div className="compact-panel-list">
       {historyText ? (
@@ -278,6 +291,12 @@ export function CompactHistoryList({
             <FileCode2 size={20} aria-hidden="true" />
           </button>
         </SheetHeadAction>
+      ) : null}
+      {previewNote ? (
+        <p className="model-preview-note" role="note">
+          <CircleDashed size={16} aria-hidden="true" />
+          <span>{previewNote}</span>
+        </p>
       ) : null}
       <ol
         ref={listRef}

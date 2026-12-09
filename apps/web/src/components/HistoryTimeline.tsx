@@ -1431,9 +1431,6 @@ export function HistoryTimeline({
   // nothing, as before.
   const settled = settledStatusRef.current;
   const statuses = features.map((feature, index): HistoryRowStatus => {
-    // #2431: first, as it says what the row is to the version on screen.
-    if (previewedVersion && !previewedVersion.featureIds.has(feature.featureId))
-      return 'live-only';
     if (isFeatureManuallySuppressed(feature)) return 'suppressed';
     // At rest a row is paused by its own metadata, not its position: a
     // paused feature reordered above the handle stays paused. While the
@@ -2192,6 +2189,13 @@ export function HistoryTimeline({
           const delay =
             Math.min(Math.abs(index - end), CASCADE_MAX_STEPS) *
             CASCADE_STEP_MS;
+          // #2431: a step the previewed version lacks shows that first; its
+          // build status still counts for Problems and its filter.
+          const shownStatus: HistoryRowStatus =
+            previewedVersion &&
+            !previewedVersion.featureIds.has(feature.featureId)
+              ? 'live-only'
+              : status;
           return (
             <HistoryRow
               key={feature.id}
@@ -2202,7 +2206,7 @@ export function HistoryTimeline({
               className={`feature-row${sketchId ? ' is-sketch' : ''}${selected ? ' selected' : ''}${inBatch ? ' in-batch' : ''}${consumed ? ' consumed' : ''}${hidden ? ' hidden-body' : ''}${manual ? ' suppressed' : ''}${paused ? ' paused' : ''}${failed ? ' failed' : ''}${editing ? ' is-editing' : ''}${dragFeatureId === feature.featureId ? ' is-dragging' : ''}${dropFeatureId === feature.featureId ? ' is-drop-target' : ''}${featureArrivals.has(feature.id) ? ' is-arrival' : ''}`}
               delay={delay}
               value={summaries[index] ?? ''}
-              status={status}
+              status={shownStatus}
               failureRoot={failureRoot}
               blockedBy={blocked ? blockedByLabel(blocked) : null}
               blockedByNodeId={blocked?.root.id ?? null}

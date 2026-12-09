@@ -799,6 +799,47 @@ describe('a view held while something else is on screen (#2422)', () => {
     expect(after?.settings.sectionView).toBeUndefined();
   });
 
+  it('carries a refresh that ends the hold on from the project’s pose, not the version’s (#2431)', () => {
+    // Converted to millimetres on another device while a millimetre version
+    // is previewed here: the refresh rescales the project's inch pose, not
+    // the version's millimetre one (which came out 25.4 times too far).
+    const { result } = open();
+    act(() => result.current.suspend());
+    act(() => result.current.onCameraSettled('preview-project', versionPose));
+    let request: ReturnType<typeof result.current.restore> = null;
+    act(() => {
+      request = result.current.restore(
+        'preview-project',
+        defaults,
+        'mm',
+        'inch'
+      );
+    });
+    settledPose.position.forEach((value, axis) =>
+      expect(request!.pose.position[axis]).toBeCloseTo(value * 25.4, 9)
+    );
+    expect(request!.pose.orthographicHalfHeight).toBeCloseTo(72 * 25.4, 9);
+    expect(result.current.snapshot()?.camera).toEqual(request!.pose);
+    // The hold ended with it: nothing is left for the preview's close.
+    let landed: ReturnType<typeof result.current.resume> = null;
+    act(() => {
+      landed = result.current.resume();
+    });
+    expect(landed).toBeNull();
+  });
+
+  it('sends the viewer back to the project’s pose on a refresh in the same unit (#2431)', () => {
+    const { result } = open();
+    act(() => result.current.suspend());
+    act(() => result.current.onCameraSettled('preview-project', versionPose));
+    let request: ReturnType<typeof result.current.restore> = null;
+    act(() => {
+      request = result.current.restore('preview-project', defaults, 'inch');
+    });
+    expect(request!.pose).toEqual(settledPose);
+    expect(result.current.snapshot()?.camera).toEqual(settledPose);
+  });
+
   it('remembers again once resumed', () => {
     const { result } = open();
     act(() => result.current.suspend());
