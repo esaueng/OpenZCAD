@@ -2816,6 +2816,7 @@ function preloadWorkspaceMode(mode: WorkspaceMode) {
 }
 import { AssemblyPanelPending } from './components/assembly/AssemblyPanelPending';
 import { meshBoundsLookup } from './lib/assembly/motionSetup';
+import { rowDrawnViewerBodies } from './lib/assembly/componentRows';
 // The View-mode playback bar draws only for an assembly with something to
 // play, so a part-only session never downloads it. Its slot keeps a failure
 // local and retries on the next project.
@@ -11885,7 +11886,11 @@ export function App() {
   const configurationDrawnBodyIds = useMemo(
     () => [
       ...componentRows.swaps.keys(),
-      ...componentRows.added.map((body) => body.bodyId)
+      ...componentRows.added.map((body) => body.bodyId),
+      // #2808: parts drawn as their own row body, under their own ids.
+      ...[...componentRows.own.values()].flatMap(({ body }) =>
+        body ? [body.bodyId] : []
+      )
     ],
     [componentRows]
   );
@@ -11932,16 +11937,14 @@ export function App() {
   // Its own memo, so the array the viewer uploads meshes from keeps its
   // identity while a preview comes and goes over the top of it.
   const completedViewerBodies = useMemo<DerivedBodyRepresentation[]>(
-    () => [
-      ...partBodies
-        .filter((body) => !drawnHiddenBodyIds.has(body.bodyId))
-        .map((body) => componentRows.swaps.get(body.bodyId) ?? body),
-      // Parts whose body only their own row builds.
-      ...componentRows.added.filter(
-        (body) => !drawnHiddenBodyIds.has(body.bodyId)
-      )
-    ],
-    [partBodies, drawnHiddenBodyIds, componentRows]
+    () =>
+      rowDrawnViewerBodies(
+        partBodies,
+        drawnHiddenBodyIds,
+        localHiddenBodyIds,
+        componentRows
+      ),
+    [partBodies, drawnHiddenBodyIds, localHiddenBodyIds, componentRows]
   );
   const isolationState = useMemo(
     () =>
@@ -45222,6 +45225,7 @@ export function App() {
                 : undefined
             }
             view={viewportGeometry}
+            assemblyOwnRowParts={componentRows.own}
             // #2365: the kept results were taken on the project's geometry;
             // none is drawn over a previewed version's.
             measurementAnnotations={viewportMeasurementAnnotations(

@@ -22,7 +22,8 @@ import type { ExportScopeBody } from './exportScope';
 export const NO_ROW_DRAW: AssemblyRowDraw = {
   fromRow: new Map(),
   removed: new Set(),
-  failed: new Map()
+  failed: new Map(),
+  shared: new Map()
 };
 
 /**

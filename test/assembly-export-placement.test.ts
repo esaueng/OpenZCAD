@@ -7,6 +7,7 @@ import {
   addConfigurationRow,
   addPrimitiveFeature,
   assemblyExportRowIds,
+  booleanBodies,
   createConfigurations,
   createProjectDocument,
   documentForConfiguration,
@@ -17,6 +18,7 @@ import {
   setAssemblyExplode,
   setConfigurationCell,
   setParameter,
+  transformBody,
   updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
@@ -576,7 +578,89 @@ async function everyExport(document: ProjectDocument, ids: BodyId[]) {
   ]);
 }
 
+/**
+ * #2808: a base and its rigid copy joined with the copy as the first
+ * operand, so both parts stand for the joined body in the active Joined
+ * row; Split suppresses the join, and the base's part shows Split.
+ */
+function joinedPinned() {
+  let document = createProjectDocument('Joined', toUserId('user_f06'));
+  document = addPrimitiveFeature(document, {
+    name: 'Base',
+    bodyName: 'Base',
+    primitiveKind: 'box',
+    dimensions: { width: 10, height: 10, depth: 10 }
+  });
+  const base = document.bodyOrder[0] as BodyId;
+  const copied = transformBody(document, {
+    name: 'Copy',
+    targetBodyId: base,
+    translation: { x: 5, y: 0, z: 0 },
+    copy: true,
+    bodyName: 'Base copy'
+  });
+  const joined = booleanBodies(copied.document, {
+    name: 'Join',
+    operation: 'union',
+    targetBodyIds: [copied.bodyId, base]
+  });
+  document = joined.document;
+  const join = Object.values(document.nodes).find(
+    (node): node is FeatureNode =>
+      node.kind === 'feature' && node.bodyId === joined.bodyId
+  )!.featureId;
+  const column = { kind: 'suppression' as const, featureId: join };
+  document = createConfigurations(document, {
+    rowId: 'joined',
+    name: 'Joined'
+  });
+  document = addConfigurationColumn(document, { column });
+  document = addConfigurationRow(document, { rowId: 'split', name: 'Split' });
+  document = setConfigurationCell(document, {
+    rowId: 'split',
+    column,
+    value: true
+  });
+  document = addAssemblyComponents(document, {
+    components: [
+      { componentId: 'c_base', name: 'Base', bodyId: base, grounded: true },
+      {
+        componentId: 'c_copy',
+        name: 'Base 2',
+        bodyId: copied.bodyId,
+        grounded: true
+      }
+    ]
+  });
+  document = updateAssemblyComponent(document, {
+    componentId: 'c_base',
+    configurationId: 'split'
+  });
+  return { document, joinedId: joined.bodyId };
+}
+
 describe('assembly parts in another configuration (F06, #2389)', () => {
+  it('refuses a pinned part whose live body another part shows otherwise (#2808)', async () => {
+    const { document, joinedId } = joinedPinned();
+    const { synced, ids } = await appScope(document);
+    // The joined body stays the model's: the copy's part still shows it.
+    expect(ids).toEqual([joinedId]);
+    // Writing Split's base under the joined body would drop the copy's
+    // part from the file: every export refuses, naming both parts.
+    for (const result of await everyExport(synced, ids))
+      expect(String((result as PromiseRejectedResult).reason)).toMatch(
+        /Export refused: Assemble shows Base in Split, while Base 2 stands for the same body, but an export writes that body once\. Set its Configuration to follow the model/
+      );
+    // Following the model again, both parts are the joined body.
+    const following = updateAssemblyComponent(synced, {
+      componentId: 'c_base',
+      configurationId: null
+    });
+    await expect(adapter.exportStep(following, ids)).resolves.toMatch(
+      /^ISO-10303-21;/
+    );
+  }, 120_000);
+
   it('writes a part that shows another row as that row builds it, in every export (#2464)', async () => {
     const { document: start, ids } = configuredPlate();
     const document = updateAssemblyComponent(start, {
