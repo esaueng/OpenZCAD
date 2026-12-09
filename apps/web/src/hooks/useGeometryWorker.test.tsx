@@ -694,6 +694,42 @@ describe('useGeometryWorker', () => {
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(worker.postMessage).toHaveBeenCalledTimes(posts);
   });
+  it('keeps a section’s miss apart from a failed cut across the worker (#2900)', async () => {
+    installWorker();
+    const document = createProjectDocument('Drawing', toUserId('user'));
+    const bodyId = toBodyId('body_drawn');
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    const plane = { normal: { x: 1, y: 0, z: 0 }, depth: 0 };
+    const refused = async (missed: boolean) => {
+      const pending = result.current
+        .drawingSection(document, [bodyId], plane)
+        .then(
+          () => null,
+          (error: unknown) => error as Error & { missed?: unknown }
+        );
+      const request = worker.postMessage.mock.calls.at(-1)![0] as {
+        requestId: string;
+      };
+      act(() => {
+        worker.emit({
+          type: 'drawing-tessellation',
+          ok: false,
+          requestId: request.requestId,
+          error: 'Refused.',
+          ...(missed ? { missed: true as const } : {})
+        });
+      });
+      return pending;
+    };
+    const miss = await refused(true);
+    expect(miss?.message).toBe('Refused.');
+    expect(miss?.missed).toBe(true);
+    const failure = await refused(false);
+    expect(failure?.message).toBe('Refused.');
+    expect(failure?.missed).toBeUndefined();
+  });
   it('drops a cancelled background solve in the worker before the user’s own solve is posted', async () => {
     installWorker();
     const document = createProjectDocument('Rows', toUserId('user'));

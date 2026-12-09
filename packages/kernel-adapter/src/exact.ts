@@ -62,7 +62,7 @@ import {
 export type { DrawingBodyTessellation } from './exact-drawing-tessellation';
 import {
   drawingSectionOfShape,
-  DrawingSectionError,
+  DrawingSectionMissError,
   type DrawingSectionBody,
   type DrawingSectionPlane
 } from './exact-drawing-section';
@@ -1662,10 +1662,14 @@ export type DrawRowResult =
       tessellations: Record<BodyId, DrawingBodyTessellation>;
       /** Why the tessellations could not be made (too large, say). */
       tessellationError?: string;
-      /** Each section's cut bodies, or why it cannot be cut. */
+      /**
+       * Each section's cut bodies, or why it cannot be cut: `missed` when
+       * the plane crosses none of them (#2900), not when the cut failed.
+       */
       sections: Record<
         string,
-        { bodies: Record<BodyId, DrawingSectionBody> } | { refusal: string }
+        | { bodies: Record<BodyId, DrawingSectionBody> }
+        | { refusal: string; missed?: true }
       >;
       /** Each asked body's mass properties and exact volume. */
       mass: Record<BodyId, DocumentMassRead>;
@@ -4745,7 +4749,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 ...(body.edgeCurves ? { edgeCurves: body.edgeCurves } : {}),
                 cutFaces: body.cutFaces,
                 edgeTopology: body.edgeTopology,
-                ...(body.approximate ? { approximate: body.approximate } : {})
+                ...(body.approximate ? { approximate: body.approximate } : {}),
+                ...(body.crossed ? { crossed: true as const } : {})
               }
             : {
                 vertices: new Float32Array(),
@@ -4756,17 +4761,18 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 edgeTopology: []
               };
         }
-        if (!cut)
-          throw new DrawingSectionError(
-            'The section line does not cut any body in this view.'
-          );
+        if (!cut) throw new DrawingSectionMissError();
         sections[section.key] = { bodies };
       } catch (error) {
         sections[section.key] = {
           refusal:
             error instanceof Error
               ? error.message
-              : 'The section could not be cut.'
+              : 'The section could not be cut.',
+          // #2900: a miss, told apart from a failure.
+          ...(error instanceof DrawingSectionMissError
+            ? { missed: true as const }
+            : {})
         };
       }
     }
@@ -12045,7 +12051,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 ...(body.edgeCurves ? { edgeCurves: body.edgeCurves } : {}),
                 cutFaces: body.cutFaces,
                 edgeTopology: body.edgeTopology,
-                ...(body.approximate ? { approximate: body.approximate } : {})
+                ...(body.approximate ? { approximate: body.approximate } : {}),
+                ...(body.crossed ? { crossed: true as const } : {})
               }
             : {
                 vertices: new Float32Array(),
@@ -12056,10 +12063,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 edgeTopology: []
               };
         }
-        if (!cut)
-          throw new DrawingSectionError(
-            'The section line does not cut any body in this view.'
-          );
+        if (!cut) throw new DrawingSectionMissError();
         return result;
       },
       []

@@ -279,6 +279,10 @@ import {
   type SheetPartRowSwaps
 } from '../lib/drawing/viewPartRows';
 import {
+  sectionViewCut,
+  type SectionViewBody
+} from '../lib/drawing/sectionViewCut';
+import {
   cosmeticThreads,
   partRowCosmeticThreads,
   viewCosmeticThreads
@@ -690,6 +694,12 @@ type ViewState =
        * is its tooltip, and the banner, readout and panel say it in full.
        */
       notBuilt?: true;
+      /**
+       * #2900: of a section refused beside pinned parts' own rows' cuts, the
+       * one build of each of those rows it was refused with: a newer answer
+       * may cut a part it could not, so the view is drawn again.
+       */
+      partBuilds?: ReadonlyMap<string, number>;
     };
 
 function sheetStatus(
@@ -1496,9 +1506,13 @@ function useViewProjections(
       const key = projectionKey(fingerprint, view);
       // #2840: a view drawn from a build of a part's row that the row has
       // since answered again is drawn again from the new answer (a failed
-      // one fails it), never kept beside it.
+      // one fails it), never kept beside it; #2900: and a section refused
+      // beside such a build is asked again.
       const kept = cache.current.get(key);
-      if (kept?.state === 'ready' && kept.partBuilds)
+      if (
+        (kept?.state === 'ready' || kept?.state === 'error') &&
+        kept.partBuilds
+      )
         for (const [rowKey, serial] of kept.partBuilds) {
           const entry = rows?.get(rowKey);
           if (
@@ -1765,6 +1779,13 @@ function useViewProjections(
       const cutOutages = new Map<string, unknown>();
       /** A section refused by the kernel: final, not a transport failure. */
       const refusals = new Map<string, string>();
+      /** #2900: the refused sections whose plane missed every body asked. */
+      const misses = new Set<string>();
+      /** Each section view's bodies as this pass draws them. */
+      const viewCuts = new Map<
+        string,
+        ReadonlyMap<BodyId, SectionViewBody<SectionBodyInput>>
+      >();
       /** F06: rows whose bodies could not be meshed, with why. */
       const rowFailures = new Map<string, unknown>();
       /**
@@ -1813,11 +1834,13 @@ function useViewProjections(
           const made = rowReads.get(cut.row)?.built.sections[cut.plainKey];
           if (made && 'bodies' in made)
             known.sections.set(planeKey, made.bodies);
-          else
+          else {
             refusals.set(
               planeKey,
               made?.refusal ?? 'The section could not be cut.'
             );
+            if (made?.missed) misses.add(planeKey);
+          }
           return Promise.resolve();
         }
         if (!section)
@@ -1848,6 +1871,9 @@ function useViewProjections(
                 ? error.message
                 : 'The section could not be cut.'
             );
+            // #2900: a miss, as the worker tells it apart from a failure.
+            if ((error as { missed?: unknown } | null)?.missed === true)
+              misses.add(planeKey);
           }
         );
       });
@@ -1944,19 +1970,34 @@ function useViewProjections(
             }
             const refusal = refusals.get(planeKey);
             const cut = known.sections.get(planeKey);
-            if (refusal || !cut) {
+            // #2900: a plane that misses the row's bodies leaves a view
+            // whose parts are all cut in their own rows drawn from those.
+            const drawn = sectionViewCut<SectionBodyInput>(
+              view.bodyIds,
+              refusal !== undefined
+                ? {
+                    refusal,
+                    ...(misses.has(planeKey) ? { missed: true as const } : {})
+                  }
+                : cut && { bodies: cut },
+              viewPartCuts.get(key)
+            );
+            if ('refusal' in drawn) {
               markers.current.delete(key);
               cache.current.set(key, {
                 state: 'error',
-                message: refusal ?? 'The section could not be cut.'
+                message: drawn.refusal,
+                ...(viewPartBuilds.has(key)
+                  ? { partBuilds: viewPartBuilds.get(key)! }
+                  : {})
               });
               continue;
             }
+            viewCuts.set(key, drawn.bodies);
             const ids: string[] = [];
-            const parts = viewPartCuts.get(key);
             for (const id of [...view.bodyIds].sort()) {
-              const part = parts?.get(id);
-              const body = part?.body ?? cut[id];
+              const part = drawn.bodies.get(id);
+              const body = part?.body;
               if (!body) throw new Error(`Body ${id} has no geometry to draw.`);
               if (body.indices.length === 0) continue;
               const inputKey = rowBodyKey(
@@ -1989,10 +2030,9 @@ function useViewProjections(
             projection: ViewProjection
           ): ViewProjection => {
             const view = sectionKeys.get(key);
-            const cut = view && known.sections.get(planeOf(view)!);
+            const cut = viewCuts.get(key);
             if (!view || !cut) return projection;
-            const parts = viewPartCuts.get(key);
-            const cutOf = (id: BodyId) => parts?.get(id)?.body ?? cut[id];
+            const cutOf = (id: BodyId) => cut.get(id)?.body;
             const approximate = view.bodyIds
               .map((id) => cutOf(id)?.approximate)
               .find((reason) => reason !== undefined);

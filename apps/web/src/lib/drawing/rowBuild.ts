@@ -49,11 +49,15 @@ export interface DrawingRowGeometry {
   tessellations: Readonly<Record<string, DrawingBodyTessellation>>;
   /** Why the tessellations could not be made, if so. */
   tessellationError?: string;
-  /** Each section view's cut, by its plane's key, or why it has none. */
+  /**
+   * Each section view's cut, by its plane's key, or why it has none:
+   * `missed` when the plane crosses none of its bodies (#2900).
+   */
   sections: Readonly<
     Record<
       string,
-      { bodies: Record<string, DrawingSectionBody> } | { refusal: string }
+      | { bodies: Record<string, DrawingSectionBody> }
+      | { refusal: string; missed?: true }
     >
   >;
   /** Each drawn body's mass properties and exact volume. */

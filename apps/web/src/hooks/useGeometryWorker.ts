@@ -1478,7 +1478,14 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           if (!pending) return;
           drawingTessellationRequests.current.delete(message.requestId);
           if (message.ok) pending.resolve(message.bodies);
-          else pending.reject(new Error(message.error));
+          // #2900: a section's miss stays one across the boundary.
+          else
+            pending.reject(
+              Object.assign(
+                new Error(message.error),
+                message.missed ? { missed: true } : {}
+              )
+            );
           return;
         }
         if (message.type === 'export-bodies') {

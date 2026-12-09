@@ -676,5 +676,83 @@ describe(
       );
       expect(after.report.text).toBe(before.report.text);
     });
+
+    it('tells a row’s section that misses its bodies from one that fails (#2900)', async () => {
+      const { document, boss } = fixture();
+      const answer = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'past',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: 10_000 },
+            bodyIds: [boss]
+          },
+          {
+            key: 'unbuilt',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: 30 },
+            bodyIds: ['body_missing' as BodyId]
+          }
+        ]
+      });
+      expect(answer.kind).toBe('built');
+      if (answer.kind === 'failed') return;
+      expect(answer.sections.past).toEqual({
+        refusal: 'The section line does not cut any body in this view.',
+        missed: true
+      });
+      expect(answer.sections.unbuilt).toEqual({
+        refusal: expect.stringMatching(/no exact geometry/) as unknown
+      });
+      // A plane through the boss's middle cuts it, and says so (review).
+      const { min, max } = answer.geometry.bodyRepresentations[boss]!.bbox;
+      const through = await adapter.drawConfigurationRow(
+        document,
+        'row_pitch',
+        {
+          bodyIds: [boss],
+          sections: [
+            {
+              key: 'through',
+              plane: {
+                normal: { x: 1, y: 0, z: 0 },
+                depth: (min.x + max.x) / 2
+              },
+              bodyIds: [boss]
+            }
+          ]
+        }
+      );
+      if (through.kind === 'failed') throw new Error(through.reason);
+      const cut = through.sections.through!;
+      expect('bodies' in cut && cut.bodies[boss]!.crossed).toBe(true);
+      // An inclined plane across the corner of the round boss's bounding
+      // box, clear of the boss itself and before it: the kernel cuts it
+      // exactly, but takes no material, and the row never says crossed
+      // (re-check).
+      const radius = (max.x - min.x) / 2;
+      expect(max.y - min.y).toBeCloseTo(2 * radius, 6);
+      const centre = (min.x + max.x + min.y + max.y) / 2 / Math.SQRT2;
+      const corner = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'corner',
+            plane: {
+              normal: { x: Math.SQRT1_2, y: Math.SQRT1_2, z: 0 },
+              depth: centre - 1.2 * radius
+            },
+            bodyIds: [boss]
+          }
+        ]
+      });
+      if (corner.kind === 'failed') throw new Error(corner.reason);
+      const clear = corner.sections.corner!;
+      expect('bodies' in clear).toBe(true);
+      if (!('bodies' in clear)) return;
+      // Cut exactly, and kept whole: never a cut made only from its mesh.
+      expect(clear.bodies[boss]!.approximate).toBeUndefined();
+      expect(clear.bodies[boss]!.indices.length).toBeGreaterThan(0);
+      expect(clear.bodies[boss]!.crossed).toBeUndefined();
+    });
   }
 );
