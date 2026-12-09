@@ -87,6 +87,7 @@ function NumberField({
   unit,
   lengthUnit,
   disabled = false,
+  onEdit,
   onCommit
 }: {
   value: number;
@@ -94,6 +95,8 @@ function NumberField({
   unit?: AssemblyDofUnit;
   lengthUnit?: UnitSystem;
   disabled?: boolean;
+  /** The user typed into it. */
+  onEdit?(): void;
   onCommit(value: number): void;
 }) {
   const shown = Number((Math.round(value * 1000) / 1000).toString());
@@ -130,6 +133,7 @@ function NumberField({
         onChange={(event) => {
           edited.current = true;
           setDraft(event.target.value);
+          onEdit?.();
         }}
         onBlur={commit}
         onKeyDown={(event) => {
@@ -384,6 +388,10 @@ export function JointDetails({
                 lengthUnit={lengthUnit}
                 label={label}
                 disabled={lockedDof(dof)}
+                // Typing pauses a playing study where it shows, so the
+                // value is keyed at the time it was typed at, not wherever
+                // the clock has run on to by the time it commits (#2835).
+                onEdit={() => assemblyRuntime.pauseStudy()}
                 onCommit={(next) => {
                   // A value a closed loop refused saves nothing (AS09).
                   if (preview(dof, next, 'typed')) commit();
