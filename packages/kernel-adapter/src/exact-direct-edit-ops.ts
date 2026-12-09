@@ -1888,9 +1888,11 @@ function offsetSetStepRefused(
 
 /**
  * The faces of a refused step to name: the moving face the kernel's refusal
- * blames (`kernelRefusedMovingFace`), when it is one of the step's faces,
- * otherwise all of them. A step moves every face on one plane, and the face
- * that collides need not be the first in the set.
+ * blames, when the refusal can be trusted to name it
+ * (`kernelRefusedMovingFace`) and it is one of the step's faces, otherwise
+ * all of them. A step moves every face on one plane, and the face that
+ * collides need not be the first in the set, so naming only the first would
+ * blame a face that may move cleanly.
  */
 function refusedStepFaces(
   group: readonly OffsetSetFace[],

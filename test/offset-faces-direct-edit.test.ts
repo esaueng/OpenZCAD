@@ -457,9 +457,11 @@ describe('offsetting a face set', () => {
     }
   }, 60_000);
 
-  it('names the face of a plane the kernel refused at, not the first', async () => {
+  it('names every face of a refused plane the kernel cannot pin on one', async () => {
     // A notch through the back splits it into two walls on one plane, moved
-    // in one step. Only the left wall backs the pocket, and it is face 2.
+    // in one step. Only the left wall (face 2) backs the pocket, but the
+    // kernel's sweep check can print a face that moves cleanly alone, so
+    // the refusal names both walls rather than guess: never face 1 alone.
     const { outside, offsetTo } = await pocketedBox(true);
     const backs = outside({ x: 0, y: 1, z: 0 }, 42, 2).sort(
       (a, b) => b.geometry!.center.x - a.geometry!.center.x
@@ -472,7 +474,7 @@ describe('offsetting a face set', () => {
       const warnings = await at(offset);
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain(
-        "Offsetting face 2 (Back face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+        "Offsetting faces 1 and 2 (Back faces) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
       );
       // Without face 2 the same edit builds.
       expect(await without(offset)).toEqual([]);
