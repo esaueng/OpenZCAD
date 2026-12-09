@@ -1362,11 +1362,9 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
     expect(pattern.bends.map((entry) => entry.bendId)).toEqual(['a', 'b']);
   });
 
-  it('never says lines with one setting differ when a join is kept apart (#2308 review 2)', async () => {
-    // Three guides on the two-tab fixture: the joint at y = 30 is on the
-    // lower tab, the one at y = 50 in air, so all three plan apart as on
-    // main and the first still runs on into the tab past its end.
-    const blank = polygon([
+  /** The #2308 review fixture: a web with tabs at y ∈ [20, 40] and [60, 80]. */
+  const twoTabs = () =>
+    polygon([
       [0, 0],
       [30, 0],
       [30, 20],
@@ -1380,21 +1378,378 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
       [30, 100],
       [0, 100]
     ]);
-    const derived = await adapter.syncDocument(
-      sheet(
-        blank,
-        [line(45, 20, 45, 30), line(45, 30, 45, 50), line(45, 50, 45, 80)],
-        ([a, b, c], sketchId) => [
-          bend('a', sketchId, a!),
-          bend('b', sketchId, b!),
-          bend('c', sketchId, c!)
-        ],
-        {},
-        [{ x: 5, y: 5 }]
-      ).document
+
+  /** `twoTabs` with a third tab at y ∈ [100, 120]. */
+  const threeTabs = () =>
+    polygon([
+      [0, 0],
+      [30, 0],
+      [30, 20],
+      [70, 20],
+      [70, 40],
+      [30, 40],
+      [30, 60],
+      [70, 60],
+      [70, 80],
+      [30, 80],
+      [30, 100],
+      [70, 100],
+      [70, 120],
+      [30, 120],
+      [30, 140],
+      [0, 140]
+    ]);
+
+  /** Guides at x = 45 over `spans`, one bend row each, named `ids`. */
+  const guides = async (
+    blank: SketchObjectData[],
+    spans: [number, number][],
+    ids: string[] = spans.map((_span, index) => 'abcdef'[index]!)
+  ) => {
+    const part = sheet(
+      blank,
+      spans.map(([from, to]) => line(45, from, 45, to)),
+      (lineIds, sketchId) =>
+        lineIds.map((lineId, index) => bend(ids[index]!, sketchId, lineId)),
+      {},
+      [{ x: 5, y: 5 }]
     );
+    const derived = await adapter.syncDocument(part.document);
+    return {
+      derived,
+      volume: derived.bodyRepresentations[part.bodyId]?.volume,
+      pattern:
+        refusalCode(derived) === undefined
+          ? await adapter.sheetMetalFlatPattern(part.document, part.featureId)
+          : null
+    };
+  };
+
+  /** Each folded bend's id and the y range it folds, lowest first. */
+  const foldedLines = (pattern: SheetMetalFlatPattern | null) =>
+    (pattern?.bends ?? [])
+      .map((entry) => {
+        const ys = entry.segment.map(([, y]) => y).sort((p, q) => p - q);
+        return {
+          id: entry.bendId,
+          from: Number(ys[0]!.toFixed(6)),
+          to: Number(ys[1]!.toFixed(6))
+        };
+      })
+      .sort((p, q) => p.from - q.from);
+
+  it('never says lines with one setting differ when a join is kept apart (#2308 review 2)', async () => {
+    // The joint at y = 50 is in air, so the guides plan apart, and the
+    // first, which starts inside the lower tab, does not part it.
+    const { derived } = await guides(twoTabs(), [
+      [25, 50],
+      [50, 80]
+    ]);
     expect(refusalCode(derived)).toBe('sheet-metal:bend-not-separating');
     expect(derived.warnings.join('\n')).not.toMatch(/different settings/);
+  });
+
+  it('keeps a chain’s certain joints when another of its joints is in air (#2503)', async () => {
+    // The joint at y = 30 is on the lower tab, the one at y = 50 in air:
+    // only the second is parted, so the lower tab folds as one bend.
+    const issue = await guides(twoTabs(), [
+      [20, 30],
+      [30, 50],
+      [50, 80]
+    ]);
+    expect(refusalCode(issue.derived)).toBeUndefined();
+    expect(foldedLines(issue.pattern)).toEqual([
+      { id: 'a', from: 20, to: 40 },
+      { id: 'c', from: 60, to: 80 }
+    ]);
+    // The same part drawn as those two lines.
+    const drawn = await guides(twoTabs(), [
+      [20, 50],
+      [50, 80]
+    ]);
+    expect(refusalCode(drawn.derived)).toBeUndefined();
+    expect(issue.volume).toBeCloseTo(drawn.volume!, 6);
+
+    // With the third guide starting at y = 51 there is no joint in air.
+    const gapped = await guides(twoTabs(), [
+      [20, 30],
+      [30, 50],
+      [51, 80]
+    ]);
+    expect(refusalCode(gapped.derived)).toBeUndefined();
+    expect(foldedLines(gapped.pattern)).toEqual([
+      { id: 'a', from: 20, to: 40 },
+      { id: 'c', from: 60, to: 80 }
+    ]);
+  });
+
+  it('parts the same joints whatever the order of the bend table (#2503)', async () => {
+    const spans: Record<string, [number, number]> = {
+      a: [20, 30],
+      b: [30, 50],
+      c: [50, 80]
+    };
+    const orders = [
+      ['a', 'b', 'c'],
+      ['a', 'c', 'b'],
+      ['b', 'a', 'c'],
+      ['b', 'c', 'a'],
+      ['c', 'a', 'b'],
+      ['c', 'b', 'a']
+    ];
+    const ranges = (lines: { from: number; to: number }[]) =>
+      lines.map(({ from, to }) => ({ from, to }));
+    let reference: number | undefined;
+    for (const order of orders) {
+      const result = await guides(
+        twoTabs(),
+        order.map((id) => spans[id]!),
+        order
+      );
+      expect(refusalCode(result.derived), order.join('')).toBeUndefined();
+      const lines = foldedLines(result.pattern);
+      expect(ranges(lines), order.join('')).toEqual([
+        { from: 20, to: 40 },
+        { from: 60, to: 80 }
+      ]);
+      // The joined bend keeps the id of its first row in the table.
+      expect(lines[0]!.id).toBe(order.find((id) => id !== 'c'));
+      reference ??= result.volume;
+      expect(result.volume).toBeCloseTo(reference!, 6);
+    }
+  });
+
+  it('builds as main does when the chain kept joined refuses (#2503 review)', async () => {
+    // The #2308 review 3 plate, with a strip up to a tab at y ∈ [80, 100]
+    // and a tail below. The vertical joint at y = 30 is inside the plate,
+    // the one at y = 70 in air; kept joined, the 0–70 line meets the notch
+    // and refuses. Main parts the vertical guides and keeps the tail's two
+    // halves joined, and so must this: with nothing joined the tail's
+    // halves do not part it.
+    const edge = 24 + BA90 / 2;
+    const part = sheet(
+      polygon([
+        [0, -40],
+        [10, -40],
+        [10, 0],
+        [48, 0],
+        [48, 27.75],
+        [edge, 27.75],
+        [edge, 32.25],
+        [48, 32.25],
+        [48, 60],
+        [10, 60],
+        [10, 80],
+        [48, 80],
+        [48, 100],
+        [0, 100]
+      ]),
+      [
+        line(24, 0, 24, 30),
+        line(24, 30, 24, 70),
+        line(24, 70, 24, 100),
+        line(0, -20, 5, -20),
+        line(5, -20, 10, -20)
+      ],
+      ([a, b, c, d, e], sketchId) => [
+        bend('a', sketchId, a!),
+        bend('b', sketchId, b!),
+        bend('c', sketchId, c!),
+        bend('d', sketchId, d!, { relief: { shape: 'none' } }),
+        bend('e', sketchId, e!, { relief: { shape: 'none' } })
+      ],
+      {
+        relief: { shape: 'rectangular', width: 2, extension: 1 },
+        fixedPoint: [5, 50]
+      },
+      [{ x: 5, y: 5 }]
+    );
+    const derived = await adapter.syncDocument(part.document);
+    expect(refusalCode(derived)).toBeUndefined();
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    expect(pattern.bends.map((entry) => entry.bendId)).toEqual([
+      'a',
+      'b',
+      'c',
+      'd'
+    ]);
+  });
+
+  it('builds as main does when a joint held from one end only refuses joined (#2503 review 2)', async () => {
+    // The plate above with its tail run down to y = -10000, so the join
+    // tolerance (1e-8 of the diagonal) is 1e-4, and the vertical guides
+    // meeting at the plate's top edge: b's end is inside the plate by more
+    // than the tolerance, c's is not. Listed c first, main reads c's end,
+    // parts the vertical guides and builds; read from b's end the joint
+    // holds, and joined, the vertical line meets the notch and refuses.
+    const edge = 24 + BA90 / 2;
+    const part = sheet(
+      polygon([
+        [0, -10000],
+        [10, -10000],
+        [10, 0],
+        [48, 0],
+        [48, 27.75],
+        [edge, 27.75],
+        [edge, 32.25],
+        [48, 32.25],
+        [48, 60],
+        [10, 60],
+        [10, 80],
+        [48, 80],
+        [48, 100],
+        [0, 100]
+      ]),
+      [
+        line(24, 100, 24, 59.999975),
+        line(24, 0, 24, 30),
+        line(24, 30, 24, 59.99989),
+        line(0, -20, 5, -20),
+        line(5, -20, 10, -20)
+      ],
+      ([c, a, b, d, e], sketchId) => [
+        bend('c', sketchId, c!),
+        bend('a', sketchId, a!),
+        bend('b', sketchId, b!),
+        bend('d', sketchId, d!, { relief: { shape: 'none' } }),
+        bend('e', sketchId, e!, { relief: { shape: 'none' } })
+      ],
+      {
+        relief: { shape: 'rectangular', width: 2, extension: 1 },
+        fixedPoint: [5, 50]
+      },
+      [{ x: 5, y: 5 }]
+    );
+    const derived = await adapter.syncDocument(part.document);
+    expect(refusalCode(derived)).toBeUndefined();
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    expect(pattern.bends.map((entry) => entry.bendId).sort()).toEqual([
+      'a',
+      'b',
+      'c',
+      'd'
+    ]);
+  });
+
+  it('builds as main does when parting every doubtful joint at once leaves nothing joined (#2503 review 3)', async () => {
+    // Both joints start in doubt. Main parts the vertical chain first,
+    // which moves its reliefs, and the horizontal joint then holds; parting
+    // both at once leaves bend 3 short of the material and nothing joined,
+    // so that refusal must still give way to main's plan.
+    const part = sheet(
+      polygon([
+        [0, -10000],
+        [10, -10000],
+        [10, 0],
+        [48, 0],
+        [48, 40],
+        [10, 40],
+        [10, 180],
+        [48, 180],
+        [48, 220],
+        [10, 220],
+        [10, 222],
+        [48, 222],
+        [48, 260],
+        [0, 260]
+      ]),
+      [
+        line(24, 0, 24, 110),
+        line(24.000095, 110, 24.000095, 220),
+        line(0, 230, 20.737986599415347, 230),
+        line(20.737986599415347, 230, 48, 230)
+      ],
+      ([a, b, c, d], sketchId) => {
+        const relief = {
+          shape: 'rectangular' as const,
+          width: 14,
+          extension: 1
+        };
+        return [
+          bend('a', sketchId, a!, { relief }),
+          bend('b', sketchId, b!, { relief }),
+          bend('c', sketchId, c!, { relief: { shape: 'none' } }),
+          bend('d', sketchId, d!, { relief: { shape: 'none' } })
+        ];
+      },
+      { fixedPoint: [5, 245] },
+      [{ x: 5, y: 5 }]
+    );
+    const derived = await adapter.syncDocument(part.document);
+    expect(refusalCode(derived)).toBeUndefined();
+  });
+
+  it('reads a joint from both guides’ ends, whatever the order of the bend table (#2503 review)', async () => {
+    // Guide ends 1.25e-6 apart, inside the join tolerance (1e-8 of the
+    // blank's diagonal, 1.6e-6), by the lower tab's edge at y = 40: A's end
+    // lies inside the tab by more than the tolerance, B's does not. The
+    // joint is read from both ends, so A and B join in either order (on
+    // main only when A came first); the joint at y = 90 is in air.
+    const lines: Record<string, SketchObjectData> = {
+      A: line(45, 20, 45, 39.99999825),
+      B: line(45, 90, 45, 39.9999995),
+      C: line(45, 90, 45, 120)
+    };
+    const folded = async (ids: string[]) => {
+      const part = sheet(
+        threeTabs(),
+        ids.map((id) => lines[id]!),
+        (lineIds, sketchId) =>
+          lineIds.map((lineId, index) => bend(ids[index]!, sketchId, lineId)),
+        {},
+        [{ x: 5, y: 5 }]
+      );
+      const derived = await adapter.syncDocument(part.document);
+      expect(refusalCode(derived), ids.join('')).toBeUndefined();
+      return foldedLines(
+        await adapter.sheetMetalFlatPattern(part.document, part.featureId)
+      ).map(({ from, to }) => ({ from, to }));
+    };
+    const expected = [
+      { from: 20, to: 40 },
+      { from: 60, to: 80 },
+      { from: 100, to: 120 }
+    ];
+    for (const ids of [
+      ['A', 'B', 'C'],
+      ['B', 'A', 'C'],
+      ['C', 'B', 'A']
+    ]) {
+      const lines = await folded(ids);
+      expect(lines, ids.join('')).toEqual(expected);
+    }
+  });
+
+  it('still parts every joint of a chain whose joints all lie in air (#2503)', async () => {
+    // A third tab at y ∈ [100, 120]: joints at y = 50 and y = 90 are both
+    // in air, so each guide folds its own tab, as before #2503.
+    const blank = threeTabs();
+    const chain = await guides(blank, [
+      [20, 50],
+      [50, 90],
+      [90, 120]
+    ]);
+    expect(refusalCode(chain.derived)).toBeUndefined();
+    expect(foldedLines(chain.pattern)).toEqual([
+      { id: 'a', from: 20, to: 40 },
+      { id: 'b', from: 60, to: 80 },
+      { id: 'c', from: 100, to: 120 }
+    ]);
+    // In the air between the tabs, the middle guide alone has nothing to
+    // fold: no joint is kept on its account.
+    const stranded = await guides(twoTabs(), [
+      [20, 45],
+      [45, 55],
+      [55, 80]
+    ]);
+    expect(refusalCode(stranded.derived)).toBe('sheet-metal:bend-line-outside');
+    expect(stranded.derived.warnings.join('\n')).toMatch(/bend 2/);
   });
 
   it('names a touching bend only where both zones carry material (#2323 review)', async () => {
