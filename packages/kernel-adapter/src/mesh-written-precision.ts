@@ -262,23 +262,15 @@ export function measureWrittenSolid(
 ): WrittenSolidMeasure {
   if (forms.length === 0) throw new Error('No mesh format to measure.');
   const faces = kernel.getSolidFaces(solid);
-  const distance = (x: number, y: number, z: number, face: number) =>
-    kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0;
-  // #2946: a rebuilt triangle that matches none of the grouped mesh's (its
-  // corners welded) is measured against the nearest face.
-  const anyFaces = [...faces, ANY_FACE];
   const measure = (positions: ArrayLike<number>, mesh: FaceGroupedMesh) =>
     measureMeshDeviation({
       positions,
       indices: mesh.indices,
       faceOffsets: mesh.faceOffsets,
-      faces: anyFaces,
-      isPlanar: (face) =>
-        face !== ANY_FACE && kernel.getSurfaceType(face) === 'plane',
+      faces,
+      isPlanar: (face) => kernel.getSurfaceType(face) === 'plane',
       distance: (x, y, z, face) =>
-        face === ANY_FACE
-          ? Math.min(...Array.from(faces, (each) => distance(x, y, z, each)))
-          : distance(x, y, z, face)
+        kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0
     });
   let groupedExact: Float64Array | null | undefined;
   const groupedFloat64 = () =>
@@ -396,17 +388,9 @@ export function measureWrittenSolid(
 }
 
 /**
- * The face group past a solid's own faces in a {@link RebuiltWrittenMesh}:
- * triangles measured against the nearest face. Face handles are never
- * negative.
- */
-const ANY_FACE = -1;
-
-/**
  * #2946: the mesh the writers write from a solid's rebuild, grouped by the
- * exact face each triangle came from so it is measured against that face.
- * The faces are the solid's own (`getSolidFaces` order), then one group of
- * triangles traced to no face, measured against the nearest one.
+ * exact face each triangle came from so it is measured against that face,
+ * in the solid's own face order (`getSolidFaces`).
  */
 export interface RebuiltWrittenMesh {
   /** The float32 corners the rebuilt solids' grouped binary mesh holds. */
@@ -414,7 +398,7 @@ export interface RebuiltWrittenMesh {
   /** Their float64 corners. */
   float64: Float64Array;
   indices: Uint32Array;
-  /** One group per face of the solid, then the untraced group. */
+  /** One group per face of the solid. */
   faceOffsets: Uint32Array;
 }
 
@@ -424,6 +408,9 @@ export interface GroupedFloat64Mesh {
   indices: Uint32Array;
   faceOffsets: Uint32Array;
 }
+
+const UNTRACED_TRIANGLE =
+  'The mesh check could not trace a triangle of the rebuilt mesh to the face it came from.';
 
 const UNREADABLE_TESSELLATION =
   'The mesh check could not read this tessellation at the precision the selected format writes.';
@@ -477,8 +464,12 @@ export function groupedFloat64Mesh(
  * was moved onto the nearest one it does. Each source triangle is traced
  * through that move, so a rebuilt triangle is the source triangle whose
  * moved corners are its own, however many of them the weld moved and
- * whatever the deflection; no distance cutoff decides it. A triangle no
- * source triangle becomes falls in the last group.
+ * whatever the deflection; no distance cutoff decides it.
+ *
+ * A triangle that traces to no source triangle (a weld this does not
+ * reproduce) refuses the check: measured against the nearest face instead,
+ * it could read nearer than the face it came from, and report less than
+ * the file holds.
  */
 export function rebuiltWrittenMesh(
   kernel: Pick<
@@ -596,7 +587,7 @@ export function rebuiltWrittenMesh(
   }
   const float32: number[] = [];
   const float64: number[] = [];
-  const buckets: number[][] = Array.from({ length: faceCount + 1 }, () => []);
+  const buckets: number[][] = Array.from({ length: faceCount }, () => []);
   for (const { positions, corners, indices } of meshes) {
     const offset = float32.length / 3;
     for (const value of positions) float32.push(value);
@@ -609,9 +600,8 @@ export function rebuiltWrittenMesh(
       const face = ids.every((id) => id !== undefined)
         ? faceOfTriangle.get(sortedKey(ids))
         : undefined;
-      buckets[face ?? faceCount]!.push(
-        ...vertices.map((vertex) => vertex + offset)
-      );
+      if (face === undefined) throw new Error(UNTRACED_TRIANGLE);
+      buckets[face]!.push(...vertices.map((vertex) => vertex + offset));
     }
   }
   const faceOffsets = [0];

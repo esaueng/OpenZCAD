@@ -339,7 +339,7 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
     });
     const mesh = rebuiltWrittenMesh(kernel, source, 2, [11, 12], 0.1);
     // Face 0: solid 12's triangle and solid 11's second; face 1: the first.
-    expect([...mesh.faceOffsets]).toEqual([0, 6, 9, 9]);
+    expect([...mesh.faceOffsets]).toEqual([0, 6, 9]);
     expect([...mesh.indices]).toEqual([1, 3, 2, 6, 4, 5, 2, 3, 0]);
     expect(mesh.float64).toHaveLength(21);
     expect([...mesh.positions]).toEqual([...mesh.float64].map(Math.fround));
@@ -374,20 +374,22 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
       1e-8
     );
     const mesh = rebuiltWrittenMesh(kernel, capped, 3, [1], 1e-8);
-    expect([...mesh.faceOffsets]).toEqual([0, 6, 6, 9, 9]);
+    expect([...mesh.faceOffsets]).toEqual([0, 6, 6, 9]);
     expect([...mesh.indices]).toEqual([0, 1, 2, 0, 2, 3, 0, 1, 4]);
   });
 
-  it('leaves a triangle of corners the source never held untraced', () => {
+  it('refuses a triangle it cannot trace rather than guess its face', () => {
+    // Corners the source never held: measured against the nearest face,
+    // the triangle could read nearer than the one it came from.
     const { kernel } = kernelOf({
       1: {
         positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 5, 5, 5, 6, 5, 5, 5, 6, 5],
         indices: [0, 1, 2, 3, 4, 5]
       }
     });
-    const mesh = rebuiltWrittenMesh(kernel, source, 2, [1], 0.1);
-    expect([...mesh.faceOffsets]).toEqual([0, 3, 3, 6]);
-    expect([...mesh.indices]).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(() => rebuiltWrittenMesh(kernel, source, 2, [1], 0.1)).toThrow(
+      /could not trace a triangle/
+    );
   });
 
   it('does not trace a welded triangle by an edge the weld made', () => {
@@ -421,7 +423,7 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
       1: { positions: [0, 0, 0, 1, 0, 0, 0.5, 0, 1], indices: [0, 1, 2] }
     });
     const mesh = rebuiltWrittenMesh(kernel, band, 2, [1], 0.1);
-    expect([...mesh.faceOffsets]).toEqual([0, 0, 3, 3]);
+    expect([...mesh.faceOffsets]).toEqual([0, 0, 3]);
   });
 
   it('traces a welded triangle smaller than the weld moved it', () => {
@@ -456,7 +458,7 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
     );
     // Whatever the deflection, even one finer than the weld.
     const mesh = rebuiltWrittenMesh(kernel, wall, 2, [1], 1e-8);
-    expect([...mesh.faceOffsets]).toEqual([0, 3, 3, 3]);
+    expect([...mesh.faceOffsets]).toEqual([0, 3, 3]);
   });
 
   it('refuses rather than trace triangles it cannot read at float64', () => {
