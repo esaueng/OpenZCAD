@@ -3,8 +3,12 @@ import {
   addAssemblyComponents,
   addAssemblyJoint,
   addPrimitiveFeature,
+  addSketchFeature,
+  addSketchObjects,
   createProjectDocument,
-  setAssemblyStudy
+  findSketch,
+  setAssemblyStudy,
+  sweepProfile
 } from '@openzcad/document-core';
 import {
   toUserId,
@@ -30,6 +34,7 @@ import {
   test,
   waitForSurfacesToSettle
 } from './openzcad-fixtures';
+import { profileSketch, roundProfile } from '../fixtures/swept-elbow';
 
 /**
  * Floating surfaces sharing a phone's stage (design review 16 Nov 2026,
@@ -1369,6 +1374,128 @@ test('a panel brought up during Box leaves the Tools drawer to come back', async
   await expect(drawer).toBeVisible();
   expect(await storedToolsDrawer(page)).toBe(true);
 });
+
+/**
+ * A 1.8 mm round profile swept along three lines with a 4 mm jog between
+ * its two corners (#2472): two 3 mm round corners cannot both fit the jog.
+ */
+function joggedSweep(): ProjectDocument {
+  const start = profileSketch(
+    createProjectDocument('Jogged sweep', toUserId('user_e2e')),
+    roundProfile(1.8)
+  );
+  const path = addSketchFeature(start.document, {
+    name: 'Path',
+    plane: 'XZ',
+    offset: 0,
+    object: { objectKind: 'line', x1: 0, y1: 0, x2: 0, y2: 10 }
+  });
+  const document = addSketchObjects(path.document, {
+    sketchId: path.sketchId,
+    objects: [
+      { objectKind: 'line', x1: 0, y1: 10, x2: 4, y2: 10 },
+      { objectKind: 'line', x1: 4, y1: 10, x2: 4, y2: 20 }
+    ]
+  }).document;
+  return sweepProfile(document, {
+    name: 'Sweep',
+    profile: start.section,
+    path: {
+      sketchId: path.sketchId,
+      entityIds: findSketch(document, path.sketchId)!.objectIds
+    },
+    mode: 'standard',
+    construction: 'in-place'
+  }).document;
+}
+
+// #2472: on a phone a running edit's open Options stood over the lane the
+// model panels share above its bar, so History asked for came up under
+// them, its rows out of reach until the Options were closed. A panel asked
+// for folds them, as it puts the Tools drawer away; their button brings
+// them back with the refused value still in them.
+test(
+  'History asked for over a refused edit’s Options comes to the front on a phone',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    const document = joggedSweep();
+    await stubApi(page, { commandFoldClosed: true });
+    await page.route('**/api/projects', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({
+            status: 201,
+            json: {
+              project: {
+                projectId: document.projectId,
+                name: document.name,
+                revisionCount: 1,
+                updatedAt: new Date().toISOString()
+              },
+              document
+            }
+          })
+        : route.fallback()
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await createProject(page, document.name);
+    await expect(page.locator('.viewer-host canvas')).toHaveAttribute(
+      'data-e2e-rendered-bodies',
+      '1',
+      { timeout: 60_000 }
+    );
+    const rail = railPanelButton(page, 'History');
+    if ((await rail.getAttribute('aria-pressed')) !== 'true') await rail.tap();
+    const history = modelPanel(page, 'History');
+    const sweepRow = history.locator('.feature-row', { hasText: 'Sweep' });
+    await sweepRow.locator('.feature-row-main').tap();
+    const bar = page.getByRole('group', { name: 'Edit Sweep command' });
+    await expect(bar).toBeVisible();
+    // History put away, then the edit's Options opened and refused.
+    await rail.tap();
+    await expect(rail).toHaveAttribute('aria-pressed', 'false');
+    const options = bar.locator('details.in-place-command-parameters');
+    await options.locator('> summary').tap();
+    await expect(options).toHaveAttribute('open', '');
+    await bar.getByRole('radio', { name: 'Round' }).tap();
+    const radius = bar.getByRole('textbox', { name: 'Corner radius' });
+    await radius.fill('3');
+    await radius.press('Enter');
+    await expect(bar).toHaveClass(/\brefused\b/, { timeout: 60_000 });
+    await expect(bar.getByRole('status')).toContainText('corner radius');
+
+    // History asked for by touch (the Options cover its rail button here).
+    await page.getByRole('combobox', { name: 'Search commands' }).tap();
+    await page.keyboard.type('History');
+    await page.getByRole('option', { name: /^History/ }).tap();
+    await expect(rail).toHaveAttribute('aria-pressed', 'true');
+    await expect(history).toBeVisible();
+    await expect(options).not.toHaveAttribute('open', '');
+    await waitForSurfacesToSettle(page, ['.panel-lane-float .model-panel']);
+    await shot(page, 'history-over-refused-sweep-390');
+    for (const control of [
+      sweepRow.locator('.feature-row-main'),
+      history.getByRole('button', { name: 'Close History' }),
+      rail
+    ]) {
+      await expect
+        .poll(() => reachable(control), { message: String(control) })
+        .toBe(true);
+    }
+    // The edit is still open and still refused, nothing applied or lost.
+    await expect(bar).toHaveClass(/\brefused\b/);
+    await expect(bar.getByRole('button', { name: 'Done' })).toBeDisabled();
+
+    // Its Options button brings them back as they were.
+    await options.locator('> summary').tap();
+    await expect(options).toHaveAttribute('open', '');
+    await expect(radius).toHaveValue('3');
+    await expect(bar.getByRole('radio', { name: 'Round' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+  }
+);
 
 /** The Panel layout menu, opened if it is closed. */
 async function panelLayoutMenu(page: Page) {

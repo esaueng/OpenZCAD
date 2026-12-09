@@ -607,6 +607,7 @@ import {
 } from './lib/inPlace/chipEntrySlots';
 import { commandChipName } from './lib/inPlace/chipNames';
 import { loneBodyFor } from './lib/inPlace/loneBody';
+import { foldCommandOptions } from './lib/inPlace/optionsFold';
 import {
   committedFaceForPreviewPick,
   previewedMove
@@ -41816,17 +41817,18 @@ export function App() {
    * up, a resize, a failure presenting History), a drawer a command has
    * folded and one a held rail has put away for a drag leave the
    * remembered drawer as it was: the drawer is only closed when it is drawn.
+   *
+   * A running command's open Options stand over the same lane, and give it
+   * way the same way (#2472): they fold, keeping every value, and their
+   * button on the bar opens them again over the panel.
    */
   const presentPanelChange = (
     change: (current: PanelLayout) => PanelLayout,
     id: PanelId | null
   ) => {
-    if (
-      toolFold.commandFoldOpen &&
-      toolsDrawerShownRef.current &&
-      !modelingLocked &&
-      panelStage
-    ) {
+    // The compact workspace's sheet arbitrates its own front.
+    const drawerShown = toolFold.commandFoldOpen && toolsDrawerShownRef.current;
+    if ((drawerShown || !compactShell) && !modelingLocked && panelStage) {
       const next = change(panelLayout);
       const geometry = computePanelGeometry(next, panelStage);
       if (
@@ -41835,11 +41837,14 @@ export function App() {
         geometry.phonePanel !== null &&
         (id === null || geometry.phonePanel === id)
       ) {
-        setPanelState((current) =>
-          current.commandFoldOpen
-            ? { ...current, commandFoldOpen: false }
-            : current
-        );
+        if (drawerShown) {
+          setPanelState((current) =>
+            current.commandFoldOpen
+              ? { ...current, commandFoldOpen: false }
+              : current
+          );
+        }
+        if (!compactShell) foldCommandOptions(workspaceRef.current);
       }
     }
     setPanelLayout((current) => change(current));
