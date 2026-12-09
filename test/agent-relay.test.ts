@@ -22,6 +22,7 @@ import {
   AGENT_RELAY_MIN_FRAME_BYTES,
   AGENT_RELAY_CLOSE_DRAIN_MS,
   AGENT_RELAY_MIN_FRAME_CHARGE_BYTES,
+  AGENT_RELAY_REFUND_RETRY_MS,
   AGENT_RELAY_RESERVATION_BYTES,
   AGENT_RELAY_SESSION_RECHECK_MS,
   AGENT_RELAY_SLOT_TOMBSTONE_MS,
@@ -380,18 +381,28 @@ describe('agent relay forwarding', () => {
     ];
     for (const context of contexts) {
       for (const write of context.writes) {
-        expect(['slot', 'account', 'sessions', 'usage']).toContain(write.key);
+        // `refunds` (the slot's owed bytes) and `refund:<id>` (the ids the
+        // account applied) hold counts and random ids only.
+        expect(
+          ['slot', 'refunds', 'account', 'sessions', 'usage'].includes(
+            write.key
+          ) || /^refund:[0-9a-f-]{36}$/.test(write.key)
+        ).toBe(true);
         const serialized = JSON.stringify(write.value);
         expect(serialized).not.toContain(marker);
         expect(serialized.length).toBeLessThan(400);
         expect(containsBinary(write.value)).toBe(false);
       }
     }
+    // The session's end records the unspent allowance it owes with the
+    // ended record, and drops it once the account acknowledges it.
     expect(relays.relayContexts.get(slot)!.writes.map((w) => w.key)).toEqual([
       'slot',
       'slot',
+      'refunds',
       'slot'
     ]);
+    expect(relays.relayContexts.get(slot)!.values.has('refunds')).toBe(false);
     for (const spy of consoleCalls) expect(spy).not.toHaveBeenCalled();
     expect(tab.frames()).toHaveLength(10);
   });
@@ -1099,5 +1110,232 @@ describe('agent relay budgets across midnight', () => {
       sessions: 0,
       bytes: 0
     });
+  });
+});
+
+describe('agent relay durable refunds', () => {
+  interface StoredRefund {
+    id: string;
+    accountId: string;
+    period: string;
+    bytes: number;
+    attempts: number;
+  }
+
+  function pendingRefunds(
+    relays: RelayNamespaces,
+    slot: string
+  ): StoredRefund[] | undefined {
+    return relays.relayContexts.get(slot)!.values.get('refunds') as
+      StoredRefund[] | undefined;
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('retries a refund the account did not acknowledge until it does', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(70);
+    const { shim, tab } = await pair(relays, slot);
+    await deliver(relays, slot, shim, frame(1000));
+    const account = relays.account('user_a');
+    const refund = vi
+      .spyOn(account, 'refund')
+      .mockRejectedValueOnce(new Error('unavailable'));
+    await clientCloses(relays, slot, tab);
+    expect(refund).toHaveBeenCalledTimes(1);
+    // The whole reservation is still charged, and owed back durably.
+    expect(await account.usageNow()).toEqual({
+      sessions: 0,
+      bytes: AGENT_RELAY_RESERVATION_BYTES
+    });
+    expect(pendingRefunds(relays, slot)).toEqual([
+      expect.objectContaining({
+        accountId: 'user_a',
+        period: '2026-12',
+        bytes:
+          AGENT_RELAY_RESERVATION_BYTES - AGENT_RELAY_MIN_FRAME_CHARGE_BYTES,
+        attempts: 1
+      })
+    ]);
+    const context = relays.relayContexts.get(slot)!;
+    expect(context.alarm()).toBe(START + AGENT_RELAY_REFUND_RETRY_MS);
+
+    // The object restarts before the retry; the refund is in its storage.
+    relays.hibernate(slot);
+    vi.setSystemTime(START + AGENT_RELAY_REFUND_RETRY_MS);
+    await relays.relay(slot).alarm();
+    expect(refund).toHaveBeenCalledTimes(2);
+    expect(await account.usageNow()).toEqual({
+      sessions: 0,
+      bytes: AGENT_RELAY_MIN_FRAME_CHARGE_BYTES
+    });
+    expect(context.values.has('refunds')).toBe(false);
+    expect(context.alarm()).toBe(START + AGENT_RELAY_SLOT_TOMBSTONE_MS);
+  });
+
+  it('credits a retried refund once when its acknowledgement was lost', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(71);
+    const { shim, tab } = await pair(relays, slot);
+    await deliver(relays, slot, shim, frame(1000));
+    const account = relays.account('user_a');
+    const original = account.refund.bind(account);
+    const refund = vi
+      .spyOn(account, 'refund')
+      .mockImplementationOnce(async (...args: Parameters<typeof original>) => {
+        // Applied, but the answer never reaches the slot.
+        await original(...args);
+        throw new Error('lost');
+      });
+    await clientCloses(relays, slot, tab);
+    expect(await account.usageNow()).toEqual({
+      sessions: 0,
+      bytes: AGENT_RELAY_MIN_FRAME_CHARGE_BYTES
+    });
+    expect(pendingRefunds(relays, slot)).toHaveLength(1);
+
+    vi.setSystemTime(START + AGENT_RELAY_REFUND_RETRY_MS);
+    await relays.relay(slot).alarm();
+    expect(refund).toHaveBeenCalledTimes(2);
+    // The same id both times, and the account applied it once: a second
+    // credit would have taken the month below what crossed.
+    const [first, second] = refund.mock.calls;
+    expect(first![3]).toEqual(expect.any(String));
+    expect(second![3]).toBe(first![3]);
+    expect(await account.usageNow()).toEqual({
+      sessions: 0,
+      bytes: AGENT_RELAY_MIN_FRAME_CHARGE_BYTES
+    });
+    expect(pendingRefunds(relays, slot)).toBeUndefined();
+  });
+
+  it('returns a grant that arrives after the session ended, retrying a failed refund', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(72);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    await deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES, 1));
+    const account = relays.account('user_a');
+    const reserve = account.reserve.bind(account);
+    const refund = account.refund.bind(account);
+    let started!: () => void;
+    const inFlight = new Promise<void>((resolve) => (started = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(account, 'reserve').mockImplementation(
+      async (...args: Parameters<typeof reserve>) => {
+        // Granted at once; the answer reaches the slot only after its end.
+        const grant = await reserve(...args);
+        started();
+        await gate;
+        return grant;
+      }
+    );
+    let refunds = 0;
+    const refundSpy = vi
+      .spyOn(account, 'refund')
+      .mockImplementation(async (...args: Parameters<typeof refund>) => {
+        refunds += 1;
+        // The session's own refund lands; the late grant's first does not.
+        if (refunds === 2) throw new Error('unavailable');
+        return refund(...args);
+      });
+    // The second frame needs a new reservation, which is still running
+    // when the session ends.
+    const sending = deliver(
+      relays,
+      slot,
+      shim,
+      frame(AGENT_RELAY_MAX_FRAME_BYTES, 2)
+    );
+    await inFlight;
+    await deliver(relays, slot, tab, 'not a frame');
+    expect(tab.closed?.code).toBe(AGENT_RELAY_CLOSE.protocol);
+    release();
+    await sending;
+    expect(tab.frames()).toHaveLength(1);
+    // The late grant is charged and owed back.
+    expect(await account.usageNow()).toEqual({
+      sessions: 0,
+      bytes: AGENT_RELAY_MAX_FRAME_BYTES + AGENT_RELAY_RESERVATION_BYTES
+    });
+    expect(pendingRefunds(relays, slot)).toEqual([
+      expect.objectContaining({
+        bytes: AGENT_RELAY_RESERVATION_BYTES,
+        attempts: 1
+      })
+    ]);
+    expect(relays.relayContexts.get(slot)!.alarm()).toBe(
+      START + AGENT_RELAY_REFUND_RETRY_MS
+    );
+
+    vi.setSystemTime(START + AGENT_RELAY_REFUND_RETRY_MS);
+    await relays.relay(slot).alarm();
+    expect(refundSpy).toHaveBeenCalledTimes(3);
+    // Only what crossed stays charged.
+    expect(await account.usageNow()).toEqual({
+      sessions: 0,
+      bytes: AGENT_RELAY_MAX_FRAME_BYTES
+    });
+    expect(pendingRefunds(relays, slot)).toBeUndefined();
+  });
+
+  it('keeps the tombstone while a refund is owed, until its month closes', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(73);
+    const { tab } = await pair(relays, slot);
+    const account = relays.account('user_a');
+    const refund = vi
+      .spyOn(account, 'refund')
+      .mockRejectedValue(new Error('unavailable'));
+    await clientCloses(relays, slot, tab);
+    const context = relays.relayContexts.get(slot)!;
+
+    vi.setSystemTime(START + AGENT_RELAY_SLOT_TOMBSTONE_MS);
+    await relays.relay(slot).alarm();
+    expect(refund).toHaveBeenCalledTimes(2);
+    expect(context.values.get('slot')).toEqual(
+      expect.objectContaining({ state: 'ended' })
+    );
+    expect(pendingRefunds(relays, slot)).toEqual([
+      expect.objectContaining({ attempts: 2 })
+    ]);
+    // Backing off: twice the first delay after the second failure.
+    expect(context.alarm()).toBe(
+      START + AGENT_RELAY_SLOT_TOMBSTONE_MS + 2 * AGENT_RELAY_REFUND_RETRY_MS
+    );
+
+    // December has closed: it takes no refund, so nothing is owed.
+    vi.setSystemTime(Date.UTC(2027, 0, 1, 0, 0, 1));
+    await relays.relay(slot).alarm();
+    expect(refund).toHaveBeenCalledTimes(2);
+    expect(context.values.size).toBe(0);
+    expect(context.alarm()).toBeNull();
+  });
+
+  it('applies each refund id once and forgets ids from closed months', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(74);
+    const account = relays.account('user_a');
+    expect(await account.admit('user_a', slot, 1)).toBe(true);
+    await account.reserve('user_a', slot, 1, 5000, FREE.monthlyBytes);
+    await account.refund('user_a', '2026-12', 3000, 'refund-a');
+    await account.refund('user_a', '2026-12', 3000, 'refund-a');
+    expect((await account.usageNow()).bytes).toBe(2000);
+    // A different id is a different refund, and none goes below zero.
+    await account.refund('user_a', '2026-12', 3000, 'refund-b');
+    expect((await account.usageNow()).bytes).toBe(0);
+
+    const context = relays.accountContexts.get('user_a')!;
+    expect(context.values.get('refund:refund-a')).toBe('2026-12');
+    expect(context.alarm()).toBe(Date.UTC(2027, 0, 1));
+    vi.setSystemTime(Date.UTC(2027, 0, 1));
+    await account.alarm();
+    // The session is still listed, so the record stays; the ids do not.
+    expect(context.values.has('sessions')).toBe(true);
+    expect(
+      [...context.values.keys()].some((key) => key.startsWith('refund:'))
+    ).toBe(false);
   });
 });
