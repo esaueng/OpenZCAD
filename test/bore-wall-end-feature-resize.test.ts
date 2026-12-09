@@ -331,6 +331,144 @@ function partitionedCeiling(kernel: RemusKernel) {
 }
 
 /**
+ * The same counterbore with its ceiling split by a full R6 ring into an
+ * inner annulus on the bore's rim and an outer one on the counterbore's
+ * wall, so only a search across the ring finds the pocket. Both faces lie
+ * on Z=4 exactly; the ring is lifted by `lift` inside its tolerance.
+ */
+function ringedCeiling(kernel: RemusKernel, lift: number) {
+  let solid = kernel.cut(stock(kernel), cylinder(kernel, BORE, -1, 17));
+  solid = kernel.cut(solid, cylinder(kernel, 14, -1, 4));
+  interface Use {
+    edge: number;
+    forward: boolean;
+    periodic_winding?: number[];
+  }
+  interface Circle {
+    center: number[];
+    radius: number;
+  }
+  type Edge = {
+    start: number;
+    end: number;
+    curve: { Circle?: Circle } | string;
+    tolerance?: number | null;
+  };
+  const arena = JSON.parse(
+    new TextDecoder().decode(kernel.serializeSolids(Uint32Array.of(solid)))
+  ) as {
+    vertices: { point: number[]; tolerance?: number }[];
+    edges: Edge[];
+    wires: { edges: Use[]; closed: boolean }[];
+    faces: {
+      outer_wire: number;
+      inner_wires: number[];
+      surface: { Plane?: { d: number } };
+    }[];
+    shells: { faces: number[] }[];
+    boundary_authority: {
+      faces: { outer_loop: number; inner_loops: number[] }[];
+      loops: { coedges: number[]; closed: boolean }[];
+      coedges: Use[];
+    };
+  };
+  const authority = arena.boundary_authority;
+  const ceiling = arena.faces.findIndex(
+    (face) =>
+      face.surface.Plane && Math.abs(Math.abs(face.surface.Plane.d) - 4) < 1e-9
+  );
+  expect(ceiling).toBeGreaterThanOrEqual(0);
+  const outer = authority.faces[ceiling]!.outer_loop;
+  const uses = authority.loops[outer]!.coedges.map(
+    (index) => authority.coedges[index]!
+  );
+  const tolerance = Math.max(1e-7, 5 * lift);
+  const vertices = new Map<number, number>();
+  const ringVertex = (index: number, center: number[]) => {
+    if (!vertices.has(index)) {
+      const point = arena.vertices[index]!.point.map(
+        (value, axis) =>
+          center[axis]! +
+          ((value - center[axis]!) * 6) / 7 +
+          (axis === 2 ? lift : 0)
+      );
+      vertices.set(index, arena.vertices.push({ point, tolerance }) - 1);
+    }
+    return vertices.get(index)!;
+  };
+  const ring = uses.map((use) => {
+    const edge = arena.edges[use.edge]!;
+    const circle =
+      typeof edge.curve === 'string' ? undefined : edge.curve.Circle;
+    expect(circle?.radius).toBeCloseTo(7, 9);
+    return (
+      arena.edges.push({
+        ...edge,
+        start: ringVertex(edge.start, circle!.center),
+        end: ringVertex(edge.end, circle!.center),
+        curve: {
+          Circle: {
+            ...circle!,
+            center: circle!.center.map((value, axis) =>
+              axis === 2 ? value + lift : value
+            ),
+            radius: 6
+          }
+        },
+        tolerance
+      }) - 1
+    );
+  });
+  const addLoop = (loop: Use[]) => {
+    const coedges = loop.map((use) => authority.coedges.push(use) - 1);
+    arena.wires.push({
+      edges: loop.map(({ edge, forward }) => ({ edge, forward })),
+      closed: true
+    });
+    return authority.loops.push({ coedges, closed: true }) - 1;
+  };
+  const inside = addLoop(
+    uses.map((use, index) => ({ ...use, edge: ring[index]! }))
+  );
+  const around = addLoop(
+    uses
+      .map((use, index) => ({
+        ...use,
+        edge: ring[index]!,
+        forward: !use.forward,
+        periodic_winding: use.periodic_winding?.map((value) => 0 - value)
+      }))
+      .reverse()
+  );
+  const face = arena.faces[ceiling]!;
+  const holes = authority.faces[ceiling]!.inner_loops;
+  arena.faces.push({
+    ...face,
+    outer_wire: inside,
+    inner_wires: face.inner_wires
+  });
+  authority.faces.push({ outer_loop: inside, inner_loops: holes });
+  face.inner_wires = [around];
+  authority.faces[ceiling]!.inner_loops = [around];
+  arena.shells[0]!.faces.push(arena.faces.length - 1);
+  const text = JSON.stringify(arena, (_key, value: unknown) =>
+    Object.is(value, -0) ? '__negative_zero__' : value
+  ).replaceAll('"__negative_zero__"', '-0.0');
+  const [copy] = kernel.deserializeSolids(new TextEncoder().encode(text));
+  expect(kernel.validateSolid(copy!)).toBe(0);
+  expect(
+    Array.from(kernel.getSolidFaces(copy!)).filter(
+      (candidate) => kernel.getSurfaceType(candidate) === 'plane'
+    )
+  ).toHaveLength(
+    Array.from(kernel.getSolidFaces(solid)).filter(
+      (candidate) => kernel.getSurfaceType(candidate) === 'plane'
+    ).length + 1
+  );
+  return copy!;
+}
+
+/**
  * A Ø1000 × 4000.006 stock whose Ø10.9 through bore opens onto an 80 mm
  * square floor at Z=4000, ringed by four ramps rising 0.006 mm to the top.
  * The ramps are within the long wall's rim tolerance of the floor's plane,
@@ -642,6 +780,30 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
       6
     );
   });
+
+  it.each([0, 1e-5])(
+    'holds a ceiling split by a ring lifted %s mm inside its tolerance',
+    (lift) => {
+      // The ring's 0.00001 mm lift is inside its 0.00005 mm tolerance and
+      // above the radius-scaled one; both faces lie on Z=4 exactly.
+      const kernel = new RemusKernel();
+      const solid = ringedCeiling(kernel, lift);
+      const volume = kernel.volume(solid, 1e-5);
+      const resized = resize(kernel, solid, { diameter: BORE, from: 4 }, 15);
+      expect(resized.held).toMatchObject({
+        start: true,
+        end: false,
+        steps: [7]
+      });
+      expect(kernel.validateSolid(resized.solid)).toBe(0);
+      wallOf(kernel, resized.solid, 15, 4);
+      wallOf(kernel, resized.solid, 14, 0);
+      expect(kernel.volume(resized.solid, 1e-5)).toBeCloseTo(
+        volume - ring(15, BORE) * 12,
+        6
+      );
+    }
+  );
 
   it('does not climb a shallow ramp to take the stock wall for a pocket', () => {
     const kernel = new RemusKernel();

@@ -708,26 +708,42 @@ function throughHoleHeldEnds(
     const into = normals.map((normal) => dot(normal!, axis) * outward < 0);
     if (into.every(Boolean)) return true;
     if (into.some(Boolean)) return false;
-    // Exactly in the rim's plane: every point of the face's boundary lies on
-    // it to the radius-scaled tolerance. The rim tolerance scales with the
-    // wall's length and would let the search climb a shallow ramp.
+    // Exactly in the rim's plane: the face's own analytic plane passes
+    // within the radius-scaled tolerance of the rim's plane everywhere over
+    // the face's boundary. Boundary points are projected onto that plane
+    // first, so an edge lying off it inside its own tolerance does not count.
+    // The rim tolerance scales with the wall's length and would let the
+    // search climb a shallow ramp.
     const coplanar = (candidate: number) => {
       const normal = squarePlane(candidate);
       if (normal === null || dot(normal, axis) * outward <= 0) return false;
+      const record = analyticSurfaceRecord(kernel, candidate);
+      const raw = finiteVec3(record?.normal);
+      const scale = raw === null ? 0 : Math.hypot(raw.x, raw.y, raw.z);
+      if (
+        raw === null ||
+        !(scale > 0) ||
+        typeof record?.d !== 'number' ||
+        !Number.isFinite(record.d)
+      )
+        return false;
+      const unit = { x: raw.x / scale, y: raw.y / scale, z: raw.z / scale };
+      const offset = record.d / scale;
       return Array.from(kernel.getFaceEdges(candidate)).every((edge) => {
         const points = kernel.tessellateEdge(edge, tolerance);
         for (let index = 0; index + 2 < points.length; index += 3) {
-          const along = dot(
-            subtract(
-              {
-                x: points[index]!,
-                y: points[index + 1]!,
-                z: points[index + 2]!
-              },
-              geometry.axisStart
-            ),
-            axis
-          );
+          const point = {
+            x: points[index]!,
+            y: points[index + 1]!,
+            z: points[index + 2]!
+          };
+          const off = dot(unit, point) - offset;
+          const onPlane = {
+            x: point.x - off * unit.x,
+            y: point.y - off * unit.y,
+            z: point.z - off * unit.z
+          };
+          const along = dot(subtract(onPlane, geometry.axisStart), axis);
           if (Math.abs(along - at) > fine) return false;
         }
         return points.length >= 3;
