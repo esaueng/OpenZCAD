@@ -25,7 +25,6 @@ import {
   couplingGroupKeys,
   couplingsOfJoint,
   createId,
-  motionStudyValues,
   screwOfCoupling,
   type AssemblyComponent,
   type AssemblyCoupling,
@@ -74,6 +73,7 @@ import {
   applyPositionLoopRefusal,
   drivenBlock,
   loopJointNote,
+  loopStudyPose,
   savePositionLoopRefusal
 } from '../../lib/assembly/loopDrive';
 
@@ -283,25 +283,39 @@ export function JointDetails({
     limits: coupledJointLimits(model.set, joint)
   });
 
+  // The edit values an Animate sweep showed when typing paused it here
+  // (#2957), while they are still what is shown.
+  const pausedSweep = useRef<ReadonlyMap<string, readonly number[]> | null>(
+    null
+  );
   const preview = (
     dof: number,
     value: number,
     mode: 'gesture' | 'typed' = 'gesture'
   ) => {
-    if (playback) assemblyRuntime.stop();
+    // A sweep's pose is never an edit: playing, or paused by typing, it
+    // ends here as it always has, so a joint it moved (this one, or a mate
+    // coupled to it) is not saved or keyed where the sweep left it.
+    if (
+      playback ||
+      (pausedSweep.current !== null &&
+        getAssemblyRuntime().editOverrides === pausedSweep.current)
+    )
+      assemblyRuntime.stop();
+    pausedSweep.current = null;
     // With a study open the value is keyed at the playhead, so the joint's
-    // other motions start from what the study holds there, not from what
-    // is shown: a key a limit holds short (#2958) or the pose a paused
-    // Animate sweep shows (#2957) is no edit, and writing it back would
-    // key it.
+    // other motions start from the pose the study shows there (its loops
+    // closed, as the timeline shows it), not from the displayed values: a
+    // key a limit holds short (#2958) or the frame a paused sweep showed
+    // (#2957) is no edit, and writing it back would key it.
     const held = study
-      ? motionStudyValues(
+      ? (loopStudyPose(
           model.set,
           study,
           Math.min(getAssemblyRuntime().studyTimeS, study.durationS)
-        ).get(joint.id)
-      : undefined;
-    const next = [...(held ?? values)];
+        ).overrides.get(joint.id) ?? joint.values)
+      : values;
+    const next = [...held];
     next[dof] = value;
     return assemblyRuntime.setOverride(joint.id, next, dof, mode);
   };
@@ -327,6 +341,8 @@ export function JointDetails({
         return;
     }
     assemblyRuntime.pausePlayback();
+    if (now.kind === 'joint')
+      pausedSweep.current = getAssemblyRuntime().editOverrides;
   };
 
   const setLimits = (limits: (AssemblyDofLimit | null)[]) =>

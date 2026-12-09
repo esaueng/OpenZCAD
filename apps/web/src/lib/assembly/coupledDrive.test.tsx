@@ -744,6 +744,49 @@ describe('a coupled joint’s own free motion, edited in an open study', () => {
     ).toHaveValue('-20');
   });
 
+  it('keys a Distance typed on the follower while its mate sweeps, leaving the pose the sweep paused on (#2957)', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { manager, details, study } = mounted();
+    act(() => assemblyRuntime.startJointSweep('turn_a', 0, 'ping-pong', 2));
+    act(() => assemblyRuntime.selectJoint('turn_b'));
+    const frame = (elapsedS: number) => {
+      const playback = getAssemblyRuntime().playback;
+      if (!playback) return;
+      const next = playbackFrame(
+        manager.document.assembly!,
+        playback,
+        playback.startedAtMs + elapsedS * 1000
+      );
+      if (next)
+        act(() =>
+          assemblyRuntime.setOverrides(next.overrides, next.drivers, [], null)
+        );
+    };
+    frame(0.5);
+    const distance = () =>
+      within(details()).getByRole('textbox', { name: 'Distance' });
+    act(() => distance().focus());
+    fireEvent.change(distance(), { target: { value: '7' } });
+    frame(0.9);
+    expect(distance()).toHaveValue('7');
+    fireEvent.keyDown(distance(), { key: 'Enter' });
+
+    // Only the typed slide is keyed: Gear A's swept turn is no edit.
+    expect(study().tracks).toEqual([
+      { jointId: 'turn_a', dof: 0, keys: trackA },
+      {
+        jointId: 'turn_b',
+        dof: 1,
+        keys: [
+          { t: 0, value: 0, easing: 'linear' },
+          { t: 1, value: 7, easing: 'linear' }
+        ]
+      }
+    ]);
+    expect(logged).not.toHaveBeenCalled();
+    expect(screen.queryByText(/That move was not keyed/)).toBeNull();
+  });
+
   it('keys the Distance number field the same way, and the coupled turn still keys its gear', () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { details, study } = mounted();
