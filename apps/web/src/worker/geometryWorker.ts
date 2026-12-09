@@ -1761,7 +1761,11 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         {
           cancellation: {
             isCancelled: () => cancelledRequests.has(request.requestId)
-          }
+          },
+          // #2552: turns for the worker's messages, as a preview build
+          // takes, so a cancel (a row's background check giving way to the
+          // user's own work) can stop the row's solve and build part way.
+          yieldControl: geometryYield()
         }
       );
       if (cancelledRequests.has(request.requestId)) return;

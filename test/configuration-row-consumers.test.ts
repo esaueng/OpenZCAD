@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   addConfigurationColumn,
   addConfigurationRow,
@@ -52,6 +52,7 @@ import {
   projectedEdgeDocument
 } from './support/projected-edge';
 import { workerRowBuild } from './support/worker-row-build';
+import { wholeRowRequest } from '../apps/web/src/lib/configurationRowGeometry';
 import { rowExportScopeModel } from './support/row-export-scope-fixture';
 
 /**
@@ -118,7 +119,8 @@ function fixture() {
   return {
     document,
     boss: driven.circleBody,
-    copy: driven.copyBody
+    copy: driven.copyBody,
+    columnOf: driven.columnOf
   };
 }
 
@@ -619,6 +621,48 @@ describe(
       expect(read.status).toBe('ready');
       if (read.status === 'ready')
         expect(read.volume).toBeCloseTo(20 * 10 * 6, 3);
+    });
+
+    it('stops a row’s solve part way once cancelled, and holds nothing of it (#2552)', async () => {
+      // Content of its own, so no earlier test's solve of the row is held.
+      const base = fixture();
+      const document = setConfigurationCell(base.document, {
+        rowId: 'row_pitch',
+        column: base.columnOf('pitch'),
+        value: '16 mm'
+      });
+      const solves = vi.spyOn(adapter, 'solveSketch');
+      let turns = 0;
+      let cancelled = false;
+      try {
+        // A background check cancelled while its row solves: the worker's
+        // first turn delivers the cancel, and no sketch is solved after it.
+        await expect(
+          adapter.drawConfigurationRow(
+            document,
+            'row_pitch',
+            wholeRowRequest(),
+            {
+              cancellation: { isCancelled: () => cancelled },
+              yieldControl: () => {
+                turns += 1;
+                cancelled = true;
+              }
+            }
+          )
+        ).rejects.toMatchObject({ category: 'cancelled' });
+        expect(turns).toBe(1);
+        expect(solves).not.toHaveBeenCalled();
+      } finally {
+        solves.mockRestore();
+      }
+      // Never held as the row's failure: asked again, it builds.
+      const again = await adapter.drawConfigurationRow(
+        document,
+        'row_pitch',
+        wholeRowRequest()
+      );
+      expect(again.kind).toBe('built');
     });
 
     it('classifies the clean retry’s own build when a broken history cache is rebuilt (#2463)', async () => {
