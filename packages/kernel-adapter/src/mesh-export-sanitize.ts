@@ -1,6 +1,11 @@
 import { unzipSync, zipSync } from 'fflate';
 
-function triangleHasArea(
+/**
+ * Whether triangle `a b c` of `positions` has a nonzero area at the
+ * positions' own precision: the sanitizers' test, and `writeAsciiStl`'s.
+ * Throws on an invalid index or a non-finite coordinate, as they do.
+ */
+export function triangleHasArea(
   positions: ArrayLike<number>,
   a: number,
   b: number,

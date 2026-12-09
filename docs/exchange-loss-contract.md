@@ -44,7 +44,18 @@ disabled. Show a body in the viewport to include it in the file.
   ASCII STL of several solids; six decimals for OBJ and 3MF (a 3MF is also
   measured at every digit, which it writes for a solid with a facet too
   small for six, and the worse counts); every digit for an ASCII STL of one
-  solid. A package is measured by its coarsest format. Curved
+  solid. Each format is measured on the mesh its writer makes: STL and 3MF
+  write one shared-edge mesh of each solid, while OBJ, PLY and glTF mesh
+  each face on its own (Remus), so they can sit farther from the faces at
+  the same tolerance. The check reports each format's own figures, and a
+  package is held to the worst of the formats selected now; the triangle
+  count is that of its first checked file in the unit shown (the worse
+  one when the files mesh in two units), counted as that file keeps them
+  (binary STL and PLY drop triangles with no area at float32, 3MF at six
+  decimals, an ASCII STL of one solid at every digit; OBJ, glTF and an STL
+  with a mesh reference keep every one). A format added after a check
+  reads _Not checked yet_ until it is checked, without lifting an overrun
+  already known for the others. Curved
   triangles are also measured at their centroid and edge midpoints. Above
   40,000 triangles the check measures a stride and says _(sampled)_.
 

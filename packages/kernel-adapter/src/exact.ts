@@ -425,7 +425,6 @@ export { importMeshFile, type ImportedMeshTriangles } from './mesh-file-import';
 import {
   sanitizeBinaryPly,
   sanitizeBinaryStl,
-  countExportedTriangles,
   sanitizeThreeMf,
   sanitizeThreeMfModel
 } from './mesh-export-sanitize';
@@ -11450,37 +11449,61 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const placement = placements.get(id);
       return placement ? transformedPoints(vertices, placement) : vertices;
     };
+    const isReference = (id: BodyId) =>
+      !rowSolids.has(id) && !!build.shapes.get(id)?.referenceMesh;
+    for (const id of selected)
+      if (!rowSolids.has(id) && !build.shapes.has(id))
+        throw new Error(`Body ${id} has no geometry to export.`);
+    // #2926: the solids scaled and posed first, as every other mesh export
+    // writes them, then tessellated: the float32 mesh is narrowed once, in
+    // the file's own space. Tessellating in the document's space and placing
+    // after narrowed a far part before moving it (a face at x = 16,777,217
+    // mm moved by -16,777,216 mm was written at 0, not 1).
+    const solidBodies = selected.filter(
+      (id) =>
+        !isReference(id) &&
+        (rowSolids.has(id) || build.shapes.get(id)!.solids.length > 0)
+    );
+    const posed = new Map(
+      (solidBodies.length > 0
+        ? this.exportBodySolidsFor(
+            kernel,
+            build,
+            document,
+            solidBodies,
+            units,
+            true,
+            rowSolids
+          )
+        : []
+      ).map(({ bodyId, solids }) => [bodyId, solids])
+    );
     return selected.flatMap((id) => {
-      const fromRow = rowSolids.get(id);
-      const shape = fromRow
-        ? { solids: [...kernel.deserializeSolids(fromRow.solids)] }
-        : build.shapes.get(id);
-      if (!shape) throw new Error(`Body ${id} has no geometry to export.`);
-      if ('referenceMesh' in shape && shape.referenceMesh) {
+      const reference = isReference(id)
+        ? build.shapes.get(id)!.referenceMesh
+        : undefined;
+      if (reference) {
         return [
           {
             name: id,
             vertices: placed(
               id,
-              shape.referenceMesh.vertices.map((value) => value * scale)
+              reference.vertices.map((value) => value * scale)
             ),
-            indices: shape.referenceMesh.indices
+            indices: reference.indices
           }
         ];
       }
-      return shape.solids.map((solid) => {
+      return (posed.get(id) ?? []).map((solid) => {
         const mesh = kernel.tessellateSolidGroupedBinary(
           solid,
-          deflection / scale,
+          deflection,
           angular ?? undefined
         );
         try {
           return {
             name: id,
-            vertices: placed(
-              id,
-              Float64Array.from(mesh.positions, (value) => value * scale)
-            ),
+            vertices: Float64Array.from(mesh.positions),
             indices: mesh.indices.slice()
           };
         } finally {
@@ -12159,29 +12182,57 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const posed = new Map(
         prepared.map(({ bodyId, solids }) => [bodyId, solids])
       );
-      // #2858: the precision each selected format stores a body's corners
-      // at, from the file it is written in. Without formats, float32: the
-      // coarsest any writer stores.
-      const precisionsOf = (bodyId: BodyId) => {
+      // #2858, #2926: the mesh each selected format writes for a body (how
+      // it meshes, the precision it stores, the triangles it keeps), from
+      // the file it is written in. Without formats, binary STL's: float32,
+      // the coarsest any writer stores.
+      const formsOf = (bodyId: BodyId) => {
         const file = (fileOf.get(bodyId) ?? [bodyId]).filter((id) =>
           bodyIds.includes(id)
         );
-        return written.meshWrittenPrecisions(tolerances.formats, {
-          solidCount: file.reduce(
-            (sum, id) => sum + (posed.get(id)?.length ?? 0),
-            0
-          ),
-          referenceMesh: file.some(
-            (id) => !rowSolids.has(id) && !!build.shapes.get(id)?.referenceMesh
-          )
-        });
+        return written.meshWrittenForms(
+          tolerances.formats,
+          {
+            solidCount: file.reduce(
+              (sum, id) => sum + (posed.get(id)?.length ?? 0),
+              0
+            ),
+            referenceMesh: file.some(
+              (id) =>
+                !rowSolids.has(id) && !!build.shapes.get(id)?.referenceMesh
+            )
+          },
+          angular
+        );
       };
+      // #2926: each requested format's own figures, in request order.
+      const checkedFormats = tolerances.formats ?? [];
+      const perFormat = checkedFormats.map(() => ({
+        maxDeviation: 0,
+        triangleCount: 0,
+        sampled: false
+      }));
+      const isStl = (format: MeshExportFormat | undefined) =>
+        format === 'stl-binary' || format === 'stl-ascii';
       const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
         const solids = posed.get(bodyId) ?? [];
-        const precisions = precisionsOf(bodyId);
+        const forms = formsOf(bodyId);
         let boundaryEdges = 0;
         let nonManifoldEdges = 0;
-        let triangleCount = 0;
+        // #2926: a mesh reference has no exact faces to measure, but STL
+        // (the only format that takes one) writes every facet it holds.
+        const reference = rowSolids.has(bodyId)
+          ? undefined
+          : build.shapes.get(bodyId)?.referenceMesh;
+        const referenceFacets = reference
+          ? Math.floor(reference.indices.length / 3)
+          : 0;
+        let triangleCount = isStl(checkedFormats[0] ?? 'stl-binary')
+          ? referenceFacets
+          : 0;
+        checkedFormats.forEach((format, index) => {
+          if (isStl(format)) perFormat[index]!.triangleCount += referenceFacets;
+        });
         let maxDeviation = 0;
         let sampledTriangles = 0;
         let totalTriangles = 0;
@@ -12207,26 +12258,33 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             angular
           );
           try {
-            // #2858: at the corners each selected format stores, worst
-            // kept: what the files promise.
-            const deviation = written.measureWrittenDeviation(
+            // #2858, #2926: each selected format's own mesh, at the corners
+            // it stores, worst kept: what the files promise. The triangles
+            // are counted as the first format's file keeps them (its
+            // writer's and sanitizer's filters), not the kernel's welded
+            // count, which drops a different set.
+            const deviation = written.measureWrittenSolid(
               kernel,
               measured,
               grouped,
-              precisions,
+              forms,
               { deflection: unitDeflection, angular }
             );
-            // Counted the way the sanitizers filter the written file (zero
-            // area at float32, the precision STL and PLY store), not the
-            // kernel's welded count, which drops a different set.
-            triangleCount += countExportedTriangles(
-              grouped.positions,
-              grouped.indices
-            );
+            triangleCount += deviation.triangleCount;
             maxDeviation = Math.max(
               maxDeviation,
               deviation.maxDeviation * unitMm
             );
+            deviation.forms.forEach((form, index) => {
+              const entry = perFormat[index];
+              if (!entry) return;
+              entry.maxDeviation = Math.max(
+                entry.maxDeviation,
+                form.maxDeviation * unitMm
+              );
+              entry.triangleCount += form.triangleCount;
+              entry.sampled ||= form.sampled;
+            });
             sampledTriangles += deviation.sampledTriangles;
             totalTriangles += deviation.totalTriangles;
           } finally {
@@ -12255,7 +12313,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         maxDeviation: Math.max(0, ...bodies.map((body) => body.maxDeviation)),
         sampled: bodies.some(
           (body) => body.sampledTriangles < body.totalTriangles
-        )
+        ),
+        ...(tolerances.formats ? { formats: perFormat } : {})
       };
     });
   }
