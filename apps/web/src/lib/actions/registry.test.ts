@@ -87,6 +87,38 @@ describe('action registry', () => {
     expect([...registered].sort()).toEqual([...rows].sort());
   });
 
+  it('lists Export IGES beside Export STEP, gated as STEP and run as File’s IGES (#2421)', () => {
+    const palette = block(
+      app,
+      'const paletteCommands = withDistinctLabels<PaletteCommand>([',
+      '\n  ]);'
+    );
+    const row = (id: string) => {
+      const at = palette.indexOf(`id: '${id}'`);
+      expect(at, id).toBeGreaterThanOrEqual(0);
+      const next = palette.slice(at + 1).search(/\bid: ['`]/);
+      return palette.slice(at, next < 0 ? undefined : at + 1 + next);
+    };
+    const step = row('file-export-step');
+    const iges = row('file-export-iges');
+    expect(iges).toContain("label: 'Export IGES'");
+    expect(iges).toContain("group: 'File'");
+    // One reason for both rows, the plan of the row on screen's export.
+    for (const exact of [step, iges]) {
+      expect(exact).toContain('disabledReason: paletteExactExportReason,');
+      expect(exact).toContain('note: shownExactExportControls?.note ?? null,');
+    }
+    expect(block(app, 'const paletteExactExportReason =', ';')).toContain(
+      'shownExactExportReason'
+    );
+    // The handler File's IGES runs, on the desktop and compact sheets alike.
+    expect(iges).toContain('run: () => void handleExportIges()');
+    expect(app).toContain('onExportIges={() => void handleExportIges()}');
+    expect(app).toContain('run: () => void handleExportIges()\n          },');
+    expect(actionEntry('file-export-iges')?.sources).toEqual(['command-bar']);
+    expect(COMPACT_ENTRIES['file-export-iges']).toBe('overflow-menu');
+  });
+
   it('maps every App menu item to an action, menu by menu', () => {
     // Each menu is built in its own App function; its items are written
     // `item: { id: …`, and a templated id is recorded ending in `*`.

@@ -42592,6 +42592,14 @@ export function App() {
       run: actionHandlers[drawingTool.id]
     };
   };
+  // #2097, #2102, #2421: why the palette's STEP and IGES rows cannot start,
+  // one reason for both, as File's STEP and IGES share theirs: the kernel's
+  // plan of the row on screen's export, read while the palette is open (its
+  // refusal, a mesh reference alone among them), or the model updating.
+  const paletteExactExportReason =
+    currentGeometrySnapshot !== null
+      ? 'Wait for the model to finish updating'
+      : shownExactExportReason;
   // No two rows share a name: a repeated one is numbered.
   const paletteCommands = withDistinctLabels<PaletteCommand>([
     // Typed search reaches tools across modes, with the destination stated
@@ -42931,12 +42939,22 @@ export function App() {
       // #2097, #2102: the kernel's plan of the row on screen's export, read
       // while the palette is open: its refusal, or the mesh references it
       // leaves out, named before it runs.
-      disabledReason:
-        currentGeometrySnapshot !== null
-          ? 'Wait for the model to finish updating'
-          : shownExactExportReason,
+      disabledReason: paletteExactExportReason,
       note: shownExactExportControls?.note ?? null,
       run: () => void handleExportStep()
+    },
+    {
+      // #2421: File offers IGES beside STEP in every workspace, Assemble
+      // included; the palette did not list it at all. Gated as STEP is, by
+      // the same plan of the row on screen, and run as File's IGES runs.
+      id: 'file-export-iges',
+      label: 'Export IGES',
+      group: 'File',
+      keywords: ['igs'],
+      icon: <Download size={16} aria-hidden="true" />,
+      disabledReason: paletteExactExportReason,
+      note: shownExactExportControls?.note ?? null,
+      run: () => void handleExportIges()
     },
     {
       id: 'file-export-mesh',
