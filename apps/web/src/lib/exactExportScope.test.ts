@@ -107,7 +107,32 @@ describe('STEP and IGES controls read the kernel plan (#2097, #2102)', () => {
         },
         scopeOf(['m'])
       )
-    ).toEqual({ unavailableReason: refusal, note: null, scopeLabel: null });
+    ).toEqual({
+      unavailableReason: refusal,
+      note: null,
+      // #2460: counted, not "all bodies".
+      scopeLabel: 'exact bodies (0, 1 mesh reference left out)'
+    });
+    // Another row's (View's) mesh-only refusal is counted too.
+    expect(
+      exactExportControls(
+        {
+          status: 'ready',
+          plan: plan({ bodyIds: [], meshReferences: ['Scan'], refusal })
+        },
+        null
+      )?.scopeLabel
+    ).toBe('exact bodies (0, 1 mesh reference left out)');
+    // A refusal that names no mesh reference keeps the shared label.
+    expect(
+      exactExportControls(
+        {
+          status: 'ready',
+          plan: plan({ bodyIds: [], refusal: 'Show a body before exporting.' })
+        },
+        scopeOf(['a'])
+      )?.scopeLabel
+    ).toBeNull();
     expect(
       exactExportControls({ status: 'ready', plan: plan({}) }, scopeOf(['a']))
     ).toBeNull();

@@ -3609,13 +3609,18 @@ function exactExportPlanOf(
     return refuse(`Body ${selection.unbuilt} has no exact geometry.`);
   const meshReferences = selection.meshes.map((mesh) => mesh.name);
   if (selection.bodyIds.length === 0)
-    return refuse(
-      meshReferences.length > 0
-        ? [meshReferenceOnlyMessage(meshReferences), selection.heldOutNote]
-            .filter((part) => part !== null)
-            .join(' ')
-        : (selection.heldOutNote ?? EXACT_EXPORT_EMPTY_MESSAGE)
-    );
+    return meshReferences.length > 0
+      ? {
+          ...refuse(
+            [meshReferenceOnlyMessage(meshReferences), selection.heldOutNote]
+              .filter((part) => part !== null)
+              .join(' ')
+          ),
+          // #2460: the refusal keeps the references it names, so the
+          // controls can count them in the STEP scope label.
+          meshReferences
+        }
+      : refuse(selection.heldOutNote ?? EXACT_EXPORT_EMPTY_MESSAGE);
   return {
     bodyIds: selection.bodyIds,
     meshReferences,

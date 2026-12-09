@@ -42,7 +42,9 @@ export interface ExactExportPlan {
   bodyIds: BodyId[];
   /**
    * The mesh references in scope, by name: they have no exact solid, so
-   * the file leaves them out and the export says so.
+   * the file leaves them out and the export says so. A refusal because the
+   * scope holds nothing else names them too (#2460); every other refusal
+   * names none.
    */
   meshReferences: string[];
   /**
