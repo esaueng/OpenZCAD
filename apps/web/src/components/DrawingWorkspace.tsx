@@ -1022,7 +1022,8 @@ const KEPT_DRAWINGS_PER_SHEET = 2;
  * `KEPT_DRAWINGS_PER_SHEET` fences it can be shown for, and of each fence up
  * to as many of the active builds a view pinned to the active row drew
  * (`ACTIVE_DRAW_FENCE`), so switching rows never pushes out the drawing of
- * another fence, nor the one a switch back draws on again.
+ * another fence, nor, while a fence has no more than two, the one a switch
+ * back draws on again. A third pushes out the oldest, as a third fence does.
  */
 function keptWithinLimit<T extends { fingerprint: string }>(
   drawings: readonly T[]
