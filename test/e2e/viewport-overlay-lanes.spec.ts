@@ -1216,6 +1216,82 @@ for (const [width, height, touch] of [
 }
 
 /*
+  Very short windows (#2783). An Undo stacked on a wrapped refusal took the
+  lifted cube's bottom-front-right corner at 768 × 350: the cube's lift
+  stops under the top bar, and the stack grew past it. And the instrument
+  rail, whose foot reaches the notice band in a window this short, covered
+  the card's Dismiss at 844 × 390 and 768 × 600. The card is capped below
+  the cube's room, with its reason scrolling inside it, and the rows end
+  clear of the rail.
+*/
+for (const [width, height] of [
+  [768, 350],
+  [844, 390],
+  [768, 600]
+] as const) {
+  test(`a refusal and its Undo leave the cube and Dismiss their taps at ${width} × ${height}`, async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height });
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, `Short refusal ${width}`);
+    await createPrimitiveInPlace(page, 'box');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 2);
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: `${'customer-order-1042-rev-c-left-hand-mounting-bracket-'.repeat(4)}final.step`,
+      mimeType: 'application/step',
+      buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+    });
+    const card = page.locator('.activity-pill.error');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await closeToolsDrawer(page);
+    await waitForSurfacesToSettle(page, [
+      '.activity-pill',
+      '.viewer-rail-stack'
+    ]);
+    const dismiss = card.getByRole('button', {
+      name: 'Dismiss import status'
+    });
+    const cube = page.locator('.orientation-cube');
+    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    await expect.poll(() => reachable(dismiss)).toBe(true);
+
+    await deleteFeatureFromHistory(page, page.locator('.feature-row').last());
+    await expectBodyCount(page, 1);
+    const undo = page.locator('.toast:not(.closing)');
+    await expect(undo).toBeVisible();
+    await expect(card).toBeVisible();
+    await waitForSurfacesToSettle(page, [
+      '.activity-pill',
+      '.viewer-rail-stack'
+    ]);
+    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    await expect.poll(() => reachable(dismiss)).toBe(true);
+    await expect
+      .poll(() => reachable(undo.getByRole('button', { name: 'Undo' })))
+      .toBe(true);
+    const cubeBox = (await cube.boundingBox())!;
+    expect(overlap((await undo.boundingBox())!, cubeBox)).toBe(false);
+    expect(overlap((await card.boundingBox())!, cubeBox)).toBe(false);
+    // Capped, the reason is still all there, scrolling inside the card.
+    const reasonShown = await card
+      .locator('.activity-pill-main')
+      .evaluate((main) => {
+        main.scrollTop = main.scrollHeight;
+        const room = main.getBoundingClientRect();
+        const reason = main
+          .querySelector('.activity-pill-detail')!
+          .getBoundingClientRect();
+        return reason.top >= room.top - 1 && reason.bottom <= room.bottom + 1;
+      });
+    expect(reasonShown).toBe(true);
+  });
+}
+
+/*
   An import into an empty project brings the modeling guide, which stands
   over the notice stack; with the cube lifted into that band the guide took
   its top facets at 390 × 844 and 768 × 1024 (preview check on #2624). It

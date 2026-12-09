@@ -2284,6 +2284,37 @@
   .workspace.column-layout .viewer-area.has-inspector .viewer-rail-stack {
     bottom: calc(56px + var(--status-row-h));
   }
+
+  /* The rail's foot reaches the notice rows' band here too. Lifted to the
+     top islands, it stands 374px down as two islands and 518px down as
+     one. The lane ran under it, and the rail took a refusal card's
+     Dismiss at 844 × 390, 768 × 350 and 768 × 600 (#2783). The rows end
+     past the rail, as the cube does. Centred on the bar, the start gave
+     way alike and left the card 170px wide. That is narrow enough that
+     its Dismiss wrapped to a line of its own, under the card's capped
+     foot (workspace-column.css). So the rows keep 240px, and the start
+     gives way instead, up to about 50px off the bar's centre. */
+  .workspace.column-layout {
+    --notice-end: max(var(--lane-right), var(--lane-end));
+  }
+
+  .workspace.column-layout
+    .viewer-area
+    :is(.workspace-toast, .activity-lane, .toast) {
+    --notice-least-w: 240px;
+  }
+}
+
+/* A window 500px tall or less has no room for the desktop cube over the
+   notice stack at 960px and below. With an Undo over a refusal card, the
+   112px cube and the top bar left the card 52px at 768 × 350, less than
+   its own 58px, and the Undo took the cube's bottom-front-right corner
+   (#2783). The cube takes the phone's compact size there, as the compact
+   shell's does in a phone held sideways. */
+@media (min-width: 521px) and (max-width: 960px) and (max-height: 500px) {
+  .workspace.column-layout {
+    --cube-size: 88px;
+  }
 }
 
 /* The flyouts open beside the rail, outside the column's box, while the
