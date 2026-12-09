@@ -5893,12 +5893,16 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   }, [builtKeys, builtScopes, keySheets]);
   // Asked for an out-of-date sheet too: a failure in a row a view draws
   // holds the sheet back, and names itself, as one in the active row does.
+  // Never for a sheet whose body was deleted (`missing`), which no Update
+  // can fence to a row, nor while the model rebuilds.
+  const rowsAsked =
+    status?.kind === 'ready' ||
+    status?.kind === 'stale' ||
+    status?.kind === 'replaced' ||
+    checkingRows;
   const drawRows = useDrawRows(
     drawRowAsks,
-    status?.kind === 'ready' ||
-      status?.kind === 'stale' ||
-      status?.kind === 'replaced' ||
-      checkingRows,
+    rowsAsked,
     document,
     props.requestDrawRow,
     props.resources ?? '',
@@ -6112,6 +6116,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     return true;
   }, [rowKeys, liveRowBodies]);
+  /**
+   * #2855: whether the sheet waits on a row build that is being made: one
+   * asked for (`rowsAsked`) of a host that builds rows. A row no build is
+   * asked of never settles, so nothing that waits on it may wait for it:
+   * the export reads its kept drawing, or says why it cannot.
+   */
+  const rowsBuilding =
+    rowsAsked && props.requestDrawRow !== undefined && !rowsSettled;
   /** The Update as the render that asked for it would run it. */
   const commitUpdate = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -9461,7 +9473,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const exportPending =
     !failureBlocks &&
     (status?.kind === 'pending' ||
-      !rowsSettled ||
+      rowsBuilding ||
       (sheetReady &&
         !outdated &&
         !refusalReason &&
@@ -9486,19 +9498,31 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ? page
       : null;
   const batchOutdated = keptDrawing !== null;
+  /** The batch step already taken: each step settles once. */
+  const batchStepped = useRef<typeof pdfBatch>(null);
+  // #2855: after every commit, not on a change of what it reads. The sheet
+  // is read in render from caches a worker's answer fills, so a render that
+  // React then bails out of (a state set to what it was) can take in the
+  // sheet's settling without running an effect; a later commit with the same
+  // reading would never step the batch, which then waits for ever.
+  // `batchStepped` keeps it to one step per batch state.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!pdfBatch || pdfBatch.pages.length === sheets.length) return;
+    if (batchStepped.current === pdfBatch) return;
     if (pdfBatchFailure) {
+      batchStepped.current = pdfBatch;
       setPdfBatch(null);
       setExportStatus.current(pdfBatchFailure);
     } else if (batchPage) {
+      batchStepped.current = pdfBatch;
       setPdfBatch({
         ...pdfBatch,
         pages: [...pdfBatch.pages, batchPage],
         includesOutdated: pdfBatch.includesOutdated || batchOutdated
       });
     }
-  }, [pdfBatch, pdfBatchFailure, batchPage, batchOutdated, sheets.length]);
+  });
 
   const loadReferenceImage = useRef(props.loadReferenceImage);
   loadReferenceImage.current = props.loadReferenceImage;
