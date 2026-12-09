@@ -19,7 +19,8 @@ export function nextSectionStepAt(
   decimals: number
 ): number | null {
   const [low, high] = bounds;
-  const from = steps.at(-1)?.at ?? low;
+  // A saved step before the line's start (#2479) is no place to go from.
+  const from = Math.max(steps.at(-1)?.at ?? low, low);
   const apart = (at: number) =>
     at - from > MODEL_LENGTH_TOLERANCE && high - at > MODEL_LENGTH_TOLERANCE;
   const middle = (from + high) / 2;
@@ -49,17 +50,20 @@ export function sectionStepOffLine(
  * needs its own position along the line (the document refuses two at one,
  * and two within {@link MODEL_LENGTH_TOLERANCE} are one position), and
  * (#2479) a position on the line, which runs over the source's extent
- * (`bounds`, when the source is drawn): a step past either end would draw
- * its jog off the part and cut nothing.
+ * (`bounds`): a step past either end would draw its jog off the part and
+ * cut nothing. Until the source is drawn (`bounds` null) the line's run is
+ * not known, so no position is taken yet.
  */
 export function sectionStepPositionError(
   steps: readonly DrawingSectionStep[],
   index: number,
   at: number,
   format: (value: number) => string,
-  bounds: readonly [number, number] | null = null
+  bounds: readonly [number, number] | null
 ): string | null {
-  if (bounds && sectionStepOffLine(at, bounds))
+  if (!bounds)
+    return 'Wait for the source view to finish drawing: a step goes on its cutting line.';
+  if (sectionStepOffLine(at, bounds))
     return `Each step goes on the cutting line, which runs from ${format(bounds[0])} to ${format(bounds[1])}.`;
   const other = steps.findIndex(
     (step, i) => i !== index && Math.abs(step.at - at) <= MODEL_LENGTH_TOLERANCE

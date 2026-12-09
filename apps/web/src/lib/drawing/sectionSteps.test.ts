@@ -52,13 +52,13 @@ describe('sectionStepPositionError', () => {
   ];
   it('names the step already at a position (#2227)', () => {
     expect(
-      sectionStepPositionError(steps, 1, 15, (value) => `${value} mm`)
+      sectionStepPositionError(steps, 1, 15, (value) => `${value} mm`, [0, 40])
     ).toBe(
       'Each step needs its own position along the line: step 1 is already at 15 mm.'
     );
-    expect(sectionStepPositionError(steps, 1, 20, String)).toBeNull();
+    expect(sectionStepPositionError(steps, 1, 20, String, [0, 40])).toBeNull();
     // A step left where it is is no clash with itself.
-    expect(sectionStepPositionError(steps, 0, 15, String)).toBeNull();
+    expect(sectionStepPositionError(steps, 0, 15, String, [0, 40])).toBeNull();
   });
 
   it('counts a position a float off another as that position (review of #2462)', () => {
@@ -68,10 +68,10 @@ describe('sectionStepPositionError', () => {
       { at: 0.5, depth: -0.2 }
     ];
     expect(7.62 / 25.4).not.toBe(0.3);
-    expect(sectionStepPositionError(inch, 1, 7.62 / 25.4, String)).toMatch(
-      /step 1 is already at/
-    );
-    expect(sectionStepPositionError(inch, 1, 0.31, String)).toBeNull();
+    expect(
+      sectionStepPositionError(inch, 1, 7.62 / 25.4, String, [0, 1])
+    ).toMatch(/step 1 is already at/);
+    expect(sectionStepPositionError(inch, 1, 0.31, String, [0, 1])).toBeNull();
   });
 });
 
@@ -98,14 +98,21 @@ describe('a step off the cutting line (#2479)', () => {
     expect(
       sectionStepPositionError(steps, 2, 24 + 1e-9, mm, [0, 24])
     ).toBeNull();
-    // With the source not drawn there is no run to hold it to.
-    expect(sectionStepPositionError(steps, 2, 25, mm)).toBeNull();
+    // With the source not drawn yet the run is unknown: nothing is taken,
+    // so a position past the end cannot slip in before it draws (review).
+    expect(sectionStepPositionError(steps, 2, 23, mm, null)).toBe(
+      'Wait for the source view to finish drawing: a step goes on its cutting line.'
+    );
   });
 
   it('still names a duplicate on the line', () => {
     expect(sectionStepPositionError(steps, 2, 14, mm, [0, 24])).toBe(
       'Each step needs its own position along the line: step 2 is already at 14 mm.'
     );
+  });
+
+  it('adds a step on the line after a saved one before its start (review)', () => {
+    expect(nextSectionStepAt([{ at: -30, depth: 5 }], [0, 24], 1)).toBe(12);
   });
 
   it('names the saved steps off the line, and none on it', () => {
