@@ -700,6 +700,12 @@ type ViewState =
        * may cut a part it could not, so the view is drawn again.
        */
       partBuilds?: ReadonlyMap<string, number>;
+      /**
+       * #2554: of a refusal read from a row's build that waited on a font or
+       * a source, the fonts and sources it was read with (as a ready view's
+       * `waitingAt`): once one lands the view is drawn again.
+       */
+      waitingAt?: string;
     };
 
 function sheetStatus(
@@ -1468,9 +1474,10 @@ function useViewProjections(
     // waited on one is drawn again, on any sheet, open or not (the cache
     // outlives this workspace, and is swept whenever it is read). Never
     // exported meanwhile: such a view is not drawn until its new build is.
+    // #2554: and every view refused from such a build is read again.
     for (const [key, entry] of [...cache.current])
       if (
-        entry.state === 'ready' &&
+        (entry.state === 'ready' || entry.state === 'error') &&
         entry.waitingAt !== undefined &&
         entry.waitingAt !== resources
       )
@@ -1570,7 +1577,11 @@ function useViewProjections(
                   .join(', ')} ${
                   unbuilt.length === 1 ? 'is' : 'are'
                 } not built in this configuration.`,
-              notBuilt: true
+              notBuilt: true,
+              // #2554: a build that waited may lack the body only for now.
+              ...(entry.waitingAt !== undefined
+                ? { waitingAt: entry.waitingAt }
+                : {})
             });
             answered = true;
             continue;
@@ -1652,7 +1663,11 @@ function useViewProjections(
           cache.current.set(key, {
             state: 'error',
             message: refusal,
-            notBuilt: true
+            notBuilt: true,
+            // #2554: read from a build that waited: read again once it lands.
+            ...(viewWaiting.has(key)
+              ? { waitingAt: viewWaiting.get(key)! }
+              : {})
           });
           answered = true;
           continue;
@@ -1781,6 +1796,11 @@ function useViewProjections(
       const refusals = new Map<string, string>();
       /** #2900: the refused sections whose plane missed every body asked. */
       const misses = new Set<string>();
+      /**
+       * #2554: of a row's cut, the bodies asked of it that the row does not
+       * build, each with why: left out of the cut, not refusing it.
+       */
+      const absent = new Map<string, Readonly<Record<string, string>>>();
       /** Each section view's bodies as this pass draws them. */
       const viewCuts = new Map<
         string,
@@ -1832,6 +1852,9 @@ function useViewProjections(
           // F06 (#2463): a row's cut is its row's answer's, made in its one
           // build: final either way.
           const made = rowReads.get(cut.row)?.built.sections[cut.plainKey];
+          // #2554: the bodies the row does not build, left out of its cut:
+          // only the views that draw one are refused for it.
+          if (made?.missing) absent.set(planeKey, made.missing);
           if (made && 'bodies' in made)
             known.sections.set(planeKey, made.bodies);
           else {
@@ -1968,7 +1991,17 @@ function useViewProjections(
               failView(key, outage);
               continue;
             }
-            const refusal = refusals.get(planeKey);
+            // #2554: a body its row does not build refuses only this view,
+            // as the whole cut was refused for it before: never drawn from
+            // anything else.
+            const missing = absent.get(planeKey);
+            const lacking = missing
+              ? view.bodyIds.find((id) => missing[id] !== undefined)
+              : undefined;
+            const refusal =
+              lacking !== undefined
+                ? missing![lacking]
+                : refusals.get(planeKey);
             const cut = known.sections.get(planeKey);
             // #2900: a plane that misses the row's bodies leaves a view
             // whose parts are all cut in their own rows drawn from those.
@@ -1977,7 +2010,9 @@ function useViewProjections(
               refusal !== undefined
                 ? {
                     refusal,
-                    ...(misses.has(planeKey) ? { missed: true as const } : {})
+                    ...(lacking === undefined && misses.has(planeKey)
+                      ? { missed: true as const }
+                      : {})
                   }
                 : cut && { bodies: cut },
               viewPartCuts.get(key)
@@ -1989,6 +2024,11 @@ function useViewProjections(
                 message: drawn.refusal,
                 ...(viewPartBuilds.has(key)
                   ? { partBuilds: viewPartBuilds.get(key)! }
+                  : {}),
+                // #2554: refused from a build that waited: read again once
+                // what it waited on lands.
+                ...(viewWaiting.has(key)
+                  ? { waitingAt: viewWaiting.get(key)! }
                   : {})
               });
               continue;
@@ -5990,6 +6030,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     return asks;
   }, [builtKeys, builtScopes, keySheets]);
+  /**
+   * #2554: the fonts and sources the worker holds, as a waiting build is
+   * held for: a respawned worker may have what the old one waited on (a
+   * download that failed for the moment), so a build that waited is asked
+   * for again, and its views drawn again, then too.
+   */
+  const drawResources = `${props.resources ?? ''}#${props.workerSpawns ?? 0}`;
   // Asked for an out-of-date sheet too: a failure in a row a view draws
   // holds the sheet back, and names itself, as one in the active row does.
   const drawRows = useDrawRows(
@@ -6000,7 +6047,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       checkingRows,
     document,
     props.requestDrawRow,
-    props.resources ?? '',
+    drawResources,
     props.workerSpawns ?? 0,
     inactiveRowBodiesBytes
   );
@@ -6054,7 +6101,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     props.requestSection,
     explodedMatrices,
     props.requestDrawRow ? drawRows : null,
-    props.resources,
+    drawResources,
     props.workerSpawns,
     sharedSources,
     isLiveBody

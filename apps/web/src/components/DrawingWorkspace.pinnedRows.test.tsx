@@ -4500,4 +4500,182 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       expect(held[0]).toContain(WIDE);
     });
   });
+
+  it('draws a view its row’s waiting build lacked a body for once the font lands (#2554)', async () => {
+    // Narrow's first build waits on a font and has no plate yet: its view
+    // is not built. The font lands, and the next build has the plate.
+    let landed = false;
+    const requestDrawRow = vi.fn(
+      drawRowFrom(
+        (row) =>
+          Promise.resolve({
+            bodies:
+              landed || row.configurations!.activeRowId !== NARROW
+                ? rowBodies(row)
+                : {}
+          }),
+        { waiting: () => !landed }
+      )
+    );
+    const document = {
+      ...configured(WIDE),
+      drawings: { sheets: [twoFronts()] }
+    };
+    const view = render(
+      workspace(document, { requestDrawRow, resources: '0' })
+    );
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    await within(canvas).findByText('Front — Not built');
+    landed = true;
+    view.rerender(workspace(document, { requestDrawRow, resources: '1' }));
+    await within(await drawn()).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    expect(canvas.querySelectorAll('.drawing-view.is-not-built')).toHaveLength(
+      0
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+    );
+  });
+
+  it('asks again for a row whose build waited once the worker respawns, and exports it (#2554)', async () => {
+    // An import's download failed for the moment: Narrow's build waited on
+    // it. No font lands and nothing is edited; the worker respawns.
+    let waiting = true;
+    const requestDrawRow = vi.fn(answer({ waiting: () => waiting }));
+    const document = {
+      ...configured(WIDE),
+      drawings: { sheets: [twoFronts()] }
+    };
+    const view = render(
+      workspace(document, { requestDrawRow, resources: '0', workerSpawns: 0 })
+    );
+    await within(await drawn()).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled()
+    );
+    waiting = false;
+    view.rerender(
+      workspace(document, { requestDrawRow, resources: '0', workerSpawns: 1 })
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+    );
+    expect(requestDrawRow).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses only the section that draws a body its row does not build, never another cut by the same plane (#2554)', async () => {
+    const other = 'body_other' as BodyId;
+    const base = twoFronts();
+    const front: DrawingView = { ...base.views[0]!, configurationId: NARROW };
+    const sectionOf = (id: string, bodies: BodyId[], x: number) =>
+      ({
+        viewId: id as DrawingViewId,
+        orientation: 'right',
+        bodyIds: bodies,
+        centerMm: { x, y: front.centerMm.y },
+        hiddenLines: false,
+        configurationId: NARROW,
+        section: { sourceViewId: front.viewId, label: 'A', depth: -20 }
+      }) as DrawingView;
+    // Two sections of Narrow on one plane: one of the plate, one of a body
+    // Narrow does not build.
+    const plateCut = sectionOf('dvw_plate', [bodyId], front.centerMm.x + 110);
+    const otherCut = sectionOf('dvw_other', [other], front.centerMm.x + 200);
+    // The Narrow plate's x <= 20 half, cut at x = 20.
+    const whole = plate(40);
+    const clip = (values: ArrayLike<number>) =>
+      Array.from(values, (value, index) =>
+        index % 3 === 0 ? Math.min(value, 20) : value
+      );
+    const half = {
+      ...projectionBodyInput({
+        ...whole,
+        mesh: {
+          ...whole.mesh,
+          vertices: Float32Array.from(clip(whole.mesh.vertices))
+        }
+      })!,
+      cutFaces: [4],
+      crossed: true as const,
+      edgeTopology: whole.topology!.edges.map((edge) => ({
+        ...edge,
+        points: clip(edge.points)
+      }))
+    };
+    const missing = `Body ${other} has no exact geometry to draw.`;
+    // As the worker answers: the plate cut, the body Narrow does not build
+    // left out of the cut and named.
+    const built = answer({
+      section: (_row, ids) =>
+        Promise.resolve(ids.includes(bodyId) ? { [bodyId]: half } : {})
+    });
+    const requestDrawRow = vi.fn<NonNullable<Props['requestDrawRow']>>(
+      async (...args) => {
+        const result = await built(...args);
+        if (result.kind === 'failed') return result;
+        const [, , ask] = args;
+        for (const section of ask.sections)
+          if (section.bodyIds.includes(other)) {
+            const made = result.sections[section.key]!;
+            result.sections[section.key] = {
+              ...made,
+              missing: { [other]: missing }
+            };
+          }
+        return result;
+      }
+    );
+    const depth: DrawingLinearDimension = {
+      ...across(plateCut.viewId, 'dann_cut'),
+      from: { edge: { bodyId, hash: 201 }, anchor: 'first' },
+      to: { edge: { bodyId, hash: 201 }, anchor: 'second' }
+    };
+    const model = { ...configured(WIDE), bodyOrder: [bodyId, other] };
+    const sheet = fenced(
+      {
+        ...base,
+        source: { fingerprint: 'v1:any' },
+        views: [front, plateCut, otherCut],
+        annotations: [across(front.viewId, 'dann_front'), depth]
+      },
+      model
+    );
+    // The active row (Wide) builds both: the sheet places every view.
+    const build = (row: ProjectDocument): Record<string, BodyRepresentation> =>
+      row.configurations!.activeRowId === NARROW
+        ? { [bodyId]: plate(40) }
+        : {
+            [bodyId]: plate(70),
+            [other]: { ...plate(30), bodyId: other, name: 'Other' }
+          };
+    render(
+      workspace(
+        { ...model, drawings: { sheets: [sheet] } },
+        { requestDrawRow, build }
+      )
+    );
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    // The plate's section is cut and measured; so is the Front beside it.
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 28'
+    });
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    // Only the section drawing the body Narrow does not build is refused.
+    await within(canvas).findByText(new RegExp(`— ${missing}$`));
+    expect(
+      [...canvas.querySelectorAll('.drawing-view-label')].filter((label) =>
+        label.textContent?.includes('no exact geometry')
+      )
+    ).toHaveLength(1);
+    // Both sections were asked of Narrow's one build, as one cut.
+    const asked = requestDrawRow.mock.calls.at(-1)![2].sections;
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.bodyIds).toEqual([bodyId, other].sort());
+  });
 });

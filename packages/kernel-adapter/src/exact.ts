@@ -1684,11 +1684,17 @@ export type DrawRowResult =
       /**
        * Each section's cut bodies, or why it cannot be cut: `missed` when
        * the plane crosses none of them (#2900), not when the cut failed.
+       * #2554: `missing` names, with why, each body asked of the cut that
+       * the build has no geometry for (hidden or not built in the row):
+       * left out of the cut, and refusing only the views that draw it.
        */
       sections: Record<
         string,
-        | { bodies: Record<BodyId, DrawingSectionBody> }
-        | { refusal: string; missed?: true }
+        | {
+            bodies: Record<BodyId, DrawingSectionBody>;
+            missing?: Record<BodyId, string>;
+          }
+        | { refusal: string; missed?: true; missing?: Record<BodyId, string> }
       >;
       /** Each asked body's mass properties and exact volume. */
       mass: Record<BodyId, DocumentMassRead>;
@@ -4727,11 +4733,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const tessellations: Record<BodyId, DrawingBodyTessellation> = {};
     let tessellationError: string | undefined;
     // #2463: one allowance for the whole reply, its bodies and every cut
-    // alike, as `drawingTessellation` has one for its request.
+    // alike, as `drawingTessellation` has one for its request. #2554: a
+    // body or a cut is charged only once it is kept: one refused gives
+    // back what it took, for the cuts after it.
     const budget = { remainingBytes: MAX_DRAWING_TESSELLATION_BYTES };
+    let kept = budget.remainingBytes;
     try {
       for (const bodyId of request.bodyIds) {
         const shape = drawable(bodyId);
+        kept = budget.remainingBytes;
         if (shape)
           tessellations[bodyId] = drawingTessellationOfShape(
             kernel,
@@ -4740,18 +4750,26 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           );
       }
     } catch (error) {
+      budget.remainingBytes = kept;
       tessellationError =
         error instanceof Error ? error.message : String(error);
     }
     const sections: Exclude<DrawRowResult, { kind: 'failed' }>['sections'] = {};
     for (const section of request.sections) {
+      const before = budget.remainingBytes;
+      // #2554: a body the build has no geometry for is left out of the cut,
+      // named, and refuses only the views that draw it, never the others
+      // cut by the same plane.
+      const missing: Record<BodyId, string> = {};
       try {
         const bodies: Record<BodyId, DrawingSectionBody> = {};
         let cut = false;
         for (const bodyId of section.bodyIds) {
           const shape = drawable(bodyId);
-          if (!shape)
-            throw new Error(`Body ${bodyId} has no exact geometry to draw.`);
+          if (!shape) {
+            missing[bodyId] = `Body ${bodyId} has no exact geometry to draw.`;
+            continue;
+          }
           const body = drawingSectionOfShape(
             kernel,
             shape,
@@ -4780,9 +4798,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 edgeTopology: []
               };
         }
+        const absent = Object.values(missing);
+        // Nothing the build has to cut: refused as the first body lacking.
+        if (Object.keys(bodies).length === 0 && absent.length > 0)
+          throw new Error(absent[0]);
         if (!cut) throw new DrawingSectionMissError();
-        sections[section.key] = { bodies };
+        sections[section.key] = {
+          bodies,
+          ...(absent.length > 0 ? { missing } : {})
+        };
       } catch (error) {
+        budget.remainingBytes = before;
         sections[section.key] = {
           refusal:
             error instanceof Error
@@ -4791,7 +4817,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           // #2900: a miss, told apart from a failure.
           ...(error instanceof DrawingSectionMissError
             ? { missed: true as const }
-            : {})
+            : {}),
+          ...(Object.keys(missing).length > 0 ? { missing } : {})
         };
       }
     }

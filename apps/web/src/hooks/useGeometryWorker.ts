@@ -281,8 +281,9 @@ export interface GeometryWorkerApi {
   state: LiveGeometryState;
   /**
    * Counts the times a text face a geometry preview was built without has
-   * since loaded in the worker. A preview kept past its request (a
-   * configuration row) is worth asking for again when it changes.
+   * since loaded in the worker, and (#2554) an import source a read failed
+   * on for the moment has since been read. A preview kept past its request
+   * (a configuration row) is worth asking for again when it changes.
    */
   fontsArrived: number;
   /**
@@ -1066,7 +1067,11 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       > | null = null;
       worker.onmessage = (event: MessageEvent<GeometryWorkerResult>) => {
         let message = event.data;
-        if (message.type === 'fonts-arrived') {
+        // #2554: a source a kept build waited on counts as a font does.
+        if (
+          message.type === 'fonts-arrived' ||
+          message.type === 'sources-arrived'
+        ) {
           setFontsArrived((count) => count + 1);
           return;
         }

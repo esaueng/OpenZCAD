@@ -937,6 +937,15 @@ export type GeometryWorkerResult =
       type: 'fonts-arrived';
     }
   | {
+      /**
+       * #2554: an import source a read failed on for the moment (a cloud
+       * download that did not come) has since been read, or the network is
+       * back while one is awaited. Whoever kept a build that waited on it (a
+       * configuration row drawn beside the model) asks for it again.
+       */
+      type: 'sources-arrived';
+    }
+  | {
       type: 'prepare-pattern-display';
       projectId: string;
       version: number;
@@ -1101,6 +1110,52 @@ let lastSessionRestore: 'restored' | 'rejected' | undefined;
  */
 const KERNEL_LOAD_BUDGET_MS = 90_000;
 
+/**
+ * #2554: the import sources a read failed on for the moment, by checksum: a
+ * cloud download that did not come, which a later read may get. Only the
+ * live model's build is run again by the worker; a build kept past its
+ * request (a configuration row Draw holds) is asked for again only when
+ * told the source has been read (`sources-arrived`).
+ */
+const awaitedSources = new Set<string>();
+
+function sourceRead(checksumSha256: string): void {
+  if (awaitedSources.delete(checksumSha256))
+    self.postMessage({ type: 'sources-arrived' });
+}
+
+/** `resolveExactSourceBytes`, noting sources that fail and later come. */
+const watchedSourceBytes: typeof resolveExactSourceBytes = async (
+  ref,
+  context
+) => {
+  try {
+    const bytes = await resolveExactSourceBytes(ref, context);
+    sourceRead(ref.checksumSha256);
+    return bytes;
+  } catch (error) {
+    // A device-only source missing here never comes; a cancelled read
+    // failed on nothing.
+    if (
+      !(error as { permanent?: unknown } | null)?.permanent &&
+      !context.signal?.aborted
+    )
+      awaitedSources.add(ref.checksumSha256);
+    throw error;
+  }
+};
+
+/** `confirmExactSourceAvailable`, noting an awaited source now served. */
+const watchedSourceAvailable: typeof confirmExactSourceAvailable = async (
+  ref,
+  context,
+  fetcher
+) => {
+  const available = await confirmExactSourceAvailable(ref, context, fetcher);
+  if (available) sourceRead(ref.checksumSha256);
+  return available;
+};
+
 function loadExactKernel(): Promise<ExactKernel | null> {
   if (exactKernelPromise) {
     return exactKernelPromise;
@@ -1120,12 +1175,12 @@ function loadExactKernel(): Promise<ExactKernel | null> {
       )
     );
     return module.createExactKernelAdapter({
-      resolveSourceBytes: resolveExactSourceBytes,
+      resolveSourceBytes: watchedSourceBytes,
       // W01: an import's STEP translation is read from this device's store
       // instead of translating its source again on every reopen, for a
       // source the resolver would serve right now.
       ...(stepTranslations
-        ? { stepTranslations, sourceAvailable: confirmExactSourceAvailable }
+        ? { stepTranslations, sourceAvailable: watchedSourceAvailable }
         : {}),
       // F06 (#2464): every build of another configuration row (an export's
       // named or pinned rows, an interference check's pinned rows) solves
@@ -1369,6 +1424,8 @@ function rerunLatestBroadcast(): void {
 function environmentRecovery(): void {
   environmentRecovered = true;
   if (broadcastAwaitsEnvironment) rerunLatestBroadcast();
+  // #2554: a source a kept build waited on may come now: asked again.
+  if (awaitedSources.size > 0) self.postMessage({ type: 'sources-arrived' });
 }
 self.ononline = environmentRecovery;
 
