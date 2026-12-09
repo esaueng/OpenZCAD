@@ -1817,6 +1817,20 @@ test('a workspace view sync notice gives way to a live drag and is not reissued'
   }));
   const bounds = (await canvas.boundingBox())!;
   await expect(toast).toContainText("Workspace view isn't syncing.");
+  // When the notice leaves the page, read in the page itself: leaving it
+  // for the handle restarts its own expiry (TOAST_LIFETIME_MS, 8 s), so
+  // only a removal sooner than that can be the drag's.
+  const leftAt = await page.evaluate(() => {
+    const clock = window as unknown as { __noticeGoneAt?: number };
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('.viewer-area .toast')) {
+        clock.__noticeGoneAt = performance.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    return performance.now();
+  });
   await page.mouse.move(bounds.x + handle.x, bounds.y + handle.y);
   await page.mouse.down();
   try {
@@ -1829,6 +1843,10 @@ test('a workspace view sync notice gives way to a live drag and is not reissued'
       page.locator('.workspace-hint').filter({ hasText: 'Release to apply' })
     ).toBeVisible();
     await expect(toast).toHaveCount(0);
+    const goneAt = await page.evaluate(
+      () => (window as unknown as { __noticeGoneAt?: number }).__noticeGoneAt
+    );
+    expect(goneAt! - leftAt).toBeLessThan(8000);
   } finally {
     await page.keyboard.press('Escape');
     await page.mouse.up();

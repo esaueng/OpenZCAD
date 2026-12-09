@@ -42,21 +42,28 @@ export function structurallyEqual(left: unknown, right: unknown): boolean {
     ) {
       return false;
     }
-    return left.every((entry, index) => structurallyEqual(entry, right[index]));
+    // Indexed, not `every`: that skips holes, so `[, ]` would equal `[x]`.
+    for (let index = 0; index < left.length; index += 1) {
+      if (index in left !== index in right) return false;
+      if (!structurallyEqual(left[index], right[index])) return false;
+    }
+    return true;
   }
   const plain = (value: object) => {
     const prototype = Object.getPrototypeOf(value) as unknown;
     return prototype === Object.prototype || prototype === null;
   };
   if (!plain(left) || !plain(right)) return false;
-  const leftKeys = Object.keys(left);
-  if (leftKeys.length !== Object.keys(right).length) return false;
+  // Every own key, symbols and non-enumerables too: what `Object.keys`
+  // leaves out could still differ.
+  const leftKeys = Reflect.ownKeys(left);
+  if (leftKeys.length !== Reflect.ownKeys(right).length) return false;
   return leftKeys.every(
     (key) =>
       Object.prototype.hasOwnProperty.call(right, key) &&
       structurallyEqual(
-        (left as Record<string, unknown>)[key],
-        (right as Record<string, unknown>)[key]
+        (left as Record<PropertyKey, unknown>)[key],
+        (right as Record<PropertyKey, unknown>)[key]
       )
   );
 }

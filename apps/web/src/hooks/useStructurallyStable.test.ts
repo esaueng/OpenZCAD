@@ -39,6 +39,21 @@ describe('structurallyEqual', () => {
     expect(structurallyEqual(0, -0)).toBe(false);
   });
 
+  it('reads a hole or a symbol key as data', () => {
+    // eslint-disable-next-line no-sparse-arrays
+    expect(structurallyEqual([, 1], [undefined, 1])).toBe(false);
+    expect(structurallyEqual(new Array(1), [{ kind: 'horizontal' }])).toBe(
+      false
+    );
+    expect(structurallyEqual([{ kind: 'horizontal' }], new Array(1))).toBe(
+      false
+    );
+    const tag = Symbol('tag');
+    expect(structurallyEqual({ [tag]: 1 }, { [tag]: 2 })).toBe(false);
+    expect(structurallyEqual({ [tag]: 1 }, {})).toBe(false);
+    expect(structurallyEqual({ [tag]: 1 }, { [tag]: 1 })).toBe(true);
+  });
+
   it('holds anything but plain data equal only to itself', () => {
     expect(structurallyEqual(new Map([[1, 1]]), new Map([[1, 1]]))).toBe(false);
     expect(structurallyEqual(new Set([1]), new Set([1]))).toBe(false);
