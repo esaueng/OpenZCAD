@@ -97,6 +97,11 @@ describe('TweakPanel', () => {
   it('says only that there is nothing to adjust when the model has no parameters', () => {
     renderPanel([]);
     const panel = screen.getByRole('complementary', { name: 'Parameters' });
+    // The rail button names the table it opened (#2630).
+    expect(screen.getByRole('button', { name: 'Parameters' })).toHaveAttribute(
+      'aria-controls',
+      panel.id
+    );
     const lines = [...panel.querySelectorAll('p')].map(
       (line) => line.textContent
     );

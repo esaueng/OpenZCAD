@@ -193,6 +193,8 @@ interface SectionToolboxProps {
    * rather than placed beside its rail button over the stage.
    */
   inline?: boolean;
+  /** The id its rail button names in `aria-controls`. */
+  id?: string;
 }
 
 /**
@@ -264,7 +266,8 @@ export function SectionToolbox({
   onPick,
   picking = false,
   sourceLost = null,
-  inline = false
+  inline = false,
+  id
 }: SectionToolboxProps) {
   // A cut on a picked face is named by its label, not an axis: the axis
   // stored beside it is only the nearest one, and is never shown pressed.
@@ -585,6 +588,7 @@ export function SectionToolbox({
   return (
     <div
       ref={panelRef}
+      id={id}
       className={`rail-section-panel${active ? '' : ' is-off'}${
         inline ? ' is-inline' : ''
       }`}

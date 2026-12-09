@@ -1,5 +1,5 @@
 import { Copy, Eye, EyeOff, Layers3, Scan } from 'lucide-react';
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, useId, type ReactNode } from 'react';
 import type { DerivedBodyRepresentation } from '@openzcad/shared';
 import { Tooltip } from './Tooltip';
 
@@ -55,6 +55,23 @@ export function PartsListModeProvider({
   );
 }
 
+/**
+ * The id the parts list takes beside a rail, so the rail's Parts button can
+ * name it in `aria-controls`: its tooltip stays hidden while that list is
+ * open rather than covering its rows (Tooltip's ownFlyoutBoxes).
+ */
+const PartsListIdContext = createContext<string | undefined>(undefined);
+
+/** Pairs a rail's Parts button with the parts list it opens. */
+export function PartsListIdProvider({ children }: { children: ReactNode }) {
+  const id = useId();
+  return (
+    <PartsListIdContext.Provider value={id}>
+      {children}
+    </PartsListIdContext.Provider>
+  );
+}
+
 const PARTS_LIST_FOOTNOTE: Record<PartsListMode, string> = {
   view: 'Visibility only — geometry is locked in View mode.',
   // The lane already says the design stays locked in Tweak; saying it here
@@ -80,6 +97,7 @@ export function PartsRailButtons({
   const hiddenCount = bodies.filter((body) =>
     hiddenBodyIds.has(body.bodyId)
   ).length;
+  const listId = useContext(PartsListIdContext);
   return (
     <>
       <Tooltip
@@ -95,6 +113,7 @@ export function PartsRailButtons({
           className={open ? 'active' : undefined}
           aria-label={open ? 'Hide the parts list' : 'Show the parts list'}
           aria-expanded={open}
+          aria-controls={open ? listId : undefined}
           onClick={() => onOpenChange(!open)}
         >
           <Layers3 size={16} aria-hidden="true" />
@@ -141,11 +160,13 @@ export function PartsList({
   configuration = null
 }: Omit<PartsProps, 'open' | 'onOpenChange'>) {
   const mode = useContext(PartsListModeContext);
+  const listId = useContext(PartsListIdContext);
   const hiddenCount = bodies.filter((body) =>
     hiddenBodyIds.has(body.bodyId)
   ).length;
   return (
     <aside
+      id={listId}
       className="view-mode-rail"
       aria-label="Parts"
       data-viewport-wheel-ignore=""
@@ -279,24 +300,30 @@ export function ViewModeRail({
 }) {
   const flyout: ReactNode = props.open ? <PartsList {...props} /> : null;
   return (
-    <div className="view-rail" role="toolbar" aria-label="Parts tools">
-      <PartsRailButtons {...props} />
-      {onMakeCopy && (
-        <>
-          <span className="tweak-rail-divider" aria-hidden="true" />
-          <Tooltip
-            label="Make a copy"
-            description="Copy it into your own project to edit in Build"
-          >
-            <button type="button" aria-label="Make a copy" onClick={onMakeCopy}>
-              <Copy size={16} aria-hidden="true" />
-            </button>
-          </Tooltip>
-        </>
-      )}
-      <div className="view-flyouts" data-rail-flyouts="">
-        {flyout}
+    <PartsListIdProvider>
+      <div className="view-rail" role="toolbar" aria-label="Parts tools">
+        <PartsRailButtons {...props} />
+        {onMakeCopy && (
+          <>
+            <span className="tweak-rail-divider" aria-hidden="true" />
+            <Tooltip
+              label="Make a copy"
+              description="Copy it into your own project to edit in Build"
+            >
+              <button
+                type="button"
+                aria-label="Make a copy"
+                onClick={onMakeCopy}
+              >
+                <Copy size={16} aria-hidden="true" />
+              </button>
+            </Tooltip>
+          </>
+        )}
+        <div className="view-flyouts" data-rail-flyouts="">
+          {flyout}
+        </div>
       </div>
-    </div>
+    </PartsListIdProvider>
   );
 }
