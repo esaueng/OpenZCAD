@@ -636,7 +636,30 @@ describe('desktop bridge', () => {
       setCloudFunctionsEnabled(false);
 
       expect(sent!.aborted).toBe(true);
+      // A reader paused between reads learns at once, without reading again.
+      await expect(reader.closed).rejects.toBeDefined();
       await expect(reader.read()).rejects.toBeDefined();
+    });
+
+    it('releases refused responses whose body is never read', async () => {
+      withoutAny();
+      const fetch = vi.fn(async () =>
+        Response.json({ error: 'rate_limited' }, { status: 429 })
+      );
+      vi.stubGlobal('fetch', fetch);
+      for (let index = 0; index < 20; index += 1) {
+        const response = await desktopFetch('/api/assistant/status', {
+          signal: new AbortController().signal
+        });
+        expect(response.status).toBe(429);
+      }
+      const signals = fetch.mock.calls.map(
+        (call) => (call as unknown as [string, RequestInit])[1].signal!
+      );
+
+      setCloudFunctionsEnabled(false);
+
+      expect(signals.filter((signal) => signal.aborted)).toEqual([]);
     });
 
     it('still follows the caller’s own abort', async () => {

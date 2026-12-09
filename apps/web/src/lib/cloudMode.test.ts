@@ -184,6 +184,36 @@ describe('releasing a cloud request after its body', () => {
     expect(empty.release).toHaveBeenCalled();
   });
 
+  it('releases an error response at once, read or not', () => {
+    withoutAny();
+    const request = counted();
+    const response = new Response('{"error":"busy"}', { status: 429 });
+    expect(releaseAfterBody(response, request)).toBe(response);
+    expect(request.release).toHaveBeenCalled();
+  });
+
+  it('fails a paused reader as soon as its source fails', async () => {
+    withoutAny();
+    const request = counted();
+    let source!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        source = controller;
+        controller.enqueue(new TextEncoder().encode('first'));
+      }
+    });
+    const reader = releaseAfterBody(
+      new Response(body),
+      request
+    ).body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+
+    source.error(new Error('reset'));
+
+    await expect(reader.closed).rejects.toThrow('reset');
+    expect(request.release).toHaveBeenCalled();
+  });
+
   it('releases when the body fails', async () => {
     withoutAny();
     const request = counted();

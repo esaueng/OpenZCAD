@@ -85,6 +85,9 @@ export interface CloudRequestLifetime {
 
 const NOTHING_TO_RELEASE = (): void => undefined;
 
+/** Statuses `new Response` refuses a body for. */
+const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
+
 /**
  * Combines a caller-owned cancellation signal with the master offline switch.
  * Disabling cloud features therefore cancels active browser fetches as well as
@@ -145,8 +148,11 @@ export function combineAbortSignals(
  * Releases `lifetime` once `response` can no longer be cancelled through it:
  * when its body is read to the end, fails or is cancelled, or at once when it
  * has none. Until then turning cloud features off still aborts the body.
- * A body nobody reads keeps the lifetime until its caller aborts or cloud
- * features are turned off.
+ *
+ * An error response is released at once: callers often refuse it without
+ * reading its short body, which would otherwise keep the lifetime for good.
+ * A successful body nobody reads keeps the lifetime until its caller aborts
+ * or cloud features are turned off.
  *
  * The response is rebuilt around the watched body only when the lifetime
  * holds something; otherwise it is returned untouched.
@@ -157,22 +163,33 @@ export function releaseAfterBody(
 ): Response {
   if (!lifetime.needsRelease) return response;
   const body = response.body;
-  if (!body) {
+  if (!body || !response.ok || NULL_BODY_STATUSES.has(response.status)) {
     lifetime.release();
     return response;
   }
-  // Taken on the first read, so the source stays unlocked until then.
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const reader = body.getReader();
+  let fail: (error: unknown) => void = () => undefined;
   const watched = new ReadableStream<Uint8Array>(
     {
+      start(controller) {
+        fail = (error) => {
+          lifetime.release();
+          try {
+            controller.error(error);
+          } catch {
+            // Already closed or errored.
+          }
+        };
+        // A source that fails between reads (cloud features turned off, say)
+        // fails this body at once, as it would have unwrapped.
+        reader.closed.catch(fail);
+      },
       async pull(controller) {
-        reader ??= body.getReader();
         let next: ReadableStreamReadResult<Uint8Array>;
         try {
           next = await reader.read();
         } catch (error) {
-          lifetime.release();
-          controller.error(error);
+          fail(error);
           return;
         }
         if (next.done) {
@@ -184,24 +201,17 @@ export function releaseAfterBody(
       },
       cancel(reason) {
         lifetime.release();
-        return reader ? reader.cancel(reason) : body.cancel(reason);
+        return reader.cancel(reason);
       }
     },
     // Read only when the caller asks, as the source would be.
     { highWaterMark: 0 }
   );
-  let rebuilt: Response;
-  try {
-    rebuilt = new Response(watched, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers
-    });
-  } catch {
-    // A status `Response` cannot be built with: keep the response, and with
-    // it the lifetime, until its caller aborts or cloud features go off.
-    return response;
-  }
+  const rebuilt = new Response(watched, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers
+  });
   // `new Response` cannot set these; callers may read them.
   Object.defineProperties(rebuilt, {
     url: { value: response.url },
