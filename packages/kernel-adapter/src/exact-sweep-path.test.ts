@@ -8,6 +8,7 @@ import {
   pathArcSpan,
   pathJoinTolerance,
   roundLineCorners,
+  sampledSweepPathRuns,
   type RoundedPathPiece
 } from './exact-sweep-path';
 
@@ -643,6 +644,95 @@ describe('round corners on a path of lines', () => {
   it('refuses lines that are not one chain', () => {
     expect(
       roundLineCorners([line('a', 0, 0, 0, 10), line('b', 5, 5, 9, 9)], 1)
+    ).toBeNull();
+  });
+});
+
+describe('sampled sweep path runs (#2841)', () => {
+  const line = (id: string, x1: number, y1: number, x2: number, y2: number) =>
+    ({
+      kind: 'line',
+      id,
+      start: { x: x1, y: y1 },
+      end: { x: x2, y: y2 }
+    }) as const;
+  /** Nearness to a profile at the sketch origin, in the sketch's plane. */
+  const fromOrigin = (point: { x: number; y: number }) =>
+    [0, Math.hypot(point.x, point.y)] as const;
+
+  it('chains an open path from the end nearer the profile, each curve the way it runs', () => {
+    // Drawn from the far end, and listed out of order.
+    expect(
+      sampledSweepPathRuns(
+        [line('a', 0, 20, 0, 7), line('b', 0, 7, 0, 0)],
+        fromOrigin
+      )
+    ).toEqual([
+      { id: 'b', forward: false },
+      { id: 'a', forward: false }
+    ]);
+  });
+
+  it('prefers the end nearer the profile plane, then the profile itself', () => {
+    const curves = [line('a', 0, 0, 10, 0), line('b', 10, 0, 20, 0)];
+    // Both ends on the plane: the nearer one to the profile point leads.
+    expect(
+      sampledSweepPathRuns(curves, (point) => [0, Math.abs(point.x - 20)])
+    ).toEqual([
+      { id: 'b', forward: false },
+      { id: 'a', forward: false }
+    ]);
+    // Off the plane counts first, however near the point.
+    expect(
+      sampledSweepPathRuns(curves, (point) => [
+        point.x === 20 ? 1 : 0,
+        Math.abs(point.x - 20)
+      ])
+    ).toEqual([
+      { id: 'a', forward: true },
+      { id: 'b', forward: true }
+    ]);
+  });
+
+  it('settles a tie by the order the curves come in, the drawing order', () => {
+    const tie = () => [0, 0] as const;
+    expect(
+      sampledSweepPathRuns(
+        [line('a', 0, 0, 10, 0), line('b', 10, 0, 20, 0)],
+        tie
+      )
+    ).toEqual([
+      { id: 'a', forward: true },
+      { id: 'b', forward: true }
+    ]);
+  });
+
+  it('starts a closed path at the joint nearest the profile', () => {
+    const loop = [
+      line('a', 0, 0, 0, 20),
+      line('b', 0, 20, 30, 20),
+      line('c', 30, 20, 30, 0),
+      line('d', 30, 0, 0, 0)
+    ];
+    expect(
+      sampledSweepPathRuns(loop, (point) => [
+        0,
+        Math.hypot(point.x - 30, point.y - 20)
+      ])
+    ).toEqual([
+      { id: 'c', forward: true },
+      { id: 'd', forward: true },
+      { id: 'a', forward: true },
+      { id: 'b', forward: true }
+    ]);
+  });
+
+  it('leaves a path that is not one chain to be taken as stored', () => {
+    expect(
+      sampledSweepPathRuns(
+        [line('a', 0, 0, 10, 0), line('b', 20, 0, 30, 0)],
+        fromOrigin
+      )
     ).toBeNull();
   });
 });

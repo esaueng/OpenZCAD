@@ -31759,7 +31759,10 @@ export function App() {
             : { cornerRadius: request.cornerRadius }),
           ...(request.profilePosition === undefined
             ? {}
-            : { profilePosition: request.profilePosition })
+            : { profilePosition: request.profilePosition }),
+          ...(request.pathOrder === undefined
+            ? {}
+            : { pathOrder: request.pathOrder })
         });
       case 'rib':
         return commandFactories.ribBody({

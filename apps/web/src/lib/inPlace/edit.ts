@@ -1603,7 +1603,10 @@ export function inPlaceFeatureUpdate(
             : { cornerRadius: request.cornerRadius }),
           ...(request.profilePosition === undefined
             ? {}
-            : { profilePosition: request.profilePosition })
+            : { profilePosition: request.profilePosition }),
+          ...(request.pathOrder === undefined
+            ? {}
+            : { pathOrder: request.pathOrder })
         },
         // An absent construction keeps a sampled sweep sampled. Exact
         // construction is written explicitly and cannot be cleared; an
@@ -1629,6 +1632,11 @@ export function inPlaceFeatureUpdate(
             ...(request.profilePosition === undefined &&
             stored?.profilePosition !== undefined
               ? ['profilePosition']
+              : []),
+            // #2841: an exact sweep takes no path order.
+            ...(request.pathOrder === undefined &&
+            stored?.pathOrder !== undefined
+              ? ['pathOrder']
               : [])
           ];
           return clear.length ? { clearData: clear } : {};

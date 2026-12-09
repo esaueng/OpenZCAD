@@ -675,7 +675,13 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // would build it from the sketch plane, so it must refuse the document.
 // Additive: absent starts on the sketch plane, and earlier documents open
 // unchanged. Builds on v171 (#2751).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 172 as const;
+// v173 adds the sampled sweep path order (`pathOrder: 'chained'` on a
+// sweep, #2841): the path's curves are chained end to end from the end
+// nearer the profile, whatever order they were picked in. An older client
+// would take them as stored and sweep another solid, so it must refuse the
+// document. Additive: absent takes the curves as stored, and every earlier
+// sweep replays bit-identically. Builds on v172.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 173 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -3455,6 +3461,19 @@ export type FeatureData =
        */
       profilePosition?:
         'auto' | 'intersection' | 'closest-point' | 'closest-endpoint';
+      /**
+       * #2841 (v173), sampled only: `'chained'` joins the path's curves end
+       * to end and runs them from the end nearer the profile (nearer its
+       * plane, then the profile itself, as the exact sweep starts), each the
+       * way the path goes, so the solid depends on the curves and never on
+       * the order they were picked in or the way each was drawn. Ties go by
+       * the sketch's drawing order. A path that is not one chain is taken as
+       * stored. Absent takes the curves in stored order, each as drawn: the
+       * call every sampled sweep authored before this field existed took,
+       * so those documents replay bit-identically. An exact sweep chains its
+       * path itself and takes no path order.
+       */
+      pathOrder?: 'chained';
     } & ProfileOperationData)
   | {
       featureKind: 'helical-sweep';

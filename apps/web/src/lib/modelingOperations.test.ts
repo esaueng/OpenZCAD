@@ -409,7 +409,9 @@ describe('modeling operation form contracts', () => {
         name: 'Sweep',
         profile: profile.section,
         path: path.path,
-        mode: 'standard'
+        mode: 'standard',
+        // #2841: a sampled sweep chains its path from the profile's end.
+        pathOrder: 'chained'
       }
     });
     expect(

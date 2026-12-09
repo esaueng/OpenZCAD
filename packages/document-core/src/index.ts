@@ -638,6 +638,12 @@ export interface SweepInput extends ProfileOperationData {
   /** M04 (v136): see the sweep `FeatureData`; omitted starts from an end. */
   profilePosition?:
     'auto' | 'intersection' | 'closest-point' | 'closest-endpoint';
+  /**
+   * #2841 (v173): see the sweep `FeatureData`; omitted takes the path's
+   * curves as stored. Callers creating or editing a sampled sweep give it;
+   * a replayed command without it replays as it was recorded.
+   */
+  pathOrder?: 'chained';
   ids?: BodyFeatureIds;
 }
 
@@ -3921,7 +3927,18 @@ export function validateSweepOptions(data: {
   orientation?: unknown;
   cornerRadius?: unknown;
   profilePosition?: unknown;
+  pathOrder?: unknown;
 }): void {
+  if (data.pathOrder !== undefined) {
+    if (data.pathOrder !== 'chained') {
+      throw new Error('Sweep path order must be chained or absent.');
+    }
+    if (data.construction === 'in-place') {
+      throw new Error(
+        'An exact sweep chains its path itself and takes no path order.'
+      );
+    }
+  }
   const position = data.profilePosition;
   if (position !== undefined) {
     if (
@@ -4075,7 +4092,10 @@ export function sweepProfile(
         : { cornerRadius: input.cornerRadius }),
       ...(input.profilePosition === undefined
         ? {}
-        : { profilePosition: input.profilePosition })
+        : { profilePosition: input.profilePosition }),
+      // #2841 (v173): written only when asked for; absent takes the path as
+      // stored, as every sampled sweep before it was built.
+      ...(input.pathOrder === undefined ? {} : { pathOrder: input.pathOrder })
     },
     suppliedIds(input.ids),
     input.targetBodyId === undefined
@@ -7318,7 +7338,8 @@ const FEATURE_DATA_KEYS: Record<FeatureKind, readonly string[]> = {
     'endScale',
     'orientation',
     'cornerRadius',
-    'profilePosition'
+    'profilePosition',
+    'pathOrder'
   ],
   'helical-sweep': [
     'profile',
@@ -7592,7 +7613,9 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'endScale',
     'orientation',
     'cornerRadius',
-    'profilePosition'
+    'profilePosition',
+    // #2841: an exact sweep takes none.
+    'pathOrder'
   ],
   fillet: [
     'endRadius',

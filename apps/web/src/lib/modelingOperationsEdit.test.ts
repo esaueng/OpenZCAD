@@ -238,7 +238,12 @@ describe('profile feature editing', () => {
       expect(roundTrip(data)).toEqual({
         featureId: 'feature_authored',
         name: 'Authored',
-        data,
+        // #2841: an edited sampled sweep chains its path from the profile's
+        // end; nothing else changes.
+        data:
+          data.featureKind === 'sweep' && !('construction' in data)
+            ? { ...data, pathOrder: 'chained' }
+            : data,
         ...(cleared.length === 0 ? {} : { clearData: cleared })
       });
     }

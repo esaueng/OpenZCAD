@@ -26,6 +26,7 @@ import {
   surfaceDatumAxis,
   type DatumAxis,
   type DatumCsys,
+  type PathCurve2,
   type PlaneBasis,
   type RegionCurve,
   type SketchRegion,
@@ -147,7 +148,9 @@ import {
   pathArcSpan,
   pathJoinTolerance,
   roundLineCorners,
-  type DrawnCurveEnds
+  sampledSweepPathRuns,
+  type DrawnCurveEnds,
+  type SampledPathRun
 } from './exact-sweep-path';
 import { generatedSolidVolume } from './solid-volume';
 import { faceVertexCentroid } from './exact-brep';
@@ -2666,7 +2669,13 @@ export function sweepPathEdges(
    * crosses this profile's plane. Without it a closed curve is refused, as
    * a sampled sweep, a guide rail and a loft guide all need.
    */
-  closedPath?: { plane: PlaneBasis; near: Vec3 }
+  closedPath?: { plane: PlaneBasis; near: Vec3 },
+  /**
+   * #2841: the curves in the order and way the path runs them, from
+   * {@link chainedSampledPathEdges}. Absent takes them as stored, each as
+   * drawn, as every sweep did before.
+   */
+  runs?: readonly SampledPathRun[]
 ): number[] {
   const sketch = findSketch(document, path.sketchId);
   if (!sketch) {
@@ -2685,7 +2694,9 @@ export function sweepPathEdges(
   ) {
     throw new Error('Sweep path contains a missing sketch entity.');
   }
-  return path.entityIds.flatMap((entityId) => {
+  const order =
+    runs ?? path.entityIds.map((entityId) => ({ id: entityId, forward: true }));
+  return order.flatMap(({ id: entityId, forward }) => {
     const node = document.nodes[entityId];
     if (node?.kind !== 'sketch-object') {
       throw new Error('Sweep path entity is not a sketch object.');
@@ -2701,7 +2712,9 @@ export function sweepPathEdges(
         y: resolveParamValue(data.y2, scope, 'path end Y', document.units)
       });
       return [
-        kernel.makeLineEdge(start.x, start.y, start.z, end.x, end.y, end.z)
+        forward
+          ? kernel.makeLineEdge(start.x, start.y, start.z, end.x, end.y, end.z)
+          : kernel.makeLineEdge(end.x, end.y, end.z, start.x, start.y, start.z)
       ];
     }
     if (data.objectKind === 'spline' && !splitArcs) {
@@ -2819,6 +2832,36 @@ export function sweepPathEdges(
     }
     const { sweep, pieces } = span;
     const center = planePoint3(basis, center2);
+    if (!forward) {
+      // Run backwards: the same quarter turns, last first, each from its
+      // end to its start about the opposite normal.
+      return Array.from({ length: pieces }, (_, index) => {
+        const angleA = start + (sweep * (pieces - index)) / pieces;
+        const angleB = start + (sweep * (pieces - index - 1)) / pieces;
+        const pointA = planePoint3(basis, {
+          x: center2.x + Math.cos(angleA) * radius,
+          y: center2.y + Math.sin(angleA) * radius
+        });
+        const pointB = planePoint3(basis, {
+          x: center2.x + Math.cos(angleB) * radius,
+          y: center2.y + Math.sin(angleB) * radius
+        });
+        return kernel.makeCircleArc3d(
+          pointA.x,
+          pointA.y,
+          pointA.z,
+          pointB.x,
+          pointB.y,
+          pointB.z,
+          center.x,
+          center.y,
+          center.z,
+          -basis.normal.x,
+          -basis.normal.y,
+          -basis.normal.z
+        );
+      });
+    }
     return Array.from({ length: pieces }, (_, index) => {
       const angleA = start + (sweep * index) / pieces;
       const angleB = start + (sweep * (index + 1)) / pieces;
@@ -2845,6 +2888,130 @@ export function sweepPathEdges(
         basis.normal.z
       );
     });
+  });
+}
+
+/**
+ * #2841: a sampled sweep's path edges with its curves chained end to end
+ * from the end nearer the profile (`pathOrder: 'chained'`, see
+ * {@link sampledSweepPathRuns}), arcs split into quarter turns as always. A
+ * path that is not one chain of lines and arcs is taken as stored, so it is
+ * refused, or swept, exactly as before.
+ */
+function chainedSampledPathEdges(
+  kernel: RemusKernel,
+  document: ProjectDocument,
+  path: SketchPathReference,
+  scope: Record<string, number>,
+  sketchBases: ReadonlyMap<SketchId, PlaneBasis>,
+  profilePlane: PlaneBasis,
+  profilePoint: Vec3
+): number[] {
+  const runs = sampledPathRuns(
+    document,
+    path,
+    scope,
+    sketchBases,
+    profilePlane,
+    profilePoint
+  );
+  return sweepPathEdges(
+    kernel,
+    document,
+    path,
+    scope,
+    sketchBases,
+    true,
+    undefined,
+    runs ?? undefined
+  );
+}
+
+function sampledPathRuns(
+  document: ProjectDocument,
+  path: SketchPathReference,
+  scope: Record<string, number>,
+  sketchBases: ReadonlyMap<SketchId, PlaneBasis>,
+  profilePlane: PlaneBasis,
+  profilePoint: Vec3
+): SampledPathRun[] | null {
+  const sketch = findSketch(document, path.sketchId);
+  const basis = sketch ? sketchBases.get(sketch.sketchId) : undefined;
+  if (!sketch || !basis) return null;
+  const picked = new Set<string>(path.entityIds);
+  if (picked.size !== path.entityIds.length) return null;
+  // In the sketch's own drawing order, which settles ties whatever the
+  // order the curves were picked in.
+  const drawn = sketch.objectIds.filter((id) => picked.has(id));
+  if (drawn.length !== picked.size) return null;
+  const value = (param: ParamValue, label: string) =>
+    resolveParamValue(param, scope, label, document.units);
+  const curves: PathCurve2[] = [];
+  try {
+    for (const id of drawn) {
+      const node = document.nodes[id];
+      if (node?.kind !== 'sketch-object') return null;
+      const data = node.data;
+      if (data.objectKind === 'line') {
+        curves.push({
+          kind: 'line',
+          id,
+          start: {
+            x: value(data.x1, 'path start X'),
+            y: value(data.y1, 'path start Y')
+          },
+          end: {
+            x: value(data.x2, 'path end X'),
+            y: value(data.y2, 'path end Y')
+          }
+        });
+        continue;
+      }
+      if (data.objectKind !== 'arc') return null;
+      const radius = value(data.radius, 'path radius');
+      const startDeg = value(data.startAngleDeg, 'path start angle');
+      // The same reading of the arc the edges are built from.
+      const span = pathArcSpan(
+        startDeg,
+        value(data.endAngleDeg, 'path end angle'),
+        radius,
+        {
+          oneEdge: false,
+          millimetresPerUnit: millimetresPerUnit(document.units)
+        }
+      );
+      if (span.kind !== 'open') return null;
+      curves.push({
+        kind: 'arc',
+        id,
+        center: {
+          x: value(data.centerX, 'path center X'),
+          y: value(data.centerY, 'path center Y')
+        },
+        radius,
+        startAngle: (startDeg * Math.PI) / 180,
+        sweep: span.sweep
+      });
+    }
+  } catch {
+    // A value that does not resolve is refused by the build, as before.
+    return null;
+  }
+  return sampledSweepPathRuns(curves, (point) => {
+    const world = planePoint3(basis, point);
+    const offset = {
+      x: world.x - profilePlane.origin.x,
+      y: world.y - profilePlane.origin.y,
+      z: world.z - profilePlane.origin.z
+    };
+    return [
+      Math.abs(dot(offset, profilePlane.normal)),
+      Math.hypot(
+        world.x - profilePoint.x,
+        world.y - profilePoint.y,
+        world.z - profilePoint.z
+      )
+    ];
   });
 }
 
@@ -3899,13 +4066,22 @@ export function buildProfileSweep(
     );
   }
   // The sampled sweep's path, arcs split into quarter turns as always.
-  const edges = sweepPathEdges(
-    kernel,
-    document,
-    feature.data.path,
-    scope,
-    sketchBases
-  );
+  // Chained from the profile's end when the sweep says so (#2841); absent,
+  // the curves are taken as stored, so every sweep saved before replays
+  // bit-identically.
+  const edges =
+    feature.data.pathOrder === 'chained'
+      ? chainedSampledPathEdges(
+          kernel,
+          document,
+          feature.data.path,
+          scope,
+          sketchBases,
+          sketchBasisOf(feature.data.profile.sketchId, sketchBases),
+          faceVertexCentroid(kernel, face) ??
+            sketchBasisOf(feature.data.profile.sketchId, sketchBases).origin
+        )
+      : sweepPathEdges(kernel, document, feature.data.path, scope, sketchBases);
   const solid = guided
     ? guidedSweepSolid(
         kernel,

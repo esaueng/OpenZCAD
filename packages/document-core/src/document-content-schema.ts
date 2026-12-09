@@ -1872,7 +1872,16 @@ function assertSweepContentSchema(
     assertMinimumProjectSchema(version, 135, 'Round sweep corners');
   if (sweep.profilePosition !== undefined)
     assertMinimumProjectSchema(version, 136, 'Sweep profile position');
+  if (sweep.pathOrder !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      SWEEP_PATH_ORDER_SCHEMA_VERSION,
+      'Sampled sweep path orders'
+    );
 }
+
+/** #2841: the schema that first holds a sampled sweep's path order. */
+export const SWEEP_PATH_ORDER_SCHEMA_VERSION = 173;
 
 /**
  * M03 (schema v151): a stored fillet's per-vertex radii need the version and

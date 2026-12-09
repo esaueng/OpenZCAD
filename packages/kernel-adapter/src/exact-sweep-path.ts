@@ -1,5 +1,6 @@
 import {
   chainPathCurves,
+  type PathChain,
   type PathCurve2,
   type PlaneBasis,
   type Vec3
@@ -260,6 +261,90 @@ export function pathJoinTolerance(reach: number): number {
  * to the kernel. An overlap a person could have drawn is never joined.
  */
 const ROUND_MEET_ULPS = 16;
+
+/** One curve of a sampled sweep's path, in the way the path runs it. */
+export interface SampledPathRun {
+  id: string;
+  /** False when the path runs the curve from its end to its start. */
+  forward: boolean;
+}
+
+/**
+ * #2841: the curves of a sampled sweep's path (`pathOrder: 'chained'`)
+ * joined end to end, each run the way the path goes, so the sweep's
+ * geometry depends on the curves alone and never on the order they were
+ * picked in or the way each was drawn. The kernel's sampled sweep takes its
+ * edges as given: two lines out of order, or one drawn backwards, sweep
+ * another solid (a 4 × 2 rectangle along Z 0 → 7 → 20 is 160 in order and
+ * about 303 out of it).
+ *
+ * `curves` come in the sketch's own drawing order, which settles every tie
+ * the same way whatever the pick order. An open path runs from the end
+ * nearer the profile, as the exact sweep's does: nearer its plane, then
+ * nearer the profile itself, then from the free end of the earliest-drawn
+ * end curve. A closed path starts at the joint nearest the profile by the
+ * same measures, or the earliest-drawn curve's start, and runs the way the
+ * earliest-drawn curve does.
+ *
+ * `nearness` measures a point of the sketch from the profile as
+ * `[distance from its plane, distance from the profile]`. Null when the
+ * curves are not one chain (apart, or branching): the sweep then takes
+ * them as stored, and the kernel answers for them as it always has.
+ */
+export function sampledSweepPathRuns(
+  curves: readonly PathCurve2[],
+  nearness: (point: Point2) => readonly [number, number]
+): SampledPathRun[] | null {
+  const chain = chainPathCurves(curves);
+  if (typeof chain === 'string') return null;
+  /** Negative when `a` is nearer the profile than `b`, zero on a tie. */
+  const nearer = (a: Point2, b: Point2) => {
+    const [planeA, pointA] = nearness(a);
+    const [planeB, pointB] = nearness(b);
+    const same = (x: number, y: number) =>
+      Math.abs(x - y) <=
+      GEOMETRY_EPSILON * Math.max(1, Math.abs(x), Math.abs(y));
+    if (!same(planeA, planeB)) return planeA - planeB;
+    return same(pointA, pointB) ? 0 : pointA - pointB;
+  };
+  const runs = (pieces: PathChain['pieces']) =>
+    pieces.map((piece) => ({ id: piece.curve.id, forward: piece.forward }));
+  if (!chain.closed) {
+    const first = chain.pieces[0]!;
+    const last = chain.pieces[chain.pieces.length - 1]!;
+    const start = pieceStart(first);
+    const end = pieceStart({ ...last, forward: !last.forward });
+    if (nearer(end, start) < 0) {
+      const reversed = chainPathCurves(curves, true);
+      if (typeof reversed === 'string') return null;
+      return runs(reversed.pieces);
+    }
+    return runs(chain.pieces);
+  }
+  let best = 0;
+  for (let index = 1; index < chain.pieces.length; index += 1) {
+    if (
+      nearer(
+        pieceStart(chain.pieces[index]!),
+        pieceStart(chain.pieces[best]!)
+      ) < 0
+    ) {
+      best = index;
+    }
+  }
+  return runs([...chain.pieces.slice(best), ...chain.pieces.slice(0, best)]);
+}
+
+/** Where the path enters a chained curve. */
+function pieceStart(piece: PathChain['pieces'][number]): Point2 {
+  const { curve, forward } = piece;
+  if (curve.kind === 'line') return forward ? curve.start : curve.end;
+  const angle = forward ? curve.startAngle : curve.startAngle + curve.sweep;
+  return {
+    x: curve.center.x + curve.radius * Math.cos(angle),
+    y: curve.center.y + curve.radius * Math.sin(angle)
+  };
+}
 
 /**
  * Where a whole circle used as a sweep path is seamed, as an angle in its
