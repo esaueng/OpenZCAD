@@ -367,6 +367,30 @@ describe('Tooltip', () => {
         expect(toggle).not.toHaveAttribute('aria-describedby');
       });
 
+      it('hides its help over its flyout when neither side has room', () => {
+        // A narrow window: the help falls back below the toggle, over the
+        // menu's next rows.
+        boxes.tooltip = box(0, 0, window.innerWidth, 24);
+        const { rerender } = render(<PointRelations expanded={false} />);
+        const toggle = screen.getByRole('button', { name: 'Point relations' });
+
+        fireEvent.focus(toggle);
+        expect(screen.getByRole('tooltip')).toHaveAttribute(
+          'data-placement',
+          'below'
+        );
+
+        rerender(<PointRelations expanded />);
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        expect(toggle).not.toHaveAttribute('aria-describedby');
+
+        rerender(<PointRelations expanded={false} />);
+        expect(screen.getByRole('tooltip')).toHaveAttribute(
+          'data-placement',
+          'below'
+        );
+      });
+
       it('keeps the help of an expanded toggle with nothing beside it', () => {
         // The More tools toggle expands the rail itself, not a flyout.
         boxes.Flyout = box(0, 0, 0, 0);
@@ -394,6 +418,93 @@ describe('Tooltip', () => {
         );
         expect(screen.getByRole('tooltip')).toHaveTextContent(
           /^Point relations$/
+        );
+      });
+    });
+
+    describe('toggles that do not name their flyout', () => {
+      // The Tweak rail: Parts and Parameters open panels into one flyout
+      // column, both at once, and neither sets aria-controls.
+      const TweakRail = ({
+        partsOpen,
+        parametersOpen
+      }: {
+        partsOpen: boolean;
+        parametersOpen: boolean;
+      }) => (
+        <>
+          <div
+            role="toolbar"
+            aria-label="Rail"
+            style={{ flexDirection: 'column' }}
+          >
+            <Tooltip label="Parts" description="Show the parts list">
+              <button
+                type="button"
+                aria-label="Parts"
+                aria-expanded={partsOpen}
+              >
+                P
+              </button>
+            </Tooltip>
+            <Tooltip label="Parameters" description="Show the parameter table">
+              <button
+                type="button"
+                aria-label="Parameters"
+                aria-expanded={parametersOpen}
+              >
+                T
+              </button>
+            </Tooltip>
+          </div>
+          <div data-rail-flyouts="">
+            {partsOpen && <aside aria-label="Parts list" />}
+            {parametersOpen && <aside aria-label="Parameter table" />}
+          </div>
+        </>
+      );
+
+      beforeEach(() => {
+        boxes.Rail = box(20, 300, 40, 120);
+        boxes.Parts = box(25, 305, 30, 30);
+        boxes.Parameters = box(25, 345, 30, 30);
+        // The tall parts list is level with Parameters; the parameter
+        // table sits lower down.
+        boxes['Parts list'] = box(70, 100, 320, 500);
+        boxes['Parameter table'] = box(70, 620, 320, 100);
+      });
+
+      it('keeps label-only help beside the other panel', () => {
+        render(<TweakRail partsOpen parametersOpen />);
+
+        fireEvent.focus(screen.getByRole('button', { name: 'Parameters' }));
+        const tooltip = screen.getByRole('tooltip');
+        expect(tooltip).toHaveTextContent(/^Parameters$/);
+        expect(
+          screen.getByRole('button', { name: 'Parameters' })
+        ).toHaveAttribute('aria-describedby', tooltip.id);
+      });
+
+      it('hides the help over the panel its keyboard activation opens', () => {
+        boxes['Parts list'] = box(0, 0, 0, 0);
+        boxes['Parameter table'] = box(70, 300, 320, 400);
+        const { rerender } = render(
+          <TweakRail partsOpen={false} parametersOpen={false} />
+        );
+        const parameters = screen.getByRole('button', { name: 'Parameters' });
+
+        fireEvent.focus(parameters);
+        expect(screen.getByRole('tooltip')).toHaveTextContent(
+          'ParametersShow the parameter table'
+        );
+
+        rerender(<TweakRail partsOpen={false} parametersOpen />);
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        expect(parameters).not.toHaveAttribute('aria-describedby');
+
+        rerender(<TweakRail partsOpen={false} parametersOpen={false} />);
+        expect(screen.getByRole('tooltip')).toHaveTextContent(
+          'ParametersShow the parameter table'
         );
       });
     });

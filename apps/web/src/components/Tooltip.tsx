@@ -48,9 +48,9 @@ interface TooltipPosition {
   /** Beside an open rail flyout: label and shortcut only, no description. */
   compact?: boolean;
   /**
-   * The trigger's own flyout is open on the tooltip's side: the help stays
-   * hidden (and out of `aria-describedby`) until that flyout closes, or it
-   * would cover the flyout's first rows.
+   * The trigger's own flyout is open (ownFlyoutOpen): the help stays hidden
+   * (and out of `aria-describedby`) until that flyout closes, or it covers
+   * the flyout's first rows wherever it is placed.
    */
   covered?: boolean;
 }
@@ -87,6 +87,12 @@ const TOOLTIP_SIDE_SELECTOR = '[data-tooltip-side]';
  * for borders without reaching across the viewport.
  */
 const ADJACENT_PX = 24;
+
+/** A rail flyout that is laid out, not merely mounted. */
+function isShown(element: Element): boolean {
+  const box = element.getBoundingClientRect();
+  return box.width > 0 && box.height > 0;
+}
 
 /** Sub-pixel moves are not worth a re-render. */
 const POSITION_EPSILON_PX = 0.5;
@@ -206,6 +212,15 @@ export function Tooltip({
   const dismissedRef = useRef(false);
   /** A pointer press on the trigger that has not yet moved focus onto it. */
   const pressedRef = useRef(false);
+  /**
+   * What the last measurement saw (ownFlyoutOpen): the shown rail flyouts,
+   * whether the trigger was expanded, whether it became expanded while this
+   * help was up, and the flyout that expansion mounted.
+   */
+  const seenFlyoutsRef = useRef<Set<Element> | null>(null);
+  const seenExpandedRef = useRef(false);
+  const expandedHereRef = useRef(false);
+  const ownFlyoutRef = useRef<Element | null>(null);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<TooltipPosition | null>(null);
 
@@ -229,6 +244,10 @@ export function Tooltip({
         lastClosedTooltip = { id: tooltipId, at: Date.now() };
       }
       openRef.current = false;
+      seenFlyoutsRef.current = null;
+      seenExpandedRef.current = false;
+      expandedHereRef.current = false;
+      ownFlyoutRef.current = null;
       setOpen(false);
       setPosition(null);
     },
@@ -361,18 +380,69 @@ export function Tooltip({
     );
   }, []);
 
+  /**
+   * Whether the trigger's own flyout is open. A toggle names it with
+   * `aria-controls`; one that does not (the Parts and Parameters toggles,
+   * whose panels can be open together) owns the rail flyout that appeared
+   * as it became expanded while its help was up — its own activation, from
+   * the keyboard, since a press closes the help. An expanded toggle whose
+   * flyout cannot be told apart keeps its help (compact beside a flyout).
+   */
+  const ownFlyoutOpen = useCallback((trigger: HTMLElement): boolean => {
+    const expanded = trigger.getAttribute('aria-expanded') === 'true';
+    const flyouts = Array.from(
+      document.querySelectorAll(RAIL_FLYOUT_SELECTOR)
+    ).filter(isShown);
+    const seen = seenFlyoutsRef.current;
+    const wasExpanded = seenExpandedRef.current;
+    seenFlyoutsRef.current = new Set(flyouts);
+    seenExpandedRef.current = expanded;
+    if (!expanded) {
+      expandedHereRef.current = false;
+      ownFlyoutRef.current = null;
+      return false;
+    }
+    const controls = (trigger.getAttribute('aria-controls') ?? '')
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((id) => document.getElementById(id))
+      .filter((element): element is HTMLElement => element !== null);
+    if (controls.length > 0) {
+      return flyouts.some((flyout) =>
+        controls.some(
+          (controlled) =>
+            flyout.contains(controlled) || controlled.contains(flyout)
+        )
+      );
+    }
+    if (seen && !wasExpanded) {
+      expandedHereRef.current = true;
+    }
+    if (seen && expandedHereRef.current && !ownFlyoutRef.current) {
+      ownFlyoutRef.current =
+        flyouts.find((flyout) => !seen.has(flyout)) ?? null;
+    }
+    return (
+      ownFlyoutRef.current !== null && flyouts.includes(ownFlyoutRef.current)
+    );
+  }, []);
+
   const updatePosition = useCallback(() => {
-    const triggerBox = triggerRef.current?.getBoundingClientRect();
+    const triggerElement = triggerRef.current;
+    const triggerBox = triggerElement?.getBoundingClientRect();
     const tooltipBox = tooltipRef.current?.getBoundingClientRect();
-    if (!triggerBox || !tooltipBox) {
+    if (!triggerElement || !triggerBox || !tooltipBox) {
       return;
     }
+    // Checked before placement: help that fits beside neither side falls
+    // back below the trigger, over the same flyout.
+    const covered = ownFlyoutOpen(triggerElement);
     const gap = 8;
     const viewportPadding = 8;
     // On a vertical rail, open beside the rail rather than below the
     // button: below, the tooltip covers the rail's next buttons and, once
     // clamped into the viewport, whatever panel sits beside the rail.
-    const rail = triggerRef.current ? verticalRail(triggerRef.current) : null;
+    const rail = verticalRail(triggerElement);
     if (rail) {
       const railBox = rail.getBoundingClientRect();
       const halfHeight = tooltipBox.height / 2;
@@ -444,14 +514,11 @@ export function Tooltip({
           top,
           placement: side,
           compact,
-          // An expanded toggle's flyout there is its own (rail flyouts open
-          // one at a time): even label-only help covered its first row when
-          // the keyboard opened it, since focus stays on the toggle and no
-          // pointer press closes the help (onPointerDown). It comes back
-          // once the flyout closes.
-          covered:
-            compact &&
-            triggerRef.current?.getAttribute('aria-expanded') === 'true'
+          // Even label-only help covered the first row of the toggle's own
+          // flyout when the keyboard opened it, since focus stays on the
+          // toggle and no pointer press closes the help (onPointerDown). It
+          // comes back once the flyout closes.
+          covered
         });
         return;
       }
@@ -473,9 +540,10 @@ export function Tooltip({
       ),
       top:
         placement === 'above' ? triggerBox.top - gap : triggerBox.bottom + gap,
-      placement
+      placement,
+      covered
     });
-  }, [applyPosition]);
+  }, [applyPosition, ownFlyoutOpen]);
 
   // Re-measured after every render while open, not only on opening: the
   // trigger's own keyboard activation can mount or unmount the flyout beside
