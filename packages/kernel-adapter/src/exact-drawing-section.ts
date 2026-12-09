@@ -19,7 +19,7 @@ import {
   brepVertexIds
 } from './exact-brep';
 import { edgeToFaceMapOf } from './exact-sync-memo';
-import { edgeWitnessOf } from './exact-witnesses';
+import { edgeWitnessOf, MEASUREMENT_DEFLECTION } from './exact-witnesses';
 import { topologyHashOfWitness, topologyWitnessKey } from './topology-lineage';
 import {
   drawingTessellationOfShape,
@@ -83,9 +83,11 @@ export interface DrawingSectionBody extends DrawingBodyTessellation {
    */
   approximate?: string;
   /**
-   * #2900: the plane crosses this body (it is cut, exactly or not), whether
-   * or not a face of it lies in the plane: a stepped cut's jog may leave
-   * none. Absent where the body lies wholly to one side.
+   * #2900: the plane cut material from this body: a face of the kept body
+   * lies in a cutting plane, or (a stepped cut's jog may leave none) the
+   * cut removed some of it and kept some. Absent where nothing was cut
+   * away: the body lies wholly to one side, or a stepped or inclined cut
+   * reached its bounding box only, or the kernel could not cut it exactly.
    */
   crossed?: true;
 }
@@ -912,6 +914,42 @@ export function drawingSectionOfShape(
       origins: kept.origins,
       names
     }),
-    cut: kept.cut
+    cut: kept.cut,
+    ...(kept.cut &&
+    (cutFaces.length > 0 || removedMaterial(kernel, kept.solids, kept.origins))
+      ? { crossed: true as const }
+      : {})
   };
+}
+
+/**
+ * #2900: whether a cut took some but not all of the material of a source
+ * solid: each kept solid measured against the one it was cut from. Only
+ * asked where no face lies in a cutting plane (a stepped cut's jog): a
+ * cut tool that reaches a solid's bounding box need not touch the solid.
+ * A volume the kernel cannot measure counts as nothing removed.
+ */
+function removedMaterial(
+  kernel: RemusKernel,
+  solids: readonly number[],
+  origins: readonly number[]
+): boolean {
+  const kept = new Map<number, number>();
+  try {
+    for (const [index, solid] of solids.entries()) {
+      const origin = origins[index]!;
+      kept.set(
+        origin,
+        (kept.get(origin) ?? 0) + kernel.volume(solid, MEASUREMENT_DEFLECTION)
+      );
+    }
+    for (const [origin, volume] of kept) {
+      const whole = kernel.volume(origin, MEASUREMENT_DEFLECTION);
+      const tolerance = whole * 1e-6;
+      if (volume > tolerance && whole - volume > tolerance) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }

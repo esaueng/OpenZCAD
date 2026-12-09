@@ -703,6 +703,28 @@ describe(
       expect(answer.sections.unbuilt).toEqual({
         refusal: expect.stringMatching(/no exact geometry/) as unknown
       });
+      // A plane through the boss's middle cuts it, and says so (review).
+      const { min, max } = answer.geometry.bodyRepresentations[boss]!.bbox;
+      const through = await adapter.drawConfigurationRow(
+        document,
+        'row_pitch',
+        {
+          bodyIds: [boss],
+          sections: [
+            {
+              key: 'through',
+              plane: {
+                normal: { x: 1, y: 0, z: 0 },
+                depth: (min.x + max.x) / 2
+              },
+              bodyIds: [boss]
+            }
+          ]
+        }
+      );
+      if (through.kind === 'failed') throw new Error(through.reason);
+      const cut = through.sections.through!;
+      expect('bodies' in cut && cut.bodies[boss]!.crossed).toBe(true);
     });
   }
 );

@@ -73,12 +73,12 @@ describe('sectionViewCut (#2900)', () => {
     ).toEqual({ refusal: MISSED });
   });
 
-  it('counts an approximate cut as one the plane crosses', () => {
+  it('never counts a cut made only from a mesh as one the plane crosses (review)', () => {
+    // The kernel reached its bounding box, which need not be its material.
     const approximate = { ...body(false), approximate: 'Cut from its mesh.' };
-    const drawn = sectionViewCut([plate], missed, parts([plate, approximate]));
-    expect('bodies' in drawn && drawn.bodies.get(plate)?.body).toBe(
-      approximate
-    );
+    expect(
+      sectionViewCut([plate], missed, parts([plate, approximate]))
+    ).toEqual({ refusal: MISSED });
   });
 
   it('counts a body the kernel says is crossed with no face in the plane, as a stepped cut’s jog leaves it (review)', () => {
