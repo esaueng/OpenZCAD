@@ -3299,6 +3299,49 @@ describe('worker api routes', () => {
     expect(hidden.status).toBe(404);
   });
 
+  it('never suggests a Windows device name for a download (#2508)', async () => {
+    const created = await createProject('Reserved Artifact Name');
+    const projectId = created.project.projectId;
+    const sessionResponse = await worker.fetch(
+      post('/api/uploads', {
+        projectId,
+        fileName: 'nul.step',
+        contentType: 'model/step',
+        kind: 'step-export',
+        metadata: { documentVersion: 1 }
+      }),
+      env
+    );
+    const { session } = (await sessionResponse.json()) as {
+      session: { uploadSessionId: string; artifactId: string };
+    };
+    await worker.fetch(
+      new Request(
+        `https://example.com/api/uploads/${session.uploadSessionId}/content`,
+        { method: 'PUT', body: 'STEP DATA' }
+      ),
+      env
+    );
+    await worker.fetch(
+      post('/api/artifacts/finalize', {
+        projectId,
+        uploadSessionId: session.uploadSessionId,
+        artifactId: session.artifactId
+      }),
+      env
+    );
+    const downloaded = await worker.fetch(
+      new Request(
+        `https://example.com/api/artifacts/${session.artifactId}/download`
+      ),
+      env
+    );
+    expect(downloaded.status).toBe(200);
+    expect(downloaded.headers.get('content-disposition')).toBe(
+      'attachment; filename="nul_.step"'
+    );
+  });
+
   it('returns 404 rather than a null metadata envelope for unknown artifacts', async () => {
     const response = await worker.fetch(
       new Request('https://example.com/api/artifacts/artifact_missing'),

@@ -16,7 +16,12 @@ import {
   meshPackageUnitsManifest
 } from './meshExportUnits';
 
-import type { BodyId, ProjectDocument, UnitSystem } from '@openzcad/shared';
+import {
+  avoidWindowsReservedName,
+  type BodyId,
+  type ProjectDocument,
+  type UnitSystem
+} from '@openzcad/shared';
 import type { ExactExportFailures } from '@openzcad/kernel-adapter/exact';
 import {
   substitutableOf,
@@ -82,7 +87,9 @@ function fitStem(stem: string, suffix: string, bytes: number): string {
     cut += char;
     used += size;
   }
-  return `${cut.replace(/[-. ]+$/, '') || cut}${suffix}`;
+  // #2508: trimming the cut can leave a bare device name (`NUL---…X` cut
+  // to `NUL`). The trim freed at least a byte, so the `_` still fits.
+  return `${avoidWindowsReservedName(cut.replace(/[-. ]+$/, '') || cut)}${suffix}`;
 }
 
 export interface MeshPackageResult {

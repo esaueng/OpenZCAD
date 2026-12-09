@@ -1,4 +1,4 @@
-import { avoidWindowsReservedName } from './windowsReservedNames';
+import { avoidWindowsReservedName } from '@openzcad/shared';
 import { saveFile } from './saveFile';
 import {
   durationBucket,

@@ -16,7 +16,7 @@ import {
 import { getAssemblyRuntime } from '../assembly/assemblyRuntime';
 import { loopStudyPose } from '../assembly/loopDrive';
 import { motionFrameSchedule } from './frameSchedule';
-import { avoidWindowsReservedName } from '../windowsReservedNames';
+import { avoidWindowsReservedName } from '@openzcad/shared';
 
 export type AnimationFormat = 'gif' | 'webm';
 export type AnimationSize = 'viewport' | '720' | '1080';

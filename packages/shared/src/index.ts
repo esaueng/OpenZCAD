@@ -8817,3 +8817,4 @@ export * from './feature-patterns';
 export * from './sheet-metal';
 export * from './project-comments';
 export * from './quantity-registry';
+export * from './windows-reserved-names';

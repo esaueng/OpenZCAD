@@ -6,7 +6,7 @@ import { animationFileName } from './motionExport/animationExport';
 import {
   avoidWindowsReservedName,
   isWindowsReservedName
-} from './windowsReservedNames';
+} from '@openzcad/shared';
 
 /**
  * #2508: legacy Win32 path handling reads `NUL.3mf` as the NUL device, so

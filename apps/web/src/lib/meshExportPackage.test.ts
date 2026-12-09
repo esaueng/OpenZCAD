@@ -182,6 +182,14 @@ describe('packageMeshExport (I04)', () => {
    * is `Pin.ascii.stl` on a case-insensitive disk, so the second body moves
    * to a new stem in every format, each keeping its own extension.
    */
+  /** #2508: cutting a long stem never leaves a bare device name. */
+  it('keeps a device name a cut leaves bare out of the entry names', async () => {
+    expect(await packageNames([`NUL${'-'.repeat(155)}X`])).toEqual([
+      'NUL_.3mf',
+      'NUL_.stl'
+    ]);
+  });
+
   it('takes a stem only when all of its files are free', async () => {
     expect(
       await packageNames(['P-Pin.ASCII', 'P-Pin'], ['stl-binary', 'stl'])
