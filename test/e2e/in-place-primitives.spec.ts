@@ -166,6 +166,13 @@ test('a box is drawn corner to corner on the ground, then given its height', { t
   const bar = page.getByRole('group', { name: 'Box command' });
   await expect(bar).toContainText('Drag a footprint on the ground or a face');
   await expect(page.locator('form.feature-form')).toHaveCount(0);
+  // The command's preview is the project's first body, and the opening fit
+  // frames it as it lands. Aim the corners through the camera that follows,
+  // not the one before a slow kernel's start (#2768).
+  await expect(page.locator('.viewer-host canvas')).toHaveAttribute(
+    'data-e2e-rendered-bodies',
+    '1'
+  );
 
   await dragFootprint(page, [5, 5, 0], [25, 15, 0]);
   await expect(bar).toContainText('Drag the arrows');
@@ -189,6 +196,65 @@ test('a box is drawn corner to corner on the ground, then given its height', { t
     [move?.translation.x, move?.translation.y, move?.translation.z].map(round)
   ).toEqual([5, 5, 0]);
   expect(move?.rotationDeg).toEqual({ x: 0, y: 0, z: 0 });
+});
+
+/**
+ * The first body of an empty project is the preview of the command drawing
+ * it, so the opening fit that frames a model meets a hand on the viewport.
+ * It waits for the release: fitting under the drag moved the ground under
+ * the pointer, and a box drawn 20 mm wide read 11 mm whenever the kernel
+ * was slow enough to land that preview mid-drag (#2768, which Vite 8.4's
+ * compressed WebAssembly exposed). Holding the kernel back until the button
+ * is down makes that the case every time.
+ */
+test('the first box keeps the view still under its drag', { tag: '@ci-smoke' }, async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  let releaseKernel = () => {};
+  const kernelHeld = new Promise<void>((resolve) => {
+    releaseKernel = resolve;
+  });
+  await page.route('**/remus_wasm_bg-*.wasm', async (route) => {
+    await kernelHeld;
+    await route.fallback();
+  });
+  await openProject(page, null);
+  await page.getByRole('button', { name: /^Box \(B\)/ }).click();
+  const bar = page.getByRole('group', { name: 'Box command' });
+  await expect(bar).toContainText('Drag a footprint on the ground or a face');
+  const canvas = page.locator('.viewer-host canvas');
+
+  await waitForStillViewport(page);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '0');
+  const [start, middle, end] = await screenPoints(page, [
+    [5, 5, 0],
+    [15, 10, 0],
+    [25, 15, 0]
+  ]);
+  await page.mouse.move(start!.x, start!.y);
+  await page.mouse.down();
+  await page.mouse.move(middle!.x, middle!.y, { steps: 6 });
+  releaseKernel();
+  // The project's first body, drawn while the button is still held, and
+  // the ground still where it was when the drag began.
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1', {
+    timeout: 60_000
+  });
+  await waitForStillViewport(page);
+  const [held] = await screenPoints(page, [[25, 15, 0]]);
+  expect(held!.x).toBeCloseTo(end!.x, 1);
+  expect(held!.y).toBeCloseTo(end!.y, 1);
+  await page.mouse.move(end!.x, end!.y, { steps: 6 });
+  await page.mouse.up();
+
+  await expect(bar).toContainText('Drag the arrows');
+  await expect(page.getByTestId('command-handle-width')).toContainText(
+    /Width 20(\.0)? mm/
+  );
+  await expect(page.getByTestId('command-handle-depth')).toContainText(
+    /Depth 10(\.0)? mm/
+  );
 });
 
 test('a box drawn right to left names its real lowest corner', async ({
