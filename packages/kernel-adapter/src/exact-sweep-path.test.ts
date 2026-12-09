@@ -976,6 +976,37 @@ describe('sampled sweep path runs (#2841)', () => {
     ).toEqual(along);
   });
 
+  it('does not count an end against a joint when it is joined more closely elsewhere', () => {
+    // At 1e10 (join distance 10): a joins b across √17, and b's end meets
+    // c's start exactly, within √17 of both ends of the first joint.
+    const far = 1e10;
+    const curves = [
+      line('a', far - 20, -20, far, 0),
+      line('b', far + 4, 1, far + 2, 2),
+      line('c', far + 2, 2, far + 20, 20)
+    ];
+    const level = () => [0, 0] as const;
+    const tolerance = pathJoinTolerance(far);
+    const along = [
+      { id: 'a', forward: true },
+      { id: 'b', forward: true },
+      { id: 'c', forward: true }
+    ];
+    for (const order of [
+      [0, 1, 2],
+      [2, 1, 0],
+      [1, 2, 0]
+    ]) {
+      expect(
+        sampledSweepPathRuns(
+          order.map((index) => curves[index]!),
+          level,
+          tolerance
+        )
+      ).toEqual(along);
+    }
+  });
+
   it('chains a long unbranched path within the search limit', () => {
     const curves = Array.from({ length: 300 }, (_, index) =>
       line(`s${String(index).padStart(3, '0')}`, index, 0, index + 1, 0)

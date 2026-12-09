@@ -360,9 +360,10 @@ const CHAIN_SEARCH_LIMIT = 20_000;
  * its neighbours at the ends that meet them.
  *
  * Null when no run takes in every curve, when a third curve's end meets a
- * joint (as near both ends joined there as they are to each other: three
- * or more curves meet, so the path branches, as `chainPathCurves` reads
- * it), or when the search would run past {@link CHAIN_SEARCH_LIMIT}.
+ * joint (as near both ends joined there as they are to each other, and not
+ * joined more closely in a joint of its own: three or more curves meet, so
+ * the path branches, as `chainPathCurves` reads it), or when the search
+ * would run past {@link CHAIN_SEARCH_LIMIT}.
  */
 function chainSampledCurves(
   curves: readonly PathCurve2[],
@@ -447,8 +448,16 @@ function chainSampledCurves(
   }
   const chosen = best as Run | null;
   if (!chosen) return null;
+  // Each end's own joint gap; a free end has none.
+  const ownGap = new Array<number>(count * 2).fill(Infinity);
+  for (let index = chosen.closed ? 0 : 1; index < count; index += 1) {
+    const exit = chosen.entries[(index + count - 1) % count]! ^ 1;
+    const entry = chosen.entries[index]!;
+    ownGap[exit] = ownGap[entry] = gap(exit, entry);
+  }
   // A branch: a third curve's end meets a joint, as near both ends joined
-  // there as they are to each other.
+  // there as they are to each other, and is not joined more closely in a
+  // joint of its own.
   for (let index = chosen.closed ? 0 : 1; index < count; index += 1) {
     const exit = chosen.entries[(index + count - 1) % count]! ^ 1;
     const entry = chosen.entries[index]!;
@@ -456,6 +465,7 @@ function chainSampledCurves(
     for (let other = 0; other < count * 2; other += 1) {
       const curve = other >> 1;
       if (curve === exit >> 1 || curve === entry >> 1) continue;
+      if (ownGap[other]! < joined) continue;
       if (gap(other, exit) <= joined && gap(other, entry) <= joined) {
         return null;
       }
