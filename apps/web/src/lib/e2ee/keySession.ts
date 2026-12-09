@@ -101,23 +101,26 @@ export function createKeySessionSignals(transport: Transport) {
     /**
      * Captures the revision one session read belongs to. `current` holds
      * while nothing has moved the revision. `follows` also holds when only
-     * unanswered blocks moved it and keys are still held by them: any
-     * teardown, switch, remote notice or definite block since the capture
-     * rejects the read, and so does a newer session allowed since, which a
-     * later sign-out need not mark (#2938 review). `adopt` takes the newer
-     * revision for the read's answer, `allow` and later `current` checks.
+     * unanswered blocks moved it: any teardown, switch, remote notice or
+     * definite block since the capture rejects the read.
+     *
+     * `adopt` takes the newer revision for the read's answer, `allow` and
+     * later `current` checks. A signed-out answer only closes the gate, so
+     * `follows` is enough for it. Any other answer is also refused once a
+     * newer session was allowed since the capture, because a later sign-out
+     * of that session need not move the revision (#2938 review).
      */
     capture: () => {
       let expected = revision;
       const follows = () =>
-        revision === expected ||
-        (expected < revision && informed <= expected && allowed <= expected);
+        revision === expected || (expected < revision && informed <= expected);
       return {
         revision: () => expected,
         current: () => revision === expected,
         follows,
-        adopt: () => {
+        adopt: (answer: 'signed-in' | 'signed-out' | 'unavailable') => {
           if (!follows()) return false;
+          if (answer !== 'signed-out' && allowed > expected) return false;
           expected = revision;
           return true;
         }

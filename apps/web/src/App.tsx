@@ -18610,7 +18610,8 @@ export function App() {
       cloudFunctionsEnabledRef.current && ownsMode();
     const sessionReadIsCurrent = () =>
       sessionReadOwned() && keySession.follows();
-    const adoptSessionRead = () => sessionReadOwned() && keySession.adopt();
+    const adoptSessionRead = (answer: AccountSessionRead['state']) =>
+      sessionReadOwned() && keySession.adopt(answer);
     setAuthConfigStatus('loading');
     // Re-enabling cloud features (or a refresh with no session yet) waits on
     // the account as a reload does; a signed-in refresh keeps its rows.
@@ -18640,7 +18641,7 @@ export function App() {
     ownsHealth: () => boolean,
     isCurrent: () => boolean,
     sessionReadIsCurrent: () => boolean,
-    adoptSessionRead: () => boolean,
+    adoptSessionRead: (answer: AccountSessionRead['state']) => boolean,
     accountKnown: () => void,
     listedAccount: UserId | null | undefined
   ) {
@@ -18661,7 +18662,7 @@ export function App() {
         isCurrent: sessionReadIsCurrent
       })
     ]);
-    if (!adoptSessionRead()) {
+    if (!adoptSessionRead(sessionRead.state)) {
       return;
     }
     if (ownsAuth()) {

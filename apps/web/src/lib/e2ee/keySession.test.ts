@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateEncryptionKeyPair } from '@openzcad/crypto';
 import type { AuthSession } from '@openzcad/shared';
+import { ApiError } from '../api';
 import {
   readAccountSession,
   SESSION_READ_DEADLINE_MS,
@@ -166,9 +167,12 @@ describe('cross-tab key-session teardown', () => {
 describe('a session read in flight across startup’s unavailable answer (#2938)', () => {
   const session = { userId: 'user_1', email: 'a@example.com' } as AuthSession;
   const stalled = () => new Promise<AuthSession>(() => undefined);
-  const answersAt = (ms: number, outcome: AuthSession) => () =>
-    new Promise<AuthSession>((resolve) =>
-      setTimeout(() => resolve(outcome), ms)
+  const answersAt = (ms: number, outcome: AuthSession | Error) => () =>
+    new Promise<AuthSession>((resolve, reject) =>
+      setTimeout(
+        () => (outcome instanceof Error ? reject(outcome) : resolve(outcome)),
+        ms
+      )
     );
 
   /**
@@ -176,7 +180,7 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
    * refresh write them (the wiring test below holds App to the same calls).
    * Startup blocks keys through `blockKeySessionFor`. The refresh stops its
    * retries once `follows` fails, keeps its read's answer only if `adopt`
-   * holds as it settles, and allows keys at the adopted revision.
+   * holds for it as it settles, and allows keys at the adopted revision.
    */
   function page() {
     let receive!: (notice: unknown) => void;
@@ -211,7 +215,8 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
           const answer = await readAccountSession(readAt, {
             isCurrent: guard.follows
           });
-          if (!guard.adopt() || answer.state === 'unavailable') return false;
+          if (!guard.adopt(answer.state) || answer.state === 'unavailable')
+            return false;
           if (answer.state === 'signed-out') {
             keys.block();
             published.session = null;
@@ -288,7 +293,7 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
       // ends that session without moving the key-session revision.
       const { app, kept } = await timeline((app) => {
         const newer = app.keys.capture();
-        expect(newer.adopt()).toBe(true);
+        expect(newer.adopt('signed-in')).toBe(true);
         app.published.session = session;
         expect(app.keys.allow(newer.revision())).toBe(true);
         app.published.session = null;
@@ -297,6 +302,42 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
       expect(app.published.session).toBeNull();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('still signs out on a later read’s 401 after an older read signed in', async () => {
+    vi.useFakeTimers();
+    try {
+      const app = page();
+      const startup = app.startup(readAccountSession(stalled));
+      await vi.advanceTimersByTimeAsync(6000);
+      const older = app.settings(answersAt(3000, session));
+      await vi.advanceTimersByTimeAsync(1000);
+      // The server session expires between the two reads.
+      const newer = app.settings(answersAt(2500, new ApiError(401, '')));
+      await vi.advanceTimersByTimeAsync(1000);
+      await startup;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await older).toBe(true);
+      expect(app.published.session).toEqual(session);
+      expect(app.keys.active()).toBe(true);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await newer).toBe(true);
+      expect(app.published.session).toBeNull();
+      expect(app.keys.active()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses every answer but signed out once a newer session was allowed', () => {
+    for (const answer of ['signed-in', 'unavailable', 'signed-out'] as const) {
+      const app = page();
+      const read = app.keys.capture();
+      blockKeySessionFor({ state: 'unavailable' }, app.keys);
+      expect(app.keys.allow(app.keys.capture().revision())).toBe(true);
+      expect(read.follows()).toBe(true);
+      expect(read.adopt(answer)).toBe(answer === 'signed-out');
     }
   });
 
@@ -309,13 +350,13 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     blockKeySessionFor({ state: 'unavailable' }, app.keys);
     // A definite block before the capture does not reject it; one after does.
     expect(before.follows()).toBe(false);
-    expect(before.adopt()).toBe(false);
+    expect(before.adopt('signed-out')).toBe(false);
     expect(before.current()).toBe(false);
     expect(after.current()).toBe(false);
     // `follows` only checks; `adopt` takes the newer revision.
     expect(after.follows()).toBe(true);
     expect(after.current()).toBe(false);
-    expect(after.adopt()).toBe(true);
+    expect(after.adopt('signed-in')).toBe(true);
     expect(after.revision()).toBe(app.keys.revision());
     expect(after.current()).toBe(true);
     // The adopted revision is the one keys are allowed at; the older one
@@ -357,12 +398,14 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     );
     expect(refresh).toContain('const keySession = captureKeySession();');
     expect(refresh).toContain('isCurrent: sessionReadIsCurrent');
-    expect(refresh).toMatch(/if \(!adoptSessionRead\(\)\) \{\s*return;/);
+    expect(refresh).toMatch(
+      /if \(!adoptSessionRead\(sessionRead\.state\)\) \{\s*return;/
+    );
     expect(refresh).toContain('allowKeySession(keySessionRevision());');
     // Every check after the read settles stays exact.
-    expect(refresh.match(/keySession\.(follows|adopt)\(\)/g)).toEqual([
+    expect(refresh.match(/keySession\.(follows|adopt)\(\w*\)/g)).toEqual([
       'keySession.follows()',
-      'keySession.adopt()'
+      'keySession.adopt(answer)'
     ]);
   });
 });
