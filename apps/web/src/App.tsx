@@ -11070,10 +11070,16 @@ export function App() {
           // stand. Startup adds only this device's rows, and only to a shelf
           // nothing has listed since startup began (the confirming read may
           // have failed before it listed), never over the account's listing.
-          // A device that cannot list its own projects (an older tab holding
-          // the database) says so through the catch below, as a listing does.
+          // Read as a listing reads it: a device without IndexedDB has no
+          // projects of its own, while a blocked upgrade (an older tab holding
+          // the database) reaches the catch below to say so.
           const accountId = handoff?.userId ?? null;
-          const rows = listed ? merged : await local;
+          const rows = listed
+            ? merged
+            : await local.catch((error: unknown) => {
+                if (isLocalStorageBlockedError(error)) throw error;
+                return [];
+              });
           if (!startupProjectId) {
             await prepareLibrary(rows, accountId);
             if (!isCurrent()) return;
