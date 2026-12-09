@@ -289,22 +289,28 @@ export function JointDetails({
     mode: 'gesture' | 'typed' = 'gesture'
   ) => {
     // A sweep's pose is never an edit: playing, or paused by typing, it
-    // ends here as it always has, so a joint it moved (this one, or a mate
-    // coupled to it) is not saved or keyed where the sweep left it.
-    if (playback) assemblyRuntime.stop();
-    else assemblyRuntime.endPausedSweep();
+    // ends here, and the joint's other motions start from where it rests
+    // (or, with a study open, from the study's pose), not from the frame
+    // the sweep showed (#2957).
+    let sweepEnded: boolean;
+    if (playback) {
+      assemblyRuntime.stop();
+      sweepEnded = playback.kind === 'joint';
+    } else sweepEnded = assemblyRuntime.endPausedSweep();
     // With a study open the value is keyed at the playhead, so the joint's
     // other motions start from the pose the study shows there (its loops
     // closed, as the timeline shows it), not from the displayed values: a
-    // key a limit holds short (#2958) or the frame a paused sweep showed
-    // (#2957) is no edit, and writing it back would key it.
+    // key a limit holds short (#2958) is no edit, and writing it back would
+    // key it.
     const held = study
       ? (loopStudyPose(
           model.set,
           study,
           Math.min(getAssemblyRuntime().studyTimeS, study.durationS)
         ).overrides.get(joint.id) ?? joint.values)
-      : values;
+      : sweepEnded
+        ? joint.values
+        : values;
     const next = [...held];
     next[dof] = value;
     return assemblyRuntime.setOverride(joint.id, next, dof, mode);

@@ -540,13 +540,17 @@ export const assemblyRuntime = {
    * Saves the edit values as one undo step and clears them. While a motion
    * study is open its timeline keys them at the playhead instead and the
    * study then shows them. A preview's pose is only looked at (AS06): it
-   * is never among what this saves.
+   * is never among what this saves, and neither is the pose an Animate
+   * sweep paused on while nothing has been edited over it (#2957).
    */
   commitOverrides(): void {
-    if (state.editOverrides.size === 0 && state.placementOverrides.size === 0)
-      return;
+    const edits =
+      pausedSweepLayer !== null && state.editOverrides === pausedSweepLayer
+        ? new Map<string, readonly number[]>()
+        : state.editOverrides;
+    if (edits.size === 0 && state.placementOverrides.size === 0) return;
     const values = Object.fromEntries(
-      [...state.editOverrides].map(([id, v]) => [id, [...v]])
+      [...edits].map(([id, v]) => [id, [...v]])
     );
     // A free part's placement is not part of a study: that pose saves.
     if (
@@ -611,12 +615,14 @@ export const assemblyRuntime = {
   /**
    * Ends a sweep `pausePlayback` paused while the parts still show it, as
    * `stop` ends a playing one: the saved values come back, since a sweep's
-   * pose is never an edit (#2957).
+   * pose is never an edit (#2957). True when it ended one.
    */
-  endPausedSweep(): void {
+  endPausedSweep(): boolean {
     const layer = pausedSweepLayer;
     pausedSweepLayer = null;
-    if (layer !== null && state.editOverrides === layer) assemblyRuntime.stop();
+    if (layer === null || state.editOverrides !== layer) return false;
+    assemblyRuntime.stop();
+    return true;
   },
   /** Stops playback; the parts return to their saved values. */
   stop(): void {

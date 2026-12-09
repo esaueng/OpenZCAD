@@ -467,6 +467,54 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ).toEqual([80]);
   });
 
+  it('a Distance committed after a draft paused the Angle sweep saves the Angle where it rests, not where the sweep left it (#2957 re-check)', () => {
+    const { fixture } = mount({ cylindrical: true });
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    expect(screen.getByLabelText<HTMLInputElement>('Angle').value).not.toBe(
+      '12'
+    );
+    const distance = () => screen.getByLabelText<HTMLInputElement>('Distance');
+    // No number: the sweep pauses on its frame and nothing is saved.
+    act(() => distance().focus());
+    fireEvent.change(distance(), { target: { value: '-' } });
+    fireEvent.keyDown(distance(), { key: 'Enter' });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    fireEvent.change(distance(), { target: { value: '5' } });
+    fireEvent.keyDown(distance(), { key: 'Enter' });
+
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([12, 5]);
+  });
+
+  it('a slider that only takes and leaves focus saves nothing of the pose a paused sweep shows (#2957 re-check)', () => {
+    const { fixture, commands } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle.focus());
+    fireEvent.change(angle, { target: { value: '-' } });
+    fireEvent.keyDown(angle, { key: 'Enter' });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    const slider = screen.getByLabelText<HTMLInputElement>('Angle slider');
+    act(() => slider.focus());
+    act(() => slider.blur());
+
+    expect(commands).toEqual([]);
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([12]);
+  });
+
   it('typing during an Animate sweep, with no study open, still saves the typed value', () => {
     const { fixture } = mount();
     const frame = playbackFrames(fixture);
