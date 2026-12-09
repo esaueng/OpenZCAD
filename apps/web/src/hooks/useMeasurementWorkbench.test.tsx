@@ -484,6 +484,97 @@ describe('measurements across a stored-unit conversion', () => {
     expect(row!.result.value).toBeCloseTo(24 / 25.4 ** 2, 12);
   });
 
+  /**
+   * #2361: the conversion's check installs the re-attached row on the first
+   * refresh against the converted document's own bodies, with no old-unit
+   * bodies held (a conversion before they were seen, a copy just opened).
+   */
+  async function checkedAcrossConversion() {
+    const doc = createProjectDocument('Converted', toUserId('user_measure'));
+    const mm = plate(1, 21);
+    const inch = plate(1 / 25.4, 921);
+    const { createSmartMeasurement } = await import('../lib/measurements');
+    const { applyKeptMeasurementCheck, checkKeptMeasurementsAcrossConversion } =
+      await import('../lib/measurementConversionCheck');
+    const stored = createSmartMeasurement(
+      mm,
+      { bodyId: mm.bodyId, kind: 'face', topologyId: 'face:21', hash: 21 },
+      { x: 2, y: 3, z: 2 },
+      doc.version,
+      'mm'
+    )!;
+    const check = checkKeptMeasurementsAcrossConversion(
+      doc.projectId,
+      [stored],
+      { unit: 'mm', bodies: [mm], revision: doc.version },
+      { unit: 'inch', bodies: [inch], revision: doc.version }
+    );
+    expect(check.lost).toEqual([]);
+    load.mockResolvedValue(record(doc.projectId, [stored]));
+    const converted = {
+      ...doc,
+      units: 'inch' as const,
+      version: doc.version + 1
+    };
+    const initialProps = input({
+      doc: converted,
+      modelingLocked: true,
+      exactGeometryReady: false,
+      representations: {},
+      renderedRepresentations: {},
+      viewerBodies: []
+    });
+    const { result, rerender } = renderHook(
+      (props: MeasurementWorkbenchInput) => useMeasurementWorkbench(props),
+      { initialProps }
+    );
+    await waitFor(() =>
+      expect(result.current.measurementHydratedProjectId).toBe(doc.projectId)
+    );
+    act(() =>
+      result.current.installCheckedMeasurements(
+        doc.projectId,
+        converted.version,
+        (rows, revision) => applyKeptMeasurementCheck(rows, check, revision)
+      )
+    );
+    const ready = (props: Partial<MeasurementWorkbenchInput>) =>
+      rerender({
+        ...initialProps,
+        exactGeometryReady: true,
+        representations: { 'body-1': inch },
+        renderedRepresentations: { 'body-1': inch },
+        viewerBodies: [inch],
+        ...props
+      });
+    return { converted, result, ready };
+  }
+
+  it('installs the row the conversion check re-attached (#2361)', async () => {
+    const { converted, result, ready } = await checkedAcrossConversion();
+    ready({});
+    await waitFor(() =>
+      expect(result.current.measurements[0]).toMatchObject({
+        status: 'current',
+        sourceUnit: 'inch',
+        sourceRevision: converted.version
+      })
+    );
+    expect(result.current.measurements[0]!.targets[0]!.hash).toBe(921);
+  });
+
+  it('drops the check once the document moves on before its bodies arrive (#2361)', async () => {
+    const { converted, result, ready } = await checkedAcrossConversion();
+    ready({ doc: { ...converted, version: converted.version + 1 } });
+    await waitFor(() =>
+      expect(result.current.measurements[0]).toMatchObject({
+        status: 'unresolved',
+        sourceUnit: 'inch'
+      })
+    );
+    expect(result.current.measurements[0]!.targets[0]!.hash).toBe(21);
+  });
+
   it('still carries it when the stored list lands after the conversion (#2433)', async () => {
     const doc = createProjectDocument('Converted', toUserId('user_measure'));
     const mm = plate(1, 21);

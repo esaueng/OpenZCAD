@@ -212,17 +212,16 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
       'The kept measurement “Farthest” could not be re-attached and shows Unresolved; measure it again.'
     );
     expect(keepCheckedMeasurements).toHaveBeenCalledOnce();
-    const [projectId, update] = keepCheckedMeasurements.mock.calls[0]!;
+    const [projectId, version, apply] = keepCheckedMeasurements.mock.calls[0]!;
     expect(projectId).toBe(source.projectId);
-    // In inches, at the converted document's version (not the checked one).
-    const kept = update([attachedBefore, lostBefore], 'inch', 9);
+    // Installed for the converted document, at its version.
+    expect(version).toBe(manager.document.version);
+    const kept = apply([attachedBefore, lostBefore], version);
     expect(kept[0]).toEqual({
       ...row('Cap to top', 'inch', 'current'),
-      sourceRevision: 9
+      sourceRevision: version
     });
     expect(kept[1]).toBe(lostBefore);
-    // Undone before the converted build arrives: the row as it was checked.
-    expect(update(kept, 'mm', 10)).toEqual([attachedBefore, lostBefore]);
     tab.giveUp();
   });
 

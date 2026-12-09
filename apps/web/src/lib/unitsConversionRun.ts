@@ -19,8 +19,7 @@ import {
 import {
   DEFAULT_PROJECT_ORGANIZATION,
   type ProjectDocument,
-  type ProjectSummary,
-  type UnitSystem
+  type ProjectSummary
 } from '@openzcad/shared';
 import type {
   ConvertCopyStep,
@@ -82,20 +81,14 @@ export interface UnitsConversionHost {
     result: Extract<CommitUnitsConversionResult, { ok: true }>
   ): void;
   /**
-   * From now on while `projectId` stays open, passes its kept Measure rows
-   * through `update` with the unit and version of the document whenever
-   * either changes (an undo or redo of the conversion), starting with the
-   * document on screen now. Kept beside the earlier conversions' updates,
-   * each a no-op outside its own two units, so undoing several in turn
-   * puts each row back through every one.
+   * Installs the rows `apply` re-attached on the first refresh of
+   * `projectId` at document `version` (the converted one) against its own
+   * bodies, at that revision; dropped if the document moves on first.
    */
   keepCheckedMeasurements(
     projectId: string,
-    update: (
-      current: Measurement[],
-      unit: UnitSystem,
-      revision: number
-    ) => Measurement[]
+    version: number,
+    apply: (current: Measurement[], revision: number) => Measurement[]
   ): void;
   setStatus(message: string): void;
 }
@@ -246,11 +239,12 @@ export async function convertStoredUnitsInPlace(
       : undefined;
   // Each row the check re-attached is kept as it was re-measured on the
   // converted build, so it does not depend on the workbench still holding
-  // the bodies it was kept on; an undo puts back the row as it was checked
-  // (#2361).
+  // the bodies it was kept on (#2361).
   if (check)
-    host.keepCheckedMeasurements(check.projectId, (current, unit, revision) =>
-      applyKeptMeasurementCheck(current, check, unit, revision)
+    host.keepCheckedMeasurements(
+      check.projectId,
+      result.document.version,
+      (current, revision) => applyKeptMeasurementCheck(current, check, revision)
     );
   const { from, to } = prepared.payload;
   const message = `Converted stored units to ${CONVERT_UNIT_WORDS[to]}. “${unitsConvertCheckpointName(from, to)}” was saved first: restore it from Revisions to go back.${lostKeptMeasurementsSentence(check)}`;

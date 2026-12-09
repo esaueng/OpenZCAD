@@ -16,9 +16,9 @@
  * evidence: a unique match under the conversion's scale, never proximity).
  * The review screen lists each row that resolves before the conversion and
  * would not after it, and applying the conversion keeps each re-attached
- * row ({@link applyKeptMeasurementCheck}; undoing it restores the row as
- * checked), so the result no longer depends on what the workspace happened
- * to have cached.
+ * row ({@link applyKeptMeasurementCheck}) on the first refresh against the
+ * converted bodies, so the result no longer depends on what the workspace
+ * happened to have cached.
  */
 import type { DerivedBodyRepresentation, UnitSystem } from '@openzcad/shared';
 import { refreshMeasurements, type Measurement } from './measurements';
@@ -125,54 +125,51 @@ function identityKey(row: Measurement): string {
   ]);
 }
 
-/** `swap` carrying what the user set on `row` since the check. */
-function withUserFields(swap: Measurement, row: Measurement): Measurement {
-  const { renamed: _renamed, note: _note, ...rest } = swap;
+/**
+ * `installed` carrying what the user set on `row` since the check: its
+ * visibility and note, and its title only when they renamed it (a
+ * generated title names the reading in the unit it was taken in).
+ */
+function withUserFields(installed: Measurement, row: Measurement): Measurement {
+  const { renamed: _renamed, note: _note, ...rest } = installed;
   return {
     ...rest,
-    label: row.label,
+    ...(row.renamed ? { label: row.label, renamed: true } : {}),
     visible: row.visible,
-    ...(row.renamed !== undefined ? { renamed: row.renamed } : {}),
     ...(row.note !== undefined ? { note: row.note } : {})
   };
 }
 
 /**
- * `current` as the document now stored in `unit`, at `revision`, needs it
- * from the check. In the converted unit, each row the check re-attached
- * that still names what it named when checked becomes its converted self,
- * measured at `revision`; back in the source unit (the conversion undone),
- * each such converted row that still names the converted entities becomes
- * the row as it was checked, whose identity names its entity there again.
- * Either way the row keeps the label, note and visibility it has now. A row
- * re-picked or deleted since is left to the workbench's refresh. Returns
- * `current` itself when nothing changes.
+ * `current` with each row the check re-attached, and that still names what
+ * it named when checked, replaced by its converted self measured at
+ * `revision` (with what the user set on it since). The workbench applies it
+ * once, on the first refresh against the converted document's own bodies,
+ * so those bodies are held when the row next needs them (an undo then
+ * re-attaches it back from them, as any converted row). A row re-picked or
+ * deleted since is left to that refresh. Returns `current` itself when
+ * nothing changes.
  */
 export function applyKeptMeasurementCheck(
   current: Measurement[],
   check: KeptMeasurementConversionCheck,
-  unit: UnitSystem,
   revision: number
 ): Measurement[] {
-  const forward = unit === check.to;
-  if (!forward && unit !== check.from) return current;
-  const swaps = new Map<string, Measurement>();
+  const installs = new Map<string, Measurement>();
   for (const { before, after } of check.rows) {
     if (after.status !== 'current') continue;
-    if (forward) {
-      const { checkedRevision: _checkedRevision, ...converted } = after;
-      swaps.set(identityKey(before), {
-        ...converted,
-        sourceRevision: revision
-      });
-    } else swaps.set(identityKey(after), before);
+    const { checkedRevision: _checkedRevision, ...converted } = after;
+    installs.set(identityKey(before), {
+      ...converted,
+      sourceRevision: revision
+    });
   }
   let changed = false;
   const next = current.map((row) => {
-    const swap = swaps.get(identityKey(row));
-    if (!swap) return row;
+    const installed = installs.get(identityKey(row));
+    if (!installed) return row;
     changed = true;
-    return withUserFields(swap, row);
+    return withUserFields(installed, row);
   });
   return changed ? next : current;
 }

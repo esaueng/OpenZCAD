@@ -2424,7 +2424,6 @@ import { SEALED_SHELF_APPLIED_EVENT } from './lib/sealedShelfCore';
 import type * as SealedShelf from './lib/sealedShelfState';
 import type * as UnitsConversionRun from './lib/unitsConversionRun';
 import type { UnitsConversionPreparationWithMeasurements } from './lib/unitsConversionWorkerClient';
-import type { Measurement } from './lib/measurements';
 import type * as CloudDataDeletionRun from './lib/cloudDataDeletionRun';
 import type * as AccountProjectRestoreRun from './lib/accountProjectRestoreRun';
 import {
@@ -13037,6 +13036,7 @@ export function App() {
     measurementHydratedProjectId,
     measurementDisplay,
     flushMeasurementPersistence,
+    installCheckedMeasurements,
     previewMeasurement,
     clearMeasurementPicks,
     chooseMeasurementReading,
@@ -13072,40 +13072,6 @@ export function App() {
     for (const listener of [...measurementsLoadedListenersRef.current])
       listener();
   }, [measurementHydratedProjectId]);
-  /**
-   * The conversions' checks of the open project, oldest first, kept while
-   * it stays open (#2361): undoing several conversions in a row passes each
-   * row back through every one.
-   */
-  const checkedMeasurementsRef = useRef<{
-    projectId: string;
-    updates: ((
-      current: Measurement[],
-      unit: UnitSystem,
-      revision: number
-    ) => Measurement[])[];
-  } | null>(null);
-  useEffect(() => {
-    const checked = checkedMeasurementsRef.current;
-    if (!checked) return;
-    const current = managerRef.current?.document;
-    if (!current || current.projectId !== checked.projectId) {
-      checkedMeasurementsRef.current = null;
-      return;
-    }
-    if (measurementHydratedProjectId !== current.projectId) return;
-    setMeasurements((rows) =>
-      checked.updates.reduceRight(
-        (kept, update) => update(kept, current.units, current.version),
-        rows
-      )
-    );
-  }, [
-    doc?.projectId,
-    doc?.units,
-    measurementHydratedProjectId,
-    setMeasurements
-  ]);
   // #2422: where a save preview still building was asked from. Leaving it
   // any way (a workspace, a tool, a sketch, an edit, Measure, the Revisions
   // panel closed or moved, another project) ends that request when it lands.
@@ -30962,16 +30928,7 @@ export function App() {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      keepCheckedMeasurements: (projectId, update) => {
-        const kept = checkedMeasurementsRef.current;
-        checkedMeasurementsRef.current = {
-          projectId,
-          updates: [
-            ...(kept?.projectId === projectId ? kept.updates : []).slice(-7),
-            update
-          ]
-        };
-      },
+      keepCheckedMeasurements: installCheckedMeasurements,
       showConverted: (result) => {
         const next = result.document;
         recordLocalCommit(next, result.checkpoint.derived.bodyRepresentations);
