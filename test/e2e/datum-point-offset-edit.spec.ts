@@ -226,6 +226,34 @@ test('a point offset from an earlier point reopens, edits its height and rebuild
     from: { type: 'datum-point', datumFeatureId: first.featureId },
     offset: { x: 0, y: 0, z: 8 }
   });
+
+  // Edit properties on Point 1's row while Point 2 is open edits Point 1:
+  // it is never taken as Point 2's pick, which would drop its source.
+  await page.locator('.feature-row-main', { hasText: 'Point 2' }).click();
+  await expect(editBar).toBeVisible();
+  const firstRow = page.locator('.feature-row', { hasText: 'Point 1' });
+  await firstRow.hover();
+  await firstRow.getByRole('button', { name: /^More actions for / }).click();
+  await page.getByRole('menuitem', { name: 'Edit properties' }).click();
+  const firstBar = page.getByRole('group', { name: 'Edit Point 1 command' });
+  await expect(firstBar).toBeVisible();
+  await expect(editBar).toHaveCount(0);
+  await firstBar.getByRole('button', { name: /Cancel/ }).click();
+  await expect(firstBar).toHaveCount(0);
+  await expect(page.locator('.save-state')).toHaveClass(/is-synced/);
+  stored = await storedProject(page, projectName);
+  expect(storedFeature(stored, 'Point 2').data.definition).toEqual({
+    kind: 'offset',
+    from: { type: 'datum-point', datumFeatureId: first.featureId },
+    offset: { x: 0, y: 0, z: 8 }
+  });
+  await expect
+    .poll(
+      async () =>
+        (await drawn<{ origin: Vec }>(canvas, 'data-e2e-datum-planes'))[0]
+          ?.origin.z
+    )
+    .toBeCloseTo(8, 6);
   await expectBodyCount(page, 2);
   expect(errors).toEqual([]);
 });

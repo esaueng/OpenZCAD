@@ -38217,12 +38217,21 @@ export function App() {
     handleSelectFeatureFromTree(nodeId, false);
   }
 
-  function handleSelectFeatureFromTree(nodeId: string, toggle = true) {
+  /**
+   * `asPick` false opens the row's own editor even while a running command
+   * takes datum rows as picks: Edit properties edits the datum, it never
+   * picks it (#2346).
+   */
+  function handleSelectFeatureFromTree(
+    nodeId: string,
+    toggle = true,
+    asPick = true
+  ) {
     const current = managerRef.current?.document;
     if (!current) return;
     // A datum plane's row is a plane an in-place Mirror or Split can take:
     // the way to reach one a body hides in the viewport.
-    const clicked = ownEntry(current.nodes, nodeId);
+    const clicked = asPick ? ownEntry(current.nodes, nodeId) : undefined;
     // So is it a Plane's or Axis's source, or a plane for a picture.
     // M10: an Align by references takes a datum axis's or point's row as
     // its target too.
@@ -40432,7 +40441,7 @@ export function App() {
         run: () => {
           // In the compact workspace the edit form is the sheet's next page.
           if (compactShell) openCompactPanel(null);
-          handleSelectFeatureFromTree(feature.id);
+          handleSelectFeatureFromTree(feature.id, true, false);
         }
       },
       ...(featureEditsInPlace(feature)
