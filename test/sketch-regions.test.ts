@@ -887,6 +887,39 @@ describe('mergeEndpointNodes', () => {
     expect(stats.distanceChecks).toBeLessThan(points.length * 4);
   });
 
+  it('does not let a box corner prune the only link', () => {
+    // Math.hypot is not monotonic in its last bit: the box corner (x, y)
+    // measures just beyond the tolerance while the point (x + u, y) past it
+    // measures within. Pruning on the box alone left two nodes.
+    const u = Number.EPSILON;
+    const x = 1.5 + 5 * u;
+    const y = 1.125 + u;
+    const tolerance = 1.875 + 4 * u;
+    const points = [
+      { x: 0, y: 0 },
+      { x: x + u, y },
+      ...Array.from({ length: 16 }, (_, i) => ({ x, y: y + 0.01 + i * 0.001 })),
+      ...Array.from({ length: 17 }, (_, i) => ({
+        x: 1.45,
+        y: 1.26 + i * 0.001
+      }))
+    ];
+    const expected = partition(bruteForceComponents(points, tolerance));
+    expect(partition(mergeEndpointNodes(points, tolerance))).toBe(expected);
+    // And a box measured within must not join a pair that is beyond.
+    const beyond = [
+      { x: 0, y: 0 },
+      { x, y },
+      ...Array.from({ length: 16 }, (_, i) => ({
+        x: x + u,
+        y: y - 0.01 - i * 0.001
+      }))
+    ];
+    expect(partition(mergeEndpointNodes(beyond, tolerance))).toBe(
+      partition(bruteForceComponents(beyond, tolerance))
+    );
+  });
+
   it('settles a cell that rounding leaves unconfirmed', () => {
     // At 2^53 scale two points √2 apart share a cell of a tolerance of 1;
     // the third links them. Listed diagonal ends first, the cell's first
