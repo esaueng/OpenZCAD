@@ -226,6 +226,42 @@ describe('legacy repair guard', () => {
     expect(guarded(onPlate.document, onPlate.bodyId)).toBe(false);
   });
 
+  it('reads a sketch where it was placed, before a later cut (review)', () => {
+    // A sketch on the block, placed before the block is cut, resolves on the
+    // uncut block; the cut between it and its extrusion is not its history.
+    let start = box(createProjectDocument('Early sketch', user), 'Block');
+    const block = start.bodyId;
+    const sketch = addSketchFeature(start.document, {
+      name: 'Early',
+      planeRef: faceOn(block),
+      objects: [
+        { objectKind: 'rectangle', centerX: 0, centerY: 0, width: 2, height: 2 }
+      ]
+    });
+    const a = box(sketch.document, 'A');
+    start = box(a.document, 'B');
+    const cut = booleanBodies(start.document, {
+      name: 'Drill',
+      operation: 'subtract',
+      targetBodyIds: [block, a.bodyId, start.bodyId]
+    });
+    const boss = extrudeSketch(cut.document, {
+      name: 'Boss',
+      sketchId: sketch.sketchId,
+      distance: 5,
+      operation: 'new-body'
+    });
+    expect(guarded(boss.document, boss.bodyId)).toBe(false);
+    // Re-placed on the cut's result, the same sketch does reach the cut.
+    const moved = structuredClone(boss.document);
+    for (const node of Object.values(moved.nodes)) {
+      if (node.kind === 'sketch' && node.sketchId === sketch.sketchId) {
+        node.planeRef = faceOn(cut.bodyId);
+      }
+    }
+    expect(guarded(moved, boss.bodyId)).toBe(true);
+  });
+
   it('follows a sketch on a datum plane offset from the cut (#2506)', () => {
     const cut = multiToolCut();
     const datum = addDatumPlane(cut.document, {

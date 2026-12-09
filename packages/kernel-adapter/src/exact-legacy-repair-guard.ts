@@ -25,7 +25,9 @@
  *
  * A feature's references reach past its own data (#2506): the sketch it
  * names brings in the body face it is attached to and the edges it projects,
- * and a datum it names, by feature id, is walked like a body's maker. An
+ * read where the Sketch feature places it (a cut made after the sketch does
+ * not reach it), and a datum it names, by feature id, is walked like a
+ * body's maker. An
  * operand a feature only reads and leaves live (a Boolean's kept tool, a
  * Split's kept original) does not make that feature part of the operand's
  * history: the operand is unchanged under its own id.
@@ -132,12 +134,22 @@ export function descendsFromMultiToolSubtract(
   const featureIds = new Set<string>(
     features.map((feature) => feature.featureId)
   );
-  // Per feature: every string its data holds, and every string the sketches
-  // it names hold. Only the data says which bodies the feature writes; the
-  // sketches are read.
+  // The Sketch feature that places each sketch in the history. A sketch
+  // resolves its plane and projections there, not where it is used.
+  const sketchOwners = new Map<string, number>();
+  features.forEach((feature, at) => {
+    if (feature.data.featureKind === 'sketch') {
+      sketchOwners.set(feature.data.sketchId, at);
+    }
+  });
+  // Per feature: every string its data holds; every string the sketches it
+  // reads at its own position hold (the sketch a Sketch feature places, or
+  // one no earlier Sketch feature places); and the earlier Sketch features
+  // whose sketches it uses. Only the data says which bodies it writes.
   const strings: Set<string>[] = [];
   const sketchStrings: Set<string>[] = [];
-  for (const feature of features) {
+  const sketchFeatures: string[][] = [];
+  features.forEach((feature, at) => {
     const data = feature.data;
     publish(
       feature.featureId,
@@ -148,18 +160,26 @@ export function descendsFromMultiToolSubtract(
     const all = new Set<string>();
     stringsOf(data, all, known);
     const read = new Set<string>();
+    const placed: string[] = [];
     for (const value of all) {
-      for (const node of sketches.get(value) ?? [])
-        stringsOf(node, read, known);
+      const nodes = sketches.get(value);
+      if (!nodes) continue;
+      const owner = sketchOwners.get(value);
+      if (owner !== undefined && owner < at) {
+        placed.push(features[owner]!.featureId);
+      } else {
+        for (const node of nodes) stringsOf(node, read, known);
+      }
     }
     strings.push(all);
     sketchStrings.push(read);
-  }
+    sketchFeatures.push(placed);
+  });
   for (const list of outputs.values()) for (const id of list) known.add(id);
   const lineage = new Set<string>([bodyId]);
   const published = new Set<string>();
-  // Features the history names by id (a datum a sketch or a cut stands on),
-  // and those the walk has reached.
+  // Features the history names by id (a datum a sketch or a cut stands on,
+  // the Sketch feature that places a sketch), and those the walk reached.
   const named = new Set<string>();
   const reached = new Set<string>();
   for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
@@ -194,6 +214,7 @@ export function descendsFromMultiToolSubtract(
       if (known.has(value)) lineage.add(value);
       if (featureIds.has(value)) named.add(value);
     }
+    for (const id of sketchFeatures[earlier]!) named.add(id);
   }
   // A body in the history no earlier feature declares has an unknown origin,
   // and so does a named feature the walk never reached (not earlier).
