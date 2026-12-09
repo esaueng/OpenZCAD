@@ -257,18 +257,35 @@ export function explodedSheetFingerprint(
 }
 
 /**
+ * #2435: marks what a sheet whose every view is pinned to a row draws of the
+ * active build, for a view pinned to the active row. It names the drawing
+ * (its projections, tessellations and kept drawings), not what the sheet is
+ * fenced to: whichever row is active, such a sheet is current while the rows
+ * it draws build as they did, so it is never saved or compared.
+ */
+export const ACTIVE_DRAW_FENCE = '|a:';
+
+/** A sheet fingerprint without its active-build part (`ACTIVE_DRAW_FENCE`). */
+export function withoutActiveDraw(fingerprint: string): string {
+  const at = fingerprint.indexOf(ACTIVE_DRAW_FENCE);
+  return at < 0 ? fingerprint : fingerprint.slice(0, at);
+}
+
+/**
  * A sheet's saved fence in its parts: the model fingerprint, then its
  * exploded views' placements (`|x:`, AS03), the content of the rows its
  * views name (`|r:`, F06) and what its views draw from pinned parts' own
  * rows (`|p:`, #2840), each empty when the sheet was saved without it. A
- * fence saved before a part was added still parses, with no `|p:`.
+ * fence saved before a part was added still parses, with no `|p:`. What a
+ * fingerprint names of the active build (`|a:`, #2435) is not part of it.
  */
-export function sheetFenceParts(fingerprint: string): {
+export function sheetFenceParts(fenced: string): {
   base: string;
   exploded: string;
   rows: string;
   parts: string;
 } {
+  const fingerprint = withoutActiveDraw(fenced);
   const partsAt = fingerprint.indexOf('|p:');
   const rest = partsAt < 0 ? fingerprint : fingerprint.slice(0, partsAt);
   const rowsAt = rest.indexOf('|r:');

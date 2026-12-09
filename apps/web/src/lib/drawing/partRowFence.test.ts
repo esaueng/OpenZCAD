@@ -5,7 +5,12 @@ import type {
   DrawingView,
   DrawingViewId
 } from '@openzcad/shared';
-import { sheetFenceParts, storedSheetFence } from './sheetSources';
+import {
+  ACTIVE_DRAW_FENCE,
+  sheetFenceParts,
+  storedSheetFence,
+  withoutActiveDraw
+} from './sheetSources';
 import {
   PART_FENCE,
   ROW_SEPARATOR,
@@ -103,6 +108,30 @@ describe('sheet fence parts (#2840)', () => {
       'base|x:ex|r:rows|p:parts'
     );
     expect(storedSheetFence(sheet(false), false)).toBe('base|p:parts');
+  });
+
+  it('reads what a fingerprint names of the active build as no part of the fence (#2435)', () => {
+    const drawing = `base|r:rows|p:parts${ACTIVE_DRAW_FENCE}v1:active`;
+    expect(withoutActiveDraw(drawing)).toBe('base|r:rows|p:parts');
+    expect(withoutActiveDraw('base|r:rows')).toBe('base|r:rows');
+    expect(sheetFenceParts(drawing)).toEqual({
+      base: 'base',
+      exploded: '',
+      rows: 'rows',
+      parts: 'parts'
+    });
+    expect(sheetFenceParts(`base|r:rows${ACTIVE_DRAW_FENCE}v1:a`).rows).toBe(
+      'rows'
+    );
+    expect(
+      storedSheetFence(
+        {
+          views: [{ viewId: 'dvw_a' } as unknown as DrawingView],
+          source: { fingerprint: drawing }
+        },
+        true
+      )
+    ).toBe('base|r:rows|p:parts');
   });
 });
 

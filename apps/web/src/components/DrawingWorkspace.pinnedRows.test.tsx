@@ -1489,8 +1489,16 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
     await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
     expect(screen.queryByText('Model changed')).toBeNull();
+    // Each view's outline, as projected: Wide's is 30 mm wider at 1:1.
+    const outlines = () =>
+      [...canvas.querySelectorAll('.drawing-view-hit')].map((hit) =>
+        Number(hit.getAttribute('width'))
+      );
+    const [wide, narrow] = outlines();
+    expect(wide! - narrow!).toBeCloseTo(30, 3);
     // Narrow, then a row no view draws, then Wide again is made active:
-    // every view still draws the row it is pinned to, as it was drawn.
+    // every view still draws the row it is pinned to, as it was drawn,
+    // never the outline the other view drew from the active build.
     for (const rowId of [NARROW, THIRD, WIDE]) {
       view.rerender(
         sizedWorkspace(activateConfiguration(sized.document, { rowId }), sheet)
@@ -1498,8 +1506,11 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await drawn();
       await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
       await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      await waitFor(() => expect(outlines()).toEqual([wide, narrow]));
       expect(screen.queryByText('Model changed')).toBeNull();
       expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+      const texts = svgTexts(await exported('SVG'));
+      expect(texts).toEqual(expect.arrayContaining(['70', '40']));
     }
   });
 
