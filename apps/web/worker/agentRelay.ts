@@ -84,6 +84,13 @@ export const AGENT_RELAY_RESERVATION_BYTES = 8 * 1024 * 1024;
  * sender that outruns it (four full frames).
  */
 export const AGENT_RELAY_MAX_QUEUED_BYTES = 4 * AGENT_RELAY_MAX_FRAME_BYTES;
+/**
+ * How soon a slot retries a refund its account did not acknowledge. Each
+ * further failure doubles the wait, up to {@link AGENT_RELAY_REFUND_RETRY_MAX_MS}.
+ */
+export const AGENT_RELAY_REFUND_RETRY_MS = 60_000;
+/** The longest wait between two attempts at one pending refund. */
+export const AGENT_RELAY_REFUND_RETRY_MAX_MS = 60 * 60_000;
 
 export interface AgentRelayLimits {
   /** Paired sessions the account may hold at once. */
@@ -244,7 +251,10 @@ export async function claimAgentRelaySlot(
 interface RelayStorage {
   get<T>(key: string): Promise<T | undefined>;
   put(key: string, value: unknown): Promise<void>;
+  delete(key: string | string[]): Promise<unknown>;
+  list<T>(options: { prefix: string }): Promise<Map<string, T>>;
   deleteAll(): Promise<void>;
+  getAlarm(): Promise<number | null>;
   setAlarm(time: number): Promise<void>;
   deleteAlarm(): Promise<void>;
 }
@@ -285,6 +295,44 @@ interface SlotRecord {
   accountId?: string;
   /** Once ended: when the tombstone is deleted. */
   deleteAt?: number;
+}
+
+/**
+ * Bytes a slot owes back to its account, kept in the slot's storage (key
+ * `refunds`) from before the first attempt until the account acknowledges
+ * them. `id` is random and the account applies each id at most once, so a
+ * retry after a lost acknowledgement never credits twice.
+ */
+interface PendingRefund {
+  id: string;
+  accountId: string;
+  /** The month (`YYYY-MM`, UTC) the bytes were charged to. */
+  period: string;
+  bytes: number;
+  /** Failed attempts so far. */
+  attempts: number;
+  /** When the next attempt is due. */
+  retryAt: number;
+}
+
+function refundRetryDelay(attempts: number): number {
+  return Math.min(
+    AGENT_RELAY_REFUND_RETRY_MS * 2 ** Math.max(0, attempts - 1),
+    AGENT_RELAY_REFUND_RETRY_MAX_MS
+  );
+}
+
+function isPendingRefund(value: unknown): value is PendingRefund {
+  const entry = value as Partial<PendingRefund> | null;
+  return (
+    typeof entry?.id === 'string' &&
+    typeof entry.accountId === 'string' &&
+    typeof entry.period === 'string' &&
+    Number.isSafeInteger(entry.bytes) &&
+    entry.bytes! > 0 &&
+    Number.isSafeInteger(entry.attempts) &&
+    typeof entry.retryAt === 'number'
+  );
 }
 
 /** The tab socket's attachment: the session's counters survive hibernation. */
@@ -336,13 +384,18 @@ function parseCredential(raw: string | null): Credential | null {
 // --- AgentRelay: one slot ----------------------------------------------------
 
 /**
- * One relay slot. Its storage holds {@link SlotRecord} and nothing else;
- * frames pass through memory only, one direction at a time in arrival order.
+ * One relay slot. Its storage holds {@link SlotRecord} and, while the account
+ * has not acknowledged them, the {@link PendingRefund}s it owes; frames pass
+ * through memory only, one direction at a time in arrival order.
  */
 export class AgentRelay extends DurableObject {
   private readonly relayContext: RelayContext;
   private readonly relayEnv: AgentRelayEnv;
   private record: SlotRecord | null | undefined;
+  /** Refunds not yet acknowledged, mirrored in storage (`refunds`). */
+  private refunds: PendingRefund[] | undefined;
+  /** Refund passes run one at a time, in order. */
+  private refunding: Promise<void> = Promise.resolve();
   /** Serializes forwarding so a reservation round trip cannot reorder. */
   private forwarding: Promise<void> = Promise.resolve();
   private queuedBytes = 0;
@@ -367,7 +420,160 @@ export class AgentRelay extends DurableObject {
       this.record =
         (await this.relayContext.storage.get<SlotRecord>('slot')) ?? null;
     }
+    await this.loadRefunds();
     return this.record;
+  }
+
+  private async loadRefunds(): Promise<PendingRefund[]> {
+    if (this.refunds === undefined) {
+      const stored = await this.relayContext.storage.get<unknown[]>('refunds');
+      // Another load may have filled the cache (or queued) meanwhile.
+      this.refunds ??= Array.isArray(stored)
+        ? stored.filter(isPendingRefund)
+        : [];
+    }
+    return this.refunds;
+  }
+
+  private persistRefunds(): Promise<unknown> {
+    const pending = this.refunds ?? [];
+    return pending.length > 0
+      ? this.relayContext.storage.put('refunds', pending)
+      : this.relayContext.storage.delete('refunds');
+  }
+
+  /**
+   * Records that `bytes` charged to `period` go back to the account, without
+   * awaiting (the caller awaits the write it returns), so it can sit in the
+   * same synchronous step as the change that frees the bytes and the alarm
+   * that retries it: writes with no await between them land together. The
+   * cache must be loaded ({@link load}).
+   */
+  private queueRefund(
+    accountId: string,
+    period: string,
+    bytes: number
+  ): { id: string; written: Promise<unknown> } | null {
+    if (bytes <= 0) return null;
+    const id = crypto.randomUUID();
+    this.refunds = [
+      ...(this.refunds ?? []),
+      {
+        id,
+        accountId,
+        period,
+        bytes,
+        attempts: 0,
+        // Offered at once by the caller; this is the retry should that
+        // attempt never report back (the object restarted meanwhile).
+        retryAt: Date.now() + AGENT_RELAY_REFUND_RETRY_MS
+      }
+    ];
+    return { id, written: this.persistRefunds() };
+  }
+
+  /**
+   * Owes `bytes` back to the account (outside {@link end}): recorded and
+   * scheduled first, then offered at once. The cache must be loaded.
+   */
+  private async returnBytes(
+    accountId: string,
+    period: string,
+    bytes: number
+  ): Promise<void> {
+    if (bytes <= 0) return;
+    const current = await this.relayContext.storage.getAlarm();
+    // The refund and the alarm that retries it are written in one step.
+    const queued = this.queueRefund(accountId, period, bytes)!;
+    const alarmed = this.relayContext.storage.setAlarm(
+      Math.min(current ?? Infinity, this.refundDueAt()!)
+    );
+    await queued.written;
+    await alarmed;
+    await this.flushRefunds([queued.id]);
+  }
+
+  /** When the earliest pending refund is due, if any is pending. */
+  private refundDueAt(): number | null {
+    let due: number | null = null;
+    for (const entry of this.refunds ?? []) {
+      due = due === null ? entry.retryAt : Math.min(due, entry.retryAt);
+    }
+    return due;
+  }
+
+  /** Sets the alarm for `time`, or earlier when a pending refund is due. */
+  private async setAlarm(time: number): Promise<void> {
+    const due = this.refundDueAt();
+    await this.relayContext.storage.setAlarm(
+      due === null ? time : Math.min(time, due)
+    );
+  }
+
+  /**
+   * Offers every due refund, and those in `now` not yet tried at all, to
+   * its account. An acknowledged one, or one charged to a month that has
+   * closed (which takes no refund), is dropped; a failed one waits for its
+   * next attempt on the alarm. Refunds not due keep their schedule.
+   */
+  private flushRefunds(now: readonly string[] = []): Promise<void> {
+    const run = this.refunding
+      .then(() => this.flushRefundsOnce(new Set(now)))
+      .catch((error: unknown) => {
+        // Storage failed: what is cached is retried by the next pass.
+        console.error('Agent relay refund pass failed.', errorName(error));
+      });
+    this.refunding = run;
+    return run;
+  }
+
+  private async flushRefundsOnce(forced: ReadonlySet<string>): Promise<void> {
+    const now = Date.now();
+    const period = utcPeriod(now);
+    const settled = new Set<string>();
+    const failed = new Map<string, PendingRefund>();
+    for (const entry of await this.loadRefunds()) {
+      if (entry.period !== period) {
+        settled.add(entry.id);
+        continue;
+      }
+      // `now` is a refund's first offer only: once any pass has tried it
+      // (an earlier pass this one waited behind), its backoff holds.
+      const first = forced.has(entry.id) && entry.attempts === 0;
+      if (entry.retryAt > now && !first) continue;
+      try {
+        await this.accounts(entry.accountId).refund(
+          entry.accountId,
+          entry.period,
+          entry.bytes,
+          entry.id
+        );
+        settled.add(entry.id);
+      } catch (error) {
+        console.error('Agent relay refund failed.', errorName(error));
+        const attempts = entry.attempts + 1;
+        failed.set(entry.id, {
+          ...entry,
+          attempts,
+          retryAt: Date.now() + refundRetryDelay(attempts)
+        });
+      }
+    }
+    if (settled.size === 0 && failed.size === 0) return;
+    const current = await this.relayContext.storage.getAlarm();
+    // Refunds queued while this pass awaited stay as they are. What is left
+    // and the alarm that retries it are written in one step.
+    this.refunds = (this.refunds ?? [])
+      .filter((entry) => !settled.has(entry.id))
+      .map((entry) => failed.get(entry.id) ?? entry);
+    const written = this.persistRefunds();
+    const due = this.refundDueAt();
+    const alarmed =
+      due !== null && (current === null || current > due)
+        ? this.relayContext.storage.setAlarm(due)
+        : null;
+    await written;
+    await alarmed;
   }
 
   private async save(record: SlotRecord): Promise<void> {
@@ -444,7 +650,7 @@ export class AgentRelay extends DurableObject {
       expiresAt: now + AGENT_RELAY_UNPAIRED_MS
     };
     await this.save(record);
-    await this.relayContext.storage.setAlarm(record.expiresAt);
+    await this.setAlarm(record.expiresAt);
     const pair = new WebSocketPair();
     const server = pair[1];
     this.relayContext.acceptWebSocket(server, ['shim']);
@@ -482,6 +688,7 @@ export class AgentRelay extends DurableObject {
 
     this.claiming = accountId;
     let reserved = 0;
+    let attached = false;
     let period = utcPeriod(now);
     const accounts = this.accounts(accountId);
     try {
@@ -516,7 +723,10 @@ export class AgentRelay extends DurableObject {
         Date.now() >= current.expiresAt ||
         !this.socket('shim')
       ) {
-        await accounts.refund(accountId, period, reserved);
+        // Owed back from here on by the pending refund, never again below.
+        const owed = reserved;
+        reserved = 0;
+        await this.returnBytes(accountId, period, owed);
         await accounts.finish(accountId, record.slot);
         if (current?.state === 'open') {
           await this.end('slot-expired', AGENT_RELAY_CLOSE.expired);
@@ -545,7 +755,10 @@ export class AgentRelay extends DurableObject {
         lastFrameAt: pairedAt,
         checkedAt: pairedAt
       } satisfies TabSession);
-      await this.relayContext.storage.setAlarm(
+      // The session holds the reservation now; its end returns it.
+      reserved = 0;
+      attached = true;
+      await this.setAlarm(
         Math.min(
           pairedAt + AGENT_RELAY_IDLE_MS,
           pairedAt + AGENT_RELAY_SESSION_RECHECK_MS
@@ -558,8 +771,19 @@ export class AgentRelay extends DurableObject {
       return new Response(null, { status: 101, webSocket: pair[0] });
     } catch (error) {
       console.error('Agent relay claim failed.', errorName(error));
-      if (reserved > 0) {
-        await accounts.refund(accountId, period, reserved).catch(() => {});
+      if (attached) {
+        // The paired session owns the reservation: ending it returns that
+        // once and releases the account's session.
+        await this.end('relay-error', AGENT_RELAY_CLOSE.overloaded).catch(
+          () => {}
+        );
+      } else if (reserved > 0) {
+        try {
+          await this.load();
+          await this.returnBytes(accountId, period, reserved);
+        } catch {
+          // Storage itself failed; nothing more can be kept.
+        }
         await accounts.finish(accountId, record.slot).catch(() => {});
       }
       return refusal(503, 'AGENT_RELAY_UNAVAILABLE', 'Try connecting again.');
@@ -674,11 +898,7 @@ export class AgentRelay extends DurableObject {
       // The session may have ended while the reservation ran.
       const after = this.tabSession();
       if (this.record?.state !== 'paired' || !after) {
-        if (grant.granted > 0) {
-          await this.accounts(session.accountId)
-            .refund(session.accountId, grant.period, grant.granted)
-            .catch(() => {});
-        }
+        await this.returnBytes(session.accountId, grant.period, grant.granted);
         return;
       }
       if (grant.granted > 0) {
@@ -737,9 +957,7 @@ export class AgentRelay extends DurableObject {
     if (first && (await this.load())?.state === 'paired') {
       // A drain that stalls (a reservation that never settles) is ended by
       // the alarm at this deadline.
-      await this.relayContext.storage.setAlarm(
-        this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS
-      );
+      await this.setAlarm(this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS);
     }
     await this.forwarding;
     await this.end('peer-closed', AGENT_RELAY_CLOSE.peerClosed, socket);
@@ -752,14 +970,21 @@ export class AgentRelay extends DurableObject {
   async alarm(): Promise<void> {
     const record = await this.load();
     if (!record) return;
+    // Refunds the account has not acknowledged are retried first.
+    if ((this.refunds ?? []).length > 0) await this.flushRefunds();
     const now = Date.now();
     if (record.state === 'ended') {
-      if (now >= (record.deleteAt ?? 0)) {
+      // The tombstone outlives its deadline while a refund is still owed
+      // (at most until the refund's month closes).
+      const deleteAt = record.deleteAt ?? 0;
+      const due = this.refundDueAt();
+      if (now >= deleteAt && due === null) {
         this.record = null;
+        this.refunds = [];
         await this.relayContext.storage.deleteAll();
         await this.relayContext.storage.deleteAlarm();
       } else {
-        await this.relayContext.storage.setAlarm(record.deleteAt!);
+        await this.setAlarm(now >= deleteAt ? due! : deleteAt);
       }
       return;
     }
@@ -767,7 +992,7 @@ export class AgentRelay extends DurableObject {
       if (now >= record.expiresAt) {
         await this.end('slot-expired', AGENT_RELAY_CLOSE.expired);
       } else {
-        await this.relayContext.storage.setAlarm(record.expiresAt);
+        await this.setAlarm(record.expiresAt);
       }
       return;
     }
@@ -776,9 +1001,7 @@ export class AgentRelay extends DurableObject {
     // alarm ends it after AGENT_RELAY_CLOSE_DRAIN_MS.
     if (this.closing.size > 0) {
       if (now - this.closingSince < AGENT_RELAY_CLOSE_DRAIN_MS) {
-        await this.relayContext.storage.setAlarm(
-          this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS
-        );
+        await this.setAlarm(this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS);
       } else {
         // The closing end's attachment would still pass for a live
         // session below; a stalled drain ends here.
@@ -838,7 +1061,7 @@ export class AgentRelay extends DurableObject {
     if (this.closing.size > 0) {
       next = Math.min(next, this.closingSince + AGENT_RELAY_CLOSE_DRAIN_MS);
     }
-    await this.relayContext.storage.setAlarm(next);
+    await this.setAlarm(next);
   }
 
   /**
@@ -858,25 +1081,44 @@ export class AgentRelay extends DurableObject {
     // A tab that closed may be waiting on its last frames (`closing`).
     const tab = this.tabSession(closing);
     const sockets = this.relayContext.getWebSockets();
+    let deleteAt: number | null = null;
+    let owed: string | null = null;
     if (record && record.state !== 'ended') {
       const now = Date.now();
+      deleteAt = now + AGENT_RELAY_SLOT_TOMBSTONE_MS;
+      // The unspent allowance moves from the tab's attachment to a pending
+      // refund in the same step, and is written with the ended record and
+      // the alarm that retries it, so it is owed back exactly once whatever
+      // fails after this.
+      const queued =
+        record.state === 'paired' && record.accountId && tab
+          ? this.queueRefund(
+              record.accountId,
+              tab.session.allowancePeriod,
+              tab.session.allowance
+            )
+          : null;
       if (tab) {
         relaySocket(tab.socket).serializeAttachment({
           ...tab.session,
           allowance: 0
         } satisfies TabSession);
       }
-      await this.save({
+      const saved = this.save({
         v: 1,
         slot: record.slot,
         state: 'ended',
         openedAt: record.openedAt,
         expiresAt: record.expiresAt,
-        deleteAt: now + AGENT_RELAY_SLOT_TOMBSTONE_MS
+        deleteAt
       });
-      await this.relayContext.storage.setAlarm(
-        now + AGENT_RELAY_SLOT_TOMBSTONE_MS
-      );
+      // Early enough to retry the refund should the offer below never
+      // report back (its storage call is made before `setAlarm` awaits).
+      const alarmed = this.setAlarm(deleteAt);
+      owed = queued?.id ?? null;
+      await queued?.written;
+      await saved;
+      await alarmed;
     }
     for (const socket of sockets) {
       try {
@@ -886,16 +1128,21 @@ export class AgentRelay extends DurableObject {
       }
     }
     if (record?.state === 'paired' && record.accountId) {
-      const accounts = this.accounts(record.accountId);
+      // A refund that fails here stays pending and is retried on the alarm.
+      await this.flushRefunds(owed ? [owed] : []);
+      if (
+        deleteAt !== null &&
+        this.refundDueAt() === null &&
+        this.record?.state === 'ended'
+      ) {
+        // Every refund was acknowledged: back to the tombstone's deadline.
+        await this.relayContext.storage.setAlarm(deleteAt);
+      }
       try {
-        if (tab && tab.session.allowance > 0) {
-          await accounts.refund(
-            record.accountId,
-            tab.session.allowancePeriod,
-            tab.session.allowance
-          );
-        }
-        await accounts.finish(record.accountId, record.slot);
+        await this.accounts(record.accountId).finish(
+          record.accountId,
+          record.slot
+        );
       } catch (error) {
         // The account re-checks its sessions against their slots when it
         // is full, so a lost release only delays the next admission.
@@ -912,10 +1159,15 @@ interface AccountUsage {
   bytes: number;
 }
 
+/** Where the account records a refund id it has applied (value: its month). */
+const REFUND_ID_PREFIX = 'refund:';
+
 /**
  * One account's live agent sessions and monthly relay bytes. Storage holds
- * the account id, the slot ids of its live sessions and one month's byte
- * count; an account with no session clears it at the next month's start.
+ * the account id, the slot ids of its live sessions, one month's byte count
+ * and the ids of the refunds applied to that month (`refund:<id>`, so a
+ * retried refund credits once); an account with no session clears it at the
+ * next month's start, and older months' refund ids go then too.
  */
 export class AgentRelayAccount extends DurableObject {
   private readonly accountContext: RelayContext;
@@ -954,11 +1206,16 @@ export class AgentRelayAccount extends DurableObject {
     return stored?.period === period ? stored : { period, bytes: 0 };
   }
 
-  private async scheduleCleanup(now: number): Promise<void> {
+  private async scheduleCleanup(now: number, running = false): Promise<void> {
     const next = new Date(now);
-    await this.accountContext.storage.setAlarm(
-      Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1)
-    );
+    const at = Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1);
+    if (!running) {
+      // A month-start alarm that has not run yet stays: it clears what the
+      // closed month left (its refund ids among them).
+      const current = await this.accountContext.storage.getAlarm();
+      if (current !== null && current <= at) return;
+    }
+    await this.accountContext.storage.setAlarm(at);
   }
 
   /**
@@ -1030,20 +1287,38 @@ export class AgentRelayAccount extends DurableObject {
     });
   }
 
-  /** Returns unspent bytes charged to `period`; a past month is closed. */
+  /**
+   * Returns unspent bytes charged to `period`; a past month is closed. With
+   * `refundId`, a refund already applied under that id is acknowledged
+   * without crediting again, so its sender may retry until it hears back.
+   */
   async refund(
     accountId: string,
     period: string,
-    bytes: number
+    bytes: number,
+    refundId?: string
   ): Promise<void> {
     await this.serial(async () => {
       await this.bind(accountId);
-      const usage = await this.usage(Date.now());
+      const now = Date.now();
+      const usage = await this.usage(now);
       if (usage.period !== period || bytes <= 0) return;
-      await this.accountContext.storage.put('usage', {
-        period,
-        bytes: Math.max(0, usage.bytes - bytes)
-      } satisfies AccountUsage);
+      const key =
+        refundId === undefined ? null : `${REFUND_ID_PREFIX}${refundId}`;
+      if (key && (await this.accountContext.storage.get(key)) !== undefined) {
+        return;
+      }
+      // Both writes in one step, so they land together or not at all.
+      const writes = [
+        this.accountContext.storage.put('usage', {
+          period,
+          bytes: Math.max(0, usage.bytes - bytes)
+        } satisfies AccountUsage),
+        ...(key ? [this.accountContext.storage.put(key, period)] : [])
+      ];
+      await Promise.all(writes);
+      // The month's end clears the ids it no longer needs.
+      if (key) await this.scheduleCleanup(now);
     });
   }
 
@@ -1073,14 +1348,28 @@ export class AgentRelayAccount extends DurableObject {
   async alarm(): Promise<void> {
     await this.serial(async () => {
       const now = Date.now();
+      // A refund to a closed month credits nothing, so its id can go.
+      const period = utcPeriod(now);
+      const applied = await this.accountContext.storage.list<string>({
+        prefix: REFUND_ID_PREFIX
+      });
+      const stale = [...applied]
+        .filter(([, month]) => month !== period)
+        .map(([key]) => key);
+      // The runtime deletes at most 128 keys per call.
+      for (let index = 0; index < stale.length; index += 128) {
+        await this.accountContext.storage.delete(
+          stale.slice(index, index + 128)
+        );
+      }
       if ((await this.sessions()).length > 0) {
-        await this.scheduleCleanup(now);
+        await this.scheduleCleanup(now, true);
         return;
       }
       const stored =
         await this.accountContext.storage.get<AccountUsage>('usage');
       if (stored && stored.period === utcPeriod(now)) {
-        await this.scheduleCleanup(now);
+        await this.scheduleCleanup(now, true);
         return;
       }
       await this.accountContext.storage.deleteAll();
