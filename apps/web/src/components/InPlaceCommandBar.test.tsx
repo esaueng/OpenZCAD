@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { InPlaceCommandBar } from './InPlaceCommandBar';
+import { foldCommandOptions } from '../lib/inPlace/optionsFold';
 import { SectionHidesEditNotice } from './SectionHidesEditNotice';
 import { previewExpression } from '../lib/model';
 import { SPLIT_EDGE_PLANE_SENTENCES } from '../lib/refusalLanguage';
@@ -1680,5 +1681,84 @@ describe('a typed Options value that does not evaluate', () => {
     expect(
       screen.queryByRole('textbox', { name: /Value for new parameter/ })
     ).toBeNull();
+  });
+
+  // #2472: on a phone the Options stand over the model panels' lane above
+  // the bar. A panel asked for there folds them, and only them, keeping
+  // what was typed; their summary opens them again as they were.
+  it('folds its Options for a panel, keeping the draft, the refusal and its Technical details', () => {
+    const onValueCommit = vi.fn(() => true);
+    const onCancel = vi.fn();
+    // Kernel words, so the refusal also carries its Technical details.
+    const refusal =
+      'Remus draft refused: the draft moves a corner of curved face 139; re-trimming a curved neighbour against the taper is not implemented';
+    const { container } = render(
+      <InPlaceCommandBar
+        title="Edit Sweep"
+        hint="Path of 3"
+        canFinish={false}
+        refusal={refusal}
+        options={[
+          {
+            id: 'corners',
+            label: 'Corners',
+            value: 'round',
+            choices: [
+              { value: 'mitre', label: 'Mitre' },
+              { value: 'round', label: 'Round' }
+            ]
+          }
+        ]}
+        onOption={vi.fn()}
+        values={[
+          {
+            id: 'cornerRadius',
+            label: 'Corner radius',
+            text: '3',
+            suffix: 'mm',
+            value: 3,
+            step: 0.1,
+            min: 0
+          }
+        ]}
+        onValueCommit={onValueCommit}
+        onDone={vi.fn()}
+        onCancel={onCancel}
+      />
+    );
+    const bar = screen.getByRole('group', { name: 'Edit Sweep command' });
+    const options = bar.querySelector<HTMLDetailsElement>(
+      'details.in-place-command-parameters'
+    )!;
+    const summary = options.querySelector('summary')!;
+    // Nothing open, nothing to fold.
+    expect(foldCommandOptions(container)).toBe(false);
+    fireEvent.click(summary);
+    expect(options.open).toBe(true);
+    const technical = [
+      ...bar.querySelectorAll<HTMLDetailsElement>('details')
+    ].filter((details) => details !== options);
+    expect(technical.length).toBeGreaterThan(0);
+    for (const details of technical) details.open = true;
+    const field = screen.getByRole('textbox', { name: 'Corner radius' });
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: '2.5' } });
+
+    expect(foldCommandOptions(container)).toBe(true);
+    expect(options.open).toBe(false);
+    // Only the Options fold: the refusal's own disclosure stays as it was.
+    for (const details of technical) expect(details.open).toBe(true);
+    expect(bar).toHaveClass('refused');
+    expect(within(bar).getByRole('status')).toHaveTextContent(
+      'A face next to this one is curved'
+    );
+    expect(onValueCommit).not.toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+
+    // Opened again from the bar, the Options hold the unsaved entry.
+    fireEvent.click(summary);
+    expect(options.open).toBe(true);
+    expect(screen.getByRole('textbox', { name: 'Corner radius' })).toBe(field);
+    expect(field).toHaveValue('2.5');
   });
 });
