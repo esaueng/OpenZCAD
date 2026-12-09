@@ -6476,6 +6476,24 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         : [],
     [shownSheet, projections]
   );
+  /**
+   * #2889: the state of each view on screen that draws pinned parts from
+   * their own rows (`projectionViewPartRows`) but is not drawn yet. Which of
+   * them its projection draws from those rows is known once it is drawn
+   * (`partRowsDrawn`); until then the active row's bodies stand for none of
+   * them, so Dimension Check reads nothing of the view.
+   */
+  const pendingPartRows = useMemo(() => {
+    const out = new Map<DrawingViewId, ViewState | undefined>();
+    if (keptDrawing) return out;
+    for (const view of shownSheet?.views ?? []) {
+      const state = projections.get(view.viewId);
+      if (state?.state === 'ready') continue;
+      if (projectionViewPartRows(drawnKeyView(view)).size > 0)
+        out.set(view.viewId, state);
+    }
+    return out;
+  }, [keptDrawing, shownSheet, projections, drawnKeyView]);
   /** #2463: whether a view on screen is drawn from a build that waited. */
   const drawsWaiting = useMemo(
     () =>
@@ -7017,6 +7035,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             : `${name}: its configuration's geometry is unavailable here.`
       );
     }
+    // #2889: a view drawing pinned parts from their own rows is read once
+    // it is drawn; until then nothing of those parts is there to read.
+    for (const view of shownSheet?.views ?? []) {
+      if (!pendingPartRows.has(view.viewId) || unread.has(view.viewId))
+        continue;
+      const state = pendingPartRows.get(view.viewId);
+      const name = viewLabel(view);
+      unread.set(
+        view.viewId,
+        state?.state === 'error'
+          ? `${name}: a part it draws in its own configuration could not be drawn (${state.message})`
+          : `${name}: a part it draws in its own configuration is still being built.`
+      );
+    }
     return unread;
   }, [
     shownSheet,
@@ -7024,21 +7056,52 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     keptDrawing,
     liveRowBodies,
     hasRowBodies,
-    modelBodies
+    modelBodies,
+    pendingPartRows
   ]);
   // D06: checked against the model the sheet draws, as its dimensions are.
-  const dimensionAudit = useMemo(
-    () =>
-      shownSheet && sheetReady
-        ? auditDrawingDimensions(
-            shownSheet,
-            drawBodies,
-            document.units,
-            uncheckedViews
-          )
-        : null,
-    [shownSheet, sheetReady, drawBodies, document.units, uncheckedViews]
-  );
+  const dimensionAudit = useMemo(() => {
+    if (!shownSheet || !sheetReady) return null;
+    if (pendingPartRows.size === 0)
+      return auditDrawingDimensions(
+        shownSheet,
+        drawBodies,
+        document.units,
+        uncheckedViews
+      );
+    // #2889: a view not yet drawn from its pinned parts' rows is read for
+    // nothing (listed unchecked above): no body of it, never the active
+    // row's in a part's place, and none of its dimensions, which measure
+    // what it will draw. The check's alone: the sheet still resolves them.
+    const bodies: Record<string, DerivedBodyRepresentation | undefined> = {
+      ...drawBodies
+    };
+    for (const view of shownSheet.views)
+      if (pendingPartRows.has(view.viewId))
+        for (const bodyId of view.bodyIds)
+          bodies[rowViewBodyKey(view.viewId, bodyId)] = undefined;
+    return auditDrawingDimensions(
+      {
+        ...shownSheet,
+        annotations: shownSheet.annotations?.filter(
+          (annotation) =>
+            !('viewId' in annotation) ||
+            annotation.viewId === undefined ||
+            !pendingPartRows.has(annotation.viewId)
+        )
+      },
+      bodies,
+      document.units,
+      uncheckedViews
+    );
+  }, [
+    shownSheet,
+    sheetReady,
+    drawBodies,
+    document.units,
+    uncheckedViews,
+    pendingPartRows
+  ]);
   // A tool picks from one sheet's drawn model: a sheet that stops being
   // ready (a collaborator's model edit, a rebuild), or another sheet taking
   // its place (an undo, a delete, a collaborator's edit), ends it rather
