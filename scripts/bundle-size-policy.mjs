@@ -95,6 +95,32 @@ export function launcherMarkerLeaks(assets) {
 }
 
 /**
+ * The raw-size failure, if any, for one non-kernel asset.
+ *
+ * An asset matching an entry of `approvedAssets` is judged by that entry's
+ * `maxBytes` alone, whether the limit sits above or below `defaultBytes`:
+ * a listed limit below the default is a tighter tripwire for that asset, not
+ * a ceiling that only applies once the default is passed. Every other asset
+ * is judged by `defaultBytes`. The first matching entry wins.
+ */
+export function evaluateRawBudget(
+  { file, bytes },
+  { defaultBytes, approvedAssets }
+) {
+  const exception = approvedAssets.find(({ pattern }) => pattern.test(file));
+  const budgetBytes = exception?.maxBytes ?? defaultBytes;
+  if (bytes <= budgetBytes) {
+    return null;
+  }
+  return {
+    file,
+    bytes,
+    budgetBytes,
+    reason: exception?.reason ?? 'No approved large-asset exception'
+  };
+}
+
+/**
  * Kernel byte thresholds. Ceiling step 2 (2026-11) raised them from
  * 11 / 12 / 4.5 / 3 MiB, and step 1 (2026-10) from 9 / 10 / 3.5 / 2.5 MiB;
  * the evidence records are in
