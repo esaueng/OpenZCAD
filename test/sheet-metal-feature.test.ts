@@ -1379,6 +1379,27 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
       [0, 100]
     ]);
 
+  /** `twoTabs` with a third tab at y ∈ [100, 120]. */
+  const threeTabs = () =>
+    polygon([
+      [0, 0],
+      [30, 0],
+      [30, 20],
+      [70, 20],
+      [70, 40],
+      [30, 40],
+      [30, 60],
+      [70, 60],
+      [70, 80],
+      [30, 80],
+      [30, 100],
+      [70, 100],
+      [70, 120],
+      [30, 120],
+      [30, 140],
+      [0, 140]
+    ]);
+
   /** Guides at x = 45 over `spans`, one bend row each, named `ids`. */
   const guides = async (
     blank: SketchObjectData[],
@@ -1498,27 +1519,110 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
     }
   });
 
+  it('builds as main does when the chain kept joined refuses (#2503 review)', async () => {
+    // The #2308 review 3 plate, with a strip up to a tab at y ∈ [80, 100]
+    // and a tail below. The vertical joint at y = 30 is inside the plate,
+    // the one at y = 70 in air; kept joined, the 0–70 line meets the notch
+    // and refuses. Main parts the vertical guides and keeps the tail's two
+    // halves joined, and so must this: with nothing joined the tail's
+    // halves do not part it.
+    const edge = 24 + BA90 / 2;
+    const part = sheet(
+      polygon([
+        [0, -40],
+        [10, -40],
+        [10, 0],
+        [48, 0],
+        [48, 27.75],
+        [edge, 27.75],
+        [edge, 32.25],
+        [48, 32.25],
+        [48, 60],
+        [10, 60],
+        [10, 80],
+        [48, 80],
+        [48, 100],
+        [0, 100]
+      ]),
+      [
+        line(24, 0, 24, 30),
+        line(24, 30, 24, 70),
+        line(24, 70, 24, 100),
+        line(0, -20, 5, -20),
+        line(5, -20, 10, -20)
+      ],
+      ([a, b, c, d, e], sketchId) => [
+        bend('a', sketchId, a!),
+        bend('b', sketchId, b!),
+        bend('c', sketchId, c!),
+        bend('d', sketchId, d!, { relief: { shape: 'none' } }),
+        bend('e', sketchId, e!, { relief: { shape: 'none' } })
+      ],
+      {
+        relief: { shape: 'rectangular', width: 2, extension: 1 },
+        fixedPoint: [5, 50]
+      },
+      [{ x: 5, y: 5 }]
+    );
+    const derived = await adapter.syncDocument(part.document);
+    expect(refusalCode(derived)).toBeUndefined();
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    expect(pattern.bends.map((entry) => entry.bendId)).toEqual([
+      'a',
+      'b',
+      'c',
+      'd'
+    ]);
+  });
+
+  it('reads a joint from both guides’ ends, whatever the order of the bend table (#2503 review)', async () => {
+    // Guide ends 1.25e-6 apart, inside the join tolerance (1e-8 of the
+    // blank's diagonal, 1.6e-6), by the lower tab's edge at y = 40: A's end
+    // lies inside the tab by more than the tolerance, B's does not. The
+    // joint is read from both ends, so A and B join in either order (on
+    // main only when A came first); the joint at y = 90 is in air.
+    const lines: Record<string, SketchObjectData> = {
+      A: line(45, 20, 45, 39.99999825),
+      B: line(45, 90, 45, 39.9999995),
+      C: line(45, 90, 45, 120)
+    };
+    const folded = async (ids: string[]) => {
+      const part = sheet(
+        threeTabs(),
+        ids.map((id) => lines[id]!),
+        (lineIds, sketchId) =>
+          lineIds.map((lineId, index) => bend(ids[index]!, sketchId, lineId)),
+        {},
+        [{ x: 5, y: 5 }]
+      );
+      const derived = await adapter.syncDocument(part.document);
+      expect(refusalCode(derived), ids.join('')).toBeUndefined();
+      return foldedLines(
+        await adapter.sheetMetalFlatPattern(part.document, part.featureId)
+      ).map(({ from, to }) => ({ from, to }));
+    };
+    const expected = [
+      { from: 20, to: 40 },
+      { from: 60, to: 80 },
+      { from: 100, to: 120 }
+    ];
+    for (const ids of [
+      ['A', 'B', 'C'],
+      ['B', 'A', 'C'],
+      ['C', 'B', 'A']
+    ]) {
+      const lines = await folded(ids);
+      expect(lines, ids.join('')).toEqual(expected);
+    }
+  });
+
   it('still parts every joint of a chain whose joints all lie in air (#2503)', async () => {
     // A third tab at y ∈ [100, 120]: joints at y = 50 and y = 90 are both
     // in air, so each guide folds its own tab, as before #2503.
-    const blank = polygon([
-      [0, 0],
-      [30, 0],
-      [30, 20],
-      [70, 20],
-      [70, 40],
-      [30, 40],
-      [30, 60],
-      [70, 60],
-      [70, 80],
-      [30, 80],
-      [30, 100],
-      [70, 100],
-      [70, 120],
-      [30, 120],
-      [30, 140],
-      [0, 140]
-    ]);
+    const blank = threeTabs();
     const chain = await guides(blank, [
       [20, 50],
       [50, 90],
