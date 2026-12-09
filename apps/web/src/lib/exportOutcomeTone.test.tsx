@@ -8,6 +8,7 @@ import {
 } from './activityLog';
 import {
   exportOutcomeTone,
+  exportStatusTone,
   type ExportOutcomeCaveats
 } from './exportOutcomeTone';
 import { stepPmiOmissionNote } from './pmi/stepPmiDisclosure';
@@ -35,10 +36,7 @@ function logExport(said: string, caveats: ExportOutcomeCaveats) {
   render(
     <StatusActivityLog
       status={said}
-      tone={statusEntryTone({
-        text: said,
-        ...(tone === 'warning' ? { tone: 'warning' as const } : {})
-      })}
+      tone={statusEntryTone({ text: said, tone: exportStatusTone(tone) })}
     />
   );
   return tone;
@@ -79,6 +77,14 @@ describe('exportOutcomeTone', () => {
     expect(
       getActivityLogSnapshot().entries.map((entry) => entry.level)
     ).toEqual(['ready']);
+  });
+
+  it('logs a clean export of a project named for an error as Info', () => {
+    const said = 'Exported 1 body to Error-Check.step.';
+    // The text alone reads as a failure; the card says it succeeded.
+    expect(statusEntryTone({ text: said })).toBe('warning');
+    expect(logExport(said, NONE)).toBe('ok');
+    expect(warnings()).toEqual([]);
   });
 
   it.each([

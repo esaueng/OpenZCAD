@@ -2661,7 +2661,7 @@ import {
   stepPmiOmissionNote
 } from './lib/pmi/stepPmiDisclosure';
 import { exportShellClause, exportShellNote } from './lib/exportShellWarnings';
-import { exportOutcomeTone } from './lib/exportOutcomeTone';
+import { exportOutcomeTone, exportStatusTone } from './lib/exportOutcomeTone';
 import { PreviewRefusalError, splitRefusal } from './lib/featureValidation';
 import {
   keptOffsetValue,
@@ -24464,10 +24464,7 @@ export function App() {
         stale,
         overLimit: overLimit !== null
       });
-      setStatus(
-        said,
-        finishTone === 'warning' ? { tone: 'warning' } : undefined
-      );
+      setStatus(said, { tone: exportStatusTone(finishTone) });
       const clause = stepPmiOmissionClause(bodies, pmiWarnings);
       // The activity card says the file is partial or built from retained
       // geometry, not a plain success; the status names which.
@@ -48092,6 +48089,9 @@ export function App() {
             logged={!(visibleStatus === status && statusEntry.unlogged)}
             geometryStatus={geometryLogLine}
             tone={tone}
+            {...(visibleStatus === status && statusEntry.tone
+              ? { statusTone: statusEntry.tone }
+              : {})}
             workspace={workspaceModeLabel(resolvedWorkspaceMode)}
             project={doc.name}
           />

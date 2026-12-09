@@ -33,3 +33,12 @@ export function exportOutcomeTone(
     ? 'warning'
     : 'ok';
 }
+
+/**
+ * The status line's tone for that outcome, set explicitly either way: a
+ * clean export of a project named "Error Check" read as a warning from its
+ * text while its card said it succeeded.
+ */
+export function exportStatusTone(tone: 'ok' | 'warning'): 'ready' | 'warning' {
+  return tone === 'warning' ? 'warning' : 'ready';
+}

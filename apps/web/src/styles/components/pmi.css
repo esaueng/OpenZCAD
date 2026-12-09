@@ -110,15 +110,29 @@
 /* #2444: a menu shows its whole chosen value. In the Objects dock of a
    390px window the 9em label left the menu 105px, which cut "A
    (undeclared)" and "Regardless of size". The menu is as wide as its
-   value at least, the label giving way and wrapping by word; a wide panel
-   keeps the 9em label. Only where the menu can size to its value; elsewhere
-   it fills its track as before. */
+   value at least: the label gives way first, wrapping by word, and a value
+   that still does not fit beside it ("Concentricity (ISO 1101)") goes under
+   it, the row's whole width, rather than past the panel's edge. A wide
+   panel keeps the 9em label and a menu filling the rest, as the grid drew
+   them. Only where the menu can size to its value; elsewhere the grid
+   above stands. */
 @supports (field-sizing: content) {
   .pmi-field:has(> select) {
-    grid-template-columns: minmax(min-content, 9em) minmax(max-content, 1fr);
+    display: flex;
+    flex-wrap: wrap;
   }
 
-  .pmi-field select {
+  /* Its words decide the line; then the label takes the free room first, up
+     to the 9em the other fields' labels keep, and the menu the rest. */
+  .pmi-field:has(> select) > span {
+    flex: 1000 0 0;
+    min-width: min-content;
+    max-width: 9em;
+  }
+
+  .pmi-field:has(> select) > select {
+    flex: 1 0 auto;
+    max-width: 100%;
     field-sizing: content;
   }
 }

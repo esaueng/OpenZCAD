@@ -27,6 +27,30 @@ import {
  * "Regardless of size", in light and dark.
  */
 
+/**
+ * Every menu in the open editor shows its whole value and ends inside the
+ * editor, never past the panel's edge.
+ */
+async function expectMenusFit(editor: Locator) {
+  const right = await editor.evaluate(
+    (element) => element.getBoundingClientRect().right
+  );
+  for (const select of await editor.getByRole('combobox').all()) {
+    const name = await select.evaluate(
+      (element) => element.closest('label')?.querySelector('span')?.textContent
+    );
+    expect(
+      await clippedBy(select),
+      `${name} shows its value`
+    ).toBeLessThanOrEqual(0.5);
+    const box = await select.boundingBox();
+    expect(
+      box!.x + box!.width,
+      `${name} stays in the editor`
+    ).toBeLessThanOrEqual(right + 0.5);
+  }
+}
+
 /** How much wider the select must be to show its selected text whole. */
 function clippedBy(select: Locator): Promise<number> {
   return select.evaluate((element) => {
@@ -86,7 +110,16 @@ for (const colorScheme of ['light', 'dark'] as const) {
       amount: 0.1,
       datums: [{ letter: 'A' }]
     };
-    const document = addModelPmi(plate.document, { annotation: frame });
+    // The longest characteristic, beside an unbreakable label.
+    const concentric: ModelPmiAnnotation = {
+      ...frame,
+      pmiId: 'pmi_phone_concentric' as ModelPmiId,
+      characteristic: 'concentricity'
+    };
+    const document = addModelPmi(
+      addModelPmi(plate.document, { annotation: frame }),
+      { annotation: concentric }
+    );
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await stubApi(page);
@@ -113,11 +146,11 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await revealModelPanel(page, 'Objects');
     const objects = modelPanel(page, 'Objects');
     await objects
-      .getByRole('button', { name: 'Position | 0.1 | A', exact: false })
-      .first()
+      .getByRole('button', { name: /^Position \| 0\.1 \| A/ })
       .click();
-    const primary = objects.getByRole('combobox', { name: 'Primary datum' });
-    const material = objects.getByRole('combobox', {
+    const editor = objects.locator('.pmi-editor');
+    const primary = editor.getByRole('combobox', { name: 'Primary datum' });
+    const material = editor.getByRole('combobox', {
       name: 'Material condition'
     });
     await expect(primary.locator('option:checked')).toHaveText(
@@ -126,23 +159,32 @@ for (const colorScheme of ['light', 'dark'] as const) {
     await expect(material.locator('option:checked')).toHaveText(
       'Regardless of size'
     );
+    // Where there is room, the menus line up with the tolerance field.
+    const menuX = (await primary.boundingBox())!.x;
+    const toleranceX = (await editor
+      .getByRole('spinbutton', { name: 'PMI frame tolerance' })
+      .boundingBox())!.x;
+    expect(Math.abs(menuX - toleranceX)).toBeLessThanOrEqual(1);
+    await expectMenusFit(editor);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(primary).toBeVisible();
     await primary.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath('pmi-editor.png') });
-    for (const [name, select] of [
-      ['Primary datum', primary],
-      ['Material condition', material]
-    ] as const) {
-      // Before #2444 the menus fell 14px and 36px short of their values.
-      expect(
-        await clippedBy(select),
-        `${name} shows its value`
-      ).toBeLessThanOrEqual(0.5);
-      const box = await select.boundingBox();
-      expect(box!.x + box!.width, `${name} stays on screen`).toBeLessThan(390);
-    }
+    // Before #2444 Primary datum and Material condition fell 14px and 36px
+    // short of their values.
+    await expectMenusFit(editor);
+
+    // The narrow window's tool palette stands over the dock's foot.
+    await objects
+      .getByRole('button', { name: /^Concentricity \| 0\.1 \| A/ })
+      .dispatchEvent('click');
+    await expect(
+      editor
+        .getByRole('combobox', { name: 'Characteristic' })
+        .locator('option:checked')
+    ).toHaveText('Concentricity (ISO 1101)');
+    await expectMenusFit(editor);
     expect(errors).toEqual([]);
   });
 }
