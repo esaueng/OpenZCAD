@@ -2970,12 +2970,18 @@ function rowWrittenParts(
   // whose row shows nothing for it be left out: the writers place and
   // count the live body by every part that stands for it, and its row's
   // failure, if any, is not the body's.
+  // One that shows nothing matters only where that body is written: in
+  // scope and not hidden by the model, which the writers skip.
   const scoped = scope ? new Set(scope) : null;
-  const shared = [...draw.shared.values()].filter(
-    (part) =>
-      !scoped ||
-      scoped.has(part.componentBodyId) ||
-      (part.liveBodyId !== null && scoped.has(part.liveBodyId))
+  const modelHidden = getParameterHiddenBodyIds(document);
+  const shared = [...draw.shared.values()].filter((part) =>
+    part.rowBodyId === null
+      ? part.liveBodyId !== null &&
+        !modelHidden.has(part.liveBodyId) &&
+        (!scoped || scoped.has(part.liveBodyId))
+      : !scoped ||
+        scoped.has(part.componentBodyId) ||
+        (part.liveBodyId !== null && scoped.has(part.liveBodyId))
   );
   const refusal =
     shared.length > 0
@@ -3252,7 +3258,10 @@ function assemblySharedRowRefusal(
       (part.sharesLiveBodyWith ?? []).map((id) => names.get(id) ?? id)
     );
     const drawn = part.rowBodyId === null ? 'nothing for ' : '';
-    return `${drawn}${part.componentName} in ${part.rowName}, while ${others} ${
+    const failed = part.rowFailure
+      ? ` (where ${part.rowFailure.featureName} failed to build it)`
+      : '';
+    return `${drawn}${part.componentName} in ${part.rowName}${failed}, while ${others} ${
       (part.sharesLiveBodyWith?.length ?? 0) === 1 ? 'stands' : 'stand'
     } for the same body`;
   });
@@ -3377,7 +3386,9 @@ function exactExportSelectionIn(
             ? [
                 ...draw.fromRow.keys(),
                 ...draw.failed.keys(),
-                ...[...draw.shared.values()].map((part) => part.componentBodyId)
+                ...[...draw.shared.values()].flatMap((part) =>
+                  part.rowBodyId === null ? [] : [part.componentBodyId]
+                )
               ]
             : [])
         ])

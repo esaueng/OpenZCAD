@@ -688,6 +688,28 @@ describe('assembly parts in another configuration (F06, #2389)', () => {
       );
   }, 120_000);
 
+  it('exports the rest when the model hides the shared body and the pinned row shows nothing (#2808)', async () => {
+    const { document, base, joinedId } = joinedPinned();
+    // The active row hides the joined body, Split hides the base: Assemble
+    // shows neither part, so neither has anything in a file to refuse.
+    let hiding = shownIn(document, joinedId, { joined: false, split: true });
+    hiding = shownIn(hiding, base, { joined: true, split: false });
+    hiding = addPrimitiveFeature(hiding, {
+      name: 'Stop',
+      bodyName: 'Stop',
+      primitiveKind: 'box',
+      dimensions: { width: 4, height: 4, depth: 4 }
+    });
+    const stop = hiding.bodyOrder.at(-1) as BodyId;
+    const { synced, ids } = await appScope(hiding);
+    expect(ids).toEqual([stop]);
+    for (const result of await everyExport(synced, ids))
+      expect(result.status).toBe('fulfilled');
+    expect(
+      (await adapter.exportStepBodies(synced)).bodies.map((b) => b.bodyId)
+    ).toEqual([stop]);
+  }, 120_000);
+
   it('exports the rest when both parts’ rows show nothing for the shared body (#2808)', async () => {
     const { document, base, joinedId } = joinedPinned();
     // Pinned to two rows that both leave the parts out: drawn alike, so
