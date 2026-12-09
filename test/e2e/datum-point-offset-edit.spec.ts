@@ -94,6 +94,13 @@ function zRange(
   return [Math.round(min * 1000) / 1000, Math.round(max * 1000) / 1000];
 }
 
+/** Chooses Edit properties from a History row's menu. */
+async function editFromMenu(page: Page, row: Locator): Promise<void> {
+  await row.hover();
+  await row.getByRole('button', { name: /^More actions for / }).click();
+  await page.getByRole('menuitem', { name: 'Edit properties' }).click();
+}
+
 async function drawn<T>(canvas: Locator, attribute: string): Promise<T[]> {
   const raw = await canvas.getAttribute(attribute);
   return raw ? (JSON.parse(raw) as T[]) : [];
@@ -228,13 +235,20 @@ test('a point offset from an earlier point reopens, edits its height and rebuild
   });
 
   // Edit properties on Point 1's row while Point 2 is open edits Point 1:
-  // it is never taken as Point 2's pick, which would drop its source.
+  // it is never taken as Point 2's pick, which would drop its source. The
+  // unsaved height goes with the editor it was typed in.
   await page.locator('.feature-row-main', { hasText: 'Point 2' }).click();
   await expect(editBar).toBeVisible();
+  // On its own row it keeps Point 2's editor open, with its draft.
+  await enterCommandValue(page, 'z', '9');
+  await editFromMenu(
+    page,
+    page.locator('.feature-row', { hasText: 'Point 2' })
+  );
+  await expect(editBar).toBeVisible();
+  await expect(page.getByTestId('command-handle-z')).toContainText('9');
   const firstRow = page.locator('.feature-row', { hasText: 'Point 1' });
-  await firstRow.hover();
-  await firstRow.getByRole('button', { name: /^More actions for / }).click();
-  await page.getByRole('menuitem', { name: 'Edit properties' }).click();
+  await editFromMenu(page, firstRow);
   const firstBar = page.getByRole('group', { name: 'Edit Point 1 command' });
   await expect(firstBar).toBeVisible();
   await expect(editBar).toHaveCount(0);

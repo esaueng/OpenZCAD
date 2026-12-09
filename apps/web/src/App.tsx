@@ -40441,6 +40441,9 @@ export function App() {
         run: () => {
           // In the compact workspace the edit form is the sheet's next page.
           if (compactShell) openCompactPanel(null);
+          // Already open in its editor: it stays open, its draft kept.
+          if (inPlaceRef.current.editing?.featureId === feature.featureId)
+            return;
           handleSelectFeatureFromTree(feature.id, true, false);
         }
       },
