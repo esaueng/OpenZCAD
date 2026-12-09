@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   meshWrittenPrecision,
   meshWrittenPrecisions,
+  float32Slack,
   sixDecimals,
   worstWrittenDeviation,
   writtenMeshPositions
@@ -69,6 +70,7 @@ describe('the precision each mesh format writes (#2858)', () => {
     expect(sixDecimals(0.1234565)).toBe(Number((0.1234565).toFixed(6)));
     expect(sixDecimals(2 ** 60)).toBe(2 ** 60);
     expect(sixDecimals(0)).toBe(0);
+    expect(Object.is(sixDecimals(-0), -0)).toBe(true);
   });
 
   it('keeps the worst precision, and float32 without float64 corners', () => {
@@ -84,9 +86,41 @@ describe('the precision each mesh format writes (#2858)', () => {
       worstWrittenDeviation(['float64', 'float32'], float32, exact, measure)
         .maxDeviation
     ).toBe(Math.abs(Math.fround(0.1) - 0.1));
+  });
+
+  it('bounds a text precision without float64 corners, never under it', () => {
+    // A planar facet at z = 2^-7: float32 holds it exactly, so its float32
+    // deviation is zero, but six decimals write 0.007812, half a millionth
+    // off the plane. Without the float64 corners the check must still
+    // report at least that.
+    const z = 0.0078125;
+    const float32 = Float32Array.from([0, 0, z, 1, 0, z, 0, 1, z]);
+    const offPlane = (positions: ArrayLike<number>) => ({
+      maxDeviation: Math.max(
+        ...[2, 5, 8].map((i) => Math.abs(positions[i]! - z))
+      )
+    });
+    const written = offPlane(
+      writtenMeshPositions(Float64Array.from(float32), 'six-decimals')
+    ).maxDeviation;
+    expect(written).toBeGreaterThan(4e-7);
+    for (const precision of ['six-decimals', 'float64'] as const) {
+      const bounded = worstWrittenDeviation(
+        [precision],
+        float32,
+        () => null,
+        offPlane
+      ).maxDeviation;
+      expect(bounded).toBeGreaterThanOrEqual(
+        offPlane(writtenMeshPositions(Float64Array.from(float32), precision))
+          .maxDeviation
+      );
+      expect(bounded).toBe(float32Slack(float32, precision));
+    }
+    // A float32 package needs no bound.
     expect(
-      worstWrittenDeviation(['float64'], float32, () => null, measure)
+      worstWrittenDeviation(['float32'], float32, () => null, offPlane)
         .maxDeviation
-    ).toBe(Math.abs(Math.fround(0.1) - 0.1));
+    ).toBe(0);
   });
 });

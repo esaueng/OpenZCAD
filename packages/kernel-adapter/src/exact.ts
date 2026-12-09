@@ -438,7 +438,6 @@ import {
   declareThreeMfUnit,
   explicitAngularTolerance,
   exportLengthScale,
-  measureMeshDeviation,
   type ExportUnitOptions,
   type MeshExportTolerances
 } from './export-units';
@@ -12203,27 +12202,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             angular
           );
           try {
-            const faces = kernel.getSolidFaces(measured);
-            // #2858: measured at the corners each selected format stores;
-            // the worst of them is what the files promise.
-            const deviation = written.worstWrittenDeviation(
+            // #2858: at the corners each selected format stores, worst
+            // kept: what the files promise.
+            const deviation = written.measureWrittenDeviation(
+              kernel,
+              measured,
+              grouped,
               precisions,
-              grouped.positions,
-              () =>
-                written.groupedFloat64Positions(kernel, measured, grouped, {
-                  deflection: unitDeflection,
-                  angular
-                }),
-              (positions) =>
-                measureMeshDeviation({
-                  positions,
-                  indices: grouped.indices,
-                  faceOffsets: grouped.faceOffsets,
-                  faces,
-                  isPlanar: (face) => kernel.getSurfaceType(face) === 'plane',
-                  distance: (x, y, z, face) =>
-                    kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0
-                })
+              { deflection: unitDeflection, angular }
             );
             // Counted the way the sanitizers filter the written file (zero
             // area at float32, the precision STL and PLY store), not the

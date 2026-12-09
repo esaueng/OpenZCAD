@@ -1,4 +1,6 @@
 import type { MeshExportFormat } from './exact-shape-utils';
+import { measureMeshDeviation } from './export-units';
+import type { RemusKernel } from './remus-runtime';
 
 /**
  * #2858: the precision a mesh file stores each vertex coordinate at, in the
@@ -64,8 +66,10 @@ export function meshWrittenPrecisions(
 /**
  * The worst of `measure` over the corners each of `precisions` stores.
  * `float64` gives the same tessellation's float64 corners (see
- * {@link groupedFloat64Positions}); without them every precision is
- * measured at the float32 corners, the coarsest any writer stores.
+ * {@link groupedFloat64Positions}). Without them a text precision is
+ * bounded instead: its deviation at the float32 corners plus the farthest a
+ * written point can sit from its float32 counterpart
+ * ({@link float32Slack}), since a distance moves no more than its point.
  */
 export function worstWrittenDeviation<R extends { maxDeviation: number }>(
   precisions: readonly MeshWrittenPrecision[],
@@ -76,15 +80,75 @@ export function worstWrittenDeviation<R extends { maxDeviation: number }>(
   const exact = precisions.some((p) => p !== 'float32') ? float64() : null;
   let worst: R | null = null;
   for (const precision of precisions) {
-    const result = measure(
-      exact && precision !== 'float32'
-        ? writtenMeshPositions(exact, precision)
-        : float32
-    );
+    let result: R;
+    if (precision === 'float32') result = measure(float32);
+    else if (exact) result = measure(writtenMeshPositions(exact, precision));
+    else {
+      const bounded = measure(float32);
+      result = {
+        ...bounded,
+        maxDeviation: bounded.maxDeviation + float32Slack(float32, precision)
+      };
+    }
     if (!worst || result.maxDeviation > worst.maxDeviation) worst = result;
   }
   if (!worst) throw new Error('No mesh precision to measure.');
   return worst;
+}
+
+/**
+ * An upper bound on the distance between a point of the float32 mesh and
+ * the same point as `precision` writes it, when the float64 corners are not
+ * at hand. Per coordinate, float32 sits within 2^-24 of the float64 value
+ * relative (plus half its smallest subnormal), and six decimals within half
+ * a millionth of it (plus the rounding of reading the decimal back); a
+ * centroid or edge midpoint moves no more than its corners. Doubled terms
+ * and the √3 of three coordinates keep the bound strict.
+ */
+export function float32Slack(
+  float32: ArrayLike<number>,
+  precision: Exclude<MeshWrittenPrecision, 'float32'>
+): number {
+  let largest = 0;
+  for (let i = 0; i < float32.length; i += 1)
+    largest = Math.max(largest, Math.abs(float32[i]!));
+  const perCoordinate =
+    largest * 2 ** -22 + 2 ** -148 + (precision === 'six-decimals' ? 1e-6 : 0);
+  return Math.sqrt(3) * perCoordinate;
+}
+
+/**
+ * The mesh check's deviation of one solid's grouped tessellation from its
+ * exact faces (`measureMeshDeviation`), at the corners each of `precisions`
+ * stores, worst kept. In the solid's own (export) unit.
+ */
+export function measureWrittenDeviation(
+  kernel: RemusKernel,
+  solid: number,
+  grouped: {
+    positions: Float32Array;
+    indices: Uint32Array;
+    faceOffsets: Uint32Array;
+  },
+  precisions: readonly MeshWrittenPrecision[],
+  tolerance: { deflection: number; angular: number | null }
+): ReturnType<typeof measureMeshDeviation> {
+  const faces = kernel.getSolidFaces(solid);
+  return worstWrittenDeviation(
+    precisions,
+    grouped.positions,
+    () => groupedFloat64Positions(kernel, solid, grouped, tolerance),
+    (positions) =>
+      measureMeshDeviation({
+        positions,
+        indices: grouped.indices,
+        faceOffsets: grouped.faceOffsets,
+        faces,
+        isPlanar: (face) => kernel.getSurfaceType(face) === 'plane',
+        distance: (x, y, z, face) =>
+          kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0
+      })
+  );
 }
 
 /**
@@ -138,7 +202,9 @@ const view = new DataView(new ArrayBuffer(8));
 export function sixDecimals(value: number): number {
   const fixed = Number(value.toFixed(6));
   const magnitude = Math.abs(value);
-  if (!Number.isFinite(magnitude) || magnitude === 0) return fixed;
+  // Zero keeps its sign: Rust writes -0 as `-0.000000`.
+  if (magnitude === 0) return value;
+  if (!Number.isFinite(magnitude)) return fixed;
   view.setFloat64(0, magnitude);
   const bits = view.getBigUint64(0);
   const exponent = Number(bits >> 52n);
