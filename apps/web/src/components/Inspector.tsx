@@ -64,7 +64,7 @@ import type { AnyCommand } from '@openzcad/command-system';
 import { inPlaceToolForFeature } from '../lib/inPlace/edit';
 import {
   evalParamValue,
-  FEATURE_KIND_LABELS,
+  featureKindLabel,
   formatMeasuredQuantity,
   formatNumber,
   paramValueText,
@@ -1334,7 +1334,7 @@ export function Inspector(props: InspectorProps) {
           : selectedBody?.name;
     const heading = inspectorHeadingForFeature({
       featureName: selectedFeature.name,
-      featureKindLabel: FEATURE_KIND_LABELS[selectedFeature.featureKind],
+      featureKindLabel: featureKindLabel(selectedFeature.data),
       directEdit: selectedFeature.featureKind === 'direct-edit',
       ...(selectionLabel ? { selectionLabel } : {}),
       ...(selectedBody ? { selectionBodyName: selectedBody.name } : {}),

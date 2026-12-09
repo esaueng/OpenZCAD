@@ -28,6 +28,7 @@ const PAST_TENSE: Record<string, string> = {
   resume: 'Resumed',
   revolve: 'Revolved',
   roll: 'Rolled',
+  rotate: 'Rotated',
   scale: 'Scaled',
   set: 'Set',
   shell: 'Shelled',
@@ -39,6 +40,12 @@ const PAST_TENSE: Record<string, string> = {
   transform: 'Moved',
   update: 'Updated'
 };
+
+/** The past tense of `word`, read only from the table's own entries. */
+function pastTense(word: string): string | undefined {
+  const key = word.toLowerCase();
+  return Object.hasOwn(PAST_TENSE, key) ? PAST_TENSE[key] : undefined;
+}
 
 export function commandOutcomeMessage(label: string): string {
   const trimmed = label.trim();
@@ -54,7 +61,22 @@ export function commandOutcomeMessage(label: string): string {
   }
   // "Helical sweep profile": what it adds is a coil, not a profile.
   if (/^helical sweep\b/i.test(trimmed)) return 'Coiled the profile.';
-  const past = PAST_TENSE[verb!.toLowerCase()];
+  // A scaled transform's label ("Move and scale body", "Move, rotate and
+  // scale body"): every verb of the list takes the past tense. Only those
+  // exact labels, so a feature name inside another label ("Rename and
+  // Rotate to Bracket") is never read as a verb.
+  const list =
+    /^(Move|Rotate|Scale)((?:, (?:rotate|scale))*) and (rotate|scale) body$/.exec(
+      trimmed
+    );
+  if (list) {
+    const others = [...list[2]!.split(', ').filter(Boolean), list[3]!].map(
+      (word) => pastTense(word)!.toLowerCase()
+    );
+    const phrase = `${[pastTense(list[1]!)!, ...others.slice(0, -1)].join(', ')} and ${others[others.length - 1]}`;
+    return `${phrase} body.`;
+  }
+  const past = pastTense(verb!);
   if (past && rest.length > 0) {
     return `${past} ${rest.join(' ')}.`;
   }

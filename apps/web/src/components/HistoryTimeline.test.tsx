@@ -351,6 +351,47 @@ describe('HistoryTimeline', () => {
     );
   });
 
+  it('describes a transform row by what it authors (#2395)', () => {
+    const zero = { x: 0, y: 0, z: 0 };
+    renderTimeline({
+      features: [
+        feature(1, {
+          featureKind: 'transform',
+          targetBodyId: 'body_box',
+          transform: {
+            translation: zero,
+            rotationDeg: zero,
+            scale: 2,
+            pivot: { x: 5, y: 5, z: 5 }
+          }
+        }),
+        feature(2, {
+          featureKind: 'transform',
+          targetBodyId: 'body_box',
+          transform: { translation: { x: 10, y: 0, z: 0 }, rotationDeg: zero }
+        }),
+        feature(3, {
+          featureKind: 'transform',
+          targetBodyId: 'body_box',
+          transform: {
+            translation: { x: 10, y: 0, z: 0 },
+            rotationDeg: { x: 0, y: 0, z: 45 },
+            scale: 2
+          }
+        })
+      ]
+    });
+    const title = (name: string) =>
+      row(name).querySelector('.feature-row-main')!.getAttribute('title');
+    expect(title('Feature 1')).toMatch(/^Feature 1 — Scale\b/);
+    expect(title('Feature 1')).not.toContain('Move');
+    expect(title('Feature 2')).toMatch(/^Feature 2 — Move \/ Rotate\b/);
+    expect(title('Feature 2')).not.toContain('Scale');
+    expect(title('Feature 3')).toMatch(
+      /^Feature 3 — Move \/ Rotate \/ Scale\b/
+    );
+  });
+
   it('offers Show latest operation only while the latest row is scrolled away', () => {
     renderTimeline();
     // Every row fits: the latest is already in view.

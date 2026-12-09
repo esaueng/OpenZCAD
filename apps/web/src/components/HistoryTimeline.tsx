@@ -77,7 +77,7 @@ import {
   type HistoryFailureTier
 } from '../lib/featureRepair';
 import { featureValueSummary } from '../lib/featureSummary';
-import { FEATURE_KIND_LABELS } from '../lib/model';
+import { featureKindLabel } from '../lib/model';
 import {
   chamferGlyph,
   circularPatternGlyph,
@@ -877,7 +877,7 @@ const HistoryRow = memo(function HistoryRow({
               // The value beside the name can be cut short in a narrow
               // panel, and fades for the row's actions on hover: the
               // tooltip carries it whole, and the status with its cause.
-              title={`${feature.name} — ${FEATURE_KIND_LABELS[feature.featureKind]}${value ? ` (${value})` : ''}${consumed ? ', combined into a later feature' : ''}${statusNote(status, failureRoot, blockedBy)}, click to edit`}
+              title={`${feature.name} — ${featureKindLabel(feature.data)}${value ? ` (${value})` : ''}${consumed ? ', combined into a later feature' : ''}${statusNote(status, failureRoot, blockedBy)}, click to edit`}
             >
               <span className="feature-name">
                 {markedName(feature.name, needle)}
