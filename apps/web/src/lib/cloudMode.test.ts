@@ -4,8 +4,10 @@ import {
   CloudFunctionsDisabledError,
   assertCloudFunctionsEnabled,
   cloudFunctionsAreEnabled,
-  anySignal,
   cloudRequestSignal,
+  combineAbortSignals,
+  openCloudRequest,
+  releaseAfterBody,
   setCloudFunctionsEnabled
 } from './cloudMode';
 
@@ -68,7 +70,7 @@ describe('cloud request signal without AbortSignal.any', () => {
   it('follows the caller’s signal', () => {
     withoutAny();
     const caller = new AbortController();
-    const signal = cloudRequestSignal(caller.signal);
+    const { signal } = openCloudRequest(caller.signal);
     expect(signal.aborted).toBe(false);
     caller.abort(new Error('deadline'));
     expect(signal.aborted).toBe(true);
@@ -77,7 +79,7 @@ describe('cloud request signal without AbortSignal.any', () => {
 
   it('follows the offline switch', () => {
     withoutAny();
-    const signal = cloudRequestSignal(new AbortController().signal);
+    const { signal } = openCloudRequest(new AbortController().signal);
     setCloudFunctionsEnabled(false);
     expect(signal.aborted).toBe(true);
   });
@@ -86,6 +88,120 @@ describe('cloud request signal without AbortSignal.any', () => {
     withoutAny();
     const caller = new AbortController();
     caller.abort();
-    expect(anySignal([caller.signal]).aborted).toBe(true);
+    expect(combineAbortSignals([caller.signal]).signal.aborted).toBe(true);
+  });
+
+  // Each request's listener on the page-wide offline switch outlived it
+  // unless its caller aborted (#2816). A listener still attached would abort
+  // its request's signal when cloud features go off.
+  it('leaves nothing on the offline switch once requests are released', () => {
+    withoutAny();
+    const offline = cloudRequestSignal();
+    const added = vi.spyOn(offline, 'addEventListener');
+    const completed = Array.from({ length: 50 }, () => {
+      const request = openCloudRequest(new AbortController().signal);
+      request.release();
+      return request.signal;
+    });
+    const inFlight = openCloudRequest(new AbortController().signal);
+    expect(added).toHaveBeenCalledTimes(51);
+
+    setCloudFunctionsEnabled(false);
+
+    expect(completed.filter((signal) => signal.aborted)).toEqual([]);
+    expect(inFlight.signal.aborted).toBe(true);
+  });
+
+  it('still follows the caller after another request is released', () => {
+    withoutAny();
+    openCloudRequest(new AbortController().signal).release();
+    const caller = new AbortController();
+    const { signal } = openCloudRequest(caller.signal);
+    caller.abort(new Error('stop'));
+    expect((signal.reason as Error).message).toBe('stop');
+  });
+});
+
+describe('releasing a cloud request after its body', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function withoutAny() {
+    vi.stubGlobal(
+      'AbortSignal',
+      new Proxy(AbortSignal, {
+        get: (target, key) =>
+          key === 'any' ? undefined : (Reflect.get(target, key) as unknown)
+      })
+    );
+  }
+
+  function counted(signal: AbortSignal | null = null) {
+    const lifetime = openCloudRequest(signal ?? new AbortController().signal);
+    const release = vi.fn(lifetime.release);
+    return { ...lifetime, release };
+  }
+
+  it('releases once the body is read to the end, not before', async () => {
+    withoutAny();
+    const request = counted();
+    const response = releaseAfterBody(
+      new Response('{"ok":true}', {
+        status: 201,
+        statusText: 'Created',
+        headers: { 'content-type': 'application/json' }
+      }),
+      request
+    );
+    expect(request.release).not.toHaveBeenCalled();
+    expect(response.status).toBe(201);
+    expect(response.statusText).toBe('Created');
+    expect(response.headers.get('content-type')).toBe('application/json');
+
+    expect(await response.json()).toEqual({ ok: true });
+    expect(request.release).toHaveBeenCalled();
+    setCloudFunctionsEnabled(false);
+    expect(request.signal.aborted).toBe(false);
+  });
+
+  it('keeps an unread body cancellable by the offline switch', () => {
+    withoutAny();
+    const request = counted();
+    releaseAfterBody(new Response('pending'), request);
+
+    setCloudFunctionsEnabled(false);
+
+    expect(request.signal.aborted).toBe(true);
+  });
+
+  it('releases when the body is cancelled or there is none', async () => {
+    withoutAny();
+    const cancelled = counted();
+    await releaseAfterBody(new Response('x'), cancelled).body?.cancel();
+    expect(cancelled.release).toHaveBeenCalled();
+
+    const empty = counted();
+    releaseAfterBody(new Response(null, { status: 204 }), empty);
+    expect(empty.release).toHaveBeenCalled();
+  });
+
+  it('releases when the body fails', async () => {
+    withoutAny();
+    const request = counted();
+    const failing = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('reset'));
+      }
+    });
+    await expect(
+      releaseAfterBody(new Response(failing), request).text()
+    ).rejects.toThrow('reset');
+    expect(request.release).toHaveBeenCalled();
+  });
+
+  it('returns the response untouched when nothing needs releasing', () => {
+    const response = new Response('native');
+    const request = openCloudRequest(new AbortController().signal);
+    expect(request.needsRelease).toBe(false);
+    expect(releaseAfterBody(response, request)).toBe(response);
   });
 });
