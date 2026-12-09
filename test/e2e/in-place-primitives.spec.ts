@@ -246,7 +246,13 @@ test('the first box keeps the view still under its drag', { tag: '@ci-smoke' }, 
   expect(held!.x).toBeCloseTo(end!.x, 1);
   expect(held!.y).toBeCloseTo(end!.y, 1);
   await page.mouse.move(end!.x, end!.y, { steps: 6 });
+  const heldDistance = await canvas.getAttribute('data-e2e-camera-distance');
   await page.mouse.up();
+  // Waited for, not dropped: the release frames the new body.
+  await expect(canvas).not.toHaveAttribute(
+    'data-e2e-camera-distance',
+    heldDistance!
+  );
 
   await expect(bar).toContainText('Drag the arrows');
   await expect(page.getByTestId('command-handle-width')).toContainText(

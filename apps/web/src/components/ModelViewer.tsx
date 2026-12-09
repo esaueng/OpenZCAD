@@ -3305,6 +3305,11 @@ export function ModelViewer({
   useEffect(() => () => cancelAnimationFrame(openingFollowRef.current), []);
   /** An opening fit waiting for a hand to leave the viewport (#2768). */
   const openingFitWaitsRef = useRef(false);
+  /**
+   * Counts opening fits settled after such a wait: a clear-stage request
+   * that met the unframed body is looked at again (review on #2924).
+   */
+  const [openingFitSettled, setOpeningFitSettled] = useState(0);
   /** The Assemble workspace's posing, glyphs and drags (AS02). */
   const assemblyViewportRef = useRef<AssemblyViewport | null>(null);
   /**
@@ -17707,6 +17712,7 @@ export function ModelViewer({
           if (verdict === 'drop') {
             // The view on screen is the one the user chose.
             context.hasFitCamera = true;
+            setOpeningFitSettled((count) => count + 1);
             return;
           }
           // A drag cancelled takes its preview with it: the next body
@@ -17714,6 +17720,7 @@ export function ModelViewer({
           if (context.bodyGroup.children.length === 0) return;
           open();
           context.requestRender();
+          setOpeningFitSettled((count) => count + 1);
         };
         openingFollowRef.current = requestAnimationFrame(awaitRelease);
       }
@@ -21160,7 +21167,9 @@ export function ModelViewer({
       frame = requestAnimationFrame(run);
     });
     return () => cancelAnimationFrame(frame);
-  }, [clearStageRequests, bodies]);
+    // An opening fit that waited for a hand settles after the bodies that
+    // brought it: until then this request found no fitted camera.
+  }, [clearStageRequests, bodies, openingFitSettled]);
   // View requests keep the current zoom and glide the camera to the axis —
   // named standard views and the cube's corner diagonals alike.
   useEffect(() => {
