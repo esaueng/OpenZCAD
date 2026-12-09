@@ -47,6 +47,12 @@ interface TooltipPosition {
   placement: 'above' | 'below' | 'left' | 'right';
   /** Beside an open rail flyout: label and shortcut only, no description. */
   compact?: boolean;
+  /**
+   * The trigger's own flyout is open on the tooltip's side: the help stays
+   * hidden (and out of `aria-describedby`) until that flyout closes, or it
+   * would cover the flyout's first rows.
+   */
+  covered?: boolean;
 }
 
 /**
@@ -347,6 +353,7 @@ export function Tooltip({
       previous &&
       previous.placement === next.placement &&
       previous.compact === next.compact &&
+      previous.covered === next.covered &&
       Math.abs(previous.left - next.left) < POSITION_EPSILON_PX &&
       Math.abs(previous.top - next.top) < POSITION_EPSILON_PX
         ? previous
@@ -422,20 +429,29 @@ export function Tooltip({
           : null;
       if (side) {
         const edge = side === 'right' ? rightEdge : leftEdge;
+        // An open flyout already fills that side; a label-only tooltip
+        // covers as little of it as possible.
+        const compact =
+          besideEdge(
+            edge,
+            side,
+            rowTop,
+            rowBottom,
+            document.querySelectorAll(RAIL_FLYOUT_SELECTOR)
+          ) !== null;
         applyPosition({
           left: side === 'right' ? edge + gap : edge - gap,
           top,
           placement: side,
-          // An open flyout already fills that side; a label-only tooltip
-          // covers as little of it as possible.
-          compact:
-            besideEdge(
-              edge,
-              side,
-              rowTop,
-              rowBottom,
-              document.querySelectorAll(RAIL_FLYOUT_SELECTOR)
-            ) !== null
+          compact,
+          // An expanded toggle's flyout there is its own (rail flyouts open
+          // one at a time): even label-only help covered its first row when
+          // the keyboard opened it, since focus stays on the toggle and no
+          // pointer press closes the help (onPointerDown). It comes back
+          // once the flyout closes.
+          covered:
+            compact &&
+            triggerRef.current?.getAttribute('aria-expanded') === 'true'
         });
         return;
       }
@@ -483,9 +499,10 @@ export function Tooltip({
     };
   }, [open, updatePosition]);
 
+  const shown = open && !position?.covered;
   const describedBy = [
     trigger.props['aria-describedby'],
-    open ? tooltipId : undefined
+    shown ? tooltipId : undefined
   ]
     .filter(Boolean)
     .join(' ');
@@ -518,7 +535,9 @@ export function Tooltip({
               style={{
                 left: position?.left ?? 0,
                 top: position?.top ?? 0,
-                visibility: position ? 'visible' : 'hidden'
+                // Kept mounted while covered so it is still measured, and the
+                // help returns as soon as the flyout closes.
+                visibility: position && !position.covered ? 'visible' : 'hidden'
               }}
             >
               <span className="tooltip-label">{label}</span>

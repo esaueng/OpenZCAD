@@ -278,6 +278,126 @@ describe('Tooltip', () => {
       );
     });
 
+    describe('a toggle whose own flyout opens on its help’s side', () => {
+      // Point relations on the sketch relations rail (#2630): the rail is in
+      // the left-opening column, and its menu opens left, level with the
+      // toggle, where the help opens too.
+      const PointRelations = ({ expanded }: { expanded: boolean }) => (
+        <div data-tooltip-side="left">
+          <div
+            role="toolbar"
+            aria-label="Rail"
+            style={{ flexDirection: 'column' }}
+          >
+            <Tooltip
+              label="Point relations"
+              description="Symmetric, point on curve, lock and disconnect"
+            >
+              <button
+                type="button"
+                aria-label="Point relations"
+                aria-expanded={expanded}
+                aria-controls={expanded ? 'point-relations' : undefined}
+              >
+                P
+              </button>
+            </Tooltip>
+            {expanded && (
+              <div
+                id="point-relations"
+                role="group"
+                data-rail-flyout=""
+                aria-label="Flyout"
+              />
+            )}
+          </div>
+        </div>
+      );
+
+      beforeEach(() => {
+        const right = window.innerWidth;
+        boxes.Rail = box(right - 50, 300, 40, 120);
+        boxes['Point relations'] = box(right - 45, 305, 30, 30);
+        // The menu's first row (Symmetric) is level with the toggle.
+        boxes.Flyout = box(right - 260, 300, 200, 120);
+      });
+
+      const tooltipElement = () =>
+        document.querySelector<HTMLElement>('[role="tooltip"]');
+
+      it('hides its help while the keyboard has its flyout open', () => {
+        const { rerender } = render(<PointRelations expanded={false} />);
+        const toggle = screen.getByRole('button', { name: 'Point relations' });
+
+        fireEvent.focus(toggle);
+        expect(screen.getByRole('tooltip')).toHaveTextContent(
+          'Point relationsSymmetric, point on curve, lock and disconnect'
+        );
+        expect(toggle).toHaveAttribute(
+          'aria-describedby',
+          screen.getByRole('tooltip').id
+        );
+
+        // Enter opens the menu; focus stays on the toggle.
+        rerender(<PointRelations expanded />);
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        expect(tooltipElement()?.style.visibility).toBe('hidden');
+        expect(toggle).not.toHaveAttribute('aria-describedby');
+
+        // Enter again closes it: the full help is back where it was.
+        rerender(<PointRelations expanded={false} />);
+        const tooltip = screen.getByRole('tooltip');
+        expect(tooltip).toHaveTextContent(
+          'Point relationsSymmetric, point on curve, lock and disconnect'
+        );
+        expect(tooltip).toHaveAttribute('data-placement', 'left');
+        expect(toggle).toHaveAttribute('aria-describedby', tooltip.id);
+      });
+
+      it('keeps its help hidden from a hover while the flyout is open', () => {
+        render(<PointRelations expanded />);
+        const toggle = screen.getByRole('button', { name: 'Point relations' });
+
+        fireEvent.pointerEnter(toggle);
+        act(() => {
+          vi.advanceTimersByTime(TOOLTIP_OPEN_DELAY_MS);
+        });
+        expect(tooltipElement()).not.toBeNull();
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        expect(toggle).not.toHaveAttribute('aria-describedby');
+      });
+
+      it('keeps the help of an expanded toggle with nothing beside it', () => {
+        // The More tools toggle expands the rail itself, not a flyout.
+        boxes.Flyout = box(0, 0, 0, 0);
+        render(<PointRelations expanded />);
+
+        fireEvent.focus(
+          screen.getByRole('button', { name: 'Point relations' })
+        );
+        expect(screen.getByRole('tooltip')).toHaveTextContent(
+          'Point relationsSymmetric, point on curve, lock and disconnect'
+        );
+      });
+
+      it('keeps label-only help beside another toggle’s flyout', () => {
+        // A neighbour of the open menu is not covering its own flyout.
+        render(
+          <>
+            <PointRelations expanded={false} />
+            <div data-rail-flyout="" aria-label="Flyout" />
+          </>
+        );
+
+        fireEvent.focus(
+          screen.getByRole('button', { name: 'Point relations' })
+        );
+        expect(screen.getByRole('tooltip')).toHaveTextContent(
+          /^Point relations$/
+        );
+      });
+    });
+
     it('treats a popover the rail mounts itself as a flyout', () => {
       const right = window.innerWidth;
       boxes.Rail = box(right - 50, 300, 40, 120);
