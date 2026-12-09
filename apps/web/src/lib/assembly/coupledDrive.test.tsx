@@ -714,13 +714,14 @@ describe('a coupled joint’s own free motion, edited in an open study', () => {
       within(details()).getByRole('textbox', { name: 'Angle' })
     ).toHaveValue('-20');
     const before = recorder.commands.length;
-    // Only the slide is moved. The control writes the joint's whole shown
-    // array back, turn included: that turn was not moved and names nothing.
+    // Only the slide is moved. The control writes the turn back as the
+    // study holds it at the playhead (its saved 0, which the coupling
+    // shows at −20°): that turn was not moved and names nothing.
     const slider = within(details()).getByRole('slider', {
       name: 'Distance slider'
     });
     fireEvent.change(slider, { target: { value: '5' } });
-    expect(getAssemblyRuntime().overrides.get('turn_b')).toEqual([-20, 5]);
+    expect(getAssemblyRuntime().overrides.get('turn_b')).toEqual([0, 5]);
     expect(getAssemblyRuntime().moved).toEqual([{ jointId: 'turn_b', dof: 1 }]);
     fireEvent.pointerUp(slider);
     expect(recorder.commands).toHaveLength(before + 1);

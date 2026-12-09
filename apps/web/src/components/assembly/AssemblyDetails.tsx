@@ -25,6 +25,7 @@ import {
   couplingGroupKeys,
   couplingsOfJoint,
   createId,
+  motionStudyValues,
   screwOfCoupling,
   type AssemblyComponent,
   type AssemblyCoupling,
@@ -288,7 +289,19 @@ export function JointDetails({
     mode: 'gesture' | 'typed' = 'gesture'
   ) => {
     if (playback) assemblyRuntime.stop();
-    const next = [...values];
+    // With a study open the value is keyed at the playhead, so the joint's
+    // other motions start from what the study holds there, not from what
+    // is shown: a key a limit holds short (#2958) or the pose a paused
+    // Animate sweep shows (#2957) is no edit, and writing it back would
+    // key it.
+    const held = study
+      ? motionStudyValues(
+          model.set,
+          study,
+          Math.min(getAssemblyRuntime().studyTimeS, study.durationS)
+        ).get(joint.id)
+      : undefined;
+    const next = [...(held ?? values)];
     next[dof] = value;
     return assemblyRuntime.setOverride(joint.id, next, dof, mode);
   };

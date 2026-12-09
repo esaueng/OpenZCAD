@@ -534,4 +534,36 @@ describe('a joint value field while a motion study records (#2087)', () => {
       }
     ]);
   });
+
+  it('a value typed during an Animate sweep with a study open keys only that motion, not the pose the sweep paused on (#2957, #2958)', () => {
+    const { fixture } = mount({ cylindrical: true });
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
+    expect(angle.value).not.toBe('12');
+    const distance = screen.getByLabelText<HTMLInputElement>('Distance');
+    act(() => distance.focus());
+    fireEvent.change(distance, { target: { value: '5' } });
+    frame(0.9);
+    expect(distance.value).toBe('5');
+    fireEvent.keyDown(distance, { key: 'Enter' });
+
+    // The Angle the sweep showed is no edit: its track keeps its one key.
+    expect(fixture.manager.document.assembly?.studies[0]?.tracks).toEqual([
+      {
+        jointId: 'joint_pin',
+        dof: 0,
+        keys: [{ t: 0, value: 12, easing: 'linear' }]
+      },
+      {
+        jointId: 'joint_pin',
+        dof: 1,
+        keys: [
+          { t: 0, value: 0, easing: 'linear' },
+          { t: 2, value: 5, easing: 'linear' }
+        ]
+      }
+    ]);
+  });
 });
