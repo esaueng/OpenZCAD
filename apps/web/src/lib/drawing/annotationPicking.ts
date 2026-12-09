@@ -25,6 +25,7 @@ import {
 import { resolveEdge, resolveFace } from '../topologyResolution';
 import {
   annotationBody,
+  coincidentOwner,
   dimensionPointInView,
   drawnCoincidence,
   drawnLines,
@@ -419,12 +420,10 @@ function drawsEdgeAt(
 }
 
 /**
- * The edge of `edges` a drawn segment belongs to: the one it strays from
- * least (worst of its ends and middle), the nearer one to the viewer when
- * two coincide within a tenth of the smaller of their `coincidenceMm`;
- * null when none lies within its own `coincidenceMm`. Each edge carries
- * its body's tolerance (#2891), so a large body's never loosens a small
- * one's.
+ * The edge of `edges` a drawn segment belongs to, by `coincidentOwner`:
+ * each edge lies on it within its own body's `coincidenceMm` (#2891), and
+ * the one it strays from least owns it unless a coinciding edge is nearer
+ * the viewer; null when none lies on it.
  */
 function segmentOwner(
   a: XY,
@@ -432,30 +431,21 @@ function segmentOwner(
   edges: readonly PickableEdge[]
 ): PickableEdge | null {
   const middle: XY = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  let owner: PickableEdge | null = null;
-  let ownerStray = Infinity;
-  let ownerDepth = Infinity;
-  for (const edge of edges) {
-    const stray = Math.max(
-      nearestOnEdge(edge, a).distance,
-      nearestOnEdge(edge, b).distance,
-      nearestOnEdge(edge, middle).distance
-    );
-    if (stray > edge.coincidenceMm) continue;
-    const depth = nearestOnEdge(edge, middle).depth;
-    const coincide = owner
-      ? 0.1 * Math.min(edge.coincidenceMm, owner.coincidenceMm)
-      : 0;
-    if (
-      stray < ownerStray - coincide ||
-      (Math.abs(stray - ownerStray) <= coincide && depth < ownerDepth)
-    ) {
-      owner = edge;
-      ownerStray = stray;
-      ownerDepth = depth;
-    }
-  }
-  return owner;
+  return coincidentOwner(
+    edges.map((edge) => {
+      const at = nearestOnEdge(edge, middle);
+      return {
+        edge,
+        stray: Math.max(
+          nearestOnEdge(edge, a).distance,
+          nearestOnEdge(edge, b).distance,
+          at.distance
+        ),
+        depth: at.depth,
+        tolerance: edge.coincidenceMm
+      };
+    })
+  );
 }
 
 /**

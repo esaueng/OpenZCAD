@@ -4459,6 +4459,55 @@ export function drawnCoincidence(
   return Math.max(DRAWN_COINCIDENCE_MM / paperPerModelUnit, 1e-3 * diagonal);
 }
 
+/** An edge's claim on a drawn segment (see {@link coincidentOwner}). */
+export interface CoincidentClaim<T> {
+  edge: T;
+  /** How far the segment strays from the edge: its worst point. */
+  stray: number;
+  /** The edge's depth into the view at the segment. */
+  depth: number;
+  /** The edge's body's drawn coincidence, in the units of `stray`. */
+  tolerance: number;
+}
+
+/**
+ * The edge a drawn segment belongs to, or null when none lies on it within
+ * its own tolerance. The segment belongs to the edge it lies on most
+ * closely, unless another edge coincides with that one there (a box's back
+ * top edge behind its front one) and is nearer the viewer: two edges
+ * coincide within a tenth of the smaller of their tolerances (#2891), so a
+ * large body's loose tolerance never ties its edge with a small body's.
+ * Every candidate is measured against the closest edge, never against each
+ * other in turn, so the owner does not depend on the order the edges are
+ * listed in (review: a pairwise rule can cycle across three edges). A
+ * claim listed earlier wins an exact tie; nearer means nearer by more than
+ * `depthTolerance(depth)`.
+ */
+export function coincidentOwner<T>(
+  claims: readonly CoincidentClaim<T>[],
+  depthTolerance: (depth: number) => number = () => 0
+): T | null {
+  const lying = claims.filter((claim) => claim.stray <= claim.tolerance);
+  let closest: CoincidentClaim<T> | null = null;
+  for (const claim of lying)
+    if (
+      !closest ||
+      claim.stray < closest.stray ||
+      (claim.stray === closest.stray && claim.depth < closest.depth)
+    )
+      closest = claim;
+  if (!closest) return null;
+  let owner = closest;
+  for (const claim of lying)
+    if (
+      claim.stray - closest.stray <=
+        0.1 * Math.min(claim.tolerance, closest.tolerance) &&
+      claim.depth < owner.depth - depthTolerance(owner.depth)
+    )
+      owner = claim;
+  return owner.edge;
+}
+
 function nearestOnPieces(pieces: readonly XY[][], to: XY): XY | null {
   let best: XY | null = null;
   let bestDistance = Infinity;
@@ -6431,34 +6480,42 @@ function ownedLeaderPieces(
       const a = points[i]!;
       const b = points[i + 1]!;
       const middle: XY = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      const own = nearestWithDepth(leader, leaderDepths, middle);
-      // How far the segment strays from an edge: its worst of three points.
-      const stray = (points: readonly XY[], depths: readonly number[]) =>
-        Math.max(
-          nearestWithDepth(points, depths, a).distance,
-          nearestWithDepth(points, depths, middle).distance,
-          nearestWithDepth(points, depths, b).distance
-        );
-      const ownStray = stray(leader, leaderDepths);
-      if (ownStray > tolerance) continue;
-      // The segment belongs to the edge it lies on. Another edge claims it
-      // only by lying on it more closely, or, when the two coincide (a
-      // box's back top edge behind its front one), by being nearer the
-      // viewer there. A separate edge merely within tolerance, drawn as its
-      // own run beside this one, does not take this edge's run. Each edge
-      // lies on the segment within its own body's tolerance, and two edges
-      // coincide within a tenth of the smaller of theirs (#2891).
-      const depthTolerance = 1e-6 * Math.max(1, Math.abs(own.depth));
-      const nearer = others.some((other) => {
-        const otherStray = stray(other.points, other.depths);
-        if (otherStray > other.tolerance) return false;
-        const coincide = 0.1 * Math.min(tolerance, other.tolerance);
-        if (otherStray < ownStray - coincide) return true;
-        if (otherStray > ownStray + coincide) return false;
-        const at = nearestWithDepth(other.points, other.depths, middle);
-        return at.depth < own.depth - depthTolerance;
-      });
-      if (!nearer) pieces.push([a[0], a[1], b[0], b[1]]);
+      // How far the segment strays from an edge (its worst of three
+      // points), and the edge's depth at the segment's middle.
+      const claim = (
+        edge: number,
+        points: readonly XY[],
+        depths: readonly number[],
+        edgeTolerance: number
+      ): CoincidentClaim<number> => {
+        const at = nearestWithDepth(points, depths, middle);
+        return {
+          edge,
+          stray: Math.max(
+            nearestWithDepth(points, depths, a).distance,
+            at.distance,
+            nearestWithDepth(points, depths, b).distance
+          ),
+          depth: at.depth,
+          tolerance: edgeTolerance
+        };
+      };
+      // The leader edge is claim -1, listed first so it keeps an exact tie.
+      const own = claim(-1, leader, leaderDepths, tolerance);
+      if (own.stray > tolerance) continue;
+      // The segment is the leader edge's only when that edge owns it: a
+      // separate edge merely within tolerance, drawn as its own run beside
+      // this one, does not take this edge's run (`coincidentOwner`).
+      const owner = coincidentOwner(
+        [
+          own,
+          ...others.map((other, index) =>
+            claim(index, other.points, other.depths, other.tolerance)
+          )
+        ],
+        (depth) => 1e-6 * Math.max(1, Math.abs(depth))
+      );
+      if (owner === -1) pieces.push([a[0], a[1], b[0], b[1]]);
     }
   }
   return pieces;

@@ -43,6 +43,7 @@ import {
 } from '../apps/web/src/lib/drawing/sheetExport';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
 import {
+  coincidentOwner,
   composeSheetAnnotations,
   drawnCoincidence,
   formatDrawingNumber,
@@ -1845,6 +1846,80 @@ describe('D02 page and export', () => {
         0.05,
         9
       );
+    });
+
+    /**
+     * Review: three edges within a hair of one drawn line, A on it, B
+     * 0.006 mm off on a small body (0.05 mm tolerance), C 0.012 mm off on
+     * the large one (2 mm), C nearest the viewer and A farthest. Compared
+     * pairwise A beats B, B beats C and C beats A; the owner must not
+     * depend on the order the edges are listed in.
+     */
+    const permutations = <T>(items: readonly T[]): T[][] =>
+      items.length <= 1
+        ? [[...items]]
+        : items.flatMap((item, i) =>
+            permutations([...items.slice(0, i), ...items.slice(i + 1)]).map(
+              (rest) => [item, ...rest]
+            )
+          );
+
+    it('gives a drawn segment one owner whatever order its edges are listed in', () => {
+      const claims = [
+        { edge: 'A', stray: 0, depth: 5, tolerance: 2 },
+        { edge: 'B', stray: 0.006, depth: 3, tolerance: 0.05 },
+        { edge: 'C', stray: 0.012, depth: 1, tolerance: 2 }
+      ];
+      // A lies on it most closely; C coincides with A and is nearer; B
+      // lies 0.006 off A, beyond a tenth of its own 0.05.
+      for (const order of permutations(claims))
+        expect(coincidentOwner(order)).toBe('C');
+      // Off every edge's own tolerance: no owner.
+      expect(
+        coincidentOwner([{ edge: 'B', stray: 0.06, depth: 0, tolerance: 0.05 }])
+      ).toBeNull();
+      // Two edges keep the rule they had: a coinciding nearer one wins, a
+      // nearer one past a tenth of the smaller tolerance does not.
+      expect(
+        coincidentOwner([
+          { edge: 'far', stray: 0, depth: 5, tolerance: 2 },
+          { edge: 'near', stray: 0.1, depth: 1, tolerance: 2 }
+        ])
+      ).toBe('near');
+      expect(
+        coincidentOwner([
+          { edge: 'far', stray: 0, depth: 5, tolerance: 0.05 },
+          { edge: 'near', stray: 0.1, depth: 1, tolerance: 2 }
+        ])
+      ).toBe('far');
+    });
+
+    it('picks the same edge off one drawn line whatever order the edges come in', () => {
+      const front = view(frontId, 'front', ['body_a' as BodyId]);
+      const entry = (
+        hash: number,
+        y: number,
+        depth: number,
+        coincidenceMm: number
+      ) => ({
+        view: front,
+        bodyId: 'body_a' as BodyId,
+        edge: { topologyId: `e${hash}`, hash, points: [] },
+        page: [
+          [0, y],
+          [20, y]
+        ] as [number, number][],
+        depths: [depth, depth],
+        coincidenceMm
+      });
+      const edges = [
+        entry(1, 0, 5, 2),
+        entry(2, 0.006, 3, 0.05),
+        entry(3, 0.012, 1, 2)
+      ];
+      const drawn = new Map([[frontId, [edges[0]!.page]]]);
+      for (const order of permutations(edges))
+        expect(hitEdge(order, [10, 0], 1, drawn)?.edge.hash).toBe(3);
     });
 
     for (const owner of ['small', 'large'] as const)
