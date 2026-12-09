@@ -217,7 +217,9 @@ describe('plyWithLineFeeds', () => {
         'end_header'
       ].join('\r\n') + '\r\n'
     );
-    const { body } = binaryPly(1, '\n');
+    // Negative doubles: 0xc0 bytes, so the body is not UTF-8 and the
+    // reader cannot have read it as header.
+    const { body } = binaryPly(-1, '\n');
     const tail = encoder.encode('end_header\n');
     const file = new Uint8Array(header.length + body.length + tail.length);
     file.set(header);
@@ -380,6 +382,48 @@ describe(
           'inch'
         )
       );
+    });
+
+    it('reads a CRLF header as the reader does when it ends in two end_header lines', async () => {
+      // Imported on main: the reader stops declarations at the first and
+      // ends the header at the second.
+      const lines = headerLines('binary_little_endian');
+      const header = encoder.encode(lines.join('\r\n') + '\r\nend_header\n');
+      const { body } = binaryPly(1, '\n');
+      const file = new Uint8Array(header.length + body.length);
+      file.set(header);
+      file.set(body, header.length);
+      expect(plyWithLineFeeds(file)).toBe(file);
+      expect(await importMeshFile('ply', file, 'mm')).toEqual(
+        await importMeshFile('ply', binaryPly(1, '\n').bytes, 'mm')
+      );
+    });
+
+    it('imports a CRLF binary PLY whose body holds end_header + line feed', async () => {
+      const lines = headerLines('binary_little_endian');
+      const declare = (eol: string) =>
+        encoder.encode(
+          [
+            ...lines.slice(0, -1),
+            'element metadata 11',
+            'property uchar value',
+            'end_header'
+          ].join(eol) + eol
+        );
+      // Negative doubles: 0xc0 bytes, so the body is not UTF-8 and the
+      // reader cannot have read it as header.
+      const { body } = binaryPly(-1, '\n');
+      const tail = encoder.encode('end_header\n');
+      const withHeader = (header: Uint8Array) => {
+        const file = new Uint8Array(header.length + body.length + tail.length);
+        file.set(header);
+        file.set(body, header.length);
+        file.set(tail, header.length + body.length);
+        return file;
+      };
+      expect(
+        await importMeshFile('ply', withHeader(declare('\r\n')), 'mm')
+      ).toEqual(await importMeshFile('ply', withHeader(declare('\n')), 'mm'));
     });
 
     it('imports what the reader read before as it did', async () => {
