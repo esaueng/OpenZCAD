@@ -852,6 +852,39 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
     );
   });
 
+  it('holds a row once queued and started crashes together reach the bound', async () => {
+    // Queued behind another job's crash once (1), then taking the worker
+    // down itself twice (3, then 5): held past the bound, not at it.
+    let calls = 0;
+    const build = vi.fn<BuildRowGeometry>(() => {
+      calls += 1;
+      return Promise.reject(
+        calls === 1
+          ? workerQueuedOutage('Geometry worker crashed.')
+          : workerOutage('Geometry worker crashed.', true)
+      );
+    });
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ ready }) =>
+        useConfigurationRowGeometry(document, ['large'], build, ready),
+      { initialProps: { ready: true } }
+    );
+    await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
+    for (let restart = 1; restart <= 6; restart += 1) {
+      rerender({ ready: false });
+      rerender({ ready: true });
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(build).toHaveBeenCalledTimes(3);
+    expect(result.current.errors.has('large')).toBe(true);
+  });
+
   it('keeps trying a row that was only queued behind each crash', async () => {
     // Three times another job takes the worker down while this row's
     // preview still waits in its queue: the worker had not started it.
