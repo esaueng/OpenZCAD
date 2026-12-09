@@ -676,3 +676,45 @@ describe(
     });
   }
 );
+
+/**
+ * #2506: a Subtract that keeps its tools only reads them. A kept tool is
+ * still the primitive it was, under its own id, so a hash-only pick on it
+ * gets the legacy repair it had before #2504; the cut's result does not.
+ */
+describe('a Keep Tools Subtract (#2506)', { timeout: 180_000 }, () => {
+  /** A hash-only chamfer on one of `bodyId`'s straight edges, and its repair. */
+  async function repairOf(document: ProjectDocument, bodyId: BodyId) {
+    const built = await adapter.syncDocument(document);
+    expect(built.featureWarnings ?? []).toEqual([]);
+    const edge = edgesOf(built, bodyId).find(
+      (candidate) => candidate.curve?.type === 'LINE'
+    )!;
+    const chamfered = chamferEdges(document, {
+      name: 'Break',
+      targetBodyId: bodyId,
+      edgeHashes: [edge.hash],
+      size: 0.25
+    });
+    const settled = await adapter.syncDocument(chamfered.document);
+    expect(settled.featureWarnings ?? []).toEqual([]);
+    return topologyReferenceRepairCommand(chamfered.document, settled);
+  }
+
+  it('repairs a pick on a kept tool, not on the cut', async () => {
+    // The last tool is the slot, a box with sharp straight edges.
+    const part = housing([BORES[0]!, SLOT], 'one-subtract');
+    const drill = listFeaturesInOrder(part.document).find(
+      (feature) => feature.name === 'Drill'
+    )!;
+    const kept = updateFeature(part.document, {
+      featureId: drill.featureId,
+      data: { keepOriginals: 'tools' }
+    });
+    const tool = (drill.data as { targetBodyIds: BodyId[] }).targetBodyIds.at(
+      -1
+    )!;
+    expect(await repairOf(kept, tool)).not.toBeNull();
+    expect(await repairOf(kept, part.bodyId)).toBeNull();
+  });
+});
