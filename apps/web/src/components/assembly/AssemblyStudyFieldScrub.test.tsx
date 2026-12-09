@@ -490,6 +490,63 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ).toEqual([12, 5]);
   });
 
+  it('a Distance typed during a Once sweep and committed after it ends saves the Angle where it rests, not the sweep’s last frame (#2957)', () => {
+    const { fixture } = mount({ cylindrical: true });
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'once', 2));
+    frame(0.5);
+    const distance = screen.getByLabelText<HTMLInputElement>('Distance');
+    act(() => distance.focus());
+    fireEvent.change(distance, { target: { value: '5' } });
+    // The sweep ends: its last frame stays shown with the clock stopped,
+    // as the playback driver leaves a Once sweep.
+    frame(1.5);
+    act(() => {
+      const { editOverrides, editDrivers } = getAssemblyRuntime();
+      assemblyRuntime.stop();
+      assemblyRuntime.setOverrides(editOverrides, editDrivers);
+    });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>('Angle').value).not.toBe(
+      '12'
+    );
+    expect(distance.value).toBe('5');
+    fireEvent.keyDown(distance, { key: 'Enter' });
+
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([12, 5]);
+  });
+
+  it('a value typed during a sweep is saved even when Enter comes as the sweep shows that value (#2957)', () => {
+    const { fixture } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    // The value the sweep will show at 0.9 s.
+    frame(0.9);
+    const reached = angle().value;
+    frame(0.5);
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: reached } });
+    frame(0.9);
+    expect(
+      Number(getAssemblyRuntime().overrides.get('joint_pin')?.[0]?.toFixed(3))
+    ).toBe(Number(reached));
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([Number(reached)]);
+  });
+
   it('a draft abandoned during an Animate sweep saves nothing, and the field shows the sweep again (#2957)', () => {
     const { fixture, commands } = mount();
     const frame = playbackFrames(fixture);
