@@ -1,5 +1,0 @@
----
-row: D04
----
-
-Every DXF export that writes a curve as straight segments says so (#2833, after #2349 for the section): DXF R12 has no ellipse or spline entity, so the face outline, CNC cut layout and flat pattern write such edges as sampled POLYLINEs. Each now counts them with the one `sampledCurveCount` (`exportFaceDxf` returns `{ text, sampledCurves }` as `exportSectionDxf` does, `CncLayoutExport.sampledCurves`, `flatPatternSampledCurves`), and the face status, the CNC status and the flat-pattern dialog's notice add the section's sentence from one shared module (`apps/web/src/lib/dxfSampledCurves.ts`). The file contents are unchanged. The section rail's DXF hint no longer promises "exact section curves". Evidence: `dxf-face-export.test.ts` and `cnc-layout.test.ts` (a bar bored by a 30° leaning cylinder: the elliptical rim is one counted POLYLINE and the status says so; drilled plates count 0), `sheet-metal-flat-pattern.test.ts` (elliptical cutout counted, L bracket 0), `FlatPatternDialog.test.tsx`, `faceDxf.test.ts`, `cncLayoutDxf.test.ts`, `SectionToolbox.test.tsx`, `geometryWorker.test.ts`.

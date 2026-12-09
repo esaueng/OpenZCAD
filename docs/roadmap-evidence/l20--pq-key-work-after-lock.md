@@ -1,5 +1,0 @@
----
-row: L20
----
-
-Switch-release blocker from #2618 (#2646 final re-check): key work no longer continues after a lock or sign-out. The pre-floor switch stages its keys and builds its floor under the commit's guard (`stageKeys`, `buildFloor` in `apps/web/src/lib/e2ee/pqSwitch.ts`). `openHistoricalAccountKey` copies K₁ only after the history read and walks under the session. The approval requester makes its post-quantum keys, the native host's included, under the session captured as it starts (`requestApproval` in `accountKeys.ts`). A device-signed recovery-key replacement hashes an uncached account key's commitment under its guard and wipes the key on a stop (`pqPostFloor.ts`). Regression tests: "key work that continues after a lock (#2646 final re-check)" in `test/e2ee-pq-switch.test.ts` (a lock at every primitive of the switch before its append; a lock during the history read; a sign-out during a desktop requester's key read) and the commitment case in `test/e2ee-pq-post-floor.test.ts`.
