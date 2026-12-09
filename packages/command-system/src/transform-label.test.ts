@@ -38,7 +38,7 @@ describe('transform command labels (#2395)', () => {
     ).toBe('Transform body');
   });
 
-  it('names both halves of a combined move, turn and scale', () => {
+  it('names every operation of a combined transform', () => {
     expect(
       commandFactories.transformBody({
         name: 'Move 3',
@@ -47,7 +47,35 @@ describe('transform command labels (#2395)', () => {
         rotationDeg: { x: 0, y: 0, z: 45 },
         scale: 2
       }).label
+    ).toBe('Move, rotate and scale body');
+    expect(
+      commandFactories.transformBody({
+        name: 'Move 4',
+        targetBodyId,
+        translation: zero,
+        rotationDeg: { x: 0, y: 0, z: 45 },
+        scale: 2
+      }).label
+    ).toBe('Rotate and scale body');
+    expect(
+      commandFactories.transformBody({
+        name: 'Move 5',
+        targetBodyId,
+        translation: { x: 10, y: 0, z: 0 },
+        scale: 2
+      }).label
     ).toBe('Move and scale body');
+  });
+
+  it('keeps a Scale committed at its default ×1 a Scale', () => {
+    expect(
+      commandFactories.transformBody({
+        name: 'Scale 2',
+        targetBodyId,
+        translation: zero,
+        scale: 1
+      }).label
+    ).toBe('Scale body');
   });
 
   it('keeps a copy labelled as a copy whatever it authors', () => {
@@ -68,17 +96,36 @@ describe('transformOperations', () => {
     expect(
       transformOperations({
         translation: { x: 0, y: '0', z: ' 0 ' },
-        rotationDeg: zero,
-        scale: '1'
+        rotationDeg: zero
       })
     ).toEqual({ moves: false, rotates: false, scales: false });
+    expect(
+      transformOperations({
+        translation: { x: 5, y: 0, z: 0 },
+        scale: '1'
+      })
+    ).toEqual({ moves: true, rotates: false, scales: false });
+    // A stored ×1 with nothing else authored is the Scale tool's default.
+    expect(transformOperations({ translation: zero, scale: 1 })).toEqual({
+      moves: false,
+      rotates: false,
+      scales: true
+    });
+    // A literal 0° turn about an axis does not rotate.
+    expect(
+      transformOperations({
+        translation: zero,
+        axisRotation: { angleDeg: 0 },
+        scale: 2
+      })
+    ).toEqual({ moves: false, rotates: false, scales: true });
     expect(transformOperations({ translation: zero, scale: 'factor' })).toEqual(
       { moves: false, rotates: false, scales: true }
     );
     expect(
       transformOperations({
         translation: { x: 'dx', y: 0, z: 0 },
-        axisRotation: { axis: 'x', angleDeg: 30 }
+        axisRotation: { angleDeg: 30 }
       })
     ).toEqual({ moves: true, rotates: true, scales: false });
   });

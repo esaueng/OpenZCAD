@@ -28,6 +28,7 @@ const PAST_TENSE: Record<string, string> = {
   resume: 'Resumed',
   revolve: 'Revolved',
   roll: 'Rolled',
+  rotate: 'Rotated',
   scale: 'Scaled',
   set: 'Set',
   shell: 'Shelled',
@@ -39,6 +40,12 @@ const PAST_TENSE: Record<string, string> = {
   transform: 'Moved',
   update: 'Updated'
 };
+
+/** The past tense of `word`, read only from the table's own entries. */
+function pastTense(word: string): string | undefined {
+  const key = word.toLowerCase();
+  return Object.hasOwn(PAST_TENSE, key) ? PAST_TENSE[key] : undefined;
+}
 
 export function commandOutcomeMessage(label: string): string {
   const trimmed = label.trim();
@@ -54,16 +61,21 @@ export function commandOutcomeMessage(label: string): string {
   }
   // "Helical sweep profile": what it adds is a coil, not a profile.
   if (/^helical sweep\b/i.test(trimmed)) return 'Coiled the profile.';
-  const past = PAST_TENSE[verb!.toLowerCase()];
-  // "Move and scale body": both verbs take the past tense.
-  const second =
-    rest[0]?.toLowerCase() === 'and' && rest[1]
-      ? PAST_TENSE[rest[1].toLowerCase()]
-      : undefined;
-  if (past && second) {
-    const object = rest.slice(2).join(' ');
-    return `${past} and ${second.toLowerCase()}${object ? ` ${object}` : ''}.`;
+  // "Move and scale body", "Move, rotate and scale body": every verb of
+  // the list takes the past tense.
+  const list = /^([A-Za-z]+(?:, [A-Za-z]+)*) and ([A-Za-z]+)(?: (.+))?$/.exec(
+    trimmed
+  );
+  if (list) {
+    const verbs = [...list[1]!.split(', '), list[2]!].map(pastTense);
+    if (verbs.every((past) => past !== undefined)) {
+      const [first, ...others] = verbs;
+      const tail = others.map((past) => past.toLowerCase());
+      const phrase = `${[first, ...tail.slice(0, -1)].join(', ')} and ${tail[tail.length - 1]}`;
+      return `${phrase}${list[3] ? ` ${list[3]}` : ''}.`;
+    }
   }
+  const past = pastTense(verb!);
   if (past && rest.length > 0) {
     return `${past} ${rest.join(' ')}.`;
   }
