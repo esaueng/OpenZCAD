@@ -260,9 +260,14 @@ describe(
       expect(both.formats).toEqual([
         {
           maxDeviation: threeMf.maxDeviation,
-          triangleCount: threeMf.triangleCount
+          triangleCount: threeMf.triangleCount,
+          sampled: false
         },
-        { maxDeviation: check.maxDeviation, triangleCount: triangles.length }
+        {
+          maxDeviation: check.maxDeviation,
+          triangleCount: triangles.length,
+          sampled: false
+        }
       ]);
       expect(both.triangleCount).toBe(threeMf.triangleCount);
       // Without formats, no breakdown: the report is binary STL's.

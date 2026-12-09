@@ -12204,7 +12204,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const checkedFormats = tolerances.formats ?? [];
       const perFormat = checkedFormats.map(() => ({
         maxDeviation: 0,
-        triangleCount: 0
+        triangleCount: 0,
+        sampled: false
       }));
       const isStl = (format: MeshExportFormat | undefined) =>
         format === 'stl-binary' || format === 'stl-ascii';
@@ -12277,6 +12278,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 form.maxDeviation * unitMm
               );
               entry.triangleCount += form.triangleCount;
+              entry.sampled ||= form.sampled;
             });
             sampledTriangles += deviation.sampledTriangles;
             totalTriangles += deviation.totalTriangles;

@@ -218,8 +218,11 @@ export interface WrittenSolidMeasure {
   totalTriangles: number;
   /** The triangles the first form's file holds for the solid. */
   triangleCount: number;
-  /** #2926: each form's own deviation and triangles, in `forms` order. */
-  forms: { maxDeviation: number; triangleCount: number }[];
+  /**
+   * #2926: each form's own deviation and triangles, and whether its mesh
+   * was measured on a stride, in `forms` order.
+   */
+  forms: { maxDeviation: number; triangleCount: number; sampled: boolean }[];
 }
 
 /**
@@ -342,7 +345,8 @@ export function measureWrittenSolid(
       maxDeviation: formWorst.maxDeviation,
       // Counted as each format's file keeps them (its writer's and
       // sanitizer's filters).
-      triangleCount: countOf(form)
+      triangleCount: countOf(form),
+      sampled: formWorst.sampledTriangles < formWorst.totalTriangles
     };
   });
   const result = worst as ReturnType<typeof measureMeshDeviation> | null;

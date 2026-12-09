@@ -1028,10 +1028,10 @@ describe('ExportDialog', () => {
     const user = userEvent.setup();
     const figures: Record<
       string,
-      { maxDeviation: number; triangleCount: number }
+      { maxDeviation: number; triangleCount: number; sampled: boolean }
     > = {
-      '3mf': { maxDeviation: 0.0712, triangleCount: 1200 },
-      obj: { maxDeviation: 0.0991, triangleCount: 900 }
+      '3mf': { maxDeviation: 0.0712, triangleCount: 1200, sampled: false },
+      obj: { maxDeviation: 0.0991, triangleCount: 900, sampled: false }
     };
     const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
       async (_deflection, options) => {
@@ -1095,7 +1095,7 @@ describe('ExportDialog', () => {
       onCheckQuality: vi.fn(async (): Promise<MeshQualityReport> => ({
         ...watertight('body_a', 'body_b'),
         maxDeviation: 0.0991,
-        formats: [{ maxDeviation: 0.0991, triangleCount: 24 }]
+        formats: [{ maxDeviation: 0.0991, triangleCount: 24, sampled: false }]
       }))
     });
     await user.click(
@@ -1118,6 +1118,108 @@ describe('ExportDialog', () => {
   });
 
   /**
+   * #2926: a re-check of some formats keeps what is known of the others at
+   * the same quality: an OBJ measured over the limit stays over when a
+   * 3MF-only re-check runs while it is out of the package.
+   */
+  it('keeps a format’s overrun through a re-check of the others', async () => {
+    const user = userEvent.setup();
+    const own: Record<
+      string,
+      { maxDeviation: number; triangleCount: number; sampled: boolean }
+    > = {
+      '3mf': { maxDeviation: 0.0712, triangleCount: 1200, sampled: true },
+      obj: { maxDeviation: 0.0991, triangleCount: 900, sampled: false }
+    };
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async (_deflection, options) => {
+        const figures = (options?.formats ?? []).map((format) => own[format]!);
+        return {
+          ...watertight('body_a', 'body_b'),
+          maxDeviation: Math.max(...figures.map((f) => f.maxDeviation)),
+          triangleCount: figures[0]!.triangleCount,
+          sampled: figures.some((f) => f.sampled),
+          formats: figures
+        };
+      }
+    );
+    const props = renderDialog({ onCheckQuality });
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/measured deviation 0\.099 mm exceeds/);
+    // The OBJ out: the 3MF's own figures, sampled as its mesh was.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(
+      screen.getByText(
+        /measured deviation 0\.071 mm of 0\.08 mm allowed \(sampled\)/
+      )
+    ).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    await waitFor(() => expect(onCheckQuality).toHaveBeenCalledTimes(2));
+    expect(onCheckQuality).toHaveBeenLastCalledWith(
+      0.08,
+      expect.objectContaining({ formats: ['3mf'] })
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: /Re-check watertightness/ })
+      ).not.toHaveAttribute('aria-disabled')
+    );
+    // The OBJ back: still over, as measured before, and held.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(
+      screen.getByText(/measured deviation 0\.099 mm exceeds/)
+    ).toBeVisible();
+    expect(screen.queryByText(/Not checked yet/)).toBeNull();
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeDisabled();
+    await user.click(exportButton);
+    expect(props.onExport).not.toHaveBeenCalled();
+  });
+
+  /** #2926: an overrun is blamed on the files a check measured, not one added. */
+  it('names only measured files as the worst', async () => {
+    const user = userEvent.setup();
+    renderDialog({
+      onCheckQuality: vi.fn<ExportDialogProps['onCheckQuality']>(
+        async (_deflection, options) => {
+          const deviation = options?.units === 'cm' ? 0.0991 : 0.0712;
+          return {
+            ...watertight('body_a', 'body_b'),
+            maxDeviation: deviation,
+            formats: (options?.formats ?? []).map(() => ({
+              maxDeviation: deviation,
+              triangleCount: 24,
+              sampled: false
+            }))
+          };
+        }
+      ),
+      exportUnits: 'cm',
+      documentUnits: 'mm',
+      onExportUnitsChange: vi.fn()
+    });
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Also export glTF (GLB)' })
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/worst in the 3MF in centimeters$/);
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.getByText(/worst in the 3MF in centimeters$/)).toBeVisible();
+    expect(
+      screen.getByText(
+        'Not checked yet: OBJ in centimeters. Re-check to include it.'
+      )
+    ).toBeVisible();
+  });
+
+  /**
    * #2926: the slicer hand-off writes the 3MF alone, so it is held on the
    * 3MF's own check, not on an OBJ checked before it.
    */
@@ -1132,7 +1234,7 @@ describe('ExportDialog', () => {
       onCheckQuality: vi.fn(async (): Promise<MeshQualityReport> => ({
         ...watertight('body_a', 'body_b'),
         maxDeviation: 0.0991,
-        formats: [{ maxDeviation: 0.0991, triangleCount: 24 }]
+        formats: [{ maxDeviation: 0.0991, triangleCount: 24, sampled: false }]
       }))
     });
     await user.click(screen.getByRole('radio', { name: 'OBJ' }));
@@ -1539,13 +1641,15 @@ describe('ExportDialog', () => {
           return {
             ...watertight('body_a', 'body_b'),
             maxDeviation: 0.0712,
-            formats: [{ maxDeviation: 0.0712, triangleCount: 48 }]
+            formats: [
+              { maxDeviation: 0.0712, triangleCount: 48, sampled: false }
+            ]
           };
         }
         return {
           ...watertight('body_a', 'body_b'),
           maxDeviation: 0.0991,
-          formats: [{ maxDeviation: 0.0991, triangleCount: 24 }]
+          formats: [{ maxDeviation: 0.0991, triangleCount: 24, sampled: false }]
         };
       }
     );

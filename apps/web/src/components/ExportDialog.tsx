@@ -288,15 +288,19 @@ interface CheckSession {
    * tighter one a refine adopted. The export writes every file at this.
    */
   meshDeflection: number;
-  /** Each unit's check at `meshDeflection`. */
+  /**
+   * Each unit's latest check at `meshDeflection`: its bodies and their
+   * watertightness, which do not depend on the format.
+   */
   units: Partial<Record<UnitSystem, MeshQualityReport>>;
   /**
-   * #2926: the request each unit's check measured. Formats in one unit can
-   * write different meshes (OBJ, PLY and glTF mesh face by face), so the
-   * check speaks only for the formats it measured
-   * (`standingUnitCheck`).
+   * #2926: each format's own figures in each unit, from every check at
+   * `meshDeflection`. Formats in one unit can write different meshes (OBJ,
+   * PLY and glTF mesh face by face), so the session holds each format to
+   * its own figures (`standingUnitCheck`), and a re-check of some formats
+   * keeps what is known of the others.
    */
-  requests: Partial<Record<UnitSystem, MeshCheckRequest>>;
+  figures: Partial<Record<UnitSystem, UnitFormatFigures>>;
 }
 
 /** #2860: the export's request for the files meshed in one unit. */
@@ -306,42 +310,75 @@ interface MeshCheckRequest {
   units?: UnitSystem;
 }
 
+/** #2926: one format's own figures from a check. */
+interface FormatFigures {
+  maxDeviation: number;
+  triangleCount: number;
+  sampled: boolean;
+}
+
+type UnitFormatFigures = Partial<Record<MeshExportDialogFormat, FormatFigures>>;
+
 /**
- * #2926: what one unit's check says of the files that unit writes now
- * (`current`): the formats it measured, as their own figures (the report's
- * `formats`), worst kept, with the first one's triangles; and the formats
- * it did not measure, which read "Not checked yet". A format removed since
- * takes its figures with it; one added never borrows another's. Without
- * per-format figures the whole report stands for each format it measured,
- * which bounds them. How the bodies split into files does not re-key a
+ * #2926: the figures `report` gives each of the `formats` it was asked
+ * for: its own (`report.formats`, in request order), or, from a report
+ * without them, the whole report's, which bound each format it measured.
+ */
+export function formatFigures(
+  report: MeshQualityReport,
+  formats: readonly MeshExportDialogFormat[]
+): UnitFormatFigures {
+  const own =
+    report.formats && report.formats.length === formats.length
+      ? report.formats
+      : null;
+  return Object.fromEntries(
+    formats.map((format, index) => [
+      format,
+      own
+        ? {
+            maxDeviation: own[index]!.maxDeviation,
+            triangleCount: own[index]!.triangleCount,
+            sampled: own[index]!.sampled
+          }
+        : {
+            maxDeviation: report.maxDeviation,
+            triangleCount: report.triangleCount,
+            sampled: report.sampled
+          }
+    ])
+  );
+}
+
+/**
+ * #2926: what a unit's checks say of the files it writes now (`current`):
+ * the formats measured, as their own figures, worst kept, with the first
+ * one's triangles; and the formats not measured, which read "Not checked
+ * yet". A format removed since takes its figures with it; one added never
+ * borrows another's. How the bodies split into files does not re-key a
  * check, as before.
  */
 export function standingUnitCheck(
   report: MeshQualityReport | undefined,
-  checked: MeshCheckRequest | undefined,
-  current: MeshCheckRequest
+  figures: UnitFormatFigures | undefined,
+  current: readonly MeshExportDialogFormat[]
 ): {
   result: MeshQualityReport | null;
+  known: MeshExportDialogFormat[];
   unchecked: MeshExportDialogFormat[];
 } {
-  if (!report || !checked) return { result: null, unchecked: current.formats };
-  const known = current.formats.filter((format) =>
-    checked.formats.includes(format)
-  );
-  const unchecked = current.formats.filter(
-    (format) => !checked.formats.includes(format)
-  );
-  if (known.length === 0) return { result: null, unchecked };
-  const figures = report.formats;
-  if (!figures || figures.length !== checked.formats.length)
-    return { result: report, unchecked };
-  const own = known.map((format) => figures[checked.formats.indexOf(format)]!);
+  const known = current.filter((format) => report && figures?.[format]);
+  const unchecked = current.filter((format) => !known.includes(format));
+  if (!report || known.length === 0) return { result: null, known, unchecked };
+  const own = known.map((format) => figures![format]!);
   return {
     result: {
       ...report,
       maxDeviation: Math.max(...own.map((figure) => figure.maxDeviation)),
-      triangleCount: own[0]!.triangleCount
+      triangleCount: own[0]!.triangleCount,
+      sampled: own.some((figure) => figure.sampled)
     },
+    known,
     unchecked
   };
 }
@@ -569,8 +606,8 @@ export function ExportDialog({
   const standingCheck = (current: CheckSession, units: UnitSystem) =>
     standingUnitCheck(
       current.units[units],
-      current.requests[units],
-      checkRequest(units)
+      current.figures[units],
+      checkRequest(units).formats
     );
   const bodyName = (bodyId: string) =>
     bodies.find((body) => body.bodyId === bodyId)?.name ?? bodyId;
@@ -582,10 +619,12 @@ export function ExportDialog({
     session.limit === deflection &&
     session.angle === angle;
   const liveSession = sessionValid ? session : null;
-  const knownChecks: UnitMeshCheck[] = liveSession
+  const knownChecks: (UnitMeshCheck & {
+    known: MeshExportDialogFormat[];
+  })[] = liveSession
     ? checkUnits.flatMap((units) => {
-        const { result } = standingCheck(liveSession, units);
-        return result ? [{ units, result }] : [];
+        const { result, known } = standingCheck(liveSession, units);
+        return result ? [{ units, result, known }] : [];
       })
     : [];
   // #2926: the files of each unit no check measured, named in package order.
@@ -616,10 +655,16 @@ export function ExportDialog({
     worst !== null &&
     deflection !== null &&
     exceedsTolerance(worst.result.maxDeviation, deflection);
-  // Labels from the files selected now, never from when the check ran.
+  // Labels from the files selected now, never from when the check ran, and
+  // only those a check measured (#2926).
   const where =
     worst !== null && checkUnits.length > 1
-      ? filesIn(packageFormats, exportUnit, worst.worstUnits)
+      ? filesIn(
+          knownChecks.find((check) => check.units === worst.worstUnits)
+            ?.known ?? [],
+          exportUnit,
+          worst.worstUnits
+        )
       : null;
   const freshReport: CheckedMesh | null =
     worst !== null && deflection !== null
@@ -674,8 +719,8 @@ export function ExportDialog({
   const slicerCheck = liveSession
     ? standingUnitCheck(
         liveSession.units[exportUnit],
-        liveSession.requests[exportUnit],
-        { ...checkRequest(exportUnit), formats: ['3mf'] }
+        liveSession.figures[exportUnit],
+        ['3mf']
       ).result
     : null;
   const slicerOverLimit =
@@ -685,11 +730,12 @@ export function ExportDialog({
 
   /** Records one unit's check into the session it belongs to. */
   function recordCheck(
-    bound: Omit<CheckSession, 'units' | 'requests'>,
+    bound: Omit<CheckSession, 'units' | 'figures'>,
     units: UnitSystem,
     result: MeshQualityReport,
     request: MeshCheckRequest
   ) {
+    const figures = formatFigures(result, request.formats);
     setSession((current) =>
       current &&
       current.scope === bound.scope &&
@@ -699,12 +745,16 @@ export function ExportDialog({
         ? {
             ...current,
             units: { ...current.units, [units]: result },
-            requests: { ...current.requests, [units]: request }
+            // #2926: what was known of the formats not asked for stands.
+            figures: {
+              ...current.figures,
+              [units]: { ...current.figures[units], ...figures }
+            }
           }
         : {
             ...bound,
             units: { [units]: result },
-            requests: { [units]: request }
+            figures: { [units]: figures }
           }
     );
   }
@@ -812,14 +862,15 @@ export function ExportDialog({
         const next = tighterMeshDeflection(mesh, limit, measured);
         if (next === null) break;
         const results: Partial<Record<UnitSystem, MeshQualityReport>> = {};
-        const requests: Partial<Record<UnitSystem, MeshCheckRequest>> = {};
+        const figures: Partial<Record<UnitSystem, UnitFormatFigures>> = {};
         for (const unit of units) {
-          results[unit] = await onCheckQuality(next, {
+          const result = await onCheckQuality(next, {
             onProgress: setProgress,
             ...(angularTolerance === undefined ? {} : { angularTolerance }),
             ...checkRequest(unit)
           });
-          requests[unit] = checkRequest(unit);
+          results[unit] = result;
+          figures[unit] = formatFigures(result, checkRequest(unit).formats);
         }
         // A unit or a file added while this step ran was never meshed at
         // `next`: it would be written there unchecked. Keep the checks in
@@ -830,9 +881,7 @@ export function ExportDialog({
               results[unit] &&
               checkRequestRef
                 .current(unit)
-                .formats.every((format) =>
-                  requests[unit]!.formats.includes(format)
-                )
+                .formats.every((format) => figures[unit]?.[format])
           )
         )
           break;
@@ -842,7 +891,7 @@ export function ExportDialog({
           angle: liveSession.angle,
           meshDeflection: next,
           units: results,
-          requests
+          figures
         });
         mesh = next;
         measured = Math.max(
