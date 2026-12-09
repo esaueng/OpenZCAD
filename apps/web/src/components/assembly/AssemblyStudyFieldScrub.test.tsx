@@ -442,24 +442,25 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ]);
   });
 
-  it('a value typed during an Animate sweep survives the next frames, paused where it shows, and Enter saves it (#2957)', () => {
+  it('a value typed during an Animate sweep survives the frames that play on, and Enter saves it (#2957)', () => {
     const { fixture } = mount();
     const frame = playbackFrames(fixture);
     act(() => assemblyRuntime.selectStudy(null));
     act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
     frame(0.5);
     const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
-    const shown = getAssemblyRuntime().overrides.get('joint_pin');
+    const before = getAssemblyRuntime().overrides.get('joint_pin');
     act(() => angle().focus());
     fireEvent.change(angle(), { target: { value: '80' } });
     frame(0.9);
     frame(1.3);
+    // The sweep plays on and the draft stays over its frames.
+    expect(getAssemblyRuntime().playback?.kind).toBe('joint');
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).not.toEqual(before);
     expect(angle().value).toBe('80');
-    // The sweep stopped on the frame it showed, keeping that pose.
-    expect(getAssemblyRuntime().playback).toBeNull();
-    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual(shown);
     fireEvent.keyDown(angle(), { key: 'Enter' });
 
+    expect(getAssemblyRuntime().playback).toBeNull();
     expect(
       fixture.manager.document.assembly?.joints.find(
         (joint) => joint.id === 'joint_pin'
@@ -467,7 +468,7 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ).toEqual([80]);
   });
 
-  it('a Distance committed after a draft paused the Angle sweep saves the Angle where it rests, not where the sweep left it (#2957 re-check)', () => {
+  it('a Distance typed during the Angle sweep saves the Angle where it rests, not where the sweep showed it (#2957)', () => {
     const { fixture } = mount({ cylindrical: true });
     const frame = playbackFrames(fixture);
     act(() => assemblyRuntime.selectStudy(null));
@@ -476,14 +477,11 @@ describe('a joint value field while a motion study records (#2087)', () => {
     expect(screen.getByLabelText<HTMLInputElement>('Angle').value).not.toBe(
       '12'
     );
-    const distance = () => screen.getByLabelText<HTMLInputElement>('Distance');
-    // No number: the sweep pauses on its frame and nothing is saved.
-    act(() => distance().focus());
-    fireEvent.change(distance(), { target: { value: '-' } });
-    fireEvent.keyDown(distance(), { key: 'Enter' });
-    expect(getAssemblyRuntime().playback).toBeNull();
-    fireEvent.change(distance(), { target: { value: '5' } });
-    fireEvent.keyDown(distance(), { key: 'Enter' });
+    const distance = screen.getByLabelText<HTMLInputElement>('Distance');
+    act(() => distance.focus());
+    fireEvent.change(distance, { target: { value: '5' } });
+    frame(0.9);
+    fireEvent.keyDown(distance, { key: 'Enter' });
 
     expect(
       fixture.manager.document.assembly?.joints.find(
@@ -492,22 +490,22 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ).toEqual([12, 5]);
   });
 
-  it('a slider that only takes and leaves focus saves nothing of the pose a paused sweep shows (#2957 re-check)', () => {
+  it('a draft abandoned during an Animate sweep saves nothing, and the field shows the sweep again (#2957)', () => {
     const { fixture, commands } = mount();
     const frame = playbackFrames(fixture);
     act(() => assemblyRuntime.selectStudy(null));
     act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
     frame(0.5);
-    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
-    act(() => angle.focus());
-    fireEvent.change(angle, { target: { value: '-' } });
-    fireEvent.keyDown(angle, { key: 'Enter' });
-    expect(getAssemblyRuntime().playback).toBeNull();
-    const slider = screen.getByLabelText<HTMLInputElement>('Angle slider');
-    act(() => slider.focus());
-    act(() => slider.blur());
-
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '-' } });
+    frame(0.9);
+    expect(angle().value).toBe('-');
+    act(() => angle().blur());
     expect(commands).toEqual([]);
+    expect(getAssemblyRuntime().playback?.kind).toBe('joint');
+    frame(1.3);
+    expect(angle().value).not.toBe('-');
     expect(
       fixture.manager.document.assembly?.joints.find(
         (joint) => joint.id === 'joint_pin'
@@ -563,7 +561,7 @@ describe('a joint value field while a motion study records (#2087)', () => {
     // Paused at 1.00 s, where the Angle key of 80° shows at its 40° limit.
     act(() => assemblyRuntime.startStudy('study_1', 1, 0));
     frame(1);
-    act(() => assemblyRuntime.pausePlayback());
+    act(() => assemblyRuntime.pauseStudy());
     expect(screen.getByLabelText<HTMLInputElement>('Angle').value).toBe('40');
     const distance = screen.getByLabelText<HTMLInputElement>('Distance');
     act(() => distance.focus());
@@ -583,7 +581,7 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ]);
   });
 
-  it('a value typed during an Animate sweep with a study open keys only that motion, not the pose the sweep paused on (#2957, #2958)', () => {
+  it('a value typed during an Animate sweep with a study open keys only that motion, not the pose the sweep showed (#2957, #2958)', () => {
     const { fixture } = mount({ cylindrical: true });
     const frame = playbackFrames(fixture);
     act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));

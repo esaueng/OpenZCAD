@@ -248,17 +248,6 @@ export type AssemblyLoopDriver = (
 ) => LoopDriveOutcome | null;
 let loopDriver: AssemblyLoopDriver | null = null;
 let lastPreviewId = 0;
-/**
- * The edit values an Animate sweep showed when `pausePlayback` stopped it
- * (#2957). Kept here, not in the details that paused it, so closing and
- * reopening them does not forget it; any new edit values replace it.
- */
-let pausedSweepLayer: ReadonlyMap<string, readonly number[]> | null = null;
-
-/** The edit values are still the pose a paused sweep left. */
-function sweepShown(): boolean {
-  return pausedSweepLayer !== null && state.editOverrides === pausedSweepLayer;
-}
 
 function emit(next: AssemblyRuntimeState): void {
   if (next === state) return;
@@ -333,7 +322,6 @@ export function registerStudyPoseSink(next: StudyPoseSink | null): void {
 export const assemblyRuntime = {
   /** Back to nothing selected, nothing playing, no tool: on project switch. */
   reset(): void {
-    pausedSweepLayer = null;
     emit({ ...INITIAL, active: state.active });
   },
   setActive(active: boolean): void {
@@ -405,12 +393,7 @@ export const assemblyRuntime = {
     // An edit during a preview starts from the saved pose: it drops the
     // preview, and the transient values under it, rather than build on them.
     const previewing = state.preview !== null;
-    // The pose a paused Animate sweep left is not built on either: it is
-    // never an edit, so a drag or a value starts from the saved one (#2957).
-    const swept = sweepShown();
-    if (swept) pausedSweepLayer = null;
-    const fresh = previewing || swept;
-    let overrides = fresh
+    let overrides = previewing
       ? new Map<string, readonly number[]>()
       : new Map(state.editOverrides);
     let loopNotice: AssemblyLoopDiagnostic | null = null;
@@ -433,7 +416,7 @@ export const assemblyRuntime = {
     else overrides.delete(jointId);
     if (!values || dof === undefined) {
       patch(
-        fresh
+        previewing
           ? {
               editOverrides: overrides,
               editDrivers: [],
@@ -455,8 +438,8 @@ export const assemblyRuntime = {
           ];
     patch({
       editOverrides: overrides,
-      editDrivers: toFront(fresh ? [] : state.editDrivers),
-      moved: toFront(fresh ? [] : state.moved),
+      editDrivers: toFront(previewing ? [] : state.editDrivers),
+      moved: toFront(previewing ? [] : state.moved),
       loopNotice
     });
     return true;
@@ -550,18 +533,13 @@ export const assemblyRuntime = {
    * Saves the edit values as one undo step and clears them. While a motion
    * study is open its timeline keys them at the playhead instead and the
    * study then shows them. A preview's pose is only looked at (AS06): it
-   * is never among what this saves, and neither is an Animate sweep's:
-   * a frame it plays, or the one it paused on while nothing has been
-   * edited over it (#2957).
+   * is never among what this saves.
    */
   commitOverrides(): void {
-    const edits =
-      state.playback?.kind === 'joint' || sweepShown()
-        ? new Map<string, readonly number[]>()
-        : state.editOverrides;
-    if (edits.size === 0 && state.placementOverrides.size === 0) return;
+    if (state.editOverrides.size === 0 && state.placementOverrides.size === 0)
+      return;
     const values = Object.fromEntries(
-      [...edits].map(([id, v]) => [id, [...v]])
+      [...state.editOverrides].map(([id, v]) => [id, [...v]])
     );
     // A free part's placement is not part of a study: that pose saves.
     if (
@@ -613,27 +591,13 @@ export const assemblyRuntime = {
     });
   },
   /**
-   * Stops the clock where it is, keeping the pose it shows: a motion
-   * study's frame (#2835), or a joint sweep's, as a `once` sweep's end
-   * leaves it (#2957). `stop` instead puts the saved values back.
+   * Stops a motion study's clock where it is, keeping the pose it shows,
+   * as a pause at that frame would (#2835). Anything else playing is left
+   * to `stop`.
    */
-  pausePlayback(): void {
-    if (!state.playback) return;
-    pausedSweepLayer =
-      state.playback.kind === 'joint' ? state.editOverrides : null;
+  pauseStudy(): void {
+    if (state.playback?.kind !== 'study') return;
     patch({ playback: null });
-  },
-  /**
-   * Ends a sweep `pausePlayback` paused while the parts still show it, as
-   * `stop` ends a playing one: the saved values come back, since a sweep's
-   * pose is never an edit (#2957). True when it ended one.
-   */
-  endPausedSweep(): boolean {
-    const shown = sweepShown();
-    pausedSweepLayer = null;
-    if (!shown) return false;
-    assemblyRuntime.stop();
-    return true;
   },
   /** Stops playback; the parts return to their saved values. */
   stop(): void {

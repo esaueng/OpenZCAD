@@ -22,7 +22,6 @@ import {
   MAX_ASSEMBLY_MAGNITUDE,
   MAX_ASSEMBLY_NAME_LENGTH,
   coupledJointLimits,
-  couplingGroupKeys,
   couplingsOfJoint,
   createId,
   screwOfCoupling,
@@ -90,6 +89,7 @@ function NumberField({
   unit,
   lengthUnit,
   disabled = false,
+  holdDraft = false,
   onEdit,
   onCommit
 }: {
@@ -98,6 +98,11 @@ function NumberField({
   unit?: AssemblyDofUnit;
   lengthUnit?: UnitSystem;
   disabled?: boolean;
+  /**
+   * Frames are replacing the value (an Animate sweep plays): a draft typed
+   * now is kept over them until it commits or is abandoned (#2957).
+   */
+  holdDraft?: boolean;
   /** The user typed into it. */
   onEdit?(): void;
   onCommit(value: number): void;
@@ -110,7 +115,11 @@ function NumberField({
   // renders before the draft catches up, and the field's blur in between
   // would key its stale text there (#2087).
   const edited = useRef(false);
+  // Whether that draft was typed while frames were replacing the value,
+  // so a frame (or the sweep ending) does not replace it (#2957).
+  const held = useRef(false);
   useEffect(() => {
+    if (edited.current && held.current) return;
     // A value from outside replaces whatever was typed over the old one.
     edited.current = false;
     setDraft(String(shown));
@@ -118,6 +127,7 @@ function NumberField({
   const commit = () => {
     if (!edited.current) return;
     edited.current = false;
+    held.current = false;
     const parsed = Number(draft.trim());
     if (draft.trim() !== '' && Number.isFinite(parsed) && parsed !== shown)
       onCommit(parsed);
@@ -135,6 +145,7 @@ function NumberField({
         disabled={disabled}
         onChange={(event) => {
           edited.current = true;
+          held.current = holdDraft;
           setDraft(event.target.value);
           onEdit?.();
         }}
@@ -288,15 +299,11 @@ export function JointDetails({
     value: number,
     mode: 'gesture' | 'typed' = 'gesture'
   ) => {
-    // A sweep's pose is never an edit: playing, or paused by typing, it
-    // ends here, and the joint's other motions start from where it rests
-    // (or, with a study open, from the study's pose), not from the frame
-    // the sweep showed (#2957).
-    let sweepEnded: boolean;
-    if (playback) {
-      assemblyRuntime.stop();
-      sweepEnded = playback.kind === 'joint';
-    } else sweepEnded = assemblyRuntime.endPausedSweep();
+    if (playback) assemblyRuntime.stop();
+    // A sweep's frame is never an edit: the edit that ends it starts the
+    // joint's other motions from where they rest (or, with a study open,
+    // from the study's pose), not from where the sweep showed them (#2957).
+    const sweepEnded = playback?.kind === 'joint';
     // With a study open the value is keyed at the playhead, so the joint's
     // other motions start from the pose the study shows there (its loops
     // closed, as the timeline shows it), not from the displayed values: a
@@ -316,28 +323,6 @@ export function JointDetails({
     return assemblyRuntime.setOverride(joint.id, next, dof, mode);
   };
   const commit = () => assemblyRuntime.commitOverrides();
-  /**
-   * Typing a value pauses what would replace it before it is committed,
-   * keeping the pose it shows: a playing study, so the value is keyed at
-   * the time it was typed at (#2835), and an Animate sweep that moves this
-   * joint (its own, or a motion coupled to one of its), whose next frame
-   * would drop the draft (#2957). A sweep of some other joint plays on
-   * until the value commits, which stops it as before.
-   */
-  const pauseForTyping = () => {
-    const now = getAssemblyRuntime().playback;
-    if (!now) return;
-    if (now.kind === 'joint' && now.jointId !== joint.id) {
-      const groups = couplingGroupKeys(model.set);
-      const swept = groups.get(`${now.jointId}/${now.dof}`);
-      if (
-        swept === undefined ||
-        !units.some((_, dof) => groups.get(`${joint.id}/${dof}`) === swept)
-      )
-        return;
-    }
-    assemblyRuntime.pausePlayback();
-  };
 
   const setLimits = (limits: (AssemblyDofLimit | null)[]) =>
     execute(
@@ -435,7 +420,14 @@ export function JointDetails({
                 lengthUnit={lengthUnit}
                 label={label}
                 disabled={lockedDof(dof)}
-                onEdit={pauseForTyping}
+                // Typing pauses a playing study where it shows, so the
+                // value is keyed at the time it was typed at, not wherever
+                // the clock has run on to by the time it commits (#2835).
+                onEdit={() => assemblyRuntime.pauseStudy()}
+                // An Animate sweep plays on while a value is typed: the
+                // draft is kept over its frames, and committing it stops
+                // the sweep (#2957).
+                holdDraft={playback?.kind === 'joint'}
                 onCommit={(next) => {
                   // A value a closed loop refused saves nothing (AS09).
                   if (preview(dof, next, 'typed')) commit();
