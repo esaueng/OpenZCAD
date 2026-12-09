@@ -133,8 +133,13 @@ function rowDocument(
   row: ProjectDocument,
   ready: GeometryReadyState
 ): ProjectDocument {
-  // The active row's solve never stands in for this row's.
-  const { sketchGeometry: _activeGeometry, ...derived } = row.derived;
+  // The active row's solve never stands in for this row's, nor (#2807) its
+  // standard parts: the lengths and bore counts the BOM lists a part at.
+  const {
+    sketchGeometry: _activeGeometry,
+    standardParts: _activeStandardParts,
+    ...derived
+  } = row.derived;
   return {
     ...row,
     derived: {
@@ -155,7 +160,11 @@ function rowDocument(
       // The build's own solve: sketches tied to a linked projection are
       // solved against the row's re-projected edge only here, so the
       // overlays (`resolvedSketchDocument`) draw them where the solids are.
-      ...(ready.sketchGeometry ? { sketchGeometry: ready.sketchGeometry } : {})
+      ...(ready.sketchGeometry ? { sketchGeometry: ready.sketchGeometry } : {}),
+      // The row's own standard parts (#2807): a part this build did not
+      // place has none, so a hole-matched one stays uncounted (Missing in
+      // the BOM) rather than borrow the active row's lengths and bores.
+      ...(ready.standardParts ? { standardParts: ready.standardParts } : {})
     }
   };
 }

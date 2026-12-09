@@ -7,14 +7,18 @@ import {
   addPrimitiveFeature,
   createConfigurations,
   createProjectDocument,
+  deriveAssemblyBom,
+  listFeaturesInOrder,
   listParameters,
   setConfigurationCell,
   setParameter,
+  standardPartBody,
   updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
   toUserId,
   type BodyId,
+  type FeatureId,
   type GeometryReadyState,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -789,6 +793,115 @@ describe('the rows the workspace builds', () => {
       expect(currentConfigurationRow(result.current, 'large')).not.toBeNull()
     );
     expect(result.current.errors.size).toBe(0);
+  });
+});
+
+describe('a configuration row’s standard parts (#2807)', () => {
+  /**
+   * A screw matched into a hole, built by the model's active row A as two
+   * screws at 20; a part pinned to row B, whose own build matches it into
+   * three bores at 12 (a thinner plate, more points).
+   */
+  function rig() {
+    let document = standardPartBody(
+      createProjectDocument('Rig', toUserId('user_rows')),
+      {
+        name: 'Screws',
+        partKind: 'screw',
+        system: 'iso',
+        size: 'M6',
+        origin: { x: 0, y: 0, z: 0 },
+        axis: { x: 0, y: 0, z: -1 },
+        hole: { featureId: 'feat_hole' as FeatureId }
+      }
+    ).document;
+    const screws = document.bodyOrder[0]!;
+    const featureId = listFeaturesInOrder(document).at(-1)!.featureId;
+    document = createConfigurations(document, { rowId: 'a', name: 'A' });
+    document = addConfigurationRow(document, { rowId: 'b', name: 'B' });
+    document = updateAssemblyComponent(
+      addAssemblyComponents(document, {
+        components: [
+          { componentId: 's', name: 'Screws', bodyId: screws, grounded: true }
+        ]
+      }),
+      { componentId: 's', configurationId: 'b' }
+    );
+    const body = {
+      [screws]: { bodyId: screws, name: 'Screws', consumed: false }
+    } as unknown as ProjectDocument['derived']['bodyRepresentations'];
+    document = {
+      ...document,
+      derived: {
+        ...document.derived,
+        bodyRepresentations: body,
+        standardParts: { [featureId]: { lengthsMm: [20, 20] } }
+      }
+    };
+    return { document, screws, featureId, body };
+  }
+
+  async function rowBom(
+    document: ProjectDocument,
+    screws: BodyId,
+    built: GeometryReadyState
+  ) {
+    const row = (
+      await buildConfigurationRowState(
+        document,
+        'b',
+        async () => built,
+        new AbortController().signal
+      )
+    ).document;
+    const bom = deriveAssemblyBom(
+      document,
+      undefined,
+      new Map([
+        ['s', { rowId: 'b', rowName: 'B', bodyId: screws, document: row }]
+      ])
+    );
+    return {
+      row,
+      rows: bom.rows.map((entry) => [entry.name, entry.quantity, entry.status])
+    };
+  }
+
+  it('lists a pinned part at its own row’s matched length and bore count', async () => {
+    const { document, screws, featureId, body } = rig();
+    // Following the model: two at the active row's 20.
+    expect(
+      deriveAssemblyBom({
+        ...document,
+        assembly: {
+          ...document.assembly!,
+          components: document.assembly!.components.map(
+            ({ configurationId: _row, ...component }) => component
+          )
+        }
+      }).rows.map((entry) => [entry.name, entry.quantity, entry.status])
+    ).toEqual([['ISO 4762 M6×1 × 20 socket head cap screw', 2, 'ready']]);
+    const own = { [featureId]: { lengthsMm: [12, 12, 12] } };
+    const { row, rows } = await rowBom(document, screws, {
+      ...ready,
+      bodyRepresentations: body,
+      standardParts: own
+    });
+    expect(row.derived.standardParts).toEqual(own);
+    expect(rows).toEqual([
+      ['ISO 4762 M6×1 × 12 socket head cap screw', 3, 'ready']
+    ]);
+  });
+
+  it('never lends the active row’s lengths to a row that placed none', async () => {
+    const { document, screws, body } = rig();
+    const { row, rows } = await rowBom(document, screws, {
+      ...ready,
+      bodyRepresentations: body
+    });
+    expect(row.derived.standardParts).toBeUndefined();
+    // Uncounted, so Missing: never two at the active row's 20.
+    expect(rows).toEqual([['Screws (B)', 1, 'missing']]);
   });
 });
 
