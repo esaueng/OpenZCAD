@@ -400,8 +400,7 @@ import {
 import type {
   ExactExportFailures,
   ExportBodySummary,
-  SketchSolveOutcome,
-  UnitsConversionPreparation
+  SketchSolveOutcome
 } from '@openzcad/kernel-adapter/exact';
 import type { RowSubstitution } from '@openzcad/kernel-adapter/row-substitution';
 import type { RowOverrideOffer } from './components/RowOverrideDialog';
@@ -2424,6 +2423,7 @@ import {
 import { SEALED_SHELF_APPLIED_EVENT } from './lib/sealedShelfCore';
 import type * as SealedShelf from './lib/sealedShelfState';
 import type * as UnitsConversionRun from './lib/unitsConversionRun';
+import type { UnitsConversionPreparationWithMeasurements } from './lib/unitsConversionWorkerClient';
 import type * as CloudDataDeletionRun from './lib/cloudDataDeletionRun';
 import type * as AccountProjectRestoreRun from './lib/accountProjectRestoreRun';
 import {
@@ -13056,6 +13056,16 @@ export function App() {
     demandAnalysis: geometry.demandAnalysis,
     setStatus
   });
+  // The Convert units check reads the kept rows after awaits, for whichever
+  // project is open by then, and keeps the rows it re-attached (#2361).
+  const keptMeasurementsRef = useRef({
+    projectId: measurementHydratedProjectId,
+    measurements
+  });
+  keptMeasurementsRef.current = {
+    projectId: measurementHydratedProjectId,
+    measurements
+  };
   // #2422: where a save preview still building was asked from. Leaving it
   // any way (a workspace, a tool, a sketch, an edit, Measure, the Revisions
   // panel closed or moved, another project) ends that request when it lands.
@@ -30903,6 +30913,14 @@ export function App() {
       openElsewhereNotice: PROJECT_OPEN_ELSEWHERE_NOTICE,
       deviceOnlyHistory: () => sharedAccountProjectRef.current,
       collaboration: () => unitsConversionRoomRef.current,
+      keptMeasurements: (projectId) => {
+        const kept = keptMeasurementsRef.current;
+        return kept.projectId === projectId ? kept.measurements : undefined;
+      },
+      updateMeasurements: (projectId, update) => {
+        if (keptMeasurementsRef.current.projectId !== projectId) return;
+        setMeasurements(update);
+      },
       showConverted: (result) => {
         const next = result.document;
         recordLocalCommit(next, result.checkpoint.derived.bodyRepresentations);
@@ -30927,7 +30945,7 @@ export function App() {
     to: ConvertibleUnit,
     signal?: AbortSignal,
     expectedProjectId?: string
-  ): Promise<UnitsConversionPreparation> {
+  ): Promise<UnitsConversionPreparationWithMeasurements> {
     const run = await loadUnitsConversionRun();
     return run.prepareStoredUnitsConversion(
       unitsConversionHost(),

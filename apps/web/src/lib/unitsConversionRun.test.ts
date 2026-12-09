@@ -12,6 +12,7 @@ import {
 import { CommandManager } from '@openzcad/command-system';
 import { toUserId, type ProjectDocument } from '@openzcad/shared';
 import type { PreparedConversion } from '../components/ConvertUnitsDialog';
+import type { Measurement } from './measurements';
 import { saveLocalProject } from './localProjectStore';
 import { withLockManager } from '../test/fakeLockManager';
 import { workspaceStorageClaim } from '../test/workspaceStorageClaim';
@@ -84,6 +85,8 @@ function host(
     openElsewhereNotice: 'Open in another tab.',
     deviceOnlyHistory: () => false,
     collaboration: () => null,
+    keptMeasurements: () => undefined,
+    updateMeasurements: vi.fn<UnitsConversionHost['updateMeasurements']>(),
     showConverted: vi.fn(),
     setStatus: vi.fn<(message: string) => void>(),
     ...overrides
@@ -153,6 +156,82 @@ describe('Convert units after its run module loads', () => {
     expect(showConverted.mock.calls[0]![0].document).toBe(manager.document);
     expect(run.setStatus).toHaveBeenCalledWith(message);
     tab.giveUp();
+  });
+});
+
+describe('kept measurements across an in-place conversion (#2361)', () => {
+  const row = (
+    id: string,
+    sourceUnit: 'mm' | 'inch',
+    status: 'current' | 'unresolved'
+  ) => ({ id, label: id, status, sourceUnit }) as Measurement;
+
+  it('keeps the rows the check re-attached and names the ones it could not', async () => {
+    withLockManager();
+    const source = boxDocument();
+    await saveLocalProject(source);
+    const manager = new CommandManager(source, USER);
+    const tab = await workspaceStorageClaim(source.projectId);
+    const attachedBefore = row('Cap to top', 'mm', 'current');
+    const lostBefore = row('Farthest', 'mm', 'current');
+    const prepared: PreparedConversion = {
+      ...preparedFor(source),
+      measurements: {
+        projectId: source.projectId,
+        to: 'inch',
+        rows: [
+          {
+            before: attachedBefore,
+            after: row('Cap to top', 'inch', 'current')
+          },
+          { before: lostBefore, after: row('Farthest', 'inch', 'unresolved') }
+        ],
+        lost: [{ id: 'Farthest', label: 'Farthest' }]
+      }
+    };
+    const updateMeasurements =
+      vi.fn<UnitsConversionHost['updateMeasurements']>();
+    const run = host(manager, { ownership: tab.read, updateMeasurements });
+    run.sources.set(prepared, source);
+
+    const outcome = await convertStoredUnitsInPlace(run, prepared);
+
+    expect(outcome.ok && outcome.message).toContain(
+      'The kept measurement “Farthest” could not be re-attached and shows Unresolved; measure it again.'
+    );
+    expect(updateMeasurements).toHaveBeenCalledOnce();
+    const [projectId, update] = updateMeasurements.mock.calls[0]!;
+    expect(projectId).toBe(source.projectId);
+    const kept = update([attachedBefore, lostBefore]);
+    expect(kept[0]).toEqual(row('Cap to top', 'inch', 'current'));
+    expect(kept[1]).toBe(lostBefore);
+    tab.giveUp();
+  });
+
+  it('hands the open project’s kept rows to the check', async () => {
+    const source = boxDocument();
+    const rows = [row('Cap to top', 'mm', 'current')];
+    const keptMeasurements = vi.fn<UnitsConversionHost['keptMeasurements']>(
+      () => rows
+    );
+    const prepareUnitsConversionInWorker = vi.fn(async () =>
+      preparedFor(source)
+    );
+    vi.doMock('./unitsConversionWorkerClient', () => ({
+      prepareUnitsConversionInWorker
+    }));
+    try {
+      const run = host(new CommandManager(source, USER), { keptMeasurements });
+      await prepareStoredUnitsConversion(run, 'inch');
+      expect(keptMeasurements).toHaveBeenCalledWith(source.projectId);
+      expect(prepareUnitsConversionInWorker).toHaveBeenCalledWith(
+        source,
+        'inch',
+        expect.objectContaining({ measurements: rows })
+      );
+    } finally {
+      vi.doUnmock('./unitsConversionWorkerClient');
+    }
   });
 });
 

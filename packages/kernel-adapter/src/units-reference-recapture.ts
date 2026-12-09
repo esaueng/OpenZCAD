@@ -1787,6 +1787,16 @@ export interface ConversionReferenceMapOptions {
   createAdapter?: () => Promise<ExactKernelAdapter>;
   /** Passed to the default adapter for reference-form imports. */
   resolveSourceBytes?: ExactKernelAdapterOptions['resolveSourceBytes'];
+  /**
+   * Called once, when re-capture succeeds, with the source build and the
+   * verified build of the converted document (#2361): the before-and-after
+   * bodies a caller re-attaches what lives beside the document (kept
+   * measurements) by, under the same scale the oracles just checked.
+   */
+  onVerifiedBuilds?: (
+    source: ExactDerivedState,
+    converted: ExactDerivedState
+  ) => void;
 }
 
 export interface ConversionReferenceReport {
@@ -2309,5 +2319,6 @@ async function recapture(
   report.geometry = oracle.stats;
   refusals.push(...oracle.refusals);
   if (refusals.length > 0) return { ok: false, refusals, report };
+  options.onVerifiedBuilds?.(sourceBuild.derived, derived);
   return { ok: true, references, document: applied.document, report };
 }

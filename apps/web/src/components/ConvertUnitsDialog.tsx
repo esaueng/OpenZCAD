@@ -8,8 +8,8 @@ import {
   type UnitsConversionWarning,
   type UnitsConvertRefusal
 } from '@openzcad/document-core';
-import type { UnitsConversionPreparation } from '@openzcad/kernel-adapter/exact';
 import type { ProjectDocument, UnitSystem } from '@openzcad/shared';
+import type { KeptMeasurementConversionCheck } from '../lib/measurementConversionCheck';
 import {
   CONVERT_UNIT_WORDS,
   unitsConversionCollaborationRefusal,
@@ -20,6 +20,7 @@ import {
   type ConversionPlace
 } from '../lib/unitsConversionPlaces';
 import { useModalFocus } from '../lib/useModalFocus';
+import type { UnitsConversionPreparationWithMeasurements } from '../lib/unitsConversionWorkerClient';
 
 /** The stored units a document can be converted between (owner decision Q1). */
 export const CONVERT_UNIT_CHOICES: readonly ConvertibleUnit[] = [
@@ -35,7 +36,7 @@ const CHOICE_LABELS: Readonly<Record<ConvertibleUnit, string>> = {
 };
 
 export type PreparedConversion = Extract<
-  UnitsConversionPreparation,
+  UnitsConversionPreparationWithMeasurements,
   { ok: true }
 >;
 
@@ -85,7 +86,7 @@ export interface ConvertUnitsDialogProps {
   prepare(
     to: ConvertibleUnit,
     signal: AbortSignal
-  ): Promise<UnitsConversionPreparation>;
+  ): Promise<UnitsConversionPreparationWithMeasurements>;
   /** Converts the open project in place, after its safety checkpoint. */
   convert(prepared: PreparedConversion): Promise<ConvertUnitsOutcome>;
   /**
@@ -525,6 +526,42 @@ function WarningList({
   );
 }
 
+/** #2361: how many kept Measure rows the check re-attached. */
+function attachedCount(check: KeptMeasurementConversionCheck): number {
+  return check.rows.filter((row) => row.after.status === 'current').length;
+}
+
+/**
+ * #2361: each kept Measure row the converted model cannot carry, named
+ * before converting, since it will show Unresolved afterwards.
+ */
+function LostMeasurementList({
+  check
+}: {
+  check: KeptMeasurementConversionCheck;
+}) {
+  return (
+    <div className="convert-units-warnings">
+      <h3>
+        <TriangleAlert size={13} aria-hidden="true" />
+        Kept measurements that will show Unresolved ({check.lost.length})
+      </h3>
+      <ul>
+        {check.lost.map((row) => (
+          <li key={row.id}>
+            <strong>{row.label}</strong>
+            <span>
+              Its faces or edges cannot be matched in the converted model. The
+              last reading is kept, converted; measure it again after
+              converting.
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function ConversionSummary({
   prepared,
   shown,
@@ -536,8 +573,9 @@ function ConversionSummary({
   checkpoint: string;
   labels: PlaceLabels;
 }) {
-  const { report, undo } = prepared;
+  const { report, undo, measurements } = prepared;
   const count = unitsConvertValueCount(report);
+  const attached = measurements ? attachedCount(measurements) : 0;
   const rewritten = [...report.wrapped, ...report.unwrapped];
   return (
     <section
@@ -559,6 +597,12 @@ function ConversionSummary({
           <li>
             {plural(report.configurationRows, 'configuration row')} converted
             too.
+          </li>
+        ) : null}
+        {attached > 0 ? (
+          <li>
+            {plural(attached, 'kept measurement')}{' '}
+            {attached === 1 ? 'stays' : 'stay'} current on the converted model.
           </li>
         ) : null}
       </ul>
@@ -583,6 +627,9 @@ function ConversionSummary({
       ) : null}
       {report.warnings.length > 0 ? (
         <WarningList warnings={report.warnings} labels={labels} />
+      ) : null}
+      {measurements && measurements.lost.length > 0 ? (
+        <LostMeasurementList check={measurements} />
       ) : null}
       {undo.keepsOnlyConversion ? (
         <p className="convert-units-undo" role="note">

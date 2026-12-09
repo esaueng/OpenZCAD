@@ -8,6 +8,7 @@ import {
   type ConvertUnitsDialogProps,
   type PreparedConversion
 } from './ConvertUnitsDialog';
+import type { Measurement } from '../lib/measurements';
 
 function prepared(
   overrides: {
@@ -273,6 +274,58 @@ describe('ConvertUnitsDialog', () => {
     expect(summary).toHaveTextContent('round(width / 5 mm)');
     expect(screen.queryByRole('note')).toBeNull();
     expect(screen.getByRole('button', { name: 'Convert' })).toBeEnabled();
+  });
+
+  it('names each kept measurement the conversion would leave unresolved (#2361)', async () => {
+    const row = (id: string, status: Measurement['status']) =>
+      ({ id, label: id, status }) as Measurement;
+    renderDialog({
+      prepare: vi.fn(() =>
+        Promise.resolve({
+          ...prepared(),
+          measurements: {
+            projectId: 'project-1',
+            to: 'inch' as const,
+            rows: [
+              {
+                before: row('Cap to top', 'current'),
+                after: row('Cap to top', 'current')
+              },
+              {
+                before: row('Rim to edge', 'current'),
+                after: row('Rim to edge', 'current')
+              },
+              {
+                before: row('Farthest', 'current'),
+                after: row('Farthest', 'unresolved')
+              }
+            ],
+            lost: [{ id: 'Farthest', label: 'Farthest' }]
+          }
+        })
+      )
+    });
+    const summary = await screen.findByRole('status', {
+      name: 'What converting changes'
+    });
+    expect(summary).toHaveTextContent(
+      '2 kept measurements stay current on the converted model.'
+    );
+    expect(summary).toHaveTextContent(
+      'Kept measurements that will show Unresolved (1)'
+    );
+    expect(within(summary).getByText('Farthest')).toBeVisible();
+    expect(summary).not.toHaveTextContent('Rim to edge');
+    // A disclosure, not a refusal: the conversion can still go ahead.
+    expect(screen.getByRole('button', { name: 'Convert' })).toBeEnabled();
+  });
+
+  it('says nothing about kept measurements when none were checked', async () => {
+    renderDialog();
+    const summary = await screen.findByRole('status', {
+      name: 'What converting changes'
+    });
+    expect(summary).not.toHaveTextContent('kept measurement');
   });
 
   it('keeps a third shown unit and says so', async () => {
