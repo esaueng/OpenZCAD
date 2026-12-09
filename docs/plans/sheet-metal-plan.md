@@ -165,9 +165,10 @@ the first delivery.
      only where that is one piece of sheet: each line crosses material on its
      own and every joint lies inside one zone piece (read from either
      line's end there); otherwise only the joints that fail are planned
-     apart, and the chain's other joints stay joined (#2503). If that plan
-     refuses, or its fold does, the plan with those chains wholly apart is
-     tried next, as before #2503. A joined plan that still refuses is planned again
+     apart, and the chain's other joints stay joined (#2503). Where that
+     plan differs from the one before #2503 (which parts a doubtful chain
+     whole) and refuses, or its fold does, that earlier plan is tried
+     next, so whatever built before still builds. A joined plan that still refuses is planned again
      with nothing joined and built that way when it can be, and so is a joined
      plan whose fold refuses; the build, flat pattern and fold preview all
      use the plan chosen, so every part that builds as separate bends still

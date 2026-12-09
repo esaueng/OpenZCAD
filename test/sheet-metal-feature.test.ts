@@ -1578,6 +1578,65 @@ describe('sheet-metal exact build', { timeout: 240_000 }, () => {
     ]);
   });
 
+  it('builds as main does when a joint held from one end only refuses joined (#2503 review 2)', async () => {
+    // The plate above with its tail run down to y = -10000, so the join
+    // tolerance (1e-8 of the diagonal) is 1e-4, and the vertical guides
+    // meeting at the plate's top edge: b's end is inside the plate by more
+    // than the tolerance, c's is not. Listed c first, main reads c's end,
+    // parts the vertical guides and builds; read from b's end the joint
+    // holds, and joined, the vertical line meets the notch and refuses.
+    const edge = 24 + BA90 / 2;
+    const part = sheet(
+      polygon([
+        [0, -10000],
+        [10, -10000],
+        [10, 0],
+        [48, 0],
+        [48, 27.75],
+        [edge, 27.75],
+        [edge, 32.25],
+        [48, 32.25],
+        [48, 60],
+        [10, 60],
+        [10, 80],
+        [48, 80],
+        [48, 100],
+        [0, 100]
+      ]),
+      [
+        line(24, 100, 24, 59.999975),
+        line(24, 0, 24, 30),
+        line(24, 30, 24, 59.99989),
+        line(0, -20, 5, -20),
+        line(5, -20, 10, -20)
+      ],
+      ([c, a, b, d, e], sketchId) => [
+        bend('c', sketchId, c!),
+        bend('a', sketchId, a!),
+        bend('b', sketchId, b!),
+        bend('d', sketchId, d!, { relief: { shape: 'none' } }),
+        bend('e', sketchId, e!, { relief: { shape: 'none' } })
+      ],
+      {
+        relief: { shape: 'rectangular', width: 2, extension: 1 },
+        fixedPoint: [5, 50]
+      },
+      [{ x: 5, y: 5 }]
+    );
+    const derived = await adapter.syncDocument(part.document);
+    expect(refusalCode(derived)).toBeUndefined();
+    const pattern = await adapter.sheetMetalFlatPattern(
+      part.document,
+      part.featureId
+    );
+    expect(pattern.bends.map((entry) => entry.bendId).sort()).toEqual([
+      'a',
+      'b',
+      'c',
+      'd'
+    ]);
+  });
+
   it('reads a joint from both guides’ ends, whatever the order of the bend table (#2503 review)', async () => {
     // Guide ends 1.25e-6 apart, inside the join tolerance (1e-8 of the
     // blank's diagonal, 1.6e-6), by the lower tab's edge at y = 40: A's end
