@@ -20,10 +20,12 @@ import {
   centralDistance,
   maximumDistance,
   parallelDistance,
+  RADIAL_DIFFERENCE_NOTE,
   type MeasureEntity
 } from './measureDistances';
 import {
   edgeLengthMeasurement,
+  ownedTopologyName,
   topologySelectionLabel
 } from './topologyLabels';
 import {
@@ -1160,6 +1162,44 @@ function annotationForEdge(
   };
 }
 
+/**
+ * #2362: a measurement target named with the unit of each size in its name.
+ * Topology names carry a bare document-unit size ("Cylindrical face Ø5"),
+ * which a row read in another measurement unit printed over "Ø 0.196850 in"
+ * as though both were one unit. The kept row's name now says
+ * "Cylindrical face Ø5 mm": a name is stored text, so it states the unit it
+ * was written in rather than following the display unit. Only the entity
+ * part after the owner is touched, so a body named "R2" keeps its name, and
+ * a size that already states its unit is left alone.
+ */
+export function targetLabelWithUnit(
+  target: MeasurementTarget,
+  unit: UnitSystem
+): MeasurementTarget {
+  const owner = ownedTopologyName(target.bodyName, '');
+  if (target.kind === 'body' || !target.label.startsWith(owner)) {
+    return target;
+  }
+  const entity = target.label.slice(owner.length);
+  const stated = entity.replace(
+    LABEL_SIZE,
+    `$1$2 ${unitLabel('length', unit)}`
+  );
+  return stated === entity ? target : { ...target, label: owner + stated };
+}
+
+/** A target's name without its owner: "Circular edge Ø5 mm center". */
+export function targetEntityName(target: MeasurementTarget): string {
+  const owner = ownedTopologyName(target.bodyName, '');
+  return target.kind !== 'body' && target.label.startsWith(owner)
+    ? target.label.slice(owner.length)
+    : target.label;
+}
+
+/** A topology name's Ø or R size with no unit after it. */
+const LABEL_SIZE =
+  /(^|\s)([ØR]\d+(?:\.\d+)?(?:e[+-]?\d+)?)(?=\s|$)(?!\s(?:mm|cm|m|in)(?:\s|$))/g;
+
 export function createSmartMeasurement(
   body: DerivedBodyRepresentation,
   selection: TopologySelection,
@@ -1167,15 +1207,16 @@ export function createSmartMeasurement(
   sourceRevision: number,
   sourceUnit: UnitSystem
 ): Measurement | null {
-  const target = measurementTargetFromSelection(
+  const picked = measurementTargetFromSelection(
     body,
     selection,
     point,
     'smart'
   );
-  if (!target) {
+  if (!picked) {
     return null;
   }
+  const target = targetLabelWithUnit(picked, sourceUnit);
   const common = {
     targets: [target],
     status: 'current' as const,
@@ -1330,7 +1371,7 @@ export function createEdgeTotalMeasurement(
     if (!edge || !measured || !target) {
       return null;
     }
-    targets.push(target);
+    targets.push(targetLabelWithUnit(target, sourceUnit));
     total += measured.value;
     qualities.push(measured.quality);
     const annotation = annotationForEdge(edge);
@@ -1369,6 +1410,8 @@ export function createDistanceMeasurement(
   sourceRevision: number,
   sourceUnit: UnitSystem
 ): Measurement | null {
+  first = targetLabelWithUnit(first, sourceUnit);
+  second = targetLabelWithUnit(second, sourceUnit);
   if (!first.point || !second.point) {
     return null;
   }
@@ -1490,6 +1533,9 @@ function unitVector(value: Vector3): Vector3 | null {
     : null;
 }
 
+/** Spans no longer than this, relative to the bodies' size, are no span. */
+const ZERO_SPAN = 1e-9;
+
 const ENTITY_DISTANCE_LABELS: Record<EntityDistanceMode, string> = {
   maximum: 'Maximum distance',
   central: 'Central distance',
@@ -1533,6 +1579,8 @@ export function createEntityDistanceMeasurement(
     answer = centralDistance(a, first.point, b, second.point);
   }
   if ('refused' in answer) return answer;
+  first = targetLabelWithUnit(first, sourceUnit);
+  second = targetLabelWithUnit(second, sourceUnit);
   const label = ENTITY_DISTANCE_LABELS[mode];
   const kind = ENTITY_DISTANCE_KINDS[mode];
   return {
@@ -1556,7 +1604,13 @@ export function createEntityDistanceMeasurement(
     visible: true,
     annotation: {
       anchor: midpoint(answer.from, answer.to),
-      segments: [{ start: answer.from, end: answer.to }]
+      // #2357: a figure of nothing has no span to draw. Arrowheads over a
+      // zero-length span collapse into a mark that reads as some other
+      // dimension, so the label alone stands at the point it was read.
+      segments:
+        distance(answer.from, answer.to) <= ZERO_SPAN * size
+          ? []
+          : [{ start: answer.from, end: answer.to }]
     }
   };
 }
@@ -1598,6 +1652,8 @@ export function createAngleMeasurement(
   sourceRevision: number,
   sourceUnit: UnitSystem
 ): Measurement | null {
+  first = targetLabelWithUnit(first, sourceUnit);
+  second = targetLabelWithUnit(second, sourceUnit);
   const firstDirection = first.direction ? normalized(first.direction) : null;
   const secondDirection = second.direction
     ? normalized(second.direction)
@@ -1654,6 +1710,9 @@ export function createThreePointAngle(
   sourceRevision: number,
   sourceUnit: UnitSystem
 ): Measurement | null {
+  first = targetLabelWithUnit(first, sourceUnit);
+  vertex = targetLabelWithUnit(vertex, sourceUnit);
+  third = targetLabelWithUnit(third, sourceUnit);
   if (!first.point || !vertex.point || !third.point) {
     return null;
   }
@@ -2788,6 +2847,16 @@ export function measurementExtent(
   return box ? { bodyId: body.bodyId, min: box.min, max: box.max } : null;
 }
 
+/** A parallel distance read as two concentric radii's difference. */
+function isRadialDifference(measurement: Measurement): boolean {
+  return (
+    measurement.kind === 'parallel-distance' &&
+    !!measurement.result.secondary?.label.endsWith(
+      `, ${RADIAL_DIFFERENCE_NOTE}`
+    )
+  );
+}
+
 export function measurementToViewportAnnotation(
   measurement: Measurement,
   options: MeasurementDisplayOptions,
@@ -2807,7 +2876,11 @@ export function measurementToViewportAnnotation(
   const extent = measurementExtent(measurement, bodies);
   return {
     id: measurement.id,
-    label: formatted.value,
+    // #2357: the pill is all the viewport says, so a radial difference
+    // says it is one rather than passing for a gap along the drawn line.
+    label: isRadialDifference(measurement)
+      ? `Δr ${formatted.value}`
+      : formatted.value,
     selected,
     status: measurement.status,
     graphic: annotationGraphic(measurement.kind),
@@ -2896,13 +2969,17 @@ export function measurementsToCsv(
       entry.status,
       entry.sourceRevision,
       entry.checkedRevision ?? entry.sourceRevision,
-      entry.note ?? ''
+      entry.note ?? '',
+      // #2357: what the figure is when the kind alone does not say: a
+      // parallel distance that is a radial difference, a circumference.
+      // Appended last so a sheet that reads columns by position keeps them.
+      secondary?.label ?? ''
     ]
       .map((value) => delimitedCell(value, ','))
       .join(',');
   });
   return [
-    'kind,label,target_a,target_b,value,unit,delta_x,delta_y,delta_z,secondary_value,secondary_unit,quality,status,source_revision,checked_revision,note',
+    'kind,label,target_a,target_b,value,unit,delta_x,delta_y,delta_z,secondary_value,secondary_unit,quality,status,source_revision,checked_revision,note,secondary_label',
     ...rows
   ].join('\n');
 }
