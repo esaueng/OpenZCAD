@@ -1941,6 +1941,18 @@ describe('D02 page and export', () => {
       ).toBe('rival');
     });
 
+    it('judges any number of edges lying on one segment (re-check)', () => {
+      // More claims than a call can take as spread arguments.
+      const many = Array.from({ length: 200_000 }, (_, i) => ({
+        edge: i,
+        stray: 0.001 + (i % 7) * 1e-4,
+        depth: 10 + (i % 5),
+        tolerance: 0.05
+      }));
+      many.push({ edge: -1, stray: 0, depth: 1, tolerance: 0.05 });
+      expect(coincidentOwner(many)).toBe(-1);
+    });
+
     it('picks the same edge off one drawn line whatever order the edges come in', () => {
       const front = view(frontId, 'front', ['body_a' as BodyId]);
       const entry = (

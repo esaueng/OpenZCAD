@@ -4493,12 +4493,14 @@ export function coincidentOwner<T>(
 ): T | null {
   const lying = claims.filter((claim) => claim.stray <= claim.tolerance);
   if (lying.length === 0) return null;
-  const closest = Math.min(...lying.map((claim) => claim.stray));
-  const band = Math.max(
-    ...lying
-      .filter((claim) => claim.stray === closest)
-      .map((claim) => claim.tolerance)
-  );
+  // Walked, not spread into Math.min: any number of edges may lie on it.
+  let closest = Infinity;
+  let band = 0;
+  for (const claim of lying)
+    if (claim.stray < closest) {
+      closest = claim.stray;
+      band = claim.tolerance;
+    } else if (claim.stray === closest) band = Math.max(band, claim.tolerance);
   let owner: CoincidentClaim<T> | null = null;
   for (const claim of lying) {
     if (claim.stray - closest > 0.1 * Math.min(claim.tolerance, band)) continue;
