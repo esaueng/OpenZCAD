@@ -1533,8 +1533,23 @@ function unitVector(value: Vector3): Vector3 | null {
     : null;
 }
 
-/** Spans no longer than this, relative to the bodies' size, are no span. */
-const ZERO_SPAN = 1e-9;
+/**
+ * Whether two span ends coincide to the roundoff of their own coordinates.
+ * Never scaled by the body: a 5e-6 mm radial step on a 10 m part is a real
+ * span, and drawing it is what keeps the figure and the drawing in step.
+ */
+function isZeroSpan(from: Vector3, to: Vector3): boolean {
+  const magnitude = Math.max(
+    1,
+    Math.abs(from.x),
+    Math.abs(from.y),
+    Math.abs(from.z),
+    Math.abs(to.x),
+    Math.abs(to.y),
+    Math.abs(to.z)
+  );
+  return distance(from, to) <= 8 * Number.EPSILON * magnitude;
+}
 
 const ENTITY_DISTANCE_LABELS: Record<EntityDistanceMode, string> = {
   maximum: 'Maximum distance',
@@ -1607,10 +1622,9 @@ export function createEntityDistanceMeasurement(
       // #2357: a figure of nothing has no span to draw. Arrowheads over a
       // zero-length span collapse into a mark that reads as some other
       // dimension, so the label alone stands at the point it was read.
-      segments:
-        distance(answer.from, answer.to) <= ZERO_SPAN * size
-          ? []
-          : [{ start: answer.from, end: answer.to }]
+      segments: isZeroSpan(answer.from, answer.to)
+        ? []
+        : [{ start: answer.from, end: answer.to }]
     }
   };
 }

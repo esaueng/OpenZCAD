@@ -128,11 +128,12 @@ export function parallelDistance(
       const radius = perpendicular(a.axis);
       const atA =
         a.type === 'circle' ? a.center : footOnLine(originB, originA, a.axis);
-      const atB = footOnLine(atA, originB, b.axis);
+      // One centre for both ends: the pair is concentric, so re-projecting
+      // onto the second axis only adds its tolerance to the span.
       return {
         value: Math.abs(a.radius - b.radius),
         from: add(atA, scale(radius, a.radius)),
-        to: add(atB, scale(radius, b.radius)),
+        to: add(atA, scale(radius, b.radius)),
         note: RADIAL_DIFFERENCE_NOTE
       };
     }

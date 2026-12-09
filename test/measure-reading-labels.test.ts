@@ -198,6 +198,44 @@ describe('a radial difference is drawn as one (#2357)', () => {
     });
   });
 
+  it('draws equal rims on nearly parallel far-apart axes as no span', () => {
+    // Review of #2990: both axes pass as parallel and concentric, so
+    // re-projecting onto the second axis 1e5 mm away shifted an end by
+    // 5e-5 mm and drew a span beside a "Δr 0" pill.
+    const tilt = 5e-10;
+    const answer = parallelDistance(
+      circle(0, 2.5),
+      {
+        type: 'circle',
+        center: p(0, 0, 100_000),
+        axis: { x: Math.sin(tilt), y: 0, z: Math.cos(tilt) },
+        radius: 2.5,
+        closed: true
+      },
+      200_000
+    );
+    if ('refused' in answer) throw new Error(answer.refused);
+    expect(answer.value).toBe(0);
+    expect(answer.to).toEqual(answer.from);
+  });
+
+  it('still draws a tiny radial step on a long body', () => {
+    // Review of #2990: a cutoff scaled by the body dropped a real 5e-6 mm
+    // span on a 10 m part.
+    const body = cylinder(2.5, 10_000);
+    body.topology!.edges[1] = rim('edge:top', 2, 2.500005, 10_000);
+    const row = createEntityDistanceMeasurement(
+      'parallel',
+      [body],
+      rimTarget(body, 'edge:bottom', 1),
+      rimTarget(body, 'edge:top', 2),
+      1,
+      'mm'
+    ) as Measurement;
+    expect(row.result.value).toBeCloseTo(5e-6, 12);
+    expect(row.annotation?.segments).toHaveLength(1);
+  });
+
   it('keeps the radial qualifier in the CSV', () => {
     const body = cylinder();
     const row = createEntityDistanceMeasurement(
