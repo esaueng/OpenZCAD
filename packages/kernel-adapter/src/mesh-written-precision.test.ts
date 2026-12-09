@@ -346,20 +346,47 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
     expect(freed).toEqual([11, 12]);
   });
 
-  it('traces a welded triangle by the edge it kept', () => {
-    // Face 1's apex welded to (0, 0.5, 0.30000001): its edge on the square
-    // is shared with face 0, whose third corner is far; face 1's is not.
-    // A triangle with no corner of the source left is untraced.
+  it('traces a triangle every corner of which the weld moved', () => {
+    // A unit cap (face 0) at z = 2 over a band 9e-8 high (face 1), and a
+    // wall triangle (face 2) under the band's bottom edge. The weld moves
+    // all four cap corners onto the band's bottom ring: the band's
+    // triangles lose their area, and the cap keeps none of its own corners.
+    const L = 2 - 9e-8;
+    const ring = (z: number) => [0, 0, z, 1, 0, z, 1, 1, z, 0, 1, z];
+    const capped = {
+      positions: Float64Array.from([...ring(L), ...ring(2), 0.5, 0, 0]),
+      indices: Uint32Array.from([
+        ...[4, 5, 6, 4, 6, 7],
+        ...[0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5],
+        ...[2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7],
+        ...[0, 1, 8]
+      ]),
+      faceOffsets: Uint32Array.from([0, 6, 30, 33])
+    };
+    const { kernel } = kernelOf(
+      {
+        1: {
+          positions: [...ring(L), 0.5, 0, 0],
+          indices: [0, 1, 2, 0, 2, 3, 0, 1, 4]
+        }
+      },
+      undefined,
+      1e-8
+    );
+    const mesh = rebuiltWrittenMesh(kernel, capped, 3, [1], 1e-8);
+    expect([...mesh.faceOffsets]).toEqual([0, 6, 6, 9, 9]);
+    expect([...mesh.indices]).toEqual([0, 1, 2, 0, 2, 3, 0, 1, 4]);
+  });
+
+  it('leaves a triangle of corners the source never held untraced', () => {
     const { kernel } = kernelOf({
       1: {
-        positions: [
-          0, 0, 0, 0, 1, 0, 0, 0.5, 0.30000001, 5, 5, 5, 6, 5, 5, 5, 6, 5
-        ],
+        positions: [0, 0, 0, 1, 0, 0, 1, 1, 0, 5, 5, 5, 6, 5, 5, 5, 6, 5],
         indices: [0, 1, 2, 3, 4, 5]
       }
     });
     const mesh = rebuiltWrittenMesh(kernel, source, 2, [1], 0.1);
-    expect([...mesh.faceOffsets]).toEqual([0, 0, 3, 6]);
+    expect([...mesh.faceOffsets]).toEqual([0, 3, 3, 6]);
     expect([...mesh.indices]).toEqual([0, 1, 2, 3, 4, 5]);
   });
 

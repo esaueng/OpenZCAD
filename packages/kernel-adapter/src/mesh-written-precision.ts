@@ -470,19 +470,15 @@ export function groupedFloat64Mesh(
  * it. Each is meshed as the writers mesh it, and its triangles are traced
  * to the exact face they came from in `source`, the solid's grouped mesh at
  * that angle (the triangles the rebuild was made from, in another order),
- * by their float64 corners:
+ * by their float64 corners.
  *
- * - a triangle with all three corners of a source triangle is that one;
- * - a triangle the rebuild welded (corners moved onto nearby ones) is the
- *   source triangle, among those on a corner it kept, whose corners are
- *   all nearest its own: the farthest of its corners from that triangle's
- *   is the least. The source triangle it was is among them (it holds the
- *   kept corner) with every corner within the weld, so one of another face
- *   is taken only if it is as near at every corner. An edge a weld made
- *   between two corners does not decide it, since another face may own
- *   that edge. No distance cutoff applies: the import only moves corners
- *   onto nearby ones, whatever the deflection;
- * - one with no corner of the source left falls in the last group.
+ * The import welds corners onto nearby ones it keeps: every corner of the
+ * rebuilt mesh is a source corner, and a source corner it no longer holds
+ * was moved onto the nearest one it does. Each source triangle is traced
+ * through that move, so a rebuilt triangle is the source triangle whose
+ * moved corners are its own, however many of them the weld moved and
+ * whatever the deflection; no distance cutoff decides it. A triangle no
+ * source triangle becomes falls in the last group.
  */
 export function rebuiltWrittenMesh(
   kernel: Pick<
@@ -508,73 +504,28 @@ export function rebuiltWrittenMesh(
     }
     return id;
   };
-  const sortedKey = (ids: readonly number[]) =>
-    [...ids].sort((a, b) => a - b).join(',');
-  const faceOfTriangle = new Map<string, number>();
-  const onCorner = new Map<number, { face: number; ids: number[] }[]>();
+  const triangles: { face: number; ids: number[] }[] = [];
   for (let group = 0; group + 1 < source.faceOffsets.length; group += 1) {
     if (group >= faceCount) break;
     for (
       let t = source.faceOffsets[group]!;
       t + 2 < source.faceOffsets[group + 1]!;
       t += 3
-    ) {
-      const ids = [0, 1, 2].map((k) => cornerId(source.indices[t + k]!));
-      const key = sortedKey(ids);
-      if (!faceOfTriangle.has(key)) faceOfTriangle.set(key, group);
-      for (const id of new Set(ids)) {
-        let list = onCorner.get(id);
-        if (!list) onCorner.set(id, (list = []));
-        list.push({ face: group, ids });
-      }
-    }
+    )
+      triangles.push({
+        face: group,
+        ids: [0, 1, 2].map((k) => cornerId(source.indices[t + k]!))
+      });
   }
-  const faceOf = (corners: ArrayLike<number>, vertices: number[]) => {
-    const ids = vertices.map((vertex) =>
-      cornerIds.get(cornerKey(corners, vertex))
-    );
-    if (ids.every((id) => id !== undefined)) {
-      const face = faceOfTriangle.get(sortedKey(ids));
-      if (face !== undefined) return face;
-    }
-    const between = (
-      p: ArrayLike<number>,
-      i: number,
-      q: ArrayLike<number>,
-      j: number
-    ) =>
-      Math.hypot(
-        p[i * 3]! - q[j * 3]!,
-        p[i * 3 + 1]! - q[j * 3 + 1]!,
-        p[i * 3 + 2]! - q[j * 3 + 2]!
-      );
-    let best: { face: number; distance: number } | undefined;
-    for (const id of new Set(ids)) {
-      if (id === undefined) continue;
-      for (const candidate of onCorner.get(id) ?? []) {
-        // The farthest of this triangle's corners from the candidate's.
-        const distance = Math.max(
-          ...vertices.map((vertex) =>
-            Math.min(
-              ...candidate.ids.map((corner) =>
-                between(corners, vertex, source.positions, cornerAt[corner]!)
-              )
-            )
-          )
-        );
-        if (!best || distance < best.distance)
-          best = { face: candidate.face, distance };
-      }
-    }
-    return best?.face ?? faceCount;
-  };
-  const float32: number[] = [];
-  const float64: number[] = [];
-  const buckets: number[][] = Array.from({ length: faceCount + 1 }, () => []);
+  // The writers mesh a mesh-backed solid at its own triangles: the grouped
+  // binary mesh is the float32 one STL writes, and its float64 corners are
+  // the ones the text formats write.
+  const meshes: {
+    positions: Float32Array;
+    corners: Float64Array;
+    indices: Uint32Array;
+  }[] = [];
   for (const solid of rebuilt) {
-    // The writers mesh a mesh-backed solid at its own triangles: the
-    // grouped binary mesh is the float32 one STL writes, and its float64
-    // corners are the ones the text formats write.
     const grouped = kernel.tessellateSolidGroupedBinary(solid, deflection);
     try {
       const corners = groupedFloat64Positions(kernel, solid, grouped, {
@@ -582,18 +533,85 @@ export function rebuiltWrittenMesh(
         angular: null
       });
       if (!corners) throw new Error(UNREADABLE_TESSELLATION);
-      const offset = float32.length / 3;
-      const indices = grouped.indices;
-      for (const value of grouped.positions) float32.push(value);
-      for (const value of corners) float64.push(value);
-      for (let t = 0; t + 2 < indices.length; t += 3) {
-        const vertices = [indices[t]!, indices[t + 1]!, indices[t + 2]!];
-        buckets[faceOf(corners, vertices)]!.push(
-          ...vertices.map((vertex) => vertex + offset)
-        );
-      }
+      meshes.push({
+        positions: grouped.positions.slice(),
+        corners,
+        indices: grouped.indices.slice()
+      });
     } finally {
       grouped.free();
+    }
+  }
+  // Each rebuilt corner's source corner, and where the weld moved the rest:
+  // onto the nearest kept corner.
+  const kept = new Set<number>();
+  for (const { corners } of meshes)
+    for (let vertex = 0; vertex * 3 < corners.length; vertex += 1) {
+      const id = cornerIds.get(cornerKey(corners, vertex));
+      if (id !== undefined) kept.add(id);
+    }
+  const coordinate = (id: number, axis: number) =>
+    source.positions[cornerAt[id]! * 3 + axis]!;
+  const byX = [...kept].sort((a, b) => coordinate(a, 0) - coordinate(b, 0));
+  const nearestKept = (id: number): number | undefined => {
+    const x = coordinate(id, 0);
+    let low = 0;
+    let high = byX.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (coordinate(byX[middle]!, 0) < x) low = middle + 1;
+      else high = middle;
+    }
+    let best: number | undefined;
+    let bestSquared = Infinity;
+    const consider = (index: number) => {
+      const other = byX[index]!;
+      const dx = coordinate(other, 0) - x;
+      if (dx * dx >= bestSquared) return false;
+      const dy = coordinate(other, 1) - coordinate(id, 1);
+      const dz = coordinate(other, 2) - coordinate(id, 2);
+      const squared = dx * dx + dy * dy + dz * dz;
+      if (squared < bestSquared) [best, bestSquared] = [other, squared];
+      return true;
+    };
+    for (let i = low; i < byX.length && consider(i); i += 1);
+    for (let i = low - 1; i >= 0 && consider(i); i -= 1);
+    return best;
+  };
+  const moved = new Map<number, number | undefined>();
+  const movedTo = (id: number) => {
+    if (kept.has(id)) return id;
+    if (!moved.has(id)) moved.set(id, nearestKept(id));
+    return moved.get(id);
+  };
+  const sortedKey = (ids: readonly number[]) =>
+    [...ids].sort((a, b) => a - b).join(',');
+  const faceOfTriangle = new Map<string, number>();
+  for (const { face, ids } of triangles) {
+    const at = ids.map(movedTo);
+    // A triangle the weld left without three corners was dropped.
+    if (at.some((id) => id === undefined) || new Set(at).size < 3) continue;
+    const key = sortedKey(at as number[]);
+    if (!faceOfTriangle.has(key)) faceOfTriangle.set(key, face);
+  }
+  const float32: number[] = [];
+  const float64: number[] = [];
+  const buckets: number[][] = Array.from({ length: faceCount + 1 }, () => []);
+  for (const { positions, corners, indices } of meshes) {
+    const offset = float32.length / 3;
+    for (const value of positions) float32.push(value);
+    for (const value of corners) float64.push(value);
+    for (let t = 0; t + 2 < indices.length; t += 3) {
+      const vertices = [indices[t]!, indices[t + 1]!, indices[t + 2]!];
+      const ids = vertices.map((vertex) =>
+        cornerIds.get(cornerKey(corners, vertex))
+      );
+      const face = ids.every((id) => id !== undefined)
+        ? faceOfTriangle.get(sortedKey(ids))
+        : undefined;
+      buckets[face ?? faceCount]!.push(
+        ...vertices.map((vertex) => vertex + offset)
+      );
     }
   }
   const faceOffsets = [0];
