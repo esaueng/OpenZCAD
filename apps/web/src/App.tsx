@@ -1121,16 +1121,10 @@ import {
 } from './lib/interaction/cylinderPrimitiveAncestry';
 import { commandPromptChip, commandPromptText } from './lib/interaction/prompt';
 import {
-  DRAW_PLACE_VIEW_GUIDANCE,
-  EDGE_SELECTED_GUIDANCE,
-  FEATURE_SELECTED_GUIDANCE,
-  PREPARING_MODEL_GUIDANCE,
-  SKETCH_PICK_PLANE_GUIDANCE,
-  TOOL_ARMED_GUIDANCE,
   TWEAK_AT_REST_GUIDANCE,
   TWEAK_NO_PARAMETERS_GUIDANCE,
   VIEW_AT_REST_GUIDANCE,
-  bodiesPickedGuidance,
+  composeWorkspaceGuidance,
   faceSelectedGuidance,
   measureGuidance,
   restingGuidance,
@@ -21441,6 +21435,19 @@ export function App() {
         checkpoint.checkpointId,
         derived.bodyRepresentations
       );
+      // #2424: a command running in place (a picked edge's fillet arrow, an
+      // in-place tool) is an edit the preview refuses. It ends, quietly, as
+      // a workspace switch ends it: its bar and its "Drag the arrow…" line
+      // must not stand over the version.
+      cancelPanel();
+      const running = interactionRef.current;
+      if (
+        running.mode !== 'sketch' &&
+        running.mode !== 'idle' &&
+        !(isOperationState(running) && running.phase === 'validating')
+      ) {
+        dispatchInteraction({ type: 'clear' });
+      }
       setSelectedFeatureNode(null);
       setSelectedTopology(null);
       setSelectedEdges([]);
@@ -43460,52 +43467,35 @@ export function App() {
     cylinderDimensionMode,
     commandPromptContext
   );
-  const workspaceGuidance: Guidance | null =
-    !displayedGeometryComplete && !drawingMode
-      ? PREPARING_MODEL_GUIDANCE
-      : drawingMode
-        ? drawingHasViews
-          ? DRAW_PLACE_VIEW_GUIDANCE
-          : idleGuidance
-        : readingHints
-          ? viewModeHint
-          : tweakMode || assembleMode
-            ? panelModeHint
-            : commandLine !== null
-              ? {
-                  text: commandLine,
-                  chip: commandPromptChip(
-                    interaction,
-                    cylinderDimensionMode,
-                    commandPromptContext
-                  )
-                }
-              : tool === 'sketch'
-                ? // The plane chooser says it too; the chip and its ⓘ are the
-                  // stage's step all the same (the owner's mockup, U13
-                  // decision 7).
-                  SKETCH_PICK_PLANE_GUIDANCE
-                : tool
-                  ? TOOL_ARMED_GUIDANCE
-                  : selectedBodyIds.length >= 2
-                    ? bodiesPickedGuidance(
-                        selectedBodyIds.length,
-                        booleanKeyHints() ?? null
-                      )
-                    : selectedTopology?.kind === 'face'
-                      ? faceSelectedHint
-                      : selectedTopology?.kind === 'edge'
-                        ? EDGE_SELECTED_GUIDANCE
-                        : selectedFeature
-                          ? FEATURE_SELECTED_GUIDANCE
-                          : // Nothing picked and no tool: the bar rests,
-                            // folded under its own name. "Click a body,
-                            // face, or edge · Shift+Click adds to
-                            // selection" was the same for every model and
-                            // stood on a card over the bar, the widest thing
-                            // at the foot of the stage when nothing was
-                            // happening.
-                            idleGuidance;
+  // #2424: one place picks the line, and a saved version open for preview
+  // outranks every edit step there (it is read only until it closes).
+  const workspaceGuidance: Guidance | null = composeWorkspaceGuidance({
+    savePreviewOpen: savePreviewActive,
+    geometryReady: displayedGeometryComplete,
+    drawingMode,
+    drawingHasViews,
+    readingHints,
+    viewModeHint,
+    panelModeHint: tweakMode || assembleMode ? panelModeHint : null,
+    command:
+      commandLine !== null
+        ? {
+            text: commandLine,
+            chip: commandPromptChip(
+              interaction,
+              cylinderDimensionMode,
+              commandPromptContext
+            )
+          }
+        : null,
+    tool,
+    selectedBodyCount: selectedBodyIds.length,
+    booleanKeys: selectedBodyIds.length >= 2 ? booleanKeyHints() : null,
+    selectedTopologyKind: selectedTopology?.kind ?? null,
+    faceSelectedHint,
+    featureSelected: Boolean(selectedFeature),
+    idleGuidance
+  });
   const workspacePrompt = workspaceGuidance?.text ?? null;
   const openReferenceImageEntry =
     (openReferenceImageId &&
@@ -47377,7 +47367,9 @@ export function App() {
             promptResting={workspacePrompt === idleHint}
             step={workspaceGuidance?.chip ?? null}
             instructionDetails={
-              displayedGeometryComplete && offsetHandleTarget
+              displayedGeometryComplete &&
+              offsetHandleTarget &&
+              !savePreviewActive
                 ? `Offset is how far this edit moves the face, + out, − in. ${
                     offsetHandleTarget.totalBaseline === undefined
                       ? 'Where a flat face lies opposite, the tag switches to Total: the distance from this face to that face behind the picked point. Holes, fillets and chamfers are not counted; a stepped face can read differently where you pick.'

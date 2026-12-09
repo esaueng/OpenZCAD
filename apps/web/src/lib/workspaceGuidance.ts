@@ -128,3 +128,81 @@ export function isStepChip(chip: string): boolean {
     chip.trim().split(/\s+/).length <= STEP_CHIP_MAX_WORDS
   );
 }
+
+/**
+ * #2424: a saved version open for preview is read only ("close it to edit"),
+ * so the line says so instead of naming a step the preview refuses. Its
+ * notice (Restore, Branch, Close) already stands in the guidance row, so
+ * the chip has nothing to add.
+ */
+export const SAVE_PREVIEW_GUIDANCE: Guidance = {
+  text: 'Previewing a saved version · read only · close it to edit',
+  chip: null
+};
+
+/** What the stage knows when it picks its line (see `composeWorkspaceGuidance`). */
+export interface WorkspaceGuidanceState {
+  /** A saved version is on screen for preview (L03). */
+  savePreviewOpen: boolean;
+  /** The geometry on screen is complete. */
+  geometryReady: boolean;
+  drawingMode: boolean;
+  /** Draw's sheet on screen has views to place or drag. */
+  drawingHasViews: boolean;
+  /** View mode, or Measure running: the reading line leads. */
+  readingHints: boolean;
+  /** View's (or Measure's) line, used while `readingHints`. */
+  viewModeHint: Guidance;
+  /** Tweak's or Assemble's own line; null outside those workspaces. */
+  panelModeHint: Guidance | null;
+  /** The running command's line and chip (a direct edit, an in-place tool). */
+  command: Guidance | null;
+  /** The armed rail tool, if any. */
+  tool: string | null;
+  selectedBodyCount: number;
+  /** The boolean keys for two or more picked bodies, when bound. */
+  booleanKeys: string | null;
+  selectedTopologyKind: string | null;
+  faceSelectedHint: Guidance;
+  featureSelected: boolean;
+  /** The bar at rest. */
+  idleGuidance: Guidance;
+}
+
+/**
+ * The one place the workspace's stage line is chosen. A saved-version
+ * preview comes first and outranks every edit step (#2424): a direct edit's
+ * "Drag the arrow to set the fillet on edge…", an armed tool, a picked
+ * edge's "Fillet or Chamfer" all name edits the preview refuses.
+ */
+export function composeWorkspaceGuidance(
+  state: WorkspaceGuidanceState
+): Guidance {
+  if (state.savePreviewOpen) return SAVE_PREVIEW_GUIDANCE;
+  if (!state.geometryReady && !state.drawingMode) {
+    return PREPARING_MODEL_GUIDANCE;
+  }
+  if (state.drawingMode) {
+    return state.drawingHasViews
+      ? DRAW_PLACE_VIEW_GUIDANCE
+      : state.idleGuidance;
+  }
+  if (state.readingHints) return state.viewModeHint;
+  if (state.panelModeHint) return state.panelModeHint;
+  if (state.command) return state.command;
+  // The plane chooser says it too; the chip and its ⓘ are the stage's step
+  // all the same (the owner's mockup, U13 decision 7).
+  if (state.tool === 'sketch') return SKETCH_PICK_PLANE_GUIDANCE;
+  if (state.tool) return TOOL_ARMED_GUIDANCE;
+  if (state.selectedBodyCount >= 2) {
+    return bodiesPickedGuidance(state.selectedBodyCount, state.booleanKeys);
+  }
+  if (state.selectedTopologyKind === 'face') return state.faceSelectedHint;
+  if (state.selectedTopologyKind === 'edge') return EDGE_SELECTED_GUIDANCE;
+  if (state.featureSelected) return FEATURE_SELECTED_GUIDANCE;
+  // Nothing picked and no tool: the bar rests, folded under its own name.
+  // "Click a body, face, or edge · Shift+Click adds to selection" was the
+  // same for every model and stood on a card over the bar, the widest thing
+  // at the foot of the stage when nothing was happening.
+  return state.idleGuidance;
+}
