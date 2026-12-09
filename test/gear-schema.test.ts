@@ -10,7 +10,9 @@ import {
   BEVEL_GEAR_SCHEMA_VERSION,
   createProjectDocument,
   GEAR_SCHEMA_VERSION,
+  gearBody,
   normalizeDocument,
+  updateFeature,
   type GearInput
 } from '@openzcad/document-core';
 import {
@@ -268,5 +270,49 @@ describe('every gear kind needs the schema that introduced it', () => {
       expect(() =>
         assertGearContentSchema({ gearType }, GEAR_SCHEMA_VERSION)
       ).not.toThrow();
+  });
+});
+
+// Review finding: an edit must not write what a load would refuse.
+describe('a bevel gear is not written into a document claiming v40', () => {
+  const older = BEVEL_GEAR_SCHEMA_VERSION - 1;
+  const external: GearInput = { ...bevel, gearType: 'external' };
+  delete external.mateTeeth;
+
+  it('refuses to add one, and adds a v40 gear', () => {
+    const base = versioned(
+      createProjectDocument('Gear schema', toUserId('user_gear_schema')),
+      older
+    );
+    const manager = new CommandManager(base);
+    expect(() => manager.execute(commandFactories.gearBody(bevel))).toThrow(
+      bevelError
+    );
+    expect(() => gearBody(base, bevel)).toThrow(bevelError);
+    manager.execute(commandFactories.gearBody(external));
+    expect(manager.document.schemaVersion).toBe(older);
+    expect(() => normalizeDocument(clone(manager.document))).not.toThrow();
+  });
+
+  it('refuses to turn a v40 gear into one, however the patch is named', () => {
+    const base = versioned(
+      createProjectDocument('Gear schema', toUserId('user_gear_schema')),
+      older
+    );
+    const added = gearBody(base, external);
+    const gear = Object.values(added.document.nodes).find(
+      (node) => node.kind === 'feature' && node.featureKind === 'gear'
+    );
+    if (!gear || gear.kind !== 'feature') throw new Error('Expected a gear.');
+    for (const data of [
+      { gearType: 'bevel', mateTeeth: 40 },
+      { featureKind: 'gear', gearType: 'bevel', mateTeeth: 40 }
+    ])
+      expect(() =>
+        updateFeature(added.document, {
+          featureId: gear.featureId,
+          data: data as never
+        })
+      ).toThrow(bevelError);
   });
 });
