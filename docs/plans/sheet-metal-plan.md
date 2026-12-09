@@ -163,8 +163,9 @@ the first delivery.
      same direction, angle, radius, K-factor, placement and relief are one
      bend along their joined length, under the first one's id (#2308), but
      only where that is one piece of sheet: each line crosses material on its
-     own and every joint lies inside one zone piece; otherwise those lines
-     are planned apart. A joined plan that still refuses is planned again
+     own and every joint lies inside one zone piece; otherwise only the
+     joints that fail are planned apart, and the chain's other joints stay
+     joined (#2503). A joined plan that still refuses is planned again
      with nothing joined and built that way when it can be, and so is a joined
      plan whose fold refuses; the build, flat pattern and fold preview all
      use the plan chosen, so every part that builds as separate bends still

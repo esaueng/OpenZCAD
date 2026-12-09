@@ -600,29 +600,36 @@ function lineJoin(
 }
 
 /**
+ * The joints between bend-table rows that must not be joined (a join the
+ * plan found was not one piece of sheet), each keyed by its two rows
+ * whichever way round; `'all'` joins nothing.
+ */
+type ApartJoints = ReadonlySet<string> | 'all';
+
+/** The key of the joint between two bend-table rows, in either order. */
+function jointKey(a: number, b: number): string {
+  return a < b ? `${a}:${b}` : `${b}:${a}`;
+}
+
+/**
  * #2308: bend lines that continue each other end to end and fold alike are
  * one bend along their joined length, kept under the first one's id (so it
  * has one zone, one bend-table row and reliefs only at the chain's ends). A
- * gap, an angle or a different setting keeps them apart, as do the rows in
- * `apart` (a join the plan found was not one piece of sheet); a line that
- * continues another but folds differently is recorded, so the refusal it
- * meets can say why.
+ * gap, an angle or a different setting keeps them apart, as do the joints in
+ * `apart` (#2503: only those joints, so the rest of a chain stays joined); a
+ * line that continues another but folds differently is recorded, so the
+ * refusal it meets can say why.
  */
 function joinCollinearBends(
   bends: readonly ResolvedBend[],
   tolerance: number,
-  apart: ReadonlySet<number>
+  apart: ApartJoints
 ): ResolvedBend[] {
   const chains = [...bends];
-  for (let a = 0; a < chains.length; a += 1) {
+  for (let a = 0; a < chains.length && apart !== 'all'; a += 1) {
     for (let b = a + 1; b < chains.length; b += 1) {
       const chain = chains[a]!;
       const other = chains[b]!;
-      if (
-        [...chain.spans, ...other.spans].some((span) => apart.has(span.index))
-      ) {
-        continue;
-      }
       if (!foldAlike(chain, other)) continue;
       const join = lineJoin(chain, other, tolerance);
       if (!join) continue;
@@ -635,16 +642,30 @@ function joinCollinearBends(
       };
       const along = (owner: ResolvedBend, at: number) =>
         bendCoordinates(merged, bendPoint(owner, at, 0))[0];
-      merged.spans = [chain, other]
+      const spans = [chain, other]
         .flatMap((owner) =>
           owner.spans.map(({ index, from: start, to: end }) => {
             const [lo, hi] = [along(owner, start), along(owner, end)].sort(
               (left, right) => left - right
             );
-            return { index, from: lo!, to: hi! };
+            return { owner, span: { index, from: lo!, to: hi! } };
           })
         )
-        .sort((left, right) => left.from - right.from);
+        .sort((left, right) => left.span.from - right.span.from);
+      // Each line's rows are one run along the joined line, so the new
+      // joint is where the owner changes.
+      const joint = spans.findIndex(
+        (entry, at) => at > 0 && entry.owner !== spans[at - 1]!.owner
+      );
+      if (
+        joint > 0 &&
+        apart.has(
+          jointKey(spans[joint - 1]!.span.index, spans[joint]!.span.index)
+        )
+      ) {
+        continue;
+      }
+      merged.spans = spans.map((entry) => entry.span);
       chains[a] = merged;
       chains.splice(b, 1);
       // The longer line may now meet a chain already passed over.
@@ -1643,32 +1664,36 @@ class MovingSidesChanged extends Error {
   }
 }
 
-/** Bend-table rows whose joined lines were not one piece of sheet. */
+/** Joints (see `jointKey`) that were not inside one piece of sheet. */
 class JoinUncertain extends Error {
-  constructor(readonly rows: readonly number[]) {
+  constructor(readonly joints: readonly string[]) {
     super('Sheet metal bend lines joined across a break.');
   }
 }
 
 /**
  * The plan, with bend lines joined end to end (#2308) only where that is
- * certain, and never refusing a part that builds as separate lines. A chain
- * whose rows do not each cross material, or whose joint is not inside one
- * zone piece, is planned again with those rows apart. A joined plan that
- * still refuses is planned again with nothing joined, and that plan is used
- * when it builds. When both refuse, the joined plan's refusal is reported
- * once its chains passed those checks (it names the joined bend), else the
+ * certain, and never refusing a part that builds as separate lines. A joint
+ * that is not inside one zone piece, or that meets a row whose own line
+ * crosses no material, is planned again with only that joint apart (#2503),
+ * so the chain's certain joints stay joined. A joined plan that still
+ * refuses is planned again with nothing joined, and that plan is used when
+ * it builds. When both refuse, the joined plan's refusal is reported once
+ * its chains passed those checks (it names the joined bend), else the
  * separate plan's.
  */
 function planSheetMetal(input: PlanInput): SheetMetalPlan {
-  const apart = new Set<number>();
+  const apart = new Set<string>();
   for (;;) {
     const attempt = { joined: false, verified: false };
     try {
       return planSettlingSides(input, apart, attempt);
     } catch (error) {
       if (error instanceof JoinUncertain) {
-        for (const row of error.rows) apart.add(row);
+        const before = apart.size;
+        for (const joint of error.joints) apart.add(joint);
+        // Each retry parts a joint that was joined, so this cannot repeat.
+        if (apart.size === before) return planApart(input);
         continue;
       }
       if (!attempt.joined || !(error instanceof KernelRefusal)) throw error;
@@ -1683,11 +1708,7 @@ function planSheetMetal(input: PlanInput): SheetMetalPlan {
 
 /** The plan with every bend-table row on its own line, as before #2308. */
 function planApart(input: PlanInput): SheetMetalPlan {
-  return planSettlingSides(
-    input,
-    new Set(input.data.bends.map((_bend, row) => row)),
-    { joined: false, verified: false }
-  );
+  return planSettlingSides(input, 'all', { joined: false, verified: false });
 }
 
 /**
@@ -1722,7 +1743,7 @@ function buildPlan(input: PlanInput): {
 
 function planSettlingSides(
   input: PlanInput,
-  apart: ReadonlySet<number>,
+  apart: ApartJoints,
   attempt: { joined: boolean; verified: boolean }
 ): SheetMetalPlan {
   try {
@@ -1744,7 +1765,7 @@ function planSettlingSides(
 function planWithSides(
   input: PlanInput,
   knownSides: Map<number, 1 | -1> | null,
-  apart: ReadonlySet<number>,
+  apart: ApartJoints,
   attempt: { joined: boolean; verified: boolean }
 ): SheetMetalPlan {
   const { kernel, document, scope, data, sketchBases } = input;
@@ -1861,6 +1882,9 @@ function planWithSides(
   });
   // A joined line is one bend only where it is one piece of sheet: each
   // row's own line crosses material, and each joint lies inside a piece.
+  // Only the joints that fail are parted (#2503), every one at once, so the
+  // retry does not depend on the order of the bend table.
+  const uncertain: string[] = [];
   bends.forEach((bend, index) => {
     if (bend.spans.length < 2) return;
     const own = pieces.filter((piece) => piece.bend === index);
@@ -1873,13 +1897,16 @@ function planWithSides(
       own.some(
         (piece) => piece.from < at - tolerance && piece.to > at + tolerance
       );
-    if (
-      !bend.spans.every(crosses) ||
-      !bend.spans.slice(0, -1).every((span) => holds(span.to))
-    ) {
-      throw new JoinUncertain(bend.spans.map((span) => span.index));
+    const { spans } = bend;
+    for (let at = 1; at < spans.length; at += 1) {
+      const lower = spans[at - 1]!;
+      const upper = spans[at]!;
+      if (!crosses(lower) || !crosses(upper) || !holds(lower.to)) {
+        uncertain.push(jointKey(lower.index, upper.index));
+      }
     }
   });
+  if (uncertain.length > 0) throw new JoinUncertain(uncertain);
   // Every chain is one piece of sheet: a refusal from here on is the
   // joined part's own, not a doubt about the join.
   attempt.verified = true;
