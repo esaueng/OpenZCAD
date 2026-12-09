@@ -1561,6 +1561,49 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(texts).not.toContain('45');
   });
 
+  it('keeps what a fully pinned sheet drew under one active row through a switch away and back (#2435)', async () => {
+    const sheet = fronts(WIDE, NARROW);
+    const toggled: DrawingSheet = {
+      ...sheet,
+      views: sheet.views.map((entry, index) =>
+        index === 0 ? { ...entry, hiddenLines: !entry.hiddenLines } : entry
+      )
+    };
+    const view = render(sizedWorkspace(sized.document, sheet));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    // The Wide view's hidden lines are toggled, drawn, with Wide active;
+    // then Narrow and Wide again are made active, each drawn.
+    for (const rowId of [WIDE, NARROW, WIDE]) {
+      view.rerender(
+        sizedWorkspace(
+          activateConfiguration(sized.document, { rowId }),
+          toggled
+        )
+      );
+      await drawn();
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+      );
+    }
+    // Narrow is edited, so the sheet is stale, and the toggle undone: its
+    // kept drawing still has the Wide view as first drawn.
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    view.rerender(sizedWorkspace(edited, sheet));
+    await screen.findByText('Model changed');
+    const kept = await drawn();
+    await waitFor(() => expect(dimension(kept, 40)).toBeTruthy());
+    expect(dimension(kept, 70)).toBeTruthy();
+    const texts = svgTexts(await exported('SVG'));
+    expect(texts).toEqual(expect.arrayContaining(['70', '40']));
+    expect(texts).not.toContain('45');
+  });
+
   it('marks a sheet whose every view is pinned stale once the active row it draws is edited (#2435)', async () => {
     const sheet = fronts(WIDE, NARROW);
     const narrow = activateConfiguration(sized.document, { rowId: NARROW });

@@ -1017,6 +1017,30 @@ let retainedProjections: {
  */
 const KEPT_DRAWINGS_PER_SHEET = 2;
 
+/**
+ * #2435: the drawings a sheet keeps, latest first: those of up to
+ * `KEPT_DRAWINGS_PER_SHEET` fences it can be shown for, and of each fence up
+ * to as many of the active builds a view pinned to the active row drew
+ * (`ACTIVE_DRAW_FENCE`), so switching rows never pushes out the drawing of
+ * another fence, nor the one a switch back draws on again.
+ */
+function keptWithinLimit<T extends { fingerprint: string }>(
+  drawings: readonly T[]
+): T[] {
+  const perFence = new Map<string, number>();
+  return drawings.filter((entry) => {
+    const fence = withoutActiveDraw(entry.fingerprint);
+    const count = perFence.get(fence);
+    const full =
+      count === undefined
+        ? perFence.size >= KEPT_DRAWINGS_PER_SHEET
+        : count >= KEPT_DRAWINGS_PER_SHEET;
+    if (full) return false;
+    perFence.set(fence, (count ?? 0) + 1);
+    return true;
+  });
+}
+
 /** The export buttons' titles, and the same while the sheet is outdated. */
 const EXPORT_TITLES = {
   pdf: 'Export this sheet as a vector PDF',
@@ -6859,16 +6883,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     };
     keptDrawings.set(
       shownSheet.sheetId,
-      [
+      keptWithinLimit([
         drawing,
-        // #2435: one drawing per fence it can be shown for, the latest,
-        // whichever active build a view pinned to the active row drew.
-        ...previous.filter(
-          (entry) =>
-            withoutActiveDraw(entry.fingerprint) !==
-            withoutActiveDraw(status.fingerprint)
-        )
-      ].slice(0, KEPT_DRAWINGS_PER_SHEET)
+        ...previous.filter((entry) => entry.fingerprint !== status.fingerprint)
+      ])
     );
     pruneKeptRowBodies(keptDrawings, drawing, builtRowBodies);
   }, [
