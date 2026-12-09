@@ -1379,6 +1379,10 @@ export function readDimensionState(
   for (const annotation of sheet.annotations ?? []) {
     // Notes and v73 marks state no value.
     if (!isDrawingDimension(annotation)) continue;
+    // A reference dimension (v48) repeats, for information, a value others
+    // fix: it states no requirement, so it neither satisfies one nor makes
+    // the driving dimension that does a repeat.
+    if (annotation.reference) continue;
     const id = annotation.annotationId;
     const read = annotationModelReading(
       annotation,
