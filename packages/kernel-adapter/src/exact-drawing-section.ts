@@ -83,11 +83,11 @@ export interface DrawingSectionBody extends DrawingBodyTessellation {
    */
   approximate?: string;
   /**
-   * #2900: the plane cut material from this body: a face of the kept body
-   * lies in a cutting plane, or (a stepped cut's jog may leave none) the
-   * cut removed some of it and kept some. Absent where nothing was cut
-   * away: the body lies wholly to one side, or a stepped or inclined cut
-   * reached its bounding box only, or the kernel could not cut it exactly.
+   * #2900: the plane cut material from this body, removing some and
+   * keeping some. Absent where nothing was cut away: the body lies wholly
+   * to one side, a stepped or inclined cut reached its bounding box only
+   * (a face it already had may still lie in a cutting plane), or the
+   * kernel could not cut it exactly.
    */
   crossed?: true;
 }
@@ -915,8 +915,10 @@ export function drawingSectionOfShape(
       names
     }),
     cut: kept.cut,
-    ...(kept.cut &&
-    (cutFaces.length > 0 || removedMaterial(kernel, kept.solids, kept.origins))
+    // #2900: measured, never read from a face in a cutting plane (one the
+    // body already had may lie there) nor from the tools reaching the
+    // solid's bounding box (which need not be its material).
+    ...(kept.cut && removedMaterial(kernel, kept.solids, kept.origins)
       ? { crossed: true as const }
       : {})
   };
@@ -924,10 +926,8 @@ export function drawingSectionOfShape(
 
 /**
  * #2900: whether a cut took some but not all of the material of a source
- * solid: each kept solid measured against the one it was cut from. Only
- * asked where no face lies in a cutting plane (a stepped cut's jog): a
- * cut tool that reaches a solid's bounding box need not touch the solid.
- * A volume the kernel cannot measure counts as nothing removed.
+ * solid: each kept solid measured against the one it was cut from. A
+ * volume the kernel cannot measure counts as nothing removed.
  */
 function removedMaterial(
   kernel: RemusKernel,

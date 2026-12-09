@@ -302,6 +302,21 @@ describe('stepped section on the kernel', () => {
     );
     expect(cut[bodyId]!.cutFaces).toEqual([]);
     expect(cut[bodyId]!.crossed).toBeUndefined();
+    // The same, ending flush with the cube's top face, which then lies in
+    // a cutting plane: still nothing cut (re-check).
+    const flush = sheetOf(bodyId, {
+      depth: -(min.z + 12),
+      steps: [
+        { at: min.x + 8, depth: -(min.z + 25) },
+        { at: min.x + 18, depth: -(min.z + 20) }
+      ]
+    }).views[1]!;
+    const flushCut = await adapter.drawingSection(
+      document,
+      [bodyId],
+      drawingSectionCut({ ...flush, section: flush.section! }, 'front')
+    );
+    expect(flushCut[bodyId]!.crossed).toBeUndefined();
   });
 
   it('cuts each strip at its own depth, hatches both, and draws no step line', async () => {

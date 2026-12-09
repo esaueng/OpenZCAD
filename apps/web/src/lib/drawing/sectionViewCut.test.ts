@@ -20,7 +20,8 @@ function body(crossed: boolean): DrawingSectionBody {
     faces: [],
     edges: [],
     cutFaces: crossed ? [0] : [],
-    edgeTopology: []
+    edgeTopology: [],
+    ...(crossed ? { crossed: true as const } : {})
   };
 }
 
@@ -79,6 +80,14 @@ describe('sectionViewCut (#2900)', () => {
     expect(
       sectionViewCut([plate], missed, parts([plate, approximate]))
     ).toEqual({ refusal: MISSED });
+  });
+
+  it('never counts a face in the plane the kernel did not measure as cut (re-check)', () => {
+    // A face the body already had, lying in a step's plane.
+    const flush: DrawingSectionBody = { ...body(false), cutFaces: [0] };
+    expect(sectionViewCut([plate], missed, parts([plate, flush]))).toEqual({
+      refusal: MISSED
+    });
   });
 
   it('counts a body the kernel says is crossed with no face in the plane, as a stepped cut’s jog leaves it (review)', () => {

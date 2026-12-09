@@ -160,6 +160,8 @@ export interface SectionBodyInput extends ProjectionBodyInput {
   edgeTopology: EdgeTopology[];
   /** Why the kernel could not cut it exactly; it is then cut from its mesh. */
   approximate?: string;
+  /** #2900: the kernel measured the cut taking material from it. */
+  crossed?: true;
 }
 
 /** What a section view cuts: the same plane draws the same section. */

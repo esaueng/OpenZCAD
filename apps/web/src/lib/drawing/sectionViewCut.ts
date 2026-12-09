@@ -2,8 +2,6 @@ import type { BodyId } from '@openzcad/shared';
 
 /** What is read of a cut body here: whether the plane cut it. */
 interface CutBody {
-  /** The faces lying in the plane, where it crosses the body exactly. */
-  cutFaces?: readonly number[];
   /** Whether the kernel says the cut took material (`DrawingSectionBody`). */
   crossed?: true;
 }
@@ -31,13 +29,12 @@ export interface SectionViewBody<B extends CutBody = CutBody> {
 }
 
 /**
- * Whether the plane cut a body: as the kernel says (a stepped cut's jog may
- * leave no face in the plane), or as a face in the plane shows. A body cut
- * only from its mesh (approximate) is not known to be crossed: the kernel
- * reached its bounding box, which need not mean its material.
+ * Whether the plane cut material from a body, as the kernel measured it:
+ * never read from a face in the plane (one the body had may lie there),
+ * nor from a cut made only from its mesh.
  */
 function crossed(body: CutBody): boolean {
-  return body.crossed === true || (body.cutFaces?.length ?? 0) > 0;
+  return body.crossed === true;
 }
 
 /**

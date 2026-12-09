@@ -3380,6 +3380,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
         [bodyId]: {
           ...projectionBodyInput(whole)!,
           cutFaces: [1],
+          crossed: true as const,
           edgeTopology: whole.topology!.edges
         }
       };
@@ -3565,6 +3566,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     const cutOf = (body: BodyRepresentation) => ({
       ...projectionBodyInput(body)!,
       cutFaces: [1],
+      crossed: true as const,
       edgeTopology: body.topology!.edges
     });
     /** `sheet` as Updated in a workspace on `document` built by `build`. */

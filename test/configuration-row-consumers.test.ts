@@ -725,6 +725,29 @@ describe(
       if (through.kind === 'failed') throw new Error(through.reason);
       const cut = through.sections.through!;
       expect('bodies' in cut && cut.bodies[boss]!.crossed).toBe(true);
+      // An inclined plane across the corner of the round boss's bounding
+      // box, clear of the boss itself: the kernel's cut reaches the box,
+      // but takes no material, and the row never says crossed (re-check).
+      const radius = (max.x - min.x) / 2;
+      expect(max.y - min.y).toBeCloseTo(2 * radius, 6);
+      const centre = (min.x + max.x + min.y + max.y) / 2 / Math.SQRT2;
+      const corner = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'corner',
+            plane: {
+              normal: { x: Math.SQRT1_2, y: Math.SQRT1_2, z: 0 },
+              depth: centre + 1.2 * radius
+            },
+            bodyIds: [boss]
+          }
+        ]
+      });
+      if (corner.kind === 'failed') throw new Error(corner.reason);
+      const clear = corner.sections.corner!;
+      expect('bodies' in clear).toBe(true);
+      expect('bodies' in clear && clear.bodies[boss]!.crossed).toBeUndefined();
     });
   }
 );
