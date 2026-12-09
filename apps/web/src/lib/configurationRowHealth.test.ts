@@ -23,6 +23,7 @@ import {
 import {
   createForegroundWork,
   workerOutage,
+  workerQueuedOutage,
   type ForegroundWork
 } from './backgroundWork';
 import {
@@ -642,6 +643,77 @@ describe('the background row check', () => {
     expect(
       evaluate.mock.calls.filter((call) => call[1] === 'large')
     ).toHaveLength(2);
+  });
+
+  it('builds a row the worker went down ahead of again once it is back, not left unchecked (#2550)', async () => {
+    // Before: a foreground export crashed the worker while this row's build
+    // waited behind it, and the row was cached "couldn't be checked" for its
+    // content, through the restart, until the model changed.
+    const evaluate = vi
+      .fn<EvaluateRowHealth>()
+      .mockRejectedValueOnce(workerQueuedOutage('Geometry worker crashed.'))
+      .mockResolvedValue({ kind: 'ok' });
+    const scheduler = new RowValidationScheduler({
+      evaluate,
+      contentKeyOf: (document) => document.name,
+      onChange: () => {},
+      debounceMs: 10
+    });
+    const document = model('a');
+    scheduler.schedule(document, ['large'], true);
+    await vi.advanceTimersByTimeAsync(10);
+    // Owed, not unchecked: the row never ran.
+    expect(scheduler.health(document, 'large')).toEqual({ kind: 'checking' });
+    // The worker restarts and builds the same model again.
+    scheduler.schedule(document, ['large'], false);
+    scheduler.schedule(document, ['large'], true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(scheduler.health(document, 'large')).toEqual({ kind: 'ok' });
+  });
+
+  it('still holds a row the worker went down during while it was running (#2550)', async () => {
+    const evaluate = vi
+      .fn<EvaluateRowHealth>()
+      .mockRejectedValue(workerOutage('Geometry worker crashed.', true));
+    const scheduler = new RowValidationScheduler({
+      evaluate,
+      contentKeyOf: (document) => document.name,
+      onChange: () => {},
+      debounceMs: 10
+    });
+    const document = model('a');
+    scheduler.schedule(document, ['large'], true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(scheduler.health(document, 'large')).toEqual(WORKER_DOWN);
+    scheduler.schedule(document, ['large'], false);
+    scheduler.schedule(document, ['large'], true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(evaluate).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds a row the worker keeps going down ahead of after one more try, so a wrong hint cannot loop (#2550)', async () => {
+    // The queued hint is only a hint: a build that crashed the worker
+    // before its first word arrived looks queued too.
+    const evaluate = vi
+      .fn<EvaluateRowHealth>()
+      .mockRejectedValue(workerQueuedOutage('Geometry worker crashed.'));
+    const scheduler = new RowValidationScheduler({
+      evaluate,
+      contentKeyOf: (document) => document.name,
+      onChange: () => {},
+      debounceMs: 10
+    });
+    const document = model('a');
+    scheduler.schedule(document, ['large'], true);
+    await vi.advanceTimersByTimeAsync(10);
+    for (let restart = 0; restart < 3; restart += 1) {
+      scheduler.schedule(document, ['large'], false);
+      scheduler.schedule(document, ['large'], true);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    expect(scheduler.health(document, 'large')).toEqual(WORKER_DOWN);
   });
 
   it('builds a row that waited on a font again once fonts land, and keeps a final answer', async () => {

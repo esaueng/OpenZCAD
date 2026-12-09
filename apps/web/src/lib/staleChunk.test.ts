@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   isChunkLoadError,
+  loadChunkRetryingFresh,
   loadWhenOnline,
   lazyWithStaleChunkNotice,
   loadRetryingOnReconnect,
@@ -326,5 +327,66 @@ describe('loadRetryingOnReconnect', () => {
     await expect(
       loadRetryingOnReconnect(() => Promise.reject(broken))
     ).rejects.toBe(broken);
+  });
+});
+
+describe('loadChunkRetryingFresh (#2550)', () => {
+  const failure = (file: string) =>
+    new TypeError(
+      `Failed to fetch dynamically imported module: ${window.location.origin}/assets/${file}`
+    );
+
+  it('asks for the chunk at a fresh URL on every retry after its download failed', async () => {
+    // Chrome 155 and earlier keep a failed module download for the page:
+    // a retry of the same import() failed again without fetching.
+    const load = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValue(failure('ConfigurationRowsHost-AbC_12-x.js'));
+    const importUrl = vi
+      .fn<(url: string) => Promise<string>>()
+      .mockRejectedValueOnce(
+        failure('ConfigurationRowsHost-AbC_12-x.js?retry=1')
+      )
+      .mockResolvedValue('module');
+    const loader = loadChunkRetryingFresh(
+      'ConfigurationRowsHost',
+      load,
+      importUrl
+    );
+    await expect(loader()).rejects.toThrow(/dynamically imported module/);
+    await expect(loader()).rejects.toThrow(/dynamically imported module/);
+    await expect(loader()).resolves.toBe('module');
+    expect(load).toHaveBeenCalledOnce();
+    expect(importUrl.mock.calls.map(([url]) => url)).toEqual([
+      `${window.location.origin}/assets/ConfigurationRowsHost-AbC_12-x.js?retry=1`,
+      `${window.location.origin}/assets/ConfigurationRowsHost-AbC_12-x.js?retry=2`
+    ]);
+  });
+
+  it('tries the plain import again when the failure names another file or none', async () => {
+    // A fresh copy of a dependency would be the wrong module.
+    for (const error of [
+      failure('react-Dq3x9.js'),
+      failure('ConfigurationRowsHostExtra-Dq3x9.js'),
+      new TypeError('Importing a module script failed.'),
+      new TypeError(
+        'Failed to fetch dynamically imported module: https://elsewhere.example/assets/ConfigurationRowsHost-AbC.js'
+      )
+    ]) {
+      const load = vi
+        .fn<() => Promise<string>>()
+        .mockRejectedValueOnce(error)
+        .mockResolvedValue('module');
+      const importUrl = vi.fn<(url: string) => Promise<string>>();
+      const loader = loadChunkRetryingFresh(
+        'ConfigurationRowsHost',
+        load,
+        importUrl
+      );
+      await expect(loader()).rejects.toBe(error);
+      await expect(loader()).resolves.toBe('module');
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(importUrl).not.toHaveBeenCalled();
+    }
   });
 });
