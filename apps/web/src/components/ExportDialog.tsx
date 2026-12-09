@@ -383,6 +383,37 @@ export function standingUnitCheck(
   };
 }
 
+/**
+ * #2950: what of `session` stands after an export refusal: only the figures
+ * already over its limit, with their units' reports. A refusal clears every
+ * earlier verdict that would pass the files (#2860), but an overrun can only
+ * hold an export, never release one, so forgetting it would let a file still
+ * selected export over the limit without acceptance once the refused format
+ * is removed. Null, as before, when no overrun was known.
+ */
+function overrunsOnly(session: CheckSession): CheckSession | null {
+  const units: CheckSession['units'] = {};
+  const figures: CheckSession['figures'] = {};
+  for (const [unit, unitFigures] of Object.entries(session.figures) as [
+    UnitSystem,
+    UnitFormatFigures
+  ][]) {
+    const report = session.units[unit];
+    if (!report) continue;
+    const over = (
+      Object.entries(unitFigures) as [MeshExportDialogFormat, FormatFigures][]
+    ).filter(([, figure]) =>
+      exceedsTolerance(figure.maxDeviation, session.limit)
+    );
+    if (over.length === 0) continue;
+    units[unit] = report;
+    figures[unit] = Object.fromEntries(over);
+  }
+  return Object.keys(figures).length > 0
+    ? { ...session, units, figures }
+    : null;
+}
+
 /** What the dialog shows of the checks that cover the files it writes. */
 interface CheckedMesh {
   /** The limit the mesh is held to. */
@@ -774,12 +805,13 @@ export function ExportDialog({
   ) {
     // #2860: the export would refuse what was checked: that refusal is the
     // answer for that request, and no earlier verdict of it stands beside it.
+    // #2950: but an overrun already known still holds the files it measured.
     if (
       checkError instanceof Error &&
       (checkError as { exportRefusal?: unknown }).exportRefusal === true
     ) {
       setSession((current) =>
-        current?.scope === checkedScope ? null : current
+        current?.scope === checkedScope ? overrunsOnly(current) : current
       );
       setRefusedScope(checkedRequest);
       setError({ kind: 'refused', message: checkError.message });
