@@ -394,6 +394,38 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
     expect([...mesh.faceOffsets]).toEqual([0, 0, 3, 3]);
   });
 
+  it('traces a welded triangle smaller than the weld moved it', () => {
+    // A wall triangle (face 0) whose 1.5e-7 mm bottom edge the rebuild
+    // moved 9e-8 mm down onto a band's (face 1): it is still the wall's.
+    const [W, H] = [1.5e-7, 1.00000009];
+    const wall = {
+      positions: Float64Array.from([
+        0,
+        0,
+        H,
+        W,
+        0,
+        H,
+        0,
+        0,
+        2,
+        0,
+        0,
+        1,
+        W,
+        0,
+        1
+      ]),
+      indices: Uint32Array.from([0, 1, 2, 3, 4, 1, 3, 1, 0]),
+      faceOffsets: Uint32Array.from([0, 3, 9])
+    };
+    const { kernel } = kernelOf({
+      1: { positions: [0, 0, 1, W, 0, 1, 0, 0, 2], indices: [0, 1, 2] }
+    });
+    const mesh = rebuiltWrittenMesh(kernel, wall, 2, [1], 0.1);
+    expect([...mesh.faceOffsets]).toEqual([0, 3, 3, 3]);
+  });
+
   it('refuses rather than trace triangles it cannot read at float64', () => {
     const { kernel } = kernelOf(
       { 1: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0], indices: [0, 1, 2] } },

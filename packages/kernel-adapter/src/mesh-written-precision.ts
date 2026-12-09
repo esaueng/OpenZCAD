@@ -476,11 +476,13 @@ export function groupedFloat64Mesh(
  * - a triangle the rebuild welded (corners moved onto nearby ones) is the
  *   source triangle, among those on a corner it kept, whose corners are
  *   all nearest its own: the farthest of its corners from that triangle's
- *   is the least. A weld moves a corner far less than the triangle's own
- *   edges (or the triangle loses its area and is dropped), so the match is
- *   taken only within half its shortest edge; an edge a weld made between
- *   two corners does not decide it, since another face may own that edge;
- * - one matching nothing that near falls in the last group.
+ *   is the least. The source triangle it was is among them (it holds the
+ *   kept corner) with every corner within the weld, so one of another face
+ *   is taken only if it is as near at every corner. An edge a weld made
+ *   between two corners does not decide it, since another face may own
+ *   that edge. A weld moves corners far less than the chord deflection,
+ *   so a nearest triangle farther than that is not the one it was;
+ * - one with no source triangle that near falls in the last group.
  */
 export function rebuiltWrittenMesh(
   kernel: Pick<
@@ -546,11 +548,6 @@ export function rebuiltWrittenMesh(
         p[i * 3 + 1]! - q[j * 3 + 1]!,
         p[i * 3 + 2]! - q[j * 3 + 2]!
       );
-    const shortest = Math.min(
-      ...vertices.map((vertex, k) =>
-        between(corners, vertex, corners, vertices[(k + 1) % 3]!)
-      )
-    );
     let best: { face: number; distance: number } | undefined;
     for (const id of new Set(ids)) {
       if (id === undefined) continue;
@@ -569,7 +566,7 @@ export function rebuiltWrittenMesh(
           best = { face: candidate.face, distance };
       }
     }
-    return best && best.distance < shortest / 2 ? best.face : faceCount;
+    return best && best.distance <= deflection ? best.face : faceCount;
   };
   const float32: number[] = [];
   const float64: number[] = [];
