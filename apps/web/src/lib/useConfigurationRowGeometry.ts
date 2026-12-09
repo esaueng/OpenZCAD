@@ -9,7 +9,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { geometryContentKey } from '../worker/exactRebuildCache';
-import { isWorkerOutage } from './backgroundWork';
+import { isWorkerDown, isWorkerOutage } from './backgroundWork';
 import {
   configurationRowsToBuild,
   type BuildRowGeometry,
@@ -169,6 +169,17 @@ function rowDocument(
   };
 }
 
+/**
+ * How many of a row's tries may end with the worker going down while that
+ * try was out (`isWorkerDown`: it may be what took the worker down) before
+ * a recovery no longer tries the row. Counted from the row's last request
+ * (named afresh, or a Check or Sweep), so a row that wedges the worker
+ * restarts it at most this often for each time it is asked for, however
+ * many fonts land meanwhile. Two, so one restart the row was merely caught
+ * in still leaves it a recovery.
+ */
+const WORKER_DOWNS_BEFORE_HOLD = 2;
+
 export function useConfigurationRowGeometry(
   document: ProjectDocument | null,
   rowIds: readonly (string | null | undefined)[],
@@ -196,9 +207,11 @@ export function useConfigurationRowGeometry(
   /**
    * Says a font or a source may have arrived, or the model built to other
    * geometry. Like the model coming back built, a change of it is a
-   * recovery: a stand-in or refused row gets one such try per geometry, so
-   * a row that wedges the worker (whose restart lands fonts again) cannot
-   * restart it for ever.
+   * recovery: a stand-in or refused row is tried again for each one (#2473),
+   * so a second late font is built in as the first was. Only a row whose
+   * tries keep taking the worker down with them is held
+   * (`WORKER_DOWNS_BEFORE_HOLD`), so one that wedges the worker (whose
+   * restart lands fonts again) cannot restart it for ever.
    */
   recover = ''
 ): ConfigurationRowGeometry {
@@ -230,7 +243,7 @@ export function useConfigurationRowGeometry(
         contentKey: string;
         retry: string;
         epoch: number;
-        recoveries: number;
+        workerDowns: number;
         failure?: ConfigurationRowFailure;
       }
     >;
@@ -252,6 +265,10 @@ export function useConfigurationRowGeometry(
   // The rows the last run named: a row named afresh (View reselecting it,
   // say) is a new request, owed its tries again.
   const named = useRef<readonly string[]>([]);
+  // Rows named afresh whose fresh try has not landed (#2473): a change of
+  // the rows named that stops it (another part pinned meanwhile) leaves it
+  // owed, rather than reload the row's older, held result.
+  const owedFresh = useRef(new Set<string>());
   readyRef.current = ready;
   // Starts whatever the rows of this geometry still need; the effect below
   // sets it, and it is null while there is nothing to build for.
@@ -259,18 +276,21 @@ export function useConfigurationRowGeometry(
 
   useEffect(() => {
     const document = latest.current;
+    for (const rowId of owedFresh.current)
+      if (!wanted.includes(rowId)) owedFresh.current.delete(rowId);
     if (!document || !build || wanted.length === 0) {
       named.current = wanted;
       return;
     }
     const rows = wanted;
     // Each row's last build of this geometry: the `retry` it answered, and
-    // whether another try is worth it (a stand-in, or refused). A row
-    // already built for this geometry stays as it is.
+    // whether another try is worth it (a stand-in, or refused), and how
+    // often a try since the row was last asked for went down with the
+    // worker. A row already built for this geometry stays as it is.
     type Landed = {
       retry: string;
       epoch: number;
-      recoveries: number;
+      workerDowns: number;
       again: boolean;
     };
     const landed = new Map<string, Landed>();
@@ -278,24 +298,25 @@ export function useConfigurationRowGeometry(
     named.current = rows;
     for (const rowId of rows) {
       // A clean build stays; a stand-in or a failure of a row named afresh
-      // is tried again.
-      const fresh = !before.includes(rowId);
+      // is tried again, until that try lands.
+      const fresh = !before.includes(rowId) || owedFresh.current.has(rowId);
       const held = current.current.builds.get(rowId);
       const failed = current.current.errors.get(rowId);
       if (held?.contentKey === contentKey && (!held.standIn || !fresh))
         landed.set(rowId, {
           retry: held.retry,
           epoch: held.epoch,
-          recoveries: held.recoveries,
+          workerDowns: held.workerDowns,
           again: held.standIn
         });
       else if (failed?.contentKey === contentKey && !fresh)
         landed.set(rowId, {
           retry: failed.retry,
           epoch: failed.epoch,
-          recoveries: failed.recoveries,
+          workerDowns: failed.workerDowns,
           again: true
         });
+      if (fresh && !landed.has(rowId)) owedFresh.current.add(rowId);
     }
     /** Whether the row's next try would be a recovery's, not a retry's. */
     const recovering = (last: Landed) =>
@@ -305,7 +326,9 @@ export function useConfigurationRowGeometry(
       if (!last) return true;
       if (!last.again) return false;
       if (last.retry !== retryRef.current) return true;
-      return recovering(last) && last.recoveries < 1;
+      // Each recovery is a try, unless the row's own tries keep taking the
+      // worker down with them.
+      return recovering(last) && last.workerDowns < WORKER_DOWNS_BEFORE_HOLD;
     };
     const abort = new AbortController();
     let running = false;
@@ -322,8 +345,10 @@ export function useConfigurationRowGeometry(
           const answered = retryRef.current;
           const epoch = readyEpoch.current;
           const before = landed.get(rowId);
-          const recoveries =
-            before && recovering(before) ? before.recoveries + 1 : 0;
+          // A recovery's try carries the row's count on; a retry, or the
+          // row named afresh, is a new request and starts it again.
+          const downsBefore =
+            before && recovering(before) ? before.workerDowns : 0;
           // The failed row build's step and reason, kept beside its error.
           let failure: ConfigurationRowFailure | undefined;
           try {
@@ -338,10 +363,12 @@ export function useConfigurationRowGeometry(
               failure = configurationRowFailureOf(result);
             const built = rowStateOf(result);
             if (abort.signal.aborted) return;
+            owedFresh.current.delete(rowId);
+            const workerDowns = downsBefore;
             landed.set(rowId, {
               retry: answered,
               epoch,
-              recoveries,
+              workerDowns,
               again: built.standIn
             });
             setState((current) => {
@@ -351,7 +378,7 @@ export function useConfigurationRowGeometry(
                 contentKey,
                 retry: answered,
                 epoch,
-                recoveries
+                workerDowns
               });
               const errors = new Map(current.errors);
               errors.delete(rowId);
@@ -359,10 +386,14 @@ export function useConfigurationRowGeometry(
             });
           } catch (error) {
             if (abort.signal.aborted) return;
+            owedFresh.current.delete(rowId);
+            // The worker went down while this try was out: it may be what
+            // took it down.
+            const workerDowns = downsBefore + (isWorkerDown(error) ? 1 : 0);
             landed.set(rowId, {
               retry: answered,
               epoch,
-              recoveries,
+              workerDowns,
               again: true
             });
             setState((current) => {
@@ -377,7 +408,7 @@ export function useConfigurationRowGeometry(
                 contentKey,
                 retry: answered,
                 epoch,
-                recoveries,
+                workerDowns,
                 ...(failure ? { failure } : {})
               });
               return { builds, errors };
