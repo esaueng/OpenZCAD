@@ -4094,6 +4094,8 @@ button.command-rail.is-suggested {
      is the unset value, the same whatever the stage writes.
      test/stage-metric-isolation.test.ts keeps this list complete. */
   --activity-pill-live-h: initial;
+  --assembly-notice-foot: initial;
+  --assembly-notice-status: initial;
   --in-place-command-h: initial;
   --keypad-sheet-h: initial;
   --lane-base: initial;
