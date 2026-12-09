@@ -341,6 +341,77 @@ test("File STEP and IGES follow View's row when the active row shows no body", a
 });
 
 /**
+ * #2942: View switches from Large (plate and scan, STEP on) to Small (the
+ * scan alone). The switch closes the File menu; opened again, its STEP and
+ * IGES say Checking… until Small's plan is read, then its refusal. The
+ * browser shows the menu open a task before its `toggle`, and STEP showed
+ * on ("Export all bodies as STEP") for that frame.
+ */
+test(
+  'File STEP is never on while the mesh-only row View switched to is read',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(150_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await openScanRows(page, scanConfigurations());
+    await page.getByRole('radio', { name: 'Use Large' }).click();
+    await expect(page.getByRole('radio', { name: 'Use Large' })).toBeChecked();
+    await page
+      .getByRole('group', { name: 'Workspace mode' })
+      .getByRole('button', { name: 'View', exact: true })
+      .click();
+    const menu = page.locator('details.file-menu');
+    const step = menu.getByRole('button', { name: /^Export STEP/ });
+    await menu.locator('summary').click();
+    await expect(step).toHaveAttribute('title', /left out of STEP and IGES/);
+    await expect(step).not.toHaveAttribute('aria-disabled', 'true');
+
+    // Moving to View's configuration closes the menu; switch to Small.
+    const rows = page.locator('.view-mode-rail-configuration select');
+    await rows.focus();
+    await expect(menu).not.toHaveAttribute('open');
+    await rows.selectOption('small');
+
+    // Every state STEP and IGES pass through, from the press that opens
+    // the menu until Small's plan is read.
+    await menu.evaluate((details: HTMLDetailsElement) => {
+      const seen: string[] = [];
+      (window as unknown as { __exactSeen: string[] }).__exactSeen = seen;
+      const record = () => {
+        if (!details.open) return;
+        for (const button of details.querySelectorAll('button'))
+          if (
+            /^Export (STEP|IGES)/.test(button.textContent ?? '') ||
+            button.getAttribute('aria-label') === 'Export IGES'
+          )
+            seen.push(
+              button.getAttribute('aria-disabled') === 'true'
+                ? `off: ${button.getAttribute('title')}`
+                : `on: ${button.getAttribute('title')}`
+            );
+      };
+      new MutationObserver(record).observe(details, {
+        subtree: true,
+        attributes: true,
+        childList: true,
+        characterData: true
+      });
+    });
+    await menu.locator('summary').click();
+    const only =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    await expect(step).toHaveAttribute('title', only);
+    const seen = await page.evaluate(
+      () => (window as unknown as { __exactSeen: string[] }).__exactSeen
+    );
+    expect(seen.length).toBeGreaterThan(0);
+    expect([...new Set(seen)]).toEqual([`off: Checking…`, `off: ${only}`]);
+    expect(errors).toEqual([]);
+  }
+);
+
+/**
  * F06: STEP and IGES read every row an assembly part pins, in any
  * workspace, as the exporter does. Narrow (active) shows the block and
  * suppresses the scan; the scan's part shows Wide (a mesh reference there),

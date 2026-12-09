@@ -105,6 +105,20 @@ export function exactExportControls(
 }
 
 /**
+ * #2942: whether an entry point that opens now has a plan to read first:
+ * nothing has asked for it yet (`unknown`), and nothing known without the
+ * kernel (`syncReason`) already stops STEP and IGES. Until the opening
+ * takes its hold, such an entry point says `EXACT_EXPORT_CHECKING`, not
+ * the scope the controls offer before any read.
+ */
+export function exactExportUnread(
+  syncReason: string | null,
+  state: ExactExportPlanState
+): boolean {
+  return syncReason === null && state.status === 'unknown';
+}
+
+/**
  * #2254, #2255: what a read plan says of the bodies a failed feature keeps
  * out of the file and the ones written from retained sketch geometry: its
  * note, or null when it owes none. Undefined while no plan says (none read

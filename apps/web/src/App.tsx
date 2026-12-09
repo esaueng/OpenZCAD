@@ -188,6 +188,7 @@ import {
 import {
   exactExportControls,
   exactExportFailureNote,
+  exactExportUnread,
   runExactExportClick,
   exportClickMindsSelection,
   type ExportClickToken
@@ -24695,11 +24696,12 @@ export function App() {
     [holdShownExactExport]
   );
   const shownExactExportRequest = exactExportRequest(shownExportRowId);
+  const shownExactExportState: ExactExportPlanState = shownExactExportRequest
+    ? exactPlans.stateFor(shownExactExportRequest)
+    : { status: 'unknown' };
   const desktopExportStepEnabled = desktopExactExportMenuEnabled(
     exactExportSyncReason(shownExportRowId),
-    shownExactExportRequest
-      ? exactPlans.stateFor(shownExactExportRequest)
-      : { status: 'unknown' }
+    shownExactExportState
   );
   useEffect(() => {
     void setDesktopMenuItemEnabled(
@@ -45167,6 +45169,12 @@ export function App() {
             ? { exactExportDisabledReason: exactExportStartReason }
             : {})}
           onExactExportShown={holdShownExactExport}
+          // #2942: a plan no entry point has read yet: the closed File menu
+          // says Checking… for it, so it never opens on STEP showing on.
+          exactExportUnread={exactExportUnread(
+            exactExportSyncReason(shownExportRowId),
+            shownExactExportState
+          )}
           saveState={presentedSaveState}
           saveToAccount={
             // Not known to be device-only until the account has answered.
