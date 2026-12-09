@@ -5019,26 +5019,37 @@ function holeTable(
     const oneBore = (other: BoreSpan) => {
       const [a, b] = other.near <= span.near ? [other, span] : [span, other];
       if (b.near <= a.far + tolerance(a.far)) return true;
-      // Read off the axis, half way to the wall, so that no drill point's
-      // apex on the axis is grazed: from just inside the nearer piece's
-      // far end, the next surface lies beyond where the other begins.
-      if (!mesh) return false;
-      const reach = b.near - a.far + inside;
-      const t = a.far - inside;
+      // From inside the nearer piece, just short of its far end (never
+      // behind its near one, however short it is), the next surface along
+      // the bore lies beyond where the other begins: down its axis, and
+      // round two rings toward its wall (a drill point's apex on the axis
+      // may slip between triangles; a ring meets its cone). Without a mesh
+      // to read, never one bore: a row each, none left out.
+      if (!mesh || mesh.indices.length < 3) return false;
+      const t = a.far - Math.min(inside, (a.far - a.near) / 2);
+      const reach = b.near - t;
       const centre = add(a.origin, scale(frame.direction, t - along(a.origin)));
-      return [0, 1, 2].every((k) => {
-        const angle = (2 * Math.PI * k) / 3;
-        const from = add(
-          centre,
-          add(
-            scale(frame.x, 0.5 * radius * Math.cos(angle)),
-            scale(frame.up, 0.5 * radius * Math.sin(angle))
-          )
-        );
-        return rayHit([mesh], from, frame.direction, 0) >= reach;
-      });
+      const probes = [centre];
+      for (const share of [0.5, 0.85])
+        for (let k = 0; k < 8; k += 1) {
+          const angle = (2 * Math.PI * k) / 8;
+          probes.push(
+            add(
+              centre,
+              add(
+                scale(frame.x, share * radius * Math.cos(angle)),
+                scale(frame.up, share * radius * Math.sin(angle))
+              )
+            )
+          );
+        }
+      return probes.every(
+        (from) => rayHit([mesh], from, frame.direction, 0) >= reach
+      );
     };
-    const same = bores.find(
+    // A piece that joins rows of one bore (the middle of three, say) makes
+    // them one.
+    const same = bores.filter(
       (bore) =>
         bore.bodyId === bodyId &&
         bore.holeId === holeId &&
@@ -5046,12 +5057,14 @@ function holeTable(
         samePlace(bore, at) &&
         oneBore(bore.span)
     );
-    if (same) {
-      same.span = {
-        ...same.span,
-        near: Math.min(same.span.near, span.near),
-        far: Math.max(same.span.far, span.far)
+    if (same.length > 0) {
+      const [kept, ...joined] = same;
+      kept!.span = {
+        ...kept!.span,
+        near: Math.min(span.near, ...same.map((bore) => bore.span.near)),
+        far: Math.max(span.far, ...same.map((bore) => bore.span.far))
       };
+      for (const bore of joined) bores.splice(bores.indexOf(bore), 1);
       return;
     }
     bores.push({

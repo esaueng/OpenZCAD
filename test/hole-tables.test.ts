@@ -502,19 +502,37 @@ describe('M01 hole tables: rows and sizes (review)', () => {
     expect(sizes(resolved)).toEqual(['Ø6 THRU', 'Ø12 THRU']);
   });
 
-  it('keeps one hole’s bore split at its seam, or by a gap, one row (#2824)', () => {
+  it('keeps one hole’s bore split at its seam, or along it, one row (#2824)', () => {
+    // Its ends first, then the piece that joins them, and a seam's twin.
     const resolved = resolveDrawingAnnotation(
       table(TOP),
       topView,
       bores([
-        { hole: 'feat_thru', x: 20, z0: 0, z1: 10 },
-        { hole: 'feat_thru', x: 20, z0: 10, z1: 0 },
-        { hole: 'feat_thru', x: 20, z0: -10, z1: -20 }
+        { hole: 'feat_thru', x: 20, z0: 0, z1: 4 },
+        { hole: 'feat_thru', x: 20, z0: 8, z1: 10 },
+        { hole: 'feat_thru', x: 20, z0: 4, z1: 8 },
+        { hole: 'feat_thru', x: 20, z0: 4, z1: 0 }
       ]),
       'mm',
       () => callout(6)
     );
     expect(sizes(resolved)).toEqual(['Ø6 THRU']);
+    // With no mesh to say what lies between pieces apart, a row each:
+    // never one left out unsaid (#2824 re-check).
+    expect(
+      sizes(
+        resolveDrawingAnnotation(
+          table(TOP),
+          topView,
+          bores([
+            { hole: 'feat_thru', x: 20, z0: 6, z1: 10 },
+            { hole: 'feat_thru', x: 20, z0: 0, z1: 4 }
+          ]),
+          'mm',
+          () => callout(6)
+        )
+      )
+    ).toEqual(['Ø6 THRU', 'Ø6 THRU']);
   });
 
   it('tells sizes apart by the model, not by the printed digits', () => {
@@ -627,25 +645,48 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
     // One hole's named bores on one axis (a feature pattern's copies a
     // whole-body pattern stacked): with a face of the body between them
     // they are two bores; with only air between, one bore across a gap.
-    const stacked = (covers: Parameters<typeof body>[1]) =>
+    // A square of the body's elsewhere, so that it has a mesh to read.
+    const aside = { x0: 0, x1: 2, y0: 0, y1: 2, z: 5 };
+    const stacked = (
+      covers: Parameters<typeof body>[1],
+      upper = { z0: 6, z1: 10 }
+    ) =>
       resolve(
         {
           body_stack: body(
             [
-              { hole: 'feat_hole', x: 20, z0: 6, z1: 10 },
+              { hole: 'feat_hole', x: 20, ...upper },
               { hole: 'feat_hole', x: 20, z0: 0, z1: 4 }
             ],
-            covers
+            [aside, ...(covers ?? [])]
           )
         },
         () => eight({ depth: 4 }),
         true
       );
-    expect(sizes(stacked([{ x0: 10, x1: 30, y0: 10, y1: 30, z: 5 }]))).toEqual([
-      'Ø8 × 4 DEEP',
-      'Ø8 × 4 DEEP'
-    ]);
+    const two = ['Ø8 × 4 DEEP', 'Ø8 × 4 DEEP'];
+    expect(sizes(stacked([{ x0: 10, x1: 30, y0: 10, y1: 30, z: 5 }]))).toEqual(
+      two
+    );
+    // A strip across its axis, or one beside it short of its wall, is
+    // still the body between them (re-check).
+    expect(
+      sizes(stacked([{ x0: 19.5, x1: 20.5, y0: 0, y1: 40, z: 5 }]))
+    ).toEqual(two);
+    expect(
+      sizes(stacked([{ x0: 22.5, x1: 23.5, y0: 0, y1: 40, z: 5 }]))
+    ).toEqual(two);
     expect(sizes(stacked([]))).toEqual(['Ø8 × 4 DEEP']);
+    // A piece far shorter than the probe's step back is read from inside
+    // itself, not from the cover just before it (re-check).
+    expect(
+      sizes(
+        stacked([{ x0: 10, x1: 30, y0: 10, y1: 30, z: 6.0025 }], {
+          z0: 6,
+          z1: 6.001
+        })
+      )
+    ).toEqual(['Ø8 × 4 DEEP']);
   });
 
   it('hides a bore a thin cover just over it hides, far from the origin', () => {
