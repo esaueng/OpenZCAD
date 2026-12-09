@@ -1136,31 +1136,56 @@ function sourceRead(checksumSha256: string): void {
   if (awaitedSources.delete(checksumSha256)) sourcesArrived();
 }
 
+/**
+ * The reads of each source now out, by checksum: overlapping reads join
+ * one download (`resolveExactSourceBytes`), so a network return is judged
+ * against when the first of them began, never when a later one joined it.
+ */
+const sourceReads = new Map<
+  string,
+  { readers: number; returnsAtStart: number; announced: boolean }
+>();
+
 /** `resolveExactSourceBytes`, noting sources that fail and later come. */
 const watchedSourceBytes: typeof resolveExactSourceBytes = async (
   ref,
   context
 ) => {
-  const returnsAtStart = networkReturns;
+  const key = ref.checksumSha256;
+  const reads = sourceReads.get(key) ?? {
+    readers: 0,
+    returnsAtStart: networkReturns,
+    announced: false
+  };
+  reads.readers += 1;
+  sourceReads.set(key, reads);
   try {
     const bytes = await resolveExactSourceBytes(ref, context);
-    sourceRead(ref.checksumSha256);
+    sourceRead(key);
     return bytes;
   } catch (error) {
     // A device-only source missing here never comes; a cancelled read
-    // failed on nothing.
+    // failed on nothing (a read still joined to it says what it must).
     if (
       !(error as { permanent?: unknown } | null)?.permanent &&
       !context.signal?.aborted
     ) {
-      awaitedSources.add(ref.checksumSha256);
-      // The network came back while this read was failing (a download
-      // that stalled through the outage): the return was said before
-      // there was anything awaited to say it for, so it is said now. Once
-      // per read: a read begun after the return never says it again.
-      if (networkReturns !== returnsAtStart) sourcesArrived();
+      awaitedSources.add(key);
+      // The network came back while this source's reads were failing (a
+      // download that stalled through the outage): the return was said
+      // before there was anything awaited to say it for, so it is said
+      // now. Once for the reads that overlapped it: a read begun after the
+      // return, joined to none begun before it, never says it again.
+      if (networkReturns !== reads.returnsAtStart && !reads.announced) {
+        reads.announced = true;
+        sourcesArrived();
+      }
     }
     throw error;
+  } finally {
+    reads.readers -= 1;
+    if (reads.readers === 0 && sourceReads.get(key) === reads)
+      sourceReads.delete(key);
   }
 };
 

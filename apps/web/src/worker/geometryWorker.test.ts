@@ -3968,6 +3968,39 @@ describe('resolveSourceBytes download safeguards', () => {
     expect(arrivalsIn(scope)).toBe(1);
   });
 
+  it('says the network is back to a read that joined a download begun before it, its first reader cancelled (#2554 re-check)', async () => {
+    const { resolveSourceBytes, scope } = await installResolver();
+    const online = () => (scope as { ononline?: () => void }).ononline?.();
+    const checksumSha256 = await sha256Hex(new Uint8Array(3));
+    let fail!: () => void;
+    const fetch = vi.fn(
+      () =>
+        new Promise<Response>((_resolve, reject) => {
+          fail = () => reject(new TypeError('Failed to fetch'));
+        })
+    );
+    vi.stubGlobal('fetch', fetch);
+    // A row build begins the download, stalled by the outage, and is
+    // cancelled (superseded) while it stalls.
+    const cancelled = new AbortController();
+    const first = resolveSourceBytes({ checksumSha256 }, {
+      ...context,
+      signal: cancelled.signal
+    } as typeof context);
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'));
+    cancelled.abort();
+    // The network is back while nothing is awaited; the build that
+    // replaced it joins the same download.
+    online();
+    const second = resolveSourceBytes({ checksumSha256 }, context);
+    expect(fetch).toHaveBeenCalledOnce();
+    fail();
+    await expect(first).rejects.toThrow('could not be fetched');
+    await expect(second).rejects.toThrow('could not be fetched');
+    // The read that survives says it, once: its row is asked for again.
+    expect(arrivalsIn(scope)).toBe(1);
+  });
+
   it('says an awaited source has come when its stored translation is read, never on an availability check alone (#2554 review)', async () => {
     const translation = { translated: true };
     const store: { held?: unknown } = {};
