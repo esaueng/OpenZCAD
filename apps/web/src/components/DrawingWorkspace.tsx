@@ -378,6 +378,7 @@ import {
   projectionViewPartRows,
   sheetNamedRows,
   viewConfigurationRows,
+  viewNamedRows,
   type ProjectionView
 } from '../lib/drawing/viewConfigurations';
 import {
@@ -5569,20 +5570,30 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       if (fingerprintCache.current.bodies !== bodies)
         fingerprintCache.current = { bodies, byBodySet: new Map() };
       const { byBodySet } = fingerprintCache.current;
-      // F06: a sheet whose every view draws another row reads nothing of
-      // the active build, so its model fingerprint stays as it was made and
+      // F06: a sheet whose every view is pinned to a row draws each row's
+      // own content, whichever row is active (#2435: one pinned to the
+      // active row too), so its model fingerprint stays as it was made and
       // the rows' content alone says whether it is current. Otherwise the
       // fingerprint covers the sheet's bodies as it was made, leaving out
       // only a body that just views on other rows draw and that the active
       // build does not have; moving a view to a row with its body still
       // built leaves the fingerprint as it was.
       const rows = viewConfigurationRows(entry, document);
-      if (rows.size > 0 && rows.size === entry.views.length)
+      if (
+        entry.views.length > 0 &&
+        viewNamedRows(entry, document).size === entry.views.length
+      )
         // No view on another row is exploded (v114), so the placements a
-        // removed exploded view left in the fence no longer count.
-        return rowSheetFingerprint(
-          sheetFenceParts(entry.source.fingerprint).base,
-          sheetNamedRows(entry, document),
+        // removed exploded view left in the fence no longer count. #2840:
+        // a view pinned to the active row may draw pinned parts from their
+        // own rows, which stay in the fence.
+        return partSheetFingerprint(
+          rowSheetFingerprint(
+            sheetFenceParts(entry.source.fingerprint).base,
+            sheetNamedRows(entry, document),
+            rowKeyOf
+          ),
+          partSwapList(swapPartRows(entry)),
           rowKeyOf
         );
       // #2840: a body a view draws from a pinned part's own row is read
