@@ -1786,4 +1786,66 @@ describe('a typed Options value that does not evaluate', () => {
     expect(field).toHaveValue('3');
     expect(round).toHaveAttribute('aria-checked', 'true');
   });
+
+  // Review of #2917: an entry in progress is the define offer's too, and a
+  // value typed over its own rounded display is an entry.
+  it('keeps its Options open over a refused entry whose name is being defined', async () => {
+    const { container } = render(<Harness onValueCommit={vi.fn()} />);
+    const options = container.querySelector<HTMLDetailsElement>(
+      'details.in-place-command-parameters'
+    )!;
+    fireEvent.click(options.querySelector('summary')!);
+    const field = screen.getByRole('textbox', { name: 'Width' });
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: 'depthx * 2' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    const value = await screen.findByRole('textbox', {
+      name: 'Value for new parameter depthx'
+    });
+    act(() => value.focus());
+    fireEvent.blur(field, { relatedTarget: value });
+    expect(foldCommandOptions(container)).toBe(false);
+    expect(options.open).toBe(true);
+    expect(value).toHaveFocus();
+    expect(field).toHaveValue('depthx * 2');
+  });
+
+  it('keeps its Options open over a value typed over its rounded display', () => {
+    const { container } = render(
+      <InPlaceCommandBar
+        title="Helical sweep"
+        hint="Drag the arrow for the pitch"
+        canFinish
+        values={[
+          {
+            id: 'turns',
+            label: 'Turns',
+            text: '1',
+            value: 1.001,
+            rounded: true,
+            step: 0.1,
+            min: 0,
+            max: 200
+          }
+        ]}
+        onValueCommit={vi.fn(() => true)}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const options = container.querySelector<HTMLDetailsElement>(
+      'details.in-place-command-parameters'
+    )!;
+    fireEvent.click(options.querySelector('summary')!);
+    const field = screen.getByRole('textbox', { name: 'Turns' });
+    act(() => field.focus());
+    fireEvent.focus(field);
+    // Only focused, nothing new: the Options fold.
+    expect(foldCommandOptions(container)).toBe(true);
+    fireEvent.click(options.querySelector('summary')!);
+    act(() => field.focus());
+    fireEvent.input(field, { target: { value: '1' } });
+    expect(foldCommandOptions(container)).toBe(false);
+    expect(options.open).toBe(true);
+  });
 });

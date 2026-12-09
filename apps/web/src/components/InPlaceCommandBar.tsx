@@ -1385,6 +1385,13 @@ function ValueField({
   // shows its value rounded reads the same before and after "1" is typed
   // over a held 1.001, so only this tells the entry from the display (#2190).
   const typed = useRef(false);
+  // The same, drawn: a rounded value typed over is an entry in progress
+  // though the text is unchanged (#2472).
+  const [typedShown, setTypedShown] = useState(false);
+  const markTyped = (value: boolean) => {
+    typed.current = value;
+    setTypedShown(value);
+  };
   /** The text says nothing new: what is held, shown and left as it was. */
   const holdsAlready = (text: string) =>
     text.trim() === field.text.trim() && !(field.rounded && typed.current);
@@ -1424,7 +1431,7 @@ function ValueField({
     }
     const accepted = onCommit(field.id, text);
     setRefused(!accepted);
-    if (accepted) typed.current = false;
+    if (accepted) markTyped(false);
     return accepted;
   };
   // The missing name defined (here or in Parameters), the entry is offered
@@ -1460,7 +1467,7 @@ function ValueField({
   }, [pendingEntries]);
   /** The entry given up: the field holds its value again, refusal gone. */
   const giveUp = () => {
-    typed.current = false;
+    markTyped(false);
     setDraft(null);
     setRefused(false);
     onRestore?.(field.id);
@@ -1477,6 +1484,16 @@ function ValueField({
       ref={wrapperRef}
       className={`in-place-param-field${refused ? ' is-refused' : ''}`}
       title={refused ? `${label} cannot take ${shown}` : undefined}
+      // An entry in progress: typed and saying something new (a rounded
+      // value typed over counts), or refused and kept for correcting, its
+      // define offer included. Leaving the field ends it, so Options
+      // holding it stay open for a panel asked for meanwhile (#2472).
+      {...(refused ||
+      (draft !== null &&
+        (draft.trim() !== field.text.trim() ||
+          (field.rounded === true && typedShown)))
+        ? { [ENTRY_PENDING_ATTRIBUTE]: '' }
+        : {})}
       onBlur={(event) => {
         // Leaving the define offer for anywhere outside the field gives the
         // entry up, as leaving the field itself does. Not the offer going
@@ -1507,12 +1524,6 @@ function ValueField({
         autoComplete="off"
         aria-label={spokenValueName(label)}
         aria-invalid={refused || undefined}
-        // An entry typed and not yet applied, or refused and kept for
-        // correcting: leaving the field ends it, so the Options holding
-        // it stay open for a panel asked for meanwhile (#2472).
-        {...(draft !== null && draft !== field.text
-          ? { [ENTRY_PENDING_ATTRIBUTE]: '' }
-          : {})}
         aria-describedby={
           refused
             ? undefinedName && DefinePrompt
@@ -1529,7 +1540,7 @@ function ValueField({
             returning.current = false;
             return;
           }
-          typed.current = false;
+          markTyped(false);
           setDraft(field.text);
           event.currentTarget.select();
         }}
@@ -1540,7 +1551,7 @@ function ValueField({
           // after Enter on the untouched field there is no entry in
           // progress, and with no change reported none would begin, so
           // leaving the field would drop what was typed.
-          typed.current = true;
+          markTyped(true);
           setDraft(event.currentTarget.value);
           setRefused(false);
         }}
@@ -1560,7 +1571,7 @@ function ValueField({
             onRestore?.(field.id);
           }
           dropOnBlur.current = false;
-          typed.current = false;
+          markTyped(false);
           setDraft(null);
           setRefused(false);
         }}
