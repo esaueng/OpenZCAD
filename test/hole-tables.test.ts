@@ -668,8 +668,15 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
     expect(sizes(stacked([{ x0: 10, x1: 30, y0: 10, y1: 30, z: 5 }]))).toEqual(
       two
     );
-    // A strip across its axis, or one beside it short of its wall, is
-    // still the body between them (re-check).
+    // A strip across its axis, or anywhere across it short of its wall,
+    // is still the body between them: read from every face, not sampled
+    // (re-check).
+    for (const [x0, x1] of [
+      [18.9, 19.1],
+      [23.1, 23.3],
+      [16.7, 16.8]
+    ] as const)
+      expect(sizes(stacked([{ x0, x1, y0: 0, y1: 40, z: 5 }]))).toEqual(two);
     expect(
       sizes(stacked([{ x0: 19.5, x1: 20.5, y0: 0, y1: 40, z: 5 }]))
     ).toEqual(two);

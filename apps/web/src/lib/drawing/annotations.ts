@@ -4871,6 +4871,86 @@ interface BoreSpan {
   origin: Vector3;
 }
 
+/**
+ * Whether any triangle of `mesh` crosses the round slab about the axis
+ * through `origin` along `frame.direction`, from `from` to `to` along it
+ * and within `within` of it: each triangle cut to the slab, and the piece
+ * left, seen down the axis, tested against the disc (#2824).
+ */
+function meshCrossesBore(
+  mesh: { vertices: Float32Array; indices: Uint32Array },
+  frame: { x: Vector3; up: Vector3; direction: Vector3 },
+  origin: Vector3,
+  from: number,
+  to: number,
+  within: number
+): boolean {
+  const { vertices: p, indices } = mesh;
+  const base = dot(origin, frame.direction);
+  for (let k = 0; k + 2 < indices.length; k += 3) {
+    // Each corner as [across, up, along], along from `from`.
+    let polygon = [0, 1, 2].map((corner) => {
+      const i = indices[k + corner]! * 3;
+      const off = sub({ x: p[i]!, y: p[i + 1]!, z: p[i + 2]! }, origin);
+      return [
+        dot(off, frame.x),
+        dot(off, frame.up),
+        dot(off, frame.direction) + base - from
+      ] as const;
+    });
+    // Cut to 0 ≤ along ≤ to − from.
+    for (const [bound, sign] of [
+      [0, 1],
+      [to - from, -1]
+    ] as const) {
+      const kept: (readonly [number, number, number])[] = [];
+      for (let j = 0; j < polygon.length; j += 1) {
+        const s = polygon[j]!;
+        const e = polygon[(j + 1) % polygon.length]!;
+        const sIn = sign * (s[2] - bound) >= 0;
+        const eIn = sign * (e[2] - bound) >= 0;
+        if (sIn) kept.push(s);
+        if (sIn !== eIn) {
+          const f = (bound - s[2]) / (e[2] - s[2]);
+          kept.push([
+            s[0] + f * (e[0] - s[0]),
+            s[1] + f * (e[1] - s[1]),
+            bound
+          ]);
+        }
+      }
+      polygon = kept;
+      if (polygon.length === 0) break;
+    }
+    if (polygon.length === 0) continue;
+    // Seen down the axis: the axis inside the piece, or the piece within
+    // `within` of it.
+    let area = 0;
+    let positive = true;
+    let negative = true;
+    let nearest = Infinity;
+    for (let j = 0; j < polygon.length; j += 1) {
+      const [ax, ay] = polygon[j]!;
+      const [bx, by] = polygon[(j + 1) % polygon.length]!;
+      const turn = ax * by - ay * bx;
+      area += turn;
+      if (turn < 0) positive = false;
+      if (turn > 0) negative = false;
+      const dx = bx - ax;
+      const dy = by - ay;
+      const length = dx * dx + dy * dy;
+      const f =
+        length > 0
+          ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / length))
+          : 0;
+      nearest = Math.min(nearest, Math.hypot(ax + f * dx, ay + f * dy));
+    }
+    if (nearest < within) return true;
+    if (Math.abs(area) > 0 && (positive || negative)) return true;
+  }
+  return false;
+}
+
 /** A measured size as a table groups it: the model's, not float noise. */
 const measuredKey = (n: number) => Number(n.toPrecision(9));
 
@@ -5019,32 +5099,20 @@ function holeTable(
     const oneBore = (other: BoreSpan) => {
       const [a, b] = other.near <= span.near ? [other, span] : [span, other];
       if (b.near <= a.far + tolerance(a.far)) return true;
-      // From inside the nearer piece, just short of its far end (never
-      // behind its near one, however short it is), the next surface along
-      // the bore lies beyond where the other begins: down its axis, and
-      // round two rings toward its wall (a drill point's apex on the axis
-      // may slip between triangles; a ring meets its cone). Without a mesh
-      // to read, never one bore: a row each, none left out.
+      // No face of the body crosses the bore between them, from just inside
+      // the one's far end to just inside the other's near end (a floor or
+      // a drill point there is the body between), read from every
+      // triangle, not sampled. Within 0.85 of its radius: its own wall's
+      // facets, and a rim's chords, stand further out. Without a mesh to
+      // read, never one bore: a row each, none left out.
       if (!mesh || mesh.indices.length < 3) return false;
-      const t = a.far - Math.min(inside, (a.far - a.near) / 2);
-      const reach = b.near - t;
-      const centre = add(a.origin, scale(frame.direction, t - along(a.origin)));
-      const probes = [centre];
-      for (const share of [0.5, 0.85])
-        for (let k = 0; k < 8; k += 1) {
-          const angle = (2 * Math.PI * k) / 8;
-          probes.push(
-            add(
-              centre,
-              add(
-                scale(frame.x, share * radius * Math.cos(angle)),
-                scale(frame.up, share * radius * Math.sin(angle))
-              )
-            )
-          );
-        }
-      return probes.every(
-        (from) => rayHit([mesh], from, frame.direction, 0) >= reach
+      return !meshCrossesBore(
+        mesh,
+        frame,
+        a.origin,
+        a.far - Math.min(inside, (a.far - a.near) / 2),
+        b.near + Math.min(inside, (b.far - b.near) / 2),
+        0.85 * radius
       );
     };
     // A piece that joins rows of one bore (the middle of three, say) makes
