@@ -179,6 +179,34 @@ describe('plyWithLineFeeds', () => {
     expect(plyWithLineFeeds(mixed.bytes)).toBe(mixed.bytes);
   });
 
+  it('leaves a file the reader already reads alone, whatever its first line ends in', () => {
+    // "ply\r \n": the reader trims the line, and the CR in the row is white
+    // space to it.
+    const trimmed = encoder.encode(
+      new TextDecoder()
+        .decode(asciiPly(1, '\n'))
+        .replace('ply\n', 'ply\r \n')
+        .replace('\n0 0 0\n', '\n0\r0 0\n')
+    );
+    expect(plyWithLineFeeds(trimmed)).toBe(trimmed);
+    // CRLF lines, one a comment ending in end_header, and a real end_header
+    // + line feed: the reader stops only at the last.
+    const lines = headerLines('binary_little_endian');
+    const header = encoder.encode(
+      [
+        'ply',
+        lines[1],
+        'comment note containing end_header',
+        ...lines.slice(2, -1)
+      ].join('\r\n') + '\r\nend_header\n'
+    );
+    const { body } = binaryPly(1, '\n');
+    const file = new Uint8Array(header.length + body.length);
+    file.set(header);
+    file.set(body, header.length);
+    expect(plyWithLineFeeds(file)).toBe(file);
+  });
+
   it('keeps a lone CR inside a line of a CRLF file as white space', () => {
     const text = new TextDecoder()
       .decode(asciiPly(1, '\r\n'))
@@ -322,7 +350,8 @@ describe(
       for (const text of [
         lf.replace('\n0 0 0\n', '\n0\r0 0\n'),
         lf.replaceAll('\n', '\r\n').replace('\r\n0 0 0\r\n', '\r\n0\r0 0\r\n'),
-        lf.replaceAll('\n', '\r').replace('format ascii', 'format\u00a0ascii')
+        lf.replaceAll('\n', '\r').replace('format ascii', 'format\u00a0ascii'),
+        lf.replace('ply\n', 'ply\r \n').replace('\n0 0 0\n', '\n0\r0 0\n')
       ]) {
         expect(await importMeshFile('ply', encoder.encode(text), 'mm')).toEqual(
           expected

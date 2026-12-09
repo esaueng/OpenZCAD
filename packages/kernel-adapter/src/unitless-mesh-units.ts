@@ -637,7 +637,9 @@ const CARRIAGE_RETURN = 0x0d;
  *   body, becomes a line feed. The CR alone ends `end_header`, so a binary
  *   body's leading line feed byte stays the body's.
  *
- * The header ends where the reader will end it in the result, and its
+ * A file the reader-matching header scan ({@link readPlyLayout}) already
+ * reads is returned as is, whatever its first line ends in. Otherwise the
+ * header ends where the reader will end it in the result, and its
  * encoding is read as the reader reads it (declarations after an
  * `end_header` line ignored). A binary body is copied byte for byte. A file
  * with no `end_header` the reader would find is returned as is, for the
@@ -654,6 +656,15 @@ export function plyWithLineFeeds(data: Uint8Array): Uint8Array {
   }
   if (firstEnd >= data.length || data[firstEnd] === LINE_FEED) return data;
   const loneReturns = data[firstEnd + 1] !== LINE_FEED;
+  // A file whose header the reader already reads is left as it reads it: a
+  // carriage return where it finds no line ending is white space to it, and
+  // a CR-ended line may only look like the `end_header` it does not stop at.
+  try {
+    readPlyLayout(data, refusalFor('PLY'));
+    return data;
+  } catch (error) {
+    if (!(error instanceof UnitlessMeshRefusal)) throw error;
+  }
 
   // Where the reader, after the header's endings are made line feeds, finds
   // its first `end_header` + line feed.
