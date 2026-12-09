@@ -1134,6 +1134,50 @@ describe('agent relay durable refunds', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
+  /**
+   * For each refund the slot first records: whether the alarm that retries
+   * it was set in the same synchronous step (writes with no await between
+   * them land together, so a restart cannot keep one without the other),
+   * and for what time.
+   */
+  function refundRecords(
+    relays: RelayNamespaces,
+    slot: string
+  ): Map<string, { alarmed: boolean; alarm: number | null }> {
+    const { storage } = relays.relayContexts.get(slot)!.context as {
+      storage: {
+        put(key: string, value: unknown): Promise<void>;
+        setAlarm(time: number): Promise<void>;
+      };
+    };
+    const put = storage.put.bind(storage);
+    const setAlarm = storage.setAlarm.bind(storage);
+    const records = new Map<
+      string,
+      { alarmed: boolean; alarm: number | null }
+    >();
+    let step: string[] = [];
+    storage.put = (key, value) => {
+      if (key === 'refunds') {
+        const added = (value as StoredRefund[])
+          .map((entry) => entry.id)
+          .filter((id) => !records.has(id));
+        for (const id of added)
+          records.set(id, { alarmed: false, alarm: null });
+        step = added;
+        queueMicrotask(() => {
+          if (step === added) step = [];
+        });
+      }
+      return put(key, value);
+    };
+    storage.setAlarm = (time) => {
+      for (const id of step) records.set(id, { alarmed: true, alarm: time });
+      return setAlarm(time);
+    };
+    return records;
+  }
+
   it('retries a refund the account did not acknowledge until it does', async () => {
     const relays = new RelayNamespaces();
     const slot = slotId(70);
@@ -1281,6 +1325,69 @@ describe('agent relay durable refunds', () => {
     expect(pendingRefunds(relays, slot)).toBeUndefined();
   });
 
+  it('writes each refund with its retry alarm and keeps older refunds on their schedule', async () => {
+    const relays = new RelayNamespaces();
+    const slot = slotId(75);
+    const { shim, tab } = await pair(relays, slot, 'user_a', PREMIUM);
+    await deliver(relays, slot, shim, frame(AGENT_RELAY_MAX_FRAME_BYTES, 1));
+    const records = refundRecords(relays, slot);
+    const account = relays.account('user_a');
+    const reserve = account.reserve.bind(account);
+    let started!: () => void;
+    const inFlight = new Promise<void>((resolve) => (started = resolve));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    vi.spyOn(account, 'reserve').mockImplementation(
+      async (...args: Parameters<typeof reserve>) => {
+        const grant = await reserve(...args);
+        started();
+        await gate;
+        return grant;
+      }
+    );
+    // The account stays unreachable for refunds.
+    const refund = vi
+      .spyOn(account, 'refund')
+      .mockRejectedValue(new Error('unavailable'));
+    const sending = deliver(
+      relays,
+      slot,
+      shim,
+      frame(AGENT_RELAY_MAX_FRAME_BYTES, 2)
+    );
+    await inFlight;
+    await deliver(relays, slot, tab, 'not a frame');
+    // The late grant arrives ten seconds after the session's refund failed.
+    vi.setSystemTime(START + 10_000);
+    release();
+    await sending;
+
+    // Only the new refund was offered at once: the older one keeps its
+    // first retry rather than being pushed back by an extra failure.
+    expect(refund).toHaveBeenCalledTimes(2);
+    expect(pendingRefunds(relays, slot)).toEqual([
+      expect.objectContaining({
+        bytes: AGENT_RELAY_RESERVATION_BYTES - AGENT_RELAY_MAX_FRAME_BYTES,
+        attempts: 1,
+        retryAt: START + AGENT_RELAY_REFUND_RETRY_MS
+      }),
+      expect.objectContaining({
+        bytes: AGENT_RELAY_RESERVATION_BYTES,
+        attempts: 1,
+        retryAt: START + 10_000 + AGENT_RELAY_REFUND_RETRY_MS
+      })
+    ]);
+    expect(relays.relayContexts.get(slot)!.alarm()).toBe(
+      START + AGENT_RELAY_REFUND_RETRY_MS
+    );
+    // Each refund went to storage together with an alarm no later than its
+    // retry.
+    expect([...records.values()]).toEqual([
+      { alarmed: true, alarm: START + AGENT_RELAY_REFUND_RETRY_MS },
+      { alarmed: true, alarm: START + AGENT_RELAY_REFUND_RETRY_MS }
+    ]);
+  });
+
   it('keeps the tombstone while a refund is owed, until its month closes', async () => {
     const relays = new RelayNamespaces();
     const slot = slotId(73);
@@ -1330,12 +1437,18 @@ describe('agent relay durable refunds', () => {
     const context = relays.accountContexts.get('user_a')!;
     expect(context.values.get('refund:refund-a')).toBe('2026-12');
     expect(context.alarm()).toBe(Date.UTC(2027, 0, 1));
-    vi.setSystemTime(Date.UTC(2027, 0, 1));
+    // January's first call, before the month-start alarm runs, leaves that
+    // alarm where it is rather than putting off the clean-up a month.
+    vi.setSystemTime(Date.UTC(2027, 0, 1, 0, 0, 1));
+    await account.refund('user_a', '2027-01', 1, 'refund-c');
+    expect(context.alarm()).toBe(Date.UTC(2027, 0, 1));
     await account.alarm();
-    // The session is still listed, so the record stays; the ids do not.
+    expect(context.alarm()).toBe(Date.UTC(2027, 1, 1));
+    // The session is still listed, so the record stays; December's ids go,
+    // January's stays.
     expect(context.values.has('sessions')).toBe(true);
     expect(
-      [...context.values.keys()].some((key) => key.startsWith('refund:'))
-    ).toBe(false);
+      [...context.values.keys()].filter((key) => key.startsWith('refund:'))
+    ).toEqual(['refund:refund-c']);
   });
 });

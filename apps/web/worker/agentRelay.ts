@@ -445,19 +445,21 @@ export class AgentRelay extends DurableObject {
   /**
    * Records that `bytes` charged to `period` go back to the account, without
    * awaiting (the caller awaits the write it returns), so it can sit in the
-   * same synchronous step as the change that frees the bytes. The cache must
-   * be loaded ({@link load}).
+   * same synchronous step as the change that frees the bytes and the alarm
+   * that retries it: writes with no await between them land together. The
+   * cache must be loaded ({@link load}).
    */
   private queueRefund(
     accountId: string,
     period: string,
     bytes: number
-  ): Promise<unknown> | null {
+  ): { id: string; written: Promise<unknown> } | null {
     if (bytes <= 0) return null;
+    const id = crypto.randomUUID();
     this.refunds = [
       ...(this.refunds ?? []),
       {
-        id: crypto.randomUUID(),
+        id,
         accountId,
         period,
         bytes,
@@ -467,7 +469,7 @@ export class AgentRelay extends DurableObject {
         retryAt: Date.now() + AGENT_RELAY_REFUND_RETRY_MS
       }
     ];
-    return this.persistRefunds();
+    return { id, written: this.persistRefunds() };
   }
 
   /**
@@ -480,9 +482,15 @@ export class AgentRelay extends DurableObject {
     bytes: number
   ): Promise<void> {
     if (bytes <= 0) return;
-    await this.queueRefund(accountId, period, bytes);
-    await this.scheduleRefundRetry();
-    await this.flushRefunds(true);
+    const current = await this.relayContext.storage.getAlarm();
+    // The refund and the alarm that retries it are written in one step.
+    const queued = this.queueRefund(accountId, period, bytes)!;
+    const alarmed = this.relayContext.storage.setAlarm(
+      Math.min(current ?? Infinity, this.refundDueAt()!)
+    );
+    await queued.written;
+    await alarmed;
+    await this.flushRefunds([queued.id]);
   }
 
   /** When the earliest pending refund is due, if any is pending. */
@@ -502,24 +510,15 @@ export class AgentRelay extends DurableObject {
     );
   }
 
-  /** Moves the alarm earlier if a pending refund falls due before it. */
-  private async scheduleRefundRetry(): Promise<void> {
-    const due = this.refundDueAt();
-    if (due === null) return;
-    const current = await this.relayContext.storage.getAlarm();
-    if (current === null || current > due) {
-      await this.relayContext.storage.setAlarm(due);
-    }
-  }
-
   /**
-   * Offers every due refund to its account. An acknowledged one, or one
-   * charged to a month that has closed (which takes no refund), is dropped;
-   * a failed one waits for its next attempt on the alarm.
+   * Offers every due refund, and those in `now` whatever their schedule, to
+   * its account. An acknowledged one, or one charged to a month that has
+   * closed (which takes no refund), is dropped; a failed one waits for its
+   * next attempt on the alarm. Refunds not due keep their schedule.
    */
-  private flushRefunds(force = false): Promise<void> {
+  private flushRefunds(now: readonly string[] = []): Promise<void> {
     const run = this.refunding
-      .then(() => this.flushRefundsOnce(force))
+      .then(() => this.flushRefundsOnce(new Set(now)))
       .catch((error: unknown) => {
         // Storage failed: what is cached is retried by the next pass.
         console.error('Agent relay refund pass failed.', errorName(error));
@@ -528,7 +527,7 @@ export class AgentRelay extends DurableObject {
     return run;
   }
 
-  private async flushRefundsOnce(force: boolean): Promise<void> {
+  private async flushRefundsOnce(forced: ReadonlySet<string>): Promise<void> {
     const now = Date.now();
     const period = utcPeriod(now);
     const settled = new Set<string>();
@@ -538,7 +537,7 @@ export class AgentRelay extends DurableObject {
         settled.add(entry.id);
         continue;
       }
-      if (!force && entry.retryAt > now) continue;
+      if (entry.retryAt > now && !forced.has(entry.id)) continue;
       try {
         await this.accounts(entry.accountId).refund(
           entry.accountId,
@@ -558,12 +557,20 @@ export class AgentRelay extends DurableObject {
       }
     }
     if (settled.size === 0 && failed.size === 0) return;
-    // Refunds queued while this pass awaited stay as they are.
+    const current = await this.relayContext.storage.getAlarm();
+    // Refunds queued while this pass awaited stay as they are. What is left
+    // and the alarm that retries it are written in one step.
     this.refunds = (this.refunds ?? [])
       .filter((entry) => !settled.has(entry.id))
       .map((entry) => failed.get(entry.id) ?? entry);
-    await this.persistRefunds();
-    await this.scheduleRefundRetry();
+    const written = this.persistRefunds();
+    const due = this.refundDueAt();
+    const alarmed =
+      due !== null && (current === null || current > due)
+        ? this.relayContext.storage.setAlarm(due)
+        : null;
+    await written;
+    await alarmed;
   }
 
   private async save(record: SlotRecord): Promise<void> {
@@ -1072,12 +1079,14 @@ export class AgentRelay extends DurableObject {
     const tab = this.tabSession(closing);
     const sockets = this.relayContext.getWebSockets();
     let deleteAt: number | null = null;
+    let owed: string | null = null;
     if (record && record.state !== 'ended') {
       const now = Date.now();
       deleteAt = now + AGENT_RELAY_SLOT_TOMBSTONE_MS;
       // The unspent allowance moves from the tab's attachment to a pending
-      // refund in the same step, and is written with the ended record, so
-      // it is owed back exactly once whatever fails after this.
+      // refund in the same step, and is written with the ended record and
+      // the alarm that retries it, so it is owed back exactly once whatever
+      // fails after this.
       const queued =
         record.state === 'paired' && record.accountId && tab
           ? this.queueRefund(
@@ -1100,11 +1109,13 @@ export class AgentRelay extends DurableObject {
         expiresAt: record.expiresAt,
         deleteAt
       });
-      await queued;
-      await saved;
       // Early enough to retry the refund should the offer below never
-      // report back.
-      await this.setAlarm(deleteAt);
+      // report back (its storage call is made before `setAlarm` awaits).
+      const alarmed = this.setAlarm(deleteAt);
+      owed = queued?.id ?? null;
+      await queued?.written;
+      await saved;
+      await alarmed;
     }
     for (const socket of sockets) {
       try {
@@ -1115,7 +1126,7 @@ export class AgentRelay extends DurableObject {
     }
     if (record?.state === 'paired' && record.accountId) {
       // A refund that fails here stays pending and is retried on the alarm.
-      await this.flushRefunds(true);
+      await this.flushRefunds(owed ? [owed] : []);
       if (
         deleteAt !== null &&
         this.refundDueAt() === null &&
@@ -1192,11 +1203,16 @@ export class AgentRelayAccount extends DurableObject {
     return stored?.period === period ? stored : { period, bytes: 0 };
   }
 
-  private async scheduleCleanup(now: number): Promise<void> {
+  private async scheduleCleanup(now: number, running = false): Promise<void> {
     const next = new Date(now);
-    await this.accountContext.storage.setAlarm(
-      Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1)
-    );
+    const at = Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 1);
+    if (!running) {
+      // A month-start alarm that has not run yet stays: it clears what the
+      // closed month left (its refund ids among them).
+      const current = await this.accountContext.storage.getAlarm();
+      if (current !== null && current <= at) return;
+    }
+    await this.accountContext.storage.setAlarm(at);
   }
 
   /**
@@ -1344,13 +1360,13 @@ export class AgentRelayAccount extends DurableObject {
         );
       }
       if ((await this.sessions()).length > 0) {
-        await this.scheduleCleanup(now);
+        await this.scheduleCleanup(now, true);
         return;
       }
       const stored =
         await this.accountContext.storage.get<AccountUsage>('usage');
       if (stored && stored.period === utcPeriod(now)) {
-        await this.scheduleCleanup(now);
+        await this.scheduleCleanup(now, true);
         return;
       }
       await this.accountContext.storage.deleteAll();
