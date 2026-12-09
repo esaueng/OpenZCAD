@@ -638,7 +638,10 @@ const CARRIAGE_RETURN = 0x0d;
  *   body's leading line feed byte stays the body's.
  *
  * A file the reader-matching header scan ({@link readPlyLayout}) already
- * reads is returned as is, whatever its first line ends in. Otherwise the
+ * reads is returned as is, whatever its first line ends in — unless it is
+ * ASCII and its body has carriage returns but no line feed, when they become
+ * line feeds, or the scan stopped declarations at an `end_header` CR LF line
+ * and found its end only in the body, when it is a CRLF file. Otherwise the
  * header ends where the reader will end it in the result, and its
  * encoding is read as the reader reads it (declarations after an
  * `end_header` line ignored). A binary body is copied byte for byte. A file
@@ -646,6 +649,38 @@ const CARRIAGE_RETURN = 0x0d;
  * reader to refuse.
  */
 export function plyWithLineFeeds(data: Uint8Array): Uint8Array {
+  // A file whose header the reader already reads is left as it reads it: a
+  // carriage return where it finds no line ending is white space to it, and
+  // a CR-ended line may only look like the `end_header` it does not stop at.
+  // Not when the declarations stopped at an `end_header` CR LF line, though:
+  // that is a CRLF header, and the `end_header` + line feed the reader found
+  // past it lies in the body.
+  let layout: PlyLayout | null = null;
+  try {
+    layout = readPlyLayout(data, refusalFor('PLY'));
+  } catch (error) {
+    if (!(error instanceof UnitlessMeshRefusal)) throw error;
+  }
+  if (
+    layout &&
+    !(layout.stoppedAt > 0 && data[layout.stoppedAt - 1] === CARRIAGE_RETURN)
+  ) {
+    // An ASCII body with no line feed at all is lone-CR lines, which the
+    // reader would read as one.
+    const body = data.subarray(layout.bodyStart);
+    if (
+      layout.encoding !== 'ascii' ||
+      body.indexOf(LINE_FEED) >= 0 ||
+      body.indexOf(CARRIAGE_RETURN) < 0
+    ) {
+      return data;
+    }
+    const out = data.slice();
+    for (let at = layout.bodyStart; at < out.length; at += 1) {
+      if (out[at] === CARRIAGE_RETURN) out[at] = LINE_FEED;
+    }
+    return out;
+  }
   let firstEnd = 0;
   while (
     firstEnd < data.length &&
@@ -656,15 +691,6 @@ export function plyWithLineFeeds(data: Uint8Array): Uint8Array {
   }
   if (firstEnd >= data.length || data[firstEnd] === LINE_FEED) return data;
   const loneReturns = data[firstEnd + 1] !== LINE_FEED;
-  // A file whose header the reader already reads is left as it reads it: a
-  // carriage return where it finds no line ending is white space to it, and
-  // a CR-ended line may only look like the `end_header` it does not stop at.
-  try {
-    readPlyLayout(data, refusalFor('PLY'));
-    return data;
-  } catch (error) {
-    if (!(error instanceof UnitlessMeshRefusal)) throw error;
-  }
 
   // Where the reader, after the header's endings are made line feeds, finds
   // its first `end_header` + line feed.
@@ -819,6 +845,11 @@ interface PlyLayout {
   encoding: 'ascii' | 'binary_little_endian' | 'binary_big_endian';
   /** Byte offset of the first body byte, just past the header's last line. */
   bodyStart: number;
+  /**
+   * Where the line holding an `end_header` keyword ends, if one stopped the
+   * declarations before the header's last line; -1 otherwise.
+   */
+  stoppedAt: number;
   elements: PlyElement[];
   /** The element positions are read from, when it holds any. */
   vertex: PlyElement | null;
@@ -935,6 +966,7 @@ function readPlyLayout(data: Uint8Array, refuse: Refuse): PlyLayout {
   const elements: PlyElement[] = [];
   let declarations = 0;
   let stopped = false;
+  let stoppedAt = -1;
   let bodyStart = -1;
   for (let lineStart = 0, first = true; bodyStart < 0; first = false) {
     const lineEnd = data.indexOf(LINE_FEED, lineStart);
@@ -958,6 +990,7 @@ function readPlyLayout(data: Uint8Array, refuse: Refuse): PlyLayout {
       const keyword = words[0]!;
       if (keyword === 'end_header') {
         stopped = true;
+        stoppedAt = lineEnd;
       } else if (keyword === 'format') {
         const value = words[1];
         if (
@@ -1052,6 +1085,7 @@ function readPlyLayout(data: Uint8Array, refuse: Refuse): PlyLayout {
   return {
     encoding,
     bodyStart,
+    stoppedAt: stoppedAt === bodyStart - 1 ? -1 : stoppedAt,
     elements,
     // An element of no instances holds no positions, whatever it declares.
     vertex: vertex && vertex.count > 0 && axes ? vertex : null,

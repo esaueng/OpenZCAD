@@ -207,6 +207,44 @@ describe('plyWithLineFeeds', () => {
     expect(plyWithLineFeeds(file)).toBe(file);
   });
 
+  it('normalises a CRLF header even when its binary body holds end_header + line feed', () => {
+    const lines = headerLines('binary_little_endian');
+    const header = encoder.encode(
+      [
+        ...lines.slice(0, -1),
+        'element metadata 11',
+        'property uchar value',
+        'end_header'
+      ].join('\r\n') + '\r\n'
+    );
+    const { body } = binaryPly(1, '\n');
+    const tail = encoder.encode('end_header\n');
+    const file = new Uint8Array(header.length + body.length + tail.length);
+    file.set(header);
+    file.set(body, header.length);
+    file.set(tail, header.length + body.length);
+    const normalised = plyWithLineFeeds(file);
+    expect(normalised).not.toBe(file);
+    const expectedHeader = encoder.encode(
+      new TextDecoder().decode(header).replaceAll('\r\n', '\n')
+    );
+    expect(normalised.subarray(0, expectedHeader.length)).toEqual(
+      expectedHeader
+    );
+    expect(endsWith(normalised, file.subarray(header.length))).toBe(true);
+  });
+
+  it('gives a lone-CR ASCII body line feeds after a header the reader reads', () => {
+    const lf = new TextDecoder().decode(asciiPly(1, '\n'));
+    const at = lf.indexOf('end_header\n') + 'end_header\n'.length;
+    const mixed =
+      lf.slice(0, at).replace('ply\n', 'ply\r \n') +
+      lf.slice(at).replaceAll('\n', '\r');
+    expect(
+      new TextDecoder().decode(plyWithLineFeeds(encoder.encode(mixed)))
+    ).toBe(lf.replace('ply\n', 'ply\r \n'));
+  });
+
   it('keeps a lone CR inside a line of a CRLF file as white space', () => {
     const text = new TextDecoder()
       .decode(asciiPly(1, '\r\n'))
@@ -351,7 +389,9 @@ describe(
         lf.replace('\n0 0 0\n', '\n0\r0 0\n'),
         lf.replaceAll('\n', '\r\n').replace('\r\n0 0 0\r\n', '\r\n0\r0 0\r\n'),
         lf.replaceAll('\n', '\r').replace('format ascii', 'format\u00a0ascii'),
-        lf.replace('ply\n', 'ply\r \n').replace('\n0 0 0\n', '\n0\r0 0\n')
+        lf.replace('ply\n', 'ply\r \n').replace('\n0 0 0\n', '\n0\r0 0\n'),
+        lf.slice(0, lf.indexOf('end_header\n') + 11) +
+          lf.slice(lf.indexOf('end_header\n') + 11).replaceAll('\n', '\r')
       ]) {
         expect(await importMeshFile('ply', encoder.encode(text), 'mm')).toEqual(
           expected
