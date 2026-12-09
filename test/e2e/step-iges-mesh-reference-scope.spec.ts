@@ -448,6 +448,11 @@ test(
       // Enter on the highlighted row: a click waits for it to turn on.
       await expect(row).toHaveAttribute('aria-selected', 'true');
       await page.keyboard.press('Enter');
+      // Not run at all: the palette stays open on the same row, so the
+      // exporter's own refusal is never what keeps the file from writing.
+      await expect(row).toBeVisible();
+      await expect(row).toHaveAttribute('aria-selected', 'true');
+      await expect(row).toHaveAttribute('aria-disabled', 'true');
       await page.keyboard.press('Escape');
       expect(downloads).toEqual([]);
     }

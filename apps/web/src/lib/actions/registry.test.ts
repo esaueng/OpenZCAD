@@ -108,8 +108,17 @@ describe('action registry', () => {
       expect(exact).toContain('disabledReason: paletteExactExportReason,');
       expect(exact).toContain('note: shownExactExportControls?.note ?? null,');
     }
+    // File's and the compact sheets' reason, a parameter edit included: a
+    // pending or drafted edit turns the palette's STEP and IGES off too.
     expect(block(app, 'const paletteExactExportReason =', ';')).toContain(
-      'shownExactExportReason'
+      ': exactExportStartReason'
+    );
+    const start = block(app, 'const exactExportStartReason =', ';');
+    expect(start).toContain('shownExactExportReason');
+    expect(start).toContain('parameterEditPending || parameterDraftActive');
+    expect(app).toContain('disabledReason: exactExportStartReason,');
+    expect(app).toContain(
+      '{ exactExportDisabledReason: exactExportStartReason }'
     );
     // The handler File's IGES runs, on the desktop and compact sheets alike.
     expect(iges).toContain('run: () => void handleExportIges()');

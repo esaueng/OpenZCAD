@@ -24643,6 +24643,15 @@ export function App() {
     exactExportSyncReason(shownExportRowId) ??
     shownExactExportControls?.unavailableReason ??
     null;
+  // Why STEP and IGES of the row on screen cannot export now, as File, the
+  // compact sheets and the palette all say it (#2421): the reason above, or
+  // a parameter edit still being checked or drafted.
+  const exactExportStartReason =
+    shownExactExportReason !== null
+      ? shownExactExportReason
+      : parameterEditPending || parameterDraftActive
+        ? 'Finish the parameter edit first'
+        : null;
   // #2459: the native File menu shows the row on screen too, and it has no
   // opening to read the plan on, so the desktop app holds that plan while it
   // runs. Its Export STEP… follows the web rule: off for a mesh reference
@@ -42595,11 +42604,12 @@ export function App() {
   // #2097, #2102, #2421: why the palette's STEP and IGES rows cannot start,
   // one reason for both, as File's STEP and IGES share theirs: the kernel's
   // plan of the row on screen's export, read while the palette is open (its
-  // refusal, a mesh reference alone among them), or the model updating.
+  // refusal, a mesh reference alone among them), a parameter edit File and
+  // the compact sheets wait for too, or the model updating.
   const paletteExactExportReason =
     currentGeometrySnapshot !== null
       ? 'Wait for the model to finish updating'
-      : shownExactExportReason;
+      : exactExportStartReason;
   // No two rows share a name: a repeated one is numbered.
   const paletteCommands = withDistinctLabels<PaletteCommand>([
     // Typed search reaches tools across modes, with the destination stated
@@ -44580,14 +44590,6 @@ export function App() {
         }}
       />
     ) : null;
-  // Why STEP and IGES of the row on screen cannot export now: compact
-  // IGES, which shares the File menu's STEP row, and the desktop File menu.
-  const compactExportReason =
-    shownExactExportReason !== null
-      ? shownExactExportReason
-      : parameterEditPending || parameterDraftActive
-        ? 'Finish the parameter edit first'
-        : null;
   // The project sheet (U12 slice 10): what the top bar's name field, its
   // File menu and the library tile's Properties hold, for the compact
   // header's project name.
@@ -44630,7 +44632,7 @@ export function App() {
                 : editDisabledReason
           },
           exportIges: {
-            disabledReason: compactExportReason,
+            disabledReason: exactExportStartReason,
             note: shownExactExportControls?.note ?? null,
             run: () => void handleExportIges()
           },
@@ -45109,7 +45111,7 @@ export function App() {
           // F06: STEP and IGES of the row View shows are gated by that row;
           // the active row's keep `canExport` and its withheld wording.
           {...(shownExportRowId !== null
-            ? { exactExportDisabledReason: compactExportReason }
+            ? { exactExportDisabledReason: exactExportStartReason }
             : {})}
           onExactExportShown={holdShownExactExport}
           saveState={presentedSaveState}
