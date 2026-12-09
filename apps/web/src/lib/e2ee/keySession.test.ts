@@ -180,7 +180,7 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
    * refresh write them (the wiring test below holds App to the same calls).
    * Startup blocks keys through `blockKeySessionFor`. The refresh stops its
    * retries once `follows` fails, keeps its read's answer only if `adopt`
-   * holds for it as it settles, and allows keys at the adopted revision.
+   * holds as it settles, and allows keys at the adopted revision.
    */
   function page() {
     let receive!: (notice: unknown) => void;
@@ -215,8 +215,7 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
           const answer = await readAccountSession(readAt, {
             isCurrent: guard.follows
           });
-          if (!guard.adopt(answer.state) || answer.state === 'unavailable')
-            return false;
+          if (!guard.adopt() || answer.state === 'unavailable') return false;
           if (answer.state === 'signed-out') {
             keys.block();
             published.session = null;
@@ -286,14 +285,14 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     }
   });
 
-  it('discards the read once a newer session was allowed, even after that session ended unmarked', async () => {
+  it('discards the read once a newer read signed in, even after that session ended unmarked', async () => {
     vi.useFakeTimers();
     try {
       // A second refresh signs in after startup's block; a 401 on a save then
       // ends that session without moving the key-session revision.
       const { app, kept } = await timeline((app) => {
         const newer = app.keys.capture();
-        expect(newer.adopt('signed-in')).toBe(true);
+        expect(newer.adopt()).toBe(true);
         app.published.session = session;
         expect(app.keys.allow(newer.revision())).toBe(true);
         app.published.session = null;
@@ -330,15 +329,49 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     }
   });
 
-  it('refuses every answer but signed out once a newer session was allowed', () => {
-    for (const answer of ['signed-in', 'unavailable', 'signed-out'] as const) {
+  it('keeps a session a newer read confirmed when an older read’s 401 arrives late', async () => {
+    vi.useFakeTimers();
+    try {
       const app = page();
-      const read = app.keys.capture();
-      blockKeySessionFor({ state: 'unavailable' }, app.keys);
-      expect(app.keys.allow(app.keys.capture().revision())).toBe(true);
-      expect(read.follows()).toBe(true);
-      expect(read.adopt(answer)).toBe(answer === 'signed-out');
+      const startup = app.startup(readAccountSession(stalled));
+      await vi.advanceTimersByTimeAsync(6000);
+      // The older read's 401 is delayed while another request renews the
+      // browser session, which the newer read then confirms.
+      const older = app.settings(answersAt(3500, new ApiError(401, '')));
+      await vi.advanceTimersByTimeAsync(1000);
+      const newer = app.settings(answersAt(2000, session));
+      await vi.advanceTimersByTimeAsync(1000);
+      await startup;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await newer).toBe(true);
+      expect(app.published.session).toEqual(session);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await older).toBe(false);
+      expect(app.published.session).toEqual(session);
+      expect(app.keys.active()).toBe(true);
+    } finally {
+      vi.useRealTimers();
     }
+  });
+
+  it('settles a read across an unanswered block only before any later-begun read', () => {
+    const app = page();
+    const first = app.keys.capture();
+    const second = app.keys.capture();
+    const third = app.keys.capture();
+    const fourth = app.keys.capture();
+    blockKeySessionFor({ state: 'unavailable' }, app.keys);
+    const after = app.keys.capture();
+    expect(second.adopt()).toBe(true);
+    expect(app.keys.allow(second.revision())).toBe(true);
+    // An earlier-begun read is refused; a later-begun one still settles.
+    expect(first.follows()).toBe(true);
+    expect(first.adopt()).toBe(false);
+    expect(third.adopt()).toBe(true);
+    // A read begun after the block settles as it always has, and then
+    // refuses every read that began before it and crossed the block.
+    expect(after.adopt()).toBe(true);
+    expect(fourth.adopt()).toBe(false);
   });
 
   it('follows only unanswered blocks and never a revision it did not see', () => {
@@ -350,13 +383,13 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     blockKeySessionFor({ state: 'unavailable' }, app.keys);
     // A definite block before the capture does not reject it; one after does.
     expect(before.follows()).toBe(false);
-    expect(before.adopt('signed-out')).toBe(false);
+    expect(before.adopt()).toBe(false);
     expect(before.current()).toBe(false);
     expect(after.current()).toBe(false);
     // `follows` only checks; `adopt` takes the newer revision.
     expect(after.follows()).toBe(true);
     expect(after.current()).toBe(false);
-    expect(after.adopt('signed-in')).toBe(true);
+    expect(after.adopt()).toBe(true);
     expect(after.revision()).toBe(app.keys.revision());
     expect(after.current()).toBe(true);
     // The adopted revision is the one keys are allowed at; the older one
@@ -398,14 +431,12 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     );
     expect(refresh).toContain('const keySession = captureKeySession();');
     expect(refresh).toContain('isCurrent: sessionReadIsCurrent');
-    expect(refresh).toMatch(
-      /if \(!adoptSessionRead\(sessionRead\.state\)\) \{\s*return;/
-    );
+    expect(refresh).toMatch(/if \(!adoptSessionRead\(\)\) \{\s*return;/);
     expect(refresh).toContain('allowKeySession(keySessionRevision());');
     // Every check after the read settles stays exact.
     expect(refresh.match(/keySession\.(follows|adopt)\(\w*\)/g)).toEqual([
       'keySession.follows()',
-      'keySession.adopt(answer)'
+      'keySession.adopt()'
     ]);
   });
 });

@@ -38,8 +38,10 @@ export function createKeySessionSignals(transport: Transport) {
   // a teardown, a switch, another tab's notice or a definite block. A block
   // for a session check that answered nothing (#2938) leaves it alone.
   let informed = 0;
-  // The revision keys were last allowed at: a session published then.
-  let allowed = 0;
+  // Session reads in the order they began, and the latest-begun read whose
+  // answer has settled (#2938 review).
+  let reads = 0;
+  let settledRead = 0;
   const seen = new Set<string>();
   const completed = new Set<string>();
   const listeners = new Set<(event: KeySessionEvent) => void>();
@@ -104,31 +106,35 @@ export function createKeySessionSignals(transport: Transport) {
      * unanswered blocks moved it: any teardown, switch, remote notice or
      * definite block since the capture rejects the read.
      *
-     * `adopt` takes the newer revision for the read's answer, `allow` and
-     * later `current` checks. A signed-out answer only closes the gate, so
-     * `follows` is enough for it. Any other answer is also refused once a
-     * newer session was allowed since the capture, because a later sign-out
-     * of that session need not move the revision (#2938 review).
+     * `adopt` settles the read's answer and takes the newer revision for
+     * it, `allow` and later `current` checks. A read that follows across an
+     * unanswered block is also refused once a read that began after it has
+     * settled, whatever either answered (#2938 review): the newer answer
+     * stands, and a sign-in, sign-out or renewal it saw need not move the
+     * revision. After an unanswered block keys are allowed only by a read
+     * settling here, or after an informative change that `follows` refuses.
+     * A read that began at the current revision settles as it always has.
      */
     capture: () => {
       let expected = revision;
+      const read = ++reads;
       const follows = () =>
         revision === expected || (expected < revision && informed <= expected);
       return {
         revision: () => expected,
         current: () => revision === expected,
         follows,
-        adopt: (answer: 'signed-in' | 'signed-out' | 'unavailable') => {
+        adopt: () => {
           if (!follows()) return false;
-          if (answer !== 'signed-out' && allowed > expected) return false;
+          if (expected < revision && settledRead > read) return false;
           expected = revision;
+          settledRead = Math.max(settledRead, read);
           return true;
         }
       };
     },
     allow: (expected: number) => {
       if (revision !== expected) return false;
-      allowed = revision;
       if (blocked) {
         blocked = false;
         notify('ready', false);
