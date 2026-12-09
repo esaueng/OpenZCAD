@@ -2661,6 +2661,7 @@ import {
   stepPmiOmissionNote
 } from './lib/pmi/stepPmiDisclosure';
 import { exportShellClause, exportShellNote } from './lib/exportShellWarnings';
+import { exportOutcomeTone, exportStatusTone } from './lib/exportOutcomeTone';
 import { PreviewRefusalError, splitRefusal } from './lib/featureValidation';
 import {
   keptOffsetValue,
@@ -24452,7 +24453,18 @@ export function App() {
       ]
         .filter((part) => part)
         .join(' ');
-      setStatus(said);
+      // #2444: the card's tone is the status line's, so the activity log
+      // files a partial file (PMI left out or unchecked) as a warning.
+      const finishTone = exportOutcomeTone({
+        substituted: substituted !== null,
+        pmiNote,
+        shellNote,
+        meshesLeftOut,
+        heldOut,
+        stale,
+        overLimit: overLimit !== null
+      });
+      setStatus(said, { tone: exportStatusTone(finishTone) });
       const clause = stepPmiOmissionClause(bodies, pmiWarnings);
       // The activity card says the file is partial or built from retained
       // geometry, not a plain success; the status names which.
@@ -24469,16 +24481,7 @@ export function App() {
         overLimit ? meshToleranceOverrunClause(overLimit) : null
       ].filter((part) => part);
       sink.finish({
-        tone:
-          substituted ||
-          pmiNote ||
-          shellNote ||
-          meshesLeftOut > 0 ||
-          heldOut > 0 ||
-          stale > 0 ||
-          overLimit
-            ? 'warning'
-            : 'ok',
+        tone: finishTone,
         message:
           caveats.length > 0 ? `${clause}; ${caveats.join('; ')}` : clause,
         landed: true
@@ -48086,6 +48089,9 @@ export function App() {
             logged={!(visibleStatus === status && statusEntry.unlogged)}
             geometryStatus={geometryLogLine}
             tone={tone}
+            {...(visibleStatus === status && statusEntry.tone
+              ? { statusTone: statusEntry.tone }
+              : {})}
             workspace={workspaceModeLabel(resolvedWorkspaceMode)}
             project={doc.name}
           />
