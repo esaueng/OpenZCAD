@@ -2895,9 +2895,9 @@ export function sweepPathEdges(
  * #2841: a sampled sweep's path edges with its curves chained end to end
  * from the end nearer the profile (`pathOrder: 'chained'`, see
  * {@link sampledSweepPathRuns}), arcs split into quarter turns as always.
- * Lines and arcs that are not one chain go in drawing order. A path holding
- * anything else, or a value that does not resolve, is taken as stored, so
- * it is refused exactly as before.
+ * Curves the kernel could not chain either (apart, or branching), a path
+ * holding anything but lines and arcs, or a value that does not resolve,
+ * are taken as stored, so the kernel refuses them exactly as before.
  */
 function chainedSampledPathEdges(
   kernel: RemusKernel,
@@ -2998,26 +2998,44 @@ function sampledPathRuns(
     // A value that does not resolve is refused by the build, as before.
     return null;
   }
-  const runs = sampledSweepPathRuns(curves, (point) => {
-    const world = planePoint3(basis, point);
-    const offset = {
-      x: world.x - profilePlane.origin.x,
-      y: world.y - profilePlane.origin.y,
-      z: world.z - profilePlane.origin.z
-    };
-    return [
-      Math.abs(dot(offset, profilePlane.normal)),
-      Math.hypot(
-        world.x - profilePoint.x,
-        world.y - profilePoint.y,
-        world.z - profilePoint.z
-      )
-    ];
-  });
-  // Not one chain (apart, or joined only within the chaining tolerance):
-  // the curves go in drawing order, so the pick order still decides
-  // nothing, and the kernel answers for the gaps as it always has.
-  return runs ?? drawn.map((id) => ({ id, forward: true }));
+  // The kernel's join distance for this path: what it would chain, this
+  // chains, however short a curve.
+  const reach = Math.max(
+    0,
+    ...curves.flatMap((curve) => {
+      const ends =
+        curve.kind === 'line'
+          ? [curve.start, curve.end]
+          : [curve.startAngle, curve.startAngle + curve.sweep].map((angle) => ({
+              x: curve.center.x + curve.radius * Math.cos(angle),
+              y: curve.center.y + curve.radius * Math.sin(angle)
+            }));
+      return ends.map((end) => {
+        const world = planePoint3(basis, end);
+        return Math.hypot(world.x, world.y, world.z);
+      });
+    })
+  );
+  return sampledSweepPathRuns(
+    curves,
+    (point) => {
+      const world = planePoint3(basis, point);
+      const offset = {
+        x: world.x - profilePlane.origin.x,
+        y: world.y - profilePlane.origin.y,
+        z: world.z - profilePlane.origin.z
+      };
+      return [
+        Math.abs(dot(offset, profilePlane.normal)),
+        Math.hypot(
+          world.x - profilePoint.x,
+          world.y - profilePoint.y,
+          world.z - profilePoint.z
+        )
+      ];
+    },
+    pathJoinTolerance(reach)
+  );
 }
 
 /** The kernel's canonical NURBS form of an edge, unpacked for a guided sweep. */

@@ -94,15 +94,16 @@ const LOOP = [
 const LOOP_ONE_SIDE_DRAWN_BACK = [line(0, 20, 0, 0), ...LOOP.slice(1)];
 
 /**
- * Three lines through Z = 0 → 7 → 7.00001 → 20: joined exactly, but with a
- * middle line shorter than the chaining tolerance, so they read as no one
- * chain and go in drawing order.
+ * Three lines through Z = 0 → 7 → 7.00001 → 20, the middle one shorter
+ * than a pattern path's join tolerance but far longer than the kernel's.
  */
 const SLIVER = [
   line(0, 0, 0, 7),
   line(0, 7, 0, 7.00001),
   line(0, 7.00001, 0, 20)
 ];
+/** The same lines drawn last first. */
+const SLIVER_DRAWN_BACKWARDS = [SLIVER[2]!, SLIVER[1]!, SLIVER[0]!];
 
 let adapter: ExactKernelAdapter;
 beforeAll(async () => {
@@ -305,12 +306,15 @@ describe('sampled sweep path order (#2841)', { timeout: 300_000 }, () => {
     expect(digest(down)).toBe(digest(up));
   });
 
-  it('takes curves that are not one chain in drawing order, whatever the pick order', async () => {
-    const drawn = digest(await built(sampledSweep(SLIVER, [0, 1, 2], true)));
-    for (const order of orders(3)) {
-      expect(digest(await built(sampledSweep(SLIVER, order, true)))).toBe(
-        drawn
-      );
+  it('chains a curve far shorter than its neighbours, in any pick or drawing order', async () => {
+    const drawn = await built(sampledSweep(SLIVER, [0, 1, 2], true));
+    expect(drawn.volume).toBeCloseTo(160, 6);
+    for (const curves of [SLIVER, SLIVER_DRAWN_BACKWARDS]) {
+      for (const order of orders(3)) {
+        expect(digest(await built(sampledSweep(curves, order, true)))).toBe(
+          digest(drawn)
+        );
+      }
     }
   });
 

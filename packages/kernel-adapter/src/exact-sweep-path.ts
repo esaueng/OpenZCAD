@@ -282,19 +282,25 @@ export interface SampledPathRun {
  * entered. An open path runs from the end nearer the profile, as the exact
  * sweep's does: nearer its plane, then nearer the profile itself, then the
  * end with the smaller sketch x, then y. A closed path runs
- * counter-clockwise in its sketch and starts at the joint nearest the
- * profile by the same measures.
+ * counter-clockwise in its sketch (by its exact signed area, arcs included)
+ * and starts at the joint nearest the profile by the same measures.
  *
- * `nearness` measures a point of the sketch from the profile as
- * `[distance from its plane, distance from the profile]`. Null when the
- * curves are not one chain (apart, or branching).
+ * Ends join within `joinTolerance`, the kernel's own
+ * ({@link pathJoinTolerance}), so every path the kernel would chain chains
+ * here, however short a curve. `nearness` measures a point of the sketch
+ * from the profile as `[distance from its plane, distance from the
+ * profile]`. Null when the curves are not one chain (apart, or branching).
  */
 export function sampledSweepPathRuns(
   curves: readonly PathCurve2[],
-  nearness: (point: Point2) => readonly [number, number]
+  nearness: (point: Point2) => readonly [number, number],
+  joinTolerance: number
 ): SampledPathRun[] | null {
-  const chain = chainPathCurves(curves);
+  const chain = chainPathCurves(curves, false, joinTolerance);
   if (typeof chain === 'string') return null;
+  // Distances are judged with a little room for rounding; the coordinates
+  // that settle a tie are compared as they are, so the same two points
+  // always settle it the same way, however far out they lie.
   const same = (x: number, y: number) =>
     Math.abs(x - y) <= GEOMETRY_EPSILON * Math.max(1, Math.abs(x), Math.abs(y));
   /** Negative when the path should rather start at `a` than at `b`. */
@@ -303,13 +309,13 @@ export function sampledSweepPathRuns(
     const [planeB, pointB] = nearness(b);
     if (!same(planeA, planeB)) return planeA - planeB;
     if (!same(pointA, pointB)) return pointA - pointB;
-    if (!same(a.x, b.x)) return a.x - b.x;
-    return same(a.y, b.y) ? 0 : a.y - b.y;
+    if (a.x !== b.x) return a.x - b.x;
+    return a.y - b.y;
   };
   const runs = (pieces: PathChain['pieces']) =>
     pieces.map((piece) => ({ id: piece.curve.id, forward: piece.forward }));
   const reversed = () => {
-    const back = chainPathCurves(curves, true);
+    const back = chainPathCurves(curves, true, joinTolerance);
     return typeof back === 'string' ? null : back.pieces;
   };
   if (!chain.closed) {
@@ -323,17 +329,7 @@ export function sampledSweepPathRuns(
     }
     return runs(chain.pieces);
   }
-  // Counter-clockwise: the outline through each curve's entry and middle
-  // encloses a positive area.
-  const outline = chain.pieces.flatMap((piece) => [
-    pieceStart(piece),
-    pieceMiddle(piece)
-  ]);
-  const area = outline.reduce((total, point, index) => {
-    const next = outline[(index + 1) % outline.length]!;
-    return total + point.x * next.y - next.x * point.y;
-  }, 0);
-  const pieces = area < 0 ? reversed() : chain.pieces;
+  const pieces = signedArea(chain.pieces) < 0 ? reversed() : chain.pieces;
   if (!pieces) return null;
   let best = 0;
   for (let index = 1; index < pieces.length; index += 1) {
@@ -344,20 +340,37 @@ export function sampledSweepPathRuns(
   return runs([...pieces.slice(best), ...pieces.slice(0, best)]);
 }
 
-/** The middle of a chained curve, whichever way it is run. */
-function pieceMiddle(piece: PathChain['pieces'][number]): Point2 {
-  const { curve } = piece;
-  if (curve.kind === 'line') {
-    return {
-      x: (curve.start.x + curve.end.x) / 2,
-      y: (curve.start.y + curve.end.y) / 2
-    };
+/**
+ * Twice the area a closed chain encloses, positive when it runs
+ * counter-clockwise: the integral of x dy − y dx round it, exact for lines
+ * and arcs. Measured from the chain's first point, so a loop far from the
+ * sketch's origin keeps its digits.
+ */
+function signedArea(pieces: PathChain['pieces']): number {
+  const origin = pieceStart(pieces[0]!);
+  let total = 0;
+  for (const { curve, forward } of pieces) {
+    if (curve.kind === 'line') {
+      const from = forward ? curve.start : curve.end;
+      const to = forward ? curve.end : curve.start;
+      total +=
+        (from.x - origin.x) * (to.y - origin.y) -
+        (to.x - origin.x) * (from.y - origin.y);
+      continue;
+    }
+    // x = cx + r cos t, y = cy + r sin t from angle a to b.
+    const cx = curve.center.x - origin.x;
+    const cy = curve.center.y - origin.y;
+    const r = curve.radius;
+    const end = curve.startAngle + curve.sweep;
+    const a = forward ? curve.startAngle : end;
+    const b = forward ? end : curve.startAngle;
+    total +=
+      r * cx * (Math.sin(b) - Math.sin(a)) -
+      r * cy * (Math.cos(b) - Math.cos(a)) +
+      r * r * (b - a);
   }
-  const angle = curve.startAngle + curve.sweep / 2;
-  return {
-    x: curve.center.x + curve.radius * Math.cos(angle),
-    y: curve.center.y + curve.radius * Math.sin(angle)
-  };
+  return total;
 }
 
 /** Where the path enters a chained curve. */

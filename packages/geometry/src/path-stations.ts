@@ -83,7 +83,12 @@ function curveLength(curve: PathCurve2): number {
  */
 export function chainPathCurves(
   curves: readonly PathCurve2[],
-  reversed = false
+  reversed = false,
+  /**
+   * How near two ends must be to join, in sketch units. Absent, a millionth
+   * of the longest curve (at least of 1), as the pattern tools read a path.
+   */
+  joinTolerance?: number
 ): PathChain | string {
   if (curves.length === 0) return 'A path needs at least one curve.';
   for (const curve of curves) {
@@ -95,7 +100,7 @@ export function chainPathCurves(
   // Joints are judged by the curves' own size, never by how far they sit
   // from the sketch's origin: a gap is a gap wherever the path is drawn.
   const scale = Math.max(1, ...curves.map(curveLength));
-  const tolerance = 1e-6 * scale;
+  const tolerance = joinTolerance ?? 1e-6 * scale;
   const same = (a: PathPoint2, b: PathPoint2) =>
     Math.hypot(a.x - b.x, a.y - b.y) <= tolerance;
   const ends = curves.map((curve) => [curveStart(curve), curveEnd(curve)]);

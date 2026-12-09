@@ -3469,11 +3469,11 @@ export type FeatureData =
        * the order they were picked in or the way each was drawn. A tie goes
        * to the end with the smaller sketch x, then y; a closed path runs
        * counter-clockwise in its sketch from the joint nearest the profile.
-       * Curves that are not one chain go in drawing order. Absent takes the
-       * curves in stored order, each as drawn: the
-       * call every sampled sweep authored before this field existed took,
-       * so those documents replay bit-identically. An exact sweep chains its
-       * path itself and takes no path order.
+       * Curves that are not one chain are taken as stored. Absent takes the
+       * curves in stored order, each as drawn: the call every sampled sweep
+       * authored before this field existed took, so those documents replay
+       * bit-identically. An exact sweep chains its path itself and takes no
+       * path order.
        */
       pathOrder?: 'chained';
     } & ProfileOperationData)

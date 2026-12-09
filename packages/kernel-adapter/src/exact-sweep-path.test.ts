@@ -649,6 +649,10 @@ describe('round corners on a path of lines', () => {
 });
 
 describe('sampled sweep path runs (#2841)', () => {
+  const runsOf = (
+    curves: Parameters<typeof sampledSweepPathRuns>[0],
+    nearness: Parameters<typeof sampledSweepPathRuns>[1]
+  ) => sampledSweepPathRuns(curves, nearness, pathJoinTolerance(0));
   const line = (id: string, x1: number, y1: number, x2: number, y2: number) =>
     ({
       kind: 'line',
@@ -663,10 +667,7 @@ describe('sampled sweep path runs (#2841)', () => {
   it('chains an open path from the end nearer the profile, each curve the way it runs', () => {
     // Drawn from the far end, and listed out of order.
     expect(
-      sampledSweepPathRuns(
-        [line('a', 0, 20, 0, 7), line('b', 0, 7, 0, 0)],
-        fromOrigin
-      )
+      runsOf([line('a', 0, 20, 0, 7), line('b', 0, 7, 0, 0)], fromOrigin)
     ).toEqual([
       { id: 'b', forward: false },
       { id: 'a', forward: false }
@@ -676,15 +677,13 @@ describe('sampled sweep path runs (#2841)', () => {
   it('prefers the end nearer the profile plane, then the profile itself', () => {
     const curves = [line('a', 0, 0, 10, 0), line('b', 10, 0, 20, 0)];
     // Both ends on the plane: the nearer one to the profile point leads.
-    expect(
-      sampledSweepPathRuns(curves, (point) => [0, Math.abs(point.x - 20)])
-    ).toEqual([
+    expect(runsOf(curves, (point) => [0, Math.abs(point.x - 20)])).toEqual([
       { id: 'b', forward: false },
       { id: 'a', forward: false }
     ]);
     // Off the plane counts first, however near the point.
     expect(
-      sampledSweepPathRuns(curves, (point) => [
+      runsOf(curves, (point) => [
         point.x === 20 ? 1 : 0,
         Math.abs(point.x - 20)
       ])
@@ -697,29 +696,23 @@ describe('sampled sweep path runs (#2841)', () => {
   it('settles a tie by where the ends lie, never by how the curves were entered', () => {
     const tie = () => [0, 0] as const;
     expect(
-      sampledSweepPathRuns(
-        [line('a', 0, 0, 10, 0), line('b', 10, 0, 20, 0)],
-        tie
-      )
+      runsOf([line('a', 0, 0, 10, 0), line('b', 10, 0, 20, 0)], tie)
     ).toEqual([
       { id: 'a', forward: true },
       { id: 'b', forward: true }
     ]);
     // Listed and drawn the other way: the end with the smaller x still leads.
     expect(
-      sampledSweepPathRuns(
-        [line('b', 20, 0, 10, 0), line('a', 10, 0, 0, 0)],
-        tie
-      )
+      runsOf([line('b', 20, 0, 10, 0), line('a', 10, 0, 0, 0)], tie)
     ).toEqual([
       { id: 'a', forward: false },
       { id: 'b', forward: false }
     ]);
     // A lone line through the profile, equally far from both ends.
-    expect(sampledSweepPathRuns([line('a', 0, 10, 0, -10)], tie)).toEqual([
+    expect(runsOf([line('a', 0, 10, 0, -10)], tie)).toEqual([
       { id: 'a', forward: false }
     ]);
-    expect(sampledSweepPathRuns([line('a', 0, -10, 0, 10)], tie)).toEqual([
+    expect(runsOf([line('a', 0, -10, 0, 10)], tie)).toEqual([
       { id: 'a', forward: true }
     ]);
   });
@@ -734,7 +727,7 @@ describe('sampled sweep path runs (#2841)', () => {
       line('c', 30, 20, 30, 0),
       line('d', 30, 0, 0, 0)
     ];
-    expect(sampledSweepPathRuns(loop, near)).toEqual([
+    expect(runsOf(loop, near)).toEqual([
       { id: 'b', forward: false },
       { id: 'a', forward: false },
       { id: 'd', forward: false },
@@ -742,10 +735,7 @@ describe('sampled sweep path runs (#2841)', () => {
     ]);
     // One side drawn the other way, and listed in another order: the same.
     expect(
-      sampledSweepPathRuns(
-        [loop[2]!, line('a', 0, 20, 0, 0), loop[3]!, loop[1]!],
-        near
-      )
+      runsOf([loop[2]!, line('a', 0, 20, 0, 0), loop[3]!, loop[1]!], near)
     ).toEqual([
       { id: 'b', forward: false },
       { id: 'a', forward: true },
@@ -754,12 +744,88 @@ describe('sampled sweep path runs (#2841)', () => {
     ]);
   });
 
+  const arc = (
+    id: string,
+    cx: number,
+    cy: number,
+    r: number,
+    startDeg: number,
+    sweepDeg: number
+  ) =>
+    ({
+      kind: 'arc',
+      id,
+      center: { x: cx, y: cy },
+      radius: r,
+      startAngle: (startDeg * Math.PI) / 180,
+      sweep: (sweepDeg * Math.PI) / 180
+    }) as const;
+  const level = () => [0, 0] as const;
+  /** Which way a closed run goes round: the ids in order, rotated to `a`. */
+  const round = (runs: ReturnType<typeof runsOf>) => {
+    const ids = runs!.map((run) => run.id);
+    const at = ids.indexOf('a');
+    return [...ids.slice(at), ...ids.slice(0, at)];
+  };
+
+  it('runs a loop with an arc counter-clockwise by its true area, however the arc is split', () => {
+    // The upper half of a circle of radius 10, closed under it through
+    // (−7, 7), (0, 9.9) and (7, 7): counter-clockwise from (10, 0).
+    const closers = [
+      line('c', -10, 0, -7, 7),
+      line('d', -7, 7, 0, 9.9),
+      line('e', 0, 9.9, 7, 7),
+      line('f', 7, 7, 10, 0)
+    ];
+    const whole = runsOf([arc('a', 0, 0, 10, 0, 180), ...closers], level);
+    expect(round(whole)).toEqual(['a', 'c', 'd', 'e', 'f']);
+    expect(whole!.find((run) => run.id === 'a')!.forward).toBe(true);
+    const split = runsOf(
+      [arc('a', 0, 0, 10, 0, 90), arc('b', 0, 0, 10, 90, 90), ...closers],
+      level
+    );
+    expect(round(split)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+  });
+
+  it('keeps its choices far from the sketch origin', () => {
+    const far = 1e10;
+    const loop = (first: ReturnType<typeof line>) => [
+      first,
+      line('b', far, far + 20, far + 30, far + 20),
+      line('c', far + 30, far + 20, far + 30, far),
+      line('d', far + 30, far, far, far)
+    ];
+    const drawn = runsOf(loop(line('a', far, far, far, far + 20)), level);
+    const back = runsOf(loop(line('a', far, far + 20, far, far)), level);
+    expect(round(drawn)).toEqual(['a', 'd', 'c', 'b']);
+    expect(round(back)).toEqual(['a', 'd', 'c', 'b']);
+    // A line through a profile far out, equally near both ends.
+    const centre = (point: { x: number; y: number }) =>
+      [0, Math.abs(point.y - far)] as const;
+    expect(runsOf([line('a', 0, far - 4, 0, far + 4)], centre)).toEqual([
+      { id: 'a', forward: true }
+    ]);
+    expect(runsOf([line('a', 0, far + 4, 0, far - 4)], centre)).toEqual([
+      { id: 'a', forward: false }
+    ]);
+  });
+
+  it('chains a curve far shorter than its neighbours, as the kernel joins it', () => {
+    const sliver = [
+      line('c', 0, 7.00001, 0, 20),
+      line('b', 0, 7, 0, 7.00001),
+      line('a', 0, 0, 0, 7)
+    ];
+    expect(runsOf(sliver, fromOrigin)).toEqual([
+      { id: 'a', forward: true },
+      { id: 'b', forward: true },
+      { id: 'c', forward: true }
+    ]);
+  });
+
   it('leaves a path that is not one chain to be taken as stored', () => {
     expect(
-      sampledSweepPathRuns(
-        [line('a', 0, 0, 10, 0), line('b', 20, 0, 30, 0)],
-        fromOrigin
-      )
+      runsOf([line('a', 0, 0, 10, 0), line('b', 20, 0, 30, 0)], fromOrigin)
     ).toBeNull();
   });
 });
