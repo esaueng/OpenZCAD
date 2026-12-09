@@ -5920,6 +5920,11 @@ button.model-panel-grip[aria-expanded='true'] {
   margin: 0;
 }
 
+/* Values that together make nothing say why under their fields. */
+.in-place-param-row > .in-place-param-error {
+  grid-column: 2;
+}
+
 /* Choices sit joined, as one control, and share the row's width. */
 .in-place-param-segments {
   display: flex;

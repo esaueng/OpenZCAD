@@ -1209,6 +1209,72 @@ describe('InPlaceCommandBar', () => {
     ).toEqual(['Gear', 'Teeth', 'Corner', 'Backlash']);
   });
 
+  it('#2393: marks a typed normal of 0, 0, 0 and says why under its row', () => {
+    const why =
+      'The plane normal needs at least one nonzero component: type a nonzero Normal X, Y or Z.';
+    const normal = (invalid: boolean) =>
+      (['X', 'Y', 'Z'] as const).map((axis) => ({
+        id: `planeN${axis}`,
+        label: axis,
+        text: '0',
+        value: 0,
+        ...(invalid ? { invalid: why } : {})
+      }));
+    const bar = (invalid: boolean) => (
+      <InPlaceCommandBar
+        title="Mirror"
+        hint="Slide the plane, or tap its chips to type"
+        canFinish={false}
+        refusal={invalid ? why : null}
+        values={normal(invalid)}
+        sections={[
+          {
+            rows: [
+              {
+                kind: 'vector',
+                label: 'Normal',
+                ids: ['planeNX', 'planeNY', 'planeNZ'],
+                axes: ['X', 'Y', 'Z']
+              }
+            ]
+          }
+        ]}
+        onValueCommit={vi.fn(() => true)}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const { rerender } = render(bar(true));
+    // The command status says it, in place of the slide hint.
+    expect(screen.getByRole('status')).toHaveTextContent(why);
+    expect(screen.getByRole('status')).not.toHaveTextContent('Slide the plane');
+    // Each field is marked and described by one line under the row.
+    const fields = ['X', 'Y', 'Z'].map((axis) =>
+      screen.getByRole('textbox', { name: `Normal ${axis}` })
+    );
+    const lines = document.querySelectorAll(
+      '.in-place-param-row > .in-place-param-error'
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toHaveTextContent(why);
+    for (const field of fields) {
+      expect(field).toHaveAttribute('aria-invalid', 'true');
+      expect(field).toHaveAccessibleDescription(why);
+      expect(field.closest('.in-place-param-field')).toHaveClass('is-refused');
+    }
+    rerender(bar(false));
+    for (const field of fields) {
+      expect(field).not.toHaveAttribute('aria-invalid');
+      expect(field.closest('.in-place-param-field')).not.toHaveClass(
+        'is-refused'
+      );
+    }
+    expect(document.querySelector('.in-place-param-error')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Slide the plane, or tap its chips to type'
+    );
+  });
+
   it('names Done and Cancel by their verbs, their keys as shortcuts', () => {
     render(
       <InPlaceCommandBar
