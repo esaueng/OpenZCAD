@@ -448,6 +448,7 @@ import {
   nextSectionStepAt,
   sectionStepIds,
   sectionStepPositionError,
+  sectionStepsOffLineWarning,
   type SectionStepIds
 } from '../lib/drawing/sectionSteps';
 import { fieldNumberText, useDisplayUnits } from '../lib/displayUnits';
@@ -2754,6 +2755,13 @@ function SectionStepFields(props: {
     ]);
   };
   const full = steps.length >= MAX_DRAWING_SECTION_STEPS;
+  const format = (value: number) =>
+    `${fieldNumberText(value * field.scale)} ${props.unitLabel}`;
+  // #2479: a saved step off the line (the part shrank under it, or a file
+  // from before the editor refused one) stays as saved, and is named.
+  const offLine = props.bounds
+    ? sectionStepsOffLineWarning(steps, props.bounds, format)
+    : null;
   return (
     <div className="drawing-section-steps">
       {steps.map((step, index) => (
@@ -2770,8 +2778,8 @@ function SectionStepFields(props: {
                   now,
                   which,
                   at,
-                  (value) =>
-                    `${fieldNumberText(value * field.scale)} ${props.unitLabel}`
+                  format,
+                  props.bounds
                 );
                 if (error) {
                   setRefusal(error);
@@ -2813,6 +2821,7 @@ function SectionStepFields(props: {
           {refusal}
         </p>
       )}
+      {offLine && <p className="drawing-field-warning">{offLine}</p>}
       <button
         type="button"
         className="secondary"
