@@ -56,6 +56,7 @@ import {
 } from '@openzcad/shared';
 import {
   bodyPiecesAfter,
+  featureReplacedInputBody,
   findSketch,
   listFeaturesInOrder,
   resolveParamValue
@@ -2673,10 +2674,17 @@ function sheetLineage(
  * depend on the features after it (the history cache restores it without
  * looking at them), so the "not in the flat pattern" advisory is carried by
  * {@link SheetMetalFlatPattern.changedBy} instead of a build warning.
+ *
+ * #2419: a manually suppressed later feature, or one the build ran and
+ * `failed`, changes nothing but hands its input on under its own result id
+ * (ADR-017), so the body is followed onto that id by the build's own rule
+ * ({@link featureReplacedInputBody}) and the feature is not listed. A
+ * rollback-paused feature does nothing.
  */
 export function featuresChangingBodyAfter(
   document: ProjectDocument,
-  feature: FeatureNode
+  feature: FeatureNode,
+  failed: (later: FeatureNode) => boolean = () => false
 ): FeatureNode[] {
   if (!feature.bodyId) return [];
   const tracked = new Set<BodyId>([feature.bodyId]);
@@ -2687,23 +2695,33 @@ export function featuresChangingBodyAfter(
       reached = true;
       continue;
     }
-    if (
-      !reached ||
-      isFeatureManuallySuppressed(later) ||
-      isFeatureRollbackSuppressed(later)
-    ) {
+    if (!reached || isFeatureRollbackSuppressed(later)) continue;
+    if (isFeatureManuallySuppressed(later) || failed(later)) {
+      const passed = featureReplacedInputBody(later);
+      if (passed !== null && tracked.has(passed) && later.bodyId) {
+        tracked.add(later.bodyId);
+      }
       continue;
     }
     const data = later.data as unknown as Record<string, unknown>;
     const list = (value: unknown): unknown[] =>
       Array.isArray(value) ? (value as unknown[]) : [];
+    const isTracked = (id: unknown) =>
+      typeof id === 'string' && tracked.has(id as BodyId);
+    const operands = list(data.targetBodyIds);
     const used = [
       data.targetBodyId,
-      ...list(data.targetBodyIds),
+      ...operands,
       ...list(data.toolBodyIds)
-    ].some((id) => typeof id === 'string' && tracked.has(id as BodyId));
+    ].some(isTracked);
     if (!used) continue;
-    if (later.bodyId) tracked.add(later.bodyId);
+    // A subtract's result holds none of its tools' material: the body is
+    // followed into it only as its first operand.
+    const carried =
+      data.featureKind !== 'boolean' ||
+      data.operation !== 'subtract' ||
+      isTracked(operands[0]);
+    if (carried && later.bodyId) tracked.add(later.bodyId);
     if (later.featureKind !== 'transform' && later.featureKind !== 'mirror') {
       changed.push(later);
     }
@@ -3112,7 +3130,9 @@ export function sheetMetalFlatPattern(
         lineLength: (piece.to - piece.from) * s
       };
     }),
-    changedBy: featuresChangingBodyAfter(document, feature).map((entry) => ({
+    changedBy: featuresChangingBodyAfter(document, feature, (later) =>
+      history.failed(later.featureId)
+    ).map((entry) => ({
       featureId: entry.featureId,
       name: entry.name
     })),
