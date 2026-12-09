@@ -957,6 +957,14 @@ export function TopBar({
 
   const reloadDescriptionId = useId();
   const exactExportReasonId = useId();
+  const exportWithheldId = useId();
+  // On, the line under STEP and IGES stands in for their tooltip as their
+  // description, so it keeps the tooltip's rebuild warning beside it.
+  const exactExportDescribedBy = exactExportReason
+    ? canExportExact && exportWithheld
+      ? `${exportWithheldId} ${exactExportReasonId}`
+      : exactExportReasonId
+    : undefined;
   const reloadMessage =
     reloadPrompt === 'update'
       ? NEW_VERSION_MESSAGE
@@ -1438,7 +1446,11 @@ export function TopBar({
               <div className="topbar-menu-sep" />
               <strong className="topbar-menu-label">Export</strong>
               {exportWithheld && (
-                <span className="topbar-menu-note" role="note">
+                <span
+                  id={exportWithheldId}
+                  className="topbar-menu-note"
+                  role="note"
+                >
                   {exportWithheld}
                 </span>
               )}
@@ -1453,9 +1465,7 @@ export function TopBar({
                   type="button"
                   className="topbar-menu-item"
                   aria-disabled={!canExportExact || undefined}
-                  aria-describedby={
-                    exactExportReason ? exactExportReasonId : undefined
-                  }
+                  aria-describedby={exactExportDescribedBy}
                   title={exactExportTitle('STEP')}
                   onClick={exportStepFromMenu}
                 >
@@ -1468,9 +1478,7 @@ export function TopBar({
                     type="button"
                     className="topbar-menu-item topbar-menu-item-compact"
                     aria-disabled={!canExportExact || undefined}
-                    aria-describedby={
-                      exactExportReason ? exactExportReasonId : undefined
-                    }
+                    aria-describedby={exactExportDescribedBy}
                     title={exactExportTitle('IGES')}
                     aria-label="Export IGES"
                     onClick={exportIgesFromMenu}

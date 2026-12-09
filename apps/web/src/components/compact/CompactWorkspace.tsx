@@ -109,6 +109,24 @@ function fileRows(commands: readonly PaletteCommand[]): ProjectSheetRow[] {
   }));
 }
 
+/**
+ * The More › File page. STEP reads its plan while the page is open, as the
+ * project sheet's does, so its row can say what the plan refuses or leaves
+ * out (#2460): with no plan read, it said nothing until tapped.
+ */
+function FilePage({
+  fileCommands,
+  onExactExportShown,
+  done
+}: {
+  fileCommands: readonly PaletteCommand[];
+  onExactExportShown: (() => () => void) | undefined;
+  done(): void;
+}) {
+  useEffect(() => onExactExportShown?.(), [onExactExportShown]);
+  return <SheetRows label="File" rows={fileRows(fileCommands)} done={done} />;
+}
+
 export interface CompactWorkspaceProps extends CompactChromeProps {
   /** The sheet's root page: what the workspace puts in it now. */
   sheetContent: ReactNode;
@@ -819,9 +837,9 @@ export default function CompactWorkspace({
         return {
           title: 'File',
           content: (
-            <SheetRows
-              label="File"
-              rows={fileRows(fileCommands)}
+            <FilePage
+              fileCommands={fileCommands}
+              onExactExportShown={project?.onExactExportShown}
               done={closePages}
             />
           )

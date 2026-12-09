@@ -41,7 +41,7 @@ export function exactExportCheckFailed(error: string): string {
  * counts an all-bodies scope.
  */
 function exactScopeLabel(
-  scope: ExportScope,
+  scope: Pick<ExportScope, 'hiddenExcluded'>,
   exact: number,
   meshes: number
 ): string {
@@ -51,6 +51,9 @@ function exactScopeLabel(
   ].join(', ');
   return `${scope.hiddenExcluded > 0 ? 'visible ' : ''}exact bodies (${exact}, ${left} left out)`;
 }
+
+/** Another row's scope, which hides nothing the label could count. */
+const NO_HIDDEN = { hiddenExcluded: 0 };
 
 /**
  * What the STEP and IGES controls show of `state`, or null when there is
@@ -86,17 +89,17 @@ export function exactExportControls(
       scopeLabel: null
     };
   // #2460: a refusal of mesh references alone counts them too ("exact
-  // bodies (0, 1 mesh reference left out)"), not "all bodies".
+  // bodies (0, 1 mesh reference left out)"), not "all bodies", for another
+  // row as well: nothing in its scope is written, whatever it hides.
+  const meshes = plan.meshReferences.length;
+  const labelScope =
+    scope ?? (plan.refusal !== null && meshes > 0 ? NO_HIDDEN : null);
   return {
     unavailableReason: plan.refusal,
     note: plan.refusal === null ? plan.note : null,
     scopeLabel:
-      scope !== null && !scope.selection && plan.meshReferences.length > 0
-        ? exactScopeLabel(
-            scope,
-            plan.bodyIds.length,
-            plan.meshReferences.length
-          )
+      labelScope !== null && !scope?.selection && meshes > 0
+        ? exactScopeLabel(labelScope, plan.bodyIds.length, meshes)
         : null
   };
 }

@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { COMPACT_ENTRIES } from '../../lib/actions/registry';
 import { AppShell } from '../AppShell';
@@ -578,6 +584,19 @@ describe('the compact File page (#2460)', () => {
     expect(
       commands.find((entry) => entry.id === 'file-export-mesh')!.run
     ).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the STEP and IGES plan while the page is open', async () => {
+    const released = vi.fn();
+    const shown = vi.fn(() => released);
+    render(shell(chrome({ project: project({ onExactExportShown: shown }) })));
+    expect(shown).not.toHaveBeenCalled();
+    await openFilePage();
+    expect(shown).toHaveBeenCalledTimes(1);
+    expect(released).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    await waitFor(() => expect(released).toHaveBeenCalledTimes(1));
+    expect(shown).toHaveBeenCalledTimes(1);
   });
 
   it('says a reason several File rows share once, over them', async () => {

@@ -881,6 +881,27 @@ describe('TopBar File menu', () => {
     expect(step).not.toHaveTextContent('all bodies');
   });
 
+  it('keeps the rebuild warning in the description of STEP and IGES beside the mesh note (#2460)', () => {
+    const withheld = 'Duct 1 not exported: “Duct wall” failed to rebuild.';
+    const note =
+      'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
+    renderTopBar({
+      canExport: true,
+      exportWithheld: withheld,
+      exactExport: {
+        unavailableReason: null,
+        note,
+        scopeLabel: 'exact bodies (1, 1 mesh reference left out)'
+      }
+    });
+    fileMenu().open = true;
+    for (const name of [/^Export STEP/, /^Export IGES$/])
+      expectExactExportOn(
+        screen.getByRole('button', { name }),
+        `${withheld} ${note}`
+      );
+  });
+
   it('adds no line under STEP and IGES when they write the scope as it is (#2460)', () => {
     renderTopBar({ canExport: true });
     fileMenu().open = true;
