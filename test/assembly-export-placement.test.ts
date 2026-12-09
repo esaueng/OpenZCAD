@@ -673,14 +673,52 @@ describe('assembly parts in another configuration (F06, #2389)', () => {
     );
   }, 120_000);
 
-  it('writes the shared body when the pinned part’s row shows nothing for it (#2808)', async () => {
+  it('refuses, keeping the shared body, when the pinned part’s row shows nothing for it (#2808)', async () => {
     const { document, base, joinedId } = joinedPinned();
     // Split hides the base: Assemble shows only Base 2, as the joined body.
     const hiding = shownIn(document, base, { joined: true, split: false });
     const { synced, ids } = await appScope(hiding);
+    // The joined body is not dropped for the part that still shows it...
     expect(ids).toEqual([joinedId]);
+    // ...but a writer places and counts it by both parts, so the export
+    // names the pinned part rather than write the body at its place.
+    for (const result of await everyExport(synced, ids))
+      expect(String((result as PromiseRejectedResult).reason)).toMatch(
+        /Export refused: Assemble shows nothing for Base in Split, while Base 2 stands for the same body, but an export writes that body once/
+      );
+  }, 120_000);
+
+  it('exports the rest when both parts’ rows show nothing for the shared body (#2808)', async () => {
+    const { document, base, joinedId } = joinedPinned();
+    // Pinned to two rows that both leave the parts out: drawn alike, so
+    // neither refuses, and the joined body is left out as Assemble does.
+    let both = addConfigurationRow(document, { rowId: 'bare', name: 'Bare' });
+    both = shownIn(both, base, { joined: true, split: false, bare: true });
+    both = shownIn(both, joinedId, { joined: true, split: true, bare: false });
+    both = updateAssemblyComponent(both, {
+      componentId: 'c_copy',
+      configurationId: 'bare'
+    });
+    // An unrelated Stop, shown in every row.
+    both = addPrimitiveFeature(both, {
+      name: 'Stop',
+      bodyName: 'Stop',
+      primitiveKind: 'box',
+      dimensions: { width: 4, height: 4, depth: 4 }
+    });
+    const stop = both.bodyOrder.at(-1) as BodyId;
+    both = addAssemblyComponents(both, {
+      components: [
+        { componentId: 'c_stop', name: 'Stop', bodyId: stop, grounded: true }
+      ]
+    });
+    const { synced, ids } = await appScope(both);
+    expect(ids).toEqual([stop]);
     for (const result of await everyExport(synced, ids))
       expect(result.status).toBe('fulfilled');
+    expect(
+      (await adapter.exportStepBodies(synced)).bodies.map((b) => b.bodyId)
+    ).toEqual([stop]);
   }, 120_000);
 
   it('writes a part that shows another row as that row builds it, in every export (#2464)', async () => {

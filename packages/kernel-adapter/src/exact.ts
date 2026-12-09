@@ -2966,15 +2966,16 @@ function rowWrittenParts(
     for (const id of ids) writtenAs.set(id, part.liveBodyId);
   }
   // #2808: a part whose live body another part stands for and draws
-  // otherwise has no body of its own to be written under. One whose row
-  // shows nothing for it writes nothing, and leaves the body to the others.
+  // otherwise has no body of its own to be written under. Nor can one
+  // whose row shows nothing for it be left out: the writers place and
+  // count the live body by every part that stands for it, and its row's
+  // failure, if any, is not the body's.
   const scoped = scope ? new Set(scope) : null;
   const shared = [...draw.shared.values()].filter(
     (part) =>
-      part.rowBodyId !== null &&
-      (!scoped ||
-        scoped.has(part.componentBodyId) ||
-        (part.liveBodyId !== null && scoped.has(part.liveBodyId)))
+      !scoped ||
+      scoped.has(part.componentBodyId) ||
+      (part.liveBodyId !== null && scoped.has(part.liveBodyId))
   );
   const refusal =
     shared.length > 0
@@ -3231,8 +3232,9 @@ function assemblyExportRowRefusal(
 /**
  * #2808: why an export cannot write `parts`, each drawn from its own row
  * while another part stands for the same body of the model and is drawn
- * otherwise (`AssemblyRowDraw.shared`): a file writes that body once, so it
- * would hold one part's geometry for both.
+ * otherwise (`AssemblyRowDraw.shared`), or showing nothing for it: a file
+ * writes that body once, placed and counted by every part standing for it,
+ * so it would hold one part's geometry, or place, for both.
  */
 function assemblySharedRowRefusal(
   document: ProjectDocument,
@@ -3249,7 +3251,8 @@ function assemblySharedRowRefusal(
     const others = list(
       (part.sharesLiveBodyWith ?? []).map((id) => names.get(id) ?? id)
     );
-    return `${part.componentName} in ${part.rowName}, while ${others} ${
+    const drawn = part.rowBodyId === null ? 'nothing for ' : '';
+    return `${drawn}${part.componentName} in ${part.rowName}, while ${others} ${
       (part.sharesLiveBodyWith?.length ?? 0) === 1 ? 'stands' : 'stand'
     } for the same body`;
   });
