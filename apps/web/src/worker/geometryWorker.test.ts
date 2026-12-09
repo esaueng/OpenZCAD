@@ -3360,6 +3360,186 @@ describe('geometry worker rebuild coordination', () => {
     });
   });
 
+  it("checks another row as its mesh file builds it, and says the row's refusal as the export's (#2860)", async () => {
+    const refusal =
+      'Configuration “Wide” cannot be exported: Above cannot be solved: the edge moved.';
+    const model = createProjectDocument('Model', toUserId('user'));
+    const built = createProjectDocument('Built row', toUserId('user'));
+    const exportConfigurationRow = vi.fn(
+      async (_document: ProjectDocument, rowId: string) => {
+        if (rowId === 'wide') throw new Error(refusal);
+        return built;
+      }
+    );
+    const box = 'body_box' as BodyId;
+    const documentExportBuild = vi.fn(async () => ({
+      bodies: [{ bodyId: box, name: 'Block' }],
+      built: [{ bodyId: box, consumed: false }],
+      featureWarnings: [],
+      sketchProjections: {}
+    }));
+    const report = { watertight: true, bodies: [] };
+    const meshQuality = vi.fn(async () => report);
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportConfigurationRow,
+      documentExportBuild,
+      meshQuality
+    });
+    post(scope, {
+      type: 'mesh-quality',
+      requestId: 'wide-quality',
+      document: model,
+      bodyIds: [],
+      allShownBodies: true,
+      rowId: 'wide',
+      deflection: 0.08
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'mesh-quality',
+        ok: false,
+        requestId: 'wide-quality',
+        error: refusal,
+        exportRefusal: true
+      })
+    );
+    // Nothing of the row is measured: its file is refused.
+    expect(meshQuality).not.toHaveBeenCalled();
+    // A row that builds is measured as that build, with the request.
+    post(scope, {
+      type: 'mesh-quality',
+      requestId: 'large-quality',
+      document: model,
+      bodyIds: [],
+      allShownBodies: true,
+      rowId: 'large',
+      deflection: 0.08,
+      formats: ['stl', '3mf'],
+      perBody: true,
+      activeRowFor: [{ componentId: 'c_peg', rowId: 'wide' }]
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'mesh-quality',
+          ok: true,
+          requestId: 'large-quality'
+        })
+      )
+    );
+    expect(exportConfigurationRow).toHaveBeenLastCalledWith(model, 'large');
+    expect(documentExportBuild).toHaveBeenCalledWith(built);
+    expect(meshQuality).toHaveBeenCalledWith(built, [box], 0.08, {
+      activeRowFor: [{ componentId: 'c_peg', rowId: 'wide' }],
+      formats: ['stl-ascii', '3mf'],
+      perBody: true
+    });
+  });
+
+  it("says a row's check as its file's refusal when the row's build holds back every body (#2860 review)", async () => {
+    // The row's only body is a Stock whose Round failed: its mesh file is
+    // refused with the failed feature's reason, and so is its check.
+    const stock = addPrimitiveFeature(
+      createProjectDocument('Row', toUserId('user')),
+      {
+        name: 'Stock',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 5 }
+      }
+    );
+    const rounded = filletEdges(stock, {
+      name: 'Round',
+      targetBodyId: stock.bodyOrder.at(-1)!,
+      edgeHashes: [1],
+      size: 100
+    });
+    const round = listFeaturesInOrder(rounded.document).find(
+      (feature) => feature.name === 'Round'
+    )!;
+    const documentExportBuild = vi.fn(async () => ({
+      bodies: [{ bodyId: rounded.bodyId, name: 'Stock' }],
+      built: [{ bodyId: rounded.bodyId, consumed: false }],
+      featureWarnings: [
+        {
+          featureId: round.featureId,
+          featureName: 'Round',
+          kind: 'build-failed' as const,
+          message: 'failed'
+        }
+      ],
+      sketchProjections: {}
+    }));
+    const meshQuality = vi.fn();
+    const { scope } = await installWorker(async () => derived('unused'), {
+      exportConfigurationRow: vi.fn(async () => rounded.document),
+      documentExportBuild,
+      meshQuality
+    });
+    post(scope, {
+      type: 'mesh-quality',
+      requestId: 'held-row',
+      document: rounded.document,
+      bodyIds: [],
+      allShownBodies: true,
+      rowId: 'rounded',
+      deflection: 0.08
+    });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'mesh-quality',
+          ok: false,
+          requestId: 'held-row',
+          error: expect.stringContaining(
+            '“Round” failed to rebuild'
+          ) as unknown,
+          exportRefusal: true
+        })
+      )
+    );
+    expect(meshQuality).not.toHaveBeenCalled();
+  });
+
+  it('marks a check the kernel refuses as the export’s refusal, and a failed check as none (#2860)', async () => {
+    const meshQuality = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Export refused: Peg is shown in “Wide”.'), {
+          exportRefusal: true
+        })
+      )
+      .mockRejectedValueOnce(new Error('Body body_box has no exact geometry.'));
+    const { scope } = await installWorker(async () => derived('unused'), {
+      meshQuality
+    });
+    const document = createProjectDocument('Model', toUserId('user'));
+    for (const requestId of ['refused', 'failed'])
+      post(scope, {
+        type: 'mesh-quality',
+        requestId,
+        document,
+        bodyIds: ['body_box' as BodyId],
+        deflection: 0.08
+      });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'mesh-quality',
+        ok: false,
+        requestId: 'refused',
+        error: 'Export refused: Peg is shown in “Wide”.',
+        exportRefusal: true
+      })
+    );
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'mesh-quality',
+        ok: false,
+        requestId: 'failed',
+        error: 'Body body_box has no exact geometry.'
+      })
+    );
+  });
+
   it('answers recognize-imported-face requests with the adapter summary', async () => {
     const summary = {
       kind: 'recognized',

@@ -197,6 +197,13 @@ export interface ExportTarget {
 }
 
 /**
+ * Why a mesh export of a row not on screen cannot write one file per body:
+ * only its build knows its bodies. Its check says the same (#2860).
+ */
+export const PER_BODY_ROW_MESSAGE =
+  'Show this configuration to export one file per body.';
+
+/**
  * F06 (#2464): `target` of row `rowId`, handed to the worker as the model
  * and the row's id, so the worker builds the row by the one row build and
  * refuses it as STEP does; the active row's target as it is.
@@ -209,6 +216,30 @@ export function rowExportTarget(
   return target.allShownBodies && rowId !== null
     ? { ...target, document: source, rowId }
     : target;
+}
+
+/**
+ * #2825, F06, #2860: what a mesh export of `ready` (of row `rowId`) asks
+ * the worker for, and what its check measures, so the two never differ.
+ * One file per body splits the bodies on screen (`ready`'s); one file of
+ * the active row asks for the scope STEP asks for (`requestBodyIds`), held
+ * back bodies included; another row is built from `source` in the worker
+ * (`rowExportTarget`).
+ */
+export function meshExportRequest(
+  ready: ExportTarget,
+  source: ProjectDocument,
+  rowId: string | null,
+  requestBodyIds: BodyId[],
+  perBody?: boolean
+): ExportTarget {
+  return rowExportTarget(
+    perBody || ready.allShownBodies
+      ? ready
+      : { ...ready, bodyIds: requestBodyIds },
+    source,
+    rowId
+  );
 }
 
 /**

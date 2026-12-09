@@ -179,7 +179,8 @@ import {
   exportScopeBodyName,
   exportTargetEmpty,
   exportTargetFor,
-  rowExportTarget,
+  meshExportRequest,
+  PER_BODY_ROW_MESSAGE,
   rowDrawnHiddenBodyIds,
   type ExportTarget
 } from './lib/modelExportScope';
@@ -24596,42 +24597,31 @@ export function App() {
   }
 
   /**
-   * #2825: a mesh file of the active row is asked for the scope STEP and
-   * IGES are (`exportRequestBodyIds`): the worker reads the failures of the
-   * builds the file is written from, each pinned row's included, leaves out
-   * what they hold back and says it, as the kernel's plan of STEP does.
-   * Another row's target is the row's, as it is.
+   * #2825, #2860: what a mesh export of `ready` asks the worker for, and
+   * what its check measures (`meshExportRequest`): a file of the active row
+   * is asked for the scope STEP and IGES are (`exportRequestBodyIds`), and
+   * the worker reads the failures of the builds it is written from.
    */
-  function meshRequestTarget(target: ExportTarget): ExportTarget {
-    return target.allShownBodies
-      ? target
-      : { ...target, bodyIds: exportRequestBodyIds };
+  function meshRequestTarget(
+    ready: ExportTarget,
+    source: ProjectDocument,
+    perBody?: boolean
+  ): ExportTarget {
+    return meshExportRequest(
+      ready,
+      source,
+      exportRowId,
+      exportRequestBodyIds,
+      perBody
+    );
   }
 
   /** F06: what an export of `rowId` writes (`exportTargetFor`). */
   function exportTarget(rowId: string | null): ExportTarget | null {
     if (!doc) return null;
-    // Another row's sketches are solved for its values when an export
-    // starts (`solvedExportTarget`); this stays synchronous for the checks.
+    // Another row is built from the model in the worker when an export or
+    // its check starts (`rowExportTarget`); this stays synchronous.
     return exportTargetFor(doc, rowId, exportBodyIds);
-  }
-
-  /**
-   * F06: an export target whose document is another row, with the sketches
-   * that row's parameter values drive solved again, so the file has the
-   * row's geometry rather than the active row's stored sketch sizes. The
-   * active row's target is returned as it is.
-   */
-  async function solvedExportTarget<
-    T extends { document: ProjectDocument; allShownBodies: boolean }
-  >(target: T, source: ProjectDocument): Promise<T> {
-    if (!target.allShownBodies) return target;
-    const document = await resolvedForDisplay(
-      source,
-      target.document,
-      (candidate, sketchId) => geometry.solveSketch(candidate, sketchId)
-    );
-    return document === target.document ? target : { ...target, document };
   }
 
   /** The file stem of an export, naming a configuration that is not active. */
@@ -24981,9 +24971,8 @@ export function App() {
     }
     // #2825: one file of the active row asks for the scope STEP asks for;
     // one file per body splits the bodies on screen.
-    const target = tolerances.perBody ? ready : meshRequestTarget(ready);
     const source = doc;
-    const rowId = exportRowId;
+    const target = meshRequestTarget(ready, source, tolerances.perBody);
     // #2080: the unit is read at the click, the one the dialog showed and any
     // accepted deviation was measured in, never after the solve.
     void startMeshExportAtClick({
@@ -24993,7 +24982,7 @@ export function App() {
       // build, from the model, and refused there as STEP is.
       solve: () =>
         import('./lib/meshExportPackage').then(
-          (lazy) => [lazy, rowExportTarget(target, source, rowId)] as const
+          (lazy) => [lazy, target] as const
         ),
       write: ([lazy, solved], units) =>
         lazy.exportMesh({
@@ -25053,10 +25042,9 @@ export function App() {
     if (!ready || !doc) {
       return;
     }
-    const written = meshRequestTarget(ready);
     const source = doc;
+    const written = meshRequestTarget(ready, source);
     const { bodyIds, allShownBodies, rowName } = written;
-    const rowTarget = rowExportTarget(written, source, exportRowId);
     const slicer = DESKTOP_SLICERS.find((entry) => entry.id === target);
     if (!slicer && target !== 'download') return;
     const info = MESH_EXPORT_FILE_INFO['3mf'];
@@ -25074,7 +25062,7 @@ export function App() {
         overLimit,
         preferredUnits: () => exportUnitsFor(source.units),
         // F06 (#2464): another row is built in the worker, as STEP is.
-        solve: () => Promise.resolve(rowTarget),
+        solve: () => Promise.resolve(written),
         write: async ({ document: exported, rowId }, units, options) => {
           const result = await geometry.exportModel('3mf', exported, bodyIds, {
             deflection,
@@ -25109,6 +25097,8 @@ export function App() {
     options?: {
       angularTolerance?: number;
       units?: UnitSystem;
+      formats?: MeshExportDialogFormat[];
+      perBody?: boolean;
       onProgress?(progress: ExportProgress): void;
     }
   ) {
@@ -25131,21 +25121,31 @@ export function App() {
     }
     const source = doc;
     if (!source) return Promise.reject(new Error('No project is open.'));
-    return solvedExportTarget(target, source).then((solved) =>
-      geometry.meshQuality(solved.document, solved.bodyIds, deflection, {
-        ...(target.allShownBodies ? { allShownBodies: true } : {}),
-        ...(options?.angularTolerance !== undefined
-          ? { angularTolerance: options.angularTolerance }
-          : {}),
-        ...(options?.units !== undefined ? { units: options.units } : {}),
-        onState: (state) => {
-          const progress = exportProgressFor(state);
-          if (progress) {
-            options?.onProgress?.(progress);
-          }
+    // #2860: the request `handleExportMesh` sends: one file per body of the
+    // bodies on screen, else the scope STEP asks for, and another row as
+    // the worker builds it from the model.
+    const perBody = options?.perBody === true;
+    if (perBody && target.allShownBodies)
+      return Promise.reject(
+        Object.assign(new Error(PER_BODY_ROW_MESSAGE), { exportRefusal: true })
+      );
+    const request = meshRequestTarget(target, source, perBody);
+    return geometry.meshQuality(request.document, request.bodyIds, deflection, {
+      ...(request.allShownBodies ? { allShownBodies: true } : {}),
+      ...(request.rowId !== undefined ? { rowId: request.rowId } : {}),
+      ...(perBody ? { perBody } : {}),
+      ...(options?.formats ? { formats: options.formats } : {}),
+      ...(options?.angularTolerance !== undefined
+        ? { angularTolerance: options.angularTolerance }
+        : {}),
+      ...(options?.units !== undefined ? { units: options.units } : {}),
+      onState: (state) => {
+        const progress = exportProgressFor(state);
+        if (progress) {
+          options?.onProgress?.(progress);
         }
-      })
-    );
+      }
+    });
   }
 
   /** "Save reproduction": the held refusal as a corpus fixture, locally. */

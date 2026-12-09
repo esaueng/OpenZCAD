@@ -220,38 +220,7 @@ describe('a mesh file of a part pinned to a row where its feature fails (#2825)'
   }, 240_000);
 
   it('records no substitution for a part the failures hold back of a 3MF (review)', async () => {
-    // Stock is pocketed by `h`: 0 in Broken and in Also broken, where the
-    // Pocket fails and the uncut Stock stands under its id. Also broken is
-    // active, the Pocket's part is pinned to Broken, and the user chose to
-    // write it using the active configuration, which fails it too.
-    const { document: model, base, pocket } = rowExportScopeModel();
-    const parameterId = listParameters(model).find(
-      (entry) => entry.name === 'h'
-    )!.parameterId;
-    let document = addConfigurationRow(model, {
-      rowId: 'also',
-      name: 'Also broken'
-    });
-    document = setConfigurationCell(document, {
-      rowId: 'also',
-      column: { kind: 'parameter', parameterId },
-      value: '0'
-    });
-    document = documentForConfiguration(document, 'also');
-    document = addAssemblyComponents(document, {
-      components: [
-        {
-          componentId: 'c_pocket',
-          name: 'Pocket part',
-          bodyId: pocket,
-          grounded: true
-        }
-      ]
-    });
-    document = updateAssemblyComponent(document, {
-      componentId: 'c_pocket',
-      configurationId: 'broken'
-    });
+    const { document, base, pocket } = heldBackPinnedPocket();
     const activeRowFor = [{ componentId: 'c_pocket', rowId: 'broken' }];
     let substituted: readonly unknown[] = [];
     let said: MeshExportScope | null = null;
@@ -298,4 +267,105 @@ describe('a mesh file of a part pinned to a row where its feature fails (#2825)'
       })
     ).rejects.toThrow(PINNED_CYLINDER_NOTE);
   }, 120_000);
+
+  it('checks the file a package writes of each body, refused as one of them is (#2860)', async () => {
+    // One file of both writes the Plate; the Cylinder's own file of a
+    // package of one file per body is refused, so the package is too.
+    const { document, cylinder, plate } = pinnedFailingRowModel();
+    const refusal = await adapter
+      .meshQuality(document, [cylinder, plate], 0.05, {
+        failures: exportFailureReader,
+        perBody: true
+      })
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+    expect((refusal as Error).message).toBe(PINNED_CYLINDER_NOTE);
+    expect(refusal).toMatchObject({ exportRefusal: true });
+    const plateFile = await adapter.meshQuality(document, [plate], 0.05, {
+      failures: exportFailureReader,
+      perBody: true
+    });
+    expect(plateFile.bodies.map((body) => body.bodyId)).toEqual([plate]);
+  }, 120_000);
+
+  it('checks the scope one file is asked for, refused as the file is, and each body on screen of one file per body (#2860)', async () => {
+    // The held-back Pocket's part is pinned to Broken, where the Pocket
+    // fails too, beside a healthy Base. One file is asked for both (the
+    // scope STEP is asked for, `exportRequestBodyIds`), and refused; one
+    // file per body is asked for the bodies on screen, the Base alone.
+    const { document, base, pocket } = heldBackPinnedPocket();
+    const written = await adapter
+      .exportMesh(document, [base, pocket], {
+        format: '3mf',
+        deflection: 0.05,
+        failures: exportFailureReader
+      })
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+    expect(written).toBeInstanceOf(Error);
+    const checked = await adapter
+      .meshQuality(document, [base, pocket], 0.05, {
+        failures: exportFailureReader,
+        formats: ['3mf']
+      })
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+    expect((checked as Error).message).toBe((written as Error).message);
+    expect(checked).toMatchObject({ exportRefusal: true });
+    const perBody = await adapter.meshQuality(document, [base], 0.05, {
+      failures: exportFailureReader,
+      formats: ['3mf'],
+      perBody: true
+    });
+    expect(perBody.bodies.map((body) => body.bodyId)).toEqual([base]);
+    expect(perBody.watertight).toBe(true);
+    await adapter.exportMesh(document, [base], {
+      format: '3mf',
+      deflection: 0.05,
+      failures: exportFailureReader
+    });
+  }, 240_000);
 });
+
+/**
+ * Stock is pocketed by `h`: 0 in Broken and in Also broken, where the
+ * Pocket fails and the uncut Stock stands under its id. Also broken is
+ * active, and the Pocket's part is pinned to Broken.
+ */
+function heldBackPinnedPocket() {
+  const { document: model, base, pocket } = rowExportScopeModel();
+  const parameterId = listParameters(model).find(
+    (entry) => entry.name === 'h'
+  )!.parameterId;
+  let document = addConfigurationRow(model, {
+    rowId: 'also',
+    name: 'Also broken'
+  });
+  document = setConfigurationCell(document, {
+    rowId: 'also',
+    column: { kind: 'parameter', parameterId },
+    value: '0'
+  });
+  document = documentForConfiguration(document, 'also');
+  document = addAssemblyComponents(document, {
+    components: [
+      {
+        componentId: 'c_pocket',
+        name: 'Pocket part',
+        bodyId: pocket,
+        grounded: true
+      }
+    ]
+  });
+  document = updateAssemblyComponent(document, {
+    componentId: 'c_pocket',
+    configurationId: 'broken'
+  });
+  return { document, base, pocket };
+}

@@ -1381,13 +1381,14 @@ export interface ExactKernelAdapter {
    * saved; deviations are still reported in millimetres. #2498: the
    * bodies and solids are the mesh writers' own, each part posed where the
    * assembly solved it, and `failures` reads the builds as they do.
+   * #2860: of the export's whole request (`MeshQualityOptions`); what the
+   * export refuses is thrown with `exportRefusal` set.
    */
   meshQuality(
     document: ProjectDocument,
     bodyIds: BodyId[],
     deflection: number,
-    tolerances?: MeshExportTolerances &
-      Pick<MeshExportFailureOptions, 'failures'>
+    tolerances?: MeshQualityOptions
   ): Promise<MeshQualityReport>;
   /**
    * D01 drawing projection input: each body meshed at its nominal display
@@ -2273,6 +2274,20 @@ export interface MeshExportFailureOptions {
    */
   onScope?(scope: MeshExportScope): void;
 }
+
+/**
+ * #2860: the mesh check of the export's own request: its failure reader,
+ * the parts the user chose to write using the active configuration
+ * (`activeRowFor`), the formats its files are written in and whether it
+ * writes one file per body (`perBody`), so the check measures what the
+ * export writes and refuses what it refuses.
+ */
+export type MeshQualityOptions = MeshExportTolerances &
+  Pick<MeshExportFailureOptions, 'failures'> &
+  Pick<MeshRowOverrideOptions, 'activeRowFor'> & {
+    formats?: readonly MeshExportFormat[];
+    perBody?: boolean;
+  };
 
 /** #2825: what a mesh file of the active row holds and owes a note for. */
 export interface MeshExportScope {
@@ -11958,11 +11973,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     requested: BodyId[],
     deflection: number,
     /**
-     * #2498: `failures` as the mesh writers take it (`MeshExportFailureOptions`),
-     * so the check measures the bodies the file of the active row writes.
+     * #2498, #2860: the export's request as the mesh writers take it, so
+     * the check measures the bodies its files write, or refuses as it does.
      */
-    tolerances: MeshExportTolerances &
-      Pick<MeshExportFailureOptions, 'failures'> = {}
+    tolerances: MeshQualityOptions = {}
   ): Promise<MeshQualityReport> {
     if (!Number.isFinite(deflection) || deflection <= 0) {
       throw new Error('Mesh quality deflection must be a positive number.');
@@ -11973,38 +11987,56 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // `deflection` millimetres there.
     const unitMm = millimetresPerUnit(units);
     const unitDeflection = deflection / unitMm;
+    // #2860: what the export refuses is the check's answer, marked as the
+    // export's refusal (`exportRefusal`) rather than a check that failed.
+    const refused = (error: unknown): never => {
+      if (error instanceof Error && !isBuildCancelled(error))
+        Object.assign(error, { exportRefusal: true });
+      throw error;
+    };
     const rows = await this.assemblyExportRows(
       document,
       requested,
       undefined,
       tolerances.failures !== undefined
-    );
+    ).catch(refused);
+    const records = await substitutionRecords(tolerances.activeRowFor);
     return this.withExportBuild(document, (kernel, build) => {
       // #2498: the bodies the mesh writers write, each as they write it:
       // from its part's own row, scaled into the export unit and placed
       // where the assembly solved it (`exportBodySolidsFor`, posed), so the
       // check measures the file's facets rather than the unplaced part.
-      const bodiesFor = (override: RowOverrideSet) =>
-        meshExportBodies(
-          document,
-          build,
-          rows,
-          requested,
-          override,
-          tolerances.failures
-        );
-      let selection: ReturnType<typeof bodiesFor>;
+      // #2860: of each file the export writes (one per body, `perBody`),
+      // with the parts the user chose to substitute and nothing else: a
+      // file the export refuses refuses the check, as does a substitution
+      // a format cannot record (`exportMesh`, `exportStl`).
+      const listed: BodyId[] = [];
+      const rowSolids = new Map<BodyId, RowWrittenBody>();
       try {
-        selection = bodiesFor(NO_ROW_OVERRIDE);
+        for (const file of tolerances.perBody
+          ? requested.map((bodyId) => [bodyId])
+          : [requested]) {
+          const selection = meshExportBodies(
+            document,
+            build,
+            rows,
+            file,
+            rowOverrideSet(tolerances.activeRowFor),
+            tolerances.failures
+          );
+          const unrecorded = tolerances.formats?.find(
+            (format) => format !== '3mf'
+          );
+          if (records && selection.substitutions.length > 0 && unrecorded)
+            throw new Error(records.unrecordedSubstitutionRefusal(unrecorded));
+          for (const bodyId of selection.bodyIds)
+            if (!listed.includes(bodyId)) listed.push(bodyId);
+          for (const [bodyId, solid] of selection.rowSolids)
+            rowSolids.set(bodyId, solid);
+        }
       } catch (error) {
-        // #2463: the export refuses a part pinned to a row that cannot be
-        // built until the user chooses the active row for it, which is
-        // then the only file it writes of the part: the check measures it.
-        const parts = substitutableOf(error);
-        if (parts.length === 0) throw error;
-        selection = bodiesFor(rowOverrideSet(parts));
+        refused(error);
       }
-      const { bodyIds: listed, rowSolids } = selection;
       const hidden = getParameterHiddenBodyIds(document);
       const bodyIds = listed.filter(
         (id) =>
@@ -12025,18 +12057,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         const shape = build.shapes.get(bodyId)!;
         return !shape.referenceMesh && shape.solids.length > 0;
       });
+      // The writers' own preparation: what it refuses (shared-source
+      // instances, a placement it cannot bake) the export refuses too.
+      let prepared: { bodyId: BodyId; solids: number[] }[] = [];
+      try {
+        if (solidBodies.length > 0)
+          prepared = this.exportBodySolidsFor(
+            kernel,
+            build,
+            document,
+            solidBodies,
+            units,
+            true,
+            rowSolids
+          );
+      } catch (error) {
+        refused(error);
+      }
       const posed = new Map(
-        solidBodies.length === 0
-          ? []
-          : this.exportBodySolidsFor(
-              kernel,
-              build,
-              document,
-              solidBodies,
-              units,
-              true,
-              rowSolids
-            ).map(({ bodyId, solids }) => [bodyId, solids])
+        prepared.map(({ bodyId, solids }) => [bodyId, solids])
       );
       const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
         const solids = posed.get(bodyId) ?? [];

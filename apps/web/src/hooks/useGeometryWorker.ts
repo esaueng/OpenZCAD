@@ -82,6 +82,7 @@ import type {
 } from '@openzcad/kernel-adapter/exact';
 import type { ActiveRowOverride } from '@openzcad/kernel-adapter/row-substitution';
 import type {
+  GeometryBinaryExportFormat,
   GeometryExportFormat,
   GeometryExportResult,
   GeometryWorkerPhase,
@@ -454,6 +455,15 @@ export interface GeometryWorkerApi {
       units?: UnitSystem;
       /** F06: check every body the document shows, ignoring `bodyIds`. */
       allShownBodies?: boolean;
+      /**
+       * #2860: the rest of the export's request (`exportModel`'s options),
+       * so the check measures what it writes; the export's refusal rejects
+       * with `exportRefusal` set.
+       */
+      rowId?: string;
+      activeRowFor?: ActiveRowOverride[];
+      formats?: (GeometryBinaryExportFormat | 'stl')[];
+      perBody?: boolean;
       onState?(state: GeometryWorkerState): void;
     }
   ): Promise<MeshQualityReport>;
@@ -1441,7 +1451,13 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           if (message.ok) {
             pending.resolve(message.report);
           } else {
-            pending.reject(new Error(message.error));
+            // #2860: the export's refusal stays one across the boundary.
+            pending.reject(
+              Object.assign(
+                new Error(message.error),
+                message.exportRefusal ? { exportRefusal: true } : {}
+              )
+            );
           }
           return;
         }
@@ -2183,7 +2199,13 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           ? { angularTolerance: options.angularTolerance }
           : {}),
         ...(options?.units !== undefined ? { units: options.units } : {}),
-        ...(options?.allShownBodies ? { allShownBodies: true } : {})
+        ...(options?.allShownBodies ? { allShownBodies: true } : {}),
+        ...(options?.rowId !== undefined ? { rowId: options.rowId } : {}),
+        ...(options?.activeRowFor
+          ? { activeRowFor: options.activeRowFor }
+          : {}),
+        ...(options?.formats ? { formats: options.formats } : {}),
+        ...(options?.perBody ? { perBody: true } : {})
       });
       if (!posted.ok) {
         return Promise.reject(new Error('Geometry worker is unavailable.'));

@@ -372,6 +372,16 @@ export type GeometryWorkerRequest =
       /** The space the writer tessellates in; millimetres when unset. */
       units?: UnitSystem; /** F06: as for an export, every body the document shows. */
       allShownBodies?: boolean;
+      /**
+       * #2860: the rest of the export's request, as its 'export' requests
+       * carry it: the row built from `document` (`rowId`), the parts chosen
+       * to write using the active configuration, the formats written and
+       * whether each body is a file of its own.
+       */
+      rowId?: string;
+      activeRowFor?: ActiveRowOverride[];
+      formats?: (GeometryBinaryExportFormat | 'stl')[];
+      perBody?: boolean;
     }
   | {
       /**
@@ -712,7 +722,14 @@ export type GeometryMeshQualityResult =
       requestId: string;
       report: MeshQualityReport;
     }
-  | { type: 'mesh-quality'; ok: false; requestId: string; error: string };
+  | {
+      type: 'mesh-quality';
+      ok: false;
+      requestId: string;
+      error: string;
+      /** #2860: `error` is the export's refusal of the request checked. */
+      exportRefusal?: true;
+    };
 
 export type GeometryDrawingTessellationResult =
   | {
@@ -1033,6 +1050,20 @@ const EXACT_EXPORT_PLAN_OPTIONS = { failures: exportFailureReader };
  * the reader the exact plan uses. A row a failure leaves nothing of is
  * refused, by reason. #2498: the printability check reads the same list.
  */
+/**
+ * #2860: `error`, thrown where a mesh export of the same request is
+ * refused, marked as that refusal for the check (`exportRefusal`). A
+ * cancellation is not one.
+ */
+function exportRefused(error: unknown): never {
+  if (
+    error instanceof Error &&
+    (error as { category?: unknown }).category !== 'cancelled'
+  )
+    Object.assign(error, { exportRefusal: true });
+  throw error;
+}
+
 async function rowMeshBodies(exact: ExactKernel, document: ProjectDocument) {
   const row = await exact.documentExportBuild(document);
   const scope = rowExportScope(document, row);
@@ -2108,13 +2139,22 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         return;
       }
       if (request.type === 'mesh-quality') {
+        // #2860: another row is built as its mesh file builds it
+        // (`exportConfigurationRow`), and refused with the same reason.
+        const checked =
+          request.rowId !== undefined
+            ? await exact
+                .exportConfigurationRow(document, request.rowId)
+                .catch(exportRefused)
+            : document;
         // #2498: the bodies the mesh file writes, read as the export reads
-        // them: a row's, less what its build holds back; the active row's,
-        // through its builds' failures (#2825).
+        // them: a row's, less what its build holds back (refused, as its
+        // file is, when that is all of it); the active row's, through its
+        // builds' failures (#2825).
         const report = await exact.meshQuality(
-          document,
+          checked,
           request.allShownBodies
-            ? (await rowMeshBodies(exact, document)).bodyIds
+            ? (await rowMeshBodies(exact, checked).catch(exportRefused)).bodyIds
             : request.bodyIds,
           request.deflection,
           {
@@ -2124,7 +2164,18 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             ...(request.units ? { units: request.units } : {}),
             ...(request.angularTolerance !== undefined
               ? { angularTolerance: request.angularTolerance }
-              : {})
+              : {}),
+            ...(request.activeRowFor
+              ? { activeRowFor: request.activeRowFor }
+              : {}),
+            ...(request.formats
+              ? {
+                  formats: request.formats.map((format) =>
+                    format === 'stl' ? ('stl-ascii' as const) : format
+                  )
+                }
+              : {}),
+            ...(request.perBody ? { perBody: true } : {})
           }
         );
         post({
@@ -2765,7 +2816,11 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         type: 'mesh-quality',
         ok: false,
         requestId: request.requestId,
-        error: message
+        error: message,
+        ...((error as { exportRefusal?: unknown } | null)?.exportRefusal ===
+        true
+          ? { exportRefusal: true as const }
+          : {})
       });
     } else if (request.type === 'drawing-tessellation') {
       post({

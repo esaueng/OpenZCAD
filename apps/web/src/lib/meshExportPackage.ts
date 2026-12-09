@@ -10,6 +10,7 @@ import {
   type CadBinaryExportFormat
 } from './desktopBridge';
 import { exportFileStem } from './model';
+import { PER_BODY_ROW_MESSAGE } from './modelExportScope';
 import { saveFile } from './saveFile';
 import {
   MESH_PACKAGE_UNITS_MANIFEST,
@@ -373,7 +374,7 @@ function exportMeshPackage(input: MeshExportRequest): void {
     input.options;
   const { target } = input;
   if (perBody && target.allShownBodies) {
-    input.setStatus('Show this configuration to export one file per body.');
+    input.setStatus(PER_BODY_ROW_MESSAGE);
     return;
   }
   const stem = input.stemOf(target.rowName);
