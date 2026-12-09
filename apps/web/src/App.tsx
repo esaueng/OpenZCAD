@@ -21413,7 +21413,10 @@ export function App() {
       const running = interactionRef.current;
       return savePreviewBlockedReason({
         sketching: running.mode === 'sketch',
+        // Any validated commit (an in-place Done, an Extrude edit's Apply, a
+        // direct edit's release) holds the commit lock while it lands.
         editLanding:
+          validatedFeature.isRunning() ||
           inPlaceRef.current.isCommitting() ||
           (isOperationState(running) && running.phase === 'validating')
       });
@@ -21439,6 +21442,9 @@ export function App() {
         );
         return;
       }
+      // An edit confirmed while the version loaded keeps its own progress
+      // line: the preview it would have been ends here (#2424).
+      if (blockedReason() !== null) return;
       const { document: snapshot, recovered } = loaded;
       const label = checkpointLabel(checkpoint);
       setStatus(`Building “${label}” for preview…`);
