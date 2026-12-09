@@ -1554,8 +1554,13 @@ function fiveParts(name: string) {
 for (const [width, height, touch] of [
   [390, 844, false],
   [390, 844, true],
-  [1024, 768, false]
+  [1024, 768, false],
+  [390, 380, false]
 ] as const) {
+  // In a window this short (390 × 380) the card and the sidebar's header and first
+  // rows do not both fit over the search bar: the sidebar keeps those
+  // (review of #2961) and the card its Dismiss, past the sidebar's end.
+  const short = height < 500;
   test(`a long refusal stays clear of the open Assembly sidebar at ${width} × ${height}${touch ? ' (touch)' : ''}`, async ({
     browser
   }) => {
@@ -1601,7 +1606,7 @@ for (const [width, height, touch] of [
     await page.getByRole('button', { name: 'Assemble', exact: true }).click();
     const sidebar = page.getByRole('complementary', { name: 'Assembly' });
     await expect(
-      sidebar.getByRole('button', { name: 'Box 5 Not joined' })
+      sidebar.getByRole('button', { name: 'Box 1', exact: false }).first()
     ).toBeVisible({
       timeout: 60_000
     });
@@ -1612,13 +1617,22 @@ for (const [width, height, touch] of [
     ]);
     const panel = page.locator('.assembly-panel');
     await expect
+      .poll(() => reachable(card.getByRole('button', { name: /^Dismiss/ })))
+      .toBe(true);
+    // The sidebar keeps its header and its first part to a press.
+    await expect
+      .poll(() => reachable(panel.locator('.assembly-row-name').first()))
+      .toBe(true);
+    if (short) {
+      expect((await panel.boundingBox())!.height).toBeGreaterThanOrEqual(131);
+      await context.close();
+      return;
+    }
+    await expect
       .poll(async () =>
         overlap((await card.boundingBox())!, (await panel.boundingBox())!)
       )
       .toBe(false);
-    await expect
-      .poll(() => reachable(card.getByRole('button', { name: /^Dismiss/ })))
-      .toBe(true);
     // Every letter of the file name shows, none under the sidebar, and a
     // line of it holds more than a few of them.
     const name = card.locator('.activity-pill-name');

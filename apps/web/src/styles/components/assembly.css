@@ -7,6 +7,8 @@
 :root {
   /* The sidebar's width; the motion timeline starts past it. */
   --assembly-sidebar-w: 304px;
+  /* Its header and first rows, which a notice never takes (below). */
+  --assembly-sidebar-least-h: 132px;
 }
 
 /* ── The sidebar island ──────────────────────────────────── */
@@ -35,7 +37,11 @@
    32px at 1024 × 768. While one is up the sidebar ends above the stack, by
    the heights the lane reserves for it (the status row, or the card's or
    the refusal's measured height, each with its 12px gap, then the Undo
-   toast's 34px and gap), and its sections scroll in what is left. Each
+   toast's 34px and gap), and its sections scroll in what is left. It
+   keeps its header and first rows, though (--assembly-sidebar-least-h):
+   at 390 × 380 a refusal's card left it 113px, and under a motion
+   timeline next to nothing (review of #2961). There the card's end, with
+   its Dismiss, still stands clear past the sidebar's 314px. Each
    rule names the float as its subject, so a notice coming and going
    restyles the sidebar, not the whole stage
    (test/has-invalidation-scope.test.ts). */
@@ -63,9 +69,12 @@
     )
   )
   > .assembly-panel-float {
-  --assembly-notice-foot: calc(
-    var(--lane-base, 52px) + var(--assembly-notice-status, 0px) +
-      var(--assembly-notice-undo, 0px)
+  --assembly-notice-foot: min(
+    calc(
+      var(--lane-base, 52px) + var(--assembly-notice-status, 0px) +
+        var(--assembly-notice-undo, 0px)
+    ),
+    calc(100% - var(--stage-top) - var(--assembly-sidebar-least-h))
   );
 }
 

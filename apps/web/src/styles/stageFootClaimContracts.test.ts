@@ -109,7 +109,7 @@ describe('the stage’s foot claim', () => {
       /\.assembly-panel-float \{[^}]*bottom:\s*max\([^;]*var\(--assembly-notice-foot, 0px\)/
     );
     expect(read('assembly.css')).toMatch(
-      /> \.assembly-panel-float \{\s*--assembly-notice-foot:\s*calc\(\s*var\(--lane-base, 52px\) \+ var\(--assembly-notice-status, 0px\) \+\s*var\(--assembly-notice-undo, 0px\)\s*\);/
+      /> \.assembly-panel-float \{\s*--assembly-notice-foot:\s*min\(\s*calc\(\s*var\(--lane-base, 52px\) \+ var\(--assembly-notice-status, 0px\) \+\s*var\(--assembly-notice-undo, 0px\)\s*\),\s*calc\(100% - var\(--stage-top\) - var\(--assembly-sidebar-least-h\)\)\s*\);/
     );
   });
 });
