@@ -42,7 +42,13 @@ export function withLiveBodies(
  * optionally a third body (a pivot screw) that is not in the assembly.
  */
 export function scissorsManager(
-  options: { components?: boolean; joint?: boolean; screw?: boolean } = {}
+  options: {
+    components?: boolean;
+    joint?: boolean;
+    screw?: boolean;
+    /** The pivot turns and slides (Angle, Distance) instead of only turning. */
+    cylindrical?: boolean;
+  } = {}
 ) {
   const manager = new CommandManager(
     createProjectDocument('Scissors', toUserId('user_assemble'))
@@ -80,11 +86,11 @@ export function scissorsManager(
         joint: {
           id: 'joint_pin',
           name: 'Pivot',
-          kind: 'revolute',
+          kind: options.cylindrical ? 'cylindrical' : 'revolute',
           parent: { componentId: 'comp_a', frame: PIVOT },
           child: { componentId: 'comp_b', frame: PIVOT },
-          values: [12],
-          limits: [null]
+          values: options.cylindrical ? [12, 0] : [12],
+          limits: options.cylindrical ? [null, null] : [null]
         }
       })
     );

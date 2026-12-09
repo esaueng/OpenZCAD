@@ -591,12 +591,12 @@ export const assemblyRuntime = {
     });
   },
   /**
-   * Stops a motion study's clock where it is, keeping the pose it shows,
-   * as a pause at that frame would (#2835). Anything else playing is left
-   * to `stop`.
+   * Stops the clock where it is, keeping the pose it shows: a motion
+   * study's frame (#2835), or a joint sweep's, as a `once` sweep's end
+   * leaves it (#2957). `stop` instead puts the saved values back.
    */
-  pauseStudy(): void {
-    if (state.playback?.kind !== 'study') return;
+  pausePlayback(): void {
+    if (!state.playback) return;
     patch({ playback: null });
   },
   /** Stops playback; the parts return to their saved values. */

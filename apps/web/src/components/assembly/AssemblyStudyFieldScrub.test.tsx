@@ -18,8 +18,11 @@ import { MotionStudyTimeline } from './MotionStudyTimeline';
  * Assemble workspace shows them. Scrubbing the timeline must never write
  * through the value field, whatever its focus.
  */
-function mount({ touch = false }: { touch?: boolean } = {}) {
-  const fixture = scissorsManager({ joint: true });
+function mount({
+  touch = false,
+  cylindrical = false
+}: { touch?: boolean; cylindrical?: boolean } = {}) {
+  const fixture = scissorsManager({ joint: true, cylindrical });
   fixture.manager.execute(
     commandFactories.setAssemblyStudy({
       study: createDefaultStudy(fixture.manager.document.assembly, 'study_1')
@@ -439,6 +442,31 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ]);
   });
 
+  it('a value typed during an Animate sweep survives the next frames, paused where it shows, and Enter saves it (#2957)', () => {
+    const { fixture } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    const shown = getAssemblyRuntime().overrides.get('joint_pin');
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '80' } });
+    frame(0.9);
+    frame(1.3);
+    expect(angle().value).toBe('80');
+    // The sweep stopped on the frame it showed, keeping that pose.
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual(shown);
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([80]);
+  });
+
   it('typing during an Animate sweep, with no study open, still saves the typed value', () => {
     const { fixture } = mount();
     const frame = playbackFrames(fixture);
@@ -458,5 +486,52 @@ describe('a joint value field while a motion study records (#2087)', () => {
         (joint) => joint.id === 'joint_pin'
       )?.values
     ).toEqual([80]);
+  });
+
+  it('committing one motion keys only that motion, leaving a key a limit holds short of (#2958)', () => {
+    const { fixture, refresh } = mount({ cylindrical: true });
+    const turn = [
+      { t: 0, value: 12, easing: 'linear' as const },
+      { t: 1, value: 80, easing: 'linear' as const }
+    ];
+    act(() => {
+      fixture.manager.execute(
+        commandFactories.setAssemblyStudy({
+          study: {
+            ...createDefaultStudy(fixture.manager.document.assembly, 'study_1'),
+            tracks: [{ jointId: 'joint_pin', dof: 0, keys: turn }]
+          }
+        })
+      );
+      fixture.manager.execute(
+        commandFactories.updateAssemblyJoint(
+          { jointId: 'joint_pin', limits: [{ min: -90, max: 40 }, null] },
+          'Set joint limits'
+        )
+      );
+    });
+    refresh();
+    const frame = playbackFrames(fixture);
+    // Paused at 1.00 s, where the Angle key of 80° shows at its 40° limit.
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0));
+    frame(1);
+    act(() => assemblyRuntime.pausePlayback());
+    expect(screen.getByLabelText<HTMLInputElement>('Angle').value).toBe('40');
+    const distance = screen.getByLabelText<HTMLInputElement>('Distance');
+    act(() => distance.focus());
+    fireEvent.change(distance, { target: { value: '5' } });
+    fireEvent.keyDown(distance, { key: 'Enter' });
+
+    expect(fixture.manager.document.assembly?.studies[0]?.tracks).toEqual([
+      { jointId: 'joint_pin', dof: 0, keys: turn },
+      {
+        jointId: 'joint_pin',
+        dof: 1,
+        keys: [
+          { t: 0, value: 0, easing: 'linear' },
+          { t: 1, value: 5, easing: 'linear' }
+        ]
+      }
+    ]);
   });
 });
