@@ -355,4 +355,33 @@ describe('a joint value field while a motion study records (#2087)', () => {
       { t: 2, value: 80 }
     ]);
   });
+
+  it('typing a value while the study plays pauses it, so the value is keyed at the time it was typed (#2835)', async () => {
+    const { ruler, keys } = mount();
+    // The playback driver's frames, as `assemblyPlayback` advances them.
+    const frame = (t: number) => {
+      if (getAssemblyRuntime().playback)
+        act(() => assemblyRuntime.setStudyTime(t));
+    };
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0.5));
+    frame(0.5);
+    expect(getAssemblyRuntime().playback).not.toBeNull();
+    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle.focus());
+    fireEvent.change(angle, { target: { value: '80' } });
+    // The clock stops where the value was typed: no frame carries the
+    // playhead on before the field commits.
+    expect(getAssemblyRuntime().playback).toBeNull();
+    frame(1.2);
+    expect(getAssemblyRuntime().studyTimeS).toBe(0.5);
+    expect(angle.value).toBe('80');
+
+    await pressRulerFrom(angle, ruler, 150);
+
+    expect(getAssemblyRuntime().studyTimeS).toBe(1.5);
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 0.5, value: 80 }
+    ]);
+  });
 });
