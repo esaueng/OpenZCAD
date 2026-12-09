@@ -13072,14 +13072,18 @@ export function App() {
     for (const listener of [...measurementsLoadedListenersRef.current])
       listener();
   }, [measurementHydratedProjectId]);
-  /** A conversion's check, kept while its project stays open (#2361). */
+  /**
+   * The conversions' checks of the open project, oldest first, kept while
+   * it stays open (#2361): undoing several conversions in a row passes each
+   * row back through every one.
+   */
   const checkedMeasurementsRef = useRef<{
     projectId: string;
-    update: (
+    updates: ((
       current: Measurement[],
       unit: UnitSystem,
       revision: number
-    ) => Measurement[];
+    ) => Measurement[])[];
   } | null>(null);
   useEffect(() => {
     const checked = checkedMeasurementsRef.current;
@@ -13091,7 +13095,10 @@ export function App() {
     }
     if (measurementHydratedProjectId !== current.projectId) return;
     setMeasurements((rows) =>
-      checked.update(rows, current.units, current.version)
+      checked.updates.reduceRight(
+        (kept, update) => update(kept, current.units, current.version),
+        rows
+      )
     );
   }, [
     doc?.projectId,
@@ -30956,7 +30963,14 @@ export function App() {
         return () => listeners.delete(listener);
       },
       keepCheckedMeasurements: (projectId, update) => {
-        checkedMeasurementsRef.current = { projectId, update };
+        const kept = checkedMeasurementsRef.current;
+        checkedMeasurementsRef.current = {
+          projectId,
+          updates: [
+            ...(kept?.projectId === projectId ? kept.updates : []).slice(-7),
+            update
+          ]
+        };
       },
       showConverted: (result) => {
         const next = result.document;

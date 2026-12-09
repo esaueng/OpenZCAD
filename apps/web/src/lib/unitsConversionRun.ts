@@ -30,7 +30,8 @@ import type {
 import { copyLineageNote } from './copyBranchPoint';
 import {
   applyKeptMeasurementCheck,
-  lostKeptMeasurementsSentence
+  lostKeptMeasurementsSentence,
+  uncheckedKeptMeasurementsSentence
 } from './measurementConversionCheck';
 import type { Measurement } from './measurements';
 import { summarizeLocalDocument } from './projectShelf';
@@ -84,7 +85,9 @@ export interface UnitsConversionHost {
    * From now on while `projectId` stays open, passes its kept Measure rows
    * through `update` with the unit and version of the document whenever
    * either changes (an undo or redo of the conversion), starting with the
-   * document on screen now. Replaces any earlier one.
+   * document on screen now. Kept beside the earlier conversions' updates,
+   * each a no-op outside its own two units, so undoing several in turn
+   * puts each row back through every one.
    */
   keepCheckedMeasurements(
     projectId: string,
@@ -333,7 +336,7 @@ export async function convertStoredUnitsCopy(
   onStep('converting');
   const outcome = await host.convert(preparation);
   if (!outcome.ok) return { ...outcome, context: notConverted };
-  const message = `Made “${opened.name}” and converted it to ${CONVERT_UNIT_WORDS[to]}. ${project.name} is unchanged. “${unitsConvertCheckpointName(preparation.payload.from, to)}” was saved in the copy first.${copyLineageNote(opened, project.name)}${measurementWarning}${lostKeptMeasurementsSentence(preparation.measurements)}`;
+  const message = `Made “${opened.name}” and converted it to ${CONVERT_UNIT_WORDS[to]}. ${project.name} is unchanged. “${unitsConvertCheckpointName(preparation.payload.from, to)}” was saved in the copy first.${copyLineageNote(opened, project.name)}${measurementWarning}${lostKeptMeasurementsSentence(preparation.measurements)}${uncheckedKeptMeasurementsSentence(preparation.measurementsUnchecked === true)}`;
   host.setStatus(message);
   return { ok: true, message };
 }

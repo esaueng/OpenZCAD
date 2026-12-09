@@ -167,7 +167,15 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
     id: string,
     sourceUnit: 'mm' | 'inch',
     status: 'current' | 'unresolved'
-  ) => ({ id, label: id, status, sourceUnit }) as Measurement;
+  ) =>
+    ({
+      id,
+      label: id,
+      status,
+      sourceUnit,
+      targets: [],
+      visible: true
+    }) as unknown as Measurement;
 
   it('keeps the rows the check re-attached and names the ones it could not', async () => {
     withLockManager();
@@ -370,6 +378,20 @@ describe('Convert a copy after its run module loads', () => {
     );
     expect(message).toMatch(/ Its kept measurements could not be copied\.$/);
     expect(run.setStatus).toHaveBeenCalledWith(message);
+  });
+
+  it('says when the copy’s kept measurements could not be checked (#2361)', async () => {
+    const { run, copy } = copyHost({
+      prepare: vi.fn(async () => ({
+        ...preparedFor(boxDocument('Bracket (copy)')),
+        measurementsUnchecked: true as const
+      }))
+    });
+    void copy;
+    const outcome = await convertStoredUnitsCopy(run, 'inch', () => undefined);
+    expect(outcome.ok && outcome.message).toMatch(
+      / Kept measurements could not be read, so they were not checked; any on a Boolean result may show Unresolved\.$/
+    );
   });
 
   it('says how far it got when the copy is not made, or does not open', async () => {

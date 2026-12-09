@@ -101,25 +101,52 @@ export function checkKeptMeasurementsAcrossConversion(
   };
 }
 
-/** A row's content apart from the revisions it was measured or checked at. */
-function contentKey(row: Measurement): string {
-  const {
-    sourceRevision: _sourceRevision,
-    checkedRevision: _checkedRevision,
-    ...content
-  } = row;
-  return JSON.stringify(content);
+/**
+ * What names a row's measured entities: its id, the unit it is kept in and
+ * each target's identity. A refresh changes none of it (status, reading,
+ * annotation and revisions are all it rewrites, an unresolved target keeping
+ * its identity), so a row the workbench re-measured since the check still
+ * matches; a re-pick does change it.
+ */
+function identityKey(row: Measurement): string {
+  return JSON.stringify([
+    row.id,
+    row.kind,
+    row.sourceUnit,
+    row.targets.map((target) => [
+      target.bodyId,
+      target.kind,
+      target.semantic,
+      target.topologyId ?? null,
+      target.hash ?? null,
+      target.reference ?? null,
+      target.identityUnit ?? null
+    ])
+  ]);
+}
+
+/** `swap` carrying what the user set on `row` since the check. */
+function withUserFields(swap: Measurement, row: Measurement): Measurement {
+  const { renamed: _renamed, note: _note, ...rest } = swap;
+  return {
+    ...rest,
+    label: row.label,
+    visible: row.visible,
+    ...(row.renamed !== undefined ? { renamed: row.renamed } : {}),
+    ...(row.note !== undefined ? { note: row.note } : {})
+  };
 }
 
 /**
  * `current` as the document now stored in `unit`, at `revision`, needs it
- * from the check. In the converted unit, each row the check re-attached and
- * still as it was checked becomes its converted self, measured at
- * `revision`; back in the source unit (the conversion undone), each such
- * converted row that has not changed since becomes the row as it was
- * checked, whose identity names its entity there again. A row changed since
- * either way (renamed, re-picked, deleted) is left to the workbench's
- * refresh. Returns `current` itself when nothing changes.
+ * from the check. In the converted unit, each row the check re-attached
+ * that still names what it named when checked becomes its converted self,
+ * measured at `revision`; back in the source unit (the conversion undone),
+ * each such converted row that still names the converted entities becomes
+ * the row as it was checked, whose identity names its entity there again.
+ * Either way the row keeps the label, note and visibility it has now. A row
+ * re-picked or deleted since is left to the workbench's refresh. Returns
+ * `current` itself when nothing changes.
  */
 export function applyKeptMeasurementCheck(
   current: Measurement[],
@@ -134,18 +161,18 @@ export function applyKeptMeasurementCheck(
     if (after.status !== 'current') continue;
     if (forward) {
       const { checkedRevision: _checkedRevision, ...converted } = after;
-      swaps.set(`${before.id}\n${contentKey(before)}`, {
+      swaps.set(identityKey(before), {
         ...converted,
         sourceRevision: revision
       });
-    } else swaps.set(`${after.id}\n${contentKey(after)}`, before);
+    } else swaps.set(identityKey(after), before);
   }
   let changed = false;
   const next = current.map((row) => {
-    const swap = swaps.get(`${row.id}\n${contentKey(row)}`);
+    const swap = swaps.get(identityKey(row));
     if (!swap) return row;
     changed = true;
-    return swap;
+    return withUserFields(swap, row);
   });
   return changed ? next : current;
 }
@@ -163,4 +190,14 @@ export function lostKeptMeasurementsSentence(
   return lost.length === 1
     ? ` The kept measurement ${names} could not be re-attached and shows Unresolved; measure it again.`
     : ` ${lost.length} kept measurements could not be re-attached and show Unresolved (${names}); measure them again.`;
+}
+
+/**
+ * The outcome's sentence for a check whose kept rows never loaded, with a
+ * leading space, or ''.
+ */
+export function uncheckedKeptMeasurementsSentence(unchecked: boolean): string {
+  return unchecked
+    ? ' Kept measurements could not be read, so they were not checked; any on a Boolean result may show Unresolved.'
+    : '';
 }

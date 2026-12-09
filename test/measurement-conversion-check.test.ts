@@ -379,7 +379,7 @@ describe('the conversion check of kept rows', () => {
     expect(check.lost).toEqual([]);
   });
 
-  it('keeps a re-attached row only while it is still as checked', () => {
+  it('keeps a re-attached row only while it names what was checked', () => {
     const row = keptArea();
     const check = checkKeptMeasurementsAcrossConversion(
       'project-1',
@@ -407,14 +407,73 @@ describe('the conversion check of kept rows', () => {
     const list = [row];
     expect(applyKeptMeasurementCheck(list, check, 'cm', 2)).toBe(list);
 
+    // A refresh since (status, reading, annotation) does not block the
+    // undo, and the label the user gave the row since is kept.
+    const refreshed = {
+      ...attached!,
+      status: 'unresolved' as const,
+      reason: 'not-found' as const,
+      result: { ...attached!.result, value: 0 },
+      annotation: undefined,
+      label: 'Renamed in inches',
+      checkedRevision: 7
+    };
+    expect(applyKeptMeasurementCheck([refreshed], check, 'mm', 8)).toEqual([
+      { ...row, label: 'Renamed in inches' }
+    ]);
+
     const renamed = { ...row, label: 'Renamed since' };
-    const renamedList = [renamed];
-    expect(applyKeptMeasurementCheck(renamedList, check, 'inch', 2)).toBe(
-      renamedList
+    expect(
+      applyKeptMeasurementCheck([renamed], check, 'inch', 2)[0]
+    ).toMatchObject({ label: 'Renamed since', sourceUnit: 'inch' });
+    // A row re-picked since names something else: left to the workbench.
+    const repicked = [
+      {
+        ...row,
+        targets: [{ ...row.targets[0]!, topologyId: 'face:99', hash: 99 }]
+      }
+    ];
+    expect(applyKeptMeasurementCheck(repicked, check, 'inch', 2)).toBe(
+      repicked
     );
-    const renamedAfter = [{ ...attached!, label: 'Renamed since' }];
-    expect(applyKeptMeasurementCheck(renamedAfter, check, 'mm', 3)).toBe(
-      renamedAfter
+  });
+
+  it('undoes two conversions in a row through both checks', () => {
+    const row = keptArea();
+    const inchBody = body(1 / INCH, [topFace(1 / INCH, 905)]);
+    const toInch = checkKeptMeasurementsAcrossConversion(
+      'project-1',
+      [row],
+      { unit: 'mm', bodies: [source], revision: 1 },
+      { unit: 'inch', bodies: [inchBody], revision: 1 }
+    );
+    const [inInch] = applyKeptMeasurementCheck([row], toInch, 'inch', 2);
+    const toCm = checkKeptMeasurementsAcrossConversion(
+      'project-1',
+      [inInch!],
+      { unit: 'inch', bodies: [inchBody], revision: 2 },
+      { unit: 'cm', bodies: [body(0.1, [topFace(0.1, 906)])], revision: 2 }
+    );
+    expect(toCm.lost).toEqual([]);
+    // As the workspace applies them: newest first, each a no-op outside
+    // its own two units.
+    const checks = [toInch, toCm];
+    const at = (rows: Measurement[], unit: 'mm' | 'inch' | 'cm', rev: number) =>
+      checks.reduceRight(
+        (kept, check) => applyKeptMeasurementCheck(kept, check, unit, rev),
+        rows
+      );
+    const inCm = at([inInch!], 'cm', 3);
+    expect(inCm[0]!.targets[0]!.hash).toBe(906);
+    // Both undone before any build arrives: back to the original identity.
+    const undoneOnce = at(inCm, 'inch', 4);
+    expect(undoneOnce[0]!.targets[0]!.hash).toBe(905);
+    const undoneTwice = at(undoneOnce, 'mm', 5);
+    expect(undoneTwice[0]!.targets[0]!.hash).toBe(21);
+    expect(undoneTwice[0]!.sourceUnit).toBe('mm');
+    // And redone.
+    expect(at(at(undoneTwice, 'inch', 6), 'cm', 7)[0]!.targets[0]!.hash).toBe(
+      906
     );
   });
 });
