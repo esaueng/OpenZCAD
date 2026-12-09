@@ -536,7 +536,8 @@ describe('measurements across a stored-unit conversion', () => {
         doc.projectId,
         'inch',
         converted.version,
-        (rows, revision) => applyKeptMeasurementCheck(rows, check, revision)
+        (rows, revision, bodies) =>
+          applyKeptMeasurementCheck(rows, check, revision, bodies)
       )
     );
     const ready = (props: Partial<MeasurementWorkbenchInput>) =>
@@ -578,6 +579,32 @@ describe('measurements across a stored-unit conversion', () => {
       })
     );
     expect(result.current.measurements[0]!.targets[0]!.hash).toBe(921);
+  });
+
+  it('keeps the original identity when the checked face is gone from the first converted build (#2361)', async () => {
+    const { converted, result, ready } = await checkedAcrossConversion();
+    // The Boolean suppressed before the first inch build: no face.
+    const bare = {
+      ...plate(1 / 25.4, 921),
+      topology: { faces: [], edges: [] }
+    };
+    const later = { ...converted, version: converted.version + 1 };
+    ready({
+      doc: later,
+      representations: { 'body-1': bare },
+      renderedRepresentations: { 'body-1': bare },
+      viewerBodies: [bare]
+    });
+    await waitFor(() =>
+      expect(result.current.measurements[0]).toMatchObject({
+        status: 'unresolved',
+        sourceUnit: 'inch'
+      })
+    );
+    // Still the mm identity it was kept with: an undo resolves it again.
+    const [row] = result.current.measurements;
+    expect(row!.targets[0]!.hash).toBe(21);
+    expect(row!.targets[0]!.identityUnit).toBe('mm');
   });
 
   it('drops the check when the conversion is undone before its bodies arrive (#2361)', async () => {

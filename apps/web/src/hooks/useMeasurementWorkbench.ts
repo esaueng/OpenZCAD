@@ -384,14 +384,22 @@ export function useMeasurementWorkbench({
     projectId: string;
     unit: UnitSystem;
     version: number;
-    apply: (rows: Measurement[], revision: number) => Measurement[];
+    apply: (
+      rows: Measurement[],
+      revision: number,
+      bodies: readonly DerivedBodyRepresentation[]
+    ) => Measurement[];
   } | null>(null);
   const installCheckedMeasurements = useCallback(
     (
       projectId: string,
       unit: UnitSystem,
       version: number,
-      apply: (rows: Measurement[], revision: number) => Measurement[]
+      apply: (
+        rows: Measurement[],
+        revision: number,
+        bodies: readonly DerivedBodyRepresentation[]
+      ) => Measurement[]
     ) => {
       pendingCheckRef.current = { projectId, unit, version, apply };
     },
@@ -428,7 +436,9 @@ export function useMeasurementWorkbench({
       pendingCheckRef.current = null;
     else if (pending && measurementHydratedProjectId === doc.projectId) {
       pendingCheckRef.current = null;
-      setMeasurements((current) => pending.apply(current, pending.version));
+      setMeasurements((current) =>
+        pending.apply(current, pending.version, bodies)
+      );
     }
     if (!measurementApi) return;
     const previous = [...byUnit]

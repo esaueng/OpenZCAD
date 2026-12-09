@@ -19,6 +19,7 @@ import {
 import {
   DEFAULT_PROJECT_ORGANIZATION,
   type ProjectDocument,
+  type DerivedBodyRepresentation,
   type ProjectSummary,
   type UnitSystem
 } from '@openzcad/shared';
@@ -91,7 +92,11 @@ export interface UnitsConversionHost {
     projectId: string,
     unit: UnitSystem,
     version: number,
-    apply: (current: Measurement[], revision: number) => Measurement[]
+    apply: (
+      current: Measurement[],
+      revision: number,
+      bodies: readonly DerivedBodyRepresentation[]
+    ) => Measurement[]
   ): void;
   setStatus(message: string): void;
 }
@@ -248,7 +253,8 @@ export async function convertStoredUnitsInPlace(
       check.projectId,
       check.to,
       result.document.version,
-      (current, revision) => applyKeptMeasurementCheck(current, check, revision)
+      (current, revision, bodies) =>
+        applyKeptMeasurementCheck(current, check, revision, bodies)
     );
   const { from, to } = prepared.payload;
   const message = `Converted stored units to ${CONVERT_UNIT_WORDS[to]}. “${unitsConvertCheckpointName(from, to)}” was saved first: restore it from Revisions to go back.${lostKeptMeasurementsSentence(check)}`;

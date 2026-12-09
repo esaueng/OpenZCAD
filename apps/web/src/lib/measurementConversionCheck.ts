@@ -141,23 +141,50 @@ function withUserFields(installed: Measurement, row: Measurement): Measurement {
 }
 
 /**
+ * Whether every entity `row` names is in `bodies`: each target's body, and
+ * its face or edge by the identity the row carries.
+ */
+function namesPresent(
+  row: Measurement,
+  bodies: readonly DerivedBodyRepresentation[]
+): boolean {
+  return row.targets.every((target) => {
+    const body = bodies.find((candidate) => candidate.bodyId === target.bodyId);
+    if (!body) return false;
+    if (target.kind === 'body') return true;
+    const entries =
+      (target.kind === 'face' ? body.topology?.faces : body.topology?.edges) ??
+      [];
+    if (target.hash !== undefined)
+      return entries.some((entry) => entry.hash === target.hash);
+    if (target.topologyId !== undefined)
+      return entries.some((entry) => entry.topologyId === target.topologyId);
+    return true;
+  });
+}
+
+/**
  * `current` with each row the check re-attached, and that still names what
  * it named when checked, replaced by its converted self measured at
  * `revision` (with what the user set on it since). The workbench applies it
- * once, on the first refresh against the converted document's own bodies,
- * so those bodies are held when the row next needs them (an undo then
- * re-attaches it back from them, as any converted row). A row re-picked or
- * deleted since is left to that refresh. Returns `current` itself when
- * nothing changes.
+ * once, on the first refresh against the converted document's own
+ * `bodies`, so those bodies are held when the row next needs them (an undo
+ * then re-attaches it back from them, as any converted row). A converted
+ * row is installed only while `bodies` still have every entity it names:
+ * one edited away first (a suppressed Boolean, say) keeps the identity it
+ * was kept with, which an undo resolves again. A row re-picked or deleted
+ * since is left to that refresh too. Returns `current` itself when nothing
+ * changes.
  */
 export function applyKeptMeasurementCheck(
   current: Measurement[],
   check: KeptMeasurementConversionCheck,
-  revision: number
+  revision: number,
+  bodies: readonly DerivedBodyRepresentation[]
 ): Measurement[] {
   const installs = new Map<string, Measurement>();
   for (const { before, after } of check.rows) {
-    if (after.status !== 'current') continue;
+    if (after.status !== 'current' || !namesPresent(after, bodies)) continue;
     const { checkedRevision: _checkedRevision, ...converted } = after;
     installs.set(identityKey(before), {
       ...converted,

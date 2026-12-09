@@ -218,7 +218,7 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
     expect(unit).toBe('inch');
     // Installed for the converted document, at its version.
     expect(version).toBe(manager.document.version);
-    const kept = apply([attachedBefore, lostBefore], version);
+    const kept = apply([attachedBefore, lostBefore], version, []);
     expect(kept[0]).toEqual({
       ...row('Cap to top', 'inch', 'current'),
       sourceRevision: version
