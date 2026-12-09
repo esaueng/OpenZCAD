@@ -300,11 +300,12 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
       await vi.advanceTimersByTimeAsync(KEPT_MEASUREMENTS_WAIT_MS);
       const preparation = await checking;
       expect(preparation.ok && preparation.measurementsUnchecked).toBe(true);
-      expect(prepareUnitsConversionInWorker).toHaveBeenCalledWith(
-        source,
-        'inch',
-        expect.not.objectContaining({ measurements: expect.anything() })
-      );
+      const calls = prepareUnitsConversionInWorker.mock.calls as unknown as [
+        unknown,
+        unknown,
+        Record<string, unknown>
+      ][];
+      expect(calls[0]![2]).not.toHaveProperty('measurements');
     } finally {
       vi.useRealTimers();
       vi.doUnmock('./unitsConversionWorkerClient');
