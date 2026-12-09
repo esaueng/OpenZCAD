@@ -1534,21 +1534,13 @@ function unitVector(value: Vector3): Vector3 | null {
 }
 
 /**
- * Whether two span ends coincide to the roundoff of their own coordinates.
- * Never scaled by the body: a 5e-6 mm radial step on a 10 m part is a real
- * span, and drawing it is what keeps the figure and the drawing in step.
+ * Whether a span's two ends are the same point. Exactly, never within a
+ * tolerance: a 5e-6 mm radial step is a real span on a 10 m part or far
+ * from the origin alike, and a concentric pair's ends share one centre, so
+ * equal radii already give equal points.
  */
 function isZeroSpan(from: Vector3, to: Vector3): boolean {
-  const magnitude = Math.max(
-    1,
-    Math.abs(from.x),
-    Math.abs(from.y),
-    Math.abs(from.z),
-    Math.abs(to.x),
-    Math.abs(to.y),
-    Math.abs(to.z)
-  );
-  return distance(from, to) <= 8 * Number.EPSILON * magnitude;
+  return from.x === to.x && from.y === to.y && from.z === to.z;
 }
 
 const ENTITY_DISTANCE_LABELS: Record<EntityDistanceMode, string> = {

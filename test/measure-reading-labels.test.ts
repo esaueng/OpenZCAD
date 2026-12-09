@@ -236,6 +236,26 @@ describe('a radial difference is drawn as one (#2357)', () => {
     expect(row.annotation?.segments).toHaveLength(1);
   });
 
+  it('still draws a tiny radial step far from the origin', () => {
+    // Re-check of #2990: a cutoff scaled by the coordinates dropped the
+    // same 5e-6 mm step once the part sat at z = 1e10 mm.
+    const body = cylinder(2.5, 9);
+    const far = 1e10;
+    body.bbox = { min: p(-2.5, -2.5, far), max: p(2.5, 2.5, far + 9) };
+    body.topology!.edges[0] = rim('edge:bottom', 1, 2.5, far);
+    body.topology!.edges[1] = rim('edge:top', 2, 2.500005, far + 9);
+    const row = createEntityDistanceMeasurement(
+      'parallel',
+      [body],
+      rimTarget(body, 'edge:bottom', 1),
+      rimTarget(body, 'edge:top', 2),
+      1,
+      'mm'
+    ) as Measurement;
+    expect(row.result.value).toBeCloseTo(5e-6, 12);
+    expect(row.annotation?.segments).toHaveLength(1);
+  });
+
   it('keeps the radial qualifier in the CSV', () => {
     const body = cylinder();
     const row = createEntityDistanceMeasurement(
