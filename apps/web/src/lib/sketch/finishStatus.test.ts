@@ -84,16 +84,43 @@ describe('Finish Sketch wiring (#2471)', () => {
     'function startLineLengthDimension('
   );
 
-  it('waits for sketch edits still rebuilding before it decides', () => {
-    const wait = finish.indexOf('sketchEditsInFlightRef.current.size > 0');
+  it('waits for sketch edits still solving or rebuilding before it decides', () => {
+    const wait = finish.indexOf('await settleSketchEdits();');
     expect(wait).toBeGreaterThan(-1);
     expect(wait).toBeLessThan(finish.indexOf('const starting ='));
+    // Commits, the fillet's solve and a History Apply are tracked; a solve
+    // before the commit holds Finish through the solving flag (re-check of
+    // #2934).
     expect(
       between(
         'function commitSketchEdit(',
         'async function runSketchEditCommit('
       )
-    ).toMatch(/inFlight\.add\(settled\)/);
+    ).toMatch(/trackSketchEdit\(\s*runSketchEditCommit\(/);
+    expect(
+      between(
+        'async function settleSketchEdits(',
+        'async function runSketchEditCommit('
+      )
+    ).toMatch(
+      /sketchEditsInFlightRef\.current\.size > 0 \|\| sketchSolvingRef\.current/
+    );
+    expect(app).toMatch(
+      /const setSketchSolving = useCallback\(\(solving: boolean\) => \{\s*sketchSolvingRef\.current = solving;/
+    );
+    expect(app).toMatch(
+      /trackSketchEdit\(geometry\.solveSketch\(\.\.\.args\)\)/
+    );
+  });
+
+  it('closes only the sketch it was asked for once the wait ends', () => {
+    // Another sketch opened from History during the wait stays open.
+    const before = finish.indexOf('const asked = openSketchIdentity();');
+    expect(before).toBeGreaterThan(-1);
+    expect(before).toBeLessThan(finish.indexOf('await settleSketchEdits();'));
+    expect(finish).toMatch(
+      /settled\.generation !== asked\.generation \|\|\s*settled\.plane !== asked\.plane \|\|\s*\(asked\.sketchId !== null && settled\.sketchId !== asked\.sketchId\)\s*\)\s*return;/
+    );
   });
 
   it('takes its status from the refused edit to the sketch being finished', () => {
@@ -115,14 +142,28 @@ describe('Finish Sketch wiring (#2471)', () => {
     );
     expect(captured).toBeGreaterThan(-1);
     expect(captured).toBeLessThan(commit.indexOf('await import('));
+    // An abandoned edit (a fillet cancelled mid-rebuild) is not reported.
     expect(commit).toMatch(
-      /error instanceof FeatureBuildError\) \{\s*sketchEditRefusalRef\.current = \{\s*generation,\s*sketchId,\s*projectId: base\.projectId,\s*version: base\.version,\s*message: error\.message/
+      /error instanceof FeatureBuildError &&\s*\(!validation \|\| validation\.isCurrent\(\)\)\s*\) \{\s*sketchEditRefusalRef\.current = \{\s*generation,\s*sketchId,\s*projectId: base\.projectId,\s*version: base\.version,\s*message: error\.message/
     );
-    // A History reorder or feature edit refused while a sketch is open is
-    // not this sketch's edit (review of #2934).
+    // The same sketch's History Apply, refused by its rebuild, is recorded
+    // and still reaches the feature form (re-check of #2934).
+    const historyEdit = between(
+      'function applySketchHistoryEdit(',
+      'async function handleUpdateSketchEntity('
+    );
+    expect(historyEdit).toMatch(
+      /onFailure: \(message\) => \{\s*if \(base && sketchId\) \{\s*sketchEditRefusalRef\.current = \{\s*generation,\s*sketchId,/
+    );
+    expect(historyEdit).toMatch(/setFeatureFormError\(message\);/);
+    expect(historyEdit).toMatch(
+      /void trackSketchEdit\(\s*validatedFeature\.runTransaction\(/
+    );
+    // A History reorder or other feature edit refused while a sketch is
+    // open is not this sketch's edit (review of #2934).
     expect(
       between('function recordHistoryFailure(', 'const validatedFeature =')
     ).not.toMatch(/sketchEditRefusalRef/);
-    expect(app.match(/sketchEditRefusalRef\.current = \{/g)).toHaveLength(1);
+    expect(app.match(/sketchEditRefusalRef\.current = \{/g)).toHaveLength(2);
   });
 });

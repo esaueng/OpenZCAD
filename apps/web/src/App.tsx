@@ -28112,22 +28112,37 @@ export function App() {
     objectId?: string,
     validation?: SketchEditValidation
   ): Promise<boolean> {
-    const run = runSketchEditCommit(
-      base,
-      sketchId,
-      commands,
-      label,
-      objectId,
-      validation
+    return trackSketchEdit(
+      runSketchEditCommit(base, sketchId, commands, label, objectId, validation)
     );
+  }
+
+  /** Holds Finish Sketch until `work` settles (#2471). */
+  function trackSketchEdit<T>(work: Promise<T>): Promise<T> {
     const inFlight = sketchEditsInFlightRef.current;
-    const settled = run.then(
+    const settled = work.then(
       () => undefined,
       () => undefined
     );
     inFlight.add(settled);
     void settled.then(() => inFlight.delete(settled));
-    return run;
+    return work;
+  }
+
+  /**
+   * Waits until no sketch edit is solving or rebuilding, then one task more
+   * so the callers' own handlers (their refusal status and error) have run.
+   */
+  async function settleSketchEdits() {
+    const busy = () =>
+      sketchEditsInFlightRef.current.size > 0 || sketchSolvingRef.current;
+    if (!busy()) return;
+    while (busy()) {
+      const inFlight = [...sketchEditsInFlightRef.current];
+      if (inFlight.length > 0) await Promise.all(inFlight);
+      else await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
   }
 
   async function runSketchEditCommit(
@@ -28156,7 +28171,12 @@ export function App() {
       // #2471: the rebuild after this edit failed, so the edit was not saved
       // and the model is the one `base` holds. Finish reports it with the
       // reason History's "Edit not saved" card gives.
-      if (error instanceof FeatureBuildError) {
+      // An edit its caller abandoned (a fillet cancelled mid-rebuild) was
+      // never the user's last word, so its refusal is not reported.
+      if (
+        error instanceof FeatureBuildError &&
+        (!validation || validation.isCurrent())
+      ) {
         sketchEditRefusalRef.current = {
           generation,
           sketchId,
@@ -28208,15 +28228,35 @@ export function App() {
       }
       return;
     }
-    void validatedFeature.runTransaction(commands, {
-      label,
-      targets,
-      derive: (document) =>
-        syncOperationForCommit(document, geometry.liveLineageDemand()),
-      successMessage: commandOutcomeMessage(label),
-      onSuccess: () => finishFeatureEdit(feature, editSession),
-      cancelled: () => !editSessionIsCurrent(feature, editSession)
-    });
+    // #2471: this sketch may be open in the viewport too. A refused Apply is
+    // that sketch's unsaved edit, which Finish Sketch then reports.
+    const generation = sketchSessionGenerationRef.current;
+    const base = managerRef.current?.document;
+    const sketchId =
+      feature.data.featureKind === 'sketch' ? feature.data.sketchId : null;
+    void trackSketchEdit(
+      validatedFeature.runTransaction(commands, {
+        label,
+        targets,
+        derive: (document) =>
+          syncOperationForCommit(document, geometry.liveLineageDemand()),
+        successMessage: commandOutcomeMessage(label),
+        onSuccess: () => finishFeatureEdit(feature, editSession),
+        onFailure: (message) => {
+          if (base && sketchId) {
+            sketchEditRefusalRef.current = {
+              generation,
+              sketchId,
+              projectId: base.projectId,
+              version: base.version,
+              message
+            };
+          }
+          setFeatureFormError(message);
+        },
+        cancelled: () => !editSessionIsCurrent(feature, editSession)
+      })
+    );
   }
 
   /**
@@ -28962,7 +29002,15 @@ export function App() {
       )
     };
   }
-  const [sketchSolving, setSketchSolving] = useState(false);
+  const [sketchSolving, setSketchSolvingState] = useState(false);
+  // #2471: read by Finish Sketch after an await, where the state it closed
+  // over is stale. A sketch edit is solving here before it reaches
+  // `commitSketchEdit`, and Finish waits for both.
+  const sketchSolvingRef = useRef(false);
+  const setSketchSolving = useCallback((solving: boolean) => {
+    sketchSolvingRef.current = solving;
+    setSketchSolvingState(solving);
+  }, []);
   const [sketchDimensionDraft, setSketchDimensionDraft] = useState<{
     kind: DrivingDimensionKind | 'radius' | 'offset';
     picks: ConstraintPick[];
@@ -29003,7 +29051,8 @@ export function App() {
         setKeypad(null);
       }
     }
-  }, [interaction.mode]);
+    // `setSketchSolving` is stable (#2471); listed for the hooks rule.
+  }, [interaction.mode, setSketchSolving]);
 
   const editingSketchNode =
     interaction.mode === 'sketch' && interaction.session.sketchId && doc
@@ -29607,15 +29656,37 @@ export function App() {
     [selectedSketchEntity, interaction.mode]
   );
 
+  /** The sketch the open session edits, once it has one. */
+  function openSketchIdentity() {
+    const live = interactionRef.current;
+    if (live.mode !== 'sketch') return null;
+    return {
+      generation: sketchSessionGenerationRef.current,
+      plane: live.session.plane,
+      sketchId:
+        live.session.sketchId ??
+        (startedSketchRef.current?.plane === live.session.plane
+          ? startedSketchRef.current.sketchId
+          : null)
+    };
+  }
+
   async function finishSketchSession() {
-    if (interactionRef.current.mode !== 'sketch') return;
-    // #2471: an edit still rebuilding may yet be refused. Let every one
-    // settle, then yield a task so the callers' own handlers (their refusal
-    // status and error) have run, before deciding what Finish reports.
-    while (sketchEditsInFlightRef.current.size > 0) {
-      await Promise.all([...sketchEditsInFlightRef.current]);
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    }
+    const asked = openSketchIdentity();
+    if (!asked) return;
+    // #2471: an edit still solving or rebuilding may yet be refused. Let it
+    // settle before deciding what Finish reports. Finish closes the sketch
+    // it was asked for: if the user left it or opened another meanwhile,
+    // that later choice stands.
+    await settleSketchEdits();
+    const settled = openSketchIdentity();
+    if (
+      !settled ||
+      settled.generation !== asked.generation ||
+      settled.plane !== asked.plane ||
+      (asked.sketchId !== null && settled.sketchId !== asked.sketchId)
+    )
+      return;
     const starting = interactionRef.current;
     if (starting.mode !== 'sketch') return;
     const generation = sketchSessionGenerationRef.current;
@@ -30211,7 +30282,9 @@ export function App() {
     const label = await sketchFillet.commit({
       document,
       commit: commitSketchEdit,
-      solve: geometry.solveSketch,
+      // #2471: the fillet solves before it commits; Finish waits for both.
+      solve: (...args: Parameters<typeof geometry.solveSketch>) =>
+        trackSketchEdit(geometry.solveSketch(...args)),
       isCurrent: () => {
         const live = interactionRef.current;
         return (
