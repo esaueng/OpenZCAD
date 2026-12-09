@@ -5,12 +5,15 @@ import type { SketchId } from '@openzcad/shared';
 import {
   PREVIEW_LIVE_OUTPUTS,
   SAVE_PREVIEW_ACCOUNT_REASON,
+  SAVE_PREVIEW_EDIT_LANDING_REASON,
   SAVE_PREVIEW_EXPORT_REASON,
   SAVE_PREVIEW_MEASURE_REASON,
   SAVE_PREVIEW_SHARE_REASON,
+  SAVE_PREVIEW_SKETCH_REASON,
   SAVE_PREVIEW_VIEW_REASON,
   previewLiveOutputRefusal,
   projectSectionView,
+  savePreviewBlockedReason,
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
@@ -308,5 +311,28 @@ describe('the central preview gate (#2422)', () => {
     const version = { name: 'version' };
     expect(viewportOverlayDocument(live, { document: version })).toBe(version);
     expect(viewportOverlayDocument(live, null)).toBe(live);
+  });
+});
+
+describe('savePreviewBlockedReason (#2424)', () => {
+  it('opens a version with no sketch open and no edit landing', () => {
+    expect(
+      savePreviewBlockedReason({ sketching: false, editLanding: false })
+    ).toBeNull();
+  });
+
+  it('keeps an open sketch live: its tools would name edits the preview refuses', () => {
+    expect(
+      savePreviewBlockedReason({ sketching: true, editLanding: false })
+    ).toBe(SAVE_PREVIEW_SKETCH_REASON);
+    expect(
+      savePreviewBlockedReason({ sketching: true, editLanding: true })
+    ).toBe(SAVE_PREVIEW_SKETCH_REASON);
+  });
+
+  it('lets a confirmed edit land rather than withdraw it', () => {
+    expect(
+      savePreviewBlockedReason({ sketching: false, editLanding: true })
+    ).toBe(SAVE_PREVIEW_EDIT_LANDING_REASON);
   });
 });

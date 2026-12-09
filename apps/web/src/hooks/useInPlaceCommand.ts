@@ -630,6 +630,11 @@ export interface InPlaceCommand {
   /** Ends the command; `quiet` when another action already says why. */
   /** Ends the command; false while a Done is still validating (not quiet). */
   cancel(quiet?: boolean): boolean;
+  /**
+   * A Done is validating now (read live, not from the last render): a quiet
+   * `cancel` would withdraw it.
+   */
+  isCommitting(): boolean;
 }
 
 const EMPTY_RAWS: Record<string, string> = {};
@@ -3008,6 +3013,8 @@ export function useInPlaceCommand(
     [end, setCommitting]
   );
 
+  const isCommitting = useCallback(() => committingRef.current, []);
+
   const cancel = useCallback(
     (quiet = false) => {
       if (!spec) return true;
@@ -3216,7 +3223,8 @@ export function useInPlaceCommand(
     restoreValue,
     done,
     settleEdit,
-    cancel
+    cancel,
+    isCommitting
   };
 }
 

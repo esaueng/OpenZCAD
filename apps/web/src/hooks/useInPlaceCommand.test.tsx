@@ -3366,6 +3366,8 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     // Cancel that would claim nothing was added.
     expect(hook.result.current.active).toBe(true);
     expect(hook.result.current.canFinish).toBe(false);
+    // #2424: a saved-version preview reads this before its quiet close.
+    expect(hook.result.current.isCommitting()).toBe(true);
     let closed = true;
     act(() => {
       closed = hook.result.current.cancel();
@@ -3380,6 +3382,7 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     expect(hook.result.current.active).toBe(true);
     expect(hook.result.current.slots.profiles).toHaveLength(1);
     expect(hook.result.current.canFinish).toBe(true);
+    expect(hook.result.current.isCommitting()).toBe(false);
     act(() => {
       hook.result.current.done();
     });

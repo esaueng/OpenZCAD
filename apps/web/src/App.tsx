@@ -164,6 +164,7 @@ import {
   SAVE_PREVIEW_MEASURE_REASON,
   previewLiveOutputRefusal,
   projectSectionView,
+  savePreviewBlockedReason,
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
@@ -1121,16 +1122,10 @@ import {
 } from './lib/interaction/cylinderPrimitiveAncestry';
 import { commandPromptChip, commandPromptText } from './lib/interaction/prompt';
 import {
-  DRAW_PLACE_VIEW_GUIDANCE,
-  EDGE_SELECTED_GUIDANCE,
-  FEATURE_SELECTED_GUIDANCE,
-  PREPARING_MODEL_GUIDANCE,
-  SKETCH_PICK_PLANE_GUIDANCE,
-  TOOL_ARMED_GUIDANCE,
   TWEAK_AT_REST_GUIDANCE,
   TWEAK_NO_PARAMETERS_GUIDANCE,
   VIEW_AT_REST_GUIDANCE,
-  bodiesPickedGuidance,
+  composeWorkspaceGuidance,
   faceSelectedGuidance,
   measureGuidance,
   restingGuidance,
@@ -21411,6 +21406,26 @@ export function App() {
     const manager = managerRef.current;
     const current = manager?.document;
     if (!manager || !current || shareSessionRef.current) return;
+    // #2424: a sketch open, or an edit's Done still landing, keeps the
+    // project live: the version would open under the sketch's tools, or its
+    // quiet close would withdraw the edit the user just confirmed.
+    const blockedReason = () => {
+      const running = interactionRef.current;
+      return savePreviewBlockedReason({
+        sketching: running.mode === 'sketch',
+        // Any validated commit (an in-place Done, an Extrude edit's Apply, a
+        // direct edit's release) holds the commit lock while it lands.
+        editLanding:
+          validatedFeature.isRunning() ||
+          inPlaceRef.current.isCommitting() ||
+          (isOperationState(running) && running.phase === 'validating')
+      });
+    };
+    const blocked = blockedReason();
+    if (blocked) {
+      setStatus(blocked);
+      return;
+    }
     const request = ++savePreviewRequestRef.current;
     const context = savePreviewContextRef.current;
     const superseded = () =>
@@ -21427,13 +21442,18 @@ export function App() {
         );
         return;
       }
+      // An edit confirmed while the version loaded keeps its own progress
+      // line: the preview it would have been ends here (#2424).
+      if (blockedReason() !== null) return;
       const { document: snapshot, recovered } = loaded;
       const label = checkpointLabel(checkpoint);
       setStatus(`Building “${label}” for preview…`);
       const derived = await geometry.syncOnce(snapshot);
       // #2422: the user went elsewhere (another workspace, a tool, Close)
-      // while it built; that ends the preview it would have been.
-      if (superseded()) return;
+      // while it built; that ends the preview it would have been. So does an
+      // edit confirmed meanwhile, still landing (#2424): the user's last act
+      // was that edit, and closing its command now would withdraw it.
+      if (superseded() || blockedReason() !== null) return;
       const shown: ProjectDocument = { ...snapshot, derived };
       // A save point this device never drew gets its card now.
       void captureCheckpointThumbnail(
@@ -21441,6 +21461,15 @@ export function App() {
         checkpoint.checkpointId,
         derived.bodyRepresentations
       );
+      // #2424: a command running in place (a picked edge's fillet arrow, an
+      // in-place tool) is an edit the preview refuses. It ends, quietly, as
+      // a workspace switch ends it: its bar and its "Drag the arrow…" line
+      // must not stand over the version.
+      // Nothing is landing here (checked just above), and no sketch is open.
+      cancelPanel();
+      if (interactionRef.current.mode !== 'idle') {
+        dispatchInteraction({ type: 'clear' });
+      }
       setSelectedFeatureNode(null);
       setSelectedTopology(null);
       setSelectedEdges([]);
@@ -43488,52 +43517,35 @@ export function App() {
     cylinderDimensionMode,
     commandPromptContext
   );
-  const workspaceGuidance: Guidance | null =
-    !displayedGeometryComplete && !drawingMode
-      ? PREPARING_MODEL_GUIDANCE
-      : drawingMode
-        ? drawingHasViews
-          ? DRAW_PLACE_VIEW_GUIDANCE
-          : idleGuidance
-        : readingHints
-          ? viewModeHint
-          : tweakMode || assembleMode
-            ? panelModeHint
-            : commandLine !== null
-              ? {
-                  text: commandLine,
-                  chip: commandPromptChip(
-                    interaction,
-                    cylinderDimensionMode,
-                    commandPromptContext
-                  )
-                }
-              : tool === 'sketch'
-                ? // The plane chooser says it too; the chip and its ⓘ are the
-                  // stage's step all the same (the owner's mockup, U13
-                  // decision 7).
-                  SKETCH_PICK_PLANE_GUIDANCE
-                : tool
-                  ? TOOL_ARMED_GUIDANCE
-                  : selectedBodyIds.length >= 2
-                    ? bodiesPickedGuidance(
-                        selectedBodyIds.length,
-                        booleanKeyHints() ?? null
-                      )
-                    : selectedTopology?.kind === 'face'
-                      ? faceSelectedHint
-                      : selectedTopology?.kind === 'edge'
-                        ? EDGE_SELECTED_GUIDANCE
-                        : selectedFeature
-                          ? FEATURE_SELECTED_GUIDANCE
-                          : // Nothing picked and no tool: the bar rests,
-                            // folded under its own name. "Click a body,
-                            // face, or edge · Shift+Click adds to
-                            // selection" was the same for every model and
-                            // stood on a card over the bar, the widest thing
-                            // at the foot of the stage when nothing was
-                            // happening.
-                            idleGuidance;
+  // #2424: one place picks the line, and a saved version open for preview
+  // outranks every edit step there (it is read only until it closes).
+  const workspaceGuidance: Guidance | null = composeWorkspaceGuidance({
+    savePreviewOpen: savePreviewActive,
+    geometryReady: displayedGeometryComplete,
+    drawingMode,
+    drawingHasViews,
+    readingHints,
+    viewModeHint,
+    panelModeHint: tweakMode || assembleMode ? panelModeHint : null,
+    command:
+      commandLine !== null
+        ? {
+            text: commandLine,
+            chip: commandPromptChip(
+              interaction,
+              cylinderDimensionMode,
+              commandPromptContext
+            )
+          }
+        : null,
+    tool,
+    selectedBodyCount: selectedBodyIds.length,
+    booleanKeys: selectedBodyIds.length >= 2 ? booleanKeyHints() : null,
+    selectedTopologyKind: selectedTopology?.kind ?? null,
+    faceSelectedHint,
+    featureSelected: Boolean(selectedFeature),
+    idleGuidance
+  });
   const workspacePrompt = workspaceGuidance?.text ?? null;
   const openReferenceImageEntry =
     (openReferenceImageId &&
@@ -47397,7 +47409,9 @@ export function App() {
             promptResting={workspacePrompt === idleHint}
             step={workspaceGuidance?.chip ?? null}
             instructionDetails={
-              displayedGeometryComplete && offsetHandleTarget
+              displayedGeometryComplete &&
+              offsetHandleTarget &&
+              !savePreviewActive
                 ? `Offset is how far this edit moves the face, + out, − in. ${
                     offsetHandleTarget.totalBaseline === undefined
                       ? 'Where a flat face lies opposite, the tag switches to Total: the distance from this face to that face behind the picked point. Holes, fillets and chamfers are not counted; a stepped face can read differently where you pick.'

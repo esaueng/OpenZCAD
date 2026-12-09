@@ -660,6 +660,14 @@ export function useValidatedFeatureCommit(
       return inFlight.current ? null : takeLock();
     },
 
+    /**
+     * Whether a validated commit holds the lock now (read live): an edit
+     * confirmed and still landing, which a quiet close would cancel.
+     */
+    isRunning(): boolean {
+      return inFlight.current !== null;
+    },
+
     async run(
       command: AnyCommand,
       runOptions: ValidatedFeatureRunOptions
