@@ -888,6 +888,70 @@ describe('sampled sweep path runs (#2841)', () => {
     }
   });
 
+  it('reads a loop’s direction the same from whichever curve is listed first', () => {
+    // At 1e10 the kernel closes this loop across a gap of 4; the area
+    // counts that gap, so the direction does not turn with the listing.
+    const far = 1e10;
+    const loop = [
+      line('a', far, 0, far + 12, 0),
+      line('b', far + 12, 0, far + 6, 1),
+      line('c', far + 6, 1, far, 4)
+    ];
+    const level = () => [0, 0] as const;
+    const tolerance = pathJoinTolerance(far);
+    const directions = [
+      [0, 1, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0]
+    ].map((order) => {
+      const runs = sampledSweepPathRuns(
+        order.map((index) => loop[index]!),
+        level,
+        tolerance
+      )!;
+      return runs.map((run) => `${run.id}${run.forward ? '+' : '-'}`);
+    });
+    for (const direction of directions)
+      expect(direction).toEqual(directions[0]);
+  });
+
+  it('takes a junction of three curves as no chain, whatever the curves are called', () => {
+    // A tail into a triangle's corner: three ends meet at the origin.
+    for (const [tail, ...sides] of [
+      ['t', 'a', 'b', 'c'],
+      ['a', 'b', 'c', 'd']
+    ]) {
+      const curves = [
+        line(tail!, -5, 0, 0, 0),
+        line(sides[0]!, 0, 0, 5, 0),
+        line(sides[1]!, 5, 0, 5, 5),
+        line(sides[2]!, 5, 5, 0, 0)
+      ];
+      expect(runsOf(curves, fromOrigin)).toBeNull();
+    }
+  });
+
+  it('finds the run through every curve when the nearest ends would not make one', () => {
+    // At a join distance of 1, a's end is nearest b's end (0.41), but only
+    // a → b → c (gaps of 0.76) runs through all three.
+    const curves = [
+      line('a', -10, 0, 0, 0),
+      line('b', -0.75, 0.1, 0.4, 0.1),
+      line('c', 1.15, 0, 10, 0)
+    ];
+    const level = () => [0, 0] as const;
+    const along = [
+      { id: 'a', forward: true },
+      { id: 'b', forward: true },
+      { id: 'c', forward: true }
+    ];
+    expect(sampledSweepPathRuns(curves, level, 1)).toEqual(along);
+    expect(sampledSweepPathRuns([...curves].reverse(), level, 1)).toEqual(
+      along
+    );
+  });
+
   it('leaves a path that is not one chain to be taken as stored', () => {
     expect(
       runsOf([line('a', 0, 0, 10, 0), line('b', 20, 0, 30, 0)], fromOrigin)
