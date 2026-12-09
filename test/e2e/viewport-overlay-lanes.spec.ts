@@ -1,5 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import {
+  addAssemblyComponents,
+  addPrimitiveFeature,
+  createProjectDocument
+} from '@openzcad/document-core';
+import { toUserId } from '@openzcad/shared';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { newCompactProject } from './compactHelpers';
 import {
@@ -1514,6 +1520,138 @@ for (const [width, height] of [
       });
       expect(intoColumn).toBe(0);
     }
+    await context.close();
+  });
+}
+
+/*
+  The Assembly sidebar is 304px wide and ran to the stage's foot, while the
+  notice rows started 200px in: at 390 × 844 the open sidebar covered most
+  of an import's refusal, and through what was left its file name read a
+  few letters a line (#2420); at 1024 × 768 it still took the card's first
+  32px. While a notice is up the sidebar ends above it, and on a phone the
+  rows take the stage's width.
+*/
+function fiveParts(name: string) {
+  let document = createProjectDocument(name, toUserId('user_e2e'));
+  for (let index = 1; index <= 5; index += 1)
+    document = addPrimitiveFeature(document, {
+      name: `Box ${index}`,
+      bodyName: `Box ${index}`,
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 4 }
+    });
+  return addAssemblyComponents(document, {
+    components: document.bodyOrder.map((bodyId, index) => ({
+      componentId: `part_${index + 1}`,
+      name: `Box ${index + 1}`,
+      bodyId,
+      grounded: index === 0
+    }))
+  });
+}
+
+for (const [width, height, touch] of [
+  [390, 844, false],
+  [390, 844, true],
+  [1024, 768, false]
+] as const) {
+  test(`a long refusal stays clear of the open Assembly sidebar at ${width} × ${height}${touch ? ' (touch)' : ''}`, async ({
+    browser
+  }) => {
+    test.setTimeout(120_000);
+    const context = await browser.newContext({
+      viewport: { width, height },
+      hasTouch: touch,
+      isMobile: touch,
+      colorScheme: 'dark'
+    });
+    const page = await context.newPage();
+    const project = fiveParts(`Sidebar notice ${width}`);
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await page.route('**/api/projects', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({
+            status: 201,
+            json: {
+              project: {
+                projectId: project.projectId,
+                name: project.name,
+                revisionCount: 1,
+                updatedAt: new Date().toISOString()
+              },
+              document: project
+            }
+          })
+        : route.fulfill({ json: { projects: [] } })
+    );
+    await createProject(page, project.name);
+    await expectBodyCount(page, 5);
+    // Assemble edits the assembly only, so the import is refused in Build
+    // and its card stays up into Assemble.
+    const fileName = `${'customer-order-1042-rev-c-left-hand-mounting-bracket-'.repeat(2)}final.step`;
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: fileName,
+      mimeType: 'application/step',
+      buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+    });
+    const card = page.locator('.activity-pill.error');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await page.getByRole('button', { name: 'Assemble', exact: true }).click();
+    const sidebar = page.getByRole('complementary', { name: 'Assembly' });
+    await expect(
+      sidebar.getByRole('button', { name: 'Box 5 Not joined' })
+    ).toBeVisible({
+      timeout: 60_000
+    });
+    await expect(card).toBeVisible();
+    await waitForSurfacesToSettle(page, [
+      '.activity-pill',
+      '.assembly-panel-float'
+    ]);
+    const panel = page.locator('.assembly-panel');
+    await expect
+      .poll(async () =>
+        overlap((await card.boundingBox())!, (await panel.boundingBox())!)
+      )
+      .toBe(false);
+    await expect
+      .poll(() => reachable(card.getByRole('button', { name: /^Dismiss/ })))
+      .toBe(true);
+    // Every letter of the file name shows, none under the sidebar, and a
+    // line of it holds more than a few of them.
+    const name = card.locator('.activity-pill-name');
+    await expect(name).toContainText(fileName);
+    const letters = await name.evaluate((element) => {
+      const lines = new Map<number, number>();
+      let hidden = 0;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent ?? '';
+        for (let index = 0; index < text.length; index += 1) {
+          if (!text[index]!.trim()) continue;
+          const range = document.createRange();
+          range.setStart(node, index);
+          range.setEnd(node, index + 1);
+          const box = range.getBoundingClientRect();
+          if (box.width === 0) continue;
+          const hit = document.elementFromPoint(
+            box.x + box.width / 2,
+            box.y + box.height / 2
+          );
+          if (!hit || !element.contains(hit)) hidden += 1;
+          const top = Math.round(box.y);
+          lines.set(top, (lines.get(top) ?? 0) + 1);
+        }
+      }
+      const counts = [...lines.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([, count]) => count);
+      return { hidden, fewest: Math.min(...counts.slice(0, -1)) };
+    });
+    expect(letters.hidden).toBe(0);
+    expect(letters.fewest).toBeGreaterThan(12);
     await context.close();
   });
 }

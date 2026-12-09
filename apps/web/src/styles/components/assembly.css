@@ -16,11 +16,71 @@
   z-index: var(--z-inspector-float);
   top: var(--stage-top);
   left: var(--island-gap);
-  bottom: calc(var(--island-gap) * 2 + var(--readout-reserve, 0px));
+  bottom: max(
+    calc(var(--island-gap) * 2 + var(--readout-reserve, 0px)),
+    var(--assembly-notice-foot, 0px)
+  );
   width: min(var(--assembly-sidebar-w), calc(100% - var(--island-gap) * 2));
   display: flex;
   flex-direction: column;
   pointer-events: none;
+}
+
+/* The notices over the search bar (quiet-stage.css: the status row, the
+   activity card, the Undo toast) know nothing of this sidebar. Their rows
+   start past the tool column's room (200px in on a phone), inside its
+   304px, and centre on the search bar: the open sidebar, reaching the
+   stage's foot, covered most of an import's refusal and its file name at
+   390 × 844 (#2420), its left half at 600 and 768px, and the card's first
+   32px at 1024 × 768. While one is up the sidebar ends above the stack, by
+   the heights the lane reserves for it (the status row, or the card's or
+   the refusal's measured height, each with its 12px gap, then the Undo
+   toast's 34px and gap), and its sections scroll in what is left. Each
+   rule names the float as its subject, so a notice coming and going
+   restyles the sidebar, not the whole stage
+   (test/has-invalidation-scope.test.ts). */
+.viewer-area:has(.workspace-toast:not(.hidden)) > .assembly-panel-float {
+  --assembly-notice-status: 40px;
+}
+
+.viewer-area:has(.workspace-toast.is-refusal) > .assembly-panel-float {
+  --assembly-notice-status: calc(var(--workspace-toast-live-h, 28px) + 12px);
+}
+
+.viewer-area:has(.activity-lane > .activity-pill) > .assembly-panel-float {
+  --assembly-notice-status: calc(var(--activity-pill-live-h, 58px) + 12px);
+}
+
+.viewer-area:has(.toast:not(.closing)) > .assembly-panel-float {
+  --assembly-notice-undo: 46px;
+}
+
+.viewer-area:has(
+    :is(
+      .workspace-toast:not(.hidden),
+      .activity-lane > .activity-pill,
+      .toast:not(.closing)
+    )
+  )
+  > .assembly-panel-float {
+  --assembly-notice-foot: calc(
+    var(--lane-base, 52px) + var(--assembly-notice-status, 0px) +
+      var(--assembly-notice-undo, 0px)
+  );
+}
+
+/* A phone's stage beside the sidebar left the rows 180px (150px at 360px),
+   so a refusal's reason and a long file name stood in a narrow column,
+   eight or nine letters a line (#2420). Over the sidebar's foot they take
+   the stage's width instead, as they do beside a phone's panel in the lane
+   (quiet-stage.css), off the search bar's centre: the bar keeps its place
+   beside the ruler, and a span centred on it is never wider. */
+@media (max-width: 520px) {
+  .viewer-area:has(> .assembly-panel-float)
+    :is(.workspace-toast, .activity-lane, .toast) {
+    --notice-start: var(--island-gap);
+    --notice-least-w: 100vw;
+  }
 }
 
 .assembly-panel {
