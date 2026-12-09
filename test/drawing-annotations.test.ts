@@ -44,6 +44,7 @@ import {
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
 import {
   composeSheetAnnotations,
+  drawnCoincidence,
   formatDrawingNumber,
   layoutAnnotation,
   markHiddenLeaders,
@@ -1762,6 +1763,152 @@ describe('D02 page and export', () => {
         withBeside
       ).get(id('n'))
     ).toMatchObject({ ok: true });
+  });
+
+  describe('#2891: each body keeps its own coincidence beside a large one', () => {
+    /**
+     * The 20 × 10 × 6 box (its tolerance the paper's 0.05 mm at 1:1) drawn
+     * in one front view with a body 2,000 long, whose own tolerance is
+     * 2 mm. An edge 0.1 mm above the box's top edge, and nearer the
+     * viewer, is drawn as its own run: on the box itself (`small`), or on
+     * the large body (`large`). Only the large body's size matters here.
+     */
+    async function besideLargeBody(owner: 'small' | 'large') {
+      const { bodies, bodyId, top } = await boxModel();
+      const body = bodies[bodyId]!;
+      const large = 'body_large' as BodyId;
+      const offset = 0.1;
+      const shifted = top.points.map((value, index) =>
+        index % 3 === 2 ? value + offset : index % 3 === 1 ? value - 1 : value
+      );
+      const beside = {
+        ...top,
+        topologyId: 'beside',
+        hash: 4242,
+        reference: undefined,
+        points: shifted
+      };
+      const withLarge: AnnotationBodies = {
+        [bodyId]:
+          owner === 'small'
+            ? {
+                ...body,
+                topology: {
+                  ...body.topology!,
+                  edges: [...body.topology!.edges, beside]
+                }
+              }
+            : body,
+        [large]: {
+          ...body,
+          bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 2000, y: 0, z: 0 } },
+          topology:
+            owner === 'large'
+              ? { ...body.topology!, faces: [], edges: [beside] }
+              : undefined
+        }
+      };
+      const front = view(frontId, 'front', [bodyId, large]);
+      const projection = projectView({
+        orientation: 'front',
+        hiddenLines: false,
+        bodies: [projectionBodyInput(body)!]
+      });
+      const besideRun = Float64Array.from(
+        [0, shifted.length - 3].flatMap((i) => {
+          const p = projectToView(DRAWING_VIEW_FRAMES.front, {
+            x: shifted[i]!,
+            y: shifted[i + 1]!,
+            z: shifted[i + 2]!
+          });
+          return [p.u, p.v];
+        })
+      );
+      const drawn = {
+        ...projection,
+        edgeRuns: {
+          visible: [...projection.edgeRuns!.visible, besideRun],
+          hidden: []
+        }
+      };
+      return { bodies: withLarge, bodyId, large, top, front, drawn };
+    }
+
+    it('sizes each body by its own diagonal', async () => {
+      const { bodies, bodyId, large, front } = await besideLargeBody('small');
+      expect(drawnCoincidence(bodies, front, bodyId, 1)).toBeCloseTo(0.05, 9);
+      expect(drawnCoincidence(bodies, front, large, 1)).toBeCloseTo(2, 9);
+      // The paper floor holds at any scale: 0.05 mm on paper at 1:2.
+      expect(drawnCoincidence(bodies, front, bodyId, 0.5)).toBeCloseTo(0.1, 9);
+      // A body with no box gets the floor.
+      expect(drawnCoincidence(bodies, front, 'body_none', 1)).toBeCloseTo(
+        0.05,
+        9
+      );
+    });
+
+    for (const owner of ['small', 'large'] as const)
+      it(`picks the edge clicked, not one 0.1 mm off it on the ${owner} body`, async () => {
+        const { bodies, bodyId, top, front, drawn } =
+          await besideLargeBody(owner);
+        const sheet = sheetOf([bodyId]);
+        const edges = pickableEdges(
+          sheet,
+          [{ view: front, projection: drawn }],
+          bodies,
+          'mm'
+        );
+        const topPick = edges.find((entry) => entry.edge === top)!;
+        const besidePick = edges.find(
+          (entry) => entry.edge.topologyId === 'beside'
+        )!;
+        expect(topPick.coincidenceMm).toBeCloseTo(0.05, 9);
+        expect(besidePick.coincidenceMm).toBeCloseTo(
+          owner === 'small' ? 0.05 : 2,
+          9
+        );
+        const lines = new Map([[frontId, [topPick.page, besidePick.page]]]);
+        const middle = (page: [number, number][]): [number, number] => {
+          const [a, b] = [page[0]!, page.at(-1)!];
+          return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        };
+        // On the farther top edge: that edge, never the nearer one beside.
+        expect(hitEdge(edges, middle(topPick.page), 1, lines)?.edge).toBe(top);
+        expect(
+          hitEdge(edges, middle(besidePick.page), 1, lines)?.edge.topologyId
+        ).toBe('beside');
+      });
+
+    for (const owner of ['small', 'large'] as const)
+      it(`keeps a leader on its edge beside a nearer one 0.1 mm off it on the ${owner} body`, async () => {
+        const { bodies, bodyId, top, front, drawn } =
+          await besideLargeBody(owner);
+        const sheet = {
+          ...sheetOf(
+            [bodyId],
+            [
+              {
+                annotationId: id('n'),
+                kind: 'note',
+                text: 'TOP',
+                viewId: frontId,
+                leader: refOf(bodyId, top),
+                placementMm: { x: -30, y: 20 }
+              }
+            ]
+          ),
+          views: [front]
+        };
+        expect(
+          markHiddenLeaders(
+            sheet,
+            resolveSheetAnnotations(sheet, bodies, 'mm'),
+            [{ view: front, projection: drawn }],
+            'mm',
+            bodies
+          ).get(id('n'))
+        ).toMatchObject({ ok: true });
+      });
   });
 
   it('lands radial arrowheads on a partial arc, not on its full circle', () => {

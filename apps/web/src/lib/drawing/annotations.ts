@@ -4416,40 +4416,46 @@ function nearestOnPolyline(points: XY[], to: XY): XY | null {
 const DRAWN_COINCIDENCE_MM = 0.05;
 
 /**
- * How far, in model units, a drawn line may lie from the edge polyline it
- * comes from. Views project from the canonical drawing tessellation (#777)
- * while edge identity comes from the display topology, whose curved edges
- * keep an earlier deflection through small edits: an R20 rim edited to R21
- * was measured 0.008 units off its canonical twin. A thousandth of the
- * largest body diagonal covers that with room; on paper the tolerance is
- * never tighter than {@link DRAWN_COINCIDENCE_MM}. Each body is sized as
- * the model builds it, except a pinned part's body a view draws from the
- * part's own row (#2840, `partRowBodyKey`), sized as that row builds it:
- * the tolerance the same geometry has in any view of that row.
+ * How far, in model units, a drawn line may lie from an edge polyline of
+ * body `bodyId` it comes from. Views project from the canonical drawing
+ * tessellation (#777) while edge identity comes from the display topology,
+ * whose curved edges keep an earlier deflection through small edits: an
+ * R20 rim edited to R21 was measured 0.008 units off its canonical twin. A
+ * thousandth of the body's diagonal covers that with room; on paper the
+ * tolerance is never tighter than {@link DRAWN_COINCIDENCE_MM}.
+ *
+ * #2891: each body is sized by itself, never by the largest body the view
+ * draws, so a 2,000 mm body beside a 40 mm part leaves the part's edges at
+ * the part's own tolerance. Where edges of two bodies compete for one drawn
+ * line, each still lies on it within its own body's tolerance, and the two
+ * coincide (a tie the nearer one wins) only within the smaller of their
+ * tolerances: the tighter body is never loosened by the larger one. A view
+ * drawing one body keeps exactly the tolerance it had.
+ *
+ * The body is sized as the model builds it, except a pinned part's body a
+ * view draws from the part's own row (#2840, `partRowBodyKey`), sized as
+ * that row builds it: the tolerance the same geometry has in any view of
+ * that row. A body with no box gets the paper floor.
  */
 export function drawnCoincidence(
   bodies: AnnotationBodies,
-  view: Pick<DrawingView, 'viewId' | 'bodyIds'>,
+  view: Pick<DrawingView, 'viewId'>,
+  bodyId: string,
   paperPerModelUnit: number
 ): number {
-  let diagonal = 0;
-  for (const bodyId of view.bodyIds) {
-    const part = partRowBodyKey(view.viewId, bodyId);
-    const box = (
-      Object.prototype.hasOwnProperty.call(bodies, part)
-        ? bodies[part]
-        : bodies[bodyId]
-    )?.bbox;
-    if (!box) continue;
-    diagonal = Math.max(
-      diagonal,
-      Math.hypot(
+  const part = partRowBodyKey(view.viewId, bodyId);
+  const box = (
+    Object.prototype.hasOwnProperty.call(bodies, part)
+      ? bodies[part]
+      : bodies[bodyId]
+  )?.bbox;
+  const diagonal = box
+    ? Math.hypot(
         box.max.x - box.min.x,
         box.max.y - box.min.y,
         box.max.z - box.min.z
       )
-    );
-  }
+    : 0;
   return Math.max(DRAWN_COINCIDENCE_MM / paperPerModelUnit, 1e-3 * diagonal);
 }
 
@@ -6245,7 +6251,7 @@ export function markHiddenLeaders(
       resolution.resolved,
       entry,
       bodies,
-      drawnCoincidence(bodies, entry.view, k)
+      k
     ).flatMap((piece) =>
       clip ? clipPieceToCircle(piece, toPage, clip) : [piece]
     );
@@ -6370,17 +6376,28 @@ function ownedLeaderPieces(
   >,
   entry: ComposedView,
   bodies: AnnotationBodies,
-  tolerance: number
+  paperPerModelUnit: number
 ): number[][] {
   const { view, projection } = entry;
   const leader = uvPoints(resolved.leader ?? []);
   const leaderDepths = resolved.leaderDepths ?? leader.map(() => 0);
   const frame = drawingViewFrame(view);
+  // #2891: each edge lies on a drawn line within its own body's tolerance.
+  // A leader whose edge names no body keeps the widest of the view's.
+  const toleranceOf = (bodyId: string) =>
+    drawnCoincidence(bodies, view, bodyId, paperPerModelUnit);
+  const tolerance = resolved.leaderEdge
+    ? toleranceOf(resolved.leaderEdge.bodyId)
+    : Math.max(
+        DRAWN_COINCIDENCE_MM / paperPerModelUnit,
+        ...view.bodyIds.map(toleranceOf)
+      );
   // Every other physical edge of the view's bodies, in (u, v) with depths.
-  const others: { points: XY[]; depths: number[] }[] = [];
+  const others: { points: XY[]; depths: number[]; tolerance: number }[] = [];
   for (const bodyId of view.bodyIds) {
     const body = annotationBody(bodies, view, bodyId);
     if (!body?.topology || body.consumed) continue;
+    const bodyTolerance = toleranceOf(bodyId);
     for (const edge of body.topology.edges) {
       if (edge.displayRole === 'seam' || edge.points.length < 6) continue;
       if (
@@ -6399,7 +6416,7 @@ function ownedLeaderPieces(
         points.push([projected.u, projected.v]);
         depths.push(projected.depth);
       }
-      others.push({ points, depths });
+      others.push({ points, depths, tolerance: bodyTolerance });
     }
   }
   // Physical edges only: a silhouette lying on a hidden edge is not it.
@@ -6428,12 +6445,14 @@ function ownedLeaderPieces(
       // only by lying on it more closely, or, when the two coincide (a
       // box's back top edge behind its front one), by being nearer the
       // viewer there. A separate edge merely within tolerance, drawn as its
-      // own run beside this one, does not take this edge's run.
-      const coincide = 0.1 * tolerance;
+      // own run beside this one, does not take this edge's run. Each edge
+      // lies on the segment within its own body's tolerance, and two edges
+      // coincide within a tenth of the smaller of theirs (#2891).
       const depthTolerance = 1e-6 * Math.max(1, Math.abs(own.depth));
       const nearer = others.some((other) => {
         const otherStray = stray(other.points, other.depths);
-        if (otherStray > tolerance) return false;
+        if (otherStray > other.tolerance) return false;
+        const coincide = 0.1 * Math.min(tolerance, other.tolerance);
         if (otherStray < ownStray - coincide) return true;
         if (otherStray > ownStray + coincide) return false;
         const at = nearestWithDepth(other.points, other.depths, middle);
