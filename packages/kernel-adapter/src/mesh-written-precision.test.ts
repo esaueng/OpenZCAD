@@ -287,38 +287,36 @@ describe('the mesh each format writes (#2926)', () => {
 });
 
 describe('the mesh written from an angle’s rebuild (#2946)', () => {
-  // A unit square in z = 0 (face 0: two triangles) and a triangle in
-  // x = 0 (face 1), as the solid's mesh at the angle holds them.
+  // The solid's grouped mesh at the angle, float64 corners: a unit square in
+  // z = 0 (face 0: two triangles) and a triangle in x = 0 standing on the
+  // square's edge from (0, 0, 0) to (0, 1, 0) (face 1).
   const source = {
     positions: Float64Array.from([
-      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0.1, 0.3, 0, 0, 0.3
+      0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0.5, 0.3
     ]),
-    indices: Uint32Array.from([0, 1, 2, 0, 2, 3, 0, 4, 5])
-  };
-  const sourceGrouped = {
-    positions: Float32Array.from(source.positions),
-    indices: source.indices,
+    indices: Uint32Array.from([0, 1, 2, 0, 2, 3, 0, 3, 4]),
     faceOffsets: Uint32Array.from([0, 6, 9])
   };
   /** A fake kernel meshing each rebuilt solid as `meshes` lists it. */
   const kernelOf = (
     meshes: Record<number, { positions: number[]; indices: number[] }>,
-    narrow: (value: number) => number = Math.fround
+    float64: (solid: number) => unknown = (solid) =>
+      JSON.stringify({ ...meshes[solid], faceOffsets: [] })
   ) => {
     const freed: number[] = [];
     const kernel = {
-      tessellateSolid: (solid: number, deflection: number) => {
-        expect(deflection).toBe(0.1);
-        return {
-          positions: Float64Array.from(meshes[solid]!.positions),
-          indices: Uint32Array.from(meshes[solid]!.indices),
-          free: () => freed.push(solid)
-        };
+      tessellateSolidGrouped: (
+        solid: number,
+        deflection: number,
+        angular: number | null
+      ) => {
+        expect([deflection, angular]).toEqual([0.1, null]);
+        return float64(solid);
       },
       tessellateSolidGroupedBinary: (solid: number, deflection: number) => {
         expect(deflection).toBe(0.1);
         return {
-          positions: Float32Array.from(meshes[solid]!.positions.map(narrow)),
+          positions: Float32Array.from(meshes[solid]!.positions),
           indices: Uint32Array.from(meshes[solid]!.indices),
           faceOffsets: Uint32Array.from([0, meshes[solid]!.indices.length]),
           free: () => freed.push(solid)
@@ -328,74 +326,47 @@ describe('the mesh written from an angle’s rebuild (#2946)', () => {
     return { kernel, freed };
   };
 
-  it('groups the rebuilt triangles by the face each came from', () => {
-    // Two rebuilt solids, corners renumbered and triangles reordered; the
-    // x = 0 triangle's corner (0, 0.1, 0.3) welded to (0, 0.1, 0.30000001),
-    // so it matches no source triangle.
+  it('traces each rebuilt triangle to its face, in any order', () => {
+    // Two rebuilt solids, corners renumbered and triangles reordered, as
+    // `importIndexedMesh` hands them back.
     const { kernel, freed } = kernelOf({
       11: {
-        positions: [1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0],
-        indices: [1, 2, 0, 1, 0, 3]
+        positions: [0, 0.5, 0.3, 1, 1, 0, 0, 0, 0, 0, 1, 0],
+        indices: [2, 3, 0, 1, 3, 2]
       },
-      12: {
-        positions: [0, 0, 0, 0, 0.1, 0.30000001, 0, 0, 0.3],
-        indices: [0, 1, 2]
-      }
+      12: { positions: [1, 1, 0, 0, 0, 0, 1, 0, 0], indices: [2, 0, 1] }
     });
-    const mesh = rebuiltWrittenMesh(
-      kernel,
-      source,
-      sourceGrouped,
-      2,
-      [11, 12],
-      0.1
-    );
-    // Face 0's two triangles, none for face 1, the welded one unmatched.
-    expect([...mesh.faceOffsets]).toEqual([0, 6, 6, 9]);
-    expect([...mesh.indices]).toEqual([1, 2, 0, 1, 0, 3, 4, 5, 6]);
+    const mesh = rebuiltWrittenMesh(kernel, source, 2, [11, 12], 0.1);
+    // Face 0: solid 12's triangle and solid 11's second; face 1: the first.
+    expect([...mesh.faceOffsets]).toEqual([0, 6, 9, 9]);
+    expect([...mesh.indices]).toEqual([1, 3, 2, 6, 4, 5, 2, 3, 0]);
     expect(mesh.float64).toHaveLength(21);
-    expect(mesh.float64![17]).toBe(0.30000001);
-    expect([...mesh.positions]).toEqual([...mesh.float64!].map(Math.fround));
-    expect(freed).toEqual([11, 11, 12, 12]);
+    expect([...mesh.positions]).toEqual([...mesh.float64].map(Math.fround));
+    expect(freed).toEqual([11, 12]);
   });
 
-  it('measures every triangle against the nearest face when it cannot match', () => {
-    const rebuilt = {
-      1: { positions: [...source.positions], indices: [...source.indices] }
-    };
-    // The grouped mesh is not the rebuild's source: nothing is matched.
-    const other = rebuiltWrittenMesh(
-      kernelOf(rebuilt).kernel,
-      source,
-      {
-        ...sourceGrouped,
-        indices: Uint32Array.from([0, 2, 1, 0, 2, 3, 0, 4, 5])
-      },
-      2,
-      [1],
-      0.1
+  it('traces a welded triangle by the edge it kept', () => {
+    // Face 1's apex welded to (0, 0.5, 0.30000001): its edge on the square
+    // is shared with face 0, whose third corner is far; face 1's is not.
+    // A triangle with no source edge left is untraced.
+    const { kernel } = kernelOf({
+      1: {
+        positions: [0, 0, 0, 0, 1, 0, 0, 0.5, 0.30000001, 5, 5, 5],
+        indices: [0, 1, 2, 3, 2, 0]
+      }
+    });
+    const mesh = rebuiltWrittenMesh(kernel, source, 2, [1], 0.1);
+    expect([...mesh.faceOffsets]).toEqual([0, 0, 3, 6]);
+    expect([...mesh.indices]).toEqual([0, 1, 2, 3, 2, 0]);
+  });
+
+  it('refuses rather than trace triangles it cannot read at float64', () => {
+    const { kernel } = kernelOf(
+      { 1: { positions: [0, 0, 0, 1, 0, 0, 1, 1, 0], indices: [0, 1, 2] } },
+      () => null
     );
-    expect([...other.faceOffsets]).toEqual([0, 0, 0, 9]);
-    // Matched, when it is.
-    const same = rebuiltWrittenMesh(
-      kernelOf(rebuilt).kernel,
-      source,
-      sourceGrouped,
-      2,
-      [1],
-      0.1
+    expect(() => rebuiltWrittenMesh(kernel, source, 2, [1], 0.1)).toThrow(
+      /could not read this tessellation/
     );
-    expect([...same.faceOffsets]).toEqual([0, 6, 9, 9]);
-    // The float32 mesh is not the float64 one narrowed: no float64 corners.
-    const narrowed = rebuiltWrittenMesh(
-      kernelOf(rebuilt, (value) => value + 1).kernel,
-      source,
-      sourceGrouped,
-      2,
-      [1],
-      0.1
-    );
-    expect(narrowed.float64).toBeNull();
-    expect([...narrowed.faceOffsets]).toEqual([0, 0, 0, 9]);
   });
 });

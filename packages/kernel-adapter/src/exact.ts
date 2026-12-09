@@ -10061,17 +10061,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     deflection: number,
     angularTolerance: number
   ): number[] {
-    return solids.flatMap(
-      (solid) =>
-        this.angularExportSolid(kernel, io, solid, deflection, angularTolerance)
-          .solids
+    return solids.flatMap((solid) =>
+      this.angularExportSolid(kernel, io, solid, deflection, angularTolerance)
     );
   }
 
   /**
-   * One solid of {@link angularExportSolids}, with the mesh it was re-made
-   * from. #2946: the mesh check runs this same rebuild, so it measures (or
-   * is refused as) what the writers are handed.
+   * One solid of {@link angularExportSolids}. #2946: the mesh check runs
+   * this same rebuild, so it measures (or is refused as) what the writers
+   * are handed.
    */
   private angularExportSolid(
     kernel: RemusKernel,
@@ -10079,17 +10077,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     solid: number,
     deflection: number,
     angularTolerance: number
-  ): { solids: number[]; positions: Float64Array; indices: Uint32Array } {
+  ): number[] {
     const mesh = kernel.tessellateSolid(solid, deflection, angularTolerance);
     try {
-      const { positions, indices } = mesh;
-      return {
-        solids: [
-          ...kernel.deserializeSolids(io.importIndexedMesh(positions, indices))
-        ],
-        positions,
-        indices
-      };
+      return [
+        ...kernel.deserializeSolids(
+          io.importIndexedMesh(mesh.positions, mesh.indices)
+        )
+      ];
     } finally {
       mesh.free();
     }
@@ -12337,11 +12332,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         const direct = forms.some((form) => form.tessellation !== 'rebuilt');
         for (const measured of solids) {
           // The writers' own rebuild: what it refuses, the export refuses.
-          let rebuild: {
-            solids: number[];
-            positions: Float64Array;
-            indices: Uint32Array;
-          } | null = null;
+          let rebuild: number[] | null = null;
           if (rebuilds) {
             try {
               rebuild = this.angularExportSolid(
@@ -12367,7 +12358,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               )
             );
           if (rebuild) {
-            const rebuilt = rebuild.solids.map((solid) =>
+            const rebuilt = rebuild.map((solid) =>
               readMeshQuality(kernel.meshQuality(solid, unitDeflection))
             );
             qualities.push({
@@ -12402,17 +12393,26 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           );
           try {
             // #2946: the rebuilt solids' triangles, grouped by the exact
-            // face each came from.
-            const rebuilt = rebuild
-              ? written.rebuiltWrittenMesh(
-                  kernel,
-                  rebuild,
-                  grouped,
-                  kernel.getSolidFaces(measured).length,
-                  rebuild.solids,
-                  unitDeflection
-                )
-              : undefined;
+            // face each came from in the mesh the rebuild was made of.
+            let rebuilt:
+              ReturnType<typeof written.rebuiltWrittenMesh> | undefined;
+            if (rebuild) {
+              const source = written.groupedFloat64Mesh(kernel, measured, {
+                deflection: unitDeflection,
+                angular
+              });
+              if (!source)
+                throw new Error(
+                  'The mesh check could not read this tessellation at the precision the selected format writes.'
+                );
+              rebuilt = written.rebuiltWrittenMesh(
+                kernel,
+                source,
+                kernel.getSolidFaces(measured).length,
+                rebuild,
+                unitDeflection
+              );
+            }
             // #2858, #2926: each selected format's own mesh, at the corners
             // it stores, worst kept: what the files promise. The triangles
             // are counted as the first format's file keeps them (its

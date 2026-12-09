@@ -354,10 +354,7 @@ export function measureWrittenSolid(
         if (filter === 'float32') return { exact: false, positions: float32 };
         // Only a text format's filters need the float64 corners.
         const float64 = readFloat64();
-        if (!float64)
-          throw new Error(
-            'The mesh check could not read this tessellation at the precision the selected format writes.'
-          );
+        if (!float64) throw new Error(UNREADABLE_TESSELLATION);
         return filter === 'six-decimals'
           ? { exact: false, positions: writtenMeshPositions(float64, filter) }
           : { exact: true, positions: float64 };
@@ -409,132 +406,175 @@ const ANY_FACE = -1;
  * #2946: the mesh the writers write from a solid's rebuild, grouped by the
  * exact face each triangle came from so it is measured against that face.
  * The faces are the solid's own (`getSolidFaces` order), then one group of
- * triangles that match none of the source mesh's, measured against the
- * nearest face.
+ * triangles traced to no face, measured against the nearest one.
  */
 export interface RebuiltWrittenMesh {
   /** The float32 corners the rebuilt solids' grouped binary mesh holds. */
   positions: Float32Array;
-  /** Their float64 corners, or null when the two tessellations disagree. */
-  float64: Float64Array | null;
+  /** Their float64 corners. */
+  float64: Float64Array;
   indices: Uint32Array;
-  /** One group per face of the solid, then the unmatched group. */
+  /** One group per face of the solid, then the untraced group. */
   faceOffsets: Uint32Array;
+}
+
+/** A face-grouped mesh with float64 corners (`tessellateSolidGrouped`). */
+export interface GroupedFloat64Mesh {
+  positions: Float64Array;
+  indices: Uint32Array;
+  faceOffsets: Uint32Array;
+}
+
+const UNREADABLE_TESSELLATION =
+  'The mesh check could not read this tessellation at the precision the selected format writes.';
+
+/**
+ * A solid's grouped tessellation with its float64 corners, or null when the
+ * kernel's answer cannot be read.
+ */
+export function groupedFloat64Mesh(
+  kernel: {
+    tessellateSolidGrouped(
+      solid: number,
+      deflection: number,
+      angular?: number | null
+    ): unknown;
+  },
+  solid: number,
+  tolerance: { deflection: number; angular: number | null }
+): GroupedFloat64Mesh | null {
+  const raw = kernel.tessellateSolidGrouped(
+    solid,
+    tolerance.deflection,
+    tolerance.angular
+  );
+  const mesh = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
+    positions?: unknown;
+    indices?: unknown;
+    faceOffsets?: unknown;
+  } | null;
+  if (!mesh || !Array.isArray(mesh.positions) || !Array.isArray(mesh.indices))
+    return null;
+  return {
+    positions: Float64Array.from(mesh.positions as number[]),
+    indices: Uint32Array.from(mesh.indices as number[]),
+    faceOffsets: Uint32Array.from(
+      Array.isArray(mesh.faceOffsets) ? (mesh.faceOffsets as number[]) : []
+    )
+  };
 }
 
 /**
  * #2946: the triangles the writers write for one solid with an explicit
  * angle, from the mesh-backed `rebuilt` solids `angularExportSolids` made of
- * `source` (the solid's `tessellateSolid` mesh at that angle). Each is
- * meshed as the writers mesh it, and its triangles are matched, corner for
- * corner, to `source`'s, whose exact face the solid's grouped mesh at the
- * same angle (`grouped`, the same triangles) gives. A triangle the rebuild
- * welded matches none and falls in the last group, as does every triangle
- * if `grouped` is not `source`'s mesh.
+ * it. Each is meshed as the writers mesh it, and its triangles are traced
+ * to the exact face they came from in `source`, the solid's grouped mesh at
+ * that angle (the triangles the rebuild was made from, in another order),
+ * by their float64 corners:
+ *
+ * - a triangle with all three corners of a source triangle is that one;
+ * - a triangle the rebuild welded (a corner moved onto a nearby one) keeps
+ *   an edge of the source triangle it was, whose third corner is the
+ *   nearest of the triangles on that edge;
+ * - one with no source edge left falls in the last group.
  */
 export function rebuiltWrittenMesh(
-  kernel: Pick<RemusKernel, 'tessellateSolid' | 'tessellateSolidGroupedBinary'>,
-  source: { positions: ArrayLike<number>; indices: ArrayLike<number> },
-  grouped: {
-    positions: ArrayLike<number>;
-    indices: ArrayLike<number>;
-    faceOffsets: ArrayLike<number>;
-  },
+  kernel: Pick<
+    RemusKernel,
+    'tessellateSolidGrouped' | 'tessellateSolidGroupedBinary'
+  >,
+  source: GroupedFloat64Mesh,
   faceCount: number,
   rebuilt: readonly number[],
   deflection: number
 ): RebuiltWrittenMesh {
-  const sameMesh =
-    source.positions.length === grouped.positions.length &&
-    source.indices.length === grouped.indices.length &&
-    Array.prototype.every.call(
-      source.positions,
-      (value: number, i: number) => Math.fround(value) === grouped.positions[i]
-    ) &&
-    Array.prototype.every.call(
-      source.indices,
-      (value: number, i: number) => value === grouped.indices[i]
-    );
-  const sourceFaceOffsets = sameMesh ? grouped.faceOffsets : [];
   const cornerKey = (positions: ArrayLike<number>, vertex: number) =>
     `${positions[vertex * 3]},${positions[vertex * 3 + 1]},${positions[vertex * 3 + 2]}`;
-  // Source corners by position, so a corner repeated in the source matches
-  // whichever copy the rebuild kept.
+  // Source corners by position, so a corner repeated in the source is one.
   const cornerIds = new Map<string, number>();
-  const cornerId = (positions: ArrayLike<number>, vertex: number) => {
-    const key = cornerKey(positions, vertex);
+  const cornerAt: number[] = [];
+  const cornerId = (vertex: number) => {
+    const key = cornerKey(source.positions, vertex);
     let id = cornerIds.get(key);
-    if (id === undefined) cornerIds.set(key, (id = cornerIds.size));
+    if (id === undefined) {
+      cornerIds.set(key, (id = cornerAt.length));
+      cornerAt.push(vertex);
+    }
     return id;
   };
-  const triangleKey = (
-    positions: ArrayLike<number>,
-    indices: ArrayLike<number>,
-    t: number,
-    add: boolean
-  ): string | null => {
-    const ids: number[] = [];
-    for (let k = 0; k < 3; k += 1) {
-      const vertex = indices[t + k]!;
-      if (add) ids.push(cornerId(positions, vertex));
-      else {
-        const id = cornerIds.get(cornerKey(positions, vertex));
-        if (id === undefined) return null;
-        ids.push(id);
-      }
-    }
-    return ids.sort((a, b) => a - b).join(',');
-  };
+  const sortedKey = (ids: readonly number[]) =>
+    [...ids].sort((a, b) => a - b).join(',');
   const faceOfTriangle = new Map<string, number>();
-  for (let group = 0; group + 1 < sourceFaceOffsets.length; group += 1) {
+  const onEdge = new Map<string, { face: number; third: number }[]>();
+  for (let group = 0; group + 1 < source.faceOffsets.length; group += 1) {
     if (group >= faceCount) break;
     for (
-      let t = sourceFaceOffsets[group]!;
-      t + 2 < sourceFaceOffsets[group + 1]!;
+      let t = source.faceOffsets[group]!;
+      t + 2 < source.faceOffsets[group + 1]!;
       t += 3
     ) {
-      const key = triangleKey(source.positions, source.indices, t, true)!;
+      const ids = [0, 1, 2].map((k) => cornerId(source.indices[t + k]!));
+      const key = sortedKey(ids);
       if (!faceOfTriangle.has(key)) faceOfTriangle.set(key, group);
+      for (let k = 0; k < 3; k += 1) {
+        const edge = sortedKey([ids[k]!, ids[(k + 1) % 3]!]);
+        let list = onEdge.get(edge);
+        if (!list) onEdge.set(edge, (list = []));
+        list.push({ face: group, third: ids[(k + 2) % 3]! });
+      }
     }
   }
+  const faceOf = (corners: ArrayLike<number>, vertices: number[]) => {
+    const ids = vertices.map((vertex) =>
+      cornerIds.get(cornerKey(corners, vertex))
+    );
+    if (ids.every((id) => id !== undefined)) {
+      const face = faceOfTriangle.get(sortedKey(ids));
+      if (face !== undefined) return face;
+    }
+    let best: { face: number; distance: number } | undefined;
+    for (let k = 0; k < 3; k += 1) {
+      const [a, b] = [ids[k], ids[(k + 1) % 3]];
+      if (a === undefined || b === undefined) continue;
+      const opposite = vertices[(k + 2) % 3]!;
+      for (const { face, third } of onEdge.get(sortedKey([a, b])) ?? []) {
+        const at = cornerAt[third]!;
+        const distance = Math.hypot(
+          source.positions[at * 3]! - corners[opposite * 3]!,
+          source.positions[at * 3 + 1]! - corners[opposite * 3 + 1]!,
+          source.positions[at * 3 + 2]! - corners[opposite * 3 + 2]!
+        );
+        if (!best || distance < best.distance) best = { face, distance };
+      }
+    }
+    return best?.face ?? faceCount;
+  };
   const float32: number[] = [];
   const float64: number[] = [];
-  let exact = true;
   const buckets: number[][] = Array.from({ length: faceCount + 1 }, () => []);
   for (const solid of rebuilt) {
-    // The writers mesh a mesh-backed solid at its own triangles; the
-    // grouped binary mesh is the float32 one STL writes, `tessellateSolid`
-    // its float64 corners.
+    // The writers mesh a mesh-backed solid at its own triangles: the
+    // grouped binary mesh is the float32 one STL writes, and its float64
+    // corners are the ones the text formats write.
     const grouped = kernel.tessellateSolidGroupedBinary(solid, deflection);
-    const mesh = kernel.tessellateSolid(solid, deflection);
     try {
+      const corners = groupedFloat64Positions(kernel, solid, grouped, {
+        deflection,
+        angular: null
+      });
+      if (!corners) throw new Error(UNREADABLE_TESSELLATION);
       const offset = float32.length / 3;
-      const positions32 = grouped.positions;
       const indices = grouped.indices;
-      const positions64 = mesh.positions;
-      const meshIndices = mesh.indices;
-      exact &&=
-        positions64.length === positions32.length &&
-        meshIndices.length === indices.length &&
-        positions64.every(
-          (value, i) => Math.fround(value) === positions32[i]
-        ) &&
-        meshIndices.every((value, i) => value === indices[i]);
-      for (const value of positions32) float32.push(value);
-      for (const value of positions64) float64.push(value);
-      const corners = exact ? positions64 : positions32;
+      for (const value of grouped.positions) float32.push(value);
+      for (const value of corners) float64.push(value);
       for (let t = 0; t + 2 < indices.length; t += 3) {
-        const key = triangleKey(corners, indices, t, false);
-        const group = key === null ? undefined : faceOfTriangle.get(key);
-        buckets[group ?? faceCount]!.push(
-          indices[t]! + offset,
-          indices[t + 1]! + offset,
-          indices[t + 2]! + offset
+        const vertices = [indices[t]!, indices[t + 1]!, indices[t + 2]!];
+        buckets[faceOf(corners, vertices)]!.push(
+          ...vertices.map((vertex) => vertex + offset)
         );
       }
     } finally {
       grouped.free();
-      mesh.free();
     }
   }
   const faceOffsets = [0];
@@ -542,7 +582,7 @@ export function rebuiltWrittenMesh(
     faceOffsets.push(faceOffsets.at(-1)! + bucket.length);
   return {
     positions: Float32Array.from(float32),
-    float64: exact ? Float64Array.from(float64) : null,
+    float64: Float64Array.from(float64),
     indices: Uint32Array.from(buckets.flat()),
     faceOffsets: Uint32Array.from(faceOffsets)
   };
@@ -734,19 +774,9 @@ export function groupedFloat64Positions(
   grouped: { positions: Float32Array; indices: Uint32Array },
   tolerance: { deflection: number; angular: number | null }
 ): Float64Array | null {
-  const raw = kernel.tessellateSolidGrouped(
-    solid,
-    tolerance.deflection,
-    tolerance.angular
-  );
-  const mesh = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
-    positions?: unknown;
-    indices?: unknown;
-  } | null;
-  if (!mesh || !Array.isArray(mesh.positions) || !Array.isArray(mesh.indices))
-    return null;
-  const positions = Float64Array.from(mesh.positions as number[]);
-  const indices = mesh.indices as number[];
+  const mesh = groupedFloat64Mesh(kernel, solid, tolerance);
+  if (!mesh) return null;
+  const { positions, indices } = mesh;
   if (
     positions.length !== grouped.positions.length ||
     indices.length !== grouped.indices.length ||

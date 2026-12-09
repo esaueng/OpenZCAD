@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
-  createProjectDocument
+  booleanBodies,
+  createProjectDocument,
+  transformBody
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -166,6 +168,65 @@ describe(
       });
       const ascii = await both(document, ids, 'stl-ascii');
       expect(ascii.checked.triangles).toBeLessThan(millimetres.triangleCount);
+    });
+
+    it('measures each rebuilt triangle against the face it came from', async () => {
+      // A 30 × 30 × 1 mm plate with a 4 mm hole, its bottom at z = 2^24 mm:
+      // float32 puts its top facets on the bottom plane, 1 mm off the top
+      // face. The rebuild hands the triangles back in another order; each
+      // is still measured against its own face, not the nearest one.
+      let document = addPrimitiveFeature(
+        createProjectDocument('Far plate', toUserId('user_2946')),
+        {
+          name: 'Plate',
+          primitiveKind: 'box',
+          dimensions: { width: 30, height: 30, depth: 1 }
+        }
+      );
+      const plate = document.bodyOrder.at(-1)!;
+      document = addPrimitiveFeature(document, {
+        name: 'Drill',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 2, height: 10 }
+      });
+      const drill = document.bodyOrder.at(-1)!;
+      let boxes = (await synced(document)).derived.bodyRepresentations;
+      const [p, d] = [boxes[plate]!.bbox, boxes[drill]!.bbox];
+      document = transformBody(document, {
+        name: 'Centre',
+        targetBodyId: drill,
+        translation: {
+          x: (p.min.x + p.max.x - d.min.x - d.max.x) / 2,
+          y: (p.min.y + p.max.y - d.min.y - d.max.y) / 2,
+          z: p.min.z - 3 - d.min.z
+        },
+        rotationDeg: { x: 0, y: 0, z: 0 }
+      }).document;
+      const cut = booleanBodies(document, {
+        name: 'Hole',
+        operation: 'subtract',
+        targetBodyIds: [plate, drill]
+      });
+      boxes = (await synced(cut.document)).derived.bodyRepresentations;
+      const at = boxes[cut.bodyId]!.bbox.min;
+      const { document: far, ids } = await synced(
+        transformBody(cut.document, {
+          name: 'Far',
+          targetBodyId: cut.bodyId,
+          translation: { x: -at.x, y: -at.y, z: 2 ** 24 - at.z },
+          rotationDeg: { x: 0, y: 0, z: 0 }
+        }).document
+      );
+      for (const format of ['stl-binary', 'ply'] as const) {
+        const report = await adapter.meshQuality(far, ids, DEFLECTION, {
+          formats: [format],
+          angularTolerance: ANGLE
+        });
+        expect([format, report.maxDeviation]).toEqual([
+          format,
+          expect.closeTo(1, 6)
+        ]);
+      }
     });
   }
 );
