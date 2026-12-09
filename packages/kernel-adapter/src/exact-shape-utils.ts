@@ -590,6 +590,13 @@ export interface MeshQualityReport {
   maxDeviation: number;
   /** True when a large body was measured on a stride, not every triangle. */
   sampled: boolean;
+  /**
+   * #2926: with `formats` requested, each one's own figures in request
+   * order: its worst deviation (mm) and the triangles its files hold. The
+   * formats write different meshes, so a dialog can tell what a check
+   * says of the files selected now from what it said of others.
+   */
+  formats?: { maxDeviation: number; triangleCount: number }[];
 }
 
 /**

@@ -291,10 +291,10 @@ interface CheckSession {
   /** Each unit's check at `meshDeflection`. */
   units: Partial<Record<UnitSystem, MeshQualityReport>>;
   /**
-   * #2926: the request each unit's check measured: its formats and how the
-   * bodies split into files. Formats in one unit can write different meshes
-   * (OBJ, PLY and glTF mesh face by face), so a check stands only for files
-   * it measured (`standingCheck`).
+   * #2926: the request each unit's check measured. Formats in one unit can
+   * write different meshes (OBJ, PLY and glTF mesh face by face), so the
+   * check speaks only for the formats it measured
+   * (`standingUnitCheck`).
    */
   requests: Partial<Record<UnitSystem, MeshCheckRequest>>;
 }
@@ -307,22 +307,43 @@ interface MeshCheckRequest {
 }
 
 /**
- * #2926: whether a check of `checked` stands for the files of `current`.
- * It does while the files split the same way, the first file (whose
- * triangles the check counts) is the same, and every format is one it
- * measured: the worst over more formats bounds the worst over fewer.
+ * #2926: what one unit's check says of the files that unit writes now
+ * (`current`): the formats it measured, as their own figures (the report's
+ * `formats`), worst kept, with the first one's triangles; and the formats
+ * it did not measure, which read "Not checked yet". A format removed since
+ * takes its figures with it; one added never borrows another's. Without
+ * per-format figures the whole report stands for each format it measured,
+ * which bounds them. How the bodies split into files does not re-key a
+ * check, as before.
  */
-function checkCovers(
+export function standingUnitCheck(
+  report: MeshQualityReport | undefined,
   checked: MeshCheckRequest | undefined,
   current: MeshCheckRequest
-): boolean {
-  return (
-    checked !== undefined &&
-    checked.perBody === current.perBody &&
-    checked.units === current.units &&
-    checked.formats[0] === current.formats[0] &&
-    current.formats.every((format) => checked.formats.includes(format))
+): {
+  result: MeshQualityReport | null;
+  unchecked: MeshExportDialogFormat[];
+} {
+  if (!report || !checked) return { result: null, unchecked: current.formats };
+  const known = current.formats.filter((format) =>
+    checked.formats.includes(format)
   );
+  const unchecked = current.formats.filter(
+    (format) => !checked.formats.includes(format)
+  );
+  if (known.length === 0) return { result: null, unchecked };
+  const figures = report.formats;
+  if (!figures || figures.length !== checked.formats.length)
+    return { result: report, unchecked };
+  const own = known.map((format) => figures[checked.formats.indexOf(format)]!);
+  return {
+    result: {
+      ...report,
+      maxDeviation: Math.max(...own.map((figure) => figure.maxDeviation)),
+      triangleCount: own[0]!.triangleCount
+    },
+    unchecked
+  };
 }
 
 /** What the dialog shows of the checks that cover the files it writes. */
@@ -544,11 +565,13 @@ export function ExportDialog({
     ...(splitBodies ? { perBody: true } : {}),
     ...(units === 'mm' ? {} : { units })
   });
-  /** A unit's check, if one stands for the files it writes now. */
+  /** What a unit's check says of the files it writes now. */
   const standingCheck = (current: CheckSession, units: UnitSystem) =>
-    checkCovers(current.requests[units], checkRequest(units))
-      ? (current.units[units] ?? null)
-      : null;
+    standingUnitCheck(
+      current.units[units],
+      current.requests[units],
+      checkRequest(units)
+    );
   const bodyName = (bodyId: string) =>
     bodies.find((body) => body.bodyId === bodyId)?.name ?? bodyId;
   // The checks stand for one scope, limit and facet angle. Within them each
@@ -561,12 +584,16 @@ export function ExportDialog({
   const liveSession = sessionValid ? session : null;
   const knownChecks: UnitMeshCheck[] = liveSession
     ? checkUnits.flatMap((units) => {
-        const result = standingCheck(liveSession, units);
+        const { result } = standingCheck(liveSession, units);
         return result ? [{ units, result }] : [];
       })
     : [];
-  const uncheckedUnits = liveSession
-    ? checkUnits.filter((units) => !standingCheck(liveSession, units))
+  // #2926: the files of each unit no check measured, named in package order.
+  const uncheckedFiles = liveSession
+    ? checkUnits.flatMap((units) => {
+        const { unchecked } = standingCheck(liveSession, units);
+        return unchecked.length > 0 ? [{ units, formats: unchecked }] : [];
+      })
     : [];
   // #2498: a session that still stands is not stale because none of the
   // files selected now was in it: those are "Not checked yet", below.
@@ -634,15 +661,23 @@ export function ExportDialog({
       setAcceptance(null);
     }
   }, [acceptance, gatedMeasured, deflection, meshDeflection]);
-  // The units the selection writes now, for a refine still running when it
-  // changes.
+  // The units and files the selection writes now, for a refine still
+  // running when it changes.
   const checkUnitsRef = useRef(checkUnits);
+  const checkRequestRef = useRef(checkRequest);
   useEffect(() => {
     checkUnitsRef.current = checkUnits;
+    checkRequestRef.current = checkRequest;
   });
   // The slicer hand-off writes the 3MF alone, in the export unit: it is held
-  // on that mesh's check, not on a glTF beside it in the package.
-  const slicerCheck = liveSession?.units[exportUnit] ?? null;
+  // on that file's own check (#2926), not on another format's beside it.
+  const slicerCheck = liveSession
+    ? standingUnitCheck(
+        liveSession.units[exportUnit],
+        liveSession.requests[exportUnit],
+        { ...checkRequest(exportUnit), formats: ['3mf'] }
+      ).result
+    : null;
   const slicerOverLimit =
     slicerCheck !== null &&
     deflection !== null &&
@@ -786,9 +821,21 @@ export function ExportDialog({
           });
           requests[unit] = checkRequest(unit);
         }
-        // A unit added while this step ran was never meshed at `next`: the
-        // files would be written there unchecked. Keep the checks in force.
-        if (!checkUnitsRef.current.every((unit) => results[unit])) break;
+        // A unit or a file added while this step ran was never meshed at
+        // `next`: it would be written there unchecked. Keep the checks in
+        // force.
+        if (
+          !checkUnitsRef.current.every(
+            (unit) =>
+              results[unit] &&
+              checkRequestRef
+                .current(unit)
+                .formats.every((format) =>
+                  requests[unit]!.formats.includes(format)
+                )
+          )
+        )
+          break;
         setSession({
           scope: liveSession.scope,
           limit,
@@ -1252,12 +1299,12 @@ export function ExportDialog({
               ))}
             </ul>
           ) : null}
-          {liveSession && uncheckedUnits.length > 0 ? (
+          {liveSession && uncheckedFiles.length > 0 ? (
             // A file meshed in a unit no check has measured: it does not hold
             // the export, but the dialog keeps asking for the check, also
             // when no file selected now was measured at all (#2498).
             <p className="export-dialog-hint">
-              {`Not checked yet: ${uncheckedUnits.map((units) => filesIn(packageFormats, exportUnit, units)).join('; ')}. Re-check to include it.`}
+              {`Not checked yet: ${uncheckedFiles.map(({ units, formats }) => filesIn(formats, exportUnit, units)).join('; ')}. Re-check to include it.`}
             </p>
           ) : null}
           {freshReport || liveSession ? null : (

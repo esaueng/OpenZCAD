@@ -253,6 +253,22 @@ describe(
         formats: ['3mf', 'obj']
       });
       expect(both.maxDeviation).toBe(check.maxDeviation);
+      // Each format's own figures, in request order, as its file holds them.
+      const threeMf = await adapter.meshQuality(document, ids, LIMIT, {
+        formats: ['3mf']
+      });
+      expect(both.formats).toEqual([
+        {
+          maxDeviation: threeMf.maxDeviation,
+          triangleCount: threeMf.triangleCount
+        },
+        { maxDeviation: check.maxDeviation, triangleCount: triangles.length }
+      ]);
+      expect(both.triangleCount).toBe(threeMf.triangleCount);
+      // Without formats, no breakdown: the report is binary STL's.
+      expect(
+        (await adapter.meshQuality(document, ids, LIMIT)).formats
+      ).toBeUndefined();
     });
 
     it('places an STL’s solids before narrowing them beside a mesh reference', async () => {

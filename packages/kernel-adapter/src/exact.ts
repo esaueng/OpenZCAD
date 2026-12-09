@@ -12200,6 +12200,14 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           angular
         );
       };
+      // #2926: each requested format's own figures, in request order.
+      const checkedFormats = tolerances.formats ?? [];
+      const perFormat = checkedFormats.map(() => ({
+        maxDeviation: 0,
+        triangleCount: 0
+      }));
+      const isStl = (format: MeshExportFormat | undefined) =>
+        format === 'stl-binary' || format === 'stl-ascii';
       const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
         const solids = posed.get(bodyId) ?? [];
         const forms = formsOf(bodyId);
@@ -12210,12 +12218,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         const reference = rowSolids.has(bodyId)
           ? undefined
           : build.shapes.get(bodyId)?.referenceMesh;
-        const firstFormat = tolerances.formats?.[0] ?? 'stl-binary';
-        let triangleCount =
-          reference &&
-          (firstFormat === 'stl-binary' || firstFormat === 'stl-ascii')
-            ? Math.floor(reference.indices.length / 3)
-            : 0;
+        const referenceFacets = reference
+          ? Math.floor(reference.indices.length / 3)
+          : 0;
+        let triangleCount = isStl(checkedFormats[0] ?? 'stl-binary')
+          ? referenceFacets
+          : 0;
+        checkedFormats.forEach((format, index) => {
+          if (isStl(format)) perFormat[index]!.triangleCount += referenceFacets;
+        });
         let maxDeviation = 0;
         let sampledTriangles = 0;
         let totalTriangles = 0;
@@ -12258,6 +12269,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               maxDeviation,
               deviation.maxDeviation * unitMm
             );
+            deviation.forms.forEach((form, index) => {
+              const entry = perFormat[index];
+              if (!entry) return;
+              entry.maxDeviation = Math.max(
+                entry.maxDeviation,
+                form.maxDeviation * unitMm
+              );
+              entry.triangleCount += form.triangleCount;
+            });
             sampledTriangles += deviation.sampledTriangles;
             totalTriangles += deviation.totalTriangles;
           } finally {
@@ -12286,7 +12306,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         maxDeviation: Math.max(0, ...bodies.map((body) => body.maxDeviation)),
         sampled: bodies.some(
           (body) => body.sampledTriangles < body.totalTriangles
-        )
+        ),
+        ...(tolerances.formats ? { formats: perFormat } : {})
       };
     });
   }

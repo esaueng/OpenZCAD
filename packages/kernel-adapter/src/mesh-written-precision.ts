@@ -218,12 +218,14 @@ export interface WrittenSolidMeasure {
   totalTriangles: number;
   /** The triangles the first form's file holds for the solid. */
   triangleCount: number;
+  /** #2926: each form's own deviation and triangles, in `forms` order. */
+  forms: { maxDeviation: number; triangleCount: number }[];
 }
 
 /**
  * #2858, #2926: one solid measured as each of `forms` writes it: its mesh
  * (grouped or per face) at the corners each stores, worst deviation kept,
- * and the triangles the first form's file keeps. `grouped` is the solid's
+ * and the triangles the first form's file keeps, with each form's own. `grouped` is the solid's
  * grouped binary mesh at `tolerance`; the per-face mesh and the grouped
  * float64 corners are made only when a form needs them.
  */
@@ -263,65 +265,95 @@ export function measureWrittenSolid(
   let faceMesh: PerFaceMesh | undefined;
   const perFace = () =>
     (faceMesh ??= perFaceTessellation(kernel, faces, tolerance.deflection));
-  const precisionsOf = (tessellation: MeshWrittenTessellation) => [
-    ...new Set(
-      forms
-        .filter((form) => form.tessellation === tessellation)
-        .flatMap((form) => form.precisions)
-    )
-  ];
-  const results: ReturnType<typeof measureMeshDeviation>[] = [];
-  const groupedPrecisions = precisionsOf('grouped');
-  if (groupedPrecisions.length > 0)
-    results.push(
-      worstWrittenDeviation(
-        groupedPrecisions,
-        grouped.positions,
-        groupedFloat64,
-        (positions) => measure(positions, grouped)
-      )
-    );
-  const perFacePrecisions = precisionsOf('per-face');
-  if (perFacePrecisions.length > 0) {
-    const mesh = perFace();
-    results.push(
-      worstWrittenDeviation(
-        perFacePrecisions,
-        Float32Array.from(mesh.positions),
-        () => mesh.positions,
-        (positions) => measure(positions, mesh)
-      )
-    );
-  }
-  const worst = results.reduce((a, b) =>
-    b.maxDeviation > a.maxDeviation ? b : a
-  );
-  // The count is the first format's: the export's own file, which the
-  // dialog lists first.
-  const counted = forms[0]!;
-  const mesh = counted.tessellation === 'per-face' ? perFace() : null;
-  const indices = mesh ? mesh.indices : grouped.indices;
-  const kept = counted.kept.map((filter) => {
-    if (filter === 'float32')
-      return {
-        exact: false,
-        positions: mesh ? Float32Array.from(mesh.positions) : grouped.positions
-      };
-    // Only a text format's filters need the float64 corners.
-    const float64 = mesh ? mesh.positions : groupedFloat64();
-    if (!float64)
-      throw new Error(
-        'The mesh check could not read this tessellation at the precision the selected format writes.'
+  // Each (tessellation, precision) is measured once, however many forms
+  // share it.
+  const measured = new Map<string, ReturnType<typeof measureMeshDeviation>>();
+  const deviationAt = (
+    tessellation: MeshWrittenTessellation,
+    precision: MeshWrittenPrecision
+  ) => {
+    const key = `${tessellation}:${precision}`;
+    let result = measured.get(key);
+    if (!result) {
+      if (tessellation === 'grouped') {
+        result = worstWrittenDeviation(
+          [precision],
+          grouped.positions,
+          groupedFloat64,
+          (positions) => measure(positions, grouped)
+        );
+      } else {
+        const mesh = perFace();
+        result = worstWrittenDeviation(
+          [precision],
+          Float32Array.from(mesh.positions),
+          () => mesh.positions,
+          (positions) => measure(positions, mesh)
+        );
+      }
+      measured.set(key, result);
+    }
+    return result;
+  };
+  const counted = new Map<string, number>();
+  const countOf = (form: MeshWrittenForm) => {
+    const key = `${form.tessellation}:${form.kept.join(',')}`;
+    let count = counted.get(key);
+    if (count === undefined) {
+      const mesh = form.tessellation === 'per-face' ? perFace() : null;
+      const kept = form.kept.map((filter) => {
+        if (filter === 'float32')
+          return {
+            exact: false,
+            positions: mesh
+              ? Float32Array.from(mesh.positions)
+              : grouped.positions
+          };
+        // Only a text format's filters need the float64 corners.
+        const float64 = mesh ? mesh.positions : groupedFloat64();
+        if (!float64)
+          throw new Error(
+            'The mesh check could not read this tessellation at the precision the selected format writes.'
+          );
+        return filter === 'six-decimals'
+          ? { exact: false, positions: writtenMeshPositions(float64, filter) }
+          : { exact: true, positions: float64 };
+      });
+      count = countWrittenTriangles(
+        mesh ? mesh.indices : grouped.indices,
+        kept
       );
-    return filter === 'six-decimals'
-      ? { exact: false, positions: writtenMeshPositions(float64, filter) }
-      : { exact: true, positions: float64 };
+      counted.set(key, count);
+    }
+    return count;
+  };
+  let worst: ReturnType<typeof measureMeshDeviation> | null = null;
+  const perForm = forms.map((form) => {
+    let formWorst: ReturnType<typeof measureMeshDeviation> | null = null;
+    for (const precision of form.precisions) {
+      const result = deviationAt(form.tessellation, precision);
+      if (!formWorst || result.maxDeviation > formWorst.maxDeviation)
+        formWorst = result;
+    }
+    if (!formWorst) throw new Error('No mesh precision to measure.');
+    if (!worst || formWorst.maxDeviation > worst.maxDeviation)
+      worst = formWorst;
+    return {
+      maxDeviation: formWorst.maxDeviation,
+      // Counted as each format's file keeps them (its writer's and
+      // sanitizer's filters).
+      triangleCount: countOf(form)
+    };
   });
+  const result = worst as ReturnType<typeof measureMeshDeviation> | null;
+  if (!result) throw new Error('No mesh precision to measure.');
   return {
-    maxDeviation: worst.maxDeviation,
-    sampledTriangles: worst.sampledTriangles,
-    totalTriangles: worst.totalTriangles,
-    triangleCount: countWrittenTriangles(indices, kept)
+    maxDeviation: result.maxDeviation,
+    sampledTriangles: result.sampledTriangles,
+    totalTriangles: result.totalTriangles,
+    // The export's own file, which the dialog lists first.
+    triangleCount: perForm[0]!.triangleCount,
+    forms: perForm
   };
 }
 
