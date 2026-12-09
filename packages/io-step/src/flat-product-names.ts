@@ -19,13 +19,19 @@ function afterString(text: string, start: number): number {
  * ANCHOR, REFERENCE or SIGNATURE section reads as one.
  */
 const DATA_HEADER = /^DATA(?:\s*\(|$)/i;
+/**
+ * What Part 21 ignores inside a keyword (§5.2, §5.6): control characters,
+ * DEL, and the octets 0xF5–0xFF a UTF-8 decoder turns into U+FFFD.
+ */
+// eslint-disable-next-line no-control-regex
+const IGNORED = /[\u0000-\u001f\u007f\ufffd]/g;
 
 /**
  * Scan the statements of every DATA section (edition 3 allows several)
  * without tokenizing or retaining their geometry.
  */
 function* dataStatements(text: string): Generator<string> {
-  const markers = /['";/]/g;
+  const markers = /['";/<]/g;
   let start = 0;
   let parts: string[] | undefined;
   let inData = false;
@@ -35,6 +41,13 @@ function* dataStatements(text: string): Generator<string> {
       case "'":
         markers.lastIndex = afterString(text, at);
         break;
+      case '<': {
+        // An edition 3 resource or anchor name: a URI may hold `;`, `'`, `/*`.
+        const end = text.indexOf('>', at + 1);
+        if (end === -1) return;
+        markers.lastIndex = end + 1;
+        break;
+      }
       case '"': {
         const end = text.indexOf('"', at + 1);
         if (end === -1) return;
@@ -54,9 +67,13 @@ function* dataStatements(text: string): Generator<string> {
         const statement = (parts ? [...parts, tail].join(' ') : tail).trim();
         parts = undefined;
         start = at + 1;
-        if (!inData) inData = DATA_HEADER.test(statement);
-        else if (/^ENDSEC$/i.test(statement)) inData = false;
-        else if (statement) yield statement;
+        if (!inData) inData = DATA_HEADER.test(statement.replace(IGNORED, ''));
+        else if (
+          statement.length <= 64 &&
+          /^ENDSEC$/i.test(statement.replace(IGNORED, ''))
+        ) {
+          inData = false;
+        } else if (statement) yield statement;
       }
     }
   }

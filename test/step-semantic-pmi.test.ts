@@ -384,6 +384,28 @@ describe('STEP semantic PMI scan (#2264)', () => {
       });
     });
 
+    it('reads a resource or anchor URI as one token', () => {
+      // A URI may hold `/*`, `;` and `'`; none of them may hide what follows.
+      const resources = [
+        'ISO-10303-21;',
+        'HEADER;',
+        'ENDSEC;',
+        'ANCHOR;',
+        '<photo> = <https://example.org/*part.jpg>;',
+        "<note> = <https://example.org/a;b'c>;",
+        'ENDSEC;',
+        'REFERENCE;',
+        "#5 = <other.stp#gdt;x'/*>;",
+        'ENDSEC;',
+        `DATA('pmi',${SCHEMA});`,
+        "#1 = PRODUCT_DEFINITION_SHAPE('', '', <https://example.org/x;y'/*z>);",
+        ...PMI,
+        'ENDSEC;',
+        'END-ISO-10303-21;'
+      ].join('\n');
+      expect(stepSemanticPmi(resources)).toEqual(expected);
+    });
+
     it('does not take a longer keyword or a split one for a DATA header', () => {
       for (const header of [
         'DATAX;',

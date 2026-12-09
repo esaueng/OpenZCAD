@@ -154,6 +154,32 @@ END-ISO-10303-21;`;
     expect(flatStepProductNames(sections, 1, [0])).toBeUndefined();
   });
 
+  it('reads a resource URI as one token and a header across ignored octets (#2797)', () => {
+    const schema = "('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF')";
+    const anchored = `ISO-10303-21;
+HEADER;
+ENDSEC;
+ANCHOR;
+<photo> = <https://example.org/*part;a'b.jpg>;
+ENDSEC;
+DATA('solids',${schema});
+#1=MANIFOLD_SOLID_BREP('',#9);
+ENDSEC;
+END-ISO-10303-21;`;
+    expect(flatStepProductNames(anchored, 1, [0])).toEqual([null]);
+    // Part 21 ignores a control octet inside the DATA keyword.
+    const split = `ISO-10303-21;
+HEADER;
+ENDSEC;
+DA\u0001TA('products',${schema});
+${product(110, 'Bolt', 211)}
+#211=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#301),#1);
+#301=MANIFOLD_SOLID_BREP('',#1);
+END\r\nSEC;
+END-ISO-10303-21;`;
+    expect(flatStepProductNames(split, 1, [0])).toEqual(['Bolt']);
+  });
+
   it('does not align by position when the declared root count disagrees', () => {
     expect(flatStepProductNames(assembly, 6, [0, 1])).toBeUndefined();
     expect(flatStepProductNames(assembly, 4, [0, 1])).toBeUndefined();

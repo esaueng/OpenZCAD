@@ -219,6 +219,11 @@ const STRING = 1;
 const STRING_QUOTE = 2;
 const BINARY = 3;
 const COMMENT = 4;
+/**
+ * An edition 3 resource or anchor name, `<...>`: one token, so the `;`,
+ * `'` and `/*` a URI may hold are not delimiters.
+ */
+const RESOURCE = 5;
 
 /** A keyword octet: a letter (folded to upper case), digit, `_` or `-`. */
 const keywordByte = (byte: number) =>
@@ -233,7 +238,7 @@ const KEYWORD_LIMIT = 16;
 /**
  * Each statement of every DATA section that may declare PMI, its comments
  * and ignored octets removed. One pass over the bytes that reads delimiters
- * (`'`, `''`, `"`, `/*`, `*\/`, `;`) across ignored octets. A statement is
+ * (`'`, `''`, `"`, `<>`, `/*`, `*\/`, `;`) across ignored octets. A statement is
  * decoded only when it names a PMI type outside its strings and comments,
  * so a large file, its header included, is never decoded or copied whole.
  * Statements are decoded a byte per character: type names are ASCII, and
@@ -284,6 +289,7 @@ function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
       case NORMAL:
         if (byte === 0x27) mode = STRING;
         else if (byte === 0x22) mode = BINARY;
+        else if (byte === 0x3c) mode = RESOURCE;
         else if (byte === 0x2a && last === 0x2f) {
           stretches.push(from, lastAt);
           // The `/` was read before it turned out to open a comment, which
@@ -341,6 +347,12 @@ function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
         break;
       case BINARY:
         if (byte === 0x22) {
+          mode = NORMAL;
+          last = byte;
+        }
+        break;
+      case RESOURCE:
+        if (byte === 0x3e) {
           mode = NORMAL;
           last = byte;
         }
