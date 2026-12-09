@@ -29,15 +29,22 @@ import {
  */
 const DOWNLOAD_START_MS = 60_000;
 
-/** What the app says it is doing, for a failure message. */
+/**
+ * What the app says it is doing, for a failure message. Best effort: a
+ * closed or crashed page must not hide the failure it describes.
+ */
 async function appActivity(page: Page): Promise<string> {
-  const said = [
-    ...(await page.locator('.activity-pill').allInnerTexts()),
-    ...(await page.locator('.workspace-status-summary').allInnerTexts())
-  ]
-    .map((text) => text.replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
-  return said.length ? said.join(' | ') : '(nothing)';
+  try {
+    const said = [
+      ...(await page.locator('.activity-pill').allInnerTexts()),
+      ...(await page.locator('.workspace-status-summary').allInnerTexts())
+    ]
+      .map((text) => text.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    return said.length ? said.join(' | ') : '(nothing)';
+  } catch (error) {
+    return `(unreadable: ${error instanceof Error ? error.message : String(error)})`;
+  }
 }
 
 async function download(page: Page, what: string, click: () => Promise<void>) {
@@ -152,14 +159,23 @@ test('STEP and every mesh format export only visible result bodies through hide,
     // that lands then does nothing. Wait for the toggle, so what STEP says
     // next is the app's answer.
     // Boxed: evaluateHandle would wait for a promise it was handed back.
+    // Bounded, so a menu replaced under the listener fails here, not at the
+    // test's deadline.
     const toggled = await fileMenu.evaluateHandle((menu) => ({
-      opened: new Promise<void>((resolve) =>
-        menu.addEventListener('toggle', () => resolve(), { once: true })
-      )
+      opened: new Promise<void>((resolve, reject) => {
+        menu.addEventListener('toggle', () => resolve(), { once: true });
+        setTimeout(
+          () => reject(new Error('The File menu never reported opening')),
+          10_000
+        );
+      })
     }));
-    await fileMenu.locator('summary').click();
-    await toggled.evaluate(({ opened }) => opened);
-    await toggled.dispose();
+    try {
+      await fileMenu.locator('summary').click();
+      await toggled.evaluate(({ opened }) => opened);
+    } finally {
+      await toggled.dispose().catch(() => undefined);
+    }
   };
   const exportStep = async () => {
     await openFileMenu();
