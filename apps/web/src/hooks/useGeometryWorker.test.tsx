@@ -794,6 +794,46 @@ describe('useGeometryWorker', () => {
     );
     expect(result.current.state.phase).toBe('failed');
     expect(result.current.terminalFailure).toBeNull();
+    // A live rebuild of the document that failed: retried, it is no
+    // failure yet; with nothing to run it again, it is, of that revision.
+    const document = createProjectDocument('Plate', toUserId('user'));
+    const failedRebuild = (retrying: boolean) =>
+      act(() =>
+        FakeWorker.instances[0]!.emit({
+          type: 'state',
+          phase: 'failed',
+          projectId: document.projectId,
+          version: document.version,
+          stale: true,
+          error: 'Remus kernel could not be loaded.',
+          ...(retrying ? { retrying } : {})
+        })
+      );
+    failedRebuild(true);
+    expect(result.current.failureFor?.(document)).toBeNull();
+    failedRebuild(false);
+    expect(result.current.failureFor?.(document)).toBe(
+      'Remus kernel could not be loaded.'
+    );
+    expect(
+      result.current.failureFor?.({
+        ...document,
+        version: document.version + 1
+      })
+    ).toBeNull();
+    // Built only in part, with no retry left: it is not finished either.
+    act(() =>
+      FakeWorker.instances[0]!.emit({
+        type: 'state',
+        phase: 'ready',
+        projectId: document.projectId,
+        version: document.version,
+        stale: true
+      })
+    );
+    expect(result.current.failureFor?.(document)).toMatch(
+      /could not be loaded/
+    );
     // Each crash restarts the worker until the restarts run out.
     for (let crash = 0; crash < 10; crash += 1) {
       const live = FakeWorker.instances.at(-1)!;
@@ -810,6 +850,9 @@ describe('useGeometryWorker', () => {
     act(() => result.current.invalidate());
     expect(result.current.state.phase).toBe('starting');
     expect(result.current.terminalFailure).toMatch(/could not be restarted/);
+    expect(result.current.failureFor?.(document)).toMatch(
+      /could not be restarted/
+    );
   });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {
     installWorker();

@@ -291,6 +291,13 @@ export interface GeometryWorkerApi {
    */
   terminalFailure?: string | null;
   /**
+   * #2855: why `document` will not be built (in full) without a reload or
+   * an edit: `terminalFailure`, or its own live rebuild that failed or was
+   * built only in part with nothing to run it again. Null while it is
+   * being built, is built, or will be built again by itself.
+   */
+  failureFor?(document: ProjectDocument | null): string | null;
+  /**
    * F06 (#2463): the user's sketch solves under way. A configuration row's
    * background check yields to them (`solveSketch`'s `background`).
    */
@@ -1979,6 +1986,21 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       worker.postMessage({ type: 'prepare-kernel' });
     },
     withholdRestoreDisplay: withdrawRestoreDisplay,
+    failureFor(document) {
+      if (terminalFailure) return terminalFailure;
+      if (
+        !document ||
+        state.retrying ||
+        state.projectId !== document.projectId ||
+        state.version !== document.version
+      )
+        return null;
+      if (state.phase === 'failed')
+        return state.error ?? 'The model could not be built.';
+      if (state.phase === 'ready' && state.stale)
+        return 'Part of the model could not be loaded. Reload the page to build it in full.';
+      return null;
+    },
     isReadyFor(document) {
       // A worker status reports its own progress, not receipt of its result.
       // Until the live projection is accepted, the displayed model may still

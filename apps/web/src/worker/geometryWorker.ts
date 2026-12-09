@@ -597,6 +597,13 @@ export interface GeometryWorkerState {
   /** The UI should retain its last valid projection but not treat it as exact. */
   stale: boolean;
   error?: string;
+  /**
+   * #2855: a live rebuild that failed, or was built only in part, for want
+   * of a download (`environment-load`), which the worker runs again by
+   * itself: at once, on a timed retry, or when the connection returns.
+   * Absent: nothing reruns it until the document or the worker changes.
+   */
+  retrying?: boolean;
   progress?: RebuildProgress;
 }
 
@@ -1320,6 +1327,19 @@ function scheduleEnvironmentRetry(): void {
   }, delay);
 }
 
+/**
+ * #2855: whether the latest broadcast, failed or built in part for want of
+ * a download, is run again by itself: at once (the connection is back), on
+ * a timed retry still left, or once an offline connection returns.
+ */
+function environmentRetryPending(): boolean {
+  return (
+    environmentRecovered ||
+    ENVIRONMENT_RETRY_DELAYS_MS[environmentRetry] !== undefined ||
+    self.navigator?.onLine === false
+  );
+}
+
 function rerunLatestBroadcast(): void {
   clearEnvironmentRetry();
   broadcastAwaitsEnvironment = false;
@@ -1449,7 +1469,7 @@ function emptyDerived(document: ProjectDocument): ProjectDocument['derived'] {
 function stateFor(
   phase: GeometryWorkerPhase,
   request: GeometryWorkerWorkRequest,
-  options: Pick<GeometryWorkerState, 'stale' | 'error'>
+  options: Pick<GeometryWorkerState, 'stale' | 'error' | 'retrying'>
 ): GeometryWorkerState {
   return {
     type: 'state',
@@ -1458,7 +1478,8 @@ function stateFor(
     version: request.document.version,
     ...(request.requestId ? { requestId: request.requestId } : {}),
     stale: options.stale,
-    ...(options.error ? { error: options.error } : {})
+    ...(options.error ? { error: options.error } : {}),
+    ...(options.retrying ? { retrying: true } : {})
   };
 }
 
@@ -2655,7 +2676,12 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         if (transient) scheduleEnvironmentRetry();
       }
     }
-    post(stateFor('ready', request, { stale: transient }));
+    post(
+      stateFor('ready', request, {
+        stale: transient,
+        retrying: transient && environmentRetryPending()
+      })
+    );
     if (request.type === 'sync')
       noteDisplayRefinement(request, derived, job.broadcastToken);
     if (request.type === 'sync' && !request.requestId)
@@ -2856,14 +2882,20 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       };
       post(result);
     }
-    post(stateFor('failed', request, { stale: true, error: message }));
     // A translator chunk can fail before a rebuild returns any transient
     // projection. Keep that live document recoverable without treating a
     // source parse or ordinary modeling refusal as an environmental miss.
-    if (
+    const environmentMiss =
       !job.requestId &&
-      (error as { category?: unknown } | null)?.category === 'environment-load'
-    ) {
+      (error as { category?: unknown } | null)?.category === 'environment-load';
+    post(
+      stateFor('failed', request, {
+        stale: true,
+        error: message,
+        retrying: environmentMiss && environmentRetryPending()
+      })
+    );
+    if (environmentMiss) {
       if (environmentRecovered) rerunLatestBroadcast();
       else {
         broadcastAwaitsEnvironment = true;
