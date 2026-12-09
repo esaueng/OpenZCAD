@@ -1119,9 +1119,21 @@ const KERNEL_LOAD_BUDGET_MS = 90_000;
  */
 const awaitedSources = new Set<string>();
 
+/** Counts the network coming back (`ononline`). */
+let networkReturns = 0;
+
+function sourcesArrived(): void {
+  self.postMessage({ type: 'sources-arrived' });
+}
+
+/**
+ * An awaited source's bytes, or a stored translation of them, were read:
+ * said once. Never on a check alone that the source could be read (a
+ * download that then fails would be awaited again, and said again, on every
+ * build its saying asks for).
+ */
 function sourceRead(checksumSha256: string): void {
-  if (awaitedSources.delete(checksumSha256))
-    self.postMessage({ type: 'sources-arrived' });
+  if (awaitedSources.delete(checksumSha256)) sourcesArrived();
 }
 
 /** `resolveExactSourceBytes`, noting sources that fail and later come. */
@@ -1129,6 +1141,7 @@ const watchedSourceBytes: typeof resolveExactSourceBytes = async (
   ref,
   context
 ) => {
+  const returnsAtStart = networkReturns;
   try {
     const bytes = await resolveExactSourceBytes(ref, context);
     sourceRead(ref.checksumSha256);
@@ -1139,22 +1152,38 @@ const watchedSourceBytes: typeof resolveExactSourceBytes = async (
     if (
       !(error as { permanent?: unknown } | null)?.permanent &&
       !context.signal?.aborted
-    )
+    ) {
       awaitedSources.add(ref.checksumSha256);
+      // The network came back while this read was failing (a download
+      // that stalled through the outage): the return was said before
+      // there was anything awaited to say it for, so it is said now. Once
+      // per read: a read begun after the return never says it again.
+      if (networkReturns !== returnsAtStart) sourcesArrived();
+    }
     throw error;
   }
 };
 
-/** `confirmExactSourceAvailable`, noting an awaited source now served. */
-const watchedSourceAvailable: typeof confirmExactSourceAvailable = async (
-  ref,
-  context,
-  fetcher
-) => {
-  const available = await confirmExactSourceAvailable(ref, context, fetcher);
-  if (available) sourceRead(ref.checksumSha256);
-  return available;
-};
+/**
+ * `store`, noting an awaited source whose stored translation is read in
+ * place of its bytes (W01): the build that reads it no longer waits on it.
+ */
+function watchedTranslations<T extends { load: StepTranslationLoad }>(
+  store: T
+): T {
+  return {
+    ...store,
+    load: async (key) => {
+      const translation = await store.load(key);
+      if (translation) sourceRead(key.checksumSha256);
+      return translation;
+    }
+  };
+}
+
+type StepTranslationLoad = NonNullable<
+  ReturnType<typeof deviceStepTranslationStore>
+>['load'];
 
 function loadExactKernel(): Promise<ExactKernel | null> {
   if (exactKernelPromise) {
@@ -1180,7 +1209,10 @@ function loadExactKernel(): Promise<ExactKernel | null> {
       // instead of translating its source again on every reopen, for a
       // source the resolver would serve right now.
       ...(stepTranslations
-        ? { stepTranslations, sourceAvailable: watchedSourceAvailable }
+        ? {
+            stepTranslations: watchedTranslations(stepTranslations),
+            sourceAvailable: confirmExactSourceAvailable
+          }
         : {}),
       // F06 (#2464): every build of another configuration row (an export's
       // named or pinned rows, an interference check's pinned rows) solves
@@ -1424,8 +1456,10 @@ function rerunLatestBroadcast(): void {
 function environmentRecovery(): void {
   environmentRecovered = true;
   if (broadcastAwaitsEnvironment) rerunLatestBroadcast();
-  // #2554: a source a kept build waited on may come now: asked again.
-  if (awaitedSources.size > 0) self.postMessage({ type: 'sources-arrived' });
+  // #2554: a source a kept build waited on may come now: asked again. A
+  // read still out says it when it fails (`watchedSourceBytes`).
+  networkReturns += 1;
+  if (awaitedSources.size > 0) sourcesArrived();
 }
 self.ononline = environmentRecovery;
 
