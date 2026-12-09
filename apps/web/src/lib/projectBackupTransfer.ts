@@ -9,7 +9,10 @@ import {
 import type { ImportProgressSink } from './importProgress';
 import {
   documentAssetsWithHistory,
-  importedStepSourceFormat
+  documentNodesWithHistory,
+  importedSourceReferenceOf,
+  importedStepSourceFormat,
+  isImportedSourceReference
 } from '@openzcad/shared';
 import type { StoredMeasurementRecord } from './measurementRecord';
 import { withoutDerivedProjection } from '@openzcad/document-core';
@@ -217,19 +220,8 @@ export async function createProjectBackup(
       importedStepSourceFormat(source.name) === 'iges'
         ? source.name
         : null;
-    const existing = sourcesByChecksum.get(ref.checksumSha256);
-    if (existing) {
-      if (igesName && existing.contentType === 'model/step') {
-        const translatedFrom = withTranslation(
-          existing.translatedFrom,
-          igesName
-        );
-        reserve(
-          translationBytes(translatedFrom) -
-            translationBytes(existing.translatedFrom)
-        );
-        existing.translatedFrom = translatedFrom;
-      }
+    if (sourcesByChecksum.has(ref.checksumSha256)) {
+      if (igesName) noteTranslation(ref.checksumSha256, igesName);
       return artifactId;
     }
     const mayCompress =
@@ -281,7 +273,39 @@ export async function createProjectBackup(
     sourcesByChecksum.set(ref.checksumSha256, packed);
     return artifactId;
   }
+  /** Adds an IGES import's name to the STEP source its translation is. */
+  function noteTranslation(sha256: string, sourceName: string) {
+    const existing = sourcesByChecksum.get(sha256);
+    if (existing?.contentType !== 'model/step') return;
+    const translatedFrom = withTranslation(existing.translatedFrom, sourceName);
+    if (translatedFrom === existing.translatedFrom) return;
+    reserve(
+      translationBytes(translatedFrom) -
+        translationBytes(existing.translatedFrom)
+    );
+    existing.translatedFrom = translatedFrom;
+  }
+  /**
+   * `prepareProjectSources` archives once per artifact, so an IGES import
+   * sharing an archive with a STEP import met first (a duplicate maps equal
+   * bytes to one archive) never reaches `archiveSource`. Every prepared
+   * import names its source here instead (#2430).
+   */
+  function labelTranslations(prepared: ProjectDocument) {
+    for (const node of documentNodesWithHistory(prepared)) {
+      if (
+        node.kind === 'feature' &&
+        node.data.featureKind === 'imported-step' &&
+        importedStepSourceFormat(node.data.sourceName) === 'iges'
+      ) {
+        const ref = importedSourceReferenceOf(node.data);
+        if (isImportedSourceReference(ref))
+          noteTranslation(ref.checksumSha256, node.data.sourceName);
+      }
+    }
+  }
   backup.document = await prepareProjectSources(snapshot, archiveSource);
+  labelTranslations(backup.document);
   reserve(new Blob([JSON.stringify(backup.document)]).size - 4);
   const canonicalIds = new Set(
     snapshot.checkpoints.map((checkpoint) => checkpoint.checkpointId)
@@ -343,6 +367,7 @@ export async function createProjectBackup(
         document: await prepareProjectSources(saved, archiveSource),
         ...(privatePoint ? { deviceOnly: true as const } : {})
       };
+      labelTranslations(state.document);
       reserve(new Blob([JSON.stringify(state)]).size);
       backup.saveStates!.push(state);
       const revisionId = state.document.revisions.at(-1)?.revisionId;

@@ -1036,7 +1036,10 @@ it('labels an IGES import source as its STEP translation, and restores the same 
 });
 
 /** A project with one import per name, all reading the same STEP bytes. */
-async function sharedSourceBackup(sourceNames: readonly string[]) {
+async function sharedSourceBackup(
+  sourceNames: readonly string[],
+  { oneArchive = false }: { oneArchive?: boolean } = {}
+) {
   const bytes = stepBytes('shared translation');
   const ref = await putSourceBlob(bytes);
   let document = createProjectDocument('Shared source', toUserId('owner'));
@@ -1044,7 +1047,10 @@ async function sharedSourceBackup(sourceNames: readonly string[]) {
     document = importStepBody(document, {
       name: `Import ${index + 1}`,
       sourceName,
-      artifactId: `artifact_local_shared_${index}`,
+      // A duplicate maps equal bytes to one archive for every import.
+      artifactId: oneArchive
+        ? 'artifact_local_shared'
+        : `artifact_local_shared_${index}`,
       stepSourceRef: ref
     }).document;
   await saveLocalProject(document);
@@ -1055,12 +1061,20 @@ async function sharedSourceBackup(sourceNames: readonly string[]) {
 }
 
 it.each([
-  ['a native STEP import first', ['block.step', 'plate.igs']],
-  ['the IGES import first', ['plate.igs', 'block.step']]
-])(
+  ['a native STEP import first', ['block.step', 'plate.igs'], false],
+  ['the IGES import first', ['plate.igs', 'block.step'], false],
+  [
+    'a native STEP import first, one archive',
+    ['block.step', 'plate.igs'],
+    true
+  ],
+  ['the IGES import first, one archive', ['plate.igs', 'block.step'], true]
+] as const)(
   'keeps one source and its IGES provenance with %s (#2430)',
-  async (_order, names) => {
-    const { backup, bytes, ref } = await sharedSourceBackup(names);
+  async (_order, names, oneArchive) => {
+    const { backup, bytes, ref } = await sharedSourceBackup(names, {
+      oneArchive
+    });
     // One payload serves both imports...
     expect(backup.sources).toHaveLength(1);
     const [source] = backup.sources!;
