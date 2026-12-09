@@ -485,13 +485,6 @@ export interface DrawingWorkspaceProps {
    */
   geometryPending: boolean;
   /**
-   * #2855: why the model can no longer be built (the geometry worker is
-   * gone for good, `terminalFailure`): a sheet that waits for the model
-   * (`geometryPending`) is then never drawn, and says so. Null or absent
-   * while a rebuild may still finish, a retried one included.
-   */
-  geometryFailure?: string | null;
-  /**
    * #2382: bodies standing in for a feature that failed to rebuild, by id
    * (`failedHistoryExportBodies`): each is the failed feature's unfinished
    * input, not the design. A sheet that draws one is never marked current,
@@ -9455,15 +9448,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       (status?.kind === 'missing' ? message : null) ??
       KEPT_PINNED_PART_REASON)
     : (partRowMismatches[0]?.reason ?? null);
-  // #2855: a sheet waiting for a model that can no longer be built.
-  const geometryFailed =
-    status?.kind === 'pending' && props.geometryFailure
-      ? `The model could not be built, so the views cannot be drawn: ${props.geometryFailure}`
-      : null;
   const exportReason = failureBlocks
     ? exportFailureReason
     : !sheetReady
-      ? (geometryFailed ?? message)
+      ? message
       : refusalReason
         ? refusalReason
         : partRowReason
@@ -9484,7 +9472,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   setExportStatus.current = props.onStatus;
   const exportPending =
     !failureBlocks &&
-    ((status?.kind === 'pending' && geometryFailed === null) ||
+    (status?.kind === 'pending' ||
       rowsBuilding ||
       (sheetReady &&
         !outdated &&

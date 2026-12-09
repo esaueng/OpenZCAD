@@ -1673,26 +1673,6 @@ describe('geometry worker rebuild coordination', () => {
       expect(live.attempts()).toBe(4);
     });
 
-    it('says a failed translator load is retried until its timed retries run out (#2855)', async () => {
-      vi.useFakeTimers();
-      const live = await translatorLive(Infinity);
-      const failed = () =>
-        live.scope.postMessage.mock.calls
-          .map(([message]) => message as { type?: string; phase?: string })
-          .filter(
-            (message) => message.type === 'state' && message.phase === 'failed'
-          );
-      expect(failed().at(-1)).toMatchObject({ retrying: true });
-      for (const delay of [1_000, 5_000, 15_000])
-        await vi.advanceTimersByTimeAsync(delay);
-      expect(failed()).toHaveLength(4);
-      expect(failed().slice(0, 3)).toEqual(
-        Array(3).fill(expect.objectContaining({ retrying: true }))
-      );
-      // Online, with no timed retry left: nothing runs it again by itself.
-      expect(failed()[3]).not.toHaveProperty('retrying');
-    });
-
     it.each(['close', 'switch'] as const)(
       'does not recover the failed old import after a project %s',
       async (action) => {

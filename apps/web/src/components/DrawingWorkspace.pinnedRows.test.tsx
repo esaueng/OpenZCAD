@@ -481,7 +481,6 @@ function workspace(
     resources,
     workerSpawns,
     geometryPending = false,
-    geometryFailure,
     requestTessellation,
     rowOptions
   }: {
@@ -504,8 +503,6 @@ function workspace(
     rowOptions?: DrawRowOptions;
     /** The model is being built (a worker restart, say). */
     geometryPending?: boolean;
-    /** Why the model could not be built, with no rebuild under way. */
-    geometryFailure?: string;
     requestTessellation?: Props['requestTessellation'];
   } = {}
 ) {
@@ -514,7 +511,6 @@ function workspace(
       document={document}
       bodies={build(document)}
       geometryPending={geometryPending}
-      {...(geometryFailure ? { geometryFailure } : {})}
       defaultBodyIds={[bodyId]}
       {...(failedFeatures ? { failedFeatures } : {})}
       requestTessellation={requestTessellation ?? tessellateWith(build)}
@@ -813,34 +809,6 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     await waitFor(() =>
       expect(onStatus).toHaveBeenCalledWith(
         expect.stringMatching(/^Sheet 2: Front cannot be drawn/)
-      )
-    );
-    expect(savePdf).not.toHaveBeenCalled();
-    expect(screen.queryByRole('button', { name: 'Cancel export' })).toBeNull();
-  });
-
-  it('stops all sheets at once on a model that can no longer be built (#2855 review)', async () => {
-    // The geometry worker failed for good: the model is pending with no
-    // rebuild under way, so no sheet will ever be drawn.
-    const sheets = batchSheets();
-    const onStatus = vi.fn();
-    render(
-      workspace(
-        { ...configured(WIDE), drawings: { sheets } },
-        {
-          onStatus,
-          geometryPending: true,
-          geometryFailure: 'The geometry worker could not be restarted.'
-        }
-      )
-    );
-    savePdf.mockClear();
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Export all sheets PDF' })
-    );
-    await waitFor(() =>
-      expect(onStatus).toHaveBeenCalledWith(
-        'Sheet 1: The model could not be built, so the views cannot be drawn: The geometry worker could not be restarted.'
       )
     );
     expect(savePdf).not.toHaveBeenCalled();
