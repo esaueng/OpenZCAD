@@ -5281,6 +5281,12 @@ export interface GeometryReadyState {
    * `DerivedState.sketchGeometry`. Only `previewGeometry` sets it.
    */
   sketchGeometry?: DerivedState['sketchGeometry'];
+  /**
+   * #2807: each standard part this build placed, shaped as
+   * `DerivedState.standardParts`; absent when it placed none. Only
+   * `previewGeometry` sets it.
+   */
+  standardParts?: DerivedState['standardParts'];
   updatedAt: string;
   analysis: 'pending';
 }

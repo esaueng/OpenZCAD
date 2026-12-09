@@ -8939,6 +8939,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             // Whoever keeps this preview (a configuration row drawn beside
             // the model) reads a failure in it as one that may yet clear.
             ...(transient ? { waiting: true as const } : {}),
+            // #2807: a shown-only build (another configuration row) lists
+            // its own standard parts: the lengths each placed, and how many
+            // bores of a hole each stands in, as an exact rebuild says them.
+            ...(build.standardParts?.size
+              ? { standardParts: Object.fromEntries(build.standardParts) }
+              : {}),
             // A shown-only build (another configuration row, say) draws its
             // sketches from this build's solve, as an exact rebuild does.
             ...(build.sketchObjectOverrides?.size
