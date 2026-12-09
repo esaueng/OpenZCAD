@@ -383,6 +383,41 @@ export function standingUnitCheck(
   };
 }
 
+/**
+ * #2950: what of `session` stands after an export refusal: only the figures
+ * already over its limit, with their units' reports. A refusal clears every
+ * earlier verdict that would pass the files (#2860), but an overrun can only
+ * hold an export, never release one, so forgetting it would let a file still
+ * selected export over the limit without acceptance once the refused format
+ * is removed. A refined mesh deflection stands too, even with no figure
+ * left: the mesh chosen before the refine is one a check found over the
+ * limit, so the files are not to fall back to it unaccepted. Null, as
+ * before, when no overrun was known and no refine was adopted.
+ */
+function overrunsOnly(session: CheckSession): CheckSession | null {
+  const units: CheckSession['units'] = {};
+  const figures: CheckSession['figures'] = {};
+  for (const [unit, unitFigures] of Object.entries(session.figures) as [
+    UnitSystem,
+    UnitFormatFigures
+  ][]) {
+    const report = session.units[unit];
+    if (!report) continue;
+    const over = (
+      Object.entries(unitFigures) as [MeshExportDialogFormat, FormatFigures][]
+    ).filter(([, figure]) =>
+      exceedsTolerance(figure.maxDeviation, session.limit)
+    );
+    if (over.length === 0) continue;
+    units[unit] = report;
+    figures[unit] = Object.fromEntries(over);
+  }
+  return Object.keys(figures).length > 0 ||
+    session.meshDeflection < session.limit
+    ? { ...session, units, figures }
+    : null;
+}
+
 /** What the dialog shows of the checks that cover the files it writes. */
 interface CheckedMesh {
   /** The limit the mesh is held to. */
@@ -766,6 +801,10 @@ export function ExportDialog({
     error?.kind === 'refused' && refusedScope !== requestKey(scope)
       ? null
       : error;
+  // #2860: beside a refusal of the files selected now, no earlier passing
+  // verdict stands. #2950 keeps only overruns, but their units' watertight
+  // results came from those earlier checks too.
+  const refusalShown = shownError?.kind === 'refused';
 
   function checkFailed(
     checkError: unknown,
@@ -774,12 +813,13 @@ export function ExportDialog({
   ) {
     // #2860: the export would refuse what was checked: that refusal is the
     // answer for that request, and no earlier verdict of it stands beside it.
+    // #2950: but an overrun already known still holds the files it measured.
     if (
       checkError instanceof Error &&
       (checkError as { exportRefusal?: unknown }).exportRefusal === true
     ) {
       setSession((current) =>
-        current?.scope === checkedScope ? null : current
+        current?.scope === checkedScope ? overrunsOnly(current) : current
       );
       setRefusedScope(checkedRequest);
       setError({ kind: 'refused', message: checkError.message });
@@ -1250,15 +1290,17 @@ export function ExportDialog({
             // #2080: two results, never one. A closed mesh can still stray
             // further from the model than the quality chosen allows.
             <ul className="export-dialog-verdicts" aria-label="Check results">
-              <li data-ok={allWatertight}>
-                {allWatertight ? (
-                  <CircleCheck size={13} aria-hidden="true" />
-                ) : (
-                  <TriangleAlert size={13} aria-hidden="true" />
-                )}
-                <span>{allWatertight ? 'Watertight' : 'Not watertight'}</span>
-                <small>{watertightDetail(freshReport)}</small>
-              </li>
+              {refusalShown ? null : (
+                <li data-ok={allWatertight}>
+                  {allWatertight ? (
+                    <CircleCheck size={13} aria-hidden="true" />
+                  ) : (
+                    <TriangleAlert size={13} aria-hidden="true" />
+                  )}
+                  <span>{allWatertight ? 'Watertight' : 'Not watertight'}</span>
+                  <small>{watertightDetail(freshReport)}</small>
+                </li>
+              )}
               <li data-ok={!overLimit}>
                 {overLimit ? (
                   <TriangleAlert size={13} aria-hidden="true" />
@@ -1329,7 +1371,7 @@ export function ExportDialog({
               </div>
             </div>
           ) : null}
-          {freshReport ? (
+          {freshReport && !refusalShown ? (
             <ul className="export-dialog-report" aria-label="Bodies">
               {freshReport.result.bodies.map((body) => (
                 <li key={body.bodyId} data-ok={body.watertight}>
