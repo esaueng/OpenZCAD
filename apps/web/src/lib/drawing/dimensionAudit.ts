@@ -1395,6 +1395,11 @@ export function readDimensionState(
       });
       continue;
     }
+    // A reference dimension (v48) repeats, for information, a value others
+    // fix: it states no requirement, so it neither satisfies one nor makes
+    // the driving dimension that does a repeat. One that no longer measures
+    // anything is still listed above, for repair.
+    if (annotation.reference) continue;
     if (reading.kind === 'chamfer') {
       const group = requirements
         .get(reading.bodyId)
