@@ -1,29 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  buildConfigurationRowWith,
-  type ConfigurationRowBuild as RowBuildResult
-} from '@openzcad/document-core';
-import {
-  buildRecordIsClean,
-  type GeometryReadyState,
-  type ProjectDocument
-} from '@openzcad/shared';
+import type { ConfigurationRowBuild as RowBuildResult } from '@openzcad/document-core';
+import type { GeometryReadyState, ProjectDocument } from '@openzcad/shared';
 import { geometryContentKey } from '../worker/exactRebuildCache';
 import { isWorkerDown, isWorkerOutage, isWorkerQueued } from './backgroundWork';
 import {
   configurationRowsToBuild,
   type BuildRowGeometry,
+  type ConfigurationRowAnswer,
   type ConfigurationRowBuild,
   type ConfigurationRowGeometry
 } from './configurationRowGeometry';
 import {
   configurationRowFailureOf,
+  rowBuildOfAnswer,
   type ConfigurationRowFailure
 } from './configurationRowHealth';
-import {
-  resolvedForDisplay,
-  type SolveSketch
-} from './sketch/parameterResolve';
 
 /**
  * F06: the row build and the hook that keeps the rows a workspace names
@@ -37,13 +28,10 @@ export async function buildConfigurationRow(
   document: ProjectDocument,
   rowId: string,
   build: BuildRowGeometry,
-  signal: AbortSignal,
-  /** Solves the sketches the row's parameter values drive, for display. */
-  solve?: SolveSketch
+  signal: AbortSignal
 ): Promise<ProjectDocument> {
-  return (
-    await buildConfigurationRowState(document, rowId, build, signal, solve)
-  ).document;
+  return (await buildConfigurationRowState(document, rowId, build, signal))
+    .document;
 }
 
 /**
@@ -56,19 +44,22 @@ export async function buildConfigurationRowState(
   document: ProjectDocument,
   rowId: string,
   build: BuildRowGeometry,
-  signal: AbortSignal,
-  solve?: SolveSketch
+  signal: AbortSignal
 ): Promise<{ document: ProjectDocument; standIn: boolean; waiting: boolean }> {
   return rowStateOf(
-    await evaluateConfigurationRow(document, rowId, build, signal, solve)
+    await evaluateConfigurationRow(document, rowId, build, signal)
   );
 }
 
 /**
  * The one row build as the app runs it, with its typed result: built,
- * stand-in or failed (`buildConfigurationRowWith`). Only a cancelled build,
- * or one the worker could not take at all (`isWorkerOutage`: none, crashed,
- * restarted), rejects: neither says anything of the row, so neither is ever
+ * stand-in or failed. #2552: it is the worker's one row build
+ * (`drawConfigurationRow`, through `build`), applied, solved, built and
+ * classified as STEP export and Draw classify it (`withRowBuild`), so a row
+ * export refuses is failed here too, never drawn as a stand-in. Only a
+ * cancelled build, or one the worker could not take at all
+ * (`isWorkerOutage`: none, crashed, restarted, or a solver that failed this
+ * moment), rejects: neither says anything of the row, so neither is ever
  * the row's failure. The viewport draws it (`buildConfigurationRowState`)
  * and the background check reads its health (`rowHealthFromBuild`).
  */
@@ -76,29 +67,29 @@ export async function evaluateConfigurationRow(
   document: ProjectDocument,
   rowId: string,
   build: BuildRowGeometry,
-  signal: AbortSignal,
-  solve?: SolveSketch
+  signal: AbortSignal
 ): Promise<RowBuildResult<GeometryReadyState>> {
-  // The one row build: an export's and an interference check's pinned rows
-  // are built by the same steps in the kernel adapter (`withRowBuild`).
-  return buildConfigurationRowWith(document, rowId, {
-    ...(solve
-      ? {
-          solve: (source, applied) =>
-            resolvedForDisplay(source, applied, solve, signal)
-        }
-      : {}),
-    build: async (row) => {
-      signal.throwIfAborted();
-      const ready = await build(row, { signal });
-      return {
-        built: ready,
-        clean: buildRecordIsClean(ready.featureWarnings),
-        waiting: ready.waiting === true
-      };
-    },
-    rethrow: (error) => signal.aborted || isWorkerOutage(error)
-  });
+  signal.throwIfAborted();
+  let answer: ConfigurationRowAnswer;
+  try {
+    answer = await build(document, rowId, { signal });
+  } catch (error) {
+    if (signal.aborted || isWorkerOutage(error)) throw error;
+    // The worker refused the request itself: the row's failure, with its
+    // reason, as a build that throws is one.
+    return {
+      kind: 'failed',
+      rowId,
+      stage: 'build',
+      reason:
+        error instanceof Error
+          ? error.message
+          : 'The configuration could not be built.',
+      error
+    };
+  }
+  signal.throwIfAborted();
+  return rowBuildOfAnswer(answer, rowId);
 }
 
 /** A row build's document to draw, or the failed row's own error. */
@@ -195,12 +186,6 @@ export function useConfigurationRowGeometry(
    */
   ready = true,
   /**
-   * Solves a sketch. A row's parameter values can drive a sketch the active
-   * row solved to other sizes; each row's build solves those again, so it
-   * shows the row's geometry rather than the active row's.
-   */
-  solve?: SolveSketch,
-  /**
    * Builds each stand-in or refused row again when it changes: someone
    * asked for a result beside the rows (Check, Sweep). Every change is a
    * try. A clean row is never rebuilt for it, and a build under way is
@@ -236,8 +221,6 @@ export function useConfigurationRowGeometry(
   );
   const latest = useRef(document);
   latest.current = document;
-  const solveRef = useRef(solve);
-  solveRef.current = solve;
   const [state, setState] = useState<{
     builds: Map<string, ConfigurationRowBuild>;
     errors: Map<
@@ -360,8 +343,7 @@ export function useConfigurationRowGeometry(
               document,
               rowId,
               build,
-              abort.signal,
-              solveRef.current
+              abort.signal
             );
             if (result.kind === 'failed')
               failure = configurationRowFailureOf(result);

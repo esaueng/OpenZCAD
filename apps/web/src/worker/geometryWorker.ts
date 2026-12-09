@@ -428,6 +428,8 @@ export type GeometryWorkerRequest =
       document: ProjectDocument;
       rowId: string;
       request: DrawRowRequest;
+      /** #2552: a configuration row's background check. */
+      background?: boolean;
     }
   | {
       /**
@@ -1759,7 +1761,11 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         {
           cancellation: {
             isCancelled: () => cancelledRequests.has(request.requestId)
-          }
+          },
+          // #2552: turns for the worker's messages, as a preview build
+          // takes, so a cancel (a row's background check giving way to the
+          // user's own work) can stop the row's solve and build part way.
+          yieldControl: geometryYield()
         }
       );
       if (cancelledRequests.has(request.requestId)) return;
@@ -3728,7 +3734,8 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
     // Behind everything else, and only once the messages already sent
     // have been read (`GeometryWorkerQueue`).
     ...((request.type === 'solve-sketch' ||
-      request.type === 'preview-geometry') &&
+      request.type === 'preview-geometry' ||
+      request.type === 'draw-row') &&
     request.background === true
       ? { background: true }
       : {}),

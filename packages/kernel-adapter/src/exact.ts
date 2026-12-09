@@ -1168,7 +1168,8 @@ export interface ExactKernelAdapter {
     document: ProjectDocument,
     rowId: string,
     request: DrawRowRequest,
-    options?: { cancellation?: BuildCancellationSignal }
+    /** #2552: `yieldControl` lets `cancellation` stop it part way. */
+    options?: RowBuildInterrupt
   ): Promise<DrawRowResult>;
   /**
    * STEP (AP214) of the given bodies, in millimetres unless `options.units`
@@ -1643,6 +1644,23 @@ export interface DrawRowRequest {
   bodyIds: BodyId[];
   /** Each section view's cut, by its plane's key (`sectionPlaneKey`). */
   sections: { key: string; plane: DrawingSectionPlane; bodyIds: BodyId[] }[];
+  /**
+   * #2552: keep every body the build has in `DrawRowResult.geometry`, not
+   * only the ones asked for. Assemble and View draw the whole row from it
+   * (and the row's health reads its status), with no drawing tessellation
+   * or mass of their own.
+   */
+  everyBody?: boolean;
+}
+
+/**
+ * #2552: how a configuration row's build can be stopped part way: the
+ * cancellation it checks, and a turn for the worker's messages between
+ * steps, so a cancellation can arrive while it runs.
+ */
+export interface RowBuildInterrupt {
+  cancellation?: BuildCancellationSignal;
+  yieldControl?: () => Promise<void> | void;
 }
 
 /** What `ExactKernelAdapter.drawConfigurationRow` makes of a row. */
@@ -1655,7 +1673,8 @@ export type DrawRowResult =
       waiting: boolean;
       /**
        * The display geometry of the build, holding only the bodies asked
-       * for (as many as the build has): what dimensions measure.
+       * for (as many as the build has): what dimensions measure. Every
+       * body it has with `DrawRowRequest.everyBody`.
        */
       geometry: GeometryReadyState;
       /** Each asked body's drawing tessellation, as `drawingTessellation`. */
@@ -4797,7 +4816,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     document: ProjectDocument,
     rowId: string,
     request: DrawRowRequest,
-    options?: { cancellation?: BuildCancellationSignal }
+    /**
+     * #2552: `yieldControl` gives the worker a turn during the row's solve
+     * and build, so `cancellation` can stop it part way (a row's background
+     * check giving way to the user's own work), as a preview build is.
+     */
+    options?: RowBuildInterrupt
   ): Promise<DrawRowResult> {
     type Pieces = ReturnType<RemusKernelAdapter['drawRowPieces']>;
     let drawn: { geometry: GeometryReadyState; pieces: Pieces } | null = null;
@@ -4829,7 +4853,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             undefined,
             options?.cancellation,
             undefined,
-            undefined,
+            options?.yieldControl,
             true,
             false,
             false,
@@ -4877,13 +4901,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           for (const [bodyId, body] of Object.entries(
             ready.bodyRepresentations
           ))
-            if (asked.has(bodyId)) bodyRepresentations[body.bodyId] = body;
+            if (request.everyBody === true || asked.has(bodyId))
+              bodyRepresentations[body.bodyId] = body;
           drawn = {
             geometry: { ...ready, bodyRepresentations },
             pieces
           };
           return last.classified.value;
-        })
+        }),
+      options
     );
     if (result.kind !== 'failed') {
       const { geometry, pieces } = drawn!;
@@ -9365,7 +9391,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     source: ProjectDocument,
     applied: ProjectDocument,
     rowId: string,
-    applying: 'row' | 'export'
+    applying: 'row' | 'export',
+    /**
+     * #2552: a caller that can be cancelled (a row's background check)
+     * gives the worker a turn before each sketch it solves, and stops there
+     * once cancelled: never a held failure.
+     */
+    interrupt?: RowBuildInterrupt
   ): Promise<{
     document: ProjectDocument;
     drivenSketchIds: readonly SketchId[];
@@ -9399,6 +9431,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // A solver that throws (a worker lost, a kernel fault) says nothing of
     // the row: once more, then the whole solve is this moment's failure.
     const solve = async (candidate: ProjectDocument, sketchId: SketchId) => {
+      await interrupt?.yieldControl?.();
+      throwIfBuildCancelled(interrupt?.cancellation);
       try {
         return await this.solveSketch(candidate, sketchId);
       } catch (first) {
@@ -9486,7 +9520,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         state: ExportBuildState
       ) => R
     ) => Promise<R> = (row, classify) =>
-      this.withExportBuild(row, classify, lineageDemand)
+      this.withExportBuild(row, classify, lineageDemand),
+    /** Cancels the row's solve, and gives the worker turns during it. */
+    interrupt?: RowBuildInterrupt
   ): Promise<ConfigurationRowBuild<T>> {
     let driven: readonly SketchId[] = [];
     return buildConfigurationRowWith(document, rowId, {
@@ -9495,7 +9531,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           source,
           applied,
           rowId,
-          'row'
+          'row',
+          interrupt
         );
         driven = solved.drivenSketchIds;
         return solved.document;

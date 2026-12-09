@@ -1,4 +1,8 @@
-import type { GeometryReadyState, ProjectDocument } from '@openzcad/shared';
+import type {
+  DrawRowRequest,
+  DrawRowResult
+} from '@openzcad/kernel-adapter/exact';
+import type { ProjectDocument } from '@openzcad/shared';
 import {
   NO_COMPONENT_ROWS,
   pendingComponentRows,
@@ -101,11 +105,39 @@ export function currentConfigurationRow(
     : null;
 }
 
+/**
+ * #2552: row `rowId` of `document` as the worker's one row build answers it
+ * (`drawConfigurationRow`, every body kept): applied, its driven sketches
+ * solved, built and classified exactly as STEP export and Draw classify
+ * it. Assemble, View and the row's health read this answer, so none of
+ * them classifies a row apart from export.
+ */
+export type ConfigurationRowAnswer =
+  | Pick<
+      Extract<DrawRowResult, { kind: 'built' | 'stand-in' }>,
+      'kind' | 'row' | 'waiting' | 'geometry'
+    >
+  | Extract<DrawRowResult, { kind: 'failed' }>;
+
+/**
+ * Asks for row `rowId` of `document` (`ConfigurationRowAnswer`). Only a
+ * cancelled build, or one the worker could not take, rejects.
+ */
 export type BuildRowGeometry = (
   document: ProjectDocument,
+  rowId: string,
   /** `background`: a row's background check, run behind all other work. */
   options: { signal: AbortSignal; background?: boolean }
-) => Promise<GeometryReadyState>;
+) => Promise<ConfigurationRowAnswer>;
+
+/**
+ * #2552: what a whole row's request asks of the worker's one row build
+ * (`drawConfigurationRow`): every body it has, and no drawing tessellation,
+ * section or mass, which only Draw reads.
+ */
+export function wholeRowRequest(): DrawRowRequest {
+  return { bodyIds: [], sections: [], everyBody: true };
+}
 
 /** The rows to build: named, in the table, not the active one, once each. */
 export function configurationRowsToBuild(

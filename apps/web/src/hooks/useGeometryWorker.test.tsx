@@ -817,6 +817,31 @@ describe('useGeometryWorker', () => {
     });
     await rejected;
   });
+  it('posts a row’s background check as a background row request, and says the worker went down under it (#2552)', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const row = result.current.drawRow(
+      document,
+      'large',
+      { bodyIds: [], sections: [], everyBody: true },
+      { signal: new AbortController().signal, background: true }
+    );
+    expect(
+      FakeWorker.instances[0]!.postMessage.mock.calls.at(-1)![0]
+    ).toMatchObject({
+      type: 'draw-row',
+      rowId: 'large',
+      request: { everyBody: true },
+      background: true
+    });
+    const rejected = expect(row).rejects.toSatisfy(isWorkerDown);
+    await act(async () => {
+      FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
+    });
+    await rejected;
+  });
   it('hints which requests were still queued behind the crash, and keeps them worker-down (#2473)', async () => {
     installWorker();
     const document = createProjectDocument('Rows', toUserId('user'));

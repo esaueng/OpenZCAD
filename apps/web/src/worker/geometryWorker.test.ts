@@ -583,7 +583,12 @@ describe('geometry worker rebuild coordination', () => {
       document,
       'row_wide',
       { bodyIds: [], sections: [] },
-      expect.objectContaining({ cancellation: expect.anything() as unknown })
+      // #2552: with turns for the worker's messages, so a cancel can stop
+      // the row's solve and build part way.
+      expect.objectContaining({
+        cancellation: expect.anything() as unknown,
+        yieldControl: expect.any(Function) as unknown
+      })
     );
   });
   it('reads current mass without replay and prepares exact history after a cached undo or export', async () => {
