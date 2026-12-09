@@ -272,7 +272,7 @@
    name. Here it hangs from the top bar instead, which already keeps the
    window's gutter: it opens from the island's left edge, below the island,
    and is never wider than the bar. From 760px the lock stays left of the
-   window's centre line, so 300px always fits. */
+   window's centre line, so even the shared 340px menu width fits. */
 @media (max-width: 759px) {
   .app-shell > .topbar .encryption-menu {
     position: static;
