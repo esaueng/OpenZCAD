@@ -3,7 +3,10 @@
  * sheet came from. Document reads only, so the workspace can offer the
  * flat-pattern view without loading its writers.
  */
-import { listFeaturesInOrder } from '@openzcad/document-core';
+import {
+  featureReplacedInputBody,
+  listFeaturesInOrder
+} from '@openzcad/document-core';
 import {
   isFeatureManuallySuppressed,
   isFeatureRollbackSuppressed,
@@ -40,6 +43,11 @@ export function sheetMetalFeatureOptions(
  * The sheet-metal feature `bodyId`'s sheet came from: the feature that owns
  * the body, or one whose body a later feature (a hole, a cut, a move) carried
  * on into `bodyId`. Null for a body with no sheet behind it.
+ *
+ * #2419: a manually suppressed feature hands its input on unchanged under its
+ * own result id (ADR-017), so the sheet is followed onto that id by the
+ * build's own rule ({@link featureReplacedInputBody}). A rollback-paused
+ * feature does nothing.
  */
 export function sheetMetalFeatureForBody(
   document: ProjectDocument,
@@ -53,10 +61,11 @@ export function sheetMetalFeatureForBody(
   );
   const source = new Map<BodyId, FeatureId>();
   for (const feature of listFeaturesInOrder(document)) {
-    if (
-      isFeatureManuallySuppressed(feature) ||
-      isFeatureRollbackSuppressed(feature)
-    ) {
+    if (isFeatureRollbackSuppressed(feature)) continue;
+    if (isFeatureManuallySuppressed(feature)) {
+      const passed = featureReplacedInputBody(feature);
+      const from = passed === null ? undefined : source.get(passed);
+      if (from && feature.bodyId) source.set(feature.bodyId, from);
       continue;
     }
     if (sheets.has(feature.featureId)) {

@@ -56,6 +56,7 @@ import {
 } from '@openzcad/shared';
 import {
   bodyPiecesAfter,
+  featureReplacedInputBody,
   findSketch,
   listFeaturesInOrder,
   resolveParamValue
@@ -2673,10 +2674,17 @@ function sheetLineage(
  * depend on the features after it (the history cache restores it without
  * looking at them), so the "not in the flat pattern" advisory is carried by
  * {@link SheetMetalFlatPattern.changedBy} instead of a build warning.
+ *
+ * #2419: a manually suppressed later feature, or one the build ran and
+ * `failed`, changes nothing but hands its input on under its own result id
+ * (ADR-017), so the body is followed onto that id by the build's own rule
+ * ({@link featureReplacedInputBody}) and the feature is not listed. A
+ * rollback-paused feature does nothing.
  */
 export function featuresChangingBodyAfter(
   document: ProjectDocument,
-  feature: FeatureNode
+  feature: FeatureNode,
+  failed: (later: FeatureNode) => boolean = () => false
 ): FeatureNode[] {
   if (!feature.bodyId) return [];
   const tracked = new Set<BodyId>([feature.bodyId]);
@@ -2687,11 +2695,12 @@ export function featuresChangingBodyAfter(
       reached = true;
       continue;
     }
-    if (
-      !reached ||
-      isFeatureManuallySuppressed(later) ||
-      isFeatureRollbackSuppressed(later)
-    ) {
+    if (!reached || isFeatureRollbackSuppressed(later)) continue;
+    if (isFeatureManuallySuppressed(later) || failed(later)) {
+      const passed = featureReplacedInputBody(later);
+      if (passed !== null && tracked.has(passed) && later.bodyId) {
+        tracked.add(later.bodyId);
+      }
       continue;
     }
     const data = later.data as unknown as Record<string, unknown>;
@@ -3112,7 +3121,9 @@ export function sheetMetalFlatPattern(
         lineLength: (piece.to - piece.from) * s
       };
     }),
-    changedBy: featuresChangingBodyAfter(document, feature).map((entry) => ({
+    changedBy: featuresChangingBodyAfter(document, feature, (later) =>
+      history.failed(later.featureId)
+    ).map((entry) => ({
       featureId: entry.featureId,
       name: entry.name
     })),
