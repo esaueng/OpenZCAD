@@ -76,8 +76,13 @@ function branchBodyIds(
     )
       continue;
     const passed = featureReplacedInputBody(feature);
-    if (passed === null || !bodies.has(passed)) continue;
-    add(feature.bodyId, from + 1 + offset);
+    const at = from + 1 + offset;
+    // #2853: the stand-in is the input as it stands at this step, so it is
+    // on the branch only if the input already was before it; an in-place
+    // edit later on (a Move about a datum taken from `source`) does not
+    // reach back to it.
+    if (passed === null || !(bodies.get(passed)! < at)) continue;
+    add(feature.bodyId, at);
     // What builds on the stand-in is walked as it would be were the step
     // active: the same dependency rules, from the same result id.
     const { [FEATURE_SUPPRESSED_METADATA_KEY]: _suppressed, ...metadata } =
@@ -266,9 +271,17 @@ function staleProjectionAttributions(document: ProjectDocument): {
   const nearer = (next: StaleAttribution, held: StaleAttribution) =>
     next.rank !== held.rank
       ? next.rank < held.rank
-      : // The later of two upstream readers is the nearer; of two of the
-        // body's own reads, the first sketch in history stays.
-        next.rank === 2 && next.reader > held.reader;
+      : // The later of two upstream readers is the nearer, and the same
+        // reader carries its own latest resolution (`readers`); of two of
+        // the body's own reads, the first sketch in history stays.
+        next.rank === 2 && next.reader >= held.reader;
+  // #2480: the sketch each reader (by history index) is named for so far,
+  // by the rule its own bodies are: its own broken projection before one
+  // that resolves on a stale solid, then the first sketch in history. A
+  // body downstream of the reader (a linked copy of a Loft) carries that
+  // resolution rather than the origin of whichever sketch reached it
+  // first, so it names the sketch the feature it follows names.
+  const readers = new Map<number, { origin: StaleOrigin; rank: 0 | 1 }>();
   // Every body id built from last-valid geometry so far, on screen or not,
   // with the broken sketch it traces back to. History order: every sketch a
   // body's features read is before it, so whether a body is stale at a
@@ -364,13 +377,16 @@ function staleProjectionAttributions(document: ProjectDocument): {
       const at = index + 1 + offset;
       const built = new Set(readerResultBodyIds(reader));
       const rank = origin === own ? 0 : 1;
+      const resolved = readers.get(at);
+      if (!resolved || rank < resolved.rank) readers.set(at, { origin, rank });
+      const carried = readers.get(at)!.origin;
       for (const [bodyId, from] of branchBodyIds(document, features, reader)) {
         mark(since, bodyId, from);
         attribute(
           bodyId,
           built.has(bodyId)
             ? { origin, rank, reader: at }
-            : { origin, rank: 2, reader: at }
+            : { origin: carried, rank: 2, reader: at }
         );
       }
     });
