@@ -92,6 +92,19 @@ export class DrawingSectionError extends Error {
   }
 }
 
+/**
+ * #2900: a section none of whose asked bodies the plane crosses (each lies
+ * wholly to one side of it). A miss, not a failure: a drawing that cuts
+ * other bodies by the same plane elsewhere (a pinned part in its own
+ * configuration's build) may still draw the section from those.
+ */
+export class DrawingSectionMissError extends DrawingSectionError {
+  readonly missed = true;
+  constructor() {
+    super('The section line does not cut any body in this view.');
+  }
+}
+
 const AXES = ['x', 'y', 'z'] as const;
 
 /** The plane's normal as a principal axis and sign, or null when inclined. */

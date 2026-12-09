@@ -744,6 +744,8 @@ export type GeometryDrawingTessellationResult =
       ok: false;
       requestId: string;
       error: string;
+      /** #2900: the section plane crosses none of the bodies asked. */
+      missed?: true;
     };
 
 export type GeometryMassPropertiesResult =
@@ -2827,7 +2829,10 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         type: 'drawing-tessellation',
         ok: false,
         requestId: request.requestId,
-        error: message
+        error: message,
+        ...((error as { missed?: unknown } | null)?.missed === true
+          ? { missed: true as const }
+          : {})
       });
     } else if (request.type === 'section') {
       post({

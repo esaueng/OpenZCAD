@@ -3540,6 +3540,47 @@ describe('geometry worker rebuild coordination', () => {
     );
   });
 
+  it('marks a section the plane misses as a miss, and a failed cut as none (#2900)', async () => {
+    const drawingSection = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(
+          new Error('The section line does not cut any body in this view.'),
+          { missed: true }
+        )
+      )
+      .mockRejectedValueOnce(new Error('Body body_box has no exact geometry.'));
+    const { scope } = await installWorker(async () => derived('unused'), {
+      drawingSection
+    });
+    const document = createProjectDocument('Model', toUserId('user'));
+    for (const requestId of ['missed', 'failed'])
+      post(scope, {
+        type: 'drawing-tessellation',
+        requestId,
+        document,
+        bodyIds: ['body_box' as BodyId],
+        section: { normal: { x: 1, y: 0, z: 0 }, depth: 0 }
+      });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'drawing-tessellation',
+        ok: false,
+        requestId: 'missed',
+        error: 'The section line does not cut any body in this view.',
+        missed: true
+      })
+    );
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'drawing-tessellation',
+        ok: false,
+        requestId: 'failed',
+        error: 'Body body_box has no exact geometry.'
+      })
+    );
+  });
+
   it('answers recognize-imported-face requests with the adapter summary', async () => {
     const summary = {
       kind: 'recognized',

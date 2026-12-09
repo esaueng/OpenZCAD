@@ -3474,6 +3474,60 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       expect(saved).toEqual([]);
     });
 
+    /** As the worker refuses a cut whose plane crosses none of its bodies. */
+    const missedCut = () =>
+      Promise.reject(
+        Object.assign(
+          new Error('The section line does not cut any body in this view.'),
+          { missed: true }
+        )
+      );
+    /** Whether the section view says it cannot be drawn. */
+    const refusedSection = () =>
+      waitFor(() =>
+        expect(
+          screen.getAllByText(/Section A-A cannot be drawn/).length
+        ).toBeGreaterThan(0)
+      );
+
+    it('draws a pinned part’s own complete cut where the plane misses every body of the active row (#2900)', async () => {
+      const requestSection = vi.fn((row: ProjectDocument) =>
+        row.configurations!.activeRowId === NARROW
+          ? Promise.resolve(plateCut(row))
+          : missedCut()
+      );
+      render(sizedWorkspace(assembled, sectioned(), { requestSection }));
+      const canvas = await drawn(2);
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      expect(dimension(canvas, 70)).toBeNull();
+      expect(screen.queryAllByText(/Section A-A cannot be drawn/)).toEqual([]);
+      expect(svgTexts(await exported('SVG'))).toContain('40');
+      // The active row was asked, and missed.
+      expect(
+        requestSection.mock.calls.some(
+          ([row]) => row.configurations!.activeRowId !== NARROW
+        )
+      ).toBe(true);
+    });
+
+    it('still refuses a section whose active row’s cut failed rather than missed, beside a pinned part’s complete cut (#2900)', async () => {
+      const requestSection = vi.fn((row: ProjectDocument) =>
+        row.configurations!.activeRowId === NARROW
+          ? Promise.resolve(plateCut(row))
+          : Promise.reject(new Error('The kernel could not cut it.'))
+      );
+      render(sizedWorkspace(assembled, sectioned(), { requestSection }));
+      await refusedSection();
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+    });
+
+    it('still refuses a section that cuts nothing, in the active row or the part’s own (#2900)', async () => {
+      const requestSection = vi.fn(() => missedCut());
+      render(sizedWorkspace(assembled, sectioned(), { requestSection }));
+      await refusedSection();
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+    });
+
     /** `body` as a section's cut of it: whole, its top face cut. */
     const cutOf = (body: BodyRepresentation) => ({
       ...projectionBodyInput(body)!,
@@ -3566,6 +3620,40 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
       expect(screen.queryByText(/in the assembly/)).toBeNull();
       expect(svgTexts(await exported('SVG'))).toContain('40');
+    });
+
+    it('still refuses a missed section where a body is left to the active row beside a pinned part’s complete cut (#2900)', async () => {
+      // The lug is in no configuration: whether it lies behind the plane
+      // (drawn) or in front of it (not) is not known of a miss.
+      const spaced = withParts(
+        { ...sized.document, bodyOrder: [bodyId, lugId] },
+        component('c_plate', 'Plate part', bodyId, NARROW),
+        component('c_lug', 'Indicator lug part', lugId)
+      );
+      const build: Build = (row) => ({
+        [bodyId]: plate(getParameterScope(row).scope.width!),
+        [lugId]: lug()
+      });
+      const requestSection = vi.fn(
+        (row: ProjectDocument, ids: readonly BodyId[]) =>
+          row.configurations!.activeRowId === NARROW
+            ? Promise.resolve(
+                Object.fromEntries(
+                  ids.map((id) => [id, cutOf(build(row)[id]!)])
+                )
+              )
+            : missedCut()
+      );
+      const base = front([bodyId, lugId]);
+      const source = base.views[0]!;
+      const section = topSection(source, 'dvw_section', [bodyId, lugId]);
+      const sheet = await updated(
+        spaced,
+        { ...base, views: [source, section] },
+        { build, requestSection }
+      );
+      render(sizedWorkspace(spaced, sheet, { build, requestSection }));
+      await refusedSection();
     });
 
     it('never lets a part its row does not build spoil that row’s own section on the same plane (PR 3 review)', async () => {

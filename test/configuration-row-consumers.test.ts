@@ -676,5 +676,33 @@ describe(
       );
       expect(after.report.text).toBe(before.report.text);
     });
+
+    it('tells a row’s section that misses its bodies from one that fails (#2900)', async () => {
+      const { document, boss } = fixture();
+      const answer = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'past',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: 10_000 },
+            bodyIds: [boss]
+          },
+          {
+            key: 'unbuilt',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: 30 },
+            bodyIds: ['body_missing' as BodyId]
+          }
+        ]
+      });
+      expect(answer.kind).toBe('built');
+      if (answer.kind === 'failed') return;
+      expect(answer.sections.past).toEqual({
+        refusal: 'The section line does not cut any body in this view.',
+        missed: true
+      });
+      expect(answer.sections.unbuilt).toEqual({
+        refusal: expect.stringMatching(/no exact geometry/) as unknown
+      });
+    });
   }
 );

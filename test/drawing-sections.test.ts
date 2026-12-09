@@ -612,6 +612,24 @@ describe('a section down a blind bore', () => {
     await expect(sectionInputs(document, section)).rejects.toThrow(
       /does not cut any body/
     );
+    // #2900: told apart from a cut that failed.
+    await expect(sectionInputs(document, section)).rejects.toMatchObject({
+      missed: true
+    });
+  });
+
+  it('never calls a cut that failed a miss (#2900)', async () => {
+    const document = boredCylinder();
+    const section = {
+      ...sectionSheet(liveBody(document)).views[1]!,
+      bodyIds: ['body_missing' as BodyId]
+    };
+    const refused = await sectionInputs(document, section).then(
+      () => null,
+      (error: unknown) => error as Error & { missed?: unknown }
+    );
+    expect(refused?.message).toMatch(/no exact geometry/);
+    expect(refused?.missed).toBeUndefined();
   });
 
   it('drops a body wholly in front of the plane and keeps one behind it whole', async () => {
