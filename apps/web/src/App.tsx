@@ -2424,6 +2424,7 @@ import { SEALED_SHELF_APPLIED_EVENT } from './lib/sealedShelfCore';
 import type * as SealedShelf from './lib/sealedShelfState';
 import type * as UnitsConversionRun from './lib/unitsConversionRun';
 import type { UnitsConversionPreparationWithMeasurements } from './lib/unitsConversionWorkerClient';
+import type { Measurement } from './lib/measurements';
 import type * as CloudDataDeletionRun from './lib/cloudDataDeletionRun';
 import type * as AccountProjectRestoreRun from './lib/accountProjectRestoreRun';
 import {
@@ -13066,6 +13067,38 @@ export function App() {
     projectId: measurementHydratedProjectId,
     measurements
   };
+  const measurementsLoadedListenersRef = useRef(new Set<() => void>());
+  useEffect(() => {
+    for (const listener of [...measurementsLoadedListenersRef.current])
+      listener();
+  }, [measurementHydratedProjectId]);
+  /** A conversion's check, kept while its project stays open (#2361). */
+  const checkedMeasurementsRef = useRef<{
+    projectId: string;
+    update: (
+      current: Measurement[],
+      unit: UnitSystem,
+      revision: number
+    ) => Measurement[];
+  } | null>(null);
+  useEffect(() => {
+    const checked = checkedMeasurementsRef.current;
+    if (!checked) return;
+    const current = managerRef.current?.document;
+    if (!current || current.projectId !== checked.projectId) {
+      checkedMeasurementsRef.current = null;
+      return;
+    }
+    if (measurementHydratedProjectId !== current.projectId) return;
+    setMeasurements((rows) =>
+      checked.update(rows, current.units, current.version)
+    );
+  }, [
+    doc?.projectId,
+    doc?.units,
+    measurementHydratedProjectId,
+    setMeasurements
+  ]);
   // #2422: where a save preview still building was asked from. Leaving it
   // any way (a workspace, a tool, a sketch, an edit, Measure, the Revisions
   // panel closed or moved, another project) ends that request when it lands.
@@ -30917,9 +30950,13 @@ export function App() {
         const kept = keptMeasurementsRef.current;
         return kept.projectId === projectId ? kept.measurements : undefined;
       },
-      updateMeasurements: (projectId, update) => {
-        if (keptMeasurementsRef.current.projectId !== projectId) return;
-        setMeasurements(update);
+      onMeasurementsLoaded: (listener) => {
+        const listeners = measurementsLoadedListenersRef.current;
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      keepCheckedMeasurements: (projectId, update) => {
+        checkedMeasurementsRef.current = { projectId, update };
       },
       showConverted: (result) => {
         const next = result.document;

@@ -21,6 +21,8 @@ function abortError(): Error {
 export type UnitsConversionPreparationWithMeasurements =
   | (Extract<UnitsConversionPreparation, { ok: true }> & {
       measurements?: KeptMeasurementConversionCheck;
+      /** The open project's kept rows never loaded, so none were checked. */
+      measurementsUnchecked?: true;
     })
   | Extract<UnitsConversionPreparation, { ok: false }>;
 

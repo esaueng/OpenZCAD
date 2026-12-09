@@ -599,6 +599,12 @@ function ConversionSummary({
             too.
           </li>
         ) : null}
+        {prepared.measurementsUnchecked ? (
+          <li>
+            Kept measurements could not be read, so they were not checked. Any
+            on a Boolean result may show Unresolved after converting.
+          </li>
+        ) : null}
         {attached > 0 ? (
           <li>
             {plural(attached, 'kept measurement')}{' '}

@@ -19,7 +19,8 @@ import {
 import {
   DEFAULT_PROJECT_ORGANIZATION,
   type ProjectDocument,
-  type ProjectSummary
+  type ProjectSummary,
+  type UnitSystem
 } from '@openzcad/shared';
 import type {
   ConvertCopyStep,
@@ -70,19 +71,70 @@ export interface UnitsConversionHost {
    * has loaded: the check re-attaches them across the conversion (#2361).
    */
   keptMeasurements(projectId: string): readonly Measurement[] | undefined;
+  /**
+   * Calls `listener` whenever a project's kept list finishes loading, until
+   * the returned function is called.
+   */
+  onMeasurementsLoaded(listener: () => void): () => void;
   /** Puts an applied conversion on screen. */
   showConverted(
     result: Extract<CommitUnitsConversionResult, { ok: true }>
   ): void;
   /**
-   * Updates the kept Measure rows of `projectId`, if they are the list the
-   * workspace holds now; otherwise does nothing.
+   * From now on while `projectId` stays open, passes its kept Measure rows
+   * through `update` with the unit and version of the document whenever
+   * either changes (an undo or redo of the conversion), starting with the
+   * document on screen now. Replaces any earlier one.
    */
-  updateMeasurements(
+  keepCheckedMeasurements(
     projectId: string,
-    update: (current: Measurement[]) => Measurement[]
+    update: (
+      current: Measurement[],
+      unit: UnitSystem,
+      revision: number
+    ) => Measurement[]
   ): void;
   setStatus(message: string): void;
+}
+
+/**
+ * How long a check waits for the open project's kept list to load before
+ * going ahead without it (and saying so): reading it is one local read.
+ */
+export const KEPT_MEASUREMENTS_WAIT_MS = 5_000;
+
+/**
+ * The kept rows of `projectId`, once its list has loaded; undefined when it
+ * has not within {@link KEPT_MEASUREMENTS_WAIT_MS} (storage unavailable, a
+ * record from a newer build) or `signal` aborts first. A check started
+ * just as a project opens (Convert a copy opens the copy and checks it at
+ * once) would otherwise read the empty list from before the load (#2361).
+ */
+function loadedKeptMeasurements(
+  host: UnitsConversionHost,
+  projectId: string,
+  signal: AbortSignal | undefined
+): Promise<readonly Measurement[] | undefined> {
+  const now = host.keptMeasurements(projectId);
+  if (now || signal?.aborted) return Promise.resolve(now);
+  return new Promise((resolve) => {
+    const finish = (rows: readonly Measurement[] | undefined) => {
+      window.clearTimeout(timer);
+      unsubscribe();
+      signal?.removeEventListener('abort', onAbort);
+      resolve(rows);
+    };
+    const onAbort = () => finish(undefined);
+    const timer = window.setTimeout(
+      () => finish(undefined),
+      KEPT_MEASUREMENTS_WAIT_MS
+    );
+    const unsubscribe = host.onMeasurementsLoaded(() => {
+      const rows = host.keptMeasurements(projectId);
+      if (rows) finish(rows);
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /**
@@ -118,12 +170,22 @@ export async function prepareStoredUnitsConversion(
     };
   const { prepareUnitsConversionInWorker } =
     await import('./unitsConversionWorkerClient');
-  const measurements = host.keptMeasurements(source.projectId);
-  const preparation = await prepareUnitsConversionInWorker(source, to, {
+  const measurements = await loadedKeptMeasurements(
+    host,
+    source.projectId,
+    signal
+  );
+  const checked = await prepareUnitsConversionInWorker(source, to, {
     actorUserId: manager.actorUserId,
     ...(signal ? { signal } : {}),
     ...(measurements ? { measurements } : {})
   });
+  // Kept rows that never loaded were not checked: the review says so
+  // rather than implying none would be affected.
+  const preparation =
+    checked.ok && measurements === undefined
+      ? { ...checked, measurementsUnchecked: true as const }
+      : checked;
   if (preparation.ok) host.sources.set(preparation, source);
   return preparation;
 }
@@ -181,10 +243,11 @@ export async function convertStoredUnitsInPlace(
       : undefined;
   // Each row the check re-attached is kept as it was re-measured on the
   // converted build, so it does not depend on the workbench still holding
-  // the bodies it was kept on (#2361).
+  // the bodies it was kept on; an undo puts back the row as it was checked
+  // (#2361).
   if (check)
-    host.updateMeasurements(check.projectId, (current) =>
-      applyKeptMeasurementCheck(current, check)
+    host.keepCheckedMeasurements(check.projectId, (current, unit, revision) =>
+      applyKeptMeasurementCheck(current, check, unit, revision)
     );
   const { from, to } = prepared.payload;
   const message = `Converted stored units to ${CONVERT_UNIT_WORDS[to]}. “${unitsConvertCheckpointName(from, to)}” was saved first: restore it from Revisions to go back.${lostKeptMeasurementsSentence(check)}`;

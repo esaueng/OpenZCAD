@@ -251,8 +251,10 @@ describe(
         'unresolved',
         'unresolved'
       ]);
-      const kept = applyKeptMeasurementCheck(rows, check);
-      const reopened = refreshMeasurements(kept, inch, document.version + 1, {
+      const revision = document.version + 1;
+      const kept = applyKeptMeasurementCheck(rows, check, 'inch', revision);
+      expect(kept.every((row) => row.sourceRevision === revision)).toBe(true);
+      const reopened = refreshMeasurements(kept, inch, revision, {
         force: true,
         unit: 'inch'
       });
@@ -261,6 +263,24 @@ describe(
         expect(row.sourceUnit).toBe('inch');
         expect(row.result.value).toBeCloseTo(mm[index]! / INCH, 9);
       }
+
+      // Undone before the revision build arrived: the workbench has no
+      // inch bodies to match the revision hashes back by, so the installed
+      // rows alone would be lost on the original geometry.
+      expect(
+        refreshMeasurements(kept, sourceBodies, revision + 1, {
+          force: true,
+          unit: 'mm'
+        }).map((row) => row.status)
+      ).toEqual(['unresolved', 'unresolved', 'unresolved']);
+      const undone = applyKeptMeasurementCheck(kept, check, 'mm', revision + 1);
+      expect(undone).toEqual(rows);
+      expect(
+        refreshMeasurements(undone, sourceBodies, revision + 1, {
+          force: true,
+          unit: 'mm'
+        }).map((row) => row.status)
+      ).toEqual(['current', 'current', 'current']);
     });
   }
 );
@@ -340,7 +360,7 @@ describe('the conversion check of kept rows', () => {
       ' The kept measurement “Top area” could not be re-attached and shows Unresolved; measure it again.'
     );
     // A lost row is left to the workbench as it was kept.
-    expect(applyKeptMeasurementCheck([row], check)[0]).toBe(row);
+    expect(applyKeptMeasurementCheck([row], check, 'inch', 2)[0]).toBe(row);
   });
 
   it('does not blame the conversion for a row already unresolved', () => {
@@ -372,13 +392,29 @@ describe('the conversion check of kept rows', () => {
       }
     );
     expect(check.lost).toEqual([]);
-    const [attached] = applyKeptMeasurementCheck([row], check);
+    const [attached] = applyKeptMeasurementCheck([row], check, 'inch', 2);
     expect(attached!.sourceUnit).toBe('inch');
+    expect(attached!.sourceRevision).toBe(2);
     expect(attached!.targets[0]!.hash).toBe(904);
     expect(attached!.result.value).toBeCloseTo(200 / INCH ** 2, 12);
 
+    // A later revision of the same row in either unit still swaps.
+    const remeasured = { ...attached!, sourceRevision: 5 };
+    expect(applyKeptMeasurementCheck([remeasured], check, 'mm', 6)).toEqual([
+      row
+    ]);
+    // Another unit than the conversion's two changes nothing.
+    const list = [row];
+    expect(applyKeptMeasurementCheck(list, check, 'cm', 2)).toBe(list);
+
     const renamed = { ...row, label: 'Renamed since' };
-    const list = [renamed];
-    expect(applyKeptMeasurementCheck(list, check)).toBe(list);
+    const renamedList = [renamed];
+    expect(applyKeptMeasurementCheck(renamedList, check, 'inch', 2)).toBe(
+      renamedList
+    );
+    const renamedAfter = [{ ...attached!, label: 'Renamed since' }];
+    expect(applyKeptMeasurementCheck(renamedAfter, check, 'mm', 3)).toBe(
+      renamedAfter
+    );
   });
 });

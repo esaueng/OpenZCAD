@@ -285,6 +285,7 @@ describe('ConvertUnitsDialog', () => {
           ...prepared(),
           measurements: {
             projectId: 'project-1',
+            from: 'mm' as const,
             to: 'inch' as const,
             rows: [
               {
@@ -318,6 +319,20 @@ describe('ConvertUnitsDialog', () => {
     expect(summary).not.toHaveTextContent('Rim to edge');
     // A disclosure, not a refusal: the conversion can still go ahead.
     expect(screen.getByRole('button', { name: 'Convert' })).toBeEnabled();
+  });
+
+  it('says kept measurements were not checked when they could not be read', async () => {
+    renderDialog({
+      prepare: vi.fn(() =>
+        Promise.resolve({ ...prepared(), measurementsUnchecked: true as const })
+      )
+    });
+    const summary = await screen.findByRole('status', {
+      name: 'What converting changes'
+    });
+    expect(summary).toHaveTextContent(
+      'Kept measurements could not be read, so they were not checked.'
+    );
   });
 
   it('says nothing about kept measurements when none were checked', async () => {

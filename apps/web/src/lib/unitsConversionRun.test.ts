@@ -19,6 +19,7 @@ import { workspaceStorageClaim } from '../test/workspaceStorageClaim';
 import {
   convertStoredUnitsCopy,
   convertStoredUnitsInPlace,
+  KEPT_MEASUREMENTS_WAIT_MS,
   prepareStoredUnitsConversion,
   type UnitsConversionCopyHost,
   type UnitsConversionHost
@@ -85,8 +86,10 @@ function host(
     openElsewhereNotice: 'Open in another tab.',
     deviceOnlyHistory: () => false,
     collaboration: () => null,
-    keptMeasurements: () => undefined,
-    updateMeasurements: vi.fn<UnitsConversionHost['updateMeasurements']>(),
+    keptMeasurements: () => [],
+    onMeasurementsLoaded: () => () => undefined,
+    keepCheckedMeasurements:
+      vi.fn<UnitsConversionHost['keepCheckedMeasurements']>(),
     showConverted: vi.fn(),
     setStatus: vi.fn<(message: string) => void>(),
     ...overrides
@@ -178,6 +181,7 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
       ...preparedFor(source),
       measurements: {
         projectId: source.projectId,
+        from: 'mm',
         to: 'inch',
         rows: [
           {
@@ -189,9 +193,9 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
         lost: [{ id: 'Farthest', label: 'Farthest' }]
       }
     };
-    const updateMeasurements =
-      vi.fn<UnitsConversionHost['updateMeasurements']>();
-    const run = host(manager, { ownership: tab.read, updateMeasurements });
+    const keepCheckedMeasurements =
+      vi.fn<UnitsConversionHost['keepCheckedMeasurements']>();
+    const run = host(manager, { ownership: tab.read, keepCheckedMeasurements });
     run.sources.set(prepared, source);
 
     const outcome = await convertStoredUnitsInPlace(run, prepared);
@@ -199,12 +203,18 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
     expect(outcome.ok && outcome.message).toContain(
       'The kept measurement “Farthest” could not be re-attached and shows Unresolved; measure it again.'
     );
-    expect(updateMeasurements).toHaveBeenCalledOnce();
-    const [projectId, update] = updateMeasurements.mock.calls[0]!;
+    expect(keepCheckedMeasurements).toHaveBeenCalledOnce();
+    const [projectId, update] = keepCheckedMeasurements.mock.calls[0]!;
     expect(projectId).toBe(source.projectId);
-    const kept = update([attachedBefore, lostBefore]);
-    expect(kept[0]).toEqual(row('Cap to top', 'inch', 'current'));
+    // In inches, at the converted document's version (not the checked one).
+    const kept = update([attachedBefore, lostBefore], 'inch', 9);
+    expect(kept[0]).toEqual({
+      ...row('Cap to top', 'inch', 'current'),
+      sourceRevision: 9
+    });
     expect(kept[1]).toBe(lostBefore);
+    // Undone before the converted build arrives: the row as it was checked.
+    expect(update(kept, 'mm', 10)).toEqual([attachedBefore, lostBefore]);
     tab.giveUp();
   });
 
@@ -230,6 +240,73 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
         expect.objectContaining({ measurements: rows })
       );
     } finally {
+      vi.doUnmock('./unitsConversionWorkerClient');
+    }
+  });
+
+  it('waits for a list still loading, then checks it (a copy just opened)', async () => {
+    const source = boxDocument();
+    const rows = [row('Cap to top', 'mm', 'current')];
+    let loaded: readonly Measurement[] | undefined;
+    const listeners = new Set<() => void>();
+    const prepareUnitsConversionInWorker = vi.fn(async () =>
+      preparedFor(source)
+    );
+    vi.doMock('./unitsConversionWorkerClient', () => ({
+      prepareUnitsConversionInWorker
+    }));
+    try {
+      const run = host(new CommandManager(source, USER), {
+        keptMeasurements: () => loaded,
+        onMeasurementsLoaded: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        }
+      });
+      const checking = prepareStoredUnitsConversion(run, 'inch');
+      await Promise.resolve();
+      expect(prepareUnitsConversionInWorker).not.toHaveBeenCalled();
+      loaded = rows;
+      for (const listener of [...listeners]) listener();
+      const preparation = await checking;
+      expect(prepareUnitsConversionInWorker).toHaveBeenCalledWith(
+        source,
+        'inch',
+        expect.objectContaining({ measurements: rows })
+      );
+      expect(preparation.ok && preparation.measurementsUnchecked).toBe(
+        undefined
+      );
+      expect(listeners.size).toBe(0);
+    } finally {
+      vi.doUnmock('./unitsConversionWorkerClient');
+    }
+  });
+
+  it('says the kept rows were not checked when their list never loads', async () => {
+    vi.useFakeTimers();
+    const source = boxDocument();
+    const prepareUnitsConversionInWorker = vi.fn(async () =>
+      preparedFor(source)
+    );
+    vi.doMock('./unitsConversionWorkerClient', () => ({
+      prepareUnitsConversionInWorker
+    }));
+    try {
+      const run = host(new CommandManager(source, USER), {
+        keptMeasurements: () => undefined
+      });
+      const checking = prepareStoredUnitsConversion(run, 'inch');
+      await vi.advanceTimersByTimeAsync(KEPT_MEASUREMENTS_WAIT_MS);
+      const preparation = await checking;
+      expect(preparation.ok && preparation.measurementsUnchecked).toBe(true);
+      expect(prepareUnitsConversionInWorker).toHaveBeenCalledWith(
+        source,
+        'inch',
+        expect.not.objectContaining({ measurements: expect.anything() })
+      );
+    } finally {
+      vi.useRealTimers();
       vi.doUnmock('./unitsConversionWorkerClient');
     }
   });

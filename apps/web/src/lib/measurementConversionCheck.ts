@@ -16,8 +16,9 @@
  * evidence: a unique match under the conversion's scale, never proximity).
  * The review screen lists each row that resolves before the conversion and
  * would not after it, and applying the conversion keeps each re-attached
- * row ({@link applyKeptMeasurementCheck}), so the result no longer depends
- * on what the workspace happened to have cached.
+ * row ({@link applyKeptMeasurementCheck}; undoing it restores the row as
+ * checked), so the result no longer depends on what the workspace happened
+ * to have cached.
  */
 import type { DerivedBodyRepresentation, UnitSystem } from '@openzcad/shared';
 import { refreshMeasurements, type Measurement } from './measurements';
@@ -40,6 +41,7 @@ export interface LostKeptMeasurement {
 export interface KeptMeasurementConversionCheck {
   /** The project whose rows were checked. */
   projectId: string;
+  from: UnitSystem;
   to: UnitSystem;
   /**
    * Each row as it was checked, and the same row re-measured on the
@@ -92,34 +94,58 @@ export function checkKeptMeasurementsAcrossConversion(
   });
   return {
     projectId,
+    from: source.unit,
     to: converted.unit,
     rows: rows.map((row, index) => ({ before: row, after: after[index]! })),
     lost
   };
 }
 
+/** A row's content apart from the revisions it was measured or checked at. */
+function contentKey(row: Measurement): string {
+  const {
+    sourceRevision: _sourceRevision,
+    checkedRevision: _checkedRevision,
+    ...content
+  } = row;
+  return JSON.stringify(content);
+}
+
 /**
- * `current` with each row the check re-attached replaced by its converted
- * self. Only a row still exactly as it was checked is replaced; one changed
- * since (renamed, re-measured, deleted) is left to the workbench's refresh.
- * Returns `current` itself when nothing changes.
+ * `current` as the document now stored in `unit`, at `revision`, needs it
+ * from the check. In the converted unit, each row the check re-attached and
+ * still as it was checked becomes its converted self, measured at
+ * `revision`; back in the source unit (the conversion undone), each such
+ * converted row that has not changed since becomes the row as it was
+ * checked, whose identity names its entity there again. A row changed since
+ * either way (renamed, re-picked, deleted) is left to the workbench's
+ * refresh. Returns `current` itself when nothing changes.
  */
 export function applyKeptMeasurementCheck(
   current: Measurement[],
-  check: KeptMeasurementConversionCheck
+  check: KeptMeasurementConversionCheck,
+  unit: UnitSystem,
+  revision: number
 ): Measurement[] {
-  const attached = new Map(
-    check.rows
-      .filter(({ after }) => after.status === 'current')
-      .map((row) => [row.before.id, row] as const)
-  );
+  const forward = unit === check.to;
+  if (!forward && unit !== check.from) return current;
+  const swaps = new Map<string, Measurement>();
+  for (const { before, after } of check.rows) {
+    if (after.status !== 'current') continue;
+    if (forward) {
+      const { checkedRevision: _checkedRevision, ...converted } = after;
+      swaps.set(`${before.id}\n${contentKey(before)}`, {
+        ...converted,
+        sourceRevision: revision
+      });
+    } else swaps.set(`${after.id}\n${contentKey(after)}`, before);
+  }
   let changed = false;
   const next = current.map((row) => {
-    const checked = attached.get(row.id);
-    if (!checked || JSON.stringify(row) !== JSON.stringify(checked.before))
-      return row;
+    const swap = swaps.get(`${row.id}\n${contentKey(row)}`);
+    if (!swap) return row;
     changed = true;
-    return checked.after;
+    return swap;
   });
   return changed ? next : current;
 }
