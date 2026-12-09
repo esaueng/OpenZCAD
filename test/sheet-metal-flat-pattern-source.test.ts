@@ -8,7 +8,9 @@ import {
   deleteFeature,
   extrudeSketch,
   findSketch,
+  holeBody,
   listFeaturesInOrder,
+  loftSections,
   sheetMetalBody,
   transformBody
 } from '@openzcad/document-core';
@@ -29,6 +31,7 @@ import {
   projectableCurveFromTopology
 } from '@openzcad/geometry';
 import {
+  FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type BodyId,
   type DerivedState,
@@ -986,6 +989,269 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
       expect(staleProjectionExportBodies(stale)).toContainEqual(
         expect.objectContaining({ bodyId: cover.bodyId, sketchName: 'Blank' })
       );
+    });
+
+    /**
+     * #2853: Rib → Blank → Bracket (bent on a linked Rib edge), Block, a
+     * manually suppressed Hole on the Block (its result id stands in for the
+     * Block as it stands there), Second, bent on a linked edge of that
+     * stand-in → Cover, and Turn: the Block rotated in place about an Axis on
+     * a Bracket edge, before the Hole or after Cover.
+     */
+    async function suppressedHole(name: string, turnFirst: boolean) {
+      const { document: base, bodyId: ribId, reference } = await rib(name);
+      const withBlock = addPrimitiveFeature(base, {
+        name: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 2, height: 20, depth: 5 }
+      });
+      const blockId = withBlock.bodyOrder.at(-1)!;
+      const blank = addSketchFeature(withBlock, {
+        name: 'Blank',
+        planeRef: plane,
+        objects: [rectangle(0), link(ribId, reference, 0, true)]
+      });
+      const [blankId, bendId] = findSketch(
+        blank.document,
+        blank.sketchId
+      )!.objectIds;
+      const bracket = fold(
+        blank.document,
+        'Bracket',
+        blank.sketchId,
+        { all: true, sourceEntityIds: [blankId!] },
+        bendId!
+      );
+      const turn = (document: ProjectDocument) => {
+        const axis = addDatumAxis(document, {
+          name: 'Axis',
+          definition: {
+            kind: 'edge',
+            source: {
+              type: 'edge',
+              bodyId: bracket.bodyId,
+              edgeReference: reference
+            }
+          }
+        });
+        return transformBody(axis.document, {
+          name: 'Turn',
+          targetBodyId: blockId,
+          translation: { x: 0, y: 0, z: 0 },
+          axisRotation: {
+            axis: { type: 'datum-axis', datumFeatureId: axis.featureId },
+            angleDeg: 90
+          }
+        }).document;
+      };
+      const drilled = holeBody(
+        turnFirst ? turn(bracket.document) : bracket.document,
+        {
+          name: 'Hole',
+          targetBodyId: blockId,
+          faceHash: 1,
+          style: 'simple',
+          diameter: 1,
+          depthMode: 'through',
+          position: { u: 0, v: 0 }
+        }
+      );
+      const hole = listFeaturesInOrder(drilled.document).at(-1)!;
+      const suppressed: ProjectDocument = {
+        ...drilled.document,
+        nodes: {
+          ...drilled.document.nodes,
+          [hole.id]: {
+            ...hole,
+            metadata: {
+              ...hole.metadata,
+              [FEATURE_SUPPRESSED_METADATA_KEY]: true
+            }
+          }
+        }
+      };
+      const second = addSketchFeature(suppressed, {
+        name: 'Second',
+        planeRef: plane,
+        objects: [rectangle(100), link(drilled.bodyId, reference, 100, true)]
+      });
+      const [coverBlankId, coverBendId] = findSketch(
+        second.document,
+        second.sketchId
+      )!.objectIds;
+      const cover = fold(
+        second.document,
+        'Cover',
+        second.sketchId,
+        { all: true, sourceEntityIds: [coverBlankId!] },
+        coverBendId!
+      );
+      const document = turnFirst ? cover.document : turn(cover.document);
+      return {
+        stale: withStates(document, {
+          [bendId!]: 'broken',
+          [coverBendId!]: 'current'
+        }),
+        bracket,
+        cover,
+        blockId
+      };
+    }
+
+    it('does not reach back from a Move to a suppressed step’s stand-in before it (#2853)', async () => {
+      const { stale, bracket, cover, blockId } = await suppressedHole(
+        'Flat pattern trace stand-in turned after',
+        false
+      );
+      expect(staleSheetMetalSource(stale, bracket.featureId)).toMatchObject({
+        sketchName: 'Blank'
+      });
+      // The Hole hands on the Block as it stands at the Hole, which the
+      // Bracket does not reach until Turn: the Cover follows the model.
+      expect(staleSheetMetalSource(stale, cover.featureId)).toBeNull();
+      const named = staleProjectionExportBodies(stale).map(
+        (entry) => entry.bodyId
+      );
+      expect(named).toContain(bracket.bodyId);
+      expect(named).toContain(blockId);
+      expect(named).not.toContain(cover.bodyId);
+    });
+
+    it('still counts a stand-in for a body a Move turned before the suppressed step (#2853)', async () => {
+      const { stale, cover } = await suppressedHole(
+        'Flat pattern trace stand-in turned before',
+        true
+      );
+      expect(staleSheetMetalSource(stale, cover.featureId)).toMatchObject({
+        sketchName: 'Blank'
+      });
+      expect(staleProjectionExportBodies(stale)).toContainEqual(
+        expect.objectContaining({ bodyId: cover.bodyId, sketchName: 'Blank' })
+      );
+    });
+
+    /**
+     * #2480: Outline links to the Rib, and Pad is extruded from it; Rim
+     * links to the Pad, and Cap to the Rib; a Loft runs through Rim and Cap
+     * (in that history order, or Cap first), and Copy is a copy of the Loft.
+     * With the Rib gone, Outline's and Cap's links are broken and Rim's
+     * resolve, on the stale Pad.
+     */
+    async function loftedCopy(name: string, capFirst: boolean) {
+      const { document: base, bodyId: ribId, reference } = await rib(name);
+      /** A 40 × 20 rectangle of lines at `x`, each linked to `bodyId`. */
+      const linkedRectangle = (bodyId: BodyId, x: number) =>
+        (
+          [
+            [x - 20, -10, x + 20, -10],
+            [x + 20, -10, x + 20, 10],
+            [x + 20, 10, x - 20, 10],
+            [x - 20, 10, x - 20, -10]
+          ] as const
+        ).map(([x1, y1, x2, y2]): SketchObjectData => ({
+          objectKind: 'line',
+          x1,
+          y1,
+          x2,
+          y2,
+          projection: {
+            mode: 'linked',
+            source: { bodyId, edgeReference: reference }
+          }
+        }));
+      const sketchIds = (document: ProjectDocument, sketchId: SketchId) => [
+        ...findSketch(document, sketchId)!.objectIds
+      ];
+      const outline = addSketchFeature(base, {
+        name: 'Outline',
+        planeRef: plane,
+        objects: linkedRectangle(ribId, 200)
+      });
+      const outlineIds = sketchIds(outline.document, outline.sketchId);
+      const pad = extrudeSketch(outline.document, {
+        name: 'Pad',
+        sketchId: outline.sketchId,
+        distance: 3,
+        profiles: [{ all: true, sourceEntityIds: outlineIds }]
+      });
+      const section = (
+        document: ProjectDocument,
+        sketchName: string,
+        bodyId: BodyId,
+        z: number
+      ) => {
+        const sketched = addSketchFeature(document, {
+          name: sketchName,
+          planeRef: planeAt(z),
+          objects: linkedRectangle(bodyId, 200)
+        });
+        return {
+          ...sketched,
+          ids: sketchIds(sketched.document, sketched.sketchId)
+        };
+      };
+      const [first, second] = capFirst
+        ? [
+            ['Cap', ribId, 20],
+            ['Rim', pad.bodyId, 10]
+          ]
+        : [
+            ['Rim', pad.bodyId, 10],
+            ['Cap', ribId, 20]
+          ];
+      const one = section(pad.document, ...(first as [string, BodyId, number]));
+      const two = section(
+        one.document,
+        ...(second as [string, BodyId, number])
+      );
+      const [rim, cap] = capFirst ? [two, one] : [one, two];
+      const loft = loftSections(two.document, {
+        name: 'Loft',
+        sections: [rim, cap].map((entry) => ({
+          sketchId: entry.sketchId,
+          profile: { all: true as const, sourceEntityIds: entry.ids }
+        })),
+        mode: 'ruled'
+      });
+      const copy = transformBody(loft.document, {
+        name: 'Copy',
+        targetBodyId: loft.bodyId,
+        translation: { x: 0, y: 0, z: 30 },
+        copy: true
+      });
+      return {
+        stale: withStates(copy.document, {
+          ...Object.fromEntries(
+            [...outlineIds, ...cap.ids].map((id) => [id, 'broken' as const])
+          ),
+          ...Object.fromEntries(rim.ids.map((id) => [id, 'current' as const]))
+        }),
+        padId: pad.bodyId,
+        loftId: loft.bodyId,
+        copyId: copy.bodyId
+      };
+    }
+
+    it('names a copy of a Loft for the sketch the Loft is named for (#2480)', async () => {
+      for (const capFirst of [false, true]) {
+        const { stale, padId, loftId, copyId } = await loftedCopy(
+          `Stale loft copy ${capFirst ? 'cap first' : 'rim first'}`,
+          capFirst
+        );
+        // The Loft reads Cap's own broken projection, the nearer repair than
+        // the Outline the Pad under Rim traces to; its copy follows it,
+        // whichever section comes first in history.
+        expect(
+          staleProjectionExportBodies(stale).map((entry) => [
+            entry.bodyId,
+            entry.sketchName
+          ])
+        ).toEqual([
+          [padId, 'Outline'],
+          [loftId, 'Cap'],
+          [copyId, 'Cap']
+        ]);
+      }
     });
   });
 
