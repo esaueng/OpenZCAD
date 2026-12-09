@@ -290,6 +290,115 @@ describe('STEP semantic PMI scan (#2264)', () => {
     }
   });
 
+  describe('Part 21 edition 3 data sections (#2797)', () => {
+    const SCHEMA =
+      "('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }')";
+    const PMI = [
+      "#10 = DATUM_FEATURE('datum feature A', '', #1, .T.);",
+      "#20 = FLATNESS_TOLERANCE('flatness', '', #30, #10);",
+      "#22 = DIMENSIONAL_SIZE(#10, 'diameter');"
+    ];
+    /** The same records in an edition 2 file: the control. */
+    const edition2 = [
+      'ISO-10303-21;',
+      'HEADER;',
+      "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));",
+      'ENDSEC;',
+      'DATA;',
+      "#1 = PRODUCT_DEFINITION_SHAPE('', '', #2);",
+      ...PMI,
+      'ENDSEC;',
+      'END-ISO-10303-21;'
+    ].join('\n');
+    const expected = {
+      datumFeatures: 1,
+      geometricTolerances: 1,
+      dimensions: 1
+    };
+
+    it('reads an edition 2 file as before', () => {
+      expect(stepSemanticPmi(edition2)).toEqual(expected);
+    });
+
+    it('counts PMI in a named DATA section like the edition 2 file', () => {
+      const edition3 = [
+        'ISO-10303-21;',
+        'HEADER;',
+        // Section keywords inside header strings and comments are decoys.
+        "FILE_DESCRIPTION(('DATA(''x'',()); ENDSEC; DATA;'),'3;1');",
+        '/* DATA; #90 = FLATNESS_TOLERANCE(); ENDSEC; */',
+        "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF'));",
+        'ENDSEC;',
+        'ANCHOR;',
+        '<datum_a> = #10;',
+        'ENDSEC;',
+        'REFERENCE;',
+        '#5 = <other.stp#gdt>;',
+        'ENDSEC;',
+        `DATA('pmi; ENDSEC;',${SCHEMA});`,
+        "#1 = PRODUCT_DEFINITION_SHAPE('', '', #2);",
+        ...PMI,
+        'ENDSEC;',
+        'SIGNATURE;',
+        'MIIBFLTTLRDATUM+/ZGF0YQ==',
+        'ENDSEC;',
+        'END-ISO-10303-21;'
+      ].join('\n');
+      expect(stepSemanticPmi(edition3)).toEqual(expected);
+      expect(stepSemanticPmiNotice(stepSemanticPmi(edition3))).toBe(
+        stepSemanticPmiNotice(stepSemanticPmi(edition2))
+      );
+      expect(stepSemanticPmiNotice(stepSemanticPmi(edition3))).not.toBe('');
+      // Spaces, a comment and lower case around the header are tokens apart.
+      const spaced = edition3.replace(
+        /^DATA\(.*$/m,
+        `/* section */ data ( 'pmi' , ${SCHEMA} ) ;`
+      );
+      expect(stepSemanticPmi(spaced)).toEqual(expected);
+    });
+
+    it('counts PMI across every data section, named or not', () => {
+      const sections = [
+        'ISO-10303-21;',
+        'HEADER;',
+        'ENDSEC;',
+        `DATA('geometry',${SCHEMA});`,
+        "#1 = PRODUCT_DEFINITION_SHAPE('', '', #2);",
+        PMI[0],
+        'ENDSEC;',
+        // Between sections nothing is data.
+        "#90 = FLATNESS_TOLERANCE('', '', #30, #10);",
+        'DATA;',
+        PMI[1],
+        'ENDSEC;',
+        `DATA('dimensions',${SCHEMA});`,
+        PMI[2],
+        "#23 = ( GEOMETRIC_TOLERANCE('position', '', #30, #10) POSITION_TOLERANCE() );",
+        'ENDSEC;',
+        'END-ISO-10303-21;'
+      ].join('\n');
+      expect(stepSemanticPmi(sections)).toEqual({
+        datumFeatures: 1,
+        geometricTolerances: 2,
+        dimensions: 1
+      });
+    });
+
+    it('does not take a longer keyword or a split one for a DATA header', () => {
+      for (const header of [
+        'DATAX;',
+        'DATA_SECTION;',
+        'DA/* */TA;',
+        "DATA 'x';"
+      ]) {
+        const text = ['HEADER;', 'ENDSEC;', header, PMI[1], 'ENDSEC;'].join(
+          '\n'
+        );
+        expect(stepSemanticPmi(text)).toBeNull();
+      }
+    });
+  });
+
   it('pre-checks names in any case, like the reader', () => {
     const mixed = file("#10 = Flatness_Tolerance('', '', #30, #11);");
     expect(holds(mixed)).toBe(true);

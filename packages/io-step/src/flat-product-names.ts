@@ -13,7 +13,17 @@ function afterString(text: string, start: number): number {
   return end === -1 ? text.length : end + 1;
 }
 
-/** Scan Part 21 statements without tokenizing or retaining their geometry. */
+/**
+ * A DATA section header: edition 2's `DATA`, or edition 3's named
+ * `DATA('name',('SCHEMA'))` (ISO 10303-21:2016). No statement of a HEADER,
+ * ANCHOR, REFERENCE or SIGNATURE section reads as one.
+ */
+const DATA_HEADER = /^DATA(?:\s*\(|$)/i;
+
+/**
+ * Scan the statements of every DATA section (edition 3 allows several)
+ * without tokenizing or retaining their geometry.
+ */
 function* dataStatements(text: string): Generator<string> {
   const markers = /['";/]/g;
   let start = 0;
@@ -44,8 +54,8 @@ function* dataStatements(text: string): Generator<string> {
         const statement = (parts ? [...parts, tail].join(' ') : tail).trim();
         parts = undefined;
         start = at + 1;
-        if (!inData) inData = /^DATA$/i.test(statement);
-        else if (/^ENDSEC$/i.test(statement)) return;
+        if (!inData) inData = DATA_HEADER.test(statement);
+        else if (/^ENDSEC$/i.test(statement)) inData = false;
         else if (statement) yield statement;
       }
     }

@@ -121,6 +121,39 @@ ${product(110, 'Bolt', 211)}
     expect(flatStepProductNames(aspect, 1, [0])).toEqual(['Bolt']);
   });
 
+  it('reads every edition 3 data section, named or not (#2797)', () => {
+    const schema = "('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF')";
+    const sections = `ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('DATA; ENDSEC;'),'3;1');
+ENDSEC;
+ANCHOR;
+<plate> = #120;
+ENDSEC;
+DATA('products; ENDSEC;',${schema});
+${product(110, 'Bolt', 211)}
+${product(120, 'Plate', 212)}
+ENDSEC;
+DATA;
+#211=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#302),#1);
+#302=MANIFOLD_SOLID_BREP('',#1);
+ENDSEC;
+DATA('plate',${schema});
+#212=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#301),#1);
+#301=MANIFOLD_SOLID_BREP('',#1);
+ENDSEC;
+SIGNATURE;
+MIIBDATA+/ZW5kc2Vj
+ENDSEC;
+END-ISO-10303-21;`;
+    expect(flatStepProductNames(sections, 2, [0, 1])).toEqual([
+      'Plate',
+      'Bolt'
+    ]);
+    // A root in a later section still counts against the declared total.
+    expect(flatStepProductNames(sections, 1, [0])).toBeUndefined();
+  });
+
   it('does not align by position when the declared root count disagrees', () => {
     expect(flatStepProductNames(assembly, 6, [0, 1])).toBeUndefined();
     expect(flatStepProductNames(assembly, 4, [0, 1])).toBeUndefined();
