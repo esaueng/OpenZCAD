@@ -2139,3 +2139,116 @@ describe('sheet-metal review regressions', { timeout: 240_000 }, () => {
     expect(other.bbox.min.x).toBeCloseTo(60 - R - T, 6);
   });
 });
+
+describe(
+  'sheet metal in every stored unit (#2416)',
+  { timeout: 240_000 },
+  () => {
+    const MM_PER_UNIT = { mm: 1, cm: 10, inch: 25.4, m: 1000 } as const;
+    type Units = keyof typeof MM_PER_UNIT;
+
+    /**
+     * `build` at its physical millimetre size in a `units` document: every
+     * length it is given is in millimetres and stored in `units`.
+     */
+    function inUnits(
+      units: Units,
+      build: (mm: (length: number) => number, base: ProjectDocument) => Sheet
+    ): Sheet {
+      const per = MM_PER_UNIT[units];
+      return build(
+        (length) => length / per,
+        createProjectDocument('Sheet', user, units)
+      );
+    }
+
+    const lBracket = (units: Units) =>
+      inUnits(units, (mm, base) =>
+        sheet(
+          [rectangle(0, 0, mm(L_BLANK), mm(WIDTH))],
+          [line(mm(L_LINE), 0, mm(L_LINE), mm(WIDTH))],
+          ([lineId], sketchId) => [bend('b1', sketchId, lineId!)],
+          { thickness: mm(T), bendRadius: mm(R) },
+          undefined,
+          base
+        )
+      );
+
+    const L_VOLUME = foldedVolume(L_BLANK * WIDTH * T, [
+      { angleDeg: 90, width: WIDTH }
+    ]);
+
+    it.each(['mm', 'cm', 'inch', 'm'] as const)(
+      'builds the L bracket stored in %s with its physical volume',
+      async (units) => {
+        const part = lBracket(units);
+        const derived = await adapter.syncDocument(part.document);
+        expect(refusalCode(derived)).toBeUndefined();
+        expect(derived.warnings).toEqual([]);
+        const volume =
+          derived.bodyRepresentations[part.bodyId]!.volume *
+          MM_PER_UNIT[units] ** 3;
+        expect(Math.abs(volume - L_VOLUME) / L_VOLUME).toBeLessThan(1e-7);
+      }
+    );
+
+    /**
+     * The spec's two outward 135° bends from a 20 mm base, with flanges whose
+     * inner tip corners fold `cross` mm past the part's middle (negative stops
+     * short of it). The inside faces turn about axes at x = ±(10 + R) and
+     * leave the arc at 45°, so a flange of flat length `f` reaches
+     * 10 + (R - f)·cos 45° from the middle; crossing by e shares a square of
+     * diagonal 2e across the 30 mm width, 2e²·30 mm³.
+     */
+    const folding = (units: Units, cross: number) =>
+      inUnits(units, (mm, base) => {
+        const ba = sheetMetalBendMetrics(135 * DEG, R, T, K).bendAllowance;
+        const flange = R + (10 + cross) / Math.cos(45 * DEG);
+        const flat = flange + ba + 20 + ba + flange;
+        const first = flange + ba / 2;
+        const second = flange + ba + 20 + ba / 2;
+        return sheet(
+          [rectangle(0, 0, mm(flat), mm(30))],
+          [
+            line(mm(first), 0, mm(first), mm(30)),
+            line(mm(second), 0, mm(second), mm(30))
+          ],
+          ([a, b], sketchId) => [
+            bend('left', sketchId, a!, { angleDeg: 135 }),
+            bend('right', sketchId, b!, { angleDeg: 135 })
+          ],
+          {
+            thickness: mm(T),
+            bendRadius: mm(R),
+            fixedPoint: [mm(flat / 2), mm(15)]
+          },
+          undefined,
+          base
+        );
+      });
+
+    it.each(['mm', 'm'] as const)(
+      'still refuses flanges that fold through each other in %s',
+      async (units) => {
+        const deep = await adapter.syncDocument(folding(units, 10).document);
+        expect(refusalCode(deep)).toBe('sheet-metal:folded-overlap');
+        // 0.02 mm past the middle shares 0.024 mm³, about 2.5e-5 of a
+        // 970 mm³ flange: 250 times the check's 1e-7, and still refused.
+        const grazing = await adapter.syncDocument(
+          folding(units, 0.02).document
+        );
+        expect(refusalCode(grazing)).toBe('sheet-metal:folded-overlap');
+      }
+    );
+
+    it.each(['mm', 'm'] as const)(
+      'builds flanges that stop 0.02 mm short of each other in %s',
+      async (units) => {
+        const clear = folding(units, -0.02);
+        const derived = await adapter.syncDocument(clear.document);
+        expect(refusalCode(derived)).toBeUndefined();
+        expect(derived.bodyRepresentations[clear.bodyId]).toBeDefined();
+      }
+    );
+  }
+);

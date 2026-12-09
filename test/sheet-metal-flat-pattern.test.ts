@@ -708,12 +708,12 @@ describe(
   'flat-pattern units and scale (#2306, #2122, #2305)',
   { timeout: 240_000 },
   () => {
-    // Metres are covered by the writer's own test: this L bracket at metre
-    // scale trips the build's absolute volume check, not the export.
     it.each([
       ['mm', '4'],
       ['cm', '5'],
-      ['inch', '1']
+      ['inch', '1'],
+      // #2416: the metre part builds now that its volumes are read at size.
+      ['m', '6']
     ] as const)(
       'writes a %s DXF whose geometry and bend dashes match the mm part physically',
       async (units, code) => {
