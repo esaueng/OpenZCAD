@@ -3107,10 +3107,12 @@ export function createEncryptedProjectStore(
     // The page opens what it just created as its owner's at once rather
     // than "Waiting for project access" until its role read loads (#2912):
     // only the owner this device pinned while creating the group, the same
-    // local answer that read gives first, and nothing the server says.
+    // local answer that read gives first, and nothing the server says. A
+    // staged migration is left to its read: an abandon drops its group.
     if (
+      !extra.staged &&
       (await pinnedProjectOwner(creating, projectId).catch(() => null)) ===
-      userId
+        userId
     )
       rememberKnownProjectOwner(userId, projectId);
     installHead(projectId, {
