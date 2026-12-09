@@ -823,6 +823,71 @@ describe('sampled sweep path runs (#2841)', () => {
     ]);
   });
 
+  it('chains far from the origin at the kernel’s own join distance', () => {
+    // At 1,000,000 out the kernel joins ends 0.001 apart, twice the middle
+    // line's length: each end still joins the end that meets it.
+    const out = 1e6;
+    const tolerance = pathJoinTolerance(Math.hypot(out, 20));
+    expect(tolerance).toBeGreaterThan(0.0005);
+    const sliver = [
+      line('a', out, 0, out, 7),
+      line('b', out, 7, out, 7.0005),
+      line('c', out, 7.0005, out, 20)
+    ];
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.hypot(point.x - out, point.y)] as const;
+    const along = [
+      { id: 'a', forward: true },
+      { id: 'b', forward: true },
+      { id: 'c', forward: true }
+    ];
+    expect(sampledSweepPathRuns(sliver, near, tolerance)).toEqual(along);
+    expect(
+      sampledSweepPathRuns([...sliver].reverse(), near, tolerance)
+    ).toEqual(along);
+    // A line 8 long at 1e10 is shorter than the join distance there (10),
+    // but one line never closes on itself: it runs from the smaller y.
+    const far = 1e10;
+    const level = () => [0, 0] as const;
+    const farTolerance = pathJoinTolerance(far);
+    expect(farTolerance).toBeGreaterThan(8);
+    for (const drawn of [
+      line('a', 0, far - 4, 0, far + 4),
+      line('a', 0, far + 4, 0, far - 4)
+    ]) {
+      const runs = sampledSweepPathRuns([drawn], level, farTolerance);
+      expect(runs).toHaveLength(1);
+      const start = runs![0]!.forward ? drawn.start : drawn.end;
+      expect(start.y).toBe(far - 4);
+    }
+  });
+
+  it('settles equally near joints by curve, never by the order they come in', () => {
+    // Two pairs of ends equally far apart: the pairing does not follow the
+    // listing.
+    const pieces = [
+      line('a', 0, 0, 10, 0),
+      line('b', 10, 0, 20, 0),
+      line('c', 20, 0, 30, 0)
+    ];
+    const level = () => [0, 0] as const;
+    const tolerance = pathJoinTolerance(0);
+    const expected = sampledSweepPathRuns(pieces, level, tolerance);
+    for (const order of [
+      [2, 0, 1],
+      [1, 2, 0],
+      [2, 1, 0]
+    ]) {
+      expect(
+        sampledSweepPathRuns(
+          order.map((index) => pieces[index]!),
+          level,
+          tolerance
+        )
+      ).toEqual(expected);
+    }
+  });
+
   it('leaves a path that is not one chain to be taken as stored', () => {
     expect(
       runsOf([line('a', 0, 0, 10, 0), line('b', 20, 0, 30, 0)], fromOrigin)

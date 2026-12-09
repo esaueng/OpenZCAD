@@ -1,6 +1,5 @@
 import {
   chainPathCurves,
-  type PathChain,
   type PathCurve2,
   type PlaneBasis,
   type Vec3
@@ -286,8 +285,9 @@ export interface SampledPathRun {
  * and starts at the joint nearest the profile by the same measures.
  *
  * Ends join within `joinTolerance`, the kernel's own
- * ({@link pathJoinTolerance}), so every path the kernel would chain chains
- * here, however short a curve. `nearness` measures a point of the sketch
+ * ({@link pathJoinTolerance}), each to the nearest end of another curve,
+ * so every path the kernel would chain chains here, however short a curve
+ * or far out the path. `nearness` measures a point of the sketch
  * from the profile as `[distance from its plane, distance from the
  * profile]`. Null when the curves are not one chain (apart, or branching).
  */
@@ -296,8 +296,8 @@ export function sampledSweepPathRuns(
   nearness: (point: Point2) => readonly [number, number],
   joinTolerance: number
 ): SampledPathRun[] | null {
-  const chain = chainPathCurves(curves, false, joinTolerance);
-  if (typeof chain === 'string') return null;
+  const chain = chainSampledCurves(curves, joinTolerance);
+  if (!chain) return null;
   // Distances are judged with a little room for rounding; the coordinates
   // that settle a tie are compared as they are, so the same two points
   // always settle it the same way, however far out they lie.
@@ -312,25 +312,21 @@ export function sampledSweepPathRuns(
     if (a.x !== b.x) return a.x - b.x;
     return a.y - b.y;
   };
-  const runs = (pieces: PathChain['pieces']) =>
+  const runs = (pieces: readonly ChainedPiece[]) =>
     pieces.map((piece) => ({ id: piece.curve.id, forward: piece.forward }));
-  const reversed = () => {
-    const back = chainPathCurves(curves, true, joinTolerance);
-    return typeof back === 'string' ? null : back.pieces;
-  };
+  const reversed = (pieces: readonly ChainedPiece[]) =>
+    [...pieces]
+      .reverse()
+      .map((piece) => ({ curve: piece.curve, forward: !piece.forward }));
   if (!chain.closed) {
     const first = chain.pieces[0]!;
     const last = chain.pieces[chain.pieces.length - 1]!;
     const start = pieceStart(first);
     const end = pieceStart({ ...last, forward: !last.forward });
-    if (before(end, start) < 0) {
-      const back = reversed();
-      return back ? runs(back) : null;
-    }
-    return runs(chain.pieces);
+    return runs(before(end, start) < 0 ? reversed(chain.pieces) : chain.pieces);
   }
-  const pieces = signedArea(chain.pieces) < 0 ? reversed() : chain.pieces;
-  if (!pieces) return null;
+  const pieces =
+    signedArea(chain.pieces) < 0 ? reversed(chain.pieces) : chain.pieces;
   let best = 0;
   for (let index = 1; index < pieces.length; index += 1) {
     if (before(pieceStart(pieces[index]!), pieceStart(pieces[best]!)) < 0) {
@@ -340,13 +336,99 @@ export function sampledSweepPathRuns(
   return runs([...pieces.slice(best), ...pieces.slice(0, best)]);
 }
 
+/** A curve of a chained sampled path, and which way the path runs it. */
+interface ChainedPiece {
+  curve: PathCurve2;
+  forward: boolean;
+}
+
+/**
+ * Sampled path curves (lines and open arcs, none closing on itself) joined
+ * end to end. Each end joins the nearest end of another curve within
+ * `joinTolerance`, the nearest pairs first (exact ties by curve id, never
+ * by the order the curves come in), so a curve shorter than the tolerance
+ * still joins its neighbours at the ends that meet. Null when the joints
+ * leave more than two free ends, or the curves are not one run.
+ */
+function chainSampledCurves(
+  curves: readonly PathCurve2[],
+  joinTolerance: number
+): { pieces: ChainedPiece[]; closed: boolean } | null {
+  const count = curves.length;
+  if (count === 0) return null;
+  const endOf = (index: number, side: 0 | 1) =>
+    pieceStart({ curve: curves[index]!, forward: side === 0 });
+  const candidates: {
+    distance: number;
+    key: string;
+    a: number;
+    b: number;
+  }[] = [];
+  for (let i = 0; i < count; i += 1) {
+    for (let j = i + 1; j < count; j += 1) {
+      for (const si of [0, 1] as const) {
+        for (const sj of [0, 1] as const) {
+          const p = endOf(i, si);
+          const q = endOf(j, sj);
+          const distance = Math.hypot(p.x - q.x, p.y - q.y);
+          if (!(distance <= joinTolerance)) continue;
+          const [first, second] = [
+            `${curves[i]!.id}:${si}`,
+            `${curves[j]!.id}:${sj}`
+          ].sort();
+          candidates.push({
+            distance,
+            key: `${first}|${second}`,
+            a: i * 2 + si,
+            b: j * 2 + sj
+          });
+        }
+      }
+    }
+  }
+  candidates.sort((x, y) =>
+    x.distance !== y.distance
+      ? x.distance - y.distance
+      : x.key < y.key
+        ? -1
+        : x.key > y.key
+          ? 1
+          : 0
+  );
+  /** The end each curve end is joined to, by `curve * 2 + side`. */
+  const partner = new Array<number>(count * 2).fill(-1);
+  for (const { a, b } of candidates) {
+    if (partner[a] !== -1 || partner[b] !== -1) continue;
+    partner[a] = b;
+    partner[b] = a;
+  }
+  const free = partner.flatMap((other, end) => (other === -1 ? [end] : []));
+  if (free.length !== 0 && free.length !== 2) return null;
+  const closed = free.length === 0;
+  // Walk from a free end (any: the caller picks the start), or for a loop
+  // from the first curve's start.
+  let end = closed ? 0 : free[0]!;
+  const pieces: ChainedPiece[] = [];
+  const used = new Set<number>();
+  for (;;) {
+    const index = Math.floor(end / 2);
+    if (used.has(index)) break;
+    used.add(index);
+    pieces.push({ curve: curves[index]!, forward: end % 2 === 0 });
+    const next = partner[end ^ 1]!;
+    if (next === -1) break;
+    end = next;
+  }
+  return pieces.length === count ? { pieces, closed } : null;
+}
+
 /**
  * Twice the area a closed chain encloses, positive when it runs
  * counter-clockwise: the integral of x dy − y dx round it, exact for lines
  * and arcs. Measured from the chain's first point, so a loop far from the
  * sketch's origin keeps its digits.
  */
-function signedArea(pieces: PathChain['pieces']): number {
+function signedArea(pieces: readonly ChainedPiece[]): number {
   const origin = pieceStart(pieces[0]!);
   let total = 0;
   for (const { curve, forward } of pieces) {
@@ -374,7 +456,7 @@ function signedArea(pieces: PathChain['pieces']): number {
 }
 
 /** Where the path enters a chained curve. */
-function pieceStart(piece: PathChain['pieces'][number]): Point2 {
+function pieceStart(piece: ChainedPiece): Point2 {
   const { curve, forward } = piece;
   if (curve.kind === 'line') return forward ? curve.start : curve.end;
   const angle = forward ? curve.startAngle : curve.startAngle + curve.sweep;
