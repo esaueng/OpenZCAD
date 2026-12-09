@@ -42,7 +42,7 @@ import {
   analysisRuntime,
   useAnalysisRuntime
 } from '../../lib/analysis/analysisRuntime';
-import { MenuList, type MenuRow } from './CompactMenuList';
+import { MenuList } from './CompactMenuList';
 import { CompactPanelSheet, PANEL_ICONS } from './CompactPanelSheet';
 import { CompactSelectionPage } from './CompactSelectionPage';
 import {
@@ -70,7 +70,11 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { TrayCaption } from './CompactTray';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
-import { ProjectSheet } from './ProjectSheet';
+import {
+  ProjectSheet,
+  SheetRows,
+  type ProjectSheetRow
+} from './ProjectSheet';
 import { shortLabel } from './shortLabels';
 
 /** The save dot's tone: settled, under way, or worth a look. */
@@ -89,19 +93,19 @@ function saveTone(state: WorkspaceSaveState): 'ok' | 'busy' | 'local' | 'warn' {
   }
 }
 
-function fileRows(
-  commands: readonly PaletteCommand[],
-  done: () => void
-): MenuRow[] {
+/**
+ * The More › File page's rows. Each says in the row why it is off, or what
+ * it leaves out (the mesh references STEP writes no solid for), as the
+ * project sheet says it: a tooltip is out of a finger's reach (#2460).
+ */
+function fileRows(commands: readonly PaletteCommand[]): ProjectSheetRow[] {
   return commands.map((command) => ({
     id: command.id,
     label: shortLabel(command.label),
     icon: command.icon ?? <FileText size={18} />,
     disabledReason: command.disabledReason ?? null,
-    run: () => {
-      done();
-      command.run();
-    }
+    ...(command.note ? { detail: command.note } : {}),
+    run: command.run
   }));
 }
 
@@ -815,7 +819,11 @@ export default function CompactWorkspace({
         return {
           title: 'File',
           content: (
-            <MenuList label="File" rows={fileRows(fileCommands, closePages)} />
+            <SheetRows
+              label="File"
+              rows={fileRows(fileCommands)}
+              done={closePages}
+            />
           )
         };
       case 'more':

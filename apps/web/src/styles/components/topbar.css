@@ -622,6 +622,34 @@
   line-height: 1.35;
 }
 
+/* #2460: why STEP and IGES are off, or the mesh references they leave out,
+   under their row and in from its icon. A phone or a touch screen reads it
+   here, as no tooltip reaches a finger; a wide window with a pointer keeps
+   the tooltip and hides the line from view (assistive technology still
+   reads it as the items' description), so the menu stays as short. */
+.topbar-menu-reason {
+  display: block;
+  margin: -2px 8px 4px 29px;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-mini);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 621px) and (hover: hover) and (pointer: fine) {
+  .topbar-menu-reason {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+}
+
 .topbar-menu-empty {
   display: block;
   padding: 2px 8px 6px;

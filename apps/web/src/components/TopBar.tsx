@@ -838,6 +838,13 @@ export function TopBar({
         (canExport && exactExport?.unavailableReason
           ? exactExport.unavailableReason
           : exportTitle(format)));
+  // #2460: why STEP and IGES are off, or the mesh references they leave
+  // out, as a line under their row. A phone or a touch screen shows it
+  // (a tooltip is out of a finger's reach); a wide window with a pointer
+  // keeps it for assistive technology only, beside the tooltip.
+  const exactExportReason = canExportExact
+    ? (exactExport?.note ?? null)
+    : exactExportTitle('STEP');
   // A project that is not in the account has no room to join, so its room
   // status is `offline` — which, beside "Save to my account", read as a
   // connection problem rather than the plain fact that nothing is shared yet.
@@ -1437,21 +1444,17 @@ export function TopBar({
               )}
               {/* IGES shares STEP's row: a row of its own pushed the File
                   menu past a 900px window's height. */}
+              {/* #2097, #2102: off, STEP and IGES stay in the Tab order
+                  and say why (the plan's refusal, or Checking…) as their
+                  description, not only in a tooltip; on, the mesh
+                  references they leave out (#2460). */}
               <div className="topbar-menu-item-row">
-                {/* #2097, #2102: off, STEP and IGES stay in the Tab order
-                    and say why (the plan's refusal, or Checking…) as
-                    their description, not only in a tooltip. */}
-                {!canExportExact && (
-                  <span id={exactExportReasonId} className="visually-hidden">
-                    {exactExportTitle('STEP')}
-                  </span>
-                )}
                 <button
                   type="button"
                   className="topbar-menu-item"
                   aria-disabled={!canExportExact || undefined}
                   aria-describedby={
-                    canExportExact ? undefined : exactExportReasonId
+                    exactExportReason ? exactExportReasonId : undefined
                   }
                   title={exactExportTitle('STEP')}
                   onClick={exportStepFromMenu}
@@ -1466,7 +1469,7 @@ export function TopBar({
                     className="topbar-menu-item topbar-menu-item-compact"
                     aria-disabled={!canExportExact || undefined}
                     aria-describedby={
-                      canExportExact ? undefined : exactExportReasonId
+                      exactExportReason ? exactExportReasonId : undefined
                     }
                     title={exactExportTitle('IGES')}
                     aria-label="Export IGES"
@@ -1477,6 +1480,11 @@ export function TopBar({
                   </button>
                 )}
               </div>
+              {exactExportReason && (
+                <span id={exactExportReasonId} className="topbar-menu-reason">
+                  {exactExportReason}
+                </span>
+              )}
               {/* The CNC cut layout shares the mesh row, as IGES shares
                   STEP's: both are maker hand-offs, and a row of its own
                   would push the File menu past a 900px window. */}

@@ -85,14 +85,13 @@ export function exactExportControls(
       note: `${plan.refusal} ${EXACT_EXPORT_SUBSTITUTE_HINT}`,
       scopeLabel: null
     };
+  // #2460: a refusal of mesh references alone counts them too ("exact
+  // bodies (0, 1 mesh reference left out)"), not "all bodies".
   return {
     unavailableReason: plan.refusal,
     note: plan.refusal === null ? plan.note : null,
     scopeLabel:
-      plan.refusal === null &&
-      scope !== null &&
-      !scope.selection &&
-      plan.meshReferences.length > 0
+      scope !== null && !scope.selection && plan.meshReferences.length > 0
         ? exactScopeLabel(
             scope,
             plan.bodyIds.length,

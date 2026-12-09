@@ -686,10 +686,18 @@ function expectExactExportOff(button: HTMLElement, reason: string) {
   expect(button).toHaveAttribute('title', reason);
 }
 
-function expectExactExportOn(button: HTMLElement) {
+/** On; described by the mesh references it leaves out, when it does. */
+function expectExactExportOn(button: HTMLElement, note?: string) {
   expect(button).toBeEnabled();
   expect(button).not.toHaveAttribute('aria-disabled');
-  expect(button).not.toHaveAttribute('aria-describedby');
+  if (note === undefined)
+    expect(button).not.toHaveAttribute('aria-describedby');
+  else expect(button).toHaveAccessibleDescription(note);
+}
+
+/** #2460: the line under STEP and IGES a phone or touch screen reads. */
+function exactExportReasonLine(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('.topbar-menu-reason');
 }
 
 describe('TopBar File menu', () => {
@@ -845,6 +853,43 @@ describe('TopBar File menu', () => {
     expect(screen.getByRole('button', { name: /^Export mesh/ })).toBeEnabled();
   });
 
+  it('says in the menu why STEP and IGES are off for mesh references alone, and counts them (#2460)', () => {
+    const reason =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    renderTopBar({
+      canExport: true,
+      exactExport: {
+        unavailableReason: reason,
+        note: null,
+        scopeLabel: 'exact bodies (0, 1 mesh reference left out)'
+      }
+    });
+    fileMenu().open = true;
+    const step = screen.getByRole('button', { name: /^Export STEP/ });
+    expectExactExportOff(step, reason);
+    expectExactExportOff(
+      screen.getByRole('button', { name: 'Export IGES' }),
+      reason
+    );
+    // One line under the row says it, in the menu rather than a tooltip a
+    // finger cannot reach, and the row counts what it holds.
+    expect(exactExportReasonLine()).toHaveTextContent(reason);
+    expect(document.querySelectorAll('.topbar-menu-reason')).toHaveLength(1);
+    expect(step).toHaveTextContent(
+      'exact bodies (0, 1 mesh reference left out)'
+    );
+    expect(step).not.toHaveTextContent('all bodies');
+  });
+
+  it('adds no line under STEP and IGES when they write the scope as it is (#2460)', () => {
+    renderTopBar({ canExport: true });
+    fileMenu().open = true;
+    expect(exactExportReasonLine()).toBeNull();
+    expectExactExportOn(
+      screen.getByRole('button', { name: /^Export STEP/ })
+    );
+  });
+
   it("gates STEP and IGES by the row they export, not the active row's bodies (F06)", () => {
     // The active row hides every body; View shows a row with an exact one.
     renderTopBar({
@@ -894,7 +939,9 @@ describe('TopBar File menu', () => {
     });
     fileMenu().open = true;
     const step = screen.getByRole('button', { name: /^Export STEP/ });
-    expectExactExportOn(step);
+    expectExactExportOn(step, note);
+    // #2460: in the menu, not only in the tooltip, for a finger.
+    expect(exactExportReasonLine()).toHaveTextContent(note);
     expect(step).toHaveTextContent(
       'exact bodies (3, 1 mesh reference left out)'
     );
@@ -903,7 +950,7 @@ describe('TopBar File menu', () => {
       `Export exact bodies (3, 1 mesh reference left out) as STEP. ${note}`
     );
     const iges = screen.getByRole('button', { name: 'Export IGES' });
-    expect(iges).toBeEnabled();
+    expectExactExportOn(iges, note);
     expect(iges.getAttribute('title')).toContain(note);
     // The mesh export writes every body, the reference included.
     expect(

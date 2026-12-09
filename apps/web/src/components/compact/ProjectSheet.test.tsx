@@ -25,6 +25,11 @@ const FILE_COMMANDS: PaletteCommand[] = [
   command('file-export-something-new', 'Export something new')
 ];
 
+const MESH_NOTE =
+  'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
+const MESH_ONLY_REFUSAL =
+  'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+
 function project(
   overrides: Partial<CompactProjectSheet> = {}
 ): CompactProjectSheet {
@@ -266,6 +271,31 @@ describe('the compact project sheet', () => {
     }
   });
 
+  it('shows a mesh-only refusal over STEP and IGES, not only in a tooltip (#2460)', async () => {
+    render(
+      shell(
+        chrome({
+          fileCommands: FILE_COMMANDS.map((entry) =>
+            entry.id === 'file-export-step'
+              ? { ...entry, disabledReason: MESH_ONLY_REFUSAL }
+              : entry
+          ),
+          project: project({
+            exportIges: { disabledReason: MESH_ONLY_REFUSAL, run: vi.fn() }
+          })
+        })
+      )
+    );
+    const page = within(await openProjectSheet());
+    expect(page.getByText(MESH_ONLY_REFUSAL)).toBeVisible();
+    for (const label of ['Export STEP', 'Export IGES']) {
+      const row = page.getByRole('button', { name: label });
+      expect(row).toBeDisabled();
+      expect(row).toHaveAccessibleDescription(MESH_ONLY_REFUSAL);
+    }
+    expect(page.getByRole('button', { name: 'Export mesh' })).toBeEnabled();
+  });
+
   it('reads the STEP and IGES plan while the sheet is open (#2097, #2102)', async () => {
     const released = vi.fn();
     const shown = vi.fn(() => released);
@@ -497,4 +527,78 @@ describe('slice 10 compact entries open by taps', () => {
       check();
     });
   }
+});
+
+/** Opens More › File, the compact File page. */
+async function openFilePage() {
+  fireEvent.click(await screen.findByRole('button', { name: 'More' }));
+  fireEvent.click(screen.getByRole('button', { name: 'File' }));
+  return screen.getByRole('list', { name: 'File' });
+}
+
+describe('the compact File page (#2460)', () => {
+  it('says in the STEP row which mesh references it leaves out', async () => {
+    render(
+      shell(
+        chrome({
+          fileCommands: FILE_COMMANDS.map((entry) =>
+            entry.id === 'file-export-step' ? { ...entry, note: MESH_NOTE } : entry
+          )
+        })
+      )
+    );
+    const page = within(await openFilePage());
+    const step = page.getByRole('button', { name: 'Export STEP' });
+    expect(step).toBeEnabled();
+    expect(within(step).getByText(MESH_NOTE)).toBeVisible();
+    expect(step).toHaveAccessibleDescription(MESH_NOTE);
+    // The mesh export, which writes the reference, says nothing of it.
+    expect(
+      page.getByRole('button', { name: 'Export mesh' })
+    ).not.toHaveAccessibleDescription();
+  });
+
+  it('says why STEP is off for mesh references alone', async () => {
+    const commands = FILE_COMMANDS.map((entry) =>
+      entry.id === 'file-export-step'
+        ? { ...entry, disabledReason: MESH_ONLY_REFUSAL }
+        : entry
+    );
+    render(shell(chrome({ fileCommands: commands })));
+    const page = within(await openFilePage());
+    const step = page.getByRole('button', { name: 'Export STEP' });
+    expect(step).toBeDisabled();
+    expect(within(step).getByText(MESH_ONLY_REFUSAL)).toBeVisible();
+    expect(step).toHaveAccessibleDescription(MESH_ONLY_REFUSAL);
+    // Mesh export stays on, and the row runs its command after the page
+    // closes.
+    const mesh = page.getByRole('button', { name: 'Export mesh' });
+    expect(mesh).toBeEnabled();
+    fireEvent.click(mesh);
+    expect(
+      commands.find((entry) => entry.id === 'file-export-mesh')!.run
+    ).toHaveBeenCalledTimes(1);
+  });
+
+  it('says a reason several File rows share once, over them', async () => {
+    const reason = 'Create a body before exporting.';
+    render(
+      shell(
+        chrome({
+          fileCommands: FILE_COMMANDS.map((entry) =>
+            entry.id === 'file-export-step' || entry.id === 'file-export-mesh'
+              ? { ...entry, disabledReason: reason }
+              : entry
+          )
+        })
+      )
+    );
+    await openFilePage();
+    expect(screen.getAllByText(reason)).toHaveLength(1);
+    for (const label of ['Export STEP', 'Export mesh'])
+      expect(
+        screen.getByRole('button', { name: label }),
+        label
+      ).toHaveAccessibleDescription(reason);
+  });
 });
