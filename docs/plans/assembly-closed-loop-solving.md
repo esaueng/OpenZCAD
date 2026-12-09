@@ -943,8 +943,8 @@ it, is not open, so nothing that worked on `main` for it is refused.
   open. A key off the loop is not refused.
 - **Not in this change.** Playback and animation export of a study that
   already interpolates a declined loop open between closed keys still show
-  and write those frames, as on `main`; their interference sweep is
-  refused.
+  and write those frames, as on `main` (#2909); their interference sweep
+  is refused.
 
 Tests: `apps/web/src/lib/assembly/loopDrive.test.ts`, "loops the solver
 declines (#2892)": a cylindrical-pin four-bar, built closed and with its
