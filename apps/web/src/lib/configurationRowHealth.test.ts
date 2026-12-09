@@ -716,14 +716,40 @@ describe('the background row check', () => {
     expect(scheduler.health(document, 'large')).toEqual(WORKER_DOWN);
   });
 
-  it('never holds a row queued behind a request the worker had started, however often that request takes it down (#2550)', async () => {
+  it('holds a row queued behind a started job only after four such outages, so neither an export nor a wrong hint can hold or loop it (#2550)', async () => {
     // A user's export that crashes the worker, tried again after each
-    // restart, while this row's check waits behind it every time.
+    // restart, while this row's check waits behind it every time. The hint
+    // can still be wrong (the worker's error handled before its last
+    // messages), so the row's tries stay bounded.
     const evaluate = vi
       .fn<EvaluateRowHealth>()
-      .mockRejectedValueOnce(
-        workerQueuedOutage('Geometry worker crashed.', true)
-      )
+      .mockRejectedValue(workerQueuedOutage('Geometry worker crashed.', true));
+    const scheduler = new RowValidationScheduler({
+      evaluate,
+      contentKeyOf: (document) => document.name,
+      onChange: () => {},
+      debounceMs: 10
+    });
+    const document = model('a');
+    scheduler.schedule(document, ['large'], true);
+    await vi.advanceTimersByTimeAsync(10);
+    for (let restart = 0; restart < 5; restart += 1) {
+      if (restart < 3)
+        expect(scheduler.health(document, 'large')).toEqual({
+          kind: 'checking'
+        });
+      scheduler.schedule(document, ['large'], false);
+      scheduler.schedule(document, ['large'], true);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    // Two crashes of someone else's job (the review's case) leave it owed.
+    expect(evaluate).toHaveBeenCalledTimes(4);
+    expect(scheduler.health(document, 'large')).toEqual(WORKER_DOWN);
+  });
+
+  it('checks a row again after two outages behind a started job (#2550)', async () => {
+    const evaluate = vi
+      .fn<EvaluateRowHealth>()
       .mockRejectedValueOnce(
         workerQueuedOutage('Geometry worker crashed.', true)
       )
@@ -740,15 +766,12 @@ describe('the background row check', () => {
     const document = model('a');
     scheduler.schedule(document, ['large'], true);
     await vi.advanceTimersByTimeAsync(10);
-    for (let restart = 0; restart < 3; restart += 1) {
-      expect(scheduler.health(document, 'large')).toEqual({
-        kind: 'checking'
-      });
+    for (let restart = 0; restart < 2; restart += 1) {
       scheduler.schedule(document, ['large'], false);
       scheduler.schedule(document, ['large'], true);
       await vi.advanceTimersByTimeAsync(10);
     }
-    expect(evaluate).toHaveBeenCalledTimes(4);
+    expect(evaluate).toHaveBeenCalledTimes(3);
     expect(scheduler.health(document, 'large')).toEqual({ kind: 'ok' });
   });
 

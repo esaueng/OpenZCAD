@@ -97,12 +97,12 @@ export function isWorkerQueued(error: unknown): boolean {
 }
 
 /**
- * A queued outage (`isWorkerQueued`) where another request the worker had
- * said it started was still out at the crash (#2550). The worker runs one
- * job at a time, and a job's result reaches the host before anything the
- * worker does after it, so the queued request cannot have been the one
- * running: the hint is all but certain, and the started request is the
- * one that may have taken the worker down.
+ * A queued outage (`isWorkerQueued`) where the newest state the worker sent
+ * was of another job under way (#2550): the worker runs one job at a time,
+ * so that job was most likely the one running and the one that took it
+ * down. A firmer hint, never proof: the worker's error can be handled
+ * before its last messages (a job that ended, then the queued one starting
+ * and crashing), so anything bounding restarts still counts it, if less.
  */
 export function isWorkerQueuedBehindStarted(error: unknown): boolean {
   return (

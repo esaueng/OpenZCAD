@@ -78,19 +78,22 @@ export const WORKER_DOWN: ConfigurationRowHealth = {
 };
 
 /**
- * How many times the worker may go down while a row's build was, by the
- * host's hint (`isWorkerQueued`), still queued behind other work before the
- * row is taken as `WORKER_DOWN` (#2550). A build that was queued could not
- * have taken the worker down, so it is built again once the worker is back
- * rather than left unchecked until the next edit. The bare hint can be
- * wrong (a build that crashed before its first word arrived), so a row it
- * keeps sparing restarts the worker at most once more than one it names.
- * A build queued behind a request the worker had started
- * (`isWorkerQueuedBehindStarted`) is never counted: that request was the
- * one running, and the row's check posts nothing that would bring it back
- * after a restart, so no loop can rest on it.
+ * When a row whose build the worker went down ahead of, by the host's hint
+ * (`isWorkerQueued`: still queued behind other work), is taken as
+ * `WORKER_DOWN` (#2550). A build that was queued could not have taken the
+ * worker down, so it is built again once the worker is back rather than
+ * left unchecked until the next edit. The hint can be wrong (a build that
+ * crashed before its first word arrived), so each such outage counts
+ * `QUEUED_DOWN`, or `QUEUED_DOWN_BEHIND_STARTED` when the worker had last
+ * said another job was under way (`isWorkerQueuedBehindStarted`), and the
+ * row is held once the count for its content reaches this: a row the hint
+ * wrongly spares restarts the worker at most four times, and someone
+ * else's job that keeps crashing it must do so four times to hold the row.
+ * As `useConfigurationRowGeometry` bounds its rows.
  */
-const QUEUED_DOWNS_BEFORE_HOLD = 2;
+const QUEUED_DOWNS_BEFORE_HOLD = 4;
+const QUEUED_DOWN = 2;
+const QUEUED_DOWN_BEHIND_STARTED = 1;
 
 /**
  * A row's answer that another try may change with nothing edited: a
@@ -301,7 +304,12 @@ export class RowValidationScheduler {
           // model (`ready` again), and says `checking` until then.
           if (
             isWorkerQueued(error) &&
-            (isWorkerQueuedBehindStarted(error) || this.spareQueuedDown(key))
+            this.spareQueuedDown(
+              key,
+              isWorkerQueuedBehindStarted(error)
+                ? QUEUED_DOWN_BEHIND_STARTED
+                : QUEUED_DOWN
+            )
           ) {
             if (abort.signal.aborted) return;
             continue;
@@ -334,8 +342,8 @@ export class RowValidationScheduler {
    * Counts a queued worker-down outage of `key`'s build; whether the row is
    * still built again for it (`QUEUED_DOWNS_BEFORE_HOLD`).
    */
-  private spareQueuedDown(key: string): boolean {
-    const downs = (this.queuedDowns.get(key) ?? 0) + 1;
+  private spareQueuedDown(key: string, weight: number): boolean {
+    const downs = (this.queuedDowns.get(key) ?? 0) + weight;
     this.queuedDowns.delete(key);
     if (downs >= QUEUED_DOWNS_BEFORE_HOLD) return false;
     this.queuedDowns.set(key, downs);
