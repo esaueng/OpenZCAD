@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DrawRowRequest } from '@openzcad/kernel-adapter/exact';
 import type { ProjectDocument } from '@openzcad/shared';
 import { readDrawRow } from './evaluateDrawingRow';
-import { rowBodiesBytes } from './rowBodies';
+import { rowBodiesBytes, TOPOLOGY_RECORD_BYTES } from './rowBodies';
 import {
   isWaiting,
   type DrawingRowBuild,
@@ -123,7 +123,8 @@ const DOCUMENT_NODE_BYTES = 1024;
 /**
  * #2463: everything an answer keeps alive, in bytes: its display bodies
  * (`rowBodiesBytes`), every tessellation and every cut's buffers, and an
- * estimate for its row document.
+ * estimate for its row document. #2554: a cut's edge records count as
+ * `rowBodiesBytes` counts a body's, their sampled points included.
  */
 export function drawRowBytes(
   read: Exclude<DrawingRowBuild, { kind: 'failed' }>
@@ -133,8 +134,11 @@ export function drawRowBytes(
     bytes += meshBytes(mesh);
   for (const section of Object.values(read.built.sections))
     if ('bodies' in section)
-      for (const body of Object.values(section.bodies))
+      for (const body of Object.values(section.bodies)) {
         bytes += meshBytes(body) + body.cutFaces.length * 8;
+        for (const edge of body.edgeTopology)
+          bytes += TOPOLOGY_RECORD_BYTES + edge.points.length * 8;
+      }
   bytes += Object.keys(read.row.nodes).length * DOCUMENT_NODE_BYTES;
   return bytes;
 }

@@ -52,6 +52,7 @@ import {
   projectedEdgeDocument
 } from './support/projected-edge';
 import { workerRowBuild } from './support/worker-row-build';
+import type * as ExactDrawingSection from '../packages/kernel-adapter/src/exact-drawing-section';
 import { wholeRowRequest } from '../apps/web/src/lib/configurationRowGeometry';
 import { rowExportScopeModel } from './support/row-export-scope-fixture';
 
@@ -75,6 +76,33 @@ import { rowExportScopeModel } from './support/row-export-scope-fixture';
  * - Large: gap 45, pitch 15. The lock holds the circle at 30: its sketch
  *   cannot be solved, so the row fails, with the solver's reason.
  */
+
+/**
+ * #2554: a cut at this depth is refused as over the reply's allowance,
+ * having taken far more of it than the whole allowance: as an over-budget
+ * cut does part way. Every other cut is the kernel's own.
+ */
+const OVER_BUDGET_DEPTH = 987_654.321;
+
+vi.mock(
+  '../packages/kernel-adapter/src/exact-drawing-section',
+  async (importOriginal) => {
+    const actual = await importOriginal<typeof ExactDrawingSection>();
+    return {
+      ...actual,
+      drawingSectionOfShape: (
+        ...args: Parameters<typeof actual.drawingSectionOfShape>
+      ) => {
+        const [, , plane, budget] = args;
+        if (plane.depth === OVER_BUDGET_DEPTH && budget) {
+          budget.remainingBytes -= 1024 * 1024 * 1024;
+          throw new Error('The cut exceeds the drawing memory budget.');
+        }
+        return actual.drawingSectionOfShape(...args);
+      }
+    };
+  }
+);
 
 let adapter: ExactKernelAdapter;
 let kernel: RemusKernel;
@@ -860,7 +888,10 @@ describe(
         missed: true
       });
       expect(answer.sections.unbuilt).toEqual({
-        refusal: expect.stringMatching(/no exact geometry/) as unknown
+        refusal: expect.stringMatching(/no exact geometry/) as unknown,
+        missing: {
+          body_missing: expect.stringMatching(/no exact geometry/) as unknown
+        }
       });
       // A plane through the boss's middle cuts it, and says so (review).
       const { min, max } = answer.geometry.bodyRepresentations[boss]!.bbox;
@@ -912,6 +943,73 @@ describe(
       expect(clear.bodies[boss]!.approximate).toBeUndefined();
       expect(clear.bodies[boss]!.indices.length).toBeGreaterThan(0);
       expect(clear.bodies[boss]!.crossed).toBeUndefined();
+    });
+
+    it('cuts the bodies a row builds and names the one it does not, not refusing the plane (#2554)', async () => {
+      const { document, boss } = fixture();
+      const probe = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: []
+      });
+      if (probe.kind === 'failed') throw new Error(probe.reason);
+      const { min, max } = probe.geometry.bodyRepresentations[boss]!.bbox;
+      const plane = {
+        normal: { x: 1, y: 0, z: 0 },
+        depth: (min.x + max.x) / 2
+      };
+      const answer = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'shared',
+            plane,
+            bodyIds: [boss, 'body_missing' as BodyId]
+          }
+        ]
+      });
+      if (answer.kind === 'failed') throw new Error(answer.reason);
+      const cut = answer.sections.shared!;
+      expect('bodies' in cut).toBe(true);
+      if (!('bodies' in cut)) return;
+      // The boss is cut as it would be alone; the body the row has no
+      // geometry for is named, and left out.
+      expect(cut.bodies[boss]!.crossed).toBe(true);
+      expect(cut.bodies[boss]!.indices.length).toBeGreaterThan(0);
+      expect(Object.keys(cut.bodies)).toEqual([boss]);
+      expect(cut.missing).toEqual({
+        body_missing: expect.stringMatching(/no exact geometry/) as unknown
+      });
+    });
+
+    it('gives back what a refused cut took of the reply’s allowance, so a later cut still fits (#2554)', async () => {
+      const { document, boss } = fixture();
+      const probe = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: []
+      });
+      if (probe.kind === 'failed') throw new Error(probe.reason);
+      const { min, max } = probe.geometry.bodyRepresentations[boss]!.bbox;
+      const answer = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'over',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: OVER_BUDGET_DEPTH },
+            bodyIds: [boss]
+          },
+          {
+            key: 'small',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: (min.x + max.x) / 2 },
+            bodyIds: [boss]
+          }
+        ]
+      });
+      if (answer.kind === 'failed') throw new Error(answer.reason);
+      expect(answer.sections.over).toEqual({
+        refusal: 'The cut exceeds the drawing memory budget.'
+      });
+      const small = answer.sections.small!;
+      expect('bodies' in small && small.bodies[boss]!.crossed).toBe(true);
     });
   }
 );

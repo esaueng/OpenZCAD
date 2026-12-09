@@ -937,6 +937,15 @@ export type GeometryWorkerResult =
       type: 'fonts-arrived';
     }
   | {
+      /**
+       * #2554: an import source a read failed on for the moment (a cloud
+       * download that did not come) has since been read, or the network is
+       * back while one is awaited. Whoever kept a build that waited on it (a
+       * configuration row drawn beside the model) asks for it again.
+       */
+      type: 'sources-arrived';
+    }
+  | {
       type: 'prepare-pattern-display';
       projectId: string;
       version: number;
@@ -1101,6 +1110,106 @@ let lastSessionRestore: 'restored' | 'rejected' | undefined;
  */
 const KERNEL_LOAD_BUDGET_MS = 90_000;
 
+/**
+ * #2554: the import sources a read failed on for the moment, by checksum: a
+ * cloud download that did not come, which a later read may get. Only the
+ * live model's build is run again by the worker; a build kept past its
+ * request (a configuration row Draw holds) is asked for again only when
+ * told the source has been read (`sources-arrived`).
+ */
+const awaitedSources = new Set<string>();
+
+/** Counts the network coming back (`ononline`). */
+let networkReturns = 0;
+
+function sourcesArrived(): void {
+  self.postMessage({ type: 'sources-arrived' });
+}
+
+/**
+ * An awaited source's bytes, or a stored translation of them, were read:
+ * said once. Never on a check alone that the source could be read (a
+ * download that then fails would be awaited again, and said again, on every
+ * build its saying asks for).
+ */
+function sourceRead(checksumSha256: string): void {
+  if (awaitedSources.delete(checksumSha256)) sourcesArrived();
+}
+
+/**
+ * The reads of each source now out, by checksum: overlapping reads join
+ * one download (`resolveExactSourceBytes`), so a network return is judged
+ * against when the first of them began, never when a later one joined it.
+ */
+const sourceReads = new Map<
+  string,
+  { readers: number; returnsAtStart: number; announced: boolean }
+>();
+
+/** `resolveExactSourceBytes`, noting sources that fail and later come. */
+const watchedSourceBytes: typeof resolveExactSourceBytes = async (
+  ref,
+  context
+) => {
+  const key = ref.checksumSha256;
+  const reads = sourceReads.get(key) ?? {
+    readers: 0,
+    returnsAtStart: networkReturns,
+    announced: false
+  };
+  reads.readers += 1;
+  sourceReads.set(key, reads);
+  try {
+    const bytes = await resolveExactSourceBytes(ref, context);
+    sourceRead(key);
+    return bytes;
+  } catch (error) {
+    // A device-only source missing here never comes; a cancelled read
+    // failed on nothing (a read still joined to it says what it must).
+    if (
+      !(error as { permanent?: unknown } | null)?.permanent &&
+      !context.signal?.aborted
+    ) {
+      awaitedSources.add(key);
+      // The network came back while this source's reads were failing (a
+      // download that stalled through the outage): the return was said
+      // before there was anything awaited to say it for, so it is said
+      // now. Once for the reads that overlapped it: a read begun after the
+      // return, joined to none begun before it, never says it again.
+      if (networkReturns !== reads.returnsAtStart && !reads.announced) {
+        reads.announced = true;
+        sourcesArrived();
+      }
+    }
+    throw error;
+  } finally {
+    reads.readers -= 1;
+    if (reads.readers === 0 && sourceReads.get(key) === reads)
+      sourceReads.delete(key);
+  }
+};
+
+/**
+ * `store`, noting an awaited source whose stored translation is read in
+ * place of its bytes (W01): the build that reads it no longer waits on it.
+ */
+function watchedTranslations<T extends { load: StepTranslationLoad }>(
+  store: T
+): T {
+  return {
+    ...store,
+    load: async (key) => {
+      const translation = await store.load(key);
+      if (translation) sourceRead(key.checksumSha256);
+      return translation;
+    }
+  };
+}
+
+type StepTranslationLoad = NonNullable<
+  ReturnType<typeof deviceStepTranslationStore>
+>['load'];
+
 function loadExactKernel(): Promise<ExactKernel | null> {
   if (exactKernelPromise) {
     return exactKernelPromise;
@@ -1120,12 +1229,15 @@ function loadExactKernel(): Promise<ExactKernel | null> {
       )
     );
     return module.createExactKernelAdapter({
-      resolveSourceBytes: resolveExactSourceBytes,
+      resolveSourceBytes: watchedSourceBytes,
       // W01: an import's STEP translation is read from this device's store
       // instead of translating its source again on every reopen, for a
       // source the resolver would serve right now.
       ...(stepTranslations
-        ? { stepTranslations, sourceAvailable: confirmExactSourceAvailable }
+        ? {
+            stepTranslations: watchedTranslations(stepTranslations),
+            sourceAvailable: confirmExactSourceAvailable
+          }
         : {}),
       // F06 (#2464): every build of another configuration row (an export's
       // named or pinned rows, an interference check's pinned rows) solves
@@ -1369,6 +1481,10 @@ function rerunLatestBroadcast(): void {
 function environmentRecovery(): void {
   environmentRecovered = true;
   if (broadcastAwaitsEnvironment) rerunLatestBroadcast();
+  // #2554: a source a kept build waited on may come now: asked again. A
+  // read still out says it when it fails (`watchedSourceBytes`).
+  networkReturns += 1;
+  if (awaitedSources.size > 0) sourcesArrived();
 }
 self.ononline = environmentRecovery;
 
