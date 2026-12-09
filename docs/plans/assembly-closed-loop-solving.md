@@ -940,19 +940,18 @@ it, is not open, so nothing that worked on `main` for it is refused.
   is checked (`assemblySweepLoopRefusal`): a declined loop can line up at
   two planned positions and be open between them, and that pose is never
   checked; the sweep fails, naming the loop.
-- **Parts pinned to another row.** A part pinned to a row that does not
-  build its body (the row has no body node for it, or suppresses the
-  feature that makes it) is not shown by Assemble, so a declined loop
-  through it is not judged by the interference checks
-  (`assemblyOtherRowParts`, `unresolvedComponents`). A pinned part its row
-  may build is judged as any other: the worker resolves it from its row.
-  Driven loops are checked as before.
+- **Parts pinned to another row.** Only a build of that row says what
+  it shows of the part (a suppressed feature can pass its input body
+  through, a Show cell can hide it), and the interference checks cannot
+  build it. A declined loop through such a part is judged as stored, as a
+  driven loop is since slice 4: the check is never run on an open pose,
+  and it is refused even where the row leaves the part out (#2914).
 - **Keying.** Every edit of a study's keys in the timeline (Key pose, Key
   at playhead, a key's value, moving or deleting a key) asks
-  `studyKeyLoopRefusal`: each key of a declined loop's motions that the
-  edit adds, changes, moves or removes is checked at its own time in the
-  edited study, and the edit is refused when the loop is open there but
-  was closed there before the edit. Keys are matched by motion, not by
+  `studyKeyLoopRefusal`. When it changes any key of a declined loop's motions,
+  the loop is checked at every key time of those motions, before and
+  after the edit, and the edit is refused when the loop is open at one of
+  them where it was closed before. Keys are matched by motion, not by
   their track's place. A study is not given an open pose as a key, as a
   position is not saved open. A key off the loop is not refused, and a
   study made open before #2892 can be repaired one key or track at a time. Add animation keys the shown pose without this

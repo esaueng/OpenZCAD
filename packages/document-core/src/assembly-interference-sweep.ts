@@ -31,10 +31,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { isLiveAssemblyBody } from './assembly-bom';
-import {
-  assemblyCheckComponents,
-  assemblyOtherRowParts
-} from './assembly-interference';
+import { assemblyCheckComponents } from './assembly-interference';
 
 /**
  * AS04 interference through motion (no schema change: a read-only query).
@@ -300,10 +297,9 @@ function sweepLoopRefusal(
   set: AssemblySet,
   source: AssemblySweepSource,
   millimetresPerUnit: number,
-  staleComponents: ReadonlySet<string>,
-  unresolvedComponents: ReadonlySet<string>
+  staleComponents: ReadonlySet<string>
 ): string | null {
-  const context = { millimetresPerUnit, staleComponents, unresolvedComponents };
+  const context = { millimetresPerUnit, staleComponents };
   const open = assemblyOpenLoops(set, context)[0];
   if (open)
     return `${assemblyOpenLoopMessage(set, open)} Close it to check for interference.`;
@@ -351,10 +347,9 @@ function sweepDeclinedLoopRefusal(
   source: AssemblySweepSource,
   positions: readonly number[],
   millimetresPerUnit: number,
-  staleComponents: ReadonlySet<string>,
-  unresolvedComponents: ReadonlySet<string>
+  staleComponents: ReadonlySet<string>
 ): string | null {
-  const context = { millimetresPerUnit, staleComponents, unresolvedComponents };
+  const context = { millimetresPerUnit, staleComponents };
   const declined = assemblyDeclinedLoops(set, context);
   if (declined.length === 0) return null;
   const drivers = sourceDrivers(set, source);
@@ -400,8 +395,7 @@ export function assemblySweepLoopRefusal(
     plan.source,
     at,
     unitMillimetres(document.units),
-    new Set(plan.missing),
-    assemblyOtherRowParts(document)
+    new Set(plan.missing)
   );
 }
 
@@ -467,14 +461,7 @@ export function planAssemblySweep(
       Math.max(SWEEP_MIN_STEPS, Math.ceil(to * SWEEP_STUDY_STEPS_PER_S))
     );
   }
-  const otherRow = assemblyOtherRowParts(document);
-  const loopRefusal = sweepLoopRefusal(
-    set,
-    source,
-    millimetres,
-    stale,
-    otherRow
-  );
+  const loopRefusal = sweepLoopRefusal(set, source, millimetres, stale);
   if (loopRefusal) return { ok: false, reason: loopRefusal };
   const positions = Array.from(
     { length: steps + 1 },
@@ -486,8 +473,7 @@ export function planAssemblySweep(
     source,
     positions,
     millimetres,
-    stale,
-    otherRow
+    stale
   );
   if (declinedRefusal) return { ok: false, reason: declinedRefusal };
   const poses = positions.map((at) =>

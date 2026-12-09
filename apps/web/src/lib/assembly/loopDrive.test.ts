@@ -3485,6 +3485,32 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       expect(
         studyKeyLoopRefusal(set, both, of([track('crank', 0, 60)]))
       ).toBeNull();
+      // Removing a track opens the loop at a key of another track that
+      // survives the edit, where it was closed: refused (re-check).
+      const savedAt60 = {
+        ...set,
+        joints: set.joints.map((j) =>
+          j.id === 'crank' ? { ...j, values: [60] } : j
+        )
+      };
+      const slide = {
+        jointId: 'coupler',
+        dof: 1,
+        keys: [
+          { t: 0, value: 5, easing: 'linear' as const },
+          { t: 1, value: 0, easing: 'linear' as const },
+          { t: 2, value: 5, easing: 'linear' as const }
+        ]
+      };
+      expect(
+        studyKeyLoopRefusal(
+          savedAt60,
+          of([track('crank', 0, 40), slide]),
+          of([slide])
+        )
+      ).toBe(
+        `${LOOP} does not close at 1.00 s. ${WHY} The animation was not changed.`
+      );
       // Opening a loop that was closed there is still refused.
       const closed = of([track('crank', 0, 40)]);
       expect(
@@ -3637,7 +3663,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       }
     });
 
-    it('judges a declined loop through a part pinned to another row unless that row leaves it unbuilt (review)', () => {
+    it('judges a declined loop through a part pinned to another row, as a driven one (re-check)', () => {
       const base = withArm(declinedFourBar(5));
       const rockerBody = base.bodyOrder[3] as BodyId;
       const rocker = Object.values(base.nodes).find(
@@ -3681,11 +3707,16 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       const OPEN_REST = new RegExp(
         '^The loop of crank, coupler, rocker and tie does not close as it stands\\.'
       );
-      // Pinned to a row that suppresses it: Assemble does not show the
-      // rocker, so the loop is not judged, and the checks run.
+      // Only a build of the row says what it shows of the rocker (a
+      // suppressed feature can pass its input body through, a Show cell
+      // can hide it), and the check cannot build it: the loop is judged
+      // as stored, as a loop the solver drives is, and never checked open,
+      // even where the row leaves the rocker out.
       const unbuilt = pinTo('row_flat');
-      expect(assemblyInterferenceOperands(unbuilt, live).open).toBeUndefined();
-      expect(armSweep(unbuilt).ok).toBe(true);
+      expect(assemblyInterferenceOperands(unbuilt, live).open).toMatch(
+        OPEN_REST
+      );
+      expect(armSweep(unbuilt).ok).toBe(false);
       // Pinned to another row that builds it (a second row with no cells
       // set): the worker resolves its body, so the open loop is refused.
       rows = addConfigurationRow(rows, { rowId: 'row_copy', name: 'Copy' });

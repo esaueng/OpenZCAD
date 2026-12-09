@@ -226,10 +226,10 @@ export function applyPositionLoopRefusal(
  * was closed before the edit. A declined loop is not solved, so a study
  * sets each keyed joint of it on its own; a key that opens such a loop
  * would make the study describe it open, as a saved position would.
- * `before` and `after` are the study without and with the edit. Every key
- * of the loop's motions that the edit adds, changes, moves or removes
- * (matched by its motion, not by its track's place) is checked at its own
- * time. An edit at a time the study already showed the loop open there is
+ * `before` and `after` are the study without and with the edit. When the
+ * edit adds, changes, moves or removes any key of the loop's motions
+ * (matched by its motion, not by its track's place), the loop is checked
+ * at every key time of its motions, before and after the edit. An edit at a time the study already showed the loop open there is
  * not refused, so a study made open before #2892 can be repaired one key
  * or track at a time. Null when no such key opens a loop.
  */
@@ -278,11 +278,16 @@ export function studyKeyLoopRefusal(
     };
     const was = keys(before);
     const is = keys(after);
-    const times = new Set<number>();
-    for (const [id, key] of is)
-      if ((was.get(id)?.count ?? 0) !== key.count) times.add(key.t);
-    for (const [id, key] of was)
-      if ((is.get(id)?.count ?? 0) !== key.count) times.add(key.t);
+    const changed =
+      [...is].some(([id, key]) => (was.get(id)?.count ?? 0) !== key.count) ||
+      [...was].some(([id, key]) => (is.get(id)?.count ?? 0) !== key.count);
+    if (!changed) continue;
+    // Every key time of the loop's motions, before and after the edit: a
+    // removed or changed track also changes the pose at the keys that
+    // survive it.
+    const times = new Set<number>(
+      [...was.values(), ...is.values()].map((key) => key.t)
+    );
     const openIn = (study: AssemblyMotionStudy, t: number) => {
       const frame = frameAt(study, t);
       return assemblyLoopOpenAt(
