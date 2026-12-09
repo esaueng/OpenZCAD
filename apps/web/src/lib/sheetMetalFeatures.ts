@@ -75,9 +75,15 @@ export function sheetMetalFeatureForBody(
     const data = feature.data as unknown as Record<string, unknown>;
     const list = (value: unknown): unknown[] =>
       Array.isArray(value) ? (value as unknown[]) : [];
+    // A subtract's result holds none of its tools' material: only its first
+    // operand carries a sheet into it.
+    const operands =
+      data.featureKind === 'boolean' && data.operation === 'subtract'
+        ? list(data.targetBodyIds).slice(0, 1)
+        : list(data.targetBodyIds);
     const inputs = [
       data.targetBodyId,
-      ...list(data.targetBodyIds),
+      ...operands,
       ...list(data.toolBodyIds)
     ].filter((id): id is BodyId => typeof id === 'string');
     const from = inputs.map((id) => source.get(id)).find(Boolean);

@@ -2706,13 +2706,22 @@ export function featuresChangingBodyAfter(
     const data = later.data as unknown as Record<string, unknown>;
     const list = (value: unknown): unknown[] =>
       Array.isArray(value) ? (value as unknown[]) : [];
+    const isTracked = (id: unknown) =>
+      typeof id === 'string' && tracked.has(id as BodyId);
+    const operands = list(data.targetBodyIds);
     const used = [
       data.targetBodyId,
-      ...list(data.targetBodyIds),
+      ...operands,
       ...list(data.toolBodyIds)
-    ].some((id) => typeof id === 'string' && tracked.has(id as BodyId));
+    ].some(isTracked);
     if (!used) continue;
-    if (later.bodyId) tracked.add(later.bodyId);
+    // A subtract's result holds none of its tools' material: the body is
+    // followed into it only as its first operand.
+    const carried =
+      data.featureKind !== 'boolean' ||
+      data.operation !== 'subtract' ||
+      isTracked(operands[0]);
+    if (carried && later.bodyId) tracked.add(later.bodyId);
     if (later.featureKind !== 'transform' && later.featureKind !== 'mirror') {
       changed.push(later);
     }

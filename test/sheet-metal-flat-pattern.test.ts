@@ -569,6 +569,37 @@ describe('sheet lineage across a suppressed or failed edit', () => {
     );
   });
 
+  it('does not carry the sheet into a subtract it is only a tool of', () => {
+    const bracket = lBracket();
+    const withBox = addPrimitiveFeature(bracket.document, {
+      name: 'Box 1',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const boxBodyId = withBox.bodyOrder.at(-1)!;
+    const cut = booleanBodies(withBox, {
+      name: 'Subtract 1',
+      operation: 'subtract',
+      targetBodyIds: [boxBodyId, bracket.bodyId],
+      keepOriginals: 'tools'
+    });
+    const first = drill(cut.document, 'Hole 1', cut.bodyId);
+    const second = drill(first.document, 'Drill box', first.bodyId);
+    const document = suppressed(second.document, first.feature.featureId);
+    const sheetFeature = listFeaturesInOrder(document).find(
+      (entry) => entry.featureId === bracket.featureId
+    )!;
+    for (const bodyId of [cut.bodyId, first.bodyId, second.bodyId]) {
+      expect(sheetMetalFeatureForBody(document, bodyId)).toBeNull();
+    }
+    expect(sheetMetalFeatureForBody(document, bracket.bodyId)?.featureId).toBe(
+      bracket.featureId
+    );
+    expect(names(featuresChangingBodyAfter(document, sheetFeature))).toEqual([
+      'Subtract 1'
+    ]);
+  });
+
   it('does not follow a Hole a rollback paused', () => {
     const { first, second, sheetFeature } = chain();
     // A rollback pause passes nothing through: Hole 2's input is not built.
