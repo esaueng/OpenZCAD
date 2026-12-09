@@ -699,12 +699,13 @@ function throughHoleHeldEnds(
       if (isHeld) heldAcross.push(...planes);
       return isHeld;
     }
-    let isHeld = false;
-    planes.forEach((plane, index) => {
-      if (dot(normals[index]!, axis) * outward < 0) {
-        isHeld = true;
-        return;
-      }
+    // A rim split into arcs can meet several planes: each must be a
+    // shoulder or a pocket's ceiling, or half an open mouth would be cut as
+    // if it were a step.
+    const found: number[] = [];
+    const isHeld = planes.every((plane, index) => {
+      if (dot(normals[index]!, axis) * outward < 0) return true;
+      let ceiling = false;
       for (const edge of kernel.getFaceEdges(plane)) {
         if (rim.has(edge)) continue;
         const circle = circleOf(edge);
@@ -716,11 +717,13 @@ function throughHoleHeldEnds(
             pocketWall(wall, circle.radius, at, outward)
           )
         ) {
-          isHeld = true;
-          steps.push(circle.radius);
+          ceiling = true;
+          found.push(circle.radius);
         }
       }
+      return ceiling;
     });
+    if (isHeld) steps.push(...found);
     return isHeld;
   };
   return {

@@ -363,6 +363,49 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
     );
   });
 
+  it('still holds a flat shoulder whose rim is split in two', () => {
+    const kernel = new RemusKernel();
+    let solid = kernel.cut(stock(kernel), cylinder(kernel, 7.5, -1, 17));
+    solid = splitRim(
+      kernel,
+      kernel.cut(solid, cylinder(kernel, BORE, 4, 17)),
+      4
+    );
+    const volume = kernel.volume(solid, 1e-5);
+    const resized = resize(kernel, solid, { diameter: BORE, from: 4 }, WIDER);
+    expect(resized.held).toMatchObject({ start: true, end: false });
+    expect(kernel.validateSolid(resized.solid)).toBe(0);
+    wallOf(kernel, resized.solid, WIDER, 4);
+    expect(kernel.volume(resized.solid, 1e-5)).toBeCloseTo(
+      volume - ring(WIDER, BORE) * 12,
+      6
+    );
+  });
+
+  it('does not hold a mouth whose split rim is only half a shoulder', () => {
+    // A half-ring lip over one side of the mouth splits the rim: one arc
+    // meets the lip's underside (a shoulder), the other the open top face.
+    const kernel = new RemusKernel();
+    const moved = (solid: number, x: number, y: number, z: number) =>
+      kernel.copyAndTransformSolid(
+        solid,
+        new Float64Array([1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1])
+      );
+    let lip = kernel.cut(
+      moved(kernel.makeCylinder(STOCK.radius, 1), 0, 0, STOCK.height),
+      moved(kernel.makeBox(14, 28, 3), -14, -14, STOCK.height - 1)
+    );
+    lip = kernel.cut(lip, cylinder(kernel, 7.5, 15, 18));
+    const solid = kernel.fuse(
+      kernel.cut(stock(kernel), cylinder(kernel, BORE, -1, 17)),
+      lip
+    );
+    expect(kernel.validateSolid(solid)).toBe(0);
+    const resized = resize(kernel, solid, { diameter: BORE, from: 0 }, WIDER);
+    expect(resized.held).toMatchObject({ start: false, end: false });
+    expect(kernel.validateSolid(resized.solid)).toBe(0);
+  });
+
   // On a long bore the rim tolerance scales with the wall's length (0.04 mm
   // at 4 m), far coarser than the radial size of a shallow feature.
   const LONG = 4000;
