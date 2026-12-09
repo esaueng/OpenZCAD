@@ -28,12 +28,14 @@ import {
   add,
   cross,
   dot,
+  finiteVec3,
   length,
   normalized,
+  positiveFinite,
   scale,
   subtract
 } from './exact-math';
-import { faceVertexCentroid } from './exact-brep';
+import { analyticSurfaceRecord, faceVertexCentroid } from './exact-brep';
 import { curvedCarrierKey } from './exact-curved-carrier';
 import { GEOMETRY_LINEAR_TOLERANCE, type Vec3 } from '@openzcad/geometry';
 
@@ -196,6 +198,61 @@ export function assignCarrierFace(
     state.faceReferences.set(handle, reference);
 }
 
+/** Most a cone's apex may sit off the expected one, in model units. */
+const CONE_APEX_TOLERANCE = 4 * GEOMETRY_LINEAR_TOLERANCE;
+/** Most a cone's axis may lean or its half-angle differ, in radians. */
+const CONE_ANGLE_TOLERANCE = 1e-6;
+
+/**
+ * Name a constructed cone face only when exactly one face of the result lies
+ * on the expected cone: the same apex, the same axis line and the same
+ * half-angle, read from the kernel's exact surface. The face witness has no
+ * cone term, so the carrier is compared within the linear tolerance rather
+ * than by quantized equality as {@link assignCarrierFace} compares planes and
+ * cylinders. Which way the kernel orients the axis does not matter; a second
+ * face on the same cone, or a face already named, names nothing.
+ */
+export function assignConeFace(
+  kernel: RemusKernel,
+  solid: number,
+  state: RemusLineageState,
+  producer: FeatureId,
+  name: string,
+  cone: { apex: Vec3; axis: Vec3; halfAngle: number }
+): void {
+  const axis = normalized(cone.axis);
+  if (!axis || !(cone.halfAngle > 0) || !(cone.halfAngle < Math.PI / 2)) return;
+  const matches = topologyCandidatesForSolid(kernel, solid).filter((c) => {
+    if (
+      c.kind !== 'face' ||
+      (c.witness as FaceWitnessV1).surfaceType !== 'cone'
+    )
+      return false;
+    const record = analyticSurfaceRecord(kernel, c.handle);
+    const apex = finiteVec3(record?.apex);
+    const rawAxis = finiteVec3(record?.axis);
+    const faceAxis = rawAxis ? normalized(rawAxis) : null;
+    const halfAngle = positiveFinite(
+      record?.halfAngle ?? record?.half_angle ?? record?.semiAngle
+    );
+    return (
+      apex !== null &&
+      faceAxis !== null &&
+      halfAngle !== null &&
+      length(subtract(apex, cone.apex)) <= CONE_APEX_TOLERANCE &&
+      length(cross(faceAxis, axis)) <= CONE_ANGLE_TOLERANCE &&
+      Math.abs(halfAngle - cone.halfAngle) <= CONE_ANGLE_TOLERANCE
+    );
+  });
+  if (matches.length !== 1 || state.faceReferences.has(matches[0]!.handle))
+    return;
+  const proven = createRemusSemanticLineage(producer, 'boolean', [
+    { ...matches[0]!, lineageName: name }
+  ]);
+  for (const [handle, reference] of proven.faceReferences)
+    state.faceReferences.set(handle, reference);
+}
+
 /**
  * A unique boundary between two named faces has a stable construction role.
  * Seams and repeated boundaries between the same pair remain unnamed.
@@ -298,6 +355,33 @@ export function holeLineage(
           spec.axis,
           add(spec.surfacePoint, scale(spec.axis, spec.counterboreDepth))
         )
+      );
+    }
+    if (
+      spec.style === 'countersink' &&
+      spec.countersinkRadius !== undefined &&
+      spec.countersinkAngle !== undefined
+    ) {
+      // The cone narrows into the hole and would close at its apex, on the
+      // axis past the entry face by the countersink radius over the tangent
+      // of the half-angle. Named, its rims are boundaries between named
+      // faces and keep lineage: the bore's edge into the cone and the outer
+      // rim on the entry face, which a hole callout's countersink is (#2510).
+      const halfAngle = spec.countersinkAngle / 2;
+      assignConeFace(
+        kernel,
+        resultSolid,
+        state,
+        producer,
+        `${role}.countersink`,
+        {
+          apex: add(
+            spec.surfacePoint,
+            scale(spec.axis, spec.countersinkRadius / Math.tan(halfAngle))
+          ),
+          axis: spec.axis,
+          halfAngle
+        }
       );
     }
     if (spec.exitExtension === 0) {
