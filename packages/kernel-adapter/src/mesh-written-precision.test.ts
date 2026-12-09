@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  countWrittenTriangles,
+  exactTriangleHasArea,
+  meshWrittenForm,
+  meshWrittenForms,
   meshWrittenPrecision,
   meshWrittenPrecisions,
+  perFaceTessellation,
   sixDecimals,
   worstWrittenDeviation,
   writtenMeshPositions
@@ -121,5 +126,151 @@ describe('the precision each mesh format writes (#2858)', () => {
       ).maxDeviation
     ).toBe(0);
     expect(asked).toBe(false);
+  });
+});
+
+describe('the mesh each format writes (#2926)', () => {
+  const REFERENCE = { solidCount: 1, referenceMesh: true };
+
+  it('names each writer’s tessellation and the triangles it keeps', () => {
+    // OBJ, PLY and glTF mesh each face on its own; OBJ and glTF keep every
+    // triangle, PLY's sanitizer drops float32 zero areas.
+    expect(meshWrittenForm('obj', ONE_SOLID)).toEqual({
+      tessellation: 'per-face',
+      precisions: ['six-decimals'],
+      kept: []
+    });
+    expect(meshWrittenForm('ply', ONE_SOLID)).toEqual({
+      tessellation: 'per-face',
+      precisions: ['float32'],
+      kept: ['float32']
+    });
+    expect(meshWrittenForm('glb', ONE_SOLID)).toMatchObject({
+      tessellation: 'per-face',
+      kept: []
+    });
+    // 3MF: Remus's exact filter, then the sanitizer on six decimals.
+    expect(meshWrittenForm('3mf', ONE_SOLID)).toMatchObject({
+      tessellation: 'grouped',
+      kept: ['exact-float64', 'six-decimals']
+    });
+    // STL: Remus's one-solid ASCII keeps exact float64 areas; several
+    // solids go through `writeAsciiStl`'s float32 test; a file with a mesh
+    // reference keeps every triangle, binary or ASCII.
+    expect(meshWrittenForm('stl-ascii', ONE_SOLID).kept).toEqual([
+      'exact-float64'
+    ]);
+    expect(meshWrittenForm('stl-ascii', TWO_SOLIDS).kept).toEqual(['float32']);
+    expect(meshWrittenForm('stl-binary', ONE_SOLID).kept).toEqual(['float32']);
+    for (const format of ['stl-ascii', 'stl-binary'] as const)
+      expect(meshWrittenForm(format, REFERENCE)).toEqual({
+        tessellation: 'grouped',
+        precisions: ['float32'],
+        kept: []
+      });
+  });
+
+  it('measures every format grouped at an explicit angle', () => {
+    expect(
+      meshWrittenForms(['obj', 'ply'], ONE_SOLID).map((f) => f.tessellation)
+    ).toEqual(['per-face', 'per-face']);
+    // The writers are handed solids re-made from the grouped mesh then.
+    expect(
+      meshWrittenForms(['obj', 'ply'], ONE_SOLID, 0.2).map(
+        (f) => f.tessellation
+      )
+    ).toEqual(['grouped', 'grouped']);
+    expect(meshWrittenForms(undefined, ONE_SOLID)).toEqual([
+      meshWrittenForm('stl-binary', ONE_SOLID)
+    ]);
+  });
+
+  it('decides a float64 area exactly, as Remus does', () => {
+    const area = (...corners: number[]) =>
+      exactTriangleHasArea(corners, 0, 1, 2);
+    expect(area(0, 0, 0, 1, 0, 0, 0, 1, 0)).toBe(true);
+    // A coincident corner, and three collinear ones.
+    expect(area(0, 0, 0, 1, 0, 0, 1, 0, 0)).toBe(false);
+    expect(area(0, 0, 0, 1, 1, 1, 2, 2, 2)).toBe(false);
+    // 2^24 + 1 has no float32 but is exact in float64.
+    const far = 2 ** 24;
+    expect(area(far, 0, 0, far + 1, 0, 0, far, 1, 0)).toBe(true);
+    // A sliver of height 2^-60 beside unit lengths: its cross product is
+    // below the float64 rounding margin, so it is decided on integers.
+    expect(area(0, 0, 0, 1, 0, 0, 0.5, 2 ** -60, 0)).toBe(true);
+    // Collinear in exact arithmetic though the float64 cross product of
+    // the rounded differences need not be zero: 0.1 · 3 is not 0.3.
+    expect(area(0.1, 0.2, 0.3, 0.2, 0.4, 0.6, 0.4, 0.8, 1.2)).toBe(false);
+    // Subnormal corners still have area.
+    expect(area(0, 0, 0, 2 ** -1074, 0, 0, 0, 2 ** -1074, 0)).toBe(true);
+    // Coordinates more than 800 binades apart: Remus cannot tell such a
+    // triangle from a collinear one and drops it.
+    expect(area(2 ** 400, 0, 0, 0, 2 ** -401, 0, 0, 0, 1)).toBe(false);
+    expect(area(2 ** 300, 0, 0, 0, 2 ** -300, 0, 0, 0, 1)).toBe(true);
+    // Non-finite corners are dropped, not thrown.
+    expect(area(Number.NaN, 0, 0, 1, 0, 0, 0, 1, 0)).toBe(false);
+    // Products past float64's range are decided exactly too.
+    expect(area(0, 0, 0, 2 ** 600, 0, 0, 0, 2 ** 600, 0)).toBe(true);
+  });
+
+  it('counts the triangles that pass every filter', () => {
+    const far = 2 ** 24;
+    // Two triangles of a face at x = 2^24 .. 2^24 + 1: zero area at
+    // float32, real in float64.
+    const float64 = Float64Array.from([
+      far,
+      0,
+      0,
+      far + 1,
+      0,
+      0,
+      far + 1,
+      1,
+      0,
+      far,
+      1,
+      0
+    ]);
+    const indices = [0, 1, 2, 0, 2, 3];
+    const float32 = Float32Array.from(float64);
+    expect(countWrittenTriangles(indices, [])).toBe(2);
+    expect(
+      countWrittenTriangles(indices, [{ exact: true, positions: float64 }])
+    ).toBe(2);
+    expect(
+      countWrittenTriangles(indices, [{ exact: false, positions: float32 }])
+    ).toBe(0);
+    expect(
+      countWrittenTriangles(indices, [
+        { exact: true, positions: float64 },
+        { exact: false, positions: float32 }
+      ])
+    ).toBe(0);
+  });
+
+  it('merges each face’s own mesh in face order', () => {
+    const freed: number[] = [];
+    const meshes: Record<number, { positions: number[]; indices: number[] }> = {
+      7: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2] },
+      3: {
+        positions: [0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1],
+        indices: [0, 1, 2, 0, 2, 3]
+      }
+    };
+    const kernel = {
+      tessellateFace: (face: number, deflection: number) => {
+        expect(deflection).toBe(0.1);
+        return {
+          positions: Float64Array.from(meshes[face]!.positions),
+          indices: Uint32Array.from(meshes[face]!.indices),
+          free: () => freed.push(face)
+        };
+      }
+    } as unknown as Parameters<typeof perFaceTessellation>[0];
+    const mesh = perFaceTessellation(kernel, [7, 3], 0.1);
+    expect([...mesh.faceOffsets]).toEqual([0, 3, 9]);
+    expect([...mesh.indices]).toEqual([0, 1, 2, 3, 4, 5, 3, 5, 6]);
+    expect(mesh.positions).toHaveLength(21);
+    expect(freed).toEqual([7, 3]);
   });
 });

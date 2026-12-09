@@ -1,5 +1,6 @@
 import type { MeshExportFormat } from './exact-shape-utils';
 import { measureMeshDeviation } from './export-units';
+import { triangleHasArea } from './mesh-export-sanitize';
 import type { RemusKernel } from './remus-runtime';
 
 /**
@@ -19,31 +20,140 @@ import type { RemusKernel } from './remus-runtime';
 export type MeshWrittenPrecision = 'float32' | 'six-decimals' | 'float64';
 
 /**
+ * #2926: how a format's writer meshes a solid (Remus at the pinned commit).
+ *
+ * - `grouped`: the shared-edge-pool tessellation (`tessellateSolidGrouped`):
+ *   STL (Remus `stl::write_stl`, or `writeAsciiStl` from
+ *   `tessellateSolidGroupedBinary`) and 3MF (`threemf::write_threemf`).
+ * - `per-face`: each face meshed on its own (`tessellate::tessellate`, which
+ *   `tessellateFace` runs without an angle): OBJ (`obj::write_obj`), PLY
+ *   (`ply::write_ply`) and glTF (`gltf::write_glb`). Adjacent faces do not
+ *   share boundary samples, so the file can sit farther from the faces than
+ *   the grouped mesh does.
+ */
+export type MeshWrittenTessellation = 'grouped' | 'per-face';
+
+/**
+ * #2926: a test a triangle passes to be written.
+ *
+ * - `exact-float64`: Remus's `retain_nondegenerate_triangles`, an exact
+ *   nonzero area on the float64 corners, which its STL and 3MF writers apply
+ *   ({@link exactTriangleHasArea}).
+ * - `float32`, `six-decimals`: the app's own filters on the corners as
+ *   stored (`mesh-export-sanitize.ts`, `writeAsciiStl`).
+ */
+export type MeshWrittenFilter = 'exact-float64' | 'float32' | 'six-decimals';
+
+/** The mesh one format writes for a body: how it is meshed, stored, kept. */
+export interface MeshWrittenForm {
+  tessellation: MeshWrittenTessellation;
+  /** Every precision the corners may be stored at; the check keeps the worst. */
+  precisions: MeshWrittenPrecision[];
+  /** The filters a triangle passes, all of them, to be written; none: every one. */
+  kept: MeshWrittenFilter[];
+}
+
+/**
+ * The file a body is written in: how many solids it holds and whether a
+ * mesh reference is among its bodies (then STL writes every body from
+ * float32 meshes in `writeAsciiStl` / `writeBinaryStl`, which keep every
+ * triangle).
+ */
+export interface MeshWrittenFile {
+  solidCount: number;
+  referenceMesh: boolean;
+}
+
+/**
+ * #2926: the mesh `format` writes for a body in `file`. 3MF is both of its
+ * encodings: which one a solid gets turns on the writer's own rounding of
+ * tiny facet areas, so the check measures each and keeps the worse, and
+ * counts at six decimals, the encoding every solid without an underflowing
+ * facet area gets.
+ *
+ * Binary STL's count leaves out Remus's float64 filter: a triangle it drops
+ * and the float32 sanitizer keeps needs float64-collinear corners that are
+ * not collinear at float32, and finding one would cost a second tessellation
+ * on every binary check.
+ */
+export function meshWrittenForm(
+  format: MeshExportFormat,
+  file: MeshWrittenFile
+): MeshWrittenForm {
+  switch (format) {
+    case 'obj':
+      // `obj::write_obj` writes every triangle, degenerate ones included.
+      return {
+        tessellation: 'per-face',
+        precisions: ['six-decimals'],
+        kept: []
+      };
+    case 'ply':
+      // `sanitizeBinaryPly` drops the float32 zero-area triangles.
+      return {
+        tessellation: 'per-face',
+        precisions: ['float32'],
+        kept: ['float32']
+      };
+    case 'glb':
+      return { tessellation: 'per-face', precisions: ['float32'], kept: [] };
+    case '3mf':
+      return {
+        tessellation: 'grouped',
+        precisions: ['six-decimals', 'float64'],
+        kept: ['exact-float64', 'six-decimals']
+      };
+    case 'stl-binary':
+      return {
+        tessellation: 'grouped',
+        precisions: ['float32'],
+        kept: file.referenceMesh ? [] : ['float32']
+      };
+    case 'stl-ascii':
+      if (file.referenceMesh)
+        // `writeAsciiStl(..., { preserveDegenerate: true })`.
+        return { tessellation: 'grouped', precisions: ['float32'], kept: [] };
+      return file.solidCount === 1
+        ? {
+            tessellation: 'grouped',
+            precisions: ['float64'],
+            kept: ['exact-float64']
+          }
+        : {
+            tessellation: 'grouped',
+            precisions: ['float32'],
+            kept: ['float32']
+          };
+  }
+}
+
+/**
+ * The mesh each of `formats` writes for a body, the first format's first.
+ * Without formats, binary STL's: float32, the coarsest any writer stores.
+ * With an explicit angle the writers are handed solids re-made from the
+ * grouped mesh at that angle (`angularExportSolids`), which they pass
+ * through triangle for triangle, so every format is measured grouped.
+ */
+export function meshWrittenForms(
+  formats: readonly MeshExportFormat[] | undefined,
+  file: MeshWrittenFile,
+  angular: number | null = null
+): MeshWrittenForm[] {
+  return (formats ?? ['stl-binary']).map((format) => {
+    const form = meshWrittenForm(format, file);
+    return angular === null ? form : { ...form, tessellation: 'grouped' };
+  });
+}
+
+/**
  * The precisions `format` may write a body's corners at. `file` describes
- * the file the body is written in: how many solids it holds and whether a
- * mesh reference is among its bodies (then ASCII STL writes every body from
- * float32 meshes, as binary STL does). 3MF is both of its encodings: which
- * one a solid gets turns on the writer's own rounding of tiny facet areas,
- * so the check measures each and keeps the worse.
+ * the file the body is written in (see {@link meshWrittenForm}).
  */
 export function meshWrittenPrecision(
   format: MeshExportFormat,
-  file: { solidCount: number; referenceMesh: boolean }
+  file: MeshWrittenFile
 ): MeshWrittenPrecision[] {
-  switch (format) {
-    case 'obj':
-      return ['six-decimals'];
-    case '3mf':
-      return ['six-decimals', 'float64'];
-    case 'stl-ascii':
-      return [
-        file.solidCount === 1 && !file.referenceMesh ? 'float64' : 'float32'
-      ];
-    case 'stl-binary':
-    case 'ply':
-    case 'glb':
-      return ['float32'];
-  }
+  return meshWrittenForm(format, file).precisions;
 }
 
 /**
@@ -52,7 +162,7 @@ export function meshWrittenPrecision(
  */
 export function meshWrittenPrecisions(
   formats: readonly MeshExportFormat[] | undefined,
-  file: { solidCount: number; referenceMesh: boolean }
+  file: MeshWrittenFile
 ): MeshWrittenPrecision[] {
   return [
     ...new Set(
@@ -94,12 +204,30 @@ export function worstWrittenDeviation<R extends { maxDeviation: number }>(
   return worst;
 }
 
+/** A face-grouped triangle mesh: `faceOffsets[i]` starts face `i`'s indices. */
+interface FaceGroupedMesh {
+  indices: ArrayLike<number>;
+  faceOffsets: ArrayLike<number>;
+}
+
+/** What {@link measureWrittenSolid} reports for one solid. */
+export interface WrittenSolidMeasure {
+  /** The worst deviation over every form, in the solid's (export) unit. */
+  maxDeviation: number;
+  sampledTriangles: number;
+  totalTriangles: number;
+  /** The triangles the first form's file holds for the solid. */
+  triangleCount: number;
+}
+
 /**
- * The mesh check's deviation of one solid's grouped tessellation from its
- * exact faces (`measureMeshDeviation`), at the corners each of `precisions`
- * stores, worst kept. In the solid's own (export) unit.
+ * #2858, #2926: one solid measured as each of `forms` writes it: its mesh
+ * (grouped or per face) at the corners each stores, worst deviation kept,
+ * and the triangles the first form's file keeps. `grouped` is the solid's
+ * grouped binary mesh at `tolerance`; the per-face mesh and the grouped
+ * float64 corners are made only when a form needs them.
  */
-export function measureWrittenDeviation(
+export function measureWrittenSolid(
   kernel: RemusKernel,
   solid: number,
   grouped: {
@@ -107,24 +235,261 @@ export function measureWrittenDeviation(
     indices: Uint32Array;
     faceOffsets: Uint32Array;
   },
-  precisions: readonly MeshWrittenPrecision[],
+  forms: readonly MeshWrittenForm[],
   tolerance: { deflection: number; angular: number | null }
-): ReturnType<typeof measureMeshDeviation> {
+): WrittenSolidMeasure {
+  if (forms.length === 0) throw new Error('No mesh format to measure.');
   const faces = kernel.getSolidFaces(solid);
-  return worstWrittenDeviation(
-    precisions,
-    grouped.positions,
-    () => groupedFloat64Positions(kernel, solid, grouped, tolerance),
-    (positions) =>
-      measureMeshDeviation({
-        positions,
-        indices: grouped.indices,
-        faceOffsets: grouped.faceOffsets,
-        faces,
-        isPlanar: (face) => kernel.getSurfaceType(face) === 'plane',
-        distance: (x, y, z, face) =>
-          kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0
-      })
+  const measure = (positions: ArrayLike<number>, mesh: FaceGroupedMesh) =>
+    measureMeshDeviation({
+      positions,
+      indices: mesh.indices,
+      faceOffsets: mesh.faceOffsets,
+      faces,
+      isPlanar: (face) => kernel.getSurfaceType(face) === 'plane',
+      distance: (x, y, z, face) =>
+        kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0
+    });
+  let groupedExact: Float64Array | null | undefined;
+  const groupedFloat64 = () =>
+    groupedExact === undefined
+      ? (groupedExact = groupedFloat64Positions(
+          kernel,
+          solid,
+          grouped,
+          tolerance
+        ))
+      : groupedExact;
+  let faceMesh: PerFaceMesh | undefined;
+  const perFace = () =>
+    (faceMesh ??= perFaceTessellation(kernel, faces, tolerance.deflection));
+  const precisionsOf = (tessellation: MeshWrittenTessellation) => [
+    ...new Set(
+      forms
+        .filter((form) => form.tessellation === tessellation)
+        .flatMap((form) => form.precisions)
+    )
+  ];
+  const results: ReturnType<typeof measureMeshDeviation>[] = [];
+  const groupedPrecisions = precisionsOf('grouped');
+  if (groupedPrecisions.length > 0)
+    results.push(
+      worstWrittenDeviation(
+        groupedPrecisions,
+        grouped.positions,
+        groupedFloat64,
+        (positions) => measure(positions, grouped)
+      )
+    );
+  const perFacePrecisions = precisionsOf('per-face');
+  if (perFacePrecisions.length > 0) {
+    const mesh = perFace();
+    results.push(
+      worstWrittenDeviation(
+        perFacePrecisions,
+        Float32Array.from(mesh.positions),
+        () => mesh.positions,
+        (positions) => measure(positions, mesh)
+      )
+    );
+  }
+  const worst = results.reduce((a, b) =>
+    b.maxDeviation > a.maxDeviation ? b : a
+  );
+  // The count is the first format's: the export's own file, which the
+  // dialog lists first.
+  const counted = forms[0]!;
+  const mesh = counted.tessellation === 'per-face' ? perFace() : null;
+  const indices = mesh ? mesh.indices : grouped.indices;
+  const kept = counted.kept.map((filter) => {
+    if (filter === 'float32')
+      return {
+        exact: false,
+        positions: mesh ? Float32Array.from(mesh.positions) : grouped.positions
+      };
+    // Only a text format's filters need the float64 corners.
+    const float64 = mesh ? mesh.positions : groupedFloat64();
+    if (!float64)
+      throw new Error(
+        'The mesh check could not read this tessellation at the precision the selected format writes.'
+      );
+    return filter === 'six-decimals'
+      ? { exact: false, positions: writtenMeshPositions(float64, filter) }
+      : { exact: true, positions: float64 };
+  });
+  return {
+    maxDeviation: worst.maxDeviation,
+    sampledTriangles: worst.sampledTriangles,
+    totalTriangles: worst.totalTriangles,
+    triangleCount: countWrittenTriangles(indices, kept)
+  };
+}
+
+/**
+ * The triangles of `indices` that pass every one of `kept`: Remus's exact
+ * test on float64 corners (`exact`), or the app's test on the corners as
+ * stored. With no filters, every triangle.
+ */
+export function countWrittenTriangles(
+  indices: ArrayLike<number>,
+  kept: readonly { exact: boolean; positions: ArrayLike<number> }[]
+): number {
+  let count = 0;
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const [a, b, c] = [indices[t]!, indices[t + 1]!, indices[t + 2]!];
+    if (
+      kept.every(({ exact, positions }) =>
+        exact
+          ? exactTriangleHasArea(positions, a, b, c)
+          : triangleHasArea(positions, a, b, c)
+      )
+    )
+      count += 1;
+  }
+  return count;
+}
+
+/** A solid meshed face by face, float64 corners, in `getSolidFaces` order. */
+export interface PerFaceMesh {
+  positions: Float64Array;
+  indices: Uint32Array;
+  faceOffsets: Uint32Array;
+}
+
+/**
+ * #2926: each of `faces` meshed on its own (`tessellateFace` without an
+ * angle runs Remus `tessellate::tessellate`, the default angle), merged in
+ * order: the mesh OBJ, PLY and glTF write.
+ */
+export function perFaceTessellation(
+  kernel: Pick<RemusKernel, 'tessellateFace'>,
+  faces: ArrayLike<number>,
+  deflection: number
+): PerFaceMesh {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const faceOffsets = [0];
+  for (let i = 0; i < faces.length; i += 1) {
+    const mesh = kernel.tessellateFace(faces[i]!, deflection);
+    try {
+      const offset = positions.length / 3;
+      for (const value of mesh.positions) positions.push(value);
+      for (const index of mesh.indices) indices.push(index + offset);
+    } finally {
+      mesh.free();
+    }
+    faceOffsets.push(indices.length);
+  }
+  return {
+    positions: Float64Array.from(positions),
+    indices: Uint32Array.from(indices),
+    faceOffsets: Uint32Array.from(faceOffsets)
+  };
+}
+
+/** Largest bit span of a triangle's coordinates Remus's exact test holds. */
+const EXACT_AREA_MAX_SPAN = 800;
+
+/**
+ * Weights of the highest and lowest set bits of a finite nonzero float64,
+ * its integer significand without trailing zeros, or null for zero.
+ */
+function setBits(
+  value: number
+): { top: number; lo: number; odd: bigint } | null {
+  view.setFloat64(0, Math.abs(value));
+  const bits = view.getBigUint64(0);
+  const exponent = Number(bits >> 52n);
+  const fraction = bits & ((1n << 52n) - 1n);
+  const significand = exponent === 0 ? fraction : fraction | (1n << 52n);
+  if (significand === 0n) return null;
+  const unit = exponent === 0 ? -1074 : exponent - 1075;
+  let trailing = 0;
+  while (((significand >> BigInt(trailing)) & 1n) === 0n) trailing += 1;
+  return {
+    top: unit + significand.toString(2).length - 1,
+    lo: unit + trailing,
+    odd: significand >> BigInt(trailing)
+  };
+}
+
+/**
+ * Remus's `retain_nondegenerate_triangles` test (`remus_io`, pinned
+ * commit): finite corners whose cross product is exactly nonzero, and
+ * whose set bits span at most 800 binades (wider, Remus cannot tell the
+ * triangle from a collinear one and drops it). A cross product far above
+ * its rounding error answers in float64; the rest are decided exactly on
+ * integers.
+ */
+export function exactTriangleHasArea(
+  positions: ArrayLike<number>,
+  a: number,
+  b: number,
+  c: number
+): boolean {
+  const coords = [a, b, c].flatMap((vertex) => [
+    positions[vertex * 3]!,
+    positions[vertex * 3 + 1]!,
+    positions[vertex * 3 + 2]!
+  ]);
+  if (!coords.every(Number.isFinite)) return false;
+  let largest = 0;
+  let smallest = Infinity;
+  for (const value of coords) {
+    const magnitude = Math.abs(value);
+    if (magnitude === 0) continue;
+    largest = Math.max(largest, magnitude);
+    smallest = Math.min(smallest, magnitude);
+  }
+  if (largest === 0) return false;
+  const u = [0, 1, 2].map((k) => coords[3 + k]! - coords[k]!);
+  const v = [0, 1, 2].map((k) => coords[6 + k]! - coords[k]!);
+  // A difference of float64s is zero only when they are equal: a corner
+  // on another has no area. (Their magnitudes' product may underflow.)
+  if (u.every((d) => d === 0) || v.every((d) => d === 0)) return false;
+  const scale = Math.max(...u.map(Math.abs)) * Math.max(...v.map(Math.abs));
+  const cross = [
+    u[1]! * v[2]! - u[2]! * v[1]!,
+    u[2]! * v[0]! - u[0]! * v[2]!,
+    u[0]! * v[1]! - u[1]! * v[0]!
+  ];
+  // Fast path. Magnitudes within 2^700 of each other span at most 753
+  // binades (each significand adds 52 below its top bit), inside Remus's
+  // window. Each computed component is within about 2^-49 · scale of the
+  // exact one (rounded differences, products and their difference), plus
+  // underflow far below 2^-900: a component above 2^-40 · scale is nonzero.
+  if (
+    largest / smallest < 2 ** 700 &&
+    Number.isFinite(scale) &&
+    scale > 2 ** -900 &&
+    cross.some(
+      (component) =>
+        Number.isFinite(component) && Math.abs(component) > scale * 2 ** -40
+    )
+  )
+    return true;
+  const ranges = coords.map(setBits);
+  let top = -Infinity;
+  let lo = Infinity;
+  for (const range of ranges) {
+    if (!range) continue;
+    top = Math.max(top, range.top);
+    lo = Math.min(lo, range.lo);
+  }
+  if (top - lo > EXACT_AREA_MAX_SPAN) return false;
+  // Exactly: every coordinate an integer multiple of 2^lo.
+  const integer = coords.map((value, i) => {
+    const range = ranges[i];
+    if (!range) return 0n;
+    const magnitude = range.odd << BigInt(range.lo - lo);
+    return value < 0 ? -magnitude : magnitude;
+  });
+  const du = [0, 1, 2].map((k) => integer[3 + k]! - integer[k]!);
+  const dv = [0, 1, 2].map((k) => integer[6 + k]! - integer[k]!);
+  return (
+    du[1]! * dv[2]! !== du[2]! * dv[1]! ||
+    du[2]! * dv[0]! !== du[0]! * dv[2]! ||
+    du[0]! * dv[1]! !== du[1]! * dv[0]!
   );
 }
 

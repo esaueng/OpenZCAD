@@ -563,12 +563,16 @@ export interface BodyMeshQuality {
   /** Edges used by more than two triangles after position welding. */
   nonManifoldEdges: number;
   watertight: boolean;
-  /** Triangles the export writes for this body at the checked tolerances. */
+  /**
+   * Triangles the export writes for this body at the checked tolerances.
+   * #2926: of several formats, the first one's file.
+   */
   triangleCount: number;
   /**
    * Largest measured distance, in millimetres, from those triangles (their
    * vertices as the checked formats store them, and on curved faces their
    * interiors) to the exact faces. #2858: of several formats, the coarsest.
+   * #2926: each on the mesh its writer makes (per face for OBJ, PLY, glTF).
    */
   maxDeviation: number;
   /** Triangles measured, and how many there were. */
