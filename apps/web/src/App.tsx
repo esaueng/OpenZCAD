@@ -5147,6 +5147,9 @@ export function App() {
       !shareSessionRef.current ||
       shareSessionKeepsView(projectId, knownProjectsRef.current)
   );
+  // #2431: the latest render's, for a preview that lands after an await.
+  const suspendProjectViewRef = useRef(suspendProjectView);
+  suspendProjectViewRef.current = suspendProjectView;
   // Read at callback time: the section slider's release handler runs after
   // the change that moved it.
   const viewerSettingsRef = useRef(viewerSettings);
@@ -9336,7 +9339,12 @@ export function App() {
   // L03: a preview whose geometry something else replaced, or whose project
   // closed, is over; its notice must not outlive it.
   useEffect(() => {
-    if (savePreview && !savePreviewActive) setSavePreview(null);
+    if (!savePreview || savePreviewActive) return;
+    setSavePreview(null);
+    // A preview held for (#2431) that never came on screen lets the view
+    // go; one that did was already resumed as it ended, and this is a no-op.
+    resumeProjectView();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savePreview, savePreviewActive]);
   // A banner action runs once the preview's edit lock has gone, so Restore
   // meets the project's own guards rather than the preview's.
@@ -21518,6 +21526,13 @@ export function App() {
       // Its pins are hidden over the version, so none stays selected for
       // Delete to remove unseen (#2422).
       setActiveMeasurementId(null);
+      // #2431: the project's view is held now, while the camera on screen
+      // is still the project's. With no pose to open on, the viewer frames
+      // the version as it arrives, and reports that pose from its own
+      // effects, which run before App's: held there, the version's pose in
+      // its unit was put back (or rescaled) as the project's. A version
+      // already previewed keeps the hold it has.
+      suspendProjectViewRef.current();
       setPreviewDoc(shown);
       setSavePreview({
         projectId: current.projectId,

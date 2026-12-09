@@ -432,3 +432,28 @@ describe('what a previewed version has, for the model panels (#2431)', () => {
     );
   });
 });
+
+describe('the project view held over a previewed version (#2431)', () => {
+  const app = readFileSync(resolve(__dirname, '../App.tsx'), 'utf8');
+
+  it('is held before the version goes on screen, not in an effect after it', () => {
+    // The viewer is App's child: its effects run before App's. With no pose
+    // to open on, it frames the version as it arrives and reports that
+    // pose, so a hold taken in App's effect kept the version's pose, in the
+    // version's unit, as the project's.
+    const start = app.indexOf('async function handlePreviewSaveState(');
+    const body = app.slice(start, app.indexOf('\n  }\n', start));
+    const held = body.indexOf('suspendProjectViewRef.current();');
+    const shown = body.indexOf('setPreviewDoc(shown);');
+    expect(held).toBeGreaterThan(0);
+    expect(shown).toBeGreaterThan(held);
+    // From the latest render: the preview lands after awaits.
+    expect(app).toMatch(/suspendProjectViewRef\.current = suspendProjectView;/);
+  });
+
+  it('is let go when a preview it was held for never comes on screen', () => {
+    expect(app).toMatch(
+      /if \(!savePreview \|\| savePreviewActive\) return;\s+setSavePreview\(null\);[\s\S]{0,240}?resumeProjectView\(\);/
+    );
+  });
+});
