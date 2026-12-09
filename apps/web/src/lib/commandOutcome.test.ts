@@ -32,6 +32,11 @@ describe('command outcome messages', () => {
     expect(commandOutcomeMessage('constructor body')).toBe(
       'constructor body added.'
     );
+    // Only a transform's own labels are verb lists; a name never is.
+    expect(commandOutcomeMessage('Rename and Rotate to Bracket')).toBe(
+      'Renamed and Rotate to Bracket.'
+    );
+    expect(commandOutcomeMessage('Edit and scale')).toBe('Edited and scale.');
     expect(commandOutcomeMessage('Edit, toString and hasOwnProperty')).toBe(
       'Edit, toString and hasOwnProperty added.'
     );

@@ -61,19 +61,20 @@ export function commandOutcomeMessage(label: string): string {
   }
   // "Helical sweep profile": what it adds is a coil, not a profile.
   if (/^helical sweep\b/i.test(trimmed)) return 'Coiled the profile.';
-  // "Move and scale body", "Move, rotate and scale body": every verb of
-  // the list takes the past tense.
-  const list = /^([A-Za-z]+(?:, [A-Za-z]+)*) and ([A-Za-z]+)(?: (.+))?$/.exec(
-    trimmed
-  );
+  // A scaled transform's label ("Move and scale body", "Move, rotate and
+  // scale body"): every verb of the list takes the past tense. Only those
+  // exact labels, so a feature name inside another label ("Rename and
+  // Rotate to Bracket") is never read as a verb.
+  const list =
+    /^(Move|Rotate|Scale)((?:, (?:rotate|scale))*) and (rotate|scale) body$/.exec(
+      trimmed
+    );
   if (list) {
-    const verbs = [...list[1]!.split(', '), list[2]!].map(pastTense);
-    if (verbs.every((past) => past !== undefined)) {
-      const [first, ...others] = verbs;
-      const tail = others.map((past) => past.toLowerCase());
-      const phrase = `${[first, ...tail.slice(0, -1)].join(', ')} and ${tail[tail.length - 1]}`;
-      return `${phrase}${list[3] ? ` ${list[3]}` : ''}.`;
-    }
+    const others = [...list[2]!.split(', ').filter(Boolean), list[3]!].map(
+      (word) => pastTense(word)!.toLowerCase()
+    );
+    const phrase = `${[pastTense(list[1]!)!, ...others.slice(0, -1)].join(', ')} and ${others[others.length - 1]}`;
+    return `${phrase} body.`;
   }
   const past = pastTense(verb!);
   if (past && rest.length > 0) {
