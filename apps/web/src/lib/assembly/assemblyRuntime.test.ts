@@ -207,3 +207,31 @@ describe('assembly runtime preview layer (AS06)', () => {
     }
   });
 });
+
+describe('an Animate sweep’s pose is never saved (#2957)', () => {
+  const swept = () => new Map([['joint_a', [30]]]);
+  const sweep = () => {
+    assemblyRuntime.startJointSweep('joint_a', 0, 'ping-pong', 2);
+    assemblyRuntime.setOverrides(swept(), [{ jointId: 'joint_a', dof: 0 }]);
+  };
+
+  it('a commit while a sweep plays (a slider taking and leaving focus) saves nothing of its frame', () => {
+    const commits = recordCommits();
+    sweep();
+    assemblyRuntime.commitOverrides();
+    expect(commits).toEqual([]);
+  });
+
+  it('a drag of another joint over a paused sweep saves only that joint', () => {
+    const commits = recordCommits();
+    sweep();
+    assemblyRuntime.pausePlayback();
+    expect(edits()).toEqual({ joint_a: [30] });
+    assemblyRuntime.setOverride('joint_b', [5], 0);
+    assemblyRuntime.setOverride('joint_b', [6], 0);
+    assemblyRuntime.commitOverrides();
+    expect(commits).toEqual([
+      { values: { joint_b: [6] }, drivers: [{ jointId: 'joint_b', dof: 0 }] }
+    ]);
+  });
+});

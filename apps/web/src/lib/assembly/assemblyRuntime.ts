@@ -255,6 +255,11 @@ let lastPreviewId = 0;
  */
 let pausedSweepLayer: ReadonlyMap<string, readonly number[]> | null = null;
 
+/** The edit values are still the pose a paused sweep left. */
+function sweepShown(): boolean {
+  return pausedSweepLayer !== null && state.editOverrides === pausedSweepLayer;
+}
+
 function emit(next: AssemblyRuntimeState): void {
   if (next === state) return;
   state = next;
@@ -400,7 +405,12 @@ export const assemblyRuntime = {
     // An edit during a preview starts from the saved pose: it drops the
     // preview, and the transient values under it, rather than build on them.
     const previewing = state.preview !== null;
-    let overrides = previewing
+    // The pose a paused Animate sweep left is not built on either: it is
+    // never an edit, so a drag or a value starts from the saved one (#2957).
+    const swept = sweepShown();
+    if (swept) pausedSweepLayer = null;
+    const fresh = previewing || swept;
+    let overrides = fresh
       ? new Map<string, readonly number[]>()
       : new Map(state.editOverrides);
     let loopNotice: AssemblyLoopDiagnostic | null = null;
@@ -423,7 +433,7 @@ export const assemblyRuntime = {
     else overrides.delete(jointId);
     if (!values || dof === undefined) {
       patch(
-        previewing
+        fresh
           ? {
               editOverrides: overrides,
               editDrivers: [],
@@ -445,8 +455,8 @@ export const assemblyRuntime = {
           ];
     patch({
       editOverrides: overrides,
-      editDrivers: toFront(previewing ? [] : state.editDrivers),
-      moved: toFront(previewing ? [] : state.moved),
+      editDrivers: toFront(fresh ? [] : state.editDrivers),
+      moved: toFront(fresh ? [] : state.moved),
       loopNotice
     });
     return true;
@@ -540,12 +550,13 @@ export const assemblyRuntime = {
    * Saves the edit values as one undo step and clears them. While a motion
    * study is open its timeline keys them at the playhead instead and the
    * study then shows them. A preview's pose is only looked at (AS06): it
-   * is never among what this saves, and neither is the pose an Animate
-   * sweep paused on while nothing has been edited over it (#2957).
+   * is never among what this saves, and neither is an Animate sweep's:
+   * a frame it plays, or the one it paused on while nothing has been
+   * edited over it (#2957).
    */
   commitOverrides(): void {
     const edits =
-      pausedSweepLayer !== null && state.editOverrides === pausedSweepLayer
+      state.playback?.kind === 'joint' || sweepShown()
         ? new Map<string, readonly number[]>()
         : state.editOverrides;
     if (edits.size === 0 && state.placementOverrides.size === 0) return;
@@ -618,9 +629,9 @@ export const assemblyRuntime = {
    * pose is never an edit (#2957). True when it ended one.
    */
   endPausedSweep(): boolean {
-    const layer = pausedSweepLayer;
+    const shown = sweepShown();
     pausedSweepLayer = null;
-    if (layer === null || state.editOverrides !== layer) return false;
+    if (!shown) return false;
     assemblyRuntime.stop();
     return true;
   },
