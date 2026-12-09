@@ -11070,18 +11070,24 @@ export function App() {
           // stand. Startup adds only this device's rows, and only to a shelf
           // nothing has listed since startup began (the confirming read may
           // have failed before it listed), never over the account's listing.
+          // A device that cannot list its own projects (an older tab holding
+          // the database) says so through the catch below, as a listing does.
           const accountId = handoff?.userId ?? null;
-          const rows = listed ? merged : await local.catch(() => null);
-          if (rows) {
-            if (!startupProjectId) {
-              await prepareLibrary(rows, accountId);
-              if (!isCurrent()) return;
-            }
-            setStartupLibraryAccountId(accountId);
-            setProjects((current) =>
-              current === shelfAtStartup ? rows : current
-            );
+          const rows = listed ? merged : await local;
+          if (!startupProjectId) {
+            await prepareLibrary(rows, accountId);
+            if (!isCurrent()) return;
           }
+          // Shelf moves made on these rows go to the confirmed account, as
+          // they do on the rows a signed-in startup shows before its listing:
+          // the confirming read set the mirror's scope but may have stopped
+          // before its own listing named the account.
+          if (accountId !== null && sessionRef.current?.userId === accountId)
+            shelfListingAccount = accountId;
+          setStartupLibraryAccountId(accountId);
+          setProjects((current) =>
+            current === shelfAtStartup ? rows : current
+          );
         } else {
           setStartupLibraryAccountId(activeSession?.userId ?? null);
           // The session this startup installs just below is the shelf's.
