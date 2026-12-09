@@ -61,7 +61,6 @@ describe('D06 Auto-dimension: the corpus', () => {
     );
     expect(before.missing).toHaveLength(3);
     expect(plan.annotations).toHaveLength(3);
-    console.log(JSON.stringify(plan.skipped), plan.annotations.length);
     expect(kinds(plan.annotations).sort()).toEqual([
       'horizontal',
       'vertical',
@@ -167,6 +166,7 @@ describe('D06 Auto-dimension: the corpus', () => {
     expect(allReference.stated).toBe(0);
     expect(allReference.required).toBe(driving.audit.required);
     expect(allReference.redundant).toEqual([]);
+    expect(allReference.unchecked).toEqual([]);
     expect(allReference.missing.map((entry) => entry.message)).toEqual(
       driving.before.missing.map((entry) => entry.message)
     );
@@ -202,6 +202,33 @@ describe('D06 Auto-dimension: the corpus', () => {
     );
     expect(after).toMatchObject({ missing: [], redundant: [], unchecked: [] });
     expect(after.stated).toBe(after.required);
+
+    // A reference dimension that no longer measures anything is still
+    // listed for repair, though it states nothing.
+    const broken = annotations.map((annotation) =>
+      annotation.kind === 'diameter'
+        ? {
+            ...annotation,
+            edge: {
+              bodyId: annotation.edge.bodyId,
+              hash: -1
+            }
+          }
+        : annotation
+    );
+    const brokenId = broken.find((a) => a.kind === 'diameter')!.annotationId;
+    const unread = auditDrawingDimensions(
+      { ...sheet, annotations: broken },
+      bodies,
+      'mm'
+    );
+    expect(unread.unchecked).toEqual([
+      {
+        annotationId: brokenId,
+        message: 'It does not measure anything in the current model.'
+      }
+    ]);
+    expect(unread.stated).toBe(audit.stated);
   });
 
   it('dimensions the bracket with fillets and a slot completely', async () => {
