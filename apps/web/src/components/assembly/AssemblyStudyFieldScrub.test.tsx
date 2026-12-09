@@ -17,7 +17,7 @@ import { MotionStudyTimeline } from './MotionStudyTimeline';
  * Assemble workspace shows them. Scrubbing the timeline must never write
  * through the value field, whatever its focus.
  */
-function mount() {
+function mount({ touch = false }: { touch?: boolean } = {}) {
   const fixture = scissorsManager({ joint: true });
   fixture.manager.execute(
     commandFactories.setAssemblyStudy({
@@ -54,6 +54,7 @@ function mount() {
           assembly={document.assembly}
           execute={execute}
           onClose={() => {}}
+          touch={touch}
         />
       </>
     );
@@ -166,7 +167,7 @@ describe('a joint value field while a motion study records (#2087)', () => {
     expect(keys()).toEqual([{ t: 0, value: 12 }]);
   });
 
-  it('drops a value typed but not committed when a scrub changes the shown value, rather than key it at the new time', async () => {
+  it('keys a value typed but not committed at the time it was typed when a scrub moves a two-key track (#2835)', async () => {
     const { commands, ruler, keys } = mount();
     const angle = screen.getByLabelText<HTMLInputElement>('Angle');
     act(() => angle.focus());
@@ -177,12 +178,79 @@ describe('a joint value field while a motion study records (#2087)', () => {
     await pressRulerFrom(angle, ruler, 100);
 
     expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    // Keyed at 2.00 s, where it was typed, and the scrub shows the new
+    // curve's midpoint.
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 2, value: 60 }
+    ]);
+    expect(commands.map((c) => c.kind)).toEqual([
+      'assembly.study.set',
+      'assembly.study.set'
+    ]);
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual([36]);
+    expect(screen.getByLabelText<HTMLInputElement>('Angle').value).toBe('36');
+  });
+
+  it('keys a value typed but not committed at the time it was typed when a scrub moves a one-key track (#2835)', async () => {
+    const { commands, ruler, keys } = mount();
+    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle.focus());
+    fireEvent.change(angle, { target: { value: '80' } });
+
+    await pressRulerFrom(angle, ruler, 100);
+
+    expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    // Never at 1.00 s, the time the playhead moved to.
     expect(keys()).toEqual([
       { t: 0, value: 12 },
       { t: 2, value: 80 }
     ]);
     expect(commands.map((c) => c.kind)).toEqual(['assembly.study.set']);
     expect(screen.getByLabelText<HTMLInputElement>('Angle').value).toBe('46');
+  });
+
+  it('keys a typed value at its time before a scrub drag, Play or Back to start moves the playhead (#2835)', async () => {
+    const { ruler, keys } = mount();
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    const timeline = () =>
+      within(screen.getByRole('region', { name: /^Animation / }));
+    const type = (value: string) => {
+      act(() => angle().focus());
+      fireEvent.change(angle(), { target: { value } });
+    };
+
+    // A drag that starts on the ruler: the press already settles it.
+    type('80');
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 2, clientX: 150 });
+    fireEvent.pointerMove(ruler, { pointerId: 2, clientX: 100 });
+    fireEvent.pointerUp(ruler, { pointerId: 2, clientX: 100 });
+    expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 2, value: 80 }
+    ]);
+
+    // Back to start, from 1.00 s.
+    type('30');
+    fireEvent.click(timeline().getByRole('button', { name: 'Back to start' }));
+    expect(getAssemblyRuntime().studyTimeS).toBe(0);
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 1, value: 30 },
+      { t: 2, value: 80 }
+    ]);
+
+    // Play, from 0.00 s: the key lands at 0, then playback starts.
+    type('20');
+    fireEvent.click(timeline().getByRole('button', { name: 'Play' }));
+    expect(keys()).toEqual([
+      { t: 0, value: 20 },
+      { t: 1, value: 30 },
+      { t: 2, value: 80 }
+    ]);
+    expect(getAssemblyRuntime().playback).not.toBeNull();
+    act(() => assemblyRuntime.stop());
   });
 
   it('still keys a value committed by leaving the field, and a later scrub adds nothing', async () => {
@@ -258,5 +326,33 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ]);
     expect(commands).toHaveLength(2);
     expect(fixture.manager.canRedo).toBe(true);
+  });
+
+  it('with touch, a tap on the ruler keys a typed value at its time before the playhead moves (#2835)', () => {
+    const { ruler, keys } = mount({ touch: true });
+    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle.focus());
+    fireEvent.change(angle, { target: { value: '80' } });
+    fireEvent.pointerDown(ruler, {
+      button: 0,
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 10
+    });
+    // Nothing moves until it is a tap: the field keeps its draft.
+    expect(getAssemblyRuntime().studyTimeS).toBe(2);
+    expect(keys()).toEqual([{ t: 0, value: 12 }]);
+    fireEvent.pointerUp(ruler, {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 10
+    });
+    expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 2, value: 80 }
+    ]);
   });
 });
