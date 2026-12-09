@@ -39,10 +39,13 @@ disabled. Show a body in the viewport to include it in the file.
   leaves the export unchanged. _Check watertightness_ reports the
   tessellation the file will contain: its triangle count, and the largest
   distance from those triangles to the exact faces. Every triangle is
-  measured at its stored float32 corners, which can sit off a tilted or
-  distant plane. Curved triangles are also measured at their centroid and
-  edge midpoints. Above 40,000 triangles the check measures a stride and
-  says _(sampled)_.
+  measured at its corners as the chosen format stores them, which can sit
+  off a tilted or distant plane: float32 for binary STL, PLY, glTF and an
+  ASCII STL of several solids; six decimals for OBJ and 3MF (every digit for
+  a 3MF solid with a facet too small for six); every digit for an ASCII STL
+  of one solid. A package is measured by its coarsest format. Curved
+  triangles are also measured at their centroid and edge midpoints. Above
+  40,000 triangles the check measures a stride and says _(sampled)_.
 
 ## Solid formats
 

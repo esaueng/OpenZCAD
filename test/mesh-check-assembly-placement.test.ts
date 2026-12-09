@@ -193,6 +193,15 @@ function objTriangles(text: string): Vec[][] {
   return triangles;
 }
 
+function asciiStlTriangles(text: string): Vec[][] {
+  const vertices = [
+    ...text.matchAll(/^\s*vertex\s+(\S+)\s+(\S+)\s+(\S+)\s*$/gm)
+  ].map((match) => [1, 2, 3].map((k) => Number(match[k])) as Vec);
+  return Array.from({ length: vertices.length / 3 }, (_, t) =>
+    vertices.slice(t * 3, t * 3 + 3)
+  );
+}
+
 function threeMfTriangles(bytes: Uint8Array): Vec[][] {
   const xml = exportedModel(bytes);
   const triangles: Vec[][] = [];
@@ -274,6 +283,129 @@ describe(
         expect(written.worst).toBeGreaterThan(0);
         expect(written.worst).toBeLessThanOrEqual(checked.maxDeviation);
       }
+    });
+  }
+);
+
+/**
+ * #2858: the check measures the corners each selected format stores. At
+ * 0.005 mm the float32 corners binary STL stores out at the plate exceed the
+ * limit (0.0083 mm), while 3MF and OBJ write six decimals of a centimetre
+ * there and ASCII STL of one solid writes every digit: those files are
+ * within it, and the check must say so rather than offer Refine or Accept.
+ */
+const NEAR_LIMIT = 0.005;
+
+describe(
+  'the mesh check measures the precision each format writes (#2858)',
+  { timeout: 180_000 },
+  () => {
+    it('reports the six-decimal corners 3MF and OBJ write as within the limit', async () => {
+      const { document, ids, plate, face } = await farPlacedPlate();
+      const binary = await adapter.meshQuality(document, ids, NEAR_LIMIT, {
+        units: 'cm',
+        formats: ['stl-binary']
+      });
+      // Binary STL's float32 corners really do exceed the limit.
+      expect(binary.maxDeviation).toBeGreaterThan(NEAR_LIMIT);
+      for (const format of ['3mf', 'obj'] as const) {
+        const report = await adapter.meshQuality(document, ids, NEAR_LIMIT, {
+          units: 'cm',
+          formats: [format]
+        });
+        const checked = report.bodies.find((body) => body.bodyId === plate)!;
+        const bytes = await adapter.exportMesh(document, ids, {
+          format,
+          deflection: NEAR_LIMIT,
+          units: 'cm'
+        });
+        const written = writtenDeviation(
+          format === '3mf'
+            ? threeMfTriangles(bytes)
+            : objTriangles(new TextDecoder().decode(bytes)),
+          face,
+          10
+        );
+        expect(written.count).toBe(checked.triangleCount);
+        // The check measures the corners the file holds: about 0.000005 mm,
+        // half a millionth of a centimetre, not float32's 0.0083 mm.
+        expect(written.worst).toBeGreaterThan(0);
+        expect(written.worst).toBeLessThan(1e-5);
+        expect(Math.abs(checked.maxDeviation - written.worst)).toBeLessThan(
+          1e-7
+        );
+        expect(report.maxDeviation).toBeLessThan(NEAR_LIMIT);
+      }
+    });
+
+    it('measures a package by the coarsest format in it', async () => {
+      const { document, ids } = await farPlacedPlate();
+      const [binary, threeMf, both] = await Promise.all(
+        [['stl-binary'], ['3mf'], ['3mf', 'stl-binary']].map((formats) =>
+          adapter.meshQuality(document, ids, NEAR_LIMIT, {
+            units: 'cm',
+            formats: formats as ('3mf' | 'stl-binary')[]
+          })
+        )
+      );
+      expect(threeMf!.maxDeviation).toBeLessThan(NEAR_LIMIT);
+      expect(both!.maxDeviation).toBe(binary!.maxDeviation);
+      expect(both!.triangleCount).toBe(binary!.triangleCount);
+      // Without formats the check keeps float32, the coarsest any writer
+      // stores.
+      const unspecified = await adapter.meshQuality(document, ids, NEAR_LIMIT, {
+        units: 'cm'
+      });
+      expect(unspecified.maxDeviation).toBe(binary!.maxDeviation);
+    });
+
+    it('measures ASCII STL of one solid at full precision, of several at float32', async () => {
+      const { document, ids, plate, face } = await farPlacedPlate();
+      // One file per body: the plate's ASCII STL is one solid, every digit.
+      const perBody = await adapter.meshQuality(document, ids, NEAR_LIMIT, {
+        units: 'cm',
+        formats: ['stl-ascii'],
+        perBody: true
+      });
+      const single = perBody.bodies.find((body) => body.bodyId === plate)!;
+      const singleFile = await adapter.exportMesh(document, [plate], {
+        format: 'stl-ascii',
+        deflection: NEAR_LIMIT,
+        units: 'cm'
+      });
+      const singleWritten = writtenDeviation(
+        asciiStlTriangles(new TextDecoder().decode(singleFile)),
+        face,
+        10
+      );
+      expect(singleWritten.count).toBe(single.triangleCount);
+      expect(singleWritten.worst).toBeLessThan(1e-6);
+      expect(Math.abs(single.maxDeviation - singleWritten.worst)).toBeLessThan(
+        1e-7
+      );
+      expect(perBody.maxDeviation).toBeLessThan(NEAR_LIMIT);
+
+      // Both bodies in one file: written from float32 meshes.
+      const combined = await adapter.meshQuality(document, ids, NEAR_LIMIT, {
+        units: 'cm',
+        formats: ['stl-ascii']
+      });
+      const checked = combined.bodies.find((body) => body.bodyId === plate)!;
+      const combinedFile = await adapter.exportMesh(document, ids, {
+        format: 'stl-ascii',
+        deflection: NEAR_LIMIT,
+        units: 'cm'
+      });
+      const combinedWritten = writtenDeviation(
+        asciiStlTriangles(new TextDecoder().decode(combinedFile)),
+        face,
+        10
+      );
+      expect(combinedWritten.count).toBe(checked.triangleCount);
+      expect(combinedWritten.worst).toBeGreaterThan(NEAR_LIMIT);
+      expect(
+        Math.abs(checked.maxDeviation - combinedWritten.worst)
+      ).toBeLessThan(1e-6);
     });
   }
 );
