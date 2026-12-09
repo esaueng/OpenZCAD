@@ -183,7 +183,8 @@ import {
 } from './projectGroups';
 import { projectOwnerOf, verifyHeadShareLinks } from './shareLinkSet';
 import { forgetProjectKeys } from './unlockedProjectKeys';
-import { ProjectAuthorityError } from './projectAuthority';
+import { ProjectAuthorityError, pinnedProjectOwner } from './projectAuthority';
+import { rememberKnownProjectOwner } from './knownProjectOwners';
 import { projectAuthorityStore } from './projectAuthorityStore';
 import {
   versionPins,
@@ -3103,6 +3104,15 @@ export function createEncryptedProjectStore(
       keyEpoch: 0
     });
     await pins.advanceInfo(userId, projectId, 1, infoHash);
+    // The page opens what it just created as its owner's at once rather
+    // than "Waiting for project access" until its role read loads (#2912):
+    // only the owner this device pinned while creating the group, the same
+    // local answer that read gives first, and nothing the server says.
+    if (
+      (await pinnedProjectOwner(creating, projectId).catch(() => null)) ===
+      userId
+    )
+      rememberKnownProjectOwner(userId, projectId);
     installHead(projectId, {
       stateCode,
       version: sealed.document.version,
