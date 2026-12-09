@@ -8,6 +8,7 @@ import {
   type SketchRegionObject
 } from '@openzcad/geometry';
 import type { ParamValue } from '@openzcad/shared';
+import { mergeEndpointNodes } from '../packages/geometry/src/regions';
 
 const resolve = (value: ParamValue): number =>
   typeof value === 'number' ? value : Number(value);
@@ -778,6 +779,97 @@ describe('endpoint node merging does not depend on object order (#2837)', () => 
     );
     const result = expectOneResult(results);
     expect(result.areas).toEqual([expect.closeTo(100, 1)]);
+  });
+});
+
+describe('mergeEndpointNodes', () => {
+  /** Components of the within-tolerance graph by checking every pair. */
+  function bruteForceComponents(
+    points: { x: number; y: number }[],
+    tolerance: number
+  ): number[] {
+    const label = points.map((_, index) => index);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (let i = 0; i < points.length; i += 1) {
+        for (let j = i + 1; j < points.length; j += 1) {
+          const a = points[i]!;
+          const b = points[j]!;
+          if (
+            Math.hypot(b.x - a.x, b.y - a.y) <= tolerance &&
+            label[i] !== label[j]
+          ) {
+            const low = Math.min(label[i]!, label[j]!);
+            label[i] = low;
+            label[j] = low;
+            changed = true;
+          }
+        }
+      }
+    }
+    return label;
+  }
+
+  /** Canonical partition: each point's group as the sorted point indices. */
+  function partition(ids: number[]): string {
+    const groups = new Map<number, number[]>();
+    ids.forEach((id, index) => {
+      groups.set(id, [...(groups.get(id) ?? []), index]);
+    });
+    return [...groups.values()]
+      .map((group) => group.join(','))
+      .sort()
+      .join('|');
+  }
+
+  it('matches every-pair single linkage on clustered random points', () => {
+    let seed = 2837;
+    const random = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const tolerance = 1e-6;
+    for (const offset of [0, -3.7, 1234.5]) {
+      for (let round = 0; round < 20; round += 1) {
+        // Points within a few tolerances of a handful of centres, so chains,
+        // near misses and cell boundaries all occur.
+        const centres = Array.from({ length: 4 }, () => ({
+          x: offset + random() * 8e-6,
+          y: offset + random() * 8e-6
+        }));
+        const points = Array.from({ length: 60 }, () => {
+          const centre = centres[Math.floor(random() * centres.length)]!;
+          return {
+            x: centre.x + (random() - 0.5) * 3e-6,
+            y: centre.y + (random() - 0.5) * 3e-6
+          };
+        });
+        points.push({ ...points[0]! }, { ...points[1]! });
+        const expected = partition(bruteForceComponents(points, tolerance));
+        expect(partition(mergeEndpointNodes(points, tolerance))).toBe(expected);
+        const reversed = mergeEndpointNodes([...points].reverse(), tolerance);
+        expect(
+          partition(
+            points.map((_, index) => reversed[points.length - 1 - index]!)
+          )
+        ).toBe(expected);
+      }
+    }
+  });
+
+  it('stays linear on a dense cluster of distinct points', () => {
+    // 200 × 200 crossings 3 nm apart: all within one 1 µm tolerance. Checking
+    // every pair would be 800 million comparisons.
+    const points: { x: number; y: number }[] = [];
+    for (let i = 0; i < 200; i += 1)
+      for (let j = 0; j < 200; j += 1)
+        points.push({ x: i * 3e-9, y: j * 3e-9 });
+    const stats = { distanceChecks: 0 };
+    const ids = mergeEndpointNodes(points, 1e-6, stats);
+    expect(new Set(ids).size).toBe(1);
+    expect(stats.distanceChecks).toBeGreaterThan(0);
+    expect(stats.distanceChecks).toBeLessThan(points.length * 4);
   });
 });
 
