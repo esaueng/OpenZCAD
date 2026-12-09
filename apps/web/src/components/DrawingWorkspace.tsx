@@ -350,6 +350,7 @@ const LazyCompactDrawTray = lazyWithStaleChunkNotice(
 );
 import { FIT_GRADES, FIT_LETTERS } from '../lib/drawing/isoTolerances';
 import {
+  ACTIVE_DRAW_FENCE,
   createStarterSheet,
   defaultDrawingPaper,
   drawingSourceFingerprint,
@@ -362,6 +363,7 @@ import {
   sheetBodyIds,
   sheetFenceParts,
   storedSheetFence,
+  withoutActiveDraw,
   type SectionBodyInput
 } from '../lib/drawing/sheetSources';
 import {
@@ -378,6 +380,7 @@ import {
   projectionViewPartRows,
   sheetNamedRows,
   viewConfigurationRows,
+  viewNamedRows,
   type ProjectionView
 } from '../lib/drawing/viewConfigurations';
 import {
@@ -746,7 +749,8 @@ function sheetStatus(
       bodyNames: missing.map((id) => bodies[id]?.name ?? 'a deleted body')
     };
   if (!fingerprint) return { kind: 'pending' };
-  return fingerprint === stored
+  // #2435: what it names of the active build is not what it is fenced to.
+  return withoutActiveDraw(fingerprint) === stored
     ? { kind: 'ready', fingerprint }
     : { kind: 'stale', fingerprint };
 }
@@ -1012,6 +1016,31 @@ let retainedProjections: {
  * as well, so undoing the Update brings that drawing back.
  */
 const KEPT_DRAWINGS_PER_SHEET = 2;
+
+/**
+ * #2435: the drawings a sheet keeps, latest first: those of up to
+ * `KEPT_DRAWINGS_PER_SHEET` fences it can be shown for, and of each fence up
+ * to as many of the active builds a view pinned to the active row drew
+ * (`ACTIVE_DRAW_FENCE`), so switching rows never pushes out the drawing of
+ * another fence, nor, while a fence has no more than two, the one a switch
+ * back draws on again. A third pushes out the oldest, as a third fence does.
+ */
+function keptWithinLimit<T extends { fingerprint: string }>(
+  drawings: readonly T[]
+): T[] {
+  const perFence = new Map<string, number>();
+  return drawings.filter((entry) => {
+    const fence = withoutActiveDraw(entry.fingerprint);
+    const count = perFence.get(fence);
+    const full =
+      count === undefined
+        ? perFence.size >= KEPT_DRAWINGS_PER_SHEET
+        : count >= KEPT_DRAWINGS_PER_SHEET;
+    if (full) return false;
+    perFence.set(fence, (count ?? 0) + 1);
+    return true;
+  });
+}
 
 /** The export buttons' titles, and the same while the sheet is outdated. */
 const EXPORT_TITLES = {
@@ -5569,22 +5598,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       if (fingerprintCache.current.bodies !== bodies)
         fingerprintCache.current = { bodies, byBodySet: new Map() };
       const { byBodySet } = fingerprintCache.current;
-      // F06: a sheet whose every view draws another row reads nothing of
-      // the active build, so its model fingerprint stays as it was made and
+      // F06: a sheet whose every view is pinned to a row draws each row's
+      // own content, whichever row is active (#2435: one pinned to the
+      // active row too), so its model fingerprint stays as it was made and
       // the rows' content alone says whether it is current. Otherwise the
       // fingerprint covers the sheet's bodies as it was made, leaving out
       // only a body that just views on other rows draw and that the active
       // build does not have; moving a view to a row with its body still
       // built leaves the fingerprint as it was.
       const rows = viewConfigurationRows(entry, document);
-      if (rows.size > 0 && rows.size === entry.views.length)
-        // No view on another row is exploded (v114), so the placements a
-        // removed exploded view left in the fence no longer count.
-        return rowSheetFingerprint(
-          sheetFenceParts(entry.source.fingerprint).base,
-          sheetNamedRows(entry, document),
-          rowKeyOf
-        );
       // #2840: a body a view draws from a pinned part's own row is read
       // as one a view on another row draws.
       const activeIds = new Set(
@@ -5592,13 +5614,41 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           activeRowSheet(withoutPartRows(entry, swapPartRows(entry)), rows)
         )
       );
+      const fingerprintOf = (ids: readonly BodyId[]): string | null => {
+        const key = [...ids].sort().join(',');
+        if (!byBodySet.has(key))
+          byBodySet.set(key, drawingSourceFingerprint(bodies, ids));
+        return byBodySet.get(key)!;
+      };
+      if (
+        entry.views.length > 0 &&
+        viewNamedRows(entry, document).size === entry.views.length
+      ) {
+        // No view on another row is exploded (v114), so the placements a
+        // removed exploded view left in the fence no longer count. #2840:
+        // a view pinned to the active row may draw pinned parts from their
+        // own rows, which stay in the fence.
+        const fence = partSheetFingerprint(
+          rowSheetFingerprint(
+            sheetFenceParts(entry.source.fingerprint).base,
+            sheetNamedRows(entry, document),
+            rowKeyOf
+          ),
+          partSwapList(swapPartRows(entry)),
+          rowKeyOf
+        );
+        if (activeIds.size === 0) return fence;
+        // #2435: a view pinned to the active row draws the active build, so
+        // the drawing is named by it too (`ACTIVE_DRAW_FENCE`): its
+        // projections and tessellations are never another row's. Whether
+        // the sheet is current reads the fence alone (`withoutActiveDraw`).
+        const drawnActive = fingerprintOf([...activeIds]);
+        return drawnActive ? `${fence}${ACTIVE_DRAW_FENCE}${drawnActive}` : null;
+      }
       const ids = sheetBodyIds(entry).filter(
         (id) => activeIds.has(id) || (!!bodies[id] && !bodies[id].consumed)
       );
-      const key = [...ids].sort().join(',');
-      if (!byBodySet.has(key))
-        byBodySet.set(key, drawingSourceFingerprint(bodies, ids));
-      const base = byBodySet.get(key)!;
+      const base = fingerprintOf(ids);
       // AS03 (v114): a sheet with exploded views is also fenced to where
       // those views place their parts, so posing or pulling a part out in
       // Assemble leaves the sheet stale until an explicit Update.
@@ -6181,7 +6231,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       status?.kind === 'missing')
       ? (keptDrawings
           .get(sheet.sheetId)
-          ?.find((entry) => entry.fingerprint === storedFence) ?? null)
+          // #2435: whichever build a view pinned to the active row drew.
+          ?.find(
+            (entry) => withoutActiveDraw(entry.fingerprint) === storedFence
+          ) ?? null)
       : null;
   /**
    * #2463: the views this sheet draws from a row that cannot be built (its
@@ -6831,10 +6884,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     };
     keptDrawings.set(
       shownSheet.sheetId,
-      [
+      keptWithinLimit([
         drawing,
         ...previous.filter((entry) => entry.fingerprint !== status.fingerprint)
-      ].slice(0, KEPT_DRAWINGS_PER_SHEET)
+      ])
     );
     pruneKeptRowBodies(keptDrawings, drawing, builtRowBodies);
   }, [
@@ -7416,9 +7469,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           now.exploded === was.exploded &&
           // #2840: nor a move that draws a part from another row.
           now.parts === was.parts &&
-          fingerprint !== current.source.fingerprint
+          withoutActiveDraw(fingerprint) !== current.source.fingerprint
         ) {
-          source = { fingerprint };
+          source = { fingerprint: withoutActiveDraw(fingerprint) };
           const named = viewConfigurationRows(next, document);
           const keyed = projectionSheet(
             next,
@@ -9919,7 +9972,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const updateNow = () => {
     if (!canUpdate) return;
     updateSheet({
-      source: { fingerprint: status.fingerprint },
+      source: { fingerprint: withoutActiveDraw(status.fingerprint) },
       ...(status.kind === 'replaced'
         ? { bodyReplacements: status.replacements }
         : {})

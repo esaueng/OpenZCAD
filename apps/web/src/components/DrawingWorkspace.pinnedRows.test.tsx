@@ -1481,6 +1481,167 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(screen.queryByText('Model changed')).toBeNull();
   });
 
+  it('keeps a sheet whose every view is pinned current when the model switches rows, one of them the active one (#2435)', async () => {
+    // Drawn while Wide is active: one view pinned to Wide, one to Narrow.
+    const sheet = fronts(WIDE, NARROW);
+    const view = render(sizedWorkspace(sized.document, sheet));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Each view's outline, as projected: Wide's is 30 mm wider at 1:1.
+    const outlines = () =>
+      [...canvas.querySelectorAll('.drawing-view-hit')].map((hit) =>
+        Number(hit.getAttribute('width'))
+      );
+    const [wide, narrow] = outlines();
+    expect(wide! - narrow!).toBeCloseTo(30, 3);
+    // Narrow, then a row no view draws, then Wide again is made active:
+    // every view still draws the row it is pinned to, as it was drawn,
+    // never the outline the other view drew from the active build.
+    for (const rowId of [NARROW, THIRD, WIDE]) {
+      view.rerender(
+        sizedWorkspace(activateConfiguration(sized.document, { rowId }), sheet)
+      );
+      await drawn();
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      await waitFor(() => expect(outlines()).toEqual([wide, narrow]));
+      expect(screen.queryByText('Model changed')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+      const texts = svgTexts(await exported('SVG'));
+      expect(texts).toEqual(expect.arrayContaining(['70', '40']));
+    }
+  });
+
+  it('keeps a fully pinned sheet’s drawing from before an Update through a row switch, for an Undo (#2435)', async () => {
+    const sheet = fronts(WIDE, NARROW);
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const view = render(sizedWorkspace(sized.document, sheet, { onCommand }));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    // Narrow is widened and the sheet Updated to it.
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    view.rerender(sizedWorkspace(edited, sheet, { onCommand }));
+    await screen.findByText('Model changed');
+    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
+    const updated = updatedSheet(sheet, onCommand);
+    view.rerender(sizedWorkspace(edited, updated, { onCommand }));
+    await waitFor(() => expect(dimension(canvas, 45)).toBeTruthy());
+    await drawn();
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Narrow is made active: the Updated sheet is drawn again, from the
+    // other active build, under the same saved fence.
+    view.rerender(
+      sizedWorkspace(
+        activateConfiguration(edited, { rowId: NARROW }),
+        updated,
+        { onCommand }
+      )
+    );
+    await drawn();
+    await waitFor(() => expect(dimension(canvas, 45)).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+    );
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Both undone: the sheet is stale again, and still shows and exports
+    // the drawing it had before the Update.
+    view.rerender(sizedWorkspace(edited, sheet, { onCommand }));
+    await screen.findByText('Model changed');
+    const kept = await drawn();
+    await waitFor(() => expect(dimension(kept, 40)).toBeTruthy());
+    expect(dimension(kept, 45)).toBeNull();
+    const texts = svgTexts(await exported('SVG'));
+    expect(texts).toEqual(expect.arrayContaining(['70', '40']));
+    expect(texts).not.toContain('45');
+  });
+
+  it('keeps what a fully pinned sheet drew under one active row through a switch away and back (#2435)', async () => {
+    const sheet = fronts(WIDE, NARROW);
+    const toggled: DrawingSheet = {
+      ...sheet,
+      views: sheet.views.map((entry, index) =>
+        index === 0 ? { ...entry, hiddenLines: !entry.hiddenLines } : entry
+      )
+    };
+    const view = render(sizedWorkspace(sized.document, sheet));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    // The Wide view's hidden lines are toggled, drawn, with Wide active;
+    // then Narrow and Wide again are made active, each drawn.
+    for (const rowId of [WIDE, NARROW, WIDE]) {
+      view.rerender(
+        sizedWorkspace(
+          activateConfiguration(sized.document, { rowId }),
+          toggled
+        )
+      );
+      await drawn();
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+      );
+    }
+    // Narrow is edited, so the sheet is stale, and the toggle undone: its
+    // kept drawing still has the Wide view as first drawn.
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    view.rerender(sizedWorkspace(edited, sheet));
+    await screen.findByText('Model changed');
+    const kept = await drawn();
+    await waitFor(() => expect(dimension(kept, 40)).toBeTruthy());
+    expect(dimension(kept, 70)).toBeTruthy();
+    const texts = svgTexts(await exported('SVG'));
+    expect(texts).toEqual(expect.arrayContaining(['70', '40']));
+    expect(texts).not.toContain('45');
+  });
+
+  it('marks a sheet whose every view is pinned stale once the active row it draws is edited (#2435)', async () => {
+    const sheet = fronts(WIDE, NARROW);
+    const narrow = activateConfiguration(sized.document, { rowId: NARROW });
+    const view = render(sizedWorkspace(narrow, sheet));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Narrow is active and one view is pinned to it: editing its width
+    // changes what that view draws.
+    view.rerender(
+      sizedWorkspace(
+        setConfigurationCell(narrow, {
+          rowId: NARROW,
+          column: sized.column,
+          value: '45'
+        }),
+        sheet
+      )
+    );
+    await screen.findByText('Model changed');
+  });
+
+  it('marks a sheet with a view on the model’s row stale when another row is made active (#2435)', async () => {
+    // One view draws whichever row is active; the other is pinned to Narrow.
+    const sheet = fronts(null, NARROW);
+    const view = render(sizedWorkspace(sized.document, sheet));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+    expect(screen.queryByText('Model changed')).toBeNull();
+    view.rerender(
+      sizedWorkspace(
+        activateConfiguration(sized.document, { rowId: THIRD }),
+        sheet
+      )
+    );
+    await screen.findByText('Model changed');
+  });
+
   it('asks for an Update of a sheet saved without its rows’ content', async () => {
     // As saved before sheets were fenced to their rows: what Narrow built
     // when it was drawn is unknown, so it is not called current.
@@ -1640,8 +1801,15 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       })
     );
     // Known as soon as the model is: the sheet names it, and offers no
-    // Update that would fence it to that build.
-    await screen.findByText(reason('Update the sheet to export it'));
+    // Update that would fence it to that build. Its view still draws the
+    // row it is pinned to, unchanged, so it is not out of date (#2435).
+    await drawn(1);
+    const held = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Export SVG'
+    });
+    await waitFor(() => expect(held.title).toBe(reason('export')));
+    expect(held.disabled).toBe(true);
+    expect(screen.queryByText('Model changed')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
     expect(screen.queryByText('Drawing up to date')).toBeNull();
     expect(onCommand).not.toHaveBeenCalled();
