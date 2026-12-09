@@ -122,6 +122,11 @@ export interface ProjectView {
    */
   snapshot(): ProjectViewSnapshot | null;
   /**
+   * The pose on screen, suspended or not: while a saved version is
+   * previewed it frames the version, in that version's stored unit (#2431).
+   */
+  shownCamera(): ViewportCameraState | null;
+  /**
    * Something else is on screen in the project's place (a saved version
    * previewed): the project's view is held as it stands, and nothing the
    * view does from here is remembered. The camera, fit, cut, display and
@@ -514,6 +519,9 @@ export function useProjectView(
               : {})
           }
         : null;
+    },
+    shownCamera() {
+      return cameraRef.current;
     },
     apply(view) {
       cameraRef.current = view.camera;

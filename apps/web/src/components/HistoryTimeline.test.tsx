@@ -1613,3 +1613,47 @@ describe('featureIcon with a forged selector', () => {
     expect(row('Feature 2')).toBeTruthy();
   });
 });
+
+describe('HistoryTimeline over a previewed version (#2431)', () => {
+  const version = {
+    featureIds: new Set(['feature-1', 'feature-2']),
+    bodyIds: new Set<string>(),
+    imageIds: new Set<string>()
+  };
+
+  it('marks the steps the previewed version does not have, and says so above the list', () => {
+    renderTimeline({ previewedVersion: version });
+    for (const name of ['Feature 1', 'Feature 2']) {
+      expect(row(name)).not.toHaveClass('is-live-only');
+      expect(row(name).querySelector('.feature-row-main')).not.toHaveAttribute(
+        'title',
+        expect.stringContaining('Not in the version')
+      );
+    }
+    for (const name of ['Feature 3', 'Feature 4']) {
+      const marked = row(name);
+      expect(marked).toHaveClass('is-live-only');
+      expect(marked.querySelector('.history-row-status.is-live-only')).not.toBe(
+        null
+      );
+      expect(marked.querySelector('.feature-row-main')).toHaveTextContent(
+        'not in the previewed version'
+      );
+      expect(marked.querySelector('.feature-row-main')).toHaveAttribute(
+        'title',
+        expect.stringContaining(
+          'Not in the version being previewed: added to the project since.'
+        )
+      );
+    }
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'Listing the project, not the previewed version · 2 steps not in it'
+    );
+  });
+
+  it('marks nothing, and adds no note, while no version is previewed', () => {
+    renderTimeline();
+    expect(document.querySelector('.is-live-only')).toBeNull();
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+});

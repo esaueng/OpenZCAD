@@ -655,6 +655,16 @@ test(
     const notice = page.getByRole('region', { name: 'Save preview' });
     await expect(notice).toContainText(`Previewing “${CHECKPOINT}”`, READY);
 
+    // #2431: it opens on the view the project had, not clipped. The camera
+    // moves into the version's millimetres (25.4 times further out in its
+    // numbers), so the scale rule reads what it read on the project; it
+    // opened at the project's numbers, a face filling the viewport and the
+    // rule reading 0.02 in.
+    await expect
+      .poll(async () => (await cameraDistance(page)) / liveDistance, READY)
+      .toBeCloseTo(25.4, 1);
+    expect((await scalePerPixel(page, 'in')) / live).toBeCloseTo(1, 2);
+
     // The pin was taken on the project's geometry: not drawn over the
     // version's.
     await expect(pins).toHaveCount(0);

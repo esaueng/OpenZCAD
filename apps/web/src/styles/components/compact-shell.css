@@ -3530,6 +3530,19 @@
   color: var(--color-text-dim);
 }
 
+/* #2431: a step the previewed version does not have, dimmed and tagged. */
+.compact-row.is-live-only :is(.compact-row-name, .compact-row-value) {
+  color: var(--color-text-dim);
+}
+
+.compact-row-tag {
+  flex: 0 0 auto;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-mini);
+  font-style: italic;
+  white-space: nowrap;
+}
+
 .compact-row-more {
   color: var(--color-text-muted);
 }

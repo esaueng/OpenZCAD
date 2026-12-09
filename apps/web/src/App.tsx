@@ -168,6 +168,8 @@ import {
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
+  previewCameraPose,
+  previewedVersionContents,
   viewportSectionView,
   viewportStoredUnits,
   type PreviewLiveOutput
@@ -5128,6 +5130,7 @@ export function App() {
     restoredCamera: restoredProjectCamera,
     apply: applyProjectView,
     snapshot: projectViewSnapshot,
+    shownCamera: shownCameraPose,
     onCameraChange: updateCameraPose,
     onCameraSettled: persistCameraPose,
     persistSection: persistSectionView,
@@ -9211,6 +9214,18 @@ export function App() {
   const overlayDocument = doc
     ? viewportOverlayDocument(doc, savePreviewActive ? savePreview : null)
     : null;
+  // #2431: the model panels list the project over a previewed version, and
+  // mark the rows the version does not have.
+  const previewedVersionDocument = savePreviewActive
+    ? savePreview.document
+    : null;
+  const previewedVersionRows = useMemo(
+    () =>
+      previewedVersionDocument
+        ? previewedVersionContents(previewedVersionDocument)
+        : null,
+    [previewedVersionDocument]
+  );
   const savePreviewActiveRef = useRef(savePreviewActive);
   savePreviewActiveRef.current = savePreviewActive;
   const projectEditDisabledReason =
@@ -17726,6 +17741,31 @@ export function App() {
     // render's, which is the one that knows what to put back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savePreviewActive]);
+
+  // #2431: the camera on screen stands in the stored unit of the document it
+  // frames. A version saved before a unit conversion is drawn in its old
+  // unit, so opening it (or moving from one version to another saved in a
+  // different unit) moves the camera to the same place in that unit, at
+  // once; left in the project's, a millimetre version opened 25.4 times too
+  // close. Closing puts the project's own pose back (the effect above).
+  const previewCameraUnitsRef = useRef<UnitSystem | null>(null);
+  useEffect(() => {
+    if (!savePreviewActive || !doc || !viewportUnits) {
+      previewCameraUnitsRef.current = null;
+      return;
+    }
+    const shownUnits = previewCameraUnitsRef.current ?? doc.units;
+    previewCameraUnitsRef.current = viewportUnits;
+    const pose = previewCameraPose(
+      shownCameraPose(),
+      shownUnits,
+      viewportUnits
+    );
+    if (pose) requestView({ pose, projection, instant: true });
+    // Moved only when what the viewport draws changes unit; the project's
+    // own unit does not change while a version is previewed (editing is off).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savePreviewActive, viewportUnits]);
 
   function turnSectionViewOff() {
     if (!viewerSettingsRef.current.sectionView) return;
@@ -44012,6 +44052,7 @@ export function App() {
     representations,
     objectRepresentations: inPlaceEditObjectRows?.representations,
     pickOnlyBodyIds: inPlaceEditObjectRows?.pickOnly,
+    previewedVersion: previewedVersionRows,
     failedFeatureIds: failedHistoryFeatureIds,
     blockedFailures: blockedHistoryFailures,
     geometryPending: panelGeometryPending,

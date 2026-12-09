@@ -1,6 +1,14 @@
-import type { UnitSystem } from '@openzcad/shared';
-import type { SectionViewSettings } from '@openzcad/viewport';
-import { scaledSectionView, storedUnitFactor } from './storedUnitView';
+import { listFeaturesInOrder } from '@openzcad/document-core';
+import type { ProjectDocument, UnitSystem } from '@openzcad/shared';
+import type {
+  SectionViewSettings,
+  ViewportCameraState
+} from '@openzcad/viewport';
+import {
+  scaledCameraPose,
+  scaledSectionView,
+  storedUnitFactor
+} from './storedUnitView';
 
 /**
  * L03 save-state preview: while a saved version is on screen in place of the
@@ -18,6 +26,12 @@ import { scaledSectionView, storedUnitFactor } from './storedUnitView';
  *   (`viewportStoredUnits`, and the Inspector's own documents);
  * - the viewport's overlays come from `viewportOverlayDocument`;
  * - a preview still building ends when `savePreviewContextKey` changes.
+ *
+ * #2431 adds what the camera and the model panels make of it:
+ * - the camera follows the viewport's stored unit (`previewCameraPose`), so
+ *   a version in another unit opens on the same place, not 25.4 times off;
+ * - Objects and History keep listing the project, and mark what the version
+ *   on screen does not have (`previewedVersionContents`).
  */
 
 /**
@@ -174,6 +188,71 @@ export function viewportStoredUnits(
   preview: { document: { units: UnitSystem } } | null
 ): UnitSystem {
   return preview ? preview.document.units : liveUnits;
+}
+
+/**
+ * #2431: the pose that frames, in the viewport's stored unit now, what the
+ * camera on screen framed in `shownUnits`: a version saved before a unit
+ * conversion is drawn in its old unit, and a camera left in the project's
+ * opened on it 25.4 times too close (or too far). Null when the camera
+ * needs no move: it is already in that unit, or there is none yet (the
+ * viewer then frames what it is given).
+ */
+export function previewCameraPose(
+  camera: ViewportCameraState | null,
+  shownUnits: UnitSystem,
+  viewportUnits: UnitSystem
+): ViewportCameraState | null {
+  if (!camera || shownUnits === viewportUnits) return null;
+  return scaledCameraPose(camera, storedUnitFactor(shownUnits, viewportUnits));
+}
+
+/**
+ * #2431: what the previewed version has, by the ids the model panels key
+ * their rows by. Objects and History list the project while a version is on
+ * screen (their actions are the project's, and refused meanwhile), so a row
+ * the version does not have says so rather than reading as part of it.
+ */
+export interface PreviewedVersionContents {
+  readonly featureIds: ReadonlySet<string>;
+  readonly bodyIds: ReadonlySet<string>;
+  readonly imageIds: ReadonlySet<string>;
+}
+
+export function previewedVersionContents(
+  version: ProjectDocument
+): PreviewedVersionContents {
+  return {
+    featureIds: new Set(
+      listFeaturesInOrder(version).map((feature) => feature.featureId)
+    ),
+    bodyIds: new Set(Object.keys(version.derived.bodyRepresentations)),
+    imageIds: new Set(
+      (version.referenceImages?.images ?? []).map((image) => image.imageId)
+    )
+  };
+}
+
+/** A row's tag, and its longer wording, for what the version lacks. */
+export const SAVE_PREVIEW_LIVE_ONLY_TAG = 'not in version';
+export const SAVE_PREVIEW_LIVE_ONLY_NOTE =
+  'Not in the version being previewed: added to the project since.';
+
+/**
+ * The note heading a panel that lists the project over a previewed version,
+ * with how many of its rows the version does not have; null when nothing is
+ * previewed.
+ */
+export function previewedVersionPanelNote(
+  contents: PreviewedVersionContents | null | undefined,
+  liveOnlyCount: number,
+  noun: { one: string; many: string }
+): string | null {
+  if (!contents) return null;
+  const listed = 'Listing the project, not the previewed version';
+  return liveOnlyCount === 0
+    ? `${listed}.`
+    : `${listed} · ${liveOnlyCount} ${liveOnlyCount === 1 ? noun.one : noun.many} not in it`;
 }
 
 /**

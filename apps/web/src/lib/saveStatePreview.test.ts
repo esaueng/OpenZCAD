@@ -1,7 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { SketchId } from '@openzcad/shared';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
+import { createProjectDocument } from '@openzcad/document-core';
+import {
+  toUserId,
+  type BodyId,
+  type DerivedBodyRepresentation,
+  type SketchId
+} from '@openzcad/shared';
+import type { ViewportCameraState } from '@openzcad/viewport';
 import {
   PREVIEW_LIVE_OUTPUTS,
   SAVE_PREVIEW_ACCOUNT_REASON,
@@ -11,7 +19,10 @@ import {
   SAVE_PREVIEW_SHARE_REASON,
   SAVE_PREVIEW_SKETCH_REASON,
   SAVE_PREVIEW_VIEW_REASON,
+  previewCameraPose,
   previewLiveOutputRefusal,
+  previewedVersionContents,
+  previewedVersionPanelNote,
   projectSectionView,
   savePreviewBlockedReason,
   savePreviewContextKey,
@@ -334,5 +345,90 @@ describe('savePreviewBlockedReason (#2424)', () => {
     expect(
       savePreviewBlockedReason({ sketching: false, editLanding: true })
     ).toBe(SAVE_PREVIEW_EDIT_LANDING_REASON);
+  });
+});
+
+describe('the camera over a previewed version (#2431)', () => {
+  const inches: ViewportCameraState = {
+    position: [2, -3, 1.5],
+    target: [0.5, 0.5, 0.5],
+    up: [0, 0, 1],
+    orthographicHalfHeight: 1.25
+  } as ViewportCameraState;
+
+  it('frames a millimetre version opened over an inch project in millimetres', () => {
+    // The project's camera stood 3.6 in from a 1 in box; the version's box
+    // is 25.4 mm, so the same view stands 25.4 times further out in its
+    // numbers (the reported bug opened it at the project's numbers, with a
+    // face filling the viewport and the ruler reading 0.02 in).
+    const pose = previewCameraPose(inches, 'inch', 'mm')!;
+    expect(pose.position[0]).toBeCloseTo(50.8, 9);
+    expect(pose.position[1]).toBeCloseTo(-76.2, 9);
+    expect(pose.position[2]).toBeCloseTo(38.1, 9);
+    expect(pose.target[0]).toBeCloseTo(12.7, 9);
+    expect(pose.orthographicHalfHeight).toBeCloseTo(31.75, 9);
+    expect(pose.up).toEqual([0, 0, 1]);
+  });
+
+  it('moves back by the inverse factor between versions in different units', () => {
+    const mm = previewCameraPose(inches, 'inch', 'mm')!;
+    const back = previewCameraPose(mm, 'mm', 'inch')!;
+    back.position.forEach((value, axis) =>
+      expect(value).toBeCloseTo(inches.position[axis]!, 9)
+    );
+    expect(back.orthographicHalfHeight).toBeCloseTo(1.25, 9);
+  });
+
+  it('leaves the camera alone in the same unit, or with no pose yet', () => {
+    expect(previewCameraPose(inches, 'inch', 'inch')).toBeNull();
+    expect(previewCameraPose(null, 'inch', 'mm')).toBeNull();
+  });
+});
+
+describe('what a previewed version has, for the model panels (#2431)', () => {
+  it('lists the version’s steps, bodies and images by the ids rows use', () => {
+    const manager = new CommandManager(
+      createProjectDocument('Preview rows', toUserId('user_2431'))
+    );
+    manager.execute(
+      commandFactories.addSketch({
+        name: 'Sketch 01',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [{ objectKind: 'line', x1: 0, y1: 0, x2: 10, y2: 0 }]
+      })
+    );
+    const version = manager.document;
+    const contents = previewedVersionContents({
+      ...version,
+      derived: {
+        ...version.derived,
+        bodyRepresentations: {
+          ['body-box' as BodyId]: {} as DerivedBodyRepresentation
+        }
+      }
+    });
+    const sketchFeature = Object.values(version.nodes).find(
+      (node) => node.kind === 'feature'
+    ) as { featureId: string } | undefined;
+    expect(sketchFeature).toBeDefined();
+    expect([...contents.featureIds]).toEqual([sketchFeature!.featureId]);
+    expect([...contents.bodyIds]).toEqual(['body-box']);
+    expect(contents.imageIds.size).toBe(0);
+  });
+
+  it('heads the panels with what they list, counting what the version lacks', () => {
+    const contents = {
+      featureIds: new Set<string>(),
+      bodyIds: new Set<string>(),
+      imageIds: new Set<string>()
+    };
+    const steps = { one: 'step', many: 'steps' };
+    expect(previewedVersionPanelNote(null, 3, steps)).toBeNull();
+    expect(previewedVersionPanelNote(contents, 0, steps)).toBe(
+      'Listing the project, not the previewed version.'
+    );
+    expect(previewedVersionPanelNote(contents, 1, steps)).toBe(
+      'Listing the project, not the previewed version · 1 step not in it'
+    );
   });
 });

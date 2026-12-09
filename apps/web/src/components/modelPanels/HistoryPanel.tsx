@@ -252,6 +252,7 @@ export type HistoryPanelProps = Pick<
   | 'hiddenBodyIds'
   | 'hiddenSketchIds'
   | 'document'
+  | 'previewedVersion'
   | 'parameterValues'
   | 'units'
   | 'historyDetails'
@@ -290,6 +291,7 @@ export function HistoryPanel({
   hiddenBodyIds,
   hiddenSketchIds,
   document,
+  previewedVersion,
   parameterValues,
   units,
   historyDetails,
@@ -334,6 +336,7 @@ export function HistoryPanel({
         brokenProjectionSketchIds={
           document ? sketchesWithBrokenProjections(document) : undefined
         }
+        previewedVersion={previewedVersion ?? null}
         parameterValues={parameterValues}
         units={units}
         pendingStep={pendingHistoryStep ?? null}

@@ -696,3 +696,47 @@ describe('ObjectsPanel: Enter on a focused row', () => {
     expect(props.onSelectBody).not.toHaveBeenCalled();
   });
 });
+
+describe('ObjectsPanel over a previewed version (#2431)', () => {
+  it('tags the bodies and sketches the previewed version does not have', () => {
+    const box = body('body-1', 'Box');
+    const cylinder = body('body-2', 'Cylinder');
+    renderPanel({
+      features: [
+        feature(1, { bodyId: box.bodyId }),
+        feature(2, { bodyId: cylinder.bodyId }),
+        sketch(3, 'Sketch 01')
+      ],
+      representations: { [box.bodyId]: box, [cylinder.bodyId]: cylinder },
+      previewedVersion: {
+        featureIds: new Set(['feature-1']),
+        bodyIds: new Set([box.bodyId]),
+        imageIds: new Set()
+      }
+    });
+    const rowOf = (name: string) =>
+      screen.getByText(name).closest('[role="listitem"]') as HTMLElement;
+    expect(rowOf('Box')).not.toHaveClass('is-live-only');
+    expect(within(rowOf('Box')).queryByText('not in version')).toBeNull();
+    for (const name of ['Cylinder', 'Sketch 01']) {
+      expect(rowOf(name)).toHaveClass('is-live-only');
+      expect(within(rowOf(name)).getByText('not in version')).toHaveAttribute(
+        'title',
+        'Not in the version being previewed: added to the project since.'
+      );
+    }
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'Listing the project, not the previewed version · 2 objects not in it'
+    );
+  });
+
+  it('tags nothing while no version is previewed', () => {
+    const box = body('body-1', 'Box');
+    renderPanel({
+      features: [feature(1, { bodyId: box.bodyId }), sketch(2, 'Sketch 01')],
+      representations: { [box.bodyId]: box }
+    });
+    expect(screen.queryByText('not in version')).toBeNull();
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+});

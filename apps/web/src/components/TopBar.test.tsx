@@ -19,6 +19,7 @@ import {
   IDENTITY_DISCONTINUED_PROBLEM
 } from '../lib/e2ee/encryptionStatus';
 import { CAD_IMPORT_ACCEPT } from '../lib/appleTouch';
+import { SAVE_PREVIEW_EXPORT_REASON } from '../lib/saveStatePreview';
 import {
   EXACT_EXPORT_CHECKING,
   type ExactExportControls
@@ -832,6 +833,44 @@ describe('TopBar File menu', () => {
     expectExactExportOff(exportStep, reason);
   });
 
+  it('says why CNC DXF is off in its tooltip, as Export mesh does (#2431)', () => {
+    // A previewed version refuses the project's outputs; the palette said
+    // so, while the menu's CNC DXF only described the export.
+    renderTopBar({
+      exportUnavailableReason: SAVE_PREVIEW_EXPORT_REASON,
+      useParentProps: () => ({ onExportCncLayout: vi.fn() })
+    });
+    fileMenu().open = true;
+    const cnc = screen.getByRole('button', {
+      name: 'Export CNC cut layout (DXF)'
+    });
+    expect(cnc).toBeDisabled();
+    expect(cnc).toHaveAttribute('title', SAVE_PREVIEW_EXPORT_REASON);
+    expect(
+      screen.getByRole('button', { name: /^Export mesh/ })
+    ).toHaveAttribute('title', SAVE_PREVIEW_EXPORT_REASON);
+    expectExactExportOff(
+      screen.getByRole('button', { name: /^Export STEP/ }),
+      SAVE_PREVIEW_EXPORT_REASON
+    );
+  });
+
+  it('describes the CNC cut layout while it can be exported', () => {
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => ({ onExportCncLayout: vi.fn() })
+    });
+    fileMenu().open = true;
+    const cnc = screen.getByRole('button', {
+      name: 'Export CNC cut layout (DXF)'
+    });
+    expect(cnc).toBeEnabled();
+    expect(cnc).toHaveAttribute(
+      'title',
+      'Bodies laid flat as DXF outlines, one layer per height'
+    );
+  });
+
   it('tells users to show a hidden body before exporting', () => {
     renderTopBar({ exportUnavailableReason: 'Show a body before exporting.' });
     fileMenu().open = true;
@@ -922,9 +961,7 @@ describe('TopBar File menu', () => {
     renderTopBar({ canExport: true });
     fileMenu().open = true;
     expect(exactExportReasonLine()).toBeNull();
-    expectExactExportOn(
-      screen.getByRole('button', { name: /^Export STEP/ })
-    );
+    expectExactExportOn(screen.getByRole('button', { name: /^Export STEP/ }));
   });
 
   it("gates STEP and IGES by the row they export, not the active row's bodies (F06)", () => {

@@ -35,6 +35,7 @@ import type { BodyAppearancePreview } from '../ModelViewer';
 import type { BodyAppearancePatch } from './BodyAppearanceEditor';
 import type { PrintClearanceState } from '../PrintClearanceRow';
 import type { ConfigurationTableProps } from '../ConfigurationTable';
+import type { PreviewedVersionContents } from '../../lib/saveStatePreview';
 
 /**
  * Everything the five model panels read from the open document and the
@@ -66,6 +67,12 @@ export interface ModelPanelSource {
    * does not have live.
    */
   pickOnlyBodyIds?: ReadonlySet<string>;
+  /**
+   * #2431: what the saved version on screen has, while one is previewed.
+   * Objects and History still list the project; a row the version lacks is
+   * marked as not in it. Absent or null when nothing is previewed.
+   */
+  previewedVersion?: PreviewedVersionContents | null;
   failedFeatureIds?: ReadonlySet<FeatureId>;
   /**
    * Failed steps whose missing or stale pick an earlier failure on the same
