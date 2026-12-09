@@ -1288,8 +1288,65 @@ for (const [width, height] of [
         return reason.top >= room.top - 1 && reason.bottom <= room.bottom + 1;
       });
     expect(reasonShown).toBe(true);
+    // And the keyboard reaches it: clipped, and only then, the words take
+    // a tab stop (768 × 350 clips them; the taller windows do not).
+    const main = card.locator('.activity-pill-main');
+    const clipped = await main.evaluate(
+      (element) => element.scrollHeight > element.clientHeight + 1
+    );
+    if (width === 768 && height === 350) expect(clipped).toBe(true);
+    if (clipped) await expect(main).toHaveAttribute('tabindex', '0');
+    else await expect(main).not.toHaveAttribute('tabindex');
   });
 }
+
+/*
+  A lane 220px wide or less is too narrow for Dismiss beside the words: it
+  wraps to a line of its own, outside the words that scroll, and the cap
+  that keeps a wider card under the cube clipped it at 320 × 390 (review of
+  #2783). The card keeps its full height there, Dismiss inside it. (At
+  this size the phone's two-island rail still stands over the card's end,
+  as on main: a lane ending before it would leave the card about 96px.)
+*/
+test('a narrow refusal under its Undo keeps Dismiss inside the card at 320 × 390', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 320, height: 390 });
+  await stubApi(page, { commandFoldClosed: true });
+  await seedDismissedWorkspaceTour(page);
+  await createProject(page, 'Narrow refusal');
+  await createPrimitiveInPlace(page, 'box');
+  await createPrimitiveInPlace(page, 'box');
+  await expectBodyCount(page, 2);
+  await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+    name: `${'customer-order-1042-rev-c-left-hand-mounting-bracket-'.repeat(4)}final.step`,
+    mimeType: 'application/step',
+    buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+  });
+  const card = page.locator('.activity-pill.error');
+  await expect(card).toBeVisible({ timeout: 60_000 });
+  await closeToolsDrawer(page);
+  await deleteFeatureFromHistory(page, page.locator('.feature-row').last());
+  await expectBodyCount(page, 1);
+  const history = page
+    .getByRole('toolbar', { name: 'Model panels' })
+    .getByRole('button', { name: 'History panel' });
+  if ((await history.getAttribute('aria-pressed')) === 'true') {
+    await history.click();
+  }
+  await expect(page.locator('.toast:not(.closing)')).toBeVisible();
+  await waitForSurfacesToSettle(page, ['.activity-pill', '.viewer-rail-stack']);
+  const dismiss = (await card
+    .getByRole('button', { name: 'Dismiss import status' })
+    .boundingBox())!;
+  const box = (await card.boundingBox())!;
+  expect(dismiss.y).toBeGreaterThanOrEqual(box.y);
+  expect(dismiss.y + dismiss.height).toBeLessThanOrEqual(box.y + box.height);
+  await expect(card.locator('.activity-pill-main')).not.toHaveAttribute(
+    'tabindex'
+  );
+});
 
 /*
   An import into an empty project brings the modeling guide, which stands

@@ -436,6 +436,14 @@ describe('the notice stack in a very short window (#2783)', () => {
     expect(blockAfter(all, all.indexOf(`${card} {`))).toMatch(
       /max-height: 100%/
     );
+    // Only while Dismiss stands on the words' row: in a lane 220px wide or
+    // less it wraps under them, and the cap clipped it at 320 × 390.
+    const row = all.lastIndexOf('@container', all.indexOf(`${card} {`));
+    expect(row).toBeGreaterThan(at);
+    expect(all.slice(row, all.indexOf('{', row))).toBe(
+      '@container activity-lane (min-width: 221px) '
+    );
+    expect(blockAfter(all, row)).toContain(`${card} .activity-pill-main {`);
     expect(
       blockAfter(all, all.indexOf(`${card} .activity-pill-main {`))
     ).toMatch(/align-self: stretch; min-height: 0; overflow-y: auto;/);

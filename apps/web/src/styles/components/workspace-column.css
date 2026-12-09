@@ -689,21 +689,27 @@
     top: calc(var(--stage-top) + var(--cube-size) + 74px);
   }
 
-  .app-shell:not([data-shell='compact'])
-    .workspace.column-layout
-    .activity-lane
-    > .activity-pill.needs-attention {
-    max-height: 100%;
-  }
+  /* Only while Dismiss stands on the words' row. In a lane 220px wide or
+     less it wraps to a line of its own under them (activity-pill.css),
+     outside the scrolling words, and a capped card clipped it at
+     320 × 390 (review of #2783). There the card keeps its full height. */
+  @container activity-lane (min-width: 221px) {
+    .app-shell:not([data-shell='compact'])
+      .workspace.column-layout
+      .activity-lane
+      > .activity-pill.needs-attention {
+      max-height: 100%;
+    }
 
-  .app-shell:not([data-shell='compact'])
-    .workspace.column-layout
-    .activity-lane
-    > .activity-pill.needs-attention
-    .activity-pill-main {
-    align-self: stretch;
-    min-height: 0;
-    overflow-y: auto;
+    .app-shell:not([data-shell='compact'])
+      .workspace.column-layout
+      .activity-lane
+      > .activity-pill.needs-attention
+      .activity-pill-main {
+      align-self: stretch;
+      min-height: 0;
+      overflow-y: auto;
+    }
   }
 }
 
