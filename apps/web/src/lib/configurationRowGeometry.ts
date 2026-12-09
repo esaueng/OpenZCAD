@@ -53,11 +53,11 @@ export interface ConfigurationRowBuild {
   epoch: number;
   /**
    * Tries of this row since it was last asked for (named afresh, or a
-   * `retry`) that ended with the worker going down while they were out. A
-   * recovery tries a row again for each font that lands or each time the
-   * model comes back built, until this reaches the hold
-   * (`useConfigurationRowGeometry`), so a row that wedges the worker cannot
-   * restart it for ever.
+   * `retry`) that ended with the worker going down while they were out,
+   * weighted by whether the worker had started them. A recovery tries a row
+   * again for each font that lands or each time the model comes back built,
+   * until this reaches the hold (`useConfigurationRowGeometry`), so a row
+   * that wedges the worker cannot restart it for ever.
    */
   workerDowns: number;
 }

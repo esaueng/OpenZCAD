@@ -27,7 +27,11 @@ import {
   displayedConfigurationRowIds,
   type BuildRowGeometry
 } from './configurationRowGeometry';
-import { isWorkerOutage, workerOutage } from './backgroundWork';
+import {
+  isWorkerOutage,
+  workerOutage,
+  workerQueuedOutage
+} from './backgroundWork';
 import {
   buildConfigurationRowState,
   evaluateConfigurationRow,
@@ -850,12 +854,12 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
 
   it('keeps trying a row that was only queued behind each crash', async () => {
     // Three times another job takes the worker down while this row's
-    // preview still waits in its queue: an outage, but not this row's.
+    // preview still waits in its queue: the worker had not started it.
     let calls = 0;
     const build = vi.fn<BuildRowGeometry>(() => {
       calls += 1;
       return calls <= 3
-        ? Promise.reject(workerOutage('Geometry worker crashed.'))
+        ? Promise.reject(workerQueuedOutage('Geometry worker crashed.'))
         : Promise.resolve(clean);
     });
     const document = plate();
@@ -873,9 +877,45 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
     await waitFor(() =>
       expect(result.current.builds.get('large')).toMatchObject({
         standIn: false,
-        workerDowns: 0
+        workerDowns: 3
       })
     );
+  });
+
+  it('still holds a row that takes the worker down before the worker says it started', async () => {
+    // Each try runs the worker out of memory before its first word: the
+    // host takes it for queued, every time.
+    const build = vi.fn<BuildRowGeometry>(() =>
+      Promise.reject(workerQueuedOutage('Geometry worker crashed.'))
+    );
+    const document = plate();
+    const { result, rerender } = renderHook(
+      ({ ready, recover }) =>
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          build,
+          ready,
+          undefined,
+          '0',
+          recover
+        ),
+      { initialProps: { ready: true, recover: '0' } }
+    );
+    await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
+    for (let restart = 1; restart <= 10; restart += 1) {
+      rerender({ ready: false, recover: String(restart) });
+      rerender({ ready: true, recover: String(restart) });
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Four restarts, and no more.
+    expect(build).toHaveBeenCalledTimes(4);
+    expect(result.current.errors.has('large')).toBe(true);
   });
 
   it('keeps a row named afresh owed its try when another pin stops that try', async () => {

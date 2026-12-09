@@ -19,7 +19,11 @@ import { useGeometryWorker } from './useGeometryWorker';
 import { ProjectionSender } from '../lib/projectionStream';
 import { STALE_CHUNK_MESSAGE } from '../lib/staleChunk';
 import { geometryContentKey } from '../worker/exactRebuildCache';
-import { isWorkerDown, isWorkerOutage } from '../lib/backgroundWork';
+import {
+  isWorkerDown,
+  isWorkerOutage,
+  isWorkerQueued
+} from '../lib/backgroundWork';
 
 // AS09 slice 4: the loop check the client asks before an export that
 // places assembly parts (its own behaviour is tested in loopDrive.test.ts).
@@ -771,27 +775,13 @@ describe('useGeometryWorker', () => {
     expect(
       FakeWorker.instances[0]!.postMessage.mock.calls.at(-1)![0]
     ).toMatchObject({ type: 'preview-geometry', background: true });
-    // The worker starts it, as it starts every job it takes from its queue.
-    const { requestId } = FakeWorker.instances[0]!.postMessage.mock.calls.at(
-      -1
-    )![0] as { requestId: string };
-    await act(async () => {
-      FakeWorker.instances[0]!.emit({
-        type: 'state',
-        phase: 'starting',
-        projectId: document.projectId,
-        version: document.version,
-        requestId,
-        stale: true
-      });
-    });
     const rejected = expect(preview).rejects.toSatisfy(isWorkerDown);
     await act(async () => {
       FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
     });
     await rejected;
   });
-  it('never says a request still queued behind the crash took the worker down (#2473)', async () => {
+  it('hints which requests were still queued behind the crash, and keeps them worker-down (#2473)', async () => {
     installWorker();
     const document = createProjectDocument('Rows', toUserId('user'));
     const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
@@ -828,12 +818,16 @@ describe('useGeometryWorker', () => {
     });
     const [ran, waited, waitedSolve] = await outcomes;
     expect(ran).toMatchObject({ status: 'rejected' });
-    expect(isWorkerDown((ran as PromiseRejectedResult).reason)).toBe(true);
+    const ranReason: unknown = (ran as PromiseRejectedResult).reason;
+    expect(isWorkerDown(ranReason)).toBe(true);
+    expect(isWorkerQueued(ranReason)).toBe(false);
     for (const outcome of [waited, waitedSolve]) {
       expect(outcome).toMatchObject({ status: 'rejected' });
       const reason: unknown = (outcome as PromiseRejectedResult).reason;
-      expect(isWorkerOutage(reason)).toBe(true);
-      expect(isWorkerDown(reason)).toBe(false);
+      // Hinted as queued, but still worker-down: no bound on restarts
+      // rests on a hint.
+      expect(isWorkerDown(reason)).toBe(true);
+      expect(isWorkerQueued(reason)).toBe(true);
     }
   });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {

@@ -60,15 +60,33 @@ export function workerOutage(message: string, down = false): Error {
 }
 
 /**
- * The worker went down (crashed, or went silent) while the request was
- * under way: it may be what took the worker down. A worker that was simply
- * not there, or closed with the page, is not; nor is one that went down
- * while the request still waited in its queue (#2473).
+ * The worker went down (crashed, or went silent) while the request was out:
+ * it may be what took the worker down. A worker that was simply not there,
+ * or closed with the page, is not.
  */
 export function isWorkerDown(error: unknown): boolean {
   return (
     isWorkerOutage(error) &&
     (error as { workerDown?: unknown }).workerDown === true
+  );
+}
+
+/**
+ * A worker-down outage (`isWorkerDown`) of a request the worker had not yet
+ * said it started, as far as the host saw: most likely still queued behind
+ * the job that took the worker down (#2473). Only a hint: the request can
+ * have begun without its first word arriving (it ran out of memory before
+ * it posted one, or the crash was handled first), so it is still
+ * worker-down, and anything bounding restarts still counts it.
+ */
+export function workerQueuedOutage(message: string): Error {
+  return Object.assign(workerOutage(message, true), { workerQueued: true });
+}
+
+export function isWorkerQueued(error: unknown): boolean {
+  return (
+    isWorkerDown(error) &&
+    (error as { workerQueued?: unknown }).workerQueued === true
   );
 }
 

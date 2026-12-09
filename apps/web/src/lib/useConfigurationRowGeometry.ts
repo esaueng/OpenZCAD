@@ -9,7 +9,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { geometryContentKey } from '../worker/exactRebuildCache';
-import { isWorkerDown, isWorkerOutage } from './backgroundWork';
+import { isWorkerDown, isWorkerOutage, isWorkerQueued } from './backgroundWork';
 import {
   configurationRowsToBuild,
   type BuildRowGeometry,
@@ -170,15 +170,19 @@ function rowDocument(
 }
 
 /**
- * How many of a row's tries may end with the worker going down while that
- * try was out (`isWorkerDown`: it may be what took the worker down) before
- * a recovery no longer tries the row. Counted from the row's last request
- * (named afresh, or a Check or Sweep), so a row that wedges the worker
- * restarts it at most this often for each time it is asked for, however
- * many fonts land meanwhile. Two, so one restart the row was merely caught
- * in still leaves it a recovery.
+ * When a recovery no longer tries a row whose tries end with the worker
+ * going down while they were out (`isWorkerDown`: the row may be what took
+ * it down). Each such try counts `WORKER_DOWN_STARTED`, or one if the
+ * worker had not yet said it started the row's request (`isWorkerQueued`:
+ * most likely queued behind someone else's crash), and the row is held
+ * once the count reaches this. Counted from the row's last request (named
+ * afresh, or a Check or Sweep), so a row that wedges the worker restarts it
+ * twice for each time it is asked for, and never more than four times
+ * should the hint be wrong, however many fonts land meanwhile (#2473).
  */
-const WORKER_DOWNS_BEFORE_HOLD = 2;
+const WORKER_DOWNS_BEFORE_HOLD = 4;
+/** What a try the worker had started counts toward the hold. */
+const WORKER_DOWN_STARTED = 2;
 
 export function useConfigurationRowGeometry(
   document: ProjectDocument | null,
@@ -388,8 +392,14 @@ export function useConfigurationRowGeometry(
             if (abort.signal.aborted) return;
             owedFresh.current.delete(rowId);
             // The worker went down while this try was out: it may be what
-            // took it down.
-            const workerDowns = downsBefore + (isWorkerDown(error) ? 1 : 0);
+            // took it down, the more so if it had started the try.
+            const workerDowns =
+              downsBefore +
+              (!isWorkerDown(error)
+                ? 0
+                : isWorkerQueued(error)
+                  ? 1
+                  : WORKER_DOWN_STARTED);
             landed.set(rowId, {
               retry: answered,
               epoch,

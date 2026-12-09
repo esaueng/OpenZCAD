@@ -39,6 +39,7 @@ import {
   createForegroundWork,
   isWorkerDown,
   workerOutage,
+  workerQueuedOutage,
   type ForegroundWork
 } from '../lib/backgroundWork';
 import {
@@ -913,11 +914,13 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     let quietBudgetUntil = 0;
 
     const rejectOutstanding = (error: Error) => {
-      // A request the worker had not started (its clock never left null:
-      // still queued behind the job that took the worker down) cannot be
-      // what took it down (#2473). It is an outage all the same, never the
-      // request's own failure.
-      const queued = isWorkerDown(error) ? workerOutage(error.message) : error;
+      // A request the worker had not said it started (its clock never left
+      // null) was most likely still queued behind the job that took the
+      // worker down: said so, as a hint (`isWorkerQueued`), but still
+      // worker-down, so no bound on restarts depends on it (#2473).
+      const queued = isWorkerDown(error)
+        ? workerQueuedOutage(error.message)
+        : error;
       for (const pending of pendingRequests()) {
         for (const [requestId, request] of pending) {
           const clock = requestClocks.current.get(requestId);
