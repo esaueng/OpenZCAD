@@ -25,6 +25,36 @@ const DATA_HEADER = /^DATA(?:\s*\(|$)/i;
  */
 // eslint-disable-next-line no-control-regex
 const IGNORED = /[\u0000-\u001f\u007f\ufffd]/g;
+// eslint-disable-next-line no-control-regex
+const IGNORED_CHAR = /[\u0000-\u001f\u007f\ufffd]/;
+
+/** A statement as a keyword reads: ignored octets dropped, then trimmed. */
+const keywordText = (statement: string) =>
+  statement.replace(IGNORED, '').trim();
+
+/** The first index from `at` on that Part 21 does not ignore. */
+function nextRead(text: string, at: number): number {
+  while (at < text.length && IGNORED_CHAR.test(text[at]!)) at += 1;
+  return at;
+}
+
+/**
+ * Where the comment opened at `at` ends (after its `*\/`), -1 when `at`
+ * opens none, or past the end when it is never closed. Its
+ * delimiters are read across ignored octets, as Part 21 requires (§5.6),
+ * so `/` and `*` split by a line break still open or close one.
+ */
+function commentEnd(text: string, at: number): number {
+  const star = nextRead(text, at + 1);
+  if (text[star] !== '*') return -1;
+  for (let from = star + 1; ;) {
+    const close = text.indexOf('*', from);
+    if (close === -1) return text.length + 1;
+    const slash = nextRead(text, close + 1);
+    if (text[slash] === '/') return slash + 1;
+    from = close + 1;
+  }
+}
 
 /**
  * Scan the statements of every DATA section (edition 3 allows several)
@@ -55,11 +85,11 @@ function* dataStatements(text: string): Generator<string> {
         break;
       }
       case '/': {
-        if (text[at + 1] !== '*') break;
-        const end = text.indexOf('*/', at + 2);
-        if (end === -1) return;
+        const end = commentEnd(text, at);
+        if (end === -1) break;
+        if (end > text.length) return;
         (parts ??= []).push(text.slice(start, at));
-        start = markers.lastIndex = end + 2;
+        start = markers.lastIndex = end;
         break;
       }
       case ';': {
@@ -67,10 +97,12 @@ function* dataStatements(text: string): Generator<string> {
         const statement = (parts ? [...parts, tail].join(' ') : tail).trim();
         parts = undefined;
         start = at + 1;
-        if (!inData) inData = DATA_HEADER.test(statement.replace(IGNORED, ''));
+        if (!inData) inData = DATA_HEADER.test(keywordText(statement));
+        // An entity instance begins with `#`: only another statement, which
+        // is rare in a data section, is normalized to look for ENDSEC.
         else if (
-          statement.length <= 64 &&
-          /^ENDSEC$/i.test(statement.replace(IGNORED, ''))
+          statement[0] !== '#' &&
+          /^ENDSEC$/i.test(keywordText(statement))
         ) {
           inData = false;
         } else if (statement) yield statement;

@@ -178,6 +178,21 @@ ${product(110, 'Bolt', 211)}
 END\r\nSEC;
 END-ISO-10303-21;`;
     expect(flatStepProductNames(split, 1, [0])).toEqual(['Bolt']);
+    // Ignored octets before the keyword, and many inside ENDSEC.
+    const leading = split
+      .replace('DA\u0001TA', '\u0001 DA\u0001TA')
+      .replace('END\r\nSEC', `END${'\n'.repeat(59)}SEC`);
+    expect(flatStepProductNames(leading, 1, [0])).toEqual(['Bolt']);
+    // A comment whose delimiters a line break splits still hides a `<`.
+    const commented = step(`
+${product(110, 'Bolt', 211)}
+/
+* < ; */
+#211=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#301),#1);
+#301=MANIFOLD_SOLID_BREP('',#1);
+/* > *
+/`).replace('ENDSEC;\nDATA;', '/\n* < *\n/ENDSEC;\nDATA;');
+    expect(flatStepProductNames(commented, 1, [0])).toEqual(['Bolt']);
   });
 
   it('does not align by position when the declared root count disagrees', () => {
