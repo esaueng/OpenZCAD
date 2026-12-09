@@ -137,6 +137,15 @@ describe('nearest-distance oracle', () => {
     for (const point of pair) expect(nearestDistanceTo(pair)(point)).toBe(0);
     const poisoned = [...cloud, { x: 1e6, y: Number.NaN }];
     expect(nearestDistanceTo(poisoned)(cloud[0]!)).toBeNaN();
+    // NaN in x poisons it too; an infinite point does not hide a finite hit.
+    for (const nonFinite of [
+      [...pair, { x: Number.NaN, y: 0 }],
+      [pair[0]!, { x: 1, y: Number.POSITIVE_INFINITY }]
+    ]) {
+      expect(nearestDistanceTo(nonFinite)(pair[0]!)).toBe(
+        brute(pair[0]!, nonFinite)
+      );
+    }
     for (const point of [
       { x: Number.NaN, y: 0 },
       { x: Number.POSITIVE_INFINITY, y: 0 },
