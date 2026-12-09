@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   meshWrittenPrecision,
   meshWrittenPrecisions,
-  float32Slack,
   sixDecimals,
   worstWrittenDeviation,
   writtenMeshPositions
@@ -88,11 +87,11 @@ describe('the precision each mesh format writes (#2858)', () => {
     ).toBe(Math.abs(Math.fround(0.1) - 0.1));
   });
 
-  it('bounds a text precision without float64 corners, never under it', () => {
+  it('refuses a text precision without the float64 corners', () => {
     // A planar facet at z = 2^-7: float32 holds it exactly, so its float32
     // deviation is zero, but six decimals write 0.007812, half a millionth
-    // off the plane. Without the float64 corners the check must still
-    // report at least that.
+    // off the plane. Without the float64 corners of the same mesh the
+    // check cannot measure that, and must not report the float32 zero.
     const z = 0.0078125;
     const float32 = Float32Array.from([0, 0, z, 1, 0, z, 0, 1, z]);
     const offPlane = (positions: ArrayLike<number>) => ({
@@ -100,27 +99,27 @@ describe('the precision each mesh format writes (#2858)', () => {
         ...[2, 5, 8].map((i) => Math.abs(positions[i]! - z))
       )
     });
-    const written = offPlane(
-      writtenMeshPositions(Float64Array.from(float32), 'six-decimals')
-    ).maxDeviation;
-    expect(written).toBeGreaterThan(4e-7);
-    for (const precision of ['six-decimals', 'float64'] as const) {
-      const bounded = worstWrittenDeviation(
-        [precision],
-        float32,
-        () => null,
-        offPlane
-      ).maxDeviation;
-      expect(bounded).toBeGreaterThanOrEqual(
-        offPlane(writtenMeshPositions(Float64Array.from(float32), precision))
-          .maxDeviation
-      );
-      expect(bounded).toBe(float32Slack(float32, precision));
-    }
-    // A float32 package needs no bound.
     expect(
-      worstWrittenDeviation(['float32'], float32, () => null, offPlane)
+      offPlane(writtenMeshPositions(Float64Array.from(float32), 'six-decimals'))
         .maxDeviation
+    ).toBeGreaterThan(4e-7);
+    for (const precision of ['six-decimals', 'float64'] as const)
+      expect(() =>
+        worstWrittenDeviation([precision], float32, () => null, offPlane)
+      ).toThrow(/could not read this tessellation/);
+    // A float32 file needs no float64 corners.
+    let asked = false;
+    expect(
+      worstWrittenDeviation(
+        ['float32'],
+        float32,
+        () => {
+          asked = true;
+          return null;
+        },
+        offPlane
+      ).maxDeviation
     ).toBe(0);
+    expect(asked).toBe(false);
   });
 });
