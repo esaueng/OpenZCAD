@@ -82,6 +82,12 @@ export interface DrawingSectionBody extends DrawingBodyTessellation {
    * and its cut edges cannot be dimensioned.
    */
   approximate?: string;
+  /**
+   * #2900: the plane crosses this body (it is cut, exactly or not), whether
+   * or not a face of it lies in the plane: a stepped cut's jog may leave
+   * none. Absent where the body lies wholly to one side.
+   */
+  crossed?: true;
 }
 
 /** Why a section cannot be drawn; the view shows the message. */

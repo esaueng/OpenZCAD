@@ -694,6 +694,12 @@ type ViewState =
        * is its tooltip, and the banner, readout and panel say it in full.
        */
       notBuilt?: true;
+      /**
+       * #2900: of a section refused beside pinned parts' own rows' cuts, the
+       * one build of each of those rows it was refused with: a newer answer
+       * may cut a part it could not, so the view is drawn again.
+       */
+      partBuilds?: ReadonlyMap<string, number>;
     };
 
 function sheetStatus(
@@ -1500,9 +1506,13 @@ function useViewProjections(
       const key = projectionKey(fingerprint, view);
       // #2840: a view drawn from a build of a part's row that the row has
       // since answered again is drawn again from the new answer (a failed
-      // one fails it), never kept beside it.
+      // one fails it), never kept beside it; #2900: and a section refused
+      // beside such a build is asked again.
       const kept = cache.current.get(key);
-      if (kept?.state === 'ready' && kept.partBuilds)
+      if (
+        (kept?.state === 'ready' || kept?.state === 'error') &&
+        kept.partBuilds
+      )
         for (const [rowKey, serial] of kept.partBuilds) {
           const entry = rows?.get(rowKey);
           if (
@@ -1976,7 +1986,10 @@ function useViewProjections(
               markers.current.delete(key);
               cache.current.set(key, {
                 state: 'error',
-                message: drawn.refusal
+                message: drawn.refusal,
+                ...(viewPartBuilds.has(key)
+                  ? { partBuilds: viewPartBuilds.get(key)! }
+                  : {})
               });
               continue;
             }

@@ -81,6 +81,12 @@ describe('sectionViewCut (#2900)', () => {
     );
   });
 
+  it('counts a body the kernel says is crossed with no face in the plane, as a stepped cut’s jog leaves it (review)', () => {
+    const jogged: DrawingSectionBody = { ...body(false), crossed: true };
+    const drawn = sectionViewCut([plate], missed, parts([plate, jogged]));
+    expect('bodies' in drawn && drawn.bodies.get(plate)?.body).toBe(jogged);
+  });
+
   it('draws from the active cut, a pinned part from its own, when the plane crosses the active row', () => {
     const active = body(true);
     const pinned = body(true);

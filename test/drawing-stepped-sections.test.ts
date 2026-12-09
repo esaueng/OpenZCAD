@@ -238,6 +238,25 @@ describe('stepped section on the kernel', () => {
     expect(body.cutFaces).toHaveLength(3);
   });
 
+  it('says a block is crossed where only its jog cuts it, with no face in the plane (#2900 review)', async () => {
+    // Nothing lies above z = 25, and everything above z = -1: the left
+    // half is kept whole, the right half removed, cut only at the jog.
+    const document = block();
+    const bodyId = document.bodyOrder[0]!;
+    const sheet = sheetOf(bodyId, {
+      depth: -25,
+      steps: [{ at: 20, depth: 1 }]
+    });
+    const section = sheet.views[1]!;
+    const cut = await adapter.drawingSection(
+      document,
+      [bodyId],
+      drawingSectionCut({ ...section, section: section.section! }, 'front')
+    );
+    expect(cut[bodyId]!.cutFaces).toEqual([]);
+    expect(cut[bodyId]!.crossed).toBe(true);
+  });
+
   it('cuts each strip at its own depth, hatches both, and draws no step line', async () => {
     const document = block();
     const bodyId = document.bodyOrder[0]!;

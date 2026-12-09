@@ -4749,7 +4749,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 ...(body.edgeCurves ? { edgeCurves: body.edgeCurves } : {}),
                 cutFaces: body.cutFaces,
                 edgeTopology: body.edgeTopology,
-                ...(body.approximate ? { approximate: body.approximate } : {})
+                ...(body.approximate ? { approximate: body.approximate } : {}),
+                ...(body.cut ? { crossed: true as const } : {})
               }
             : {
                 vertices: new Float32Array(),
@@ -12050,7 +12051,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 ...(body.edgeCurves ? { edgeCurves: body.edgeCurves } : {}),
                 cutFaces: body.cutFaces,
                 edgeTopology: body.edgeTopology,
-                ...(body.approximate ? { approximate: body.approximate } : {})
+                ...(body.approximate ? { approximate: body.approximate } : {}),
+                ...(body.cut ? { crossed: true as const } : {})
               }
             : {
                 vertices: new Float32Array(),

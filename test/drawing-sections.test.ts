@@ -642,6 +642,8 @@ describe('a section down a blind bore', () => {
     const kept = await sectionInputs(document, front);
     // x = 5 cuts the part: x ≤ 5 is behind a −X view at depth −5.
     expect(kept[bodyId]!.cutFaces.length).toBeGreaterThan(0);
+    // #2900: said crossed by the kernel itself.
+    expect(kept[bodyId]!.crossed).toBe(true);
     expect(hatchStrokes([], () => [0, 0])).toEqual([]);
   });
 });

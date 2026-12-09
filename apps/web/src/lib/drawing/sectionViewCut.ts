@@ -6,6 +6,8 @@ interface CutBody {
   cutFaces?: readonly number[];
   /** Why the body is cut from its mesh, where the kernel cut it inexactly. */
   approximate?: string;
+  /** Whether the kernel says the plane crosses it (`DrawingSectionBody`). */
+  crossed?: true;
 }
 
 /**
@@ -30,9 +32,16 @@ export interface SectionViewBody<B extends CutBody = CutBody> {
   rowKey?: string;
 }
 
-/** Whether the plane crosses a cut body (an approximate cut always does). */
+/**
+ * Whether the plane crosses a cut body: as the kernel says, or as a face in
+ * the plane or an approximate cut (always of a crossed body) shows.
+ */
 function crossed(body: CutBody): boolean {
-  return (body.cutFaces?.length ?? 0) > 0 || body.approximate !== undefined;
+  return (
+    body.crossed === true ||
+    (body.cutFaces?.length ?? 0) > 0 ||
+    body.approximate !== undefined
+  );
 }
 
 /**

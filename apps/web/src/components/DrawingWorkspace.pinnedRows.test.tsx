@@ -3510,6 +3510,39 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       ).toBe(true);
     });
 
+    it('asks a missed section again once a pinned part’s row that waited without the part lands with it (#2900 review)', async () => {
+      // Narrow's first build waits on a font and has no plate yet: the
+      // plate is left to Wide's cut, which misses it, so the view refuses.
+      let fontLanded = false;
+      const requestSection = vi.fn((row: ProjectDocument) =>
+        row.configurations!.activeRowId === NARROW
+          ? Promise.resolve(plateCut(row))
+          : missedCut()
+      );
+      const sheet = sectioned();
+      const shown = (resources: string) =>
+        sizedWorkspace(assembled, sheet, {
+          requestSection,
+          requestBodies: (row: ProjectDocument) =>
+            Promise.resolve({
+              bodies:
+                row.configurations!.activeRowId === NARROW && !fontLanded
+                  ? {}
+                  : sizedBodies(row)
+            }),
+          rowOptions: { waiting: (rowId) => rowId === NARROW && !fontLanded },
+          resources
+        });
+      const view = render(shown('0'));
+      await refusedSection();
+      // The font lands and Narrow builds and cuts the plate: drawn from it.
+      fontLanded = true;
+      view.rerender(shown('1'));
+      const canvas = await drawn(2);
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      expect(screen.queryAllByText(/Section A-A cannot be drawn/)).toEqual([]);
+    });
+
     it('still refuses a section whose active row’s cut failed rather than missed, beside a pinned part’s complete cut (#2900)', async () => {
       const requestSection = vi.fn((row: ProjectDocument) =>
         row.configurations!.activeRowId === NARROW
