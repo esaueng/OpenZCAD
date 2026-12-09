@@ -165,13 +165,18 @@ export interface ExportDialogProps {
   ): void;
   /**
    * Checks the mesh the export would write. `units` is the space its writer
-   * tessellates in: the export unit, or millimetres for glTF.
+   * tessellates in: the export unit, or millimetres for glTF. #2860: of the
+   * export's request, the files meshed there (`formats`) and whether each
+   * body is a file of its own (`perBody`); what the export would refuse
+   * rejects with `exportRefusal` set, and is said as the refusal.
    */
   onCheckQuality(
     deflection: number,
     options?: {
       angularTolerance?: number;
       units?: UnitSystem;
+      formats?: MeshExportDialogFormat[];
+      perBody?: boolean;
       onProgress?(progress: ExportProgress): void;
     }
   ): Promise<MeshQualityReport>;
@@ -444,7 +449,9 @@ export function ExportDialog({
     exportButtonRef.current?.focus();
     setFocusExport(false);
   }, [focusExport, phase]);
-  const scope = `${revision}:${bodies.map((body) => body.bodyId).join(',')}`;
+  const splitBodies = perBody && bodies.length > 1;
+  // #2860: one file per body is another request than one file of them all.
+  const scope = `${revision}:${splitBodies ? 'each:' : ''}${bodies.map((body) => body.bodyId).join(',')}`;
 
   // Escape must still close the dialog when focus has fallen out of it (a
   // click on the backdrop drops it on the body). The workspace keymap stands
@@ -493,6 +500,14 @@ export function ExportDialog({
   // a millimetre mesh, every other format meshes in the export unit itself.
   // A package of both is two meshes, and the check measures each (#2080).
   const checkUnits = tessellationUnitsOf(packageFormats, exportUnit);
+  /** #2860: the export's request for the files meshed in `units`. */
+  const checkRequest = (units: UnitSystem) => ({
+    formats: packageFormats.filter(
+      (entry) => (UNIT_FREE_FORMATS.has(entry) ? 'mm' : exportUnit) === units
+    ),
+    ...(splitBodies ? { perBody: true } : {}),
+    ...(units === 'mm' ? {} : { units })
+  });
   const bodyName = (bodyId: string) =>
     bodies.find((body) => body.bodyId === bodyId)?.name ?? bodyId;
   // The checks stand for one scope, limit and facet angle. Within them each
@@ -610,6 +625,16 @@ export function ExportDialog({
   }
 
   function checkFailed(checkError: unknown) {
+    // #2860: the export would refuse what was checked: that refusal is the
+    // answer, and no earlier verdict stands beside it.
+    if (
+      checkError instanceof Error &&
+      (checkError as { exportRefusal?: unknown }).exportRefusal === true
+    ) {
+      setSession(null);
+      setError({ kind: 'refused', message: checkError.message });
+      return;
+    }
     setError(
       describeFailure(checkError, {
         fallback:
@@ -648,7 +673,7 @@ export function ExportDialog({
         const result = await onCheckQuality(bound.meshDeflection, {
           onProgress: setProgress,
           ...(angularTolerance === undefined ? {} : { angularTolerance }),
-          ...(unit === 'mm' ? {} : { units: unit })
+          ...checkRequest(unit)
         });
         recordCheck(bound, unit, result);
       }
@@ -689,7 +714,7 @@ export function ExportDialog({
           results[unit] = await onCheckQuality(next, {
             onProgress: setProgress,
             ...(angularTolerance === undefined ? {} : { angularTolerance }),
-            ...(unit === 'mm' ? {} : { units: unit })
+            ...checkRequest(unit)
           });
         }
         // A unit added while this step ran was never meshed at `next`: the
@@ -760,7 +785,6 @@ export function ExportDialog({
     const extras = stlOnly
       ? []
       : extraFormats.filter((entry) => entry !== format);
-    const splitBodies = perBody && bodies.length > 1;
     const withMaterials =
       objMaterials && (format === 'obj' || extras.includes('obj'));
     saveFavourite({ format, extraFormats: extras, perBody, objMaterials });
@@ -792,7 +816,7 @@ export function ExportDialog({
     (option) => option.format !== format
   );
   const packaged =
-    (perBody && bodies.length > 1) ||
+    splitBodies ||
     extraFormats.some((entry) => entry !== format) ||
     (objMaterials && (format === 'obj' || extraFormats.includes('obj')));
 

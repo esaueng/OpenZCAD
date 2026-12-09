@@ -813,6 +813,63 @@ describe('ExportDialog', () => {
    * centimetre STL's 0.01052: the check measures both and holds the ZIP on
    * the worse, naming it.
    */
+  it('checks the export’s request: each unit’s formats and one file per body, and says its refusal (#2860)', async () => {
+    const user = userEvent.setup();
+    const refusal =
+      'Export refused: Pocket part is shown in configuration “Broken”, which cannot be built.';
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async (_deflection, options) => {
+        if (options?.perBody) return watertight('body_a', 'body_b');
+        throw Object.assign(new Error(refusal), { exportRefusal: true });
+      }
+    );
+    renderDialog({
+      onCheckQuality,
+      exportUnits: 'cm',
+      documentUnits: 'mm',
+      onExportUnitsChange: vi.fn()
+    });
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Also export glTF (GLB)' })
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    // One file of them all: the export would refuse it, and the check says
+    // so in the export's words rather than as a check that could not run.
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    expect(screen.queryByText(/could not run/)).toBeNull();
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    // Each unit's check carries the formats meshed in it; a refusal ends
+    // the check.
+    expect(onCheckQuality).toHaveBeenCalledOnce();
+    expect(onCheckQuality).toHaveBeenCalledWith(0.08, {
+      onProgress: expect.any(Function) as unknown,
+      formats: ['3mf'],
+      units: 'cm'
+    });
+    // One file per body is another request: the files it writes pass.
+    await user.click(
+      screen.getByRole('checkbox', { name: 'One file per body' })
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    expect(await screen.findByText(/measured deviation/)).toBeInTheDocument();
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(onCheckQuality).toHaveBeenCalledWith(0.08, {
+      onProgress: expect.any(Function) as unknown,
+      formats: ['3mf'],
+      perBody: true,
+      units: 'cm'
+    });
+    expect(onCheckQuality).toHaveBeenCalledWith(0.08, {
+      onProgress: expect.any(Function) as unknown,
+      formats: ['glb'],
+      perBody: true
+    });
+  });
+
   it('checks every unit a package meshes in and holds it on the worst', async () => {
     const user = userEvent.setup();
     const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(

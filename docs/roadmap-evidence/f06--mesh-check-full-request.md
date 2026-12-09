@@ -1,0 +1,5 @@
+---
+row: F06
+---
+
+The mesh export check takes the export's whole request (#2860), built by the one helper the export and the slicer hand-off use (`meshExportRequest`): another row is built in the worker as its mesh file is (`exportConfigurationRow`) and a row that fails is the check's answer, not a verdict on the app's build of it; one file asks for the scope STEP is asked for and one file per body checks each body on screen as its own file; a part pinned to a row that cannot be built is refused until the user chooses the active row for it, and a chosen substitution is refused in a format that keeps no record of it, as the writers refuse it. What the export would refuse is said in the dialog as the export's refusal rather than as a check that could not run (`test/configuration-row-active-override.test.ts`, `test/mesh-export-pinned-row-failure.test.ts`, `apps/web/src/worker/geometryWorker.test.ts`, `apps/web/src/lib/modelExportScope.test.ts`, `apps/web/src/components/ExportDialog.test.tsx`).
