@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { generateEncryptionKeyPair } from '@openzcad/crypto';
 import type { AuthSession } from '@openzcad/shared';
@@ -6,7 +8,7 @@ import {
   SESSION_READ_DEADLINE_MS,
   type AccountSessionRead
 } from '../accountSession';
-import { createKeySessionSignals } from './keySession';
+import { blockKeySessionFor, createKeySessionSignals } from './keySession';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -171,10 +173,10 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
 
   /**
    * The key session and published session as App's startup and Settings'
-   * refresh write them. Startup blocks keys on an answer without a session,
-   * and only an unavailable answer blocks as unanswered. The refresh keeps
-   * its read's answer while `follow` holds and allows keys at the revision
-   * it followed to.
+   * refresh write them (the wiring test below holds App to the same calls).
+   * Startup blocks keys through `blockKeySessionFor`. The refresh stops its
+   * retries once `follows` fails, keeps its read's answer only if `adopt`
+   * holds as it settles, and allows keys at the adopted revision.
    */
   function page() {
     let receive!: (notice: unknown) => void;
@@ -200,17 +202,16 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
           published.session = answer.session;
           return;
         }
-        if (answer.state === 'unavailable') keys.blockUnanswered();
-        else keys.block();
+        blockKeySessionFor(answer, keys);
         published.session = null;
       },
       settings(readAt: (signal: AbortSignal) => Promise<AuthSession>) {
         const guard = keys.capture();
         return (async () => {
           const answer = await readAccountSession(readAt, {
-            isCurrent: guard.follow
+            isCurrent: guard.follows
           });
-          if (!guard.follow() || answer.state === 'unavailable') return false;
+          if (!guard.adopt() || answer.state === 'unavailable') return false;
           if (answer.state === 'signed-out') {
             keys.block();
             published.session = null;
@@ -280,25 +281,88 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     }
   });
 
+  it('discards the read once a newer session was allowed, even after that session ended unmarked', async () => {
+    vi.useFakeTimers();
+    try {
+      // A second refresh signs in after startup's block; a 401 on a save then
+      // ends that session without moving the key-session revision.
+      const { app, kept } = await timeline((app) => {
+        const newer = app.keys.capture();
+        expect(newer.adopt()).toBe(true);
+        app.published.session = session;
+        expect(app.keys.allow(newer.revision())).toBe(true);
+        app.published.session = null;
+      });
+      expect(kept).toBe(false);
+      expect(app.published.session).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('follows only unanswered blocks and never a revision it did not see', () => {
     const app = page();
     const before = app.keys.capture();
     app.keys.block();
     const after = app.keys.capture();
-    app.keys.blockUnanswered();
-    app.keys.blockUnanswered();
+    blockKeySessionFor({ state: 'unavailable' }, app.keys);
+    blockKeySessionFor({ state: 'unavailable' }, app.keys);
     // A definite block before the capture does not reject it; one after does.
-    expect(before.follow()).toBe(false);
+    expect(before.follows()).toBe(false);
+    expect(before.adopt()).toBe(false);
     expect(before.current()).toBe(false);
     expect(after.current()).toBe(false);
-    expect(after.follow()).toBe(true);
+    // `follows` only checks; `adopt` takes the newer revision.
+    expect(after.follows()).toBe(true);
+    expect(after.current()).toBe(false);
+    expect(after.adopt()).toBe(true);
     expect(after.revision()).toBe(app.keys.revision());
     expect(after.current()).toBe(true);
-    // The followed revision is the one keys are allowed at; the older one
+    // The adopted revision is the one keys are allowed at; the older one
     // is not, so nothing begun before startup's block is revived.
     expect(app.keys.allow(after.revision() - 1)).toBe(false);
     expect(app.keys.allow(after.revision())).toBe(true);
     app.keys.begin();
-    expect(after.follow()).toBe(false);
+    expect(after.follows()).toBe(false);
+  });
+
+  it('blocks as unanswered only for an unavailable answer', () => {
+    for (const [answer, unanswered] of [
+      [{ state: 'unavailable' }, true],
+      [{ state: 'signed-out' }, false],
+      [null, false]
+    ] as const) {
+      const app = page();
+      const read = app.keys.capture();
+      blockKeySessionFor(answer, app.keys);
+      expect(app.keys.active()).toBe(false);
+      expect(read.current()).toBe(false);
+      expect(read.follows()).toBe(unanswered);
+    }
+  });
+
+  it('is how App blocks at startup and settles Settings’ session read', () => {
+    const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
+    const startup = app.slice(
+      app.indexOf("timedAsync('startup.session'"),
+      app.indexOf('void collaborationPromise.then')
+    );
+    expect(startup).toContain('else blockStartupKeys();');
+    expect(app).toContain(
+      'const blockStartupKeys = () => blockKeySessionFor(startupRead);'
+    );
+    const refresh = app.slice(
+      app.indexOf('async function refreshCloudConnection('),
+      app.indexOf('function openSettings()')
+    );
+    expect(refresh).toContain('const keySession = captureKeySession();');
+    expect(refresh).toContain('isCurrent: sessionReadIsCurrent');
+    expect(refresh).toMatch(/if \(!adoptSessionRead\(\)\) \{\s*return;/);
+    expect(refresh).toContain('allowKeySession(keySessionRevision());');
+    // Every check after the read settles stays exact.
+    expect(refresh.match(/keySession\.(follows|adopt)\(\)/g)).toEqual([
+      'keySession.follows()',
+      'keySession.adopt()'
+    ]);
   });
 });

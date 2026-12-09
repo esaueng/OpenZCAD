@@ -569,7 +569,7 @@ import {
   allowKeySession,
   announceKeySessionChange,
   blockKeySession,
-  blockKeySessionUnanswered,
+  blockKeySessionFor,
   captureKeySession,
   getKeySessionRevision,
   isCurrentKeySession,
@@ -10877,9 +10877,9 @@ export function App() {
         // organization mirror standing instead of publishing its own answer.
         const handoffSession = () =>
           startupRead ? startupDefersTo(startupRead, sessionRef.current) : null;
-        // Startup's check gave up without an answer: it blocks keys, but
-        // does not supersede a session read still on its way (#2938).
-        const sessionUnanswered = () => startupRead?.state === 'unavailable';
+        // An unavailable check blocks keys but does not supersede a session
+        // read still on its way (#2938); a 401 blocks as before.
+        const blockStartupKeys = () => blockKeySessionFor(startupRead);
         const sessionPromise = bootCloudFunctionsEnabledRef.current
           ? timedAsync('startup.session', async () => {
               // Only a 401 is signed out. A rate limit or server error is
@@ -11119,8 +11119,7 @@ export function App() {
           setCloudAvailable(canUseCloud);
           if (getKeySessionRevision() === keySessionRevision) {
             if (activeSession) allowKeySession(keySessionRevision);
-            else if (sessionUnanswered()) blockKeySessionUnanswered();
-            else blockKeySession();
+            else blockStartupKeys();
             sessionRef.current = activeSession;
             setSession(activeSession);
           }
@@ -18606,9 +18605,12 @@ export function App() {
     // The session read's own answer also stands when only startup's
     // unanswered check blocked the key session since it began (#2938): that
     // block says nothing about the account, while a sign-out, an account
-    // switch or a definite answer since then still discards it.
+    // switch, a definite answer or a newer session since then discards it.
+    const sessionReadOwned = () =>
+      cloudFunctionsEnabledRef.current && ownsMode();
     const sessionReadIsCurrent = () =>
-      cloudFunctionsEnabledRef.current && ownsMode() && keySession.follow();
+      sessionReadOwned() && keySession.follows();
+    const adoptSessionRead = () => sessionReadOwned() && keySession.adopt();
     setAuthConfigStatus('loading');
     // Re-enabling cloud features (or a refresh with no session yet) waits on
     // the account as a reload does; a signed-in refresh keeps its rows.
@@ -18623,6 +18625,7 @@ export function App() {
         ownsHealth,
         isCurrent,
         sessionReadIsCurrent,
+        adoptSessionRead,
         () => endAccountResolution(accountResolution),
         listedAccount
       );
@@ -18637,6 +18640,7 @@ export function App() {
     ownsHealth: () => boolean,
     isCurrent: () => boolean,
     sessionReadIsCurrent: () => boolean,
+    adoptSessionRead: () => boolean,
     accountKnown: () => void,
     listedAccount: UserId | null | undefined
   ) {
@@ -18657,7 +18661,7 @@ export function App() {
         isCurrent: sessionReadIsCurrent
       })
     ]);
-    if (!sessionReadIsCurrent()) {
+    if (!adoptSessionRead()) {
       return;
     }
     if (ownsAuth()) {

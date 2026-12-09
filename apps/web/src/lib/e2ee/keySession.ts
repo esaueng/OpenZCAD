@@ -38,6 +38,8 @@ export function createKeySessionSignals(transport: Transport) {
   // a teardown, a switch, another tab's notice or a definite block. A block
   // for a session check that answered nothing (#2938) leaves it alone.
   let informed = 0;
+  // The revision keys were last allowed at: a session published then.
+  let allowed = 0;
   const seen = new Set<string>();
   const completed = new Set<string>();
   const listeners = new Set<(event: KeySessionEvent) => void>();
@@ -98,18 +100,24 @@ export function createKeySessionSignals(transport: Transport) {
     },
     /**
      * Captures the revision one session read belongs to. `current` holds
-     * while nothing has moved the revision. `follow` also holds when only
-     * unanswered blocks moved it, and adopts the newer revision so that
-     * `allow` and later `current` checks use it; any teardown, switch,
-     * remote notice or definite block since the capture still rejects it.
+     * while nothing has moved the revision. `follows` also holds when only
+     * unanswered blocks moved it and keys are still held by them: any
+     * teardown, switch, remote notice or definite block since the capture
+     * rejects the read, and so does a newer session allowed since, which a
+     * later sign-out need not mark (#2938 review). `adopt` takes the newer
+     * revision for the read's answer, `allow` and later `current` checks.
      */
     capture: () => {
       let expected = revision;
+      const follows = () =>
+        revision === expected ||
+        (expected < revision && informed <= expected && allowed <= expected);
       return {
         revision: () => expected,
         current: () => revision === expected,
-        follow: () => {
-          if (expected < informed || expected > revision) return false;
+        follows,
+        adopt: () => {
+          if (!follows()) return false;
           expected = revision;
           return true;
         }
@@ -117,6 +125,7 @@ export function createKeySessionSignals(transport: Transport) {
     },
     allow: (expected: number) => {
       if (revision !== expected) return false;
+      allowed = revision;
       if (blocked) {
         blocked = false;
         notify('ready', false);
@@ -192,8 +201,19 @@ export const requestKeySessionRecheck = () => {
   signals().retry();
 };
 export const blockKeySession = () => signals().block();
-export const blockKeySessionUnanswered = () => signals().blockUnanswered();
 export const captureKeySession = () => signals().capture();
+/**
+ * Blocks keys for a startup session answer without a session. Only an
+ * unavailable answer, which says nothing about the account, blocks as
+ * unanswered (#2938); a signed-out answer, or none at all, blocks as before.
+ */
+export const blockKeySessionFor = (
+  answer: { state: 'signed-in' | 'signed-out' | 'unavailable' } | null,
+  keys: Pick<
+    ReturnType<typeof createKeySessionSignals>,
+    'block' | 'blockUnanswered'
+  > = signals()
+) => (answer?.state === 'unavailable' ? keys.blockUnanswered() : keys.block());
 export const allowKeySession = (revision: number) => signals().allow(revision);
 export const getKeySessionRevision = () => signals().revision();
 export const getKeySessionVersion = () => signals().version();
