@@ -2589,6 +2589,81 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       expect(screen.queryByText(/in the assembly/)).toBeNull();
     });
 
+    it('leaves a view unchecked while its pinned part’s row is drawn, never checking the active row’s part, then checks the part’s own (#2889)', async () => {
+      const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
+      let release!: () => void;
+      const built = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      render(
+        sizedWorkspace(assembled, sheet, {
+          requestDrawRow: drawRowFrom(async (row) => {
+            await built;
+            return { bodies: sizedBodies(row) };
+          })
+        })
+      );
+      // Narrow is still being built: the view will draw the plate at 40,
+      // so Wide's 70 mm plate is never what the check reads.
+      const unread = await screen.findByRole('list', {
+        name: 'Views not checked'
+      });
+      expect(unread).toHaveTextContent(
+        'Front: a part it draws in its own configuration is still being built.'
+      );
+      expect(
+        screen.queryByRole('list', { name: 'Missing dimensions' })
+      ).toBeNull();
+      expect(screen.queryByText(/x = 70/)).toBeNull();
+      expect(screen.queryByText(/Every size and position/)).toBeNull();
+      await act(async () => {
+        release();
+        await built;
+      });
+      await drawn(1);
+      // Drawn: the plate is checked as Narrow builds it.
+      const missing = await screen.findByRole('list', {
+        name: 'Missing dimensions'
+      });
+      expect(missing).toHaveTextContent('x = 40');
+      expect(missing).not.toHaveTextContent('x = 70');
+      expect(
+        screen.queryByRole('list', { name: 'Views not checked' })
+      ).toBeNull();
+    });
+
+    it('leaves a view unchecked whose pinned part’s row failed, never checking the active row’s part (#2889)', async () => {
+      const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
+      render(
+        sizedWorkspace(assembled, sheet, {
+          requestDrawRow: async () => ({
+            kind: 'failed',
+            stage: 'solve',
+            reason: 'Profile is Over-constrained.',
+            sketchId: 'sketch_profile',
+            status: 'Over-constrained',
+            transient: false
+          })
+        })
+      );
+      const canvas = await screen.findByRole('application', {
+        name: 'Sheet Sheet 1'
+      });
+      await waitFor(() =>
+        expect(
+          canvas.querySelector('.drawing-view.is-not-built')
+        ).not.toBeNull()
+      );
+      const unread = await screen.findByRole('list', {
+        name: 'Views not checked'
+      });
+      expect(unread).toHaveTextContent(
+        'Front: a part it draws in its own configuration could not be drawn ('
+      );
+      expect(screen.queryByText(/x = 70/)).toBeNull();
+      expect(screen.queryByText(/Every size and position/)).toBeNull();
+    });
+
     it('draws a part as the model has it, named and held, where its row does not show its body', async () => {
       // Third suppresses the plate: which body stands for the part there is
       // not known, so it is drawn as Wide has it and the guard names it.

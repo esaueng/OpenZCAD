@@ -6476,6 +6476,28 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         : [],
     [shownSheet, projections]
   );
+  /**
+   * #2889: each view on screen that draws pinned parts from their own rows
+   * (`projectionViewPartRows`) but is not drawn yet, with those parts'
+   * bodies and its state. Which of them its projection draws from those
+   * rows is known once it is drawn (`partRowsDrawn`); until then the active
+   * row's bodies stand for none of them.
+   */
+  const pendingPartRows = useMemo(() => {
+    const out = new Map<
+      DrawingViewId,
+      { bodyIds: readonly BodyId[]; state: ViewState | undefined }
+    >();
+    if (keptDrawing) return out;
+    for (const view of shownSheet?.views ?? []) {
+      const state = projections.get(view.viewId);
+      if (state?.state === 'ready') continue;
+      const parts = projectionViewPartRows(drawnKeyView(view));
+      if (parts.size > 0)
+        out.set(view.viewId, { bodyIds: [...parts.keys()], state });
+    }
+    return out;
+  }, [keptDrawing, shownSheet, projections, drawnKeyView]);
   /** #2463: whether a view on screen is drawn from a build that waited. */
   const drawsWaiting = useMemo(
     () =>
@@ -6505,7 +6527,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       sections.length === 0 &&
       exploded.length === 0 &&
       rowViews.size === 0 &&
-      partRowsDrawn.size === 0
+      partRowsDrawn.size === 0 &&
+      pendingPartRows.size === 0
     )
       return modelBodies;
     const merged: Record<string, DerivedBodyRepresentation | undefined> = {
@@ -6525,6 +6548,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     for (const { view, rows } of rowViews.values())
       for (const bodyId of view.bodyIds)
         merged[rowViewBodyKey(view.viewId, bodyId)] = rows[bodyId];
+    // #2889: a pinned part's body a view not drawn yet will draw from the
+    // part's own row is absent there until it is, never the active row's.
+    for (const [viewId, { bodyIds }] of pendingPartRows)
+      for (const bodyId of bodyIds)
+        merged[rowViewBodyKey(viewId, bodyId)] = undefined;
     // AS03 (v114): an exploded view's notes and balloons measure its parts
     // where it draws them, from the model the drawing on screen is of.
     const placements = keptDrawing?.explodedMatrices ?? explodedMatrices;
@@ -6563,7 +6591,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     keptDrawing,
     explodedMatrices,
     partRowsDrawn,
-    partRowBody
+    partRowBody,
+    pendingPartRows
   ]);
   // #2840: every body a pinned part may be drawn as, in the model now.
   const pinnedBodies = useMemo(() => allPinnedPartBodies(document), [document]);
@@ -7017,6 +7046,19 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             : `${name}: its configuration's geometry is unavailable here.`
       );
     }
+    // #2889: a view drawing pinned parts from their own rows is read once
+    // it is drawn; until then nothing of those parts is there to read.
+    for (const view of shownSheet?.views ?? []) {
+      const pending = pendingPartRows.get(view.viewId);
+      if (!pending || unread.has(view.viewId)) continue;
+      const name = viewLabel(view);
+      unread.set(
+        view.viewId,
+        pending.state?.state === 'error'
+          ? `${name}: a part it draws in its own configuration could not be drawn (${pending.state.message})`
+          : `${name}: a part it draws in its own configuration is still being built.`
+      );
+    }
     return unread;
   }, [
     shownSheet,
@@ -7024,7 +7066,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     keptDrawing,
     liveRowBodies,
     hasRowBodies,
-    modelBodies
+    modelBodies,
+    pendingPartRows
   ]);
   // D06: checked against the model the sheet draws, as its dimensions are.
   const dimensionAudit = useMemo(
