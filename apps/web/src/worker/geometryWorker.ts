@@ -428,6 +428,8 @@ export type GeometryWorkerRequest =
       document: ProjectDocument;
       rowId: string;
       request: DrawRowRequest;
+      /** #2552: a configuration row's background check. */
+      background?: boolean;
     }
   | {
       /**
@@ -3728,7 +3730,8 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
     // Behind everything else, and only once the messages already sent
     // have been read (`GeometryWorkerQueue`).
     ...((request.type === 'solve-sketch' ||
-      request.type === 'preview-geometry') &&
+      request.type === 'preview-geometry' ||
+      request.type === 'draw-row') &&
     request.background === true
       ? { background: true }
       : {}),

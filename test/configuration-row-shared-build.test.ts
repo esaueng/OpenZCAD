@@ -49,6 +49,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { buildConfigurationRowState } from '../apps/web/src/lib/useConfigurationRowGeometry';
+import { workerRowBuild } from './support/worker-row-build';
 import { prepareProjectInsert } from '../apps/web/src/lib/projectInsertPrepare';
 import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
 import { faceSketchAttachment } from '../apps/web/src/lib/faceSketchAttachment';
@@ -315,21 +316,13 @@ function verdictOf(
   return pair.verdict;
 }
 
-/** The viewport's build of a row, over the same exact kernel. */
+/** The viewport's build of a row, as App asks the same exact kernel. */
 function viewportRow(document: ProjectDocument, rowId: string) {
   return buildConfigurationRowState(
     document,
     rowId,
-    async (candidate) => {
-      const derived = await adapter.syncDocument(candidate);
-      return {
-        status: 'ready',
-        bodyRepresentations: derived.bodyRepresentations,
-        warnings: derived.warnings
-      } as never;
-    },
-    new AbortController().signal,
-    solve
+    workerRowBuild(adapter),
+    new AbortController().signal
   );
 }
 

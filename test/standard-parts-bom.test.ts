@@ -33,6 +33,8 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { buildConfigurationRowState } from '../apps/web/src/lib/useConfigurationRowGeometry';
+import { workerRowBuild } from './support/worker-row-build';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /**
  * M17 slice 3: standard parts in the AS03 bill of materials. A part is
@@ -147,7 +149,10 @@ describe('M17 standard parts in the bill of materials', () => {
 describe('M17 standard parts in the bill of materials: built', () => {
   let adapter: ExactKernelAdapter;
   beforeAll(async () => {
-    adapter = await createExactKernelAdapter();
+    // As the geometry worker's: it solves another row's sketches itself.
+    adapter = await createExactKernelAdapter({
+      solveConfigurationRowSketches: solvedConfigurationRow
+    });
   });
 
   function topFace(derived: DerivedState, bodyId: BodyId) {
@@ -333,12 +338,12 @@ describe('M17 standard parts in the bill of materials: built', () => {
       });
       const derived = await adapter.syncDocument(pinned);
       const built = { ...pinned, derived };
-      // The viewport's row build: a preview of the row, as Assemble draws it.
+      // The worker's one row build, as Assemble draws it.
       const row = (
         await buildConfigurationRowState(
           built,
           rowId,
-          (candidate) => adapter.previewGeometry(candidate),
+          workerRowBuild(adapter),
           new AbortController().signal
         )
       ).document;

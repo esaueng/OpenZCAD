@@ -1643,6 +1643,13 @@ export interface DrawRowRequest {
   bodyIds: BodyId[];
   /** Each section view's cut, by its plane's key (`sectionPlaneKey`). */
   sections: { key: string; plane: DrawingSectionPlane; bodyIds: BodyId[] }[];
+  /**
+   * #2552: keep every body the build has in `DrawRowResult.geometry`, not
+   * only the ones asked for. Assemble and View draw the whole row from it
+   * (and the row's health reads its status), with no drawing tessellation
+   * or mass of their own.
+   */
+  everyBody?: boolean;
 }
 
 /** What `ExactKernelAdapter.drawConfigurationRow` makes of a row. */
@@ -1655,7 +1662,8 @@ export type DrawRowResult =
       waiting: boolean;
       /**
        * The display geometry of the build, holding only the bodies asked
-       * for (as many as the build has): what dimensions measure.
+       * for (as many as the build has): what dimensions measure. Every
+       * body it has with `DrawRowRequest.everyBody`.
        */
       geometry: GeometryReadyState;
       /** Each asked body's drawing tessellation, as `drawingTessellation`. */
@@ -4877,7 +4885,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           for (const [bodyId, body] of Object.entries(
             ready.bodyRepresentations
           ))
-            if (asked.has(bodyId)) bodyRepresentations[body.bodyId] = body;
+            if (request.everyBody === true || asked.has(bodyId))
+              bodyRepresentations[body.bodyId] = body;
           drawn = {
             geometry: { ...ready, bodyRepresentations },
             pieces

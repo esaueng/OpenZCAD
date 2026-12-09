@@ -516,7 +516,14 @@ export interface GeometryWorkerApi {
     document: ProjectDocument,
     rowId: string,
     request: DrawRowRequest,
-    options?: { signal?: AbortSignal }
+    options?: {
+      signal?: AbortSignal;
+      /**
+       * #2552: a configuration row's background check, which the worker
+       * runs behind every other job (`GeometryWorkerQueue`).
+       */
+      background?: boolean;
+    }
   ): Promise<DrawRowResult>;
   /**
    * Counts the geometry worker's respawns (a crash, a stall): what it
@@ -2259,7 +2266,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         type: 'draw-row',
         document: documentForWorker(document),
         rowId,
-        request
+        request,
+        ...(options?.background ? { background: true } : {})
       });
       if (!posted.ok)
         return Promise.reject(workerOutage('Geometry worker unavailable.'));

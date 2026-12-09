@@ -964,6 +964,7 @@ import {
   reportedConfigurationRows,
   reportedInterferenceRows,
   reportedRowHealth,
+  wholeRowRequest,
   type BuildRowGeometry,
   type ConfigurationRowsReport
 } from './lib/configurationRowGeometry';
@@ -8952,18 +8953,12 @@ export function App() {
    */
   const [viewerRowId, setViewerRowId] = useState<string | null>(null);
   if (viewerRowId !== null && !viewMode) setViewerRowId(null);
-  const solveConfigurationRowSketch = useCallback(
-    (
-      rowDocument: ProjectDocument,
-      sketchId: SketchId,
-      options?: { signal?: AbortSignal; background?: boolean }
-    ): Promise<SketchSolveOutcome> =>
-      geometryRef.current.solveSketch(rowDocument, sketchId, options),
-    []
-  );
+  // #2552: a row Assemble or View draws, and every row's health, is the
+  // worker's one row build of it, kept whole (`everyBody`): classified as
+  // STEP export and Draw classify it, never by a build of its own.
   const buildConfigurationRowGeometry = useCallback<BuildRowGeometry>(
-    (rowDocument, options) =>
-      geometryRef.current.previewGeometry(rowDocument, options),
+    (source, rowId, options) =>
+      geometryRef.current.drawRow(source, rowId, wholeRowRequest(), options),
     []
   );
   /** AS04: interference checks and sweeps asked for, counted. */
@@ -48796,7 +48791,6 @@ export function App() {
           viewRowId={viewMode ? viewerRowId : null}
           assemble={assembleMode || drawingPartRows}
           build={buildConfigurationRowGeometry}
-          solve={solveConfigurationRowSketch}
           ready={exactGeometryReady}
           retry={configurationRowRetry}
           recover={configurationRowRecover}

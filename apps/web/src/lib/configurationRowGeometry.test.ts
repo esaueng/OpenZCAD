@@ -24,9 +24,9 @@ import {
 } from '@openzcad/shared';
 import {
   currentConfigurationRow,
-  displayedConfigurationRowIds,
-  type BuildRowGeometry
+  displayedConfigurationRowIds
 } from './configurationRowGeometry';
+import { rowBuild, type BuildAppliedRow } from '../test/rowAnswer';
 import {
   isWorkerOutage,
   workerOutage,
@@ -79,7 +79,7 @@ describe('a configuration row build an export reads', () => {
   it('is only the build of the row as the document now stands', async () => {
     let finish: (() => void) | undefined;
     let calls = 0;
-    const build: BuildRowGeometry = () => {
+    const build: BuildAppliedRow = () => {
       calls += 1;
       if (calls === 1) return Promise.resolve(ready);
       // The second build is still running.
@@ -89,7 +89,8 @@ describe('a configuration row build an export reads', () => {
     };
     const first = plate();
     const { result, rerender } = renderHook(
-      ({ document }) => useConfigurationRowGeometry(document, ['large'], build),
+      ({ document }) =>
+        useConfigurationRowGeometry(document, ['large'], rowBuild(build)),
       { initialProps: { document: first } }
     );
     await waitFor(() =>
@@ -136,10 +137,10 @@ describe('a configuration row build', () => {
         message: 'failed'
       }
     ];
-    const build: BuildRowGeometry = () =>
+    const build: BuildAppliedRow = () =>
       Promise.resolve({ ...ready, featureWarnings });
     const { result } = renderHook(() =>
-      useConfigurationRowGeometry(document, ['large'], build)
+      useConfigurationRowGeometry(document, ['large'], rowBuild(build))
     );
     await waitFor(() =>
       expect(currentConfigurationRow(result.current, 'large')).not.toBeNull()
@@ -153,23 +154,23 @@ describe('a configuration row build', () => {
 describe('a configuration row the worker could not take', () => {
   it('is never the row’s failure: the build rejects, and only a real failure is one', async () => {
     const document = plate();
-    const crashed: BuildRowGeometry = () =>
+    const crashed: BuildAppliedRow = () =>
       Promise.reject(workerOutage('Geometry worker crashed.'));
     await expect(
       evaluateConfigurationRow(
         document,
         'large',
-        crashed,
+        rowBuild(crashed),
         new AbortController().signal
       )
     ).rejects.toSatisfy(isWorkerOutage);
-    const refused: BuildRowGeometry = () =>
+    const refused: BuildAppliedRow = () =>
       Promise.reject(new Error('The fillet radius is too large.'));
     await expect(
       evaluateConfigurationRow(
         document,
         'large',
-        refused,
+        rowBuild(refused),
         new AbortController().signal
       )
     ).resolves.toMatchObject({
@@ -181,10 +182,10 @@ describe('a configuration row the worker could not take', () => {
 
   it('is shown in Assemble as still being built, with no failure of its own', async () => {
     const document = plate();
-    const build: BuildRowGeometry = () =>
+    const build: BuildAppliedRow = () =>
       Promise.reject(workerOutage('Geometry worker crashed.'));
     const { result } = renderHook(() =>
-      useConfigurationRowGeometry(document, ['large'], build)
+      useConfigurationRowGeometry(document, ['large'], rowBuild(build))
     );
     await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
     expect(result.current.failures?.has('large')).toBe(false);
@@ -210,7 +211,7 @@ describe('a configuration row built as a stand-in', () => {
     let fontLanded = false;
     let calls = 0;
     let finish: (() => void) | undefined;
-    const build: BuildRowGeometry = () => {
+    const build: BuildAppliedRow = () => {
       calls += 1;
       const built = fontLanded ? clean : standIn;
       if (calls !== 2) return Promise.resolve(built);
@@ -225,9 +226,8 @@ describe('a configuration row built as a stand-in', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           true,
-          undefined,
           retry
         ),
       { initialProps: { retry: 'a' } }
@@ -272,7 +272,7 @@ describe('a configuration row built as a stand-in', () => {
 
   it('is built once for each try, and stays marked while it stays a stand-in', async () => {
     let calls = 0;
-    const build: BuildRowGeometry = async () => {
+    const build: BuildAppliedRow = async () => {
       calls += 1;
       return standIn;
     };
@@ -282,9 +282,8 @@ describe('a configuration row built as a stand-in', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           true,
-          undefined,
           retry
         ),
       { initialProps: { retry: 'a' } }
@@ -306,7 +305,7 @@ describe('a configuration row built as a stand-in', () => {
       buildConfigurationRowState(
         document,
         'large',
-        async () => ready,
+        rowBuild(async () => ready),
         new AbortController().signal
       ).then(({ standIn, waiting }) => ({ standIn, waiting }));
     // The feature failed and nothing was awaited: a fillet too large, say.
@@ -327,7 +326,7 @@ describe('a configuration row built as a stand-in', () => {
   it('never stops a build under way for another try, and builds a stand-in that lands from before the asking once more', async () => {
     const signals: AbortSignal[] = [];
     const finish: ((ready: GeometryReadyState) => void)[] = [];
-    const build = vi.fn<BuildRowGeometry>((_row, options) => {
+    const build = vi.fn<BuildAppliedRow>((_row, options) => {
       signals.push(options.signal);
       return new Promise((resolve) => {
         finish.push(resolve);
@@ -339,9 +338,8 @@ describe('a configuration row built as a stand-in', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           true,
-          undefined,
           retry
         ),
       { initialProps: { retry: 'a' } }
@@ -384,7 +382,7 @@ describe('a configuration row built as a stand-in', () => {
   it('builds a row that lands clean once, however often another try was asked for meanwhile', async () => {
     const signals: AbortSignal[] = [];
     let finish: (ready: GeometryReadyState) => void = () => {};
-    const build = vi.fn<BuildRowGeometry>((_row, options) => {
+    const build = vi.fn<BuildAppliedRow>((_row, options) => {
       signals.push(options.signal);
       return new Promise((resolve) => {
         finish = resolve;
@@ -396,9 +394,8 @@ describe('a configuration row built as a stand-in', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           true,
-          undefined,
           retry
         ),
       { initialProps: { retry: 'a' } }
@@ -424,7 +421,7 @@ describe('a configuration row built as a stand-in', () => {
   it('keeps a row build under way while the model rebuilds, and builds nothing new until it is ready', async () => {
     const signals: AbortSignal[] = [];
     let finish: (ready: GeometryReadyState) => void = () => {};
-    const build = vi.fn<BuildRowGeometry>((_row, options) => {
+    const build = vi.fn<BuildAppliedRow>((_row, options) => {
       signals.push(options.signal);
       return new Promise((resolve) => {
         finish = resolve;
@@ -433,7 +430,12 @@ describe('a configuration row built as a stand-in', () => {
     const document = plate();
     const { result, rerender } = renderHook(
       ({ ready }) =>
-        useConfigurationRowGeometry(document, ['large'], build, ready),
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          rowBuild(build),
+          ready
+        ),
       { initialProps: { ready: true } }
     );
     await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
@@ -458,7 +460,7 @@ describe('a configuration row built as a stand-in', () => {
 
   it('tries a row again once the model is back after a worker restart failed it', async () => {
     let calls = 0;
-    const build = vi.fn<BuildRowGeometry>(() => {
+    const build = vi.fn<BuildAppliedRow>(() => {
       calls += 1;
       // The worker crashes during the first preview and rejects it.
       return calls === 1
@@ -468,7 +470,12 @@ describe('a configuration row built as a stand-in', () => {
     const document = plate();
     const { result, rerender } = renderHook(
       ({ ready }) =>
-        useConfigurationRowGeometry(document, ['large'], build, ready),
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          rowBuild(build),
+          ready
+        ),
       { initialProps: { ready: true } }
     );
     await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
@@ -485,13 +492,18 @@ describe('a configuration row built as a stand-in', () => {
   });
 
   it('tries a row that keeps taking the worker down once more, not for every restart', async () => {
-    const build = vi.fn<BuildRowGeometry>(() =>
+    const build = vi.fn<BuildAppliedRow>(() =>
       Promise.reject(workerOutage('Geometry worker restarted.', true))
     );
     const document = plate();
     const { result, rerender } = renderHook(
       ({ ready }) =>
-        useConfigurationRowGeometry(document, ['large'], build, ready),
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          rowBuild(build),
+          ready
+        ),
       { initialProps: { ready: true } }
     );
     await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
@@ -519,7 +531,7 @@ describe('a configuration row built as a stand-in', () => {
       waiting: true
     } as unknown as GeometryReadyState;
     let calls = 0;
-    const build = vi.fn<BuildRowGeometry>(() => {
+    const build = vi.fn<BuildAppliedRow>(() => {
       calls += 1;
       if (calls === 1) return Promise.resolve(standIn);
       // The recovery's try is left under way; later tries land clean.
@@ -532,7 +544,7 @@ describe('a configuration row built as a stand-in', () => {
     });
     const { result, rerender } = renderHook(
       ({ ready, rows }) =>
-        useConfigurationRowGeometry(document, rows, build, ready),
+        useConfigurationRowGeometry(document, rows, rowBuild(build), ready),
       { initialProps: { ready: true, rows: ['large'] } }
     );
     await waitFor(() =>
@@ -554,7 +566,7 @@ describe('a configuration row built as a stand-in', () => {
   });
 
   it('holds recoveries fonts landing ask for once a row keeps taking the worker down, though a check still tries again', async () => {
-    const build = vi.fn<BuildRowGeometry>(() =>
+    const build = vi.fn<BuildAppliedRow>(() =>
       Promise.reject(workerOutage('Geometry worker restarted.', true))
     );
     const document = plate();
@@ -563,9 +575,8 @@ describe('a configuration row built as a stand-in', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           ready,
-          undefined,
           retry,
           recover
         ),
@@ -605,7 +616,7 @@ describe('a configuration row built as a stand-in', () => {
 
   it('tries a failed row again when View names it afresh', async () => {
     let calls = 0;
-    const build = vi.fn<BuildRowGeometry>(() => {
+    const build = vi.fn<BuildAppliedRow>(() => {
       calls += 1;
       return calls <= 2
         ? Promise.reject(workerOutage('Geometry worker restarted.', true))
@@ -614,7 +625,7 @@ describe('a configuration row built as a stand-in', () => {
     const document = plate();
     const { result, rerender } = renderHook(
       ({ ready, rows }) =>
-        useConfigurationRowGeometry(document, rows, build, ready),
+        useConfigurationRowGeometry(document, rows, rowBuild(build), ready),
       { initialProps: { ready: true, rows: ['large'] as string[] } }
     );
     await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
@@ -634,11 +645,16 @@ describe('a configuration row built as a stand-in', () => {
   });
 
   it('starts no row while the model is not built, and starts it once it is', async () => {
-    const build = vi.fn<BuildRowGeometry>(() => Promise.resolve(clean));
+    const build = vi.fn<BuildAppliedRow>(() => Promise.resolve(clean));
     const document = plate();
     const { rerender } = renderHook(
       ({ ready }) =>
-        useConfigurationRowGeometry(document, ['large'], build, ready),
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          rowBuild(build),
+          ready
+        ),
       { initialProps: { ready: false } }
     );
     await act(async () => {
@@ -651,13 +667,13 @@ describe('a configuration row built as a stand-in', () => {
 
   it('still stops a build under way when the geometry it is of changes', async () => {
     const signals: AbortSignal[] = [];
-    const build = vi.fn<BuildRowGeometry>((_row, options) => {
+    const build = vi.fn<BuildAppliedRow>((_row, options) => {
       signals.push(options.signal);
       return new Promise(() => {});
     });
     const { rerender } = renderHook(
       ({ document }) =>
-        useConfigurationRowGeometry(document, ['large'], build, true),
+        useConfigurationRowGeometry(document, ['large'], rowBuild(build), true),
       { initialProps: { document: plate() } }
     );
     await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
@@ -669,7 +685,7 @@ describe('a configuration row built as a stand-in', () => {
 
   it('keeps a refused row as refused, with no build, and tries it again when asked', async () => {
     let calls = 0;
-    const build: BuildRowGeometry = async () => {
+    const build: BuildAppliedRow = async () => {
       calls += 1;
       throw new Error('The Large configuration could not be built.');
     };
@@ -679,9 +695,8 @@ describe('a configuration row built as a stand-in', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           true,
-          undefined,
           retry
         ),
       { initialProps: { retry: 'a' } }
@@ -744,7 +759,7 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
     // Neither face is in by the first build's budget; the first lands
     // during the first recovery's budget, the second after it.
     let fontsIn = 0;
-    const build = vi.fn<BuildRowGeometry>(async () =>
+    const build = vi.fn<BuildAppliedRow>(async () =>
       fontsIn >= 2 ? clean : waitingOnFont
     );
     const document = pinnedLarge();
@@ -753,9 +768,8 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           true,
-          undefined,
           '0',
           recover
         ),
@@ -793,7 +807,7 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
 
   it('builds a row again when the model builds to other geometry after a font recovery', async () => {
     let sourceIn = false;
-    const build = vi.fn<BuildRowGeometry>(async () =>
+    const build = vi.fn<BuildAppliedRow>(async () =>
       sourceIn ? clean : waitingOnFont
     );
     const document = plate();
@@ -802,9 +816,8 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           true,
-          undefined,
           '0',
           recover
         ),
@@ -827,14 +840,19 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
 
   it('builds a stand-in row again after each worker restart it was not out for', async () => {
     let calls = 0;
-    const build = vi.fn<BuildRowGeometry>(async () => {
+    const build = vi.fn<BuildAppliedRow>(async () => {
       calls += 1;
       return calls < 4 ? waitingOnFont : clean;
     });
     const document = plate();
     const { result, rerender } = renderHook(
       ({ ready }) =>
-        useConfigurationRowGeometry(document, ['large'], build, ready),
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          rowBuild(build),
+          ready
+        ),
       { initialProps: { ready: true } }
     );
     await waitFor(() => expect(build).toHaveBeenCalledTimes(1));
@@ -856,7 +874,7 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
     // Queued behind another job's crash once (1), then taking the worker
     // down itself twice (3, then 5): held past the bound, not at it.
     let calls = 0;
-    const build = vi.fn<BuildRowGeometry>(() => {
+    const build = vi.fn<BuildAppliedRow>(() => {
       calls += 1;
       return Promise.reject(
         calls === 1
@@ -867,7 +885,12 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
     const document = plate();
     const { result, rerender } = renderHook(
       ({ ready }) =>
-        useConfigurationRowGeometry(document, ['large'], build, ready),
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          rowBuild(build),
+          ready
+        ),
       { initialProps: { ready: true } }
     );
     await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
@@ -889,7 +912,7 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
     // Three times another job takes the worker down while this row's
     // preview still waits in its queue: the worker had not started it.
     let calls = 0;
-    const build = vi.fn<BuildRowGeometry>(() => {
+    const build = vi.fn<BuildAppliedRow>(() => {
       calls += 1;
       return calls <= 3
         ? Promise.reject(workerQueuedOutage('Geometry worker crashed.'))
@@ -898,7 +921,12 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
     const document = plate();
     const { result, rerender } = renderHook(
       ({ ready }) =>
-        useConfigurationRowGeometry(document, ['large'], build, ready),
+        useConfigurationRowGeometry(
+          document,
+          ['large'],
+          rowBuild(build),
+          ready
+        ),
       { initialProps: { ready: true } }
     );
     await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
@@ -918,7 +946,7 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
   it('still holds a row that takes the worker down before the worker says it started', async () => {
     // Each try runs the worker out of memory before its first word: the
     // host takes it for queued, every time.
-    const build = vi.fn<BuildRowGeometry>(() =>
+    const build = vi.fn<BuildAppliedRow>(() =>
       Promise.reject(workerQueuedOutage('Geometry worker crashed.'))
     );
     const document = plate();
@@ -927,9 +955,8 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           ready,
-          undefined,
           '0',
           recover
         ),
@@ -954,7 +981,7 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
   it('keeps a row named afresh owed its try when another pin stops that try', async () => {
     const pending: AbortSignal[] = [];
     let largeCalls = 0;
-    const build = vi.fn<BuildRowGeometry>((row, options) => {
+    const build = vi.fn<BuildAppliedRow>((row, options) => {
       if (rowOf(row) !== 'large') return Promise.resolve(clean);
       largeCalls += 1;
       // The row takes the worker down twice: its recoveries are spent.
@@ -973,7 +1000,7 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
     });
     const { result, rerender } = renderHook(
       ({ ready, rows }) =>
-        useConfigurationRowGeometry(document, rows, build, ready),
+        useConfigurationRowGeometry(document, rows, rowBuild(build), ready),
       { initialProps: { ready: true, rows: ['large'] as string[] } }
     );
     await waitFor(() => expect(result.current.errors.has('large')).toBe(true));
@@ -1006,7 +1033,7 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
   });
 
   it('holds a row that takes the worker down on every try, with results beside it not final', async () => {
-    const build = vi.fn<BuildRowGeometry>(() =>
+    const build = vi.fn<BuildAppliedRow>(() =>
       Promise.reject(workerOutage('Geometry worker went silent.', true))
     );
     const document = pinnedLarge();
@@ -1015,9 +1042,8 @@ describe('a configuration row’s automatic recovery (#2473)', () => {
         useConfigurationRowGeometry(
           document,
           ['large'],
-          build,
+          rowBuild(build),
           ready,
-          undefined,
           '0',
           recover
         ),
@@ -1084,7 +1110,7 @@ function ninetyNinePinned(): ProjectDocument {
 describe('the rows the workspace builds', () => {
   it('builds no pinned row outside View and Assemble, however often a dimension changes (P2)', async () => {
     let builds = 0;
-    const build: BuildRowGeometry = () => {
+    const build: BuildAppliedRow = () => {
       builds += 1;
       return Promise.resolve(ready);
     };
@@ -1100,7 +1126,11 @@ describe('the rows the workspace builds', () => {
     expect(rowsIn(pinned).filter(Boolean)).toEqual([]);
     const { rerender } = renderHook(
       ({ document }) =>
-        useConfigurationRowGeometry(document, rowsIn(document), build),
+        useConfigurationRowGeometry(
+          document,
+          rowsIn(document),
+          rowBuild(build)
+        ),
       { initialProps: { document: pinned } }
     );
     let document = pinned;
@@ -1128,12 +1158,12 @@ describe('the rows the workspace builds', () => {
     const rowId = 'wide\nvariant';
     document = addConfigurationRow(document, { rowId, name: 'Wide' });
     const built: string[] = [];
-    const build: BuildRowGeometry = (row) => {
+    const build: BuildAppliedRow = (row) => {
       built.push(row.configurations!.activeRowId);
       return Promise.resolve(ready);
     };
     const { result } = renderHook(() =>
-      useConfigurationRowGeometry(document, [rowId], build)
+      useConfigurationRowGeometry(document, [rowId], rowBuild(build))
     );
     await waitFor(() =>
       expect(currentConfigurationRow(result.current, rowId)).not.toBeNull()
@@ -1142,10 +1172,11 @@ describe('the rows the workspace builds', () => {
   });
 
   it('never says an error of an earlier document state (P3)', async () => {
-    const build: BuildRowGeometry = () => Promise.resolve(ready);
+    const build: BuildAppliedRow = () => Promise.resolve(ready);
     const failing = largeWidth(plate(), 'nosuch * 2');
     const { result, rerender } = renderHook(
-      ({ document }) => useConfigurationRowGeometry(document, ['large'], build),
+      ({ document }) =>
+        useConfigurationRowGeometry(document, ['large'], rowBuild(build)),
       { initialProps: { document: failing } }
     );
     await waitFor(() =>
@@ -1215,7 +1246,7 @@ describe('a configuration row’s standard parts (#2807)', () => {
       await buildConfigurationRowState(
         document,
         'b',
-        async () => built,
+        rowBuild(async () => built),
         new AbortController().signal
       )
     ).document;
