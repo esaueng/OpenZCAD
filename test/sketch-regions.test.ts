@@ -659,6 +659,128 @@ describe('computeSketchRegions', () => {
   });
 });
 
+function permutations<T>(items: T[]): T[][] {
+  if (items.length <= 1) return [items];
+  return items.flatMap((item, index) =>
+    permutations([...items.slice(0, index), ...items.slice(index + 1)]).map(
+      (rest) => [item, ...rest]
+    )
+  );
+}
+
+/** Profile ids and areas for every listing order of the same objects. */
+function profilesInEveryOrder(
+  objects: SketchRegionObject[],
+  tolerance?: number
+): { ids: string[]; areas: number[] }[] {
+  return permutations(objects).map((ordered) => {
+    const profiles = computeSketchProfileAnalysis(
+      ordered,
+      resolve,
+      tolerance
+    ).profiles;
+    return {
+      ids: profiles.map((profile) => profile.profileId).sort(),
+      areas: profiles.map((profile) => profile.area).sort((a, b) => a - b)
+    };
+  });
+}
+
+function expectOneResult(results: { ids: string[]; areas: number[] }[]): {
+  ids: string[];
+  areas: number[];
+} {
+  const first = results[0]!;
+  for (const result of results) {
+    expect(result.ids).toEqual(first.ids);
+    expect(result.areas).toHaveLength(first.areas.length);
+    result.areas.forEach((area, index) => {
+      expect(area).toBeCloseTo(first.areas[index]!, 6);
+    });
+  }
+  return first;
+}
+
+describe('endpoint node merging does not depend on object order (#2837)', () => {
+  it('splits a rectangle the same way with a sub-tolerance segment at its divider', () => {
+    // The issue's first repro: listed one way the divider failed to join the
+    // rectangle's left edge (one 200 profile), reversed it joined (two 100s).
+    const results = profilesInEveryOrder([
+      line(20, -5, 40, -5),
+      line(40, -5, 40, 5),
+      line(40, 5, 20, 5),
+      line(20, 5, 20, -5),
+      line(0, 0, 60, 0),
+      line(19.999998, -0.00000086, 19.9999995, 0.00000026)
+    ]);
+    const result = expectOneResult(results);
+    expect(result.areas).toEqual([
+      expect.closeTo(100, 4),
+      expect.closeTo(100, 4)
+    ]);
+  });
+
+  it('settles a crossing exactly one tolerance from a divider end the same way', () => {
+    // The issue's second repro: the long line meets the rectangle's left
+    // edge 1 µm — exactly the tolerance — above the divider's end there.
+    const results = profilesInEveryOrder([
+      line(45, -5, 55, -5),
+      line(55, -5, 55, 5),
+      line(55, 5, 45, 5),
+      line(45, 5, 45, -5),
+      line(0, 0, 60, 0),
+      line(0, -0.000002, 60, 0.000002)
+    ]);
+    const result = expectOneResult(results);
+    // Both halves, plus the sliver between the long line and the divider
+    // that stays open at the right edge (1.7 µm apart there).
+    expect(result.areas).toEqual([
+      expect.closeTo(0, 4),
+      expect.closeTo(50, 4),
+      expect.closeTo(50, 4)
+    ]);
+  });
+
+  it('closes a corner gap just inside the tolerance and leaves one just outside open', () => {
+    const tolerance = 1e-3;
+    const square = (gap: number): SketchRegionObject[] => [
+      line(0, 0, 10, 0),
+      line(10, 0, 10, 10),
+      line(10, 10, 0, 10),
+      line(0, 10, -gap, 0)
+    ];
+    const inside = expectOneResult(
+      profilesInEveryOrder(square(tolerance * 0.999), tolerance)
+    );
+    expect(inside.areas).toEqual([expect.closeTo(100, 1)]);
+    const outside = expectOneResult(
+      profilesInEveryOrder(square(tolerance * 1.001), tolerance)
+    );
+    expect(outside.areas).toEqual([]);
+  });
+
+  it('joins a transitive chain of ends into one node', () => {
+    // A is the bottom edge's end, C the left edge's end and B a dangling
+    // line's end: A–B and B–C are within the tolerance, A–C (1.6×) is not.
+    // Endpoints linked by steps each within the tolerance share one node,
+    // so the square closes in every order. First-come merging closed it
+    // only when B came before A and C.
+    const tolerance = 1e-3;
+    const results = profilesInEveryOrder(
+      [
+        line(10, 0, 0, 0),
+        line(10, 10, 10, 0),
+        line(0, 10, 10, 10),
+        line(0, 10, -1.6 * tolerance, 0),
+        line(-5, -5, -0.8 * tolerance, -0.5 * tolerance)
+      ],
+      tolerance
+    );
+    const result = expectOneResult(results);
+    expect(result.areas).toEqual([expect.closeTo(100, 1)]);
+  });
+});
+
 describe('regionAtPoint', () => {
   it('picks the smallest region containing the point', () => {
     const regions = computeSketchRegions([circle(63), circle(40)], resolve);

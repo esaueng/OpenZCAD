@@ -1613,8 +1613,6 @@ interface HalfEdge {
 }
 
 interface NodeRecord {
-  x: number;
-  y: number;
   outgoing: number[];
 }
 
@@ -2705,6 +2703,105 @@ function profileBounds(outer: RegionLoop): {
   };
 }
 
+/**
+ * Assigns each endpoint a graph node, returning one node id per point.
+ *
+ * Two endpoints share a node when a chain of endpoints links them with every
+ * step at most `mergeTolerance` long: the nodes are the connected components
+ * of the "within tolerance" graph (single linkage). That rule is transitive —
+ * A–B and B–C within tolerance put A, B and C on one node even when A–C is
+ * farther apart — and it depends only on the set of points, never on the
+ * order the sketch lists its objects in.
+ *
+ * The earlier first-come rule joined a point to the first node it met within
+ * tolerance, so with A–B–C the result depended on which of them came first
+ * (#2837). Where every component is a clique — each pair of its points within
+ * tolerance, as with ordinary coincident endpoints — both rules give the same
+ * nodes in every order; they differ only where the old result was itself
+ * order-dependent.
+ *
+ * Node ids number the components by their first point, so they are stable
+ * for a given order; the arrangement only uses them as identities.
+ */
+function mergeEndpointNodes(
+  points: Vec2Like[],
+  mergeTolerance: number
+): number[] {
+  // Coincident endpoints are the common case: give them one entry first.
+  const distinct: Vec2Like[] = [];
+  const distinctOf = new Map<string, number>();
+  const pointDistinct = points.map((point) => {
+    const key = `${point.x},${point.y}`;
+    let index = distinctOf.get(key);
+    if (index === undefined) {
+      index = distinct.length;
+      distinct.push(point);
+      distinctOf.set(key, index);
+    }
+    return index;
+  });
+
+  const parent = distinct.map((_, index) => index);
+  const find = (index: number): number => {
+    let root = index;
+    while (parent[root] !== root) root = parent[root]!;
+    while (parent[index] !== root) {
+      const up = parent[index]!;
+      parent[index] = root;
+      index = up;
+    }
+    return root;
+  };
+
+  // Cells twice the tolerance wide: two points within tolerance are at most
+  // one cell apart on each axis even after rounding in the division.
+  const cellSize = mergeTolerance * 2;
+  const cellOf = (point: Vec2Like): [number, number] => [
+    Math.floor(point.x / cellSize),
+    Math.floor(point.y / cellSize)
+  ];
+  const cells = new Map<string, number[]>();
+  distinct.forEach((point, index) => {
+    const [cellX, cellY] = cellOf(point);
+    const key = `${cellX},${cellY}`;
+    const bucket = cells.get(key);
+    if (bucket) bucket.push(index);
+    else cells.set(key, [index]);
+  });
+  distinct.forEach((point, index) => {
+    const [cellX, cellY] = cellOf(point);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (const other of cells.get(`${cellX + dx},${cellY + dy}`) ?? []) {
+          if (other <= index) continue;
+          const candidate = distinct[other]!;
+          if (
+            Math.hypot(candidate.x - point.x, candidate.y - point.y) <=
+            mergeTolerance
+          ) {
+            const left = find(index);
+            const right = find(other);
+            if (left !== right) {
+              parent[Math.max(left, right)] = Math.min(left, right);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  const nodeOfRoot = new Map<number, number>();
+  return pointDistinct.map((index) => {
+    const root = find(index);
+    let node = nodeOfRoot.get(root);
+    if (node === undefined) {
+      node = nodeOfRoot.size;
+      nodeOfRoot.set(root, node);
+    }
+    return node;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Main entry
 // ---------------------------------------------------------------------------
@@ -2720,42 +2817,30 @@ function extractSketchProfiles(
 
   const subCurves = buildSubCurves(curves, tolerance);
 
-  // Merge endpoints on a tolerance grid into shared nodes.
+  // Merge endpoints within the tolerance into shared nodes.
   const mergeTolerance = Math.max(tolerance, 1e-7);
-  const nodes: NodeRecord[] = [];
-  const nodeIndex = new Map<string, number[]>();
-  const nodeFor = (point: Vec2Like): number => {
-    const gridX = Math.round(point.x / mergeTolerance);
-    const gridY = Math.round(point.y / mergeTolerance);
-    for (let dx = -1; dx <= 1; dx += 1) {
-      for (let dy = -1; dy <= 1; dy += 1) {
-        const candidates = nodeIndex.get(`${gridX + dx},${gridY + dy}`) ?? [];
-        const existing = candidates.find((candidate) => {
-          const node = nodes[candidate]!;
-          return (
-            Math.hypot(node.x - point.x, node.y - point.y) <= mergeTolerance
-          );
-        });
-        if (existing !== undefined) {
-          return existing;
-        }
-      }
-    }
-    const id = nodes.length;
-    nodes.push({ x: point.x, y: point.y, outgoing: [] });
-    const key = `${gridX},${gridY}`;
-    nodeIndex.set(key, [...(nodeIndex.get(key) ?? []), id]);
-    return id;
-  };
+  const endpointNodes = mergeEndpointNodes(
+    subCurves.flatMap((sub) => [sub.start, sub.end]),
+    mergeTolerance
+  );
+  const nodes: NodeRecord[] = Array.from(
+    {
+      length: endpointNodes.reduce(
+        (count, node) => Math.max(count, node + 1),
+        0
+      )
+    },
+    () => ({ outgoing: [] })
+  );
 
   // Pieces of overlapping collinear segments run between the same two nodes
   // once `buildSubCurves` has cut them at each other's ends. A straight edge
   // is fixed by its ends, so those pieces are one edge: keep the canonical
   // source's piece, or the twin edges would trace zero-area slivers and leave
   // the cells on either side unclosed.
-  const ends = subCurves.map((sub) => ({
-    start: nodeFor(sub.start),
-    end: nodeFor(sub.end)
+  const ends = subCurves.map((_, index) => ({
+    start: endpointNodes[index * 2]!,
+    end: endpointNodes[index * 2 + 1]!
   }));
   const straightEdges = new Map<string, SubCurve>();
   subCurves.forEach((sub, index) => {
