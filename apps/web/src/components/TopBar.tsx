@@ -531,7 +531,11 @@ export function TopBar({
   const refocusProjectTitleRef = useRef(false);
   const fileMenuRef = useRef<HTMLDetailsElement>(null);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
-  useEffect(
+  // #2913: a layout effect, so the open menu's STEP and IGES say Checking…
+  // in the same task that renders the menu open. A passive effect left them
+  // on for the frames until the plan's check began, then off: a press that
+  // landed as they turned off did nothing, and the menu stayed open.
+  useLayoutEffect(
     () => (fileMenuOpen ? onExactExportShown?.() : undefined),
     [fileMenuOpen, onExactExportShown]
   );
