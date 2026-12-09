@@ -6,6 +6,9 @@ export interface QueuedGeometryJob {
    * check). It runs behind every other job, and only once the messages
    * already sent to the worker have been read, so a cancel of it, or the
    * user's own request, posted while the job before it ran, comes first.
+   * The read is taken again right before it starts whenever another job
+   * ran since its last one (#2550): a long export's synchronous work holds
+   * back every message posted meanwhile.
    */
   background?: boolean;
 }
@@ -25,8 +28,13 @@ export class GeometryWorkerQueue<TJob extends QueuedGeometryJob> {
   private pendingBroadcast: TJob | null = null;
   private running = false;
   private current: TJob | null = null;
-  /** Background jobs that have already waited for the messages before them. */
-  private readonly yielded = new WeakSet<TJob>();
+  /** Jobs started so far: a background job's wait is good until the next. */
+  private started = 0;
+  /**
+   * Each background job's last wait for the messages before it, as the
+   * count of jobs started then. It may start only while that is current.
+   */
+  private readonly yieldedAt = new WeakMap<TJob, number>();
   private readonly idleWaiters = new Set<() => void>();
 
   constructor(
@@ -86,16 +94,20 @@ export class GeometryWorkerQueue<TJob extends QueuedGeometryJob> {
       while (this.hasQueuedJob()) {
         const job = this.nextJob();
         if (!job) continue;
-        if (job.background && !this.yielded.has(job)) {
+        if (job.background && this.yieldedAt.get(job) !== this.started) {
           // Back at the head of the background jobs while the worker reads
           // what was posted meanwhile; anything else that arrived goes
-          // first, and a cancelled job is skipped when it surfaces.
-          this.yielded.add(job);
+          // first, and a cancelled job is skipped when it surfaces. A wait
+          // taken before another job ran is spent (#2550): that job's
+          // synchronous kernel work kept the messages posted during it
+          // unread, so the worker reads again.
+          this.yieldedAt.set(job, this.started);
           this.explicitJobs.unshift(job);
           await this.waitForMessages();
           continue;
         }
         this.current = job;
+        this.started += 1;
         try {
           await this.run(job);
         } finally {

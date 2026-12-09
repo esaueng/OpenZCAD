@@ -22,7 +22,8 @@ import { geometryContentKey } from '../worker/exactRebuildCache';
 import {
   isWorkerDown,
   isWorkerOutage,
-  isWorkerQueued
+  isWorkerQueued,
+  isWorkerQueuedBehindStarted
 } from '../lib/backgroundWork';
 
 // AS09 slice 4: the loop check the client asks before an export that
@@ -889,6 +890,94 @@ describe('useGeometryWorker', () => {
       // rests on a hint.
       expect(isWorkerDown(reason)).toBe(true);
       expect(isWorkerQueued(reason)).toBe(true);
+      // Behind a request the worker had started (#2550).
+      expect(isWorkerQueuedBehindStarted(reason)).toBe(true);
+    }
+  });
+  it('hints a request queued behind a cancelled job still under way as behind it, and one behind a finished job only as queued (#2550)', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const outcome = async (
+      worker: number,
+      lastPhase: 'rebuilding' | 'ready',
+      cancel: boolean
+    ) => {
+      const abort = new AbortController();
+      const running = result.current.previewGeometry(document, {
+        signal: abort.signal,
+        background: true
+      });
+      void running.catch(() => undefined);
+      const { requestId: runningId } = FakeWorker.instances[
+        worker
+      ]!.postMessage.mock.calls.at(-1)![0] as { requestId: string };
+      const queued = result.current.previewGeometry(document, {
+        signal: new AbortController().signal,
+        background: true
+      });
+      await act(async () => {
+        FakeWorker.instances[worker]!.emit({
+          type: 'state',
+          phase: 'rebuilding',
+          projectId: document.projectId,
+          version: document.version,
+          requestId: runningId,
+          stale: true
+        });
+      });
+      // Cancelled while its kernel call still runs: no longer pending.
+      if (cancel) abort.abort();
+      if (lastPhase === 'ready')
+        await act(async () => {
+          FakeWorker.instances[worker]!.emit({
+            type: 'state',
+            phase: 'ready',
+            projectId: document.projectId,
+            version: document.version,
+            requestId: runningId,
+            stale: false
+          });
+        });
+      const settled = Promise.allSettled([queued]);
+      await act(async () => {
+        FakeWorker.instances[worker]!.onerror?.({} as ErrorEvent);
+      });
+      const [waited] = await settled;
+      return (waited as PromiseRejectedResult).reason as unknown;
+    };
+    const behindCancelled = await outcome(0, 'rebuilding', true);
+    expect(isWorkerQueued(behindCancelled)).toBe(true);
+    expect(isWorkerQueuedBehindStarted(behindCancelled)).toBe(true);
+    // The job before it said it ended: the queued one may have started.
+    const behindFinished = await outcome(1, 'ready', false);
+    expect(isWorkerQueued(behindFinished)).toBe(true);
+    expect(isWorkerQueuedBehindStarted(behindFinished)).toBe(false);
+  });
+  it('hints queued requests without a started one ahead of them only as queued (#2550)', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    // Neither said it started: either may be what took the worker down.
+    const first = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const second = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const outcomes = Promise.allSettled([first, second]);
+    await act(async () => {
+      FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
+    });
+    for (const outcome of await outcomes) {
+      expect(outcome).toMatchObject({ status: 'rejected' });
+      const reason: unknown = (outcome as PromiseRejectedResult).reason;
+      expect(isWorkerQueued(reason)).toBe(true);
+      expect(isWorkerQueuedBehindStarted(reason)).toBe(false);
     }
   });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {

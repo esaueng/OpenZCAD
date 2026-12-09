@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GeometryWorkerQueue } from './geometryWorkerQueue';
 
 interface Job {
@@ -90,6 +90,66 @@ describe('GeometryWorkerQueue', () => {
     first.resolve();
     await queue.whenIdle();
     expect(started).toEqual(['running', 'user-solve']);
+  });
+
+  describe('after a long foreground job (#2550)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('reads a cancel and the user’s solve posted during the job before starting a background job that already waited once', async () => {
+      // The race: the row's background solve spends its one wait before an
+      // export arrives; the export then runs first, and while its
+      // synchronous kernel work holds the thread the main thread posts a
+      // cancel of the row's solve and then the user's own solve. The queue
+      // used to start the row's solve as the export finished, its wait
+      // already spent, before the worker read either message.
+      vi.useFakeTimers();
+      const exporting = deferred();
+      const cancelled = new Set<string>();
+      const started: string[] = [];
+      const queue = new GeometryWorkerQueue<Job>(async (job) => {
+        if (job.requestId && cancelled.delete(job.requestId)) return;
+        started.push(job.requestId ?? 'broadcast');
+        if (job.requestId === 'export') await exporting.promise;
+      });
+      queue.enqueue({ value: 1, requestId: 'row-solve', background: true });
+      // The export's message, read during the row's wait.
+      queue.enqueue({ value: 2, requestId: 'export' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(started).toEqual(['export']);
+      // Posted while the export runs; dispatched once it yields the thread.
+      setTimeout(() => {
+        cancelled.add('row-solve');
+        queue.enqueue({ value: 3, requestId: 'user-solve' });
+      }, 0);
+      exporting.resolve();
+      const idle = queue.whenIdle();
+      await vi.runAllTimersAsync();
+      await idle;
+      expect(started).toEqual(['export', 'user-solve']);
+    });
+
+    it('still runs a background job nobody cancelled once the jobs ahead of it are done', async () => {
+      vi.useFakeTimers();
+      const exporting = deferred();
+      const started: string[] = [];
+      const queue = new GeometryWorkerQueue<Job>(async (job) => {
+        started.push(job.requestId ?? 'broadcast');
+        if (job.requestId === 'export') await exporting.promise;
+      });
+      queue.enqueue({ value: 1, requestId: 'row-solve', background: true });
+      queue.enqueue({ value: 2, requestId: 'export' });
+      await vi.advanceTimersByTimeAsync(0);
+      setTimeout(() => {
+        queue.enqueue({ value: 3, requestId: 'user-solve' });
+      }, 0);
+      exporting.resolve();
+      const idle = queue.whenIdle();
+      await vi.runAllTimersAsync();
+      await idle;
+      expect(started).toEqual(['export', 'user-solve', 'row-solve']);
+    });
   });
 
   it('runs background work behind the user’s requests and the live broadcast', async () => {

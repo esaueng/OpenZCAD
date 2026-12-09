@@ -553,6 +553,7 @@ import {
   lazyWithStaleChunkNotice,
   isOffline,
   loadRetryingOnReconnect,
+  loadChunkRetryingFresh,
   loadWhenOnline,
   OFFLINE_CHUNK_MESSAGE,
   preloadableLazy,
@@ -1751,9 +1752,13 @@ function MoveOverlay(props: ComponentProps<typeof LazyMoveOverlay>) {
 // row's background check, which draw nothing themselves; loaded once a model
 // has a configuration table (`useRetryingImport`). Until it loads no row is
 // built, and Assemble shows its pinned parts as not built yet, never as the
-// model's; a load that fails is tried again, and the parts say so.
-const loadConfigurationRowsHost = () =>
-  import('./components/ConfigurationRowsHost');
+// model's; a load that fails is tried again, and the parts say so. Each try
+// after a failed download asks for the chunk afresh (#2550): Chrome 155 and
+// earlier would otherwise answer every retry with the cached failure.
+const loadConfigurationRowsHost = loadChunkRetryingFresh(
+  'ConfigurationRowsHost',
+  () => import('./components/ConfigurationRowsHost')
+);
 // The compact workspace's View and Tweak trays (U12 slice 7): loaded only
 // where the compact workspace is in force, off the entry chunk.
 const LazyCompactModeTray = lazyWithStaleChunkNotice(

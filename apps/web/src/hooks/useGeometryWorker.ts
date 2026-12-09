@@ -924,9 +924,15 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       // A request the worker had not said it started (its clock never left
       // null) was most likely still queued behind the job that took the
       // worker down: said so, as a hint (`isWorkerQueued`), but still
-      // worker-down, so no bound on restarts depends on it (#2473).
+      // worker-down, so no bound on restarts depends on it (#2473). Said
+      // more firmly when the newest state the worker sent was a job under
+      // way (#2550): that job (a cancelled one too) was most likely the one
+      // running. Still a hint, since a crash can be handled before the
+      // worker's last messages: anything bounding restarts still counts it.
+      const started =
+        workerPhase === 'loading-remus' || workerPhase === 'rebuilding';
       const queued = isWorkerDown(error)
-        ? workerQueuedOutage(error.message)
+        ? workerQueuedOutage(error.message, started)
         : error;
       for (const pending of pendingRequests()) {
         for (const [requestId, request] of pending) {
