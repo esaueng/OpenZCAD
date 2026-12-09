@@ -391,6 +391,41 @@ describe('Tooltip', () => {
         );
       });
 
+      it('keeps the help of a toggle that reveals a flyout it does not own', () => {
+        // The phone rail's More tools: expanding the fold shows a section
+        // panel that Section opened, beside the rail, level with More.
+        const MoreTools = ({ expanded }: { expanded: boolean }) => (
+          <div data-tooltip-side="left">
+            <div
+              role="toolbar"
+              aria-label="Rail"
+              style={{ flexDirection: 'column' }}
+            >
+              <Tooltip label="More view tools">
+                <button
+                  type="button"
+                  aria-label="Point relations"
+                  aria-expanded={expanded}
+                >
+                  M
+                </button>
+              </Tooltip>
+              {expanded && (
+                <div id="section" data-rail-flyout="" aria-label="Flyout" />
+              )}
+            </div>
+          </div>
+        );
+        const { rerender } = render(<MoreTools expanded={false} />);
+        const more = screen.getByRole('button', { name: 'Point relations' });
+
+        fireEvent.focus(more);
+        rerender(<MoreTools expanded />);
+        const tooltip = screen.getByRole('tooltip');
+        expect(tooltip).toHaveTextContent(/^More view tools$/);
+        expect(more).toHaveAttribute('aria-describedby', tooltip.id);
+      });
+
       it('keeps the help of an expanded toggle with nothing beside it', () => {
         // The More tools toggle expands the rail itself, not a flyout.
         boxes.Flyout = box(0, 0, 0, 0);
@@ -422,9 +457,9 @@ describe('Tooltip', () => {
       });
     });
 
-    describe('toggles that do not name their flyout', () => {
+    describe('toggles whose panels share a flyout column', () => {
       // The Tweak rail: Parts and Parameters open panels into one flyout
-      // column, both at once, and neither sets aria-controls.
+      // column, both at once; each names its own in aria-controls.
       const TweakRail = ({
         partsOpen,
         parametersOpen
@@ -443,6 +478,7 @@ describe('Tooltip', () => {
                 type="button"
                 aria-label="Parts"
                 aria-expanded={partsOpen}
+                aria-controls={partsOpen ? 'parts-list' : undefined}
               >
                 P
               </button>
@@ -452,14 +488,17 @@ describe('Tooltip', () => {
                 type="button"
                 aria-label="Parameters"
                 aria-expanded={parametersOpen}
+                aria-controls={parametersOpen ? 'parameter-table' : undefined}
               >
                 T
               </button>
             </Tooltip>
           </div>
           <div data-rail-flyouts="">
-            {partsOpen && <aside aria-label="Parts list" />}
-            {parametersOpen && <aside aria-label="Parameter table" />}
+            {partsOpen && <aside id="parts-list" aria-label="Parts list" />}
+            {parametersOpen && (
+              <aside id="parameter-table" aria-label="Parameter table" />
+            )}
           </div>
         </>
       );
@@ -483,6 +522,17 @@ describe('Tooltip', () => {
         expect(
           screen.getByRole('button', { name: 'Parameters' })
         ).toHaveAttribute('aria-describedby', tooltip.id);
+      });
+
+      it('keeps help hidden when focus comes back to an open toggle', () => {
+        // Opened earlier (by a click, or Enter before tabbing away): the
+        // list is still open when Parts takes focus again.
+        render(<TweakRail partsOpen parametersOpen={false} />);
+        const parts = screen.getByRole('button', { name: 'Parts' });
+
+        fireEvent.focus(parts);
+        expect(screen.queryByRole('tooltip')).toBeNull();
+        expect(parts).not.toHaveAttribute('aria-describedby');
       });
 
       it('hides the help over the panel its keyboard activation opens', () => {

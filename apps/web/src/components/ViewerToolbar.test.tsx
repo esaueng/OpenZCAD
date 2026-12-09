@@ -802,8 +802,11 @@ describe('the section button and its panel', () => {
   it('takes the panel down when the cut is switched off elsewhere', () => {
     const view = renderSection({ plane: 'XY', offset: 3 });
     expect(panel()).not.toBeNull();
+    // The button names the controls it shows (#2630).
+    expect(sectionButton()).toHaveAttribute('aria-controls', panel()?.id);
     view.rerender(undefined);
     expect(panel()).toBeNull();
+    expect(sectionButton()).not.toHaveAttribute('aria-controls');
   });
 
   it('leaves hidden controls hidden when the bar mounts again', () => {
