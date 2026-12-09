@@ -115,18 +115,23 @@ describe('report-bundle-sizes --check', () => {
         remus: { commit: 'b'.repeat(40) }
       })
     );
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      OPENZCAD_BUNDLE_DIST: dist
-    };
+    const env: NodeJS.ProcessEnv = { ...process.env };
     delete env.GITHUB_ACTIONS;
     delete env.OPENZCAD_BUNDLE_REPORT_PATH;
     delete env.OPENZCAD_BUNDLE_GITHUB_SUMMARY;
-    const result = spawnSync(process.execPath, [SCRIPT, '--check'], {
-      env,
-      encoding: 'utf8',
-      maxBuffer: 16 * 1024 * 1024
-    });
+    const result = spawnSync(
+      process.execPath,
+      [SCRIPT, '--check', `--dist=${dist}`],
+      { env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
+    );
+    if (result.error) {
+      throw result.error;
+    }
+    if (result.stdout.trim() === '') {
+      throw new Error(
+        `report-bundle-sizes produced no report (exit ${result.status}): ${result.stderr}`
+      );
+    }
     const report = JSON.parse(result.stdout) as {
       budgets: {
         defaultRawBytes: number;

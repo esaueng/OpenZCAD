@@ -21,10 +21,13 @@ import {
   measureKernelWasm
 } from './bundle-size-policy.mjs';
 
-// `OPENZCAD_BUNDLE_DIST` points the report at another build output; the
-// script's own tests use it to check a synthetic dist.
-const DIST = process.env.OPENZCAD_BUNDLE_DIST
-  ? resolve(process.env.OPENZCAD_BUNDLE_DIST)
+// `--dist=<dir>` points the report at another build output; the script's own
+// tests use it to check a synthetic dist. It is an explicit argument rather
+// than an environment variable so `pnpm build` always checks the output it
+// just produced.
+const DIST_ARG = process.argv.find((arg) => arg.startsWith('--dist='));
+const DIST = DIST_ARG
+  ? resolve(DIST_ARG.slice('--dist='.length))
   : fileURLToPath(new URL('../apps/web/dist/', import.meta.url));
 const REPORTED_EXTENSIONS = new Set(['.css', '.js', '.mjs', '.wasm']);
 const CHECK = process.argv.includes('--check');
