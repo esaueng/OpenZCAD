@@ -871,6 +871,40 @@ describe('mergeEndpointNodes', () => {
     expect(stats.distanceChecks).toBeGreaterThan(0);
     expect(stats.distanceChecks).toBeLessThan(points.length * 4);
   });
+  it('stays near-linear on two dense clusters just beyond tolerance apart', () => {
+    // Each cluster fits one cell and their bounding boxes are 0.78 apart,
+    // but every pair across them is at least 1.06 apart: scanning the pairs
+    // until a link turns up would compare all 400 million.
+    const points: { x: number; y: number }[] = [];
+    for (let k = 0; k < 20000; k += 1) {
+      const t = -0.1 + (0.2 * k) / 19999;
+      points.push({ x: 0.35 + t, y: 0.35 - t }, { x: 1.1 + t, y: 1.1 - t });
+    }
+    const stats = { distanceChecks: 0 };
+    const ids = mergeEndpointNodes(points, 1, stats);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(stats.distanceChecks).toBeLessThan(points.length * 4);
+  });
+
+  it('settles a cell that rounding leaves unconfirmed', () => {
+    // At 2^53 scale two points √2 apart share a cell of a tolerance of 1;
+    // the third links them. Listed diagonal ends first, the cell's first
+    // point does not reach the second.
+    const base = 2 ** 53 * ((1 / Math.SQRT2) * 0.99);
+    const points = [
+      { x: base + 1, y: base + 1 },
+      { x: base + 2, y: base + 2 },
+      { x: base + 1, y: base + 2 }
+    ];
+    const expected = partition(bruteForceComponents(points, 1));
+    expect(expected.split('|')).toHaveLength(1);
+    expect(partition(mergeEndpointNodes(points, 1))).toBe(expected);
+    const far = [points[0]!, points[1]!];
+    expect(partition(mergeEndpointNodes(far, 1))).toBe(
+      partition(bruteForceComponents(far, 1))
+    );
+  });
 });
 
 describe('regionAtPoint', () => {

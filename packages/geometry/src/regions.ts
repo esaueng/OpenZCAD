@@ -2815,6 +2815,75 @@ export function mergeEndpointNodes(
     if (within(cell.members[0]!, index)) union(cell.members[0]!, index);
     else cell.clique = false;
   });
+  /**
+   * Some pair, one point from each set, within tolerance, or null.
+   *
+   * Two dense clusters a cell apart can have bounding boxes within tolerance
+   * while every pair is just beyond it, so the sets are split at the median
+   * of the wider one's longer axis and each half is tried again: a pair of
+   * pieces whose boxes are farther apart than the tolerance is dropped, and
+   * one whose boxes lie wholly within it links without a search.
+   */
+  const linkBetween = (
+    left: number[],
+    right: number[]
+  ): [number, number] | null => {
+    if (left.length * right.length <= 16) {
+      for (const a of left)
+        for (const b of right) if (within(a, b)) return [a, b];
+      return null;
+    }
+    const boundsOf = (members: number[]) => {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const member of members) {
+        const point = distinct[member]!;
+        minX = Math.min(minX, point.x);
+        minY = Math.min(minY, point.y);
+        maxX = Math.max(maxX, point.x);
+        maxY = Math.max(maxY, point.y);
+      }
+      return { minX, minY, maxX, maxY };
+    };
+    const a = boundsOf(left);
+    const b = boundsOf(right);
+    if (stats) stats.distanceChecks += 1;
+    const gap = Math.hypot(
+      Math.max(0, b.minX - a.maxX, a.minX - b.maxX),
+      Math.max(0, b.minY - a.maxY, a.minY - b.maxY)
+    );
+    if (gap > mergeTolerance) return null;
+    const far = Math.hypot(
+      Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX),
+      Math.max(a.maxY, b.maxY) - Math.min(a.minY, b.minY)
+    );
+    if (far <= mergeTolerance) return [left[0]!, right[0]!];
+    const widthA = Math.max(a.maxX - a.minX, a.maxY - a.minY);
+    const widthB = Math.max(b.maxX - b.minX, b.maxY - b.minY);
+    const splitLeft = left.length > 1 && (widthA >= widthB || right.length < 2);
+    const members = splitLeft ? left : right;
+    const box = splitLeft ? a : b;
+    const alongX = box.maxX - box.minX >= box.maxY - box.minY;
+    const sorted = [...members].sort((p, q) => {
+      const first = distinct[p]!;
+      const second = distinct[q]!;
+      return alongX
+        ? first.x - second.x || first.y - second.y
+        : first.y - second.y || first.x - second.x;
+    });
+    const half = sorted.length >> 1;
+    const pieces = [sorted.slice(0, half), sorted.slice(half)];
+    for (const piece of pieces) {
+      const link = splitLeft
+        ? linkBetween(piece, right)
+        : linkBetween(left, piece);
+      if (link) return link;
+    }
+    return null;
+  };
+
   for (const cell of cells.values()) {
     if (cell.clique) continue;
     // Rare: settle every pair inside the cell.
@@ -2834,25 +2903,16 @@ export function mergeEndpointNodes(
         const bothCliques = cell.clique && other.clique;
         if (bothCliques && find(cell.members[0]!) === find(other.members[0]!))
           continue;
-        const gapX = Math.max(
-          0,
-          other.minX - cell.maxX,
-          cell.minX - other.maxX
-        );
-        const gapY = Math.max(
-          0,
-          other.minY - cell.maxY,
-          cell.minY - other.maxY
-        );
-        if (Math.hypot(gapX, gapY) > mergeTolerance) continue;
-        scan: for (const left of cell.members) {
-          for (const right of other.members) {
-            if (!within(left, right)) continue;
-            union(left, right);
-            // One link joins two cliques whole.
-            if (bothCliques) break scan;
-          }
+        if (bothCliques) {
+          // One link joins two cliques whole.
+          const link = linkBetween(cell.members, other.members);
+          if (link) union(link[0], link[1]);
+          continue;
         }
+        // Rare: a cell rounding left unconfirmed; settle every pair.
+        for (const left of cell.members)
+          for (const right of other.members)
+            if (within(left, right)) union(left, right);
       }
     }
   }
