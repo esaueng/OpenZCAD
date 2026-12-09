@@ -24493,11 +24493,17 @@ export function App() {
   // no row.
   const [exactExportHolds, setExactExportHolds] = useState<{
     shown: number;
+    /** #2459: every opening of the row on screen's entry points so far. */
+    openings: number;
     rows: ReadonlyMap<string, number>;
-  }>(() => ({ shown: 0, rows: new Map() }));
+  }>(() => ({ shown: 0, openings: 0, rows: new Map() }));
   const holdShownExactExport = useCallback(() => {
     let held = true;
-    setExactExportHolds((holds) => ({ ...holds, shown: holds.shown + 1 }));
+    setExactExportHolds((holds) => ({
+      ...holds,
+      shown: holds.shown + 1,
+      openings: holds.openings + 1
+    }));
     return () => {
       if (!held) return;
       held = false;
@@ -24532,7 +24538,11 @@ export function App() {
   }
   const exactPlans = useExactExportPlans(
     geometry.planExactExport,
-    exactExportWanted
+    exactExportWanted,
+    // #2459: the desktop app's native menu keeps the row on screen shown,
+    // so the File menu or the palette opening over it is counted here, and
+    // a failed read or a transient plan is read again as it opens.
+    { openings: exactExportHolds.openings * 2 + (paletteOpen ? 1 : 0) }
   );
   /**
    * What the STEP and IGES controls of `rowId` add to the shared scope:

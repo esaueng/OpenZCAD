@@ -342,6 +342,18 @@ describe('desktop bridge', () => {
         { status: 'failed' as const, error: 'The worker restarted.' }
       ])
         expect(desktopExactExportMenuEnabled(null, state)).toBe(true);
+      // A refusal of this device's moment (a source not reachable yet): the
+      // native menu has no opening to read it again on, so the click does.
+      expect(
+        desktopExactExportMenuEnabled(
+          null,
+          ready({
+            bodyIds: [],
+            refusal: 'Show a body before exporting.',
+            transient: true
+          })
+        )
+      ).toBe(true);
       // #2463: the click asks which row the part uses, as the web rows do.
       expect(
         desktopExactExportMenuEnabled(

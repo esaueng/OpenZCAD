@@ -995,8 +995,10 @@ export async function setDesktopMenuItemEnabled(
  * empty scope) or for the refusal of the kernel's plan of the export (a
  * mesh reference alone has no exact solid). A plan that asks which row a
  * part uses leaves it on, as the web controls do. While the plan is unread,
- * being read or could not be read it stays on: the native menu cannot say
- * "Checking…", and the click reads the plan itself and says why it refuses.
+ * being read or could not be read, or the plan is transient, it stays on:
+ * the native menu cannot say "Checking…" and has no opening to read the
+ * plan again on, and the click reads the plan itself and says why it
+ * refuses.
  */
 export function desktopExactExportMenuEnabled(
   syncReason: string | null,
@@ -1004,6 +1006,10 @@ export function desktopExactExportMenuEnabled(
 ): boolean {
   if (syncReason !== null) return false;
   if (plan.status !== 'ready') return true;
+  // A plan of this device's moment (an import source not reachable yet, a
+  // row that failed to solve for now) is read again by the click: the
+  // native menu shows the plan without an opening to read it on.
+  if (plan.plan.transient) return true;
   return exactExportControls(plan, null)?.unavailableReason == null;
 }
 
