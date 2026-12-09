@@ -4486,6 +4486,55 @@ describe('M11: Mirror of several bodies', () => {
     );
   });
 
+  it('#2348: a datum plane has no slide, so its hint offers another pick or the datum', () => {
+    const datum: InPlaceSlots['plane'] = {
+      kind: 'datum',
+      featureId: 'datum_1' as FeatureId
+    };
+    const moved = 'Pick another plane, or edit the datum plane to move it';
+    const mirror = IN_PLACE_TOOL_SPECS.mirror;
+    const one = { ...EMPTY, bodies: [BODY], plane: datum };
+    expect(mirror.hint(one, {})).toBe(moved);
+    expect(mirror.hint({ ...one, bodies: [BODY, OTHER] }, {})).toBe(
+      `2 bodies · ${moved}`
+    );
+    // No offset handle stands on it, so Options have no Offset either.
+    expect(
+      mirror
+        .handles(one, { offset: 0 }, CTX, {})
+        .some((handle) => handle.valueId === 'offset')
+    ).toBe(false);
+    // A plane that slides keeps the slide hint and its handle.
+    const slid = { ...one, plane: PLANE };
+    expect(mirror.hint(slid, {})).toBe('Slide the plane, or pick another');
+    expect(
+      mirror
+        .handles(slid, { offset: 0 }, CTX, {})
+        .some((handle) => handle.valueId === 'offset')
+    ).toBe(true);
+    // Split and Mirror pattern pick the same planes.
+    expect(IN_PLACE_TOOL_SPECS.split.hint(one, {})).toBe(moved);
+  });
+
+  it('#2393: a typed normal of 0, 0, 0 is refused, all three, while it stands', () => {
+    const typed = { planeMode: 'typed' };
+    const zero = { planeNX: 0, planeNY: 0, planeNZ: 0 };
+    for (const tool of ['mirror', 'split', 'mirror-pattern'] as const) {
+      const refuse = IN_PLACE_TOOL_SPECS[tool].standingRefusal!;
+      expect(refuse(zero, typed)).toEqual({
+        valueIds: ['planeNX', 'planeNY', 'planeNZ'],
+        message:
+          'The plane normal needs at least one nonzero component: type a nonzero Normal X, Y or Z.'
+      });
+      // Any nonzero part is a direction; the default normal is +Z.
+      expect(refuse({ ...zero, planeNZ: 1 }, typed)).toBeNull();
+      expect(refuse({ ...zero, planeNX: -0.5 }, typed)).toBeNull();
+      expect(refuse({}, typed)).toBeNull();
+      // A picked plane reads no typed numbers.
+      expect(refuse(zero, { planeMode: 'picked' })).toBeNull();
+    }
+  });
+
   it('a datum plane is stored by id on every body', () => {
     const spec = IN_PLACE_TOOL_SPECS.mirror;
     const slots: InPlaceSlots = {

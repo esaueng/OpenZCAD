@@ -33425,7 +33425,11 @@ export function App() {
           ...(value.min === undefined ? {} : { min: value.min }),
           ...(value.max === undefined ? {} : { max: value.max }),
           ...(value.integer ? { integer: true } : {}),
-          ...(value.note ? { note: value.note } : {})
+          ...(value.note ? { note: value.note } : {}),
+          // #2393: values that together make nothing are marked.
+          ...(inPlace.standingRefusal?.valueIds.includes(value.id)
+            ? { invalid: inPlace.standingRefusal.message }
+            : {})
         };
       });
     return {
@@ -33459,6 +33463,7 @@ export function App() {
     inPlace.optionSpecs,
     inPlace.touched,
     inPlace.editing,
+    inPlace.standingRefusal,
     inPlaceUnits,
     inPlaceShownUnits
   ]);

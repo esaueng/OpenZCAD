@@ -45,6 +45,7 @@ import {
   type ProfilePick,
   type RefPick,
   type SplitToolHold,
+  type StandingRefusal,
   holdSplitTool as heldSplitTool,
   inPlaceBodyMode,
   inPlaceFaceMode,
@@ -501,6 +502,12 @@ export interface InPlaceCommand {
    * model, while its chip reads the refused one. Null otherwise.
    */
   keptValues: Readonly<Record<string, number>> | null;
+  /**
+   * #2393: values each accepted alone that together make nothing (a typed
+   * plane's normal of 0, 0, 0): {@link refusal} says why and Done waits,
+   * and the bar marks these fields until one changes. Null otherwise.
+   */
+  standingRefusal: StandingRefusal | null;
   canFinish: boolean;
   /** Re-arms the command that made a stored feature, seeded from it. */
   edit(tool: InPlaceToolId, seed: InPlaceEditSeed): void;
@@ -2954,6 +2961,17 @@ export function useInPlaceCommand(
     session?.planeEdges?.refused && session.options.planeMode !== 'typed'
       ? SPLIT_EDGE_PLANE_SENTENCES[session.planeEdges.refused]
       : null;
+  // #2393: values that together make nothing hold Done and say why, once
+  // the picks are in: before then the hint names the pick still wanted,
+  // and the fields to blame are not shown (a typed plane's chips wait for
+  // a body).
+  const standingRefusal = useMemo(
+    () =>
+      spec?.standingRefusal && spec.ready(slots, chosen, ctx)
+        ? spec.standingRefusal(numbers, chosen)
+        : null,
+    [spec, slots, numbers, chosen, ctx]
+  );
   const previewIsCurrent =
     previewValid &&
     previewedKey !== null &&
@@ -2963,6 +2981,7 @@ export function useInPlaceCommand(
     !committing &&
     entryRefusals.length === 0 &&
     planeEdgeRefusal === null &&
+    standingRefusal === null &&
     request &&
     (instant || previewIsCurrent)
   );
@@ -3170,10 +3189,12 @@ export function useInPlaceCommand(
       targetMissingSentence ??
       entryRefusal?.message ??
       planeEdgeRefusal ??
+      standingRefusal?.message ??
       refusal,
     refusalClassification:
       !entryRefusal &&
       !planeEdgeRefusal &&
+      !standingRefusal &&
       refusal !== null &&
       typedRefusal?.message === refusal
         ? typedRefusal.record
@@ -3181,6 +3202,7 @@ export function useInPlaceCommand(
     refusalFeatureName:
       !entryRefusal &&
       !planeEdgeRefusal &&
+      !standingRefusal &&
       refusal !== null &&
       refusalLead?.message === refusal
         ? refusalLead.featureName
@@ -3189,12 +3211,15 @@ export function useInPlaceCommand(
       ? null
       : planeEdgeRefusal
         ? 'Plane'
-        : refusal === null || refusalInputs.length === 0
+        : standingRefusal !== null ||
+            refusal === null ||
+            refusalInputs.length === 0
           ? null
           : refusalInputs.join(' and '),
     refusalPick:
       !entryRefusal &&
       !planeEdgeRefusal &&
+      !standingRefusal &&
       refusal !== null &&
       refusalPickFor?.message === refusal
         ? refusalPickFor.pick
@@ -3203,6 +3228,7 @@ export function useInPlaceCommand(
     // the refused request and its kept frame as they were: the arrow stays.
     keptValues:
       refusal === null || refusalInputs.length === 0 ? null : keptValues,
+    standingRefusal,
     canFinish,
     inferredProfileOperation: previewIsCurrent
       ? inferredProfileOperation

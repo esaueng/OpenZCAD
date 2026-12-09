@@ -804,6 +804,13 @@ describe('an untouched edit writes the feature back as stored', () => {
       kind: 'datum',
       featureId: 'plane_1'
     });
+    // #2348: reopened, the datum plane still has no slide to offer.
+    expect(
+      IN_PLACE_TOOL_SPECS[usable.tool].hint(
+        { ...usable.seed.slots, axis: null, refs: [], image: null },
+        usable.seed.options
+      )
+    ).toBe('Pick another plane, or edit the datum plane to move it');
   });
 
   it('mirror: a typed plane goes back as written', () => {

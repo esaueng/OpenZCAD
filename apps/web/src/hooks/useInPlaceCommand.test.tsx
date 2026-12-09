@@ -5141,6 +5141,85 @@ describe('useInPlaceCommand: M11 Mirror of several bodies', () => {
     });
   });
 
+  it('#2393: a typed normal of 0, 0, 0 says why and holds Done until it has a direction', async () => {
+    const { hook, built } = harness();
+    act(() => hook.result.current.start('mirror', [], [], [LEFT]));
+    act(() => hook.result.current.setOption('planeMode', 'typed'));
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    expect(hook.result.current.standingRefusal).toBeNull();
+    const before = built.length;
+    act(() => {
+      expect(hook.result.current.setValue('planeNZ', 0)).toBe(true);
+    });
+    const why =
+      'The plane normal needs at least one nonzero component: type a nonzero Normal X, Y or Z.';
+    expect(hook.result.current.values.planeNZ).toBe(0);
+    expect(hook.result.current.request).toBeNull();
+    expect(hook.result.current.canFinish).toBe(false);
+    expect(hook.result.current.refusal).toBe(why);
+    expect(hook.result.current.refusalInput).toBeNull();
+    expect(hook.result.current.standingRefusal).toEqual({
+      valueIds: ['planeNX', 'planeNY', 'planeNZ'],
+      message: why
+    });
+    expect(built.length).toBe(before);
+    act(() => {
+      expect(hook.result.current.done()).toBe(false);
+    });
+    // A direction again: the refusal goes and the preview comes back.
+    act(() => {
+      expect(hook.result.current.setValue('planeNZ', 1)).toBe(true);
+    });
+    expect(hook.result.current.standingRefusal).toBeNull();
+    expect(hook.result.current.refusal).toBeNull();
+    expect(hook.result.current.hint).toBe(
+      'Slide the plane, or tap its chips to type'
+    );
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    expect(built.length).toBeGreaterThan(before);
+  });
+
+  it('#2393: with no body picked, a zero normal leaves the hint asking for one', async () => {
+    const { hook } = harness();
+    act(() => hook.result.current.start('mirror', [], [], [LEFT]));
+    act(() => hook.result.current.setOption('planeMode', 'typed'));
+    act(() => {
+      hook.result.current.setValue('planeNZ', 0);
+    });
+    expect(hook.result.current.standingRefusal).not.toBeNull();
+    // The only body taken off the picks: its chips, the Normal among them,
+    // go with it, so the bar asks for a body instead.
+    act(() => {
+      hook.result.current.pickBody(LEFT);
+    });
+    expect(hook.result.current.slots.bodies).toEqual([]);
+    expect(hook.result.current.standingRefusal).toBeNull();
+    expect(hook.result.current.refusal).toBeNull();
+    expect(hook.result.current.hint).toBe('Click the body to mirror');
+    // A body again: the normal is still 0, 0, 0, and says so.
+    act(() => {
+      hook.result.current.pickBody(LEFT);
+    });
+    expect(hook.result.current.refusal).toMatch(/plane normal needs/);
+  });
+
+  it('#2348: a picked datum plane is not offered a slide', async () => {
+    const { hook } = harness();
+    act(() => hook.result.current.start('mirror', [], [], [LEFT]));
+    act(() => {
+      hook.result.current.pickPlane({
+        kind: 'datum',
+        featureId: 'datum_1' as FeatureId
+      });
+    });
+    expect(hook.result.current.hint).toBe(
+      'Pick another plane, or edit the datum plane to move it'
+    );
+    expect(
+      hook.result.current.handles.some((handle) => handle.valueId === 'offset')
+    ).toBe(false);
+  });
+
   it('names the refused body, holds Done, keeps every pick, and clears once it is removed', async () => {
     const { hook, commit } = harness();
     act(() => hook.result.current.start('mirror', [], [], [LEFT, RIGHT]));
