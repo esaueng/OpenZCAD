@@ -103,6 +103,27 @@ export function previewLiveOutputRefusal(
 }
 
 /**
+ * #2424: why a saved version does not open for preview now. An open sketch
+ * would stay live over a read-only version, its tools and their guidance
+ * naming edits the preview refuses; an edit whose Done is still landing
+ * would be withdrawn by the preview's quiet close. Null when it may open.
+ */
+export function savePreviewBlockedReason(state: {
+  sketching: boolean;
+  editLanding: boolean;
+}): string | null {
+  if (state.sketching) return SAVE_PREVIEW_SKETCH_REASON;
+  if (state.editLanding) return SAVE_PREVIEW_EDIT_LANDING_REASON;
+  return null;
+}
+
+export const SAVE_PREVIEW_SKETCH_REASON =
+  'Finish the sketch before previewing a saved version.';
+
+export const SAVE_PREVIEW_EDIT_LANDING_REASON =
+  'An edit is still being saved · preview the version once it lands.';
+
+/**
  * What a preview still building was asked over. Anything that leaves that
  * place (another workspace, a tool, a sketch, an edit or Measure opened,
  * the Revisions panel closed or moved, another project) ends the request.

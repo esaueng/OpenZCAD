@@ -164,6 +164,7 @@ import {
   SAVE_PREVIEW_MEASURE_REASON,
   previewLiveOutputRefusal,
   projectSectionView,
+  savePreviewBlockedReason,
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
@@ -21405,6 +21406,23 @@ export function App() {
     const manager = managerRef.current;
     const current = manager?.document;
     if (!manager || !current || shareSessionRef.current) return;
+    // #2424: a sketch open, or an edit's Done still landing, keeps the
+    // project live: the version would open under the sketch's tools, or its
+    // quiet close would withdraw the edit the user just confirmed.
+    const blockedReason = () => {
+      const running = interactionRef.current;
+      return savePreviewBlockedReason({
+        sketching: running.mode === 'sketch',
+        editLanding:
+          inPlaceRef.current.isCommitting() ||
+          (isOperationState(running) && running.phase === 'validating')
+      });
+    };
+    const blocked = blockedReason();
+    if (blocked) {
+      setStatus(blocked);
+      return;
+    }
     const request = ++savePreviewRequestRef.current;
     const context = savePreviewContextRef.current;
     const superseded = () =>
@@ -21426,8 +21444,10 @@ export function App() {
       setStatus(`Building “${label}” for preview…`);
       const derived = await geometry.syncOnce(snapshot);
       // #2422: the user went elsewhere (another workspace, a tool, Close)
-      // while it built; that ends the preview it would have been.
-      if (superseded()) return;
+      // while it built; that ends the preview it would have been. So does an
+      // edit confirmed meanwhile, still landing (#2424): the user's last act
+      // was that edit, and closing its command now would withdraw it.
+      if (superseded() || blockedReason() !== null) return;
       const shown: ProjectDocument = { ...snapshot, derived };
       // A save point this device never drew gets its card now.
       void captureCheckpointThumbnail(
@@ -21439,13 +21459,9 @@ export function App() {
       // in-place tool) is an edit the preview refuses. It ends, quietly, as
       // a workspace switch ends it: its bar and its "Drag the arrow…" line
       // must not stand over the version.
+      // Nothing is landing here (checked just above), and no sketch is open.
       cancelPanel();
-      const running = interactionRef.current;
-      if (
-        running.mode !== 'sketch' &&
-        running.mode !== 'idle' &&
-        !(isOperationState(running) && running.phase === 'validating')
-      ) {
+      if (interactionRef.current.mode !== 'idle') {
         dispatchInteraction({ type: 'clear' });
       }
       setSelectedFeatureNode(null);
