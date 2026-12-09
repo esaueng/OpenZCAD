@@ -334,16 +334,60 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
   /** What a re-pick says where the saved edge's lineage proves nothing. */
   const savedUnproven = (field: 'counterbore' | 'countersink') =>
     `This callout's ${field} cannot follow a re-pick: the edge it was saved on has no lasting identity on record, so nothing proves the ${field} still belongs to the picked edge. Delete this callout and call the hole out again.`;
-  /** `previous` re-picked onto its own edge, which has no lineage: refused. */
-  function refusedUnproven(
+  /** The circle of `radius` about (x, y) at height `z`, as the workspace picks it. */
+  const picked = (
+    model: Model,
+    x: number,
+    y: number,
+    radius: number,
+    z: number
+  ) =>
+    edgeRefFor(
+      model.bodies,
+      model.bodyId,
+      circles(model, x, y, radius).find(
+        (edge) => Math.abs(edge.curve!.circle!.center.z - z) < 1e-6
+      )!,
+      topView(model.bodyId)
+    )!;
+  /**
+   * `previous` re-picked onto its own edge, which carries lineage: the rim
+   * is kept, nothing is refused, and the callout still reads `label`.
+   */
+  function keptOnOwnEdge(
     previous: DrawingAnnotation & { edge: DrawingEdgeRef },
+    model: Model,
+    label: string
+  ) {
+    expect(previous.edge.reference).toBeDefined();
+    const same = repairedAnnotation(previous, repick(previous, previous.edge))!;
+    expect(same).toEqual(previous);
+    expect(repairRimRefusal(previous, same)).toBeNull();
+    expect(refusal(same, model)).toBeNull();
+    expect(repairNotice(previous, same)).toBeNull();
+    expect(read(same, model)).toBe(label);
+  }
+  /**
+   * `previous` with a rim that no longer resolves, re-picked onto its own
+   * edge: the rim is kept on the callout, and the re-pick refused, naming it.
+   */
+  function lostRimRefused(
+    previous: DrawingAnnotation & { edge: DrawingEdgeRef },
+    model: Model,
     field: 'counterbore' | 'countersink'
   ) {
-    expect(previous.edge.reference).toBeUndefined();
-    const same = repairedAnnotation(previous, repick(previous, previous.edge))!;
-    // The rim is kept on the re-picked callout, so the refusal drops nothing.
-    expect(same).toEqual(previous);
-    expect(repairRimRefusal(previous, same)).toBe(savedUnproven(field));
+    const lost = {
+      ...previous,
+      [field]: { bodyId: model.bodyId, hash: 1 }
+    } as DrawingAnnotation;
+    const kept = repairedAnnotation(lost, repick(lost, previous.edge))!;
+    expect(kept).toEqual(lost);
+    expect(repairRimRefusal(lost, kept)).toBeNull();
+    expect(refusal(kept, model)).toMatch(
+      new RegExp(
+        ` The re-pick keeps its ${field}: re-pick the edge it was placed on, or delete this callout and call the hole out again\\.$`
+      )
+    );
   }
 
   async function counterbored(): Promise<Model> {
@@ -478,6 +522,14 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
       { counterbore }
     );
     refusedOff(hashOnly, bore, 'counterbore', savedUnproven('counterbore'));
+    // Re-picked onto its own edge by hash alone: the picked side proves
+    // nothing, and the refusal says so.
+    refusedOff(
+      previous,
+      { bodyId: model.bodyId, hash: bore.hash },
+      'counterbore',
+      pickedUnproven('counterbore')
+    );
 
     // Both bores resized to Ø5: the same edge by lineage, a new hash. The
     // rim may no longer fit it, so the re-pick is refused as changed.
@@ -512,41 +564,41 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     );
   }, 180_000);
 
-  it('refuses a sketch-cut counterbore’s rim even on its own edge, which has no lineage', async () => {
+  it('keeps a sketch-cut counterbore’s rim on its own edge, and refuses naming it off that edge', async () => {
     const model = await counterbored();
     // Ø6 bores through an 8 plate at (10, 15) and (30, 15), counterbored
-    // Ø11 × 3 deep by sketch cuts: the bores' edges carry no lineage.
-    const previous = diameter(rim(model, 10, 15, 3), {
-      counterbore: rim(model, 10, 15, 5.5),
+    // Ø11 × 3 deep by sketch cuts. Each bore's circles, where it meets the
+    // counterbore floor and where it leaves the plate, are new edges of a
+    // cut, named after the two faces that meet there.
+    const previous = diameter(picked(model, 10, 15, 3, 5), {
+      counterbore: picked(model, 10, 15, 5.5, 8),
       count: 2,
       decimals: 1
     }) as DrawingAnnotation & { edge: DrawingEdgeRef };
     expect(read(previous, model)).toBe('2× Ø6 THRU, CBORE Ø11 × 3 DEEP');
-    refusedUnproven(previous, 'counterbore');
+    keptOnOwnEdge(previous, model, '2× Ø6 THRU, CBORE Ø11 × 3 DEEP');
+    // The bore's exit rim on the far face carries lineage too.
+    expect(picked(model, 10, 15, 3, 0).reference).toBeDefined();
     // Onto the other hole's bore: refused, the rim kept and named.
-    refusedOff(
-      previous,
-      rim(model, 30, 15, 3),
-      'counterbore',
-      savedUnproven('counterbore')
-    );
+    refusedOff(previous, picked(model, 30, 15, 3, 5), 'counterbore');
+    // A rim that no longer resolves, on its own edge: refused and named.
+    lostRimRefused(previous, model, 'counterbore');
   }, 180_000);
 
-  it('refuses a Countersink Hole feature’s rim even on its own edge, which has no lineage', async () => {
+  it('keeps a Countersink Hole feature’s rim on its own edge, and refuses naming it off that edge', async () => {
     const model = await countersunkPlate(adapter);
-    // Ø6 through at (20, 7.5) and (20, 22.5), countersunk Ø12 × 90°: the
-    // bore's edge where it meets the cone carries no lineage.
-    const previous = diameter(rim(model, 20, 7.5, 3), {
-      countersink: rim(model, 20, 7.5, 6)
+    // Ø6 through at (20, 7.5) and (20, 22.5), countersunk Ø12 × 90°. The
+    // cone is named, so the bore's edge into it and its outer rim on the
+    // top face are boundaries between named faces.
+    const sink = picked(model, 20, 7.5, 6, 8);
+    expect(sink.reference).toBeDefined();
+    const previous = diameter(picked(model, 20, 7.5, 3, 5), {
+      countersink: sink
     }) as DrawingAnnotation & { edge: DrawingEdgeRef };
     expect(read(previous, model)).toBe('Ø6 THRU, CSK Ø12 × 90°');
-    refusedUnproven(previous, 'countersink');
-    refusedOff(
-      previous,
-      rim(model, 20, 22.5, 3),
-      'countersink',
-      savedUnproven('countersink')
-    );
+    keptOnOwnEdge(previous, model, 'Ø6 THRU, CSK Ø12 × 90°');
+    refusedOff(previous, picked(model, 20, 22.5, 3, 5), 'countersink');
+    lostRimRefused(previous, model, 'countersink');
   }, 180_000);
 
   it('refuses a counterbore re-picked onto the same hole in another body (review)', async () => {
@@ -631,16 +683,12 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
       countersink: rim(model, 20, 15, 6)
     });
     expect(read(sunk, model)).toBe('Ø6 × 8 DEEP, CSK Ø12 × 90°');
-    refusedOff(
-      sunk,
-      rim(model, 20, 15, 4),
-      'countersink',
-      savedUnproven('countersink')
-    );
-    // Its own edge has no lineage either: refused, named, not dropped.
-    refusedUnproven(
+    refusedOff(sunk, rim(model, 20, 15, 4), 'countersink');
+    // Its own edge carries lineage: kept.
+    keptOnOwnEdge(
       sunk as DrawingAnnotation & { edge: DrawingEdgeRef },
-      'countersink'
+      model,
+      'Ø6 × 8 DEEP, CSK Ø12 × 90°'
     );
   }, 180_000);
 
@@ -677,10 +725,155 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     const onPost = refusedOff(
       previous,
       rimAt(model, 20, 15, 3, 6),
-      'counterbore',
-      pickedUnproven('counterbore')
+      'counterbore'
     );
     expect(read(onPost, model)).toBe('Ø6 THRU, CBORE Ø11 × 6 DEEP');
+  }, 180_000);
+
+  it('refuses a bore rim re-picked onto the post a Subtract edited into a Union leaves in its place (review)', async () => {
+    // A 12 plate with a Ø11 recess 6 deep, and a Ø6 pin 6 long from 4.5 up
+    // subtracted from its floor: a counterbored blind hole. Edited into a
+    // Union, the same pin stands on the floor as a post, its foot exactly
+    // where the bore's rim was, with its hash and between the same faces.
+    let document = plateOf(12);
+    let plate = document.bodyOrder.at(-1)!;
+    const at = (z: number) => ({ x: 20, y: 15, z });
+    for (const [name, radius, height, z] of [
+      ['Recess', 5.5, 7, 6],
+      ['Pin', 3, 6, 4.5]
+    ] as const) {
+      const added = await placed(
+        document,
+        {
+          name,
+          primitiveKind: 'cylinder',
+          dimensions: { radius, height }
+        },
+        at(z)
+      );
+      ({ document, bodyId: plate } = combine(added.document, name, 'subtract', [
+        plate,
+        added.bodyId
+      ]));
+    }
+    const model = await built(document, plate);
+    const previous = diameter(picked(model, 20, 15, 3, 6), {
+      counterbore: picked(model, 20, 15, 5.5, 12)
+    }) as DrawingAnnotation & { edge: DrawingEdgeRef };
+    keptOnOwnEdge(previous, model, read(previous, model));
+
+    const pin = Object.values(document.nodes).find(
+      (node) =>
+        node.kind === 'feature' &&
+        node.name === 'Pin' &&
+        node.data.featureKind === 'boolean'
+    ) as { featureId: FeatureId; data: { targetBodyIds: BodyId[] } };
+    const edited = updateFeature(document, {
+      featureId: pin.featureId,
+      data: {
+        featureKind: 'boolean',
+        operation: 'union',
+        targetBodyIds: pin.data.targetBodyIds
+      }
+    });
+    const after = await built(edited, plate);
+    const foot = picked(after, 20, 15, 3, 6);
+    expect(foot.hash).toBe(previous.edge.hash);
+    // The cut's rim and the fuse's foot are named apart, so the re-pick
+    // leaves the callout's own edge: refused, the counterbore named.
+    expect(foot.reference?.lineageName).not.toBe(
+      previous.edge.reference?.lineageName
+    );
+    refusedOff(previous, foot, 'counterbore');
+  }, 180_000);
+
+  it('names no countersink a Hole did not cut: a coaxial cone already on the part keeps its own (review)', async () => {
+    // A 12 plate with a Ø5 through hole countersunk Ø12 × 90° from below,
+    // a Ø14 pocket 4 deep from the top, and a Ø6 × 5 blind hole countersunk
+    // Ø12 × 90° from the top face. The pocket clears the top countersink, so
+    // the top Hole cuts only its bore, but the bottom cone lies on the
+    // double cone about the apex the top countersink would have had.
+    let document = plateOf(12);
+    let plate = document.bodyOrder.at(-1)!;
+    const planeAt = async (z: number, up: boolean) => {
+      const synced = await adapter.syncDocument(document);
+      return synced.bodyRepresentations[plate]!.topology!.faces.find(
+        (face) =>
+          face.geometry?.surfaceType === 'plane' &&
+          (up ? 1 : -1) * (face.geometry.normal?.z ?? 0) > 0.999 &&
+          Math.abs((face.geometry.centroid ?? face.geometry.center).z - z) <
+            1e-6
+      )!;
+    };
+    const drill = (
+      face: Awaited<ReturnType<typeof planeAt>>,
+      name: string,
+      hole: Partial<Parameters<typeof holeBody>[1]>
+    ) => {
+      const drilled = holeBody(document, {
+        name,
+        targetBodyId: plate,
+        faceHash: face.hash,
+        ...(face.reference ? { faceReference: face.reference } : {}),
+        style: 'countersink',
+        countersinkDiameter: 12,
+        countersinkAngleDeg: 90,
+        diameter: 6,
+        depthMode: 'through',
+        position: { u: 0, v: 0 },
+        positionAnchor: 'outer-centroid',
+        ...hole
+      });
+      document = drilled.document;
+      plate = drilled.bodyId;
+    };
+    drill(await planeAt(0, false), 'Bottom', { diameter: 5 });
+    const pocket = await placed(
+      document,
+      {
+        name: 'Pocket',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 7, height: 5 }
+      },
+      { x: 20, y: 15, z: 8 }
+    );
+    ({ document, bodyId: plate } = combine(
+      pocket.document,
+      'Pocket',
+      'subtract',
+      [plate, pocket.bodyId]
+    ));
+    drill(await planeAt(12, true), 'Top', { depthMode: 'blind', depth: 5 });
+    const model = await built(document, plate);
+    const top = Object.values(document.nodes).find(
+      (node) =>
+        node.kind === 'feature' &&
+        node.name === 'Top' &&
+        node.data.featureKind === 'hole'
+    ) as { featureId: FeatureId };
+    const topology = model.bodies[plate]!.topology!;
+    // The top Hole cut its bore…
+    expect(
+      topology.faces.some(
+        (face) =>
+          face.reference?.producingFeatureId === top.featureId &&
+          face.reference.lineageName === 'hole.face.bore'
+      )
+    ).toBe(true);
+    // …but no cone: neither the bottom cone nor its rims take its name.
+    const topCone = JSON.stringify([top.featureId, 'hole.face.countersink']);
+    expect(
+      topology.faces.filter(
+        (face) =>
+          face.reference?.producingFeatureId === top.featureId &&
+          face.reference.lineageName === 'hole.face.countersink'
+      )
+    ).toEqual([]);
+    expect(
+      topology.edges.filter((edge) =>
+        edge.reference?.lineageName.includes(JSON.stringify(topCone))
+      )
+    ).toEqual([]);
   }, 180_000);
 
   it('refuses a countersink re-picked onto a stem flaring into a head (re-check)', async () => {

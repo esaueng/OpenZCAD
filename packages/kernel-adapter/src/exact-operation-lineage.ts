@@ -28,12 +28,14 @@ import {
   add,
   cross,
   dot,
+  finiteVec3,
   length,
   normalized,
+  positiveFinite,
   scale,
   subtract
 } from './exact-math';
-import { faceVertexCentroid } from './exact-brep';
+import { analyticSurfaceRecord, faceVertexCentroid } from './exact-brep';
 import { curvedCarrierKey } from './exact-curved-carrier';
 import { GEOMETRY_LINEAR_TOLERANCE, type Vec3 } from '@openzcad/geometry';
 
@@ -196,6 +198,79 @@ export function assignCarrierFace(
     state.faceReferences.set(handle, reference);
 }
 
+/** Most a cone's apex may sit off the expected one, in model units. */
+const CONE_APEX_TOLERANCE = 4 * GEOMETRY_LINEAR_TOLERANCE;
+/** Most a cone's axis may lean or its half-angle differ, in radians. */
+const CONE_ANGLE_TOLERANCE = 1e-6;
+
+/**
+ * Name a constructed cone face only when exactly one face of the result lies
+ * on the expected cone and the operation made it. A face is on the cone when
+ * its exact surface has the same apex, the same axis line and the same
+ * half-angle, compared within tolerance because the face witness has no cone
+ * term to compare by quantized equality as {@link assignCarrierFace} does.
+ *
+ * A double cone has two nappes about one apex, so the face must also lie on
+ * the expected one: its vertices on the `opening` side of the apex. And a
+ * face on that cone already in `sourceSolid` was not made by the operation,
+ * however the operation left it, so the cone names nothing then (#2510
+ * review: a top countersink cleared by a pocket would otherwise claim a
+ * bottom countersink on the same apex). A second face on the cone, or one
+ * already named, names nothing either.
+ */
+export function assignConeFace(
+  kernel: RemusKernel,
+  sourceSolid: number,
+  solid: number,
+  state: RemusLineageState,
+  producer: FeatureId,
+  name: string,
+  cone: { apex: Vec3; opening: Vec3; halfAngle: number }
+): void {
+  const opening = normalized(cone.opening);
+  if (!opening || !(cone.halfAngle > 0) || !(cone.halfAngle < Math.PI / 2))
+    return;
+  const onCone = (face: number) => {
+    const record = analyticSurfaceRecord(kernel, face);
+    const apex = finiteVec3(record?.apex);
+    const rawAxis = finiteVec3(record?.axis);
+    const faceAxis = rawAxis ? normalized(rawAxis) : null;
+    const halfAngle = positiveFinite(
+      record?.halfAngle ?? record?.half_angle ?? record?.semiAngle
+    );
+    return (
+      apex !== null &&
+      faceAxis !== null &&
+      halfAngle !== null &&
+      length(subtract(apex, cone.apex)) <= CONE_APEX_TOLERANCE &&
+      length(cross(faceAxis, opening)) <= CONE_ANGLE_TOLERANCE &&
+      Math.abs(halfAngle - cone.halfAngle) <= CONE_ANGLE_TOLERANCE
+    );
+  };
+  const cones = (of: number) =>
+    topologyCandidatesForSolid(kernel, of).filter(
+      (c) =>
+        c.kind === 'face' &&
+        (c.witness as FaceWitnessV1).surfaceType === 'cone' &&
+        onCone(c.handle)
+    );
+  if (cones(sourceSolid).length > 0) return;
+  const matches = cones(solid);
+  if (matches.length !== 1 || state.faceReferences.has(matches[0]!.handle))
+    return;
+  const centroid = faceVertexCentroid(kernel, matches[0]!.handle);
+  if (
+    !centroid ||
+    !(dot(subtract(centroid, cone.apex), opening) > CONE_APEX_TOLERANCE)
+  )
+    return;
+  const proven = createRemusSemanticLineage(producer, 'boolean', [
+    { ...matches[0]!, lineageName: name }
+  ]);
+  for (const [handle, reference] of proven.faceReferences)
+    state.faceReferences.set(handle, reference);
+}
+
 /**
  * A unique boundary between two named faces has a stable construction role.
  * Seams and repeated boundaries between the same pair remain unnamed.
@@ -298,6 +373,35 @@ export function holeLineage(
           spec.axis,
           add(spec.surfacePoint, scale(spec.axis, spec.counterboreDepth))
         )
+      );
+    }
+    if (
+      spec.style === 'countersink' &&
+      spec.countersinkRadius !== undefined &&
+      spec.countersinkAngle !== undefined
+    ) {
+      // The cone narrows into the hole and would close at its apex, on the
+      // axis past the entry face by the countersink radius over the tangent
+      // of the half-angle. Named, its rims are boundaries between named
+      // faces and keep lineage: the bore's edge into the cone and the outer
+      // rim on the entry face, which a hole callout's countersink is (#2510).
+      const halfAngle = spec.countersinkAngle / 2;
+      // It opens back out of the hole, against the drilling direction.
+      assignConeFace(
+        kernel,
+        sourceSolid,
+        resultSolid,
+        state,
+        producer,
+        `${role}.countersink`,
+        {
+          apex: add(
+            spec.surfacePoint,
+            scale(spec.axis, spec.countersinkRadius / Math.tan(halfAngle))
+          ),
+          opening: scale(spec.axis, -1),
+          halfAngle
+        }
       );
     }
     if (spec.exitExtension === 0) {

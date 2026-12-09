@@ -877,25 +877,96 @@ function pointOnAnalyticCarrier(
 }
 
 /**
- * Whether an open edge lies on the exact analytic carriers of every given
- * face: both endpoints and the midpoint, within rounding.
+ * Most a closed circle's axis may lean off a cylinder's axis (the sine of the
+ * angle between them) and still be one of its cross-sections: a few direction
+ * quanta, far below any modelled tilt.
+ */
+const CIRCLE_AXIS_PARALLEL_SINE = 1e-6;
+
+/**
+ * A closed circle witness as its unit axis and four points a quarter turn
+ * apart, in coordinate quanta, or null for any other closed edge. The witness
+ * keeps the centre, the axis and the length, and a circle's radius is its
+ * length over 2π.
+ */
+function closedCircleSamples(
+  edge: EdgeWitnessV1
+): { axis: [number, number, number]; points: QuantizedTopologyPoint[] } | null {
+  if (
+    !edge.closed ||
+    edge.axis === null ||
+    edge.curveType.toLowerCase() !== 'circle'
+  ) {
+    return null;
+  }
+  const norm = Math.hypot(edge.axis[0], edge.axis[1], edge.axis[2]);
+  const radius = edge.length / (2 * Math.PI);
+  if (!(norm > 0) || !(radius > CARRIER_POINT_SLACK)) return null;
+  const axis = edge.axis.map((component) => component / norm) as [
+    number,
+    number,
+    number
+  ];
+  // Any unit u ⟂ axis, from the basis vector least along it; v = axis × u.
+  const least = axis
+    .map((component, index) => ({ index, size: Math.abs(component) }))
+    .sort((left, right) => left.size - right.size)[0]!.index;
+  const basis: [number, number, number] = [0, 0, 0];
+  basis[least] = 1;
+  const cross = (
+    a: readonly number[],
+    b: readonly number[]
+  ): [number, number, number] => [
+    a[1]! * b[2]! - a[2]! * b[1]!,
+    a[2]! * b[0]! - a[0]! * b[2]!,
+    a[0]! * b[1]! - a[1]! * b[0]!
+  ];
+  const raw = cross(axis, basis);
+  const rawLength = Math.hypot(...raw);
+  const u = raw.map((component) => component / rawLength);
+  const v = cross(axis, u);
+  const at = (direction: readonly number[], sign: number) =>
+    edge.center.map(
+      (component, index) => component + sign * radius * direction[index]!
+    ) as unknown as QuantizedTopologyPoint;
+  return { axis, points: [at(u, 1), at(v, 1), at(u, -1), at(v, -1)] };
+}
+
+/**
+ * Whether an edge lies on the exact analytic carriers of every given face,
+ * within rounding: an open edge by both endpoints and its midpoint, a closed
+ * circle by four points a quarter turn apart.
  *
  * This is the evidence a boolean's `generated` edge is held to before it is
  * named after the two operand faces whose intersection the kernel says made
  * it. The edge has no source edge to compare with, so the relation is to its
  * faces: an edge that does not sit on both carriers is not their
- * intersection, whatever the payload claims. A closed edge (a full circle)
- * and a free-form carrier cannot be checked this way and fail closed.
+ * intersection, whatever the payload claims.
+ *
+ * Four points settle a circle: a plane holding three of them holds the
+ * circle, and a sphere meets a circle off it in at most two points. A
+ * cylinder could meet a tilted circle in four, so a circle on a cylinder
+ * must also share its axis direction; it is then a cross-section, which
+ * three points on the cylinder pin down. A bore's rim where it meets a floor
+ * or leaves the far face (#2510) is such a circle. Any other closed edge
+ * (an ellipse, a closed spline, a circle without an axis) and a free-form
+ * carrier cannot be checked this way and fail closed.
  */
 export function edgeLiesOnFaceCarriers(
   edge: EdgeWitnessV1,
   faces: readonly FaceWitnessV1[],
   sphereCarriers: readonly (QuantizedSphereCarrier | undefined)[] = []
 ): boolean {
-  if (edge.closed || faces.length === 0) {
+  if (faces.length === 0) {
     return false;
   }
-  const points = [edge.endpoints[0], edge.endpoints[1], edge.midpoint];
+  const circle = edge.closed ? closedCircleSamples(edge) : null;
+  if (edge.closed && circle === null) {
+    return false;
+  }
+  const points = edge.closed
+    ? circle!.points
+    : [edge.endpoints[0], edge.endpoints[1], edge.midpoint];
   return faces.every((face, index) => {
     const sphere = sphereCarriers[index];
     if (face.analytic.kind === 'none' && face.surfaceType === 'sphere') {
@@ -903,6 +974,18 @@ export function edgeLiesOnFaceCarriers(
         sphere !== undefined &&
         points.every((point) => pointOnSphereCarrier(point, sphere))
       );
+    }
+    if (circle && face.analytic.kind === 'cylinder') {
+      const [x, y, z] = face.analytic.axis;
+      const norm = Math.hypot(x, y, z);
+      const [a, b, c] = circle.axis;
+      if (
+        !(norm > 0) ||
+        Math.hypot(b * z - c * y, c * x - a * z, a * y - b * x) / norm >
+          CIRCLE_AXIS_PARALLEL_SINE
+      ) {
+        return false;
+      }
     }
     return points.every((point) =>
       pointOnAnalyticCarrier(point, face.analytic)

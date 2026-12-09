@@ -193,17 +193,26 @@ describe(
       expect(two.featureWarnings ?? []).toEqual([]);
       const oneEdges = edgesOf(one, combined.bodyId);
       const named = oneEdges.filter((edge) => edge.reference);
-      // The box's twelve edges survive the bores and are named; the bore
-      // rims are new edges neither path names.
+      // The box's twelve edges survive the bores and are named. The bore
+      // rims are new edges a tool generated, which the chained cut never
+      // names; successive cuts, each its own feature, name them after the
+      // faces that meet there (#2510).
       expect(named).toHaveLength(12);
-      // The same edges successive cuts name, each under the name one cut of
-      // the box gives it: no trace of how many tools there are or their order.
+      // The same box edges successive cuts name, each under the name one cut
+      // of the box gives it: no trace of how many tools there are or their
+      // order.
       const placed = (edges: readonly EdgeTopology[]) =>
         [...namesByPlace(edges)]
-          .filter(([, name]) => name !== '-')
+          .filter(([, name]) => name !== '-' && !name.includes('.between.'))
           .map(([place]) => place)
           .sort();
-      expect(placed(oneEdges)).toEqual(placed(edgesOf(two, successive.bodyId)));
+      const successiveEdges = edgesOf(two, successive.bodyId);
+      expect(placed(oneEdges)).toEqual(placed(successiveEdges));
+      expect(
+        successiveEdges.filter((edge) =>
+          edge.reference?.lineageName.includes('.between.')
+        )
+      ).toHaveLength(4);
       const producer = listFeaturesInOrder(combined.document).find(
         (feature) => feature.bodyId === combined.bodyId
       )?.featureId;
