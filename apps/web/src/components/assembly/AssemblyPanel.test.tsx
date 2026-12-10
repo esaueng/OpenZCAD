@@ -513,6 +513,14 @@ describe('AssemblyPanel (one left sidebar)', () => {
       { kind: 'assembly.pose.set', payload: { values: { joint_pin: [30] } } }
     ]);
     expect(fixture.manager.document.assembly?.joints[0]?.values).toEqual([30]);
+
+    // A save leaves the slider untouched again: tabbing through it over
+    // the next sweep's pose saves nothing more.
+    select(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'loop', 1));
+    frame(60);
+    tabThrough();
+    expect(commands).toHaveLength(1);
+    expect(fixture.manager.document.assembly?.joints[0]?.values).toEqual([30]);
   });
 
   it('chooses which of a ball’s turns a drag in the view sets (#2379)', () => {
