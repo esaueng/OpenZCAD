@@ -1472,10 +1472,179 @@ describe('ExportDialog', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
     expect(screen.queryByText(refusal)).toBeNull();
     expect(screen.queryByText(/measured deviation/)).toBeNull();
+    // #2981: nothing found it unfit, so the line keeps its claim.
+    expect(
+      screen.getByText(
+        'Exports all bodies (2) in millimeters, ready for slicing.'
+      )
+    ).toBeVisible();
     const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
     expect(exportButton).toBeEnabled();
     await user.click(exportButton);
     expect(props.onExport).toHaveBeenCalledWith('3mf', 0.08);
+  });
+
+  /**
+   * #2981: a refusal clears the passing verdicts (#2860), but the dialog
+   * still knows the mesh it found open. With the refused format removed the
+   * scope line must not call that mesh ready for slicing again.
+   */
+  it('does not call a mesh found open ready for slicing after a refused re-check (#2981)', async () => {
+    const user = userEvent.setup();
+    const refusal =
+      'Export refused: OBJ cannot record the active-configuration substitution.';
+    const props = renderDialog({
+      onCheckQuality: vi.fn<ExportDialogProps['onCheckQuality']>(
+        async (deflection, options) => {
+          if (options?.formats?.includes('obj')) {
+            throw Object.assign(new Error(refusal), { exportRefusal: true });
+          }
+          const maxDeviation = deflection >= 0.08 ? 0.0991 : 0.0712;
+          const report = watertight('body_a', 'body_b');
+          return {
+            ...report,
+            watertight: false,
+            maxDeviation,
+            bodies: [
+              report.bodies[0]!,
+              {
+                ...report.bodies[1]!,
+                boundaryEdges: 3,
+                watertight: false
+              }
+            ],
+            formats: [{ maxDeviation, triangleCount: 24, sampled: false }]
+          };
+        }
+      )
+    });
+    const scopeLine = 'Exports all bodies (2) in millimeters.';
+    // 1. Checked and refined within the limit: still open, so not ready.
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Refine mesh' })
+    );
+    await screen.findByText(
+      '0.071 mm measured, 0.08 mm allowed, meshed at 0.0581 mm'
+    );
+    expect(screen.getByText('Not watertight')).toBeVisible();
+    expect(screen.getByText(scopeLine)).toBeVisible();
+    // 2. An OBJ the export refuses, re-checked: the passing verdicts go.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    // 3. The OBJ out: the mesh is still the one found open.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(screen.getByText(scopeLine)).toBeVisible();
+    expect(screen.queryByText(/ready for slicing/)).toBeNull();
+    // Wording only: the export is not held on it.
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeEnabled();
+    await user.click(exportButton);
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.0581);
+  });
+
+  /** #2981: the same with no refine, from the first check's own mesh. */
+  it('keeps a known-open verdict through a refused re-check with no refine (#2981)', async () => {
+    const user = userEvent.setup();
+    const refusal =
+      'Export refused: OBJ cannot record the active-configuration substitution.';
+    const props = renderDialog({
+      onCheckQuality: vi.fn<ExportDialogProps['onCheckQuality']>(
+        async (_deflection, options) => {
+          if (options?.formats?.includes('obj')) {
+            throw Object.assign(new Error(refusal), { exportRefusal: true });
+          }
+          const report = watertight('body_a', 'body_b');
+          return {
+            ...report,
+            watertight: false,
+            maxDeviation: 0.0712,
+            bodies: [
+              report.bodies[0]!,
+              { ...report.bodies[1]!, nonManifoldEdges: 2, watertight: false }
+            ],
+            formats: [
+              { maxDeviation: 0.0712, triangleCount: 24, sampled: false }
+            ]
+          };
+        }
+      )
+    });
+    expect(
+      screen.getByText(
+        'Exports all bodies (2) in millimeters, ready for slicing.'
+      )
+    ).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText('Not watertight');
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    expect(
+      screen.getByText('Exports all bodies (2) in millimeters.')
+    ).toBeVisible();
+    expect(screen.queryByText(/ready for slicing/)).toBeNull();
+    await user.click(screen.getByRole('button', { name: /^Export 3MF/ }));
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.08);
+  });
+
+  /** #2981: bodies found sharing material stay unready through a refusal. */
+  it('keeps a known overlap through a refused re-check (#2981)', async () => {
+    const user = userEvent.setup();
+    const refusal =
+      'Export refused: OBJ cannot record the active-configuration substitution.';
+    renderDialog({
+      onCheckQuality: vi.fn<ExportDialogProps['onCheckQuality']>(
+        async (_deflection, options) => {
+          if (options?.formats?.includes('obj')) {
+            throw Object.assign(new Error(refusal), { exportRefusal: true });
+          }
+          return {
+            ...watertight('body_a', 'body_b'),
+            maxDeviation: 0.0712,
+            overlaps: [
+              {
+                a: toBodyId('body_a'),
+                b: toBodyId('body_b'),
+                kind: 'overlap' as const,
+                volume: 12
+              }
+            ],
+            formats: [
+              { maxDeviation: 0.0712, triangleCount: 24, sampled: false }
+            ]
+          };
+        }
+      )
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText('Bodies overlap');
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(
+      screen.getByText('Exports all bodies (2) in millimeters.')
+    ).toBeVisible();
   });
 
   /** #2926: an overrun is blamed on the files a check measured, not one added. */

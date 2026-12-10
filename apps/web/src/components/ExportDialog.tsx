@@ -387,6 +387,19 @@ export function standingUnitCheck(
 }
 
 /**
+ * #2981: whether a check found the mesh in `report` unfit to slice as it
+ * is: a body open or non-manifold, or bodies sharing material (or not ruled
+ * out). Bodies and their overlaps do not depend on the format, so this holds
+ * for every file meshed in that unit.
+ */
+function knownUnfitToSlice(report: MeshQualityReport): boolean {
+  return (
+    report.bodies.some((body) => !body.watertight) ||
+    overlapVerdict({ result: report })?.ok === false
+  );
+}
+
+/**
  * #2950: what of `session` stands after an export refusal: only the figures
  * already over its limit, with their units' reports. A refusal clears every
  * earlier verdict that would pass the files (#2860), but an overrun can only
@@ -394,29 +407,34 @@ export function standingUnitCheck(
  * selected export over the limit without acceptance once the refused format
  * is removed. A refined mesh deflection stands too, even with no figure
  * left: the mesh chosen before the refine is one a check found over the
- * limit, so the files are not to fall back to it unaccepted. Null, as
- * before, when no overrun was known and no refine was adopted.
+ * limit, so the files are not to fall back to it unaccepted. #2981: a unit's
+ * report that found the mesh open or overlapping stands as well, without
+ * figures, so the scope line does not call that mesh ready for slicing
+ * again; it passes nothing. Null, as before, when none of these was known.
  */
 function overrunsOnly(session: CheckSession): CheckSession | null {
   const units: CheckSession['units'] = {};
   const figures: CheckSession['figures'] = {};
-  for (const [unit, unitFigures] of Object.entries(session.figures) as [
+  for (const [unit, report] of Object.entries(session.units) as [
     UnitSystem,
-    UnitFormatFigures
+    MeshQualityReport
   ][]) {
-    const report = session.units[unit];
-    if (!report) continue;
     const over = (
-      Object.entries(unitFigures) as [MeshExportDialogFormat, FormatFigures][]
+      Object.entries(session.figures[unit] ?? {}) as [
+        MeshExportDialogFormat,
+        FormatFigures
+      ][]
     ).filter(([, figure]) =>
       exceedsTolerance(figure.maxDeviation, session.limit)
     );
-    if (over.length === 0) continue;
-    units[unit] = report;
-    figures[unit] = Object.fromEntries(over);
+    if (over.length > 0) {
+      units[unit] = report;
+      figures[unit] = Object.fromEntries(over);
+    } else if (knownUnfitToSlice(report)) {
+      units[unit] = report;
+    }
   }
-  return Object.keys(figures).length > 0 ||
-    session.meshDeflection < session.limit
+  return Object.keys(units).length > 0 || session.meshDeflection < session.limit
     ? { ...session, units, figures }
     : null;
 }
@@ -504,7 +522,7 @@ function watertightDetail({ result }: CheckedMesh): string {
  * watertightness (each body closed says nothing of two overlapping). Null
  * where there is no pair to tell (one body) or the report did not look.
  */
-function overlapVerdict({ result }: CheckedMesh): {
+function overlapVerdict({ result }: Pick<CheckedMesh, 'result'>): {
   ok: boolean;
   label: string;
   detail: string;
@@ -1090,15 +1108,26 @@ export function ExportDialog({
     extraFormats.some((entry) => entry !== format) ||
     (objMaterials && (format === 'obj' || extraFormats.includes('obj')));
 
+  // #2981: a mesh a standing check found open or overlapping in a unit the
+  // files are meshed in, also one whose figures a refusal cleared or a
+  // format no check has measured yet.
+  const knownUnfit =
+    liveSession !== null &&
+    checkUnits.some((units) => {
+      const report = liveSession.units[units];
+      return report !== undefined && knownUnfitToSlice(report);
+    });
   // A mesh the check found open or over its limit is not "ready for
-  // slicing", whatever the unit (#2080).
+  // slicing", whatever the unit (#2080). With no check yet the line keeps
+  // its claim, as before.
   const scopeSentence = meshExportUnitsSentence(
     scopeLabel,
     packageFormats,
     exportUnit,
     {
       readyForSlicing:
-        !freshReport || (allWatertight && !overLimit && overlap?.ok !== false)
+        !knownUnfit &&
+        (!freshReport || (allWatertight && !overLimit && overlap?.ok !== false))
     }
   );
 
