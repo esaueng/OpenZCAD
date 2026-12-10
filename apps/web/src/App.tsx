@@ -12229,6 +12229,7 @@ export function App() {
       ...currentBodyIsolation,
       bodyId: isolationState.bodyId,
       followed: isolationState.followed,
+      visited: isolationState.visited,
       bodyName: successor?.name ?? currentBodyIsolation.bodyName
     });
   }

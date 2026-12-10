@@ -22,6 +22,12 @@ export interface BodyIsolation {
    * successor). Undoing that feature brings the earlier body back.
    */
   readonly followed?: readonly string[];
+  /**
+   * Every body this isolation has been on, the one the user isolated first.
+   * Unlike `followed` it keeps the bodies an Undo moved back from, so a
+   * Redo finds them as isolation left them.
+   */
+  readonly visited?: readonly string[];
 }
 
 export interface IsolationStep {
@@ -60,6 +66,7 @@ export type IsolationState =
       readonly kind: 'moved';
       readonly bodyId: string;
       readonly followed: readonly string[];
+      readonly visited: readonly string[];
     }
   | {
       readonly kind: 'ended';
@@ -89,10 +96,12 @@ export function bodyIsolationState(
   if (previewing) return { kind: 'suspended' };
   if (removed) {
     const followed = recorded.followed ?? [];
+    const visited = recorded.visited ?? [recorded.bodyId];
     const move = (bodyId: string, path: readonly string[]): IsolationState => ({
       kind: 'moved',
       bodyId,
-      followed: path
+      followed: path,
+      visited: visited.includes(bodyId) ? visited : [...visited, bodyId]
     });
     const successor = successorOf(recorded.bodyId);
     if (successor !== null && bodyIds.includes(successor))
@@ -196,12 +205,18 @@ export function releaseIsolationToParameter<T extends BodyIsolation>(
   bodyIds: readonly string[]
 ): T | null {
   if (!recorded) return recorded;
-  const keep = (set: ReadonlySet<string>) =>
-    new Set([...set].filter((id) => !bodyIds.includes(id)));
+  const keep = (set: ReadonlySet<string>, drop: readonly string[]) =>
+    new Set([...set].filter((id) => !drop.includes(id)));
+  // A body isolation followed is one body to the user: the parameter takes
+  // over the choice made for every id it had, as it would for one id.
+  const visited = recorded.visited ?? [recorded.bodyId];
+  const released = visited.some((id) => bodyIds.includes(id))
+    ? [...bodyIds, ...visited]
+    : bodyIds;
   return {
     ...recorded,
-    priorHidden: keep(recorded.priorHidden),
-    appliedHidden: keep(recorded.appliedHidden)
+    priorHidden: keep(recorded.priorHidden, released),
+    appliedHidden: keep(recorded.appliedHidden, bodyIds)
   };
 }
 
@@ -228,20 +243,21 @@ const restoredBySession = new WeakMap<BodyIsolation, ReadonlySet<string>>();
 
 /**
  * The hidden set leaving `recorded` puts back: the one from before it began,
- * where the body now isolated takes the choice the user had made for the
- * body they isolated (#2268). Every other id keeps its own choice, so a body
- * isolation followed away from, or one it moved back from, is found as the
- * user left it when an Undo or a rollback brings it back.
+ * adjusted for the bodies isolation followed (#2268). When the user had
+ * hidden the body they isolated, every body isolation has been on is hidden
+ * again, so an Undo or a Redo brings each back hidden. When it was shown,
+ * the body isolated now is shown and every other id keeps its own choice,
+ * so a result the user had hidden stays hidden when a Redo brings it back.
  */
 function restoredHidden(recorded: BodyIsolation): ReadonlySet<string> {
-  const isolated = recorded.followed?.[0] ?? recorded.bodyId;
-  if (isolated === recorded.bodyId) return recorded.priorHidden;
+  const visited = recorded.visited ?? [recorded.bodyId];
+  if (visited.length < 2) return recorded.priorHidden;
   // The view's save effect re-runs when this set's identity changes, and a
   // record is never changed in place, so each record keeps one.
   const cached = restoredBySession.get(recorded);
   if (cached) return cached;
   const hidden = new Set(recorded.priorHidden);
-  if (hidden.has(isolated)) hidden.add(recorded.bodyId);
+  if (hidden.has(visited[0]!)) for (const id of visited) hidden.add(id);
   else hidden.delete(recorded.bodyId);
   restoredBySession.set(recorded, hidden);
   return hidden;

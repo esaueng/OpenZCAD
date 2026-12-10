@@ -325,7 +325,8 @@ describe('isolation through a feature that replaces its body', () => {
     expect(state).toEqual({
       kind: 'moved',
       bodyId: 'a-fillet',
-      followed: ['a']
+      followed: ['a'],
+      visited: ['a', 'a-fillet']
     });
     const moved = { ...enter.isolation!, bodyId: 'a-fillet', followed: ['a'] };
     expect(
@@ -416,7 +417,12 @@ describe('isolation through a feature that replaces its body', () => {
     );
     if (state.kind !== 'moved')
       throw new Error(`expected a move: ${state.kind}`);
-    return { ...recorded, bodyId: state.bodyId, followed: state.followed };
+    return {
+      ...recorded,
+      bodyId: state.bodyId,
+      followed: state.followed,
+      visited: state.visited
+    };
   };
   const unfilleted = documentWith([], bodies, []);
   /** The set Exit puts back from `recorded`. */
@@ -458,10 +464,11 @@ describe('isolation through a feature that replaces its body', () => {
     expect(exit(filletedPlate, filleted)).toEqual(
       new Set(['a', 'c', 'a-fillet'])
     );
-    // Undoing the fillet while isolated, then Exit, hides it again too.
+    // Undoing the fillet while isolated, then Exit, hides it again too,
+    // and keeps the fillet's id hidden for a Redo.
     const undone = follow(filletedPlate, bodies, unfilleted);
     expect(undone).toMatchObject({ bodyId: 'a', followed: [] });
-    expect(exit(undone, bodies)).toEqual(hiddenFirst);
+    expect(exit(undone, bodies)).toEqual(new Set(['a', 'c', 'a-fillet']));
   });
 
   it('keeps every other body its own choice while isolation follows one', () => {
@@ -487,6 +494,85 @@ describe('isolation through a feature that replaces its body', () => {
     expect(left).toEqual(hiddenResult);
     expect(left.has('a')).toBe(false);
     expect(left.has('a-fillet')).toBe(true);
+  });
+
+  it('hides every body a hidden isolated body was followed through', () => {
+    const hiddenFirst = new Set(['a', 'c']);
+    const isolated = toggleBodyIsolation(
+      bodies,
+      'a',
+      hiddenFirst,
+      hiddenFirst,
+      null
+    ).isolation!;
+    const chamfered = ['a-chamfer', 'b', 'c', 'd'];
+    const chain = documentWith(
+      [
+        { bodyId: 'a-fillet', featureKind: 'fillet', targetBodyId: 'a' },
+        {
+          bodyId: 'a-chamfer',
+          featureKind: 'chamfer',
+          targetBodyId: 'a-fillet'
+        }
+      ],
+      chamfered,
+      ['a', 'a-fillet']
+    );
+    // Fillet, then chamfer, then Exit: undoing the chamfer brings back the
+    // filleted Plate hidden, as the user had Plate.
+    const chamferedPlate = follow(
+      follow(isolated, filleted, fillet),
+      chamfered,
+      chain
+    );
+    expect(exit(chamferedPlate, chamfered)).toEqual(
+      new Set(['a', 'c', 'a-fillet', 'a-chamfer'])
+    );
+    // Fillet, Undo while isolated, Exit: a Redo brings the fillet back hidden.
+    const undoneWhileIsolated = follow(
+      follow(isolated, filleted, fillet),
+      bodies,
+      unfilleted
+    );
+    expect(undoneWhileIsolated).toMatchObject({ bodyId: 'a', followed: [] });
+    expect(exit(undoneWhileIsolated, bodies)).toEqual(
+      new Set(['a', 'c', 'a-fillet'])
+    );
+  });
+
+  it('hands every id of a followed body to a parameter that takes it over', () => {
+    // Plate was hidden, isolated and filleted; a parameter then takes over
+    // the filleted Plate and switches it off. The parameter owns its
+    // visibility now, as it would for a body isolation never followed.
+    const hiddenFirst = new Set(['a', 'c']);
+    const filletedPlate = follow(
+      toggleBodyIsolation(bodies, 'a', hiddenFirst, hiddenFirst, null)
+        .isolation!,
+      filleted,
+      fillet
+    );
+    const local = new Set(
+      [...filletedPlate.appliedHidden].filter((id) => id !== 'a-fillet')
+    );
+    const released = releaseIsolationToParameter(filletedPlate, ['a-fillet'])!;
+    const state = bodyIsolationState(
+      filleted,
+      new Set([...local, 'a-fillet']),
+      local,
+      released,
+      false,
+      isolatedBodySuccessor(fillet)
+    );
+    // Undoing the parameter edit then shows Plate: no local choice is left.
+    expect(state).toEqual({
+      kind: 'ended',
+      reason: 'hidden',
+      hidden: new Set(['c'])
+    });
+    // A parameter taking another body leaves Plate's choices alone.
+    expect(
+      releaseIsolationToParameter(filletedPlate, ['b'])!.priorHidden
+    ).toEqual(hiddenFirst);
   });
 
   it('still ends when the body has no single successor', () => {
