@@ -596,7 +596,6 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     for (const path of [
       /onSessionExpired\(\) \{[^}]*endCloudSettingsSession\(\);/,
       /const sessionExpired =\s*error instanceof ApiError && error\.status === 401;\s*if \(sessionExpired\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);/,
-      /if \(auth\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);/,
       /error instanceof ApiError && error\.status === 401\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);\s*\}\s*if \(error instanceof ApiError && error\.status === 409\)/,
       /\.then\(\(\) => sessionOrSignedOut\(api\.session\(\)\)\)\s*\.then\(\(active\) => \{[^]*?if \(!active\) organizationBackground\.confirmSignedOut\(\);\s*endCloudSettingsSession\(\);/,
       /if \(!activeSession\) \{\s*endCloudSettingsSession\(\);/,
@@ -604,7 +603,19 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
       /deleteCloudData\(\s*\{[^]*?endCloudSettingsSession,/
     ])
       expect(app).toMatch(path);
+    // #2861: Save all's sync 401 ends it from the account gesture run, whose
+    // host is the restore run's, so it reaches the same function.
+    const accountRun = readFileSync(
+      resolve(__dirname, '../accountGestureRun.ts'),
+      'utf8'
+    );
+    expect(accountRun).toMatch(
+      /if \(auth\) \{\s*host\.remoteVersions\.clear\(\);\s*host\.endCloudSettingsSession\(\);/
+    );
+    expect(app).toMatch(
+      /function accountGestureHost\(\)[^{]*\{\s*return \{\s*\.\.\.accountRestoreHost\(\),/
+    );
     // A new caller has to be listed above, or end the session another way.
-    expect(app.match(/endCloudSettingsSession(\(\);|,)/g)).toHaveLength(8);
+    expect(app.match(/endCloudSettingsSession(\(\);|,)/g)).toHaveLength(7);
   });
 });
