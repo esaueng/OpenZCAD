@@ -344,6 +344,9 @@ describe('the room session loads with the first join', () => {
       .spyOn(console, 'error')
       .mockImplementation(() => undefined);
     const locked = Promise.reject(new Error('Keys locked.'));
+    // Handled at once, so a slow worker never reports it as unhandled; the
+    // hook's own handler still runs.
+    locked.catch(() => undefined);
     codec.load.mockReturnValueOnce(locked);
     const document = createProjectDocument('Locked keys', toUserId('member'));
     vi.mocked(loadRoomSession)
