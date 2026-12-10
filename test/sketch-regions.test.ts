@@ -776,6 +776,27 @@ describe('endpoint node merging does not depend on object order (#2837)', () => 
     const result = expectOneResult(results);
     expect(result.areas).toEqual([expect.closeTo(100, 1)]);
   });
+  it('merges profiles whose corner gap sits at the tolerance cutoff', () => {
+    // The gap (x, y) is within tolerance by the endpoint-merging test but
+    // measures just beyond it with Math.hypot. Extraction closed both cells;
+    // the merge stitcher must join the same ends.
+    const x = 9.997806834748455e-7;
+    const y = 2.0942419883356957e-8;
+    expect(withinMergeTolerance(x, y, 1e-6)).toBe(true);
+    const analysis = computeSketchProfileAnalysis(
+      [
+        line(0, 0, 0, -10),
+        line(0, -10, 10, -10),
+        line(10, -10, 10, y),
+        line(x, y, 10, y),
+        line(0, -5, 10, -5)
+      ],
+      resolve
+    );
+    expect(analysis.profiles).toHaveLength(2);
+    const merged = mergeAdjacentProfiles(analysis.profiles);
+    expect(merged.area).toBeCloseTo(100, 4);
+  });
 });
 
 describe('mergeEndpointNodes', () => {

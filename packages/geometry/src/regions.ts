@@ -2515,8 +2515,10 @@ export function mergeAdjacentProfiles(
     1
   );
   const tolerance = geometryTolerance(scale);
+  // The test endpoint merging uses, so ends extraction joined still join
+  // here at the cutoff.
   const samePoint = (left: Vec2Like, right: Vec2Like): boolean =>
-    Math.hypot(left.x - right.x, left.y - right.y) <= tolerance;
+    withinMergeTolerance(left.x - right.x, left.y - right.y, tolerance);
   const remaining = [...boundary];
   const loops: RegionLoop[] = [];
   while (remaining.length > 0) {
