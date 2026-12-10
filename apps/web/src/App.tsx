@@ -28641,9 +28641,7 @@ export function App() {
       selected?.kind === 'sketch-object' && selected.data.construction
         ? { ...data, construction: true }
         : data;
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
@@ -28728,9 +28726,7 @@ export function App() {
             : data
       };
     });
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
@@ -28779,9 +28775,7 @@ export function App() {
         source.data.objectKind !== 'polygon')
     )
       return;
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
@@ -28853,9 +28847,7 @@ export function App() {
       )
     );
     if (!promotion?.structureConstraintIds.length) return;
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     try {
       const command = commandFactories.releaseSketchPromotionStructure({
@@ -28941,9 +28933,7 @@ export function App() {
       setSketchEditError(resolved.reason);
       return;
     }
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     const noun = composite.compositeKind;
@@ -29050,9 +29040,7 @@ export function App() {
         sketchSelectedObjectIds(live.session).join('|') === selectionKey
       );
     };
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
@@ -29179,9 +29167,7 @@ export function App() {
       committed = requestTransaction(label, commands);
     } else {
       setSketchEditError(null);
-      const opening = sketchEntryRef.current;
-      setSketchSolving(true, opening);
-      const openingStatus = sketchOpeningStatus(opening);
+      const [opening, openingStatus] = beginSketchSolve();
       try {
         committed = await commitSketchEdit(
           opening,
@@ -29267,9 +29253,7 @@ export function App() {
       return;
     }
     setSketchEditError(null);
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     // A delete is an edit: features built on this sketch rebuild first, and
     // one that would break refuses the delete by name instead of silently
     // losing its profile.
@@ -29399,6 +29383,16 @@ export function App() {
     },
     [sketchOpeningWork]
   );
+  /**
+   * Starts a sketch solve in the current opening (#2998). Returns the
+   * opening, for the handler's commit and for ending the solve in its
+   * `finally`, and that opening's status line.
+   */
+  function beginSketchSolve() {
+    const opening = sketchEntryRef.current;
+    setSketchSolving(true, opening);
+    return [opening, sketchOpeningStatus(opening)] as const;
+  }
   const [sketchDimensionDraft, setSketchDimensionDraft] = useState<{
     kind: DrivingDimensionKind | 'radius' | 'offset';
     picks: ConstraintPick[];
@@ -30581,9 +30575,7 @@ export function App() {
       setStatus(errorMessage(error, `${label} constraint is invalid.`));
       return;
     }
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     openingStatus(`Applying ${label.toLowerCase()}…`);
     try {
@@ -31088,9 +31080,7 @@ export function App() {
       return;
     }
 
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     openingStatus(`Solving ${spec.label.toLowerCase()} dimension…`);
     try {
@@ -31959,9 +31949,7 @@ export function App() {
     if (!doc || !editingSketchNode || sketchSolving) {
       return;
     }
-    const opening = sketchEntryRef.current;
-    setSketchSolving(true, opening);
-    const openingStatus = sketchOpeningStatus(opening);
+    const [opening, openingStatus] = beginSketchSolve();
     const base = doc;
     const startedSketchId = editingSketchNode.sketchId;
     try {

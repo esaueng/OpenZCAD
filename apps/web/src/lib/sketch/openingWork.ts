@@ -21,10 +21,8 @@ export class SketchOpeningWork {
    * same opening, so an older solve ending never clears a newer one.
    */
   setSolving(solving: boolean, opening: number): void {
-    const count = Math.max(
-      0,
-      (this.solves.get(opening) ?? 0) + (solving ? 1 : -1)
-    );
+    // An unmatched end (0 or below) leaves nothing counted.
+    const count = (this.solves.get(opening) ?? 0) + (solving ? 1 : -1);
     if (count > 0) this.solves.set(opening, count);
     else this.solves.delete(opening);
   }

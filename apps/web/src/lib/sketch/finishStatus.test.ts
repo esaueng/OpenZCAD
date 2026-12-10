@@ -183,9 +183,13 @@ describe('Finish Sketch wiring (#2471)', () => {
     // Every solve notes its opening before it starts and ends in the same
     // one, so another sketch's Finish neither waits for it nor clears it.
     const starts = app.match(
-      /const opening = sketchEntryRef\.current;\s*setSketchSolving\(true, opening\);/g
+      /const \[opening, openingStatus\] = beginSketchSolve\(\);/g
     );
     expect(starts).toHaveLength(11);
+    expect(between('function beginSketchSolve(', 'as const;')).toMatch(
+      /const opening = sketchEntryRef\.current;\s*setSketchSolving\(true, opening\);\s*return \[opening, sketchOpeningStatus\(opening\)\]/
+    );
+    expect(app.match(/setSketchSolving\(true, /g)).toHaveLength(1);
     expect(app.match(/setSketchSolving\(false, opening\)/g)).toHaveLength(11);
     expect(app).not.toMatch(/setSketchSolving\((?:true|false)\)/);
     // The modify-tool host and the fillet carry the opening they began in.
@@ -228,7 +232,7 @@ describe('Finish Sketch wiring (#2471)', () => {
     // Every solving handler speaks through its opening's status line.
     const handlers = [
       ...app.matchAll(
-        /setSketchSolving\(true, opening\);\s*const openingStatus = sketchOpeningStatus\(opening\);/g
+        /const \[opening, openingStatus\] = beginSketchSolve\(\);/g
       )
     ].map((match) => match.index);
     expect(handlers).toHaveLength(11);
