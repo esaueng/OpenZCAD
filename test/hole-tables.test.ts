@@ -709,6 +709,8 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
       to: number;
       bottom: (x: number) => number;
       top: (x: number) => number;
+      /** Heights between, where its columns' triangles also end. */
+      rings?: number[];
     }[],
     surfaces: ((x: number, y: number) => number)[],
     meeting: [number, number][] = [],
@@ -717,22 +719,27 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
   ) {
     const vertices: number[] = [];
     const indices: number[] = [];
-    const faces = pieces.map(({ from, to, bottom, top }, index) => {
+    const faces = pieces.map(({ from, to, bottom, top, rings = [] }, index) => {
       const triangleStart = indices.length / 3;
       const steps = Math.round(((to - from) / (2 * Math.PI)) * 32);
       let low = Infinity;
       let high = -Infinity;
       for (let k = 0; k < steps; k += 1) {
         const at = vertices.length / 3;
+        const levels = rings.length + 2;
         for (const t of [k, k + 1]) {
           const angle = from + ((to - from) * t) / steps;
           const x = 20 + 4 * Math.cos(angle);
           const y = 20 + 4 * Math.sin(angle);
-          vertices.push(x, y, bottom(x), x, y, top(x));
+          for (const z of [bottom(x), ...rings, top(x)]) vertices.push(x, y, z);
           low = Math.min(low, bottom(x));
           high = Math.max(high, top(x));
         }
-        indices.push(at, at + 2, at + 3, at, at + 3, at + 1);
+        for (let level = 0; level + 1 < levels; level += 1) {
+          const [a, b] = [at + level, at + level + 1];
+          const [c, d] = [a + levels, b + levels];
+          indices.push(a, c, d, a, d, b);
+        }
       }
       return {
         hash: hash ?? index + 1,
@@ -831,6 +838,21 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
         [sloped(4.5, 1), tapered]
       )
     ).toEqual(two);
+    // A curved web tapered to nothing at two opposite points of the rim,
+    // where the walls touch at points but share no edge (re-check): with
+    // the bores' spans overlapping, or meeting end to end.
+    const lens = (lower: (x: number) => number) => (x: number) =>
+      lower(x) + 1 - ((x - 20) / 4) ** 2;
+    for (const lower of [sloped(5, 0.125), flat(5)])
+      expect(
+        walled(
+          [
+            { ...round, bottom: flat(0), top: lower },
+            { ...round, bottom: lens(lower), top: flat(10) }
+          ],
+          [lower, lens(lower)]
+        )
+      ).toEqual(two);
     // A shallow web whose faces pass the bores' overlap (re-check).
     expect(parted(5, 0.13, 1)).toEqual(two);
     // A curved web, no one facet of which has a wall wholly each side
@@ -873,8 +895,52 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
     expect(
       walled(
         [
-          { from: 0, to: Math.PI, bottom: flat(3), top: flat(10) },
+          { from: 0, to: Math.PI, bottom: flat(3), top: flat(10), rings: [6] },
           { from: Math.PI, to: 2 * Math.PI, bottom: flat(6), top: flat(10) }
+        ],
+        [],
+        [],
+        [
+          [
+            [15, 20, 3],
+            [25, 20, 3],
+            [25, 25, 3],
+            [15, 25, 3]
+          ],
+          [
+            [15, 15, 6],
+            [25, 15, 6],
+            [25, 20, 6],
+            [15, 20, 6]
+          ],
+          [
+            [15, 20, 3],
+            [25, 20, 3],
+            [25, 20, 6],
+            [15, 20, 6]
+          ]
+        ]
+      )
+    ).toEqual(['Ø8 THRU']);
+    // Open at one side, its halves sharing one seam 0.006 mm long, the
+    // stepped floor and riser below and beside it (re-check).
+    expect(
+      walled(
+        [
+          {
+            from: 0,
+            to: Math.PI,
+            bottom: flat(3),
+            top: flat(6.006),
+            rings: [6]
+          },
+          {
+            from: Math.PI,
+            to: 1.9 * Math.PI,
+            bottom: flat(6),
+            top: flat(10),
+            rings: [6.006]
+          }
         ],
         [],
         [],

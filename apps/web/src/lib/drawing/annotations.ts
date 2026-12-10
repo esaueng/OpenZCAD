@@ -5154,56 +5154,49 @@ function triangleCrossesBore(
 }
 
 /**
- * Whether the one's faces and the other's share an edge: corners of their
- * triangles at the very same points, two of them more than `apart` from
- * each other. One wall split at a seam, or at a step in its floor, shares
- * the edge between its pieces' tessellations; walls a web parts meet
- * nowhere, and walls a web tapered to nothing touches at one point share
- * no edge (#2824 re-check). Read from the mesh, not the faces' hashes,
- * which two patches may share.
+ * Whether the one's faces and the other's share an edge: a side of one's
+ * triangles whose two ends are the very points of a side of the other's.
+ * One wall split at a seam, or at a step in its floor, shares the edge
+ * between its pieces' tessellations however short; walls a web parts
+ * share none, nor do walls a web tapered to nothing touches at points
+ * (#2824 re-check). Read from the mesh, not the faces' hashes, which two
+ * patches may share.
  */
 function wallsMeet(
   mesh: { vertices: Float32Array; indices: Uint32Array },
   one: readonly FaceTopology[],
-  other: readonly FaceTopology[],
-  apart: number
+  other: readonly FaceTopology[]
 ): boolean {
   const { vertices: p, indices } = mesh;
   const triangles = Math.floor(indices.length / 3);
-  const corners = (
+  const point = (k: number) => {
+    const i = indices[k]! * 3;
+    return `${p[i]},${p[i + 1]},${p[i + 2]}`;
+  };
+  // Each side of the faces' triangles, its ends in order, or none where
+  // they are one point.
+  const sides = (
     faces: readonly FaceTopology[],
-    visit: (i: number) => boolean
+    visit: (side: string) => boolean
   ) => {
     for (const face of faces) {
       const start = Math.max(0, face.triangleStart);
       const end = Math.min(face.triangleStart + face.triangleCount, triangles);
-      for (let k = 3 * start; k < 3 * end; k += 1)
-        if (visit(indices[k]! * 3)) return true;
+      for (let t = start; t < end; t += 1)
+        for (let corner = 0; corner < 3; corner += 1) {
+          const a = point(3 * t + corner);
+          const b = point(3 * t + ((corner + 1) % 3));
+          if (a !== b && visit(a < b ? `${a};${b}` : `${b};${a}`)) return true;
+        }
     }
     return false;
   };
-  const key = (i: number) => `${p[i]},${p[i + 1]},${p[i + 2]}`;
   const own = new Set<string>();
-  corners(one, (i) => {
-    own.add(key(i));
+  sides(one, (side) => {
+    own.add(side);
     return false;
   });
-  if (own.size === 0) return false;
-  let first = -1;
-  return corners(other, (i) => {
-    if (!own.has(key(i))) return false;
-    if (first < 0) {
-      first = i;
-      return false;
-    }
-    return (
-      Math.hypot(
-        p[i]! - p[first]!,
-        p[i + 1]! - p[first + 1]!,
-        p[i + 2]! - p[first + 2]!
-      ) > apart
-    );
-  });
+  return own.size > 0 && sides(other, (side) => own.has(side));
 }
 
 /** A measured size as a table groups it: the model's, not float noise. */
@@ -5365,30 +5358,33 @@ function holeTable(
     const mesh = boreMeshOf(bodyId);
     const oneBore = (other: BoreSpan) => {
       const [a, b] = other.near <= span.near ? [other, span] : [span, other];
-      // Following on from each other.
-      if (Math.abs(b.near - a.far) <= tolerance(a.far)) return true;
       // Read from every triangle, not sampled, within 0.85 of its radius:
       // its own wall's facets, and a rim's chords, stand further out.
       const crossed = (from: number, to: number) =>
         meshCrossesBore(mesh!, a.origin, from, to, 0.85 * radius);
-      if (b.near < a.far) {
-        // Side by side along the axis: a seam's twins, or pieces whose
-        // sloped ends pass each other. One wall split at a seam or a step
-        // in its floor meets itself at an edge: one bore, whatever floor
-        // it stands over (#2824 re-check). Otherwise one bore only if no
-        // face of the body crosses it anywhere along either, so a web,
-        // sloped, shallow or curved, between two bores parts them (#2824
-        // review). Without a mesh to read, a seam's twins: one.
-        if (!mesh) return true;
-        if (wallsMeet(mesh.mesh, a.faces, b.faces, 2 * inside)) return true;
+      // Following on from each other, or side by side along the axis (a
+      // seam's twins, or pieces whose sloped ends pass each other). One
+      // wall split at a seam, a ring or a step in its floor shares an edge
+      // with itself: one bore, whatever floor it stands over (#2824
+      // re-check). Without a mesh to read, one bore.
+      const follows = Math.abs(b.near - a.far) <= tolerance(a.far);
+      if (follows || b.near < a.far) {
+        if (!mesh || wallsMeet(mesh.mesh, a.faces, b.faces)) return true;
+      }
+      if (!follows && b.near < a.far) {
+        // Otherwise one bore only if no face of the body crosses it
+        // anywhere along either, so a web, sloped, shallow or curved,
+        // between two bores parts them (#2824 review).
         const length = Math.max(a.far, b.far) - a.near;
         if (length <= 2 * inside) return true;
         return !crossed(a.near + inside, a.near + length - inside);
       }
-      // Apart: one bore if no face of the body crosses it between them,
-      // from just inside the one's far end to just inside the other's near
-      // end (a floor or a drill point there is the body between). Without
-      // a mesh to read, never one bore: a row each, none left out.
+      // Apart, or following on: one bore if no face of the body crosses it
+      // between them, from just inside the one's far end to just inside
+      // the other's near end (a floor or a drill point there is the body
+      // between, as is a web that touches both walls only at points).
+      // Without a mesh to read, pieces apart are never one bore: a row
+      // each, none left out.
       if (!mesh) return false;
       return !crossed(
         a.far - Math.min(inside, (a.far - a.near) / 2),
