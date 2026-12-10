@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
   appendRevision,
@@ -30,9 +30,17 @@ import {
   ROOM_MIGRATING_CLOSE_CODE,
   useCollaboration
 } from './useCollaboration';
+import { loadRoomSession } from './collaborationRoomLoader';
 import { parseServerMessage } from './useCollaboration';
 import { installProjectWriteGate } from './projectWriteGate';
 import { expectDeclaredProjectContext } from '../test/projectRequestContext';
+
+// The room session loads with a project's first join (#2861). Load it once
+// up front, so each case's socket opens in the effect itself, as every join
+// after the first does; `collaborationRoomLoad.test.tsx` covers the load.
+beforeAll(async () => {
+  await loadRoomSession();
+});
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof React>();

@@ -412,6 +412,7 @@
     "src/worker/kernelSessionPersistence.test.ts",
     "src/worker/geometryWorkerSessions.test.ts",
     "src/lib/kernelSessionPolicy.test.ts",
-    "src/lib/runtimeDiagnostics.test.ts"
+    "src/lib/runtimeDiagnostics.test.ts",
+    "src/lib/collaborationRoomLoad.test.tsx"
   ]
 }
