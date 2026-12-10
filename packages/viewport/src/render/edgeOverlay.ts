@@ -186,9 +186,27 @@ function replacePositions(line: LineSegments2, positions: readonly number[]) {
   storage.set(positions);
   instanceStart.data.needsUpdate = true;
   line.geometry.instanceCount = positions.length / 6;
-  line.geometry.computeBoundingBox();
-  line.geometry.computeBoundingSphere();
+  setLiveSegmentBounds(line, positions);
   line.visible = positions.length > 0;
+}
+
+/**
+ * Bounds a batch by the segments it draws, not by its whole buffer.
+ *
+ * Three measures a fat line over every slot of its instance buffer, so an
+ * empty batch's placeholder segment and a refilled batch's zeroed tail both
+ * put the world origin inside the body. Fit and every other framing measure a
+ * body with `Box3.expandByObject`, which does not skip hidden children, so a
+ * small body away from the origin was framed together with the origin: tiny
+ * and off-centre (#2394). An empty batch reports empty bounds.
+ */
+function setLiveSegmentBounds(
+  line: LineSegments2,
+  positions: ArrayLike<number>
+) {
+  const box = (line.geometry.boundingBox ??= new THREE.Box3());
+  box.setFromArray(positions);
+  box.getBoundingSphere((line.geometry.boundingSphere ??= new THREE.Sphere()));
 }
 
 /** The largest axis span of every sampled edge point. */
@@ -662,6 +680,7 @@ export class BodyEdgeOverlay extends THREE.Group {
         depthBias: this.depthBias
       }
     );
+    if (batch.positions.length === 0) setLiveSegmentBounds(line, []);
     line.name = name;
     line.renderOrder = VIEWPORT_RENDER_ORDER.BODY_EDGE;
     line.visible = batch.positions.length > 0;
@@ -703,6 +722,7 @@ export class BodyEdgeOverlay extends THREE.Group {
     // reads `instanceCount` for the hover tiers — draws a body's entire edge
     // set as degenerate zero-length segments until the first hover.
     overlay.geometry.instanceCount = 0;
+    setLiveSegmentBounds(overlay, []);
     overlay.name = name;
     overlay.visible = false;
     overlay.renderOrder = renderOrder;
