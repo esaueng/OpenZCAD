@@ -33,10 +33,8 @@ import {
  * bytes. Its pixels live in the source blob store, by hash.
  */
 
-/** A 200 × 100 RGB PNG: dark left half, light right half. */
-function testPng(): Buffer {
-  const width = 200;
-  const height = 100;
+/** An RGB PNG, 200 × 100 unless sized: dark left half, light right half. */
+function testPng(width = 200, height = 100): Buffer {
   const rows: number[] = [];
   for (let y = 0; y < height; y += 1) {
     rows.push(0);
@@ -238,7 +236,7 @@ async function forgetSourceBlobs(page: Page) {
   );
 }
 
-async function insertImage(page: Page) {
+async function insertImage(page: Page, picture = testPng()) {
   const chooser = page.waitForEvent('filechooser');
   await pressTool(page, /^Image — /);
   await (
@@ -246,7 +244,7 @@ async function insertImage(page: Page) {
   ).setFiles({
     name: 'Bracket plan.png',
     mimeType: 'image/png',
-    buffer: testPng()
+    buffer: picture
   });
 }
 
@@ -816,3 +814,102 @@ test(
     await expect(imageRow).not.toContainText('plane suppressed');
   }
 );
+
+/**
+ * Whether the focused control is on screen and takes a click at its middle:
+ * inside the inspector's scroller and not under anything drawn over it.
+ */
+function focusedIsHittable(page: Page) {
+  return page.evaluate(() => {
+    const focused = document.activeElement as HTMLElement | null;
+    const scroller = focused?.closest('.panel-body');
+    if (!focused || !scroller) return 'no focused control in the inspector';
+    const box = focused.getBoundingClientRect();
+    const port = scroller.getBoundingClientRect();
+    if (box.top < port.top || box.bottom > port.bottom) {
+      return `${focused.textContent} outside its scroller`;
+    }
+    const hit = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2
+    );
+    return hit && focused.contains(hit)
+      ? 'hittable'
+      : `${focused.textContent} covered by ${hit?.textContent ?? 'nothing'}`;
+  });
+}
+
+// #2340: a tall picture's Scale image, reached by Tab from Known distance,
+// was focused but covered: its row stuck under the card's sticky Done
+// footer, or the scroll left it at the fold behind that footer.
+for (const size of [
+  { width: 820, height: 1180 },
+  { width: 1280, height: 800 }
+]) {
+  test(
+    `Tab from Known distance reaches a Scale image in sight at ${size.width}×${size.height}`,
+    size.width === 820 ? { tag: '@ci-smoke' } : {},
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await stubApi(page);
+      await page.setViewportSize(size);
+      await page.goto('/');
+      await page.getByLabel('Project name').fill('Tall picture');
+      await page.getByRole('button', { name: 'New project' }).click();
+      await insertImage(page, testPng(240, 480));
+      await clickGhostPlane(page, 'XY');
+      await finishInPlaceCommand(page, 'Image');
+      await revealModelPanel(page, 'Objects');
+      await page
+        .getByRole('list', { name: 'Objects' })
+        .getByRole('button', { name: /^Bracket plan/ })
+        .click();
+      const inspector = page.getByRole('region', {
+        name: 'Feature inspector'
+      });
+      await inspector
+        .getByRole('button', { name: 'Scale from two points…' })
+        .click();
+      const picture = inspector.getByRole('img', {
+        name: /click two points/
+      });
+      await picture.click({ position: { x: 60, y: 10 } });
+      await picture.click({ position: { x: 60, y: 110 } });
+      const distance = inspector.getByLabel(/^Known distance/);
+      await distance.fill('50');
+      const scaleImage = inspector.getByRole('button', {
+        name: 'Scale image'
+      });
+      await expect(scaleImage).toBeEnabled();
+      const scroller = inspector.locator('.panel-body');
+
+      // From the top of the card, and with Known distance just above the
+      // footer, as a scroll to the nearest edge leaves it.
+      for (const start of ['top', 'fold'] as const) {
+        await scroller.evaluate((body, at) => {
+          body.scrollTop = 0;
+          if (at === 'fold') {
+            const field = body
+              .querySelector('.reference-image-calibration input')!
+              .getBoundingClientRect();
+            const footer = body
+              .querySelector('.form-footer')!
+              .getBoundingClientRect();
+            body.scrollTop += field.bottom - (footer.top - 4);
+          }
+        }, start);
+        await distance.evaluate((field: HTMLElement) =>
+          field.focus({ preventScroll: true })
+        );
+        await page.keyboard.press('Tab');
+        await expect(scaleImage).toBeFocused();
+        expect(await focusedIsHittable(page), start).toBe('hittable');
+      }
+
+      // Space on it applies the scale, back to the image's card.
+      await page.keyboard.press('Space');
+      await expect(scaleImage).toHaveCount(0);
+      await expect(inspector.getByLabel(/^Width/)).not.toHaveValue('100');
+    }
+  );
+}

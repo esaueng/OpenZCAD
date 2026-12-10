@@ -582,9 +582,17 @@ fieldset.field > legend {
 /* A card taller than the lane scrolls, and its actions stay on screen at the
    bottom of the scroll instead of riding away under the fold. The footer
    carries the actions with the message that answers them (an exact
-   preflight's refusal), which were found only by scrolling the card. */
+   preflight's refusal), which were found only by scrolling the card.
+   A section's own actions inside the form (two-point scale's Scale image)
+   stay in flow: pinned too, they sat under the footer, focused but
+   covered (#2340). */
 .inspector .panel-body .form-footer,
-.inspector .panel-body .form-actions:not(.form-footer .form-actions) {
+.inspector
+  .panel-body
+  .form-actions:not(
+    .form-footer .form-actions,
+    .reference-image-calibration .form-actions
+  ) {
   position: sticky;
   /* Cover the body's bottom padding while keeping the footer 2px inside
      the scrollport. Flush borders clip controls on fractional-pixel layouts. */
@@ -594,6 +602,14 @@ fieldset.field > legend {
   padding-block: 6px 20px;
   background: var(--color-surface);
   box-shadow: 0 2px 0 var(--color-surface);
+}
+
+/* Focus that scrolls the card keeps the focused control clear of that
+   footer: without it, a control Tab reached just above the fold counted as
+   in view while the footer covered it (#2340). The footer shows 60px
+   above the scroller's bottom edge; 12px more keeps the focus ring clear. */
+.inspector .panel-body:has(.form-footer, .form-actions) {
+  scroll-padding-bottom: 72px;
 }
 
 /* The sticky footer's negative margin pulled the section after the form up

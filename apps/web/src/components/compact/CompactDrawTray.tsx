@@ -360,7 +360,10 @@ function useLiftTaps<K extends string>() {
   return (key: K, action: () => void) => ({
     onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
       taps.press();
-      taps.pressAction(event, key);
+      // A press held for its lift makes no mousedown either: the action
+      // runs on the lift, and the tap's mousedown after it would take the
+      // focus it gave (Rename's field). Its click still comes, swallowed.
+      if (taps.pressAction(event, key)) event.preventDefault();
     },
     onPointerUp: (event: ReactPointerEvent<HTMLButtonElement>) => {
       if (taps.release(event) !== key) return;
@@ -398,7 +401,12 @@ function SheetRow({
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const input = useRef<HTMLInputElement | null>(null);
-  const tapAction = useLiftTaps<'delete'>();
+  // The row's actions run on a finger's lift: the tap that stops a flick of
+  // the grabber makes no click (#2406, #2411). A Move slides the row from
+  // under the finger, and the click that may follow is swallowed there.
+  const tapAction = useLiftTaps<
+    'rename' | 'duplicate' | 'up' | 'down' | 'delete'
+  >();
   const renaming = draft !== null;
   useEffect(() => {
     if (renaming) input.current?.focus();
@@ -482,7 +490,9 @@ function SheetRow({
           aria-label={`Rename ${name}`}
           disabled={!editable || draft !== null}
           title={why}
-          onClick={() => setDraft(name)}
+          {...tapAction('rename', () => {
+            if (editable && draft === null) setDraft(name);
+          })}
         >
           <PencilLine size={20} aria-hidden="true" />
         </button>
@@ -492,7 +502,9 @@ function SheetRow({
           aria-label={`Duplicate ${name}`}
           disabled={!editable}
           title={why}
-          onClick={() => control.onDuplicate(sheetId)}
+          {...tapAction('duplicate', () => {
+            if (editable) control.onDuplicate(sheetId);
+          })}
         >
           <Copy size={20} aria-hidden="true" />
         </button>
@@ -502,7 +514,9 @@ function SheetRow({
           aria-label={`Move ${name} up`}
           disabled={!editable || index === 0}
           title={why}
-          onClick={() => control.onMove(sheetId, index - 1)}
+          {...tapAction('up', () => {
+            if (editable && index > 0) control.onMove(sheetId, index - 1);
+          })}
         >
           <ChevronUp size={20} aria-hidden="true" />
         </button>
@@ -512,7 +526,11 @@ function SheetRow({
           aria-label={`Move ${name} down`}
           disabled={!editable || index === count - 1}
           title={why}
-          onClick={() => control.onMove(sheetId, index + 1)}
+          {...tapAction('down', () => {
+            if (editable && index < count - 1) {
+              control.onMove(sheetId, index + 1);
+            }
+          })}
         >
           <ChevronDown size={20} aria-hidden="true" />
         </button>
