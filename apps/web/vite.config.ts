@@ -739,6 +739,9 @@ export default defineConfig(async ({ command, isPreview, mode }) => {
               id.includes('/apps/web/src/lib/editTrace.ts') ||
               id.includes('/apps/web/src/lib/topologyResolution.ts') ||
               id.includes('/apps/web/src/lib/topologyLabels.ts') ||
+              // Edge-pick remapping for in-place blends (#2275) reads only
+              // published topology; keeping it here keeps the entry small.
+              id.includes('/apps/web/src/lib/inPlace/blendEdgeRemap.ts') ||
               // Room transport validation is shared by the eager socket hook
               // and named saves. Keep it in this already preloaded chunk.
               id.includes('/apps/web/src/lib/collaborationProtocol.ts') ||

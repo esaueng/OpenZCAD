@@ -616,7 +616,10 @@ import {
   historyStepMessage
 } from './lib/commandOutcome';
 import { tintPreviewResultBodies } from './lib/previewBodyTint';
-import { remappedBlendEdge } from './lib/inPlace/blendEdgeRemap';
+import {
+  blendInputPredecessor,
+  remappedBlendEdge
+} from './lib/inPlace/blendEdgeRemap';
 import { cancelCommandChipEntry } from './lib/inPlace/chipCancel';
 import {
   chipEntryLostItsPicks,
@@ -26143,11 +26146,33 @@ export function App() {
       return null;
     }
     if (remap && target) {
+      // An edge the blend only shortened still runs along the one input edge
+      // it was cut from (#2275), where it is drawn (rendered) before saved.
+      // A later Move, Mirror or Pattern leaves the body where the input's
+      // edges are not: only a fingerprint stands for it there. An edge along
+      // more than one input edge is refused, not guessed.
+      const cut =
+        onInput ||
+        !editing ||
+        !doc ||
+        inPlaceEditMovedBodies(doc, editing.featureId).has(selection.bodyId)
+          ? null
+          : blendInputPredecessor(
+              selection,
+              [
+                renderedRepresentations[selection.bodyId],
+                representations[selection.bodyId]
+              ],
+              representations[target]
+            );
       const remapped = remappedBlendEdge(
         onInput,
         target,
         selection.hash,
-        representations[target]?.topology !== undefined
+        representations[target]?.topology !== undefined,
+        cut && cut !== 'ambiguous'
+          ? inPlaceEdgePick(target, cut.topologyId, cut.hash)
+          : null
       );
       if (remapped === 'reshaped') {
         if (editing) {
