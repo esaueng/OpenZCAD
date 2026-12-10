@@ -1,13 +1,22 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   BodyRepresentation,
   FeatureId,
-  FeatureNode
+  FeatureNode,
+  ModelPmiAnnotation,
+  ModelPmiId
 } from '@openzcad/shared';
-import { DEFAULT_BODY_COLOR } from '@openzcad/shared';
+import { DEFAULT_BODY_COLOR, toUserId } from '@openzcad/shared';
+import { createProjectDocument } from '@openzcad/document-core';
 import {
   earlierBodyVersionIds,
   modelBodies,
@@ -711,7 +720,8 @@ describe('ObjectsPanel over a previewed version (#2431)', () => {
       previewedVersion: {
         featureIds: new Set(['feature-1']),
         bodyIds: new Set([box.bodyId]),
-        imageIds: new Set()
+        imageIds: new Set(),
+        version: {}
       }
     });
     const rowOf = (name: string) =>
@@ -727,6 +737,40 @@ describe('ObjectsPanel over a previewed version (#2431)', () => {
     }
     expect(screen.getByRole('note')).toHaveTextContent(
       'Listing the project, not the previewed version · 2 objects not in it'
+    );
+  });
+
+  it('tags a PMI annotation the previewed version does not have (#3001)', async () => {
+    const datum = (letter: string) =>
+      ({
+        pmiId: `pmi_${letter}` as ModelPmiId,
+        kind: 'datum-feature',
+        face: { bodyId: 'body-1', hash: 1 },
+        anchor: { x: 0, y: 0, z: 0 },
+        letter
+      }) as unknown as ModelPmiAnnotation;
+    const project = createProjectDocument('PMI', toUserId('user_3001'));
+    const { container } = renderPanel({
+      document: { ...project, pmi: { annotations: [datum('A'), datum('B')] } },
+      onPmiCommand: () => true,
+      previewedVersion: {
+        featureIds: new Set(),
+        bodyIds: new Set(),
+        imageIds: new Set(),
+        version: { pmi: { annotations: [datum('A')] } }
+      }
+    });
+    await waitFor(() =>
+      expect(container.querySelectorAll('.pmi-row')).toHaveLength(2)
+    );
+    const [kept, added] = [...container.querySelectorAll('.pmi-row')];
+    expect(kept).not.toHaveClass('is-live-only');
+    expect(added).toHaveClass('is-live-only');
+    expect(
+      within(added as HTMLElement).getByText('not in version')
+    ).toBeTruthy();
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'Listing the project, not the previewed version · 1 object not in it'
     );
   });
 

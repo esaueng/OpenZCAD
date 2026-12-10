@@ -1869,7 +1869,8 @@ describe('HistoryTimeline over a previewed version (#2431)', () => {
   const version = {
     featureIds: new Set(['feature-1', 'feature-2']),
     bodyIds: new Set<string>(),
-    imageIds: new Set<string>()
+    imageIds: new Set<string>(),
+    version: {}
   };
 
   it('marks the steps the previewed version does not have, and says so above the list', () => {

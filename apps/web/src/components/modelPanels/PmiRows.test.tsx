@@ -94,6 +94,43 @@ afterEach(() => {
 });
 
 describe('PmiRows', () => {
+  it('tags an annotation the previewed version does not have (#3001)', () => {
+    const datum: ModelPmiAnnotation = {
+      pmiId: id('a'),
+      kind: 'datum-feature',
+      face: { bodyId: BODY, hash: CAP } as ModelPmiAnnotation['face'],
+      anchor: { x: 0, y: 0, z: 16 },
+      letter: 'A'
+    };
+    render(
+      <PmiRows
+        document={documentWith([datum, cylindricity])}
+        representations={representations}
+        bodyNames={new Map([[BODY, 'Pin']])}
+        editable={false}
+        onCommand={() => true}
+        liveOnlyTag={(pmiId) =>
+          pmiId === id('cyl') ? (
+            <span className="feature-flag is-live-only" title="Added since">
+              not in version
+            </span>
+          ) : null
+        }
+      />
+    );
+    const rows = screen.getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    const [kept, added] = rows as [HTMLElement, HTMLElement];
+    expect(kept).not.toHaveClass('is-live-only');
+    expect(kept).not.toHaveTextContent('not in version');
+    expect(added).toHaveClass('is-live-only');
+    expect(added.querySelector('.feature-flag.is-live-only')).toHaveAttribute(
+      'title',
+      'Added since'
+    );
+    expect(added).toHaveTextContent('not in version');
+  });
+
   it('refuses to move a cylindricity frame to a flat cap, and offers no form tolerance the bore cannot take', () => {
     act(() => {
       setSelectedPmiId(id('cyl'));

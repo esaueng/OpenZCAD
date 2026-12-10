@@ -171,7 +171,7 @@ import {
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
-  previewFitsView,
+  previewFitDue,
   previewInitialView,
   previewedVersionContents,
   viewportSectionView,
@@ -17948,6 +17948,11 @@ export function App() {
           projection: restored.projection,
           instant: true
         });
+      // #3001: a project with no pose to go back to (never framed, nothing
+      // remembered) is framed, as it would open: the camera on screen is
+      // the version's, in the version's stored unit, and left there it was
+      // 25.4 times off over a version in another unit until Fit.
+      else requestFit();
     };
     // Entered and left with the preview alone; the handlers are the entering
     // render's, which is the one that knows what to put back.
@@ -17957,30 +17962,36 @@ export function App() {
   // #2431: a version saved before a unit conversion is drawn in its old
   // unit, so opening it fits the view to it; left as it was, a millimetre
   // version opened 25.4 times too close. Once fitted, every version moved to
-  // straight after is fitted too (`previewFitsView`). The project's pose is
+  // straight after is fitted too (`previewFitDue`). The project's pose is
   // held meanwhile, and closing puts it back (the effect above). Asked for
   // after the version's bodies are in the viewer: the viewer's effects ran
-  // in the commit that drew them.
-  const previewFittedRef = useRef(false);
+  // in the commit that drew them. #3001: the project's hidden set applies to
+  // the version, and Fit frames only what is drawn, so with every body of
+  // the version hidden the fit waits until one is shown.
+  // The last version fitted in this preview; null before the first fit.
+  const previewFittedRef = useRef<ProjectDocument | null>(null);
   useEffect(() => {
     if (!previewedVersionDocument || !doc || !viewportUnits) {
-      previewFittedRef.current = false;
+      previewFittedRef.current = null;
       return;
     }
     if (
-      !previewFitsView({
-        fittedThisPreview: previewFittedRef.current,
-        projectUnits: doc.units,
+      !previewFitDue(
+        previewFittedRef.current,
+        previewedVersionDocument,
+        viewerBodies.length,
+        doc.units,
         viewportUnits
-      })
+      )
     )
       return;
-    previewFittedRef.current = true;
+    previewFittedRef.current = previewedVersionDocument;
     requestFit();
-    // Each version that comes on screen, once; the project's own unit does
-    // not change while a version is previewed (editing is off).
+    // Each version that comes on screen, once it has a body drawn; the
+    // project's own unit does not change while a version is previewed
+    // (editing is off).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewedVersionDocument]);
+  }, [previewedVersionDocument, viewerBodies.length]);
 
   function turnSectionViewOff() {
     if (!viewerSettingsRef.current.sectionView) return;
@@ -24924,8 +24935,13 @@ export function App() {
    * to, so it names what no build on screen shows. Before that it is the
    * note of the model on screen, for the active row alone; another row has
    * none until its plan is read.
+   *
+   * None while a saved version is previewed: every export is refused then,
+   * and a row's plan read before the preview opened is of the project, so
+   * its note ran ahead of the refusal on Export mesh and CNC DXF (#3001).
    */
   function exportFailureNoteFor(rowId: string | null): string | null {
+    if (savePreviewActive) return null;
     const request = exactExportRequest(rowId);
     const planned = request
       ? exactExportFailureNote(exactPlans.stateFor(request))

@@ -556,7 +556,8 @@ describe('CompactHistoryList over a previewed version (#2431)', () => {
       previewedVersion: {
         featureIds: new Set(['feature-1']),
         bodyIds: new Set(),
-        imageIds: new Set()
+        imageIds: new Set(),
+        version: {}
       }
     });
     expect(row(container, 0)).not.toHaveClass('is-live-only');
