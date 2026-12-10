@@ -54,6 +54,15 @@ describe('assembly presentation helpers', () => {
     expect(formatSweepSpan(1e-14 / 384, 's', 'mm', 'up')).toBe('3e-17 s');
     expect(formatSweepSpan(1e-100 / 384, 's', 'mm', 'up')).toBe('1e-100 s');
     expect(formatSweepSpan(1e-100 / 24, 's')).toBe('0 s');
+    // The product's rounding error never takes a bound below its value.
+    expect(formatSweepSpan(1.0000000000000048e-100, 's', 'mm', 'up')).toBe(
+      '2e-100 s'
+    );
+    expect(formatSweepSpan(0.003000000000000001, 's', 'mm', 'up')).toBe(
+      '0.004 s'
+    );
+    expect(formatSweepSpan(0.003, 's', 'mm', 'up')).toBe('0.003 s');
+    expect(formatSweepSpan(0.07, 's', 'mm', 'up')).toBe('0.07 s');
     // Turns and lengths keep their decimals, a bound rounded up.
     expect(formatSweepSpan(10, 'deg')).toBe('10.0°');
     expect(formatSweepSpan(10 / 16, 'deg', 'mm', 'up')).toBe('0.7°');

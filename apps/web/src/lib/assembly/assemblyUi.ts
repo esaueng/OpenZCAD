@@ -146,8 +146,9 @@ export function roundSweepPosition(
 }
 
 /**
- * The most decimals `toFixed` takes: a span below 1e-100 rounds up to
- * 1e-100, or to zero when rounded to nearest, instead of throwing.
+ * The most decimals `toFixed` takes, so a tiny span never throws: below
+ * 1e-100 a bound rounds up to 1e-100, and a spacing to nearest (zero
+ * below 5e-101).
  */
 const SWEEP_SPAN_MAX_DECIMALS = 100;
 
@@ -179,12 +180,16 @@ export function formatSweepSpan(
         )
       : base;
   const scale = 10 ** decimals;
-  // Up, once the product's floating-point noise past 15 significant digits
-  // is dropped: 0.01 stays 0.01, and anything truly above a step goes up.
-  const rounded =
-    round === 'up'
-      ? Math.ceil(Number((value * scale).toPrecision(15))) / scale
-      : Math.round(value * scale) / scale;
+  let rounded = Math.round(value * scale) / scale;
+  if (round === 'up') {
+    // The fewest steps whose value is at least `value`, whichever way the
+    // product's floating-point error falls: 0.01 stays 0.01, and anything
+    // above a step, however slightly, goes up.
+    let steps = Math.ceil(value * scale);
+    if (steps / scale < value) steps += 1;
+    else if (steps > 0 && (steps - 1) / scale >= value) steps -= 1;
+    rounded = steps / scale;
+  }
   const text = (Object.is(rounded, -0) ? 0 : rounded).toFixed(decimals);
   return unit === 's'
     ? `${Number(text)} s`
