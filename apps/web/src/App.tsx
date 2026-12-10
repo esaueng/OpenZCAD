@@ -18573,6 +18573,11 @@ export function App() {
   }
 
   function endCloudSettingsSession() {
+    // Every caller ends the session on a definite answer: a 401, another
+    // tab's sign-out, account erasure or a signed-out recheck. Blocking keys
+    // moves the key-session revision, so a session read begun before the
+    // ending, and every key operation in flight, is refused (#2938).
+    blockKeySession();
     organizationBackground.cancel();
     clearAssistantHistory();
     endCloudSettingsAutosave();
@@ -18605,12 +18610,15 @@ export function App() {
     // The session read's own answer also stands when only startup's
     // unanswered check blocked the key session since it began (#2938): that
     // block says nothing about the account, while a sign-out, an account
-    // switch, a definite answer or a newer session since then discards it.
+    // switch, a session ending (a 401 blocks keys in
+    // `endCloudSettingsSession`) or a later-begun read's definite answer
+    // since then discards it.
     const sessionReadOwned = () =>
       cloudFunctionsEnabledRef.current && ownsMode();
     const sessionReadIsCurrent = () =>
       sessionReadOwned() && keySession.follows();
-    const adoptSessionRead = () => sessionReadOwned() && keySession.adopt();
+    const adoptSessionRead = (answer: AccountSessionRead['state']) =>
+      sessionReadOwned() && keySession.adopt(answer);
     setAuthConfigStatus('loading');
     // Re-enabling cloud features (or a refresh with no session yet) waits on
     // the account as a reload does; a signed-in refresh keeps its rows.
@@ -18640,7 +18648,7 @@ export function App() {
     ownsHealth: () => boolean,
     isCurrent: () => boolean,
     sessionReadIsCurrent: () => boolean,
-    adoptSessionRead: () => boolean,
+    adoptSessionRead: (answer: AccountSessionRead['state']) => boolean,
     accountKnown: () => void,
     listedAccount: UserId | null | undefined
   ) {
@@ -18661,7 +18669,7 @@ export function App() {
         isCurrent: sessionReadIsCurrent
       })
     ]);
-    if (!adoptSessionRead()) {
+    if (!adoptSessionRead(sessionRead.state)) {
       return;
     }
     if (ownsAuth()) {
@@ -18688,7 +18696,6 @@ export function App() {
     sessionRef.current = activeSession;
     setSession(activeSession);
     if (!activeSession) {
-      blockKeySession();
       endCloudSettingsSession();
       setSettingsMessage(
         nextAuth.status === 'ready'

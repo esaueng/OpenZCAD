@@ -180,7 +180,9 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
    * refresh write them (the wiring test below holds App to the same calls).
    * Startup blocks keys through `blockKeySessionFor`. The refresh stops its
    * retries once `follows` fails, keeps its read's answer only if `adopt`
-   * holds as it settles, and allows keys at the adopted revision.
+   * holds as it settles, and allows keys at the adopted revision. Every
+   * session ending (a signed-out answer, a 401 on a save) goes through
+   * `endSession`, which blocks keys as `endCloudSettingsSession` does.
    */
   function page() {
     let receive!: (notice: unknown) => void;
@@ -193,9 +195,14 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
       }
     });
     const published = { session: null as AuthSession | null };
+    const endSession = () => {
+      keys.block();
+      published.session = null;
+    };
     return {
       keys,
       published,
+      endSession,
       remote: (notice: unknown) => receive(notice),
       async startup(read: Promise<AccountSessionRead>) {
         const revision = keys.revision();
@@ -215,10 +222,10 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
           const answer = await readAccountSession(readAt, {
             isCurrent: guard.follows
           });
-          if (!guard.adopt() || answer.state === 'unavailable') return false;
+          if (!guard.adopt(answer.state) || answer.state === 'unavailable')
+            return false;
           if (answer.state === 'signed-out') {
-            keys.block();
-            published.session = null;
+            endSession();
             return true;
           }
           published.session = answer.session;
@@ -272,6 +279,10 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
       'another tab’s teardown',
       (app: ReturnType<typeof page>) =>
         app.remote({ id: 'tab_2', operation: 'tab_2', phase: 'ended' })
+    ],
+    [
+      'a 401 that ended the session',
+      (app: ReturnType<typeof page>) => app.endSession()
     ]
   ])('still discards the read after %s since it began', async (_, between) => {
     vi.useFakeTimers();
@@ -285,24 +296,121 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     }
   });
 
-  it('discards the read once a newer read signed in, even after that session ended unmarked', async () => {
+  it('discards the read once a newer read signed in and a 401 then ended that session', async () => {
     vi.useFakeTimers();
     try {
       // A second refresh signs in after startup's block; a 401 on a save then
-      // ends that session without moving the key-session revision.
+      // ends that session, which blocks keys.
       const { app, kept } = await timeline((app) => {
         const newer = app.keys.capture();
-        expect(newer.adopt()).toBe(true);
+        expect(newer.adopt('signed-in')).toBe(true);
         app.published.session = session;
         expect(app.keys.allow(newer.revision())).toBe(true);
-        app.published.session = null;
+        app.endSession();
       });
       expect(kept).toBe(false);
       expect(app.published.session).toBeNull();
+      expect(app.keys.active()).toBe(false);
     } finally {
       vi.useRealTimers();
     }
   });
+
+  it('refuses a later-begun read’s sign-in once a 401 ended the session an earlier read restored', async () => {
+    vi.useFakeTimers();
+    try {
+      const app = page();
+      const startup = app.startup(readAccountSession(stalled));
+      await vi.advanceTimersByTimeAsync(6000);
+      // Both reads begin before startup's block and both answer signed in.
+      const first = app.settings(answersAt(2500, session));
+      await vi.advanceTimersByTimeAsync(500);
+      const second = app.settings(answersAt(3000, session));
+      await vi.advanceTimersByTimeAsync(SESSION_READ_DEADLINE_MS - 6500);
+      await startup;
+      expect(app.keys.active()).toBe(false);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await first).toBe(true);
+      expect(app.published.session).toEqual(session);
+      expect(app.keys.active()).toBe(true);
+      // A save's 401 ends the session before the second read answers.
+      app.endSession();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await second).toBe(false);
+      expect(app.published.session).toBeNull();
+      expect(app.keys.active()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still signs out on a later-begun read’s 401 when a read begun after the block answered unavailable', async () => {
+    vi.useFakeTimers();
+    try {
+      const app = page();
+      const startup = app.startup(readAccountSession(stalled));
+      await vi.advanceTimersByTimeAsync(6000);
+      // Two reads begin before startup's block: the older signs in, and the
+      // server session expires before the later one answers 401.
+      const older = app.settings(answersAt(2500, session));
+      await vi.advanceTimersByTimeAsync(500);
+      const later = app.settings(answersAt(3500, new ApiError(401, '')));
+      await vi.advanceTimersByTimeAsync(SESSION_READ_DEADLINE_MS - 6500);
+      await startup;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await older).toBe(true);
+      expect(app.keys.active()).toBe(true);
+      // A read begun after the block answers nothing before the 401 lands.
+      const unanswered = app.settings(answersAt(500, new ApiError(403, '')));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await unanswered).toBe(false);
+      expect(app.published.session).toEqual(session);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await later).toBe(true);
+      expect(app.published.session).toBeNull();
+      expect(app.keys.active()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['across startup’s unavailable answer', true],
+    ['with no startup block (the main-branch variant)', false]
+  ])(
+    'refuses a signed-in read begun before a 401 ended the session, %s',
+    async (_, crossesStartup) => {
+      vi.useFakeTimers();
+      try {
+        const app = page();
+        if (crossesStartup) {
+          const startup = app.startup(readAccountSession(stalled));
+          await vi.advanceTimersByTimeAsync(7000);
+          const settings = app.settings(answersAt(2000, session));
+          await vi.advanceTimersByTimeAsync(SESSION_READ_DEADLINE_MS - 7000);
+          await startup;
+          await vi.advanceTimersByTimeAsync(500);
+          app.endSession();
+          await vi.advanceTimersByTimeAsync(500);
+          expect(await settings).toBe(false);
+        } else {
+          // Signed in; Settings rechecks, and the autosave's 401 ends the
+          // session before that read answers with the old session.
+          app.keys.allow(app.keys.revision());
+          app.published.session = session;
+          const settings = app.settings(answersAt(2000, session));
+          await vi.advanceTimersByTimeAsync(1000);
+          app.endSession();
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(await settings).toBe(false);
+        }
+        expect(app.published.session).toBeNull();
+        expect(app.keys.active()).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it('still signs out on a later read’s 401 after an older read signed in', async () => {
     vi.useFakeTimers();
@@ -362,16 +470,19 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     const fourth = app.keys.capture();
     blockKeySessionFor({ state: 'unavailable' }, app.keys);
     const after = app.keys.capture();
-    expect(second.adopt()).toBe(true);
+    const last = app.keys.capture();
+    expect(second.adopt('signed-in')).toBe(true);
     expect(app.keys.allow(second.revision())).toBe(true);
     // An earlier-begun read is refused; a later-begun one still settles.
     expect(first.follows()).toBe(true);
-    expect(first.adopt()).toBe(false);
-    expect(third.adopt()).toBe(true);
+    expect(first.adopt('signed-out')).toBe(false);
+    expect(third.adopt('signed-out')).toBe(true);
+    // An unavailable answer says nothing, so it does not settle the order.
+    expect(last.adopt('unavailable')).toBe(true);
     // A read begun after the block settles as it always has, and then
     // refuses every read that began before it and crossed the block.
-    expect(after.adopt()).toBe(true);
-    expect(fourth.adopt()).toBe(false);
+    expect(after.adopt('signed-in')).toBe(true);
+    expect(fourth.adopt('signed-in')).toBe(false);
   });
 
   it('follows only unanswered blocks and never a revision it did not see', () => {
@@ -383,13 +494,13 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     blockKeySessionFor({ state: 'unavailable' }, app.keys);
     // A definite block before the capture does not reject it; one after does.
     expect(before.follows()).toBe(false);
-    expect(before.adopt()).toBe(false);
+    expect(before.adopt('signed-in')).toBe(false);
     expect(before.current()).toBe(false);
     expect(after.current()).toBe(false);
     // `follows` only checks; `adopt` takes the newer revision.
     expect(after.follows()).toBe(true);
     expect(after.current()).toBe(false);
-    expect(after.adopt()).toBe(true);
+    expect(after.adopt('signed-in')).toBe(true);
     expect(after.revision()).toBe(app.keys.revision());
     expect(after.current()).toBe(true);
     // The adopted revision is the one keys are allowed at; the older one
@@ -431,12 +542,41 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     );
     expect(refresh).toContain('const keySession = captureKeySession();');
     expect(refresh).toContain('isCurrent: sessionReadIsCurrent');
-    expect(refresh).toMatch(/if \(!adoptSessionRead\(\)\) \{\s*return;/);
+    expect(refresh).toMatch(
+      /if \(!adoptSessionRead\(sessionRead\.state\)\) \{\s*return;/
+    );
     expect(refresh).toContain('allowKeySession(keySessionRevision());');
     // Every check after the read settles stays exact.
     expect(refresh.match(/keySession\.(follows|adopt)\(\w*\)/g)).toEqual([
       'keySession.follows()',
-      'keySession.adopt()'
+      'keySession.adopt(answer)'
     ]);
+  });
+
+  it('blocks keys on every path that ends the session on a 401', () => {
+    const app = readFileSync(resolve(__dirname, '../../App.tsx'), 'utf8');
+    const ending = app.slice(
+      app.indexOf('function endCloudSettingsSession() {'),
+      app.indexOf('recheckSessionRef.current = refreshCloudConnection;')
+    );
+    expect(ending).toMatch(
+      /function endCloudSettingsSession\(\) \{[^}]*?\n\s*blockKeySession\(\);/
+    );
+    // Each session ending routes through it: the autosave's expiry, the
+    // save-point, project-create and sync 401s, another tab's sign-out, a
+    // signed-out recheck, and the restore and deletion runs' hosts.
+    for (const path of [
+      /onSessionExpired\(\) \{[^}]*endCloudSettingsSession\(\);/,
+      /const sessionExpired =\s*error instanceof ApiError && error\.status === 401;\s*if \(sessionExpired\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);/,
+      /if \(auth\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);/,
+      /error instanceof ApiError && error\.status === 401\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);\s*\}\s*if \(error instanceof ApiError && error\.status === 409\)/,
+      /if \(!active\) organizationBackground\.confirmSignedOut\(\);\s*endCloudSettingsSession\(\);/,
+      /if \(!activeSession\) \{\s*endCloudSettingsSession\(\);/,
+      /accountRestoreHost\(\)[^]*?endCloudSettingsSession,/,
+      /deleteCloudData\(\s*\{[^]*?endCloudSettingsSession,/
+    ])
+      expect(app).toMatch(path);
+    // A new caller has to be listed above, or end the session another way.
+    expect(app.match(/endCloudSettingsSession(\(\);|,)/g)).toHaveLength(8);
   });
 });
