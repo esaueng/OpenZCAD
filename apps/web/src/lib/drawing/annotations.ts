@@ -4552,24 +4552,15 @@ function angleLayout(
   // #2289: the arc breaks where the label's text lies on it (a wide or
   // stacked label reaches it beside or below the bisector), so no stroke
   // runs through the value in the drawing or its exports.
-  // A label over an end of the arc already sits on its arrowhead: the arc
-  // stays whole there rather than leave the arrows with no line between.
+  // The stretch from an arrow tip that starts on the label stays, so the
+  // arrowhead keeps its line; elsewhere the arc breaks round the label.
   const inset = LABEL_BOX_PAD_MM - ANGLE_TEXT_GAP_MM;
-  const gap: AnnotationBox = {
+  const runs = clearOfBox(points, {
     x: placed.box.x + inset,
     y: placed.box.y + inset,
     width: placed.box.width - 2 * inset,
     height: placed.box.height - 2 * inset
-  };
-  const within = (x: number, y: number) =>
-    x >= gap.x &&
-    x <= gap.x + gap.width &&
-    y >= gap.y &&
-    y <= gap.y + gap.height;
-  const runs =
-    within(points[0]!, points[1]!) || within(points.at(-2)!, points.at(-1)!)
-      ? [points]
-      : outsideBox(points, gap);
+  });
   strokes.splice(
     0,
     1,
@@ -4590,25 +4581,28 @@ const LABEL_BOX_PAD_MM = 0.8;
 const ANGLE_TEXT_GAP_MM = 0.4;
 
 /**
- * The runs of a polyline (flat x, y pairs) outside an axis-aligned box: each
- * segment is clipped to the parts of it beyond the box.
+ * A polyline (flat x, y pairs) with the stretches inside an axis-aligned box
+ * taken out, as runs, except a stretch from either end: an arc's ends carry
+ * its arrowheads, which never lose their line.
  */
-function outsideBox(points: number[], box: AnnotationBox): number[][] {
+function clearOfBox(points: number[], box: AnnotationBox): number[][] {
   const x0 = box.x;
   const x1 = box.x + box.width;
   const y0 = box.y;
   const y1 = box.y + box.height;
-  const runs: number[][] = [];
-  let run: number[] = [];
-  const end = () => {
-    if (run.length >= 4) runs.push(run);
-    run = [];
+  // The polyline cut where it crosses the box's edges, in order.
+  const pieces: { inside: boolean; points: number[] }[] = [];
+  const emit = (inside: boolean, from: XY, to: XY) => {
+    const last = pieces.at(-1);
+    if (last?.inside === inside) last.points.push(to[0], to[1]);
+    else pieces.push({ inside, points: [from[0], from[1], to[0], to[1]] });
   };
   for (let i = 0; i + 3 < points.length; i += 2) {
     const px = points[i]!;
     const py = points[i + 1]!;
     const dx = points[i + 2]! - px;
     const dy = points[i + 3]! - py;
+    const at = (t: number): XY => [px + dx * t, py + dy * t];
     // Liang-Barsky: the parameter range of the segment within the box.
     let enter = 0;
     let leave = 1;
@@ -4627,19 +4621,26 @@ function outsideBox(points: number[], box: AnnotationBox): number[][] {
       else leave = Math.min(leave, t);
     }
     if (enter >= leave) {
-      if (run.length === 0) run.push(px, py);
-      run.push(px + dx, py + dy);
+      emit(false, at(0), at(1));
       continue;
     }
-    // A segment starting inside the box adds nothing before it leaves.
-    if (enter > 0) {
-      if (run.length === 0) run.push(px, py);
-      run.push(px + dx * enter, py + dy * enter);
-    }
-    end();
-    if (leave < 1) run.push(px + dx * leave, py + dy * leave, px + dx, py + dy);
+    if (enter > 0) emit(false, at(0), at(enter));
+    emit(true, at(enter), at(leave));
+    if (leave < 1) emit(false, at(leave), at(1));
   }
-  end();
+  // Kept pieces next to each other join into one run.
+  const runs: number[][] = [];
+  let joined = false;
+  pieces.forEach((piece, index) => {
+    const kept = !piece.inside || index === 0 || index === pieces.length - 1;
+    if (!kept) {
+      joined = false;
+      return;
+    }
+    if (joined) runs.at(-1)!.push(...piece.points.slice(2));
+    else runs.push([...piece.points]);
+    joined = true;
+  });
   return runs;
 }
 

@@ -554,6 +554,69 @@ describe('D02 arc and three-point angles (schema v82)', () => {
     expect(arc.points.at(-1)).toBeCloseTo(last[1], 9);
   });
 
+  it('breaks an arc round its label even where an arrow tip lies in the label’s margin (#2289)', () => {
+    const toPage = (u: number, v: number): [number, number] => [u, v];
+    const at = (deg: number, r = 3): [number, number] => [
+      r * Math.cos((deg * Math.PI) / 180),
+      r * Math.sin((deg * Math.PI) / 180)
+    ];
+    // A basic 190° angle at R3, sweeping from −107° through −12° to 83°.
+    const layout = layoutAnnotation(
+      {
+        kind: 'angle',
+        vertex: [0, 0],
+        rays: [
+          [[0, 0], at(-107)],
+          [[0, 0], at(83)]
+        ],
+        value: 190,
+        // As wide as puts the first tip in the label's margin, short of its
+        // text.
+        label: '[190 °]',
+        text: { head: '', lead: '190 °', tail: '', framed: true },
+        through: at(-12)
+      },
+      toPage,
+      1,
+      [0, 0]
+    );
+    const box = layout.box;
+    const pad = 0.8;
+    const inText = ([x, y]: [number, number]) =>
+      x > box.x + pad &&
+      x < box.x + box.width - pad &&
+      y > box.y + pad &&
+      y < box.y + box.height - pad;
+    const inMargin = ([x, y]: [number, number]) =>
+      x > box.x + pad - 0.4 &&
+      x < box.x + box.width - pad + 0.4 &&
+      y > box.y + pad - 0.4 &&
+      y < box.y + box.height - pad + 0.4;
+    expect(inMargin(at(-107)) && !inText(at(-107))).toBe(true);
+    const pieces = layout.strokes.slice(0, layout.arcStrokes ?? 1);
+    expect(pieces.length).toBeGreaterThan(1);
+    for (const { points, closed } of pieces) {
+      expect(closed).toBeUndefined();
+      for (let i = 0; i + 3 < points.length; i += 2)
+        for (let s = 0; s <= 20; s += 1) {
+          const t = s / 20;
+          expect(
+            inText([
+              points[i]! + (points[i + 2]! - points[i]!) * t,
+              points[i + 1]! + (points[i + 3]! - points[i + 1]!) * t
+            ])
+          ).toBe(false);
+        }
+    }
+    // Each arrowhead keeps its line.
+    const first = pieces[0]!.points;
+    const last = pieces.at(-1)!.points;
+    expect(first[0]).toBeCloseTo(at(-107)[0], 9);
+    expect(first[1]).toBeCloseTo(at(-107)[1], 9);
+    expect(last.at(-2)).toBeCloseTo(at(83)[0], 9);
+    expect(last.at(-1)).toBeCloseTo(at(83)[1], 9);
+  });
+
   it('reads the angle at a vertex between two points in one plane parallel to the view', async () => {
     const {
       bodies,
