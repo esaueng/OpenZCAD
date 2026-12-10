@@ -254,7 +254,8 @@ function workspace(
   document: ProjectDocument,
   bodies: Record<string, BodyRepresentation>,
   rows?: SheetBomRows,
-  onCommand: (command: unknown) => boolean = vi.fn(() => true)
+  onCommand: (command: unknown) => boolean = vi.fn(() => true),
+  extra: Partial<Parameters<typeof DrawingWorkspace>[0]> = {}
 ) {
   const shown = {
     ...document,
@@ -271,6 +272,7 @@ function workspace(
       onCommand={onCommand}
       onStatus={vi.fn()}
       {...(rows ? { assemblyRows: rows } : {})}
+      {...extra}
     />
   );
 }
@@ -388,6 +390,73 @@ describe('DrawingWorkspace: a part shown in another configuration (#2805)', () =
     const stale = await exportedSvg();
     expect(svgTexts(stale)).toEqual(svgTexts(drawn));
     expect(svgTexts(stale)).not.toContain('checking');
+  });
+
+  it('stops all sheets at once when the configurations its parts list checks could not be loaded (#2855)', async () => {
+    const { manager, bodies, sheet } = configuredAssembly();
+    const document = manager.document;
+    const rows = assemblyRows(document, null);
+    const fenced = await fencedSheet(document, bodies, sheet, rows);
+    const second = {
+      ...fenced,
+      sheetId: 'dsht_second' as DrawingSheet['sheetId'],
+      name: 'Sheet 2'
+    };
+    const onStatus = vi.fn();
+    const stalled = 'The configurations could not be loaded. Trying again…';
+    render(
+      workspace(
+        { ...document, drawings: { sheets: [fenced, second] } },
+        bodies,
+        rows,
+        undefined,
+        { onStatus, assemblyRowsStalled: stalled }
+      )
+    );
+    // No part is being checked while the rows' chunk is not loaded: the
+    // batch says why, instead of waiting for a check that is not running.
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(`${fenced.name}: ${stalled}`)
+    );
+    expect(screen.queryByRole('button', { name: 'Cancel export' })).toBeNull();
+  });
+
+  it('stops all sheets on a stalled parts list without waiting for its views to draw (#2855 re-check)', async () => {
+    const { manager, bodies, sheet } = configuredAssembly();
+    const document = manager.document;
+    const rows = assemblyRows(document, null);
+    const fenced = await fencedSheet(document, bodies, sheet, rows);
+    const second = {
+      ...fenced,
+      sheetId: 'dsht_second' as DrawingSheet['sheetId'],
+      name: 'Sheet 2'
+    };
+    const onStatus = vi.fn();
+    const stalled = 'The configurations could not be loaded. Trying again…';
+    // The views are never drawn: only the stalled parts list can end it.
+    render(
+      workspace(
+        { ...document, drawings: { sheets: [fenced, second] } },
+        bodies,
+        rows,
+        undefined,
+        {
+          onStatus,
+          assemblyRowsStalled: stalled,
+          requestTessellation: () => new Promise<never>(() => {})
+        }
+      )
+    );
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(`${fenced.name}: ${stalled}`)
+    );
+    expect(screen.queryByRole('button', { name: 'Cancel export' })).toBeNull();
   });
 
   it('states no line for it and exports nothing while its configuration is being built', async () => {

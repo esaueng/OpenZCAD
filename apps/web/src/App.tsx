@@ -47697,6 +47697,9 @@ export function App() {
                   geometry.drawRow(source, rowId, request, { signal })
                 }
                 assemblyRows={drawingAssemblyRows}
+                {...(drawingComponentRows.stalled
+                  ? { assemblyRowsStalled: drawingComponentRows.stalled }
+                  : {})}
                 resources={String(geometry.fontsArrived)}
                 workerSpawns={geometry.workerSpawns}
                 editDisabledReason={drawingEditDisabledReason}

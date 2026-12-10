@@ -72,10 +72,12 @@ import type * as DesktopBridge from '../lib/desktopBridge';
  */
 
 const saved = vi.hoisted(() => [] as { name: string; text: string }[]);
+const savePdf = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('../lib/desktopBridge', async (importOriginal) => {
   const actual = await importOriginal<typeof DesktopBridge>();
   return {
     ...actual,
+    saveCadBinaryFile: savePdf,
     saveCadTextFile: vi.fn((name: string, _format: string, text: string) => {
       saved.push({ name, text });
       return Promise.resolve(true);
@@ -709,6 +711,143 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     );
     expect(spans).toContain(70);
     expect(spans).toContain(40);
+  });
+
+  /** `twoFronts()` as Sheet 2, after a Sheet 1 of one Front pinned to Wide. */
+  const batchSheets = (): DrawingSheet[] => {
+    const second = { ...twoFronts(), name: 'Sheet 2' };
+    const front = second.views[0]!;
+    const first = fenced({
+      ...second,
+      sheetId: 'dsht_wide' as DrawingSheetId,
+      name: 'Sheet 1',
+      views: [{ ...front, configurationId: WIDE }],
+      annotations: [across(front.viewId, 'dann_wide')]
+    });
+    return [first, second];
+  };
+
+  it('exports all sheets from a deleted body’s kept drawing with a view on another row (#2855)', async () => {
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    const view = render(
+      workspace({ ...configured(WIDE), drawings: { sheets } }, { onStatus })
+    );
+    await drawn(1);
+    // Sheet 2 draws completely, so its drawing is kept.
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 2' }));
+    const canvas = await drawn(2, 'Sheet 2');
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    // Bare is made active: the plate is deleted there, so Sheet 2 is out of
+    // date for a deleted body, and shows and exports what it kept.
+    view.rerender(
+      workspace({ ...configured(BARE), drawings: { sheets } }, { onStatus })
+    );
+    await waitFor(() =>
+      expect(
+        document.querySelector('.drawing-banner.is-missing')
+      ).not.toBeNull()
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export PDF' })).toBeEnabled()
+    );
+    savePdf.mockClear();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    // The Narrow row is never built for a sheet whose body was deleted; the
+    // batch does not wait for it.
+    await waitFor(() => expect(savePdf).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^Exported 2 sheets to .*\. Includes drawings from an earlier model\.$/
+        )
+      )
+    );
+  });
+
+  it('stops all sheets at once on a deleted body with no kept drawing and a view on another row (#2855)', async () => {
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    // Never drawn while the plate was there: nothing is kept of Sheet 2.
+    render(
+      workspace({ ...configured(BARE), drawings: { sheets } }, { onStatus })
+    );
+    await drawn(1);
+    savePdf.mockClear();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.stringMatching(/^Sheet 2: .*deleted body/)
+      )
+    );
+    expect(savePdf).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel export' })).toBeNull();
+  });
+
+  it('stops all sheets at once on a pinned view with no row build available (#2855)', async () => {
+    // No row is ever built, so none may be waited for. Sheet 2's refusal is
+    // also first read in a render React bails out of (the batch's move to
+    // it ends a tool that was never on): the batch still stops on it.
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    render(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets } },
+        { onStatus, requestBodies: false }
+      )
+    );
+    savePdf.mockClear();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.stringMatching(/^Sheet 2: Front cannot be drawn/)
+      )
+    );
+    expect(savePdf).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel export' })).toBeNull();
+  });
+
+  it('stops all sheets when a sheet it has yet to prepare is removed (#2855 review)', async () => {
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    // Narrow is never answered: Sheet 2 waits for it, as it should.
+    const requestDrawRow: Props['requestDrawRow'] = () =>
+      new Promise<never>(() => {});
+    const view = render(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets } },
+        { onStatus, requestDrawRow }
+      )
+    );
+    await drawn(1);
+    savePdf.mockClear();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await screen.findByText('Preparing sheet 2 of 2: Sheet 2');
+    // A collaborator deletes Sheet 2: one sheet is left, and one page is
+    // collected, but it is not the set the batch was asked for.
+    view.rerender(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets: [sheets[0]!] } },
+        { onStatus, requestDrawRow }
+      )
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        'The drawing changed during export. Export all sheets again.'
+      )
+    );
+    expect(savePdf).not.toHaveBeenCalled();
+    expect(screen.queryByText('Saving drawing PDF…')).toBeNull();
   });
 
   it('checks and Auto-dimensions a pinned view from its own row (#2236)', async () => {

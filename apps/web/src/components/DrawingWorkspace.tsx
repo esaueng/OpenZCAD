@@ -574,6 +574,12 @@ export interface DrawingWorkspaceProps {
    */
   assemblyRows?: SheetBomRows;
   /**
+   * #2855: why the parts `assemblyRows` says are being checked are not:
+   * the configuration rows' chunk did not load (it is tried again). A
+   * parts list waiting on them says so instead of waiting.
+   */
+  assemblyRowsStalled?: string;
+  /**
    * Changes as a text font or an imported source lands in the geometry
    * worker: a row build that waited on one is built again.
    */
@@ -6039,12 +6045,16 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const drawResources = `${props.resources ?? ''}#${props.workerSpawns ?? 0}`;
   // Asked for an out-of-date sheet too: a failure in a row a view draws
   // holds the sheet back, and names itself, as one in the active row does.
+  // Never for a sheet whose body was deleted (`missing`), which no Update
+  // can fence to a row, nor while the model rebuilds.
+  const rowsAsked =
+    status?.kind === 'ready' ||
+    status?.kind === 'stale' ||
+    status?.kind === 'replaced' ||
+    checkingRows;
   const drawRows = useDrawRows(
     drawRowAsks,
-    status?.kind === 'ready' ||
-      status?.kind === 'stale' ||
-      status?.kind === 'replaced' ||
-      checkingRows,
+    rowsAsked,
     document,
     props.requestDrawRow,
     drawResources,
@@ -6258,6 +6268,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     return true;
   }, [rowKeys, liveRowBodies]);
+  /**
+   * #2855: whether the sheet waits on a row build that is being made: one
+   * asked for (`rowsAsked`) of a host that builds rows. A row no build is
+   * asked of never settles, so nothing that waits on it may wait for it:
+   * the export reads its kept drawing, or says why it cannot.
+   */
+  const rowsBuilding =
+    rowsAsked && props.requestDrawRow !== undefined && !rowsSettled;
   /** The Update as the render that asked for it would run it. */
   const commitUpdate = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -9640,6 +9658,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   );
   // #2805: the parts list or a balloon reads a part not built yet.
   const bomWaiting = bomTable?.checking === true && sheetListsParts(sheet);
+  // #2855: nothing is checking those parts while the rows' chunk is not
+  // loaded, so the export (one sheet or all) says so rather than wait.
+  const bomStalled =
+    bomWaiting && !keptDrawing ? (props.assemblyRowsStalled ?? null) : null;
+  // A ready sheet whose parts list is stalled cannot export, whatever its
+  // views or rows are still doing: the batch stops on it at once. Never a
+  // pending model, which the batch waits for.
+  const bomStops = bomStalled !== null && sheetReady;
   // #2840: a kept drawing held for its pinned parts waits on an Update; when
   // a failed feature or a deleted body withholds the Update, that is said
   // first, as what to do.
@@ -9659,7 +9685,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           : drawsWaiting
             ? WAITING_ROW_REASON
             : bomWaiting
-              ? BOM_WAITING_REASON
+              ? (bomStalled ?? BOM_WAITING_REASON)
               : viewsPending
                 ? outdated
                   ? 'Update the sheet to draw every view, then export.'
@@ -9672,8 +9698,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   setExportStatus.current = props.onStatus;
   const exportPending =
     !failureBlocks &&
+    !bomStops &&
     (status?.kind === 'pending' ||
-      !rowsSettled ||
+      rowsBuilding ||
       (sheetReady &&
         !outdated &&
         !refusalReason &&
@@ -9685,7 +9712,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         !refusalReason &&
         !partRowReason &&
         !drawsWaiting &&
-        bomWaiting));
+        bomWaiting &&
+        bomStalled === null));
   const pdfBatchFailure = !pdfBatch
     ? null
     : batchChanged
@@ -9698,19 +9726,35 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       ? page
       : null;
   const batchOutdated = keptDrawing !== null;
+  /** The sheets the batch exports: its document's, whatever is now. */
+  const batchTotal = pdfBatch?.document.drawings?.sheets.length ?? 0;
+  /** The batch step already taken: each step settles once. */
+  const batchStepped = useRef<typeof pdfBatch>(null);
+  // #2855: after every commit, not on a change of what it reads. The sheet
+  // is read in render from caches a worker's answer fills, so a render that
+  // React then bails out of (a state set to what it was) can take in the
+  // sheet's settling without running an effect; a later commit with the same
+  // reading would never step the batch, which then waits for ever.
+  // `batchStepped` keeps it to one step per batch state.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (!pdfBatch || pdfBatch.pages.length === sheets.length) return;
+    // Counted against the batch's own sheets: a sheet removed mid-export
+    // leaves the batch short of them, and changed (`pdfBatchFailure`).
+    if (!pdfBatch || pdfBatch.pages.length >= batchTotal) return;
+    if (batchStepped.current === pdfBatch) return;
     if (pdfBatchFailure) {
+      batchStepped.current = pdfBatch;
       setPdfBatch(null);
       setExportStatus.current(pdfBatchFailure);
     } else if (batchPage) {
+      batchStepped.current = pdfBatch;
       setPdfBatch({
         ...pdfBatch,
         pages: [...pdfBatch.pages, batchPage],
         includesOutdated: pdfBatch.includesOutdated || batchOutdated
       });
     }
-  }, [pdfBatch, pdfBatchFailure, batchPage, batchOutdated, sheets.length]);
+  });
 
   const loadReferenceImage = useRef(props.loadReferenceImage);
   loadReferenceImage.current = props.loadReferenceImage;
@@ -9776,14 +9820,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   }, [pdfBatch, batchChanged]);
 
   if (pdfBatch) {
-    const saving = pdfBatch.pages.length >= sheets.length;
+    const saving = pdfBatch.pages.length >= batchTotal;
     return (
       <section className="drawing-workspace" aria-label="Drawings">
         <div className="drawing-empty">
           <p role="status">
             {saving
               ? 'Saving drawing PDF…'
-              : `Preparing sheet ${pdfBatch.pages.length + 1} of ${sheets.length}: ${sheet?.name ?? ''}`}
+              : `Preparing sheet ${pdfBatch.pages.length + 1} of ${batchTotal}: ${sheet?.name ?? ''}`}
           </p>
           {!saving && (
             <button
