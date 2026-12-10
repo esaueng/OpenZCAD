@@ -401,13 +401,6 @@ export function resolveFaceByFingerprint(
  * identically on either kernel.
  */
 /**
- * Points read along each edge of a pocket wall to find how far it runs past
- * its ceiling. Spread evenly over an elliptical arc's angle, one lies within
- * about 0.1% of the arc's depth of its deepest point.
- */
-const POCKET_WALL_SAMPLES = 64;
-
-/**
  * The ends of a bore's wall that a wider cutter must stop on exactly.
  *
  * The cutter runs past both ends of the wall, and past an internal step that
@@ -524,67 +517,56 @@ function throughHoleHeldEnds(
       ? measured.normal
       : null;
   };
-  // A pocket's concave wall: a cylinder of `radius` across the ceiling's full
-  // circle at `ceiling`, lying wholly past it and running on past it. The
-  // full circle lies on it, so it is coaxial. Its far rim may be any curve:
-  // a pocket can exit through a slanted face, where that rim is an ellipse,
-  // not a circle (#2800). Its reach is read from points on its edges' exact
-  // curves, densely enough to find the deepest point of an arc between its
-  // ends, which neither its vertices nor the kernel's domain (read from them)
-  // show; every such point lies on the wall, so a wall found to run on does.
-  // Its outward normal must point toward the axis: a raised pad's convex wall
-  // is not a pocket's, even where it stays past the bore's end.
-  const pocketWall = (
-    candidate: number,
-    radius: number,
-    ceiling: number,
-    outward: number
-  ) => {
-    const measured = measureFaceGeometry(kernel, candidate);
-    if (
-      measured?.surfaceType !== 'cylinder' ||
-      measured.radius === undefined ||
-      Math.abs(measured.radius - radius) > tolerance
-    ) {
-      return false;
-    }
+  // A pocket's concave wall: a cylinder across the ceiling's full circle at
+  // `ceiling`, lying wholly past it and running on past it. The full circle
+  // lies on it, so it is coaxial and of the circle's radius. Its far rim may
+  // be any curve: a pocket can exit through a slanted face, where that rim is
+  // an ellipse, not a circle (#2800). Its reach is read at 65 points along
+  // each edge's exact curve, which find an elliptical arc's deepest point
+  // between its ends to within about 0.1% of its depth; neither the arc's
+  // vertices nor the kernel's domain (read from them) show it. Every such
+  // point lies on the wall, so a wall found to run on does. Its outward
+  // normal must point toward the axis: a raised pad's convex wall is not a
+  // pocket's, even where it stays past the bore's end. A point the kernel
+  // cannot read is NaN, which no comparison passes.
+  const pocketWall = (candidate: number, ceiling: number, outward: number) => {
+    if (surfaceTypeOf(kernel, candidate) !== 'cylinder') return false;
+    const start = geometry.axisStart;
+    // The offset of `point` from `axisStart`, projected on `direction`.
+    const towards = (point: ArrayLike<number>, direction: ArrayLike<number>) =>
+      (point[0]! - start.x) * direction[0]! +
+      (point[1]! - start.y) * direction[1]! +
+      (point[2]! - start.z) * direction[2]!;
+    const along = [axis.x, axis.y, axis.z];
     try {
-      const reachOf = (point: ArrayLike<number>) =>
-        (dot(
-          subtract(
-            { x: point[0]!, y: point[1]!, z: point[2]! },
-            geometry.axisStart
-          ),
-          axis
-        ) -
-          ceiling) *
-        outward;
       let deepest = -Infinity;
       for (const edge of kernel.getFaceEdges(candidate)) {
-        const span = kernel.getEdgeParamSpan(edge);
-        const [from, to] = [span[0]!, span[1]!];
-        if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
-        for (let step = 0; step <= POCKET_WALL_SAMPLES; step++) {
-          const reach = reachOf(
-            kernel.evaluateEdgeCurve(
-              edge,
-              from + ((to - from) * step) / POCKET_WALL_SAMPLES
-            )
-          );
-          if (!Number.isFinite(reach) || reach < -tolerance) return false;
+        const [from, to] = kernel.getEdgeParamSpan(edge);
+        // 1/64 is exact, so the last step lands on the end.
+        for (let step = 0; step <= 1; step += 1 / 64) {
+          const reach =
+            (towards(
+              kernel.evaluateEdgeCurve(edge, from! + (to! - from!) * step),
+              along
+            ) -
+              ceiling) *
+            outward;
+          if (reach < -tolerance) return false;
           deepest = Math.max(deepest, reach);
         }
       }
-      if (!(deepest > DIRECT_EDIT_TOLERANCE)) return false;
-      const domain = Array.from(kernel.getSurfaceDomain(candidate));
-      if (domain.length !== 4 || !domain.every(Number.isFinite)) return false;
-      const u = (domain[0]! + domain[1]!) / 2;
-      const v = (domain[2]! + domain[3]!) / 2;
-      const [px, py, pz] = kernel.evaluateSurface(candidate, u, v);
-      const [nx, ny, nz] = kernel.evaluateSurfaceNormal(candidate, u, v);
-      const offset = subtract({ x: px!, y: py!, z: pz! }, geometry.axisStart);
-      const radial = subtract(offset, scale(axis, dot(offset, axis)));
-      return dot({ x: nx!, y: ny!, z: nz! }, radial) < 0;
+      // A cylinder's normal is square to its axis, so its sign against the
+      // offset from the axis is its sign against the radial direction.
+      const [u0, u1, v0, v1] = kernel.getSurfaceDomain(candidate);
+      const u = (u0! + u1!) / 2;
+      const v = (v0! + v1!) / 2;
+      return (
+        deepest > DIRECT_EDIT_TOLERANCE &&
+        towards(
+          kernel.evaluateSurface(candidate, u, v),
+          kernel.evaluateSurfaceNormal(candidate, u, v)
+        ) < 0
+      );
     } catch {
       return false;
     }
@@ -853,7 +835,7 @@ function throughHoleHeldEnds(
           Math.abs(circle.at - at) <= tolerance &&
           circle.radius > geometry.radius + tolerance &&
           across(edge, plane).some((wall) =>
-            pocketWall(wall, circle.radius, circle.at, outward)
+            pocketWall(wall, circle.at, outward)
           )
         )
           found.push(circle.radius);
