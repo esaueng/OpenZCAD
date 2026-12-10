@@ -88,8 +88,12 @@ interface Press {
   grabPoint: Vector3 | null;
   /** The pointer ray at the press: a drag measures from here, not from the threshold. */
   ray: THREE.Ray;
-  /** Set once the press turned out to have nothing to drag. */
-  blocked: boolean;
+  /**
+   * Set once the press turned out to have nothing to drag: `'joint'` when
+   * the part has no joint the drag can move, `'view'` when it has one but
+   * this view sees its turn plane edge-on or its slide axis end-on (#2378).
+   */
+  blocked: false | 'joint' | 'view';
 }
 
 interface Drag {
@@ -140,7 +144,13 @@ function vec(v: THREE.Vector3): Vector3 {
 }
 
 /** What blocks a drag on a component, for the hint chip. */
-function blockedHint(view: AssemblyViewModel, componentId: string): string {
+function blockedHint(
+  view: AssemblyViewModel,
+  componentId: string,
+  blocked: 'joint' | 'view'
+): string {
+  // The joint moves; only this view cannot read the pointer along it.
+  if (blocked === 'view') return 'Edge-on here — orbit or switch views to drag';
   const role = view.solution.roles.get(componentId);
   if (role === 'grounded') return 'Grounded';
   if (role === 'free') return 'Not jointed — add a joint to move it';
@@ -411,7 +421,11 @@ export class AssemblyViewport {
       if (this.explodeDrag) this.continueExplodeDrag(event);
       else if (this.drag) this.continueDrag(event);
       else if (press.blocked && press.componentId)
-        this.showChip(event, blockedHint(view, press.componentId), true);
+        this.showChip(
+          event,
+          blockedHint(view, press.componentId, press.blocked),
+          true
+        );
       return;
     }
     // Hover with no button: Build's preselection stays out of Assemble.
@@ -548,7 +562,7 @@ export class AssemblyViewport {
       ? view.set.joints.find((j) => j.id === spec.jointId)
       : null;
     if (!spec || !joint) {
-      press.blocked = true;
+      press.blocked = 'joint';
       return;
     }
     // AS09: in a closed loop only a joint on a fixed axis drags (the axis
@@ -572,7 +586,7 @@ export class AssemblyViewport {
         view.staleComponents
       )
     ) {
-      press.blocked = true;
+      press.blocked = 'joint';
       return;
     }
     const session = beginAssemblyDrag(
@@ -585,7 +599,7 @@ export class AssemblyViewport {
       press.grabPoint
     );
     if (!session) {
-      press.blocked = true;
+      press.blocked = 'view';
       return;
     }
     this.drag = {
@@ -664,7 +678,7 @@ export class AssemblyViewport {
       view.explodeOffsets.get(press.componentId) ?? { x: 0, y: 0, z: 0 }
     );
     if (!session) {
-      press.blocked = true;
+      press.blocked = 'joint';
       return;
     }
     this.explodeDrag = {

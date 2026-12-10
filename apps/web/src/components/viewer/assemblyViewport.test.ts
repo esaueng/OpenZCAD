@@ -175,14 +175,16 @@ function harness(
   document.body.append(host);
   const objects = new Map<string, THREE.Object3D>([[b, new THREE.Object3D()]]);
   const raycaster = new THREE.Raycaster();
-  // Client pixels map straight onto world XY, looking down −Z.
+  // Client pixels map straight onto world XY, looking down −Z unless a
+  // test turns the (orthographic) view direction.
+  const look = { direction: new THREE.Vector3(0, 0, -1) };
   const picker = {
     raycaster,
     pick,
     setRayFromEvent(event: PointerEvent | MouseEvent) {
       raycaster.ray.set(
         new THREE.Vector3(event.clientX, event.clientY, 50),
-        new THREE.Vector3(0, 0, -1)
+        look.direction.clone()
       );
     }
   } as unknown as PickService;
@@ -225,7 +227,7 @@ function harness(
         ...modifiers
       })
     );
-  return { viewport, objects, buildEvents, pointer, host };
+  return { viewport, objects, buildEvents, pointer, host, look };
 }
 
 function onBlade(b: BodyId, point: THREE.Vector3, face = false): PickCandidate {
@@ -365,6 +367,55 @@ describe('Assemble viewport', () => {
     pointer('pointerup', 40 * Math.cos(past), 40 * Math.sin(past));
     expect(committed).toEqual([{ joint_pivot: [90] }]);
     expect(buildEvents).toEqual([]);
+    viewport.dispose();
+  });
+
+  it('tells an edge-on view from a part with no movable joint (#2378)', () => {
+    const { document: doc, a, b } = scissors();
+    const committed: Record<string, number[]>[] = [];
+    registerAssemblyCommitHandlers({
+      commitPose: (values) => committed.push(values),
+      createJoint: () => undefined
+    });
+    assemblyRuntime.setActive(true);
+    let target = b;
+    const { viewport, pointer, host, look } = harness(b, () =>
+      onBlade(target, new THREE.Vector3(40, 0, 1))
+    );
+    viewport.setView(
+      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: new Map() })
+    );
+    const chip = () =>
+      host.querySelector<HTMLElement>('[data-testid="assembly-drag-value"]')!
+        .textContent;
+    const a12 = THREE.MathUtils.degToRad(12.2);
+    // Orthographic Right view: the ray runs along −X, in the plane the
+    // pivot turns in, so it can read no angle about the Z axis.
+    look.direction.set(-1, 0, 0);
+    pointer('pointerdown', 40, 0);
+    expect(getAssemblyRuntime().selectedComponentId).toBe('comp_b');
+    pointer('pointermove', 40 * Math.cos(a12), 40 * Math.sin(a12));
+    expect(chip()).toBe('Edge-on here — orbit or switch views to drag');
+    expect(chip()).not.toContain('No movable joint');
+    expect(getAssemblyRuntime().overrides.has('joint_pivot')).toBe(false);
+    pointer('pointerup', 40 * Math.cos(a12), 40 * Math.sin(a12));
+    // The blocked attempt leaves the pose as it was.
+    expect(committed).toEqual([]);
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    // A part that cannot move keeps its own reason in the same view.
+    target = a;
+    pointer('pointerdown', 40, 0);
+    pointer('pointermove', 30, 10);
+    expect(chip()).toBe('Grounded');
+    pointer('pointerup', 30, 10);
+    // Top view: the same joint drags.
+    target = b;
+    look.direction.set(0, 0, -1);
+    pointer('pointerdown', 40, 0);
+    pointer('pointermove', 40 * Math.cos(a12), 40 * Math.sin(a12));
+    expect(getAssemblyRuntime().overrides.get('joint_pivot')).toEqual([12]);
+    pointer('pointerup', 40 * Math.cos(a12), 40 * Math.sin(a12));
+    expect(committed).toEqual([{ joint_pivot: [12] }]);
     viewport.dispose();
   });
 
