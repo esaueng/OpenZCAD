@@ -39175,7 +39175,8 @@ export function App() {
         )
       : ({ kind: 'delete', dependentCount: 0 } as const);
     if (request.kind === 'refused') {
-      setStatus(request.reason);
+      // Said as the command's refusal would be: it stays, and Why? opens it.
+      setStatus(request.reason, { refusal: true });
       return;
     }
     if (request.kind === 'confirm') {
