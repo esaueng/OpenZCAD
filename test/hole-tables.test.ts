@@ -819,6 +819,18 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
       );
     expect(webbed([[0, 1]])).toEqual(two);
     expect(webbed([[0, 1]], 7)).toEqual(two);
+    // A web tapered to nothing at one point of the rim, where the walls
+    // touch but share no edge (re-check).
+    const tapered = (x: number) => 4.5 + (x - 20) + (24 - x) / 8;
+    expect(
+      walled(
+        [
+          { ...round, bottom: flat(0), top: sloped(4.5, 1) },
+          { ...round, bottom: tapered, top: flat(10) }
+        ],
+        [sloped(4.5, 1), tapered]
+      )
+    ).toEqual(two);
     // A shallow web whose faces pass the bores' overlap (re-check).
     expect(parted(5, 0.13, 1)).toEqual(two);
     // A curved web, no one facet of which has a wall wholly each side

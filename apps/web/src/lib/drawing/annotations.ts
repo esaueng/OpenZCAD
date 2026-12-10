@@ -5154,16 +5154,19 @@ function triangleCrossesBore(
 }
 
 /**
- * Whether a triangle corner of the one's faces stands within `within` of
- * one of the other's: one wall split at a seam, or at a step in its floor,
- * whose pieces' triangles share the edge between them (#2824 re-check).
- * Read from the mesh, not the faces' hashes, which two patches may share.
+ * Whether the one's faces and the other's share an edge: corners of their
+ * triangles at the very same points, two of them more than `apart` from
+ * each other. One wall split at a seam, or at a step in its floor, shares
+ * the edge between its pieces' tessellations; walls a web parts meet
+ * nowhere, and walls a web tapered to nothing touches at one point share
+ * no edge (#2824 re-check). Read from the mesh, not the faces' hashes,
+ * which two patches may share.
  */
 function wallsMeet(
   mesh: { vertices: Float32Array; indices: Uint32Array },
   one: readonly FaceTopology[],
   other: readonly FaceTopology[],
-  within: number
+  apart: number
 ): boolean {
   const { vertices: p, indices } = mesh;
   const triangles = Math.floor(indices.length / 3);
@@ -5179,37 +5182,27 @@ function wallsMeet(
     }
     return false;
   };
-  if (!(within > 0)) return false;
-  const key = (x: number, y: number, z: number) =>
-    `${Math.floor(x / within)},${Math.floor(y / within)},${Math.floor(z / within)}`;
-  const cells = new Map<string, number[]>();
+  const key = (i: number) => `${p[i]},${p[i + 1]},${p[i + 2]}`;
+  const own = new Set<string>();
   corners(one, (i) => {
-    const k = key(p[i]!, p[i + 1]!, p[i + 2]!);
-    const cell = cells.get(k);
-    if (cell) cell.push(i);
-    else cells.set(k, [i]);
+    own.add(key(i));
     return false;
   });
-  if (cells.size === 0) return false;
+  if (own.size === 0) return false;
+  let first = -1;
   return corners(other, (i) => {
-    const x = p[i]!;
-    const y = p[i + 1]!;
-    const z = p[i + 2]!;
-    for (const dx of [-1, 0, 1])
-      for (const dy of [-1, 0, 1])
-        for (const dz of [-1, 0, 1]) {
-          const cell = cells.get(
-            key(x + dx * within, y + dy * within, z + dz * within)
-          );
-          if (
-            cell?.some(
-              (j) =>
-                Math.hypot(p[j]! - x, p[j + 1]! - y, p[j + 2]! - z) <= within
-            )
-          )
-            return true;
-        }
-    return false;
+    if (!own.has(key(i))) return false;
+    if (first < 0) {
+      first = i;
+      return false;
+    }
+    return (
+      Math.hypot(
+        p[i]! - p[first]!,
+        p[i + 1]! - p[first + 1]!,
+        p[i + 2]! - p[first + 2]!
+      ) > apart
+    );
   });
 }
 
@@ -5387,8 +5380,7 @@ function holeTable(
         // sloped, shallow or curved, between two bores parts them (#2824
         // review). Without a mesh to read, a seam's twins: one.
         if (!mesh) return true;
-        if (wallsMeet(mesh.mesh, a.faces, b.faces, tolerance(radius)))
-          return true;
+        if (wallsMeet(mesh.mesh, a.faces, b.faces, 2 * inside)) return true;
         const length = Math.max(a.far, b.far) - a.near;
         if (length <= 2 * inside) return true;
         return !crossed(a.near + inside, a.near + length - inside);
