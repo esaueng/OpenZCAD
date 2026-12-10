@@ -169,6 +169,7 @@ import {
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
   previewFitsView,
+  previewInitialView,
   previewedVersionContents,
   viewportSectionView,
   viewportStoredUnits,
@@ -17749,33 +17750,33 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savePreviewActive]);
 
-  // #2431: the camera on screen stands in the stored unit of what it framed.
-  // A version saved before a unit conversion is drawn in its old unit, so
-  // opening it (or moving straight to a version saved in another unit) fits
-  // the view to it; left as it was, a millimetre version opened 25.4 times
-  // too close. The project's pose is held meanwhile, and closing puts it
-  // back (the effect above). Asked for after the version's bodies are in
-  // the viewer: the viewer's effects ran in the commit that drew them.
-  const previewedUnitsRef = useRef<UnitSystem | null>(null);
+  // #2431: a version saved before a unit conversion is drawn in its old
+  // unit, so opening it fits the view to it; left as it was, a millimetre
+  // version opened 25.4 times too close. Once fitted, every version moved to
+  // straight after is fitted too (`previewFitsView`). The project's pose is
+  // held meanwhile, and closing puts it back (the effect above). Asked for
+  // after the version's bodies are in the viewer: the viewer's effects ran
+  // in the commit that drew them.
+  const previewFittedRef = useRef(false);
   useEffect(() => {
-    if (!savePreviewActive || !doc || !viewportUnits) {
-      previewedUnitsRef.current = null;
+    if (!previewedVersionDocument || !doc || !viewportUnits) {
+      previewFittedRef.current = false;
       return;
     }
-    const previewedUnits = previewedUnitsRef.current;
-    previewedUnitsRef.current = viewportUnits;
     if (
-      previewFitsView({
-        previewedUnits,
+      !previewFitsView({
+        fittedThisPreview: previewFittedRef.current,
         projectUnits: doc.units,
         viewportUnits
       })
     )
-      requestFit();
-    // Only when what the viewport draws changes unit; the project's own unit
-    // does not change while a version is previewed (editing is off).
+      return;
+    previewFittedRef.current = true;
+    requestFit();
+    // Each version that comes on screen, once; the project's own unit does
+    // not change while a version is previewed (editing is off).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savePreviewActive, viewportUnits]);
+  }, [previewedVersionDocument]);
 
   function turnSectionViewOff() {
     if (!viewerSettingsRef.current.sectionView) return;
@@ -45650,7 +45651,14 @@ export function App() {
             touchHistoryGestures={appSettings.viewport.touchHistoryGestures}
             pencilDrawsOnly={appSettings.viewport.pencilDrawsOnly}
             key={`workspace-view-${resumeViewGeneration}`}
-            initialView={initialView}
+            initialView={
+              doc && viewportUnits
+                ? previewInitialView(initialView, {
+                    projectUnits: doc.units,
+                    viewportUnits
+                  })
+                : initialView
+            }
             onViewChange={handleViewportChange}
             onViewSettled={handleViewportSettled}
             onGeometryPresented={(ms) => {

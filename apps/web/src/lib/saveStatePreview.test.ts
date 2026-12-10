@@ -19,6 +19,7 @@ import {
   SAVE_PREVIEW_SKETCH_REASON,
   SAVE_PREVIEW_VIEW_REASON,
   previewFitsView,
+  previewInitialView,
   previewLiveOutputRefusal,
   previewedVersionContents,
   previewedVersionPanelNote,
@@ -354,14 +355,14 @@ describe('the view over a previewed version in another unit (#2431)', () => {
     // reading 0.02 in.
     expect(
       previewFitsView({
-        previewedUnits: null,
+        fittedThisPreview: false,
         projectUnits: 'inch',
         viewportUnits: 'mm'
       })
     ).toBe(true);
     expect(
       previewFitsView({
-        previewedUnits: null,
+        fittedThisPreview: false,
         projectUnits: 'mm',
         viewportUnits: 'inch'
       })
@@ -371,29 +372,49 @@ describe('the view over a previewed version in another unit (#2431)', () => {
   it('leaves the project’s view as it is over a version in its own unit', () => {
     expect(
       previewFitsView({
-        previewedUnits: null,
+        fittedThisPreview: false,
         projectUnits: 'inch',
         viewportUnits: 'inch'
       })
     ).toBe(false);
   });
 
-  it('fits again only when moving straight to a version in another unit', () => {
-    // The camera then frames the last version, in that version's unit.
+  it('fits every version moved to after a fit, whatever its unit', () => {
+    // An empty millimetre version had nothing to frame, so its fit left the
+    // project's inch pose on screen; a millimetre box moved to next must
+    // still be fitted, not taken as already framed in its unit.
     expect(
       previewFitsView({
-        previewedUnits: 'mm',
+        fittedThisPreview: true,
+        projectUnits: 'inch',
+        viewportUnits: 'mm'
+      })
+    ).toBe(true);
+    // And a version in the project's unit, after the camera framed one in
+    // millimetres.
+    expect(
+      previewFitsView({
+        fittedThisPreview: true,
         projectUnits: 'inch',
         viewportUnits: 'inch'
       })
     ).toBe(true);
+  });
+
+  it('opens a viewer mounting over a version in another unit on no pose of the project’s', () => {
+    // A viewer that mounts late (its chunk, a remount) does not answer a Fit
+    // asked for before it: given the project's inch pose over a millimetre
+    // version it opened clipped. With none, it frames the version itself.
+    const pose = { position: [1, 2, 3] };
     expect(
-      previewFitsView({
-        previewedUnits: 'mm',
-        projectUnits: 'inch',
-        viewportUnits: 'mm'
-      })
-    ).toBe(false);
+      previewInitialView(pose, { projectUnits: 'inch', viewportUnits: 'mm' })
+    ).toBeNull();
+    expect(
+      previewInitialView(pose, { projectUnits: 'inch', viewportUnits: 'inch' })
+    ).toBe(pose);
+    expect(
+      previewInitialView(null, { projectUnits: 'mm', viewportUnits: 'mm' })
+    ).toBeNull();
   });
 });
 
@@ -463,15 +484,24 @@ describe('the project view held over a previewed version (#2431)', () => {
     expect(app).toMatch(/suspendProjectViewRef\.current = suspendProjectView;/);
   });
 
-  it('fits the view when what the viewport draws changes unit, and converts no camera', () => {
-    const start = app.indexOf('const previewedUnitsRef = useRef<');
+  it('fits each version that comes on screen as `previewFitsView` says, and converts no camera', () => {
+    const start = app.indexOf('const previewFittedRef = useRef(false);');
     const effect = app.slice(start, app.indexOf('\n  }, [', start) + 50);
     expect(start).toBeGreaterThan(0);
-    expect(effect).toMatch(/previewFitsView\(\{[\s\S]{0,120}?\}\)\s+\)\s+requestFit\(\);/);
-    expect(effect).toContain('}, [savePreviewActive, viewportUnits]);');
+    expect(effect).toMatch(
+      /if \(\s*!previewFitsView\(\{[\s\S]{0,160}?\}\)\s*\)\s*return;\s*previewFittedRef\.current = true;\s*requestFit\(\);/
+    );
+    expect(effect).toContain('}, [previewedVersionDocument]);');
     // The owner chose fitting over moving the live camera between units:
     // a camera with no pose, or gliding, made every conversion race.
     expect(app).not.toMatch(/previewCameraPose|keepPreviewedViewIn/);
+  });
+
+  it('gives the viewer its opening pose through `previewInitialView`', () => {
+    expect(app).toMatch(
+      /initialView=\{\s*doc && viewportUnits\s*\? previewInitialView\(initialView, \{/
+    );
+    expect(app.match(/initialView=\{/g)).toHaveLength(1);
   });
 
   it('is let go when a preview it was held for never comes on screen', () => {

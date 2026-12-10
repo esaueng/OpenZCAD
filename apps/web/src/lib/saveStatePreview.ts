@@ -184,23 +184,39 @@ export function viewportStoredUnits(
 }
 
 /**
- * #2431: whether the view is fitted as the viewport starts drawing in
- * `viewportUnits`. The camera on screen stands in the stored unit of what it
- * framed: the project's as a version opens (`previewedUnits` null), the last
- * previewed version's when moving straight to another. A version saved
- * before a unit conversion is drawn in its old unit, and a camera left as it
- * was opened on it 25.4 times too close (or too far). The view is fitted to
- * the version instead, as the issue allows, rather than converting a camera
- * that may be gliding or have no pose yet. The project's own pose is held
- * meanwhile and put back when the preview closes.
+ * #2431: whether the view is fitted as a version comes on screen for
+ * preview. A version saved before a unit conversion is drawn in its old
+ * unit, and the project's camera left as it was opened on it 25.4 times too
+ * close (or too far). It is fitted instead, as the issue allows, rather than
+ * converting a camera that may be gliding or have no pose yet; the project's
+ * own pose is held meanwhile and put back when the preview closes.
+ *
+ * Once this preview has asked for a fit, the camera is no longer the
+ * project's pose in a known unit (a version with nothing to frame leaves it
+ * where it was), so every version moved to after it is fitted too.
  */
 export function previewFitsView(state: {
-  /** The unit of the version on screen before this one; null on opening. */
-  previewedUnits: UnitSystem | null;
+  /** A fit was asked for since this preview opened. */
+  fittedThisPreview: boolean;
   projectUnits: UnitSystem;
+  /** The stored unit of the version now on screen. */
   viewportUnits: UnitSystem;
 }): boolean {
-  return (state.previewedUnits ?? state.projectUnits) !== state.viewportUnits;
+  return state.fittedThisPreview || state.projectUnits !== state.viewportUnits;
+}
+
+/**
+ * #2431: the pose a viewer mounting now opens on. The project's pose is in
+ * the project's unit; a viewer that mounts (a late chunk, a remount) while a
+ * version in another unit is on screen gets none, and frames the version
+ * itself as it would a project with no view. A Fit asked for before it
+ * mounted is not one it answers.
+ */
+export function previewInitialView<View>(
+  projectView: View | null,
+  state: { projectUnits: UnitSystem; viewportUnits: UnitSystem }
+): View | null {
+  return state.projectUnits === state.viewportUnits ? projectView : null;
 }
 
 /**
