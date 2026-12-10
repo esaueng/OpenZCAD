@@ -1675,14 +1675,10 @@ const loft: InPlaceToolSpec = {
   // stands.
   defaults(slots, ctx, numbers): Record<string, number> {
     const apex = loftApex(slots, ctx, numbers.apex ?? 10);
-    // Tidied (#2327): the exact fields show the noise a computed point
-    // carries.
+    // As computed, never tidied (#2327): the apex offset may stand it a
+    // micrometre off the plane, where any rounding could put it on it.
     return apex
-      ? {
-          apexX: tidyExactDefault(apex.point.x),
-          apexY: tidyExactDefault(apex.point.y),
-          apexZ: tidyExactDefault(apex.point.z)
-        }
+      ? { apexX: apex.point.x, apexY: apex.point.y, apexZ: apex.point.z }
       : {};
   },
   ready: (slots) => slots.profiles.length >= 2,
@@ -8921,16 +8917,6 @@ export function valueRangeSentence(spec: ValueSpec, unit: string): string {
     return `${spec.label} must be ${whole}from ${amount(min)} to ${amount(spec.max)}.`;
   }
   return `${spec.label} must be ${whole}${openMin ? 'more than' : 'at least'} ${amount(min)} and ${openMax ? 'less than' : 'at most'} ${amount(spec.max)}.`;
-}
-
-/**
- * A computed value an {@link ValueSpec.exact} field starts on, to twelve
- * significant digits: its binary noise (12.999999999999998) is dropped
- * where it is made, so the field, which shows what it holds exactly, reads
- * 13. A default is a suggestion, not a typed value, so nothing is lost.
- */
-export function tidyExactDefault(value: number): number {
-  return Number.isFinite(value) ? Number(value.toPrecision(12)) : value;
 }
 
 /**

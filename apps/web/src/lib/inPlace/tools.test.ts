@@ -3464,25 +3464,24 @@ describe('review: loft apex and guided sweeps', () => {
     ).toEqual(['apex']);
   });
 
-  it('a loft point apex starts on a tidy default, its fields being exact (#2327)', () => {
+  it('a loft point apex starts exactly where the apex offset stood it (#2327)', () => {
     const loft = IN_PLACE_TOOL_SPECS.loft;
-    // The last section at z = 0.2, the apex 0.1 off it: 0.2 + 0.1 is
-    // 0.30000000000000004 in binary, which an exact field would show.
-    const near: InPlaceContext = {
-      ...ctx,
-      sketchViews: [
-        ctx.sketchViews[0]!,
-        {
-          ...ctx.sketchViews[1]!,
-          basis: { ...FLAT, origin: { x: 0, y: 0, z: 0.2 } }
-        }
-      ]
-    };
     const slots = { ...EMPTY, profiles: [pick('s1', 1), pick('s2', 2)] };
-    const defaults = loft.defaults?.(slots, near, { apex: 0.1 });
-    expect(defaults).toEqual({ apexX: 2, apexY: 2, apexZ: 0.3 });
     const apexZ = loft.values.find((value) => value.id === 'apexZ')!;
-    expect(panelValueText(apexZ, defaults!.apexZ!)).toBe('0.3');
+    // An apex a hair past the 1e-6 standoff below the closing plane at
+    // z = 10: switched to Point, it stays off the plane, not rounded onto
+    // a refused neighbour, and its field reads it exactly.
+    const offset = -0.000001000001;
+    const defaults = loft.defaults?.(slots, ctx, { apex: offset });
+    expect(defaults).toMatchObject({ apexX: 2, apexY: 2 });
+    expect(Math.abs(defaults!.apexZ! - 10)).toBeGreaterThanOrEqual(1e-6);
+    expect(Number(panelValueText(apexZ, defaults!.apexZ!))).toBe(
+      defaults!.apexZ
+    );
+    // The Point request stores that same apex.
+    expect(
+      loft.request(slots, defaults!, { end: 'point' }, ctx, defaults)
+    ).toMatchObject({ endPoint: { z: defaults!.apexZ } });
   });
 
   it('a helix can coil about a typed axis, stored as typed', () => {
