@@ -1817,7 +1817,7 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
           bodyId,
           rimOf(read[bodyId], 15, 22, -9, drillRadius)
         )
-      ).not.toContain('UNC');
+      ).toBe('Ø5.11');
   }, 180_000);
 
   it('chains no bore across a thin floor to a modeled tap far from the origin (#2291 re-check)', async () => {
