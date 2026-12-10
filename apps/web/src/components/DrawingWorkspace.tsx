@@ -6258,9 +6258,32 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         view.exploded ? explodedViewRefusal(view, explodedRefusals) : null
       )
       .find((reason) => reason !== null) ?? null;
+  /**
+   * #3030: the exploded refusal of the views as an Update saves them, each
+   * consumed body by its successor: what the Update is held to, so it is
+   * refused up front instead of saving a sheet that is refused at once.
+   */
+  const updateExplodedRefusal = useMemo(() => {
+    if (status?.kind !== 'replaced' || !sheet) return sharedExplodedRefusal;
+    const targets = new Map(
+      status.replacements.map(({ from, to }) => [from, to])
+    );
+    return (
+      sheet.views
+        .map((view) =>
+          view.exploded
+            ? explodedViewRefusal(
+                { bodyIds: view.bodyIds.map((id) => targets.get(id) ?? id) },
+                explodedRefusals
+              )
+            : null
+        )
+        .find((reason) => reason !== null) ?? null
+    );
+  }, [sheet, status, explodedRefusals, sharedExplodedRefusal]);
   /** Why the sheet's source holds `step` back, or null: it is sound. */
   const sourceRefusal = (step: boolean | 'pinning'): string | null =>
-    sharedExplodedRefusal ??
+    updateExplodedRefusal ??
     sheetSourceFailureMessage(sourceFailure, step) ??
     sheetRowErrorMessage(rowErrors, step) ??
     rowsUnavailableMessage(sourceFailures.unavailable);
@@ -6268,7 +6291,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const exportSourceRefusal = (step: boolean): string | null => {
     const { drawn } = sourceFailureSets;
     return (
-      sharedExplodedRefusal ??
+      updateExplodedRefusal ??
       sheetSourceFailureMessage(drawn.failed, step) ??
       sheetRowErrorMessage(drawn.errors, step) ??
       rowsUnavailableMessage(drawn.unavailable)
