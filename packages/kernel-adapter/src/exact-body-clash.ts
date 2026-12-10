@@ -30,8 +30,12 @@
  *    distance (planar faces with straight edges, sphere pairs) it supplies
  *    the distance and the two closest points; zero is contact.
  * 5. When no boolean answers, a point strictly inside both solids still
- *    proves interference (unmeasured). Anything else is unknown, with the
- *    kernel's typed refusal, and is never reported as clear.
+ *    proves interference (unmeasured). Two complete spheres are then decided
+ *    by their exact centres and radii: centres at least the radii's sum
+ *    apart are clear, touching within the length tolerance (#2298, where
+ *    Remus declines both booleans on an oblique tangent or near pair).
+ *    Anything else is unknown, with the kernel's typed refusal, and is never
+ *    reported as clear.
  */
 import type {
   BodyClashBounds,
@@ -49,6 +53,7 @@ import {
   strictlyInside
 } from './exact-boolean-helpers';
 import { MEASUREMENT_DEFLECTION } from './exact-witnesses';
+import { sphereCarrierOf, type SphereCarrier } from './exact-sphere-patches';
 import { DIRECT_EDIT_TOLERANCE } from './exact-math';
 
 type Box = readonly [number, number, number, number, number, number];
@@ -301,6 +306,90 @@ function certifiedDistance(kernel: RemusKernel, a: number, b: number) {
   }
 }
 
+/**
+ * The ball a solid is, when every face lies on one sphere carrier and the
+ * volume is that ball's; null for anything else. A closed solid bounded by
+ * one sphere is the whole ball, and the volume check refuses an inverted or
+ * partial shell the face walk could not see.
+ */
+function completeSphereOf(
+  kernel: RemusKernel,
+  solid: number
+): SphereCarrier | null {
+  try {
+    const faces = Array.from<number>(kernel.getSolidFaces(solid));
+    if (faces.length === 0) return null;
+    let ball: SphereCarrier | null = null;
+    for (const face of faces) {
+      const carrier = sphereCarrierOf(kernel, face);
+      if (carrier === null) return null;
+      if (ball === null) {
+        ball = carrier;
+        continue;
+      }
+      const same = Math.max(ball.radius, 1) * 1e-9;
+      if (
+        Math.abs(carrier.radius - ball.radius) > same ||
+        Math.hypot(
+          carrier.center[0] - ball.center[0],
+          carrier.center[1] - ball.center[1],
+          carrier.center[2] - ball.center[2]
+        ) > same
+      ) {
+        return null;
+      }
+    }
+    if (ball === null) return null;
+    const expected = (4 / 3) * Math.PI * ball.radius ** 3;
+    return Math.abs(volumeOf(kernel, solid) - expected) <= expected * 1e-6
+      ? ball
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * #2298: two complete spheres whose centres are at least the radii's sum
+ * apart (less the length tolerance) share no material, so they are clear,
+ * touching within the tolerance, with their exact distance and closest
+ * points on the centre line. Null when either solid is not a complete
+ * sphere or the balls overlap: overlap is left to the booleans and the
+ * interior probe, as for any other pair.
+ */
+function sphereClearance(
+  kernel: RemusKernel,
+  a: number,
+  b: number,
+  lengthTolerance: number
+): BodyClashClear | null {
+  const ballA = completeSphereOf(kernel, a);
+  if (ballA === null) return null;
+  const ballB = completeSphereOf(kernel, b);
+  if (ballB === null) return null;
+  const axis = [0, 1, 2].map(
+    (index) => ballB.center[index]! - ballA.center[index]!
+  );
+  const centres = Math.hypot(axis[0]!, axis[1]!, axis[2]!);
+  const gap = centres - ballA.radius - ballB.radius;
+  if (!(gap >= -lengthTolerance) || !(centres > 0)) return null;
+  const unit = axis.map((value) => value / centres);
+  const on = (ball: SphereCarrier, sign: number): Vector3 =>
+    vector(
+      [0, 1, 2].map(
+        (index) => ball.center[index]! + sign * ball.radius * unit[index]!
+      )
+    );
+  const distance = Math.max(0, gap);
+  return {
+    kind: 'clear',
+    touching: distance <= lengthTolerance,
+    distance,
+    closest: [on(ballA, 1), on(ballB, -1)],
+    atLeast: distance > 0 ? distance : null
+  };
+}
+
 /** The clash verdict for two exact solids in the same frame. */
 export function exactSolidClash(
   kernel: RemusKernel,
@@ -368,6 +457,8 @@ export function exactSolidClash(
         complete: false
       };
     }
+    const spheres = sphereClearance(kernel, a, b, lengthTolerance);
+    if (spheres) return spheres;
     return { kind: 'unknown', reason: shared.reason, message: shared.message };
   }
 
