@@ -17,6 +17,7 @@ import {
   deleteKey,
   dofName,
   formatDofValue,
+  formatKeyTime,
   formatStudyTime,
   jointSweepStudy,
   keyPoseAt,
@@ -327,6 +328,14 @@ describe('motion study helpers', () => {
   it('formats times, values and motion names', () => {
     expect(formatStudyTime(0.8449)).toBe('0.84');
     expect(formatStudyTime(2)).toBe('2.00');
+    // A key's time keeps the decimals that tell it from a neighbour 1 ms
+    // away (#2295).
+    expect(formatKeyTime(2)).toBe('2.00');
+    expect(formatKeyTime(1.25)).toBe('1.25');
+    expect(formatKeyTime(0.998)).toBe('0.998');
+    expect(formatKeyTime(1.005)).toBe('1.005');
+    expect(formatKeyTime(0.0015)).toBe('0.0015');
+    expect(formatKeyTime(0.1234567)).toBe('0.123457');
     expect(formatDofValue(12.345, 'deg')).toBe('12.35°');
     expect(formatDofValue(-0.001, 'mm')).toBe('0 mm');
     expect(dofName('cylindrical', 1)).toBe('Distance');
