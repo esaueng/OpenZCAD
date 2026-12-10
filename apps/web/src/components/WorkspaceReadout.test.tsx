@@ -575,6 +575,85 @@ describe('WorkspaceReadout', () => {
     );
   });
 
+  it('remembers a drawn refusal at the height a resize leaves it', () => {
+    // #2449: a three-line refusal, then the window widened until it fits on
+    // one. The Undo above comes down to that one line, so the next
+    // three-line refusal must wait for its glide back up; remembered at its
+    // earlier three lines, it stood at once under the notice's foot.
+    vi.useFakeTimers();
+    const resized: ResizeObserverCallback[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+        observe() {
+          resized.push(this.callback);
+        }
+        unobserve() {}
+        disconnect() {
+          const at = resized.indexOf(this.callback);
+          if (at >= 0) resized.splice(at, 1);
+        }
+      }
+    );
+    let wide = false;
+    // Three lines narrow; on one line wide, unless it is longer still.
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const length = this.textContent?.length ?? 0;
+        return new DOMRect(
+          0,
+          0,
+          0,
+          this.classList.contains('workspace-toast-body')
+            ? length > (wide ? 100 : 30)
+              ? 84
+              : 28
+            : 0
+        );
+      });
+    try {
+      const view = (status: string, statusAt: number) => (
+        <div className="viewer-area">
+          <WorkspaceReadout
+            {...SUMMARY}
+            status={status}
+            statusAt={statusAt}
+            statusImmediate
+            tone="warning"
+            statusRefusal
+            onOpenLog={vi.fn()}
+          />
+        </div>
+      );
+      const { rerender } = render(
+        view('Cannot reorder: "Lug" would run after "Cut".', Date.now())
+      );
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).toHaveClass('is-refusal');
+      expect(toast).not.toHaveClass('is-entering');
+      // Widened: the same refusal now stands on one line.
+      wide = true;
+      act(() => {
+        for (const callback of [...resized]) callback([], {} as ResizeObserver);
+      });
+      const longer =
+        'Cannot reorder: "Lug" would run after "Cut" already replaced "Plate", which branches the history at the cut it needs.';
+      rerender(view(longer, Date.now() + 1));
+      expect(toast).toHaveTextContent(longer);
+      expect(toast).toHaveClass('is-entering');
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(toast).not.toHaveClass('is-entering');
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('marks a status line that draws an action', () => {
     // The notice over a full compact sheet lifts by the action's row; the
     // line says it has one by class, since :has() cannot nest (#2434).
@@ -1644,12 +1723,16 @@ describe('WorkspaceReadout toast (U13 owner decision 8)', () => {
     // Re-check of #2546: a line cut only by the room Why? itself took kept
     // its Why? after a widening, where a fresh card would offer none.
     let wide = false;
-    let notify = () => {};
+    // Every observer hears the widening, the cut-short measure among them.
+    const callbacks: (() => void)[] = [];
+    const notify = () => {
+      for (const callback of callbacks) callback();
+    };
     vi.stubGlobal(
       'ResizeObserver',
       class {
         constructor(callback: () => void) {
-          notify = callback;
+          callbacks.push(callback);
         }
         observe() {}
         disconnect() {}
