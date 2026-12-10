@@ -554,6 +554,75 @@ export function pairwiseBodyClash<Id>(
   return pairs;
 }
 
+/**
+ * #2367: `pairwiseBodyClash` for operands that are many and mostly apart
+ * (every body of a mesh export). Only pairs whose bodies' boxes come within
+ * the length tolerance are queried, found by a sweep along x, so bodies
+ * apart cost a box each rather than a boolean or a distance query a pair.
+ * A pair left out is proven clear by its boxes and never touching: each
+ * pair is held to its own bodies' tolerance, at least that of any solid
+ * pair inside it (`exactSolidClash`), and the sweep stops only past the
+ * whole set's, which is larger still. An operand with an unknown pairs
+ * with every other as that unknown, as `pairwiseBodyClash` does. Pairs
+ * keep input order.
+ */
+export function nearPairwiseBodyClash<Id>(
+  kernel: RemusKernel,
+  operands: readonly PairwiseClashOperand<Id>[]
+): { a: Id; b: Id; verdict: BodyClashVerdict }[] {
+  const boxes = operands.map((operand) => {
+    if ('unknown' in operand || operand.solids.length === 0) return null;
+    const solidBoxes = operand.solids.map((solid) => boxOf(kernel, solid));
+    return [0, 1, 2, 3, 4, 5].map((index) =>
+      index < 3
+        ? Math.min(...solidBoxes.map((box) => box[index]!))
+        : Math.max(...solidBoxes.map((box) => box[index]!))
+    ) as unknown as Box;
+  });
+  const boxed = boxes.flatMap((box, index) => (box ? [index] : []));
+  const all = boxed.map((index) => boxes[index]!);
+  const tolerance =
+    all.length === 0
+      ? 0
+      : Math.max(
+          Math.hypot(
+            Math.max(...all.map((box) => box[3])) -
+              Math.min(...all.map((box) => box[0])),
+            Math.max(...all.map((box) => box[4])) -
+              Math.min(...all.map((box) => box[1])),
+            Math.max(...all.map((box) => box[5])) -
+              Math.min(...all.map((box) => box[2]))
+          ),
+          1
+        ) * 1e-9;
+  const near: [number, number][] = [];
+  const swept = [...boxed].sort((i, j) => boxes[i]![0] - boxes[j]![0]);
+  for (let k = 0; k < swept.length; k += 1) {
+    const i = swept[k]!;
+    const left = boxes[i]!;
+    for (let m = k + 1; m < swept.length; m += 1) {
+      const j = swept[m]!;
+      const right = boxes[j]!;
+      if (right[0] - left[3] > tolerance) break;
+      if (boxGap(left, right) <= Math.max(pairDiagonal(left, right), 1) * 1e-9)
+        near.push(i < j ? [i, j] : [j, i]);
+    }
+  }
+  operands.forEach((operand, i) => {
+    if (!('unknown' in operand)) return;
+    operands.forEach((other, j) => {
+      if (i === j || ('unknown' in other && j < i)) return;
+      near.push(i < j ? [i, j] : [j, i]);
+    });
+  });
+  near.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  return near.map(([i, j]) => ({
+    a: operands[i]!.id,
+    b: operands[j]!.id,
+    verdict: operandClash(kernel, operands[i]!, operands[j]!)
+  }));
+}
+
 /** Column-major 4×4 (three.js order) to the row-major one the kernel reads. */
 export function rowMajorMatrix(columnMajor: readonly number[]): Float64Array {
   if (columnMajor.length !== 16 || !columnMajor.every(Number.isFinite)) {

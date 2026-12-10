@@ -153,6 +153,7 @@ export type {
 } from './exact-cnc-layout';
 import {
   exactBodyClash,
+  nearPairwiseBodyClash,
   pairwiseBodyClash,
   rowMajorMatrix,
   type PairwiseClashOperand
@@ -500,13 +501,16 @@ export {
   type MeshExportTolerances
 } from './export-units';
 import {
+  bodyMeshOverlap,
   readMeshQuality,
+  type BodyMeshOverlap,
   type BodyMeshQuality,
   type MeshExportFormat,
   type MeshQualityReport
 } from './exact-shape-utils';
 export {
   readMeshQuality,
+  type BodyMeshOverlap,
   type BodyMeshQuality,
   type MeshExportFormat,
   type MeshQualityReport
@@ -12461,10 +12465,34 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           totalTriangles
         };
       });
+      // #2367: closed bodies can still share material, which no per-body
+      // watertightness sees. The exact clash query (AS04's) on every pair
+      // whose boxes meet, posed where the files place them; touching and
+      // unknown pairs are kept apart from overlaps, and an unknown is never
+      // read as clear. A mesh reference has no exact solid to clash, so
+      // each of its pairs is unknown rather than left out.
+      const overlaps: BodyMeshOverlap[] = [];
+      const operands: PairwiseClashOperand<BodyId>[] = bodyIds.map((bodyId) =>
+        !rowSolids.has(bodyId) && build.shapes.get(bodyId)?.referenceMesh
+          ? {
+              id: bodyId,
+              unknown: {
+                kind: 'unknown',
+                reason: 'mesh_reference',
+                message: 'a mesh reference has no exact solid to check'
+              }
+            }
+          : { id: bodyId, solids: posed.get(bodyId) ?? [] }
+      );
+      for (const { a, b, verdict } of nearPairwiseBodyClash(kernel, operands)) {
+        const overlap = bodyMeshOverlap(a, b, verdict, unitMm ** 3);
+        if (overlap) overlaps.push(overlap);
+      }
       return {
         watertight:
           bodies.length > 0 && bodies.every((body) => body.watertight),
         bodies,
+        overlaps,
         triangleCount: bodies.reduce(
           (sum, body) => sum + body.triangleCount,
           0

@@ -377,6 +377,11 @@ describe(
           report.bodies.find((body) => body.bodyId === scan)!.triangleCount
         ).toBe(scanCount);
         expect(report.triangleCount).toBe(all.length);
+        // #2367: a mesh reference has no exact solid to clash, so its pair
+        // is unknown, never left out as if proven apart.
+        expect(report.overlaps).toEqual([
+          { a: scan, b: cube, kind: 'unknown', volume: null }
+        ]);
       }
     });
 
