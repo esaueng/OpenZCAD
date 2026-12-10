@@ -8,7 +8,10 @@ import {
   type SketchRegionObject
 } from '@openzcad/geometry';
 import type { ParamValue } from '@openzcad/shared';
-import { mergeEndpointNodes } from '../packages/geometry/src/regions';
+import {
+  mergeEndpointNodes,
+  withinMergeTolerance
+} from '../packages/geometry/src/regions';
 
 const resolve = (value: ParamValue): number =>
   typeof value === 'number' ? value : Number(value);
@@ -390,9 +393,7 @@ describe('computeSketchRegions', () => {
       expect(analysis.profiles[0]!.area).toBeCloseTo(100, 9);
       // The canonical (smallest) id stands for the doubled edge in any order.
       expect(analysis.profiles[0]!.sourceEntityIds).toContain(bottom.id);
-      expect(analysis.profiles[0]!.sourceEntityIds).not.toContain(
-        duplicate.id
-      );
+      expect(analysis.profiles[0]!.sourceEntityIds).not.toContain(duplicate.id);
       expect(
         analysis.diagnostics.find(
           (diagnostic) => diagnostic.code === 'duplicate-entity'
@@ -571,12 +572,7 @@ describe('computeSketchRegions', () => {
       line(5.1375, mid, 5.1375, top),
       line(5.1375, top, 5.1375, mid),
       line(-5.1375, mid, -16, top),
-      line(
-        -16,
-        top,
-        -16 + 1.25 * (-5.1375 + 16),
-        top + 1.25 * (mid - top)
-      ),
+      line(-16, top, -16 + 1.25 * (-5.1375 + 16), top + 1.25 * (mid - top)),
       // A rectangle below, hanging off the shared line.
       line(-0.04, 6.36, 15.9, 6.36),
       line(15.9, 6.36, 15.9, mid),
@@ -797,7 +793,7 @@ describe('mergeEndpointNodes', () => {
           const a = points[i]!;
           const b = points[j]!;
           if (
-            Math.hypot(b.x - a.x, b.y - a.y) <= tolerance &&
+            withinMergeTolerance(b.x - a.x, b.y - a.y, tolerance) &&
             label[i] !== label[j]
           ) {
             const low = Math.min(label[i]!, label[j]!);
@@ -887,10 +883,51 @@ describe('mergeEndpointNodes', () => {
     expect(stats.distanceChecks).toBeLessThan(points.length * 4);
   });
 
+  it('stays linear on rows a hair beyond tolerance apart (#2952)', () => {
+    // Every pair across the rows is beyond tolerance by 5e-10 relative, and
+    // the rows' boxes are exactly that far apart. Box tests with a rounding
+    // margin could prune none of them and checked all 1,048,576 cross pairs.
+    const tolerance = 1e-6;
+    const gap = tolerance * (1 + 5e-10);
+    const points: { x: number; y: number }[] = [];
+    for (let i = 0; i < 1024; i += 1) {
+      const x = 0.1 * tolerance + (i / 1024) * 1e-5 * tolerance;
+      points.push({ x, y: 0 }, { x, y: gap });
+    }
+    const stats = { distanceChecks: 0 };
+    const ids = mergeEndpointNodes(points, tolerance, stats);
+    expect(partition(ids)).toBe(
+      partition(bruteForceComponents(points, tolerance))
+    );
+    expect(new Set(ids).size).toBe(2);
+    expect(stats.distanceChecks).toBeLessThan(points.length * 4);
+  });
+
+  it('agrees with Math.hypot except within a few ulps of the tolerance', () => {
+    let seed = 2952;
+    const random = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    for (const tolerance of [1e-7, 1e-6, 1, 1e3]) {
+      for (let k = 0; k < 20000; k += 1) {
+        const dx = (random() - 0.5) * 3 * tolerance;
+        const dy = (random() - 0.5) * 3 * tolerance;
+        const length = Math.hypot(dx, dy);
+        if (Math.abs(length - tolerance) <= 1e-14 * tolerance) continue;
+        expect(withinMergeTolerance(dx, dy, tolerance)).toBe(
+          length <= tolerance
+        );
+      }
+      expect(withinMergeTolerance(tolerance, 0, tolerance)).toBe(true);
+      expect(withinMergeTolerance(0, -tolerance, tolerance)).toBe(true);
+    }
+  });
+
   it('does not let a box corner prune the only link', () => {
     // Math.hypot is not monotonic in its last bit: the box corner (x, y)
     // measures just beyond the tolerance while the point (x + u, y) past it
-    // measures within. Pruning on the box alone left two nodes.
+    // measures within. Box tests must decide the same way as the pairs.
     const u = Number.EPSILON;
     const x = 1.5 + 5 * u;
     const y = 1.125 + u;
