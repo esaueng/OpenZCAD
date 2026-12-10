@@ -43,6 +43,7 @@ import {
   describeNotFinal,
   describeSweepSummary,
   describeSweepUnknown,
+  SWEEP_HELD_CAPTION,
   SWEEP_HELD_NOTE,
   SWEEP_OUTDATED_HEADLINE,
   SWEEP_OUTDATED_STATUS,
@@ -360,7 +361,8 @@ export function AssemblyMotionInterference({
                     )
                   ),
                   report.checked,
-                  label
+                  label,
+                  report.heldOnly === true
                 ).status)
         );
       },
@@ -532,7 +534,8 @@ export function AssemblyMotionInterference({
                           ? describeSweepSummary(
                               summarizeSweptPairs(done.report),
                               done.report.checked,
-                              done.label
+                              done.label,
+                              done.report.heldOnly === true
                             ).headline
                           : 'Checks the parts that move against each other, at positions along the motion.'}
         </p>
@@ -682,7 +685,9 @@ export function AssemblyMotionInterference({
               .join(' · ')}
           </p>
           <p className="assembly-muted">
-            {`Sampled: ${plural(evenly, 'position')}, every ${span(done.report.step, done.unit)}${refined > 0 ? `, plus ${refined} more between them where a result changes` : ''}, with each start and end found to within ${bound(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
+            {done.report.heldOnly
+              ? SWEEP_HELD_CAPTION
+              : `Sampled: ${plural(evenly, 'position')}, every ${span(done.report.step, done.unit)}${refined > 0 ? `, plus ${refined} more between them where a result changes` : ''}, with each start and end found to within ${bound(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
           </p>
         </>
       ) : null}

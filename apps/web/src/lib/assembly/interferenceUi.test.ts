@@ -351,6 +351,44 @@ describe('interference summaries (AS04)', () => {
     });
   });
 
+  it('says a sweep of held pairs alone was checked once, not at sampled positions (#3057)', () => {
+    expect(describeSweepSummary(swept, 1, 'Hold', true)).toEqual({
+      headline: 'No overlap where the motion holds the parts, checked once.',
+      status:
+        'Interference through motion: no overlap where Hold holds the parts, checked once.'
+    });
+    expect(
+      describeSweepSummary({ ...swept, unchecked: 1 }, 1, 'Hold', true)
+    ).toEqual({
+      headline:
+        '1 pair the motion leaves at rest was not checked; no overlap found among the other pairs where the motion holds them, checked once.',
+      status:
+        'Interference through motion: 1 pair the motion leaves at rest was not checked; no overlap found among the other pairs where Hold holds them, checked once.'
+    });
+    // A pair checked once is never said to be undecided at 25 positions.
+    const held = {
+      ...swept,
+      unknown: 1,
+      unknownEverywhere: 1,
+      onlyUnknown: { positions: 25, checked: 25, once: 'held' as const }
+    };
+    expect(describeSweepSummary(held, 1, 'Hold', true).headline).toBe(
+      '1 pair could not be checked exactly where the motion holds it; no overlap found among the other pairs where the motion holds them, checked once.'
+    );
+    expect(
+      describeSweepSummary(
+        {
+          ...held,
+          onlyUnknown: { positions: 25, checked: 25, once: 'rest' as const }
+        },
+        25,
+        'Slide'
+      ).headline
+    ).toBe(
+      '1 pair could not be checked exactly where the motion leaves it at rest; no overlap found among the other pairs at the 25 positions checked.'
+    );
+  });
+
   it('names a part with the configuration it was checked in (#2388)', () => {
     expect(checkedPartName('Plate', { rowName: 'Wide' })).toBe('Plate (Wide)');
     expect(checkedPartName('Plate', undefined)).toBe('Plate');

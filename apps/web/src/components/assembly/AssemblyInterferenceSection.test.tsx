@@ -897,6 +897,83 @@ describe('Interference through motion (AS04)', () => {
     expect(section()).toHaveTextContent(
       'The motion holds these parts in one position, away from where they rest. It was checked once, and the result stands for the whole motion.'
     );
+    // #3057: one position was checked, and the caption says so instead of
+    // describing a grid of sampled positions.
+    expect(section()).toHaveTextContent(
+      'Checked once: the motion holds the parts in one position for its whole length, so that result stands for every position. No positions along the motion were sampled.'
+    );
+    expect(section()).not.toHaveTextContent('Sampled:');
+  });
+
+  it('says a clear held-only study was checked once, not at 25 positions (#3057)', async () => {
+    const fixture = scissorsManager({ joint: true });
+    fixture.manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'st_hold',
+          name: 'Hold',
+          durationS: 1,
+          playback: 'once',
+          tracks: [
+            {
+              jointId: 'joint_pin',
+              dof: 0,
+              keys: [
+                { t: 0, value: 90, easing: 'linear' },
+                { t: 1, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    const onStatus = vi.fn();
+    const check = vi.fn<AssemblySweepCheck>(
+      async (_document, _parts, positions) => ({
+        positions: positions.map((position) => ({
+          at: position.at,
+          pairs: position.pairs.map(([a, b]) => ({
+            a,
+            b,
+            verdict: {
+              kind: 'clear' as const,
+              touching: false,
+              distance: null,
+              closest: null,
+              atLeast: null
+            }
+          }))
+        })),
+        missing: []
+      })
+    );
+    render(
+      <AssemblyPanel
+        document={fixture.live()}
+        execute={recordingExecute(fixture.manager).execute}
+        onStatus={onStatus}
+        checkInterference={async () => ({ pairs: [], missing: [] })}
+        checkInterferenceSweep={check}
+      />
+    );
+    const section = () => screen.getByRole('region', { name: 'Interference' });
+    fireEvent.change(
+      within(section()).getByRole('combobox', { name: 'Motion to check' }),
+      { target: { value: 'study:st_hold' } }
+    );
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
+    });
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0]![2]).toHaveLength(1);
+    expect(section()).toHaveTextContent(
+      'No overlap where the motion holds the parts, checked once.'
+    );
+    expect(onStatus).toHaveBeenCalledWith(
+      'Interference through motion: no overlap where Hold (1 s study) holds the parts, checked once.'
+    );
+    expect(section()).not.toHaveTextContent('positions checked');
+    expect(section()).not.toHaveTextContent('Sampled:');
   });
 
   /**

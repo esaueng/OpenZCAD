@@ -798,7 +798,18 @@ export interface AssemblySweepReport {
   step: number;
   /** How near each reported turn is: `step / 2^SWEEP_REFINEMENTS` or finer. */
   resolution: number;
+  /**
+   * Positions the check was run at, refinements included. A held pair's
+   * verdict stands for every planned position, but it is checked at one,
+   * so a sweep of held pairs alone has checked one position (#3057).
+   */
   checked: number;
+  /**
+   * The motion moves no pair: it holds every pair it checks in one pose,
+   * so the sweep checked that pose once and sampled nothing along the
+   * motion (`step` and `resolution` describe no positions checked).
+   */
+  heldOnly?: true;
   /** The planned positions, `from` first and `to` last. */
   positions: number[];
   /**
@@ -865,7 +876,6 @@ export function summarizeAssemblySweep(
     }
   const missing = new Set([...plan.missing, ...workerMissing]);
   const pairs: AssemblySweptPair[] = [];
-  let heldReported = false;
   for (const { pair, held } of [
     ...plan.pairs.map((entry) => ({ pair: entry, held: false })),
     ...plan.held.map((entry) => ({ pair: entry, held: true }))
@@ -882,7 +892,6 @@ export function summarizeAssemblySweep(
     // (an unknown there is unknown throughout). A moving pair has no such
     // stand-in: a position without an answer is unknown.
     const standIn = (held ? list[0]?.verdict : undefined) ?? UNANSWERED;
-    if (held) heldReported = true;
     for (const at of plan.positions)
       if (!answered.has(at)) list.push({ at, verdict: standIn });
     list.sort((p, q) => p.at - q.at);
@@ -949,17 +958,17 @@ export function summarizeAssemblySweep(
       touches
     });
   }
-  // A held pair's verdict covers every planned position, checked or not.
-  const atAll = new Set([
-    ...results.map((result) => result.at),
-    ...(heldReported ? plan.positions : [])
-  ]);
+  // Where the check ran: a held pair's verdict stands for every planned
+  // position, but it was checked at one of them, and is counted there.
+  const atAll = new Set(results.map((result) => result.at));
+  const heldOnly = plan.pairs.length === 0 && plan.held.length > 0;
   // A pair with a part that has no geometry is reported through `missing`.
   const rest = plan.rest.filter(([a, b]) => !missing.has(a) && !missing.has(b));
   return {
     step,
     resolution: step / 2 ** SWEEP_REFINEMENTS,
     checked: atAll.size,
+    ...(heldOnly ? { heldOnly: true as const } : {}),
     positions: [...plan.positions],
     pairs,
     missing: [...missing],
@@ -1042,8 +1051,17 @@ export function summarizeSweptPairs(report: AssemblySweepReport): {
   unknown: number;
   /** Those of `unknown` decided at no position at all. */
   unknownEverywhere: number;
-  /** The one undecided pair's undecided and checked positions, else null. */
-  onlyUnknown: { positions: number; checked: number } | null;
+  /**
+   * The one undecided pair's undecided and checked positions, else null.
+   * `once`: the motion holds it in one pose (`held`) or leaves it at rest
+   * (`rest`), so it was checked once and its positions are that one
+   * verdict standing for the whole motion.
+   */
+  onlyUnknown: {
+    positions: number;
+    checked: number;
+    once?: 'held' | 'rest';
+  } | null;
   touching: number;
   /** Pairs decided free of overlap at every position checked. */
   clear: number;
@@ -1062,7 +1080,12 @@ export function summarizeSweptPairs(report: AssemblySweepReport): {
       undecided.length === 1
         ? {
             positions: undecided[0]!.unknownAt.length,
-            checked: undecided[0]!.checked
+            checked: undecided[0]!.checked,
+            ...(undecided[0]!.held
+              ? { once: 'held' as const }
+              : undecided[0]!.atRest
+                ? { once: 'rest' as const }
+                : {})
           }
         : null,
     touching: report.pairs.filter(

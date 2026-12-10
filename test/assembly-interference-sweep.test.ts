@@ -810,6 +810,61 @@ describe('AS04 interference through motion', () => {
     });
   });
 
+  it('counts the one position a held-only sweep checked, not every position its verdict stands for (#3057)', () => {
+    const plan = {
+      source: { kind: 'study' as const, studyId: 's' },
+      unit: 's' as const,
+      from: 0,
+      to: 1,
+      positions: [0, 0.25, 0.5, 0.75, 1],
+      components: [],
+      missing: [],
+      pairs: [] as [string, string][],
+      held: [['a', 'b']] as [string, string][],
+      rest: []
+    };
+    // The sweep asks the held pair at the first position only.
+    const report = summarizeAssemblySweep(plan, [at(0, hit)]);
+    expect(report.checked).toBe(1);
+    expect(report.heldOnly).toBe(true);
+    // The verdict still stands for the whole motion.
+    expect(report.pairs[0]!.held).toBe(true);
+    expect(report.pairs[0]!.overlaps).toEqual([
+      { from: 0, to: 1, fromWithin: 0, toWithin: 0 }
+    ]);
+    expect(report.pairs[0]!.checked).toBe(plan.positions.length);
+
+    // Undecided there: undecided for the whole motion, and said to be held.
+    const undecided = summarizeAssemblySweep(plan, [at(0, unknown)]);
+    expect(undecided.checked).toBe(1);
+    expect(undecided.pairs[0]!.unknownAt).toEqual(plan.positions);
+    expect(summarizeSweptPairs(undecided).onlyUnknown).toEqual({
+      positions: plan.positions.length,
+      checked: plan.positions.length,
+      once: 'held'
+    });
+
+    // Beside a moving pair the motion was sampled at every position.
+    const mixed = summarizeAssemblySweep(
+      { ...plan, pairs: [['a', 'c']], held: [['a', 'b']] },
+      [
+        {
+          at: 0,
+          pairs: [
+            { a: 'a', b: 'c', verdict: clear },
+            { a: 'a', b: 'b', verdict: clear }
+          ]
+        },
+        ...[0.25, 0.5, 0.75, 1].map((value) => ({
+          at: value,
+          pairs: [{ a: 'a', b: 'c', verdict: clear }]
+        }))
+      ]
+    );
+    expect(mixed.checked).toBe(plan.positions.length);
+    expect(mixed.heldOnly).toBeUndefined();
+  });
+
   it('counts a refinement the check does not answer as unknown, and never asks the same position twice', async () => {
     const document = (await rig()).document;
     const planned = planAssemblySweep(
