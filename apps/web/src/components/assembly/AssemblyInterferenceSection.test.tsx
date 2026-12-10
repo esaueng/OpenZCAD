@@ -526,6 +526,118 @@ describe('Interference through motion (AS04)', () => {
     );
   });
 
+  /** The scissors with the pivot's moving blade fixed in place too. */
+  function renderGrounded(options: { study?: boolean } = {}) {
+    const fixture = scissorsManager({ joint: true });
+    if (options.study)
+      fixture.manager.execute(
+        commandFactories.setAssemblyStudy({
+          study: {
+            id: 'st_swing',
+            name: 'Swing',
+            durationS: 2,
+            playback: 'once',
+            tracks: [
+              {
+                jointId: 'joint_pin',
+                dof: 0,
+                keys: [
+                  { t: 0, value: 0, easing: 'linear' },
+                  { t: 2, value: 90, easing: 'linear' }
+                ]
+              }
+            ]
+          }
+        })
+      );
+    const { execute } = recordingExecute(fixture.manager);
+    const ground = (grounded: boolean) =>
+      execute(
+        commandFactories.updateAssemblyComponent({
+          componentId: 'comp_b',
+          grounded
+        })
+      );
+    ground(true);
+    const onStatus = vi.fn();
+    const element = () => (
+      <AssemblyPanel
+        document={fixture.live()}
+        execute={execute}
+        onStatus={onStatus}
+        checkInterference={async () => ({ pairs: [], missing: [] })}
+        checkInterferenceSweep={sweep}
+      />
+    );
+    const view = render(element());
+    const section = () => screen.getByRole('region', { name: 'Interference' });
+    return {
+      onStatus,
+      section,
+      picker: () =>
+        within(section()).getByRole('combobox', { name: 'Motion to check' }),
+      sweepButton: () =>
+        within(section()).getByRole('button', { name: /^Sweep/ }),
+      release: () => {
+        act(() => {
+          ground(false);
+        });
+        view.rerender(element());
+      }
+    };
+  }
+
+  const groundedReason =
+    'Both ends of Pivot are grounded, so it cannot move. Unfix one of its parts to sweep it.';
+
+  it('says a joint grounded at both ends cannot be swept before Sweep is clicked, and sweeps it once an end is released (#2373)', async () => {
+    sweep.mockClear();
+    const { section, picker, sweepButton, release, onStatus } =
+      renderGrounded();
+    const pivot = within(picker()).getByRole('option', {
+      name: 'Pivot (0.0° to 360.0°): cannot move, both ends grounded'
+    });
+    expect(pivot).toBeDisabled();
+    expect(sweepButton()).toBeDisabled();
+    expect(sweepButton()).toHaveAttribute('title', groundedReason);
+    expect(
+      section().querySelector('.assembly-interference-motion [aria-live]')
+    ).toHaveTextContent(groundedReason);
+    fireEvent.click(sweepButton());
+    expect(sweep).not.toHaveBeenCalled();
+    expect(onStatus).not.toHaveBeenCalled();
+
+    release();
+    const restored = within(picker()).getByRole('option', {
+      name: 'Pivot (0.0° to 360.0°)'
+    });
+    expect(restored).toBeEnabled();
+    expect(picker()).toHaveDisplayValue('Pivot (0.0° to 360.0°)');
+    expect(sweepButton()).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(sweepButton());
+    });
+    expect(sweep.mock.calls[0]![2]).toHaveLength(37);
+    expect(onStatus).toHaveBeenCalledWith(
+      'Interference through motion: 1 pair of parts overlaps along Pivot (0.0° to 360.0°).'
+    );
+  });
+
+  it('keeps the other motions available while one joint is grounded at both ends, and returns to it once released (#2373)', () => {
+    const { picker, sweepButton, release } = renderGrounded({ study: true });
+    // The pivot was the default pick: the study stands in for it.
+    expect(picker()).toHaveDisplayValue('Swing (2 s study)');
+    expect(
+      within(picker()).getByRole('option', {
+        name: 'Pivot (0.0° to 360.0°): cannot move, both ends grounded'
+      })
+    ).toBeDisabled();
+    expect(sweepButton()).toBeEnabled();
+    release();
+    expect(picker()).toHaveDisplayValue('Pivot (0.0° to 360.0°)');
+    expect(sweepButton()).toBeEnabled();
+  });
+
   it('does not post a sweep of one motion once another is chosen', async () => {
     const fixture = scissorsManager({ joint: true });
     fixture.manager.execute(

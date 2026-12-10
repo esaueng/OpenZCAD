@@ -18,6 +18,7 @@ import {
   motionStudyDrivers,
   solveAssembly,
   transformToMatrix4,
+  unsolvedAssemblyJoints,
   type AssemblyCheckedConfiguration,
   type AssemblyCouplingEnd,
   type AssemblyInterferenceReport,
@@ -26,6 +27,7 @@ import {
   type AssemblySweepPosition,
   type AssemblySweepPositionResult,
   type AssemblyTrack,
+  type AssemblyUnsolvedReason,
   type BodyClashVerdict,
   type BodyId,
   type ProjectDocument
@@ -400,8 +402,36 @@ export function assemblySweepLoopRefusal(
 }
 
 /**
+ * Why a joint's sweep can move nothing because it is grounded at both ends,
+ * or null (#2373). Such a joint is in no coupling (grounding both ends of a
+ * coupled joint is refused), so nothing else moves with it. A joint with a
+ * stale end says that instead. Graph only, so a picker can ask it of every
+ * range it lists; a source it does not refuse may still move no pair, which
+ * {@link planAssemblySweep} says when asked.
+ */
+export function assemblySweepGroundedRefusal(
+  set: AssemblySet,
+  source: AssemblySweepSource,
+  staleComponents: ReadonlySet<string> = new Set(),
+  /**
+   * The joints the solve cannot move, when the caller already has them for
+   * the same set and stale parts: a picker asks of every range at once.
+   */
+  unsolved: ReadonlyMap<
+    string,
+    AssemblyUnsolvedReason
+  > = unsolvedAssemblyJoints(set, staleComponents)
+): string | null {
+  if (source.kind !== 'joint') return null;
+  const joint = set.joints.find((entry) => entry.id === source.jointId);
+  if (!joint || unsolved.get(joint.id) !== 'grounded-both') return null;
+  return `Both ends of ${joint.name} are grounded, so it cannot move. Unfix one of its parts to sweep it.`;
+}
+
+/**
  * The sweep a source asks for, or the reason it cannot be swept: an
- * unknown joint or study, a rigid joint, an unlimited slide, an empty
+ * unknown joint or study, a rigid joint, an unlimited slide, a joint
+ * grounded at both ends ({@link assemblySweepGroundedRefusal}), an empty
  * study, or a motion that moves no pair of parts relative to each other.
  */
 export function planAssemblySweep(
@@ -443,6 +473,13 @@ export function planAssemblySweep(
       };
     if (rest.unsolved.get(joint.id) === 'stale-source')
       return { ok: false, reason: `${joint.name} has a stale source.` };
+    const grounded = assemblySweepGroundedRefusal(
+      set,
+      source,
+      stale,
+      rest.unsolved
+    );
+    if (grounded) return { ok: false, reason: grounded };
     unit = dofUnit;
     from = range.min;
     to = range.max;
