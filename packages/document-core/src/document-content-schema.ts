@@ -18,6 +18,7 @@ import {
   type ProjectDocument,
   type SketchObjectData
 } from '@openzcad/shared';
+import { historyValueEqual } from './document-history';
 import { assertSketchObjectProjection } from './sketch-projections';
 import { unitsConvertPayloadShapeProblem } from './units-convert-payload';
 
@@ -1530,7 +1531,11 @@ type SettledFeature = {
   faceWidth: boolean;
 } | null;
 
-/** Applies one history entry's command-log changes to `log`, or none if they do not fit it. */
+/**
+ * Applies one history entry's command-log changes to `log`, or none where
+ * they do not fit it: as `applyDocumentChanges`, a splice must find the
+ * commands it replaces, so a stale entry undo would refuse rebuilds nothing.
+ */
 function replayHistoryEntry(
   log: unknown[] | undefined,
   changes: readonly DocumentChange[],
@@ -1542,7 +1547,11 @@ function replayHistoryEntry(
     if (!next || change.field !== 'commandLog') continue;
     const value = direction === 'undo' ? change.before : change.after;
     if (change.kind !== 'splice') {
-      next = Array.isArray(value) ? (value as unknown[]) : undefined;
+      const expected = direction === 'undo' ? change.after : change.before;
+      next =
+        Array.isArray(value) && historyValueEqual(next, expected)
+          ? (value as unknown[])
+          : undefined;
       continue;
     }
     const removed = direction === 'undo' ? change.after : change.before;
@@ -1551,7 +1560,11 @@ function replayHistoryEntry(
       !Array.isArray(removed) ||
       !Number.isSafeInteger(change.index) ||
       change.index < 0 ||
-      change.index + removed.length > next.length
+      change.index + removed.length > next.length ||
+      !historyValueEqual(
+        next.slice(change.index, change.index + removed.length),
+        removed
+      )
     )
       return undefined;
     next = [

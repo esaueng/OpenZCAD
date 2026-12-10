@@ -993,6 +993,63 @@ describe('teeth over part of a body face need schema v55', () => {
       logged(base, older, fresh.command, cleared(fresh.command, id), retarget)
     );
   });
+
+  it('rebuilds no log from an undo entry that does not fit it', () => {
+    // A redo entry retargeting the gear (clearing its width) replaces a
+    // command the log holds only if it matches, as redo itself checks; a
+    // later width edit is read after it only then.
+    const fresh = made(newGear);
+    const id = featureIdOf(fresh.made, 'gear');
+    const pitch = (value: number) => patch(fresh.command, id, { pitch: value });
+    const retarget = cleared(fresh.command, id, {
+      targetBodyId: base.bodyOrder[0]!,
+      faceHash: 1
+    });
+    const withRedo = (replaced: SerializedCommand) => {
+      const document = logged(base, older, fresh.command);
+      document.commandLog = [fresh.command, pitch(2)];
+      document.editHistory = {
+        schemaVersion: 1,
+        projectId: document.projectId,
+        actorUserId: document.ownerUserId,
+        entries: [
+          {
+            id: 'entry_retarget',
+            label: 'Retarget',
+            changes: [
+              {
+                kind: 'splice',
+                field: 'commandLog',
+                index: 1,
+                before: [clone(replaced)],
+                after: [clone(retarget)]
+              }
+            ]
+          },
+          {
+            id: 'entry_width',
+            label: 'Width',
+            changes: [
+              {
+                kind: 'splice',
+                field: 'commandLog',
+                index: 2,
+                before: [],
+                after: [patch(fresh.command, id, { faceWidth: 8 })]
+              }
+            ]
+          }
+        ],
+        cursor: 0,
+        trimmed: 0
+      };
+      return document;
+    };
+    // Stale: the log holds pitch 2, the entry expects pitch 3.
+    accepts(withRedo(pitch(3)));
+    // Fitting: redone, the width edit lands on the teeth.
+    refuses(withRedo(pitch(2)), error);
+  });
 });
 
 describe('a patch carrying a field only a thread has needs schema v53', () => {
