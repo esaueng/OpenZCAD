@@ -1,4 +1,5 @@
-import type { UnitSystem } from '@openzcad/shared';
+import { listFeaturesInOrder } from '@openzcad/document-core';
+import type { ProjectDocument, UnitSystem } from '@openzcad/shared';
 import type { SectionViewSettings } from '@openzcad/viewport';
 import { scaledSectionView, storedUnitFactor } from './storedUnitView';
 
@@ -18,6 +19,12 @@ import { scaledSectionView, storedUnitFactor } from './storedUnitView';
  *   (`viewportStoredUnits`, and the Inspector's own documents);
  * - the viewport's overlays come from `viewportOverlayDocument`;
  * - a preview still building ends when `savePreviewContextKey` changes.
+ *
+ * #2431 adds what the camera and the model panels make of it:
+ * - a version drawn in another stored unit than the one on screen is fitted
+ *   (`previewFitsView`), so it opens framed, not 25.4 times off;
+ * - Objects and History keep listing the project, and mark what the version
+ *   on screen does not have (`previewedVersionContents`).
  */
 
 /**
@@ -174,6 +181,90 @@ export function viewportStoredUnits(
   preview: { document: { units: UnitSystem } } | null
 ): UnitSystem {
   return preview ? preview.document.units : liveUnits;
+}
+
+/**
+ * #2431: whether the view is fitted as a version comes on screen for
+ * preview. A version saved before a unit conversion is drawn in its old
+ * unit, and the project's camera left as it was opened on it 25.4 times too
+ * close (or too far). It is fitted instead, as the issue allows, rather than
+ * converting a camera that may be gliding or have no pose yet; the project's
+ * own pose is held meanwhile and put back when the preview closes.
+ *
+ * Once this preview has asked for a fit, the camera is no longer the
+ * project's pose in a known unit (a version with nothing to frame leaves it
+ * where it was), so every version moved to after it is fitted too.
+ */
+export function previewFitsView(state: {
+  /** A fit was asked for since this preview opened. */
+  fittedThisPreview: boolean;
+  projectUnits: UnitSystem;
+  /** The stored unit of the version now on screen. */
+  viewportUnits: UnitSystem;
+}): boolean {
+  return state.fittedThisPreview || state.projectUnits !== state.viewportUnits;
+}
+
+/**
+ * #2431: the pose a viewer mounting now opens on. The project's pose is in
+ * the project's unit; a viewer that mounts (a late chunk, a remount) while a
+ * version in another unit is on screen gets none, and frames the version
+ * itself as it would a project with no view. A Fit asked for before it
+ * mounted is not one it answers.
+ */
+export function previewInitialView<View>(
+  projectView: View | null,
+  state: { projectUnits: UnitSystem; viewportUnits: UnitSystem }
+): View | null {
+  return state.projectUnits === state.viewportUnits ? projectView : null;
+}
+
+/**
+ * #2431: what the previewed version has, by the ids the model panels key
+ * their rows by. Objects and History list the project while a version is on
+ * screen (their actions are the project's, and refused meanwhile), so a row
+ * the version does not have says so rather than reading as part of it.
+ */
+export interface PreviewedVersionContents {
+  readonly featureIds: ReadonlySet<string>;
+  readonly bodyIds: ReadonlySet<string>;
+  readonly imageIds: ReadonlySet<string>;
+}
+
+export function previewedVersionContents(
+  version: ProjectDocument
+): PreviewedVersionContents {
+  return {
+    featureIds: new Set(
+      listFeaturesInOrder(version).map((feature) => feature.featureId)
+    ),
+    bodyIds: new Set(Object.keys(version.derived.bodyRepresentations)),
+    imageIds: new Set(
+      (version.referenceImages?.images ?? []).map((image) => image.imageId)
+    )
+  };
+}
+
+/** A row's tag, and its longer wording, for what the version lacks. */
+export const SAVE_PREVIEW_LIVE_ONLY_TAG = 'not in version';
+export const SAVE_PREVIEW_LIVE_ONLY_NOTE =
+  'Not in the version being previewed: added to the project since.';
+
+/**
+ * The note heading a panel that lists the project over a previewed version,
+ * with how many of its rows the version does not have; null when nothing is
+ * previewed.
+ */
+export function previewedVersionPanelNote(
+  contents: PreviewedVersionContents | null | undefined,
+  liveOnlyCount: number,
+  noun: { one: string; many: string }
+): string | null {
+  if (!contents) return null;
+  const listed = 'Listing the project, not the previewed version';
+  return liveOnlyCount === 0
+    ? `${listed}.`
+    : `${listed} · ${liveOnlyCount} ${liveOnlyCount === 1 ? noun.one : noun.many} not in it`;
 }
 
 /**

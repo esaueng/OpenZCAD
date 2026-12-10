@@ -27,6 +27,7 @@ import {
   BrushCleaning,
   CirclePause,
   CirclePlay,
+  CircleDashed,
   Cog,
   Cone,
   Crosshair,
@@ -68,6 +69,11 @@ import type {
   UnitSystem
 } from '@openzcad/shared';
 import { useArrivals } from '../hooks/useArrivals';
+import {
+  SAVE_PREVIEW_LIVE_ONLY_NOTE,
+  previewedVersionPanelNote,
+  type PreviewedVersionContents
+} from '../lib/saveStatePreview';
 import { WindowedRow, WINDOWED_ROW_THRESHOLD } from './WindowedRow';
 import {
   blockedByLabel,
@@ -184,6 +190,8 @@ const ROLLBACK_ICON = <History size={12} aria-hidden="true" />;
 const MORE_ICON = <MoreHorizontal size={12} aria-hidden="true" />;
 const HIDDEN_ICON = <EyeOff size={12} aria-hidden="true" />;
 const ROLLED_BACK_ICON = <CirclePause size={13} aria-hidden="true" />;
+const LIVE_ONLY_ICON = <CircleDashed size={12} aria-hidden="true" />;
+const PREVIEW_NOTE_ICON = <CircleDashed size={13} aria-hidden="true" />;
 const LATEST_ICON = <ArrowDown size={12} aria-hidden="true" />;
 const NO_LINEAGE: ReadonlyMap<FeatureId, FeatureNode> = new Map();
 
@@ -296,6 +304,11 @@ export interface HistoryTimelineProps {
    * sketch.
    */
   brokenProjectionSketchIds?: ReadonlySet<string>;
+  /**
+   * #2431: what the saved version on screen has, while one is previewed.
+   * The list stays the project's; a step the version lacks is marked.
+   */
+  previewedVersion?: PreviewedVersionContents | null;
   parameterValues: Record<string, number>;
   units: UnitSystem;
   /**
@@ -498,6 +511,7 @@ interface HistoryRowContext {
  * top in CSS.
  */
 export type HistoryRowStatus =
+  | 'live-only'
   | 'suppressed'
   | 'paused'
   | 'preparing'
@@ -510,6 +524,7 @@ const STATUS_WORDS: Record<
   NonNullable<HistoryRowStatus>,
   { word: string; qualifier?: string }
 > = {
+  'live-only': { word: 'not in the previewed version' },
   suppressed: { word: 'suppressed' },
   paused: { word: 'paused' },
   preparing: { word: 'preparing' },
@@ -520,6 +535,7 @@ const STATUS_WORDS: Record<
 };
 
 const STATUS_CLASSES: Record<NonNullable<HistoryRowStatus>, string> = {
+  'live-only': ' is-live-only',
   suppressed: '',
   paused: '',
   preparing: ' is-preparing',
@@ -539,6 +555,8 @@ function statusNote(
     return `, blocked by ${blockedBy}: its pick was made on the model that step built, so repair that step first`;
   }
   switch (status) {
+    case 'live-only':
+      return `. ${SAVE_PREVIEW_LIVE_ONLY_NOTE}`;
     case 'suppressed':
       return ', suppressed';
     case 'paused':
@@ -637,6 +655,15 @@ function statusGlyph(status: HistoryRowStatus): ReactNode {
           title="Feature failed to build"
         >
           {DOWNSTREAM_FAILURE_ICON}
+        </span>
+      );
+    case 'live-only':
+      return (
+        <span
+          className="history-row-status is-live-only"
+          title={SAVE_PREVIEW_LIVE_ONLY_NOTE}
+        >
+          {LIVE_ONLY_ICON}
         </span>
       );
     case 'suppressed':
@@ -1138,6 +1165,7 @@ export function HistoryTimeline({
   hiddenBodyIds,
   hiddenSketchIds,
   brokenProjectionSketchIds,
+  previewedVersion = null,
   parameterValues,
   units,
   pendingStep = null,
@@ -1173,9 +1201,9 @@ export function HistoryTimeline({
   const [previewEnd, setPreviewEnd] = useState<number | null>(null);
   const [draggingHandle, setDraggingHandle] = useState(false);
   /** Each problem row's last settled status (see `statuses`). */
-  const ownSettledStatuses = useRef<
-    ReadonlyMap<FeatureId, HistoryRowStatus>
-  >(new Map());
+  const ownSettledStatuses = useRef<ReadonlyMap<FeatureId, HistoryRowStatus>>(
+    new Map()
+  );
   const settledStatusRef = settledStatuses ?? ownSettledStatuses;
   const listRef = useRef<HTMLDivElement>(null);
   const commitTimer = useRef<number | null>(null);
@@ -1365,6 +1393,15 @@ export function HistoryTimeline({
   const committedEnd = rollbackIndex >= 0 ? rollbackIndex : last;
   const end = Math.min(previewEnd ?? committedEnd, last);
   const pausedCount = features.filter(isFeatureRollbackSuppressed).length;
+  const previewNote = previewedVersionPanelNote(
+    previewedVersion,
+    previewedVersion
+      ? features.filter(
+          (feature) => !previewedVersion.featureIds.has(feature.featureId)
+        ).length
+      : 0,
+    { one: 'step', many: 'steps' }
+  );
 
   const needle = findOpen ? query.trim().toLowerCase() : '';
   // Related narrows to the selection's lineage; it reads as off whenever
@@ -1962,6 +1999,12 @@ export function HistoryTimeline({
           ? `New operation available: ${pendingFeature.name}`
           : ''}
       </span>
+      {previewNote && (
+        <p className="model-preview-note" role="note">
+          {PREVIEW_NOTE_ICON}
+          <span>{previewNote}</span>
+        </p>
+      )}
       {pausedCount > 0 && (
         <div className="history-rollback" role="status">
           {ROLLED_BACK_ICON}
@@ -2146,6 +2189,13 @@ export function HistoryTimeline({
           const delay =
             Math.min(Math.abs(index - end), CASCADE_MAX_STEPS) *
             CASCADE_STEP_MS;
+          // #2431: a step the previewed version lacks shows that first; its
+          // build status still counts for Problems and its filter.
+          const shownStatus: HistoryRowStatus =
+            previewedVersion &&
+            !previewedVersion.featureIds.has(feature.featureId)
+              ? 'live-only'
+              : status;
           return (
             <HistoryRow
               key={feature.id}
@@ -2156,7 +2206,7 @@ export function HistoryTimeline({
               className={`feature-row${sketchId ? ' is-sketch' : ''}${selected ? ' selected' : ''}${inBatch ? ' in-batch' : ''}${consumed ? ' consumed' : ''}${hidden ? ' hidden-body' : ''}${manual ? ' suppressed' : ''}${paused ? ' paused' : ''}${failed ? ' failed' : ''}${editing ? ' is-editing' : ''}${dragFeatureId === feature.featureId ? ' is-dragging' : ''}${dropFeatureId === feature.featureId ? ' is-drop-target' : ''}${featureArrivals.has(feature.id) ? ' is-arrival' : ''}`}
               delay={delay}
               value={summaries[index] ?? ''}
-              status={status}
+              status={shownStatus}
               failureRoot={failureRoot}
               blockedBy={blocked ? blockedByLabel(blocked) : null}
               blockedByNodeId={blocked?.root.id ?? null}

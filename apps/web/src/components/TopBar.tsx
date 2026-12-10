@@ -102,6 +102,10 @@ const UnusedMeshPayloads = createLazyPanel<UnusedMeshPayloadsProps>(
   'menu-section'
 );
 
+/** What File › CNC DXF writes, when it can. */
+const CNC_LAYOUT_TITLE =
+  'Bodies laid flat as DXF outlines, one layer per height';
+
 /**
  * What the save button says, per state. Every one of these except `saving`
  * means the work is already stored on this device — the wording differentiates
@@ -1551,7 +1555,13 @@ export function TopBar({
                     type="button"
                     className="topbar-menu-item topbar-menu-item-compact"
                     disabled={!canExport}
-                    title="Bodies laid flat as DXF outlines, one layer per height"
+                    // #2431: off, it says why, as Export mesh beside it does
+                    // (a previewed version, nothing in scope, a failure).
+                    title={
+                      canExport
+                        ? CNC_LAYOUT_TITLE
+                        : exportTitle('a CNC cut layout (DXF)')
+                    }
                     aria-label="Export CNC cut layout (DXF)"
                     onClick={exportCncLayoutFromMenu}
                   >

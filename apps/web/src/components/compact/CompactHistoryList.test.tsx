@@ -549,3 +549,35 @@ describe('CompactHistoryList', () => {
     expect(screen.queryByText('No steps yet')).toBeNull();
   });
 });
+
+describe('CompactHistoryList over a previewed version (#2431)', () => {
+  it('tags the steps the previewed version does not have', () => {
+    const { container } = list({
+      previewedVersion: {
+        featureIds: new Set(['feature-1']),
+        bodyIds: new Set(),
+        imageIds: new Set()
+      }
+    });
+    expect(row(container, 0)).not.toHaveClass('is-live-only');
+    expect(row(container, 0).querySelector('.compact-row-tag')).toBeNull();
+    for (const index of [1, 2]) {
+      const marked = row(container, index);
+      expect(marked).toHaveClass('is-live-only');
+      expect(marked.querySelector('.compact-row-tag')).toHaveTextContent(
+        'not in version'
+      );
+      expect(marked.querySelector('.compact-row-main')).toHaveTextContent(
+        'not in the previewed version'
+      );
+    }
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'Listing the project, not the previewed version · 2 steps not in it'
+    );
+  });
+
+  it('adds no note while no version is previewed', () => {
+    list();
+    expect(screen.queryByRole('note')).toBeNull();
+  });
+});
