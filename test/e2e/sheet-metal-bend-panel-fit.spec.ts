@@ -21,7 +21,8 @@ import {
  * #2309: the Sheet metal bend table, editing a valid two-bend channel (the
  * second bend with an obround relief override), shows every select whole
  * inside the panel and within a pointer's reach at desktop and
- * portrait-tablet widths, with no horizontal scrolling.
+ * portrait-tablet widths, with no horizontal scrolling. #3060: every control
+ * of the command, table and bar, stays in reach with the Tools drawer open.
  */
 
 const READ = { timeout: 120_000 };
@@ -196,24 +197,45 @@ async function expectSelectsWhole(table: Locator) {
       0.5
     );
   }
-  // The panel's left can lie under the open Tools drawer when the model
-  // panels are docked; the relief controls stay at its right, in reach.
-  for (const control of [
-    table.getByRole('combobox', { name: 'Bend 1 relief', exact: true }),
-    table.getByRole('combobox', { name: 'Bend 2 relief', exact: true }),
-    table.getByRole('textbox', { name: 'Bend 2 relief width (mm)' }),
-    table.getByRole('textbox', { name: 'Bend 2 relief extension (mm)' })
-  ]) {
-    expect(
-      await reachable(control),
-      `${await control.getAttribute('aria-label')} is covered`
-    ).toBe(true);
+  await expectInReach(table);
+}
+
+/**
+ * #3060: every control of the in-place command, its own panel (the bend
+ * table) and its bar's Cancel and Done included, is in a pointer's reach.
+ * With the model panels docked on the right at tablet width the open Tools
+ * drawer stood over the table's left: its index, angle, position and inside
+ * radius took no pointer.
+ */
+async function expectInReach(table: Locator) {
+  const command = table.page().getByRole('group', {
+    name: 'Edit Channel command'
+  });
+  const controls = [
+    ...(await table.locator('input, select, button').all()),
+    command.getByRole('button', { name: /^Cancel/ }),
+    command.getByRole('button', { name: /^Done/ })
+  ];
+  expect(controls.length).toBeGreaterThan(20);
+  for (const control of controls) {
+    // A short window scrolls the table; the control has to be on screen
+    // before a pointer can reach it.
+    await control.evaluate((element) =>
+      element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    );
+    const name =
+      (await control.getAttribute('aria-label')) ??
+      (await control.textContent());
+    expect(await reachable(control), `${name} is covered`).toBe(true);
   }
 }
 
 const VIEWPORTS = [
-  { name: 'desktop', width: 1280, height: 800 },
-  { name: 'portrait tablet', width: 820, height: 1180 }
+  { name: 'desktop', width: 1280, height: 800, smoke: true },
+  { name: 'portrait tablet', width: 820, height: 1180, smoke: true },
+  // #3060: a short tablet window, the table's own height clamped (untagged:
+  // a breakpoint variant of the journey above).
+  { name: 'short tablet', width: 820, height: 550, smoke: false }
 ];
 const LAYOUTS = [
   { name: 'model only', layout: MODEL_ONLY },
@@ -223,11 +245,14 @@ const LAYOUTS = [
 for (const viewport of VIEWPORTS) {
   for (const { name, layout } of LAYOUTS) {
     test(
-      `the bend table's selects show whole at ${viewport.name} width, ${name} (#2309)`,
-      { tag: '@ci-smoke' },
+      `the bend table's selects show whole and in reach at ${viewport.name} width, ${name} (#2309, #3060)`,
+      viewport.smoke ? { tag: '@ci-smoke' } : {},
       async ({ page }, testInfo) => {
         test.setTimeout(180_000);
-        await page.setViewportSize(viewport);
+        await page.setViewportSize({
+          width: viewport.width,
+          height: viewport.height
+        });
         const table = await openBendTable(page, layout);
         await expectSelectsWhole(table);
 
@@ -240,7 +265,7 @@ for (const viewport of VIEWPORTS) {
         ).toBeFocused();
         await expectSelectsWhole(table);
 
-        const shot = `bend-table-${viewport.width}-${name.replace(' ', '-')}`;
+        const shot = `bend-table-${viewport.width}x${viewport.height}-${name.replace(' ', '-')}`;
         await testInfo.attach(shot, {
           body: await page.screenshot({
             path: testInfo.outputPath(`${shot}.png`)

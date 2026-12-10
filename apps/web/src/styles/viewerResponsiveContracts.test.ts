@@ -454,3 +454,40 @@ describe('the notice stack in a very short window (#2783)', () => {
     );
   });
 });
+
+describe('a running command beside the open Tools drawer (#3060)', () => {
+  const css = sheet('quiet-stage.css');
+  const offset = (block: string) =>
+    Number(
+      /z-index:\s*calc\(var\(--z-panel-float\) \+ (\d+)\)/.exec(block)?.[1]
+    );
+
+  it('stands its bar and its own panel over the drawer', () => {
+    // With the model panels docked at 820 x 1180 the drawer's column stood
+    // over the left of Bend's table, which the lane has no room to clear.
+    const drawer = rules(
+      css,
+      '.viewer-area .workspace-column-float:has(.command-flyout)'
+    ).join('\n');
+    // Wrapped in :where(), so it is no more specific than the Options rule
+    // below and leaves that popover's layer alone.
+    const lane = rules(
+      css,
+      ':where(.viewer-area:has(.command-flyout))\n  .command-bar-lane:has(.in-place-command)'
+    ).join('\n');
+    // Level with the drawer's column, which comes before the lane in the
+    // viewer area (the e2e reach spec holds that order), and under the
+    // rail's popovers in the same stacking context.
+    expect(offset(lane)).toBe(offset(drawer));
+    const railPopover = rules(
+      css,
+      '.viewer-area:has(.command-flyout) .instrument-rail:has([data-rail-flyout])'
+    ).join('\n');
+    expect(offset(lane)).toBeLessThan(offset(railPopover));
+    expect(
+      rules(css, '.command-bar-lane:has(.in-place-command-options[open])').join(
+        '\n'
+      )
+    ).toMatch(/z-index:\s*var\(--z-popover\)/);
+  });
+});
