@@ -379,6 +379,16 @@ export function JointDetails({
     });
   };
   const commit = () => assemblyRuntime.commitOverrides();
+  // A slider saves only a value it changed. Taking and leaving focus (a
+  // Tab's key-up, a blur) or a press that moves nothing is no edit: the
+  // edit layer may then hold an Animate sweep's frame, or a `once` sweep's
+  // last one, which is never saved as the joint's rest pose (#2992).
+  const sliderChanged = useRef(false);
+  const commitSlider = () => {
+    if (!sliderChanged.current) return;
+    sliderChanged.current = false;
+    commit();
+  };
 
   const setLimits = (limits: (AssemblyDofLimit | null)[]) =>
     execute(
@@ -493,12 +503,13 @@ export function JointDetails({
                 step={unit === 'deg' ? 0.5 : lengthScale.step}
                 value={value}
                 disabled={unsolved !== null || lockedDof(dof)}
-                onChange={(event) =>
-                  preview(dof, Number(event.currentTarget.value))
-                }
-                onPointerUp={commit}
-                onKeyUp={commit}
-                onBlur={commit}
+                onChange={(event) => {
+                  sliderChanged.current = true;
+                  preview(dof, Number(event.currentTarget.value));
+                }}
+                onPointerUp={commitSlider}
+                onKeyUp={commitSlider}
+                onBlur={commitSlider}
               />
               <NumberField
                 value={value}
