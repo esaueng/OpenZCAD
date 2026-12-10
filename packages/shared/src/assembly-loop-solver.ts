@@ -142,12 +142,15 @@ const LIMIT_CONTACT = 1e-9;
  */
 const LIMIT_PUSH = 1e-6;
 /**
- * Halvings of the trial step that tests a second-order push into a limit,
- * when the refused attempt it repeats lands off the branch: as many as a
- * request's default refused attempts, bringing the trial within 1/256 of
- * the attempt from the stop.
+ * Shortest driver change (scaled units) the trial step that tests a push
+ * into a limit is halved to, when the refused attempt it repeats lands off
+ * the branch: the finite-difference step. The singularity band already
+ * stops a four-bar within about this much driver travel of its fold, so a
+ * shorter trial cannot tell a limit just short of the fold from the fold.
+ * From the largest step (10°, or 0.25 block lengths) that is at most 18
+ * halvings.
  */
-const LIMIT_TRIAL_HALVINGS = LOOP_MAX_REJECTED_STEPS;
+const LIMIT_TRIAL_FLOOR = DIFF_STEP;
 /** How far (scaled units) the row probe moves every coordinate. */
 const LOOP_ROW_PROBE = 0.01;
 const DEG = Math.PI / 180;
@@ -2359,14 +2362,10 @@ function solveBlock(input: {
     // it, as the walk would with budget left, finds the branch short of the
     // fold; a stop at the fold itself finds no branch ahead and names none.
     let trial = correct(freed, base, predict(pose, tangent, delta));
-    for (
-      let halvings = 0;
-      !(trial.converged && onBranch(freed, pose, trial.x));
-      halvings += 1
-    ) {
-      if (halvings >= LIMIT_TRIAL_HALVINGS) return false;
+    while (!(trial.converged && onBranch(freed, pose, trial.x))) {
       delta /= 2;
-      if (xd + delta === xd) return false;
+      if (Math.abs(delta) < LIMIT_TRIAL_FLOOR || xd + delta === xd)
+        return false;
       trial = correct(freed, base, predict(pose, tangent, delta));
     }
     const past = (trial.x[index] as number) - (edge === 'max' ? hi : lo);

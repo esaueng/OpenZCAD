@@ -1150,7 +1150,7 @@ describe('review regressions', () => {
     // Property: for four-bars resting on a rocker limit, with a request
     // past the fold ahead, the stop names the limit exactly when the
     // circle-intersection oracle crosses it before the fold (by more than
-    // 1e-3°), and never names it when the oracle never crosses it.
+    // 1e-3°), and otherwise stops as the unlimited loop does.
     // Fixtures: the issue's link lengths with the crank at assorted angles
     // (a first-order push), and lengths that fold crank and coupler back
     // at the starting angle (an extremum of the rocker: a second-order
@@ -1197,14 +1197,15 @@ describe('review regressions', () => {
               };
               for (const beyond of [0.5, 3])
                 for (const maxRejectedSteps of [1, 2, 8]) {
-                  const result = solveAssemblyLoops(limited, {
+                  const request = {
                     driver: {
                       jointId: 'crank',
                       dof: 0,
                       value: theta + turn * beyond
                     },
                     maxRejectedSteps
-                  });
+                  };
+                  const result = solveAssemblyLoops(limited, request);
                   if (result.ok) throw new Error('expected a stop');
                   const case_ = `θ0 ${theta0}, c ${c}, branch ${branch}, turn ${turn}, ${side}, ${maxRejectedSteps} refused`;
                   if (crossing > 0) {
@@ -1218,9 +1219,14 @@ describe('review regressions', () => {
                     });
                     named += 1;
                   } else {
-                    expect(result.diagnostic.code, case_).not.toBe(
-                      'loop:over-constrained'
+                    // A limit the motion leaves stops it as the unlimited
+                    // loop stops: at the fold, or short of it on budget.
+                    const free = solveAssemblyLoops(set, request);
+                    if (free.ok) throw new Error('expected a stop');
+                    expect(result.diagnostic.code, case_).toBe(
+                      free.diagnostic.code
                     );
+                    expect(result.diagnostic.bound, case_).toBeUndefined();
                     unnamed += 1;
                   }
                 }
@@ -1232,8 +1238,47 @@ describe('review regressions', () => {
     // Both kinds of case are exercised.
     expect(named).toBeGreaterThan(50);
     expect(unnamed).toBeGreaterThan(50);
-    // About 500 requests: about a second here, more on a loaded runner.
+    // About 600 requests: about a second here, more on a loaded runner.
   }, 30_000);
+
+  it('names a binding limit when the stop is a hair short of the fold (#3041 review)', () => {
+    // Review finding: a 40/30/45/60 mm four-bar on branch −1 whose fold is
+    // about 1e-4° of crank ahead of the start. The refused attempt (about
+    // 2.86°) needs more than eight halvings to land short of the fold, and
+    // the rocker falls below its starting angle well before it.
+    const theta = 95.07871579273348;
+    const { set } = fourBar(40, 30, 45, 60, theta, -1);
+    const rocker0 = set.joints.find((j) => j.id === 'rocker')
+      ?.values[0] as number;
+    expect(rocker0).toBeCloseTo(148.09068, 4);
+    const free = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: theta + 1e-4 },
+      maxRejectedSteps: 1
+    });
+    if (!free.ok) throw new Error(free.diagnostic.message);
+    expect(free.values.get('rocker')?.[0]).toBeLessThan(rocker0 - 0.005);
+    const floored: AssemblySet = {
+      ...set,
+      joints: set.joints.map((j) =>
+        j.id === 'rocker'
+          ? { ...j, limits: [{ min: rocker0, max: rocker0 + 90 }] }
+          : j
+      )
+    };
+    for (const turn of [1e-4, 10]) {
+      const result = solveAssemblyLoops(floored, {
+        driver: { jointId: 'crank', dof: 0, value: theta + turn },
+        maxRejectedSteps: 1
+      });
+      if (result.ok) throw new Error('expected the limit to stop it');
+      expect(result.diagnostic.code).toBe('loop:over-constrained');
+      expect(result.diagnostic.bound).toEqual({
+        jointId: 'rocker',
+        dof: 0,
+        side: 'min'
+      });
+    }
+  });
 
   it('keeps a budget stop beside a limit the motion never reaches (#2812 review)', () => {
     const result = solveAssemblyLoops(nearSlider(92, null, false), {
