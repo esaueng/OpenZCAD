@@ -32,7 +32,8 @@ import {
 import {
   commandFactories,
   composeCommands,
-  type AnyCommand
+  type AnyCommand,
+  type CommandManager
 } from '@openzcad/command-system';
 import {
   createBodyFeatureIds,
@@ -51,6 +52,7 @@ import type {
 } from '@openzcad/shared';
 
 import { errorMessage } from './errors';
+import type { FileImportHost } from './fileImportRun';
 import { stepImportRefusal } from './refusalLanguage';
 import {
   inspectStepInWorker,
@@ -535,6 +537,46 @@ export async function runCadFileImport(
       message: lastStatus ?? `${original.name} was not imported.`
     });
   }
+}
+
+/**
+ * Import CAD files' STEP or IGES arm, from the workspace's import host once
+ * this module has loaded (moved out of `App.tsx`, which loads this module
+ * before anything else on that arm): the file still belongs to the project
+ * it was picked in, and lands in no other.
+ */
+export async function importCadFileFromHost(
+  host: FileImportHost,
+  file: File,
+  contentType: string,
+  importManager: CommandManager
+): Promise<void> {
+  if (!host.importStillBelongs(importManager.document.projectId, [file]))
+    return;
+  const abort = host.startImportAbort();
+  // I06: an IGES B-rep is imported as the exact STEP it restates to.
+  await runCadFileImport({
+    file,
+    contentType,
+    refuse: (message) => host.refuseImportOnCard(file.name, message),
+    archive: host.archiveArtifact,
+    validatedFeature: host.validatedFeature,
+    signal: abort.signal,
+    status: {
+      setStatus: host.setStatus,
+      setFeatureFormError: host.setFeatureFormError
+    },
+    progress: host.createImportProgressSink(),
+    marks: host.importMarks(),
+    currentDocument: () => host.manager()?.document ?? null,
+    editDisabledReason: host.editDisabledReason,
+    // Checked before the commit hook binds to the open project: a switch
+    // during inspection must not land this file in the project opened.
+    stillCurrent: () =>
+      host.manager()?.document.projectId === importManager.document.projectId,
+    newId: () => crypto.randomUUID()
+  });
+  host.finishImportAbort(abort);
 }
 
 /**

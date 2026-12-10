@@ -103,7 +103,7 @@ import {
   referenceImageInsertPlane,
   referenceImagePlaneBasis
 } from './lib/referenceImageDisplay';
-import { hasDraftDisplay, referenceImagesWithHistory } from '@openzcad/shared';
+import { hasDraftDisplay } from '@openzcad/shared';
 import type {
   ExtrudeToFaceTarget,
   SketchProjectionMode
@@ -217,7 +217,6 @@ import {
 } from './lib/edgeModifierEdit';
 import {
   datumPlaneSources,
-  documentNodesWithHistory,
   documentTextBudgetError,
   resolveExportUnits,
   resolveSketchComposite,
@@ -231,10 +230,7 @@ import { useWorkspaceResume } from './hooks/useWorkspaceResume';
 import { useWorkspaceResumeNotice } from './hooks/useWorkspaceResumeNotice';
 import { useStructurallyStable } from './hooks/useStructurallyStable';
 import { buildMeasurementRecord } from './lib/measurementRecord';
-import {
-  loadProjectBackupFiles,
-  saveImportedProject
-} from './lib/localProjectStore';
+import { loadProjectBackupFiles } from './lib/localProjectStore';
 import {
   Suspense,
   startTransition,
@@ -706,15 +702,14 @@ import {
 } from './lib/accountProjectLoad';
 import {
   applyAccountSourceArchives,
-  sourceUploadMessage,
-  uploadFailureClause
+  sourceUploadMessage
 } from './lib/accountImportSources';
 import type { ArchiveArtifactInput } from './lib/archiveArtifact';
 import type * as FileImportRun from './lib/fileImportRun';
 import type { FileImportHost, PendingShaprImport } from './lib/fileImportRun';
 import { cloudArchivable } from './lib/cloudArchivable';
+import type * as ImportSourceArchiveRun from './lib/importSourceArchiveRun';
 import {
-  archiveLocalOnlyImportSources,
   createInFlightImportChecksums,
   listLocalOnlyImportSources,
   type ArchiveLocalSourcesResult
@@ -2512,7 +2507,7 @@ import {
   type MirrorSetMember
 } from './lib/inPlace/mirrorBodies';
 import { planeEdgeFromTopology } from './lib/inPlace/splitEdgePlane';
-import { imagePlacementPlane, placeImage } from './lib/inPlace/image';
+import { imagePlacementPlane } from './lib/inPlace/image';
 import {
   FIXED_POINT_OPTION,
   bendFixedPoint,
@@ -18391,65 +18386,28 @@ export function App() {
     referenceImagePlaneRef.current = null;
     setStatus(`Placing ${file.name}…`);
     try {
-      const { prepareReferenceImage } =
-        await import('./lib/referenceImageInsert');
-      // A release still running (an earlier picture let go) finishes first,
-      // so reading the same file again stores its bytes afresh rather than
-      // finding bytes about to be deleted.
-      await referenceImageReleasesRef.current;
-      const prepared = await prepareReferenceImage({
-        file,
-        document: current,
-        plane,
-        archive: archiveArtifact
-      });
-      const { image } = prepared;
-      if (invocation !== referenceImageInvocationRef.current) {
-        staleReferenceImagesRef.current.push(prepared);
-        return;
-      }
-      if (managerRef.current?.document.projectId === current.projectId) {
-        // U09: placed in place. Nothing is added until Done; Cancel lets
-        // the stored bytes go again.
-        const unplaced: ImageSlot = {
-          record: image,
-          plane: null,
-          center: { u: 0, v: 0 },
-          calibration: []
-        };
-        // A face selected first takes it, centred on the face as the card
-        // placed it; a click then moves it.
-        const slot = seeded
-          ? placeImage(
-              unplaced,
-              { plane: seeded },
-              'place',
-              imagePlacementContext,
-              {}
-            )
-          : unplaced;
-        // A picture still being placed gives way to this one, its stored
-        // bytes released in the background (nothing below waits on it, so
-        // the project checked above is still the one this starts in). The
-        // same file again reads those bytes, so it inherits the duty to
-        // release them on Cancel instead.
-        const previous = pendingReferenceImageRef.current;
-        const sameFile =
-          previous?.image.source.checksumSha256 === image.source.checksumSha256;
-        pendingReferenceImageRef.current =
-          previous && sameFile && previous.bytesCreated
-            ? { ...prepared, bytesCreated: true }
-            : prepared;
-        if (previous && !sameFile) releaseReferenceImageBytes(previous);
-        inPlaceRef.current.cancel(true);
-        cancelPanel();
-        retireStatusMessage();
-        inPlaceRef.current.start('reference-image', [], [], [], {
-          image: slot
-        });
-      } else {
-        releaseReferenceImageBytes(prepared);
-      }
+      const insert = await import('./lib/referenceImageInsert');
+      await insert.insertReferenceImage(
+        {
+          releases: () => referenceImageReleasesRef.current,
+          archive: archiveArtifact,
+          latest: () => referenceImageInvocationRef.current,
+          stale: staleReferenceImagesRef,
+          projectId: () => managerRef.current?.document.projectId,
+          context: imagePlacementContext,
+          pending: pendingReferenceImageRef,
+          release: releaseReferenceImageBytes,
+          begin: (slot) => {
+            inPlaceRef.current.cancel(true);
+            cancelPanel();
+            retireStatusMessage();
+            inPlaceRef.current.start('reference-image', [], [], [], {
+              image: slot
+            });
+          }
+        },
+        { file, document: current, invocation, seeded, plane }
+      );
     } catch (error) {
       setStatus(errorMessage(error, 'The image could not be placed.'));
     } finally {
@@ -23628,30 +23586,13 @@ export function App() {
       return;
     }
 
-    const { runCadFileImport } = await stepImportRun();
-    if (!importStillBelongs(importManager.document.projectId, [file])) return;
-    const abort = startImportAbort();
-    // I06: an IGES B-rep is imported as the exact STEP it restates to.
-    await runCadFileImport({
+    const { importCadFileFromHost } = await stepImportRun();
+    await importCadFileFromHost(
+      fileImportHost(),
       file,
       contentType,
-      refuse: (message) => refuseImportOnCard(file.name, message),
-      archive: archiveArtifact,
-      validatedFeature,
-      signal: abort.signal,
-      status: { setStatus, setFeatureFormError },
-      progress: createImportProgressSink(),
-      marks: importMarks(),
-      currentDocument: () => managerRef.current?.document ?? null,
-      editDisabledReason: () => editDisabledReasonRef.current,
-      // Checked before the commit hook binds to the open project: a switch
-      // during inspection must not land this file in the project opened.
-      stillCurrent: () =>
-        managerRef.current?.document.projectId ===
-        importManager.document.projectId,
-      newId: () => crypto.randomUUID()
-    });
-    finishImportAbort(abort);
+      importManager
+    );
   }
 
   /** What a DXF, STL or mesh import (`lib/fileImportRun`) reads and does. */
@@ -23673,7 +23614,7 @@ export function App() {
       importStillBelongs,
       startImportAbort,
       finishImportAbort,
-      createImportProgressSink: () => createImportProgressSink(),
+      createImportProgressSink,
       setPendingShaprImport,
       shaprApplyCouldNotStart,
       shaprPreviewAbort: shaprPreviewAbortRef
@@ -23776,55 +23717,24 @@ export function App() {
    */
   async function handleStartScreenFiles(files: File[], units: UnitSystem) {
     const departures = libraryDeparturesRef.current;
-    const { planStartScreenImport } = await import('./lib/startScreenImport');
-    // The Library may have been left, and even come back, while the
-    // planner loaded: the files were dropped on a Library that is gone.
-    if (
-      !importQuestionHostedRef.current ||
-      libraryDeparturesRef.current !== departures
-    )
-      return;
-    const plan = planStartScreenImport(files);
-    if (plan.kind === 'refuse') {
-      setStatus(plan.message, { refusal: true });
-      announce(plan.message, undefined, { tone: 'warning' });
-      return;
-    }
-    if (plan.kind === 'backup') {
-      await handleImportProject(plan.file);
-      return;
-    }
-    // Signed in, the project would be made in the account. Ask first, so a
-    // file can be inspected or drafted privately without signing out (#2099).
-    let onDevice = false;
-    if (session) {
-      const storage = await chooseImportStorage(plan.name);
-      if (storage === null) return;
-      if (sessionRef.current?.userId !== session.userId) {
-        setStatus(
-          'The account changed before the import began. Import again.',
-          { refusal: true }
-        );
-        return;
-      }
-      onDevice = storage === 'device';
-    }
-    const pending: { files: File[]; projectId: string | null } = {
-      files: plan.files,
-      projectId: null
-    };
-    pendingStartImportRef.current = pending;
-    const created = await handleCreateProject(plan.name, units, false, {
-      onDevice,
-      // Bound to the project made for the files, never to whichever project
-      // happens to open first while the account is still creating it.
-      onCreated: (projectId) => {
-        pending.projectId = projectId;
-      }
-    });
-    if (!created && pendingStartImportRef.current === pending) {
-      pendingStartImportRef.current = null;
-    }
+    const { importStartScreenFiles } = await import('./lib/startScreenImport');
+    await importStartScreenFiles(
+      {
+        stillHosted: () =>
+          importQuestionHostedRef.current &&
+          libraryDeparturesRef.current === departures,
+        session,
+        sessionNow: () => sessionRef.current,
+        setStatus,
+        warn: (message) => announce(message, undefined, { tone: 'warning' }),
+        importBackup: handleImportProject,
+        chooseImportStorage,
+        pending: pendingStartImportRef,
+        createProject: (name, onDevice, onCreated) =>
+          handleCreateProject(name, units, false, { onDevice, onCreated })
+      },
+      files
+    );
   }
 
   /** Asks where a Library import's project goes; null when canceled. */
@@ -24032,90 +23942,30 @@ export function App() {
     ) {
       return;
     }
+    const archiving = doc;
     const originatingManager = managerRef.current;
-    const cleanupFailures: string[] = [];
     setStatus(
       `Archiving ${countLabel(localOnlySources.length, 'local import source', 'local import sources')}…`
     );
-    const result = await archiveLocalOnlyImportSources({
-      document: doc,
-      currentDocument: () => originatingManager?.document ?? null,
-      loadSourceBytes: loadSourceBlob,
-      archive: (input) => archiveArtifact(input),
-      discardMeshPayload: api.discardMeshPayload,
-      onCleanupFailure: (sourceName) => cleanupFailures.push(sourceName),
-      applyArtifactId: (featureId, artifactId, source) => {
-        if (
-          !originatingManager ||
-          managerRef.current !== originatingManager ||
-          !ensureCanEdit('archive import sources')
-        )
-          return false;
-        const next = originatingManager.archiveSource(
-          featureId,
-          artifactId,
-          source
-        );
-        setDoc(next);
-        if (source.kind === 'reference-image') {
-          return [...referenceImagesWithHistory(next)].some(
-            (image) =>
-              image.artifactId === artifactId &&
-              image.source.checksumSha256 === source.checksumSha256 &&
-              image.source.logicalBytes === source.logicalBytes
-          );
-        }
-        return [...documentNodesWithHistory(next)].some((node) => {
-          if (
-            node.kind !== 'feature' ||
-            !('artifactId' in node.data) ||
-            node.data.artifactId !== artifactId
-          )
-            return false;
-          const ref =
-            node.data.featureKind === 'imported-mesh'
-              ? node.data.meshPayloadRef
-              : node.data.featureKind === 'imported-step'
-                ? node.data.stepSourceRef
-                : undefined;
-          return (
-            ref?.checksumSha256 === source.checksumSha256 &&
-            ref.logicalBytes === source.logicalBytes &&
-            (node.data.featureKind === 'imported-mesh'
-              ? 'mesh-payload'
-              : 'step-source') === source.kind
-          );
-        });
-      }
-    });
-    if (managerRef.current !== originatingManager) return result;
-    const notes: string[] = [];
-    if (result.archived.length > 0) {
-      notes.push(`archived ${result.archived.join(', ')}`);
+    // The uploads need the account and the network; their run loads here.
+    let run: typeof ImportSourceArchiveRun;
+    try {
+      run = await import('./lib/importSourceArchiveRun');
+    } catch (error) {
+      setStatus(errorMessage(error, 'Archive local sources failed.'));
+      return;
     }
-    if (result.missing.length > 0) {
-      notes.push(
-        `source bytes for ${result.missing.join(', ')} are not on this device`
-      );
-    }
-    if (result.failed.length > 0) {
-      notes.push(
-        result.reasons?.length
-          ? `upload failed for ${result.failed.join(', ')}${uploadFailureClause(result)}`
-          : `upload failed for ${result.failed.join(', ')} — try again`
-      );
-    }
-    if (cleanupFailures.length > 0) {
-      notes.push(
-        `cloud cleanup incomplete for ${cleanupFailures.join(', ')} — try again`
-      );
-    }
-    setStatus(
-      notes.length > 0
-        ? `Archive local sources: ${notes.join('; ')}.`
-        : 'No local import sources needed archiving.'
+    return run.archiveLocalSources(
+      {
+        manager: () => managerRef.current,
+        ensureCanEdit,
+        setDoc,
+        setStatus,
+        archiveArtifact
+      },
+      archiving,
+      originatingManager
     );
-    return result;
   }
 
   /** Export one selected planar face's outline as a DXF for laser cutting. */
@@ -24330,7 +24180,6 @@ export function App() {
       const origin = managerRef.current;
       const activeProjectSince = snapshotActiveProject();
       const sink = createImportProgressSink();
-      let opened = false;
       sink.start({
         kind: 'restore',
         fileName: file.name,
@@ -24339,48 +24188,29 @@ export function App() {
       });
       sink.update({ phase: 'reading', fraction: null });
       try {
-        const { restoreProjectInWorker } =
-          await import('./lib/projectBackupWorkerClient');
-        const { backup, sourceBodies } = await restoreProjectInWorker(
+        const { restoreProject } = await import('./lib/projectRestoreRun');
+        await restoreProject(
+          {
+            ownerUserId: session?.userId ?? localUserId,
+            isCurrent,
+            stillOrigin: () => isCurrent() && managerRef.current === origin,
+            flushPendingLocalSave,
+            open: (document) => {
+              setShareSession(null);
+              shareSessionRef.current = null;
+              clearProjectShareFragment();
+              setCloudAvailable(false);
+              setSaveState('local');
+              setSharingOpen(false);
+              hydrateDocument(document, { activeProjectSince });
+              handleWorkspaceMode('build');
+            },
+            setProjects,
+            setStatus
+          },
           file,
-          session?.userId ?? localUserId
+          sink
         );
-        sink.update({ phase: 'saving', fraction: null });
-        await saveImportedProject(backup, sourceBodies);
-        if (isCurrent() && managerRef.current === origin) {
-          await flushPendingLocalSave();
-          if (isCurrent() && managerRef.current === origin) {
-            setShareSession(null);
-            shareSessionRef.current = null;
-            clearProjectShareFragment();
-            setCloudAvailable(false);
-            setSaveState('local');
-            setSharingOpen(false);
-            hydrateDocument(backup.document, { activeProjectSince });
-            opened = true;
-            handleWorkspaceMode('build');
-          }
-        }
-        setProjects((current) =>
-          [
-            ...current,
-            summarizeLocalDocument(
-              backup.document,
-              DEFAULT_PROJECT_ORGANIZATION
-            )
-          ].sort(compareProjectSummaries)
-        );
-        if (isCurrent())
-          setStatus(
-            `Imported ${backup.document.name} as a separate local project.`
-          );
-        sink.finish({
-          tone: 'ok',
-          message: opened
-            ? `opened as ${backup.document.name}`
-            : 'saved on this device',
-          landed: opened
-        });
       } catch (error) {
         trackDetail('error_import');
         // A STEP or STL picked through "All files" used to fail with the JSON
@@ -24435,36 +24265,17 @@ export function App() {
         );
         return;
       }
-      await insert.runProjectInsert({
+      await insert.insertProjectFromHost(fileImportHost(), {
         file,
         ownerUserId: session?.userId ?? localUserId,
+        importManager,
         signal: abort.signal,
-        progress: createImportProgressSink(importManager.document.projectId),
-        setStatus,
-        stillCurrent: () => managerRef.current === importManager,
-        destination: () => {
-          const projectId = managerRef.current?.document.projectId;
-          return projectId
-            ? {
-                projectId,
-                onAccount: cloudArchivable(
-                  Boolean(sessionRef.current),
-                  projectId,
-                  remoteVersionsRef.current
-                )
-              }
-            : null;
-        },
-        onFailure: () => trackDetail('error_import'),
-        stepImport: {
-          archive: archiveArtifact,
-          validatedFeature,
-          status: { setStatus, setFeatureFormError },
-          marks: importMarks(),
-          currentDocument: () => managerRef.current?.document ?? null,
-          editDisabledReason: () => editDisabledReasonRef.current,
-          newId: () => crypto.randomUUID()
-        }
+        onAccount: (projectId) =>
+          cloudArchivable(
+            Boolean(sessionRef.current),
+            projectId,
+            remoteVersionsRef.current
+          )
       });
     } finally {
       finishImportAbort(abort);

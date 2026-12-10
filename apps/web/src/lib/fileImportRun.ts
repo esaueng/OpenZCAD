@@ -72,7 +72,8 @@ export interface FileImportHost {
   ): boolean;
   startImportAbort(): AbortController;
   finishImportAbort(abort: AbortController): void;
-  createImportProgressSink(): ImportProgressSink;
+  /** A new import card, for `projectId`'s project (default: the open one). */
+  createImportProgressSink(projectId?: string): ImportProgressSink;
   setPendingShaprImport: Dispatch<SetStateAction<PendingShaprImport | null>>;
   /** A Shapr3D apply whose modules would not load: the card says so. */
   shaprApplyCouldNotStart(error: unknown): void;
