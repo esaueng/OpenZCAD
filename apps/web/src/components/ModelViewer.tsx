@@ -8425,7 +8425,8 @@ export function ModelViewer({
               (['XY', 'XZ', 'YZ'] as const).map((plane) => [
                 plane,
                 // The first point a real click there would give this plane:
-                // not covered by another panel, nor near a model edge.
+                // not covered by another panel, nor near a model edge, nor
+                // under the page's own chrome (a rail or a floating panel).
                 ghostRig
                   .exposedPoints(plane, context.activeCamera)
                   .find((point) => {
@@ -8438,6 +8439,10 @@ export function ModelViewer({
                     });
                     const ghost = pickGhostPlane(probe);
                     return (
+                      document.elementFromPoint(
+                        probe.clientX,
+                        probe.clientY
+                      ) === renderer.domElement &&
                       ghost?.plane === plane &&
                       ghostPlaneTakesPick(ghost.distance, pick(probe))
                     );
@@ -16096,6 +16101,11 @@ export function ModelViewer({
           context.controls.target
         );
         renderer.domElement.dataset.e2eCameraDistance = String(distance);
+        // Which way the view faces, for a spec to tell a reframe from a turn
+        // without reading it off projected axes, whose angles perspective
+        // changes wherever the origin lands on screen.
+        renderer.domElement.dataset.e2eCameraQuaternion =
+          context.activeCamera.quaternion.toArray().join(',');
         renderer.domElement.dataset.e2eOrthographicZoom = String(
           orthographic.zoom
         );

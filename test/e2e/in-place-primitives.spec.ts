@@ -388,6 +388,21 @@ test('Escape leaves nothing behind, and Enter alone makes the default box', { ta
 });
 
 /** Which way a world axis runs on the page, in degrees, through the camera. */
+/** The camera's orientation as the viewer last drew it (x, y, z, w). */
+async function cameraQuaternion(page: Page): Promise<number[]> {
+  const value = await page
+    .locator('.viewer-host canvas')
+    .getAttribute('data-e2e-camera-quaternion');
+  expect(value).toBeTruthy();
+  return value!.split(',').map(Number);
+}
+
+/** The rotation between two orientations, in degrees. */
+function turnDegrees(from: number[], to: number[]): number {
+  const dot = from.reduce((sum, value, index) => sum + value * to[index]!, 0);
+  return (2 * Math.acos(Math.min(1, Math.abs(dot))) * 180) / Math.PI;
+}
+
 async function axisAngles(page: Page): Promise<number[]> {
   const [origin, x, y, z] = await screenPoints(page, [
     [0, 0, 0],
@@ -677,7 +692,7 @@ test('a typed Extrude distance that leaves the stage reframes the new body', { t
   await waitForStillViewport(page);
   // A 400 mm one does not fit: the value below has something to do.
   expect(await inside(400)).toBe(false);
-  const before = await axisAngles(page);
+  const before = await cameraQuaternion(page);
 
   await typeDistance('400');
 
@@ -686,12 +701,11 @@ test('a typed Extrude distance that leaves the stage reframes the new body', { t
   await expect.poll(() => inside(400), { timeout: 20_000 }).toBe(true);
   await waitForStillViewport(page);
   expect(await inside(400)).toBe(true);
-  // Reframed, not turned: the view keeps its direction.
-  const after = await axisAngles(page);
-  for (const [index, angle] of after.entries()) {
-    const turned = Math.abs(((angle - before[index]! + 540) % 360) - 180);
-    expect(turned, `axis ${'XYZ'[index]} turned on screen`).toBeLessThan(12);
-  }
+  // Reframed, not turned: the view keeps its direction and roll. Read from
+  // the camera, not the axes' screen angles: the frame holds the post alone
+  // (#2394), and perspective tilts axes drawn from an origin left at the
+  // edge of the view.
+  expect(turnDegrees(before, await cameraQuaternion(page))).toBeLessThan(1);
 
   await done.click();
   await expect(bar).toHaveCount(0, { timeout: 30_000 });

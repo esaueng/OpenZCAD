@@ -62,12 +62,55 @@ async function finishSketch(page: Page) {
   );
 }
 
-/** A 20 mm box whose corner sits at (-40, -40, 0), away from the origin. */
+/**
+ * A 20 mm box whose corner sits at (-40, -40, 0), away from the origin, and
+ * a view that shows the origin beside it.
+ */
 async function offsetBox(page: Page) {
   await createPrimitiveInPlace(page, 'box', {
     sizes: { width: '20', depth: '20', height: '20' },
     at: { x: '-40', y: '-40', z: '0' }
   });
+  await showOriginBesideBox(page);
+}
+
+/**
+ * The specs pick the datum planes and draw a sketch at the origin, clear of
+ * the box. A framing holds the box alone, as Fit does (#2394), so zoom out
+ * over it until the origin and the sketch's corner land on open canvas
+ * rather than under a panel.
+ */
+async function showOriginBesideBox(page: Page) {
+  const canvas = page.locator('.viewer-host canvas');
+  await waitForStillViewport(page);
+  const [box] = await screenPoints(canvas, [[-30, -30, 10]]);
+  await page.mouse.move(box!.x, box!.y);
+  await expect
+    .poll(
+      async () => {
+        const points = await screenPoints(canvas, [
+          [0, 0, 0],
+          [20, -20, 0],
+          [20, 0, 0],
+          [0, 20, 0]
+        ]);
+        const clear = await page.evaluate(
+          (at) =>
+            at.every((point) => {
+              const hit = document.elementFromPoint(point.x, point.y);
+              return hit?.matches('.viewer-host canvas') ?? false;
+            }),
+          points
+        );
+        if (!clear) {
+          await page.mouse.wheel(0, 100);
+          await waitForStillViewport(page);
+        }
+        return clear;
+      },
+      { timeout: 30_000, intervals: [0] }
+    )
+    .toBe(true);
 }
 
 test(
@@ -231,6 +274,9 @@ test(
     await pick.click();
     await expect(pick).toHaveAttribute('aria-pressed', 'true');
     await waitForStillViewport(page);
+    // The cut frames the box alone; the sketch beside the origin has to be
+    // in view for the pair to land on it.
+    await showOriginBesideBox(page);
     const [cutAt] = await screenPoints(canvas, [[10, -10, 0]]);
     await page.mouse.dblclick(cutAt!.x, cutAt!.y);
     await expect(status).toContainText('Section · Sketch 01');
