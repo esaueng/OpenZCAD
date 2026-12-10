@@ -3,12 +3,14 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import {
   addPrimitiveFeature,
+  addSketchFeature,
   createProjectDocument,
+  extrudeSketch,
   setParameter
 } from '@openzcad/document-core';
 import type { CadPatchProposal } from '@openzcad/ai-contracts';
 import { readHistoryText } from '@openzcad/scripting';
-import { toUserId } from '@openzcad/shared';
+import { MAX_SKETCH_SPLINE_POINTS, toUserId } from '@openzcad/shared';
 import type { ProjectDocument } from '@openzcad/shared';
 import HistoryTextDialog from './HistoryTextDialog';
 import type { PatchSource } from './modelPanels/modelPanelProps';
@@ -154,6 +156,70 @@ describe('HistoryTextDialog', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       'Applied as one undo step.'
     );
+  });
+
+  it('keeps Apply unavailable while a spline holds too many points (#2303)', async () => {
+    const user = userEvent.setup();
+    const sketch = addSketchFeature(
+      createProjectDocument('Outline', toUserId('owner')),
+      {
+        name: 'Outline',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [
+          {
+            objectKind: 'spline',
+            method: 'control',
+            degree: 3,
+            closed: true,
+            points: Array.from(
+              { length: MAX_SKETCH_SPLINE_POINTS },
+              (_, index) => {
+                const angle = (2 * Math.PI * index) / MAX_SKETCH_SPLINE_POINTS;
+                return {
+                  x: Math.round(20 * Math.cos(angle)),
+                  y: Math.round(20 * Math.sin(angle) * 10) / 10
+                };
+              }
+            )
+          }
+        ]
+      }
+    );
+    const document = extrudeSketch(sketch.document, {
+      name: 'Pad',
+      sketchId: sketch.sketchId,
+      distance: 8
+    }).document;
+    const onApply = vi.fn();
+    render(
+      <HistoryTextDialog
+        document={document}
+        onApply={onApply}
+        onClose={vi.fn()}
+      />
+    );
+    const original = textArea().value;
+    const first = '{ x: 20, y: 0 }';
+    expect(original).toContain(first);
+
+    type(original.replace(first, `{ x: 0.5, y: 0.5 }, ${first}`));
+    await user.click(screen.getByRole('button', { name: 'Check' }));
+    expect(screen.getByRole('list', { name: 'Problems' })).toHaveTextContent(
+      `A spline holds at most ${MAX_SKETCH_SPLINE_POINTS} points; this one has ${MAX_SKETCH_SPLINE_POINTS + 1}.`
+    );
+    const apply = screen.getByRole('button', { name: 'Apply' });
+    expect(apply).toBeDisabled();
+    expect(textArea()).not.toHaveAttribute('readonly');
+    expect(onApply).not.toHaveBeenCalled();
+
+    // Moving an existing point instead is a draft Apply takes again.
+    type(original.replace(first, '{ x: 21, y: 0 }'));
+    expect(apply).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Check' }));
+    expect(screen.getByRole('status')).toHaveTextContent(
+      '1 change ready to apply.'
+    );
+    expect(apply).toBeEnabled();
   });
 
   it('keeps an edit, and refuses to apply it, once the model changes under it', async () => {

@@ -178,6 +178,11 @@ export default function HistoryTextDialog({
   }
 
   const diagnostics = checked?.diagnostics ?? [];
+  // Apply waits for an edit once Check found a problem in this text (#2303);
+  // any keystroke clears the result and makes it available again.
+  const checkFailed = diagnostics.some(
+    (diagnostic) => diagnostic.severity === 'error'
+  );
   // Why Apply is unavailable, shown in the status line: a tooltip alone
   // never shows on a phone.
   const blocked = editable && editBlocked !== null ? editBlocked : null;
@@ -326,7 +331,11 @@ export default function HistoryTextDialog({
                   type="button"
                   className="primary"
                   disabled={
-                    draft === null || stale || applying || editBlocked !== null
+                    draft === null ||
+                    stale ||
+                    applying ||
+                    editBlocked !== null ||
+                    checkFailed
                   }
                   title={editBlocked ?? undefined}
                   onClick={() => void apply()}
