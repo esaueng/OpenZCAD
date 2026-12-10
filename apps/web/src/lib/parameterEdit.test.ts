@@ -259,7 +259,10 @@ describe('parameterBuildRefusal', () => {
     const copy =
       'Feature "Pattern": Copy 1 misses edge 12 of its fillet. Change the spacing so every copy lands on the same edges.';
     expect(plainRefusal(copy).message).toBe(GENERIC_REFUSAL);
-    for (const warning of ['Final union failed', reach, copy]) {
+    // A feature named like the loft refusal is not one (review of #3070).
+    const named =
+      'Feature "loft connection point (0, 0, 0) is not a vertex of section 1": Copy 1 misses edge 12 of its fillet. Change the spacing so every copy lands on the same edges.';
+    for (const warning of ['Final union failed', reach, copy, named]) {
       expect(
         parameterBuildRefusal(base, { ...base.derived, warnings: [warning] })
       ).toEqual({ message: warning });

@@ -8,6 +8,7 @@ import type {
 } from '@openzcad/shared';
 import { presentedDiagnostics } from './diagnosticsRows';
 import { newBlockingFeatureWarnings, newExactWarnings } from './exactWarnings';
+import { withoutFeatureLead } from './inPlace/sizeRefusal';
 import { LOFT_CONNECTION_MISS } from './refusalLanguage';
 
 /** Only advertise bounds from a construction whose stored history still matches. */
@@ -102,10 +103,13 @@ export function presentedBuildWarning(
   warning: string,
   record?: FeatureWarning
 ): ParameterRefusal {
-  if (!LOFT_CONNECTION_MISS.test(warning)) return { message: warning };
+  const attributed = record && record.message === warning ? record : undefined;
+  // The kernel's words only: a feature named like the refusal is not one.
+  const body = withoutFeatureLead(warning, attributed?.featureName).text;
+  if (!LOFT_CONNECTION_MISS.test(body)) return { message: warning };
   const [row] = presentedDiagnostics(
     [warning],
-    record && record.message === warning ? [record] : undefined
+    attributed ? [attributed] : undefined
   );
   if (!row?.detail) return { message: warning };
   return {
