@@ -7,6 +7,7 @@ import {
   extrudeSketch,
   createProjectDocument,
   findSketch,
+  listFeaturesInOrder,
   normalizeDocument,
   ribBody,
   updateFeature
@@ -112,6 +113,38 @@ describe('ribs in the document (v101)', () => {
       /Ribs require project schema v101/
     );
   });
+
+  it('clears an optional flip, stored or not (#2336)', () => {
+    const rib = gusset();
+    const featureId = rib.document.featureOrder.at(-1)!;
+    const ribData = (document: ProjectDocument) =>
+      listFeaturesInOrder(document).find(
+        (node) => node.featureId === featureId
+      )!.data as unknown as Record<string, unknown>;
+    // A rib saved without the flag takes a clear as a no-op.
+    const thicker = updateFeature(rib.document, {
+      featureId,
+      data: { thickness: 4 },
+      clearData: ['flip']
+    });
+    expect(ribData(thicker)).toMatchObject({ thickness: 4 });
+    expect(ribData(thicker)).not.toHaveProperty('flip');
+    const flipped = updateFeature(rib.document, {
+      featureId,
+      data: { flip: true }
+    });
+    expect(ribData(flipped).flip).toBe(true);
+    const restored = updateFeature(flipped, {
+      featureId,
+      clearData: ['flip']
+    });
+    expect(ribData(restored)).not.toHaveProperty('flip');
+    expect(normalizeDocument(structuredClone(restored))).toEqual(restored);
+    // Required rib fields still cannot be cleared.
+    expect(() =>
+      updateFeature(rib.document, { featureId, clearData: ['thickness'] })
+    ).toThrow(/"thickness" cannot be cleared on a rib feature/);
+  });
 });
 
 describe('ribs in the exact build', { timeout: 180_000 }, () => {
@@ -159,6 +192,16 @@ describe('ribs in the exact build', { timeout: 180_000 }, () => {
     expect(refused.derived.warnings.join('\n')).toMatch(
       /does not close against the body/
     );
+    // #2336: clearing the flag on the flipped rib restores the closing side
+    // and takes a thickness edit in the same update.
+    const restored = updateFeature(flipped, {
+      featureId,
+      data: { thickness: 4 },
+      clearData: ['flip']
+    });
+    const rebuilt = await volumeOf(restored, rib.bodyId);
+    expect(rebuilt.derived.warnings).toEqual([]);
+    expect(rebuilt.body?.volume).toBeCloseTo(7500 + 1250, 6);
   });
 
   it('runs a thickened profile along the sketch normal down to a block', async () => {
@@ -191,7 +234,14 @@ describe('ribs in the exact build', { timeout: 180_000 }, () => {
     // 35..40 up to y 10. 250 mm² × 20 = 5 000 mm³.
     let document = createProjectDocument('U bracket', user);
     const corners = [
-      [0, 0], [40, 0], [40, 10], [35, 10], [35, 5], [5, 5], [5, 10], [0, 10]
+      [0, 0],
+      [40, 0],
+      [40, 10],
+      [35, 10],
+      [35, 5],
+      [5, 5],
+      [5, 10],
+      [0, 10]
     ] as const;
     const outline = addSketchFeature(document, {
       name: 'U outline',

@@ -7645,6 +7645,9 @@ const FEATURE_DATA_CLEARABLE_KEYS: Partial<
     'spacingMode3'
   ],
   transform: ['axisRotation', 'referenceAlign'],
+  // #2336: a rib without `flip` closes on the side or way that meets the
+  // body, so clearing it restores that default.
+  rib: ['flip'],
   // M01: clearing a hole's sketch points (schema v64) drills it at its one
   // stored position again; clearing its standard (schema v65) drills its
   // stored diameter.

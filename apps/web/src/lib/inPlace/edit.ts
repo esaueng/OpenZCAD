@@ -1699,7 +1699,11 @@ export function inPlaceFeatureUpdate(
           direction: request.direction,
           ...(request.flip ? { flip: true } : {})
         },
-        ...(request.flip ? {} : { clearData: ['flip'] })
+        // #2336: only a stored flip needs clearing; an unflipped rib sends
+        // no clear, so an untouched edit writes it back as stored.
+        ...(!request.flip && saved.flip !== undefined
+          ? { clearData: ['flip'] }
+          : {})
       };
     case 'wrap':
       if (saved.featureKind !== 'wrap') return null;
