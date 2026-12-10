@@ -13,6 +13,7 @@ import { createProjectDocument } from '@openzcad/document-core';
 import {
   toUserId,
   type AssemblyFrame,
+  type AssemblyLoopDiagnostic,
   type BodyId,
   type BodyTopology,
   type GeometryBodyRepresentation
@@ -893,6 +894,88 @@ describe('Assemble viewport', () => {
         moved: [{ jointId: 'joint_pivot', dof: 0 }]
       }
     ]);
+    viewport.dispose();
+  });
+
+  it('saves only the dragged joint past a preview when no timeline keys the selected study (#3034)', () => {
+    const { document: doc, b } = twoJoints();
+    const committed: Record<string, number[]>[] = [];
+    registerAssemblyCommitHandlers({
+      commitPose: (values) => committed.push(values),
+      createJoint: () => undefined
+    });
+    assemblyRuntime.setActive(true);
+    // A study selected with no timeline open to key a pose (an
+    // interference sweep's Show at in the compact tray), at a time that
+    // turns Hinge C, while the Player scrubs a preview.
+    assemblyRuntime.selectStudy('study_both');
+    assemblyRuntime.setStudyTime(1);
+    render(createElement(AssemblyPlayer, { assembly: doc.assembly }));
+    fireEvent.change(screen.getByRole('slider', { name: 'Position' }), {
+      target: { value: '1' }
+    });
+    expect(getAssemblyRuntime().previewId).not.toBeNull();
+    const { viewport, pointer } = harness(b, () =>
+      onBlade(b, new THREE.Vector3(40, 0, 1))
+    );
+    viewport.setView(
+      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: new Map() })
+    );
+    const a = THREE.MathUtils.degToRad(12.2);
+    act(() => {
+      pointer('pointerdown', 40, 0);
+      pointer('pointermove', 40 * Math.cos(a), 40 * Math.sin(a));
+    });
+    // Nothing would key the study's pose, so the drag starts from rest and
+    // Hinge C's study value never reaches the saved pose.
+    expect(Object.fromEntries(getAssemblyRuntime().overrides)).toEqual({
+      joint_pivot: [12]
+    });
+    act(() => {
+      pointer('pointerup', 40 * Math.cos(a), 40 * Math.sin(a));
+    });
+    expect(committed).toEqual([{ joint_pivot: [12] }]);
+    viewport.dispose();
+  });
+
+  it('puts back the loop notice shown before a cancelled drag (#3034)', () => {
+    const { document: doc, b } = twoJoints();
+    registerAssemblyCommitHandlers({
+      commitPose: () => undefined,
+      createJoint: () => undefined
+    });
+    assemblyRuntime.setActive(true);
+    // A paused study's frame that holds a loop at a stop, with its notice.
+    const notice: AssemblyLoopDiagnostic = {
+      code: 'loop:locked',
+      message: 'The loop stops at 1.00 s: Hinge C is at its limit.',
+      closures: [],
+      joints: ['joint_c']
+    };
+    const shown = new Map([
+      ['joint_pivot', [30]],
+      ['joint_c', [40]]
+    ]);
+    assemblyRuntime.setOverrides(shown, [], [], notice);
+    const { viewport, pointer } = harness(b, () =>
+      onBlade(b, new THREE.Vector3(40, 0, 1))
+    );
+    viewport.setView(
+      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: shown })
+    );
+    const a = THREE.MathUtils.degToRad(12.2);
+    act(() => {
+      pointer('pointerdown', 40, 0);
+      pointer('pointermove', 40 * Math.cos(a), 40 * Math.sin(a));
+    });
+    expect(getAssemblyRuntime().loopNotice).toBeNull();
+    act(() => {
+      pointer('pointercancel', 40 * Math.cos(a), 40 * Math.sin(a));
+    });
+    expect(Object.fromEntries(getAssemblyRuntime().editOverrides)).toEqual(
+      Object.fromEntries(shown)
+    );
+    expect(getAssemblyRuntime().loopNotice).toBe(notice);
     viewport.dispose();
   });
 

@@ -20,6 +20,7 @@ import {
 import {
   assemblyRuntime,
   getAssemblyRuntime,
+  studyKeysPose,
   type AssemblyRuntimeState
 } from '../../lib/assembly/assemblyRuntime';
 import type { AssemblyViewModel } from '../../lib/assembly/assemblyView';
@@ -116,6 +117,8 @@ interface Drag {
   previousOverrides: AssemblyRuntimeState['editOverrides'];
   previousDrivers: AssemblyRuntimeState['editDrivers'];
   previousMoved: AssemblyRuntimeState['moved'];
+  /** The loop notice shown before the drag, put back with the pose. */
+  previousNotice: AssemblyRuntimeState['loopNotice'];
   last: AssemblyDragReading | null;
 }
 
@@ -573,7 +576,8 @@ export class AssemblyViewport {
     assemblyRuntime.setOverrides(
       drag.previousOverrides,
       drag.previousDrivers,
-      drag.previousMoved
+      drag.previousMoved,
+      drag.previousNotice
     );
   }
 
@@ -591,9 +595,12 @@ export class AssemblyViewport {
     // slider does: from rest it would key the joint's other motions back
     // to their saved values, and read a ball turn's axis where the user
     // never saw it (#3034).
-    const study = runtime.selectedStudyId
-      ? view.set.studies.find((s) => s.id === runtime.selectedStudyId)
-      : undefined;
+    // Only where the release is keyed: a study selected with no timeline
+    // to key it would have its pose saved as the rest pose.
+    const study =
+      runtime.selectedStudyId && studyKeysPose()
+        ? view.set.studies.find((s) => s.id === runtime.selectedStudyId)
+        : undefined;
     const studyPose =
       stopping && study
         ? loopStudyPose(
@@ -612,6 +619,7 @@ export class AssemblyViewport {
       ? (studyPose?.drivers ?? [])
       : runtime.editDrivers;
     const moved = stopping ? [] : runtime.moved;
+    const notice = stopping ? (studyPose?.notice ?? null) : runtime.loopNotice;
     const solution = solveAssembly(
       view.set,
       editOverrides,
@@ -699,6 +707,7 @@ export class AssemblyViewport {
       previousOverrides: editOverrides,
       previousDrivers: editDrivers,
       previousMoved: moved,
+      previousNotice: notice,
       last: null
     };
     this.glyphs.setMarker(null);
