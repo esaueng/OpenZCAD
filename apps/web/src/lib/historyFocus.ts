@@ -12,7 +12,7 @@ import type {
   ProjectDocument,
   TopologySelection
 } from '@openzcad/shared';
-import { listFeaturesInOrder } from '@openzcad/document-core';
+import { findFeature, listFeaturesInOrder } from '@openzcad/document-core';
 import { featureHistory, featureResultBodyIds } from './featureHistory';
 import { resolveSelectionTopology } from './selectionFeature';
 
@@ -138,6 +138,26 @@ function blendFacesOf(
         ...(face.reference ? { reference: face.reference } : {})
       }))
   );
+}
+
+/**
+ * #2371: the bodies left selected once an in-place edit of `featureId`
+ * lands. While a body command runs, its picks are the selection (a
+ * pattern's seed, a Boolean's operands), and the edited feature consumes
+ * them: kept after Done, the readout went on sizing the consumed seed. The
+ * selection becomes what the feature's History row selects on the
+ * committed model instead: its rebuilt result while that is on screen, or
+ * nothing when a later feature consumed it (its row lights faces then).
+ */
+export function committedEditBodySelection(
+  document: ProjectDocument,
+  featureId: FeatureId,
+  isVisible: (bodyId: BodyId) => boolean
+): BodyId[] {
+  const feature = findFeature(document, featureId);
+  if (!feature) return [];
+  const focus = historyFeatureFocus(document, feature, isVisible);
+  return focus.kind === 'bodies' ? focus.bodyIds : [];
 }
 
 /** The consumed bodies a focus draws as ghosts, resolved for the viewer. */

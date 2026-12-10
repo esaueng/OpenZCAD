@@ -5,6 +5,7 @@ import {
   createProjectDocument,
   filletEdges,
   listFeaturesInOrder,
+  patternBody,
   reservedDocumentIdentifierError
 } from '@openzcad/document-core';
 import {
@@ -15,7 +16,11 @@ import {
   type FeatureId,
   type ProjectDocument
 } from '@openzcad/shared';
-import { ghostBodiesFor, historyFeatureFocus } from './historyFocus';
+import {
+  committedEditBodySelection,
+  ghostBodiesFor,
+  historyFeatureFocus
+} from './historyFocus';
 
 function body(
   bodyId: BodyId,
@@ -363,5 +368,73 @@ describe('historyFeatureFocus on a fillet', () => {
       kind: 'bodies',
       bodyIds: [plateId]
     });
+  });
+});
+
+/** A ring patterned along a row, its seed consumed by the pattern. */
+function patternedRing() {
+  let doc = createProjectDocument('Rings', toUserId('user_test'));
+  doc = addPrimitiveFeature(doc, {
+    name: 'Ring',
+    primitiveKind: 'box',
+    dimensions: { width: 10, height: 10, depth: 10 }
+  });
+  const seedId = doc.bodyOrder[0] as BodyId;
+  const pattern = patternBody(doc, {
+    name: 'Row',
+    targetBodyId: seedId,
+    patternKind: 'linear',
+    count: 7,
+    axis: 'x',
+    spacing: 17.5
+  });
+  doc = pattern.document;
+  const representations: ProjectDocument['derived']['bodyRepresentations'] = {
+    [seedId]: body(seedId, true),
+    [pattern.bodyId]: body(pattern.bodyId, false)
+  };
+  doc = {
+    ...doc,
+    derived: { ...doc.derived, bodyRepresentations: representations }
+  };
+  const row = listFeaturesInOrder(doc).find(
+    (feature) => feature.name === 'Row'
+  )!;
+  const visible = (id: BodyId) =>
+    Boolean(representations[id] && !representations[id].consumed);
+  return { doc, seedId, resultId: pattern.bodyId, row, visible };
+}
+
+describe('committedEditBodySelection (#2371)', () => {
+  it("leaves a pattern edit's consumed seed for the rebuilt result", () => {
+    const { doc, seedId, resultId, row, visible } = patternedRing();
+    const selected = committedEditBodySelection(doc, row.featureId, visible);
+    expect(selected).toEqual([resultId]);
+    expect(selected).not.toContain(seedId);
+  });
+
+  it('selects nothing when the result is not on screen', () => {
+    const { doc, resultId, row, visible } = patternedRing();
+    expect(
+      committedEditBodySelection(
+        doc,
+        row.featureId,
+        (id) => id !== resultId && visible(id)
+      )
+    ).toEqual([]);
+  });
+
+  it('selects nothing for a feature the model no longer has', () => {
+    const { doc, visible } = patternedRing();
+    expect(
+      committedEditBodySelection(doc, 'feature_gone' as FeatureId, visible)
+    ).toEqual([]);
+  });
+
+  it("selects a Boolean edit's result rather than its consumed operands", () => {
+    const { doc, bracket: feature, visible, bracketBodyId } = bracket(true);
+    expect(committedEditBodySelection(doc, feature.featureId, visible)).toEqual(
+      [bracketBodyId]
+    );
   });
 });

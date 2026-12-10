@@ -1286,6 +1286,7 @@ import {
   type SelectionCalloutVerbId
 } from './lib/selectionCallout';
 import {
+  committedEditBodySelection,
   ghostBodiesFor,
   historyFeatureFocus,
   isCutFace
@@ -15669,6 +15670,12 @@ export function App() {
       inPlaceRef.current.settleEdit(edit, false);
       return;
     }
+    // A body command's picks are the selection while it runs (#2371): the
+    // edit's seed or operands, which the edited feature consumes.
+    const picksSelected = Boolean(
+      inPlaceBodyMode(inPlaceRef.current.spec, inPlaceRef.current.options)
+    );
+    const hidden = hiddenBodyIds;
     // The edit stays open until this lands: refused, it is still there to
     // correct and try again.
     applyValidatedFeature(
@@ -15676,7 +15683,27 @@ export function App() {
       feature,
       feature.name,
       inPlaceEditResultBodyId(request, edit),
-      (committed) => inPlaceRef.current.settleEdit(edit, committed),
+      (committed) => {
+        // Landed while still the open edit, the selection leaves the
+        // consumed picks for what the feature's row selects on the
+        // committed model: its rebuilt result, or nothing. Kept, the
+        // readout went on sizing the seed body a pattern had consumed.
+        const landed = managerRef.current?.document;
+        if (
+          committed &&
+          picksSelected &&
+          landed &&
+          inPlaceRef.current.editing === edit
+        ) {
+          setSelectedBodyIds(
+            committedEditBodySelection(landed, edit.featureId, (bodyId) => {
+              const body = ownEntry(landed.derived.bodyRepresentations, bodyId);
+              return Boolean(body && !body.consumed && !hidden.has(bodyId));
+            })
+          );
+        }
+        inPlaceRef.current.settleEdit(edit, committed);
+      },
       withdrawn
     );
   }
