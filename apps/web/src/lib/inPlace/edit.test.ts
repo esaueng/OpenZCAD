@@ -929,6 +929,36 @@ describe('an untouched edit writes the feature back as stored', () => {
     });
   });
 
+  it('sampled sweep: an untouched edit adds only the path order, once (#2841, #3018)', () => {
+    const stored = {
+      featureKind: 'sweep',
+      profile: {
+        sketchId: SKETCH,
+        profile: { all: true as const, sourceEntityIds: ['a'] }
+      },
+      path: { sketchId: SKETCH, entityIds: ['p1'] },
+      mode: 'standard'
+    } as FeatureData;
+    const update = (data: FeatureData) => {
+      const node = feature(data, BODY);
+      const request = untouched(node);
+      if (request?.tool !== 'sweep') throw new Error('Expected a sweep.');
+      return inPlaceFeatureUpdate(
+        { featureId: node.featureId, name: node.name, data },
+        request
+      );
+    };
+    // Saved before #2841: the next edit, even an untouched one, chains its
+    // path (#2949's owner decision) and changes nothing else.
+    const migrated = update(stored);
+    expect(migrated?.data).toEqual({ ...stored, pathOrder: 'chained' });
+    expect(migrated?.clearData).toEqual(['guide']);
+    // Already chained: an untouched edit writes it back exactly as stored.
+    const chained = update(migrated!.data as FeatureData);
+    expect(chained?.data).toEqual(migrated?.data);
+    expect(chained?.clearData).toEqual(['guide']);
+  });
+
   it('thread: whole-face and partial threads go back as stored, and its end drags', () => {
     // The boss as the edit finds it: a cylinder 12 long up +Z, not clicked.
     const boss: FacePick = {
