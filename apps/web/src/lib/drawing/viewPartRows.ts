@@ -268,7 +268,8 @@ export function viewPartRowMismatches(
   {
     substituted,
     drawn,
-    builds
+    builds,
+    swaps
   }: {
     substituted?: ReadonlySet<string>;
     /**
@@ -278,6 +279,12 @@ export function viewPartRowMismatches(
     drawn?: ReadonlyMap<DrawingViewId, ReadonlyMap<BodyId, PartRowState>>;
     /** #2856: what each row's build is known to show; absent, no offer. */
     builds?: PartRowBuilds;
+    /**
+     * #2856: the sheet's views' bodies drawn from pinned parts' own rows
+     * (`partRowSwapper`), which the sheet is fenced to. Absent, a family
+     * with any view in `drawn` is offered nothing.
+     */
+    swaps?: SheetPartRowSwaps;
   } = {}
 ): ViewPartRowMismatch[] {
   const table = document.configurations;
@@ -336,10 +343,22 @@ export function viewPartRowMismatches(
    * from its own row now or not) shows that row. Not for a family with an
    * exploded view, which draws the active row only, or a section, whose
    * cut in that row is not known until it is made; nor for one with a view
-   * that draws a part from its own row now (`drawn`): the move changes the
-   * parts the sheet is fenced to, so it cannot be saved with the sheet
+   * that draws a part from its own row now (`swaps`) that no other base
+   * view's views draw from that row too: the move would drop it from the
+   * parts the sheet is fenced to, so it could not be saved with the sheet
    * current, and the sheet would wait on an Update (review).
    */
+  /** Whether every part `view` draws from its row stays in the fence. */
+  const fenceKept = (view: DrawingView, base: DrawingView): boolean => {
+    if (!swaps) return !drawn?.has(view.viewId);
+    return [...(swaps.get(view.viewId) ?? [])].every(([bodyId, swap]) =>
+      sheet.views.some(
+        (other) =>
+          baseOf(other) !== base &&
+          swaps.get(other.viewId)?.get(bodyId)?.rowId === swap.rowId
+      )
+    );
+  };
   const offers = new Map<DrawingViewId, PartRowOffer | null>();
   const offerFor = (base: DrawingView, rowId: string): PartRowOffer | null => {
     if (!offers.has(base.viewId)) {
@@ -352,7 +371,7 @@ export function viewPartRowMismatches(
           (view) =>
             view.exploded !== true &&
             !view.section &&
-            !drawn?.has(view.viewId) &&
+            fenceKept(view, base) &&
             view.bodyIds.every((bodyId) => shows(bodyId)) &&
             parts.every(
               ({ part, bodies }) =>

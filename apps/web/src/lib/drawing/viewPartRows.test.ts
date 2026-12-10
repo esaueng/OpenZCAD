@@ -827,6 +827,53 @@ describe('the row offered to a view drawing a part in another row (#2856)', () =
     expect(offers(document, on, narrow, { drawn: pinFromNarrow })).toEqual([
       null
     ]);
+    const pinSwap = { rowId: 'narrow', componentIds: ['c_pin', 'c_pin2'] };
+    const swapping = (...viewIds: string[]): SheetPartRowSwaps =>
+      new Map(
+        viewIds.map((viewId) => [
+          viewId as DrawingViewId,
+          new Map([[pin, pinSwap]])
+        ])
+      );
+    expect(
+      offers(document, on, narrow, {
+        drawn: pinFromNarrow,
+        swaps: swapping('dvw_front')
+      })
+    ).toEqual([null]);
+    // Re-check: another base view draws the pin from Narrow too, so the
+    // sheet stays fenced to it and the move is saved with the sheet current.
+    const right = front({
+      viewId: 'dvw_right' as DrawingViewId,
+      orientation: 'right',
+      bodyIds: [pin]
+    });
+    const both = sheet([front(), right]);
+    const pinFromBoth = new Map([
+      ...pinFromNarrow,
+      ['dvw_right' as DrawingViewId, new Map([[pin, 'right' as const]])]
+    ]);
+    expect(
+      offers(document, both, narrow, {
+        drawn: pinFromBoth,
+        swaps: swapping('dvw_front', 'dvw_right')
+      })
+    ).toEqual([toNarrow]);
+    // But not by a view made from the same base, which moves with it.
+    expect(
+      offers(
+        document,
+        sheet([
+          front(),
+          { ...right, parentViewId: 'dvw_front' as DrawingViewId }
+        ]),
+        narrow,
+        {
+          drawn: pinFromBoth,
+          swaps: swapping('dvw_front', 'dvw_right')
+        }
+      )
+    ).toEqual([null]);
   });
 
   it('offers no row to an exploded view, a family with a section, a substituted row or a view to split', () => {

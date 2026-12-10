@@ -6914,10 +6914,19 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
                 }
               : {}),
             drawn: partRowStates,
-            builds: knownRowBuilds
+            builds: knownRowBuilds,
+            swaps: partSwaps.get(sheet.sheetId) ?? NO_PART_ROW_SWAPS
           })
         : [],
-    [sheet, document, substituting, keptDrawing, partRowStates, knownRowBuilds]
+    [
+      sheet,
+      document,
+      substituting,
+      keptDrawing,
+      partRowStates,
+      knownRowBuilds,
+      partSwaps
+    ]
   );
   /**
    * #2840 (PR 3): a kept drawing is held while a guarded view of it draws a
