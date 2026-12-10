@@ -1050,6 +1050,57 @@ describe('teeth over part of a body face need schema v55', () => {
     // Fitting: redone, the width edit lands on the teeth.
     refuses(withRedo(pitch(2)), error);
   });
+
+  it('keeps rebuilding past an undo entry that does not fit', () => {
+    // Retargeted onto a body (its width cleared), then a pitch edit. A stale
+    // redo entry expects another pitch; a later redo splice sets a width on
+    // the teeth, after commands the stale entry never touched.
+    const fresh = made(newGear);
+    const id = featureIdOf(fresh.made, 'gear');
+    const pitch = (value: number) => patch(fresh.command, id, { pitch: value });
+    const retarget = cleared(fresh.command, id, {
+      targetBodyId: base.bodyOrder[0]!,
+      faceHash: 1
+    });
+    const document = logged(base, older, fresh.command);
+    document.commandLog = [fresh.command, retarget, pitch(2)];
+    document.editHistory = {
+      schemaVersion: 1,
+      projectId: document.projectId,
+      actorUserId: document.ownerUserId,
+      entries: [
+        {
+          id: 'entry_stale',
+          label: 'Pitch',
+          changes: [
+            {
+              kind: 'splice',
+              field: 'commandLog',
+              index: 2,
+              before: [clone(pitch(3))],
+              after: [clone(pitch(4))]
+            }
+          ]
+        },
+        {
+          id: 'entry_width',
+          label: 'Width',
+          changes: [
+            {
+              kind: 'splice',
+              field: 'commandLog',
+              index: 3,
+              before: [],
+              after: [patch(fresh.command, id, { faceWidth: 6 })]
+            }
+          ]
+        }
+      ],
+      cursor: 0,
+      trimmed: 0
+    };
+    refuses(document, error);
+  });
 });
 
 describe('a patch carrying a field only a thread has needs schema v53', () => {

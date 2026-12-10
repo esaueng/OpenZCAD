@@ -1532,9 +1532,11 @@ type SettledFeature = {
 } | null;
 
 /**
- * Applies one history entry's command-log changes to `log`, or none where
- * they do not fit it: as `applyDocumentChanges`, a splice must find the
- * commands it replaces, so a stale entry undo would refuse rebuilds nothing.
+ * Applies one history entry's command-log changes to `log`. As in
+ * `applyDocumentChanges`, a change must find the commands it replaces; one
+ * that does not (a stale entry undo would refuse) is skipped, leaving the
+ * log as it was rather than placing commands it never held, or dropping
+ * the rest of the rebuild for every other entry.
  */
 function replayHistoryEntry(
   log: unknown[] | undefined,
@@ -1548,10 +1550,8 @@ function replayHistoryEntry(
     const value = direction === 'undo' ? change.before : change.after;
     if (change.kind !== 'splice') {
       const expected = direction === 'undo' ? change.after : change.before;
-      next =
-        Array.isArray(value) && historyValueEqual(next, expected)
-          ? (value as unknown[])
-          : undefined;
+      if (Array.isArray(value) && historyValueEqual(next, expected))
+        next = value as unknown[];
       continue;
     }
     const removed = direction === 'undo' ? change.after : change.before;
@@ -1566,7 +1566,7 @@ function replayHistoryEntry(
         removed
       )
     )
-      return undefined;
+      continue;
     next = [
       ...next.slice(0, change.index),
       ...(value as unknown[]),
