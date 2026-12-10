@@ -4,6 +4,7 @@ import { SwipeActionTaps } from './swipeActionTap';
 /** What a lift-tap button spreads onto itself. */
 export interface LiftTapHandlers {
   onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  onPointerMove: (event: ReactPointerEvent<HTMLButtonElement>) => void;
   onPointerUp: (event: ReactPointerEvent<HTMLButtonElement>) => void;
   onPointerCancel: (event: ReactPointerEvent<HTMLButtonElement>) => void;
   onClick: () => void;
@@ -30,8 +31,8 @@ export interface LiftTaps<K extends string> {
  * mouse, the keyboard and a screen reader click.
  *
  * Only one finger or a pen's tip runs a button, and only as it lifts over
- * that button: the button holds the pointer it pressed, so a lift past its
- * edge, still within the slop, comes to it too.
+ * that button, never having left the slop: the button holds the pointer it
+ * pressed, so a lift past its edge, still within the slop, comes to it too.
  *
  * Not disposed as the button goes: an action that removes its row (Done,
  * Delete) or its page (the sheet's Back) runs on the lift, and the click
@@ -50,6 +51,8 @@ export function useLiftTaps<K extends string>(): LiftTaps<K> {
         // focus it gave (Rename's field). Its click still comes, swallowed.
         if (held.pressAction(event, key)) event.preventDefault();
       },
+      // A press that drags past the slop is no tap, even back at its start.
+      onPointerMove: (event) => held.move(event),
       onPointerUp: (event) => {
         if (held.release(event) !== key) return;
         // A disabled button is lifted on too: it runs nothing, and

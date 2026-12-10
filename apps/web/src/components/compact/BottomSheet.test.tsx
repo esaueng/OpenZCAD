@@ -1231,6 +1231,13 @@ describe('BottomSheet at peek on its row', () => {
       fireEvent.pointerMove(back(), finger(2, 9));
       fireEvent.pointerUp(back(), { ...finger(2, 9), buttons: 0 });
       expect(shown()).toBe('project');
+      // Begun on Back past the edge's reach, a drag out and back to where
+      // it started is no tap either (the review: it popped).
+      fireEvent.pointerDown(back(), finger(6, 40));
+      fireEvent.pointerMove(back(), finger(6, 100));
+      fireEvent.pointerMove(back(), finger(6, 40));
+      fireEvent.pointerUp(back(), { ...finger(6, 40), buttons: 0 });
+      expect(shown()).toBe('project');
       // An edge swipe begun on it, far enough: back once, not twice.
       fireEvent.pointerDown(back(), finger(3, 8));
       fireEvent.pointerMove(back(), finger(3, 140));
