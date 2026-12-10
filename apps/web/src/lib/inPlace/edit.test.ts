@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
+  addSketchFeature,
   booleanBodies,
   createProjectDocument,
+  findSketch,
   holeBody,
   listFeaturesInOrder,
-  transformBody
+  ribBody,
+  transformBody,
+  updateFeature
 } from '@openzcad/document-core';
 import {
   FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
@@ -16,6 +20,7 @@ import {
 import type { FeatureUpdateInput } from '@openzcad/document-core';
 import type {
   BodyId,
+  EntityId,
   FaceTopologyReferenceV5,
   FeatureData,
   FeatureId,
@@ -4281,5 +4286,121 @@ describe('editing a point offset from an earlier datum point (#2346)', () => {
       tool: 'datum-point',
       definition: stored.definition
     });
+  });
+});
+
+describe('editing a stored rib (#2336)', () => {
+  const ribData = (flip?: true): FeatureData => ({
+    featureKind: 'rib',
+    targetBodyId: BODY,
+    profile: {
+      sketchId: SKETCH,
+      entityIds: ['line_1' as EntityId]
+    },
+    thickness: 2,
+    thicknessSide: 'symmetric',
+    direction: 'parallel',
+    ...(flip ? { flip } : {})
+  });
+  type RibRequest = Extract<ResolvedInPlaceRequest, { tool: 'rib' }>;
+  const request = (changes: Partial<RibRequest> = {}): RibRequest => ({
+    tool: 'rib',
+    targetBodyId: BODY,
+    profile: { sketchId: SKETCH, entityIds: ['line_1'] },
+    thickness: 2,
+    thicknessSide: 'symmetric',
+    direction: 'parallel',
+    ...changes
+  });
+  const seed = (data: FeatureData) => ({
+    featureId: 'feat_1' as FeatureId,
+    name: 'Rib',
+    data
+  });
+
+  /** A box with a rib on it, saved with or without the flip flag. */
+  function savedRib(flip?: true) {
+    let document = createProjectDocument('Rib edit', toUserId('user_rib'));
+    document = addPrimitiveFeature(document, {
+      name: 'Base',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 5, depth: 20 }
+    });
+    const bodyId = document.bodyOrder.at(-1)!;
+    const sketch = addSketchFeature(document, {
+      name: 'Rib profile',
+      plane: 'XY',
+      offset: 10,
+      objects: [{ objectKind: 'line', x1: 5, y1: 30, x2: 30, y2: 5 }]
+    });
+    const rib = ribBody(sketch.document, {
+      name: 'Rib',
+      targetBodyId: bodyId,
+      profile: {
+        sketchId: sketch.sketchId,
+        entityIds: findSketch(sketch.document, sketch.sketchId)!.objectIds
+      },
+      thickness: 2,
+      thicknessSide: 'symmetric',
+      direction: 'parallel',
+      ...(flip ? { flip } : {})
+    });
+    const node = listFeaturesInOrder(rib.document).at(-1)!;
+    return { document: rib.document, node };
+  }
+
+  it('sends no clear for a rib saved without a flip', () => {
+    const update = inPlaceFeatureUpdate(
+      seed(ribData()),
+      request({ thickness: 4 })
+    );
+    expect(update).not.toHaveProperty('clearData');
+    expect(update?.data).not.toHaveProperty('flip');
+  });
+
+  it('clears a stored flip when Closing is chosen again', () => {
+    expect(
+      inPlaceFeatureUpdate(seed(ribData(true)), request())?.clearData
+    ).toEqual(['flip']);
+    const kept = inPlaceFeatureUpdate(
+      seed(ribData(true)),
+      request({ flip: true })
+    );
+    expect(kept).not.toHaveProperty('clearData');
+    expect(kept?.data).toMatchObject({ flip: true });
+  });
+
+  it('commits a thickness or side edit to a saved Closing rib', () => {
+    const { document, node } = savedRib();
+    const data = node.data as Extract<FeatureData, { featureKind: 'rib' }>;
+    for (const changes of [
+      { thickness: 4 },
+      { thicknessSide: 'first' as const }
+    ]) {
+      const update = inPlaceFeatureUpdate(
+        { featureId: node.featureId, name: node.name, data },
+        request({
+          targetBodyId: data.targetBodyId,
+          profile: data.profile,
+          ...changes
+        })
+      )!;
+      const edited = listFeaturesInOrder(updateFeature(document, update)).at(
+        -1
+      )!.data;
+      expect(edited).toMatchObject(changes);
+      expect(edited).not.toHaveProperty('flip');
+    }
+  });
+
+  it('commits Closing again on a flipped rib', () => {
+    const { document, node } = savedRib(true);
+    const data = node.data as Extract<FeatureData, { featureKind: 'rib' }>;
+    const update = inPlaceFeatureUpdate(
+      { featureId: node.featureId, name: node.name, data },
+      request({ targetBodyId: data.targetBodyId, profile: data.profile })
+    )!;
+    const edited = updateFeature(document, update);
+    expect(listFeaturesInOrder(edited).at(-1)!.data).not.toHaveProperty('flip');
   });
 });
