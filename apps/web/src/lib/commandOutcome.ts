@@ -25,6 +25,7 @@ const PAST_TENSE: Record<string, string> = {
   offset: 'Offset',
   remove: 'Removed',
   rename: 'Renamed',
+  reorder: 'Reordered',
   resume: 'Resumed',
   revolve: 'Revolved',
   roll: 'Rolled',

@@ -56,6 +56,12 @@ describe('command outcome messages', () => {
       'Resumed full history.'
     );
     expect(commandOutcomeMessage('Suppress Hole')).toBe('Suppressed Hole.');
+    // #2335: a History reorder moves an existing step; it said
+    // "Reorder Offset vent added."
+    expect(commandOutcomeMessage('Reorder Offset vent')).toBe(
+      'Reordered Offset vent.'
+    );
+    expect(commandOutcomeMessage('Reorder feature')).toBe('Reordered feature.');
     expect(commandOutcomeMessage('Boolean subtract')).toBe(
       'Subtracted bodies.'
     );
