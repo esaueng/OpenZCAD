@@ -1,5 +1,7 @@
 import {
+  COMMAND_FEATURE_KINDS,
   documentCommandUpdateKinds,
+  documentFeatureKinds,
   documentNodesWithHistory,
   filletRadiusStationsProblem,
   filletVertexRadiiProblem,
@@ -10,11 +12,13 @@ import {
   patternThirdAxisProblem,
   splitPiecesProblem,
   type AxisId,
+  type DocumentChange,
   type FeatureData,
   type PatternKind,
   type ProjectDocument,
   type SketchObjectData
 } from '@openzcad/shared';
+import { historyValueEqual } from './document-history';
 import { assertSketchObjectProjection } from './sketch-projections';
 import { unitsConvertPayloadShapeProblem } from './units-convert-payload';
 
@@ -184,6 +188,118 @@ export function assertGearContentSchema(
     assertMinimumProjectSchema(version, GEAR_SCHEMA_VERSION, 'Gears');
   const kind = GEAR_TYPE_SCHEMAS.get(data.gearType);
   if (kind) assertMinimumProjectSchema(version, kind.version, kind.content);
+  // v43: only a gear carries either field, so an untagged patch is a gear's.
+  if (data.throated !== undefined || data.outsideDiameter !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      THROATED_WORM_WHEEL_SCHEMA_VERSION,
+      'Throated worm wheels'
+    );
+}
+
+/** M14: the schema that first holds a throated worm wheel. */
+export const THROATED_WORM_WHEEL_SCHEMA_VERSION = 43;
+
+/** M14: the schema that first holds teeth over part of a body's face. */
+export const GEAR_TEETH_SPAN_SCHEMA_VERSION = 55;
+
+/**
+ * M14 partial-span teeth (schema v55): teeth cut into a body over part of
+ * its face, by `offset`, `anchor` or a `faceWidth`. An older reader would cut
+ * them along the whole face. `data` must be known to be a gear's (a thread
+ * has an `offset` and `anchor` too), and `onBody` says whether that gear cuts
+ * teeth into a body: a new-body gear's `faceWidth` is v40 content.
+ */
+export function assertGearTeethSpanSchema(
+  data: unknown,
+  version: unknown,
+  onBody: boolean
+): void {
+  if (!record(data)) return;
+  if (
+    data.offset !== undefined ||
+    data.anchor !== undefined ||
+    (onBody && data.faceWidth !== undefined)
+  )
+    assertMinimumProjectSchema(
+      version,
+      GEAR_TEETH_SPAN_SCHEMA_VERSION,
+      'Gear teeth over part of a face'
+    );
+}
+
+/** U09: the schema that first holds a revolve's region profile. */
+export const REVOLVE_PROFILE_SCHEMA_VERSION = 38;
+
+/**
+ * U09 region revolves (schema v38): a revolve, its command, or a patch of
+ * one, turning a region (`profile`). An older reader would turn the sketch's
+ * first object instead. `profile` names other kinds' fields too (a thread's
+ * form, an extrude's region), so `kind` must be the revolve's.
+ */
+export function assertRevolveProfileSchema(
+  kind: unknown,
+  data: unknown,
+  version: unknown
+): void {
+  if (kind !== 'revolve' || !record(data) || data.profile === undefined) return;
+  assertMinimumProjectSchema(
+    version,
+    REVOLVE_PROFILE_SCHEMA_VERSION,
+    'Revolves of a sketch region'
+  );
+}
+
+/** M15: the schema that first holds a modeled screw thread. */
+export const THREAD_SCHEMA_VERSION = 53;
+
+/**
+ * M15 modeled threads (schema v53): a thread feature or its command. An
+ * older reader has no builder for the kind and would drop the thread.
+ */
+export function assertThreadSchema(version: unknown): void {
+  assertMinimumProjectSchema(version, THREAD_SCHEMA_VERSION, 'Screw threads');
+}
+
+/** D03: the schema that first holds a drawing section view. */
+export const DRAWING_SECTION_SCHEMA_VERSION = 47;
+
+/** D03 section views (schema v47). */
+export function assertDrawingSectionSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    DRAWING_SECTION_SCHEMA_VERSION,
+    'Section views'
+  );
+}
+
+/**
+ * Whether `value` holds v47 section content: a view's `section` cut, the
+ * cut itself (a source view and a depth), or a view update moving a
+ * section's plane (`sectionDepth`, which only a section takes).
+ */
+export function hasDrawingSection(value: unknown): boolean {
+  const pending: unknown[] = [value];
+  const seen = new Set<object>();
+  while (pending.length) {
+    const next = pending.pop();
+    if (typeof next !== 'object' || next === null || seen.has(next)) continue;
+    seen.add(next);
+    if (Array.isArray(next)) {
+      pending.push(...(next as unknown[]));
+      continue;
+    }
+    const entry = next as Record<string, unknown>;
+    if (
+      entry.section !== undefined ||
+      entry.sectionDepth !== undefined ||
+      (typeof entry.sourceViewId === 'string' &&
+        typeof entry.depth === 'number')
+    )
+      return true;
+    pending.push(...Object.values(entry));
+  }
+  return false;
 }
 
 /** M06 ribs (schema v106). */
@@ -1386,6 +1502,291 @@ export function assertProfileOperationContentSchema(
     );
 }
 
+/** Whether a claimed schema is a safe integer at least `minimum`. */
+function atLeast(version: unknown, minimum: number): boolean {
+  return (
+    typeof version === 'number' &&
+    Number.isSafeInteger(version) &&
+    version >= minimum
+  );
+}
+
+/** What a `feature.update` edits: its kind and, for a gear, whether it cuts teeth into a body. */
+interface PatchTarget {
+  kind: string;
+  /** Unknown where the document holds the id both on a body and not. */
+  onBody: boolean | undefined;
+  /**
+   * M14: the patch leaves a gear on a body holding a face width, read where
+   * its list settles the gear: one patch can give a gear a target body under
+   * a width an earlier command set.
+   */
+  leavesSpan?: boolean;
+}
+
+/** A feature's state where a list has settled it; null once deleted. */
+type SettledFeature = {
+  kind: string;
+  onBody: boolean;
+  faceWidth: boolean;
+} | null;
+
+/**
+ * Applies one history entry's command-log changes to `log`. As in
+ * `applyDocumentChanges`, a change must find the commands it replaces; one
+ * that does not (a stale entry undo would refuse) is skipped, leaving the
+ * log as it was rather than placing commands it never held, or dropping
+ * the rest of the rebuild for every other entry.
+ */
+function replayHistoryEntry(
+  log: unknown[] | undefined,
+  changes: readonly DocumentChange[],
+  direction: 'undo' | 'redo',
+  upTo = changes.length
+): unknown[] | undefined {
+  let next = log;
+  for (const change of changes.slice(0, upTo)) {
+    if (!next || change.field !== 'commandLog') continue;
+    const value = direction === 'undo' ? change.before : change.after;
+    if (change.kind !== 'splice') {
+      const expected = direction === 'undo' ? change.after : change.before;
+      if (Array.isArray(value) && historyValueEqual(next, expected))
+        next = value as unknown[];
+      continue;
+    }
+    const removed = direction === 'undo' ? change.after : change.before;
+    if (
+      !Array.isArray(value) ||
+      !Array.isArray(removed) ||
+      !Number.isSafeInteger(change.index) ||
+      change.index < 0 ||
+      change.index + removed.length > next.length ||
+      !historyValueEqual(
+        next.slice(change.index, change.index + removed.length),
+        removed
+      )
+    )
+      continue;
+    next = [
+      ...next.slice(0, change.index),
+      ...(value as unknown[]),
+      ...next.slice(change.index + removed.length)
+    ];
+  }
+  return next;
+}
+
+/**
+ * What each `feature.update` in the document's command lists edits, at its
+ * own position: a list runs in order (transactions in place), so an update
+ * means the feature the latest earlier creation of its id made, unless a
+ * `feature.delete` has removed it since. An undo-history splice runs where
+ * it sits: after the commands the log held before its entry, rebuilt by
+ * undoing the applied entries back from the current log and redoing the
+ * later ones forward. An update that is still not settled takes what the
+ * whole document says of its id, only where that is one answer: an id
+ * deleted and made again as another kind, judged by a guess, could refuse a
+ * valid document (#2964 review).
+ */
+function featurePatchTargets(
+  document: {
+    nodes?: Record<string, unknown>;
+    editHistory?: ProjectDocument['editHistory'];
+    commandLog?: unknown;
+  },
+  commandLogs: readonly unknown[]
+): ReadonlyMap<object, PatchTarget> {
+  const kinds = documentFeatureKinds(document);
+  // Whether each gear id is on a body, wherever the document holds it.
+  const onBody = new Map<string, Set<boolean>>();
+  const note = (featureId: string, value: boolean) =>
+    (
+      onBody.get(featureId) ?? onBody.set(featureId, new Set()).get(featureId)!
+    ).add(value);
+  for (const node of documentNodesWithHistory({
+    nodes: document.nodes ?? {},
+    editHistory: document.editHistory
+  } as ProjectDocument)) {
+    const data: unknown = (node as { data?: unknown }).data;
+    if (
+      node.kind === 'feature' &&
+      typeof node.featureId === 'string' &&
+      record(data) &&
+      data.featureKind === 'gear'
+    )
+      note(node.featureId, data.targetBodyId !== undefined);
+  }
+  const created = (
+    command: Record<string, unknown>
+  ):
+    { featureId: string; feature: NonNullable<SettledFeature> } | undefined => {
+    const payload = command.payload;
+    if (
+      typeof command.kind !== 'string' ||
+      !Object.hasOwn(COMMAND_FEATURE_KINDS, command.kind) ||
+      !record(payload) ||
+      !record(payload.ids) ||
+      typeof payload.ids.featureId !== 'string'
+    )
+      return undefined;
+    const kind: string =
+      COMMAND_FEATURE_KINDS[command.kind as keyof typeof COMMAND_FEATURE_KINDS];
+    const gear = kind === 'gear';
+    return {
+      featureId: payload.ids.featureId,
+      feature: {
+        kind,
+        onBody: gear && payload.targetBodyId !== undefined,
+        faceWidth: gear && payload.faceWidth !== undefined
+      }
+    };
+  };
+  const seen = new Set<object>();
+  const collect = (list: unknown): void => {
+    if (!Array.isArray(list) || seen.has(list)) return;
+    seen.add(list);
+    for (const command of list as unknown[])
+      if (record(command)) {
+        if (command.kind === 'transaction') collect(command.payload);
+        const made = created(command);
+        if (made?.feature.kind === 'gear')
+          note(made.featureId, made.feature.onBody);
+      }
+  };
+  for (const list of commandLogs) collect(list);
+  const elsewhere = (featureId: string): PatchTarget | undefined => {
+    const ever = kinds.get(featureId);
+    if (ever?.size !== 1) return undefined;
+    const kind: string = ever.values().next().value!;
+    const body = onBody.get(featureId);
+    return {
+      kind,
+      onBody:
+        kind !== 'gear'
+          ? false
+          : body?.size === 1
+            ? body.values().next().value
+            : undefined
+    };
+  };
+  const targets = new Map<object, PatchTarget>();
+  const advance = (
+    list: unknown,
+    current: Map<string, SettledFeature>,
+    keep: boolean,
+    depth = 0
+  ): void => {
+    if (!Array.isArray(list) || depth > 64) return;
+    for (const command of list as unknown[]) {
+      if (!record(command)) continue;
+      const payload = command.payload;
+      if (command.kind === 'transaction') {
+        advance(payload, current, keep, depth + 1);
+        continue;
+      }
+      const made = created(command);
+      if (made) current.set(made.featureId, made.feature);
+      else if (record(payload) && typeof payload.featureId === 'string') {
+        if (command.kind === 'feature.delete')
+          current.set(payload.featureId, null);
+        else if (command.kind === 'feature.update') {
+          const known = current.get(payload.featureId);
+          // Deleted earlier in its list: the update cannot run.
+          if (known === null) continue;
+          if (!known) {
+            const target = elsewhere(payload.featureId);
+            if (keep && target) targets.set(payload, target);
+            continue;
+          }
+          let after = known;
+          if (known.kind === 'gear') {
+            // As `updateFeature` merges: the data, then `clearData`.
+            const data = record(payload.data) ? payload.data : {};
+            const cleared =
+              Array.isArray(payload.clearData) &&
+              payload.clearData.includes('faceWidth');
+            after = {
+              kind: 'gear',
+              onBody: known.onBody || data.targetBodyId !== undefined,
+              faceWidth:
+                !cleared && (known.faceWidth || data.faceWidth !== undefined)
+            };
+            current.set(payload.featureId, after);
+          }
+          if (keep)
+            targets.set(payload, {
+              kind: known.kind,
+              onBody: known.onBody,
+              leavesSpan:
+                after.kind === 'gear' && after.onBody && after.faceWidth
+            });
+        }
+      }
+    }
+  };
+  const log = Array.isArray(document.commandLog)
+    ? (document.commandLog as unknown[])
+    : [];
+  advance(log, new Map(), true);
+  const entries = document.editHistory?.entries ?? [];
+  const rawCursor = document.editHistory?.cursor;
+  const cursor =
+    typeof rawCursor === 'number' && Number.isSafeInteger(rawCursor)
+      ? Math.min(Math.max(rawCursor, 0), entries.length)
+      : entries.length;
+  // The log as it stood before each entry, where it can be rebuilt.
+  const before: (unknown[] | undefined)[] = [];
+  let rebuilt: unknown[] | undefined = log;
+  for (let index = cursor - 1; index >= 0; index--) {
+    rebuilt = replayHistoryEntry(rebuilt, entries[index]!.changes, 'undo');
+    before[index] = rebuilt;
+  }
+  rebuilt = log;
+  for (let index = cursor; index < entries.length; index++) {
+    before[index] = rebuilt;
+    rebuilt = replayHistoryEntry(rebuilt, entries[index]!.changes, 'redo');
+  }
+  entries.forEach((entry, index) =>
+    entry.changes.forEach((change, position) => {
+      if (change.field !== 'commandLog') return;
+      const base = new Map<string, SettledFeature>();
+      if (change.kind === 'splice') {
+        // The log this change splices: the entry's earlier changes applied.
+        const prefix = replayHistoryEntry(
+          before[index],
+          entry.changes,
+          'redo',
+          position
+        );
+        if (prefix && change.index <= prefix.length)
+          advance(prefix.slice(0, change.index), base, false);
+      }
+      advance(change.before, new Map(base), true);
+      advance(change.after, new Map(base), true);
+    })
+  );
+  return targets;
+}
+
+/**
+ * M15: the fields only a thread has (no other feature kind takes them), so
+ * a patch carrying one edits a thread, however it names its kind.
+ */
+const THREAD_ONLY_FIELDS = [
+  'majorDiameter',
+  'crestWidth',
+  'upperFlankAngleDeg',
+  'lowerFlankAngleDeg',
+  'clearance',
+  'starts',
+  'chamferStart',
+  'chamferEnd',
+  'chamferAngleDeg',
+  'runoutStart',
+  'runoutEnd',
+  'pipeSize'
+] as const;
+
 /** Inspect only known command carriers, including saved undo/redo log copies. */
 export function assertDocumentContentCommandSchema(
   document: Pick<
@@ -1407,6 +1808,7 @@ export function assertDocumentContentCommandSchema(
   const pending = [...commandLogs];
   const seen = new Set<object>();
   let updateKinds: ReturnType<typeof documentCommandUpdateKinds> | undefined;
+  let patchTargets: ReadonlyMap<object, PatchTarget> | undefined;
   // Objects whose kind or fields need a newer schema: a projection (v33)
   // or a point (v59), wherever a saved command carries one.
   const object = (value: unknown) => {
@@ -1667,6 +2069,12 @@ export function assertDocumentContentCommandSchema(
       hasDrawingAuxiliary(command.payload)
     )
       assertDrawingAuxiliarySchema(document.schemaVersion);
+    if (
+      typeof command.kind === 'string' &&
+      command.kind.startsWith('drawing.') &&
+      hasDrawingSection(command.payload)
+    )
+      assertDrawingSectionSchema(document.schemaVersion);
     if (!record(command.payload)) continue;
     if (
       command.kind === 'sketch.composite.add' &&
@@ -1674,8 +2082,10 @@ export function assertDocumentContentCommandSchema(
       command.payload.composite.compositeKind === 'slot'
     )
       assertSlotSchema(document.schemaVersion);
-    if (command.kind === 'feature.thread')
+    if (command.kind === 'feature.thread') {
+      assertThreadSchema(document.schemaVersion);
       assertThreadContentSchema(command.payload, document.schemaVersion);
+    }
     if (command.kind === 'import.step')
       assertImportedStepContentSchema(command.payload, document.schemaVersion);
     // I03: an import, or a patch however it names its kind (the field is the
@@ -1694,8 +2104,14 @@ export function assertDocumentContentCommandSchema(
       assertTransformStampsSchema(command.payload, document.schemaVersion);
       assertReferenceAlignSchema(command.payload, document.schemaVersion);
     }
-    if (command.kind === 'feature.gear')
+    if (command.kind === 'feature.gear') {
       assertGearContentSchema(command.payload, document.schemaVersion, true);
+      assertGearTeethSpanSchema(
+        command.payload,
+        document.schemaVersion,
+        command.payload.targetBodyId !== undefined
+      );
+    }
     // A gear patch, however it names its kind: `gearType` is the gear's
     // alone.
     if (
@@ -1729,6 +2145,12 @@ export function assertDocumentContentCommandSchema(
       assertSplitToolsSchema(command.payload.data, document.schemaVersion);
     if (command.kind === 'feature.hole')
       assertHoleContentSchema(command.payload, document.schemaVersion);
+    if (command.kind === 'feature.revolve')
+      assertRevolveProfileSchema(
+        'revolve',
+        command.payload,
+        document.schemaVersion
+      );
     if (
       command.kind === 'feature.revolve' ||
       command.kind === 'feature.sweep' ||
@@ -1757,6 +2179,38 @@ export function assertDocumentContentCommandSchema(
         command.payload.data,
         document.schemaVersion
       );
+    }
+    // U09 (v38) and M14 (v55): `profile`, `faceWidth`, `offset` and `anchor`
+    // are other kinds' fields too, so a patch carrying them below the
+    // version is judged by what it edits at its position in the log.
+    if (
+      command.kind === 'feature.update' &&
+      record(command.payload.data) &&
+      ((command.payload.data.profile !== undefined &&
+        !atLeast(document.schemaVersion, REVOLVE_PROFILE_SCHEMA_VERSION)) ||
+        ((command.payload.data.faceWidth !== undefined ||
+          command.payload.data.offset !== undefined ||
+          command.payload.data.anchor !== undefined ||
+          command.payload.data.targetBodyId !== undefined) &&
+          !atLeast(document.schemaVersion, GEAR_TEETH_SPAN_SCHEMA_VERSION)))
+    ) {
+      patchTargets ??= featurePatchTargets(document, commandLogs);
+      const target = patchTargets.get(command.payload);
+      // An id nothing settles is judged by the kind the patch names.
+      const kind = target ? target.kind : command.payload.data.featureKind;
+      assertRevolveProfileSchema(
+        kind,
+        command.payload.data,
+        document.schemaVersion
+      );
+      if (kind === 'gear')
+        assertGearTeethSpanSchema(
+          target?.leavesSpan ? { faceWidth: true } : command.payload.data,
+          document.schemaVersion,
+          target?.leavesSpan === true ||
+            command.payload.data.targetBodyId !== undefined ||
+            target?.onBody === true
+        );
     }
     // M10 (schema v168): only a Move carries a reference Align, so a patch
     // that does is a Move's, however it names its kind.
@@ -1789,6 +2243,21 @@ export function assertDocumentContentCommandSchema(
         command.payload.data.featureKind === 'thread')
     )
       assertThreadContentSchema(command.payload.data, document.schemaVersion);
+    // M15 (v53): a patch that names the thread, or that carries a field only
+    // a thread has, edits one.
+    if (
+      record(command.payload.data) &&
+      (command.payload.data.featureKind === 'thread' ||
+        (command.kind === 'feature.update' &&
+          command.payload.data.featureKind === undefined &&
+          THREAD_ONLY_FIELDS.some(
+            (field) =>
+              (command.payload as { data: Record<string, unknown> }).data[
+                field
+              ] !== undefined
+          )))
+    )
+      assertThreadSchema(document.schemaVersion);
     // M17 (schema v77): `hole` is a standard part's only, so a patch that
     // carries one and is not another kind's inserts the part into a hole.
     if (
@@ -2024,6 +2493,16 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
         assertDisplayUnitsSchema(document.schemaVersion);
   if (document.configurations !== undefined)
     assertConfigurationSchema(document.schemaVersion);
+  // D03 (v47): a section view, held now or restored by undo or redo.
+  if (hasDrawingSection(document.drawings))
+    assertDrawingSectionSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'drawings' &&
+        (hasDrawingSection(change.before) || hasDrawingSection(change.after))
+      )
+        assertDrawingSectionSchema(document.schemaVersion);
   if (hasDrawingViewConfiguration(document.drawings))
     assertDrawingViewConfigurationSchema(document.schemaVersion);
   if (hasDrawingViewScale(document.drawings))
@@ -2258,12 +2737,18 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       )
         assertDrawingFormatSchema(document.schemaVersion);
   for (const node of documentNodesWithHistory(document)) {
-    if (node.kind === 'feature')
+    if (node.kind === 'feature') {
       assertProfileOperationContentSchema(
         node.data.featureKind,
         node.data,
         document.schemaVersion
       );
+      assertRevolveProfileSchema(
+        node.data.featureKind,
+        node.data,
+        document.schemaVersion
+      );
+    }
     if (node.kind === 'sketch-object')
       assertSketchObjectContentSchema(
         node.data,
@@ -2272,8 +2757,10 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       );
     if (node.kind === 'feature' && node.data.featureKind === 'direct-edit')
       assertOffsetRimPolicy(node.data.operation, document.schemaVersion);
-    if (node.kind === 'feature' && node.data.featureKind === 'thread')
+    if (node.kind === 'feature' && node.data.featureKind === 'thread') {
+      assertThreadSchema(document.schemaVersion);
       assertThreadContentSchema(node.data, document.schemaVersion);
+    }
     if (
       node.kind === 'feature' &&
       node.data.featureKind === 'loft' &&
@@ -2315,8 +2802,14 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     }
     if (node.kind === 'feature' && node.data.featureKind === 'hole')
       assertHoleContentSchema(node.data, document.schemaVersion);
-    if (node.kind === 'feature' && node.data.featureKind === 'gear')
+    if (node.kind === 'feature' && node.data.featureKind === 'gear') {
       assertGearContentSchema(node.data, document.schemaVersion);
+      assertGearTeethSpanSchema(
+        node.data,
+        document.schemaVersion,
+        node.data.targetBodyId !== undefined
+      );
+    }
     if (node.kind === 'feature' && node.data.featureKind === 'sheet-metal')
       assertSheetMetalSchema(document.schemaVersion);
     if (node.kind === 'feature' && hasDatumPointCsysContent(node.data))
