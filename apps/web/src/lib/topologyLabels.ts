@@ -297,6 +297,61 @@ export function edgeLabel(
   return `Edge ${match.index + 1}`;
 }
 
+/** Whether every face of `body` joins every other through shared edges. */
+const ONE_PIECE = new WeakMap<object, boolean>();
+function onePiece(body: GeometryBodyRepresentation): boolean {
+  const topology = body.topology!;
+  let known = ONE_PIECE.get(topology);
+  if (known === undefined) {
+    const root = new Map<number, number>();
+    const find = (hash: number): number => {
+      let at = hash;
+      while (root.has(at) && root.get(at) !== at) at = root.get(at)!;
+      // Every hash on the way now points straight at the root.
+      for (let step = hash; step !== at;) {
+        const next = root.get(step)!;
+        root.set(step, at);
+        step = next;
+      }
+      return at;
+    };
+    for (const edge of topology.edges) {
+      const [first, ...rest] = edge.adjacentFaceHashes ?? [];
+      for (const other of rest) root.set(find(other), find(first!));
+    }
+    known = new Set(topology.faces.map((face) => find(face.hash))).size === 1;
+    ONE_PIECE.set(topology, known);
+  }
+  return known;
+}
+
+/**
+ * #2273: the names of the two faces an edge bounds, in the kernel's own
+ * order. A two-distance chamfer puts its Distance on the first and its
+ * Second distance on the second. `adjacentFaceHashes` is sorted by hash, so
+ * it cannot tell them apart; the kernel lists an edge's faces in the order
+ * of the solid's faces, which is the order the body publishes them in.
+ *
+ * Null when that cannot be told: a face does not resolve, the edge (of
+ * `body`) does not border two distinct faces, or the body is in more than
+ * one piece (several solids are fused before a blend, which reorders faces).
+ */
+export function edgeFacesInKernelOrder(
+  body: GeometryBodyRepresentation | undefined,
+  edge: Pick<EdgeTopology, 'adjacentFaceHashes'>
+): readonly [string, string] | null {
+  const faces = [...new Set(edge.adjacentFaceHashes)];
+  const order = faces.map((face) => {
+    const found = resolveFace(body, { hash: face });
+    return found.ok ? found.index : -1;
+  });
+  if (faces.length !== 2 || order.includes(-1) || !onePiece(body!)) {
+    return null;
+  }
+  if (order[0]! > order[1]!) faces.reverse();
+  return [faceLabel(body, faces[0]), faceLabel(body, faces[1])];
+}
+
 /** Between an owner and the face or edge it owns: "Box 1 · Top face". */
 const OWNER_SEPARATOR = ' · ';
 

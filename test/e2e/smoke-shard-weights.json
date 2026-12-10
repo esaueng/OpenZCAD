@@ -20,6 +20,7 @@
   "chamfer-missing-body-edit.spec.ts": 27,
   "chamfer-rounded-block.spec.ts": 123,
   "chamfer-rounded-edge.spec.ts": 42,
+  "chamfer-setback-faces.spec.ts": 30,
   "cloud-sync.spec.ts": 45,
   "cnc-layout.spec.ts": 13,
   "collaboration-lease-recovery.spec.ts": 18,

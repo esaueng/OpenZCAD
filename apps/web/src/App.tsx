@@ -620,6 +620,7 @@ import {
   blendInputPredecessor,
   remappedBlendEdge
 } from './lib/inPlace/blendEdgeRemap';
+import { edgePickOf } from './lib/inPlace/edgePick';
 import { cancelCommandChipEntry } from './lib/inPlace/chipCancel';
 import {
   chipEntryLostItsPicks,
@@ -15530,71 +15531,19 @@ export function App() {
     return null;
   }
 
-  /**
-   * A model edge as a fillet's or chamfer's edge slot holds it: its lineage
-   * name, and where its handles stand (the middle of its drawn polyline,
-   * pointing out of the body, and its far end).
-   */
+  /** A model edge as a fillet's or chamfer's edge slot holds it. */
   function inPlaceEdgePick(
     bodyId: string,
     topologyId: string | undefined,
     hash: number | undefined
   ): EdgePick | null {
-    const body = representations[bodyId as BodyId];
-    const edge = body?.topology?.edges.find(
-      (candidate) =>
-        (topologyId !== undefined && candidate.topologyId === topologyId) ||
-        (hash !== undefined && candidate.hash === hash)
+    return edgePickOf(
+      bodyId as BodyId,
+      representations[bodyId as BodyId],
+      topologyId,
+      hash,
+      bodyMeshBounds
     );
-    if (!body || !edge) return null;
-    const points = edge.points ?? [];
-    const box = bodyMeshBounds(bodyId as BodyId);
-    const centre = box
-      ? {
-          x: (box.min.x + box.max.x) / 2,
-          y: (box.min.y + box.max.y) / 2,
-          z: (box.min.z + box.max.z) / 2
-        }
-      : { x: 0, y: 0, z: 0 };
-    // The polyline's middle sample, pointing away from the body's middle.
-    const at = Math.floor(points.length / 3 / 2) * 3;
-    const middle =
-      points.length >= 6
-        ? { x: points[at]!, y: points[at + 1]!, z: points[at + 2]! }
-        : null;
-    const away = middle
-      ? {
-          x: middle.x - centre.x,
-          y: middle.y - centre.y,
-          z: middle.z - centre.z
-        }
-      : null;
-    const reach = away ? Math.hypot(away.x, away.y, away.z) : 0;
-    const last = points.length >= 3 ? points.length - 3 : -1;
-    return {
-      bodyId: bodyId as BodyId,
-      hash: edge.hash,
-      topologyId: edge.topologyId,
-      ...(edge.reference ? { reference: edge.reference } : {}),
-      ...(middle && away
-        ? {
-            middle,
-            outward:
-              reach > 1e-9
-                ? { x: away.x / reach, y: away.y / reach, z: away.z / reach }
-                : { x: 0, y: 0, z: 1 }
-          }
-        : {}),
-      ...(last >= 0
-        ? {
-            end: {
-              x: points[last]!,
-              y: points[last + 1]!,
-              z: points[last + 2]!
-            }
-          }
-        : {})
-    };
   }
 
   /** The in-place command and seed for a stored feature, from `current`. */
