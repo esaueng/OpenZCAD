@@ -581,15 +581,22 @@ export class AssemblyViewport {
     const view = this.view;
     if (!view || !press.componentId || !press.grabPoint) return;
     // Motion playing owns the values; a drag takes them over from rest. So
-    // does the player's preview, which is never saved (AS06).
-    const before = getAssemblyRuntime();
-    if (before.playback || before.previewId !== null) assemblyRuntime.stop();
-    // The drag builds on the edit layer only, never on a preview's pose.
+    // does the player's preview, which is never saved (AS06). Both stop
+    // only once a drag has started: a press the drag refuses leaves them,
+    // and the pose they show, as they were (#3012).
     const runtime = getAssemblyRuntime();
+    const stopping = runtime.playback !== null || runtime.previewId !== null;
+    // The drag builds on the edit layer only, never on a preview's pose;
+    // stopping clears that layer, so a drag that stops starts from rest.
+    const editOverrides: ReadonlyMap<string, readonly number[]> = stopping
+      ? new Map()
+      : runtime.editOverrides;
+    const editDrivers = stopping ? [] : runtime.editDrivers;
+    const moved = stopping ? [] : runtime.moved;
     const solution = solveAssembly(
       view.set,
-      runtime.editOverrides,
-      runtime.editDrivers,
+      editOverrides,
+      editDrivers,
       view.staleComponents
     );
     // #2379: a ball drags the turn its details chose.
@@ -643,6 +650,7 @@ export class AssemblyViewport {
       press.blocked = 'view';
       return;
     }
+    if (stopping) assemblyRuntime.stop();
     this.drag = {
       pointerId: press.pointerId,
       jointId: joint.id,
@@ -652,9 +660,9 @@ export class AssemblyViewport {
         : null,
       session,
       startValue: spec.startValue,
-      previousOverrides: runtime.editOverrides,
-      previousDrivers: runtime.editDrivers,
-      previousMoved: runtime.moved,
+      previousOverrides: editOverrides,
+      previousDrivers: editDrivers,
+      previousMoved: moved,
       last: null
     };
     this.glyphs.setMarker(null);
