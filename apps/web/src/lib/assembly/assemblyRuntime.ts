@@ -172,6 +172,12 @@ export interface AssemblyRuntimeState {
    * joint not listed drags its first motion.
    */
   dragDofs: ReadonlyMap<string, number>;
+  /**
+   * Changes each time an edit pauses a playing study (`pauseStudyForEdit`,
+   * #2985), and only then: the timeline leaves the pose that pause shows,
+   * with the edit over it, until the edit commits. 0 before any.
+   */
+  studyEditPause: number;
 }
 
 export interface AssemblyPreviewLayer {
@@ -227,7 +233,8 @@ const INITIAL: AssemblyRuntimeState = {
   preview: null,
   previewId: null,
   loopNotice: null,
-  dragDofs: new Map()
+  dragDofs: new Map(),
+  studyEditPause: 0
 };
 
 let state: AssemblyRuntimeState = INITIAL;
@@ -258,6 +265,7 @@ export type AssemblyLoopDriver = (
 ) => LoopDriveOutcome | null;
 let loopDriver: AssemblyLoopDriver | null = null;
 let lastPreviewId = 0;
+let lastStudyEditPause = 0;
 
 function emit(next: AssemblyRuntimeState): void {
   if (next === state) return;
@@ -638,6 +646,31 @@ export const assemblyRuntime = {
   pauseStudy(): void {
     if (state.playback?.kind !== 'study') return;
     patch({ playback: null });
+  },
+  /**
+   * Pauses a playing study for an edit taken while it plays (a joint's
+   * slider step, #2985): the clock stops where it is, and the edit layer
+   * shows the study's pose there (`overrides`, its loops closed), which
+   * the edit then builds on rather than on whatever was last drawn. The
+   * timeline then keeps the edit shown until it commits, instead of
+   * showing the study's pose over it. Nothing happens unless a study
+   * plays.
+   */
+  pauseStudyForEdit(
+    overrides: ReadonlyMap<string, readonly number[]>,
+    drivers: readonly AssemblyCouplingEnd[] = [],
+    loopNotice: AssemblyLoopDiagnostic | null = null
+  ): void {
+    if (state.playback?.kind !== 'study') return;
+    lastStudyEditPause += 1;
+    patch({
+      playback: null,
+      editOverrides: overrides,
+      editDrivers: drivers,
+      moved: [],
+      loopNotice,
+      studyEditPause: lastStudyEditPause
+    });
   },
   /** Stops playback; the parts return to their saved values. */
   stop(): void {

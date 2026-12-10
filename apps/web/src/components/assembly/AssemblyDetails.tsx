@@ -334,30 +334,41 @@ export function JointDetails({
     // a study open, from the study's pose), not from where the sweep
     // showed them (#2957).
     const sweepEnded = playback?.kind === 'joint' || duringSweep;
-    // A slider step taken while a study plays pauses it where it shows, as
-    // typing does (#2835), and builds on the pose it shows there, so the
-    // step is keyed at the time it was taken. Ending playback as an edit
-    // would start from rest, and the timeline would show the study's pose
-    // over the step before its key-up commits it (#2985). A gesture is
-    // never refused outright (AS09), so pausing first changes nothing a
-    // refusal should have left alone.
-    const pausesStudy =
-      mode === 'gesture' && getAssemblyRuntime().playback?.kind === 'study';
-    if (pausesStudy) assemblyRuntime.pauseStudy();
-    // The edit stops playback only once it is accepted: a typed value a
-    // closed loop refuses leaves a running sweep and its pose alone (#2876).
-    const endPlayback = !pausesStudy && (playback !== null || duringSweep);
     // With a study open the value is keyed at the playhead, so the joint's
     // other motions start from the pose the study shows there (its loops
     // closed, as the timeline shows it), not from the displayed values: a
     // key a limit holds short (#2958) is no edit, and writing it back would
     // key it.
-    const held = study
-      ? (loopStudyPose(
+    const studyPose = study
+      ? loopStudyPose(
           model.set,
           study,
           Math.min(getAssemblyRuntime().studyTimeS, study.durationS)
-        ).overrides.get(joint.id) ?? joint.values)
+        )
+      : null;
+    // A slider step taken while a study plays pauses it where it shows, as
+    // typing does (#2835), and builds on the study's pose there, so the
+    // step is keyed at the time it was taken and every other part stays
+    // where the study shows it. Ending playback as an edit would start
+    // from rest, and the timeline would show the study's pose over the
+    // step before its key-up commits it (#2985). A gesture is never
+    // refused outright (AS09), so pausing first changes nothing a refusal
+    // should have left alone.
+    const pausesStudy =
+      mode === 'gesture' &&
+      studyPose !== null &&
+      getAssemblyRuntime().playback?.kind === 'study';
+    if (pausesStudy)
+      assemblyRuntime.pauseStudyForEdit(
+        studyPose.overrides,
+        studyPose.drivers,
+        studyPose.notice
+      );
+    // The edit stops playback only once it is accepted: a typed value a
+    // closed loop refuses leaves a running sweep and its pose alone (#2876).
+    const endPlayback = !pausesStudy && (playback !== null || duringSweep);
+    const held = studyPose
+      ? (studyPose.overrides.get(joint.id) ?? joint.values)
       : sweepEnded
         ? joint.values
         : values;
