@@ -30,7 +30,10 @@ const PIVOT: AssemblyFrame = {
   xAxis: { x: 1, y: 0, z: 0 }
 };
 
-function slider(values: [number, number]): ProjectDocument {
+function slider(
+  values: [number, number],
+  distance = { min: -8.75, max: 22.125 }
+): ProjectDocument {
   let document = createProjectDocument('Slide joint', toUserId('user_e2e'));
   for (const bodyName of ['Carriage', 'Follower'])
     document = addPrimitiveFeature(document, {
@@ -54,7 +57,7 @@ function slider(values: [number, number]): ProjectDocument {
       parent: { componentId: 'comp_a', frame: PIVOT },
       child: { componentId: 'comp_b', frame: PIVOT },
       values,
-      limits: [null, { min: -8.75, max: 22.125 }]
+      limits: [null, distance]
     }
   });
 }
@@ -122,6 +125,25 @@ const selectShortfall = (select: Locator) =>
     return natural - element.getBoundingClientRect().width;
   });
 
+/**
+ * Each named field shows its value whole and stays inside the details,
+ * however much it widened for it.
+ */
+async function expectWhole(details: Locator, fields: Record<string, string>) {
+  const outer = (await details.boundingBox())!;
+  for (const [name, value] of Object.entries(fields)) {
+    const field = details.getByRole('textbox', { name, exact: true });
+    await expect(field).toHaveValue(value);
+    expect(await textOverflow(field), `${name} is cut off`).toBeLessThanOrEqual(
+      0
+    );
+    const box = (await field.boundingBox())!;
+    expect(box.x + box.width, `${name} spills`).toBeLessThanOrEqual(
+      outer.x + outer.width + 0.5
+    );
+  }
+}
+
 const VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 800 },
   { name: 'portrait tablet', width: 820, height: 1180 }
@@ -135,26 +157,33 @@ for (const viewport of VIEWPORTS) {
       test.setTimeout(120_000);
       await page.setViewportSize(viewport);
       const details = await openJoint(page, slider([-23.75, 22.125]));
-      const outer = (await details.boundingBox())!;
-      const fields = {
+      await expectWhole(details, {
         Angle: '-23.75',
         Distance: '22.125',
         'Distance minimum': '-8.75',
         'Distance maximum': '22.125'
-      };
-      for (const [name, value] of Object.entries(fields)) {
-        const field = details.getByRole('textbox', { name, exact: true });
-        await expect(field).toHaveValue(value);
-        expect(
-          await textOverflow(field),
-          `${name} is cut off`
-        ).toBeLessThanOrEqual(0);
-        // Widened, it still fits the panel rather than spilling past it.
-        const box = (await field.boundingBox())!;
-        expect(box.x + box.width, `${name} spills`).toBeLessThanOrEqual(
-          outer.x + outer.width + 0.5
-        );
-      }
+      });
+    }
+  );
+
+  test(
+    `the longest limits wrap inside the details at ${viewport.name} width (#2312)`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize(viewport);
+      const details = await openJoint(
+        page,
+        slider([0, 999999999.125], {
+          min: -999999999.125,
+          max: 999999999.125
+        })
+      );
+      await expectWhole(details, {
+        Distance: '999999999.125',
+        'Distance minimum': '-999999999.125',
+        'Distance maximum': '999999999.125'
+      });
     }
   );
 

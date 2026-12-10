@@ -11,7 +11,7 @@
   "analysis-overlays.spec.ts": 20,
   "analysis-thickness.spec.ts": 20,
   "assembly-interference.spec.ts": 25,
-  "assembly-joint-fields.spec.ts": 14,
+  "assembly-joint-fields.spec.ts": 20,
   "assembly.spec.ts": 60,
   "blend-preview-commit-reuse.spec.ts": 6,
   "body-visibility-parameter.spec.ts": 10,

@@ -909,8 +909,12 @@
 
 .assembly-limit-range {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-1);
+  /* #2312: limits as long as the fields show them wrap the maximum under
+     the minimum rather than run past the panel. */
+  max-width: 100%;
 }
 
 .primary.assembly-play {
