@@ -569,6 +569,64 @@ describe('the conversion check of kept rows', () => {
     expect(keptMeasurementsChecked([], undefined, [row])).toBe(false);
   });
 
+  it('installs a body row too, measured on the bodies on screen (#2999)', () => {
+    // A body target is named the same in every unit: still kept in mm, the
+    // row is not yet installed, and a resize before the first inch build
+    // gives the volume read there.
+    const row = createSmartMeasurement(
+      source,
+      { bodyId: BODY, kind: 'body' },
+      undefined,
+      1,
+      'mm'
+    )!;
+    const inchBody = body(1 / INCH, [topFace(1 / INCH, 904)]);
+    const check = checkKeptMeasurementsAcrossConversion(
+      'project-1',
+      [row],
+      { unit: 'mm', bodies: [source], revision: 1 },
+      { unit: 'inch', bodies: [inchBody], revision: 1 }
+    );
+    const resized = { ...inchBody, volume: 2 * inchBody.volume };
+    const installed = applyKeptMeasurementCheck([row], check, 'inch', 3, [
+      resized
+    ]);
+    expect(installed[0]).toMatchObject({
+      status: 'current',
+      sourceUnit: 'inch',
+      sourceRevision: 3
+    });
+    expect(installed[0]!.result.value).toBeCloseTo(2000 / INCH ** 3, 12);
+    // Installed once: later refreshes leave it to the workbench.
+    expect(
+      applyKeptMeasurementCheck(installed, check, 'inch', 4, [resized])
+    ).toBe(installed);
+  });
+
+  it('falls back to the row as read on an older source-unit checkpoint (#2999)', () => {
+    const row = keptArea();
+    // Checked after an edit the source build names by another fingerprint.
+    const renamed = body(1, [{ ...topFace(1, 22), topologyId: 'face:21' }]);
+    const inchBody = body(1 / INCH, [topFace(1 / INCH, 904)]);
+    const check = checkKeptMeasurementsAcrossConversion(
+      'project-1',
+      [row],
+      { unit: 'mm', bodies: [renamed], revision: 2 },
+      { unit: 'inch', bodies: [inchBody], revision: 2 }
+    );
+    expect(check.rows[0]!.resolved!.targets[0]!.hash).toBe(22);
+    const installed = applyKeptMeasurementCheck([row], check, 'inch', 3, [
+      inchBody
+    ]);
+    expect(installed[0]!.targets[0]!.hash).toBe(904);
+    // An mm checkpoint from before that edit: only the original face.
+    const [back] = applyKeptMeasurementCheck(installed, check, 'mm', 5, [
+      source
+    ]);
+    expect(back).toMatchObject({ status: 'current', sourceUnit: 'mm' });
+    expect(back!.targets[0]!.hash).toBe(21);
+  });
+
   it('gives an installed row its checked identity back in the source unit (#2999)', () => {
     const row = { ...keptArea(), note: 'lid', visible: false };
     const inchBody = body(1 / INCH, [topFace(1 / INCH, 904)]);

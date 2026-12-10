@@ -258,20 +258,27 @@ export function applyKeptMeasurementCheck(
     const forms = checked.get(row.id);
     if (!forms) return row;
     const { before, resolved, after } = forms;
-    // Already named as it is in this unit: the refresh measures it.
+    // Already kept in this unit and named as it is here: the refresh
+    // measures it. The unit matters as well as the names: a body target
+    // is named the same in every unit.
     const home = forward ? [after] : [before, resolved];
+    if (row.sourceUnit === unit && namesOneOf(row, home)) return row;
     // Named, target by target, only as the check saw it: not re-picked.
-    if (namesOneOf(row, home) || !namesOneOf(row, [before, resolved, after]))
-      return row;
-    const swap = forward ? after : (resolved ?? before);
-    if (!namesPresent(swap, liveBodies)) return row;
-    const [measured] = refreshMeasurements([swap], liveBodies, revision, {
-      force: true,
-      unit
-    });
-    if (measured?.status !== 'current') return row;
-    changed = true;
-    return withUserFields(measured, row);
+    if (!namesOneOf(row, [before, resolved, after])) return row;
+    // Back in the source unit, the row as re-measured on the checked build
+    // first, then as it was read: an older checkpoint may have only that.
+    const swaps = forward ? [after] : [resolved, before];
+    for (const swap of swaps) {
+      if (!swap || !namesPresent(swap, liveBodies)) continue;
+      const [measured] = refreshMeasurements([swap], liveBodies, revision, {
+        force: true,
+        unit
+      });
+      if (measured?.status !== 'current') continue;
+      changed = true;
+      return withUserFields(measured, row);
+    }
+    return row;
   });
   return changed ? next : current;
 }
