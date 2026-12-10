@@ -19,7 +19,8 @@ import {
 import {
   committedEditBodySelection,
   ghostBodiesFor,
-  historyFeatureFocus
+  historyFeatureFocus,
+  selectionAfterCommittedEdit
 } from './historyFocus';
 
 function body(
@@ -406,74 +407,69 @@ function patternedRing() {
 }
 
 describe('committedEditBodySelection (#2371)', () => {
-  /** The command's picks, unchanged from Done to the landing. */
-  const held = (bodyIds: BodyId[]) => ({ atDone: bodyIds, now: [...bodyIds] });
-
   it("leaves a pattern edit's consumed seed for the rebuilt result", () => {
     const { doc, seedId, resultId, row, visible } = patternedRing();
-    const selected = committedEditBodySelection(
-      doc,
-      row.featureId,
-      held([seedId]),
-      visible
-    );
+    const selected = committedEditBodySelection(doc, row.featureId, visible);
     expect(selected).toEqual([resultId]);
     expect(selected).not.toContain(seedId);
   });
 
   it('selects nothing when the result is not on screen as the edit lands', () => {
-    const { doc, seedId, resultId, row, visible } = patternedRing();
+    const { doc, resultId, row, visible } = patternedRing();
     expect(
       committedEditBodySelection(
         doc,
         row.featureId,
-        held([seedId]),
         (id) => id !== resultId && visible(id)
       )
     ).toEqual([]);
   });
 
-  it('leaves a selection changed while Done validated alone', () => {
-    const { doc, seedId, resultId, row, visible } = patternedRing();
-    expect(
-      committedEditBodySelection(
-        doc,
-        row.featureId,
-        { atDone: [seedId], now: [resultId] },
-        visible
-      )
-    ).toBeNull();
-    expect(
-      committedEditBodySelection(
-        doc,
-        row.featureId,
-        { atDone: [seedId], now: [] },
-        visible
-      )
-    ).toBeNull();
-  });
-
   it('selects nothing for a feature the model no longer has', () => {
-    const { doc, seedId, visible } = patternedRing();
+    const { doc, visible } = patternedRing();
     expect(
-      committedEditBodySelection(
-        doc,
-        'feature_gone' as FeatureId,
-        held([seedId]),
-        visible
-      )
+      committedEditBodySelection(doc, 'feature_gone' as FeatureId, visible)
     ).toEqual([]);
   });
 
   it("selects a Boolean edit's result rather than its consumed operands", () => {
     const { doc, bracket: feature, visible, bracketBodyId } = bracket(true);
-    expect(
-      committedEditBodySelection(
-        doc,
-        feature.featureId,
-        held(doc.bodyOrder.slice(0, 2)),
-        visible
-      )
-    ).toEqual([bracketBodyId]);
+    expect(committedEditBodySelection(doc, feature.featureId, visible)).toEqual(
+      [bracketBodyId]
+    );
+  });
+});
+
+describe('selectionAfterCommittedEdit (#2371)', () => {
+  const seed = 'body_seed' as BodyId;
+  const result = 'body_result' as BodyId;
+
+  it("replaces the command's own picks with the edit's result", () => {
+    const picks = [seed];
+    expect(selectionAfterCommittedEdit(picks, picks, [result])).toEqual([
+      result
+    ]);
+  });
+
+  it('keeps a selection the user changed while Done validated', () => {
+    const picks = [seed];
+    const swept = [result];
+    expect(selectionAfterCommittedEdit(swept, picks, [])).toBe(swept);
+    const cleared: BodyId[] = [];
+    expect(selectionAfterCommittedEdit(cleared, picks, [result])).toBe(cleared);
+  });
+
+  it('keeps a fresh pick of the same bodies the command had picked', () => {
+    const picks = [seed];
+    // Box-selected again after an empty sweep: the same body, the user's.
+    const picked = [seed];
+    expect(selectionAfterCommittedEdit(picked, picks, [result])).toBe(picked);
+  });
+
+  it('keeps the selection when no command mirrored its picks', () => {
+    const selection = [seed];
+    expect(selectionAfterCommittedEdit(selection, null, [result])).toBe(
+      selection
+    );
   });
 });

@@ -148,33 +148,32 @@ function blendFacesOf(
  * selection becomes what the feature's History row selects on the
  * committed model instead: its rebuilt result while that is on screen, or
  * nothing when a later feature consumed it (its row lights faces then).
- *
- * Null leaves the selection alone: one changed while Done validated (a box
- * sweep, say) is the user's, not the command's picks.
  */
 export function committedEditBodySelection(
   document: ProjectDocument,
   featureId: FeatureId,
-  selection: {
-    /** The selection when Done was pressed: the command's picks. */
-    atDone: readonly BodyId[];
-    /** The selection as the edit lands. */
-    now: readonly BodyId[];
-  },
   /** Whether a body is on screen as the edit lands. */
   isVisible: (bodyId: BodyId) => boolean
-): BodyId[] | null {
-  const { atDone, now } = selection;
-  if (
-    atDone.length !== now.length ||
-    atDone.some((bodyId, index) => now[index] !== bodyId)
-  ) {
-    return null;
-  }
+): BodyId[] {
   const feature = findFeature(document, featureId);
   if (!feature) return [];
   const focus = historyFeatureFocus(document, feature, isVisible);
   return focus.kind === 'bodies' ? focus.bodyIds : [];
+}
+
+/**
+ * #2371: the selection once an edit lands. Only the command's own picks
+ * (the very array it mirrored into the selection) give way to `next`. Any
+ * other selection is one the user made while Done validated and stays,
+ * even when it names the same bodies: a fresh pick of the seed is the
+ * user's, so the arrays are compared by identity, not by contents.
+ */
+export function selectionAfterCommittedEdit(
+  current: BodyId[],
+  commandPicks: readonly BodyId[] | null,
+  next: BodyId[]
+): BodyId[] {
+  return commandPicks !== null && current === commandPicks ? next : current;
 }
 
 /** The consumed bodies a focus draws as ghosts, resolved for the viewer. */

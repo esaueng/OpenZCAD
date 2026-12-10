@@ -1289,7 +1289,8 @@ import {
   committedEditBodySelection,
   ghostBodiesFor,
   historyFeatureFocus,
-  isCutFace
+  isCutFace,
+  selectionAfterCommittedEdit
 } from './lib/historyFocus';
 import { useLocalAutoFrame } from './hooks/useLocalAutoFrame';
 import type { AutoFrameRequest } from './lib/autoFrame';
@@ -4586,6 +4587,12 @@ export function App() {
   // behind there.
   const selectedBodyIdsRef = useRef(selectedBodyIds);
   selectedBodyIdsRef.current = selectedBodyIds;
+  /**
+   * #2371: the array a body command last mirrored into the selection, by
+   * identity, so a landing edit tells its own picks from a body the user
+   * picked again meanwhile.
+   */
+  const commandPickBodyIdsRef = useRef<readonly BodyId[] | null>(null);
   /**
    * Faces taken by one box sweep with the Face filter. They are the selection
    * only while the body selection that sweep set is still the one in force:
@@ -15678,7 +15685,6 @@ export function App() {
     const picksSelected = Boolean(
       inPlaceBodyMode(inPlaceRef.current.spec, inPlaceRef.current.options)
     );
-    const selectedAtDone = selectedBodyIdsRef.current;
     // The edit stays open until this lands: refused, it is still there to
     // correct and try again.
     applyValidatedFeature(
@@ -15691,31 +15697,33 @@ export function App() {
         // consumed picks for what the feature's row selects on the
         // committed model: its rebuilt result, or nothing. Kept, the
         // readout went on sizing the seed body a pattern had consumed.
-        // Visibility and the selection are read as the edit lands.
+        // Visibility and the selection are read as the edit lands: one the
+        // user made while Done validated, even of the same bodies, stays.
         const landed = managerRef.current?.document;
-        const next =
+        if (
           committed &&
           picksSelected &&
           landed &&
           inPlaceRef.current.editing === edit
-            ? committedEditBodySelection(
-                landed,
-                edit.featureId,
-                { atDone: selectedAtDone, now: selectedBodyIdsRef.current },
-                (bodyId) => {
-                  const body = ownEntry(
-                    landed.derived.bodyRepresentations,
-                    bodyId
-                  );
-                  return Boolean(
-                    body &&
-                    !body.consumed &&
-                    !hiddenBodyIdsRef.current.has(bodyId)
-                  );
-                }
-              )
-            : null;
-        if (next) setSelectedBodyIds(next);
+        ) {
+          const next = committedEditBodySelection(
+            landed,
+            edit.featureId,
+            (bodyId) => {
+              const body = ownEntry(landed.derived.bodyRepresentations, bodyId);
+              return Boolean(
+                body && !body.consumed && !hiddenBodyIdsRef.current.has(bodyId)
+              );
+            }
+          );
+          setSelectedBodyIds((current) =>
+            selectionAfterCommittedEdit(
+              current,
+              commandPickBodyIdsRef.current,
+              next
+            )
+          );
+        }
         inPlaceRef.current.settleEdit(edit, committed);
       },
       withdrawn
@@ -33914,9 +33922,9 @@ export function App() {
   // command keeps its bodies.
   useEffect(() => {
     if (inPlaceBodyIds === null) return;
-    setSelectedBodyIds(
-      inPlaceBodyIds ? (inPlaceBodyIds.split(',') as BodyId[]) : []
-    );
+    const picks = inPlaceBodyIds ? (inPlaceBodyIds.split(',') as BodyId[]) : [];
+    commandPickBodyIdsRef.current = picks;
+    setSelectedBodyIds(picks);
   }, [inPlaceBodyIds, inPlaceBaseVersion]);
   /**
    * What a fillet's or chamfer's card offered besides its fields: every
