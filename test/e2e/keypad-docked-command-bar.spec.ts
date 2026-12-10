@@ -86,29 +86,37 @@ test(
       .toBe(true);
 
     // A radius that builds, typed into the running command: the value
-    // opens on the bar, its row ending just above the bar's top.
+    // opens near the stage's foot, clear of the bar (docked on it, or over
+    // its chip kept at the canvas's edge just above it).
     const keypad = page.locator('.numeric-keypad');
     const apply = keypad.getByRole('button', { name: /^Apply/ });
+    const done = bar.getByRole('button', { name: /Done/ });
+    const barTop = async () => (await bar.boundingBox())?.y ?? null;
     const clearance = async () => {
-      const [pad, card] = await Promise.all([
-        keypad.boundingBox(),
-        bar.boundingBox()
-      ]);
-      return pad && card ? card.y - (pad.y + pad.height) : null;
+      const [pad, top] = await Promise.all([keypad.boundingBox(), barTop()]);
+      return pad && top !== null ? top - (pad.y + pad.height) : null;
     };
     await page.keyboard.type('1');
     await expect(keypad).toBeVisible();
     await expect(apply).toBeEnabled({ timeout: 30_000 });
+    // That radius built, so the bar is at its resting height.
+    await expect(done).toBeEnabled({ timeout: 30_000 });
     const resting = await clearance();
+    const restingTop = await barTop();
     expect(resting).not.toBeNull();
     expect(resting!).toBeGreaterThanOrEqual(0);
-    expect(resting!).toBeLessThanOrEqual(16);
 
     // Far more than the 10 mm cylinder can take: the kernel refuses it and
-    // the bar grows by its sentence, up into where the value stood.
+    // the bar grows by its sentence.
     await keypad.locator('input').fill('1000');
     const status = bar.getByRole('status');
     await expect(status).toContainText(/^R: \S/, { timeout: 30_000 });
+
+    // The bar grew past the gap the value stood in, so a value left where it
+    // was placed would be under it: the case this guards.
+    await expect
+      .poll(async () => restingTop! - (await barTop())!)
+      .toBeGreaterThan(resting!);
 
     // The control rises with the bar: its row ends above the bar's top, and
     // both the sentence and the control take a pointer where they are drawn.
@@ -123,7 +131,7 @@ test(
     const box = (await apply.boundingBox())!;
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
     await expect(keypad).toHaveCount(0);
-    await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
+    await expect(done).toBeEnabled({
       timeout: 30_000
     });
   }
