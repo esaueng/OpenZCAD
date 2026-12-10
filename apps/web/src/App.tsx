@@ -5118,10 +5118,33 @@ export function App() {
       ? featureAttribution.featureWarnings
       : [];
   }
+  /**
+   * The same record, readable at once by handlers a render has not caught up
+   * with, and only when the rebuild typed its warnings: an empty list stands
+   * for "no row fails", which a rebuild that typed none never said.
+   */
+  const typedFeatureWarningsRef = useRef<{
+    derived: ProjectDocument['derived'];
+    featureWarnings: readonly FeatureWarning[];
+  } | null>(null);
+  /** The typed warnings of `derived`, when this session holds them. */
+  function typedFeatureWarningsOf(
+    derived: ProjectDocument['derived']
+  ): readonly FeatureWarning[] | undefined {
+    return (
+      derived.featureWarnings ??
+      (typedFeatureWarningsRef.current?.derived === derived
+        ? typedFeatureWarningsRef.current.featureWarnings
+        : undefined)
+    );
+  }
   function recordFeatureAttribution(
     committed: ProjectDocument,
     derived: ProjectDocument['derived']
   ): void {
+    typedFeatureWarningsRef.current = derived.featureWarnings
+      ? { derived: committed.derived, featureWarnings: derived.featureWarnings }
+      : null;
     setFeatureAttribution({
       derived: committed.derived,
       featureWarnings: derived.featureWarnings ?? []
@@ -37773,6 +37796,10 @@ export function App() {
       offset,
       KERNEL_BUILD.packageVersion
     );
+    // The committed document carries no typed warnings; without the
+    // session's, an approximate fillet's advisory would withhold the route
+    // placed before the fillets — the route its NURBS band needs.
+    const featureWarnings = typedFeatureWarningsOf(base.derived);
     const plan = planFaceOffset({
       document: base,
       bodyId,
@@ -37781,7 +37808,8 @@ export function App() {
       offset,
       localOnly: target.localFaceOffset || sampledShoulder,
       ...(exact === undefined ? {} : { exact }),
-      ...(ambiguousRim ? { ambiguousRim } : {})
+      ...(ambiguousRim ? { ambiguousRim } : {}),
+      ...(featureWarnings ? { featureWarnings } : {})
     });
     if (
       !plan ||

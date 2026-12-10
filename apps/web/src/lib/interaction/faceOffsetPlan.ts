@@ -17,6 +17,7 @@ import type {
   BodyId,
   FaceTopology,
   FeatureNode,
+  FeatureWarning,
   ParamValue,
   ProjectDocument
 } from '@openzcad/shared';
@@ -110,6 +111,11 @@ export interface FaceOffsetPlanInput {
   ambiguousRim?: 'chamfer' | 'draft';
   /** Explicitly chosen local face extrusion. */
   localOnly?: boolean;
+  /**
+   * The session's typed warnings for `document.derived`, which a committed
+   * document no longer carries (`OffsetBeforeBlendsInput.featureWarnings`).
+   */
+  featureWarnings?: readonly FeatureWarning[];
 }
 
 const DIRECT_EDIT_NAME = 'Offset face';
@@ -515,6 +521,9 @@ export function planFaceOffset(
               ...(reuse ? { reuse } : {}),
               ...(input.ambiguousRim
                 ? { ambiguousRim: input.ambiguousRim }
+                : {}),
+              ...(input.featureWarnings
+                ? { featureWarnings: input.featureWarnings }
                 : {})
             })
         }),

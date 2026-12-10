@@ -103,6 +103,15 @@ export interface OffsetBeforeBlendsInput {
    * the same document.
    */
   reuse?: OffsetBeforeBlendsReuse;
+  /**
+   * The typed warnings of `document.derived`, when the document no longer
+   * carries them. A committed document has them stripped
+   * (`attachDerivedState`) and the session holds them beside it
+   * (`typedFeatureWarningsOf` in App); without them every warning, an
+   * approximate fillet's advisory included, could be a failing row's, and
+   * no route is offered.
+   */
+  featureWarnings?: readonly FeatureWarning[];
 }
 
 type BlendFeature = FeatureNode & {
@@ -242,6 +251,11 @@ interface RouteParts {
   place: AnyCommand;
   /** The trailing blends, in history order. */
   blends: readonly BlendFeature[];
+  /**
+   * `OffsetBeforeBlendsInput.featureWarnings`, for `followMovedEdges` on a
+   * base that carries none.
+   */
+  featureWarnings?: readonly FeatureWarning[];
 }
 
 const partsOf = new WeakMap<OffsetBeforeBlends, RouteParts>();
@@ -322,9 +336,9 @@ export function offsetBeforeBlends(
   // A row that does not build today is not replayed either: on the moved
   // face its stale pick could start to resolve, and its change would ride
   // along with this one.
-  const failing = failed(document.derived.featureWarnings);
-  const unattributed =
-    !document.derived.featureWarnings && document.derived.warnings.length > 0;
+  const attributed = input.featureWarnings ?? document.derived.featureWarnings;
+  const failing = failed(attributed);
+  const unattributed = !attributed && document.derived.warnings.length > 0;
   for (const feature of features.slice(toIndex)) {
     if (isFeatureSuppressed(feature)) continue;
     const replayed =
@@ -380,7 +394,8 @@ export function offsetBeforeBlends(
         { featureId, toIndex },
         `Place before ${before.name}`
       ),
-      blends
+      blends,
+      ...(attributed ? { featureWarnings: attributed } : {})
     },
     { featureId, before, sourceBodyId, ids },
     new Map(
@@ -488,7 +503,9 @@ export function followMovedEdges(
 ): OffsetBeforeBlends | 'needs-topology' | null {
   const parts = partsOf.get(route);
   if (!parts || !rebuilt.featureWarnings) return null;
-  const already = failed(base.derived.featureWarnings);
+  // A committed `base` carries no typed warnings; the route keeps the ones
+  // it was planned with.
+  const already = failed(base.derived.featureWarnings ?? parts.featureWarnings);
   const broke = failed(rebuilt.featureWarnings);
   for (const id of already) broke.delete(id);
   if (broke.has(route.featureId)) return null;

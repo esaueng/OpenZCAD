@@ -612,6 +612,43 @@ describe('offsetBeforeBlends', () => {
       delete unattributed.derived.featureWarnings;
       expect(build(model, model.picked[0]!, unattributed)).toBeNull();
     });
+
+    it('reads the typed warnings the session holds for a committed document', () => {
+      // A committed document's `derived` has its typed warnings stripped; an
+      // approximate fillet's advisory is then a bare string. The session's
+      // record says what it is, and only a failing row withholds the route.
+      const model = twiceFilleted();
+      const fillet = listFeaturesInOrder(model.document)[1]!;
+      const record = (kind: FeatureWarning['kind']): FeatureWarning => ({
+        featureId: fillet.featureId,
+        featureName: fillet.name,
+        message: `Feature "${fillet.name}": ${kind}.`,
+        kind
+      });
+      const committed = (warning: FeatureWarning): ProjectDocument => {
+        const { featureWarnings: _typed, ...derived } = model.document.derived;
+        return {
+          ...model.document,
+          derived: { ...derived, warnings: [warning.message] }
+        };
+      };
+      const advisory = record('advisory');
+      const failing = record('build-failed');
+      const routed = (document: ProjectDocument, typed?: FeatureWarning[]) =>
+        offsetBeforeBlends({
+          document,
+          bodyId: model.bodyId,
+          face: model.picked[0]!,
+          offset: 2.5,
+          name: 'Offset face',
+          ...(typed ? { featureWarnings: typed } : {})
+        });
+      expect(routed(committed(advisory))).toBeNull();
+      expect(routed(committed(advisory), [advisory])?.before.name).toBe(
+        'Fillet 1'
+      );
+      expect(routed(committed(failing), [failing])).toBeNull();
+    });
   });
 
   it('takes the row ids and picks of an earlier value of the same drag', () => {

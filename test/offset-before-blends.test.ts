@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CommandManager } from '@openzcad/command-system';
 import {
   affectedFeatureTargets,
+  attachDerivedState,
   directEditBody,
   filletEdges,
   listFeaturesInOrder,
@@ -281,6 +282,86 @@ describe(
       expect(
         again?.derived.bodyRepresentations[bodyId]!.bbox.max.x
       ).toBeCloseTo(body.bbox.max.x + 5, 7);
+    });
+
+    it('is offered on the document as the app holds it, with only advisories', async () => {
+      // The app plans on its committed document, whose typed warnings
+      // `attachDerivedState` strips; the session keeps them beside it. The
+      // fillets that refuse the local move here are NURBS fits, so their
+      // approximation advisories are always there: read without the
+      // session's record, they withheld the route on every such part.
+      const typed = document.derived.featureWarnings ?? [];
+      expect(document.derived.warnings.length).toBeGreaterThan(0);
+      expect(typed.length).toBe(document.derived.warnings.length);
+      expect(typed.every((warning) => warning.kind === 'advisory')).toBe(true);
+      const committed = attachDerivedState(document, document.derived);
+      expect(committed.derived.featureWarnings).toBeUndefined();
+
+      const face = boxFace(body, 'x-max');
+      const plan = (featureWarnings?: typeof typed) => {
+        const planned = planFaceOffset({
+          document: committed,
+          bodyId,
+          face,
+          faceHash: face.hash,
+          offset: 3,
+          ...(featureWarnings ? { featureWarnings } : {})
+        });
+        if (planned?.kind !== 'direct-edit') {
+          throw new Error(`Expected a local plan, got ${planned?.kind}.`);
+        }
+        return planned;
+      };
+      expect(plan().beforeBlends?.()).toBeNull();
+      const first = plan(typed).beforeBlends?.();
+      expect(first?.before.name).toBe('Side fillet');
+      if (!first) return;
+
+      // Followed and judged against the committed document, as the release
+      // does.
+      const unfollowed = await adapter.syncDocument(
+        first.command.apply(committed)
+      );
+      const followed = followMovedEdges(first, committed, unfollowed);
+      expect(followed).not.toBeNull();
+      expect(followed).not.toBe('needs-topology');
+      if (!followed || followed === 'needs-topology') return;
+      const candidate = followed.command.apply(committed);
+      const derived = await adapter.syncDocument(candidate);
+      expect(
+        directEditVerdict({
+          command: followed.command,
+          targetBodyId: bodyId,
+          derived,
+          base: committed,
+          documentMoved: false,
+          validationTargets: affectedFeatureTargets(
+            candidate,
+            followed.featureId
+          )
+        })
+      ).toBeNull();
+      expect(introducesBuildFailure(committed.derived, derived)).toBe(false);
+      expect(derived.bodyRepresentations[bodyId]!.bbox.max.x).toBeCloseTo(
+        body.bbox.max.x + 3,
+        7
+      );
+
+      // A row the session knows is failing still withholds it.
+      const replayed = listFeaturesInOrder(document).find(
+        (feature) => feature.name === 'Back fillet'
+      )!;
+      expect(
+        plan([
+          ...typed,
+          {
+            featureId: replayed.featureId,
+            featureName: replayed.name,
+            message: `Feature "${replayed.name}": failed.`,
+            kind: 'build-failed'
+          }
+        ]).beforeBlends?.()
+      ).toBeNull();
     });
 
     it('asks a drag frame for the topology it deferred', async () => {
