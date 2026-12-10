@@ -237,6 +237,26 @@ function everyExport(document: ProjectDocument, ids: BodyId[]) {
   ]);
 }
 
+/**
+ * `document` without the part `componentId` and its joints: the assembly
+ * Assemble solves when that part's row shows nothing for it.
+ */
+function without(document: ProjectDocument, componentId: string) {
+  const set = document.assembly!;
+  return {
+    ...document,
+    assembly: {
+      ...set,
+      components: set.components.filter((c) => c.id !== componentId),
+      joints: set.joints.filter(
+        (j) =>
+          j.parent.componentId !== componentId &&
+          j.child.componentId !== componentId
+      )
+    }
+  };
+}
+
 function expectAll(
   results: PromiseSettledResult<unknown>[],
   outcome: string | RegExp
@@ -345,19 +365,21 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
       expectAll(await everyExport(leftOut, ids), 'fulfilled');
   }, 240_000);
 
-  it('refuses a joint between parts it writes that its poses break, through a part it leaves out', async () => {
-    // Re-check of #3042: the crank–coupler joint saved after the tie, and
-    // the rocker pinned to Lean, which builds none. The writer's solve
-    // still poses the coupler through the rocker and the tie (main does
-    // the same), so the file would hold the crank and coupler 5° apart at
-    // their joint: that is written open, and refused.
+  it('poses without a pinned part whose row shows nothing, as Assemble draws it (#3045)', async () => {
+    // The crank–coupler joint saved after the tie, and the rocker pinned
+    // to Lean, which builds none: Assemble draws ground, crank and coupler
+    // as a chain, the rocker and its joints left out. The writer poses the
+    // same chain, in scope or not, rather than the coupler through the
+    // rocker and the tie (5° open), so the crank–coupler joint is written
+    // closed and the file is what Assemble shows.
     const { document, bodies, rockerFeature } = fourBar(5, {
       couplerLast: true
     });
-    const leftOut = updateAssemblyComponent(
-      withRows(document, rockerFeature, 'full'),
-      { componentId: 'rocker', configurationId: 'lean' }
-    );
+    const full = withRows(document, rockerFeature, 'full');
+    const leftOut = updateAssemblyComponent(full, {
+      componentId: 'rocker',
+      configurationId: 'lean'
+    });
     const gap = assemblyLoopClosureGaps(
       leftOut.assembly!,
       new Map(),
@@ -365,30 +387,30 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
       new Set()
     ).get('coupler')!;
     expect(gap.angular).toBeGreaterThan(4 * DEG);
-    expectAll(await everyExport(leftOut, bodies.slice(0, 3)), ANY_OPEN);
-    // Closed at the tie, the same layout is written.
-    const closed = fourBar(0, { couplerLast: true });
-    expectAll(
-      await everyExport(
-        updateAssemblyComponent(
-          withRows(closed.document, closed.rockerFeature, 'full'),
-          { componentId: 'rocker', configurationId: 'lean' }
-        ),
-        closed.bodies.slice(0, 3)
-      ),
-      'fulfilled'
-    );
-  }, 240_000);
+    const chain = without(leftOut, 'rocker');
+    for (const ids of [bodies.slice(0, 3), bodies.slice(0, 4)]) {
+      expectAll(await everyExport(leftOut, ids), 'fulfilled');
+      expect(await adapter.exportStl(leftOut, ids)).toBe(
+        await adapter.exportStl(chain, bodies.slice(0, 3))
+      );
+    }
+    // Pinned to Spare, which builds it, the rocker closes the loop open as
+    // Assemble shows it: refused, whether or not the file holds it.
+    const spare = updateAssemblyComponent(full, {
+      componentId: 'rocker',
+      configurationId: 'spare'
+    });
+    for (const ids of [bodies.slice(0, 3), bodies.slice(0, 4)])
+      expectAll(await everyExport(spare, ids), ANY_OPEN);
+  }, 300_000);
 
-  it('checks the loops the writer’s own solve poses, through a part the file leaves out', async () => {
-    // Review of #3042: a bypass pinned to a row that suppresses it is not
-    // in the file, but the writer's solve keeps it and drives the crank to
-    // 45° through it, against the crank joint's 40°: the four-bar is
-    // written open. Checked on a solve without the bypass, it would close.
+  it('drives no part through a pinned part whose row shows nothing (#3045)', async () => {
+    // A bypass holding the crank 5° off its joint: built, the four-bar is
+    // open, as Assemble shows it. Pinned to Lean, which suppresses it,
+    // Assemble leaves the bypass out and the crank sits on its own joint:
+    // the four-bar closes, and the writer poses it so.
     const { document, bodies } = fourBar(0, { bypass: true });
     const bypassFeature = featureNamed(document, 'Bypass');
-    // Built, the bypass holds the crank 5° off its joint: open, as
-    // Assemble shows it. Suppressed by the active row, the four-bar closes.
     const full = withRows(document, bypassFeature, 'full');
     expectAll(await everyExport(full, bodies.slice(0, 4)), ANY_OPEN);
     expectAll(
@@ -402,11 +424,11 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
       componentId: 'bypass',
       configurationId: 'lean'
     });
-    for (const result of await everyExport(pinned, bodies.slice(0, 4)))
-      expect(String((result as PromiseRejectedResult).reason)).toMatch(
-        ANY_OPEN
-      );
-  }, 240_000);
+    expectAll(await everyExport(pinned, bodies.slice(0, 4)), 'fulfilled');
+    expect(await adapter.exportStl(pinned, bodies.slice(0, 4))).toBe(
+      await adapter.exportStl(without(full, 'bypass'), bodies.slice(0, 4))
+    );
+  }, 300_000);
 
   it('counts a pinned part the export writes from the active row instead (#2463)', async () => {
     // Review of #3042: Boss is pinned to Large, which cannot be built; the
