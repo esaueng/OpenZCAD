@@ -559,11 +559,12 @@ export function pairwiseBodyClash<Id>(
  * (every body of a mesh export). Only pairs whose bodies' boxes come within
  * the length tolerance are queried, found by a sweep along x, so bodies
  * apart cost a box each rather than a boolean or a distance query a pair.
- * A pair left out is proven clear by its boxes and never touching: the
- * tolerance is the whole set's, at least any pair's `exactSolidClash`
- * uses. An operand with an unknown pairs with every other as that
- * unknown; one with no solids has no material to clash. Pairs keep input
- * order.
+ * A pair left out is proven clear by its boxes and never touching: each
+ * pair is held to its own bodies' tolerance, at least that of any solid
+ * pair inside it (`exactSolidClash`), and the sweep stops only past the
+ * whole set's, which is larger still. An operand with an unknown pairs
+ * with every other as that unknown, as `pairwiseBodyClash` does. Pairs
+ * keep input order.
  */
 export function nearPairwiseBodyClash<Id>(
   kernel: RemusKernel,
@@ -603,16 +604,15 @@ export function nearPairwiseBodyClash<Id>(
       const j = swept[m]!;
       const right = boxes[j]!;
       if (right[0] - left[3] > tolerance) break;
-      if (boxGap(left, right) <= tolerance) near.push(i < j ? [i, j] : [j, i]);
+      if (boxGap(left, right) <= Math.max(pairDiagonal(left, right), 1) * 1e-9)
+        near.push(i < j ? [i, j] : [j, i]);
     }
   }
   operands.forEach((operand, i) => {
     if (!('unknown' in operand)) return;
     operands.forEach((other, j) => {
-      if (i === j) return;
-      if ('unknown' in other) {
-        if (i < j) near.push([i, j]);
-      } else if (other.solids.length > 0) near.push(i < j ? [i, j] : [j, i]);
+      if (i === j || ('unknown' in other && j < i)) return;
+      near.push(i < j ? [i, j] : [j, i]);
     });
   });
   near.sort((x, y) => x[0] - y[0] || x[1] - y[1]);

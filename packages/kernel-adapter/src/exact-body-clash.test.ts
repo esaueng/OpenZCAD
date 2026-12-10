@@ -303,6 +303,17 @@ describe('near pairwise clash (#2367)', () => {
     expect(nearPairwiseBodyClash(kernel, operands)).toEqual([]);
     // 780 pairs, every one apart: no boolean and no distance query.
     expect(calls).toEqual([]);
+    // Each pair is held to its own scale: a body a million kilometres off
+    // does not widen the grid's tolerance to a metre and pull its pairs in.
+    const outlier = {
+      id: 40,
+      solids: [moved(real, real.makeBox(1, 1, 1), 1e12, 0, 0)]
+    };
+    const spread = counting(real);
+    expect(
+      nearPairwiseBodyClash(spread.kernel, [...operands, outlier])
+    ).toEqual([]);
+    expect(spread.calls).toEqual([]);
   });
 
   it('answers the pairs that meet as the full pairwise query does, in input order', () => {
@@ -332,13 +343,13 @@ describe('near pairwise clash (#2367)', () => {
       ['low', 'sunk', 'interference'],
       ['low', 'scan', 'unknown'],
       ['high', 'scan', 'unknown'],
-      ['sunk', 'scan', 'unknown']
+      ['sunk', 'scan', 'unknown'],
+      ['scan', 'empty', 'unknown']
     ]);
     expect(near[1]!.verdict).toMatchObject({ touching: true });
-    // Every pair it leaves out is apart and not touching in the full query,
-    // or names a body with no material to share.
+    // Every pair it leaves out is apart and not touching in the full query.
     for (const pair of full) {
-      if (isNear(pair) || pair.b === 'empty') continue;
+      if (isNear(pair)) continue;
       expect(pair.verdict).toMatchObject({ kind: 'clear', touching: false });
     }
   });

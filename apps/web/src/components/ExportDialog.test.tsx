@@ -651,6 +651,7 @@ describe('ExportDialog', () => {
     // Touching is not overlap: that pair is not listed as one.
     expect(pairs.queryByText('Slab C and Pin')).toBeNull();
     expect(screen.queryByText(/ready for slicing/)).toBeNull();
+    expect(screen.getByText(/Combine the bodies/)).toBeInTheDocument();
     // A warning, not a hold: an intended overlap exports as it is.
     await user.click(screen.getByRole('button', { name: /^Export 3MF/ }));
     expect(props.onExport).toHaveBeenCalledWith('3mf', 0.08);
@@ -707,6 +708,11 @@ describe('ExportDialog', () => {
       results.getByText('1 pair could not be checked')
     ).toBeInTheDocument();
     expect(screen.queryByText(/ready for slicing/)).toBeNull();
+    // Not established, so not called an overlap to combine away.
+    expect(
+      screen.getByText(/may or may not share material/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Combine the bodies/)).toBeNull();
   });
 
   /**

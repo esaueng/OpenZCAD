@@ -1483,9 +1483,9 @@ export function ExportDialog({
                 ))}
               </ul>
               <p className="export-dialog-hint">
-                The file keeps the overlap as it is, and a slicer may print the
-                shared material twice. Combine the bodies, or export as is if
-                the overlap is intended.
+                {overlap?.label === 'Bodies overlap'
+                  ? 'The file keeps the overlap as it is, and a slicer may print the shared material twice. Combine the bodies, or export as is if the overlap is intended.'
+                  : 'These bodies may or may not share material. The file keeps them as they are.'}
               </p>
             </>
           ) : null}
