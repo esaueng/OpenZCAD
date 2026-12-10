@@ -153,26 +153,39 @@ export function roundSweepPosition(
 const SWEEP_SPAN_MAX_DECIMALS = 100;
 
 /**
- * `value · 10^decimals` rounded up, exactly, for a finite `value` ≥ 0 read
- * as the decimal JavaScript writes for it (0.01 is 0.01, not the binary
- * fraction a hair above it).
+ * `value · 10^decimals` rounded up (toward +∞), exactly, for a finite
+ * `value` read as the decimal JavaScript writes for it (0.01 is 0.01, not
+ * the binary fraction a hair above it).
  */
 function ceilScaled(value: number, decimals: number): bigint {
-  const [coefficient = '0', exponent = '0'] = String(value).split('e');
+  const written = String(value);
+  const negative = written.startsWith('-');
+  const [coefficient = '0', exponent = '0'] = written
+    .replace(/^-/, '')
+    .split('e');
   const [whole = '0', fraction = ''] = coefficient.split('.');
   const digits = BigInt(whole + fraction);
   const shift = Number(exponent) - fraction.length + decimals;
-  if (shift >= 0) return digits * 10n ** BigInt(shift);
+  if (shift >= 0) {
+    const scaled = digits * 10n ** BigInt(shift);
+    return negative ? -scaled : scaled;
+  }
   const divisor = 10n ** BigInt(-shift);
-  return (digits + divisor - 1n) / divisor;
+  const quotient = digits / divisor;
+  // Up: a positive remainder adds a step; a negative one is dropped.
+  if (negative) return -quotient;
+  return digits % divisor > 0n ? quotient + 1n : quotient;
 }
 
 /** `steps · 10^-decimals` written out with exactly `decimals` decimals. */
 function scaledText(steps: bigint, decimals: number): string {
-  const digits = steps.toString().padStart(decimals + 1, '0');
+  const sign = steps < 0n ? '-' : '';
+  const digits = (steps < 0n ? -steps : steps)
+    .toString()
+    .padStart(decimals + 1, '0');
   return decimals > 0
-    ? `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`
-    : digits;
+    ? `${sign}${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`
+    : `${sign}${digits}`;
 }
 
 /**
@@ -205,7 +218,7 @@ export function formatSweepSpan(
         )
       : base;
   let text: string;
-  if (round === 'up' && value >= 0 && Number.isFinite(value)) {
+  if (round === 'up' && Number.isFinite(value)) {
     text = scaledText(ceilScaled(value, decimals), decimals);
   } else {
     const scale = 10 ** decimals;
@@ -215,8 +228,13 @@ export function formatSweepSpan(
   if (unit !== 's')
     return `${text}${unit === 'deg' ? '°' : ` ${unitSymbol(unit, lengthUnit)}`}`;
   // Seconds drop trailing zeros ("0.5 s", "2e-100 s"), in the number's own
-  // short form while that keeps every digit (15 significant at most).
-  const significant = text.replace('.', '').replace(/^0+|0+$/g, '').length;
+  // short form while that keeps every digit (15 significant at most). Text
+  // toFixed already wrote in exponent form (1e21 and up) is kept as it is.
+  if (text.includes('e')) return `${text} s`;
+  const significant = text
+    .replace(/^-/, '')
+    .replace('.', '')
+    .replace(/^0+|0+$/g, '').length;
   return significant <= 15
     ? `${Number(text)} s`
     : `${text.includes('.') ? text.replace(/\.?0+$/, '') : text} s`;

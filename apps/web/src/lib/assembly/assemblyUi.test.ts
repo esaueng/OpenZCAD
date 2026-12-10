@@ -82,6 +82,17 @@ describe('assembly presentation helpers', () => {
     expect(formatSweepSpan(Number.MAX_VALUE, 's', 'mm', 'up')).not.toContain(
       'Infinity'
     );
+    // Outside a sweep's own spans, still up and still whole: a negative
+    // rounds toward zero, and an exponent keeps its digits.
+    expect(formatSweepSpan(-0.016, 's', 'mm', 'up')).toBe('-0.01 s');
+    expect(formatSweepSpan(-0.01, 's', 'mm', 'up')).toBe('-0.01 s');
+    expect(formatSweepSpan(-1.234567890123456e30, 's', 'mm', 'up')).toBe(
+      '-1234567890123456000000000000000 s'
+    );
+    expect(formatSweepSpan(1.234567890123456e30, 's')).toBe(
+      '1.234567890123456e+30 s'
+    );
+    expect(formatSweepSpan(-0, 's', 'mm', 'up')).toBe('0 s');
     // Turns and lengths keep their decimals, a bound rounded up.
     expect(formatSweepSpan(10, 'deg')).toBe('10.0°');
     expect(formatSweepSpan(10 / 16, 'deg', 'mm', 'up')).toBe('0.7°');
