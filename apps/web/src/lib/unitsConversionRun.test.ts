@@ -258,9 +258,16 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
     const rows = [row('Cap to top', 'mm', 'current')];
     let loaded: readonly Measurement[] | undefined;
     const listeners = new Set<() => void>();
-    const prepareUnitsConversionInWorker = vi.fn(async () =>
-      preparedFor(source)
-    );
+    const prepareUnitsConversionInWorker = vi.fn(async () => ({
+      ...preparedFor(source),
+      measurements: {
+        projectId: source.projectId,
+        from: 'mm' as const,
+        to: 'inch' as const,
+        rows: [],
+        lost: []
+      }
+    }));
     vi.doMock('./unitsConversionWorkerClient', () => ({
       prepareUnitsConversionInWorker
     }));
@@ -290,6 +297,50 @@ describe('kept measurements across an in-place conversion (#2361)', () => {
     } finally {
       vi.doUnmock('./unitsConversionWorkerClient');
     }
+  });
+
+  it('says the kept rows were not checked when the worker could not check them', async () => {
+    const source = boxDocument();
+    const rows = [row('Cap to top', 'mm', 'current')];
+    // A passing preparation without a check: the worker's check failed.
+    const prepareUnitsConversionInWorker = vi.fn(async () =>
+      preparedFor(source)
+    );
+    vi.doMock('./unitsConversionWorkerClient', () => ({
+      prepareUnitsConversionInWorker
+    }));
+    try {
+      const run = host(new CommandManager(source, USER), {
+        keptMeasurements: () => rows
+      });
+      const preparation = await prepareStoredUnitsConversion(run, 'inch');
+      expect(preparation.ok && preparation.measurementsUnchecked).toBe(true);
+      // No rows at all is nothing to check, not an unchecked list.
+      const empty = host(new CommandManager(source, USER));
+      const none = await prepareStoredUnitsConversion(empty, 'inch');
+      expect(none.ok && none.measurementsUnchecked).toBe(undefined);
+    } finally {
+      vi.doUnmock('./unitsConversionWorkerClient');
+    }
+  });
+
+  it('says in the outcome when the kept rows were not checked', async () => {
+    withLockManager();
+    const source = boxDocument();
+    await saveLocalProject(source);
+    const manager = new CommandManager(source, USER);
+    const tab = await workspaceStorageClaim(source.projectId);
+    const prepared: PreparedConversion = {
+      ...preparedFor(source),
+      measurementsUnchecked: true
+    };
+    const run = host(manager, { ownership: tab.read });
+    run.sources.set(prepared, source);
+    const outcome = await convertStoredUnitsInPlace(run, prepared);
+    expect(outcome.ok && outcome.message).toMatch(
+      / Kept measurements could not be read, so they were not checked; any on a Boolean result may show Unresolved\.$/
+    );
+    tab.giveUp();
   });
 
   it('says the kept rows were not checked when their list never loads', async () => {

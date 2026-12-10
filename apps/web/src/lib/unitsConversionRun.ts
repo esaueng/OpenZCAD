@@ -184,10 +184,14 @@ export async function prepareStoredUnitsConversion(
     ...(signal ? { signal } : {}),
     ...(measurements ? { measurements } : {})
   });
-  // Kept rows that never loaded were not checked: the review says so
-  // rather than implying none would be affected.
+  // Kept rows that never loaded, or whose check could not run in the
+  // worker, were not checked: the review says so rather than implying none
+  // would be affected.
+  const unchecked =
+    measurements === undefined ||
+    (measurements.length > 0 && checked.ok && !checked.measurements);
   const preparation =
-    checked.ok && measurements === undefined
+    checked.ok && unchecked
       ? { ...checked, measurementsUnchecked: true as const }
       : checked;
   if (preparation.ok) host.sources.set(preparation, source);
@@ -257,7 +261,7 @@ export async function convertStoredUnitsInPlace(
         applyKeptMeasurementCheck(current, check, revision, bodies)
     );
   const { from, to } = prepared.payload;
-  const message = `Converted stored units to ${CONVERT_UNIT_WORDS[to]}. “${unitsConvertCheckpointName(from, to)}” was saved first: restore it from Revisions to go back.${lostKeptMeasurementsSentence(check)}`;
+  const message = `Converted stored units to ${CONVERT_UNIT_WORDS[to]}. “${unitsConvertCheckpointName(from, to)}” was saved first: restore it from Revisions to go back.${lostKeptMeasurementsSentence(check)}${uncheckedKeptMeasurementsSentence(prepared.measurementsUnchecked === true)}`;
   host.setStatus(message);
   return { ok: true, message };
 }
