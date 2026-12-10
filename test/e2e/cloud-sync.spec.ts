@@ -902,8 +902,14 @@ test('writes a canonical edit without waiting for the autosave debounce', async 
   // Outlasts the trailing debounce that follows the first derived rebuild.
   await page.waitForTimeout(1500);
 
-  await page.clock.install();
-  await page.clock.pauseAt(Date.now());
+  // Paused a fixed step past an explicit install time. Pausing at the test
+  // runner's `Date.now()` raced the page: the installed clock follows real
+  // time, so by the time the pause arrived it could already be past that
+  // instant ("Cannot fast-forward to the past"). Only timers armed after the
+  // install, never the edit's, fall due in the step.
+  const installedAt = Date.now();
+  await page.clock.install({ time: installedAt });
+  await page.clock.pauseAt(installedAt + 5_000);
   await renameProject(page, 'Saved Without Departure');
   await expect
     .poll(() => storedProjectNames(page), { timeout: SYNC_BUDGET_MS })

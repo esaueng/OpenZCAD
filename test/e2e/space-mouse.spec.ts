@@ -204,6 +204,85 @@ const sendReport = (page: Page, reportId: number, values: number[]) =>
     values
   ] as const);
 
+/**
+ * Holds the cap at `axes` (report 2, rotation) until the recorded view has
+ * turned more than `past` radians from `from` (the first recorded frame when
+ * null), read as `measure`, and lets go on that very frame. Returns how many
+ * frames were recorded when it let go: the neutral report replaces the held
+ * axes at once, so no later frame may turn the view.
+ *
+ * The page decides the release, frame by frame. A runner-side poll held the
+ * cap for as long as its round took: on a loaded runner the twist (2.4
+ * rad/s at full deflection) went most of a full turn before the poll saw it
+ * pass, and a turn near 2π reads as almost none (0.04 rad in a daily run).
+ */
+async function holdUntilTurned(
+  canvas: Locator,
+  axes: number[],
+  {
+    measure,
+    past,
+    minFrames = 0,
+    from = null
+  }: {
+    /** The whole camera turn, or the turn of the screen's up only. */
+    measure: 'orientation' | 'screen-up';
+    past: number;
+    /** Frames that must be recorded before the turn counts. */
+    minFrames?: number;
+    from?: number[] | null;
+  }
+): Promise<number> {
+  return canvas.evaluate(
+    (element, { axes, measure, past, minFrames, from }) =>
+      new Promise<number>((resolve, reject) => {
+        const frames = (
+          element as HTMLCanvasElement & { __orientations: number[][] }
+        ).__orientations;
+        const up = ([x, y, z, w]: number[]) => [
+          2 * (x! * y! - w! * z!),
+          1 - 2 * (x! * x! + z! * z!),
+          2 * (y! * z! + w! * x!)
+        ];
+        const dot = (a: number[], b: number[]) =>
+          a.reduce((sum, value, index) => sum + value * b[index]!, 0);
+        const turned = (a: number[], b: number[]) =>
+          measure === 'orientation'
+            ? 2 * Math.acos(Math.min(1, Math.abs(dot(a, b))))
+            : Math.acos(Math.min(1, Math.max(-1, dot(up(a), up(b)))));
+        const finish = (outcome: () => void) => {
+          element.removeEventListener('openzcad:e2e-camera-frame', onFrame);
+          window.clearTimeout(timer);
+          window.__spaceMouse!.report(2, [0, 0, 0]);
+          outcome();
+        };
+        // Registered after `recordOrientation`'s listener, so the frame is
+        // already recorded when this reads it.
+        const onFrame = () => {
+          const first = from ?? frames[0];
+          const last = frames.at(-1);
+          if (
+            frames.length > minFrames &&
+            first &&
+            last &&
+            turned(first, last) > past
+          )
+            finish(() => resolve(frames.length));
+        };
+        const timer = window.setTimeout(
+          () =>
+            finish(() =>
+              reject(new Error(`The view did not turn past ${past} rad.`))
+            ),
+          15_000
+        );
+        element.addEventListener('openzcad:e2e-camera-frame', onFrame);
+        window.__spaceMouse!.report(2, axes);
+      }),
+    { axes, measure, past, minFrames, from }
+  );
+}
+
 test.describe('3D mouse', () => {
   test(
     'a held twist turns the view until the cap is let go',
@@ -215,27 +294,14 @@ test.describe('3D mouse', () => {
       const before = await cameraState(canvas);
 
       // Twist at full deflection (report 2, Z rotation), held until the
-      // view has turned, then let go. Holding for a fixed time instead
-      // turned too little on a loaded runner, which draws fewer frames.
-      await sendReport(page, 2, [0, 0, 350]);
-      await expect
-        .poll(
-          async () => {
-            const held = (await cameraState(canvas)).orientations;
-            return (
-              held.length > 5 && angleBetween(held[0]!, held.at(-1)!) > 0.3
-            );
-          },
-          { timeout: 15_000 }
-        )
-        .toBe(true);
-      // Let go, counting the frames so far in the same call: the neutral
-      // report replaces the held axes at once, so no frame recorded after
-      // it may turn the view, however fast or slow the runner draws.
-      const held = await canvas.evaluate((element) => {
-        window.__spaceMouse!.report(2, [0, 0, 0]);
-        return (element as HTMLCanvasElement & { __orientations: number[][] })
-          .__orientations.length;
+      // view has turned, then let go on that frame. Holding for a fixed time
+      // instead turned too little on a loaded runner, which draws fewer
+      // frames; counting the frames at the release means no frame recorded
+      // after it may turn the view, however fast or slow the runner draws.
+      const held = await holdUntilTurned(canvas, [0, 0, 350], {
+        measure: 'orientation',
+        past: 0.3,
+        minFrames: 5
       });
       await expect
         .poll(() => stillFor(page, canvas, 400), { timeout: 15_000 })
@@ -314,21 +380,14 @@ test.describe('3D mouse', () => {
     const start = (await cameraState(canvas)).orientations.at(-1) ?? null;
 
     // Roll the cap (report 2, Y rotation: about the axis toward you), held
-    // until the picture has turned, then let go (a fixed hold turned too
-    // little on a loaded runner).
-    await sendReport(page, 2, [0, 350, 0]);
-    await expect
-      .poll(
-        async () => {
-          const held = (await cameraState(canvas)).orientations;
-          const from = start ?? held[0];
-          const to = held.at(-1);
-          return from && to ? angle3(screenUp(from), screenUp(to)) : 0;
-        },
-        { timeout: 15_000 }
-      )
-      .toBeGreaterThan(0.2);
-    await sendReport(page, 2, [0, 0, 0]);
+    // until the picture has turned, then let go on that frame (a fixed hold
+    // turned too little on a loaded runner, and a polled one could roll on
+    // past a half turn, where the screen's up reads as turned less).
+    await holdUntilTurned(canvas, [0, 350, 0], {
+      measure: 'screen-up',
+      past: 0.2,
+      from: start
+    });
     await page.waitForTimeout(400);
     const rolled = (await cameraState(canvas)).orientations;
     const first = start ?? rolled[0]!;
