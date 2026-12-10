@@ -489,12 +489,16 @@ test('a hidden legacy sweep is drawn while its untouched edit is open', async ({
         ) as Record<string, unknown>
       )
     );
+  // What App hands the viewer, and what the viewer itself reports drawing.
+  const canvas = page.locator('.viewer-host canvas');
   await expect.poll(drawn, { timeout: 30_000 }).toEqual(['Legacy sweep']);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1');
   await revealModelPanel(page, 'Objects');
   await modelPanel(page, 'Objects')
     .getByRole('button', { name: 'Hide body Legacy sweep', exact: true })
     .click();
   await expect.poll(drawn).toEqual([]);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '0');
 
   await revealModelPanel(page, 'History');
   await page
@@ -509,6 +513,7 @@ test('a hidden legacy sweep is drawn while its untouched edit is open', async ({
     timeout: 30_000
   });
   await expect.poll(drawn).toEqual(['Legacy sweep']);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1');
   // The body is still listed hidden: only the drawing follows the edit.
   await revealModelPanel(page, 'Objects');
   await expect(
@@ -528,4 +533,5 @@ test('a hidden legacy sweep is drawn while its untouched edit is open', async ({
     pathOrder: 'chained'
   });
   await expect.poll(drawn).toEqual([]);
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '0');
 });
