@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   currentSketchRefusal,
+  sketchEditOpening,
   sketchFinishStatus,
   startedSketchWork,
   type SketchEditRefusalRecord,
@@ -91,7 +92,8 @@ describe('startedSketchWork (review of #2934)', () => {
     pendingConstraint: null,
     pendingEdit: null,
     keypad: null,
-    drawQueue: queue
+    drawQueue: queue,
+    viewportPresses: 4
   };
   const now = (change: Partial<SketchWorkSnapshot>) =>
     startedSketchWork(atClick, { ...atClick, ...change });
@@ -110,6 +112,9 @@ describe('startedSketchWork (review of #2934)', () => {
     expect(now({ pendingEdit: { kind: 'fillet', picks: [] } })).toBe(true);
     expect(now({ keypad: { kind: 'sketch-dimension' } })).toBe(true);
     expect(now({ drawQueue: queue.then(() => undefined) })).toBe(true);
+    // Re-check: a three-point circle underway at the click keeps its second
+    // pick in the viewer; the press is what shows it.
+    expect(now({ viewportPresses: 5 })).toBe(true);
     const armed = { kind: 'fillet', picks: ['line-1'] };
     expect(
       startedSketchWork(
@@ -133,6 +138,19 @@ describe('startedSketchWork (review of #2934)', () => {
     expect(startedSketchWork({ ...atClick, pendingEdit: armed }, atClick)).toBe(
       false
     );
+  });
+});
+
+describe('sketchEditOpening (re-check of #2934)', () => {
+  it('is the current opening when nothing is solving', () => {
+    expect(sketchEditOpening(7, null)).toBe(7);
+  });
+
+  it('is the opening a running solve began in, not one entered since', () => {
+    // A edited (opening 3, solving), B opened (4), A reopened (5): the
+    // refusal reaching the commit belongs to opening 3.
+    expect(sketchEditOpening(5, 3)).toBe(3);
+    expect(sketchEditOpening(5, 5)).toBe(5);
   });
 });
 
@@ -220,6 +238,22 @@ describe('Finish Sketch wiring (#2471)', () => {
     );
   });
 
+  it('dates a solving edit to the opening its solve began in', () => {
+    // Re-check of #2934: the spell's opening is noted when solving starts
+    // and dropped once the last solve ends.
+    expect(app).toMatch(
+      /if \(solving && sketchSolvingCountRef\.current === 0\) \{\s*solvingSinceEntryRef\.current = sketchEntryRef\.current;\s*\}/
+    );
+    expect(app).toMatch(
+      /if \(sketchSolvingCountRef\.current === 0\) \{\s*solvingSinceEntryRef\.current = null;\s*\}/
+    );
+    // Viewport presses are counted for the pending Finish.
+    expect(app).toMatch(
+      /event\.target instanceof HTMLCanvasElement\) \{\s*viewportPressesRef\.current \+= 1;/
+    );
+    expect(app).toMatch(/viewportPresses: viewportPressesRef\.current/);
+  });
+
   it('notes the user’s work at the click and yields to work started in the wait', () => {
     // Review of #2934: a Circle center placed while the rebuild settles
     // keeps the sketch open.
@@ -256,7 +290,9 @@ describe('Finish Sketch wiring (#2471)', () => {
     expect(captured).toBeGreaterThan(-1);
     expect(captured).toBeLessThan(commit.indexOf('await import('));
     // The opening, too, before any await (review of #2934).
-    const entry = commit.indexOf('const entry = sketchEntryRef.current;');
+    const entry = commit.search(
+      /const entry = sketchEditOpening\(\s*sketchEntryRef\.current,\s*solvingSinceEntryRef\.current\s*\);/
+    );
     expect(entry).toBeGreaterThan(-1);
     expect(entry).toBeLessThan(commit.indexOf('await import('));
     // An abandoned edit (a fillet cancelled mid-rebuild) is not reported.

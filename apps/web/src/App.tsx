@@ -541,6 +541,7 @@ import type { DrawnEntity } from './lib/sketch/inferenceCommit';
 import {
   currentSketchRefusal,
   sketchFinishStatus,
+  sketchEditOpening,
   startedSketchWork,
   type SketchEditRefusalRecord,
   type SketchWorkSnapshot
@@ -5750,6 +5751,18 @@ export function App() {
   // The opening a Finish already closed: a second Finish resuming before
   // React renders the exit must not publish a second status over it.
   const sketchFinishClaimRef = useRef<number | null>(null);
+  // Presses in the viewport, so a pending Finish yields to a gesture the
+  // user carries on with while it waits (re-check of #2934).
+  const viewportPressesRef = useRef(0);
+  useEffect(() => {
+    const pressed = (event: PointerEvent) => {
+      if (event.target instanceof HTMLCanvasElement) {
+        viewportPressesRef.current += 1;
+      }
+    };
+    window.addEventListener('pointerdown', pressed, true);
+    return () => window.removeEventListener('pointerdown', pressed, true);
+  }, []);
   const dispatchInteraction = useCallback(
     (event: Parameters<typeof interactionReducer>[1]) => {
       if (event.type === 'enter-sketch') sketchEntryRef.current += 1;
@@ -28179,7 +28192,10 @@ export function App() {
     // refusal that lands after the user moved to another sketch still
     // belongs to this one, and not to a later opening of it.
     const generation = sketchSessionGenerationRef.current;
-    const entry = sketchEntryRef.current;
+    const entry = sketchEditOpening(
+      sketchEntryRef.current,
+      solvingSinceEntryRef.current
+    );
     const { checkSketchEdit, sketchEditRaceRefusal } =
       await import('./lib/sketch/editing');
     let derived: Awaited<ReturnType<typeof checkSketchEdit>>;
@@ -29036,11 +29052,21 @@ export function App() {
   // `true` with a `false` in `finally`, so an older solve that ends while a
   // newer one runs does not clear the newer one.
   const sketchSolvingCountRef = useRef(0);
+  // The sketch opening the current spell of solving began in: an edit
+  // solves before it commits, so its refusal belongs to that opening, not
+  // to one entered meanwhile (re-check of #2934).
+  const solvingSinceEntryRef = useRef<number | null>(null);
   const setSketchSolving = useCallback((solving: boolean) => {
+    if (solving && sketchSolvingCountRef.current === 0) {
+      solvingSinceEntryRef.current = sketchEntryRef.current;
+    }
     sketchSolvingCountRef.current = Math.max(
       0,
       sketchSolvingCountRef.current + (solving ? 1 : -1)
     );
+    if (sketchSolvingCountRef.current === 0) {
+      solvingSinceEntryRef.current = null;
+    }
     setSketchSolvingState(sketchSolvingCountRef.current > 0);
   }, []);
   const [sketchDimensionDraft, setSketchDimensionDraft] = useState<{
@@ -29719,7 +29745,8 @@ export function App() {
       pendingConstraint: live.session.pendingConstraint,
       pendingEdit: live.session.pendingEdit,
       keypad: keypadRef.current,
-      drawQueue: sketchDrawQueueRef.current
+      drawQueue: sketchDrawQueueRef.current,
+      viewportPresses: viewportPressesRef.current
     };
   }
 

@@ -90,12 +90,19 @@ export interface SketchWorkSnapshot {
   pendingEdit: ArmedPicks | null;
   keypad: unknown;
   drawQueue: unknown;
+  /**
+   * Presses in the viewport so far. A gesture already underway keeps its
+   * picks in the viewer (a three-point circle's second point), so a press
+   * is the only sign of it here.
+   */
+  viewportPresses: number;
 }
 
 /**
  * True when the user started new work in the sketch while Finish waited for
  * an edit to settle: a gesture begun, another drawing tool, relation, modify
- * tool or value entry armed, a pick made, or an entity placed. That work
+ * tool or value entry armed, a pick made, a press in the viewport, or an
+ * entity placed. That work
  * supersedes the pending Finish, which must not close the sketch under it
  * (review of #2934). What a settling edit does on its own only puts things
  * down (back to Select, a tool re-armed with no picks, a value entry
@@ -120,6 +127,23 @@ export function startedSketchWork(
     (now.keypad !== null &&
       now.keypad !== undefined &&
       now.keypad !== atClick.keypad) ||
-    now.drawQueue !== atClick.drawQueue
+    now.drawQueue !== atClick.drawQueue ||
+    now.viewportPresses !== atClick.viewportPresses
   );
+}
+
+/**
+ * The sketch opening an edit reaching its commit belongs to. A viewport
+ * edit solves before it commits, and the user may leave the sketch and open
+ * it again meanwhile, so the opening at commit time is not necessarily the
+ * one the edit began in. While solves run, the edit is taken to belong to
+ * the opening the busy spell began in, never a later one: at worst a
+ * refusal then goes unreported and Finish says "finished", as before #2471,
+ * never "not saved" for an opening that saved nothing (re-check of #2934).
+ */
+export function sketchEditOpening(
+  current: number,
+  solvingSince: number | null
+): number {
+  return solvingSince === null ? current : Math.min(current, solvingSince);
 }
