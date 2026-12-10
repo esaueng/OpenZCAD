@@ -1,5 +1,7 @@
 import type { ProjectDocument, UnitSystem, UserId } from '@openzcad/shared';
 import type { UnitsConversionPreparation } from '@openzcad/kernel-adapter/exact';
+import type { KeptMeasurementConversionCheck } from './measurementConversionCheck';
+import type { Measurement } from './measurements';
 
 import { observeWorker } from './diagnosticSignal';
 import { describeWorkerFailure } from './workerFailure';
@@ -15,6 +17,15 @@ function abortError(): Error {
   return error;
 }
 
+/** A preparation, carrying the kept rows' check when it passed (#2361). */
+export type UnitsConversionPreparationWithMeasurements =
+  | (Extract<UnitsConversionPreparation, { ok: true }> & {
+      measurements?: KeptMeasurementConversionCheck;
+      /** The open project's kept rows never loaded, so none were checked. */
+      measurementsUnchecked?: true;
+    })
+  | Extract<UnitsConversionPreparation, { ok: false }>;
+
 /**
  * I03 phase 5: checks converting `document` to `to` in a disposable worker
  * and returns the preview (counts, rewritten expressions, warnings, the
@@ -25,10 +36,18 @@ function abortError(): Error {
 export function prepareUnitsConversionInWorker(
   document: ProjectDocument,
   to: UnitSystem,
-  /** `actorUserId`: the actor of the manager the conversion commits through. */
-  options: { actorUserId: UserId; signal?: AbortSignal }
-): Promise<UnitsConversionPreparation> {
-  const { signal, actorUserId } = options;
+  /**
+   * `actorUserId`: the actor of the manager the conversion commits through.
+   * `measurements`: the project's kept rows, checked across the same builds
+   * (#2361); a passing result carries that check as `measurements`.
+   */
+  options: {
+    actorUserId: UserId;
+    signal?: AbortSignal;
+    measurements?: readonly Measurement[];
+  }
+): Promise<UnitsConversionPreparationWithMeasurements> {
+  const { signal, actorUserId, measurements } = options;
   if (signal?.aborted) {
     return Promise.reject(abortError());
   }
@@ -73,7 +92,14 @@ export function prepareUnitsConversionInWorker(
         return;
       }
       if (result.ok) {
-        finish(() => resolve(result.preparation));
+        const { preparation, measurements: check } = result;
+        finish(() =>
+          resolve(
+            preparation.ok && check
+              ? { ...preparation, measurements: check }
+              : preparation
+          )
+        );
       } else if (isChunkLoadError(result.error)) {
         finish(() => {
           void describeWorkerFailure(result.error).then(({ message }) =>
@@ -89,7 +115,8 @@ export function prepareUnitsConversionInWorker(
       requestId,
       document,
       to,
-      actorUserId
+      actorUserId,
+      ...(measurements?.length ? { measurements: [...measurements] } : {})
     };
     worker.postMessage(request);
   });
