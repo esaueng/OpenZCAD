@@ -583,7 +583,12 @@ describe('geometry worker rebuild coordination', () => {
       document,
       'row_wide',
       { bodyIds: [], sections: [] },
-      expect.objectContaining({ cancellation: expect.anything() as unknown })
+      // #2552: with turns for the worker's messages, so a cancel can stop
+      // the row's solve and build part way.
+      expect.objectContaining({
+        cancellation: expect.anything() as unknown,
+        yieldControl: expect.any(Function) as unknown
+      })
     );
   });
   it('reads current mass without replay and prepares exact history after a cached undo or export', async () => {
@@ -3540,6 +3545,47 @@ describe('geometry worker rebuild coordination', () => {
     );
   });
 
+  it('marks a section the plane misses as a miss, and a failed cut as none (#2900)', async () => {
+    const drawingSection = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(
+          new Error('The section line does not cut any body in this view.'),
+          { missed: true }
+        )
+      )
+      .mockRejectedValueOnce(new Error('Body body_box has no exact geometry.'));
+    const { scope } = await installWorker(async () => derived('unused'), {
+      drawingSection
+    });
+    const document = createProjectDocument('Model', toUserId('user'));
+    for (const requestId of ['missed', 'failed'])
+      post(scope, {
+        type: 'drawing-tessellation',
+        requestId,
+        document,
+        bodyIds: ['body_box' as BodyId],
+        section: { normal: { x: 1, y: 0, z: 0 }, depth: 0 }
+      });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'drawing-tessellation',
+        ok: false,
+        requestId: 'missed',
+        error: 'The section line does not cut any body in this view.',
+        missed: true
+      })
+    );
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'drawing-tessellation',
+        ok: false,
+        requestId: 'failed',
+        error: 'Body body_box has no exact geometry.'
+      })
+    );
+  });
+
   it('answers recognize-imported-face requests with the adapter summary', async () => {
     const summary = {
       kind: 'recognized',
@@ -3702,15 +3748,31 @@ describe('resolveSourceBytes download safeguards', () => {
     ): Promise<Uint8Array>;
   }
 
-  async function installResolver() {
+  interface TranslationStore {
+    load: (key: { checksumSha256: string }) => Promise<unknown>;
+  }
+
+  async function installResolver(translations?: TranslationStore) {
     const scope: FakeWorkerScope = {
       postMessage: vi.fn(),
       onmessage: null
     };
     let resolveSourceBytes!: ResolveSourceBytes;
+    let adapterDeps!: {
+      stepTranslations?: TranslationStore;
+      sourceAvailable?: unknown;
+    };
+    if (translations)
+      vi.doMock('../lib/stepTranslationStore', async (importOriginal) => ({
+        ...(await importOriginal<object>()),
+        deviceStepTranslationStore: () => translations
+      }));
     const createExactKernelAdapter = vi.fn(
-      async (deps: { resolveSourceBytes: ResolveSourceBytes }) => {
+      async (
+        deps: { resolveSourceBytes: ResolveSourceBytes } & typeof adapterDeps
+      ) => {
         resolveSourceBytes = deps.resolveSourceBytes;
+        adapterDeps = deps;
         return {
           syncDocument: vi.fn(async () => derived('unused')),
           hasTransientFailures: vi.fn(() => false),
@@ -3747,8 +3809,14 @@ describe('resolveSourceBytes download safeguards', () => {
     );
     post(scope, { type: 'sync', document });
     await vi.waitFor(() => expect(createExactKernelAdapter).toHaveBeenCalled());
-    return { resolveSourceBytes, putSourceBlob };
+    return { resolveSourceBytes, putSourceBlob, scope, deps: adapterDeps };
   }
+
+  const arrivalsIn = (scope: FakeWorkerScope) =>
+    scope.postMessage.mock.calls.filter(
+      ([message]) =>
+        (message as { type?: unknown } | null)?.type === 'sources-arrived'
+    ).length;
 
   async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
     const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -3832,5 +3900,164 @@ describe('resolveSourceBytes download safeguards', () => {
       resolveSourceBytes({ checksumSha256 }, context)
     ).rejects.toThrow('could not be fetched');
     expect(putSourceBlob).not.toHaveBeenCalled();
+  });
+
+  it('says a source a read failed on for the moment has come, once, when a later read gets it (#2554)', async () => {
+    const { resolveSourceBytes, scope } = await installResolver();
+    const bytes = new TextEncoder().encode('ISO-10303-21;');
+    const checksumSha256 = await sha256Hex(bytes);
+    const arrivals = () =>
+      scope.postMessage.mock.calls.filter(
+        ([message]) =>
+          (message as { type?: unknown } | null)?.type === 'sources-arrived'
+      ).length;
+    // The download fails for the moment: a kept build waits on it.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 503 }))
+    );
+    await expect(
+      resolveSourceBytes({ checksumSha256 }, context)
+    ).rejects.toThrow('could not be fetched');
+    expect(arrivals()).toBe(0);
+    // A later read (the live model's retry, say) gets it: said once.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(bytes))
+    );
+    await expect(
+      resolveSourceBytes({ checksumSha256 }, context)
+    ).resolves.toEqual(bytes);
+    expect(arrivals()).toBe(1);
+    await resolveSourceBytes({ checksumSha256 }, context);
+    expect(arrivals()).toBe(1);
+  });
+
+  it('says the network is back to a read that was failing through it, once, when it fails (#2554 review)', async () => {
+    const { resolveSourceBytes, scope } = await installResolver();
+    const online = () => (scope as { ononline?: () => void }).ononline?.();
+    const checksumSha256 = await sha256Hex(new Uint8Array(1));
+    // A download stalls through the outage; the network is back before it
+    // fails, while nothing is awaited yet.
+    let fail!: () => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        () =>
+          new Promise<Response>((_resolve, reject) => {
+            fail = () => reject(new TypeError('Failed to fetch'));
+          })
+      )
+    );
+    const stalled = resolveSourceBytes({ checksumSha256 }, context);
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'));
+    online();
+    expect(arrivalsIn(scope)).toBe(0);
+    fail();
+    await expect(stalled).rejects.toThrow('could not be fetched');
+    // Said once the read fails: what waited on it is asked for again.
+    expect(arrivalsIn(scope)).toBe(1);
+    // A read begun after the network came back that fails says nothing.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 503 }))
+    );
+    await expect(
+      resolveSourceBytes({ checksumSha256 }, context)
+    ).rejects.toThrow('could not be fetched');
+    expect(arrivalsIn(scope)).toBe(1);
+  });
+
+  it('says the network is back to a read that joined a download begun before it, its first reader cancelled (#2554 re-check)', async () => {
+    const { resolveSourceBytes, scope } = await installResolver();
+    const online = () => (scope as { ononline?: () => void }).ononline?.();
+    const checksumSha256 = await sha256Hex(new Uint8Array(3));
+    let fail!: () => void;
+    const fetch = vi.fn(
+      () =>
+        new Promise<Response>((_resolve, reject) => {
+          fail = () => reject(new TypeError('Failed to fetch'));
+        })
+    );
+    vi.stubGlobal('fetch', fetch);
+    // A row build begins the download, stalled by the outage, and is
+    // cancelled (superseded) while it stalls.
+    const cancelled = new AbortController();
+    const first = resolveSourceBytes({ checksumSha256 }, {
+      ...context,
+      signal: cancelled.signal
+    } as typeof context);
+    await vi.waitFor(() => expect(fail).toBeTypeOf('function'));
+    cancelled.abort();
+    // The network is back while nothing is awaited; the build that
+    // replaced it joins the same download.
+    online();
+    const second = resolveSourceBytes({ checksumSha256 }, context);
+    expect(fetch).toHaveBeenCalledOnce();
+    fail();
+    await expect(first).rejects.toThrow('could not be fetched');
+    await expect(second).rejects.toThrow('could not be fetched');
+    // The read that survives says it, once: its row is asked for again.
+    expect(arrivalsIn(scope)).toBe(1);
+  });
+
+  it('says an awaited source has come when its stored translation is read, never on an availability check alone (#2554 review)', async () => {
+    const translation = { translated: true };
+    const store: { held?: unknown } = {};
+    const load = vi.fn(async () => store.held);
+    const { resolveSourceBytes, scope, deps } = await installResolver({
+      load
+    });
+    const { confirmExactSourceAvailable } =
+      await import('../lib/exactSourceResolver');
+    // A check that the source could be read is passed on as it is: it
+    // says nothing, so a download that then fails cannot say it again
+    // on every build its saying asks for.
+    expect(deps.sourceAvailable).toBe(confirmExactSourceAvailable);
+    const checksumSha256 = await sha256Hex(new Uint8Array(2));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 503 }))
+    );
+    await expect(
+      resolveSourceBytes({ checksumSha256 }, context)
+    ).rejects.toThrow('could not be fetched');
+    // No translation held: nothing said.
+    await deps.stepTranslations!.load({ checksumSha256 });
+    expect(arrivalsIn(scope)).toBe(0);
+    // Its stored translation is read: the build no longer waits on it.
+    store.held = translation;
+    await expect(deps.stepTranslations!.load({ checksumSha256 })).resolves.toBe(
+      translation
+    );
+    expect(arrivalsIn(scope)).toBe(1);
+    await deps.stepTranslations!.load({ checksumSha256 });
+    expect(arrivalsIn(scope)).toBe(1);
+  });
+
+  it('says a source may have come when the network is back, only while one is awaited (#2554)', async () => {
+    const { resolveSourceBytes, scope } = await installResolver();
+    const online = () => (scope as { ononline?: () => void }).ononline?.();
+    const arrivals = () =>
+      scope.postMessage.mock.calls.filter(
+        ([message]) =>
+          (message as { type?: unknown } | null)?.type === 'sources-arrived'
+      ).length;
+    online();
+    expect(arrivals()).toBe(0);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new TypeError('Failed to fetch');
+      })
+    );
+    await expect(
+      resolveSourceBytes(
+        { checksumSha256: await sha256Hex(new Uint8Array(1)) },
+        context
+      )
+    ).rejects.toThrow('could not be fetched');
+    online();
+    expect(arrivals()).toBe(1);
   });
 });

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasAnalyticsConsent, setAnalyticsEnabled } from '../lib/analytics';
+import { setCloudFunctionsEnabled } from '../lib/cloudMode';
 import { ACCOUNT_STATISTICS_VERSION } from '../lib/glimpseContract';
 import {
   ACCOUNT_STATISTICS_TEXT,
@@ -10,6 +11,7 @@ import {
 
 afterEach(() => {
   setAnalyticsEnabled(false);
+  setCloudFunctionsEnabled(true);
   vi.unstubAllGlobals();
 });
 
@@ -100,5 +102,25 @@ describe('Cloud account statistics permission', () => {
     expect(
       await screen.findByText(`Enabled until ${expiresAt.slice(0, 10)} UTC.`)
     ).toBeTruthy();
+  });
+
+  // Safari before 17.4 combines signals by hand; a read that settled left a
+  // listener on the offline switch until the row unmounted (#2816).
+  it('releases a settled read from the offline switch without AbortSignal.any', async () => {
+    vi.stubGlobal(
+      'AbortSignal',
+      new Proxy(AbortSignal, {
+        get: (target, key) =>
+          key === 'any' ? undefined : (Reflect.get(target, key) as unknown)
+      })
+    );
+    serve(ACCOUNT_STATISTICS_VERSION);
+    render(<CloudStatisticsConsent accountKey="a" cloudEnabled />);
+    await screen.findByText(`Enabled until ${expiresAt.slice(0, 10)} UTC.`);
+    const read = vi.mocked(fetch).mock.calls[0]![1]!.signal!;
+
+    setCloudFunctionsEnabled(false);
+
+    expect(read.aborted).toBe(false);
   });
 });

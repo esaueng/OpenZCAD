@@ -1,6 +1,5 @@
 import { memo, useCallback, useLayoutEffect, useMemo } from 'react';
-import type { ProjectDocument, SketchId } from '@openzcad/shared';
-import type { SketchSolveOutcome } from '@openzcad/kernel-adapter/exact';
+import type { ProjectDocument } from '@openzcad/shared';
 import {
   useConfigurationRowHealth,
   useStableRowIds
@@ -27,13 +26,6 @@ import {
   useConfigurationRowGeometry
 } from '../lib/useConfigurationRowGeometry';
 
-/** Solves a sketch, as the geometry worker's `solveSketch` takes it. */
-export type RowSketchSolve = (
-  document: ProjectDocument,
-  sketchId: SketchId,
-  options?: { signal?: AbortSignal; background?: boolean }
-) => Promise<SketchSolveOutcome>;
-
 export interface ConfigurationRowsHostProps {
   /** The model; null while no project is open. */
   document: ProjectDocument | null;
@@ -49,8 +41,11 @@ export interface ConfigurationRowsHostProps {
    * from it, and (#2805) Draw's parts lists and balloons list from it.
    */
   assemble: boolean;
+  /**
+   * #2552: the worker's one row build (`drawConfigurationRow`), which
+   * Assemble, View and every row's health read, as export and Draw do.
+   */
   build: BuildRowGeometry;
-  solve: RowSketchSolve;
   /** Whether the model itself is built: rows wait for it. */
   ready: boolean;
   /** `useConfigurationRowGeometry`'s `retry` and `recover`. */
@@ -78,7 +73,6 @@ function ConfigurationRowsHost({
   viewRowId,
   assemble,
   build,
-  solve,
   ready,
   retry,
   recover,
@@ -96,25 +90,24 @@ function ConfigurationRowsHost({
     displayed,
     build,
     ready,
-    solve,
     retry,
     recover
   );
-  // The background check's builds are not the user's: its solves give way
-  // to theirs (`foreground`), and are dropped in the worker once cancelled.
+  // The background check's builds are not the user's: they run behind all
+  // other work (`background`), give way to the user's own solves
+  // (`foreground`), and are dropped in the worker once cancelled.
   const evaluate = useCallback<EvaluateRowHealth>(
     async (rowDocument, rowId, signal) =>
       rowHealthFromBuild(
         await evaluateConfigurationRow(
           rowDocument,
           rowId,
-          (row, options) => build(row, { ...options, background: true }),
-          signal,
-          (solved, sketchId, options) =>
-            solve(solved, sketchId, { ...options, background: true })
+          (source, id, options) =>
+            build(source, id, { ...options, background: true }),
+          signal
         )
       ),
-    [build, solve]
+    [build]
   );
   // Rows this view builds anyway are read from those builds.
   const drawnRowIds = useStableRowIds(

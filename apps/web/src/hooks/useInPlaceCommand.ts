@@ -45,6 +45,7 @@ import {
   type ProfilePick,
   type RefPick,
   type SplitToolHold,
+  type StandingRefusal,
   holdSplitTool as heldSplitTool,
   inPlaceBodyMode,
   inPlaceFaceMode,
@@ -303,10 +304,10 @@ function sessionFromSeed(
       plane: seed.slots.plane,
       edges: seed.slots.edges,
       axisLine: null,
-      // A datum, a picture or a primitive is never edited here: no sources,
-      // no image, no placement.
+      // A picture or a primitive is never edited here: no image, no
+      // placement. A datum point holds the earlier point it stands on.
       placement: null,
-      refs: [],
+      refs: seed.slots.refs ? [...seed.slots.refs] : [],
       image: null
     },
     options: { ...seed.options },
@@ -501,6 +502,12 @@ export interface InPlaceCommand {
    * model, while its chip reads the refused one. Null otherwise.
    */
   keptValues: Readonly<Record<string, number>> | null;
+  /**
+   * #2393: values each accepted alone that together make nothing (a typed
+   * plane's normal of 0, 0, 0): {@link refusal} says why and Done waits,
+   * and the bar marks these fields until one changes. Null otherwise.
+   */
+  standingRefusal: StandingRefusal | null;
   canFinish: boolean;
   /** Re-arms the command that made a stored feature, seeded from it. */
   edit(tool: InPlaceToolId, seed: InPlaceEditSeed): void;
@@ -630,6 +637,11 @@ export interface InPlaceCommand {
   /** Ends the command; `quiet` when another action already says why. */
   /** Ends the command; false while a Done is still validating (not quiet). */
   cancel(quiet?: boolean): boolean;
+  /**
+   * A Done is validating now (read live, not from the last render): a quiet
+   * `cancel` would withdraw it.
+   */
+  isCommitting(): boolean;
 }
 
 const EMPTY_RAWS: Record<string, string> = {};
@@ -1852,6 +1864,20 @@ export function useInPlaceCommand(
             changed = true;
           }
         }
+        // #2346: so does a datum point's source point while the user has
+        // not picked another, and where it stands now (an undo may have
+        // moved it). Compared whole, its place included.
+        const refsIdentity = (refs: readonly RefPick[] | undefined) =>
+          JSON.stringify(refs ?? []);
+        if (
+          refsIdentity(slots.refs) === refsIdentity(baseline.slots.refs) &&
+          refsIdentity(live.slots.refs) !== refsIdentity(slots.refs)
+        ) {
+          const liveRefs = live.slots.refs ?? [];
+          nextBaseline.slots = { ...nextBaseline.slots, refs: liveRefs };
+          slots = { ...slots, refs: [...liveRefs] };
+          changed = true;
+        }
         // Whether a later edit reshapes the body is the feature's now too.
         const reshaped = live.reshapedLater === true;
         if (
@@ -2935,6 +2961,17 @@ export function useInPlaceCommand(
     session?.planeEdges?.refused && session.options.planeMode !== 'typed'
       ? SPLIT_EDGE_PLANE_SENTENCES[session.planeEdges.refused]
       : null;
+  // #2393: values that together make nothing hold Done and say why, once
+  // the picks are in: before then the hint names the pick still wanted,
+  // and the fields to blame are not shown (a typed plane's chips wait for
+  // a body).
+  const standingRefusal = useMemo(
+    () =>
+      spec?.standingRefusal && spec.ready(slots, chosen, ctx)
+        ? spec.standingRefusal(numbers, chosen)
+        : null,
+    [spec, slots, numbers, chosen, ctx]
+  );
   const previewIsCurrent =
     previewValid &&
     previewedKey !== null &&
@@ -2944,6 +2981,7 @@ export function useInPlaceCommand(
     !committing &&
     entryRefusals.length === 0 &&
     planeEdgeRefusal === null &&
+    standingRefusal === null &&
     request &&
     (instant || previewIsCurrent)
   );
@@ -3007,6 +3045,8 @@ export function useInPlaceCommand(
     },
     [end, setCommitting]
   );
+
+  const isCommitting = useCallback(() => committingRef.current, []);
 
   const cancel = useCallback(
     (quiet = false) => {
@@ -3149,10 +3189,12 @@ export function useInPlaceCommand(
       targetMissingSentence ??
       entryRefusal?.message ??
       planeEdgeRefusal ??
+      standingRefusal?.message ??
       refusal,
     refusalClassification:
       !entryRefusal &&
       !planeEdgeRefusal &&
+      !standingRefusal &&
       refusal !== null &&
       typedRefusal?.message === refusal
         ? typedRefusal.record
@@ -3160,6 +3202,7 @@ export function useInPlaceCommand(
     refusalFeatureName:
       !entryRefusal &&
       !planeEdgeRefusal &&
+      !standingRefusal &&
       refusal !== null &&
       refusalLead?.message === refusal
         ? refusalLead.featureName
@@ -3168,12 +3211,15 @@ export function useInPlaceCommand(
       ? null
       : planeEdgeRefusal
         ? 'Plane'
-        : refusal === null || refusalInputs.length === 0
+        : standingRefusal !== null ||
+            refusal === null ||
+            refusalInputs.length === 0
           ? null
           : refusalInputs.join(' and '),
     refusalPick:
       !entryRefusal &&
       !planeEdgeRefusal &&
+      !standingRefusal &&
       refusal !== null &&
       refusalPickFor?.message === refusal
         ? refusalPickFor.pick
@@ -3182,6 +3228,7 @@ export function useInPlaceCommand(
     // the refused request and its kept frame as they were: the arrow stays.
     keptValues:
       refusal === null || refusalInputs.length === 0 ? null : keptValues,
+    standingRefusal,
     canFinish,
     inferredProfileOperation: previewIsCurrent
       ? inferredProfileOperation
@@ -3216,7 +3263,8 @@ export function useInPlaceCommand(
     restoreValue,
     done,
     settleEdit,
-    cancel
+    cancel,
+    isCommitting
   };
 }
 

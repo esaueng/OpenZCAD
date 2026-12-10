@@ -8,6 +8,7 @@ import {
   getAssemblyRuntime,
   registerAssemblyCommitHandlers
 } from '../../lib/assembly/assemblyRuntime';
+import { playbackFrame } from '../../lib/assembly/assemblyPlayback';
 import { createDefaultStudy } from '../../lib/assembly/motionStudy';
 import { AssemblyPanel } from './AssemblyPanel';
 import { MotionStudyTimeline } from './MotionStudyTimeline';
@@ -17,8 +18,11 @@ import { MotionStudyTimeline } from './MotionStudyTimeline';
  * Assemble workspace shows them. Scrubbing the timeline must never write
  * through the value field, whatever its focus.
  */
-function mount() {
-  const fixture = scissorsManager({ joint: true });
+function mount({
+  touch = false,
+  cylindrical = false
+}: { touch?: boolean; cylindrical?: boolean } = {}) {
+  const fixture = scissorsManager({ joint: true, cylindrical });
   fixture.manager.execute(
     commandFactories.setAssemblyStudy({
       study: createDefaultStudy(fixture.manager.document.assembly, 'study_1')
@@ -54,6 +58,7 @@ function mount() {
           assembly={document.assembly}
           execute={execute}
           onClose={() => {}}
+          touch={touch}
         />
       </>
     );
@@ -118,6 +123,37 @@ async function pressRulerFrom(
   }
 }
 
+/**
+ * The playback driver's frames, as `assemblyPlayback` publishes them, at
+ * `elapsedS` seconds of playback; nothing once playback has stopped.
+ */
+function playbackFrames(fixture: ReturnType<typeof mount>['fixture']) {
+  // A whole-millisecond start, so a frame's time is exact.
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  return (elapsedS: number) => {
+    const playback = getAssemblyRuntime().playback;
+    const set = fixture.manager.document.assembly;
+    if (!playback || !set) return;
+    const from = playback.kind === 'study' ? playback.fromS : 0;
+    const next = playbackFrame(
+      set,
+      playback,
+      playback.startedAtMs + (elapsedS - from) * 1000
+    );
+    if (!next) return;
+    act(() => {
+      assemblyRuntime.setOverrides(
+        next.overrides,
+        next.drivers,
+        [],
+        next.notice ?? null
+      );
+      if (next.studyTimeS !== undefined)
+        assemblyRuntime.setStudyTime(next.studyTimeS);
+    });
+  };
+}
+
 beforeEach(() => {
   act(() => {
     assemblyRuntime.reset();
@@ -128,6 +164,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   act(() => {
     assemblyRuntime.reset();
     assemblyRuntime.setActive(false);
@@ -166,7 +203,7 @@ describe('a joint value field while a motion study records (#2087)', () => {
     expect(keys()).toEqual([{ t: 0, value: 12 }]);
   });
 
-  it('drops a value typed but not committed when a scrub changes the shown value, rather than key it at the new time', async () => {
+  it('keys a value typed but not committed at the time it was typed when a scrub moves a two-key track (#2835)', async () => {
     const { commands, ruler, keys } = mount();
     const angle = screen.getByLabelText<HTMLInputElement>('Angle');
     act(() => angle.focus());
@@ -177,12 +214,79 @@ describe('a joint value field while a motion study records (#2087)', () => {
     await pressRulerFrom(angle, ruler, 100);
 
     expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    // Keyed at 2.00 s, where it was typed, and the scrub shows the new
+    // curve's midpoint.
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 2, value: 60 }
+    ]);
+    expect(commands.map((c) => c.kind)).toEqual([
+      'assembly.study.set',
+      'assembly.study.set'
+    ]);
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual([36]);
+    expect(screen.getByLabelText<HTMLInputElement>('Angle').value).toBe('36');
+  });
+
+  it('keys a value typed but not committed at the time it was typed when a scrub moves a one-key track (#2835)', async () => {
+    const { commands, ruler, keys } = mount();
+    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle.focus());
+    fireEvent.change(angle, { target: { value: '80' } });
+
+    await pressRulerFrom(angle, ruler, 100);
+
+    expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    // Never at 1.00 s, the time the playhead moved to.
     expect(keys()).toEqual([
       { t: 0, value: 12 },
       { t: 2, value: 80 }
     ]);
     expect(commands.map((c) => c.kind)).toEqual(['assembly.study.set']);
     expect(screen.getByLabelText<HTMLInputElement>('Angle').value).toBe('46');
+  });
+
+  it('keys a typed value at its time before a scrub drag, Play or Back to start moves the playhead (#2835)', async () => {
+    const { ruler, keys } = mount();
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    const timeline = () =>
+      within(screen.getByRole('region', { name: /^Animation / }));
+    const type = (value: string) => {
+      act(() => angle().focus());
+      fireEvent.change(angle(), { target: { value } });
+    };
+
+    // A drag that starts on the ruler: the press already settles it.
+    type('80');
+    fireEvent.pointerDown(ruler, { button: 0, pointerId: 2, clientX: 150 });
+    fireEvent.pointerMove(ruler, { pointerId: 2, clientX: 100 });
+    fireEvent.pointerUp(ruler, { pointerId: 2, clientX: 100 });
+    expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 2, value: 80 }
+    ]);
+
+    // Back to start, from 1.00 s.
+    type('30');
+    fireEvent.click(timeline().getByRole('button', { name: 'Back to start' }));
+    expect(getAssemblyRuntime().studyTimeS).toBe(0);
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 1, value: 30 },
+      { t: 2, value: 80 }
+    ]);
+
+    // Play, from 0.00 s: the key lands at 0, then playback starts.
+    type('20');
+    fireEvent.click(timeline().getByRole('button', { name: 'Play' }));
+    expect(keys()).toEqual([
+      { t: 0, value: 20 },
+      { t: 1, value: 30 },
+      { t: 2, value: 80 }
+    ]);
+    expect(getAssemblyRuntime().playback).not.toBeNull();
+    act(() => assemblyRuntime.stop());
   });
 
   it('still keys a value committed by leaving the field, and a later scrub adds nothing', async () => {
@@ -258,5 +362,313 @@ describe('a joint value field while a motion study records (#2087)', () => {
     ]);
     expect(commands).toHaveLength(2);
     expect(fixture.manager.canRedo).toBe(true);
+  });
+
+  it('with touch, a tap on the ruler keys a typed value at its time before the playhead moves (#2835)', () => {
+    const { ruler, keys } = mount({ touch: true });
+    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle.focus());
+    fireEvent.change(angle, { target: { value: '80' } });
+    fireEvent.pointerDown(ruler, {
+      button: 0,
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 10
+    });
+    // Nothing moves until it is a tap: the field keeps its draft.
+    expect(getAssemblyRuntime().studyTimeS).toBe(2);
+    expect(keys()).toEqual([{ t: 0, value: 12 }]);
+    fireEvent.pointerUp(ruler, {
+      pointerId: 3,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 10
+    });
+    expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 2, value: 80 }
+    ]);
+  });
+
+  it('typing a value while the study plays pauses it where it shows, so the value is keyed at the time it was typed (#2835)', async () => {
+    const { fixture, ruler, keys } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0.5));
+    frame(0.5);
+    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle.focus());
+    fireEvent.change(angle, { target: { value: '80' } });
+    // The clock stops where the value was typed: no frame carries the
+    // playhead on before the field commits.
+    expect(getAssemblyRuntime().playback).toBeNull();
+    frame(1.2);
+    expect(getAssemblyRuntime().studyTimeS).toBe(0.5);
+    expect(angle.value).toBe('80');
+
+    await pressRulerFrom(angle, ruler, 150);
+
+    expect(getAssemblyRuntime().studyTimeS).toBe(1.5);
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 0.5, value: 80 }
+    ]);
+  });
+
+  it('typing while the study plays a moving track keeps the draft and the pose it paused on (#2835)', () => {
+    const { fixture, keys } = mount();
+    const frame = playbackFrames(fixture);
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '80' } });
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+    act(() => angle().blur());
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0));
+    frame(1);
+    expect(angle().value).toBe('46');
+
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '60' } });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual([46]);
+    expect(angle().value).toBe('60');
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 1, value: 60 },
+      { t: 2, value: 80 }
+    ]);
+  });
+
+  it('a value typed during an Animate sweep survives the frames that play on, and Enter saves it (#2957)', () => {
+    const { fixture } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    const before = getAssemblyRuntime().overrides.get('joint_pin');
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '80' } });
+    frame(0.9);
+    frame(1.3);
+    // The sweep plays on and the draft stays over its frames.
+    expect(getAssemblyRuntime().playback?.kind).toBe('joint');
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).not.toEqual(before);
+    expect(angle().value).toBe('80');
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([80]);
+  });
+
+  it('a Distance typed during the Angle sweep saves the Angle where it rests, not where the sweep showed it (#2957)', () => {
+    const { fixture } = mount({ cylindrical: true });
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    expect(screen.getByLabelText<HTMLInputElement>('Angle').value).not.toBe(
+      '12'
+    );
+    const distance = screen.getByLabelText<HTMLInputElement>('Distance');
+    act(() => distance.focus());
+    fireEvent.change(distance, { target: { value: '5' } });
+    frame(0.9);
+    fireEvent.keyDown(distance, { key: 'Enter' });
+
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([12, 5]);
+  });
+
+  it('a Distance typed during a Once sweep and committed after it ends saves the Angle where it rests, not the sweep’s last frame (#2957)', () => {
+    const { fixture } = mount({ cylindrical: true });
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'once', 2));
+    frame(0.5);
+    const distance = screen.getByLabelText<HTMLInputElement>('Distance');
+    act(() => distance.focus());
+    fireEvent.change(distance, { target: { value: '5' } });
+    // The sweep ends: its last frame stays shown with the clock stopped,
+    // as the playback driver leaves a Once sweep.
+    frame(1.5);
+    act(() => {
+      const { editOverrides, editDrivers } = getAssemblyRuntime();
+      assemblyRuntime.stop();
+      assemblyRuntime.setOverrides(editOverrides, editDrivers);
+    });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>('Angle').value).not.toBe(
+      '12'
+    );
+    expect(distance.value).toBe('5');
+    // More typed after the sweep ended is still the draft typed over it.
+    fireEvent.change(distance, { target: { value: '5.5' } });
+    fireEvent.keyDown(distance, { key: 'Enter' });
+
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([12, 5.5]);
+  });
+
+  it('a value typed during a sweep is saved even when Enter comes as the sweep shows that value (#2957)', () => {
+    const { fixture } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    // The value the sweep will show at 0.9 s.
+    frame(0.9);
+    const reached = angle().value;
+    frame(0.5);
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: reached } });
+    frame(0.9);
+    expect(
+      Number(getAssemblyRuntime().overrides.get('joint_pin')?.[0]?.toFixed(3))
+    ).toBe(Number(reached));
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([Number(reached)]);
+  });
+
+  it('a draft abandoned during an Animate sweep saves nothing, and the field shows the sweep again (#2957)', () => {
+    const { fixture, commands } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '-' } });
+    frame(0.9);
+    expect(angle().value).toBe('-');
+    act(() => angle().blur());
+    expect(commands).toEqual([]);
+    expect(getAssemblyRuntime().playback?.kind).toBe('joint');
+    frame(1.3);
+    expect(angle().value).not.toBe('-');
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([12]);
+  });
+
+  it('typing during an Animate sweep, with no study open, still saves the typed value', () => {
+    const { fixture } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.selectStudy(null));
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    expect(angle().value).not.toBe('12');
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '80' } });
+    expect(angle().value).toBe('80');
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(
+      fixture.manager.document.assembly?.joints.find(
+        (joint) => joint.id === 'joint_pin'
+      )?.values
+    ).toEqual([80]);
+  });
+
+  it('committing one motion keys only that motion, leaving a key a limit holds short of (#2958)', () => {
+    const { fixture, refresh } = mount({ cylindrical: true });
+    const turn = [
+      { t: 0, value: 12, easing: 'linear' as const },
+      { t: 1, value: 80, easing: 'linear' as const }
+    ];
+    act(() => {
+      fixture.manager.execute(
+        commandFactories.setAssemblyStudy({
+          study: {
+            ...createDefaultStudy(fixture.manager.document.assembly, 'study_1'),
+            tracks: [{ jointId: 'joint_pin', dof: 0, keys: turn }]
+          }
+        })
+      );
+      fixture.manager.execute(
+        commandFactories.updateAssemblyJoint(
+          { jointId: 'joint_pin', limits: [{ min: -90, max: 40 }, null] },
+          'Set joint limits'
+        )
+      );
+    });
+    refresh();
+    const frame = playbackFrames(fixture);
+    // Paused at 1.00 s, where the Angle key of 80° shows at its 40° limit.
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0));
+    frame(1);
+    act(() => assemblyRuntime.pauseStudy());
+    expect(screen.getByLabelText<HTMLInputElement>('Angle').value).toBe('40');
+    const distance = screen.getByLabelText<HTMLInputElement>('Distance');
+    act(() => distance.focus());
+    fireEvent.change(distance, { target: { value: '5' } });
+    fireEvent.keyDown(distance, { key: 'Enter' });
+
+    expect(fixture.manager.document.assembly?.studies[0]?.tracks).toEqual([
+      { jointId: 'joint_pin', dof: 0, keys: turn },
+      {
+        jointId: 'joint_pin',
+        dof: 1,
+        keys: [
+          { t: 0, value: 0, easing: 'linear' },
+          { t: 1, value: 5, easing: 'linear' }
+        ]
+      }
+    ]);
+  });
+
+  it('a value typed during an Animate sweep with a study open keys only that motion, not the pose the sweep showed (#2957, #2958)', () => {
+    const { fixture } = mount({ cylindrical: true });
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'ping-pong', 2));
+    frame(0.5);
+    const angle = screen.getByLabelText<HTMLInputElement>('Angle');
+    expect(angle.value).not.toBe('12');
+    const distance = screen.getByLabelText<HTMLInputElement>('Distance');
+    act(() => distance.focus());
+    fireEvent.change(distance, { target: { value: '5' } });
+    frame(0.9);
+    expect(distance.value).toBe('5');
+    fireEvent.keyDown(distance, { key: 'Enter' });
+
+    // The Angle the sweep showed is no edit: its track keeps its one key.
+    expect(fixture.manager.document.assembly?.studies[0]?.tracks).toEqual([
+      {
+        jointId: 'joint_pin',
+        dof: 0,
+        keys: [{ t: 0, value: 12, easing: 'linear' }]
+      },
+      {
+        jointId: 'joint_pin',
+        dof: 1,
+        keys: [
+          { t: 0, value: 0, easing: 'linear' },
+          { t: 2, value: 5, easing: 'linear' }
+        ]
+      }
+    ]);
   });
 });

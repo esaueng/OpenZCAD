@@ -30,8 +30,14 @@ export type MeshWrittenPrecision = 'float32' | 'six-decimals' | 'float64';
  *   (`ply::write_ply`) and glTF (`gltf::write_glb`). Adjacent faces do not
  *   share boundary samples, so the file can sit farther from the faces than
  *   the grouped mesh does.
+ * - `rebuilt`: #2946, with an explicit angle. The writers are handed
+ *   mesh-backed solids re-made from the grouped mesh at that angle
+ *   (`angularExportSolids`, Remus `importIndexedMesh`), which welds corners
+ *   closer than its tolerance and drops the triangles left without area,
+ *   and they pass the rest through triangle for triangle
+ *   ({@link rebuiltWrittenMesh}).
  */
-export type MeshWrittenTessellation = 'grouped' | 'per-face';
+export type MeshWrittenTessellation = 'grouped' | 'per-face' | 'rebuilt';
 
 /**
  * #2926: a test a triangle passes to be written.
@@ -131,8 +137,10 @@ export function meshWrittenForm(
  * The mesh each of `formats` writes for a body, the first format's first.
  * Without formats, binary STL's: float32, the coarsest any writer stores.
  * With an explicit angle the writers are handed solids re-made from the
- * grouped mesh at that angle (`angularExportSolids`), which they pass
- * through triangle for triangle, so every format is measured grouped.
+ * grouped mesh at that angle (`angularExportSolids`), so every format is
+ * measured `rebuilt` (#2946). An STL beside a mesh reference is the one
+ * exception: it is written from the grouped mesh at the angle directly
+ * (`referenceExportMeshes`), so it stays `grouped`.
  */
 export function meshWrittenForms(
   formats: readonly MeshExportFormat[] | undefined,
@@ -141,7 +149,10 @@ export function meshWrittenForms(
 ): MeshWrittenForm[] {
   return (formats ?? ['stl-binary']).map((format) => {
     const form = meshWrittenForm(format, file);
-    return angular === null ? form : { ...form, tessellation: 'grouped' };
+    if (angular === null) return form;
+    const direct =
+      file.referenceMesh && (format === 'stl-binary' || format === 'stl-ascii');
+    return { ...form, tessellation: direct ? 'grouped' : 'rebuilt' };
   });
 }
 
@@ -227,10 +238,12 @@ export interface WrittenSolidMeasure {
 
 /**
  * #2858, #2926: one solid measured as each of `forms` writes it: its mesh
- * (grouped or per face) at the corners each stores, worst deviation kept,
- * and the triangles the first form's file keeps, with each form's own. `grouped` is the solid's
- * grouped binary mesh at `tolerance`; the per-face mesh and the grouped
- * float64 corners are made only when a form needs them.
+ * (grouped, per face, or rebuilt) at the corners each stores, worst
+ * deviation kept, and the triangles the first form's file keeps, with each
+ * form's own. `grouped` is the solid's grouped binary mesh at `tolerance`;
+ * the per-face mesh and the grouped float64 corners are made only when a
+ * form needs them. A `rebuilt` form measures `tolerance.rebuilt`, which the
+ * caller makes from the writers' own rebuild ({@link rebuiltWrittenMesh}).
  */
 export function measureWrittenSolid(
   kernel: RemusKernel,
@@ -241,7 +254,11 @@ export function measureWrittenSolid(
     faceOffsets: Uint32Array;
   },
   forms: readonly MeshWrittenForm[],
-  tolerance: { deflection: number; angular: number | null }
+  tolerance: {
+    deflection: number;
+    angular: number | null;
+    rebuilt?: RebuiltWrittenMesh;
+  }
 ): WrittenSolidMeasure {
   if (forms.length === 0) throw new Error('No mesh format to measure.');
   const faces = kernel.getSolidFaces(solid);
@@ -268,6 +285,39 @@ export function measureWrittenSolid(
   let faceMesh: PerFaceMesh | undefined;
   const perFace = () =>
     (faceMesh ??= perFaceTessellation(kernel, faces, tolerance.deflection));
+  /** A tessellation's mesh, its float32 corners and its float64 ones. */
+  const meshOf = (
+    tessellation: MeshWrittenTessellation
+  ): {
+    mesh: FaceGroupedMesh;
+    float32: Float32Array;
+    float64: () => Float64Array | null;
+  } => {
+    switch (tessellation) {
+      case 'grouped':
+        return {
+          mesh: grouped,
+          float32: grouped.positions,
+          float64: groupedFloat64
+        };
+      case 'per-face': {
+        const mesh = perFace();
+        return {
+          mesh,
+          float32: Float32Array.from(mesh.positions),
+          float64: () => mesh.positions
+        };
+      }
+      case 'rebuilt': {
+        const mesh = tolerance.rebuilt;
+        if (!mesh)
+          throw new Error(
+            'The mesh check has no rebuilt mesh to measure for this angle.'
+          );
+        return { mesh, float32: mesh.positions, float64: () => mesh.float64 };
+      }
+    }
+  };
   // Each (tessellation, precision) is measured once, however many forms
   // share it.
   const measured = new Map<string, ReturnType<typeof measureMeshDeviation>>();
@@ -278,22 +328,10 @@ export function measureWrittenSolid(
     const key = `${tessellation}:${precision}`;
     let result = measured.get(key);
     if (!result) {
-      if (tessellation === 'grouped') {
-        result = worstWrittenDeviation(
-          [precision],
-          grouped.positions,
-          groupedFloat64,
-          (positions) => measure(positions, grouped)
-        );
-      } else {
-        const mesh = perFace();
-        result = worstWrittenDeviation(
-          [precision],
-          Float32Array.from(mesh.positions),
-          () => mesh.positions,
-          (positions) => measure(positions, mesh)
-        );
-      }
+      const { mesh, float32, float64 } = meshOf(tessellation);
+      result = worstWrittenDeviation([precision], float32, float64, (at) =>
+        measure(at, mesh)
+      );
       measured.set(key, result);
     }
     return result;
@@ -303,29 +341,17 @@ export function measureWrittenSolid(
     const key = `${form.tessellation}:${form.kept.join(',')}`;
     let count = counted.get(key);
     if (count === undefined) {
-      const mesh = form.tessellation === 'per-face' ? perFace() : null;
+      const { mesh, float32, float64: readFloat64 } = meshOf(form.tessellation);
       const kept = form.kept.map((filter) => {
-        if (filter === 'float32')
-          return {
-            exact: false,
-            positions: mesh
-              ? Float32Array.from(mesh.positions)
-              : grouped.positions
-          };
+        if (filter === 'float32') return { exact: false, positions: float32 };
         // Only a text format's filters need the float64 corners.
-        const float64 = mesh ? mesh.positions : groupedFloat64();
-        if (!float64)
-          throw new Error(
-            'The mesh check could not read this tessellation at the precision the selected format writes.'
-          );
+        const float64 = readFloat64();
+        if (!float64) throw new Error(UNREADABLE_TESSELLATION);
         return filter === 'six-decimals'
           ? { exact: false, positions: writtenMeshPositions(float64, filter) }
           : { exact: true, positions: float64 };
       });
-      count = countWrittenTriangles(
-        mesh ? mesh.indices : grouped.indices,
-        kept
-      );
+      count = countWrittenTriangles(mesh.indices, kept);
       counted.set(key, count);
     }
     return count;
@@ -358,6 +384,234 @@ export function measureWrittenSolid(
     // The export's own file, which the dialog lists first.
     triangleCount: perForm[0]!.triangleCount,
     forms: perForm
+  };
+}
+
+/**
+ * #2946: the mesh the writers write from a solid's rebuild, grouped by the
+ * exact face each triangle came from so it is measured against that face,
+ * in the solid's own face order (`getSolidFaces`).
+ */
+export interface RebuiltWrittenMesh {
+  /** The float32 corners the rebuilt solids' grouped binary mesh holds. */
+  positions: Float32Array;
+  /** Their float64 corners. */
+  float64: Float64Array;
+  indices: Uint32Array;
+  /** One group per face of the solid. */
+  faceOffsets: Uint32Array;
+}
+
+/** A face-grouped mesh with float64 corners (`tessellateSolidGrouped`). */
+export interface GroupedFloat64Mesh {
+  positions: Float64Array;
+  indices: Uint32Array;
+  faceOffsets: Uint32Array;
+}
+
+const UNTRACED_TRIANGLE =
+  'The mesh check could not trace a triangle of the rebuilt mesh to the face it came from.';
+
+const UNREADABLE_TESSELLATION =
+  'The mesh check could not read this tessellation at the precision the selected format writes.';
+
+/**
+ * A solid's grouped tessellation with its float64 corners, or null when the
+ * kernel's answer cannot be read.
+ */
+export function groupedFloat64Mesh(
+  kernel: {
+    tessellateSolidGrouped(
+      solid: number,
+      deflection: number,
+      angular?: number | null
+    ): unknown;
+  },
+  solid: number,
+  tolerance: { deflection: number; angular: number | null }
+): GroupedFloat64Mesh | null {
+  const raw = kernel.tessellateSolidGrouped(
+    solid,
+    tolerance.deflection,
+    tolerance.angular
+  );
+  const mesh = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
+    positions?: unknown;
+    indices?: unknown;
+    faceOffsets?: unknown;
+  } | null;
+  if (!mesh || !Array.isArray(mesh.positions) || !Array.isArray(mesh.indices))
+    return null;
+  return {
+    positions: Float64Array.from(mesh.positions as number[]),
+    indices: Uint32Array.from(mesh.indices as number[]),
+    faceOffsets: Uint32Array.from(
+      Array.isArray(mesh.faceOffsets) ? (mesh.faceOffsets as number[]) : []
+    )
+  };
+}
+
+/**
+ * #2946: the triangles the writers write for one solid with an explicit
+ * angle, from the mesh-backed `rebuilt` solids `angularExportSolids` made of
+ * it. Each is meshed as the writers mesh it, and its triangles are traced
+ * to the exact face they came from in `source`, the solid's grouped mesh at
+ * that angle (the triangles the rebuild was made from, in another order),
+ * by their float64 corners.
+ *
+ * The import welds corners onto nearby ones it keeps: every corner of the
+ * rebuilt mesh is a source corner, and a source corner it no longer holds
+ * was moved onto the nearest one it does. Each source triangle is traced
+ * through that move, so a rebuilt triangle is the source triangle whose
+ * moved corners are its own, however many of them the weld moved and
+ * whatever the deflection; no distance cutoff decides it.
+ *
+ * A triangle that traces to no source triangle (a weld this does not
+ * reproduce) refuses the check: measured against the nearest face instead,
+ * it could read nearer than the face it came from, and report less than
+ * the file holds.
+ */
+export function rebuiltWrittenMesh(
+  kernel: Pick<
+    RemusKernel,
+    'tessellateSolidGrouped' | 'tessellateSolidGroupedBinary'
+  >,
+  source: GroupedFloat64Mesh,
+  faceCount: number,
+  rebuilt: readonly number[],
+  deflection: number
+): RebuiltWrittenMesh {
+  const cornerKey = (positions: ArrayLike<number>, vertex: number) =>
+    `${positions[vertex * 3]},${positions[vertex * 3 + 1]},${positions[vertex * 3 + 2]}`;
+  // Source corners by position, so a corner repeated in the source is one.
+  const cornerIds = new Map<string, number>();
+  const cornerAt: number[] = [];
+  const cornerId = (vertex: number) => {
+    const key = cornerKey(source.positions, vertex);
+    let id = cornerIds.get(key);
+    if (id === undefined) {
+      cornerIds.set(key, (id = cornerAt.length));
+      cornerAt.push(vertex);
+    }
+    return id;
+  };
+  const triangles: { face: number; ids: number[] }[] = [];
+  for (let group = 0; group + 1 < source.faceOffsets.length; group += 1) {
+    if (group >= faceCount) break;
+    for (
+      let t = source.faceOffsets[group]!;
+      t + 2 < source.faceOffsets[group + 1]!;
+      t += 3
+    )
+      triangles.push({
+        face: group,
+        ids: [0, 1, 2].map((k) => cornerId(source.indices[t + k]!))
+      });
+  }
+  // The writers mesh a mesh-backed solid at its own triangles: the grouped
+  // binary mesh is the float32 one STL writes, and its float64 corners are
+  // the ones the text formats write.
+  const meshes: {
+    positions: Float32Array;
+    corners: Float64Array;
+    indices: Uint32Array;
+  }[] = [];
+  for (const solid of rebuilt) {
+    const grouped = kernel.tessellateSolidGroupedBinary(solid, deflection);
+    try {
+      const corners = groupedFloat64Positions(kernel, solid, grouped, {
+        deflection,
+        angular: null
+      });
+      if (!corners) throw new Error(UNREADABLE_TESSELLATION);
+      meshes.push({
+        positions: grouped.positions.slice(),
+        corners,
+        indices: grouped.indices.slice()
+      });
+    } finally {
+      grouped.free();
+    }
+  }
+  // Each rebuilt corner's source corner, and where the weld moved the rest:
+  // onto the nearest kept corner.
+  const kept = new Set<number>();
+  for (const { corners } of meshes)
+    for (let vertex = 0; vertex * 3 < corners.length; vertex += 1) {
+      const id = cornerIds.get(cornerKey(corners, vertex));
+      if (id !== undefined) kept.add(id);
+    }
+  const coordinate = (id: number, axis: number) =>
+    source.positions[cornerAt[id]! * 3 + axis]!;
+  const byX = [...kept].sort((a, b) => coordinate(a, 0) - coordinate(b, 0));
+  const nearestKept = (id: number): number | undefined => {
+    const x = coordinate(id, 0);
+    let low = 0;
+    let high = byX.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (coordinate(byX[middle]!, 0) < x) low = middle + 1;
+      else high = middle;
+    }
+    let best: number | undefined;
+    let bestSquared = Infinity;
+    const consider = (index: number) => {
+      const other = byX[index]!;
+      const dx = coordinate(other, 0) - x;
+      if (dx * dx >= bestSquared) return false;
+      const dy = coordinate(other, 1) - coordinate(id, 1);
+      const dz = coordinate(other, 2) - coordinate(id, 2);
+      const squared = dx * dx + dy * dy + dz * dz;
+      if (squared < bestSquared) [best, bestSquared] = [other, squared];
+      return true;
+    };
+    for (let i = low; i < byX.length && consider(i); i += 1);
+    for (let i = low - 1; i >= 0 && consider(i); i -= 1);
+    return best;
+  };
+  const moved = new Map<number, number | undefined>();
+  const movedTo = (id: number) => {
+    if (kept.has(id)) return id;
+    if (!moved.has(id)) moved.set(id, nearestKept(id));
+    return moved.get(id);
+  };
+  const sortedKey = (ids: readonly number[]) =>
+    [...ids].sort((a, b) => a - b).join(',');
+  const faceOfTriangle = new Map<string, number>();
+  for (const { face, ids } of triangles) {
+    const at = ids.map(movedTo);
+    // A triangle the weld left without three corners was dropped.
+    if (at.some((id) => id === undefined) || new Set(at).size < 3) continue;
+    const key = sortedKey(at as number[]);
+    if (!faceOfTriangle.has(key)) faceOfTriangle.set(key, face);
+  }
+  const float32: number[] = [];
+  const float64: number[] = [];
+  const buckets: number[][] = Array.from({ length: faceCount }, () => []);
+  for (const { positions, corners, indices } of meshes) {
+    const offset = float32.length / 3;
+    for (const value of positions) float32.push(value);
+    for (const value of corners) float64.push(value);
+    for (let t = 0; t + 2 < indices.length; t += 3) {
+      const vertices = [indices[t]!, indices[t + 1]!, indices[t + 2]!];
+      const ids = vertices.map((vertex) =>
+        cornerIds.get(cornerKey(corners, vertex))
+      );
+      const face = ids.every((id) => id !== undefined)
+        ? faceOfTriangle.get(sortedKey(ids))
+        : undefined;
+      if (face === undefined) throw new Error(UNTRACED_TRIANGLE);
+      buckets[face]!.push(...vertices.map((vertex) => vertex + offset));
+    }
+  }
+  const faceOffsets = [0];
+  for (const bucket of buckets)
+    faceOffsets.push(faceOffsets.at(-1)! + bucket.length);
+  return {
+    positions: Float32Array.from(float32),
+    float64: Float64Array.from(float64),
+    indices: Uint32Array.from(buckets.flat()),
+    faceOffsets: Uint32Array.from(faceOffsets)
   };
 }
 
@@ -547,19 +801,9 @@ export function groupedFloat64Positions(
   grouped: { positions: Float32Array; indices: Uint32Array },
   tolerance: { deflection: number; angular: number | null }
 ): Float64Array | null {
-  const raw = kernel.tessellateSolidGrouped(
-    solid,
-    tolerance.deflection,
-    tolerance.angular
-  );
-  const mesh = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
-    positions?: unknown;
-    indices?: unknown;
-  } | null;
-  if (!mesh || !Array.isArray(mesh.positions) || !Array.isArray(mesh.indices))
-    return null;
-  const positions = Float64Array.from(mesh.positions as number[]);
-  const indices = mesh.indices as number[];
+  const mesh = groupedFloat64Mesh(kernel, solid, tolerance);
+  if (!mesh) return null;
+  const { positions, indices } = mesh;
   if (
     positions.length !== grouped.positions.length ||
     indices.length !== grouped.indices.length ||

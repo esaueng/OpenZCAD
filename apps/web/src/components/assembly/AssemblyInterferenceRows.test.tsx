@@ -29,10 +29,8 @@ import {
   interferenceRows,
   type InterferenceRows
 } from '../../lib/assembly/interferenceRows';
-import type {
-  BuildRowGeometry,
-  ConfigurationRowGeometry
-} from '../../lib/configurationRowGeometry';
+import type { ConfigurationRowGeometry } from '../../lib/configurationRowGeometry';
+import { rowBuild, type BuildAppliedRow } from '../../test/rowAnswer';
 import { useConfigurationRowGeometry } from '../../lib/useConfigurationRowGeometry';
 import { AssemblyPanel } from './AssemblyPanel';
 import type { CheckInterference } from './AssemblyInterferenceSection';
@@ -498,7 +496,7 @@ describe('A pinned row drawn as a stand-in (AS04)', () => {
     seen
   }: {
     document: ProjectDocument;
-    build: BuildRowGeometry;
+    build: BuildAppliedRow;
     check: CheckInterference;
     execute: ReturnType<typeof recordingExecute>['execute'];
     onStatus(message: string): void;
@@ -508,9 +506,8 @@ describe('A pinned row drawn as a stand-in (AS04)', () => {
     const geometry = useConfigurationRowGeometry(
       document,
       document.assembly!.components.map((c) => c.configurationId),
-      build,
+      rowBuild(build),
       true,
-      undefined,
       String(checks)
     );
     seen(geometry);
@@ -560,7 +557,7 @@ describe('A pinned row drawn as a stand-in (AS04)', () => {
     // once it has landed.
     let fontLanded = false;
     const events: string[] = [];
-    const build: BuildRowGeometry = async () => {
+    const build: BuildAppliedRow = async () => {
       events.push(fontLanded ? 'row built cut' : 'row built uncut');
       return fontLanded ? cut(bodyId) : uncut(bodyId);
     };
@@ -637,7 +634,7 @@ describe('A pinned row drawn as a stand-in (AS04)', () => {
   it('says not final for as long as the drawn row stays a stand-in', async () => {
     const { document, bodyId, execute } = pinned();
     // The font never lands: every build of the row is the uncut blade.
-    const build: BuildRowGeometry = async () => uncut(bodyId);
+    const build: BuildAppliedRow = async () => uncut(bodyId);
     // The check's own report is clean all the same.
     const check = vi.fn<CheckInterference>(async () => clearReport);
     const onStatus = vi.fn();
@@ -674,7 +671,7 @@ describe('A pinned row drawn as a stand-in (AS04)', () => {
   it('answers, as not final, when the row the view draws never finishes building', async () => {
     const { document, execute } = pinned();
     // A font or a source that never resolves: the row's build never ends.
-    const build: BuildRowGeometry = () => new Promise(() => {});
+    const build: BuildAppliedRow = () => new Promise(() => {});
     const check = vi.fn<CheckInterference>(async () => clearReport);
     const onStatus = vi.fn();
     render(
@@ -704,7 +701,7 @@ describe('A pinned row drawn as a stand-in (AS04)', () => {
     const { document, bodyId, execute } = pinned();
     // A fillet too large for its edge: the row builds to the unfilleted
     // blade every time, and no font or file is awaited.
-    const build: BuildRowGeometry = async () => ({
+    const build: BuildAppliedRow = async () => ({
       bodyRepresentations: {
         [bodyId]: { bodyId, name: 'Blade A', consumed: false, faceCount: 6 }
       } as unknown as GeometryReadyState['bodyRepresentations'],
@@ -767,7 +764,7 @@ describe('A pinned row drawn as a stand-in (AS04)', () => {
     // A slow row: its build is still running when Check is pressed.
     const signals: AbortSignal[] = [];
     let finish: (ready: GeometryReadyState) => void = () => {};
-    const build = vi.fn<BuildRowGeometry>((_row, options) => {
+    const build = vi.fn<BuildAppliedRow>((_row, options) => {
       signals.push(options.signal);
       return new Promise((resolve) => {
         finish = resolve;
@@ -829,7 +826,7 @@ describe('A pinned row drawn as a stand-in (AS04)', () => {
   it('is not final while the view refuses the row, though the check built it cleanly', async () => {
     const { document, execute } = pinned();
     // The view solves the row's sketches before it builds, and that fails.
-    const build: BuildRowGeometry = async () => {
+    const build: BuildAppliedRow = async () => {
       throw new Error('Sketch "Profile" could not be solved.');
     };
     // The check replays the stored profile, and reports nothing amiss.

@@ -106,6 +106,12 @@ export interface InPlaceOptionValue {
   integer?: boolean;
   /** What the value means, as its row's tooltip. */
   note?: string;
+  /**
+   * #2393: why the value as held makes nothing beside the others (a typed
+   * plane's normal of 0, 0, 0): the field is marked invalid while it stands.
+   * The bar's status says it in full.
+   */
+  invalid?: string;
 }
 
 /**
@@ -1258,6 +1264,9 @@ function ValueRow({
   pendingEntries?: PendingEntries;
 }) {
   const firstId = useId();
+  const invalidId = useId();
+  // #2393: values that together make nothing say why once, under the row.
+  const invalid = fields.find((field) => field.invalid)?.invalid;
   const scrub = useRef<{
     pointer: number;
     x: number;
@@ -1342,9 +1351,15 @@ function ValueRow({
             onRestore={onRestore}
             scope={scope}
             pendingEntries={pendingEntries}
+            invalidId={invalidId}
           />
         ))}
       </div>
+      {invalid ? (
+        <span id={invalidId} className="in-place-param-error">
+          {invalid}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -1358,7 +1373,8 @@ function ValueField({
   onCommit,
   onRestore,
   scope,
-  pendingEntries
+  pendingEntries,
+  invalidId
 }: {
   id: string | undefined;
   field: InPlaceOptionValue;
@@ -1369,6 +1385,8 @@ function ValueField({
   onRestore: ((valueId: string) => void) | undefined;
   scope: Record<string, number>;
   pendingEntries?: PendingEntries;
+  /** The row's line saying why {@link InPlaceOptionValue.invalid}. */
+  invalidId?: string;
 }) {
   // The text being typed, while the field has focus; else what is held.
   const [draft, setDraft] = useState<string | null>(null);
@@ -1482,8 +1500,12 @@ function ValueField({
   return (
     <span
       ref={wrapperRef}
-      className={`in-place-param-field${refused ? ' is-refused' : ''}`}
-      title={refused ? `${label} cannot take ${shown}` : undefined}
+      className={`in-place-param-field${
+        refused || field.invalid ? ' is-refused' : ''
+      }`}
+      title={
+        refused ? `${label} cannot take ${shown}` : (field.invalid ?? undefined)
+      }
       // An entry in progress: typed and saying something new (a rounded
       // value typed over counts), or refused and kept for correcting, its
       // define offer included. Leaving the field ends it, so Options
@@ -1523,13 +1545,15 @@ function ValueField({
         spellCheck={false}
         autoComplete="off"
         aria-label={spokenValueName(label)}
-        aria-invalid={refused || undefined}
+        aria-invalid={refused || field.invalid !== undefined || undefined}
         aria-describedby={
           refused
             ? undefinedName && DefinePrompt
               ? noteId
               : errorId
-            : undefined
+            : field.invalid
+              ? invalidId
+              : undefined
         }
         value={shown}
         disabled={locked}

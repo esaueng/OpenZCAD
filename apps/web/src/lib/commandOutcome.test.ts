@@ -10,6 +10,36 @@ describe('command outcome messages', () => {
     expect(commandOutcomeMessage('Add box')).toBe('Added box.');
     expect(commandOutcomeMessage('Drill hole')).toBe('Drilled hole.');
     expect(commandOutcomeMessage('Transform body')).toBe('Moved body.');
+    // #2395: a pure Scale said "Moved body."; a combined one names both.
+    expect(commandOutcomeMessage('Scale body')).toBe('Scaled body.');
+    expect(commandOutcomeMessage('Move and scale body')).toBe(
+      'Moved and scaled body.'
+    );
+    expect(commandOutcomeMessage('Rotate and scale body')).toBe(
+      'Rotated and scaled body.'
+    );
+    expect(commandOutcomeMessage('Move, rotate and scale body')).toBe(
+      'Moved, rotated and scaled body.'
+    );
+  });
+
+  it('reads verbs only from its own table, never inherited names', () => {
+    // A feature renamed "and constructor" made the edit label look up
+    // Object.prototype.constructor and throw.
+    expect(commandOutcomeMessage('Edit and constructor')).toBe(
+      'Edited and constructor.'
+    );
+    expect(commandOutcomeMessage('constructor body')).toBe(
+      'constructor body added.'
+    );
+    // Only a transform's own labels are verb lists; a name never is.
+    expect(commandOutcomeMessage('Rename and Rotate to Bracket')).toBe(
+      'Renamed and Rotate to Bracket.'
+    );
+    expect(commandOutcomeMessage('Edit and scale')).toBe('Edited and scale.');
+    expect(commandOutcomeMessage('Edit, toString and hasOwnProperty')).toBe(
+      'Edit, toString and hasOwnProperty added.'
+    );
     expect(commandOutcomeMessage('Fillet edges')).toBe('Filleted edges.');
     expect(commandOutcomeMessage('Sweep profile')).toBe('Swept profile.');
     expect(commandOutcomeMessage('Helical sweep profile')).toBe(

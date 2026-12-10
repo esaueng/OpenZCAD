@@ -289,7 +289,7 @@ describe('a face set facing different directions from the workspace', () => {
       buildOffsetFaces(input)!.apply(document)
     );
     expect(derived.warnings[0]).toContain(
-      "Offsetting face 2 after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      "Offsetting face 2 (Right face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
     );
   }, 60_000);
 });

@@ -22,7 +22,8 @@ import { geometryContentKey } from '../worker/exactRebuildCache';
 import {
   isWorkerDown,
   isWorkerOutage,
-  isWorkerQueued
+  isWorkerQueued,
+  isWorkerQueuedBehindStarted
 } from '../lib/backgroundWork';
 
 // AS09 slice 4: the loop check the client asks before an export that
@@ -694,6 +695,42 @@ describe('useGeometryWorker', () => {
     ).rejects.toMatchObject({ name: 'AbortError' });
     expect(worker.postMessage).toHaveBeenCalledTimes(posts);
   });
+  it('keeps a section’s miss apart from a failed cut across the worker (#2900)', async () => {
+    installWorker();
+    const document = createProjectDocument('Drawing', toUserId('user'));
+    const bodyId = toBodyId('body_drawn');
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const worker = FakeWorker.instances[0]!;
+    const plane = { normal: { x: 1, y: 0, z: 0 }, depth: 0 };
+    const refused = async (missed: boolean) => {
+      const pending = result.current
+        .drawingSection(document, [bodyId], plane)
+        .then(
+          () => null,
+          (error: unknown) => error as Error & { missed?: unknown }
+        );
+      const request = worker.postMessage.mock.calls.at(-1)![0] as {
+        requestId: string;
+      };
+      act(() => {
+        worker.emit({
+          type: 'drawing-tessellation',
+          ok: false,
+          requestId: request.requestId,
+          error: 'Refused.',
+          ...(missed ? { missed: true as const } : {})
+        });
+      });
+      return pending;
+    };
+    const miss = await refused(true);
+    expect(miss?.message).toBe('Refused.');
+    expect(miss?.missed).toBe(true);
+    const failure = await refused(false);
+    expect(failure?.message).toBe('Refused.');
+    expect(failure?.missed).toBeUndefined();
+  });
   it('drops a cancelled background solve in the worker before the user’s own solve is posted', async () => {
     installWorker();
     const document = createProjectDocument('Rows', toUserId('user'));
@@ -781,6 +818,31 @@ describe('useGeometryWorker', () => {
     });
     await rejected;
   });
+  it('posts a row’s background check as a background row request, and says the worker went down under it (#2552)', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const row = result.current.drawRow(
+      document,
+      'large',
+      { bodyIds: [], sections: [], everyBody: true },
+      { signal: new AbortController().signal, background: true }
+    );
+    expect(
+      FakeWorker.instances[0]!.postMessage.mock.calls.at(-1)![0]
+    ).toMatchObject({
+      type: 'draw-row',
+      rowId: 'large',
+      request: { everyBody: true },
+      background: true
+    });
+    const rejected = expect(row).rejects.toSatisfy(isWorkerDown);
+    await act(async () => {
+      FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
+    });
+    await rejected;
+  });
   it('hints which requests were still queued behind the crash, and keeps them worker-down (#2473)', async () => {
     installWorker();
     const document = createProjectDocument('Rows', toUserId('user'));
@@ -828,6 +890,94 @@ describe('useGeometryWorker', () => {
       // rests on a hint.
       expect(isWorkerDown(reason)).toBe(true);
       expect(isWorkerQueued(reason)).toBe(true);
+      // Behind a request the worker had started (#2550).
+      expect(isWorkerQueuedBehindStarted(reason)).toBe(true);
+    }
+  });
+  it('hints a request queued behind a cancelled job still under way as behind it, and one behind a finished job only as queued (#2550)', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    const outcome = async (
+      worker: number,
+      lastPhase: 'rebuilding' | 'ready',
+      cancel: boolean
+    ) => {
+      const abort = new AbortController();
+      const running = result.current.previewGeometry(document, {
+        signal: abort.signal,
+        background: true
+      });
+      void running.catch(() => undefined);
+      const { requestId: runningId } = FakeWorker.instances[
+        worker
+      ]!.postMessage.mock.calls.at(-1)![0] as { requestId: string };
+      const queued = result.current.previewGeometry(document, {
+        signal: new AbortController().signal,
+        background: true
+      });
+      await act(async () => {
+        FakeWorker.instances[worker]!.emit({
+          type: 'state',
+          phase: 'rebuilding',
+          projectId: document.projectId,
+          version: document.version,
+          requestId: runningId,
+          stale: true
+        });
+      });
+      // Cancelled while its kernel call still runs: no longer pending.
+      if (cancel) abort.abort();
+      if (lastPhase === 'ready')
+        await act(async () => {
+          FakeWorker.instances[worker]!.emit({
+            type: 'state',
+            phase: 'ready',
+            projectId: document.projectId,
+            version: document.version,
+            requestId: runningId,
+            stale: false
+          });
+        });
+      const settled = Promise.allSettled([queued]);
+      await act(async () => {
+        FakeWorker.instances[worker]!.onerror?.({} as ErrorEvent);
+      });
+      const [waited] = await settled;
+      return (waited as PromiseRejectedResult).reason as unknown;
+    };
+    const behindCancelled = await outcome(0, 'rebuilding', true);
+    expect(isWorkerQueued(behindCancelled)).toBe(true);
+    expect(isWorkerQueuedBehindStarted(behindCancelled)).toBe(true);
+    // The job before it said it ended: the queued one may have started.
+    const behindFinished = await outcome(1, 'ready', false);
+    expect(isWorkerQueued(behindFinished)).toBe(true);
+    expect(isWorkerQueuedBehindStarted(behindFinished)).toBe(false);
+  });
+  it('hints queued requests without a started one ahead of them only as queued (#2550)', async () => {
+    installWorker();
+    const document = createProjectDocument('Rows', toUserId('user'));
+    const host = { manager: () => null, onDerived: vi.fn(), onError: vi.fn() };
+    const { result } = renderHook(() => useGeometryWorker(host));
+    // Neither said it started: either may be what took the worker down.
+    const first = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const second = result.current.previewGeometry(document, {
+      signal: new AbortController().signal,
+      background: true
+    });
+    const outcomes = Promise.allSettled([first, second]);
+    await act(async () => {
+      FakeWorker.instances[0]!.onerror?.({} as ErrorEvent);
+    });
+    for (const outcome of await outcomes) {
+      expect(outcome).toMatchObject({ status: 'rejected' });
+      const reason: unknown = (outcome as PromiseRejectedResult).reason;
+      expect(isWorkerQueued(reason)).toBe(true);
+      expect(isWorkerQueuedBehindStarted(reason)).toBe(false);
     }
   });
   it('only prepares pattern meshes for the current document or a pending preview', async () => {

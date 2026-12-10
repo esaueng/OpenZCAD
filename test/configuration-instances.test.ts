@@ -25,6 +25,7 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { configurationRowsToBuild } from '../apps/web/src/lib/configurationRowGeometry';
+import { rowBuild } from '../apps/web/src/test/rowAnswer';
 import { buildConfigurationRow } from '../apps/web/src/lib/useConfigurationRowGeometry';
 
 /**
@@ -198,10 +199,10 @@ describe('building the rows views and components name', () => {
     const built = await buildConfigurationRow(
       document,
       'large',
-      (row) => {
+      rowBuild((row) => {
         seen.push(row);
         return Promise.resolve(ready);
-      },
+      }),
       new AbortController().signal
     );
     expect(seen).toHaveLength(1);

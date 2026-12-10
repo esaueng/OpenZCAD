@@ -265,6 +265,26 @@
   gap: 10px;
 }
 
+/* Below the bar's equal flanks (760px, quiet-stage.css) the name may take
+   most of the bar, so the lock can sit too far right for a panel opening
+   rightwards from it: it ran 76px past a 390px phone's edge, clipping a
+   refusal mid-sentence (#2401), and past a landscape phone's with a long
+   name. Here it hangs from the top bar instead, which already keeps the
+   window's gutter: it opens from the island's left edge, below the island,
+   and is never wider than the bar. From 760px the lock stays left of the
+   window's centre line, so even the shared 340px menu width fits. */
+@media (max-width: 759px) {
+  .app-shell > .topbar .encryption-menu {
+    position: static;
+  }
+
+  .app-shell > .topbar .encryption-menu-panel {
+    top: calc(var(--topbar-island-h) + 8px);
+    left: 0;
+    width: min(300px, 100%);
+  }
+}
+
 .encryption-menu-head {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);

@@ -1555,12 +1555,15 @@ describe('the validated commit lock', () => {
       expect(stale).not.toBeNull();
       stale?.release();
 
+      expect(result.current.isRunning()).toBe(false);
       const first = result.current.run(running.command, {
         featureName: 'Running',
         resultBodyId: running.ids.bodyId,
         successMessage: 'running'
       });
       await flush();
+      // #2424: a saved-version preview reads this before its quiet close.
+      expect(result.current.isRunning()).toBe(true);
 
       // The turned-away import's `finally` fires, late, on a reservation whose
       // lock somebody else now holds.
@@ -1581,6 +1584,7 @@ describe('the validated commit lock', () => {
       listFeaturesInOrder(manager.document).map((feature) => feature.name)
     ).toEqual(['Running']);
     // And the lock really was let go once the run that owned it finished.
+    expect(result.current.isRunning()).toBe(false);
     const afterwards = result.current.reserve();
     expect(afterwards).not.toBeNull();
     afterwards?.release();

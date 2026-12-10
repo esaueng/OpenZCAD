@@ -6,7 +6,7 @@ import {
   waitFor,
   within
 } from '@testing-library/react';
-import { useCallback, useState, type ComponentProps } from 'react';
+import { useCallback, useEffect, useState, type ComponentProps } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AuthSession } from '@openzcad/shared';
 import type { WorkspaceSaveState } from '../lib/cloudProjectAutosave';
@@ -922,9 +922,7 @@ describe('TopBar File menu', () => {
     renderTopBar({ canExport: true });
     fileMenu().open = true;
     expect(exactExportReasonLine()).toBeNull();
-    expectExactExportOn(
-      screen.getByRole('button', { name: /^Export STEP/ })
-    );
+    expectExactExportOn(screen.getByRole('button', { name: /^Export STEP/ }));
   });
 
   it("gates STEP and IGES by the row they export, not the active row's bodies (F06)", () => {
@@ -998,6 +996,106 @@ describe('TopBar File menu', () => {
     // The closed menu lets the hold go, and STEP says its scope again.
     fileMenu().open = false;
     await waitFor(() => expectExactExportOn(step));
+  });
+
+  it('never opens on STEP on while the plan of a mesh-only row View just switched to is unread (#2942)', async () => {
+    const meshOnly =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    // As App does for the row View shows: switching to it closed the menu
+    // (the press outside), so nothing has read its plan. The opening's
+    // hold starts the check; the plan lands a little later, refused.
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => {
+        const [held, setHeld] = useState(0);
+        const [read, setRead] = useState(false);
+        const onExactExportShown = useCallback(() => {
+          setHeld((count) => count + 1);
+          return () => setHeld((count) => count - 1);
+        }, []);
+        useEffect(() => {
+          if (held === 0 || read) return;
+          const timer = setTimeout(() => setRead(true), 20);
+          return () => clearTimeout(timer);
+        }, [held, read]);
+        return {
+          onExactExportShown,
+          exactExportUnread: held === 0 && !read,
+          exactExportDisabledReason: read
+            ? meshOnly
+            : held > 0
+              ? EXACT_EXPORT_CHECKING
+              : null
+        };
+      }
+    });
+    const step = screen.getByRole('button', { name: /^Export STEP/ });
+    const iges = screen.getByRole('button', { name: 'Export IGES' });
+    const actEnvironment = (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT;
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = false;
+    // Every state STEP and IGES pass through from the opening to the plan.
+    const seen: { step: string | null; iges: string | null }[] = [];
+    const record = () =>
+      seen.push({
+        step: step.getAttribute('aria-disabled') && step.getAttribute('title'),
+        iges: iges.getAttribute('aria-disabled') && iges.getAttribute('title')
+      });
+    const observer = new MutationObserver(record);
+    observer.observe(fileMenu(), {
+      subtree: true,
+      attributes: true,
+      childList: true,
+      characterData: true
+    });
+    try {
+      // The browser shows the menu open now; `toggle`, which takes the
+      // hold, comes a task later.
+      fileMenu().open = true;
+      record();
+      expectExactExportOff(step, EXACT_EXPORT_CHECKING);
+      expectExactExportOff(iges, EXACT_EXPORT_CHECKING);
+      await waitFor(() => expect(step).toHaveAttribute('title', meshOnly));
+      record();
+    } finally {
+      observer.disconnect();
+      (
+        globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      ).IS_REACT_ACT_ENVIRONMENT = actEnvironment;
+    }
+    // Off throughout: Checking… until the plan, then its refusal.
+    expect(seen.length).toBeGreaterThan(1);
+    for (const state of seen)
+      expect([EXACT_EXPORT_CHECKING, meshOnly]).toContain(state.step);
+    for (const state of seen) expect(state.iges).toBe(state.step);
+    expect(seen.map((state) => state.step)).toContain(EXACT_EXPORT_CHECKING);
+  });
+
+  it('says Checking… in a closed menu only for an unread plan, never over a known reason (#2942)', () => {
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => ({
+        exactExportUnread: false,
+        exactExportDisabledReason: null
+      })
+    });
+    expectExactExportOn(screen.getByRole('button', { name: /^Export STEP/ }));
+    cleanup();
+    const reason = 'Close the saved version preview to export.';
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => ({
+        exactExportUnread: true,
+        exactExportDisabledReason: reason
+      })
+    });
+    expectExactExportOff(
+      screen.getByRole('button', { name: /^Export STEP/ }),
+      reason
+    );
   });
 
   it('says why STEP and IGES of the row on screen cannot start (F06)', () => {
@@ -1084,6 +1182,21 @@ describe('TopBar File menu', () => {
     step.focus();
     fireEvent.click(step);
     expect(onExportStep).toHaveBeenCalledOnce();
+    expect(fileMenu().open).toBe(false);
+    expect(summary).toHaveFocus();
+  });
+
+  it('closes before a project export so its notice is not hidden behind it (#2430)', () => {
+    const onExportProject = vi.fn();
+    renderTopBar({ useParentProps: () => ({ onExportProject }) });
+    const summary = fileMenu().querySelector('summary')!;
+    fileMenu().open = true;
+    const exportProject = screen.getByRole('button', {
+      name: /^Export project/
+    });
+    exportProject.focus();
+    fireEvent.click(exportProject);
+    expect(onExportProject).toHaveBeenCalledOnce();
     expect(fileMenu().open).toBe(false);
     expect(summary).toHaveFocus();
   });

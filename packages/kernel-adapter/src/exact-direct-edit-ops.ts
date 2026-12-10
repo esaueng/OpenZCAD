@@ -24,7 +24,8 @@ import {
   kernelRefusalRecordOf
 } from './kernel-refusal';
 import { resolveParamValue } from '@openzcad/document-core';
-import { type Vec3 } from '@openzcad/geometry';
+import { axisFaceDirection, type Vec3 } from '@openzcad/geometry';
+import { kernelRefusedMovingFace } from './exact-offset-set-refusal';
 import {
   type DirectEditOperation,
   type FaceGeometry,
@@ -2113,12 +2114,66 @@ function offsetSetFaceDrifted(index: number, cause?: unknown): Error {
   );
 }
 
-/** A later step of the chained move refused: the faces would collide. */
-function offsetSetStepRefused(index: number, cause: unknown): Error {
-  return new Error(
-    `Offsetting face ${index} after the others would change the body's topology. Offset fewer faces, or a smaller distance.`,
-    { cause }
+/**
+ * A later step of the chained move refused: the faces would collide.
+ *
+ * The faces are named as the Inspector lists an offset set's faces: by their
+ * place in the stored set ("face 1") and, when they face along an axis, by
+ * the direction name a picked face of that orientation reads by ("Back
+ * face"). Both come from the stored set, never from the body: the stored
+ * order need not be the order the faces were picked, so a number alone
+ * pointed at nothing the user could see (#2377). `faces` are the faces the
+ * refusal can be pinned on: the one the kernel named when it named one in
+ * the step, otherwise every face the step moved.
+ */
+function offsetSetStepRefused(
+  faces: readonly OffsetSetFace[],
+  cause?: unknown
+): Error {
+  const labels = faces.map((face) => face.label).sort((a, b) => a - b);
+  const directions = new Set(
+    faces.map((face) => axisFaceDirection(face.recordedNormal))
   );
+  const [direction] = directions;
+  const several = labels.length > 1;
+  const numbers = several
+    ? `faces ${labels.slice(0, -1).join(', ')} and ${labels.at(-1)!}`
+    : `face ${labels[0]!}`;
+  const name =
+    directions.size === 1 && direction
+      ? `${numbers} (${direction} face${several ? 's' : ''})`
+      : numbers;
+  return new Error(
+    `Offsetting ${name} after the others would change the body's topology. Offset fewer faces, or a smaller distance.`,
+    cause === undefined ? undefined : { cause }
+  );
+}
+
+/**
+ * The faces of a refused step to name: the moving face the kernel's refusal
+ * blames, when the refusal can be trusted to name it
+ * (`kernelRefusedMovingFace`) and it is one of the step's faces, otherwise
+ * all of them. A step moves every face on one plane, and the face that
+ * collides need not be the first in the set, so naming only the first would
+ * blame a face that may move cleanly.
+ */
+function refusedStepFaces(
+  group: readonly OffsetSetFace[],
+  handleOf: (face: OffsetSetFace) => number | undefined,
+  error?: unknown
+): readonly OffsetSetFace[] {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : '';
+  const handle = kernelRefusedMovingFace(message);
+  if (handle !== undefined) {
+    const face = group.filter((entry) => handleOf(entry) === handle);
+    if (face.length === 1) return face;
+  }
+  return group;
 }
 
 /** A face the chained move must still move has no exact image to move. */
@@ -2137,6 +2192,8 @@ interface OffsetSetFace {
   readonly center: Vector3;
   /** Its measured outward unit normal. */
   readonly normal: Vector3;
+  /** The outward normal the operation recorded for it, which names it. */
+  readonly recordedNormal: Vector3;
 }
 
 /**
@@ -2341,7 +2398,8 @@ function offsetFaces(
       label: 1,
       source: face,
       center: geometry.center,
-      normal
+      normal,
+      recordedNormal: operation.sourceNormal
     }
   ];
   for (const [index, snapshot] of operation.additionalFaces.entries()) {
@@ -2377,7 +2435,8 @@ function offsetFaces(
       label,
       source: resolved.face,
       center: other.center,
-      normal: other.normal
+      normal: other.normal,
+      recordedNormal: snapshot.sourceNormal
     });
   }
   const handles = setFaces.map((entry) => entry.source);
@@ -2435,7 +2494,7 @@ function offsetFaces(
       if (error instanceof KernelRefusal) throw error;
       if (step > 0) {
         throw offsetSetStepRefused(
-          Math.min(...group.map((entry) => entry.label)),
+          refusedStepFaces(group, (entry) => current.get(entry.source), error),
           error
         );
       }
@@ -2473,6 +2532,18 @@ function offsetFaces(
         !carried.normal ||
         dot(carried.normal, later.normal) < OFFSET_SET_PARALLEL
       ) {
+        // A later step that leaves the body with a different number of faces
+        // changed its topology itself: a back wall pushed exactly onto a
+        // pocket's wall closes the wall between them and the kernel keeps
+        // no journal of the move (#2377). That step's face is the one to
+        // name, not the face the chain then lost track of.
+        if (
+          step > 0 &&
+          kernel.getSolidFaces(moved.solid).length !==
+            kernel.getSolidFaces(body).length
+        ) {
+          throw offsetSetStepRefused(group);
+        }
         throw offsetSetFaceLost(later.label);
       }
       current.set(later.source, image);

@@ -1,4 +1,8 @@
-import { cloudFunctionsAreEnabled, cloudRequestSignal } from '../lib/cloudMode';
+import {
+  cloudFunctionsAreEnabled,
+  cloudRequestSignal,
+  openCloudRequest
+} from '../lib/cloudMode';
 import { isDesktopApp } from '../lib/desktopBridge';
 import { isIosShell } from '../lib/nativeShell';
 import { useEffect, useState } from 'react';
@@ -199,10 +203,12 @@ export function CloudStatisticsConsent({
       );
       return () => controller.abort();
     }
+    // Released once the answer is read (or fails), not only on unmount.
+    const request = openCloudRequest(controller.signal);
     void fetch('/api/glimpse/account-consent', {
       credentials: 'same-origin',
       cache: 'no-store',
-      signal: cloudRequestSignal(controller.signal)
+      signal: request.signal
     })
       .then(async (r) => {
         if (!r.ok) throw new Error();
@@ -224,7 +230,8 @@ export function CloudStatisticsConsent({
       .catch(() => {
         if (!controller.signal.aborted)
           setStatus('Account statistics are unavailable.');
-      });
+      })
+      .finally(request.release);
     return () => controller.abort();
   }, [accountKey, cloudEnabled]);
   async function change(checked: boolean) {

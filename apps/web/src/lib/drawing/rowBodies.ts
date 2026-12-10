@@ -35,7 +35,7 @@ export function scopedRowBodies(bodies: RowBodies, scope: string): RowBodies {
 }
 
 /** A record that is not a typed buffer: a face, an edge, a vertex. */
-const TOPOLOGY_RECORD_BYTES = 256;
+export const TOPOLOGY_RECORD_BYTES = 256;
 
 const bytesByBodies = new WeakMap<RowBodies, number>();
 

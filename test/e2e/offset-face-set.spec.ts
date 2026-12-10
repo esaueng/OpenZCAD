@@ -505,7 +505,7 @@ test('names a later step of a different-direction set that refuses, on its card'
   // is the later step that refuses.
   await keypad.getByRole('textbox').fill('11');
   await expect(keypad.getByRole('alert')).toContainText(
-    "Offsetting face 2 after the others would change the body's topology.",
+    "Offsetting face 2 (Right face) after the others would change the body's topology.",
     { timeout: 30_000 }
   );
   await expect(

@@ -77,7 +77,10 @@ import {
   type ReloadPrompt
 } from '../lib/staleChunk';
 import type { UnusedMeshPayloadsProps } from './UnusedMeshPayloads';
-import type { ExactExportControls } from '../lib/exactExportScope';
+import {
+  EXACT_EXPORT_CHECKING,
+  type ExactExportControls
+} from '../lib/exactExportScope';
 
 // Only an end-to-end encrypted project shows the lock, so a plaintext
 // workspace never loads it: it waits in its own chunk, outside the entry
@@ -135,6 +138,12 @@ export interface TopBarProps {
    * plan of their export; the returned function says it closed.
    */
   onExactExportShown?(): () => void;
+  /**
+   * #2942: nothing has read STEP and IGES's plan yet
+   * (`exactExportUnread`), so the menu's opening reads it. Closed, the
+   * menu says Checking… for them already.
+   */
+  exactExportUnread?: boolean;
   saveState: WorkspaceSaveState;
   geometryPending?: boolean;
   geometryFailed?: boolean;
@@ -430,9 +439,10 @@ export function TopBar({
   exportScope,
   exportWithheld = null,
   exportUnavailableReason = null,
-  exactExport = null,
-  exactExportDisabledReason,
+  exactExport: exactExportShown = null,
+  exactExportDisabledReason: exactExportDisabledShown,
   onExactExportShown,
+  exactExportUnread = false,
   saveState,
   geometryPending = false,
   geometryFailed = false,
@@ -539,6 +549,20 @@ export function TopBar({
     () => (fileMenuOpen ? onExactExportShown?.() : undefined),
     [fileMenuOpen, onExactExportShown]
   );
+  // #2942: the browser shows the menu open a task before its `toggle`,
+  // whose hold (above) starts the plan's check. A plan nothing had read
+  // yet said nothing until then, so STEP and IGES showed on for that frame
+  // ("Export all bodies as STEP"), even for a row of mesh references
+  // alone, such as one View had just switched to (the switch closes the
+  // menu). Closed, they say Checking… already, as the hold makes them say.
+  const exactExportAwaitsHold = exactExportUnread && !fileMenuOpen;
+  const exactExport: ExactExportControls | null = exactExportAwaitsHold
+    ? { unavailableReason: EXACT_EXPORT_CHECKING, note: null, scopeLabel: null }
+    : exactExportShown;
+  const exactExportDisabledReason =
+    exactExportAwaitsHold && exactExportDisabledShown === null
+      ? EXACT_EXPORT_CHECKING
+      : exactExportDisabledShown;
   const importInputRef = useRef<HTMLInputElement>(null);
   const insertProjectInputRef = useRef<HTMLInputElement>(null);
   const topbarRef = useRef<HTMLElement>(null);
@@ -695,6 +719,16 @@ export function TopBar({
     if (!canExportExact) return;
     closeFileMenuForDialog();
     onExportIges?.();
+  }
+
+  /**
+   * Export project, like a STEP export, reports in the status line: the
+   * backup's notice (an IGES import kept only as its STEP translation, #2430)
+   * sat under the open menu, nearly unreadable at phone width.
+   */
+  function exportProjectFromMenu() {
+    closeFileMenuForDialog();
+    onExportProject?.();
   }
 
   function exportCncLayoutFromMenu() {
@@ -1556,7 +1590,7 @@ export function TopBar({
                   type="button"
                   className="topbar-menu-item"
                   disabled={!projectName || projectTransferBusy}
-                  onClick={onExportProject}
+                  onClick={exportProjectFromMenu}
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>Export project</span>

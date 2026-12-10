@@ -238,7 +238,7 @@
   "start-screen-sync-failures.spec.ts": 9,
   "start-tile-reorder.spec.ts": 6,
   "status-lifetime.spec.ts": 6,
-  "step-iges-mesh-reference-scope.spec.ts": 20,
+  "step-iges-mesh-reference-scope.spec.ts": 25,
   "step-pmi.spec.ts": 9,
   "step-structure.spec.ts": 10,
   "stl-mesh-compat.spec.ts": 27,

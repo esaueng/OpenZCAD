@@ -34,7 +34,7 @@ fn supported_import(path: &Path) -> bool {
         .map(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "step" | "stp" | "stl" | "dxf"
+                "step" | "stp" | "igs" | "iges" | "stl" | "dxf"
             )
         })
         .unwrap_or(false)
@@ -44,7 +44,7 @@ fn supported_import(path: &Path) -> bool {
 async fn open_cad_file() -> Result<Option<NativeCadFile>, String> {
     let handle = rfd::AsyncFileDialog::new()
         .set_title("Open CAD model")
-        .add_filter("CAD models", &["step", "stp", "stl", "dxf"])
+        .add_filter("CAD models", &["step", "stp", "igs", "iges", "stl", "dxf"])
         .pick_file()
         .await;
     let Some(handle) = handle else {
@@ -52,7 +52,7 @@ async fn open_cad_file() -> Result<Option<NativeCadFile>, String> {
     };
     let path = handle.path();
     if !supported_import(path) {
-        return Err("Choose a STEP, STP, STL, or DXF file.".to_string());
+        return Err("Choose a STEP, STP, IGES, IGS, STL, or DXF file.".to_string());
     }
     let name = path
         .file_name()
@@ -457,6 +457,10 @@ mod tests {
     fn accepts_only_supported_import_extensions() {
         assert!(supported_import(Path::new("part.step")));
         assert!(supported_import(Path::new("part.STP")));
+        // #2430: the workspace picker, Library import and viewport drop
+        // take IGES, so the native Open Model picker does too.
+        assert!(supported_import(Path::new("plate.igs")));
+        assert!(supported_import(Path::new("plate.IGES")));
         assert!(supported_import(Path::new("part.stl")));
         assert!(supported_import(Path::new("plate.DXF")));
         assert!(!supported_import(Path::new("part.obj")));

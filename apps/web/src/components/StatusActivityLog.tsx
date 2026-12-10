@@ -22,6 +22,13 @@ interface StatusActivityLogProps {
    */
   geometryStatus?: string | null;
   tone: StatusTone;
+  /**
+   * #2444: the status's own tone, where its outcome set one. It outranks
+   * `tone`, which follows the workspace (a rebuild's running): an export
+   * whose file was partial, finishing mid-rebuild, was logged as Running and
+   * never reached the Warning filter.
+   */
+  statusTone?: 'ready' | 'warning';
   /** Where the user is, stamped on every entry recorded from here on. */
   workspace?: string;
   project?: string;
@@ -37,6 +44,7 @@ export function StatusActivityLog({
   logged = true,
   geometryStatus = null,
   tone,
+  statusTone,
   workspace,
   project
 }: StatusActivityLogProps) {
@@ -44,7 +52,7 @@ export function StatusActivityLog({
   const previousRef = useRef<{
     status: string;
     detail: string | undefined;
-    tone: StatusTone;
+    level: StatusTone;
     geometryStatus: string | null;
   } | null>(null);
 
@@ -58,7 +66,8 @@ export function StatusActivityLog({
 
   useEffect(() => {
     const previous = previousRef.current;
-    previousRef.current = { status, detail, tone, geometryStatus };
+    const level = statusTone ?? tone;
+    previousRef.current = { status, detail, level, geometryStatus };
     let logStatus: boolean;
     if (previous === null) {
       // A remount (start screen to workspace and back) carries the same
@@ -73,13 +82,13 @@ export function StatusActivityLog({
         logged &&
         (previous.status !== status ||
           previous.detail !== detail ||
-          (previous.tone !== tone &&
+          (previous.level !== level &&
             geometryStatus === null &&
             previous.geometryStatus === null));
     }
     if (logStatus) {
       recordActivity({
-        level: tone,
+        level,
         source: 'status',
         message: status,
         ...(detail ? { detail } : {})
@@ -92,7 +101,7 @@ export function StatusActivityLog({
         message: geometryStatus
       });
     }
-  }, [detail, geometryStatus, logged, status, tone]);
+  }, [detail, geometryStatus, logged, status, statusTone, tone]);
 
   return null;
 }

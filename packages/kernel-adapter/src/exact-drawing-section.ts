@@ -19,7 +19,7 @@ import {
   brepVertexIds
 } from './exact-brep';
 import { edgeToFaceMapOf } from './exact-sync-memo';
-import { edgeWitnessOf } from './exact-witnesses';
+import { edgeWitnessOf, MEASUREMENT_DEFLECTION } from './exact-witnesses';
 import { topologyHashOfWitness, topologyWitnessKey } from './topology-lineage';
 import {
   drawingTessellationOfShape,
@@ -82,6 +82,14 @@ export interface DrawingSectionBody extends DrawingBodyTessellation {
    * and its cut edges cannot be dimensioned.
    */
   approximate?: string;
+  /**
+   * #2900: the plane cut material from this body, removing some and
+   * keeping some. Absent where nothing was cut away: the body lies wholly
+   * to one side, a stepped or inclined cut reached its bounding box only
+   * (a face it already had may still lie in a cutting plane), or the
+   * kernel could not cut it exactly.
+   */
+  crossed?: true;
 }
 
 /** Why a section cannot be drawn; the view shows the message. */
@@ -89,6 +97,19 @@ export class DrawingSectionError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'DrawingSectionError';
+  }
+}
+
+/**
+ * #2900: a section none of whose asked bodies the plane crosses (each lies
+ * wholly to one side of it). A miss, not a failure: a drawing that cuts
+ * other bodies by the same plane elsewhere (a pinned part in its own
+ * configuration's build) may still draw the section from those.
+ */
+export class DrawingSectionMissError extends DrawingSectionError {
+  readonly missed = true;
+  constructor() {
+    super('The section line does not cut any body in this view.');
   }
 }
 
@@ -893,6 +914,44 @@ export function drawingSectionOfShape(
       origins: kept.origins,
       names
     }),
-    cut: kept.cut
+    cut: kept.cut,
+    // #2900: measured, never read from a face in a cutting plane (one the
+    // body already had may lie there) nor from the tools reaching the
+    // solid's bounding box (which need not be its material).
+    ...(kept.cut && removedMaterial(kernel, kept.solids, kept.origins)
+      ? { crossed: true as const }
+      : {})
   };
+}
+
+/**
+ * #2900: whether a cut took some but not all of the material of a source
+ * solid: each kept solid a tool made measured against the one it was cut
+ * from. A volume the kernel cannot measure counts as nothing removed.
+ */
+function removedMaterial(
+  kernel: RemusKernel,
+  solids: readonly number[],
+  origins: readonly number[]
+): boolean {
+  const kept = new Map<number, number>();
+  try {
+    for (const [index, solid] of solids.entries()) {
+      const origin = origins[index]!;
+      // Kept as it was (never handed to a tool): nothing taken from it.
+      if (solid === origin) continue;
+      kept.set(
+        origin,
+        (kept.get(origin) ?? 0) + kernel.volume(solid, MEASUREMENT_DEFLECTION)
+      );
+    }
+    for (const [origin, volume] of kept) {
+      const whole = kernel.volume(origin, MEASUREMENT_DEFLECTION);
+      const tolerance = whole * 1e-6;
+      if (volume > tolerance && whole - volume > tolerance) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }

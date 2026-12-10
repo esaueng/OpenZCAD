@@ -7,6 +7,7 @@ import {
   EXACT_EXPORT_SUBSTITUTE_HINT,
   exactExportControls,
   exactExportFailureNote,
+  exactExportUnread,
   readExactExportPlanAtClick,
   runExactExportClick,
   sameExportClickToken,
@@ -57,6 +58,20 @@ describe('STEP and IGES controls read the kernel plan (#2097, #2102)', () => {
         scopeLabel: null
       }
     );
+  });
+
+  it('has an opening read first only a plan nothing asked for, with nothing else stopping it (#2942)', () => {
+    expect(exactExportUnread(null, { status: 'unknown' })).toBe(true);
+    expect(exactExportUnread(null, { status: 'checking' })).toBe(false);
+    expect(exactExportUnread(null, { status: 'ready', plan: plan({}) })).toBe(
+      false
+    );
+    expect(exactExportUnread(null, { status: 'failed', error: 'x' })).toBe(
+      false
+    );
+    expect(
+      exactExportUnread('Show a body before exporting.', { status: 'unknown' })
+    ).toBe(false);
   });
 
   it("says the plan's note and counts what it leaves out", () => {

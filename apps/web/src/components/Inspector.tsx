@@ -64,13 +64,18 @@ import type { AnyCommand } from '@openzcad/command-system';
 import { inPlaceToolForFeature } from '../lib/inPlace/edit';
 import {
   evalParamValue,
-  FEATURE_KIND_LABELS,
+  featureKindLabel,
   formatMeasuredQuantity,
   formatNumber,
   paramValueText,
   previewExpression
 } from '../lib/model';
-import { edgeLabel, edgeLength, faceLabel } from '../lib/topologyLabels';
+import {
+  edgeLabel,
+  edgeLength,
+  faceLabel,
+  planarFaceLabelFromNormal
+} from '../lib/topologyLabels';
 import { datumAxisChoices } from '../lib/datumAxisChoices';
 import type { CommandSession } from '../lib/interaction/machine';
 import {
@@ -453,7 +458,8 @@ export function BodyStats({
     if (!analysisPending || !document) return;
     workerRef.current?.demandAnalysis?.(document, [body.bodyId]);
   }, [analysisPending, document, body.bodyId]);
-  const publishedMass = body.analysis === 'pending' ? undefined : body.massProperties;
+  const publishedMass =
+    body.analysis === 'pending' ? undefined : body.massProperties;
   useEffect(() => {
     if (!massOpen || publishedMass) return;
     let active = true;
@@ -1334,7 +1340,7 @@ export function Inspector(props: InspectorProps) {
           : selectedBody?.name;
     const heading = inspectorHeadingForFeature({
       featureName: selectedFeature.name,
-      featureKindLabel: FEATURE_KIND_LABELS[selectedFeature.featureKind],
+      featureKindLabel: featureKindLabel(selectedFeature.data),
       directEdit: selectedFeature.featureKind === 'direct-edit',
       ...(selectionLabel ? { selectionLabel } : {}),
       ...(selectedBody ? { selectionBodyName: selectedBody.name } : {}),
@@ -1525,12 +1531,16 @@ export function Inspector(props: InspectorProps) {
                               ? 'offset faces'
                               : 'remove face feature'}
           </span>
-          <b>source face</b>
-          <span>
-            {props.selectedBody
-              ? faceLabel(props.selectedBody, data.operation.faceHash)
-              : `face ${String(data.operation.faceHash).slice(-6)}`}
-          </span>
+          {data.operation.kind !== 'offset-faces' && (
+            <>
+              <b>source face</b>
+              <span>
+                {props.selectedBody
+                  ? faceLabel(props.selectedBody, data.operation.faceHash)
+                  : `face ${String(data.operation.faceHash).slice(-6)}`}
+              </span>
+            </>
+          )}
           {data.operation.kind === 'set-face-distance' && (
             <>
               <b>opposite face</b>
@@ -1642,6 +1652,21 @@ export function Inspector(props: InspectorProps) {
             <>
               <b>faces</b>
               <span>{data.operation.additionalFaces.length + 1}</span>
+              {/* Numbered in stored order, each named by its recorded
+                  normal: the place and name a refused step reports (#2377).
+                  The body may no longer hold these faces, so their names
+                  never depend on resolving them. */}
+              {[
+                data.operation.sourceNormal,
+                ...data.operation.additionalFaces.map(
+                  (snapshot) => snapshot.sourceNormal
+                )
+              ].map((normal, index) => (
+                <Fragment key={index}>
+                  <b>face {index + 1}</b>
+                  <span>{planarFaceLabelFromNormal(normal)}</span>
+                </Fragment>
+              ))}
             </>
           )}
         </div>

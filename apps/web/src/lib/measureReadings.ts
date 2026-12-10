@@ -237,7 +237,15 @@ function singleTitle(measurement: Measurement): string {
 
 /**
  * The name a pick goes by in the session card: the snapped point when a snap
- * named one, otherwise the entity itself.
+ * named one, otherwise the entity itself. Sizes in the name state their
+ * unit, as a kept row's do (#2362).
+ *
+ * A snap can name a point of ANOTHER entity than the one clicked: a cap
+ * clicked by its rim's centre glyph. The pick's own reading is still the
+ * cap's area, so a name of "Circular edge Ø5 center" over an area misnamed
+ * what was measured (#2355). Such a pick is named by the entity its reading
+ * comes from, with the snapped point a Distance would use after it:
+ * "Planar face, at Circular edge Ø5 mm center".
  */
 export function pickLabel(
   api: typeof MeasurementModule,
@@ -246,19 +254,46 @@ export function pickLabel(
 ): string | null {
   const body = input.bodies[pick.selection.bodyId];
   if (!body) return null;
+  const stated = (target: MeasurementTarget | null | undefined) =>
+    target ? api.targetLabelWithUnit(target, input.units).label : null;
   if (pick.snap?.source || input.pointKind !== 'auto') {
     const target = distanceTarget(api, body, pick, input.pointKind);
-    if (target) return target.label;
+    if (target) {
+      const reading = pointOfAnotherEntity(target, pick.selection)
+        ? singleReading(api, input, pick)
+        : null;
+      if (!reading) return stated(target);
+      const point = api.targetLabelWithUnit(target, input.units);
+      return `${reading.measurement.label}, at ${
+        point.bodyId === pick.selection.bodyId
+          ? api.targetEntityName(point)
+          : point.label
+      }`;
+    }
   }
   return (
-    api.measurementTargetFromSelection(
-      body,
-      pick.selection,
-      pick.point,
-      'smart'
-    )?.label ??
-    distanceTarget(api, body, pick, input.pointKind)?.label ??
+    stated(
+      api.measurementTargetFromSelection(
+        body,
+        pick.selection,
+        pick.point,
+        'smart'
+      )
+    ) ??
+    stated(distanceTarget(api, body, pick, input.pointKind)) ??
     null
+  );
+}
+
+/** Whether a pick's recorded point belongs to another entity than its own. */
+function pointOfAnotherEntity(
+  target: MeasurementTarget,
+  selection: TopologySelection
+): boolean {
+  return (
+    target.bodyId !== selection.bodyId ||
+    target.kind !== selection.kind ||
+    (selection.kind !== 'body' && target.topologyId !== selection.topologyId)
   );
 }
 

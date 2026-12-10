@@ -131,6 +131,15 @@ export function refreshFailedChunk(
   error: unknown,
   fetcher: typeof fetch | undefined = globalThis.fetch
 ): void {
+  const url = failedChunkUrl(error);
+  if (!url || typeof fetcher !== 'function') return;
+  void fetcher(url.href, { cache: 'reload' })
+    .then((response) => response.arrayBuffer())
+    .catch(() => undefined);
+}
+
+/** The same-origin built chunk (`/assets/…`) a load failure names, if any. */
+function failedChunkUrl(error: unknown): URL | null {
   const message =
     error instanceof Error
       ? error.message
@@ -139,17 +148,66 @@ export function refreshFailedChunk(
         : '';
   const named =
     /(?:https?:\/\/[^\s'"]+)?\/assets\/[^\s'"]+?\.(?:js|css)\b/.exec(message);
-  if (!named || typeof fetcher !== 'function') return;
+  if (!named) return null;
   let url: URL;
   try {
     url = new URL(named[0], window.location.href);
   } catch {
-    return;
+    return null;
   }
-  if (url.origin !== window.location.origin) return;
-  void fetcher(url.href, { cache: 'reload' })
-    .then((response) => response.arrayBuffer())
-    .catch(() => undefined);
+  return url.origin === window.location.origin ? url : null;
+}
+
+function importChunkUrl<T>(url: string): Promise<T> {
+  return import(/* @vite-ignore */ url) as Promise<T>;
+}
+
+/**
+ * A loader of the built chunk `chunk` (its file name before the hash) whose
+ * tries after a failed download ask for the chunk at a URL never asked for
+ * before (#2550). Chrome 155 and earlier keep a failed module download for
+ * the page's life, so a retry of the same `import()` failed again at once
+ * until a reload, however long the wait. Each retry adds its own `retry`
+ * query: a new module the browser fetches afresh, whose own imports resolve
+ * to the very modules the rest of the app shares. Only a failure that names
+ * `chunk` itself is retried so: one naming another file (a dependency of
+ * it, a stylesheet) or none (Safari names none) is tried the plain way
+ * again, as before, since a fresh copy of another module would be the
+ * wrong module. A fresh try that fails is reported as a stale chunk, as
+ * the build's own import would be. For chunks with no stylesheet of their
+ * own: the fresh import skips the build's stylesheet preload.
+ */
+export function loadChunkRetryingFresh<T>(
+  chunk: string,
+  load: () => Promise<T>,
+  importUrl: (url: string) => Promise<T> = importChunkUrl
+): () => Promise<T> {
+  const file = new RegExp(`^${escapeRegExp(chunk)}-[\\w-]+\\.js$`);
+  let failed: URL | null = null;
+  let retries = 0;
+  return () => {
+    if (!failed)
+      return load().catch((error: unknown) => {
+        const url = failedChunkUrl(error);
+        if (url && file.test(url.pathname.split('/').pop() ?? '')) failed = url;
+        throw error;
+      });
+    retries += 1;
+    const fresh = new URL(failed.href);
+    fresh.searchParams.set('retry', String(retries));
+    // Vite's preload helper announces a failed import, which offers the
+    // Reload (`watchPreloadErrors`); a fresh import goes around it, so its
+    // failure is reported here. A dependency of the chunk that failed is
+    // kept failed by the same browsers, and only a reload clears it.
+    return importUrl(fresh.href).catch((error: unknown) => {
+      if (isChunkLoadError(error)) reportStaleChunk(error);
+      throw error;
+    });
+  };
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**

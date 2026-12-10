@@ -39,6 +39,35 @@ describe('StatusActivityLog', () => {
     ]);
   });
 
+  it('logs a status at its own tone while the model rebuilds (#2444)', () => {
+    const said =
+      'Exported 1 body to block.step. AP242 left out 1 PMI entry: Position | 0.1 | A — its primary datum A is not declared on the model.';
+    const { rerender } = render(
+      <StatusActivityLog
+        status="Added fillet."
+        geometryStatus="Rebuilding the model…"
+        tone="running"
+      />
+    );
+    // The partial export lands mid-rebuild, then the rebuild ends.
+    rerender(
+      <StatusActivityLog
+        status={said}
+        geometryStatus="Rebuilding the model…"
+        tone="running"
+        statusTone="warning"
+      />
+    );
+    rerender(
+      <StatusActivityLog status={said} tone="ready" statusTone="warning" />
+    );
+
+    const exported = getActivityLogSnapshot().entries.filter(
+      (entry) => entry.message === said
+    );
+    expect(exported.map((entry) => entry.level)).toEqual(['warning']);
+  });
+
   it('logs a message set while the geometry line is up, not only the line', () => {
     const { rerender } = render(
       <StatusActivityLog

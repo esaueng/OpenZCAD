@@ -4094,6 +4094,8 @@ button.command-rail.is-suggested {
      is the unset value, the same whatever the stage writes.
      test/stage-metric-isolation.test.ts keeps this list complete. */
   --activity-pill-live-h: initial;
+  --assembly-notice-foot: initial;
+  --assembly-notice-status: initial;
   --in-place-command-h: initial;
   --keypad-sheet-h: initial;
   --lane-base: initial;
@@ -5916,6 +5918,11 @@ button.model-panel-grip[aria-expanded='true'] {
   grid-column: 2;
   max-width: none;
   margin: 0;
+}
+
+/* Values that together make nothing say why under their fields. */
+.in-place-param-row > .in-place-param-error {
+  grid-column: 2;
 }
 
 /* Choices sit joined, as one control, and share the row's width. */
