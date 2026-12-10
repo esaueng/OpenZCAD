@@ -397,6 +397,9 @@ const FEATURE_ENUM_FIELDS = {
     orientation: valuesOf<NonNullable<FeatureDataOf<'sweep'>['orientation']>>({
       parallel: true
     }),
+    pathOrder: valuesOf<NonNullable<FeatureDataOf<'sweep'>['pathOrder']>>({
+      chained: true
+    }),
     profilePosition: valuesOf<
       NonNullable<FeatureDataOf<'sweep'>['profilePosition']>
     >({

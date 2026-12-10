@@ -261,6 +261,320 @@ export function pathJoinTolerance(reach: number): number {
  */
 const ROUND_MEET_ULPS = 16;
 
+/** One curve of a sampled sweep's path, in the way the path runs it. */
+export interface SampledPathRun {
+  id: string;
+  /** False when the path runs the curve from its end to its start. */
+  forward: boolean;
+}
+
+/**
+ * #2841: the curves of a sampled sweep's path (`pathOrder: 'chained'`)
+ * joined end to end, each run the way the path goes, so the sweep's
+ * geometry depends on the curves alone and never on the order they were
+ * picked in or the way each was drawn. The kernel's sampled sweep takes its
+ * edges as given: two lines out of order, or one drawn backwards, sweep
+ * another solid (a 4 × 2 rectangle along Z 0 → 7 → 20 is 160 in order and
+ * about 303 out of it).
+ *
+ * Every choice is read from where the curves lie, never from how they were
+ * entered. An open path runs from the end nearer the profile, as the exact
+ * sweep's does: nearer its plane, then nearer the profile itself, then the
+ * end with the smaller sketch x, then y. A closed path runs
+ * counter-clockwise in its sketch (by its exact signed area, arcs included)
+ * and starts at the joint nearest the profile by the same measures.
+ *
+ * Ends join within `joinTolerance`, the kernel's own
+ * ({@link pathJoinTolerance}), so every path the kernel would chain
+ * chains here, however short a curve or far out the path. `nearness`
+ * measures a point of the sketch from the profile as `[distance from its
+ * plane, distance from the profile]`. Null when the curves are not one
+ * chain (apart, or branching).
+ */
+export function sampledSweepPathRuns(
+  curves: readonly PathCurve2[],
+  nearness: (point: Point2) => readonly [number, number],
+  joinTolerance: number
+): SampledPathRun[] | null {
+  const chain = chainSampledCurves(curves, joinTolerance);
+  if (!chain) return null;
+  /**
+   * Which of `points` the path starts at: the nearest the profile's plane,
+   * then, among those as near (within rounding), the nearest the profile,
+   * then the smallest sketch x, then y. Each step keeps every point within
+   * rounding of that step's exact least, so the choice depends on the
+   * points alone and never on the order they are offered in.
+   */
+  const startAt = (points: readonly Point2[]) => {
+    const measured = points.map((point) => nearness(point));
+    let candidates = points.map((_, index) => index);
+    for (const measure of [0, 1] as const) {
+      const least = Math.min(
+        ...candidates.map((index) => measured[index]![measure])
+      );
+      const room = GEOMETRY_EPSILON * Math.max(1, Math.abs(least));
+      candidates = candidates.filter(
+        (index) => measured[index]![measure] <= least + room
+      );
+    }
+    return candidates.reduce((best, index) => {
+      const a = points[index]!;
+      const b = points[best]!;
+      return a.x < b.x || (a.x === b.x && a.y < b.y) ? index : best;
+    });
+  };
+  const runs = (pieces: readonly ChainedPiece[]) =>
+    pieces.map((piece) => ({ id: piece.curve.id, forward: piece.forward }));
+  const reversed = (pieces: readonly ChainedPiece[]) =>
+    [...pieces]
+      .reverse()
+      .map((piece) => ({ curve: piece.curve, forward: !piece.forward }));
+  if (!chain.closed) {
+    const first = chain.pieces[0]!;
+    const last = chain.pieces[chain.pieces.length - 1]!;
+    const start = pieceStart(first);
+    const end = pieceStart({ ...last, forward: !last.forward });
+    return runs(
+      startAt([start, end]) === 1 ? reversed(chain.pieces) : chain.pieces
+    );
+  }
+  const pieces =
+    signedArea(chain.pieces) < 0 ? reversed(chain.pieces) : chain.pieces;
+  const best = startAt(pieces.map((piece) => pieceStart(piece)));
+  return runs([...pieces.slice(best), ...pieces.slice(0, best)]);
+}
+
+/** A curve of a chained sampled path, and which way the path runs it. */
+interface ChainedPiece {
+  curve: PathCurve2;
+  forward: boolean;
+}
+
+/**
+ * How many chain steps one search of {@link chainSampledCurves} may try
+ * before it gives the path up as not one chain: this many, and eight for
+ * every pair of curve ends. Where each end meets one other end the search
+ * from every end of a chain of n curves takes about 2n · n steps, well
+ * inside it; the first search, at joints nearer than a quarter of the
+ * shortest curve, is that search for any path drawn joined.
+ */
+const CHAIN_SEARCH_LIMIT = 20_000;
+
+/**
+ * Sampled path curves (lines and open arcs, none closing on itself) joined
+ * end to end into one run through every curve. The ends are first joined
+ * only where they meet within a quarter of the shortest curve (and the
+ * kernel's `joinTolerance`): a path drawn joined chains there in a few
+ * steps, however many of its curves lie within the kernel's tolerance of
+ * each other. Only a path that does not chain so is searched again with
+ * every joint the kernel would make. Of every run a search finds, a closed
+ * one (its last end within `joinTolerance` of its first) is preferred,
+ * then the one whose joints leave the least gap in all, then, curve by
+ * curve, the smaller id and then the smaller sketch x and y of the point
+ * it is entered at, so neither the order the curves come in nor the way
+ * each was drawn decides. A curve shorter than the tolerance still joins
+ * its neighbours at the ends that meet them.
+ *
+ * Null when no run takes in every curve, when a third curve's end meets a
+ * joint (as near both ends joined there as they are to each other, and not
+ * joined more closely in a joint of its own: three or more curves meet, so
+ * the path branches, as `chainPathCurves` reads it), or when a search
+ * would run past {@link CHAIN_SEARCH_LIMIT}.
+ */
+function chainSampledCurves(
+  curves: readonly PathCurve2[],
+  joinTolerance: number
+): { pieces: ChainedPiece[]; closed: boolean } | null {
+  const count = curves.length;
+  if (count === 0) return null;
+  const limit = CHAIN_SEARCH_LIMIT + 8 * (2 * count) ** 2;
+  /** Curve end `curve * 2 + side`; side 0 is the curve's start. */
+  const point = (end: number) =>
+    pieceStart({ curve: curves[end >> 1]!, forward: (end & 1) === 0 });
+  const gap = (a: number, b: number) => {
+    const p = point(a);
+    const q = point(b);
+    return Math.hypot(p.x - q.x, p.y - q.y);
+  };
+  interface Run {
+    /** Entry end of each curve, in path order. */
+    entries: number[];
+    closed: boolean;
+    total: number;
+  }
+  /** Curve by curve: the id, then where the curve is entered. */
+  const tieOrder = (a: readonly number[], b: readonly number[]) => {
+    for (let index = 0; index < a.length; index += 1) {
+      const idA = curves[a[index]! >> 1]!.id;
+      const idB = curves[b[index]! >> 1]!.id;
+      if (idA !== idB) return idA < idB ? -1 : 1;
+      const p = point(a[index]!);
+      const q = point(b[index]!);
+      if (p.x !== q.x) return p.x - q.x;
+      if (p.y !== q.y) return p.y - q.y;
+    }
+    return 0;
+  };
+  /** The best run whose joints are each within `link`; 'limit' past it. */
+  const search = (link: number): Run | null | 'limit' => {
+    /** The ends of other curves each end meets. */
+    const meets: number[][] = Array.from({ length: count * 2 }, (_, end) =>
+      Array.from({ length: count * 2 }, (_, other) => other).filter(
+        (other) => other >> 1 !== end >> 1 && gap(end, other) <= link
+      )
+    );
+    let best: Run | null = null;
+    const better = (run: Run) =>
+      best === null ||
+      (run.closed !== best.closed
+        ? run.closed
+        : run.total !== best.total
+          ? run.total < best.total
+          : tieOrder(run.entries, best.entries) < 0);
+    let steps = 0;
+    const entries: number[] = [];
+    const used = new Set<number>();
+    const extend = (): boolean => {
+      steps += 1;
+      if (steps > limit) return false;
+      if (entries.length === count) {
+        const joints = entries
+          .slice(1)
+          .map((entry, index) => gap(entries[index]! ^ 1, entry));
+        const closing = gap(entries[count - 1]! ^ 1, entries[0]!);
+        const closed = count > 1 && closing <= joinTolerance;
+        if (closed) joints.push(closing);
+        // Summed smallest first, so every reading of one run sums alike.
+        const total = [...joints]
+          .sort((a, b) => a - b)
+          .reduce((sum, value) => sum + value, 0);
+        const run = { entries: [...entries], closed, total };
+        if (better(run)) best = run;
+        return true;
+      }
+      const exit = entries[entries.length - 1]! ^ 1;
+      for (const next of meets[exit]!) {
+        if (used.has(next >> 1)) continue;
+        used.add(next >> 1);
+        entries.push(next);
+        const going = extend();
+        entries.pop();
+        used.delete(next >> 1);
+        if (!going) return false;
+      }
+      return true;
+    };
+    for (let start = 0; start < count * 2; start += 1) {
+      used.add(start >> 1);
+      entries.push(start);
+      const going = extend();
+      entries.pop();
+      used.delete(start >> 1);
+      if (!going) return 'limit';
+    }
+    return best;
+  };
+  const shortest = Math.min(
+    ...curves.map((_, index) => gap(index * 2, index * 2 + 1))
+  );
+  /**
+   * Whether a run branches: a third curve's end meets one of its joints,
+   * as near both ends joined there as they are to each other, and is not
+   * joined more closely in a joint of its own.
+   */
+  const branches = (run: Run) => {
+    const first = run.closed ? 0 : 1;
+    // Each end's own joint gap; a free end has none.
+    const ownGap = new Array<number>(count * 2).fill(Infinity);
+    for (let index = first; index < count; index += 1) {
+      const exit = run.entries[(index + count - 1) % count]! ^ 1;
+      const entry = run.entries[index]!;
+      ownGap[exit] = ownGap[entry] = gap(exit, entry);
+    }
+    for (let index = first; index < count; index += 1) {
+      const exit = run.entries[(index + count - 1) % count]! ^ 1;
+      const entry = run.entries[index]!;
+      const joined = gap(exit, entry);
+      for (let other = 0; other < count * 2; other += 1) {
+        const curve = other >> 1;
+        if (curve === exit >> 1 || curve === entry >> 1) continue;
+        if (ownGap[other]! < joined) continue;
+        if (gap(other, exit) <= joined && gap(other, entry) <= joined) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  // Drawn joined first; a run there that branches, or none, is searched
+  // again at every joint the kernel would make, and that run is held to
+  // the same test.
+  const drawnJoined = search(Math.min(joinTolerance, shortest / 4));
+  if (drawnJoined === 'limit') return null;
+  let chosen: Run | null =
+    drawnJoined && !branches(drawnJoined) ? drawnJoined : null;
+  if (!chosen) {
+    const wide = search(joinTolerance);
+    if (wide === 'limit' || !wide || branches(wide)) return null;
+    chosen = wide;
+  }
+  return {
+    pieces: chosen.entries.map((end) => ({
+      curve: curves[end >> 1]!,
+      forward: (end & 1) === 0
+    })),
+    closed: chosen.closed
+  };
+}
+
+/**
+ * Twice the area a closed chain encloses, positive when it runs
+ * counter-clockwise: the integral of x dy − y dx round it, exact for lines
+ * and arcs, with the straight gap across each joint, so it reads the same
+ * from whichever curve it starts. Measured from the chain's first point,
+ * so a loop far from the sketch's origin keeps its digits.
+ */
+function signedArea(pieces: readonly ChainedPiece[]): number {
+  const origin = pieceStart(pieces[0]!);
+  const chord = (from: Point2, to: Point2) =>
+    (from.x - origin.x) * (to.y - origin.y) -
+    (to.x - origin.x) * (from.y - origin.y);
+  let total = 0;
+  pieces.forEach((piece, index) => {
+    const { curve, forward } = piece;
+    const exit = pieceStart({ curve, forward: !forward });
+    // Across the joint to the next curve (nothing where they meet exactly).
+    total += chord(exit, pieceStart(pieces[(index + 1) % pieces.length]!));
+    if (curve.kind === 'line') {
+      total += chord(pieceStart(piece), exit);
+      return;
+    }
+    // x = cx + r cos t, y = cy + r sin t from angle a to b.
+    const cx = curve.center.x - origin.x;
+    const cy = curve.center.y - origin.y;
+    const r = curve.radius;
+    const end = curve.startAngle + curve.sweep;
+    const a = forward ? curve.startAngle : end;
+    const b = forward ? end : curve.startAngle;
+    total +=
+      r * cx * (Math.sin(b) - Math.sin(a)) -
+      r * cy * (Math.cos(b) - Math.cos(a)) +
+      r * r * (b - a);
+  });
+  return total;
+}
+
+/** Where the path enters a chained curve. */
+function pieceStart(piece: ChainedPiece): Point2 {
+  const { curve, forward } = piece;
+  if (curve.kind === 'line') return forward ? curve.start : curve.end;
+  const angle = forward ? curve.startAngle : curve.startAngle + curve.sweep;
+  return {
+    x: curve.center.x + curve.radius * Math.cos(angle),
+    y: curve.center.y + curve.radius * Math.sin(angle)
+  };
+}
+
 /**
  * Where a whole circle used as a sweep path is seamed, as an angle in its
  * sketch (radians). A circle has no ends, so the seam is put where the

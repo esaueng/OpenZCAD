@@ -3348,6 +3348,9 @@ describe('review: loft, sweep and counts', () => {
     const exact = sweep.request(base, {}, {}, CTX);
     expect(exact).toMatchObject({ construction: 'in-place' });
     expect(exact).not.toHaveProperty('guide');
+    // #2841: an exact sweep chains its path itself; a sampled one, new or
+    // edited, is written to chain it from the profile's end.
+    expect(exact).not.toHaveProperty('pathOrder');
     const sampled = { saved: 'sampled', build: 'sampled' };
     expect(
       sweep.request(base, {}, { ...sampled, mode: 'smooth' }, CTX)
@@ -3360,9 +3363,13 @@ describe('review: loft, sweep and counts', () => {
     );
     expect(railed).toMatchObject({
       mode: 'standard',
-      guide: { sketchId: 's2', entityIds: ['g1', 'g2'] }
+      guide: { sketchId: 's2', entityIds: ['g1', 'g2'] },
+      pathOrder: 'chained'
     });
     expect(railed).not.toHaveProperty('construction');
+    expect(
+      sweep.request(base, {}, { ...sampled, mode: 'standard' }, CTX)
+    ).toMatchObject({ pathOrder: 'chained' });
   });
 
   it('pattern counts are whole numbers', () => {

@@ -3081,6 +3081,58 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(cleared?.clearData).toEqual(['guide', 'twistDeg', 'endScale']);
   });
 
+  it('sweep: a sampled edit chains its path from the profile, and a switch to Exact clears that (#2841)', () => {
+    const profile = {
+      sketchId: SKETCH,
+      profile: { all: true as const, sourceEntityIds: ['a'] }
+    };
+    const path = { sketchId: SKETCH, entityIds: ['p2', 'p1'] as never[] };
+    // Saved before the fix: no path order, so it replays as stored.
+    const legacy = feature({
+      featureKind: 'sweep',
+      profile,
+      path,
+      mode: 'standard'
+    });
+    const spec = IN_PLACE_TOOL_SPECS.sweep;
+    const slots = {
+      profiles: [
+        {
+          sketchId: SKETCH,
+          reference: { all: true, sourceEntityIds: ['a'] },
+          regionFingerprint: 7
+        }
+      ],
+      path: [
+        { sketchId: SKETCH, entityId: 'p2' },
+        { sketchId: SKETCH, entityId: 'p1' }
+      ],
+      guide: []
+    } as unknown as InPlaceSlots;
+    const sampled = spec.request(
+      slots,
+      {},
+      { build: 'sampled', mode: 'standard' },
+      {} as never
+    );
+    if (sampled?.tool !== 'sweep') throw new Error('Expected a sweep.');
+    const edited = inPlaceFeatureUpdate(legacy, sampled);
+    expect(edited?.data).toMatchObject({ pathOrder: 'chained' });
+    expect(edited?.data).not.toHaveProperty('construction');
+    const chained = feature({
+      featureKind: 'sweep',
+      profile,
+      path,
+      mode: 'standard',
+      pathOrder: 'chained'
+    });
+    const exact = spec.request(slots, {}, { build: 'exact' }, {} as never);
+    if (exact?.tool !== 'sweep') throw new Error('Expected a sweep.');
+    const switched = inPlaceFeatureUpdate(chained, exact);
+    expect(switched?.data).not.toHaveProperty('pathOrder');
+    expect(switched?.clearData).toEqual(expect.arrayContaining(['pathOrder']));
+  });
+
   it('sweep: the card writes a twist and end scale only when they are not none, on Exact only', () => {
     const spec = IN_PLACE_TOOL_SPECS.sweep;
     const slots = {

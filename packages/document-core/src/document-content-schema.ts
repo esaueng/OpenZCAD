@@ -1377,6 +1377,13 @@ export function assertProfileOperationContentSchema(
       PROFILE_OPERATION_SCHEMA_VERSION,
       `${kind} targetBodyId fields`
     );
+  // #2841: checked where a sweep is created or patched, as well as on load.
+  if (kind === 'sweep' && data.pathOrder !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      SWEEP_PATH_ORDER_SCHEMA_VERSION,
+      'Sampled sweep path orders'
+    );
 }
 
 /** Inspect only known command carriers, including saved undo/redo log copies. */
@@ -1922,7 +1929,23 @@ function assertSweepContentSchema(
     assertMinimumProjectSchema(version, 135, 'Round sweep corners');
   if (sweep.profilePosition !== undefined)
     assertMinimumProjectSchema(version, 136, 'Sweep profile position');
+  if (sweep.pathOrder !== undefined) {
+    assertMinimumProjectSchema(
+      version,
+      SWEEP_PATH_ORDER_SCHEMA_VERSION,
+      'Sampled sweep path orders'
+    );
+    // As on entry: a stored exact sweep carrying one is refused on load,
+    // rather than opening and then refusing its next edit.
+    if (sweep.construction === 'in-place')
+      throw new Error(
+        'An exact sweep chains its path itself and takes no path order.'
+      );
+  }
 }
+
+/** #2841: the schema that first holds a sampled sweep's path order. */
+export const SWEEP_PATH_ORDER_SCHEMA_VERSION = 173;
 
 /**
  * M03 (schema v151): a stored fillet's per-vertex radii need the version and

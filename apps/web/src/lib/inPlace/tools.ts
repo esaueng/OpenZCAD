@@ -648,6 +648,8 @@ export type InPlaceRequest =
       /** M04 (v136): see the sweep `FeatureData`; absent starts from an end. */
       profilePosition?:
         'auto' | 'intersection' | 'closest-point' | 'closest-endpoint';
+      /** #2841 (v173): see the sweep `FeatureData`; sampled sweeps only. */
+      pathOrder?: 'chained';
     }
   | {
       /** M06 (schema v101): a rib from an open profile, joined to a body. */
@@ -2067,6 +2069,8 @@ const sweep: InPlaceToolSpec = {
       },
       // A guided sweep is Standard only; the hint says so when both are set.
       mode: options.mode === 'smooth' && !rail ? 'smooth' : 'standard',
+      // #2841: the path runs from the profile's end whatever the pick order.
+      pathOrder: 'chained',
       ...(rail
         ? {
             guide: {
