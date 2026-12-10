@@ -174,4 +174,12 @@ export interface AssemblySweepWorkerReport {
   provisional?: true;
   /** As `AssemblyInterferenceReport.unbuilt`. */
   unbuilt?: true;
+  /**
+   * AS09 (#2914): the posed parts pinned to another configuration row
+   * whose row, as built here, shows no body for them (it suppresses,
+   * consumes or hides what makes them), so Assemble draws nothing for
+   * them. A part its row shows without exact solids (a mesh reference) is
+   * missing but never here. Absent when there is none.
+   */
+  leftOut?: string[];
 }

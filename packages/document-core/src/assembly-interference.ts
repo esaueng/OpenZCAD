@@ -12,6 +12,7 @@ import {
 } from '@openzcad/shared';
 import { assemblyComponentBodies, assemblyRowDrawnParts } from './assembly';
 import { isLiveAssemblyBody } from './assembly-bom';
+import type { AssemblySweepCheck } from './assembly-interference-sweep';
 
 /**
  * AS04: the parts an interference check reads, in display order, each with
@@ -26,7 +27,13 @@ import { isLiveAssemblyBody } from './assembly-bom';
 export function assemblyCheckComponents(
   document: ProjectDocument,
   isLive: (bodyId: BodyId) => boolean = (bodyId) =>
-    isLiveAssemblyBody(document, bodyId)
+    isLiveAssemblyBody(document, bodyId),
+  /**
+   * #2914: parts pinned to another row that the worker's own build of the
+   * row leaves out (`assemblyRowLeftOutParts`): missing, as Assemble draws
+   * them, so no loop runs through them.
+   */
+  leftOut: ReadonlySet<string> = new Set()
 ): {
   components: { componentId: string; bodyId: BodyId }[];
   missing: string[];
@@ -45,6 +52,10 @@ export function assemblyCheckComponents(
   const components: { componentId: string; bodyId: BodyId }[] = [];
   const missing: string[] = [];
   for (const component of set.components) {
+    if (leftOut.has(component.id) && fromRow.has(component.id)) {
+      missing.push(component.id);
+      continue;
+    }
     const bodyId =
       bodies.get(component.id) ??
       fromRow.get(component.id)?.componentBodyId ??
@@ -53,6 +64,85 @@ export function assemblyCheckComponents(
     else missing.push(component.id);
   }
   return { components, missing };
+}
+
+/**
+ * #2914: the parts pinned to another configuration row than the active one
+ * that the check still counts as present (`assemblyCheckComponents` takes
+ * them as pending), in display order. Only a build of the row can say
+ * whether it shows them.
+ */
+export function assemblyPendingRowParts(
+  document: ProjectDocument,
+  isLive: (bodyId: BodyId) => boolean = (bodyId) =>
+    isLiveAssemblyBody(document, bodyId)
+): string[] {
+  const pinned = new Set(
+    assemblyRowDrawnParts(
+      document,
+      () => undefined,
+      (_built, bodyId) => isLive(bodyId)
+    ).map((part) => part.componentId)
+  );
+  return assemblyCheckComponents(document, isLive)
+    .components.map((component) => component.componentId)
+    .filter((componentId) => pinned.has(componentId));
+}
+
+/**
+ * AS09 (#2914): the parts pinned to another configuration row that the
+ * worker's own build of their row leaves out (the row suppresses, consumes
+ * or hides what makes them), as the interference check resolves them.
+ * Assemble draws nothing for such a part, so no loop runs through it.
+ *
+ * It asks `check` (the sweep's worker request) for no position at all, so
+ * the worker only builds the rows and resolves the parts, and reads the
+ * parts it says their row shows no body for (`leftOut`). A part whose row
+ * shows a body, even one with no exact solids to check (a mesh reference,
+ * which is missing from the check but drawn and joined), or that the main
+ * thread already has missing, is not listed. Nothing is listed when a build read was not clean: a stand-in
+ * may show nothing where the row shows a body, so the part is still
+ * judged present. A row that cannot be built refuses as the check does.
+ */
+export async function assemblyRowLeftOutParts(
+  document: ProjectDocument,
+  check: AssemblySweepCheck,
+  isLive: (bodyId: BodyId) => boolean = (bodyId) =>
+    isLiveAssemblyBody(document, bodyId)
+): Promise<Set<string>> {
+  const pending = new Set(assemblyPendingRowParts(document, isLive));
+  if (pending.size === 0) return new Set();
+  const { components } = assemblyCheckComponents(document, isLive);
+  rowProbes += 1;
+  const report = await check(
+    document,
+    components,
+    [],
+    `rows-${rowProbes}-${Date.now().toString(36)}`
+  );
+  if (report.provisional) return new Set();
+  return new Set(
+    (report.leftOut ?? []).filter((componentId) => pending.has(componentId))
+  );
+}
+
+let rowProbes = 0;
+
+/**
+ * #2914: the pinned parts whose rows can decide that an open loop is not
+ * there: leaving every pending one out lifts the refusal `refuses` makes
+ * with the parts as the check has them. Empty when there is no refusal,
+ * no such part, or leaving them all out does not lift it.
+ */
+export function assemblyRowsDecideLoop(
+  document: ProjectDocument,
+  refuses: (leftOut: ReadonlySet<string>) => string | null | undefined,
+  isLive: (bodyId: BodyId) => boolean = (bodyId) =>
+    isLiveAssemblyBody(document, bodyId)
+): string[] {
+  const pending = assemblyPendingRowParts(document, isLive);
+  if (pending.length === 0) return [];
+  return refuses(new Set(pending)) ? [] : pending;
 }
 
 /**
@@ -67,25 +157,47 @@ export function assemblyCheckComponents(
  * check, so `open` says why and the check must not run: a loop the solver
  * drives that does not close, or a loop it declines whose closing joints
  * do not line up (#2892). A declined loop built closed is checked.
+ *
+ * #2914: a part pinned to another row counts as present until its row is
+ * built. When the loop is open only through such parts (leaving them all
+ * out closes it), `rowsDecide` names them: the check first has the worker
+ * resolve them (`assemblyRowLeftOutParts`) and asks again with the ones it
+ * leaves out (`leftOut`), which are then missing, as Assemble draws them.
  */
 export function assemblyInterferenceOperands(
   document: ProjectDocument,
   isLive: (bodyId: BodyId) => boolean = (bodyId) =>
-    isLiveAssemblyBody(document, bodyId)
+    isLiveAssemblyBody(document, bodyId),
+  leftOut: ReadonlySet<string> = new Set()
 ): {
   operands: AssemblyInterferenceOperand[];
   missing: string[];
   open?: string;
+  /** The pinned parts whose rows decide whether `open` stands (#2914). */
+  rowsDecide?: string[];
 } {
   const set = document.assembly;
   if (!set) return { operands: [], missing: [] };
-  const { components, missing } = assemblyCheckComponents(document, isLive);
+  const { components, missing } = assemblyCheckComponents(
+    document,
+    isLive,
+    leftOut
+  );
   const stale = new Set(missing);
   const solution = solveAssembly(set, undefined, undefined, stale);
-  const loop = assemblyOpenLoops(set, {
-    millimetresPerUnit: millimetresPerUnit(document.units),
-    staleComponents: stale
-  })[0];
+  const openAt = (staleComponents: ReadonlySet<string>) =>
+    assemblyOpenLoops(set, {
+      millimetresPerUnit: millimetresPerUnit(document.units),
+      staleComponents
+    })[0];
+  const loop = openAt(stale);
+  const rowsDecide = loop
+    ? assemblyRowsDecideLoop(
+        document,
+        (rows) => (openAt(new Set([...stale, ...rows])) ? 'open' : null),
+        isLive
+      ).filter((componentId) => !leftOut.has(componentId))
+    : [];
   const operands: AssemblyInterferenceOperand[] = [];
   for (const { componentId, bodyId } of components) {
     const pose = solution.poses.get(componentId);
@@ -102,7 +214,8 @@ export function assemblyInterferenceOperands(
     ? {
         operands,
         missing,
-        open: `${assemblyOpenLoopMessage(set, loop)} Close it to check for interference.`
+        open: `${assemblyOpenLoopMessage(set, loop)} Close it to check for interference.`,
+        ...(rowsDecide.length > 0 ? { rowsDecide } : {})
       }
     : { operands, missing };
 }

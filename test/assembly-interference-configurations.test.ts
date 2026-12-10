@@ -9,6 +9,7 @@ import {
   addSketchFeature,
   assemblyCheckComponents,
   assemblyInterferenceOperands,
+  assemblyRowLeftOutParts,
   attachDerivedState,
   createConfigurations,
   createProjectDocument,
@@ -726,5 +727,107 @@ describe('AS04 interference of parts in another configuration (#2388)', () => {
     } finally {
       setTextFontProvider(null);
     }
+  }, 240_000);
+});
+
+/**
+ * AS09 (#2914): a loop through a part pinned to another row is judged with
+ * the parts the worker resolves. The plate swings the stop, the stop the
+ * lug, and the lug is tied back to the plate 25 mm from the plate's pivot:
+ * links of 10 and 10 mm cannot reach, so the loop is open while the lug is
+ * there. Pinned to Wide, which suppresses it, the lug is not there and
+ * Assemble shows no loop.
+ */
+describe('AS09 loops through a part its pinned row leaves out (#2914)', () => {
+  const flat = (x: number): AssemblyFrame => ({
+    origin: { x, y: 0, z: 0 },
+    zAxis: { x: 0, y: 0, z: 1 },
+    xAxis: { x: 1, y: 0, z: 0 }
+  });
+  function looped(rowId: string): ProjectDocument {
+    // A third row that builds the lug, as Narrow does.
+    let document = addConfigurationRow(fixture(), {
+      rowId: 'lugged',
+      name: 'Lugged'
+    });
+    document = {
+      ...document,
+      assembly: {
+        ...document.assembly!,
+        components: document.assembly!.components.map((c) =>
+          c.id === 'c_plate'
+            ? c
+            : { ...c, grounded: false, placement: { ...IDENTITY_PLACEMENT } }
+        )
+      }
+    };
+    for (const [id, parent, at, child, to, limits] of [
+      ['j_swing', 'c_plate', 0, 'c_stop', 0, { min: 0, max: 30 }],
+      ['j_lug', 'c_stop', 10, 'c_lug', 0, null],
+      ['j_tie', 'c_lug', 10, 'c_plate', 25, null]
+    ] as const)
+      document = addAssemblyJoint(document, {
+        joint: {
+          id,
+          name: id,
+          kind: 'revolute',
+          parent: { componentId: parent, frame: flat(at) },
+          child: { componentId: child, frame: flat(to) },
+          values: [0],
+          limits: [limits]
+        }
+      });
+    return updateAssemblyComponent(document, {
+      componentId: 'c_lug',
+      configurationId: rowId
+    });
+  }
+  const check: AssemblySweepCheck = (document, components, positions, sweep) =>
+    adapter.assemblyInterferenceSweep(document, components, positions, sweep);
+  const swing = { kind: 'joint', jointId: 'j_swing', dof: 0 } as const;
+
+  it('checks the rest pose once the worker says the row leaves the part out', async () => {
+    const live = await synced(looped('wide'));
+    // Counted present until its row is built: the loop is open through it.
+    const first = assemblyInterferenceOperands(live);
+    expect(first.open).toMatch(/^The loop of .* does not close as it stands/);
+    expect(first.rowsDecide).toEqual(['c_lug']);
+    const leftOut = await assemblyRowLeftOutParts(live, check);
+    expect([...leftOut]).toEqual(['c_lug']);
+    const resolved = assemblyInterferenceOperands(live, undefined, leftOut);
+    expect(resolved.open).toBeUndefined();
+    expect(resolved.missing).toEqual(['c_lug']);
+    expect(resolved.operands.map((o) => o.componentId)).toEqual([
+      'c_plate',
+      'c_stop'
+    ]);
+    const report = await adapter.assemblyInterference(live, resolved.operands);
+    expect(report.pairs.map((p) => `${p.a}·${p.b}`)).toEqual([
+      'c_plate·c_stop'
+    ]);
+
+    // The sweep too: refused while the lug counts, planned once left out.
+    const refused = planAssemblySweep(live, swing);
+    expect(refused.ok).toBe(false);
+    expect(!refused.ok && refused.rowsDecide).toEqual(['c_lug']);
+    const planned = planAssemblySweep(live, swing, undefined, leftOut);
+    if (!planned.ok) throw new Error(planned.reason);
+    expect(planned.plan.missing).toEqual(['c_lug']);
+    expect(planned.plan.pairs).toEqual([['c_plate', 'c_stop']]);
+    const swept = await runAssemblySweep(live, planned.plan, check);
+    expect(swept.pairs.map((p) => `${p.a}·${p.b}`)).toEqual(['c_plate·c_stop']);
+  }, 240_000);
+
+  it('still refuses the loop when the pinned row builds the part', async () => {
+    const live = await synced(looped('lugged'));
+    const first = assemblyInterferenceOperands(live);
+    expect(first.rowsDecide).toEqual(['c_lug']);
+    const leftOut = await assemblyRowLeftOutParts(live, check);
+    expect(leftOut.size).toBe(0);
+    expect(assemblyInterferenceOperands(live, undefined, leftOut).open).toBe(
+      first.open
+    );
+    const planned = planAssemblySweep(live, swing, undefined, leftOut);
+    expect(planned.ok).toBe(false);
   }, 240_000);
 });

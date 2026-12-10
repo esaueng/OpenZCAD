@@ -6,6 +6,7 @@ import {
   addSketchFeature,
   addSketchConstraint,
   assemblyInterferenceOperands,
+  assemblyRowLeftOutParts,
   addConfigurationColumn,
   addConfigurationRow,
   attachDerivedState,
@@ -787,6 +788,46 @@ describe(
       expect(inserted.skipped).toEqual([
         { name: 'Scan', reason: 'mesh-reference' }
       ]);
+    });
+
+    it('says a pinned row leaves out a mesh reference only where it hides it, not where it shows it without exact solids (#2914)', async () => {
+      const probe = async (wide: boolean) => {
+        const { document } = scanPinnedDocument({ narrow: true, wide });
+        const live = attachDerivedState(
+          document,
+          await adapter.syncDocument(document)
+        );
+        return assemblyRowLeftOutParts(
+          live,
+          (doc, components, positions, sweep) =>
+            adapter.assemblyInterferenceSweep(doc, components, positions, sweep)
+        );
+      };
+      // Wide shows the scan: drawn and joined, though it has no exact
+      // solid to check, so it is never taken as left out.
+      expect([...(await probe(true))]).toEqual([]);
+      // Wide's Show cell hides it: left out.
+      expect([...(await probe(false))]).toEqual(['c_scan']);
+    });
+
+    it('says a pinned row that fails leaves out a part it hides as the model does (#2914, re-check)', async () => {
+      // Boss shows Large, which cannot be built, and both rows hide it:
+      // the check has nothing of it to pose, and no loop runs through it.
+      const { document: base, boss } = fixture({ conflict: true });
+      const document = withBodyShown(base, boss, {
+        row_small: false,
+        row_large: false
+      });
+      const live = attachDerivedState(
+        document,
+        await adapter.syncDocument(document)
+      );
+      const leftOut = await assemblyRowLeftOutParts(
+        live,
+        (doc, components, positions, sweep) =>
+          adapter.assemblyInterferenceSweep(doc, components, positions, sweep)
+      );
+      expect([...leftOut]).toEqual(['c_boss']);
     });
 
     it('does not list a mesh reference its pinned row hides, as the STEP selection reads it', async () => {
