@@ -153,12 +153,37 @@ export function roundSweepPosition(
 const SWEEP_SPAN_MAX_DECIMALS = 100;
 
 /**
+ * `value · 10^decimals` rounded up, exactly, for a finite `value` ≥ 0 read
+ * as the decimal JavaScript writes for it (0.01 is 0.01, not the binary
+ * fraction a hair above it).
+ */
+function ceilScaled(value: number, decimals: number): bigint {
+  const [coefficient = '0', exponent = '0'] = String(value).split('e');
+  const [whole = '0', fraction = ''] = coefficient.split('.');
+  const digits = BigInt(whole + fraction);
+  const shift = Number(exponent) - fraction.length + decimals;
+  if (shift >= 0) return digits * 10n ** BigInt(shift);
+  const divisor = 10n ** BigInt(-shift);
+  return (digits + divisor - 1n) / divisor;
+}
+
+/** `steps · 10^-decimals` written out with exactly `decimals` decimals. */
+function scaledText(steps: bigint, decimals: number): string {
+  const digits = steps.toString().padStart(decimals + 1, '0');
+  return decimals > 0
+    ? `${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`
+    : digits;
+}
+
+/**
  * A sweep's spacing or error bound along its motion, in the motion's unit
  * (a study's seconds, a joint's degrees or length): at least the unit's
  * usual decimals (two for seconds), and more where it takes them to show
  * the first nonzero digit, so a positive span never reads as "0 s"
  * (#2314). An error bound (`round: 'up'`) rounds up, never claiming more
- * precision than was found: 1/384 s reads "0.003 s".
+ * precision than was found: 1/384 s reads "0.003 s". It is rounded up
+ * exactly from the number as written, so no floating-point error takes it
+ * below: 0.01 stays 0.01, and 7.000000000000001e-24 goes up to 8e-24.
  */
 export function formatSweepSpan(
   value: number,
@@ -179,21 +204,22 @@ export function formatSweepSpan(
           Math.max(base, -Math.floor(Math.log10(value)))
         )
       : base;
-  const scale = 10 ** decimals;
-  let rounded = Math.round(value * scale) / scale;
-  if (round === 'up') {
-    // The fewest steps whose value is at least `value`, whichever way the
-    // product's floating-point error falls: 0.01 stays 0.01, and anything
-    // above a step, however slightly, goes up.
-    let steps = Math.ceil(value * scale);
-    if (steps / scale < value) steps += 1;
-    else if (steps > 0 && (steps - 1) / scale >= value) steps -= 1;
-    rounded = steps / scale;
+  let text: string;
+  if (round === 'up' && value >= 0 && Number.isFinite(value)) {
+    text = scaledText(ceilScaled(value, decimals), decimals);
+  } else {
+    const scale = 10 ** decimals;
+    const rounded = Math.round(value * scale) / scale;
+    text = (Object.is(rounded, -0) ? 0 : rounded).toFixed(decimals);
   }
-  const text = (Object.is(rounded, -0) ? 0 : rounded).toFixed(decimals);
-  return unit === 's'
+  if (unit !== 's')
+    return `${text}${unit === 'deg' ? '°' : ` ${unitSymbol(unit, lengthUnit)}`}`;
+  // Seconds drop trailing zeros ("0.5 s", "2e-100 s"), in the number's own
+  // short form while that keeps every digit (15 significant at most).
+  const significant = text.replace('.', '').replace(/^0+|0+$/g, '').length;
+  return significant <= 15
     ? `${Number(text)} s`
-    : `${text}${unit === 'deg' ? '°' : ` ${unitSymbol(unit, lengthUnit)}`}`;
+    : `${text.includes('.') ? text.replace(/\.?0+$/, '') : text} s`;
 }
 
 /** A joint's current values on one line; a rigid joint has none to show. */

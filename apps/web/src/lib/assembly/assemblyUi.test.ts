@@ -63,6 +63,25 @@ describe('assembly presentation helpers', () => {
     );
     expect(formatSweepSpan(0.003, 's', 'mm', 'up')).toBe('0.003 s');
     expect(formatSweepSpan(0.07, 's', 'mm', 'up')).toBe('0.07 s');
+    // Exactly, at either end of the range: a double above a decimal goes
+    // up a step, the double of a decimal stays, and a large bound keeps
+    // every digit.
+    expect(formatSweepSpan(7.000000000000001e-24, 's', 'mm', 'up')).toBe(
+      '8e-24 s'
+    );
+    expect(formatSweepSpan(1e-25, 's', 'mm', 'up')).toBe('1e-25 s');
+    expect(formatSweepSpan(100000000000000.25, 's', 'mm', 'up')).toBe(
+      '100000000000000.25 s'
+    );
+    expect(formatSweepSpan(1e21, 'deg', 'mm', 'up')).toBe(
+      '1000000000000000000000.0°'
+    );
+    expect(
+      formatSweepSpan(Number.MAX_VALUE, 's', 'mm', 'up').endsWith('.00 s')
+    ).toBe(false);
+    expect(formatSweepSpan(Number.MAX_VALUE, 's', 'mm', 'up')).not.toContain(
+      'Infinity'
+    );
     // Turns and lengths keep their decimals, a bound rounded up.
     expect(formatSweepSpan(10, 'deg')).toBe('10.0°');
     expect(formatSweepSpan(10 / 16, 'deg', 'mm', 'up')).toBe('0.7°');
