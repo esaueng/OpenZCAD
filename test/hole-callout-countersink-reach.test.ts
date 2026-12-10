@@ -253,6 +253,45 @@ describe('#2842 a countersink callout reads only a hole its cone opens onto', ()
     expect(label(bottom, viewOf(bodyId, 'bottom'), bodies)).not.toMatch(/^Ø/);
   }, 180_000);
 
+  it('reads a countersink sunk into a channel’s floor the way its cone narrows (#2842 review)', async () => {
+    let document = plateOf(20);
+    // A channel 1 tall from z 8, open at both ends, and a Ø6 hole through
+    // the plate across it.
+    document = await cut(
+      document,
+      {
+        name: 'Channel',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 40, depth: 1 }
+      },
+      { x: 20, y: 15, z: 8 }
+    );
+    document = await drilled(document, 20, 1, 0, {});
+    // A 90° cone sunk down from the channel's floor: Ø12 there, meeting
+    // the bore below at z 5. The bore's rim on the ceiling, at z 9, is
+    // nearer its opening than where it meets the bore.
+    document = await cut(
+      document,
+      {
+        name: 'Sink',
+        primitiveKind: 'cone',
+        dimensions: { bottomRadius: 2, topRadius: 6.5, height: 4.5 }
+      },
+      { x: 20, y: 15, z: 4 }
+    );
+    const bodyId = document.bodyOrder.at(-1)!;
+    const bodies = await synced(document);
+    rimAt(bodies, bodyId, 20, 3, 9);
+    rimAt(bodies, bodyId, 20, 3, 5);
+    const called = diameter(
+      rimAt(bodies, bodyId, 20, 3, 0),
+      rimAt(bodies, bodyId, 20, 6, 8)
+    );
+    expect(label(called, viewOf(bodyId, 'bottom'), bodies)).toBe(
+      'Ø6 THRU, CSK Ø12 × 90°'
+    );
+  }, 180_000);
+
   it('keeps a countersunk through hole THRU, across an open channel too (#2842)', async () => {
     let document = plateOf(20);
     // A 10 wide channel 4 tall across the plate under the hole, open at

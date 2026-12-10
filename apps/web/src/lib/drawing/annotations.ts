@@ -3734,17 +3734,23 @@ export function readCountersink(
     if (!holeRims.some((known) => Math.abs(known - t) <= tol)) holeRims.push(t);
   }
   if (holeRims.length < 2) return { ok: false, reason: 'not-a-countersink' };
+  // The hole runs the way the cone narrows, towards its apex: not towards
+  // whichever rim is nearest, which may be another bore's across a channel
+  // the countersink opens from (#2842 review).
   const nearest = holeRims.reduce((best, t) =>
     Math.abs(t - opening) < Math.abs(best - opening) ? t : best
   );
-  const away = Math.sign(nearest - opening) || 1;
+  const away =
+    Math.sign(dot(sub(cone.geometry!.apex!, rim.center), axis)) ||
+    Math.sign(nearest - opening) ||
+    1;
   // The rim the callout is on (at 0) lies past where the countersink opens.
   if (-opening * away < -tol) return { ok: false, reason: 'not-a-countersink' };
   // Whether the bore runs open from where the countersink opens to `t`: no
   // face of the body crosses it between, from just inside either end (a
   // floor at `t` is the hole's own). Without a mesh, every rim is reached.
   const index =
-    mesh && mesh.indices.length >= 3 ? boreMesh(mesh, axisFrame(axis)) : null;
+    mesh && mesh.indices.length >= 3 ? axisBoreMesh(mesh, axis) : null;
   const base = dot(hole.center, axis);
   const inside = 1e-3 * Math.max(1, hole.radius);
   const reaches = (t: number) => {
@@ -5185,6 +5191,39 @@ function axisFrame(direction: Vector3): {
   const across = cross(direction, least);
   const x = scale(across, 1 / norm(across));
   return { x, up: cross(direction, x), direction };
+}
+
+/**
+ * Each mesh's {@link boreMesh} down each hole axis a countersink callout has
+ * read it along, kept while the mesh is, so a sheet of such callouts on one
+ * body indexes it once per axis rather than once per callout (#2842 review).
+ */
+const axisBoreMeshes = new WeakMap<object, Map<string, BoreMesh>>();
+
+function axisBoreMesh(
+  mesh: { vertices: Float32Array; indices: Uint32Array },
+  axis: Vector3
+): BoreMesh {
+  let byAxis = axisBoreMeshes.get(mesh);
+  if (!byAxis) {
+    byAxis = new Map();
+    axisBoreMeshes.set(mesh, byAxis);
+  }
+  // Keyed on the mesh's arrays as well, should they be replaced in place.
+  const key = `${axis.x},${axis.y},${axis.z}`;
+  const known = byAxis.get(key);
+  if (
+    known &&
+    known.mesh.vertices === mesh.vertices &&
+    known.mesh.indices === mesh.indices
+  )
+    return known;
+  const index = boreMesh(
+    { vertices: mesh.vertices, indices: mesh.indices },
+    axisFrame(axis)
+  );
+  byAxis.set(key, index);
+  return index;
 }
 
 /** Cells a triangle may cover before it is read for every bore instead. */
