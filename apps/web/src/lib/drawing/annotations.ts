@@ -5072,6 +5072,344 @@ function widestGap(angles: readonly number[]): number {
   return widest;
 }
 
+/**
+ * Where a bore's cylinders run along a view, their ends the nearer the eye
+ * first, and a point on its axis.
+ */
+interface BoreSpan {
+  near: number;
+  far: number;
+  origin: Vector3;
+  /** Its own cylinder faces, so pieces of one wall meeting at an edge
+   * are one bore. */
+  faces: readonly FaceTopology[];
+}
+
+/**
+ * A body's mesh seen down a view, each triangle's bounds across, up and
+ * along it, and the triangles binned on a grid across the view, so a
+ * bore's gap reads only the triangles near its axis rather than every
+ * triangle once per bore (#2824 review: a perforated plate's hundreds of
+ * bores across a slot).
+ */
+interface BoreMesh {
+  mesh: { vertices: Float32Array; indices: Uint32Array };
+  frame: { x: Vector3; up: Vector3; direction: Vector3 };
+  /** Per triangle: least and most across, up, then along. */
+  bounds: Float64Array;
+  minU: number;
+  minV: number;
+  cell: number;
+  columns: number;
+  rows: number;
+  /** Each cell's triangles: `items` from `starts[c]` to `starts[c + 1]`. */
+  starts: Int32Array;
+  items: Int32Array;
+  /** Triangles over too many cells, or unmeasurable: read for every bore. */
+  wide: number[];
+  /** Which read last met each triangle, so a read meets each once. */
+  seen: Int32Array;
+  stamp: number;
+}
+
+/** Cells a triangle may cover before it is read for every bore instead. */
+const BORE_MESH_CELLS = 64;
+
+function boreMesh(
+  mesh: { vertices: Float32Array; indices: Uint32Array },
+  frame: { x: Vector3; up: Vector3; direction: Vector3 }
+): BoreMesh {
+  const { vertices: p, indices } = mesh;
+  const count = Math.floor(indices.length / 3);
+  const bounds = new Float64Array(count * 6);
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  for (let t = 0; t < count; t += 1) {
+    const b = t * 6;
+    bounds[b] = bounds[b + 2] = bounds[b + 4] = Infinity;
+    bounds[b + 1] = bounds[b + 3] = bounds[b + 5] = -Infinity;
+    for (let corner = 0; corner < 3; corner += 1) {
+      const i = indices[t * 3 + corner]! * 3;
+      const point = { x: p[i]!, y: p[i + 1]!, z: p[i + 2]! };
+      const values = [
+        dot(point, frame.x),
+        dot(point, frame.up),
+        dot(point, frame.direction)
+      ];
+      for (let axis = 0; axis < 3; axis += 1) {
+        const value = values[axis]!;
+        // NaN stays: a triangle it touches is read for every bore.
+        if (!(value >= bounds[b + axis * 2]!)) bounds[b + axis * 2] = value;
+        if (!(value <= bounds[b + axis * 2 + 1]!))
+          bounds[b + axis * 2 + 1] = value;
+      }
+    }
+    if (Number.isFinite(bounds[b] + bounds[b + 1]!)) {
+      minU = Math.min(minU, bounds[b]);
+      maxU = Math.max(maxU, bounds[b + 1]!);
+    }
+    if (Number.isFinite(bounds[b + 2]! + bounds[b + 3]!)) {
+      minV = Math.min(minV, bounds[b + 2]!);
+      maxV = Math.max(maxV, bounds[b + 3]!);
+    }
+  }
+  const side = Math.max(1, Math.min(256, Math.ceil(Math.sqrt(count / 4))));
+  const extent = Math.max(maxU - minU, maxV - minV);
+  const cell = Number.isFinite(extent) && extent > 0 ? extent / side : 1;
+  const columns = Number.isFinite(maxU - minU)
+    ? Math.max(1, Math.min(side, Math.ceil((maxU - minU) / cell)))
+    : 1;
+  const rows = Number.isFinite(maxV - minV)
+    ? Math.max(1, Math.min(side, Math.ceil((maxV - minV) / cell)))
+    : 1;
+  const index = {
+    mesh,
+    frame,
+    bounds,
+    minU: Number.isFinite(minU) ? minU : 0,
+    minV: Number.isFinite(minV) ? minV : 0,
+    cell,
+    columns,
+    rows,
+    starts: new Int32Array(columns * rows + 1),
+    items: new Int32Array(0),
+    wide: [] as number[],
+    seen: new Int32Array(count),
+    stamp: 0
+  };
+  // The cells each triangle covers, or null to read it for every bore.
+  const cells = (t: number) => {
+    const b = t * 6;
+    const lo = boreCell(index, bounds[b]!, bounds[b + 2]!);
+    const hi = boreCell(index, bounds[b + 1]!, bounds[b + 3]!);
+    if (!lo || !hi) return null;
+    if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) > BORE_MESH_CELLS)
+      return null;
+    return [lo, hi] as const;
+  };
+  const counts = new Int32Array(columns * rows);
+  for (let t = 0; t < count; t += 1) {
+    const covered = cells(t);
+    if (!covered) {
+      index.wide.push(t);
+      continue;
+    }
+    const [lo, hi] = covered;
+    for (let row = lo[1]; row <= hi[1]; row += 1)
+      for (let column = lo[0]; column <= hi[0]; column += 1)
+        counts[row * columns + column]! += 1;
+  }
+  for (let c = 0; c < counts.length; c += 1)
+    index.starts[c + 1] = index.starts[c]! + counts[c]!;
+  index.items = new Int32Array(index.starts[counts.length]!);
+  const next = index.starts.slice(0, counts.length);
+  for (let t = 0; t < count; t += 1) {
+    const covered = cells(t);
+    if (!covered) continue;
+    const [lo, hi] = covered;
+    for (let row = lo[1]; row <= hi[1]; row += 1)
+      for (let column = lo[0]; column <= hi[0]; column += 1) {
+        const c = row * columns + column;
+        index.items[next[c]!] = t;
+        next[c]! += 1;
+      }
+  }
+  return index;
+}
+
+/** The grid cell a point across the view falls in, clamped to the grid. */
+function boreCell(
+  index: Pick<BoreMesh, 'minU' | 'minV' | 'cell' | 'columns' | 'rows'>,
+  u: number,
+  v: number
+): readonly [number, number] | null {
+  const column = Math.floor((u - index.minU) / index.cell);
+  const row = Math.floor((v - index.minV) / index.cell);
+  if (Number.isNaN(column) || Number.isNaN(row)) return null;
+  return [
+    Math.max(0, Math.min(index.columns - 1, column)),
+    Math.max(0, Math.min(index.rows - 1, row))
+  ];
+}
+
+/**
+ * Whether any triangle of a body's mesh crosses the round slab about the
+ * axis through `origin` along the view, from `from` to `to` along it and
+ * within `within` of it (#2824). Only the triangles whose bounds come near
+ * that slab are cut to it; the rest cannot cross it.
+ */
+function meshCrossesBore(
+  index: BoreMesh,
+  origin: Vector3,
+  from: number,
+  to: number,
+  within: number
+): boolean {
+  const { frame, bounds } = index;
+  const u = dot(origin, frame.x);
+  const v = dot(origin, frame.up);
+  const base = dot(origin, frame.direction);
+  // Bounds are measured from the model's origin, the cut from the bore's:
+  // a margin far wider than their rounding.
+  const slack =
+    1e-6 *
+    Math.max(1, Math.abs(u), Math.abs(v), Math.abs(from), Math.abs(to), within);
+  const reach = within + slack;
+  index.stamp += 1;
+  const stamp = index.stamp;
+  const crosses = (t: number) => {
+    if (index.seen[t] === stamp) return false;
+    index.seen[t] = stamp;
+    const b = t * 6;
+    // Comparisons a NaN fails leave the triangle to the cut.
+    if (
+      bounds[b + 1]! < u - reach ||
+      bounds[b]! > u + reach ||
+      bounds[b + 3]! < v - reach ||
+      bounds[b + 2]! > v + reach ||
+      bounds[b + 5]! < from - slack ||
+      bounds[b + 4]! > to + slack
+    )
+      return false;
+    return triangleCrossesBore(index, t * 3, origin, base, from, to, within);
+  };
+  if (index.wide.some(crosses)) return true;
+  const lo = boreCell(index, u - reach, v - reach);
+  const hi = boreCell(index, u + reach, v + reach);
+  if (!lo || !hi) {
+    // Unmeasurable: read every triangle.
+    for (let t = 0; t < index.seen.length; t += 1) if (crosses(t)) return true;
+    return false;
+  }
+  for (let row = lo[1]; row <= hi[1]; row += 1)
+    for (let column = lo[0]; column <= hi[0]; column += 1) {
+      const c = row * index.columns + column;
+      for (let k = index.starts[c]!; k < index.starts[c + 1]!; k += 1)
+        if (crosses(index.items[k]!)) return true;
+    }
+  return false;
+}
+
+/**
+ * Whether the triangle from `indices[k]` crosses that slab: cut to it, and
+ * the piece left, seen down the axis, tested against the disc (#2824).
+ */
+function triangleCrossesBore(
+  index: Pick<BoreMesh, 'mesh' | 'frame'>,
+  k: number,
+  origin: Vector3,
+  base: number,
+  from: number,
+  to: number,
+  within: number
+): boolean {
+  const {
+    mesh: { vertices: p, indices },
+    frame
+  } = index;
+  // Each corner as [across, up, along], along from `from`.
+  let polygon = [0, 1, 2].map((corner) => {
+    const i = indices[k + corner]! * 3;
+    const off = sub({ x: p[i]!, y: p[i + 1]!, z: p[i + 2]! }, origin);
+    return [
+      dot(off, frame.x),
+      dot(off, frame.up),
+      dot(off, frame.direction) + base - from
+    ] as const;
+  });
+  // Cut to 0 ≤ along ≤ to − from.
+  for (const [bound, sign] of [
+    [0, 1],
+    [to - from, -1]
+  ] as const) {
+    const kept: (readonly [number, number, number])[] = [];
+    for (let j = 0; j < polygon.length; j += 1) {
+      const s = polygon[j]!;
+      const e = polygon[(j + 1) % polygon.length]!;
+      const sIn = sign * (s[2] - bound) >= 0;
+      const eIn = sign * (e[2] - bound) >= 0;
+      if (sIn) kept.push(s);
+      if (sIn !== eIn) {
+        const f = (bound - s[2]) / (e[2] - s[2]);
+        kept.push([s[0] + f * (e[0] - s[0]), s[1] + f * (e[1] - s[1]), bound]);
+      }
+    }
+    polygon = kept;
+    if (polygon.length === 0) break;
+  }
+  if (polygon.length === 0) return false;
+  // Seen down the axis: the axis inside the piece, or the piece within
+  // `within` of it.
+  let area = 0;
+  let positive = true;
+  let negative = true;
+  let nearest = Infinity;
+  for (let j = 0; j < polygon.length; j += 1) {
+    const [ax, ay] = polygon[j]!;
+    const [bx, by] = polygon[(j + 1) % polygon.length]!;
+    const turn = ax * by - ay * bx;
+    area += turn;
+    if (turn < 0) positive = false;
+    if (turn > 0) negative = false;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const length = dx * dx + dy * dy;
+    const f =
+      length > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / length)) : 0;
+    nearest = Math.min(nearest, Math.hypot(ax + f * dx, ay + f * dy));
+  }
+  if (nearest < within) return true;
+  return Math.abs(area) > 0 && (positive || negative);
+}
+
+/**
+ * Whether the one's faces and the other's share an edge: a side of one's
+ * triangles whose two ends are the very points of a side of the other's.
+ * One wall split at a seam, or at a step in its floor, shares the edge
+ * between its pieces' tessellations however short; walls a web parts
+ * share none, nor do walls a web tapered to nothing touches at points
+ * (#2824 re-check). Read from the mesh, not the faces' hashes, which two
+ * patches may share.
+ */
+function wallsMeet(
+  mesh: { vertices: Float32Array; indices: Uint32Array },
+  one: readonly FaceTopology[],
+  other: readonly FaceTopology[]
+): boolean {
+  const { vertices: p, indices } = mesh;
+  const triangles = Math.floor(indices.length / 3);
+  const point = (k: number) => {
+    const i = indices[k]! * 3;
+    return `${p[i]},${p[i + 1]},${p[i + 2]}`;
+  };
+  // Each side of the faces' triangles, its ends in order, or none where
+  // they are one point.
+  const sides = (
+    faces: readonly FaceTopology[],
+    visit: (side: string) => boolean
+  ) => {
+    for (const face of faces) {
+      const start = Math.max(0, face.triangleStart);
+      const end = Math.min(face.triangleStart + face.triangleCount, triangles);
+      for (let t = start; t < end; t += 1)
+        for (let corner = 0; corner < 3; corner += 1) {
+          const a = point(3 * t + corner);
+          const b = point(3 * t + ((corner + 1) % 3));
+          if (a !== b && visit(a < b ? `${a};${b}` : `${b};${a}`)) return true;
+        }
+    }
+    return false;
+  };
+  const own = new Set<string>();
+  sides(one, (side) => {
+    own.add(side);
+    return false;
+  });
+  return own.size > 0 && sides(other, (side) => own.has(side));
+}
+
 /** A measured size as a table groups it: the model's, not float noise. */
 const measuredKey = (n: number) => Number(n.toPrecision(9));
 
@@ -5110,7 +5448,9 @@ const measuredKey = (n: number) => Number(n.toPrecision(9));
  * Only the bores the view shows (review): one whose opening the bodies
  * cover is left out unless the view draws hidden lines, and a detail lists
  * only the bores inside its circle. Bores at one place are one row only
- * when they are one hole's (a bore split at its seam); a size is the
+ * when they are one hole's bore (split at its seam, or with only air
+ * between its pieces); one hole's bores with any of their body between
+ * them are a row each (#2824); a size is the
  * hole's model callout, not its printed text. A bore a whole-body pattern
  * copied names no hole, so it breaks the table rather than go missing.
  */
@@ -5139,6 +5479,8 @@ function holeTable(
     bodyId: string;
     /** Empty for a bore read from its geometry alone. */
     holeId: string;
+    /** Where its cylinders run along the view, which listHole extends. */
+    span: BoreSpan;
   }[] = [];
   /** Where named bores run along the view, so their other pieces join them. */
   const named: {
@@ -5152,6 +5494,18 @@ function holeTable(
   const meshes = view.bodyIds
     .map((bodyId) => annotationBody(bodies, view, bodyId)?.mesh)
     .filter((mesh): mesh is NonNullable<typeof mesh> => mesh !== undefined);
+  /** Each body's mesh binned down the view, built when a bore first asks. */
+  const boreMeshes = new Map<string, BoreMesh | null>();
+  const boreMeshOf = (bodyId: string) => {
+    if (!boreMeshes.has(bodyId)) {
+      const mesh = annotationBody(bodies, view, bodyId)?.mesh;
+      boreMeshes.set(
+        bodyId,
+        mesh && mesh.indices.length >= 3 ? boreMesh(mesh, frame) : null
+      );
+    }
+    return boreMeshes.get(bodyId) ?? null;
+  };
   const along = (p: Vector3) => dot(p, frame.direction);
   const samePlace = (
     a: { u: number; v: number },
@@ -5193,7 +5547,8 @@ function holeTable(
     bodyId: string,
     holeId: string,
     callout: HoleCallout,
-    at: { u: number; v: number }
+    at: { u: number; v: number },
+    span: BoreSpan
   ) => {
     // A cosmetic thread is called out as the cut one is: one size.
     const group = canonicalJson({
@@ -5203,16 +5558,73 @@ function holeTable(
         ? { thread: { ...callout.thread, cosmetic: undefined } }
         : {})
     });
-    if (
-      bores.some(
-        (bore) =>
-          bore.bodyId === bodyId &&
-          bore.holeId === holeId &&
-          bore.group === group &&
-          samePlace(bore, at)
-      )
-    )
+    // Pieces of one bore are one row: split at its seam, following on
+    // from each other, or with only air between them (a through bore
+    // across a slot). Pieces with any of their body between them are two
+    // bores however alike (#2824): a tap and its turned copy on one axis,
+    // or a feature pattern's copies a whole-body pattern stacks, take one
+    // hole's callout and are a row each.
+    const radius = callout.diameter / 2;
+    const inside = 1e-3 * Math.max(1, radius);
+    const mesh = boreMeshOf(bodyId);
+    const oneBore = (other: BoreSpan) => {
+      const [a, b] = other.near <= span.near ? [other, span] : [span, other];
+      // Read from every triangle, not sampled, within 0.85 of its radius:
+      // its own wall's facets, and a rim's chords, stand further out.
+      const crossed = (from: number, to: number) =>
+        meshCrossesBore(mesh!, a.origin, from, to, 0.85 * radius);
+      // Following on from each other, or side by side along the axis (a
+      // seam's twins, or pieces whose sloped ends pass each other). One
+      // wall split at a seam, a ring or a step in its floor shares an edge
+      // with itself: one bore, whatever floor it stands over (#2824
+      // re-check). Without a mesh to read, one bore.
+      const follows = Math.abs(b.near - a.far) <= tolerance(a.far);
+      if (follows || b.near < a.far) {
+        if (!mesh || wallsMeet(mesh.mesh, a.faces, b.faces)) return true;
+      }
+      if (!follows && b.near < a.far) {
+        // Otherwise one bore only if no face of the body crosses it
+        // anywhere along either, so a web, sloped, shallow or curved,
+        // between two bores parts them (#2824 review).
+        const length = Math.max(a.far, b.far) - a.near;
+        if (length <= 2 * inside) return true;
+        return !crossed(a.near + inside, a.near + length - inside);
+      }
+      // Apart, or following on: one bore if no face of the body crosses it
+      // between them, from just inside the one's far end to just inside
+      // the other's near end (a floor or a drill point there is the body
+      // between, as is a web that touches both walls only at points).
+      // Without a mesh to read, pieces apart are never one bore: a row
+      // each, none left out.
+      if (!mesh) return false;
+      return !crossed(
+        a.far - Math.min(inside, (a.far - a.near) / 2),
+        b.near + Math.min(inside, (b.far - b.near) / 2)
+      );
+    };
+    // A piece that joins rows of one bore (the middle of three, say) makes
+    // them one.
+    const same = bores.filter(
+      (bore) =>
+        bore.bodyId === bodyId &&
+        bore.holeId === holeId &&
+        bore.group === group &&
+        samePlace(bore, at) &&
+        oneBore(bore.span)
+    );
+    if (same.length > 0) {
+      const [kept, ...joined] = same;
+      kept!.span = {
+        ...kept!.span,
+        near: Math.min(span.near, ...same.map((bore) => bore.span.near)),
+        far: Math.max(span.far, ...same.map((bore) => bore.span.far)),
+        faces: [span, ...same.map((bore) => bore.span)].flatMap(
+          (piece) => piece.faces
+        )
+      };
+      for (const bore of joined) bores.splice(bores.indexOf(bore), 1);
       return;
+    }
     bores.push({
       u: at.u,
       v: at.v,
@@ -5222,7 +5634,8 @@ function holeTable(
       group,
       diameter: callout.diameter,
       bodyId,
-      holeId
+      holeId,
+      span
     });
   };
   for (const bodyId of view.bodyIds) {
@@ -5340,7 +5753,12 @@ function holeTable(
       // A bore its name says is a hole's, whose hole it cannot name (a
       // whole-body pattern's copy): never left out unsaid.
       if (!callout) return 'hole-unnamed';
-      listHole(bodyId, holeId!, callout, at);
+      listHole(bodyId, holeId!, callout, at, {
+        near: along(mouth),
+        far: along(end),
+        origin: geometry.axisStart,
+        faces: [face]
+      });
     }
     // The rest: per axis, the pieces that follow on from each other along
     // it are one hole; pieces with material between them are two.
@@ -5769,7 +6187,12 @@ function holeTable(
         }
       }
       if (owner) {
-        listHole(bodyId, owner.holeId, owner.callout, at);
+        listHole(bodyId, owner.holeId, owner.callout, at, {
+          near: Math.min(...cylinders.map((piece) => piece.near)),
+          far: Math.max(...cylinders.map((piece) => piece.far)),
+          origin,
+          faces: cylinders.map((piece) => piece.face)
+        });
         continue;
       }
       // Its geometry alone. A counterbore is one wider cylinder, all of it
@@ -5831,7 +6254,13 @@ function holeTable(
         }),
         diameter,
         bodyId,
-        holeId: ''
+        holeId: '',
+        span: {
+          near: Math.min(...cylinders.map((piece) => piece.near)),
+          far: Math.max(...cylinders.map((piece) => piece.far)),
+          origin,
+          faces: cylinders.map((piece) => piece.face)
+        }
       });
     }
   }
