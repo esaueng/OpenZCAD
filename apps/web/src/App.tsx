@@ -144,6 +144,7 @@ import {
 } from './lib/bodyIsolation';
 import { blockedFailures, failedFeatureIds } from './lib/featureRepair';
 import { featureHistory, relatedFeatureIds } from './lib/featureHistory';
+import { featureDeleteRequest } from './lib/featureDeleteRequest';
 import {
   emptyExportMessage,
   exportScope,
@@ -39165,19 +39166,27 @@ export function App() {
     // a choice, not a discovery. The confirm is in-page, never a native
     // `confirm()`: embedded and automated browsers answer that with Cancel
     // unseen, which made every delete of a load-bearing feature silent.
-    const dependents = doc ? featureHistory(doc).downstream(featureId) : [];
-    if (
-      dependents.length > 0 &&
-      appSettings.general.confirmDestructiveActions
-    ) {
+    // A datum something still reads is refused before any confirmation.
+    const request = doc
+      ? featureDeleteRequest(
+          doc,
+          featureId,
+          appSettings.general.confirmDestructiveActions
+        )
+      : ({ kind: 'delete', dependentCount: 0 } as const);
+    if (request.kind === 'refused') {
+      setStatus(request.reason);
+      return;
+    }
+    if (request.kind === 'confirm') {
       setPendingFeatureDelete({
         featureId,
         name,
-        dependents: dependents.map((dependent) => dependent.name)
+        dependents: request.dependents
       });
       return;
     }
-    commitDeleteFeature(featureId, name, dependents.length);
+    commitDeleteFeature(featureId, name, request.dependentCount);
   }
 
   function commitDeleteFeature(
