@@ -420,8 +420,11 @@ describe('Assemble viewport', () => {
     // The pick follows the drawn blade: a 50 mm bar along its local +X.
     let blade: THREE.Object3D | null = null;
     const { viewport, pointer, host, objects } = harness(b, (event) => {
-      const local = new THREE.Vector3(event.clientX, event.clientY, 0)
-        .applyMatrix4(blade!.matrix.clone().invert());
+      const local = new THREE.Vector3(
+        event.clientX,
+        event.clientY,
+        0
+      ).applyMatrix4(blade!.matrix.clone().invert());
       return Math.abs(local.y) < 2 && local.x > 0 && local.x < 50
         ? onBlade(b, new THREE.Vector3(event.clientX, event.clientY, 1))
         : null;
@@ -788,7 +791,14 @@ describe('Assemble viewport', () => {
       shown
     );
     expect(committed).toEqual([]);
-    // A drag that starts still stops playback and builds from rest.
+    // A drag that starts still stops playback. The study it played is
+    // open, so the drag builds on its pose at the playhead (#3034), and
+    // its release is keyed there.
+    const keyed: Record<string, number[]>[] = [];
+    registerStudyPoseSink((values) => {
+      keyed.push(values);
+      return true;
+    });
     target = b;
     act(() => {
       pointer('pointerdown', 40, 0);
@@ -797,12 +807,162 @@ describe('Assemble viewport', () => {
     expect(getAssemblyRuntime().playback).toBeNull();
     expect(getAssemblyRuntime().previewId).toBeNull();
     expect(Object.fromEntries(getAssemblyRuntime().overrides)).toEqual({
-      joint_pivot: [12]
+      joint_pivot: [12],
+      joint_c: [0]
     });
     act(() => {
       pointer('pointerup', 40 * Math.cos(a12), 40 * Math.sin(a12));
     });
-    expect(committed).toEqual([{ joint_pivot: [12] }]);
+    expect(committed).toEqual([]);
+    expect(keyed).toEqual([{ joint_pivot: [12], joint_c: [0] }]);
+    viewport.dispose();
+  });
+
+  it('keys a drag taken while a study plays from the study’s pose there (#3034)', () => {
+    const { manager, b } = scissors('ball');
+    // The study holds Turn X at 30°: the ball sits tilted throughout.
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_tilt',
+          name: 'Tilt',
+          durationS: 2,
+          playback: 'loop',
+          tracks: [
+            {
+              jointId: 'joint_pivot',
+              dof: 2,
+              keys: [
+                { t: 0, value: 30, easing: 'linear' },
+                { t: 2, value: 30, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    const committed: Record<string, number[]>[] = [];
+    const keyed: {
+      values: Record<string, number[]>;
+      moved: readonly { jointId: string; dof: number }[];
+    }[] = [];
+    registerAssemblyCommitHandlers({
+      commitPose: (values) => committed.push(values),
+      createJoint: () => undefined
+    });
+    registerStudyPoseSink((values, moved) => {
+      keyed.push({ values, moved });
+      return true;
+    });
+    assemblyRuntime.setActive(true);
+    act(() => {
+      assemblyRuntime.startStudy('study_tilt');
+      assemblyRuntime.setStudyTime(1);
+    });
+    const pause = getAssemblyRuntime().studyEditPause;
+    const { viewport, pointer } = harness(b, () =>
+      onBlade(b, new THREE.Vector3(40, 0, 1))
+    );
+    viewport.setView(
+      buildAssemblyView(manager.document, {
+        ...VIEW_RUNTIME,
+        overrides: new Map([['joint_pivot', [0, 0, 30]]])
+      })
+    );
+    const a = THREE.MathUtils.degToRad(12.2);
+    act(() => {
+      pointer('pointerdown', 40, 0);
+      pointer('pointermove', 40 * Math.cos(a), 40 * Math.sin(a));
+    });
+    // The study pauses where it shows, as a slider step does (#2985): the
+    // drag turns Turn Z and holds Turn X where the study keeps it.
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(getAssemblyRuntime().studyEditPause).not.toBe(pause);
+    expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    expect(getAssemblyRuntime().editOverrides.get('joint_pivot')).toEqual([
+      12, 0, 30
+    ]);
+    act(() => {
+      pointer('pointerup', 40 * Math.cos(a), 40 * Math.sin(a));
+    });
+    // Keyed at the playhead, Turn X still at the study's 30°, not rest.
+    expect(committed).toEqual([]);
+    expect(keyed).toEqual([
+      {
+        values: { joint_pivot: [12, 0, 30] },
+        moved: [{ jointId: 'joint_pivot', dof: 0 }]
+      }
+    ]);
+    viewport.dispose();
+  });
+
+  it('reads a ball turn’s drag axis at the study’s pose, not at rest (#3034)', () => {
+    const { manager, b } = scissors('ball');
+    // The study turns the ball 90° about Z, carrying its Turn Y axis from
+    // world Y round to world −X.
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_turn',
+          name: 'Turn',
+          durationS: 2,
+          playback: 'loop',
+          tracks: [
+            {
+              jointId: 'joint_pivot',
+              dof: 0,
+              keys: [
+                { t: 0, value: 90, easing: 'linear' },
+                { t: 2, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    const keyed: Record<string, number[]>[] = [];
+    registerAssemblyCommitHandlers({
+      commitPose: () => undefined,
+      createJoint: () => undefined
+    });
+    registerStudyPoseSink((values) => {
+      keyed.push(values);
+      return true;
+    });
+    assemblyRuntime.setActive(true);
+    assemblyRuntime.setDragDof('joint_pivot', 1);
+    act(() => {
+      assemblyRuntime.startStudy('study_turn');
+    });
+    // The blade, turned onto world +Y, is grabbed at (0, 40, 1).
+    const { viewport, pointer, host, look } = harness(b, () =>
+      onBlade(b, new THREE.Vector3(0, 40, 1))
+    );
+    // Looking along world X: the shown Turn Y axis, end-on. At rest that
+    // axis is world Y, which this view sees edge-on.
+    look.direction.set(-1, 0, 0);
+    viewport.setView(
+      buildAssemblyView(manager.document, {
+        ...VIEW_RUNTIME,
+        overrides: new Map([['joint_pivot', [90, 0, 0]]])
+      })
+    );
+    act(() => {
+      pointer('pointerdown', 0, 40);
+      pointer('pointermove', 0, 30);
+    });
+    expect(
+      host.querySelector<HTMLElement>('[data-testid="assembly-drag-value"]')!
+        .textContent
+    ).toMatch(/^Turn Y /);
+    const values = getAssemblyRuntime().editOverrides.get('joint_pivot');
+    expect(values?.[0]).toBe(90);
+    expect(values?.[1]).not.toBe(0);
+    expect(values?.[2]).toBe(0);
+    act(() => {
+      pointer('pointerup', 0, 30);
+    });
+    expect(keyed).toEqual([{ joint_pivot: values }]);
     viewport.dispose();
   });
 

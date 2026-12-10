@@ -39,7 +39,7 @@ import {
   dofLabel,
   viewDragDofChoices
 } from '../../lib/assembly/assemblyUi';
-import { loopDragAnchored } from '../../lib/assembly/loopDrive';
+import { loopDragAnchored, loopStudyPose } from '../../lib/assembly/loopDrive';
 import {
   beginExplodeDrag,
   formatExplodeDragValue,
@@ -586,12 +586,31 @@ export class AssemblyViewport {
     // and the pose they show, as they were (#3012).
     const runtime = getAssemblyRuntime();
     const stopping = runtime.playback !== null || runtime.previewId !== null;
+    // With a study open the drag is keyed at the playhead, so it builds on
+    // the pose the study shows there (its loops closed), as the joint's
+    // slider does: from rest it would key the joint's other motions back
+    // to their saved values, and read a ball turn's axis where the user
+    // never saw it (#3034).
+    const study = runtime.selectedStudyId
+      ? view.set.studies.find((s) => s.id === runtime.selectedStudyId)
+      : undefined;
+    const studyPose =
+      stopping && study
+        ? loopStudyPose(
+            view.set,
+            study,
+            Math.min(runtime.studyTimeS, study.durationS)
+          )
+        : null;
     // The drag builds on the edit layer only, never on a preview's pose;
-    // stopping clears that layer, so a drag that stops starts from rest.
+    // stopping clears that layer, so a drag that stops starts from rest,
+    // or from the open study's pose.
     const editOverrides: ReadonlyMap<string, readonly number[]> = stopping
-      ? new Map()
+      ? (studyPose?.overrides ?? new Map())
       : runtime.editOverrides;
-    const editDrivers = stopping ? [] : runtime.editDrivers;
+    const editDrivers = stopping
+      ? (studyPose?.drivers ?? [])
+      : runtime.editDrivers;
     const moved = stopping ? [] : runtime.moved;
     const solution = solveAssembly(
       view.set,
@@ -650,7 +669,24 @@ export class AssemblyViewport {
       press.blocked = 'view';
       return;
     }
-    if (stopping) assemblyRuntime.stop();
+    if (studyPose && runtime.playback?.kind === 'study')
+      // Paused where it shows, as a slider step pauses it (#2985): the
+      // timeline then keeps the drag shown until its release keys it.
+      assemblyRuntime.pauseStudyForEdit(
+        studyPose.overrides,
+        studyPose.drivers,
+        studyPose.notice
+      );
+    else if (stopping) {
+      assemblyRuntime.stop();
+      if (studyPose)
+        assemblyRuntime.setOverrides(
+          studyPose.overrides,
+          studyPose.drivers,
+          [],
+          studyPose.notice
+        );
+    }
     this.drag = {
       pointerId: press.pointerId,
       jointId: joint.id,
