@@ -1297,6 +1297,152 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
         });
       }
     });
+
+    /**
+     * #2971: Outline links to the Rib, Pad is extruded from it, and Copy is
+     * a copy of the Pad; Blank (a drawn blank, bent on a construction line
+     * linked to the Rib) → Bracket; Lid sketch, bent on a line linked to the
+     * Copy → Lid; and Turn: the Copy rotated in place about an Axis on a
+     * Bracket edge, before the Lid sketch or after the Lid. The Bracket's
+     * blank is saved without provenance (so only the flat pattern's trace
+     * counts it stale) or with it (so both traces do).
+     */
+    async function turnedCopy(
+      name: string,
+      turnFirst: boolean,
+      bracketInNote: boolean
+    ) {
+      const { document: base, bodyId: ribId, reference } = await rib(name);
+      const outline = addSketchFeature(base, {
+        name: 'Outline',
+        planeRef: plane,
+        objects: [link(ribId, reference, 200, false), rectangle(200)]
+      });
+      const outlineIds = [
+        ...findSketch(outline.document, outline.sketchId)!.objectIds
+      ];
+      const pad = extrudeSketch(outline.document, {
+        name: 'Pad',
+        sketchId: outline.sketchId,
+        distance: 3,
+        profiles: [{ all: true, sourceEntityIds: outlineIds }]
+      });
+      const copy = transformBody(pad.document, {
+        name: 'Copy',
+        targetBodyId: pad.bodyId,
+        translation: { x: 0, y: 0, z: 30 },
+        copy: true
+      });
+      const blank = addSketchFeature(copy.document, {
+        name: 'Blank',
+        planeRef: plane,
+        objects: [rectangle(0), link(ribId, reference, 0, true)]
+      });
+      const [blankId, bendId] = findSketch(
+        blank.document,
+        blank.sketchId
+      )!.objectIds;
+      const bracket = fold(
+        blank.document,
+        'Bracket',
+        blank.sketchId,
+        bracketInNote
+          ? { all: true, sourceEntityIds: [blankId!] }
+          : regionOnly(0),
+        bendId!
+      );
+      const turn = (document: ProjectDocument) => {
+        const axis = addDatumAxis(document, {
+          name: 'Axis',
+          definition: {
+            kind: 'edge',
+            source: {
+              type: 'edge',
+              bodyId: bracket.bodyId,
+              edgeReference: reference
+            }
+          }
+        });
+        return transformBody(axis.document, {
+          name: 'Turn',
+          targetBodyId: copy.bodyId,
+          translation: { x: 0, y: 0, z: 0 },
+          axisRotation: {
+            axis: { type: 'datum-axis', datumFeatureId: axis.featureId },
+            angleDeg: 90
+          }
+        }).document;
+      };
+      const lidSketch = addSketchFeature(
+        turnFirst ? turn(bracket.document) : bracket.document,
+        {
+          name: 'Lid sketch',
+          planeRef: planeAt(40),
+          objects: [rectangle(400), link(copy.bodyId, reference, 400, true)]
+        }
+      );
+      const [lidBlankId, lidBendId] = findSketch(
+        lidSketch.document,
+        lidSketch.sketchId
+      )!.objectIds;
+      const lid = fold(
+        lidSketch.document,
+        'Lid',
+        lidSketch.sketchId,
+        { all: true, sourceEntityIds: [lidBlankId!] },
+        lidBendId!
+      );
+      return {
+        stale: withStates(turnFirst ? lid.document : turn(lid.document), {
+          ...Object.fromEntries(
+            outlineIds.map((id) => [id, 'broken' as const])
+          ),
+          [bendId!]: 'broken',
+          [lidBendId!]: 'current'
+        }),
+        bracket,
+        lid,
+        copyId: copy.bodyId
+      };
+    }
+
+    it('names a sheet bent on a copy for its own source, not a part a later Move turns it about (#2971)', async () => {
+      for (const bracketInNote of [false, true]) {
+        const { stale, bracket, lid, copyId } = await turnedCopy(
+          `Flat pattern copy turned after${bracketInNote ? ', both traces' : ''}`,
+          false,
+          bracketInNote
+        );
+        expect(staleSheetMetalSource(stale, bracket.featureId)).toMatchObject({
+          sketchName: 'Blank'
+        });
+        // The Lid sketch reads the Copy before Turn: it is stale through the
+        // Pad, so the repair is Outline; mending Blank would not fix the Lid.
+        expect(staleSheetMetalSource(stale, lid.featureId)).toMatchObject({
+          sketchName: 'Outline'
+        });
+        if (!bracketInNote)
+          expect(staleProjectionExportBodies(stale)).toContainEqual(
+            expect.objectContaining({ bodyId: copyId, sketchName: 'Outline' })
+          );
+      }
+    });
+
+    it('names a sheet bent on a turned copy as the export note names the copy (#2971)', async () => {
+      // Only the flat pattern's trace counts the Bracket: the note names the
+      // turned Copy for the Outline the Pad traces to, and so does the Lid.
+      const { stale, lid, copyId } = await turnedCopy(
+        'Flat pattern copy turned before',
+        true,
+        false
+      );
+      expect(staleProjectionExportBodies(stale)).toContainEqual(
+        expect.objectContaining({ bodyId: copyId, sketchName: 'Outline' })
+      );
+      expect(staleSheetMetalSource(stale, lid.featureId)).toMatchObject({
+        sketchName: 'Outline'
+      });
+    });
   });
 
   it('exports a sound sheet bent on a body a later Move about a stale sheet turns (#2829)', async () => {
