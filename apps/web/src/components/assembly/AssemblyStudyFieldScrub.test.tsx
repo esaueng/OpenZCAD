@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useMemo, useReducer } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commandFactories, type AnyCommand } from '@openzcad/command-system';
-import { scissorsManager } from '../../test/assemblyFixture';
+import { PIVOT, scissorsManager } from '../../test/assemblyFixture';
 import {
   assemblyRuntime,
   getAssemblyRuntime,
@@ -20,9 +20,10 @@ import { MotionStudyTimeline } from './MotionStudyTimeline';
  */
 function mount({
   touch = false,
-  cylindrical = false
-}: { touch?: boolean; cylindrical?: boolean } = {}) {
-  const fixture = scissorsManager({ joint: true, cylindrical });
+  cylindrical = false,
+  screw = false
+}: { touch?: boolean; cylindrical?: boolean; screw?: boolean } = {}) {
+  const fixture = scissorsManager({ joint: true, cylindrical, screw });
   fixture.manager.execute(
     commandFactories.setAssemblyStudy({
       study: createDefaultStudy(fixture.manager.document.assembly, 'study_1')
@@ -152,6 +153,66 @@ function playbackFrames(fixture: ReturnType<typeof mount>['fixture']) {
         assemblyRuntime.setStudyTime(next.studyTimeS);
     });
   };
+}
+
+/** The Pivot screw's study track: 0° at 0 s to 60° at 2 s. */
+const SCREW_TURN = [
+  { t: 0, value: 0, easing: 'linear' as const },
+  { t: 2, value: 60, easing: 'linear' as const }
+];
+
+/**
+ * `mount` with a second part: the pivot screw on Blade B, its hinge keyed
+ * to turn while the study plays (`SCREW_TURN`), and the Pivot's one key of
+ * 12°.
+ */
+function mountWithScrew() {
+  const mounted = mount({ screw: true });
+  const { fixture, refresh } = mounted;
+  act(() => {
+    fixture.manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'comp_screw',
+            name: 'Pivot screw',
+            bodyId: fixture.screw as NonNullable<typeof fixture.screw>,
+            grounded: false
+          }
+        ]
+      })
+    );
+    fixture.manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          id: 'joint_screw',
+          name: 'Screw turn',
+          kind: 'revolute',
+          parent: { componentId: 'comp_b', frame: PIVOT },
+          child: { componentId: 'comp_screw', frame: PIVOT },
+          values: [0],
+          limits: [null]
+        }
+      })
+    );
+    fixture.manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          ...createDefaultStudy(fixture.manager.document.assembly, 'study_1'),
+          tracks: [
+            {
+              jointId: 'joint_pin',
+              dof: 0,
+              keys: [{ t: 0, value: 12, easing: 'linear' }]
+            },
+            { jointId: 'joint_screw', dof: 0, keys: SCREW_TURN }
+          ]
+        }
+      })
+    );
+  });
+  refresh();
+  return { ...mounted, frame: playbackFrames(fixture) };
 }
 
 beforeEach(() => {
@@ -440,6 +501,137 @@ describe('a joint value field while a motion study records (#2087)', () => {
       { t: 1, value: 60 },
       { t: 2, value: 80 }
     ]);
+  });
+
+  it('a slider step taken while the study plays is keyed at the time it was taken (#2985)', () => {
+    const { fixture, commands, keys } = mount();
+    const frame = playbackFrames(fixture);
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0.5));
+    frame(0.5);
+    const slider = screen.getByLabelText<HTMLInputElement>('Angle slider');
+    act(() => slider.focus());
+    // One arrow-key step: the change, then the key-up that commits it.
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    fireEvent.change(slider, { target: { value: '12.5' } });
+    // The clock stops where the step was taken, and the step stays shown.
+    expect(getAssemblyRuntime().playback).toBeNull();
+    frame(1.2);
+    expect(getAssemblyRuntime().studyTimeS).toBe(0.5);
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual([12.5]);
+    expect(slider.value).toBe('12.5');
+    fireEvent.keyUp(slider, { key: 'ArrowRight' });
+
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 0.5, value: 12.5 }
+    ]);
+    expect(commands.map((c) => c.kind)).toEqual(['assembly.study.set']);
+    // The study then shows its new key at the playhead.
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual([12.5]);
+  });
+
+  it('a click on the slider while the study plays a moving track keys its value at the time it was taken (#2985)', () => {
+    const { fixture, keys } = mount();
+    const frame = playbackFrames(fixture);
+    const angle = () => screen.getByLabelText<HTMLInputElement>('Angle');
+    const slider = () =>
+      screen.getByLabelText<HTMLInputElement>('Angle slider');
+    // A moving track: 12° at 0 s to 80° at 2 s.
+    act(() => angle().focus());
+    fireEvent.change(angle(), { target: { value: '80' } });
+    fireEvent.keyDown(angle(), { key: 'Enter' });
+    act(() => angle().blur());
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0));
+    frame(1);
+    expect(slider().value).toBe('46');
+
+    // One change from a press on the track, then its release.
+    fireEvent.pointerDown(slider());
+    fireEvent.change(slider(), { target: { value: '55' } });
+    frame(1.4);
+    expect(getAssemblyRuntime().studyTimeS).toBe(1);
+    expect(slider().value).toBe('55');
+    fireEvent.pointerUp(slider());
+
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 1, value: 55 },
+      { t: 2, value: 80 }
+    ]);
+  });
+
+  it('a slider step taken while the study plays keeps the other parts where the study shows them (#2985)', () => {
+    const { fixture, keys, frame } = mountWithScrew();
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0));
+    frame(1);
+    expect(getAssemblyRuntime().overrides.get('joint_screw')).toEqual([30]);
+
+    const slider = screen.getByLabelText<HTMLInputElement>('Angle slider');
+    act(() => slider.focus());
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    fireEvent.change(slider, { target: { value: '12.5' } });
+    // The screw stays where the study shows it at 1 s, not at rest.
+    expect(getAssemblyRuntime().overrides.get('joint_screw')).toEqual([30]);
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual([12.5]);
+    fireEvent.keyUp(slider, { key: 'ArrowRight' });
+
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 1, value: 12.5 }
+    ]);
+    // Only the Pivot was keyed: the screw's track is unchanged.
+    expect(
+      fixture.manager.document.assembly?.studies[0]?.tracks[1]?.keys
+    ).toEqual(SCREW_TURN);
+    expect(getAssemblyRuntime().overrides.get('joint_screw')).toEqual([30]);
+  });
+
+  it('a slider step keys none of the pose an Animate sweep left before the study’s first frame (#2985)', () => {
+    const { fixture, keys, frame } = mountWithScrew();
+    // Animate turns the screw to where the study does not show it.
+    act(() => assemblyRuntime.startJointSweep('joint_screw', 0, 'loop', 2));
+    frame(0.5);
+    const swept = getAssemblyRuntime().overrides.get('joint_screw')?.[0];
+    expect(swept).toBeDefined();
+    expect(swept).not.toBe(30);
+    // Play the study from 1 s; the step comes before its first frame.
+    act(() => {
+      assemblyRuntime.selectJoint('joint_pin');
+      assemblyRuntime.setStudyTime(1);
+      assemblyRuntime.startStudy('study_1', 1, 1);
+    });
+    const slider = screen.getByLabelText<HTMLInputElement>('Angle slider');
+    act(() => slider.focus());
+    fireEvent.change(slider, { target: { value: '12.5' } });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    // The edit builds on the study's pose at 1 s, not the sweep's frame.
+    expect(getAssemblyRuntime().overrides.get('joint_screw')).toEqual([30]);
+    fireEvent.keyUp(slider, { key: 'ArrowRight' });
+
+    expect(keys()).toEqual([
+      { t: 0, value: 12 },
+      { t: 1, value: 12.5 }
+    ]);
+    expect(
+      fixture.manager.document.assembly?.studies[0]?.tracks[1]?.keys
+    ).toEqual(SCREW_TURN);
+  });
+
+  it('a viewport drag that stops a playing study still shows the other parts where the study shows them (#2985)', () => {
+    const { frame } = mountWithScrew();
+    act(() => assemblyRuntime.startStudy('study_1', 1, 0));
+    frame(1);
+    expect(getAssemblyRuntime().overrides.get('joint_screw')).toEqual([30]);
+    // A viewport drag begins on a pointer move and sets its first value in
+    // the same event: it stops playback, then edits (assemblyViewport's
+    // beginDrag and continueDrag). That is not a pause for an edit.
+    act(() => {
+      assemblyRuntime.stop();
+      assemblyRuntime.setOverride('joint_pin', [20], 0);
+    });
+
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(getAssemblyRuntime().overrides.get('joint_screw')).toEqual([30]);
   });
 
   it('a value typed during an Animate sweep survives the frames that play on, and Enter saves it (#2957)', () => {
