@@ -17,8 +17,10 @@ import {
  * a body (`exportAssemblyPlacements`) and leaves as exactly the parts it
  * leaves out, so the loops checked are the ones its placements pose. A part
  * pinned to another row is kept, as that row may build it, unless the
- * export built the row and it shows nothing for the part (`leftOut`, #3045):
- * Assemble leaves that part out of its solve, and so does the writer.
+ * model shows no body for it and a clean build of its row shows none
+ * either (`pinned`, #3045): Assemble leaves that part out of its solve,
+ * and so does the writer. One whose body the model shows stays, as it
+ * stays in Assemble's solve with its mesh hidden.
  *
  * A kept part that the file writes neither from its row nor from the
  * active build is not in the file (its row is not built here, or is out of
@@ -36,13 +38,21 @@ export function exportOpenLoopRefusal(
   written: ReadonlySet<BodyId>,
   /** The body each part shows in the model, or null. */
   shown: ReadonlyMap<string, BodyId | null>,
-  /** Bodies written from a part's own row, by the part. */
-  rowSolids: ReadonlyMap<BodyId, { componentId: string }>,
-  /** Parts whose built row shows nothing for them (`AssemblyRowDraw`). */
-  leftOut: ReadonlySet<string>,
+  /**
+   * Bodies written from a part's own row, by the part, with the parts that
+   * draw nothing and stand for no shown body (`AssemblyRowDraw.leftOut`)
+   * and the rows the export built.
+   */
+  rowSolids: ReadonlyMap<BodyId, { componentId: string }> & {
+    pinned?: {
+      leftOut: ReadonlySet<string>;
+      rows: { built: ReadonlyMap<string, { standIn: boolean }> };
+    };
+  },
   stale: Set<string>
 ): string | null {
   const set = document.assembly!;
+  const { pinned } = rowSolids;
   const fromRow = new Set<string>();
   for (const [bodyId, { componentId }] of rowSolids)
     if (written.has(bodyId)) fromRow.add(componentId);
@@ -52,7 +62,12 @@ export function exportOpenLoopRefusal(
       component.configurationId &&
       component.configurationId !== document.configurations?.activeRowId
     ) {
-      if (leftOut.has(component.id)) {
+      // Only a clean build of its row says a part shows nothing: a
+      // stand-in's may yet build it.
+      if (
+        pinned?.leftOut.has(component.id) &&
+        pinned.rows.built.get(component.configurationId)?.standIn === false
+      ) {
         stale.add(component.id);
         continue;
       }

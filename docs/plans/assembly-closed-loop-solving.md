@@ -838,16 +838,18 @@ loop through the solve or refuses, naming the loop.
   ([`export-loop-check.ts`](../../packages/kernel-adapter/src/export-loop-check.ts))
   with exactly the parts its own solve leaves out, so the loops checked
   are the ones its placements pose, and refuses with the same message
-  whenever the file writes a part. A part pinned to another row whose row
-  the export built and shows nothing for it is left out of the solve, as
-  Assemble leaves it out (`AssemblyRowDraw.leftOut`, #3045), so the file
-  poses what Assemble draws; an export that places a part of an assembly
-  with joints builds every pinned row to know, in scope or not. Any other
-  part pinned to another row that the file writes neither from that row
-  nor from the active build is kept by the solve but is not in the file
-  (its row failed, or may build it): a loop through it is refused only
-  where a closing joint between parts the file may hold does not line up
-  at the writer's poses. That covers a part the writer
+  whenever the file writes a part. A part pinned to another row that the
+  model shows no body for, and that a clean build of its row shows none
+  for either, is left out of the solve, as Assemble's solve leaves out a
+  part with no shown body (`AssemblyRowDraw.leftOut`, #3045); an export
+  that places a part of an assembly with joints builds the row of each
+  such pinned part to know, in scope or not. A pinned part whose body the
+  model shows stays in the solve, as in Assemble's, which only hides its
+  mesh. Any other part pinned to another row that the file writes neither
+  from that row nor from the active build is kept by the solve but is not
+  in the file (its row failed, stood in, or may build it): a loop through
+  it is refused only where a closing joint between parts the file may
+  hold does not line up at the writer's poses. That covers a part the writer
   rebuilds, a part dropped from the export's build, another row's export
   and a part placed from its pinned row, with no window between a
   captured document and the check. The check and the loop solver it runs

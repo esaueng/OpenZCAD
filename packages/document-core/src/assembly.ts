@@ -1095,10 +1095,13 @@ export interface AssemblyRowDraw {
    */
   shared: Map<string, AssemblyRowDrawnPart>;
   /**
-   * AS09 (#3045): the parts drawn with nothing, their row showing no body
-   * for them, by part id (`shared` parts aside, whose live body stays).
-   * Assemble's solve leaves them out, their body not being shown, and so
-   * does an export's (`exportAssemblyPlacements`).
+   * AS09 (#3045): the parts that draw nothing and stand for no body the
+   * model shows, by part id: their row shows no body for them, and the
+   * model builds none. Assemble's solve leaves them out, as it leaves out
+   * any part without a shown body, and so does an export's
+   * (`exportAssemblyPlacements`). A part whose live body the model shows
+   * keeps its place in Assemble's solve, its mesh only hidden, so it is not
+   * here.
    */
   leftOut: Set<string>;
 }
@@ -1139,13 +1142,10 @@ export function assemblyRowDraw(
     else if (part.pending) draw(part.liveBodyId ?? part.componentBodyId, part);
     else if (part.rowBodyId !== null)
       draw(part.liveBodyId ?? part.rowBodyId, part);
-    else {
-      leftOut.add(part.componentId);
-      if (part.liveBodyId !== null) {
-        fromRow.delete(part.liveBodyId);
-        remove(part.liveBodyId, part);
-      }
-    }
+    else if (part.liveBodyId !== null) {
+      fromRow.delete(part.liveBodyId);
+      remove(part.liveBodyId, part);
+    } else leftOut.add(part.componentId);
   }
   // A part that draws nothing at all: the body it was made from is not the
   // model's to write either, should a caller have scoped it unbuilt.

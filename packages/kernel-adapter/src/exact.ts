@@ -2080,27 +2080,33 @@ function failedPinHidden(
  * whose material any body in it may carry (`pinnedPartDependents`: a union's
  * second operand, either half of a split), so a row that fails is known to
  * the export before it writes a body holding the part.
+ *
+ * AS09 (#3045): with `solves` (the adapter has a row solve), an export
+ * placing a part of an assembly with joints also builds the row of each
+ * pinned part the model shows no body for, in scope or not: where that
+ * row shows nothing either, Assemble's solve leaves the part out, and so
+ * does the writer's (`AssemblyRowDraw.leftOut`).
  */
 function exportRowIdsFor(
   document: ProjectDocument,
-  bodyIds: readonly BodyId[] | undefined
+  bodyIds: readonly BodyId[] | undefined,
+  solves: boolean
 ): string[] {
+  const rowIds = new Set(assemblyExportRowIds(document, bodyIds));
   const set = document.assembly;
   const table = document.configurations;
+  if (!bodyIds || !set || !table) return [...rowIds];
   const scope = new Set(bodyIds);
-  // AS09 (#3045): an export placing a part of an assembly with joints
-  // builds every pinned row, so that its solve leaves out each part whose
-  // row shows nothing, in scope or not, as Assemble does.
-  const every =
-    !bodyIds ||
-    (!!set?.joints.length &&
-      [
-        ...assemblyComponentBodies(document, (id) => scope.has(id)).values()
-      ].some(Boolean));
-  const rowIds = new Set(
-    assemblyExportRowIds(document, every ? undefined : bodyIds)
-  );
-  if (every || !set || !table) return [...rowIds];
+  const shown =
+    solves &&
+    set.joints.length > 0 &&
+    [...assemblyComponentBodies(document, (id) => scope.has(id)).values()].some(
+      Boolean
+    )
+      ? assemblyComponentBodies(document, (id) =>
+          isLiveAssemblyBody(document, id)
+        )
+      : null;
   for (const component of set.components) {
     const rowId = component.configurationId;
     if (
@@ -2111,6 +2117,7 @@ function exportRowIdsFor(
     )
       continue;
     if (
+      (shown && !shown.get(component.id)) ||
       [...pinnedPartDependents(document, component)].some((id) => scope.has(id))
     )
       rowIds.add(rowId);
@@ -2816,14 +2823,7 @@ function exportAssemblyPlacements(
   ) {
     if (!exportLoopCheck)
       throw new Error('The assembly loop check is not loaded.');
-    const refusal = exportLoopCheck(
-      document,
-      written,
-      shown,
-      rowSolids,
-      rowSolids.leftOut ?? new Set(),
-      stale
-    );
+    const refusal = exportLoopCheck(document, written, shown, rowSolids, stale);
     if (refusal) throw new Error(refusal);
   }
   const solution = solveAssembly(set, undefined, undefined, stale);
@@ -2999,13 +2999,15 @@ interface RowWrittenBody {
 
 /**
  * Bodies written from their part's row, by the model's live body id, and
- * (AS09, #3045) the parts the rows built show nothing for
- * (`AssemblyRowDraw.leftOut`), which the placing solve leaves out. Carried
- * on the map so that every writer it reaches has them; a copy without
- * them keeps those parts, as when their rows are not built.
+ * (AS09, #3045) what the placing solve needs of the pinned rows: the parts
+ * that draw nothing and stand for no body the model shows
+ * (`AssemblyRowDraw.leftOut`), and the rows built, so that it leaves out
+ * the ones a clean row build shows nothing for (`exportOpenLoopRefusal`).
+ * Carried on the map so that every writer it reaches has them; a copy
+ * without them keeps those parts, as when their rows are not built.
  */
 type RowSolids = ReadonlyMap<BodyId, RowWrittenBody> & {
-  leftOut?: ReadonlySet<string>;
+  pinned?: { leftOut: ReadonlySet<string>; rows: AssemblyExportRows };
 };
 
 interface RowWrittenParts {
@@ -3028,7 +3030,7 @@ function rowWrittenParts(
   meshesNamed: boolean
 ): RowWrittenParts {
   const solids = Object.assign(new Map<BodyId, RowWrittenBody>(), {
-    leftOut: draw.leftOut
+    pinned: { leftOut: draw.leftOut, rows }
   });
   const writtenAs = new Map<BodyId, BodyId>();
   const meshes = new Map<BodyId, AssemblyRowDrawnPart>();
@@ -9677,7 +9679,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     /** Keep each row build's report, for a failure reader. */
     withReport = false
   ): Promise<AssemblyExportRows | null> {
-    const rowIds = exportRowIdsFor(document, bodyIds);
+    const rowIds = exportRowIdsFor(
+      document,
+      bodyIds,
+      !!this.options.solveConfigurationRowSketches
+    );
     if (rowIds.length === 0) return null;
     const built = new Map<string, BuiltExportRow>();
     const failed = new Map<string, FailedExportRow>();
@@ -12307,7 +12313,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           for (const [bodyId, solid] of selection.rowSolids)
             rowSolids.set(bodyId, solid);
           // The same for every file: the rows are the export's.
-          rowSolids.leftOut = selection.rowSolids.leftOut;
+          rowSolids.pinned = selection.rowSolids.pinned;
         }
       } catch (error) {
         refused(error);
