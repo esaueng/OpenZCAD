@@ -847,6 +847,42 @@ export function untrackedMotions(
 }
 
 /**
+ * #2297: the tracks a coupled joint overrides, each mapped to the index of
+ * the track that drives its group instead. A study played or scrubbed
+ * drives its coupled groups with {@link motionStudyDrivers} (track order),
+ * so this asks {@link couplingGroupLead} the same question the solve does:
+ * the first track on a member of a group leads it for the whole study, and
+ * every later track on that group is overridden while the coupling holds.
+ * Their keys are kept and take effect once the coupling is removed.
+ */
+export function overriddenTracks(
+  set: Pick<AssemblySet, 'joints' | 'couplings'>,
+  study: Pick<AssemblyMotionStudy, 'tracks'>
+): Map<number, number> {
+  const result = new Map<number, number>();
+  const drivers = motionStudyDrivers(study);
+  for (const group of couplingGroups(set)) {
+    const lead = couplingGroupLead(group, undefined, drivers);
+    if (!lead) continue;
+    const leadIndex = study.tracks.findIndex(
+      (track) => track.jointId === lead.jointId && track.dof === lead.dof
+    );
+    // No track keys the group: nothing to override.
+    if (leadIndex < 0) continue;
+    study.tracks.forEach((track, index) => {
+      if (index === leadIndex) return;
+      if (
+        group.members.some(
+          (m) => m.jointId === track.jointId && m.dof === track.dof
+        )
+      )
+        result.set(index, leadIndex);
+    });
+  }
+  return result;
+}
+
+/**
  * The track's value curve as points in a 0–1000 × 0–100 box (time right,
  * value up), for an SVG polyline drawn with `preserveAspectRatio="none"`.
  */

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   commandFactories,
@@ -12,6 +12,7 @@ import {
   getAssemblyRuntime,
   registerAssemblyCommitHandlers
 } from '../../lib/assembly/assemblyRuntime';
+import { shownJointValues } from '../../lib/assembly/motionStudy';
 import { MotionStudyTimeline } from './MotionStudyTimeline';
 import { coupledPairProject, pivotProject } from './motionTestFixture';
 
@@ -59,7 +60,7 @@ function mount(manager: CommandManager = pivotProject()) {
       />
     );
   }
-  return { ...view, manager, executed, onClose };
+  return { ...view, manager, executed, onClose, refresh: rerender };
 }
 
 /** The timeline as the compact sheet draws it (U12 slice 8). */
@@ -666,6 +667,110 @@ describe('MotionStudyTimeline', () => {
     ]);
     // Every motion now has a track: nothing left to add.
     expect(screen.queryByRole('button', { name: 'Add track' })).toBeNull();
+  });
+
+  it('marks a track a coupled track overrides and keeps its keys for when the coupling goes (#2297)', () => {
+    const manager = coupledPairProject({ limited: false });
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_1',
+          name: 'Motion 1',
+          durationS: 2,
+          playback: 'loop',
+          tracks: [
+            {
+              jointId: 'turn_a',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 2, value: 80, easing: 'linear' }
+              ]
+            },
+            {
+              jointId: 'turn_b',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 2, value: -60, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    const { executed, refresh } = mount(manager);
+    /** What the parts show: the runtime's pose with the couplings solved. */
+    const effective = () => {
+      const runtime = getAssemblyRuntime();
+      return shownJointValues(
+        manager.document.assembly,
+        runtime.overrides,
+        runtime.drivers
+      );
+    };
+    fireEvent.pointerDown(lane(screen.getByTestId('motion-lane-0')), {
+      clientX: 100,
+      pointerId: 1,
+      button: 0
+    });
+    fireEvent.pointerUp(screen.getByTestId('motion-lane-0'), { pointerId: 1 });
+    const trackA = screen.getByRole('group', { name: 'Track Turn A' });
+    const trackB = screen.getByRole('group', { name: 'Track Turn B' });
+    // Turn A's track leads the coupled pair, as the solve plays it: Turn B
+    // follows it at −20° whatever its own keys say (−30° here).
+    expect(effective().get('turn_a')).toEqual([40]);
+    expect(effective().get('turn_b')).toEqual([-20]);
+    expect(within(trackA).queryByText(/^Overridden by/)).toBeNull();
+    expect(within(trackB).getByText('Overridden by Turn A')).toBeTruthy();
+    expect(within(trackB).getByText('-30°')).toBeTruthy();
+    expect(screen.getByTestId('motion-lane-1').className).toContain(
+      'motion-lane-overridden'
+    );
+    // Its key can still be edited, and says that only the keys change.
+    fireEvent.click(
+      within(trackB).getByRole('button', { name: /^Key at 2\.00 s/ })
+    );
+    expect(screen.getByRole('status').textContent).toBe(
+      'Overridden by Turn A while coupled: edits change only these keys.'
+    );
+    const value = screen.getByLabelText<HTMLInputElement>('Key value');
+    fireEvent.change(value, { target: { value: '-100' } });
+    fireEvent.keyDown(value, { key: 'Enter' });
+    expect(lastStudy(executed).tracks[1]?.keys.at(-1)?.value).toBe(-100);
+    expect(within(trackB).getByText('-50°')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe(
+      'Overridden by Turn A while coupled: edits change only these keys.'
+    );
+    // The pose did not move: Turn A still drives Turn B.
+    expect(effective().get('turn_b')).toEqual([-20]);
+    // Without the coupling the kept keys drive Turn B, and nothing is
+    // marked any more.
+    act(() => {
+      manager.execute(
+        commandFactories.deleteAssemblyCoupling({ couplingId: 'mesh' })
+      );
+      refresh();
+    });
+    expect(
+      within(screen.getByRole('group', { name: 'Track Turn B' })).queryByText(
+        /^Overridden by/
+      )
+    ).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(effective().get('turn_a')).toEqual([40]);
+    expect(effective().get('turn_b')).toEqual([-50]);
+    // Undo brings the coupling, and Turn A's lead, back.
+    act(() => {
+      manager.undo();
+      refresh();
+    });
+    expect(
+      within(screen.getByRole('group', { name: 'Track Turn B' })).getByText(
+        'Overridden by Turn A'
+      )
+    ).toBeTruthy();
+    expect(effective().get('turn_b')).toEqual([-20]);
   });
 
   it('keys a coupled move from the part that was moved, and refuses one that names none', () => {
