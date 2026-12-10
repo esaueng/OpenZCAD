@@ -5,8 +5,10 @@ import {
   pickPlanarFace,
   revealModelPanel,
   stubApi,
-  test
+  test,
+  waitForStillViewport
 } from './openzcad-fixtures';
+import type { Page } from '@playwright/test';
 
 /**
  * D07 slice C (schema v106): model-based definition. Datum A on a box's
@@ -167,6 +169,119 @@ test(
       })
     ).toBeVisible();
     await expect(page.locator('.pmi-label.is-broken')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  }
+);
+
+/**
+ * The area every pair of viewport PMI cards shares, CSS px², the count, and
+ * whether every card lies whole inside the label layer (a card pushed past
+ * its edge is clipped, as unreadable as a covered one).
+ */
+async function pmiCardOverlap(page: Page) {
+  return page.locator('.pmi-label-frame').evaluateAll((frames) => {
+    const boxes = frames.map((frame) => frame.getBoundingClientRect());
+    const layer = frames[0]
+      ?.closest('.viewer-label-layer')
+      ?.getBoundingClientRect();
+    const inView =
+      !!layer &&
+      boxes.every(
+        (box) =>
+          box.left >= layer.left &&
+          box.right <= layer.right &&
+          box.top >= layer.top &&
+          box.bottom <= layer.bottom
+      );
+    let shared = 0;
+    for (let i = 0; i < boxes.length; i += 1)
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i]!;
+        const b = boxes[j]!;
+        const width = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        shared += Math.max(width, 0) * Math.max(height, 0);
+      }
+    return { cards: boxes.length, shared, inView };
+  });
+}
+
+/**
+ * #2376: two frames on one face anchor at the same point, and their cards
+ * were drawn over each other. They stack instead, at desktop and tablet
+ * widths and after the camera moves, the raised one with a leader.
+ */
+test(
+  'stacks two frames on one face instead of overlapping them',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Stacked frames block');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await createPrimitiveInPlace(page, 'box', {
+      sizes: { width: '30', depth: '20', height: '10' }
+    });
+    await expect(
+      page.locator('.feature-row-main', { hasText: 'Box' })
+    ).toBeVisible();
+    await revealModelPanel(page, 'Objects');
+    const objects = modelPanel(page, 'Objects');
+
+    for (let count = 1; count <= 2; count += 1) {
+      await expect
+        .poll(() => pickPlanarFace(page, { x: 0, y: 0, z: 1 }))
+        .not.toBeNull();
+      await objects
+        .getByRole('button', { name: 'Feature control frame' })
+        .click();
+      await expect(page.locator('.pmi-label')).toHaveCount(count);
+    }
+    await expect(page.locator('.pmi-label.is-broken')).toHaveCount(0);
+
+    for (const size of [
+      { width: 1280, height: 800 },
+      { width: 820, height: 1180 }
+    ]) {
+      await page.setViewportSize(size);
+      await waitForStillViewport(page);
+      await expect
+        .poll(() => pmiCardOverlap(page), { message: `${size.width}px` })
+        .toEqual({ cards: 2, shared: 0, inView: true });
+    }
+    await expect(page.locator('.pmi-label-leader:visible')).toHaveCount(1);
+
+    // An orbit (Shift+drag off the model) re-lays the cards for the new view.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await waitForStillViewport(page);
+    const dot = async () =>
+      page
+        .locator('.pmi-label')
+        .first()
+        .evaluate((label) => label.getBoundingClientRect().left);
+    const dotBefore = await dot();
+    const canvas = page.locator('.viewer-host canvas');
+    const bounds = (await canvas.boundingBox())!;
+    const x = bounds.x + bounds.width * 0.3;
+    const y = bounds.y + bounds.height * 0.2;
+    await page.mouse.move(x, y);
+    await page.keyboard.down('Shift');
+    await page.mouse.down();
+    // Vertically: the frames sit on the orbit's vertical axis, which a
+    // sideways drag turns about without moving them on screen.
+    for (let step = 1; step <= 10; step += 1)
+      await page.mouse.move(x + 2 * step, y + 8 * step);
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+    await waitForStillViewport(page);
+    expect(await dot()).not.toBeCloseTo(dotBefore, 0);
+    await expect
+      .poll(() => pmiCardOverlap(page))
+      .toEqual({ cards: 2, shared: 0, inView: true });
     expect(errors).toEqual([]);
   }
 );

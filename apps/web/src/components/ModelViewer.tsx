@@ -252,6 +252,7 @@ import {
   projectToScreen,
   projectedWorldSizePx,
   shouldShowGroundShadow,
+  stackPmiCards,
   shouldShowStudioGrid,
   snapTo,
   syncFatLineResolution,
@@ -2606,6 +2607,109 @@ function updateMeasurementCallouts(
   }
 }
 
+/** D07: one model PMI label in the viewport, for the card layout below. */
+interface PmiCardBinding {
+  /** The zero-size CSS2D element at the dot on the face. */
+  element: HTMLDivElement;
+  /** The card: the frame or datum symbol, up and right of the dot. */
+  frame: HTMLDivElement;
+  /** The line from the dot to a card raised off its usual place. */
+  leader: HTMLDivElement;
+  anchor: THREE.Vector3;
+  /**
+   * The card's size, CSS px, read once it is laid out. Its SVG carries a
+   * fixed width and height, and a selection change builds new labels, so
+   * the size never changes under a binding and the frame loop need not
+   * force a layout to read it again.
+   */
+  size: { width: number; height: number } | null;
+}
+
+/**
+ * #2376: keeps model PMI cards from covering each other. Two frames on one
+ * bore anchor a few pixels apart, so their cards (each a fixed step up and
+ * right of its dot) landed on top of each other. `stackPmiCards` lays them
+ * out against this frame's camera — a card that would overlap an earlier
+ * one rises above it, or drops below where rising would leave the view —
+ * and this applies the result as a translate on the card plus a leader
+ * back to its dot. Rewritten from scratch every frame, like
+ * `updateMeasurementCallouts`; a card's size is read once, before any
+ * write.
+ */
+function updatePmiCards(
+  bindings: readonly PmiCardBinding[],
+  camera: THREE.Camera,
+  viewportWidth: number,
+  viewportHeight: number
+) {
+  if (bindings.length === 0) {
+    return;
+  }
+  const visible: {
+    binding: PmiCardBinding;
+    anchor: { x: number; y: number };
+    width: number;
+    height: number;
+  }[] = [];
+  for (const binding of bindings) {
+    const anchor =
+      binding.element.style.display === 'none'
+        ? null
+        : projectToScreen(
+            binding.anchor,
+            camera,
+            viewportWidth,
+            viewportHeight
+          );
+    if (!anchor) {
+      continue;
+    }
+    if (!binding.size?.width) {
+      binding.size = {
+        width: binding.frame.offsetWidth,
+        height: binding.frame.offsetHeight
+      };
+    }
+    visible.push({ binding, anchor, ...binding.size });
+  }
+  const placements = stackPmiCards(visible, viewportHeight);
+  const placed = new Set<PmiCardBinding>();
+  for (let index = 0; index < visible.length; index += 1) {
+    const entry = visible[index];
+    const placement = placements[index];
+    if (!entry || !placement) {
+      continue;
+    }
+    placed.add(entry.binding);
+    const { frame, leader } = entry.binding;
+    const transform = placement.offsetY
+      ? `translateY(${placement.offsetY.toFixed(1)}px)`
+      : '';
+    if (frame.style.transform !== transform) {
+      frame.style.transform = transform;
+    }
+    if (!placement.leader) {
+      leader.style.display = 'none';
+      continue;
+    }
+    // From the dot (the element's origin) to the card's nearest corner.
+    const { x: toX, y: toY } = placement.leaderEnd;
+    leader.style.display = '';
+    leader.style.width = `${Math.hypot(toX, toY).toFixed(1)}px`;
+    leader.style.transform = `rotate(${THREE.MathUtils.radToDeg(
+      Math.atan2(toY, toX)
+    ).toFixed(2)}deg)`;
+  }
+  // A card off screen or behind the camera starts from its usual place.
+  for (const binding of bindings) {
+    if (placed.has(binding)) {
+      continue;
+    }
+    binding.frame.style.transform = '';
+    binding.leader.style.display = 'none';
+  }
+}
+
 interface FaceDragState {
   pointerId: number;
   selection: TopologySelection;
@@ -3821,6 +3925,7 @@ export function ModelViewer({
   /** Separate from direct-edit overlays so body rebuilds do not erase it. */
   const measurementGroupRef = useRef<THREE.Group | null>(null);
   const pmiGroupRef = useRef<THREE.Group | null>(null);
+  const pmiCardsRef = useRef<PmiCardBinding[]>([]);
   /**
    * Live dimension graphics with the world points they span.
    *
@@ -16168,6 +16273,12 @@ export function ModelViewer({
         canvasWidth(),
         canvasHeight()
       );
+      updatePmiCards(
+        pmiCardsRef.current,
+        context.activeCamera,
+        canvasWidth(),
+        canvasHeight()
+      );
 
       const hoverAnimating = selection.isSettling;
       const occlusionFading = occlusion?.animating ?? false;
@@ -16518,11 +16629,13 @@ export function ModelViewer({
 
   // D07: the model's PMI labels, one CSS2D label each at its anchor, the
   // frame offset up and right of a dot on the face so it never hides it.
+  // Cards that would overlap are stacked each frame (#2376, updatePmiCards).
   useEffect(() => {
     const context = contextRef.current;
     const group = pmiGroupRef.current;
     if (!context || !group) return;
     clearGroup(group);
+    const cards: PmiCardBinding[] = [];
     for (const entry of pmiLabels) {
       const element = document.createElement('div');
       element.className = `pmi-label${entry.selected ? ' selected' : ''}${
@@ -16538,12 +16651,23 @@ export function ModelViewer({
       frame.className = 'pmi-label-frame';
       // Generated by the PMI module from validated fields, its text escaped.
       frame.innerHTML = entry.svg;
-      element.append(frame);
+      const leader = document.createElement('div');
+      leader.className = 'pmi-label-leader';
+      leader.style.display = 'none';
+      element.append(leader, frame);
       const label = new CSS2DObject(element);
       label.name = 'pmi-label';
       label.position.set(entry.anchor.x, entry.anchor.y, entry.anchor.z);
       group.add(label);
+      cards.push({
+        element,
+        frame,
+        leader,
+        anchor: label.position.clone(),
+        size: null
+      });
     }
+    pmiCardsRef.current = cards;
     context.requestRender();
   }, [pmiLabels]);
 

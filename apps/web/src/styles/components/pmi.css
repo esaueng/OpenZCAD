@@ -1,7 +1,8 @@
 /*
  * D07 model PMI. In the viewport, each datum symbol or feature control frame
  * is drawn as on a drawing (its SVG from the PMI module), on a light card up
- * and right of a dot marking where it lands on its face. A broken one turns
+ * and right of a dot marking where it lands on its face; cards that would
+ * cover each other stack, each with a leader to its dot. A broken one turns
  * amber. In Objects, the rows and the open entry's fields.
  */
 .pmi-label {
@@ -33,6 +34,22 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
   color: #111;
   line-height: 0;
+}
+
+/* #2376: a card raised off its usual place, so it does not cover another
+   card on the same feature, keeps a line back to its own dot. The viewer
+   sets its length and angle; it starts at the dot. */
+.pmi-label-leader {
+  position: absolute;
+  left: 0;
+  top: -0.5px;
+  height: 1px;
+  background: var(--color-accent);
+  transform-origin: 0 50%;
+}
+
+.pmi-label.is-broken .pmi-label-leader {
+  background: var(--color-warning);
 }
 
 .pmi-label-frame .pmi-stroke {
