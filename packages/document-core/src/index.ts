@@ -8589,6 +8589,53 @@ export function moveFeature(
   return next;
 }
 
+/**
+ * Why `deleteFeature` refuses to delete feature `featureId`, or null when it
+ * would not: a datum stays while anything still reads it, with no implicit
+ * cascade or detachment (a dependent keeps reading the id). Callers ask
+ * before offering a delete, so nothing confirms one that cannot run (#2338).
+ */
+export function featureDeleteRefusal(
+  document: ProjectDocument,
+  featureId: FeatureId
+): string | null {
+  const feature = findFeature(document, featureId);
+  if (!feature) return null;
+  if (feature.data.featureKind === 'datum-plane') {
+    const dependents = datumPlaneDependents(document, feature.featureId);
+    if (dependents.length > 0) {
+      return `Cannot delete datum plane "${feature.name}": ${dependents.join(', ')} ${
+        dependents.length === 1 ? 'uses' : 'use'
+      } it. Delete those or move them to another plane first.`;
+    }
+  }
+  if (feature.data.featureKind === 'datum-axis') {
+    const dependents = datumAxisDependents(document, feature.featureId);
+    if (dependents.length > 0) {
+      return `Cannot delete datum axis "${feature.name}": ${dependents.join(', ')} ${
+        dependents.length === 1 ? 'turns' : 'turn'
+      } about it. Delete those or move them to another axis first.`;
+    }
+  }
+  if (feature.data.featureKind === 'datum-point') {
+    const dependents = datumPointDependents(document, feature.featureId);
+    if (dependents.length > 0) {
+      return `Cannot delete datum point "${feature.name}": ${dependents.join(', ')} ${
+        dependents.length === 1 ? 'is' : 'are'
+      } built on it. Delete those or rebuild them on another point first.`;
+    }
+  }
+  if (feature.data.featureKind === 'datum-csys') {
+    const dependents = datumCsysDependents(document, feature.featureId);
+    if (dependents.length > 0) {
+      return `Cannot delete coordinate system "${feature.name}": ${dependents.join(', ')} ${
+        dependents.length === 1 ? 'uses' : 'use'
+      } it. Delete those or move them to another coordinate system first.`;
+    }
+  }
+  return null;
+}
+
 export function deleteFeature(
   document: ProjectDocument,
   input: FeatureDeleteInput
@@ -8598,47 +8645,8 @@ export function deleteFeature(
   if (!feature) {
     throw new Error(`Feature ${input.featureId} not found.`);
   }
-  if (feature.data.featureKind === 'datum-plane') {
-    // No implicit cascade or detachment: a dependent keeps reading this id.
-    const dependents = datumPlaneDependents(next, feature.featureId);
-    if (dependents.length > 0) {
-      throw new Error(
-        `Cannot delete datum plane "${feature.name}": ${dependents.join(', ')} ${
-          dependents.length === 1 ? 'uses' : 'use'
-        } it. Delete those or move them to another plane first.`
-      );
-    }
-  }
-  if (feature.data.featureKind === 'datum-axis') {
-    const dependents = datumAxisDependents(next, feature.featureId);
-    if (dependents.length > 0) {
-      throw new Error(
-        `Cannot delete datum axis "${feature.name}": ${dependents.join(', ')} ${
-          dependents.length === 1 ? 'turns' : 'turn'
-        } about it. Delete those or move them to another axis first.`
-      );
-    }
-  }
-  if (feature.data.featureKind === 'datum-point') {
-    const dependents = datumPointDependents(next, feature.featureId);
-    if (dependents.length > 0) {
-      throw new Error(
-        `Cannot delete datum point "${feature.name}": ${dependents.join(', ')} ${
-          dependents.length === 1 ? 'is' : 'are'
-        } built on it. Delete those or rebuild them on another point first.`
-      );
-    }
-  }
-  if (feature.data.featureKind === 'datum-csys') {
-    const dependents = datumCsysDependents(next, feature.featureId);
-    if (dependents.length > 0) {
-      throw new Error(
-        `Cannot delete coordinate system "${feature.name}": ${dependents.join(', ')} ${
-          dependents.length === 1 ? 'uses' : 'use'
-        } it. Delete those or move them to another coordinate system first.`
-      );
-    }
-  }
+  const refusal = featureDeleteRefusal(next, feature.featureId);
+  if (refusal) throw new Error(refusal);
 
   const removedNodeIds = new Set<string>([feature.id]);
 

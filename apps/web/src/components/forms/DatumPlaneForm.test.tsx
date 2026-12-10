@@ -8,6 +8,7 @@ import {
 } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  addDatumCsys,
   addDatumPlane,
   createProjectDocument,
   findFeature
@@ -179,6 +180,62 @@ describe('Plane card (R01-C)', () => {
     expect(
       screen.queryByRole('option', { name: 'Plane 1' })
     ).not.toBeInTheDocument();
+  });
+});
+
+describe('Plane card on a coordinate system plane (#2341)', () => {
+  function documentOnSystem() {
+    const system = addDatumCsys(
+      createProjectDocument('Frame', toUserId('user_plane_card')),
+      { name: 'Three-point frame', definition: { kind: 'plane', source: XY } }
+    );
+    const source = {
+      type: 'datum-csys',
+      datumFeatureId: system.featureId,
+      plane: 'XY'
+    } as const;
+    const plane = addDatumPlane(system.document, {
+      name: 'Plane 1',
+      definition: { kind: 'offset', source, offset: 3 }
+    });
+    return { ...plane, source };
+  }
+
+  it('shows the saved source by name and keeps it when only the distance changes', async () => {
+    const { document, featureId, source } = documentOnSystem();
+    const onPreflight = vi.fn(async () => ({ status: 'ready' as const }));
+    const onSubmit = vi.fn();
+    render(
+      <DatumPlaneCard
+        document={document}
+        editing={findFeature(document, featureId)!}
+        scope={{}}
+        pickedFace={null}
+        onPreflight={onPreflight}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />
+    );
+    expect(screen.getByLabelText('Offset from')).toHaveDisplayValue(
+      'XY plane of "Three-point frame"'
+    );
+    // Every plane of the earlier system is on offer, not only the saved one.
+    for (const plane of ['XY', 'YZ', 'ZX']) {
+      expect(
+        screen.getByRole('option', {
+          name: `${plane} plane of "Three-point frame"`
+        })
+      ).toBeInTheDocument();
+    }
+    fireEvent.change(screen.getByLabelText('Offset'), {
+      target: { value: '5' }
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit).toHaveBeenCalledWith({
+      name: 'Plane 1',
+      definition: { kind: 'offset', source, offset: 5 }
+    });
   });
 });
 
