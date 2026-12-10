@@ -160,7 +160,7 @@
   "multi-region-extrude.spec.ts": 20,
   "new-project-startup.spec.ts": 25,
   "objects-folders.spec.ts": 8,
-  "offline-gesture-chunks.spec.ts": 20,
+  "offline-gesture-chunks.spec.ts": 30,
   "offline-startup.spec.ts": 2,
   "offset-face-section-note.spec.ts": 106,
   "offset-face-set.spec.ts": 29,
