@@ -340,7 +340,9 @@ describe('the room session loads with the first join', () => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']
     });
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logged = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
     codec.load.mockReturnValueOnce(Promise.reject(new Error('Keys locked.')));
     const document = createProjectDocument('Locked keys', toUserId('member'));
     vi.mocked(loadRoomSession)
@@ -349,6 +351,11 @@ describe('the room session loads with the first join', () => {
     const hook = render(document, { encrypted: true });
     await flush();
     expect(hook.result.current.status).toBe('offline');
+    // The codec's failure has settled before the retry fires: what the
+    // retry then says is the only thing left to decide the status.
+    expect(logged).toHaveBeenCalledWith(
+      'Encrypted collaboration unavailable: Keys locked.'
+    );
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_500);
