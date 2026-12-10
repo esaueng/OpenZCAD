@@ -3260,7 +3260,8 @@ export function resolveDrawingAnnotation(
           found.edge,
           rim.edge,
           body?.topology?.edges ?? [],
-          body?.topology?.faces ?? []
+          body?.topology?.faces ?? [],
+          body?.mesh
         );
         if (!reading.ok) return failure(reading.reason);
         const number = (n: number) => length(n);
@@ -3660,12 +3661,21 @@ export type CountersinkReading =
  * cone coaxial with the hole bounded by that rim, opening onto the face.
  * The hole is THRU when its far rim lies on the part's extreme along the
  * axis; a blind hole's depth runs from where the countersink opens.
+ *
+ * The cone opens onto the hole the rim bounds (#2842): it narrows to no
+ * less than the hole's radius, so it closes on no floor or point of its
+ * own, and, read from the body's `mesh` where there is one, no face of the
+ * body crosses the bore between where the countersink opens and that rim.
+ * The hole ends at its farthest rim with no face across the bore between,
+ * so a separate coaxial bore past material is not part of it. The crossing
+ * test is the hole table's (#2824), with its 0.85 × radius margin.
  */
 export function readCountersink(
   holeEdge: EdgeTopology,
   rimEdge: EdgeTopology,
   edges: readonly EdgeTopology[],
-  faces: readonly FaceTopology[]
+  faces: readonly FaceTopology[],
+  mesh?: { vertices: Float32Array; indices: Uint32Array }
 ): CountersinkReading {
   const hole = holeEdge.curve?.circle;
   const rim = rimEdge.curve?.circle;
@@ -3694,6 +3704,23 @@ export function readCountersink(
   });
   if (!cone) return { ok: false, reason: 'not-a-countersink' };
   const opening = dot(sub(rim.center, hole.center), axis);
+  // Its narrow end: the cone's other coaxial circles. One narrower than the
+  // hole ends on a floor or a point inside the hole's radius, with the
+  // part between it and the bore (#2842).
+  let narrowest = Infinity;
+  for (const edge of edges) {
+    const c = edge.curve?.circle;
+    if (
+      !c ||
+      !(edge.adjacentFaceHashes ?? []).includes(cone.hash) ||
+      !coaxial(c.axis, c.center) ||
+      Math.abs(dot(sub(c.center, hole.center), axis) - opening) <= tol
+    )
+      continue;
+    narrowest = Math.min(narrowest, c.radius);
+  }
+  if (!(narrowest >= hole.radius - tol))
+    return { ok: false, reason: 'not-a-countersink' };
   const holeRims: number[] = [];
   for (const edge of edges) {
     const c = edge.curve?.circle;
@@ -3707,13 +3734,46 @@ export function readCountersink(
     if (!holeRims.some((known) => Math.abs(known - t) <= tol)) holeRims.push(t);
   }
   if (holeRims.length < 2) return { ok: false, reason: 'not-a-countersink' };
+  // The hole runs the way the cone narrows, towards its apex: not towards
+  // whichever rim is nearest, which may be another bore's across a channel
+  // the countersink opens from (#2842 review).
   const nearest = holeRims.reduce((best, t) =>
     Math.abs(t - opening) < Math.abs(best - opening) ? t : best
   );
-  const away = Math.sign(nearest - opening) || 1;
-  const end = holeRims.reduce((far, t) =>
-    (t - opening) * away > (far - opening) * away ? t : far
-  );
+  const away =
+    Math.sign(dot(sub(cone.geometry!.apex!, rim.center), axis)) ||
+    Math.sign(nearest - opening) ||
+    1;
+  // The rim the callout is on (at 0) lies past where the countersink opens.
+  if (-opening * away < -tol) return { ok: false, reason: 'not-a-countersink' };
+  // Whether the bore runs open from where the countersink opens to `t`: no
+  // face of the body crosses it between, from just inside either end (a
+  // floor at `t` is the hole's own). Without a mesh, every rim is reached.
+  const index =
+    mesh && mesh.indices.length >= 3 ? axisBoreMesh(mesh, axis) : null;
+  const base = dot(hole.center, axis);
+  const inside = 1e-3 * Math.max(1, hole.radius);
+  const reaches = (t: number) => {
+    if (!index) return true;
+    const from = Math.min(opening, t);
+    const to = Math.max(opening, t);
+    if (to - from <= 2 * inside) return true;
+    return !meshCrossesBore(
+      index,
+      hole.center,
+      base + from + inside,
+      base + to - inside,
+      0.85 * hole.radius
+    );
+  };
+  if (!reaches(0)) return { ok: false, reason: 'not-a-countersink' };
+  // The picked rim (at 0) is reached; the hole ends at the farthest rim
+  // that is.
+  const end = holeRims
+    .filter((t) => Math.abs(t) <= tol || reaches(t))
+    .reduce((far, t) =>
+      (t - opening) * away > (far - opening) * away ? t : far
+    );
   let extreme = end;
   for (const edge of edges) {
     const p = edge.points;
@@ -3910,7 +3970,8 @@ export function annotationModelReading(
             found.edge,
             rim.edge,
             body?.topology?.edges ?? [],
-            body?.topology?.faces ?? []
+            body?.topology?.faces ?? [],
+            body?.mesh
           )
         : null;
     if (!reading?.ok) return null;
@@ -5110,6 +5171,74 @@ interface BoreMesh {
   /** Which read last met each triangle, so a read meets each once. */
   seen: Int32Array;
   stamp: number;
+}
+
+/** A frame looking along `direction` (unit), for {@link boreMesh}. */
+function axisFrame(direction: Vector3): {
+  x: Vector3;
+  up: Vector3;
+  direction: Vector3;
+} {
+  const ax = Math.abs(direction.x);
+  const ay = Math.abs(direction.y);
+  const az = Math.abs(direction.z);
+  const least =
+    ax <= ay && ax <= az
+      ? { x: 1, y: 0, z: 0 }
+      : ay <= az
+        ? { x: 0, y: 1, z: 0 }
+        : { x: 0, y: 0, z: 1 };
+  const across = cross(direction, least);
+  const x = scale(across, 1 / norm(across));
+  return { x, up: cross(direction, x), direction };
+}
+
+/**
+ * Each mesh's {@link boreMesh} down the hole axes countersink callouts last
+ * read it along, kept while the mesh is, so a sheet of such callouts on one
+ * body indexes it once per axis rather than once per callout (#2842 review).
+ * Only the {@link AXIS_BORE_MESHES} most recent axes are kept per mesh, so
+ * holes at many angles on one large body do not hold an index each (#2842
+ * re-check).
+ */
+const axisBoreMeshes = new WeakMap<object, Map<string, BoreMesh>>();
+
+/** How many axes' indexes {@link axisBoreMesh} keeps per mesh. */
+export const AXIS_BORE_MESHES = 2;
+
+/** @internal Exported for tests: the index of `mesh` down `axis`. */
+export function axisBoreMesh(
+  mesh: { vertices: Float32Array; indices: Uint32Array },
+  axis: Vector3
+): BoreMesh {
+  let byAxis = axisBoreMeshes.get(mesh);
+  if (!byAxis) {
+    byAxis = new Map();
+    axisBoreMeshes.set(mesh, byAxis);
+  }
+  // Keyed on the mesh's arrays as well, should they be replaced in place.
+  const key = `${axis.x},${axis.y},${axis.z}`;
+  const known = byAxis.get(key);
+  byAxis.delete(key);
+  if (
+    known &&
+    known.mesh.vertices === mesh.vertices &&
+    known.mesh.indices === mesh.indices
+  ) {
+    byAxis.set(key, known);
+    return known;
+  }
+  const index = boreMesh(
+    { vertices: mesh.vertices, indices: mesh.indices },
+    axisFrame(axis)
+  );
+  byAxis.set(key, index);
+  // The least recently read first.
+  for (const stale of byAxis.keys()) {
+    if (byAxis.size <= AXIS_BORE_MESHES) break;
+    byAxis.delete(stale);
+  }
+  return index;
 }
 
 /** Cells a triangle may cover before it is read for every bore instead. */
