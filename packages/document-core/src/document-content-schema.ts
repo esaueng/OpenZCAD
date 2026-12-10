@@ -184,6 +184,118 @@ export function assertGearContentSchema(
     assertMinimumProjectSchema(version, GEAR_SCHEMA_VERSION, 'Gears');
   const kind = GEAR_TYPE_SCHEMAS.get(data.gearType);
   if (kind) assertMinimumProjectSchema(version, kind.version, kind.content);
+  // v43: only a gear carries either field, so an untagged patch is a gear's.
+  if (data.throated !== undefined || data.outsideDiameter !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      THROATED_WORM_WHEEL_SCHEMA_VERSION,
+      'Throated worm wheels'
+    );
+}
+
+/** M14: the schema that first holds a throated worm wheel. */
+export const THROATED_WORM_WHEEL_SCHEMA_VERSION = 43;
+
+/** M14: the schema that first holds teeth over part of a body's face. */
+export const GEAR_TEETH_SPAN_SCHEMA_VERSION = 55;
+
+/**
+ * M14 partial-span teeth (schema v55): teeth cut into a body over part of
+ * its face, by `offset`, `anchor` or a `faceWidth`. An older reader would cut
+ * them along the whole face. `data` must be known to be a gear's (a thread
+ * has an `offset` and `anchor` too), and `onBody` says whether that gear cuts
+ * teeth into a body: a new-body gear's `faceWidth` is v40 content.
+ */
+export function assertGearTeethSpanSchema(
+  data: unknown,
+  version: unknown,
+  onBody: boolean
+): void {
+  if (!record(data)) return;
+  if (
+    data.offset !== undefined ||
+    data.anchor !== undefined ||
+    (onBody && data.faceWidth !== undefined)
+  )
+    assertMinimumProjectSchema(
+      version,
+      GEAR_TEETH_SPAN_SCHEMA_VERSION,
+      'Gear teeth over part of a face'
+    );
+}
+
+/** U09: the schema that first holds a revolve's region profile. */
+export const REVOLVE_PROFILE_SCHEMA_VERSION = 38;
+
+/**
+ * U09 region revolves (schema v38): a revolve, its command, or a patch of
+ * one, turning a region (`profile`). An older reader would turn the sketch's
+ * first object instead. `profile` names other kinds' fields too (a thread's
+ * form, an extrude's region), so `kind` must be the revolve's.
+ */
+export function assertRevolveProfileSchema(
+  kind: unknown,
+  data: unknown,
+  version: unknown
+): void {
+  if (kind !== 'revolve' || !record(data) || data.profile === undefined) return;
+  assertMinimumProjectSchema(
+    version,
+    REVOLVE_PROFILE_SCHEMA_VERSION,
+    'Revolves of a sketch region'
+  );
+}
+
+/** M15: the schema that first holds a modeled screw thread. */
+export const THREAD_SCHEMA_VERSION = 53;
+
+/**
+ * M15 modeled threads (schema v53): a thread feature or its command. An
+ * older reader has no builder for the kind and would drop the thread.
+ */
+export function assertThreadSchema(version: unknown): void {
+  assertMinimumProjectSchema(version, THREAD_SCHEMA_VERSION, 'Screw threads');
+}
+
+/** D03: the schema that first holds a drawing section view. */
+export const DRAWING_SECTION_SCHEMA_VERSION = 47;
+
+/** D03 section views (schema v47). */
+export function assertDrawingSectionSchema(version: unknown): void {
+  assertMinimumProjectSchema(
+    version,
+    DRAWING_SECTION_SCHEMA_VERSION,
+    'Section views'
+  );
+}
+
+/**
+ * Whether `value` holds v47 section content: a view's `section` cut, the
+ * cut itself (a source view and a depth), or a view update moving a
+ * section's plane (`sectionDepth`, which only a section takes).
+ */
+export function hasDrawingSection(value: unknown): boolean {
+  const pending: unknown[] = [value];
+  const seen = new Set<object>();
+  while (pending.length) {
+    const next = pending.pop();
+    if (typeof next !== 'object' || next === null || seen.has(next)) continue;
+    seen.add(next);
+    if (Array.isArray(next)) {
+      pending.push(...(next as unknown[]));
+      continue;
+    }
+    const entry = next as Record<string, unknown>;
+    if (
+      entry.section !== undefined ||
+      entry.sectionDepth !== undefined ||
+      (typeof entry.sourceViewId === 'string' &&
+        typeof entry.depth === 'number')
+    )
+      return true;
+    pending.push(...Object.values(entry));
+  }
+  return false;
 }
 
 /** M06 ribs (schema v106). */
@@ -1386,6 +1498,69 @@ export function assertProfileOperationContentSchema(
     );
 }
 
+/** Whether a claimed schema is a safe integer at least `minimum`. */
+function atLeast(version: unknown, minimum: number): boolean {
+  return (
+    typeof version === 'number' &&
+    Number.isSafeInteger(version) &&
+    version >= minimum
+  );
+}
+
+/**
+ * M14: every gear feature id that cuts teeth into a body, wherever the
+ * document holds the gear: its nodes, its undo history's node snapshots, or
+ * a logged creation command. A gear is made on a body or as a new body and
+ * stays so, so a later patch's `faceWidth` is read by it.
+ */
+function gearFeaturesOnBody(
+  document: {
+    nodes?: Record<string, unknown>;
+    editHistory?: ProjectDocument['editHistory'];
+  },
+  commandLogs: readonly unknown[]
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  const nodes = documentNodesWithHistory({
+    nodes: document.nodes ?? {},
+    editHistory: document.editHistory
+  } as ProjectDocument);
+  for (const node of nodes) {
+    const data: unknown = (node as { data?: unknown }).data;
+    if (
+      node.kind === 'feature' &&
+      typeof node.featureId === 'string' &&
+      record(data) &&
+      data.featureKind === 'gear' &&
+      data.targetBodyId !== undefined
+    )
+      ids.add(node.featureId);
+  }
+  const pending = [...commandLogs];
+  const seen = new Set<object>();
+  while (pending.length) {
+    const command = pending.pop();
+    if (typeof command !== 'object' || command === null || seen.has(command))
+      continue;
+    seen.add(command);
+    if (Array.isArray(command)) {
+      pending.push(...(command as unknown[]));
+      continue;
+    }
+    const entry = command as Record<string, unknown>;
+    if (entry.kind === 'transaction') pending.push(entry.payload);
+    if (
+      entry.kind === 'feature.gear' &&
+      record(entry.payload) &&
+      entry.payload.targetBodyId !== undefined &&
+      record(entry.payload.ids) &&
+      typeof entry.payload.ids.featureId === 'string'
+    )
+      ids.add(entry.payload.ids.featureId);
+  }
+  return ids;
+}
+
 /** Inspect only known command carriers, including saved undo/redo log copies. */
 export function assertDocumentContentCommandSchema(
   document: Pick<
@@ -1407,6 +1582,7 @@ export function assertDocumentContentCommandSchema(
   const pending = [...commandLogs];
   const seen = new Set<object>();
   let updateKinds: ReturnType<typeof documentCommandUpdateKinds> | undefined;
+  let gearsOnBody: ReadonlySet<string> | undefined;
   // Objects whose kind or fields need a newer schema: a projection (v33)
   // or a point (v59), wherever a saved command carries one.
   const object = (value: unknown) => {
@@ -1667,6 +1843,12 @@ export function assertDocumentContentCommandSchema(
       hasDrawingAuxiliary(command.payload)
     )
       assertDrawingAuxiliarySchema(document.schemaVersion);
+    if (
+      typeof command.kind === 'string' &&
+      command.kind.startsWith('drawing.') &&
+      hasDrawingSection(command.payload)
+    )
+      assertDrawingSectionSchema(document.schemaVersion);
     if (!record(command.payload)) continue;
     if (
       command.kind === 'sketch.composite.add' &&
@@ -1674,8 +1856,10 @@ export function assertDocumentContentCommandSchema(
       command.payload.composite.compositeKind === 'slot'
     )
       assertSlotSchema(document.schemaVersion);
-    if (command.kind === 'feature.thread')
+    if (command.kind === 'feature.thread') {
+      assertThreadSchema(document.schemaVersion);
       assertThreadContentSchema(command.payload, document.schemaVersion);
+    }
     if (command.kind === 'import.step')
       assertImportedStepContentSchema(command.payload, document.schemaVersion);
     // I03: an import, or a patch however it names its kind (the field is the
@@ -1694,8 +1878,14 @@ export function assertDocumentContentCommandSchema(
       assertTransformStampsSchema(command.payload, document.schemaVersion);
       assertReferenceAlignSchema(command.payload, document.schemaVersion);
     }
-    if (command.kind === 'feature.gear')
+    if (command.kind === 'feature.gear') {
       assertGearContentSchema(command.payload, document.schemaVersion, true);
+      assertGearTeethSpanSchema(
+        command.payload,
+        document.schemaVersion,
+        command.payload.targetBodyId !== undefined
+      );
+    }
     // A gear patch, however it names its kind: `gearType` is the gear's
     // alone.
     if (
@@ -1729,6 +1919,12 @@ export function assertDocumentContentCommandSchema(
       assertSplitToolsSchema(command.payload.data, document.schemaVersion);
     if (command.kind === 'feature.hole')
       assertHoleContentSchema(command.payload, document.schemaVersion);
+    if (command.kind === 'feature.revolve')
+      assertRevolveProfileSchema(
+        'revolve',
+        command.payload,
+        document.schemaVersion
+      );
     if (
       command.kind === 'feature.revolve' ||
       command.kind === 'feature.sweep' ||
@@ -1757,6 +1953,38 @@ export function assertDocumentContentCommandSchema(
         command.payload.data,
         document.schemaVersion
       );
+    }
+    // U09 (v38) and M14 (v55): `profile`, `faceWidth`, `offset` and `anchor`
+    // are other kinds' fields too, so a patch carrying them below the
+    // version is judged by what it edits at its position in the log.
+    if (
+      command.kind === 'feature.update' &&
+      record(command.payload.data) &&
+      ((command.payload.data.profile !== undefined &&
+        !atLeast(document.schemaVersion, REVOLVE_PROFILE_SCHEMA_VERSION)) ||
+        ((command.payload.data.faceWidth !== undefined ||
+          command.payload.data.offset !== undefined ||
+          command.payload.data.anchor !== undefined) &&
+          !atLeast(document.schemaVersion, GEAR_TEETH_SPAN_SCHEMA_VERSION)))
+    ) {
+      updateKinds ??= documentCommandUpdateKinds(commandLogs, document);
+      const kind =
+        updateKinds.get(command.payload) ?? command.payload.data.featureKind;
+      assertRevolveProfileSchema(
+        kind,
+        command.payload.data,
+        document.schemaVersion
+      );
+      if (kind === 'gear') {
+        gearsOnBody ??= gearFeaturesOnBody(document, commandLogs);
+        assertGearTeethSpanSchema(
+          command.payload.data,
+          document.schemaVersion,
+          command.payload.data.targetBodyId !== undefined ||
+            (typeof command.payload.featureId === 'string' &&
+              gearsOnBody.has(command.payload.featureId))
+        );
+      }
     }
     // M10 (schema v168): only a Move carries a reference Align, so a patch
     // that does is a Move's, however it names its kind.
@@ -1789,6 +2017,11 @@ export function assertDocumentContentCommandSchema(
         command.payload.data.featureKind === 'thread')
     )
       assertThreadContentSchema(command.payload.data, document.schemaVersion);
+    if (
+      record(command.payload.data) &&
+      command.payload.data.featureKind === 'thread'
+    )
+      assertThreadSchema(document.schemaVersion);
     // M17 (schema v77): `hole` is a standard part's only, so a patch that
     // carries one and is not another kind's inserts the part into a hole.
     if (
@@ -2024,6 +2257,16 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
         assertDisplayUnitsSchema(document.schemaVersion);
   if (document.configurations !== undefined)
     assertConfigurationSchema(document.schemaVersion);
+  // D03 (v47): a section view, held now or restored by undo or redo.
+  if (hasDrawingSection(document.drawings))
+    assertDrawingSectionSchema(document.schemaVersion);
+  for (const entry of document.editHistory?.entries ?? [])
+    for (const change of entry.changes)
+      if (
+        change.field === 'drawings' &&
+        (hasDrawingSection(change.before) || hasDrawingSection(change.after))
+      )
+        assertDrawingSectionSchema(document.schemaVersion);
   if (hasDrawingViewConfiguration(document.drawings))
     assertDrawingViewConfigurationSchema(document.schemaVersion);
   if (hasDrawingViewScale(document.drawings))
@@ -2258,12 +2501,18 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       )
         assertDrawingFormatSchema(document.schemaVersion);
   for (const node of documentNodesWithHistory(document)) {
-    if (node.kind === 'feature')
+    if (node.kind === 'feature') {
       assertProfileOperationContentSchema(
         node.data.featureKind,
         node.data,
         document.schemaVersion
       );
+      assertRevolveProfileSchema(
+        node.data.featureKind,
+        node.data,
+        document.schemaVersion
+      );
+    }
     if (node.kind === 'sketch-object')
       assertSketchObjectContentSchema(
         node.data,
@@ -2272,8 +2521,10 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
       );
     if (node.kind === 'feature' && node.data.featureKind === 'direct-edit')
       assertOffsetRimPolicy(node.data.operation, document.schemaVersion);
-    if (node.kind === 'feature' && node.data.featureKind === 'thread')
+    if (node.kind === 'feature' && node.data.featureKind === 'thread') {
+      assertThreadSchema(document.schemaVersion);
       assertThreadContentSchema(node.data, document.schemaVersion);
+    }
     if (
       node.kind === 'feature' &&
       node.data.featureKind === 'loft' &&
@@ -2315,8 +2566,14 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     }
     if (node.kind === 'feature' && node.data.featureKind === 'hole')
       assertHoleContentSchema(node.data, document.schemaVersion);
-    if (node.kind === 'feature' && node.data.featureKind === 'gear')
+    if (node.kind === 'feature' && node.data.featureKind === 'gear') {
       assertGearContentSchema(node.data, document.schemaVersion);
+      assertGearTeethSpanSchema(
+        node.data,
+        document.schemaVersion,
+        node.data.targetBodyId !== undefined
+      );
+    }
     if (node.kind === 'feature' && node.data.featureKind === 'sheet-metal')
       assertSheetMetalSchema(document.schemaVersion);
     if (node.kind === 'feature' && hasDatumPointCsysContent(node.data))
