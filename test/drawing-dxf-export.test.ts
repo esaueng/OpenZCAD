@@ -1011,6 +1011,45 @@ describe('#2877 sheet export of sampled curves', () => {
     expect(noteOf(flat)).toBe('');
   });
 
+  it('never takes a welded crossing’s shift for a bend on a flat face (#3021 review)', () => {
+    // A float64 prism 1 µm tall whose first corners lie 0.1 µm apart, so
+    // their crossings weld into one at the first's place: the flat wall
+    // from (0, 0) to (10, 0) then seems to bend 0.05 µm at its diagonal.
+    const outline: [number, number][] = [
+      [-1e-7, -10],
+      [-1e-7, -1e-7],
+      [0, 0],
+      [10, 0],
+      [10, -10]
+    ];
+    const vertices: number[] = [];
+    const indices: number[] = [];
+    const faces: { triangleStart: number; triangleCount: number }[] = [];
+    outline.forEach((a, k) => {
+      const b = outline[(k + 1) % outline.length]!;
+      faces.push({ triangleStart: indices.length / 3, triangleCount: 2 });
+      const base = vertices.length / 3;
+      vertices.push(
+        ...[a[0], a[1], -5e-7, b[0], b[1], -5e-7],
+        ...[b[0], b[1], 5e-7, a[0], a[1], 5e-7]
+      );
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    });
+    const n = { x: 0, y: 0, z: 1 };
+    const clipped = clipBodyToSection(
+      {
+        vertices: Float64Array.from(vertices),
+        indices: Uint32Array.from(indices),
+        faces,
+        edges: []
+      },
+      { normal: n, depth: 0 },
+      { direction: n, x: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 } }
+    );
+    expect(clipped.edges).toHaveLength(1);
+    expect(Array.from(clipped.edgeStraightSided)).toEqual([1]);
+  });
+
   it('keeps the plain bend test for every other line of a view with a mesh cut (#2877 review)', () => {
     const view = {
       viewId: 'dvw_mixed' as DrawingViewId,

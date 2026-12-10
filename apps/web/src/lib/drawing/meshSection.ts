@@ -216,6 +216,11 @@ export function clipBodyToSection(
   const crossings: Vector2[] = [];
   /** #2877: per crossing, the most rounding any side gave it. */
   const crossingRounding: number[] = [];
+  /**
+   * #3021: per crossing, the farthest any crossing welded into it lies from
+   * where it is kept: a segment's end moved by its weld.
+   */
+  const crossingWeld: number[] = [];
   const crossingId = (p: P3, slack = rounding) => {
     const u = frame.x.x * p[0] + frame.x.y * p[1] + frame.x.z * p[2];
     const v = frame.up.x * p[0] + frame.up.y * p[1] + frame.up.z * p[2];
@@ -226,7 +231,15 @@ export function clipBodyToSection(
       crossingIds.set(k, id);
       crossings.push(new Vector2(u, v));
       crossingRounding.push(slack);
-    } else crossingRounding[id] = Math.max(crossingRounding[id]!, slack);
+      crossingWeld.push(0);
+    } else {
+      crossingRounding[id] = Math.max(crossingRounding[id]!, slack);
+      const kept = crossings[id]!;
+      crossingWeld[id] = Math.max(
+        crossingWeld[id]!,
+        Math.hypot(u - kept.x, v - kept.y)
+      );
+    }
     return id;
   };
   const segments: [number, number][] = [];
@@ -396,8 +409,9 @@ export function clipBodyToSection(
             chord
           : Math.hypot(b.x - a.x, b.y - a.y);
       // #3021: were the two segments' unrounded cuts one line, rounding
-      // could move them apart by their two reaches at most; a long shallow
-      // diagonal's crossings can slide far along it, but only along the cut.
+      // could move them apart by their two reaches at most, and welding by
+      // how far it moved their ends; a long shallow diagonal's crossings can
+      // slide far along it, but only along the cut.
       return (
         offset >
         CUT_BEND_ROUNDINGS *
@@ -405,7 +419,11 @@ export function clipBodyToSection(
             crossingRounding[before]! +
               crossingRounding[id]! +
               crossingRounding[after]!,
-            segmentReach.get(into)! + segmentReach.get(out)!
+            segmentReach.get(into)! +
+              segmentReach.get(out)! +
+              crossingWeld[before]! +
+              crossingWeld[id]! +
+              crossingWeld[after]!
           )
       );
     });
