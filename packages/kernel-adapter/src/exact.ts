@@ -153,6 +153,7 @@ export type {
 } from './exact-cnc-layout';
 import {
   exactBodyClash,
+  nearPairwiseBodyClash,
   pairwiseBodyClash,
   rowMajorMatrix,
   type PairwiseClashOperand
@@ -12465,15 +12466,25 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         };
       });
       // #2367: closed bodies can still share material, which no per-body
-      // watertightness sees. The exact clash query (AS04's) on every pair,
-      // posed where the files place them; touching and unknown pairs are
-      // kept apart from overlaps, and an unknown is never read as clear.
+      // watertightness sees. The exact clash query (AS04's) on every pair
+      // whose boxes meet, posed where the files place them; touching and
+      // unknown pairs are kept apart from overlaps, and an unknown is never
+      // read as clear. A mesh reference has no exact solid to clash, so
+      // each of its pairs is unknown rather than left out.
       const overlaps: BodyMeshOverlap[] = [];
-      const operands = bodyIds.flatMap((bodyId) => {
-        const solids = posed.get(bodyId);
-        return solids && solids.length > 0 ? [{ id: bodyId, solids }] : [];
-      });
-      for (const { a, b, verdict } of pairwiseBodyClash(kernel, operands)) {
+      const operands: PairwiseClashOperand<BodyId>[] = bodyIds.map((bodyId) =>
+        !rowSolids.has(bodyId) && build.shapes.get(bodyId)?.referenceMesh
+          ? {
+              id: bodyId,
+              unknown: {
+                kind: 'unknown',
+                reason: 'mesh_reference',
+                message: 'a mesh reference has no exact solid to check'
+              }
+            }
+          : { id: bodyId, solids: posed.get(bodyId) ?? [] }
+      );
+      for (const { a, b, verdict } of nearPairwiseBodyClash(kernel, operands)) {
         const overlap = bodyMeshOverlap(a, b, verdict, unitMm ** 3);
         if (overlap) overlaps.push(overlap);
       }

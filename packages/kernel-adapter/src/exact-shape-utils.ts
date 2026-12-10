@@ -584,7 +584,8 @@ export interface BodyMeshQuality {
 /**
  * #2367: two exported bodies that are not proven apart, as the exact clash
  * query (`exact-body-clash.ts`) finds them where the export places them.
- * `overlap` shares material (`volume`, mm³, where the kernel measured it);
+ * `overlap` shares material (`volume`, mm³, where the kernel measured all
+ * of it);
  * `touching` meets with no shared volume; `unknown` is a pair the kernel
  * could not settle either way, never read as clear.
  */
@@ -610,7 +611,11 @@ export function bodyMeshOverlap(
       a,
       b,
       kind: 'overlap',
-      volume: verdict.volume === null ? null : verdict.volume * volumeScale
+      // A pair measured in part is a lower bound: no figure, not a short one.
+      volume:
+        verdict.volume === null || !verdict.complete
+          ? null
+          : verdict.volume * volumeScale
     };
   }
   if (verdict.kind === 'unknown')

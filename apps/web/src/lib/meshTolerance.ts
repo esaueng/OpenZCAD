@@ -5,7 +5,10 @@
  * printability check's measurement are both stated in.
  */
 
-import type { MeshQualityReport } from '@openzcad/kernel-adapter/exact';
+import type {
+  BodyMeshOverlap,
+  MeshQualityReport
+} from '@openzcad/kernel-adapter/exact';
 import type { UnitSystem } from '@openzcad/shared';
 
 /** A checked mesh over its limit that the user chose to export anyway. */
@@ -112,6 +115,40 @@ export interface UnitMeshCheck {
   result: MeshQualityReport;
 }
 
+const OVERLAP_RANK: Record<BodyMeshOverlap['kind'], number> = {
+  touching: 0,
+  unknown: 1,
+  overlap: 2
+};
+
+/**
+ * #2367: every unit's overlap pairs, each at its gravest: an overlap or an
+ * unknown in one unit's check is never hidden behind another unit whose
+ * mesh happened to measure worse. Absent only when no check looked.
+ */
+function mergedOverlaps(
+  checks: readonly UnitMeshCheck[]
+): BodyMeshOverlap[] | undefined {
+  const reported = checks.flatMap((check) =>
+    check.result.overlaps ? [check.result.overlaps] : []
+  );
+  if (reported.length === 0) return undefined;
+  const pairs = new Map<string, BodyMeshOverlap>();
+  for (const pair of reported.flat()) {
+    const key = `${pair.a}\u0000${pair.b}`;
+    const known = pairs.get(key);
+    if (
+      !known ||
+      OVERLAP_RANK[pair.kind] > OVERLAP_RANK[known.kind] ||
+      (pair.kind === known.kind &&
+        known.volume === null &&
+        pair.volume !== null)
+    )
+      pairs.set(key, pair);
+  }
+  return [...pairs.values()];
+}
+
 /**
  * #2080: a package whose files mesh in more than one unit (glTF in
  * millimetres beside an STL in centimetres) is as good as its worst file.
@@ -139,10 +176,12 @@ export function worstMeshCheck(checks: readonly UnitMeshCheck[]): {
       nonManifoldEdges: Math.max(...same.map((other) => other.nonManifoldEdges))
     };
   });
+  const overlaps = mergedOverlaps(checks);
   return {
     result: {
       ...worst.result,
       bodies,
+      ...(overlaps ? { overlaps } : {}),
       watertight: checks.every((check) => check.result.watertight),
       sampled: checks.some((check) => check.result.sampled)
     },

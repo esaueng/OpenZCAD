@@ -9,7 +9,8 @@ import {
   createExactKernelAdapter,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { toBodyId, toUserId, type ProjectDocument } from '@openzcad/shared';
+import { bodyMeshOverlap } from '../packages/kernel-adapter/src/exact-shape-utils';
 
 /**
  * #2367: the printability check measured each body's watertightness and
@@ -129,6 +130,30 @@ describe('printability check: overlap between bodies (#2367)', () => {
     ]);
     const apart = await check([slab('Low', 0, 1), slab('High', 3, 1)]);
     expect(apart.report.overlaps).toEqual([]);
+  });
+
+  it('gives no figure for an overlap measured only in part', () => {
+    const a = toBodyId('body_a');
+    const b = toBodyId('body_b');
+    const verdict = {
+      kind: 'interference' as const,
+      volume: 12,
+      proof: 'point' as const,
+      point: null,
+      bounds: null,
+      complete: false
+    };
+    // One solid pair measured 12, another proven but unmeasured: 12 is a
+    // lower bound, and "share 12 mm³" would understate it.
+    expect(bodyMeshOverlap(a, b, verdict, 1)).toEqual({
+      a,
+      b,
+      kind: 'overlap',
+      volume: null
+    });
+    expect(
+      bodyMeshOverlap(a, b, { ...verdict, complete: true }, 1000)
+    ).toMatchObject({ volume: 12_000 });
   });
 
   it('checks the bodies of one file per body against each other too', async () => {
