@@ -50,7 +50,9 @@ describe('assembly presentation helpers', () => {
     expect(formatSweepSpan(1.1520000001 / 384, 's', 'mm', 'up')).toBe(
       '0.004 s'
     );
-    expect(formatSweepSpan(1e-100 / 384, 's', 'mm', 'up')).toBe('1e-12 s');
+    expect(formatSweepSpan(1e-14 / 24, 's')).toBe('4e-16 s');
+    expect(formatSweepSpan(1e-14 / 384, 's', 'mm', 'up')).toBe('3e-17 s');
+    expect(formatSweepSpan(1e-100 / 384, 's', 'mm', 'up')).toBe('1e-100 s');
     expect(formatSweepSpan(1e-100 / 24, 's')).toBe('0 s');
     // Turns and lengths keep their decimals, a bound rounded up.
     expect(formatSweepSpan(10, 'deg')).toBe('10.0°');

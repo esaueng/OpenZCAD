@@ -145,8 +145,11 @@ export function roundSweepPosition(
   return Math.round(value * scale) / scale;
 }
 
-/** More decimals than any sweep needs, and within what `toFixed` takes. */
-const SWEEP_SPAN_MAX_DECIMALS = 12;
+/**
+ * The most decimals `toFixed` takes: a span below 1e-100 rounds up to
+ * 1e-100, or to zero when rounded to nearest, instead of throwing.
+ */
+const SWEEP_SPAN_MAX_DECIMALS = 100;
 
 /**
  * A sweep's spacing or error bound along its motion, in the motion's unit
