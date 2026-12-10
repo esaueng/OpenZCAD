@@ -32,7 +32,8 @@ function catchAround(body: string, load: string): string {
   expect(at, load).toBeGreaterThan(0);
   const opened = body.lastIndexOf('try {', at);
   expect(opened, `a try before ${load}`).toBeGreaterThan(0);
-  const caught = body.indexOf('} catch (error) {', at);
+  const rest = body.slice(at).search(/\} catch (\(error\) )?\{/);
+  const caught = rest < 0 ? -1 : at + rest;
   expect(caught, `a catch after ${load}`).toBeGreaterThan(at);
   // No other try opens between the load and its catch.
   expect(body.slice(at, caught)).not.toContain('try {');
@@ -83,21 +84,23 @@ describe('project-file gestures load their runs on the gesture', () => {
     expect(body).toContain('insert.insertProjectFromHost(fileImportHost(), {');
   });
 
-  it('an archive that cannot load its run says so instead of rejecting', () => {
+  it('an archive that cannot load its run reports every source as not uploaded', () => {
     const body = handler('archiveLocalSourcesRun');
     const load = "await import('./lib/importSourceArchiveRun')";
     expect(body.indexOf('`Archiving ${countLabel(')).toBeLessThan(
       body.indexOf(load)
     );
     const caught = catchAround(body, load);
+    // The same sentence an offline run gives when every upload fails, and a
+    // result an account save turns into its "still need uploading" note.
     expect(caught).toContain(
-      "setStatus(errorMessage(error, 'Archive local sources failed.'))"
+      '`Archive local sources: upload failed for ${failed.join(\', \')} — try again.`'
     );
-    expect(caught).toContain('return;');
+    expect(caught).toContain('return { archived: [], missing: [], failed };');
     // The run itself is outside the try: what it throws reaches the caller
     // as it did before the move.
     expect(body.indexOf('run.archiveLocalSources(')).toBeGreaterThan(
-      body.indexOf('} catch (error) {')
+      body.indexOf('} catch {')
     );
   });
 

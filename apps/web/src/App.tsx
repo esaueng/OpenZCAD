@@ -23951,9 +23951,16 @@ export function App() {
     let run: typeof ImportSourceArchiveRun;
     try {
       run = await import('./lib/importSourceArchiveRun');
-    } catch (error) {
-      setStatus(errorMessage(error, 'Archive local sources failed.'));
-      return;
+    } catch {
+      // Nothing was uploaded: reported as every upload failing offline is,
+      // so an account save still carries its "still need uploading" note.
+      const failed = [
+        ...new Set(localOnlySources.map((source) => source.sourceName))
+      ];
+      setStatus(
+        `Archive local sources: upload failed for ${failed.join(', ')} — try again.`
+      );
+      return { archived: [], missing: [], failed };
     }
     return run.archiveLocalSources(
       {
