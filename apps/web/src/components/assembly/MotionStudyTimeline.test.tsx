@@ -13,7 +13,10 @@ import {
   getAssemblyRuntime,
   registerAssemblyCommitHandlers
 } from '../../lib/assembly/assemblyRuntime';
-import { registerLoopStudyContext } from '../../lib/assembly/loopDrive';
+import {
+  registerLoopStudyContext,
+  showAssemblyDocument
+} from '../../lib/assembly/loopDrive';
 import { shownJointValues } from '../../lib/assembly/motionStudy';
 import { MotionStudyTimeline } from './MotionStudyTimeline';
 import { coupledPairProject, pivotProject } from './motionTestFixture';
@@ -807,7 +810,7 @@ describe('MotionStudyTimeline', () => {
     );
     // Gear A's part is stale: the viewport's solve drops the coupling, so
     // Turn B's own keys move it and its edits are not "keys only".
-    const stale = new Set(['a']);
+    let stale = new Set(['a']);
     registerLoopStudyContext(() => ({
       millimetresPerUnit: 1,
       staleComponents: stale
@@ -839,8 +842,24 @@ describe('MotionStudyTimeline', () => {
         within(trackB).getByRole('button', { name: /^Key at 2\.00 s/ })
       );
       expect(screen.queryByText(/while coupled/)).toBeNull();
+      // The viewport builds Gear A (a pinned row, a rebuild) and publishes
+      // its document after rendering; the timeline's props do not change,
+      // yet the coupling now holds and Turn B is overridden again.
+      act(() => {
+        stale = new Set();
+        showAssemblyDocument(manager.document);
+      });
+      expect(
+        within(screen.getByRole('group', { name: 'Track Turn B' })).getByText(
+          'Overridden by Turn A'
+        )
+      ).toBeTruthy();
+      expect(screen.getByRole('status').textContent).toBe(
+        'Overridden by Turn A while coupled: edits change only these keys.'
+      );
     } finally {
       registerLoopStudyContext(null);
+      showAssemblyDocument(null);
     }
   });
 

@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent
 } from 'react';
@@ -71,8 +72,10 @@ import {
 import {
   loopStudyContext,
   loopStudyPose,
+  shownAssemblyDocument,
   studyKeyLoopRefusal,
-  studyLoopBlocks
+  studyLoopBlocks,
+  subscribeShownAssemblyDocument
 } from '../../lib/assembly/loopDrive';
 
 export interface MotionStudyTimelineProps {
@@ -204,6 +207,14 @@ export function MotionStudyTimeline({
   // AS09: a loop the study holds at a stop, or a loop edit that stopped.
   const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
   const saved = assembly?.studies.find((s) => s.id === selectedStudyId);
+  // The parts the viewport builds (read through loopStudyContext) change
+  // after it renders, without this timeline's props changing: a pinned
+  // row that builds a coupled gear must re-mark its tracks (#2297).
+  useSyncExternalStore(
+    subscribeShownAssemblyDocument,
+    shownAssemblyDocument,
+    shownAssemblyDocument
+  );
 
   const [speed, setSpeed] = useState<number>(1);
   const [selection, setSelection] = useState<KeySelection | null>(null);
