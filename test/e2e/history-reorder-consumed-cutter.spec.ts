@@ -265,8 +265,19 @@ test(
 /**
  * Where the action notice (a duplicate's Undo) and the wrapped refusal stand,
  * once their pop-in and fades have run; null for one not drawn.
+ *
+ * A refusal that grows (a longer one, or its Why? opening it) is drawn hidden
+ * for two frames (`.is-entering`, WorkspaceReadout) with no transition, and
+ * only then handed to its delayed fade-in. Read inside those frames, it has
+ * no animation to wait for and stands at opacity 0, so the wait starts once
+ * it has been handed over.
  */
 async function noticeBoxes(page: Page) {
+  await page.waitForFunction(
+    () => !document.querySelector('.workspace-toast.is-entering'),
+    undefined,
+    { polling: 'raf' }
+  );
   return page.evaluate(async () => {
     const selectors = ['.toast', '.workspace-toast', '.workspace-toast-body'];
     await Promise.all(
