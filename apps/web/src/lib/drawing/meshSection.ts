@@ -54,16 +54,18 @@ export interface ClippedBody {
 }
 
 /**
- * How far, in multiples of a section's weld quantum (its coordinates' size
- * times 1e-7), a cut vertex must lie off the line through its neighbours on
- * the same face for the cut to bend there. A float32 tessellation rounds
- * each coordinate by up to 6e-8 of its size, so this is a few of its units
- * in the last place: a part far from the origin keeps its curves (a 12 mm
- * circle of 64 facets 2 m out, a 20 m arc 20 m out). A curve whose sag is
- * below that rounding is one the tessellation itself cannot tell from
- * straight.
+ * How far, in multiples of the rounding its three crossings carry, a cut
+ * vertex must lie off the line through its neighbours on the same face for
+ * the cut to bend there. A float32 tessellation rounds each coordinate by
+ * up to 2^-24 of the body's size (a float64 one by 2^-53); a crossing on a
+ * triangle side carries that rounding times the side's length over how far
+ * across the plane it reaches, so a cut grazing a flat face is uncertain
+ * along it and one square to a face is not. A part far from the origin
+ * keeps its curves (a 12 mm circle of 64 facets 2 m out, a 20 m arc 20 m
+ * out). A curve whose sag is below that rounding is one the tessellation
+ * itself cannot tell from straight.
  */
-const CUT_BEND_QUANTA = 8;
+const CUT_BEND_ROUNDINGS = 4;
 
 type P3 = [number, number, number];
 
@@ -200,10 +202,15 @@ export function clipBodyToSection(
   for (let i = 0; i < body.vertices.length; i += 1)
     extent = Math.max(extent, Math.abs(body.vertices[i]!));
   const quantum = extent * 1e-7;
+  /** #2877: how far the tessellation may have rounded a coordinate. */
+  const rounding =
+    extent * (body.vertices instanceof Float32Array ? 2 ** -24 : 2 ** -52);
   // Plane crossings, welded so neighbouring triangles' segments chain.
   const crossingIds = new Map<string, number>();
   const crossings: Vector2[] = [];
-  const crossingId = (p: P3) => {
+  /** #2877: per crossing, the most rounding any side gave it. */
+  const crossingRounding: number[] = [];
+  const crossingId = (p: P3, slack = rounding) => {
     const u = frame.x.x * p[0] + frame.x.y * p[1] + frame.x.z * p[2];
     const v = frame.up.x * p[0] + frame.up.y * p[1] + frame.up.z * p[2];
     const k = `${Math.round(u / quantum)},${Math.round(v / quantum)}`;
@@ -212,7 +219,8 @@ export function clipBodyToSection(
       id = crossings.length;
       crossingIds.set(k, id);
       crossings.push(new Vector2(u, v));
-    }
+      crossingRounding.push(slack);
+    } else crossingRounding[id] = Math.max(crossingRounding[id]!, slack);
     return id;
   };
   const segments: [number, number][] = [];
@@ -249,6 +257,7 @@ export function clipBodyToSection(
       // two straddling sides make one segment of the cut outline.
       const kept: P3[] = [];
       const cut: P3[] = [];
+      const cutRounding: number[] = [];
       for (let k = 0; k < 3; k += 1) {
         const p = tri[k]!;
         const q = tri[(k + 1) % 3]!;
@@ -264,13 +273,21 @@ export function clipBodyToSection(
           ];
           kept.push(x);
           cut.push(x);
+          // #2877: rounding in either end's distance moves the crossing
+          // along the side by its length over its reach.
+          cutRounding.push(
+            rounding *
+              (1 +
+                Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) /
+                  Math.abs(dp - dq))
+          );
         }
       }
       if (kept.length >= 3) emit(kept);
       if (cut.length === 2) {
         const ids: [number, number] = [
-          crossingId(cut[0]!),
-          crossingId(cut[1]!)
+          crossingId(cut[0]!, cutRounding[0]),
+          crossingId(cut[1]!, cutRounding[1])
         ];
         segments.push(ids);
         segmentFace.set(segmentKey(ids[0], ids[1]), faceIndex);
@@ -329,7 +346,13 @@ export function clipBodyToSection(
           ? Math.abs((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) /
             chord
           : Math.hypot(b.x - a.x, b.y - a.y);
-      return offset > CUT_BEND_QUANTA * quantum;
+      return (
+        offset >
+        CUT_BEND_ROUNDINGS *
+          (crossingRounding[before]! +
+            crossingRounding[id]! +
+            crossingRounding[after]!)
+      );
     });
     if (body.faces !== undefined && !bendsWithinFace)
       edgeStraightSided[edges.length] = 1;

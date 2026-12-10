@@ -756,6 +756,23 @@ describe('#2877 sheet export of sampled curves', () => {
     );
     expect(clipped.edges).toHaveLength(1);
     expect(Array.from(clipped.edgeStraightSided)).toEqual([0]);
+    // And 20 m out along the cut's normal.
+    const out = Float64Array.from(vertices);
+    for (let i = 2; i < out.length; i += 3) out[i] = out[i]! + 20000;
+    expect(
+      Array.from(
+        clipBodyToSection(
+          {
+            vertices: out,
+            indices: Uint32Array.from(indices),
+            faces,
+            edges: []
+          },
+          { normal: n, depth: 20000 },
+          { direction: n, x: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 } }
+        ).edgeStraightSided
+      )
+    ).toEqual([0]);
     // The same prism with a flat top is straight-sided.
     const flat = Float64Array.from(vertices);
     for (let i = 1; i < flat.length; i += 3) if (flat[i]! > -1) flat[i] = 0;
@@ -777,14 +794,15 @@ describe('#2877 sheet export of sampled curves', () => {
 
   it('keeps a mesh cut’s curves wherever the part sits (#2877 review)', () => {
     /**
-     * A float32 prism z ∈ [z0 − 1, z0 + 1] over `outline`, its walls one
+     * A float32 prism z ∈ [z0 − h, z0 + h] over `outline`, its walls one
      * face each except the `curved` ones, which are one face together, cut
      * at z0: whether its outline is straight-sided.
      */
     const straightSided = (
       outline: [number, number][],
       curved: number,
-      z0: number
+      z0: number,
+      h = 1
     ) => {
       const vertices: number[] = [];
       const indices: number[] = [];
@@ -797,8 +815,8 @@ describe('#2877 sheet export of sampled curves', () => {
           faces.push({ triangleStart: indices.length / 3, triangleCount: 2 });
         const base = vertices.length / 3;
         vertices.push(
-          ...[a[0], a[1], z0 - 1, b[0], b[1], z0 - 1],
-          ...[b[0], b[1], z0 + 1, a[0], a[1], z0 + 1]
+          ...[a[0], a[1], z0 - h, b[0], b[1], z0 - h],
+          ...[b[0], b[1], z0 + h, a[0], a[1], z0 + h]
         );
         indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
       });
@@ -823,7 +841,8 @@ describe('#2877 sheet export of sampled curves', () => {
     ]);
     expect(straightSided(circle, 64, 0)).toEqual([0]);
     expect(straightSided(circle, 64, 2000)).toEqual([0]);
-    // The 20 m arc's two facets over a flat-sided base, 20 m out.
+    // The 20 m arc's two facets over a flat-sided base, 100 mm deep, 20 m
+    // out.
     const arc = (t: number): [number, number] => [
       20000 * Math.sin(t),
       20000 * Math.cos(t) - 20000
@@ -835,7 +854,7 @@ describe('#2877 sheet export of sampled curves', () => {
       [80, -50],
       [-80, -50]
     ];
-    expect(straightSided(shallow, 2, 20000)).toEqual([0]);
+    expect(straightSided(shallow, 2, 20000, 50)).toEqual([0]);
     // A box stays straight-sided there too.
     const square: [number, number][] = [
       [-10, -10],
@@ -845,6 +864,48 @@ describe('#2877 sheet export of sampled curves', () => {
     ];
     expect(straightSided(square, 0, 2000)).toEqual([1]);
     expect(straightSided(square, 0, 20000)).toEqual([1]);
+  });
+
+  it('never takes float32 rounding on a cut grazing a flat face for a bend (#2877 review)', () => {
+    // A 20 mm box 1 m out whose near face leans 0.003 and 0.0027 off the
+    // cut at x = 1000, so the cut grazes it; float32 rounding of its corners
+    // moves the crossings on its diagonal by about 7 µm.
+    const near = (y: number, z: number) => 1000.001 + 0.003 * y + 0.0027 * z;
+    const corners: [number, number, number][] = [];
+    for (const far of [0, 20])
+      for (const [y, z] of [
+        [-10, -10],
+        [10, -10],
+        [10, 10],
+        [-10, 10]
+      ] as const)
+        corners.push([near(y, z) + far, y, z]);
+    // Near face 0 1 2 3 (its diagonal 0–2), far face 4 5 6 7, four sides.
+    const quads = [
+      [0, 1, 2, 3],
+      [4, 7, 6, 5],
+      [0, 4, 5, 1],
+      [1, 5, 6, 2],
+      [2, 6, 7, 3],
+      [3, 7, 4, 0]
+    ];
+    const indices = quads.flatMap(([a, b, c, d]) => [a!, b!, c!, a!, c!, d!]);
+    const n = { x: 1, y: 0, z: 0 };
+    const clipped = clipBodyToSection(
+      {
+        vertices: Float32Array.from(corners.flat()),
+        indices: Uint32Array.from(indices),
+        faces: quads.map((_, k) => ({
+          triangleStart: 2 * k,
+          triangleCount: 2
+        })),
+        edges: []
+      },
+      { normal: n, depth: 1000 },
+      { direction: n, x: { x: 0, y: 1, z: 0 }, up: { x: 0, y: 0, z: 1 } }
+    );
+    expect(clipped.edges).toHaveLength(1);
+    expect(Array.from(clipped.edgeStraightSided)).toEqual([1]);
   });
 
   it('keeps the plain bend test for every other line of a view with a mesh cut (#2877 review)', () => {
