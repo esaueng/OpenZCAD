@@ -23,6 +23,8 @@ import {
   axisBoreMesh,
   resolveDrawingAnnotation
 } from '../apps/web/src/lib/drawing/annotations';
+import { readDimensionState } from '../apps/web/src/lib/drawing/dimensionAudit';
+import { sheetOf, topId } from './helpers/drawing-dimension-fixtures';
 
 /**
  * #2842: a countersunk hole's callout states a hole only where the cone
@@ -194,6 +196,27 @@ async function issuePlate(cone: { bottomRadius: number; topRadius: number }) {
   return { bodyId, bodies: await synced(document) };
 }
 
+/**
+ * A 20 plate: a Ø6 × 8 countersunk Hole from the top and a separate Ø6 × 4
+ * Hole from below on its axis, 8 of material between.
+ */
+async function sinkOverBore() {
+  let document = plateOf(20);
+  document = await drilled(document, 20, 1, 0, {
+    style: 'countersink',
+    depthMode: 'blind',
+    depth: 8,
+    countersinkDiameter: 12,
+    countersinkAngleDeg: 90
+  });
+  document = await drilled(document, 0, -1, 0, {
+    depthMode: 'blind',
+    depth: 4
+  });
+  const bodyId = document.bodyOrder.at(-1)!;
+  return { bodyId, bodies: await synced(document) };
+}
+
 describe('#2842 a countersink callout reads only a hole its cone opens onto', () => {
   it('refuses a cone that closes on a floor above a blind bore (#2842)', async () => {
     const { bodyId, bodies } = await issuePlate({
@@ -228,22 +251,7 @@ describe('#2842 a countersink callout reads only a hole its cone opens onto', ()
   }, 180_000);
 
   it('ends a countersunk hole where material crosses its bore, not at a separate coaxial bore (#2842)', async () => {
-    // A 20 plate: a Ø6 × 8 countersunk Hole from the top and a separate
-    // Ø6 × 4 Hole from below on its axis, 8 of material between.
-    let document = plateOf(20);
-    document = await drilled(document, 20, 1, 0, {
-      style: 'countersink',
-      depthMode: 'blind',
-      depth: 8,
-      countersinkDiameter: 12,
-      countersinkAngleDeg: 90
-    });
-    document = await drilled(document, 0, -1, 0, {
-      depthMode: 'blind',
-      depth: 4
-    });
-    const bodyId = document.bodyOrder.at(-1)!;
-    const bodies = await synced(document);
+    const { bodyId, bodies } = await sinkOverBore();
     const sink = rimAt(bodies, bodyId, 20, 6, 20);
     // From above, on the bore where the cone meets it: 8 deep, not THRU.
     const top = diameter(rimAt(bodies, bodyId, 20, 3, 17), sink);
@@ -329,6 +337,39 @@ describe('#2842 a countersink callout reads only a hole its cone opens onto', ()
         bodies
       )
     ).toBe('Ø6 THRU, CSK Ø12 × 90°');
+  }, 180_000);
+});
+
+describe('#3049 the dimension audit reads a countersink as its callout does', () => {
+  it('ends the audit’s countersunk hole where material crosses its bore, not at a separate coaxial bore (#3049)', async () => {
+    const { bodyId, bodies } = await sinkOverBore();
+    const callout: DrawingAnnotation = {
+      ...diameter(
+        rimAt(bodies, bodyId, 20, 3, 17),
+        rimAt(bodies, bodyId, 20, 6, 20)
+      ),
+      viewId: topId
+    };
+    const sheet = sheetOf(bodyId, [callout], ['front', 'top']);
+    const top = sheet.views.find((view) => view.viewId === topId)!;
+    expect(label(callout, top, bodies)).toBe('Ø6 × 8 DEEP, CSK Ø12 × 90°');
+    const state = readDimensionState(sheet, bodies, 'mm');
+    const body = state.bodies.get(bodyId)!;
+    // On main: one copy THRU, from z 20 to the bottom bore's rim at z 0.
+    expect(
+      body.requirements.countersinks.map((group) => group.instances)
+    ).toEqual([[{ along: 'z', opening: 20, end: 12, through: false }]]);
+    // The callout states the hole's depth: z 20 to its floor at z 12.
+    expect(
+      state.audit.unchecked.map((finding) => finding.annotationId)
+    ).not.toContain(callout.annotationId);
+    const at = (z: number) =>
+      body.requirements.positions.z.findIndex(
+        (known) => Math.abs(known.value - z) < 1e-6
+      );
+    expect(at(20)).toBeGreaterThanOrEqual(0);
+    expect(at(12)).toBeGreaterThanOrEqual(0);
+    expect(body.links.z.find(at(20))).toBe(body.links.z.find(at(12)));
   }, 180_000);
 });
 
