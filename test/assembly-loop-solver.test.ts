@@ -1104,6 +1104,137 @@ describe('review regressions', () => {
     });
   });
 
+  it('names a binding limit when the refused attempt crosses a fold (#3041)', () => {
+    // A 10/2/c/5 mm four-bar on branch −1 whose crank and coupler fold
+    // back on each other at 10°: the rocker is at its largest there, the
+    // fold is at about 11.478°, and a floor at the rocker's starting angle
+    // binds as soon as the crank turns. With one refused attempt the walk's
+    // only try (to about 12.86°) lands past the fold.
+    const c = 3.1961507722608067;
+    const { set } = fourBar(10, 2, c, 5, 10, -1);
+    const rocker0 = set.joints.find((j) => j.id === 'rocker')
+      ?.values[0] as number;
+    expect(rocker0).toBeCloseTo(25.762597, 6);
+    const floored: AssemblySet = {
+      ...set,
+      joints: set.joints.map((j) =>
+        j.id === 'rocker'
+          ? { ...j, limits: [{ min: rocker0, max: rocker0 + 90 }] }
+          : j
+      )
+    };
+    // Unlimited, the rocker falls below the floor before the fold.
+    const free = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 10.5 },
+      maxRejectedSteps: 1
+    });
+    if (!free.ok) throw new Error(free.diagnostic.message);
+    expect(free.values.get('rocker')?.[0]).toBeCloseTo(25.642268, 6);
+    for (const value of [10.5, 20]) {
+      const result = solveAssemblyLoops(floored, {
+        driver: { jointId: 'crank', dof: 0, value },
+        maxRejectedSteps: 1
+      });
+      if (result.ok) throw new Error('expected the limit to stop it');
+      expect(result.diagnostic.code).toBe('loop:over-constrained');
+      expect(result.diagnostic.bound).toEqual({
+        jointId: 'rocker',
+        dof: 0,
+        side: 'min'
+      });
+      expect(result.diagnostic.message).toMatch(/rocker is at its limit/);
+    }
+  });
+
+  it('names a limit the free motion crosses before a fold, never one it does not (#3041)', () => {
+    // Property: for four-bars resting on a rocker limit, with a request
+    // past the fold ahead, the stop names the limit exactly when the
+    // circle-intersection oracle crosses it before the fold (by more than
+    // 1e-3°), and never names it when the oracle never crosses it.
+    // Fixtures: the issue's link lengths with the crank at assorted angles
+    // (a first-order push), and lengths that fold crank and coupler back
+    // at the starting angle (an extremum of the rocker: a second-order
+    // push). Every request budget from one refused attempt to the default.
+    const [a, b, d] = [10, 2, 5];
+    const rockerAt = (c: number, theta: number, branch: 1 | -1) => {
+      const o = fourBarOracle(a, b, c, d, theta, branch);
+      return o ? angle(v(o.P.x - d, o.P.y)) : null;
+    };
+    let named = 0;
+    let unnamed = 0;
+    for (const theta0 of [-20, -5, 5, 10, 25]) {
+      const folded = Math.hypot(
+        (a - b) * Math.cos(theta0 * DEG) - d,
+        (a - b) * Math.sin(theta0 * DEG)
+      );
+      for (const c of [3.1961507722608067, folded]) {
+        for (const branch of [1, -1] as const) {
+          const r0 = rockerAt(c, theta0, branch);
+          if (r0 === null) continue;
+          const { set } = fourBar(a, b, c, d, theta0, branch);
+          for (const turn of [1, -1]) {
+            // The oracle's range of the rocker up to the fold.
+            let theta = theta0;
+            let [low, high] = [r0, r0];
+            for (;;) {
+              const r = rockerAt(c, theta + turn * 1e-3, branch);
+              if (r === null) break;
+              theta += turn * 1e-3;
+              [low, high] = [Math.min(low, r), Math.max(high, r)];
+            }
+            for (const side of ['min', 'max'] as const) {
+              const crossing = side === 'min' ? r0 - low : high - r0;
+              if (crossing > 0 && crossing <= 1e-3) continue;
+              const limit =
+                side === 'min'
+                  ? { min: r0, max: r0 + 170 }
+                  : { min: r0 - 170, max: r0 };
+              const limited: AssemblySet = {
+                ...set,
+                joints: set.joints.map((j) =>
+                  j.id === 'rocker' ? { ...j, limits: [limit] } : j
+                )
+              };
+              for (const beyond of [0.5, 3])
+                for (const maxRejectedSteps of [1, 2, 8]) {
+                  const result = solveAssemblyLoops(limited, {
+                    driver: {
+                      jointId: 'crank',
+                      dof: 0,
+                      value: theta + turn * beyond
+                    },
+                    maxRejectedSteps
+                  });
+                  if (result.ok) throw new Error('expected a stop');
+                  const case_ = `θ0 ${theta0}, c ${c}, branch ${branch}, turn ${turn}, ${side}, ${maxRejectedSteps} refused`;
+                  if (crossing > 0) {
+                    expect(result.diagnostic.code, case_).toBe(
+                      'loop:over-constrained'
+                    );
+                    expect(result.diagnostic.bound, case_).toEqual({
+                      jointId: 'rocker',
+                      dof: 0,
+                      side
+                    });
+                    named += 1;
+                  } else {
+                    expect(result.diagnostic.code, case_).not.toBe(
+                      'loop:over-constrained'
+                    );
+                    unnamed += 1;
+                  }
+                }
+            }
+          }
+        }
+      }
+    }
+    // Both kinds of case are exercised.
+    expect(named).toBeGreaterThan(50);
+    expect(unnamed).toBeGreaterThan(50);
+    // About 500 requests: about a second here, more on a loaded runner.
+  }, 30_000);
+
   it('keeps a budget stop beside a limit the motion never reaches (#2812 review)', () => {
     const result = solveAssemblyLoops(nearSlider(92, null, false), {
       driver: { jointId: 'crank', dof: 0, value: 102 },
