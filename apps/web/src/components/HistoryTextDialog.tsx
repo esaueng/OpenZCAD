@@ -118,6 +118,11 @@ export default function HistoryTextDialog({
     const errors = result.diagnostics.filter(
       (diagnostic) => diagnostic.severity === 'error'
     ).length;
+    setDraft((current) =>
+      current?.text === text && Boolean(current.refused) !== errors > 0
+        ? { ...current, refused: errors > 0 }
+        : current
+    );
     setStatus(
       errors > 0
         ? `${errors} problem${errors === 1 ? '' : 's'} to fix before applying.`
@@ -178,15 +183,17 @@ export default function HistoryTextDialog({
   }
 
   const diagnostics = checked?.diagnostics ?? [];
-  // Apply waits for an edit once Check found a problem in this text (#2303);
-  // any keystroke clears the result and makes it available again.
-  const checkFailed = diagnostics.some(
-    (diagnostic) => diagnostic.severity === 'error'
-  );
+  // Once Check found a problem, Apply waits for a Check that passes
+  // (#2303), however the draft changed since or the dialog reopened.
+  const refused = draft?.refused === true;
   // Why Apply is unavailable, shown in the status line: a tooltip alone
   // never shows on a phone.
   const blocked = editable && editBlocked !== null ? editBlocked : null;
-  const shownStatus = [applying ? CHECKING : status, blocked]
+  const recheck =
+    editable && refused && !status && !applying
+      ? 'Check the edit again before applying.'
+      : null;
+  const shownStatus = [applying ? CHECKING : status, recheck, blocked]
     .filter(Boolean)
     .join(' ');
 
@@ -267,7 +274,8 @@ export default function HistoryTextDialog({
                   : {
                       text: next,
                       baseVersion: current?.baseVersion ?? document.version,
-                      baseText: current?.baseText ?? printed.text
+                      baseText: current?.baseText ?? printed.text,
+                      ...(current?.refused ? { refused: true } : {})
                     }
               );
               setStatus('');
@@ -335,7 +343,7 @@ export default function HistoryTextDialog({
                     stale ||
                     applying ||
                     editBlocked !== null ||
-                    checkFailed
+                    refused
                   }
                   title={editBlocked ?? undefined}
                   onClick={() => void apply()}

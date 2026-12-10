@@ -191,35 +191,45 @@ describe('HistoryTextDialog', () => {
       distance: 8
     }).document;
     const onApply = vi.fn();
-    render(
-      <HistoryTextDialog
-        document={document}
-        onApply={onApply}
-        onClose={vi.fn()}
-      />
-    );
+    render(<Held document={document} onApply={onApply} />);
+    await user.click(screen.getByRole('button', { name: 'Open history text' }));
+    const apply = () => screen.getByRole('button', { name: 'Apply' });
     const original = textArea().value;
     const first = '{ x: 20, y: 0 }';
     expect(original).toContain(first);
 
-    type(original.replace(first, `{ x: 0.5, y: 0.5 }, ${first}`));
+    const tooMany = original.replace(first, `{ x: 0.5, y: 0.5 }, ${first}`);
+    type(tooMany);
     await user.click(screen.getByRole('button', { name: 'Check' }));
     expect(screen.getByRole('list', { name: 'Problems' })).toHaveTextContent(
       `A spline holds at most ${MAX_SKETCH_SPLINE_POINTS} points; this one has ${MAX_SKETCH_SPLINE_POINTS + 1}.`
     );
-    const apply = screen.getByRole('button', { name: 'Apply' });
-    expect(apply).toBeDisabled();
+    expect(apply()).toBeDisabled();
     expect(textArea()).not.toHaveAttribute('readonly');
+
+    // Another edit that keeps all 65 points does not make Apply available,
+    // and the status says what does.
+    type(tooMany.replace('{ x: 0.5, y: 0.5 }', '{ x: 0.75, y: 0.5 }'));
+    expect(apply()).toBeDisabled();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Check the edit again before applying.'
+    );
+    // Nor does closing the dialog and opening it again.
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await user.click(screen.getByRole('button', { name: 'Open history text' }));
+    expect(textArea().value).toContain('{ x: 0.75, y: 0.5 }');
+    expect(apply()).toBeDisabled();
     expect(onApply).not.toHaveBeenCalled();
 
-    // Moving an existing point instead is a draft Apply takes again.
+    // Moving an existing point instead is a draft Apply takes once Check
+    // passes.
     type(original.replace(first, '{ x: 21, y: 0 }'));
-    expect(apply).toBeEnabled();
+    expect(apply()).toBeDisabled();
     await user.click(screen.getByRole('button', { name: 'Check' }));
     expect(screen.getByRole('status')).toHaveTextContent(
       '1 change ready to apply.'
     );
-    expect(apply).toBeEnabled();
+    expect(apply()).toBeEnabled();
   });
 
   it('keeps an edit, and refuses to apply it, once the model changes under it', async () => {
