@@ -562,6 +562,13 @@ function sentenceOf(translation: Translation, text: string): string {
   return match ? translation.sentence(match) : GENERIC;
 }
 
+/**
+ * The kernel's refusal of a loft connection or guide point that misses a
+ * section corner. Its section index counts from zero (#2329).
+ */
+export const LOFT_CONNECTION_MISS =
+  /loft connection point .* is not a vertex of section (\d+)/i;
+
 const TRANSLATIONS: readonly Translation[] = [
   {
     pattern: /unsupported STEP entity:/i,
@@ -892,7 +899,7 @@ const TRANSLATIONS: readonly Translation[] = [
   },
   // M04 (v133) loft connections and guides.
   {
-    pattern: /loft connection point .* is not a vertex of section (\d+)/i,
+    pattern: LOFT_CONNECTION_MISS,
     sentence: (match) =>
       `The loft guide or connection does not meet section ${Number(match[1]) + 1} at a corner. A connection must be a vertex of every section.`
   },

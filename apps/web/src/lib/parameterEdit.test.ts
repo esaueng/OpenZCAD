@@ -14,8 +14,10 @@ import {
   parameterMinimums,
   parameterInputError,
   parameterBuildError,
+  parameterBuildRefusal,
   parameterUntouchedSince
 } from './parameterEdit';
+import { GENERIC_REFUSAL, plainRefusal } from './refusalLanguage';
 
 function holder() {
   const manager = new CommandManager(
@@ -194,6 +196,83 @@ describe('parameter edit validation', () => {
         warnings: [message, message, message]
       })
     ).toBe(message);
+  });
+});
+
+describe('parameterBuildRefusal', () => {
+  // The kernel's loft section index counts from zero: section 1 is the
+  // second station (#2329).
+  const loft =
+    'Feature "Loft 1": loft connection point (-7.000000, -16.000000, 20.000000) is not a vertex of section 1';
+
+  it('refuses exactly what parameterBuildError refuses, naming a loft station from one', () => {
+    const base = holder();
+    base.derived.warnings = [];
+    base.derived.featureWarnings = [];
+    const derived = {
+      ...base.derived,
+      warnings: [loft],
+      featureWarnings: [
+        {
+          featureId: base.featureOrder[0]!,
+          featureName: 'Loft 1',
+          message: loft,
+          kind: 'build-failed' as const,
+          kernelRefusal: {
+            family: 'modeling' as const,
+            category: 'invalid_input',
+            code: 'loft_connections_refused'
+          }
+        }
+      ]
+    };
+    expect(parameterBuildError(base, derived)).toBe(loft);
+    expect(parameterBuildRefusal(base, derived)).toEqual({
+      message:
+        'Feature "Loft 1": The loft guide or connection does not meet section 2 at a corner. A connection must be a vertex of every section.',
+      detail: loft
+    });
+    // A result from before attributed warnings has only the string.
+    expect(
+      parameterBuildRefusal(
+        { ...base, derived: { ...base.derived, featureWarnings: undefined } },
+        { ...derived, featureWarnings: undefined }
+      )?.message
+    ).toContain('does not meet section 2 at a corner');
+    expect(
+      parameterBuildRefusal(base, {
+        ...derived,
+        warnings: [],
+        featureWarnings: []
+      })
+    ).toBeNull();
+  });
+
+  it('keeps an adapter sentence as written, with no detail', () => {
+    const base = holder();
+    base.derived.warnings = [];
+    const reach =
+      'Feature "Loft 1": The loft guide does not reach section 3: a guide runs from the first section to the last, through each.';
+    // An adapter sentence with advice that names an edge: the general table
+    // reads `edge 12` as kernel notation and says only the generic sentence,
+    // so the row keeps it as written (review of #3070).
+    const copy =
+      'Feature "Pattern": Copy 1 misses edge 12 of its fillet. Change the spacing so every copy lands on the same edges.';
+    expect(plainRefusal(copy).message).toBe(GENERIC_REFUSAL);
+    // A feature named like the loft refusal is not one (review of #3070).
+    const named =
+      'Feature "loft connection point (0, 0, 0) is not a vertex of section 1": Copy 1 misses edge 12 of its fillet. Change the spacing so every copy lands on the same edges.';
+    for (const warning of ['Final union failed', reach, copy, named]) {
+      expect(
+        parameterBuildRefusal(base, { ...base.derived, warnings: [warning] })
+      ).toEqual({ message: warning });
+    }
+    base.derived.exportableBodyIds = [base.bodyOrder.at(-1)!];
+    expect(
+      parameterBuildRefusal(base, { ...base.derived, bodyRepresentations: {} })
+    ).toEqual({
+      message: 'The edit did not rebuild an existing result body.'
+    });
   });
 });
 

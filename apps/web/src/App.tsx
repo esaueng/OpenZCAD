@@ -125,7 +125,9 @@ import {
 import {
   parameterMinimums,
   parameterInputError,
-  parameterBuildError,
+  parameterBuildRefusal,
+  parameterRefusalDiagnostic,
+  type ParameterRefusal,
   parameterUntouchedSince
 } from './lib/parameterEdit';
 import type {
@@ -6160,6 +6162,12 @@ export function App() {
   /** Sketch entities copied with Cmd/Ctrl+C, for Cmd/Ctrl+V. */
   const sketchClipboardRef = useRef<SketchClipboard | null>(null);
   const parameterEditRequest = useRef(0);
+  /**
+   * Each parameter's last refusal shown reworded (#2329), by name: Save
+   * reproduction matches the rebuild's own text, which tells apart two
+   * same-named features the reworded sentence does not.
+   */
+  const parameterRefusalDetails = useRef(new Map<string, ParameterRefusal>());
   /** The assistant patch currently landing, for edits that must follow it. */
   const patchApplyRef = useRef<Promise<boolean> | null>(null);
   const parameterChecks = useRef(
@@ -31447,24 +31455,30 @@ export function App() {
     const existing = listParameters(manager.document).find(
       (parameter) => parameter.name === name
     );
-    const refuse = (message: string) => {
+    // `detail` is the rebuild's own text behind a translated sentence: it
+    // goes to the status lane's details, the sentence to the row.
+    const refuse = (message: string, detail?: string) => {
       if (
         parameterEditRequest.current === request &&
         managerRef.current === manager
-      )
+      ) {
+        if (detail)
+          parameterRefusalDetails.current.set(name, { message, detail });
+        else parameterRefusalDetails.current.delete(name);
         setStatus(
           existing
             ? `Parameter ${parameterDisplayName(name, existing.description)} was not changed.`
             : `Parameter ${name} was not added.`,
-          { detail: message, refusal: true }
+          { detail: detail ?? message, refusal: true }
         );
+      }
       return message;
     };
     const moved =
       'The project or parameter changed during validation. Try again.';
     type Attempt =
       | { kind: 'applied' }
-      | { kind: 'refused'; message: string }
+      | { kind: 'refused'; message: string; detail?: string }
       | { kind: 'moved' };
     const attempt = async (base: ProjectDocument): Promise<Attempt> => {
       const sameOwner = () =>
@@ -31551,8 +31565,8 @@ export function App() {
         throw error;
       }
       if (!current()) return stale();
-      const buildError = parameterBuildError(base, derived);
-      if (buildError) return { kind: 'refused', message: buildError };
+      const buildError = parameterBuildRefusal(base, derived);
+      if (buildError) return { kind: 'refused', ...buildError };
       if (
         !requestTransaction(
           `Set parameter ${name}`,
@@ -31597,8 +31611,12 @@ export function App() {
       // Bounded: a document that keeps moving is being edited by someone.
       for (let rebase = 0; ; rebase += 1) {
         const outcome = await attempt(base);
-        if (outcome.kind === 'applied') return null;
-        if (outcome.kind === 'refused') return refuse(outcome.message);
+        if (outcome.kind === 'applied') {
+          parameterRefusalDetails.current.delete(name);
+          return null;
+        }
+        if (outcome.kind === 'refused')
+          return refuse(outcome.message, outcome.detail);
         const live = manager.document;
         if (rebase >= 2 || !parameterUntouchedSince(base, live, name)) {
           return refuse(moved);
@@ -44660,7 +44678,13 @@ export function App() {
     parameterQuantitySuggestions,
     onViewActivityLog: openActivityLog,
     refusalReproductionFor: (name, message) =>
-      saveRefusalReproduction(`parameter:${name}`, message),
+      saveRefusalReproduction(
+        `parameter:${name}`,
+        parameterRefusalDiagnostic(
+          parameterRefusalDetails.current.get(name),
+          message
+        )
+      ),
     onDeleteParameter: (name) =>
       requestCommand(commandFactories.deleteParameter({ name })),
     onRenameParameter: handleRenameParameter,

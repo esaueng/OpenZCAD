@@ -25,6 +25,10 @@ import {
   type SketchObjectData,
   type SketchSectionReference
 } from '@openzcad/shared';
+import {
+  parameterBuildError,
+  parameterBuildRefusal
+} from '../apps/web/src/lib/parameterEdit';
 import { plainRefusal } from '../apps/web/src/lib/refusalLanguage';
 import { profileSketch } from './fixtures/swept-elbow';
 
@@ -45,27 +49,26 @@ const square: SketchObjectData = {
   centerY: 0
 };
 
-/** Two 2 × 2 squares, at z = 0 and z = 10, and a front sketch at y = −1. */
-function stack(name: string) {
-  const bottom = profileSketch(createProjectDocument(name, user), square);
-  const top = addSketchFeature(bottom.document, {
-    name: 'Top',
+/** A 2 × 2 square on the top plane at height `offset`, and its section. */
+function squareAt(document: ProjectDocument, name: string, offset: number) {
+  const added = addSketchFeature(document, {
+    name,
     plane: 'XY',
-    offset: 10,
+    offset,
     object: square
   });
-  const topSketch = findSketch(top.document, top.sketchId)!;
+  const sketch = findSketch(added.document, added.sketchId)!;
   const [region] = computeSketchProfileAnalysis(
-    topSketch.objectIds.map((id) => {
-      const node = top.document.nodes[id];
+    sketch.objectIds.map((id) => {
+      const node = added.document.nodes[id];
       if (node?.kind !== 'sketch-object')
         throw new Error('Expected an object.');
       return { id, data: node.data };
     }),
     (value) => resolveParamValue(value, {}, 'profile dimension')
   ).profiles;
-  const topSection: SketchSectionReference = {
-    sketchId: top.sketchId,
+  const section: SketchSectionReference = {
+    sketchId: added.sketchId,
     profile: {
       profileId: region!.profileId,
       regionFingerprint: region!.regionFingerprint,
@@ -74,7 +77,25 @@ function stack(name: string) {
       sourceEntityIds: region!.sourceEntityIds
     }
   };
-  return { document: top.document, sections: [bottom.section, topSection] };
+  return { document: added.document, section };
+}
+
+/** Two 2 × 2 squares, at z = 0 and z = 10, and a front sketch at y = −1. */
+function stack(name: string) {
+  const bottom = profileSketch(createProjectDocument(name, user), square);
+  const top = squareAt(bottom.document, 'Top', 10);
+  return { document: top.document, sections: [bottom.section, top.section] };
+}
+
+/** Three 2 × 2 squares, at z = 0, 10 and 20. */
+function tripleStack(name: string) {
+  const bottom = profileSketch(createProjectDocument(name, user), square);
+  const middle = squareAt(bottom.document, 'Middle', 10);
+  const top = squareAt(middle.document, 'Top', 20);
+  return {
+    document: top.document,
+    sections: [bottom.section, middle.section, top.section]
+  };
 }
 
 function cornerOf(
@@ -207,6 +228,32 @@ describe(
       expect(warning!.kernelRefusal).toMatchObject({
         family: 'modeling',
         code: 'loft_connections_refused'
+      });
+    });
+
+    // #2329: the kernel counts sections from zero, so a guide that misses
+    // the middle of three stations is "not a vertex of section 1". A
+    // parameter edit refused the same as before, but said section 1 — the
+    // bottom — while the in-place sentence said section 2.
+    it('names the middle station of three when a parameter edit moves a guide off its corner', async () => {
+      const start = tripleStack('Three stations');
+      // World (−1, −1, 0) to (−1, −1, 20): a corner of every station.
+      const base = await built(
+        withGuide(start, { objectKind: 'line', x1: -1, y1: 0, x2: -1, y2: -20 })
+      );
+      expect(base.document.derived.warnings).toEqual([]);
+      // To (1, −1, 20): still the bottom's and the top's corners, but at
+      // z = 10 it crosses the middle square's front edge at x = 0.
+      const { document } = await built(
+        withGuide(start, { objectKind: 'line', x1: -1, y1: 0, x2: 1, y2: -20 })
+      );
+      const raw = parameterBuildError(base.document, document.derived);
+      expect(raw).toMatch(/is not a vertex of section 1\b/);
+      const refusal = parameterBuildRefusal(base.document, document.derived);
+      expect(refusal).toEqual({
+        message:
+          'Feature "Guided": The loft guide or connection does not meet section 2 at a corner. A connection must be a vertex of every section.',
+        detail: raw
       });
     });
 
