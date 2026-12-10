@@ -338,9 +338,14 @@ for (const kind of ['loft', 'sweep', 'helical-sweep'] as const) {
     await apply();
     expect(await volume()).not.toEqual(originalVolume);
     const changed = await backup(page);
-    expect(findFeature(changed, data.featureId)?.data).not.toEqual(
-      original.data
-    );
+    // Measured against the untouched Done, so the sweep's added path order
+    // alone cannot pass it; the sweep keeps that order and takes the pick.
+    expect(findFeature(changed, data.featureId)?.data).not.toEqual(asEdited);
+    if (kind === 'sweep')
+      expect(findFeature(changed, data.featureId)?.data).toMatchObject({
+        pathOrder: 'chained',
+        profile: { sketchId: data.distractor.reference.sketchId }
+      });
     expect(changed.featureOrder).toEqual(data.document.featureOrder);
     expect(changed.bodyOrder).toEqual(data.document.bodyOrder);
     await expect(
