@@ -226,6 +226,16 @@ describe('exact body clash (M09, shared by AS04)', () => {
       }
     );
 
+    it('never certifies a sub-tolerance oblique overlap the booleans decline as clear', () => {
+      // 1e-12 mm of overlap: below the pair's length tolerance (≈ 2.6e-8)
+      // but far above the rounding of the centres, and Remus declines both
+      // the intersection and the cuts here. It is not clearance.
+      const kernel = new RemusKernel();
+      const f = (10 - 1e-12) / 10;
+      const [a, b] = pair(kernel, [6 * f, 8 * f, 0]);
+      expect(exactSolidClash(kernel, a!, b!).kind).not.toBe('clear');
+    });
+
     it('still measures overlapping oblique spheres and a ball nested in another', () => {
       const kernel = new RemusKernel();
       const [a, b] = pair(kernel, [5.4, 7.2, 0]);

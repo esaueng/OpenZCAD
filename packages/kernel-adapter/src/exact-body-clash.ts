@@ -351,11 +351,13 @@ function completeSphereOf(
 
 /**
  * #2298: two complete spheres whose centres are at least the radii's sum
- * apart (less the length tolerance) share no material, so they are clear,
- * touching within the tolerance, with their exact distance and closest
- * points on the centre line. Null when either solid is not a complete
- * sphere or the balls overlap: overlap is left to the booleans and the
- * interior probe, as for any other pair.
+ * apart share no material, so they are clear, touching within the length
+ * tolerance, with their exact distance and closest points on the centre
+ * line. The sum may exceed the centres' distance only by the rounding of
+ * the posed centres and radii (a few ulps), never by the length tolerance:
+ * a real overlap that thin is still an overlap. Null when either solid is
+ * not a complete sphere or the balls overlap: overlap is left to the
+ * booleans and the interior probe, as for any other pair.
  */
 function sphereClearance(
   kernel: RemusKernel,
@@ -372,7 +374,16 @@ function sphereClearance(
   );
   const centres = Math.hypot(axis[0]!, axis[1]!, axis[2]!);
   const gap = centres - ballA.radius - ballB.radius;
-  if (!(gap >= -lengthTolerance) || !(centres > 0)) return null;
+  const rounding =
+    64 *
+    Number.EPSILON *
+    Math.max(
+      1,
+      ballA.radius + ballB.radius,
+      ...ballA.center.map(Math.abs),
+      ...ballB.center.map(Math.abs)
+    );
+  if (!(gap >= -rounding) || !(centres > 0)) return null;
   const unit = axis.map((value) => value / centres);
   const on = (ball: SphereCarrier, sign: number): Vector3 =>
     vector(
