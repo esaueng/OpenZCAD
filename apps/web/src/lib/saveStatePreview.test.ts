@@ -18,6 +18,7 @@ import {
   SAVE_PREVIEW_SHARE_REASON,
   SAVE_PREVIEW_SKETCH_REASON,
   SAVE_PREVIEW_VIEW_REASON,
+  previewFitDue,
   previewFitsView,
   previewInitialView,
   previewLiveOutputRefusal,
@@ -317,6 +318,25 @@ describe('the central preview gate (#2422)', () => {
     }
   });
 
+  it('says no export note of the project while a version is previewed (#3001)', () => {
+    // A View row's plan read before the preview kept its withheld-body
+    // note, which Export mesh and CNC DXF said ahead of the refusal (STEP
+    // and IGES said the refusal). Every export control reads its note here.
+    const start = app.indexOf(
+      'function exportFailureNoteFor(rowId: string | null): string | null {'
+    );
+    expect(start).toBeGreaterThan(0);
+    expect(app.slice(start, start + 200)).toMatch(
+      /\{\s*if \(savePreviewActive\) return null;\s*const request = exactExportRequest\(rowId\);/
+    );
+    expect(app).toMatch(
+      /const shownExportFailureNote = exportFailureNoteFor\(shownExportRowId\);/
+    );
+    expect(
+      app.match(/exportWithheld=\{shownExportFailureNote\}/g)
+    ).toHaveLength(3);
+  });
+
   it('reads the viewport’s overlays from the document it draws', () => {
     const live = { name: 'project' };
     const version = { name: 'version' };
@@ -418,6 +438,28 @@ describe('the view over a previewed version in another unit (#2431)', () => {
   });
 });
 
+describe('when a previewed version is fitted (#3001)', () => {
+  const a = { name: 'version a' };
+  const b = { name: 'version b' };
+
+  it('waits for a drawn body when every body of the version is hidden', () => {
+    // The project's hidden set applies to the version. With all of its
+    // bodies hidden the fit framed nothing, and showing one left a
+    // millimetre version at the inch project's numbers.
+    expect(previewFitDue(null, a, 0, 'inch', 'mm')).toBe(false);
+    expect(previewFitDue(null, a, 1, 'inch', 'mm')).toBe(true);
+  });
+
+  it('fits each version once, and every one after the first fit', () => {
+    // Hiding every body and showing one again does not fit it again.
+    expect(previewFitDue(a, a, 2, 'inch', 'mm')).toBe(false);
+    // A version in the project's unit, after one was fitted.
+    expect(previewFitDue(a, b, 1, 'inch', 'inch')).toBe(true);
+    // None over a version in the project's unit before any fit.
+    expect(previewFitDue(null, a, 2, 'inch', 'inch')).toBe(false);
+  });
+});
+
 describe('what a previewed version has, for the model panels (#2431)', () => {
   it('lists the version’s steps, bodies and images by the ids rows use', () => {
     const manager = new CommandManager(
@@ -453,7 +495,8 @@ describe('what a previewed version has, for the model panels (#2431)', () => {
     const contents = {
       featureIds: new Set<string>(),
       bodyIds: new Set<string>(),
-      imageIds: new Set<string>()
+      imageIds: new Set<string>(),
+      version: {}
     };
     const steps = { one: 'step', many: 'steps' };
     expect(previewedVersionPanelNote(null, 3, steps)).toBeNull();
@@ -485,13 +528,18 @@ describe('the project view held over a previewed version (#2431)', () => {
   });
 
   it('fits each version that comes on screen as `previewFitsView` says, and converts no camera', () => {
-    const start = app.indexOf('const previewFittedRef = useRef(false);');
-    const effect = app.slice(start, app.indexOf('\n  }, [', start) + 50);
+    const start = app.indexOf(
+      'const previewFittedRef = useRef<ProjectDocument | null>(null);'
+    );
+    const effect = app.slice(start, app.indexOf('\n  }, [', start) + 80);
     expect(start).toBeGreaterThan(0);
     expect(effect).toMatch(
-      /if \(\s*!previewFitsView\(\{[\s\S]{0,160}?\}\)\s*\)\s*return;\s*previewFittedRef\.current = true;\s*requestFit\(\);/
+      /if \(\s*!previewFitDue\(\s*previewFittedRef\.current,\s*previewedVersionDocument,\s*viewerBodies\.length,\s*doc\.units,\s*viewportUnits\s*\)\s*\)\s*return;\s*previewFittedRef\.current = previewedVersionDocument;\s*requestFit\(\);/
     );
-    expect(effect).toContain('}, [previewedVersionDocument]);');
+    // #3001: asked again as a body of the version is shown.
+    expect(effect).toContain(
+      '}, [previewedVersionDocument, viewerBodies.length]);'
+    );
     // The owner chose fitting over moving the live camera between units:
     // a camera with no pose, or gliding, made every conversion race.
     expect(app).not.toMatch(/previewCameraPose|keepPreviewedViewIn/);
@@ -507,6 +555,17 @@ describe('the project view held over a previewed version (#2431)', () => {
   it('is let go when a preview it was held for never comes on screen', () => {
     expect(app).toMatch(
       /if \(!savePreview \|\| savePreviewActive\) return;\s+setSavePreview\(null\);[\s\S]{0,240}?resumeProjectView\(\);/
+    );
+  });
+
+  it('frames a project with no pose to go back to as the preview closes (#3001)', () => {
+    // Never framed, nothing remembered: the camera was left on the
+    // version's framing in the version's unit, 25.4 times off.
+    const start = app.indexOf('const restored = resumeProjectView();');
+    const cleanup = app.slice(start, app.indexOf('\n    };\n', start));
+    expect(start).toBeGreaterThan(0);
+    expect(cleanup).toMatch(
+      /if \(restored\.pose\)\s*requestView\(\{[\s\S]{0,120}?\}\);[\s\S]{0,400}?else requestFit\(\);$/
     );
   });
 });

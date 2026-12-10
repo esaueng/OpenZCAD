@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Anchor, Columns3, Crosshair, Trash2 } from 'lucide-react';
 import {
   DRAWING_CHARACTERISTIC_LABELS,
@@ -186,6 +186,13 @@ export function PmiRows(props: {
   bodyNames: ReadonlyMap<string, string>;
   editable: boolean;
   onCommand(command: AnyCommand): boolean;
+  /**
+   * #3001: over a previewed version, the tag of an annotation the version
+   * does not have (added to the project since), as Objects tags a body;
+   * null for one it has. Objects passes its own, so this chunk does not
+   * pull the preview module apart from the panels that share it.
+   */
+  liveOnlyTag?: (pmiId: string) => ReactNode;
 }) {
   const pmi = props.document?.pmi;
   const selection = usePmiSelection();
@@ -234,10 +241,11 @@ export function PmiRows(props: {
         const selected = actions.selectedPmiId === annotation.pmiId;
         const name = modelPmiName(annotation);
         const body = props.bodyNames.get(annotation.face.bodyId) ?? 'a body';
+        const liveOnly = props.liveOnlyTag?.(annotation.pmiId) ?? null;
         return (
           <div
             key={annotation.pmiId}
-            className={`object-row pmi-row${selected ? ' selected' : ''}${broken ? ' is-broken' : ''}`}
+            className={`object-row pmi-row${selected ? ' selected' : ''}${broken ? ' is-broken' : ''}${liveOnly ? ' is-live-only' : ''}`}
             role="listitem"
           >
             <button
@@ -260,6 +268,7 @@ export function PmiRows(props: {
                 {name}
                 {broken ? ' (broken)' : ''}
               </span>
+              {liveOnly}
             </button>
             {actions.editable ? (
               <button

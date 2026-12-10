@@ -17,6 +17,7 @@ import {
   type ReferenceImage
 } from '@openzcad/shared';
 import { COLLAPSED_FOLDERS_STORAGE_KEY } from '../../lib/objectFolderView';
+import { previewedVersionContents } from '../../lib/saveStatePreview';
 import { ObjectsPanel, type ObjectFolderActions } from './ObjectsPanel';
 import { useObjectsView } from './panelViews';
 
@@ -64,11 +65,13 @@ function Harness({
   selected = [],
   editable = true,
   imageActions,
+  previewedVersion,
   spy
 }: {
   manager: CommandManager;
   selected?: BodyId[];
   editable?: boolean;
+  previewedVersion?: PanelProps['previewedVersion'];
   imageActions?: Pick<
     PanelProps,
     'onSelectReferenceImage' | 'onHiddenReferenceImageIdsChange'
@@ -118,6 +121,7 @@ function Harness({
     onToggleBodyVisibility: vi.fn(),
     onToggleSketchVisibility: vi.fn(),
     objectFolderActions: actions,
+    previewedVersion,
     ...imageActions
   };
   return <ObjectsPanel {...props} view={useObjectsView()} />;
@@ -149,6 +153,57 @@ afterEach(() => {
 });
 
 describe('Objects folders (U06, ZC-128)', () => {
+  it('tags a folder the previewed version does not have (#3001)', () => {
+    const manager = model();
+    const [base, lug] = manager.document.bodyOrder;
+    manager.execute(
+      commandFactories.createObjectFolder({
+        folderId: 'folder_kept',
+        name: 'Kept',
+        parentId: null,
+        bodyIds: [base!]
+      })
+    );
+    // The harness draws no geometry: every body counts as in the version.
+    const version = {
+      ...previewedVersionContents(manager.document),
+      bodyIds: new Set<string>(manager.document.bodyOrder)
+    };
+    manager.execute(
+      commandFactories.createObjectFolder({
+        folderId: 'folder_new',
+        name: 'Added',
+        parentId: null,
+        bodyIds: [lug!]
+      })
+    );
+    render(
+      <Harness
+        manager={manager}
+        editable={false}
+        previewedVersion={version}
+        spy={{}}
+      />
+    );
+    const folderRow = (name: string) =>
+      list()
+        .getByRole('button', { name: `Collapse folder ${name}` })
+        .closest('[role="listitem"]') as HTMLElement;
+    expect(folderRow('Kept')).not.toHaveClass('is-live-only');
+    expect(within(folderRow('Kept')).queryByText('not in version')).toBeNull();
+    expect(folderRow('Added')).toHaveClass('is-live-only');
+    expect(
+      within(folderRow('Added')).getByText('not in version')
+    ).toHaveAttribute(
+      'title',
+      'Not in the version being previewed: added to the project since.'
+    );
+    // Its body was in the version, so only the folder counts.
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'Listing the project, not the previewed version · 1 object not in it'
+    );
+  });
+
   it('keeps folder bodies, broken projection roles and image actions through type filters', async () => {
     const user = userEvent.setup();
     const manager = model();

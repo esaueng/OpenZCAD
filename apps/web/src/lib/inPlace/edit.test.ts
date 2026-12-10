@@ -36,6 +36,7 @@ import {
   inPlaceEditMovedBodies,
   inPlaceEditFacePick,
   inPlaceEditObjects,
+  inPlaceEditDrawnHiddenBodyIds,
   inPlaceEditOwnRefusal,
   inPlaceEditOperandRefusal,
   inPlaceEditRestDocument,
@@ -4431,5 +4432,54 @@ describe('editing a stored rib (#2336)', () => {
     )!;
     const edited = updateFeature(document, update);
     expect(listFeaturesInOrder(edited).at(-1)!.data).not.toHaveProperty('flip');
+  });
+});
+
+describe('an open edit draws the bodies it rebuilds (#3024)', () => {
+  const sweep = feature(
+    {
+      featureKind: 'sweep',
+      profile: {
+        sketchId: SKETCH,
+        profile: { all: true as const, sourceEntityIds: ['a'] }
+      },
+      path: { sketchId: SKETCH, entityIds: ['p2', 'p1'] as never[] },
+      mode: 'standard'
+    },
+    BODY
+  );
+
+  it('draws a hidden body while its own feature is being edited', () => {
+    // A sampled sweep saved before #2841 is chained by an untouched Done:
+    // its body must be on screen while the edit is open, hidden or not.
+    const hidden = new Set<string>([BODY, 'body_other']);
+    expect([...inPlaceEditDrawnHiddenBodyIds(hidden, sweep)]).toEqual([
+      'body_other'
+    ]);
+    // The hidden set itself is not touched: the body is hidden again once
+    // the edit ends.
+    expect([...hidden]).toEqual([BODY, 'body_other']);
+  });
+
+  it('draws both halves of a hidden split', () => {
+    const split = feature(
+      {
+        featureKind: 'split',
+        targetBodyId: BODY,
+        plane: { origin: { x: 5, y: 0, z: 0 }, normal: { x: 1, y: 0, z: 0 } },
+        secondBodyId: 'body_back' as BodyId
+      },
+      BODY
+    );
+    const hidden = new Set<string>([BODY, 'body_back', 'body_other']);
+    expect([...inPlaceEditDrawnHiddenBodyIds(hidden, split)]).toEqual([
+      'body_other'
+    ]);
+  });
+
+  it('keeps the hidden set as it is with no edit, or none of its bodies hidden', () => {
+    const hidden = new Set<string>(['body_other']);
+    expect(inPlaceEditDrawnHiddenBodyIds(hidden, null)).toBe(hidden);
+    expect(inPlaceEditDrawnHiddenBodyIds(hidden, sweep)).toBe(hidden);
   });
 });

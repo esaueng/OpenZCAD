@@ -1999,6 +1999,26 @@ export function inPlaceFeatureUpdate(
 }
 
 /**
+ * #3024: the bodies the viewport leaves out while `feature` is being edited.
+ * The edit draws the bodies it rebuilds even when they are hidden, so what
+ * Done would commit is on screen before it is pressed: an untouched Done can
+ * change a solid (a sampled sweep saved before #2841 is chained on its next
+ * edit), and a hidden preview would let that land unseen. Only the drawing
+ * changes; the hidden set itself, and what lists the body as hidden, stand,
+ * so the body is hidden again once the edit ends. `hidden` comes back as is
+ * when the edit reveals nothing.
+ */
+export function inPlaceEditDrawnHiddenBodyIds(
+  hidden: ReadonlySet<string>,
+  feature: FeatureNode | null | undefined
+): ReadonlySet<string> {
+  const shown: string[] = feature ? featureResultBodyIds(feature) : [];
+  return shown.some((id) => hidden.has(id))
+    ? new Set([...hidden].filter((id) => !shown.includes(id)))
+    : hidden;
+}
+
+/**
  * The sketches a feature was built from, as it stores them: an edit shows
  * them even when a saved pick no longer resolves, since that is when the
  * replacement has to be clicked.

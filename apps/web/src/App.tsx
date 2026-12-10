@@ -171,7 +171,7 @@ import {
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
-  previewFitsView,
+  previewFitDue,
   previewInitialView,
   previewedVersionContents,
   viewportSectionView,
@@ -2560,6 +2560,7 @@ import {
   inPlaceEditMovedBodies,
   inPlaceEditFacePick,
   inPlaceEditObjects,
+  inPlaceEditDrawnHiddenBodyIds,
   inPlaceEditOperandRefusal,
   inPlaceEditRestDocument,
   inPlaceEditOwnRefusal,
@@ -3628,6 +3629,17 @@ function refreshedEdgePicks(
 
 /** M13: the stable empty list while no measurement row is hovered. */
 const NO_MEASURE_HIGHLIGHTS: TopologySelection[] = [];
+
+// Sentences said from more than one place, written once: the entry chunk is
+// held to its size budget, and each repeat ships in it again.
+const ACCOUNT_COPY_REPAIR_STATUS =
+  'The account copy needs repair. Your work remains saved on this device; click Repair needed to retry.';
+const OFFLINE_MODE_SETTINGS_MESSAGE =
+  'Offline mode active · cloud functions are disabled on this device.';
+const CLOUD_UNAVAILABLE_SETTINGS_MESSAGE =
+  'Cloud unavailable · settings and projects stay on this device.';
+const IMPORT_ALREADY_RUNNING_STATUS =
+  'Another import is still running. Try again once it completes.';
 
 export function App() {
   // Counts this component's commits for the interaction probes. Deliberately
@@ -9949,9 +9961,7 @@ export function App() {
         if (status.state === 'repair' && status.projectId) {
           accountDocumentUnavailableProjectIdRef.current = status.projectId;
           setCloudAvailable(false);
-          setStatus(
-            'The account copy needs repair. Your work remains saved on this device; click Repair needed to retry.'
-          );
+          setStatus(ACCOUNT_COPY_REPAIR_STATUS);
         } else if (
           status.state === 'refused' &&
           status.projectId &&
@@ -12108,6 +12118,30 @@ export function App() {
     return rowDrawnHiddenBodyIds(base, localHiddenBodyIds, componentRows.draw);
   }, [viewerRowDocument, localHiddenBodyIds, hiddenBodyIds, componentRows]);
   /**
+   * The feature an in-place command is editing, mirrored from the hook so
+   * what is computed before it (the viewer's bodies, the sketch views, the
+   * datum axes) can read it.
+   */
+  const [inPlaceEditFeatureId, setInPlaceEditFeatureId] =
+    useState<FeatureId | null>(null);
+  const inPlaceEditFeature = useMemo(
+    () =>
+      doc && inPlaceEditFeatureId
+        ? findFeature(doc, inPlaceEditFeatureId)
+        : undefined,
+    [doc, inPlaceEditFeatureId]
+  );
+  /**
+   * #3024: what the viewer itself leaves out. An open edit draws the bodies
+   * it rebuilds even when they are hidden, so a change its Done commits is
+   * seen first; the Objects panel still lists them hidden, and they are
+   * hidden again when the edit ends.
+   */
+  const viewerHiddenBodyIds = useMemo(
+    () => inPlaceEditDrawnHiddenBodyIds(drawnHiddenBodyIds, inPlaceEditFeature),
+    [drawnHiddenBodyIds, inPlaceEditFeature]
+  );
+  /**
    * Bodies the viewer reported it drew away from their document pose, from
    * the frame itself rather than from the mechanism that posed them. A Move
    * gizmo translation, a face-resize drag and a stand-in's hiding all land
@@ -12142,11 +12176,11 @@ export function App() {
     () =>
       rowDrawnViewerBodies(
         partBodies,
-        drawnHiddenBodyIds,
+        viewerHiddenBodyIds,
         localHiddenBodyIds,
         componentRows
       ),
-    [partBodies, drawnHiddenBodyIds, localHiddenBodyIds, componentRows]
+    [partBodies, viewerHiddenBodyIds, localHiddenBodyIds, componentRows]
   );
   const isolationState = useMemo(
     () =>
@@ -12218,7 +12252,7 @@ export function App() {
         : currentGeometrySnapshot
           ? Object.values(currentGeometrySnapshot.bodyRepresentations)
           : completedViewerBodies
-    ).filter((body) => !body.consumed && !drawnHiddenBodyIds.has(body.bodyId));
+    ).filter((body) => !body.consumed && !viewerHiddenBodyIds.has(body.bodyId));
     // G2: what a command preview would make is drawn in the preview hue
     // until it is applied, including edits that retain an existing body ID.
     // A face drag is the exception: an offset draws its result solid over a
@@ -12234,7 +12268,7 @@ export function App() {
       : bodies;
   }, [
     completedViewerBodies,
-    drawnHiddenBodyIds,
+    viewerHiddenBodyIds,
     currentGeometrySnapshot,
     currentFaceGeometryPreview,
     faceDragInteraction,
@@ -17915,6 +17949,11 @@ export function App() {
           projection: restored.projection,
           instant: true
         });
+      // #3001: a project with no pose to go back to (never framed, nothing
+      // remembered) is framed, as it would open: the camera on screen is
+      // the version's, in the version's stored unit, and left there it was
+      // 25.4 times off over a version in another unit until Fit.
+      else requestFit();
     };
     // Entered and left with the preview alone; the handlers are the entering
     // render's, which is the one that knows what to put back.
@@ -17924,30 +17963,36 @@ export function App() {
   // #2431: a version saved before a unit conversion is drawn in its old
   // unit, so opening it fits the view to it; left as it was, a millimetre
   // version opened 25.4 times too close. Once fitted, every version moved to
-  // straight after is fitted too (`previewFitsView`). The project's pose is
+  // straight after is fitted too (`previewFitDue`). The project's pose is
   // held meanwhile, and closing puts it back (the effect above). Asked for
   // after the version's bodies are in the viewer: the viewer's effects ran
-  // in the commit that drew them.
-  const previewFittedRef = useRef(false);
+  // in the commit that drew them. #3001: the project's hidden set applies to
+  // the version, and Fit frames only what is drawn, so with every body of
+  // the version hidden the fit waits until one is shown.
+  // The last version fitted in this preview; null before the first fit.
+  const previewFittedRef = useRef<ProjectDocument | null>(null);
   useEffect(() => {
     if (!previewedVersionDocument || !doc || !viewportUnits) {
-      previewFittedRef.current = false;
+      previewFittedRef.current = null;
       return;
     }
     if (
-      !previewFitsView({
-        fittedThisPreview: previewFittedRef.current,
-        projectUnits: doc.units,
+      !previewFitDue(
+        previewFittedRef.current,
+        previewedVersionDocument,
+        viewerBodies.length,
+        doc.units,
         viewportUnits
-      })
+      )
     )
       return;
-    previewFittedRef.current = true;
+    previewFittedRef.current = previewedVersionDocument;
     requestFit();
-    // Each version that comes on screen, once; the project's own unit does
-    // not change while a version is previewed (editing is off).
+    // Each version that comes on screen, once it has a body drawn; the
+    // project's own unit does not change while a version is previewed
+    // (editing is off).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewedVersionDocument]);
+  }, [previewedVersionDocument, viewerBodies.length]);
 
   function turnSectionViewOff() {
     if (!viewerSettingsRef.current.sectionView) return;
@@ -18763,9 +18808,7 @@ export function App() {
     setAccountConflict(null);
     setSyncRun(null);
     setSaveState('local');
-    setSettingsMessage(
-      'Offline mode active · cloud functions are disabled on this device.'
-    );
+    setSettingsMessage(OFFLINE_MODE_SETTINGS_MESSAGE);
     setStatus('Offline mode · work is saved on this device.');
     void loadProjectSummaries(null)
       .then((listed) => {
@@ -18896,7 +18939,7 @@ export function App() {
       setSettingsMessage(
         sessionRef.current
           ? 'Your account could not be reached · work stays saved on this device.'
-          : 'Cloud unavailable · settings and projects stay on this device.'
+          : CLOUD_UNAVAILABLE_SETTINGS_MESSAGE
       );
       return;
     }
@@ -18913,7 +18956,7 @@ export function App() {
           ? // Signed out is the normal state, and the Settings footer already
             // reads "Device only"; the header stays quiet rather than repeat it.
             ''
-          : 'Cloud unavailable · settings and projects stay on this device.'
+          : CLOUD_UNAVAILABLE_SETTINGS_MESSAGE
       );
       return;
     }
@@ -18972,9 +19015,7 @@ export function App() {
     setSettingsOpen(true);
     setPaletteOpen(false);
     if (!cloudFunctionsEnabledRef.current) {
-      setSettingsMessage(
-        'Offline mode active · cloud functions are disabled on this device.'
-      );
+      setSettingsMessage(OFFLINE_MODE_SETTINGS_MESSAGE);
       setAuthConfigStatus('unavailable');
       return;
     }
@@ -22402,9 +22443,7 @@ export function App() {
           accountDocumentUnavailableProjectIdRef.current = projectId;
           setCloudAvailable(false);
           setSaveState('repair');
-          setStatus(
-            'The account copy needs repair. Your work remains saved on this device; click Repair needed to retry.'
-          );
+          setStatus(ACCOUNT_COPY_REPAIR_STATUS);
           return;
         }
         setStatus(
@@ -22955,9 +22994,7 @@ export function App() {
           savingDocument.projectId;
         setCloudAvailable(false);
         setSaveState('repair');
-        setStatus(
-          'The account copy needs repair. Your work remains saved on this device; click Repair needed to retry.'
-        );
+        setStatus(ACCOUNT_COPY_REPAIR_STATUS);
         return;
       }
       // A local failure or a server refusal does not mean the account is
@@ -23594,9 +23631,7 @@ export function App() {
 
     if (lowerName.endsWith('.stl')) {
       if (importAbortRef.current) {
-        setStatus(
-          'Another import is still running. Try again once it completes.'
-        );
+        setStatus(IMPORT_ALREADY_RUNNING_STATUS);
         return;
       }
       // The disposable worker reads one STL at a time. The validated-feature
@@ -24465,9 +24500,7 @@ export function App() {
       return;
     }
     if (importAbortRef.current) {
-      setStatus(
-        'Another import is still running. Try again once it completes.'
-      );
+      setStatus(IMPORT_ALREADY_RUNNING_STATUS);
       return;
     }
     const importManager = managerRef.current;
@@ -24903,8 +24936,13 @@ export function App() {
    * to, so it names what no build on screen shows. Before that it is the
    * note of the model on screen, for the active row alone; another row has
    * none until its plan is read.
+   *
+   * None while a saved version is previewed: every export is refused then,
+   * and a row's plan read before the preview opened is of the project, so
+   * its note ran ahead of the refusal on Export mesh and CNC DXF (#3001).
    */
   function exportFailureNoteFor(rowId: string | null): string | null {
+    if (savePreviewActive) return null;
     const request = exactExportRequest(rowId);
     const planned = request
       ? exactExportFailureNote(exactPlans.stateFor(request))
@@ -32043,23 +32081,17 @@ export function App() {
    * detected closed regions, lifted by the shared plane resolution. The
    * sketch being edited in-session is skipped (its rig renders live).
    */
-  /**
-   * The feature an in-place command is editing, mirrored from the hook so
-   * what is computed before it (the sketch views, the datum axes) can read it.
-   */
-  const [inPlaceEditFeatureId, setInPlaceEditFeatureId] =
-    useState<FeatureId | null>(null);
   // The hidden sketches an armed edit reads: its feature's own inputs,
   // and no others, so arming an edit does not outline every sketch.
-  const inPlaceEditInputSketchIds = useMemo(() => {
-    const feature =
-      doc && inPlaceEditFeatureId
-        ? findFeature(doc, inPlaceEditFeatureId)
-        : null;
-    return new Set<string>(
-      feature ? inPlaceEditSourceSketchIds(feature.data) : []
-    );
-  }, [doc, inPlaceEditFeatureId]);
+  const inPlaceEditInputSketchIds = useMemo(
+    () =>
+      new Set<string>(
+        inPlaceEditFeature
+          ? inPlaceEditSourceSketchIds(inPlaceEditFeature.data)
+          : []
+      ),
+    [inPlaceEditFeature]
+  );
   const availableSketchViews = useMemo(() => {
     if (!sketchDisplay) {
       return [];
