@@ -1132,6 +1132,8 @@ export type AssemblySweepCheck = (
   provisional?: true;
   /** As `AssemblyInterferenceReport.unbuilt`. */
   unbuilt?: true;
+  /** As `AssemblySweepWorkerReport.leftOut` (#2914). */
+  leftOut?: string[];
 }>;
 
 let sweepsRun = 0;

@@ -947,10 +947,14 @@ it, is not open, so nothing that worked on `main` for it is refused.
   a loop refuses the rest check or a sweep only through such parts
   (leaving them all out lifts it, `rowsDecide`), Check and Sweep first ask
   the worker to build their rows and resolve the parts at no position
-  (`assemblyRowLeftOutParts`). The parts it leaves out are missing, as
-  Assemble draws them, and the loop is judged again without them; it is
-  refused only if it is still open. A build that was not clean leaves
-  every part present, so the check is never run on an open pose (#2914).
+  (`assemblyRowLeftOutParts`); the worker names the parts whose row shows
+  no body (`leftOut`), never one it shows without exact solids (a mesh
+  reference). Those are missing, as Assemble draws them, and the loop is
+  judged again without them; it is refused only if it is still open. A
+  build that was not clean leaves every part present, so the check is
+  never run on an open pose. A sweep takes the rest check's verdicts for
+  the pairs it leaves at rest only when both left out the same parts
+  (#2914).
 - **Keying.** Every edit of a study's keys in the timeline (Key pose, Key
   at playhead, a key's value, moving or deleting a key) asks
   `studyKeyLoopRefusal`. When it changes any key of a declined loop's motions,

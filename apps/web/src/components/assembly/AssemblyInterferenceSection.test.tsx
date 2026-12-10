@@ -1314,7 +1314,17 @@ describe('Interference of a loop through a part its pinned row leaves out (AS09,
    * while Blade C is there. Blade C is pinned to the Lifted row, which only
    * a build can say shows it.
    */
-  function renderLoop(leftOut: boolean) {
+  function renderLoop(
+    leftOut: boolean,
+    options: {
+      /** Tie Blade C back where the links reach: the loop closes. */
+      closed?: boolean;
+      /** A grounded fourth part, which no motion moves. */
+      stand?: boolean;
+      /** Hold the worker's answer to the parts until `answer()`. */
+      held?: boolean;
+    } = {}
+  ) {
     const fixture = scissorsManager({ joint: true, screw: true });
     const recorder = recordingExecute(fixture.manager);
     recorder.execute(
@@ -1325,13 +1335,33 @@ describe('Interference of a loop through a part its pinned row leaves out (AS09,
             name: 'Blade C',
             bodyId: fixture.screw!,
             grounded: false
-          }
+          },
+          ...(options.stand
+            ? [
+                {
+                  componentId: 'comp_s',
+                  name: 'Stand',
+                  bodyId: fixture.b,
+                  grounded: true,
+                  placement: {
+                    ...IDENTITY_PLACEMENT,
+                    translation: { x: 300, y: 0, z: 0 }
+                  }
+                }
+              ]
+            : [])
         ]
       })
     );
     for (const joint of [
       { id: 'j_bc', parent: 'comp_b', at: 50, child: 'comp_c', to: 0 },
-      { id: 'j_ca', parent: 'comp_c', at: 50, child: 'comp_a', to: 200 }
+      {
+        id: 'j_ca',
+        parent: 'comp_c',
+        at: 50,
+        child: 'comp_a',
+        to: options.closed ? 100 : 200
+      }
     ])
       recorder.execute(
         commandFactories.addAssemblyJoint({
@@ -1365,42 +1395,65 @@ describe('Interference of a loop through a part its pinned row leaves out (AS09,
         ...live.assembly!,
         components: live.assembly!.components.map((c) =>
           c.id === 'comp_c' ? { ...c, configurationId: 'row_b' } : c
+        ),
+        // Closed, the blades stand in line: the pivot at 0°.
+        joints: live.assembly!.joints.map((j) =>
+          options.closed && j.id === 'joint_pin' ? { ...j, values: [0] } : j
         )
       }
     };
-    const check = vi.fn<CheckInterference>(async () => ({
-      pairs: [{ a: 'comp_a', b: 'comp_b', verdict: clearVerdict }],
-      missing: []
-    }));
-    // The worker's answer for Blade C: Lifted shows nothing for it, or it.
+    const check = vi.fn<CheckInterference>(async (_document, operands) => {
+      const ids = operands.map((o) => o.componentId);
+      const pairs: AssemblyInterferenceReport['pairs'] = [];
+      ids.forEach((a, i) =>
+        ids
+          .slice(i + 1)
+          .forEach((b) => pairs.push({ a, b, verdict: clearVerdict }))
+      );
+      return { pairs, missing: [] };
+    });
+    // The worker's answer for Blade C: Lifted shows nothing for it, or
+    // shows it (with no exact solid, a mesh reference is missing too).
+    let answer = () => {};
     const sweep = vi.fn<AssemblySweepCheck>(
-      async (_document, _parts, positions) => ({
-        positions: positions.map((position) => ({
-          at: position.at,
-          pairs: position.pairs.map(([a, b]) => ({
-            a,
-            b,
-            verdict: clearVerdict
-          }))
-        })),
-        missing: leftOut ? ['comp_c'] : [],
-        configurations: { comp_c: { rowId: 'row_b', rowName: 'Lifted' } }
-      })
+      async (_document, _parts, positions) => {
+        if (options.held && positions.length === 0)
+          await new Promise<void>((resolve) => {
+            answer = resolve;
+          });
+        return {
+          positions: positions.map((position) => ({
+            at: position.at,
+            pairs: position.pairs.map(([a, b]) => ({
+              a,
+              b,
+              verdict: clearVerdict
+            }))
+          })),
+          missing: ['comp_c'],
+          configurations: { comp_c: { rowId: 'row_b', rowName: 'Lifted' } },
+          ...(leftOut ? { leftOut: ['comp_c'] } : {})
+        };
+      }
     );
     const onStatus = vi.fn();
-    render(
+    const element = (shown: ProjectDocument) => (
       <AssemblyPanel
-        document={document}
+        document={shown}
         execute={recorder.execute}
         onStatus={onStatus}
         checkInterference={check}
         checkInterferenceSweep={sweep}
       />
     );
+    const view = render(element(document));
     return {
       check,
       sweep,
       onStatus,
+      document,
+      answer: () => answer(),
+      rerender: (shown: ProjectDocument) => view.rerender(element(shown)),
       section: () => screen.getByRole('region', { name: 'Interference' })
     };
   }
@@ -1468,5 +1521,48 @@ describe('Interference of a loop through a part its pinned row leaves out (AS09,
       .section()
       .querySelector('.assembly-interference-motion [aria-live]');
     expect(line).toHaveTextContent(OPEN);
+  });
+  it('never covers the pairs a sweep leaves at rest with a check made with other parts left out (review)', async () => {
+    // Closed at rest: Check runs at once, with Blade C counted. Sweeping
+    // the pivot moves the closed loop, so the sweep asks the rows first
+    // and plans without Blade C.
+    const { section, sweep } = renderLoop(true, { closed: true, stand: true });
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
+    });
+    expect(sweep).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
+    });
+    expect(sweep.mock.calls[0]![2]).toEqual([]);
+    // The blade and the stand stay at rest, but the check posed the parts
+    // with Blade C: its verdict is not this sweep's.
+    expect(section()).not.toHaveTextContent('clear in the check above');
+    expect(section()).toHaveTextContent('left at rest, not checked');
+  });
+
+  it('posts a refusal resolved after the parts changed as out of date (review)', async () => {
+    const shown = renderLoop(false, { held: true });
+    await act(async () => {
+      fireEvent.click(
+        within(shown.section()).getByRole('button', { name: 'Check' })
+      );
+    });
+    // The assembly changes while the worker builds the row.
+    shown.rerender({
+      ...shown.document,
+      version: shown.document.version + 1,
+      name: 'Changed'
+    });
+    await act(async () => {
+      shown.answer();
+    });
+    expect(shown.check).not.toHaveBeenCalled();
+    expect(shown.onStatus).not.toHaveBeenCalledWith(
+      expect.stringMatching(OPEN)
+    );
+    expect(shown.onStatus).toHaveBeenLastCalledWith(
+      expect.stringMatching(/changed during the check/)
+    );
   });
 });

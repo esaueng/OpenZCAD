@@ -96,9 +96,11 @@ export function assemblyPendingRowParts(
  * Assemble draws nothing for such a part, so no loop runs through it.
  *
  * It asks `check` (the sweep's worker request) for no position at all, so
- * the worker only builds the rows and resolves the parts. A part whose row
- * shows a body, or that the main thread already has missing, is not
- * listed. Nothing is listed when a build read was not clean: a stand-in
+ * the worker only builds the rows and resolves the parts, and reads the
+ * parts it says their row shows no body for (`leftOut`). A part whose row
+ * shows a body, even one with no exact solids to check (a mesh reference,
+ * which is missing from the check but drawn and joined), or that the main
+ * thread already has missing, is not listed. Nothing is listed when a build read was not clean: a stand-in
  * may show nothing where the row shows a body, so the part is still
  * judged present. A row that cannot be built refuses as the check does.
  */
@@ -120,10 +122,7 @@ export async function assemblyRowLeftOutParts(
   );
   if (report.provisional) return new Set();
   return new Set(
-    report.missing.filter(
-      (componentId) =>
-        pending.has(componentId) && report.configurations?.[componentId]
-    )
+    (report.leftOut ?? []).filter((componentId) => pending.has(componentId))
   );
 }
 

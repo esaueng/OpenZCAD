@@ -3718,6 +3718,12 @@ interface AssemblyCheckRowPart {
   /** The row's build waited on a font or source (`ExportBuildState`). */
   waiting: boolean;
   /**
+   * AS09 (#2914): the row built and shows no body for the part, so
+   * Assemble draws nothing for it. False where it shows one, even one
+   * with no exact solids (a mesh reference), and where it did not build.
+   */
+  leftOut?: true;
+  /**
    * F06 (#2464): why the row failed as the model stands (it could not be
    * applied, solved or built); absent for a row that built, and for one
    * the solver failed in this moment. A check with such a part refuses
@@ -9722,7 +9728,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       part: AssemblyRowNamedPart,
       built: boolean,
       solids: Uint8Array | null,
-      state: ExportBuildState
+      state: ExportBuildState,
+      leftOut = false
     ): [string, AssemblyCheckRowPart] => [
       part.componentId,
       {
@@ -9732,7 +9739,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         built,
         solids,
         provisional: !state.clean,
-        waiting: state.waiting
+        waiting: state.waiting,
+        ...(leftOut ? { leftOut: true as const } : {})
       }
     ];
     const result = await this.withRowBuild(
@@ -9772,7 +9780,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           waiting: result.kind === 'stand-in' && result.waiting
         };
         return result.built.map(({ part, solids }) =>
-          entry(part, true, solids, state)
+          entry(part, true, solids, state, part.rowBodyId === null)
         );
       }
       case 'failed': {
@@ -12085,13 +12093,17 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               }
             }
           });
+          const leftOut = components
+            .map((component) => component.componentId)
+            .filter((componentId) => rows.get(componentId)?.leftOut);
           return {
             positions: results,
             missing: resolved.missing,
             ...(Object.keys(resolved.configurations).length > 0
               ? { configurations: resolved.configurations }
               : {}),
-            ...checkedBuildsState(state, rows)
+            ...checkedBuildsState(state, rows),
+            ...(leftOut.length > 0 ? { leftOut } : {})
           };
         } finally {
           for (const solid of restored) {

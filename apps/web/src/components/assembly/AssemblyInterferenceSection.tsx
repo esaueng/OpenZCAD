@@ -47,6 +47,11 @@ type CheckState =
       key: string;
       report: AssemblyInterferenceReport;
       /**
+       * #2914: the pinned parts the worker found their rows leave out, which
+       * the check posed the rest without; empty when it asked none.
+       */
+      leftOut: string[];
+      /**
        * The pinned rows on screen when the result was posted
        * (`InterferenceRows.notFinal`). Read then and never again.
        */
@@ -194,7 +199,8 @@ export function AssemblyInterferenceSection({
     };
     const checkParts = (
       parts: AssemblyInterferenceOperand[],
-      unresolved: readonly string[]
+      unresolved: readonly string[],
+      leftOut: string[]
     ) =>
       check(document, parts).then((report) => {
         if (abandoned()) return;
@@ -210,6 +216,7 @@ export function AssemblyInterferenceSection({
           kind: 'done',
           key,
           report: merged,
+          leftOut,
           rows: now.rows.notFinal
         });
         // Of the parts as they were when it started: not the current ones.
@@ -222,7 +229,7 @@ export function AssemblyInterferenceSection({
         );
       }, failed);
     if (!decidable || !checkSweep) {
-      void checkParts(operands, missing);
+      void checkParts(operands, missing, []);
       return;
     }
     // #2914: the parts the worker's rows leave out are missing, and the
@@ -232,10 +239,15 @@ export function AssemblyInterferenceSection({
       const parts = assemblyInterferenceOperands(document, undefined, leftOut);
       if (parts.open) {
         setState({ kind: 'refused', key, message: parts.open });
-        onStatus(parts.open);
+        // Of the parts as they were when it started: not the current ones.
+        onStatus(
+          current.current.key !== key
+            ? INTERFERENCE_OUTDATED_STATUS
+            : parts.open
+        );
         return;
       }
-      void checkParts(parts.operands, parts.missing);
+      void checkParts(parts.operands, parts.missing, [...leftOut]);
     }, failed);
   };
   const pinnedNames = (decidable ?? []).map(
@@ -400,6 +412,7 @@ export function AssemblyInterferenceSection({
           document={document}
           model={model}
           rest={currentRest}
+          restLeftOut={state.kind === 'done' ? state.leftOut : []}
           check={checkSweep}
           rows={shown}
           {...(onCheckStart ? { onStart: onCheckStart } : {})}

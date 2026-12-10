@@ -84,6 +84,11 @@ function plural(count: number, one: string, many = `${one}s`) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/** Whether two sets of left-out parts are the same (#2914). */
+function sameParts(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id) => b.includes(id));
+}
+
 const sourceValue = (source: AssemblySweepSource) =>
   source.kind === 'joint'
     ? `joint:${source.jointId}:${source.dof}`
@@ -120,6 +125,7 @@ export function AssemblyMotionInterference({
   document,
   model,
   rest,
+  restLeftOut = [],
   check,
   rows = NO_INTERFERENCE_ROWS,
   onStart,
@@ -130,6 +136,12 @@ export function AssemblyMotionInterference({
   model: string;
   /** The static check's result, when it is of the model as it is now. */
   rest: AssemblyInterferenceReport | null;
+  /**
+   * #2914: the pinned parts `rest` was checked without. Its verdicts are
+   * taken only by a sweep that left out the same parts: with others left
+   * out, a part can be posed elsewhere than the check posed it.
+   */
+  restLeftOut?: readonly string[];
   check: AssemblySweepCheck;
   /** The pinned configuration rows as the view draws them. */
   rows?: InterferenceRows;
@@ -215,8 +227,8 @@ export function AssemblyMotionInterference({
   // the static result it may take for the pairs left at rest, and the rows
   // the view draws by then. Read only while mounted: once the section is
   // gone nothing is current.
-  const current = useRef({ key, rest, rows });
-  current.current = { key, rest, rows };
+  const current = useRef({ key, rest, restLeftOut, rows });
+  current.current = { key, rest, restLeftOut, rows };
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -279,7 +291,10 @@ export function AssemblyMotionInterference({
         const again = planAssemblySweep(document, source, undefined, leftOut);
         if (!again.ok) {
           setState({ kind: 'refused', key, message: again.reason });
-          onStatus(again.reason);
+          // Of the motion and parts as they were when it started.
+          onStatus(
+            current.current.key !== key ? SWEEP_OUTDATED_STATUS : again.reason
+          );
           return null;
         }
         return sweep(again.plan, [...leftOut]);
@@ -309,7 +324,12 @@ export function AssemblyMotionInterference({
             ? SWEEP_OUTDATED_STATUS
             : (describeNotFinal('sweep', report, now.rows.notFinal)?.status ??
                 describeSweepSummary(
-                  summarizeSweptPairs(coverSweepRestPairs(report, now.rest)),
+                  summarizeSweptPairs(
+                    coverSweepRestPairs(
+                      report,
+                      sameParts(leftOut, now.restLeftOut) ? now.rest : null
+                    )
+                  ),
                   report.checked,
                   label
                 ).status)
@@ -372,7 +392,10 @@ export function AssemblyMotionInterference({
     state.kind === 'done'
       ? {
           ...state,
-          report: coverSweepRestPairs(state.report, stale ? null : rest)
+          report: coverSweepRestPairs(
+            state.report,
+            stale || !sameParts(state.leftOut, restLeftOut) ? null : rest
+          )
         }
       : null;
   // Beside the rows as they stood when it was posted, as the check above.
