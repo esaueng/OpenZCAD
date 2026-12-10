@@ -320,8 +320,13 @@ describe('validated feature commit', () => {
         featureName: 'Approximate profile',
         featureId: resultFeatureId,
         resultBodyId,
+        validatingMessage: 'Checking the copy of Error Check…',
         successMessage: 'Duplicated Error Check.'
       });
+    });
+    // #2449: and so is the progress line before it.
+    expect(onStatus).toHaveBeenCalledWith('Checking the copy of Error Check…', {
+      tone: 'ready'
     });
     expect(onStatus).toHaveBeenLastCalledWith('Duplicated Error Check.', {
       tone: 'ready'
@@ -1253,7 +1258,8 @@ describe('validated STEP import', () => {
       refusal: true
     });
     expect(onStatus.mock.calls[0]).toEqual([
-      'Rebuilding frame.step with the exact geometry kernel…'
+      'Rebuilding frame.step with the exact geometry kernel…',
+      { tone: 'ready' }
     ]);
     // An import has no feature form; its refusal must not land in whichever
     // inspector happens to be open.

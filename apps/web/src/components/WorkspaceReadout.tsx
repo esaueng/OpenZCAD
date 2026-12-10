@@ -655,6 +655,21 @@ export function WorkspaceReadout({
     rowBefore.current = height;
     if (refusal && shown && before > 0 && height > before) setEntering(true);
   }, [compactShell, statusBody, shown, refusal, shownStatus, expanded]);
+  // The row a drawn refusal stands at follows the window: widened until its
+  // three lines fit on one, the Undo above comes down to that one, and the
+  // next three-line refusal had to wait for its glide back up. Remembered
+  // at its earlier three lines, it stood at once under the toast's foot
+  // (#2449).
+  useLayoutEffect(() => {
+    if (compactShell || !statusBody || !shown || !refusal) return;
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const height = statusBody.getBoundingClientRect().height;
+      if (height > 0) rowBefore.current = height;
+    });
+    observer.observe(statusBody);
+    return () => observer.disconnect();
+  }, [compactShell, statusBody, shown, refusal]);
   // Drawn hidden for a frame, then handed to the delayed fade.
   useEffect(() => {
     if (!entering) return;
