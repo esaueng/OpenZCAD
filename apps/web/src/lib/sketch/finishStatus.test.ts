@@ -208,6 +208,46 @@ describe('Finish Sketch wiring (#2471)', () => {
     ).toMatch(/\),\s*opening\s*\);/);
   });
 
+  it('lets a result from an opening the user left neither save nor speak', () => {
+    // Review of #2998: Finish no longer waits for another opening's work,
+    // so its late result must not land in a later opening (this sketch
+    // opened again) or replace that opening's Finish status.
+    const commit = between(
+      'async function runSketchEditCommit(',
+      'function applySketchHistoryEdit('
+    );
+    const left = /if \(sketchEntryRef\.current !== opening\) return false;/g;
+    const checks = [...commit.matchAll(left)].map((match) => match.index);
+    expect(checks).toHaveLength(2);
+    expect(checks[0]).toBeLessThan(commit.indexOf('await import('));
+    expect(checks[1]).toBeGreaterThan(commit.indexOf('await checkSketchEdit('));
+    expect(checks[1]).toBeLessThan(commit.indexOf('sketchEditRaceRefusal('));
+    expect(app).toMatch(
+      /openingScoped\(\(\) => sketchEntryRef\.current, opening, setStatus\)/
+    );
+    // Every solving handler speaks through its opening's status line.
+    const handlers = [
+      ...app.matchAll(
+        /setSketchSolving\(true, opening\);\s*const openingStatus = sketchOpeningStatus\(opening\);/g
+      )
+    ].map((match) => match.index);
+    expect(handlers).toHaveLength(11);
+    for (const start of handlers) {
+      const body = app.slice(
+        start,
+        app.indexOf('setSketchSolving(false, opening)', start)
+      );
+      expect(body).not.toMatch(/\bsetStatus\(/);
+    }
+    expect(app).toMatch(/setStatus: sketchOpeningStatus\(opening\),/);
+    // Solve's own guard drops a result for an earlier opening.
+    expect(
+      between('async function handleSolveSketch(', 'catch (error)')
+    ).toMatch(
+      /session\.session\.sketchId !== startedSketchId \|\|\s*(?:\/\/[^\n]*\n\s*)*sketchEntryRef\.current !== opening\s*\) \{/
+    );
+  });
+
   it('closes only the opening it was asked for after the drawing queue too', () => {
     // Re-check of #2934: B opened and A reopened while inferred relations
     // settle must not let the earlier Finish close the reopened A.

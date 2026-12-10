@@ -73,3 +73,20 @@ export class SketchOpeningWork {
       .map(([work]) => work);
   }
 }
+
+/**
+ * `publish` for work begun in sketch opening `opening`: it goes through
+ * only while that opening is still the current one. Once the user opened
+ * another sketch, or this one again, that opening's Finish no longer waits
+ * for the work, so a late result must not replace what the later opening
+ * says, its Finish status included (#2998).
+ */
+export function openingScoped<Args extends unknown[]>(
+  currentOpening: () => number,
+  opening: number,
+  publish: (...args: Args) => void
+): (...args: Args) => void {
+  return (...args) => {
+    if (currentOpening() === opening) publish(...args);
+  };
+}

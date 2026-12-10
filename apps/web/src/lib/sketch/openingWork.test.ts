@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SketchOpeningWork } from './openingWork';
+import { openingScoped, SketchOpeningWork } from './openingWork';
 
 /** Resolves to whether `wait` settled within `ms`. */
 async function settlesWithin(wait: Promise<void>, ms: number) {
@@ -100,5 +100,41 @@ describe('SketchOpeningWork (#2998)', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(settled).toBe(true);
+  });
+});
+
+describe('openingScoped (review of #2998)', () => {
+  it('keeps B’s Finish status when A’s solve answers after B closed', async () => {
+    const work = new SketchOpeningWork();
+    let current = A;
+    const status: string[] = [];
+    const publish = (text: string) => status.push(text);
+    // A slow Solve in A; its handler speaks through A's scoped status.
+    work.setSolving(true, A);
+    const fromA = openingScoped(() => current, A, publish);
+    // The user opens B from History and finishes it at once.
+    current = B;
+    await work.settle(B);
+    publish('Sketch B finished.');
+    // A's solve then answers, and its handler ends.
+    fromA('The sketch changed while the solver ran. Solve again.');
+    work.setSolving(false, A);
+    expect(status.at(-1)).toBe('Sketch B finished.');
+    expect(work.anySolving()).toBe(false);
+  });
+
+  it('says nothing for an earlier opening of the same sketch', () => {
+    let current = A;
+    const status: string[] = [];
+    const fromA = openingScoped(
+      () => current,
+      A,
+      (text: string) => status.push(text)
+    );
+    fromA('Applying distance…');
+    // A left and opened again: a new opening.
+    current = A + 2;
+    fromA('Solved sketch · 2 entities updated.');
+    expect(status).toEqual(['Applying distance…']);
   });
 });
