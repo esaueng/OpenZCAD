@@ -12,7 +12,7 @@ import type {
   ProjectDocument,
   TopologySelection
 } from '@openzcad/shared';
-import { listFeaturesInOrder } from '@openzcad/document-core';
+import { findFeature, listFeaturesInOrder } from '@openzcad/document-core';
 import { featureHistory, featureResultBodyIds } from './featureHistory';
 import { resolveSelectionTopology } from './selectionFeature';
 
@@ -138,6 +138,42 @@ function blendFacesOf(
         ...(face.reference ? { reference: face.reference } : {})
       }))
   );
+}
+
+/**
+ * #2371: the bodies left selected once an in-place edit of `featureId`
+ * lands. While a body command runs, its picks are the selection (a
+ * pattern's seed, a Boolean's operands), and the edited feature consumes
+ * them: kept after Done, the readout went on sizing the consumed seed. The
+ * selection becomes what the feature's History row selects on the
+ * committed model instead: its rebuilt result while that is on screen, or
+ * nothing when a later feature consumed it (its row lights faces then).
+ */
+export function committedEditBodySelection(
+  document: ProjectDocument,
+  featureId: FeatureId,
+  /** Whether a body is on screen as the edit lands. */
+  isVisible: (bodyId: BodyId) => boolean
+): BodyId[] {
+  const feature = findFeature(document, featureId);
+  if (!feature) return [];
+  const focus = historyFeatureFocus(document, feature, isVisible);
+  return focus.kind === 'bodies' ? focus.bodyIds : [];
+}
+
+/**
+ * #2371: the selection once an edit lands. Only the command's own picks
+ * (the very array it mirrored into the selection) give way to `next`. Any
+ * other selection is one the user made while Done validated and stays,
+ * even when it names the same bodies: a fresh pick of the seed is the
+ * user's, so the arrays are compared by identity, not by contents.
+ */
+export function selectionAfterCommittedEdit(
+  current: BodyId[],
+  commandPicks: readonly BodyId[] | null,
+  next: BodyId[]
+): BodyId[] {
+  return commandPicks !== null && current === commandPicks ? next : current;
 }
 
 /** The consumed bodies a focus draws as ghosts, resolved for the viewer. */
