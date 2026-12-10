@@ -4544,8 +4544,82 @@ function angleLayout(
     ],
     0
   );
+  // #2289: the arc breaks where the label's text lies on it (a wide or
+  // stacked label reaches it beside or below the bisector), so no stroke
+  // runs through the value in the drawing or its exports.
+  const inset = LABEL_BOX_PAD_MM - ANGLE_TEXT_GAP_MM;
+  const runs = outsideBox(points, {
+    x: placed.box.x + inset,
+    y: placed.box.y + inset,
+    width: placed.box.width - 2 * inset,
+    height: placed.box.height - 2 * inset
+  });
+  strokes.splice(
+    0,
+    1,
+    ...runs.map((run): SheetStroke => ({ kind: 'dimension', points: run }))
+  );
   strokes.push(...placed.strokes);
   return { strokes, texts: placed.texts, box: placed.box };
+}
+
+/** The padding {@link placedLabel} sets round a label's text in its box. */
+const LABEL_BOX_PAD_MM = 0.8;
+/** How far an angle's dimension arc stops short of its label's text. */
+const ANGLE_TEXT_GAP_MM = 0.4;
+
+/**
+ * The runs of a polyline (flat x, y pairs) outside an axis-aligned box: each
+ * segment is clipped to the parts of it beyond the box.
+ */
+function outsideBox(points: number[], box: AnnotationBox): number[][] {
+  const x0 = box.x;
+  const x1 = box.x + box.width;
+  const y0 = box.y;
+  const y1 = box.y + box.height;
+  const runs: number[][] = [];
+  let run: number[] = [];
+  const end = () => {
+    if (run.length >= 4) runs.push(run);
+    run = [];
+  };
+  for (let i = 0; i + 3 < points.length; i += 2) {
+    const px = points[i]!;
+    const py = points[i + 1]!;
+    const dx = points[i + 2]! - px;
+    const dy = points[i + 3]! - py;
+    // Liang-Barsky: the parameter range of the segment within the box.
+    let enter = 0;
+    let leave = 1;
+    for (const [p, q] of [
+      [-dx, px - x0],
+      [dx, x1 - px],
+      [-dy, py - y0],
+      [dy, y1 - py]
+    ] as const) {
+      if (p === 0) {
+        if (q < 0) enter = 2;
+        continue;
+      }
+      const t = q / p;
+      if (p < 0) enter = Math.max(enter, t);
+      else leave = Math.min(leave, t);
+    }
+    if (enter >= leave) {
+      if (run.length === 0) run.push(px, py);
+      run.push(px + dx, py + dy);
+      continue;
+    }
+    // A segment starting inside the box adds nothing before it leaves.
+    if (enter > 0) {
+      if (run.length === 0) run.push(px, py);
+      run.push(px + dx * enter, py + dy * enter);
+    }
+    end();
+    if (leave < 1) run.push(px + dx * leave, py + dy * leave, px + dx, py + dy);
+  }
+  end();
+  return runs;
 }
 
 /**
