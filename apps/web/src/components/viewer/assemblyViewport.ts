@@ -174,6 +174,11 @@ export class AssemblyViewport {
   private explodeDrag: ExplodeDrag | null = null;
   /** Where the held pointer last was, to re-hover after a cancel (#2319). */
   private pressEvent: PointerEvent | null = null;
+  /**
+   * A cancelled drag's pointer, hovered again once the viewer draws the
+   * restored pose: the parts under it move back after the cancel (#2319).
+   */
+  private cancelHover: PointerEvent | null = null;
   private hoverEvent: PointerEvent | null = null;
   private hoverFrame: number | null = null;
 
@@ -226,6 +231,9 @@ export class AssemblyViewport {
       this.glyphs.setMarker(null);
       if (!this.press) this.hideChip();
     }
+    const rehover = this.cancelHover;
+    if (!view || changed) this.cancelHover = null;
+    if (view && changed && rehover && !this.press) this.hover(rehover);
     if (changed) this.deps.refreshShadowMap();
     this.deps.requestRender();
   }
@@ -377,6 +385,7 @@ export class AssemblyViewport {
     event.stopPropagation();
     event.preventDefault();
     this.hideChip();
+    this.cancelHover = null;
     const tool = getAssemblyRuntime().jointTool;
     if (tool) {
       if (tool.step !== 'review') this.pickFrame(event);
@@ -438,9 +447,13 @@ export class AssemblyViewport {
         );
       return;
     }
+    // A button still held after Escape: the restored pose re-hovers here.
+    if (this.cancelHover && event.target === this.deps.canvas)
+      this.cancelHover = event;
     // Hover with no button: Build's preselection stays out of Assemble.
     if (event.buttons !== 0 || event.target !== this.deps.canvas) return;
     event.stopPropagation();
+    this.cancelHover = null;
     this.hoverEvent = event;
     if (this.hoverFrame === null)
       this.hoverFrame = requestAnimationFrame(() => {
@@ -501,6 +514,7 @@ export class AssemblyViewport {
   private onPointerLeave = (): void => {
     if (!this.view || this.press) return;
     this.hoverEvent = null;
+    this.cancelHover = null;
     this.glyphs.setMarker(null);
     this.hideChip();
     this.deps.requestRender();
@@ -523,7 +537,7 @@ export class AssemblyViewport {
   /**
    * Ends a press or drag; `cancel` puts a dragged joint back and, since no
    * release or move follows to do it (#2319), swaps the grabbing cursor for
-   * what the pointer now hovers.
+   * what the pointer now hovers, again once the restored pose is drawn.
    */
   private endGesture(cancel: boolean) {
     const at = this.pressEvent;
@@ -544,6 +558,7 @@ export class AssemblyViewport {
     this.explodeDrag = null;
     this.hideChip();
     if (cancel && this.view) {
+      this.cancelHover = at;
       if (at) this.hover(at);
       else this.setCursor('');
     }
