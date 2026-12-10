@@ -2460,6 +2460,86 @@ describe('DrawingWorkspace', () => {
       );
     });
 
+    it('refuses a lower deviation above the upper with a message on the field, then takes a correction (#2287)', async () => {
+      const { field, type, updates } = await tolerancedOn('mm', {
+        kind: 'deviation',
+        upper: 0.013,
+        lower: 0,
+        units: 'mm'
+      });
+      await type('lower', '0.02');
+      expect(updates()).toHaveLength(0);
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(
+        'The lower deviation must be below the upper, +0.013 mm.'
+      );
+      // The field shows the stored bound again, described by the message.
+      expect(Number(field('lower').value)).toBe(0);
+      expect(field('lower')).toHaveAccessibleDescription(
+        'The lower deviation must be below the upper, +0.013 mm.'
+      );
+      await type('lower', '-0.004');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(field('lower')).not.toHaveAttribute('aria-describedby');
+      expect(
+        (updates().at(-1)!.payload as { annotation: DrawingLinearDimension })
+          .annotation.tolerance
+      ).toEqual({
+        kind: 'deviation',
+        upper: 0.013,
+        lower: -0.004,
+        units: 'mm'
+      });
+    });
+
+    it('refuses an upper limit at or below the lower with a message (#2287)', async () => {
+      const { type, updates } = await tolerancedOn('inch', {
+        kind: 'limits',
+        upper: 0.002,
+        lower: -0.001,
+        units: 'inch'
+      });
+      await type('upper', '-0.001');
+      expect(updates()).toHaveLength(0);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The upper deviation must be above the lower, -0.001 in.'
+      );
+    });
+
+    it('names a refused bound as stored when the pair is in other units (#2287 review)', async () => {
+      // 7 mm shows as 0.275591 in, but 0.275590945 in is 7.00001 mm.
+      const { field, type, updates } = await tolerancedOn('inch', {
+        kind: 'deviation',
+        upper: 7,
+        lower: 0,
+        units: 'mm'
+      });
+      expect(field('upper').value).toBe('0.275591');
+      await type('lower', '0.275590945');
+      expect(updates()).toHaveLength(0);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The lower deviation must be below the upper, +0.275591 in (+7 mm).'
+      );
+    });
+
+    it('refuses a zero ± amount with a message (#2287)', async () => {
+      const { updates } = await tolerancedOn('mm', {
+        kind: 'symmetric',
+        value: 0.05,
+        units: 'mm'
+      });
+      const amount = screen.getByRole<HTMLInputElement>('spinbutton', {
+        name: 'Tolerance amount'
+      });
+      await userEvent.clear(amount);
+      await userEvent.type(amount, '0{Enter}');
+      expect(updates()).toHaveLength(0);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The ± amount must be greater than zero.'
+      );
+      expect(Number(amount.value)).toBe(0.05);
+    });
+
     it('restates the pair in the sheet’s units when both bounds are exact there (re-check P2)', async () => {
       // 0.0008 mm is 0.0000315 in, so the pair moves to millimetres, where
       // its lower bound, 0.00001 in, would be 0.000254 mm, exact, while

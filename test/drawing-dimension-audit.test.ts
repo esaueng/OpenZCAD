@@ -627,3 +627,56 @@ describe('D06 dimension audit: blends', () => {
     expect(audit.required).toBe(before.required);
   });
 });
+
+describe('D06 dimension audit: kinds it does not read', () => {
+  it('says a resolved arc angle is outside the check, and a broken one measures nothing (#2288)', async () => {
+    const { bodies, bodyId, body } = await build(roundedOperations());
+    const arc = refOf(bodyId, circleEdge(body, 5, { y: body.bbox.min.y }));
+    const arcAngle = (
+      name: string,
+      edge: DrawingEdgeRef,
+      extra: Partial<DrawingAnnotation> = {}
+    ) =>
+      ({
+        annotationId: id(name),
+        kind: 'arc-angle',
+        viewId: frontId,
+        edge,
+        placementMm: { x: 20, y: 20 },
+        ...extra
+      }) as DrawingAnnotation;
+    const audit = auditDrawingDimensions(
+      sheetOf(bodyId, [
+        arcAngle('arc', arc),
+        // The same arc, toleranced as in the report.
+        arcAngle('toleranced', arc, {
+          tolerance: { kind: 'deviation', upper: 0.0125, lower: -0.000001 }
+        }),
+        // An edge the model no longer has.
+        arcAngle('broken', { bodyId, hash: 7 }),
+        // A reference dimension states nothing to check.
+        arcAngle('reference', arc, {
+          reference: true
+        })
+      ]),
+      bodies,
+      'mm'
+    );
+    expect(audit.unchecked).toEqual([
+      {
+        annotationId: id('arc'),
+        message:
+          'It measures the angle an arc sweeps, which this check does not read.'
+      },
+      {
+        annotationId: id('toleranced'),
+        message:
+          'It measures the angle an arc sweeps, which this check does not read.'
+      },
+      {
+        annotationId: id('broken'),
+        message: 'It does not measure anything in the current model.'
+      }
+    ]);
+  });
+});

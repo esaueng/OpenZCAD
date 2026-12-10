@@ -12499,7 +12499,14 @@ export function App() {
     editCardSessionRef.current,
     {
       tool,
-      inspectorFeatureId: selectedFeatureNodeId,
+      // A History row re-armed as an in-place command (U09 phase 7) is the
+      // open card for as long as its edit runs, whatever the selection does
+      // meanwhile (the Inspector is not drawn under one). An applied History
+      // as text, an undo or a redo clears the selection and leaves the edit
+      // open on the rebuilt model; read from the selection, its session
+      // changed under it and its next Done was dropped as withdrawn, with
+      // nothing said (#2272).
+      inspectorFeatureId: inPlaceEditFeature?.id ?? selectedFeatureNodeId,
       modelingEditFeatureId: modelingEditFeature?.id ?? null
     }
   );
@@ -23921,6 +23928,13 @@ export function App() {
       // happens to open first while the account is still creating it.
       onCreated: (projectId) => {
         pending.projectId = projectId;
+        // #2266: the workspace is a device preference, so the new project
+        // would open in whichever one was left — Assemble, Draw, View or
+        // Tweak, none of which imports — and the file waited unseen in an
+        // empty project. The import is modeling: it opens in Build, once,
+        // with Measure off as the Build switch leaves it.
+        setMeasuring(false);
+        setWorkspaceMode('build');
       }
     });
     if (!created && pendingStartImportRef.current === pending) {

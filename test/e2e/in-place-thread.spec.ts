@@ -12,7 +12,9 @@ import {
   stubApi,
   MODEL_ONLY,
   clickWorldPoint,
+  enterCommandValue,
   finishInPlaceCommand,
+  modelPanel,
   revealModelPanel,
   setSelectionFilter,
   waitForStillViewport,
@@ -256,6 +258,81 @@ test(
       timeout: 30_000
     });
     expect(await storedThreads(page)).toEqual([created]);
+  }
+);
+
+test(
+  'Edit Thread commits a typed length after History as text rebuilds the boss under it (#2272)',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(300_000);
+    await stubApi(page, { panelLayout: MODEL_ONLY });
+    await openDocument(page, boss());
+    const more = page.getByRole('button', { name: /^More tools/ });
+    if ((await more.getAttribute('aria-expanded')) !== 'true')
+      await more.click();
+    await pressTool(page, /^Thread\b/);
+    await setSelectionFilter(page, 'Face');
+    await clickWorldPoint(page, [0, -6, 10]);
+    const bar = page.getByRole('group', { name: 'Thread command' });
+    await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
+      timeout: 120_000
+    });
+    await finishInPlaceCommand(page, 'Thread');
+    await setSelectionFilter(page, 'Any');
+    const [created] = await storedThreads(page);
+    expect(created?.length).toBeUndefined();
+
+    // Edit Thread from its row, and keep it open.
+    await revealModelPanel(page, 'History');
+    const history = modelPanel(page, 'History');
+    await history
+      .locator('.feature-row', { hasText: 'Thread' })
+      .locator('.feature-row-main')
+      .click();
+    const edit = page.getByRole('group', { name: 'Edit Thread command' });
+    await expect(edit.getByRole('button', { name: /Done/ })).toBeEnabled({
+      timeout: 120_000
+    });
+
+    // An upstream change applied as text rebuilds the boss under the edit.
+    await history.getByRole('button', { name: 'History as text' }).click();
+    const dialog = page.getByRole('dialog', { name: 'History as text' });
+    const text = dialog.getByLabel(/History text, \d+ lines/);
+    const printed = await text.inputValue();
+    expect(printed).toContain('dimensions: { radius: 6, height: 12 }');
+    await text.fill(
+      printed.replace(
+        'dimensions: { radius: 6, height: 12 }',
+        'dimensions: { radius: 6, height: 14 }'
+      )
+    );
+    await dialog.getByRole('button', { name: 'Check' }).click();
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog.getByRole('status')).toHaveText(
+      'Applied as one undo step.',
+      { timeout: 60_000 }
+    );
+    await dialog.getByRole('button', { name: 'Close' }).click();
+
+    // The edit is still open: a typed length is previewed and Done lands it.
+    await expect(edit).toBeVisible();
+    await enterCommandValue(page, 'length', '8.25');
+    await expect(page.getByTestId('command-handle-length')).toHaveText(
+      'Length 8.25 mm'
+    );
+    const done = edit.getByRole('button', { name: /Done/ });
+    await expect(done).toBeEnabled({ timeout: 120_000 });
+    await done.click();
+    // Before the fix Done checked geometry and fell back to the open
+    // preview, saying nothing and storing nothing.
+    await expect(edit).toHaveCount(0, { timeout: 120_000 });
+    await expect(page.getByRole('contentinfo')).toContainText('Edited Thread', {
+      timeout: 30_000
+    });
+    const [edited, ...others] = await storedThreads(page);
+    expect(others).toHaveLength(0);
+    expect(Number(edited?.length)).toBeCloseTo(8.25, 6);
   }
 );
 

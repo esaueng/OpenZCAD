@@ -26,6 +26,7 @@ import {
 import {
   assertDrawingCustomViewSchema,
   assertDrawingExplodedViewSchema,
+  assertDrawingSectionSchema,
   assertDrawingToleranceUnitsSchema,
   assertDrawingViewConfigurationSchema,
   assertDrawingViewScaleSchema,
@@ -244,6 +245,8 @@ export function addDrawingSheet(
       assertDrawingViewScaleSchema(document.schemaVersion);
     if (view.customFrame !== undefined)
       assertDrawingCustomViewSchema(document.schemaVersion);
+    if (view.section !== undefined)
+      assertDrawingSectionSchema(document.schemaVersion);
     assertBodiesExist(document, view.bodyIds);
   }
   return withDrawings(document, (sheets) => {
@@ -423,6 +426,8 @@ export function addDrawingView(
     assertDrawingViewScaleSchema(document.schemaVersion);
   if (input.view.customFrame !== undefined)
     assertDrawingCustomViewSchema(document.schemaVersion);
+  if (input.view.section !== undefined)
+    assertDrawingSectionSchema(document.schemaVersion);
   assertBodiesExist(document, input.view.bodyIds);
   return withDrawings(document, (sheets) => {
     const sheet = sheets[sheetIndex(sheets, input.sheetId)]!;
