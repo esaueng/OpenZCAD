@@ -369,9 +369,13 @@ The scissor lift led to these solver changes:
   from its flat stop was misreported as "cannot pass without flipping". It
   is now a budget stop, and the next sample continues. A fold reached after
   leaving the opposite fold stays singular. Steps shrink as a fold nears, so
-  a request that spends its step budget while conditioning worse is called
-  singular even when the value lies short of any fold, as on main. Telling
-  the two apart needs a look further ahead and is left to a follow-up.
+  a request that spends its step budget while conditioning worse may be
+  short of a fold or short of a value it reaches. A look-ahead of up to 16
+  more steps from the stop (`LOOP_MAX_PROBE_STEPS`), whose poses are never
+  kept, tells them apart (#2813): the stop is singular only when the
+  look-ahead ends at a fold before the requested value; reaching the value,
+  a limit, or the end of its own steps leaves a budget stop, and the next
+  sample carries on.
 - **Mode check.** Each kept singular direction of the passive Jacobian must
   keep its sign across a step, not only their determinant. Driven from the
   pin, a scissor lift's zero span (both links in line) loses two directions
