@@ -2520,13 +2520,15 @@ const OFFSET_SET_DIRECTION_ORDER_TOLERANCE = 1e-9;
 
 /**
  * The refusal for a face set two of whose faces point opposite ways, such as
- * a top and the bottom under it: one signed offset would thicken one and thin
- * the other. The workspace refuses such a set up front in these words
+ * a top and the bottom under it. It names the guard and nothing more: every
+ * face of a set moves along its own outward normal, so one positive offset
+ * would move a top and a bottom both outward, not thin either (#2320). The
+ * workspace refuses such a set up front in these words
  * (`OFFSET_SET_OPPOSITE_NORMALS`, pinned to this by
  * `test/offset-faces-workspace.test.ts`).
  */
 export const OFFSET_FACES_OPPOSITE_NORMALS =
-  'The selected faces face opposite ways, so one offset would thicken one and thin the other. Offset them separately.';
+  'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.';
 
 /** Face N (1-based, N ≥ 2) of an offset set no longer resolves as picked. */
 function offsetSetFaceDrifted(index: number, cause?: unknown): Error {

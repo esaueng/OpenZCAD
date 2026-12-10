@@ -342,8 +342,8 @@ test('refuses a face set whose faces face opposite ways, by name', async ({
 }) => {
   test.setTimeout(120_000);
   const canvas = await openSlottedBlock(page, 'Offset face set refusal');
-  // The slot's two walls face each other across it: one offset would
-  // thicken one side and thin the other.
+  // The slot's two walls face each other across it, so they point in
+  // opposite directions and one Offset Faces edit does not take both.
   await expect
     .poll(
       () =>
@@ -364,7 +364,7 @@ test('refuses a face set whose faces face opposite ways, by name', async ({
     .getByRole('button', { name: 'Selection: Offset', exact: true })
     .click();
   await expect(page.getByRole('contentinfo')).toContainText(
-    'The selected faces face opposite ways'
+    'Offset Faces cannot edit faces that point in opposite directions together.'
   );
   await expect(
     page.getByRole('region', { name: 'Offset Faces operation' })

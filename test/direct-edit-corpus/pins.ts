@@ -47,13 +47,13 @@ export interface RefusalPin {
 
 /**
  * The `plate-opposed-caps-offset-faces-*` pins are a designed refusal,
- * not a defect: a plate's top and bottom face opposite ways, and one signed
- * offset cannot move both. They are pinned so a face set's capture is proven
+ * not a defect: a plate's top and bottom face opposite ways, and one
+ * Offset Faces edit does not take both. They are pinned so a face set's capture is proven
  * to replay as the whole set (M07). Replayed as its first face alone, the
  * same capture would commit and fail its pin.
  */
 const OPPOSED_CAPS_REFUSAL =
-  'The selected faces face opposite ways, so one offset would thicken one and thin the other.';
+  'Offset Faces cannot edit faces that point in opposite directions together.';
 
 export const REFUSAL_PINS: RefusalPin[] = [
   {

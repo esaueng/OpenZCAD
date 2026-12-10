@@ -401,7 +401,7 @@ describe('offsetting a face set', () => {
     );
     expect(derived.warnings).toHaveLength(1);
     expect(derived.warnings[0]).toContain(
-      'The selected faces face opposite ways, so one offset would thicken one and thin the other. Offset them separately.'
+      'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.'
     );
     expect(derived.bodyRepresentations[bodyId]!.volume).toBeCloseTo(
       PLATE_VOLUME + 2 * POST_AREA * POST_HEIGHT,
@@ -582,7 +582,7 @@ describe('offsetting a face set', () => {
     );
     expect(derived.warnings).toHaveLength(1);
     expect(derived.warnings[0]).toContain(
-      'The selected faces face opposite ways, so one offset would thicken one and thin the other. Offset them separately.'
+      'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.'
     );
     expect(derived.bodyRepresentations[bodyId]!.volume).toBeCloseTo(
       PLATE_VOLUME + 2 * POST_AREA * POST_HEIGHT,
