@@ -56,7 +56,8 @@ describe('stackPmiCards (#2376)', () => {
         left: 400 + PMI_CARD_OFFSET,
         top: 300 - PMI_CARD_OFFSET - POSITION.height,
         offsetY: 0,
-        leader: false
+        leader: false,
+        leaderEnd: { x: PMI_CARD_OFFSET, y: -PMI_CARD_OFFSET }
       }
     ]);
   });
@@ -74,6 +75,11 @@ describe('stackPmiCards (#2376)', () => {
     expect(placements[1]!.top + PERPENDICULARITY.height + PMI_CARD_GAP).toBe(
       placements[0]!.top
     );
+    // Its leader reaches the raised card's lower-left corner.
+    expect(placements[1]!.leaderEnd).toEqual({
+      x: PMI_CARD_OFFSET,
+      y: placements[1]!.top + PERPENDICULARITY.height - 300
+    });
   });
 
   it('separates two frames picked a few pixels apart on one bore', () => {
@@ -114,7 +120,8 @@ describe('stackPmiCards (#2376)', () => {
         left: item.anchor.x + PMI_CARD_OFFSET,
         top: item.anchor.y - PMI_CARD_OFFSET - item.height,
         offsetY: 0,
-        leader: false
+        leader: false,
+        leaderEnd: { x: PMI_CARD_OFFSET, y: -PMI_CARD_OFFSET }
       }))
     );
   });
@@ -142,5 +149,45 @@ describe('stackPmiCards (#2376)', () => {
       { anchor: { x: 400, y: 300 }, ...PERPENDICULARITY }
     ];
     expectNoOverlap(items, stackPmiCards(items));
+  });
+
+  it('drops a card below instead of raising it off the top of the view', () => {
+    // Near the top edge, rising would carry the second card out of view.
+    const items = [
+      { anchor: { x: 400, y: 43 }, ...POSITION },
+      { anchor: { x: 400, y: 43 }, ...PERPENDICULARITY }
+    ];
+    const placements = stackPmiCards(items, 800);
+    expectNoOverlap(items, placements);
+    for (const [index, placement] of placements.entries()) {
+      expect(placement.top).toBeGreaterThanOrEqual(0);
+      expect(placement.top + items[index]!.height).toBeLessThanOrEqual(800);
+    }
+    expect(placements[0]).toMatchObject({ offsetY: 0, leader: false });
+    expect(placements[1]!.offsetY).toBeGreaterThan(0);
+    expect(placements[1]!.leader).toBe(true);
+    // The dropped card spans the dot's height, so its leader runs straight
+    // across to the card's left edge.
+    expect(placements[1]!.top).toBeLessThan(43);
+    expect(placements[1]!.leaderEnd).toEqual({ x: PMI_CARD_OFFSET, y: 0 });
+  });
+
+  it('still raises a card near the top when there is room above', () => {
+    const items = [
+      { anchor: { x: 400, y: 120 }, ...POSITION },
+      { anchor: { x: 400, y: 120 }, ...PERPENDICULARITY }
+    ];
+    const placements = stackPmiCards(items, 800);
+    expect(placements[1]!.offsetY).toBeLessThan(0);
+    expect(placements[1]!.top).toBeGreaterThanOrEqual(0);
+  });
+
+  it('keeps a lone card at its usual place even past the top edge', () => {
+    const item = { anchor: { x: 400, y: 20 }, ...POSITION };
+    expect(stackPmiCards([item], 800)[0]).toMatchObject({
+      top: 20 - PMI_CARD_OFFSET - POSITION.height,
+      offsetY: 0,
+      leader: false
+    });
   });
 });

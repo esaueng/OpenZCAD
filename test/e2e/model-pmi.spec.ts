@@ -173,10 +173,26 @@ test(
   }
 );
 
-/** The area every pair of viewport PMI cards shares, CSS px², and the count. */
+/**
+ * The area every pair of viewport PMI cards shares, CSS px², the count, and
+ * whether every card lies whole inside the label layer (a card pushed past
+ * its edge is clipped, as unreadable as a covered one).
+ */
 async function pmiCardOverlap(page: Page) {
   return page.locator('.pmi-label-frame').evaluateAll((frames) => {
     const boxes = frames.map((frame) => frame.getBoundingClientRect());
+    const layer = frames[0]
+      ?.closest('.viewer-label-layer')
+      ?.getBoundingClientRect();
+    const inView =
+      !!layer &&
+      boxes.every(
+        (box) =>
+          box.left >= layer.left &&
+          box.right <= layer.right &&
+          box.top >= layer.top &&
+          box.bottom <= layer.bottom
+      );
     let shared = 0;
     for (let i = 0; i < boxes.length; i += 1)
       for (let j = i + 1; j < boxes.length; j += 1) {
@@ -186,7 +202,7 @@ async function pmiCardOverlap(page: Page) {
         const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
         shared += Math.max(width, 0) * Math.max(height, 0);
       }
-    return { cards: boxes.length, shared };
+    return { cards: boxes.length, shared, inView };
   });
 }
 
@@ -235,7 +251,7 @@ test(
       await waitForStillViewport(page);
       await expect
         .poll(() => pmiCardOverlap(page), { message: `${size.width}px` })
-        .toEqual({ cards: 2, shared: 0 });
+        .toEqual({ cards: 2, shared: 0, inView: true });
     }
     await expect(page.locator('.pmi-label-leader:visible')).toHaveCount(1);
 
@@ -265,7 +281,7 @@ test(
     expect(await dot()).not.toBeCloseTo(dotBefore, 0);
     await expect
       .poll(() => pmiCardOverlap(page))
-      .toEqual({ cards: 2, shared: 0 });
+      .toEqual({ cards: 2, shared: 0, inView: true });
     expect(errors).toEqual([]);
   }
 );

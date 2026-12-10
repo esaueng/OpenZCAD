@@ -244,7 +244,6 @@ import {
   isSameMoveGizmoFocus,
   layoutMeasurementCallouts,
   makeLabel,
-  PMI_CARD_OFFSET,
   moveCalloutAnchor,
   moveEuler,
   moveGizmoHandleLabel,
@@ -2617,6 +2616,13 @@ interface PmiCardBinding {
   /** The line from the dot to a card raised off its usual place. */
   leader: HTMLDivElement;
   anchor: THREE.Vector3;
+  /**
+   * The card's size, CSS px, read once it is laid out. Its SVG carries a
+   * fixed width and height, and a selection change builds new labels, so
+   * the size never changes under a binding and the frame loop need not
+   * force a layout to read it again.
+   */
+  size: { width: number; height: number } | null;
 }
 
 /**
@@ -2624,9 +2630,11 @@ interface PmiCardBinding {
  * bore anchor a few pixels apart, so their cards (each a fixed step up and
  * right of its dot) landed on top of each other. `stackPmiCards` lays them
  * out against this frame's camera — a card that would overlap an earlier
- * one rises above it — and this applies the result as a translate on the
- * card plus a leader back to its dot. Rewritten from scratch every frame,
- * like `updateMeasurementCallouts`; every read happens before any write.
+ * one rises above it, or drops below where rising would leave the view —
+ * and this applies the result as a translate on the card plus a leader
+ * back to its dot. Rewritten from scratch every frame, like
+ * `updateMeasurementCallouts`; a card's size is read once, before any
+ * write.
  */
 function updatePmiCards(
   bindings: readonly PmiCardBinding[],
@@ -2656,14 +2664,15 @@ function updatePmiCards(
     if (!anchor) {
       continue;
     }
-    visible.push({
-      binding,
-      anchor,
-      width: binding.frame.offsetWidth,
-      height: binding.frame.offsetHeight
-    });
+    if (!binding.size?.width) {
+      binding.size = {
+        width: binding.frame.offsetWidth,
+        height: binding.frame.offsetHeight
+      };
+    }
+    visible.push({ binding, anchor, ...binding.size });
   }
-  const placements = stackPmiCards(visible);
+  const placements = stackPmiCards(visible, viewportHeight);
   const placed = new Set<PmiCardBinding>();
   for (let index = 0; index < visible.length; index += 1) {
     const entry = visible[index];
@@ -2683,9 +2692,8 @@ function updatePmiCards(
       leader.style.display = 'none';
       continue;
     }
-    // From the dot (the element's origin) to the card's lower-left corner.
-    const toX = PMI_CARD_OFFSET;
-    const toY = -PMI_CARD_OFFSET + placement.offsetY;
+    // From the dot (the element's origin) to the card's nearest corner.
+    const { x: toX, y: toY } = placement.leaderEnd;
     leader.style.display = '';
     leader.style.width = `${Math.hypot(toX, toY).toFixed(1)}px`;
     leader.style.transform = `rotate(${THREE.MathUtils.radToDeg(
@@ -16655,7 +16663,8 @@ export function ModelViewer({
         element,
         frame,
         leader,
-        anchor: label.position.clone()
+        anchor: label.position.clone(),
+        size: null
       });
     }
     pmiCardsRef.current = cards;
