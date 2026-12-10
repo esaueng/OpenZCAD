@@ -849,6 +849,91 @@ describe('review regressions', () => {
     expect(held).toBeLessThan(13.4893);
   });
 
+  it('calls a reachable request that runs out of steps a budget stop, not singular (#2813)', () => {
+    // Both mechanisms condition worse with every default step, but the
+    // requested value lies short of any fold: the stop ran out of steps,
+    // it did not run into a fold, and the next sample carries on.
+    const cases = [
+      // The pivot separation stays inside the closure interval all the way.
+      { links: [10, 12, 60, 60], from: 120, to: 220, short: 160 },
+      // The fold is at about 13.489°, past the request.
+      { links: [60, 8.4, 5.6, 58], from: 4.3, to: 13.4, short: 13.4 },
+      // 0.01° short of the same fold.
+      { links: [60, 8.4, 5.6, 58], from: 4.3, to: 13.48, short: 13.48 }
+    ] as const;
+    for (const { links, from, to, short } of cases) {
+      const [a, b, c, d] = links;
+      const { set } = fourBar(a, b, c, d, from, -1);
+      const stop = solveAssemblyLoops(set, {
+        driver: { jointId: 'crank', dof: 0, value: to }
+      });
+      if (stop.ok) throw new Error('expected the budget to stop it');
+      expect(stop.diagnostic.code).toBe('loop:budget');
+      expect(stop.diagnostic.message).toMatch(/before reaching the requested/);
+      // The held pose is the four default steps' pose, on the seed's branch.
+      const reached = stop.reached;
+      if (!reached) throw new Error('expected movement');
+      const theta = reached.get('crank')?.[0] ?? NaN;
+      expect(theta).toBeGreaterThan(from);
+      expect(theta).toBeLessThanOrEqual(short);
+      expectClosed(set, reached, ['tie']);
+      const oracle = fourBarOracle(a, b, c, d, theta, -1);
+      if (!oracle) throw new Error('reached past reach');
+      expectNear(
+        worldPoint(set, reached, 'coupler', v(b, 0)),
+        oracle.P,
+        ORACLE_MM
+      );
+      // The next samples, each holding the last one's pose as a gesture
+      // does, reach the value on the same branch with budget stops only.
+      let held: ReadonlyMap<string, readonly number[]> = reached;
+      let end: ReturnType<typeof solveAssemblyLoops> | null = null;
+      for (let sample = 0; sample < 4 && !end?.ok; sample += 1) {
+        end = solveAssemblyLoops(withValues(set, held), {
+          driver: { jointId: 'crank', dof: 0, value: to }
+        });
+        if (!end.ok) {
+          expect(end.diagnostic.code).toBe('loop:budget');
+          held = end.reached ?? held;
+        }
+      }
+      if (!end?.ok) throw new Error('expected to reach the value');
+      expect(end.values.get('crank')?.[0]).toBeCloseTo(to, 9);
+      const final = fourBarOracle(a, b, c, d, to, -1);
+      if (!final) throw new Error('unreachable');
+      expectNear(
+        worldPoint(set, end.values, 'coupler', v(b, 0)),
+        final.P,
+        ORACLE_MM
+      );
+    }
+    // Example 1 by the numbers: four 10° steps from 120°.
+    const { set } = fourBar(10, 12, 60, 60, 120, -1);
+    const first = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 220 }
+    });
+    expect(first.ok ? NaN : first.reached?.get('crank')?.[0]).toBeCloseTo(
+      160,
+      9
+    );
+  });
+
+  it('tells a request just short of a fold from one just past it (#2813)', () => {
+    // The look-ahead tells the two apart on either side of the fold at
+    // about 13.489°, with the default four steps.
+    const { set } = fourBar(60, 8.4, 5.6, 58, 4.3, -1);
+    const code = (value: number) => {
+      const result = solveAssemblyLoops(set, {
+        driver: { jointId: 'crank', dof: 0, value }
+      });
+      if (result.ok) throw new Error('expected a stop');
+      return result.diagnostic.code;
+    };
+    expect(code(13.47)).toBe('loop:budget');
+    expect(code(13.5)).toBe('loop:singular');
+    expect(code(20)).toBe('loop:singular');
+  });
+
   it('names the fold, not a limit the motion only touches', () => {
     // Re-check finding: an auxiliary link pinned at the crank's ground
     // pivot and joined to the crank by an in-plane slider at that pivot.

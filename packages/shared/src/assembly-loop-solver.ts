@@ -82,6 +82,17 @@ export const LOOP_MAX_BLOCK_CLOSURES = 4;
 export const LOOP_MAX_ITERATIONS = 8;
 export const LOOP_MAX_CONTINUATION_STEPS = 4;
 export const LOOP_MAX_REJECTED_STEPS = 8;
+/**
+ * Look-ahead for a stop that spends its step budget conditioning worse:
+ * up to this many further steps (and the request's refused attempts
+ * again), whose poses are never kept, tell a fold ahead of the
+ * requested value (`loop:singular`) from a value the loop reaches
+ * (`loop:budget`). Steps shrink about as the square root of the distance
+ * to a fold, so a fold within a few default steps' travel is found well
+ * inside it. A fold further on than the look-ahead goes is left a budget
+ * stop: the next sample runs into it.
+ */
+export const LOOP_MAX_PROBE_STEPS = 16;
 /** Largest driver change per continuation step: degrees, or block lengths. */
 export const LOOP_MAX_STEP_DEG = 10;
 export const LOOP_MAX_STEP_LENGTHS = 0.25;
@@ -1655,6 +1666,20 @@ type BlockOutcome =
       report: AssemblyLoopBlockReport;
     };
 
+/** One bounded continuation run, as solveBlock walks it. */
+interface Walk {
+  accepted: { x: number[]; values: Values; quality: PoseQuality };
+  /**
+   * The best-conditioned pose the walk passed, for telling a stop that
+   * ran into a fold from one that ran out of steps leaving it.
+   */
+  peak: number;
+  moved: boolean;
+  lastBound: AssemblyLoopBound | null;
+  /** Ended because it took all its steps, not on refused attempts. */
+  outOfSteps: boolean;
+  step: number;
+}
 function solveBlock(input: {
   set: AssemblySet;
   forest: ReturnType<typeof assemblyJointForest>;
@@ -2078,81 +2103,111 @@ function solveBlock(input: {
   const witness = startQuality.witness;
   const maxStep =
     coordinate.unit === 'deg' ? LOOP_MAX_STEP_DEG * DEG : LOOP_MAX_STEP_LENGTHS;
-  let step = Math.min(maxStep, Math.abs(target - from));
-  let accepted = { x, values: current, quality: startQuality };
-  // The best-conditioned pose the request passed, for telling a stop that
-  // ran into a fold from one that ran out of steps leaving it.
-  let peak = startQuality.singularity;
-  let moved = false;
-  let lastBound: AssemblyLoopBound | null = null;
-  let taken = 0;
-  let rejected = 0;
-  while (taken < input.maxSteps && rejected < input.maxRejectedSteps) {
-    const position = accepted.x[driverIndex] as number;
-    const remaining = target - position;
-    if (Math.abs(remaining) <= 1e-15) break;
-    const passiveBefore = columns(accepted.quality.jacobian, passive);
-    // Predictor: the tangent −Jp⁺ Jd, from the accepted pose.
-    const jd = Array.from({ length: rows }, (_, row) =>
-      at(accepted.quality.jacobian, row, driverIndex)
-    );
-    const tangent = dampedStep(
-      svd(columns(accepted.quality.jacobian, passive)),
-      jd,
-      0
-    );
-    const steepest = Math.max(...tangent.map(Math.abs), 0);
-    const reachable =
-      steepest > 0 ? PREDICT_RADIUS / steepest : Number.POSITIVE_INFINITY;
-    const delta =
-      Math.sign(remaining) * Math.min(step, reachable, Math.abs(remaining));
-    // No representable progress (a value so large the step rounds away):
-    // stop rather than accept the same pose forever.
-    if (position + delta === position) break;
-    const predicted = [...accepted.x];
-    predicted[driverIndex] = position + delta;
-    passive.forEach((index, k) => {
-      predicted[index] =
-        (predicted[index] as number) + (tangent[k] as number) * delta;
-    });
-    const corrected = correct(ctx, base, predicted);
-    let ok = corrected.converged;
-    let q: PoseQuality | null = null;
-    let values: Values | null = null;
-    if (ok) {
-      const jump = Math.max(
-        ...passive.map((index) =>
-          Math.abs(
-            (corrected.x[index] as number) - (accepted.x[index] as number)
-          )
-        ),
+  /**
+   * Continuation from `start` towards the target: at most `maxSteps`
+   * accepted steps and `maxRejected` refused (halved) attempts.
+   */
+  const walk = (
+    start: Walk['accepted'],
+    startPeak: number,
+    startStep: number,
+    maxSteps: number,
+    maxRejected: number
+  ): Walk => {
+    let step = startStep;
+    let accepted = start;
+    let peak = startPeak;
+    let moved = false;
+    let lastBound: AssemblyLoopBound | null = null;
+    let taken = 0;
+    let rejected = 0;
+    while (taken < maxSteps && rejected < maxRejected) {
+      const position = accepted.x[driverIndex] as number;
+      const remaining = target - position;
+      if (Math.abs(remaining) <= 1e-15) break;
+      const passiveBefore = columns(accepted.quality.jacobian, passive);
+      // Predictor: the tangent −Jp⁺ Jd, from the accepted pose.
+      const jd = Array.from({ length: rows }, (_, row) =>
+        at(accepted.quality.jacobian, row, driverIndex)
+      );
+      const tangent = dampedStep(
+        svd(columns(accepted.quality.jacobian, passive)),
+        jd,
         0
       );
-      ok = jump <= BRANCH_JUMP;
+      const steepest = Math.max(...tangent.map(Math.abs), 0);
+      const reachable =
+        steepest > 0 ? PREDICT_RADIUS / steepest : Number.POSITIVE_INFINITY;
+      const delta =
+        Math.sign(remaining) * Math.min(step, reachable, Math.abs(remaining));
+      // No representable progress (a value so large the step rounds away):
+      // stop rather than accept the same pose forever.
+      if (position + delta === position) break;
+      const predicted = [...accepted.x];
+      predicted[driverIndex] = position + delta;
+      passive.forEach((index, k) => {
+        predicted[index] =
+          (predicted[index] as number) + (tangent[k] as number) * delta;
+      });
+      const corrected = correct(ctx, base, predicted);
+      let ok = corrected.converged;
+      let q: PoseQuality | null = null;
+      let values: Values | null = null;
+      if (ok) {
+        const jump = Math.max(
+          ...passive.map((index) =>
+            Math.abs(
+              (corrected.x[index] as number) - (accepted.x[index] as number)
+            )
+          ),
+          0
+        );
+        ok = jump <= BRANCH_JUMP;
+      }
+      if (ok) {
+        q = quality(ctx, base, corrected.x, rows, keptRank);
+        ok =
+          q.singularity >= LOOP_SINGULAR_BAND &&
+          (witness === null || q.witness === witness) &&
+          keepsOrientation(
+            passiveBefore,
+            columns(q.jacobian, passive),
+            keptRank
+          );
+      }
+      if (ok) {
+        values = writeCoordinates(ctx, base, corrected.x);
+        ok = accepts(values).ok;
+      }
+      if (ok && q && values) {
+        accepted = { x: corrected.x, values, quality: q };
+        peak = Math.max(peak, q.singularity);
+        moved = true;
+        taken += 1;
+        continue;
+      }
+      if (corrected.bound) lastBound = corrected.bound;
+      rejected += 1;
+      step = Math.abs(delta) / 2;
     }
-    if (ok) {
-      q = quality(ctx, base, corrected.x, rows, keptRank);
-      ok =
-        q.singularity >= LOOP_SINGULAR_BAND &&
-        (witness === null || q.witness === witness) &&
-        keepsOrientation(passiveBefore, columns(q.jacobian, passive), keptRank);
-    }
-    if (ok) {
-      values = writeCoordinates(ctx, base, corrected.x);
-      ok = accepts(values).ok;
-    }
-    if (ok && q && values) {
-      accepted = { x: corrected.x, values, quality: q };
-      peak = Math.max(peak, q.singularity);
-      moved = true;
-      taken += 1;
-      continue;
-    }
-    if (corrected.bound) lastBound = corrected.bound;
-    rejected += 1;
-    step = Math.abs(delta) / 2;
-  }
+    return {
+      accepted,
+      peak,
+      moved,
+      lastBound,
+      outOfSteps: taken >= maxSteps,
+      step
+    };
+  };
 
+  const run = walk(
+    { x, values: current, quality: startQuality },
+    startQuality.singularity,
+    Math.min(maxStep, Math.abs(target - from)),
+    input.maxSteps,
+    input.maxRejectedSteps
+  );
+  const { accepted, peak, moved, lastBound } = run;
   const reachedValue = accepted.x[driverIndex] as number;
   if (Math.abs(target - reachedValue) <= 1e-15)
     return {
@@ -2178,13 +2233,17 @@ function solveBlock(input: {
       accepted.values,
       accepted.quality
     );
-  const pushesInto = (bound: AssemblyLoopBound, direction: number) => {
+  const pushesInto = (
+    bound: AssemblyLoopBound,
+    direction: number,
+    pose: Walk['accepted'] = accepted
+  ) => {
     const index = coordinateOf(model.coordinates, bound);
     if (index < 0 || index === driverIndex) return false;
     const k = passive.indexOf(index);
     if (k < 0) return false;
     const [lo, hi] = bounds(ctx, index);
-    const xi = accepted.x[index] as number;
+    const xi = pose.x[index] as number;
     // Which end of the coordinate's range the member's limit is: a
     // negative ratio turns a mate's maximum into the lead's minimum.
     const c = model.coordinates[index] as Coordinate;
@@ -2198,10 +2257,10 @@ function solveBlock(input: {
     // The passive velocity per unit of driver at the stop: −Jp⁺ Jd, as the
     // predictor uses it.
     const jd = Array.from({ length: rows }, (_, row) =>
-      at(accepted.quality.jacobian, row, driverIndex)
+      at(pose.quality.jacobian, row, driverIndex)
     );
     const tangent = dampedStep(
-      svd(columns(accepted.quality.jacobian, passive)),
+      svd(columns(pose.quality.jacobian, passive)),
       jd,
       0
     );
@@ -2213,19 +2272,39 @@ function solveBlock(input: {
   // to a fold. One that only touches its limit, or moves off it, does not.
   if (lastBound && pushesInto(lastBound, Math.sign(target - reachedValue)))
     return limitStop(lastBound);
-  // A singular stop is one the motion ran into: near the band and either
-  // past the best-conditioned pose the request reached, or unable to move at
-  // all. A request that leaves a fold (a stop driven back in reverse) while
+  // A singular stop is one the walk ran into: near the band and either
+  // past the best-conditioned pose it reached, or unable to move at all.
+  // A request that leaves a fold (a stop driven back in reverse) while
   // still conditioning better did not run into one, however small the ratio
   // still is: its scale differs between mechanisms (a scissor lift's sits
-  // near 0.04 at a regular pose). Steps shrink as a fold nears, so a request
-  // that spends its step budget conditioning worse is called singular too,
-  // even where the value lies short of the fold: whether a fold lies ahead
-  // is not known without going further.
-  if (
-    accepted.quality.singularity < SINGULAR_NEAR &&
-    (accepted.quality.singularity < peak || !moved)
-  )
+  // near 0.04 at a regular pose).
+  const intoFold = (w: Walk) =>
+    w.accepted.quality.singularity < SINGULAR_NEAR &&
+    (w.accepted.quality.singularity < w.peak || !w.moved);
+  // Steps shrink as a fold nears, so a request that spends its step budget
+  // conditioning worse may be short of a fold or short of a value it
+  // reaches. A look-ahead from the stop, whose poses are never kept, tells
+  // them apart (#2813): the stop is singular only when it ends at a fold
+  // before the requested value. Reaching the value, a limit, or the end of
+  // its own steps leaves a budget stop.
+  const foldAhead = () => {
+    const probe = walk(
+      accepted,
+      peak,
+      run.step,
+      LOOP_MAX_PROBE_STEPS,
+      input.maxRejectedSteps
+    );
+    const end = probe.accepted.x[driverIndex] as number;
+    if (probe.outOfSteps || Math.abs(target - end) <= 1e-15) return false;
+    if (
+      probe.lastBound &&
+      pushesInto(probe.lastBound, Math.sign(target - end), probe.accepted)
+    )
+      return false;
+    return intoFold(probe);
+  };
+  if (intoFold(run) && (!moved || !run.outOfSteps || foldAhead()))
     return refuse(
       describe(
         'loop:singular',
