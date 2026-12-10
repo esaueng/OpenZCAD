@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties
+} from 'react';
 import {
   Link2,
   Pause,
@@ -146,7 +152,13 @@ function NumberField({
     setDraft(String(shown));
   };
   return (
-    <span className="assembly-number">
+    // As wide as the value it shows, sign and every decimal (#2312).
+    <span
+      className="assembly-number assembly-number-fit"
+      style={
+        { '--assembly-number-chars': String(shown).length } as CSSProperties
+      }
+    >
       <input
         type="text"
         inputMode="decimal"
