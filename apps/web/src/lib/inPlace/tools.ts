@@ -481,10 +481,11 @@ export interface ValueSpec {
    */
   vector?: string;
   /**
-   * #2327: shown to {@link EXACT_DIGITS} significant digits, never rounded
-   * to places. A coordinate whose smallest change decides the model (a loft
-   * apex point just off a section's plane, or on it) must not read the same
-   * as the value it differs from.
+   * #2327: shown exactly, as the shortest text that reads back as the value
+   * held, never rounded. A coordinate whose smallest change decides the
+   * model (a loft apex point just off a section's plane, or on it) must not
+   * read the same as the value it differs from: any rounding, to places or
+   * to digits, leaves some accepted value reading as a refused one.
    */
   exact?: boolean;
   /** One arrow-key or scrub step; else 1, or 0.1 for a length under 10. */
@@ -1674,8 +1675,14 @@ const loft: InPlaceToolSpec = {
   // stands.
   defaults(slots, ctx, numbers): Record<string, number> {
     const apex = loftApex(slots, ctx, numbers.apex ?? 10);
+    // Tidied (#2327): the exact fields show the noise a computed point
+    // carries.
     return apex
-      ? { apexX: apex.point.x, apexY: apex.point.y, apexZ: apex.point.z }
+      ? {
+          apexX: tidyExactDefault(apex.point.x),
+          apexY: tidyExactDefault(apex.point.y),
+          apexZ: tidyExactDefault(apex.point.z)
+        }
       : {};
   },
   ready: (slots) => slots.profiles.length >= 2,
@@ -8917,19 +8924,13 @@ export function valueRangeSentence(spec: ValueSpec, unit: string): string {
 }
 
 /**
- * Significant digits an {@link ValueSpec.exact} value is shown to: every
- * value typed with up to this many reads back as typed, while the binary
- * noise of a computed one (12.999999999999998) still reads as 13. At a
- * metre that resolves a nanometre, far finer than the kernel's 1e-6
- * apex standoff.
+ * A computed value an {@link ValueSpec.exact} field starts on, to twelve
+ * significant digits: its binary noise (12.999999999999998) is dropped
+ * where it is made, so the field, which shows what it holds exactly, reads
+ * 13. A default is a suggestion, not a typed value, so nothing is lost.
  */
-export const EXACT_DIGITS = 12;
-
-/** A number to {@link EXACT_DIGITS} significant digits. */
-function toExactDigits(value: number): number {
-  return Number.isFinite(value)
-    ? Number(value.toPrecision(EXACT_DIGITS))
-    : value;
+export function tidyExactDefault(value: number): number {
+  return Number.isFinite(value) ? Number(value.toPrecision(12)) : value;
 }
 
 /**
@@ -8941,7 +8942,7 @@ export function displayedValue(
   spec: ValueSpec | undefined,
   value: number
 ): number {
-  if (spec?.exact) return toExactDigits(value);
+  if (spec?.exact) return value;
   const rounded = Math.round(value * 100) / 100;
   // Two places only where they keep the value: a typed 0.005 is not 0.01,
   // and a valid 179.9999995° is not the refused 180°.
@@ -8959,8 +8960,8 @@ export function displayedValue(
 
 /**
  * The text a value's Options field shows, in the unit shown: three places
- * as numbers are written elsewhere, but an exact spec's value to its
- * significant digits (#2327: −40.000002 is not the refused −40).
+ * as numbers are written elsewhere, but an exact spec's value exactly
+ * (#2327: −40.000002 is not the refused −40).
  */
 export function panelValueText(
   spec: ValueSpec,
@@ -8968,7 +8969,7 @@ export function panelValueText(
   inShownUnit: (amount: number) => number = (amount) => amount
 ): string {
   if (spec.exact) {
-    const shown = toExactDigits(inShownUnit(value));
+    const shown = inShownUnit(value);
     return Number.isFinite(shown) ? String(shown) : formatNumber(shown);
   }
   return formatNumber(inShownUnit(displayedValue(spec, value)));
