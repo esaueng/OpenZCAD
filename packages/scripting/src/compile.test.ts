@@ -9,7 +9,11 @@ import {
   helicalSweepProfile,
   setParameter
 } from '@openzcad/document-core';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  MAX_SKETCH_SPLINE_POINTS,
+  toUserId,
+  type ProjectDocument
+} from '@openzcad/shared';
 import { compileHistoryEdit, printHistory } from './index';
 
 function sample(): ProjectDocument {
@@ -362,6 +366,64 @@ describe('compileHistoryEdit', () => {
         expect.stringMatching(/already exists|declared twice/)
       ])
     );
+  });
+
+  it('refuses a spline past the shared point limit at its points (#2303)', () => {
+    // A closed control spline at the limit, with a dependent extrusion.
+    const ring = (count: number) =>
+      Array.from({ length: count }, (_, index) => {
+        const angle = (2 * Math.PI * index) / count;
+        return {
+          x: Math.round(20 * Math.cos(angle) * 1000) / 1000,
+          y: Math.round(20 * Math.sin(angle) * 1000) / 1000
+        };
+      });
+    const sketch = addSketchFeature(
+      createProjectDocument('Spline', toUserId('user_edit')),
+      {
+        name: 'Outline',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [
+          {
+            objectKind: 'spline',
+            method: 'control',
+            degree: 3,
+            closed: true,
+            points: ring(MAX_SKETCH_SPLINE_POINTS)
+          }
+        ]
+      }
+    );
+    const document = extrudeSketch(sketch.document, {
+      name: 'Pad',
+      sketchId: sketch.sketchId,
+      distance: 8
+    }).document;
+    const printed = printHistory(document);
+    const first = ring(MAX_SKETCH_SPLINE_POINTS)[0]!;
+    const firstText = `{ x: ${first.x}, y: ${first.y} }`;
+    expect(printed).toContain(firstText);
+
+    // Moving one of the existing points still compiles.
+    const moved = compileHistoryEdit(
+      document,
+      printed.replace(firstText, `{ x: ${first.x + 1}, y: ${first.y} }`)
+    );
+    expect(errorsOf(moved)).toEqual([]);
+    expect(moved.proposal!.operations).toEqual([
+      expect.objectContaining({ kind: 'update_sketch_object' })
+    ]);
+
+    // One more point is refused by Check, at the spline's own line.
+    const extra = `{ x: 0.5, y: 0.5 }, ${firstText}`;
+    const source = printed.replace(firstText, extra);
+    const added = compileHistoryEdit(document, source);
+    expect(added.proposal).toBeNull();
+    expect(errorsOf(added)).toEqual([
+      `A spline holds at most ${MAX_SKETCH_SPLINE_POINTS} points; this one has ${MAX_SKETCH_SPLINE_POINTS + 1}.`
+    ]);
+    const line = source.split('\n')[added.diagnostics[0]!.span.start.line - 1];
+    expect(line).toMatch(/points/);
   });
 
   it('passes read errors through and builds no proposal', () => {
