@@ -2,8 +2,48 @@ import { describe, expect, it } from 'vitest';
 import {
   commandOutcomeMessage,
   discardedRefusalMessage,
-  historyStepMessage
+  historyStepMessage,
+  PAST_TENSE
 } from './commandOutcome';
+
+// Every imperative verb the status line knows, with the past tense it must
+// read. Kept literal so a changed entry fails here, and compared with the
+// table below so a new verb cannot skip the punctuated-name cases.
+const VERBS: ReadonlyArray<readonly [string, string]> = [
+  ['Add', 'Added'],
+  ['Chamfer', 'Chamfered'],
+  ['Configure', 'Configured'],
+  ['Delete', 'Deleted'],
+  ['Describe', 'Described'],
+  ['Draft', 'Drafted'],
+  ['Drill', 'Drilled'],
+  ['Edit', 'Edited'],
+  ['Extrude', 'Extruded'],
+  ['Fillet', 'Filleted'],
+  ['Hide', 'Hid'],
+  ['Import', 'Imported'],
+  ['Loft', 'Lofted'],
+  ['Mirror', 'Mirrored'],
+  ['Move', 'Moved'],
+  ['Offset', 'Offset'],
+  ['Remove', 'Removed'],
+  ['Rename', 'Renamed'],
+  ['Reorder', 'Reordered'],
+  ['Resume', 'Resumed'],
+  ['Revolve', 'Revolved'],
+  ['Roll', 'Rolled'],
+  ['Rotate', 'Rotated'],
+  ['Scale', 'Scaled'],
+  ['Set', 'Set'],
+  ['Shell', 'Shelled'],
+  ['Show', 'Showed'],
+  ['Split', 'Split'],
+  ['Suppress', 'Suppressed'],
+  ['Sweep', 'Swept'],
+  ['Thicken', 'Thickened'],
+  ['Transform', 'Moved'],
+  ['Update', 'Updated']
+];
 
 describe('command outcome messages', () => {
   it('turns an imperative command label into the sentence that happened', () => {
@@ -91,11 +131,60 @@ describe('command outcome messages', () => {
     expect(commandOutcomeMessage('Union')).toBe('Union added.');
   });
 
+  it('covers every verb in the table', () => {
+    expect(VERBS.map(([verb]) => verb.toLowerCase()).sort()).toEqual(
+      Object.keys(PAST_TENSE).sort()
+    );
+  });
+
+  it.each(VERBS)(
+    'puts %s in the past tense when the name ends in punctuation (#3055)',
+    (verb, past) => {
+      // A name ending in . ! or ? made the label look like a sentence, so
+      // the status repeated the imperative Undo label ("Reorder Offset
+      // vent!"). The name keeps its own mark; no period is added after it.
+      expect(commandOutcomeMessage(`${verb} Offset vent!`)).toBe(
+        `${past} Offset vent!`
+      );
+      expect(commandOutcomeMessage(`${verb} Bracket?`)).toBe(
+        `${past} Bracket?`
+      );
+      expect(commandOutcomeMessage(`${verb} feature v2.`)).toBe(
+        `${past} feature v2.`
+      );
+      expect(commandOutcomeMessage(`  ${verb} parameter w in Tweak... `)).toBe(
+        `${past} parameter w in Tweak...`
+      );
+      // The same names without the mark still end with one period.
+      expect(commandOutcomeMessage(`${verb} Offset vent`)).toBe(
+        `${past} Offset vent.`
+      );
+    }
+  );
+
   it('leaves a message that is already a sentence alone', () => {
     expect(commandOutcomeMessage('Filleted 1 edge at 1 mm.')).toBe(
       'Filleted 1 edge at 1 mm.'
     );
     expect(commandOutcomeMessage('')).toBe('');
+    // Sentences led by a past tense, or by a verb whose past tense is the
+    // same word, read exactly as given.
+    expect(commandOutcomeMessage('Moved, rotated and scaled body.')).toBe(
+      'Moved, rotated and scaled body.'
+    );
+    expect(commandOutcomeMessage('Split body into 2 parts.')).toBe(
+      'Split body into 2 parts.'
+    );
+    expect(commandOutcomeMessage('Set parameter w!')).toBe('Set parameter w!');
+    expect(commandOutcomeMessage('Union added.')).toBe('Union added.');
+    expect(commandOutcomeMessage('Subtracted bodies.')).toBe(
+      'Subtracted bodies.'
+    );
+    // A lone punctuated word, and names the table must not inherit, too.
+    expect(commandOutcomeMessage('Delete.')).toBe('Delete.');
+    expect(commandOutcomeMessage('constructor body!')).toBe(
+      'constructor body!'
+    );
   });
 });
 
