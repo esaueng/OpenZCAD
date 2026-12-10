@@ -700,3 +700,107 @@ test(
     expect(errors).toEqual([]);
   }
 );
+
+/**
+ * #2414: at a phone's width the History panel stands in the lane over the
+ * search bar a fixed 40px above the notice lane's foot, room for a one-line
+ * status. A status wraps there, and a refusal's Why? opens the whole of it:
+ * the panel's Hide panels footer stood across the status's last lines. The
+ * panel lifts clear of the status, whatever its height, in either theme.
+ */
+test.describe('on a phone', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  for (const colorScheme of ['dark', 'light'] as const) {
+    test(
+      `keeps the History footer clear of a wrapped refusal at 390×844 (${colorScheme})`,
+      colorScheme === 'dark' ? { tag: '@ci-smoke' } : {},
+      async ({ page }) => {
+        test.setTimeout(180_000);
+        const errors: string[] = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await page.emulateMedia({ colorScheme });
+        await stubApi(page, { panelLayout: { right: [['history']] } });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto('/');
+        await page
+          .getByRole('button', { name: 'Import project', exact: true })
+          .click();
+        await page.getByLabel('Import project backup').setInputFiles({
+          name: 'vented-block.openzcad',
+          mimeType: 'application/json',
+          buffer: projectBackup(ventedBlock().manager.document)
+        });
+        const status = page.getByRole('contentinfo');
+        await page
+          .getByRole('button', { name: 'History panel', exact: true })
+          .waitFor({ state: 'visible', timeout: 60_000 });
+        await revealModelPanel(page);
+        const history = page.getByRole('region', {
+          name: 'History',
+          exact: true
+        });
+        await expect(history.locator('.feature-row')).toHaveCount(
+          HISTORY.length,
+          { timeout: 30_000 }
+        );
+        await expectBodyCount(page, 1);
+        await expect(status).toContainText('warnings0', { timeout: 120_000 });
+
+        await grip(page, PLACEMENT).press('ArrowDown');
+        const line = status.locator('.workspace-toast-body > [role="status"]');
+        await expect(line).toHaveText(REFUSAL);
+        const hide = history.getByRole('button', { name: 'Hide panels' });
+        const footer = history.locator('.model-panel-footer');
+        await expect(footer).toBeVisible();
+
+        // The card the status draws, and the footer, share no pixels.
+        const apart = async () => {
+          const card = await status
+            .locator('.workspace-toast-pill')
+            .boundingBox();
+          const foot = await footer.boundingBox();
+          if (!card || !foot) return 'not drawn';
+          const x =
+            Math.min(card.x + card.width, foot.x + foot.width) -
+            Math.max(card.x, foot.x);
+          const y =
+            Math.min(card.y + card.height, foot.y + foot.height) -
+            Math.max(card.y, foot.y);
+          return x > 0.5 && y > 0.5
+            ? JSON.stringify({ card, footer: foot })
+            : 'apart';
+        };
+        // On one line, and opened whole by Why? onto several.
+        await expect.poll(apart).toBe('apart');
+        await status.getByRole('button', { name: 'Why?', exact: true }).tap();
+        await expect(status).toHaveClass(/is-expanded/);
+        const card = status.locator('.workspace-toast-pill');
+        await expect
+          .poll(async () => (await card.boundingBox())?.height ?? 0)
+          .toBeGreaterThan(60);
+        await expect.poll(apart).toBe('apart');
+        // The whole line on screen, and Hide panels still takes a tap.
+        await expect(line).toBeInViewport({ ratio: 1 });
+        await expect(hide).toBeInViewport({ ratio: 1 });
+        await expect
+          .poll(() =>
+            hide.evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                box.x + box.width / 2,
+                box.y + box.height / 2
+              );
+              return hit !== null && element.contains(hit);
+            })
+          )
+          .toBe(true);
+        await test.info().attach(`history-refusal-390-${colorScheme}`, {
+          body: await page.screenshot(),
+          contentType: 'image/png'
+        });
+        expect(errors).toEqual([]);
+      }
+    );
+  }
+});

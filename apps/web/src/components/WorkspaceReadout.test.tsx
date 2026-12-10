@@ -150,6 +150,9 @@ describe('WorkspaceReadout', () => {
       expect(viewer.style.getPropertyValue('--workspace-toast-live-h')).toBe(
         '63px'
       );
+      expect(viewer.style.getPropertyValue('--workspace-status-live-h')).toBe(
+        '63px'
+      );
       const why = screen.getByRole('button', { name: 'Why?' });
       expect(why).toHaveAttribute('aria-expanded', 'false');
       await userEvent.setup().click(why);
@@ -159,6 +162,15 @@ describe('WorkspaceReadout', () => {
       rerender(view('Rebuild finished with 1 warning.'));
       expect(toast).not.toHaveClass('is-refusal');
       expect(viewer.style.getPropertyValue('--workspace-toast-live-h')).toBe(
+        ''
+      );
+      // #2414: its card's height still goes to a phone's panel lane, which
+      // lifts clear of a status the phone wraps; nothing else reads it.
+      expect(viewer.style.getPropertyValue('--workspace-status-live-h')).toBe(
+        '63px'
+      );
+      rerender(view(''));
+      expect(viewer.style.getPropertyValue('--workspace-status-live-h')).toBe(
         ''
       );
     } finally {

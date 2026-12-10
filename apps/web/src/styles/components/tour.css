@@ -225,7 +225,7 @@
      lane's own rule, which loads later. */
   .viewer-area:has(.workspace-tour) .stage-right:has(> .panel-lane-float) {
     --tour-lane-bottom: max(
-      calc(var(--lane-base) + 40px),
+      calc(var(--lane-base) + var(--panel-lane-status, 40px)),
       calc(var(--workspace-tour-claim, 0px) + var(--island-gap))
     );
 
