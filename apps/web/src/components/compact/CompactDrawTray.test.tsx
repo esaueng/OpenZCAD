@@ -561,17 +561,23 @@ describe('CompactDrawTray (U12 slice 9)', () => {
     const clickAtLift = (button: HTMLElement) =>
       fireEvent.click(button, { clientX: 10, clientY: 10 });
 
+    // Each runs on the lift alone; the click that may follow runs nothing.
     await page.findByRole('button', { name: 'Duplicate Sheet 1' });
-    clickAtLift(tapNoClick('Duplicate Sheet 1'));
+    const duplicate = tapNoClick('Duplicate Sheet 1');
     expect(control.onDuplicate).toHaveBeenCalledTimes(1);
     expect(control.onDuplicate).toHaveBeenLastCalledWith('a');
+    clickAtLift(duplicate);
+    expect(control.onDuplicate).toHaveBeenCalledTimes(1);
 
-    clickAtLift(tapNoClick('Move Sheet 1 down'));
+    const down = tapNoClick('Move Sheet 1 down');
     expect(control.onMove).toHaveBeenCalledTimes(1);
     expect(control.onMove).toHaveBeenLastCalledWith('a', 1);
-    clickAtLift(tapNoClick('Move Sheet 2 up'));
+    clickAtLift(down);
+    const up = tapNoClick('Move Sheet 2 up');
     expect(control.onMove).toHaveBeenCalledTimes(2);
     expect(control.onMove).toHaveBeenLastCalledWith('b', 0);
+    clickAtLift(up);
+    expect(control.onMove).toHaveBeenCalledTimes(2);
 
     // Rename opens its field on the lift, focused for typing.
     tapNoClick('Rename Sheet 2');
