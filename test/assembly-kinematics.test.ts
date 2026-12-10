@@ -289,6 +289,64 @@ describe('assembly kinematics (AS02)', () => {
     );
   });
 
+  it('turns a reversed ball about the parent frame’s current Z (#2387)', () => {
+    const parentFrame: AssemblyFrame = {
+      origin: v(3, -2, 5),
+      zAxis: v(0.6, 0, 0.8),
+      xAxis: v(0.8, 0, -0.6)
+    };
+    const childFrame: AssemblyFrame = {
+      origin: v(1, 1, 1),
+      zAxis: v(0, 1, 0),
+      xAxis: v(1, 0, 0)
+    };
+    const ballSet = (groundParent: boolean): AssemblySet => ({
+      components: [
+        component('cup', groundParent),
+        component('stem', !groundParent)
+      ],
+      joints: [
+        joint('ball', 'ball', 'cup', 'stem', [70, 89.75, -55], {
+          parent: parentFrame,
+          child: childFrame
+        })
+      ],
+      positions: [],
+      studies: []
+    });
+    // Reached from the child side the parent moves: Turn Z turns it about
+    // its own current Z, which the X and Y turns have tilted off the child's.
+    const reversed = ballSet(false);
+    const solution = solveAssembly(reversed);
+    const spec = dragSpecFor(reversed, solution, 'cup');
+    const cupZ = frameInWorld(
+      solution.poses.get('cup') as RigidTransform,
+      parentFrame
+    ).zAxis;
+    expect(spec?.direction).toBe(-1);
+    expectPoint(spec?.axis as Vector3, cupZ);
+    const stemZ = frameInWorld(
+      solution.poses.get('stem') as RigidTransform,
+      childFrame
+    ).zAxis;
+    expect(
+      Math.abs(cupZ.x * stemZ.x + cupZ.y * stemZ.y + cupZ.z * stemZ.z)
+    ).toBeLessThan(0.99);
+
+    // Reached forward the parent frame stays still, and so does its Z.
+    const forward = ballSet(true);
+    const forwardSolution = solveAssembly(forward);
+    const forwardSpec = dragSpecFor(forward, forwardSolution, 'stem');
+    expect(forwardSpec?.direction).toBe(1);
+    expectPoint(
+      forwardSpec?.axis as Vector3,
+      frameInWorld(
+        forwardSolution.poses.get('cup') as RigidTransform,
+        parentFrame
+      ).zAxis
+    );
+  });
+
   it('builds deterministic orthonormal frames and flips them', () => {
     const frame = frameFromAxis(v(1, 1, 1), v(0, 0, 2)) as AssemblyFrame;
     expect(frame).toEqual({
