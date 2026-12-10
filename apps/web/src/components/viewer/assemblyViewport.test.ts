@@ -89,7 +89,7 @@ function scissors(kind: 'revolute' | 'ball' = 'revolute') {
  * animation that turns both joints: two motions independent of each other.
  */
 function twoJoints() {
-  const { manager, b } = scissors();
+  const { manager, a, b } = scissors();
   manager.execute(
     commandFactories.addPrimitive({
       name: 'Blade C',
@@ -146,7 +146,7 @@ function twoJoints() {
       }
     })
   );
-  return { document: manager.document, b };
+  return { document: manager.document, a, b };
 }
 
 /** Blade B carries an exact Ø4 bore on the axis (40, 0, z), z ∈ [0, 2]. */
@@ -712,6 +712,81 @@ describe('Assemble viewport', () => {
     expect(committed).toEqual([{ joint_pivot: [12] }]);
     expect(getAssemblyRuntime().previewId).toBeNull();
     expect(getAssemblyRuntime().overrides.size).toBe(0);
+    viewport.dispose();
+  });
+
+  it('leaves the player’s preview and playback on through a refused drag (#3012)', () => {
+    const { document: doc, a, b } = twoJoints();
+    const committed: Record<string, number[]>[] = [];
+    registerAssemblyCommitHandlers({
+      commitPose: (values) => committed.push(values),
+      createJoint: () => undefined
+    });
+    assemblyRuntime.setActive(true);
+    render(createElement(AssemblyPlayer, { assembly: doc.assembly }));
+    fireEvent.change(screen.getByRole('slider', { name: 'Position' }), {
+      target: { value: '1' }
+    });
+    const previewId = getAssemblyRuntime().previewId;
+    expect(previewId).not.toBeNull();
+    const shown = { joint_pivot: [30], joint_c: [40] };
+    expect(Object.fromEntries(getAssemblyRuntime().overrides)).toEqual(shown);
+    let target = b;
+    const { viewport, pointer, host, look } = harness(b, () =>
+      onBlade(target, new THREE.Vector3(40, 0, 1))
+    );
+    viewport.setView(
+      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: new Map() })
+    );
+    const chip = () =>
+      host.querySelector<HTMLElement>('[data-testid="assembly-drag-value"]')!
+        .textContent;
+    const a12 = THREE.MathUtils.degToRad(12.2);
+    const refusedDrag = (expected: string) => {
+      act(() => {
+        pointer('pointerdown', 40, 0);
+        pointer('pointermove', 40 * Math.cos(a12), 40 * Math.sin(a12));
+      });
+      expect(chip()).toBe(expected);
+      act(() => {
+        pointer('pointerup', 40 * Math.cos(a12), 40 * Math.sin(a12));
+      });
+    };
+    // Edge-on: the drag cannot read the pivot's angle from this view.
+    look.direction.set(-1, 0, 0);
+    refusedDrag('Edge-on — orbit or switch views');
+    // Grounded: Blade A has no joint to drag.
+    target = a;
+    look.direction.set(0, 0, -1);
+    refusedDrag('Grounded');
+    // The preview, and the pose it shows, are as they were.
+    expect(getAssemblyRuntime().previewId).toBe(previewId);
+    expect(Object.fromEntries(getAssemblyRuntime().overrides)).toEqual(shown);
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    expect(screen.getByRole('slider', { name: 'Position' })).toHaveValue('1');
+    expect(committed).toEqual([]);
+    // A playing study keeps playing through a refused drag too.
+    act(() => assemblyRuntime.startStudy('study_both'));
+    const playback = getAssemblyRuntime().playback;
+    expect(playback).not.toBeNull();
+    refusedDrag('Grounded');
+    expect(getAssemblyRuntime().playback).toBe(playback);
+    expect(committed).toEqual([]);
+    // A drag that starts still stops playback and builds from rest.
+    target = b;
+    act(() => {
+      pointer('pointerdown', 40, 0);
+      pointer('pointermove', 40 * Math.cos(a12), 40 * Math.sin(a12));
+    });
+    expect(getAssemblyRuntime().playback).toBeNull();
+    expect(getAssemblyRuntime().previewId).toBeNull();
+    expect(Object.fromEntries(getAssemblyRuntime().overrides)).toEqual({
+      joint_pivot: [12]
+    });
+    act(() => {
+      pointer('pointerup', 40 * Math.cos(a12), 40 * Math.sin(a12));
+    });
+    expect(committed).toEqual([{ joint_pivot: [12] }]);
     viewport.dispose();
   });
 
