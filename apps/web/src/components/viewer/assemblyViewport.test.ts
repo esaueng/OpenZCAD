@@ -765,12 +765,28 @@ describe('Assemble viewport', () => {
     expect(getAssemblyRuntime().editOverrides.size).toBe(0);
     expect(screen.getByRole('slider', { name: 'Position' })).toHaveValue('1');
     expect(committed).toEqual([]);
-    // A playing study keeps playing through a refused drag too.
-    act(() => assemblyRuntime.startStudy('study_both'));
+    // A playing study keeps playing through a refused drag too, and keeps
+    // the frame it put in the edit layer.
+    act(() => {
+      assemblyRuntime.startStudy('study_both');
+      assemblyRuntime.setOverrides(
+        new Map([
+          ['joint_pivot', [30]],
+          ['joint_c', [40]]
+        ]),
+        [
+          { jointId: 'joint_pivot', dof: 0 },
+          { jointId: 'joint_c', dof: 0 }
+        ]
+      );
+    });
     const playback = getAssemblyRuntime().playback;
     expect(playback).not.toBeNull();
     refusedDrag('Grounded');
     expect(getAssemblyRuntime().playback).toBe(playback);
+    expect(Object.fromEntries(getAssemblyRuntime().editOverrides)).toEqual(
+      shown
+    );
     expect(committed).toEqual([]);
     // A drag that starts still stops playback and builds from rest.
     target = b;
