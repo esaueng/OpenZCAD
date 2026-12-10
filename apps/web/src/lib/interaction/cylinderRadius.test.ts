@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cylinderDragPointerReading,
   cylinderDragRadialDelta,
   cylinderRadiusSnapStep,
   cylinderRadiusTolerance,
@@ -209,6 +210,77 @@ describe('cylinder radius drag source', () => {
         linearDelta: 7
       })
     ).toBe(7);
+  });
+});
+
+describe('cylinder radius drag grab', () => {
+  it('keeps the handle where it stands when the press fixes the grab', () => {
+    // A retake: the handle stands 12.5 out at the release still being
+    // checked, and the press names 14 along the line.
+    const press = cylinderDragPointerReading(null, 14, 12.5);
+    expect(press).toEqual({ grabTravel: 1.5, pointerTravel: null });
+    // A move then reads the pointer's own travel past that grab.
+    expect(cylinderDragPointerReading(press.grabTravel, 20, 12.5)).toEqual({
+      grabTravel: 1.5,
+      pointerTravel: 18.5
+    });
+  });
+
+  it('holds a press past the vanishing point until a move names a point', () => {
+    // A handle let go far out along a receding line, retaken while its
+    // release is checked: the press names nothing in front of the camera.
+    // The drag holds at the let-go delta; before, it fell to the press-time
+    // linear mapping and reached radii the pointer never named.
+    const press = cylinderDragPointerReading(null, null, 30);
+    expect(press).toEqual({ grabTravel: null, pointerTravel: null });
+    expect(
+      cylinderDragRadialDelta({
+        readsFromPointer: true,
+        pointerTravel: press.pointerTravel,
+        linearDelta: 480
+      })
+    ).toBeNull();
+    // Still past it: still holding.
+    expect(cylinderDragPointerReading(press.grabTravel, null, 30)).toEqual({
+      grabTravel: null,
+      pointerTravel: null
+    });
+    // The first point named fixes the grab at the delta the handle holds,
+    // so the handle does not jump when the pointer comes back.
+    const back = cylinderDragPointerReading(null, 41, 30);
+    expect(back).toEqual({ grabTravel: 11, pointerTravel: null });
+    expect(cylinderDragPointerReading(back.grabTravel, 39, 30)).toEqual({
+      grabTravel: 11,
+      pointerTravel: 28
+    });
+  });
+
+  it('holds on the move that fixes the grab, so an off-grid handle is not snapped', () => {
+    // Let go at 12.37 with Shift held (no snap), retaken past the vanishing
+    // point, then brought back without Shift. Reading the anchoring move as
+    // the travel it fixes put 12.37 through the snap and the handle jumped
+    // to the grid the moment the pointer came back.
+    const originalRadius = 10;
+    const held = 12.37 - originalRadius;
+    const anchor = cylinderDragPointerReading(null, 15.2, held);
+    expect(anchor.grabTravel).toBeCloseTo(15.2 - held, 12);
+    expect(
+      cylinderDragRadialDelta({
+        readsFromPointer: true,
+        pointerTravel: anchor.pointerTravel,
+        linearDelta: 0
+      })
+    ).toBeNull();
+    // The next move reads from there, and snaps as any drag's move does.
+    const next = cylinderDragPointerReading(anchor.grabTravel, 15.7, held);
+    expect(next.pointerTravel).toBeCloseTo(held + 0.5, 12);
+  });
+
+  it('keeps an anchored grab when the pointer later passes the vanishing point', () => {
+    expect(cylinderDragPointerReading(1.5, null, 12.5)).toEqual({
+      grabTravel: 1.5,
+      pointerTravel: null
+    });
   });
 });
 

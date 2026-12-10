@@ -29,8 +29,11 @@ import {
   DIRECT_EDIT_BUSY,
   useDirectEditCommit,
   type DirectEditFallback,
-  type DirectEditRoute
+  type DirectEditRoute,
+  type SupersededDirectEdit
 } from './useDirectEditCommit';
+import { useRetakenRelease } from './useRetakenRelease';
+import { RetakenReleaseFrame } from '../lib/retakenReleaseFrame';
 
 function body(bodyId: BodyId, name: string): BodyRepresentation {
   return {
@@ -1162,7 +1165,12 @@ describe('releasing a slow live preview', () => {
 
 describe('taking a handle again while its release validates', () => {
   /** A radius release whose exact rebuild answers only when told to. */
-  function validatingRelease() {
+  /**
+   * `harvester`, when given, holds every check after the worker answered it,
+   * as the refusal harvester's cold chunk does; `rebuilt` hands a display
+   * the worker's answer (`useRefusalHarvest.rebuiltOf`).
+   */
+  function validatingRelease(options: { harvester?: Promise<void> } = {}) {
     const { sourceBodyId, sourceFeature, fillet } = filletedCylinder();
     const manager = new CommandManager(fillet.document);
     const commandFor = (radius: number) =>
@@ -1177,9 +1185,13 @@ describe('taking a handle again while its release validates', () => {
       resolve(warnings?: string[]): void;
       reject(error: Error): void;
     }[] = [];
-    const derive = vi.fn(
-      (candidate: ProjectDocument) =>
-        new Promise<ProjectDocument['derived']>((resolve, reject) => {
+    const workerAnswers = new WeakMap<
+      Promise<ProjectDocument['derived']>,
+      Promise<ProjectDocument['derived']>
+    >();
+    const derive = vi.fn((candidate: ProjectDocument) => {
+      const worker = new Promise<ProjectDocument['derived']>(
+        (resolve, reject) => {
           answers.push({
             resolve: (warnings = []) =>
               resolve({
@@ -1193,11 +1205,26 @@ describe('taking a handle again while its release validates', () => {
               }),
             reject
           });
-        })
-    );
+        }
+      );
+      const harvester = options.harvester;
+      if (!harvester) return worker;
+      const observed = worker.then(async (derived) => {
+        await harvester;
+        return derived;
+      });
+      workerAnswers.set(observed, worker);
+      return observed;
+    });
     const host = {
       manager: () => manager,
       derive,
+      ...(options.harvester
+        ? {
+            rebuilt: (rebuild: Promise<ProjectDocument['derived']>) =>
+              workerAnswers.get(rebuild) ?? rebuild
+          }
+        : {}),
       commit: vi.fn((command: AnyCommand) => {
         manager.execute(command);
         return true;
@@ -1222,7 +1249,19 @@ describe('taking a handle again while its release validates', () => {
         ],
         precomputed as Parameters<typeof result.current.run>[6]
       );
-    return { manager, derive, answers, host, result, release };
+    /** Runs a set-aside release again, as `useRetakenRelease.commit` does. */
+    const resume = (edit: SupersededDirectEdit) =>
+      result.current.run(
+        edit.command,
+        edit.targetBodyId,
+        edit.successMessage,
+        edit.submittedValue,
+        edit.onSuccess,
+        edit.validationTargets,
+        edit.precomputed,
+        edit.fallback
+      );
+    return { manager, derive, answers, host, result, release, resume };
   }
 
   it('sets the release aside: it never lands, refuses or holds the next one back', async () => {
@@ -1303,6 +1342,44 @@ describe('taking a handle again while its release validates', () => {
     expect(applied).toBe(true);
     expect(edit.derive).toHaveBeenCalledTimes(1);
     expect(edit.host.commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes each rebuild of a set-aside release as the worker returns it', async () => {
+    let open!: () => void;
+    const edit = validatingRelease({
+      harvester: new Promise<void>((resolve) => (open = resolve))
+    });
+    act(() => {
+      void edit.release(6.4);
+    });
+    let set: SupersededDirectEdit | null = null;
+    act(() => {
+      set = edit.result.current.supersede();
+    });
+    const heard: ProjectDocument['derived'][] = [];
+    set!.precomputed.rebuilds.subscribe({
+      rebuilt: (derived) => heard.push(derived),
+      failed: () => heard.push(null as never)
+    });
+    let checked = false;
+    void set!.precomputed.derived.then(() => (checked = true));
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    // The worker's answer, while the check still waits for the harvester.
+    expect(heard).toHaveLength(1);
+    expect(heard[0]).not.toBeNull();
+    expect(checked).toBe(false);
+    await act(async () => open());
+    expect(checked).toBe(true);
+    // A late listener hears the last rebuild.
+    const late: ProjectDocument['derived'][] = [];
+    set!.precomputed.rebuilds.subscribe({
+      rebuilt: (derived) => late.push(derived),
+      failed: () => undefined
+    });
+    await act(async () => undefined);
+    expect(late).toEqual(heard);
   });
 
   it('still reports a set-aside refusal when that release is committed after all', async () => {
@@ -1439,5 +1516,288 @@ describe('taking a handle again while its release validates', () => {
     await expect(applied).resolves.toBe(true);
     // Answered and committed: there is nothing left to set aside.
     expect(edit.result.current.supersede()).toBeNull();
+  });
+
+  describe("a retaken radius release's frame follows every rebuild of it", () => {
+    // The let-go radius's frame for a retaken release comes from the
+    // release's own check (`RetakenReleaseFrame`). An Escape with no such
+    // frame goes back to what the release showed when it was taken again
+    // (the committed wall or the release-time frame) beside the handle at
+    // the let-go radius. So every rebuild of that radius must reach the
+    // frame as the worker returns it, never after the harvester's wait.
+    interface Frame {
+      radius: number;
+      derived?: ProjectDocument['derived'];
+    }
+    const op = 'resize-cylinder-radius';
+    const gated = () => {
+      let open!: () => void;
+      const harvester = new Promise<void>((resolve) => (open = resolve));
+      return { harvester, open: () => open() };
+    };
+    /** As App's `followRetakenRadiusCheck`: the frame hears each rebuild. */
+    function follow(
+      frames: RetakenReleaseFrame<Frame>,
+      session: number,
+      edit: SupersededDirectEdit,
+      hand: () => number,
+      stillHeld: () => boolean = () => true
+    ) {
+      const answer = vi.fn((derived: ProjectDocument['derived'] | null) => {
+        if (!stillHeld()) return false;
+        frames.checked(
+          session,
+          derived ? { radius: edit.submittedValue, derived } : null,
+          hand()
+        );
+        return true;
+      });
+      frames.follow(session, edit.precomputed.rebuilds, answer);
+      return answer;
+    }
+    const frameOf = () =>
+      new RetakenReleaseFrame<Frame>((frame) => frame.radius);
+
+    it('Escape, then a retake of the resumed release: its rebuild is the frame while another radius is painted', async () => {
+      const { harvester, open } = gated();
+      const edit = validatingRelease({ harvester });
+      const document = edit.manager.document;
+      // Let go at 6.4 on the rest check still rebuilding that radius.
+      const restCheck = edit.derive(document);
+      act(() => {
+        void edit.release(6.4, {
+          baseProjectId: document.projectId,
+          baseVersion: document.version,
+          derived: restCheck
+        });
+      });
+      const frames = frameOf();
+      frames.published({ radius: 5 });
+      // Taken again, then Escape before the worker answered: the release
+      // resumes from that same rebuild.
+      let held: SupersededDirectEdit | null = null;
+      act(() => {
+        held = edit.result.current.supersede();
+      });
+      const first = frames.begin(6.4);
+      follow(frames, first, held!, () => 6.4);
+      expect(frames.landing(6.4)).toEqual({ radius: 5 });
+      frames.end();
+      act(() => {
+        void edit.resume(held!);
+      });
+      // Taken again; the hand drags to 7 and its frame paints.
+      let again: SupersededDirectEdit | null = null;
+      act(() => {
+        again = edit.result.current.supersede();
+      });
+      const second = frames.begin(6.4);
+      const answer = follow(frames, second, again!, () => 7);
+      frames.awaitCheck(7);
+      frames.published({ radius: 7 });
+
+      // The worker built 6.4; the harvester still holds the check.
+      let checked = false;
+      void again!.precomputed.derived.then(() => (checked = true));
+      await act(async () => {
+        edit.answers[0]!.resolve();
+      });
+      expect(checked).toBe(false);
+      expect(answer).toHaveBeenCalledTimes(1);
+      // Escape now lands with the 6.4 frame, not 7, 5 or the committed wall.
+      expect(frames.landing(6.4)).toMatchObject({ radius: 6.4 });
+      expect(frames.landing(6.4)?.derived).toBeDefined();
+      // From the one rebuild: nothing was rebuilt again.
+      expect(edit.derive).toHaveBeenCalledTimes(1);
+      await act(async () => open());
+      expect(checked).toBe(true);
+    });
+
+    it('a reused rest check that fails is not the end: the retry is the frame', async () => {
+      const { harvester } = gated();
+      const edit = validatingRelease({ harvester });
+      const document = edit.manager.document;
+      const restCheck = edit.derive(document);
+      act(() => {
+        void edit.release(6.4, {
+          baseProjectId: document.projectId,
+          baseVersion: document.version,
+          derived: restCheck
+        });
+      });
+      let held: SupersededDirectEdit | null = null;
+      act(() => {
+        held = edit.result.current.supersede();
+      });
+      const frames = frameOf();
+      const session = frames.begin(6.4);
+      let hand = 6.4;
+      const answer = follow(frames, session, held!, () => hand);
+      // The hand waits at the let-go radius for the check.
+      expect(frames.awaitCheck(6.4)).toBe(true);
+
+      await act(async () => {
+        edit.answers[0]!.reject(new Error('Geometry worker restarted.'));
+      });
+      // Rebuilt afresh: nothing heard, the hand still waits for it.
+      expect(edit.derive).toHaveBeenCalledTimes(2);
+      expect(answer).not.toHaveBeenCalled();
+      // It moves on to 7, which paints.
+      hand = 7;
+      frames.awaitCheck(7);
+      frames.published({ radius: 7 });
+
+      await act(async () => {
+        edit.answers[1]!.resolve();
+      });
+      expect(answer).toHaveBeenCalledTimes(1);
+      expect(answer.mock.calls[0]![0]).not.toBeNull();
+      expect(frames.landing(6.4)).toMatchObject({ radius: 6.4 });
+    });
+
+    it('hears a failure only once no rebuild of the release is left', async () => {
+      const edit = validatingRelease();
+      const document = edit.manager.document;
+      const restCheck = edit.derive(document);
+      act(() => {
+        void edit.release(6.4, {
+          baseProjectId: document.projectId,
+          baseVersion: document.version,
+          derived: restCheck
+        });
+      });
+      let held: SupersededDirectEdit | null = null;
+      act(() => {
+        held = edit.result.current.supersede();
+      });
+      const frames = frameOf();
+      const session = frames.begin(6.4);
+      frames.awaitCheck(6.4);
+      const answer = follow(frames, session, held!, () => 6.4);
+      await act(async () => {
+        edit.answers[0]!.reject(new Error('Geometry worker restarted.'));
+      });
+      expect(answer).not.toHaveBeenCalled();
+      await act(async () => {
+        edit.answers[1]!.reject(new Error('Geometry worker restarted.'));
+      });
+      expect(answer).toHaveBeenCalledTimes(1);
+      expect(answer).toHaveBeenLastCalledWith(null);
+      frames.end();
+
+      // Escape: the release resumes and is rebuilt once more; a retake of it
+      // hears that rebuild, not the old failure.
+      act(() => {
+        void edit.resume(held!);
+      });
+      let again: SupersededDirectEdit | null = null;
+      act(() => {
+        again = edit.result.current.supersede();
+      });
+      const next = frames.begin(6.4);
+      frames.awaitCheck(7);
+      const resumed = follow(frames, next, again!, () => 7);
+      await act(async () => undefined);
+      expect(resumed).not.toHaveBeenCalled();
+      expect(edit.derive).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        edit.answers[2]!.resolve();
+      });
+      expect(resumed).toHaveBeenCalledTimes(1);
+      expect(resumed.mock.calls[0]![0]).not.toBeNull();
+      expect(frames.landing(6.4)).toMatchObject({ radius: 6.4 });
+      // The ended retake heard nothing more.
+      expect(answer).toHaveBeenCalledTimes(1);
+    });
+
+    function retakeHarness() {
+      const { harvester } = gated();
+      const edit = validatingRelease({ harvester });
+      const retaken = renderHook(() =>
+        useRetakenRelease({
+          directEdit: {
+            run: (...args) => edit.result.current.run(...args),
+            supersede: () => edit.result.current.supersede(),
+            discard: () => edit.result.current.discard(),
+            idle: () => edit.result.current.idle()
+          },
+          document: () => edit.manager.document,
+          onStatus: vi.fn()
+        })
+      ).result;
+      act(() => {
+        void edit.release(6.4);
+      });
+      act(() => {
+        retaken.current.retake(op, { bodyId: 'body', topologyId: 'wall' });
+      });
+      const held = retaken.current.heldEdit(op)!;
+      const frames = frameOf();
+      frames.published({ radius: 5 });
+      const session = frames.begin(6.4);
+      frames.awaitCheck(7);
+      const answer = follow(
+        frames,
+        session,
+        held,
+        () => 7,
+        () => retaken.current.heldEdit(op) === held
+      );
+      return { edit, retaken, held, frames, answer };
+    }
+
+    it('stops listening once the retake ends', async () => {
+      const { edit, frames, answer } = retakeHarness();
+      frames.end();
+      await act(async () => {
+        edit.answers[0]!.resolve();
+      });
+      expect(answer).not.toHaveBeenCalled();
+      expect(frames.landing(6.4)).toBeNull();
+    });
+
+    it('stops listening once the release is dropped, showing nothing of it', async () => {
+      const { edit, retaken, frames, answer } = retakeHarness();
+      act(() => retaken.current.drop(op));
+      await act(async () => {
+        edit.answers[0]!.resolve();
+      });
+      // Heard once, and refused: no frame of the dropped release.
+      expect(answer).toHaveBeenCalledTimes(1);
+      expect(answer).toHaveLastReturnedWith(false);
+      expect(frames.landing(6.4)).toEqual({ radius: 5 });
+    });
+
+    it('stops listening once the release lands without the retake hearing of it', async () => {
+      const { edit, retaken, frames, answer } = retakeHarness();
+      // The selection moved: the drag ended unseen and its release lands,
+      // resumed from the same rebuild.
+      act(() => retaken.current.follow({ mode: 'none' }));
+      expect(retaken.current.heldEdit(op)).toBeNull();
+      await act(async () => {
+        edit.answers[0]!.resolve();
+      });
+      expect(answer).toHaveBeenCalledTimes(1);
+      expect(answer).toHaveLastReturnedWith(false);
+      expect(frames.landing(6.4)).toEqual({ radius: 5 });
+      // A later retake's listener hears it; the landed one never again.
+      const later = frames.begin(6.4);
+      const next = vi.fn(() => true);
+      frames.follow(
+        later,
+        {
+          subscribe: (listener: {
+            rebuilt(derived: ProjectDocument['derived']): void;
+            failed(): void;
+          }) => {
+            listener.failed();
+            return () => undefined;
+          }
+        },
+        next
+      );
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(answer).toHaveBeenCalledTimes(1);
+    });
   });
 });

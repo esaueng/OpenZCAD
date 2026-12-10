@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import type { ProjectDocument } from '@openzcad/shared';
 import type {
   DirectEditCommit,
@@ -32,6 +32,12 @@ export interface RetakenReleaseHost {
   /** The live document, the one a set-aside release must still be based on. */
   document(): ProjectDocument | null | undefined;
   onStatus(message: string): void;
+  /**
+   * `op`'s drag no longer holds its release, whichever way it went: taken,
+   * dropped, landed, left behind by another project or selection, or the
+   * host unmounted. Whatever followed that release for the drag stops here.
+   */
+  onEnd?(op: RetakeableOp): void;
 }
 
 export interface RetakenRelease {
@@ -43,6 +49,11 @@ export interface RetakenRelease {
   retake(op: RetakeableOp, target: RetakenTarget): boolean;
   /** Whether a drag of `op` holds a set-aside release. */
   holds(op: RetakeableOp): boolean;
+  /**
+   * The release a drag of `op` holds, left in place: for following its
+   * check, never for committing it (`take`).
+   */
+  heldEdit(op: RetakeableOp): SupersededDirectEdit | null;
   /**
    * Hands over the release `op`'s drag set aside, if it still applies to
    * the live document. Consumed either way: a drag ends once. A release the
@@ -89,7 +100,8 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
     const retaken = held.current;
     if (!retaken || retaken.op !== op) return null;
     held.current = null;
-    const { directEdit, document, onStatus } = hostRef.current;
+    const { directEdit, document, onStatus, onEnd } = hostRef.current;
+    onEnd?.(op);
     const base = document();
     const { baseProjectId, baseVersion } = retaken.edit.precomputed;
     if (base?.projectId === baseProjectId && base.version === baseVersion)
@@ -125,6 +137,15 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
     return edit ? commit(edit) : false;
   }
 
+  useEffect(
+    () => () => {
+      const retaken = held.current;
+      held.current = null;
+      if (retaken) hostRef.current.onEnd?.(retaken.op);
+    },
+    []
+  );
+
   const api = useRef<RetakenRelease | null>(null);
   api.current ??= {
     retake(op, target) {
@@ -139,6 +160,10 @@ export function useRetakenRelease(host: RetakenReleaseHost): RetakenRelease {
     },
     holds(op) {
       return held.current?.op === op;
+    },
+    heldEdit(op) {
+      const retaken = held.current;
+      return retaken?.op === op ? retaken.edit : null;
     },
     take,
     commit,

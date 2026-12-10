@@ -105,13 +105,23 @@ export function useRefusalHarvest(options: {
         });
   }
 
-  async function syncFor(
+  // The worker's own answer for each observed check, by the promise the check
+  // returned (`rebuiltOf`).
+  const rebuilds = useRef(
+    new WeakMap<
+      Promise<ProjectDocument['derived']>,
+      Promise<ProjectDocument['derived']>
+    >()
+  );
+  function syncFor(
     owner: string,
     ...args: Parameters<GeometryWorkerApi['syncOnce']>
-  ) {
+  ): ReturnType<GeometryWorkerApi['syncOnce']> {
+    // Started at once, and a rebuild that throws rejects rather than throws,
+    // as from the async function this used to be.
+    const rebuild = async () => live.current.rebuild(...args);
     const base = live.current.currentDocument();
-    if (!base || args[0].projectId !== base.projectId)
-      return live.current.rebuild(...args);
+    if (!base || args[0].projectId !== base.projectId) return rebuild();
     const baseline = {
       featureWarnings: live.current.warnings,
       derived: base.derived
@@ -120,7 +130,37 @@ export function useRefusalHarvest(options: {
     heldRef.current = null;
     setHeld(null);
     const harvesterReady = loadHarvester();
-    const derived = await live.current.rebuild(...args);
+    const rebuilt = rebuild();
+    const observed = observe(owner, args[0], rebuilt, {
+      base,
+      baseline,
+      token,
+      harvesterReady
+    });
+    rebuilds.current.set(observed, rebuilt);
+    return observed;
+  }
+
+  async function observe(
+    owner: string,
+    document: ProjectDocument,
+    rebuilt: ReturnType<GeometryWorkerApi['syncOnce']>,
+    {
+      base,
+      baseline,
+      token,
+      harvesterReady
+    }: {
+      base: ProjectDocument;
+      baseline: {
+        featureWarnings: readonly FeatureWarning[];
+        derived: ProjectDocument['derived'];
+      };
+      token: number;
+      harvesterReady: Promise<RefusalHarvester | null>;
+    }
+  ) {
+    const derived = await rebuilt;
     const harvester =
       harvesterRef.current ?? (await harvesterWithin(harvesterReady));
     const current = live.current.currentDocument();
@@ -133,7 +173,7 @@ export function useRefusalHarvest(options: {
     )
       return derived;
     try {
-      const capture = harvester.observe(args[0], derived, baseline);
+      const capture = harvester.observe(document, derived, baseline);
       const next = capture
         ? {
             capture,
@@ -186,6 +226,19 @@ export function useRefusalHarvest(options: {
     // Read state so a new capture, even another refusal, refreshes its surfaces.
     held,
     captureFor,
+    /**
+     * The worker's answer to a check that `syncCandidate` or a commit sync
+     * returned as `observed`, before the harvester has observed it: that
+     * waits for the harvester's chunk, up to HARVESTER_WAIT_MS on a cold one.
+     * For display only, which must not wait on diagnostics; anything that
+     * decides on the check awaits `observed`. Any other promise answers for
+     * itself.
+     */
+    rebuiltOf(
+      observed: Promise<ProjectDocument['derived']>
+    ): Promise<ProjectDocument['derived']> {
+      return rebuilds.current.get(observed) ?? observed;
+    },
     reproductionFor(
       owner: string,
       diagnostic: string | CommandDiagnostic | null | undefined,
