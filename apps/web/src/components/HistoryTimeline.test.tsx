@@ -642,9 +642,13 @@ describe('HistoryTimeline', () => {
 
     /**
      * A History panel scroller with the details below the list, laid out
-     * as rows of 26px from its top. Returns the scroller.
+     * as rows of 26px from its top (a batch bar, when there is one, over
+     * the first 30px).
      */
-    function mountInPanel(clientHeight: number) {
+    function mountInPanel(
+      clientHeight: number,
+      overrides: Partial<ComponentProps<typeof HistoryTimeline>> = {}
+    ) {
       const host = document.createElement('div');
       host.className = 'model-panel-body';
       document.body.append(host);
@@ -674,7 +678,9 @@ describe('HistoryTimeline', () => {
             ? ROW
             : this.classList.contains('feature-list')
               ? rows * ROW
-              : 0;
+              : this.classList.contains('history-batch')
+                ? 30
+                : 0;
         return {
           top,
           bottom: top + height,
@@ -684,7 +690,7 @@ describe('HistoryTimeline', () => {
           width: 200
         } as DOMRect;
       });
-      const props = timelineProps();
+      const props = timelineProps(overrides);
       const view = render(<HistoryTimeline {...props} />, { container: host });
       // Read away from the end of the scroller (the details follow the
       // list): History no longer follows, so an append is offered, not
@@ -734,6 +740,54 @@ describe('HistoryTimeline', () => {
       expect(
         screen.queryByRole('button', { name: /Show new operation/ })
       ).toBeNull();
+    });
+
+    it('leaves a new row clipped by a few pixels at the foot to its click', () => {
+      const { append } = mountInPanel(127);
+      append();
+      // Feature 5 spans 104-130px of a 127px panel: 3px are cut off, but
+      // its middle, where a click lands, shows.
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+    });
+
+    it('drops the shortcut when Find brings its row into view', () => {
+      const { append } = mountInPanel(200, { findOpen: true });
+      const input = screen.getByRole('searchbox', { name: 'Find a step' });
+      fireEvent.change(input, { target: { value: 'Feature 1' } });
+      append();
+      // Filtered out: the shortcut is the way to the new step.
+      expect(
+        screen.getByRole('button', { name: 'Show new operation: Feature 5' })
+      ).toBeInTheDocument();
+      // A new query shows it, with no scroll or resize to remeasure on.
+      fireEvent.change(input, { target: { value: 'Feature 5' } });
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+    });
+
+    it('keeps the shortcut for a row behind the sticky batch bar', () => {
+      const { host, append } = mountInPanel(200, {
+        onDeleteFeatures: vi.fn()
+      });
+      fireEvent.click(row('Feature 1').querySelector('.feature-row-main')!, {
+        ctrlKey: true
+      });
+      fireEvent.click(row('Feature 2').querySelector('.feature-row-main')!, {
+        ctrlKey: true
+      });
+      expect(
+        screen.getByRole('toolbar', { name: 'Selected steps' })
+      ).toBeInTheDocument();
+      host.scrollTop = 100;
+      fireEvent.scroll(host);
+      append();
+      // Feature 5 spans 4-30px: inside the panel, but under the bar.
+      expect(
+        screen.getByRole('button', { name: 'Show new operation: Feature 5' })
+      ).toBeInTheDocument();
     });
   });
 

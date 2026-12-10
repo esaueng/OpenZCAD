@@ -1256,10 +1256,11 @@ export function HistoryTimeline({
   );
 
   /**
-   * Drops the New shortcut once its row lies wholly in the visible part of
-   * the panel. The shortcut floats over the panel's foot, which is where a
-   * just-appended row usually is: left up, it took the first click meant
-   * for that row (an active command's plane pick included).
+   * Drops the New shortcut once its row is in view: its middle, where a
+   * click lands, lies in the visible part of the panel. The shortcut floats
+   * over the panel's foot, which is where a just-appended row usually is:
+   * left up, it took the first click meant for that row (an active
+   * command's plane pick included).
    */
   const dropPendingInView = useCallback(() => {
     const id = pendingAppendRef.current;
@@ -1273,16 +1274,21 @@ export function HistoryTimeline({
     const rowBox = row.getBoundingClientRect();
     // A row with no box (not laid out) is not one anybody can see.
     if (rowBox.height <= 0) return;
-    const top = host.getBoundingClientRect().top;
-    if (rowBox.top >= top && rowBox.bottom <= top + host.clientHeight) {
+    const hostTop = host.getBoundingClientRect().top;
+    // The sticky batch bar covers the panel's head while steps are batched.
+    const batchBar = list
+      .closest('.history-timeline')
+      ?.querySelector<HTMLElement>('.history-batch');
+    const top = Math.max(
+      hostTop,
+      batchBar?.getBoundingClientRect().bottom ?? hostTop
+    );
+    const middle = (rowBox.top + rowBox.bottom) / 2;
+    if (middle >= top && middle <= hostTop + host.clientHeight) {
       pendingAppendRef.current = null;
       setPendingAppendId(null);
     }
   }, []);
-
-  useLayoutEffect(() => {
-    if (pendingAppendId) dropPendingInView();
-  }, [pendingAppendId, dropPendingInView]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -1518,6 +1524,14 @@ export function HistoryTimeline({
           (summaries[index] ?? '').toLowerCase().includes(needle))
     );
   const filtering = needle.length > 0 || related !== null || problems;
+  // The rows on screen, while a New shortcut waits: a Find change can bring
+  // its row into view without a scroll or a resize.
+  const visibleKey = pendingAppendId
+    ? visible.map(({ feature }) => feature.id).join('\n')
+    : '';
+  useLayoutEffect(() => {
+    if (pendingAppendId) dropPendingInView();
+  }, [pendingAppendId, visibleKey, dropPendingInView]);
   // Only rows on screen act: a step a filter hides is never deleted unseen.
   const batchIds = onDeleteFeatures
     ? visible
