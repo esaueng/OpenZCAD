@@ -411,8 +411,8 @@ export function resolveFaceByFingerprint(
  * - a shoulder, facing into the wall's span (a counterbore's or a blind
  *   stepped bore's shoulder, with material just past the end), or
  * - the ceiling of a coaxial pocket: facing away from the wall, and bounded
- *   by a full circle of a coaxial cylinder wider than the wall that runs on,
- *   as a full circle again, past its plane. A full circle bounding the plane
+ *   by a full circle of a coaxial cylinder wider than the wall that runs on
+ *   past its plane, to a far rim of any shape. A full circle bounding the plane
  *   face around the rim is that face's outer loop, so the cylinder is a
  *   pocket's concave wall; a raised pad's convex arc is not one.
  * An end is also held when every face across its rim is either such a
@@ -517,9 +517,15 @@ function throughHoleHeldEnds(
       ? measured.normal
       : null;
   };
-  // A coaxial cylinder of `radius` whose far rim lies past the plane at `at`.
+  // A cylinder of `radius` across the ceiling's full circle `rim` whose other
+  // edges run on past the plane at `at`. The full circle lies on it, so it
+  // is coaxial; and the region just past the ceiling is empty, so a wall
+  // running on beside it is a pocket's concave wall, where a raised pad's
+  // runs back. Its far rim may be any curve: a pocket can exit through a
+  // slanted face, where that rim is an ellipse, not a circle (#2800).
   const pocketWall = (
     candidate: number,
+    rim: number,
     radius: number,
     at: number,
     outward: number
@@ -532,14 +538,29 @@ function throughHoleHeldEnds(
     ) {
       return false;
     }
-    return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
-      const circle = circleOf(edge);
-      return (
-        circle !== null &&
-        Math.abs(circle.radius - radius) <= tolerance &&
-        (circle.at - at) * outward > DIRECT_EDIT_TOLERANCE
-      );
-    });
+    try {
+      return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
+        if (edge === rim) return false;
+        const points = kernel.tessellateEdge(edge, tolerance);
+        for (let index = 0; index + 2 < points.length; index += 3) {
+          const along = dot(
+            subtract(
+              {
+                x: points[index]!,
+                y: points[index + 1]!,
+                z: points[index + 2]!
+              },
+              geometry.axisStart
+            ),
+            axis
+          );
+          if ((along - at) * outward > DIRECT_EDIT_TOLERANCE) return true;
+        }
+        return false;
+      });
+    } catch {
+      return false;
+    }
   };
   // A coaxial cone or torus across the rim at `at` that runs from the rim
   // inward and past the end, never wider than the wall nor back along it.
@@ -805,7 +826,7 @@ function throughHoleHeldEnds(
           Math.abs(circle.at - at) <= tolerance &&
           circle.radius > geometry.radius + tolerance &&
           across(edge, plane).some((wall) =>
-            pocketWall(wall, circle.radius, at, outward)
+            pocketWall(wall, edge, circle.radius, at, outward)
           )
         )
           found.push(circle.radius);

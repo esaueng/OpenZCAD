@@ -560,6 +560,70 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
     }
   });
 
+  it.each([
+    ['Ø8', 8],
+    ['Ø5', 5]
+  ])(
+    'stops a %s cut at the ceiling of a pocket that exits through a slanted face (#2800)',
+    (_label, diameter) => {
+      const kernel = new RemusKernel();
+      try {
+        // The stock's underside is the plane z = 1.043516 − 0.100335·x. A Ø6
+        // pocket rises from it to a ceiling at Z=7 under a Ø4 through bore,
+        // so the pocket wall's far rim is an ellipse, not a circle. The
+        // ceiling is still the pocket's, and the cut must stop on it.
+        const slope = 0.100335;
+        const tilt = Math.atan(slope);
+        const [c, s] = [Math.cos(tilt), Math.sin(tilt)];
+        const below = kernel.copyAndTransformSolid(
+          kernel.copyAndTransformSolid(
+            kernel.makeBox(100, 100, 100),
+            new Float64Array([
+              1, 0, 0, -50, 0, 1, 0, -50, 0, 0, 1, -100, 0, 0, 0, 1
+            ])
+          ),
+          new Float64Array([
+            c,
+            0,
+            s,
+            0,
+            0,
+            1,
+            0,
+            0,
+            -s,
+            0,
+            c,
+            1.043516,
+            0,
+            0,
+            0,
+            1
+          ])
+        );
+        let solid = kernel.cut(
+          kernel.copyAndTransformSolid(kernel.makeCylinder(13, 12), at(-2)),
+          below
+        );
+        solid = kernel.cut(solid, cylinder(kernel, 4, -3, 11));
+        solid = kernel.cut(solid, cylinder(kernel, 6, -3, 7));
+        const profile = kernelProfile(
+          kernel,
+          resize(kernel, solid, 4, diameter)
+        );
+        expect(profile.planes).toEqual([7, 10]);
+        expect(profile.bores).toEqual([
+          [6, expect.any(Number), 7],
+          [diameter, 7, 10]
+        ]);
+        // The pocket wall reaches down to the slanted underside, unchanged.
+        expect(profile.bores[0]![1]).toBeCloseTo(1.043516 - slope * 3, 3);
+      } finally {
+        kernel.free();
+      }
+    }
+  );
+
   it.each([8.02, 8.4, 10])(
     'widens a bore between two Ø8 counterbores to Ø%s and keeps both shoulders',
     (diameter) => {
