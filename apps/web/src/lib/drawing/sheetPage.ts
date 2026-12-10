@@ -77,39 +77,86 @@ export interface SheetStroke {
  * straight edge's samples carry.
  */
 const SAMPLED_BEND_MM = 1e-3;
+/**
+ * The turn, in radians, below which a vertex is taken as on a straight run
+ * (a cut or a sample along a straight edge, or a float32 mesh's rounding).
+ * A curve sampled to the display tolerance turns by far more at each sample.
+ */
+const SAMPLED_MIN_TURN = 1e-3;
+/**
+ * The largest turn a sample of a curve makes: the display tessellation turns
+ * by at most 0.24 rad in space (`display-tessellation.ts`), and a projection
+ * leaves gentler turns along every curve. A larger turn is a corner.
+ */
+const SAMPLED_MAX_TURN = (40 * Math.PI) / 180;
 
 /**
- * #2877: whether flat `[x0, y0, x1, y1, …]` paper points leave the straight
- * line through them by more than `SAMPLED_BEND_MM`. A projected view line is
- * one edge's or one silhouette's: a straight edge projects straight, so a
- * line that bends is a curve written as its chords. Measured from the line
- * through the first point and the point farthest from it, which a closed
- * curve (first point repeated last) has too. Linear in the points.
+ * #2877: whether flat `[x0, y0, x1, y1, …]` paper points are a curve drawn
+ * as its chords. A projected edge or silhouette that bends is one; but a
+ * line may also be a chain of straight edges, such as the cut outline of a
+ * section the kernel could not cut exactly (`meshSection.ts`), whose
+ * corners bend it too. So a line is a sampled curve when it strays more than
+ * `SAMPLED_BEND_MM` off the line through its first point and the point
+ * farthest from it, and two of its turns in a row (vertices on a straight
+ * run aside, the closing one of a closed line included) turn the same way,
+ * each gently, as successive samples of one curve do and a polygon's
+ * corners do not. A heuristic: a chain of straight edges meeting at gentle,
+ * same-way corners reads as a curve. Linear in the points.
  */
 export function polylineBendsOnPaper(points: readonly number[]): boolean {
-  const count = Math.floor(points.length / 2);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i + 1 < points.length; i += 2) {
+    const x = points[i]!;
+    const y = points[i + 1]!;
+    const last = xs.length - 1;
+    if (last >= 0 && Math.hypot(x - xs[last]!, y - ys[last]!) <= 1e-9) continue;
+    xs.push(x);
+    ys.push(y);
+  }
+  const count = xs.length;
   if (count < 3) return false;
-  const x0 = points[0]!;
-  const y0 = points[1]!;
   let far = 0;
   let farDistance = 0;
   for (let i = 1; i < count; i += 1) {
-    const distance = Math.hypot(points[2 * i]! - x0, points[2 * i + 1]! - y0);
+    const distance = Math.hypot(xs[i]! - xs[0]!, ys[i]! - ys[0]!);
     if (distance > farDistance) {
       farDistance = distance;
       far = i;
     }
   }
   if (farDistance <= SAMPLED_BEND_MM) return false;
-  const dx = (points[2 * far]! - x0) / farDistance;
-  const dy = (points[2 * far + 1]! - y0) / farDistance;
-  for (let i = 1; i < count; i += 1)
-    if (
-      Math.abs((points[2 * i]! - x0) * dy - (points[2 * i + 1]! - y0) * dx) >
-      SAMPLED_BEND_MM
-    )
-      return true;
-  return false;
+  const dx = (xs[far]! - xs[0]!) / farDistance;
+  const dy = (ys[far]! - ys[0]!) / farDistance;
+  let strays = false;
+  for (let i = 1; i < count && !strays; i += 1)
+    strays =
+      Math.abs((xs[i]! - xs[0]!) * dy - (ys[i]! - ys[0]!) * dx) >
+      SAMPLED_BEND_MM;
+  if (!strays) return false;
+  // The signed turn at each vertex between two others.
+  const turnAt = (a: number, b: number, c: number) =>
+    Math.atan2(
+      (xs[b]! - xs[a]!) * (ys[c]! - ys[b]!) -
+        (ys[b]! - ys[a]!) * (xs[c]! - xs[b]!),
+      (xs[b]! - xs[a]!) * (xs[c]! - xs[b]!) +
+        (ys[b]! - ys[a]!) * (ys[c]! - ys[b]!)
+    );
+  const closed =
+    count > 3 &&
+    Math.hypot(xs[count - 1]! - xs[0]!, ys[count - 1]! - ys[0]!) <= 1e-9;
+  const turns: number[] = [];
+  for (let i = 1; i < count - 1; i += 1) turns.push(turnAt(i - 1, i, i + 1));
+  // A closed line's first point is a vertex like the others.
+  if (closed) turns.push(turnAt(count - 2, 0, 1));
+  // Each turn off a straight run: its direction when gentle, else 0.
+  const ways = turns
+    .filter((turn) => Math.abs(turn) > SAMPLED_MIN_TURN)
+    .map((turn) => (Math.abs(turn) < SAMPLED_MAX_TURN ? Math.sign(turn) : 0));
+  for (let i = 1; i < ways.length; i += 1)
+    if (ways[i] !== 0 && ways[i] === ways[i - 1]) return true;
+  // Around a closed line, its last turn runs on into its first.
+  return closed && ways.length > 1 && ways[0] !== 0 && ways[0] === ways.at(-1);
 }
 
 /** A view's line as a stroke, marked when it is a sampled curve (#2877). */

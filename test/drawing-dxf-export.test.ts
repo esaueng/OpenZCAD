@@ -6,6 +6,7 @@ import {
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import { writeDxf } from '@openzcad/io-dxf';
 import {
+  DRAWING_VIEW_FRAMES,
   toUserId,
   type BodyRepresentation,
   type DrawingAnnotation,
@@ -402,6 +403,85 @@ describe('#2877 sheet export of sampled curves', () => {
     expect(sheetExportCurvesNote(box, 'svg')).toBe('');
   });
 
+  it('marks no curve on a box section cut from its mesh, and the circle of a cylinder’s (#2877 review)', async () => {
+    // The kernel could not cut exactly: the section is cut from the
+    // tessellation, its outline one closed line of the cut's crossings.
+    const sectioned = async (
+      primitive: Parameters<typeof addPrimitiveFeature>[1],
+      orientation: 'front' | 'top'
+    ) => {
+      const document = addPrimitiveFeature(
+        createProjectDocument('Cut', toUserId('test')),
+        primitive
+      );
+      const body = (await adapter.syncDocument(document)).bodyRepresentations[
+        document.bodyOrder[0]!
+      ]!;
+      const { direction: d } = DRAWING_VIEW_FRAMES[orientation];
+      const { min, max } = body.bbox;
+      const middle = {
+        x: (min.x + max.x) / 2,
+        y: (min.y + max.y) / 2,
+        z: (min.z + max.z) / 2
+      };
+      const view = {
+        viewId: 'dvw_cut' as DrawingViewId,
+        orientation,
+        bodyIds: [document.bodyOrder[0]!],
+        centerMm: { x: 150, y: 120 },
+        hiddenLines: false
+      };
+      const projection = projectView({
+        orientation,
+        hiddenLines: false,
+        bodies: [
+          {
+            ...projectionBodyInput(body)!,
+            clip: {
+              normal: d,
+              depth: d.x * middle.x + d.y * middle.y + d.z * middle.z
+            }
+          }
+        ]
+      });
+      expect(projection.hatch?.length).toBeGreaterThan(0);
+      const sheet: DrawingSheet = {
+        sheetId: 'dsht_cut' as DrawingSheetId,
+        name: 'Sheet 1',
+        paper: { size: 'A4', orientation: 'landscape' },
+        scale: { numerator: 2, denominator: 1 },
+        projectionAngle: 'third',
+        titleBlock: {},
+        source: { fingerprint: 'v1:test' },
+        views: [view],
+        annotations: []
+      };
+      return composeSheetPage(sheet, [{ view, projection }], {
+        projectName: 'Cut',
+        units: 'mm'
+      });
+    };
+    const box = await sectioned(
+      {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 6 }
+      },
+      'front'
+    );
+    expect(sheetSampledCurveCount(box)).toBe(0);
+    expect(sheetExportCurvesNote(box, 'dxf')).toBe('');
+    const pin = await sectioned(
+      {
+        name: 'Pin',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 5, height: 10 }
+      },
+      'top'
+    );
+    expect(sheetSampledCurveCount(pin)).toBeGreaterThan(0);
+  });
+
   it('tells a bent line from a straight one on the paper', () => {
     // A straight edge sampled at several points, and one at two.
     expect(polylineBendsOnPaper([0, 0, 1, 1, 2, 2, 3, 3])).toBe(false);
@@ -420,5 +500,48 @@ describe('#2877 sheet export of sampled curves', () => {
     expect(polylineBendsOnPaper(circle.slice(0, 18))).toBe(true);
     // Repeated points are not a bend.
     expect(polylineBendsOnPaper([1, 1, 1, 1, 1, 1])).toBe(false);
+    // A coarse arc of three chords, and one cut by an occlusion mid-chord.
+    expect(polylineBendsOnPaper(circle.slice(0, 8))).toBe(true);
+    const midChord = [
+      (circle[2]! + circle[4]!) / 2,
+      (circle[3]! + circle[5]!) / 2
+    ];
+    expect(
+      polylineBendsOnPaper([
+        ...circle.slice(0, 4),
+        ...midChord,
+        ...circle.slice(4, 8)
+      ])
+    ).toBe(true);
+  });
+
+  it('never takes a chain of straight edges for a curve (a mesh-cut section outline)', () => {
+    // The cut outline of a box whose section fell back to its mesh: one
+    // closed line, square corners, with the crossings along its sides.
+    const rectangle = [
+      0, 0, 5, 0, 10, 0, 20, 0, 20, 4, 20, 10, 12, 10, 0, 10, 0, 3, 0, 0
+    ];
+    expect(polylineBendsOnPaper(rectangle)).toBe(false);
+    // An L, a triangle and a chamfered corner: corners, not curves.
+    expect(polylineBendsOnPaper([0, 0, 10, 0, 10, 10])).toBe(false);
+    expect(polylineBendsOnPaper([0, 0, 10, 0, 5, 8, 0, 0])).toBe(false);
+    expect(polylineBendsOnPaper([0, 0, 8, 0, 10, 2, 10, 10, 0, 10, 0, 0])).toBe(
+      false
+    );
+    // Float32 rounding along a straight side is not a turn.
+    expect(
+      polylineBendsOnPaper([
+        0, 0, 3.0000001, 0.0000002, 7, -0.0000001, 10, 0, 10, 5, 0, 5, 0, 0
+      ])
+    ).toBe(false);
+    // A rounded rectangle's corners are curves.
+    const rounded: number[] = [0, 2, 0, 8];
+    for (let i = 0; i <= 8; i += 1)
+      rounded.push(
+        2 - 2 * Math.cos((Math.PI / 2) * (i / 8)),
+        8 + 2 * Math.sin((Math.PI / 2) * (i / 8))
+      );
+    rounded.push(10, 10, 10, 0, 0, 0, 0, 2);
+    expect(polylineBendsOnPaper(rounded)).toBe(true);
   });
 });
