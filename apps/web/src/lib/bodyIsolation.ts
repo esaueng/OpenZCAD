@@ -60,7 +60,6 @@ export type IsolationState =
       readonly kind: 'moved';
       readonly bodyId: string;
       readonly followed: readonly string[];
-      readonly priorHidden: ReadonlySet<string>;
     }
   | {
       readonly kind: 'ended';
@@ -90,16 +89,11 @@ export function bodyIsolationState(
   if (previewing) return { kind: 'suspended' };
   if (removed) {
     const followed = recorded.followed ?? [];
-    // The body isolation moves to takes the isolated body's own choice from
-    // before isolating, on Exit and in the view saved while isolated. Every
-    // other id keeps its choice, the one left behind included, so an Undo
-    // that brings that body back finds it as the user left it.
-    const move = (bodyId: string, path: readonly string[]): IsolationState => {
-      const priorHidden = new Set(recorded.priorHidden);
-      if (priorHidden.has(recorded.bodyId)) priorHidden.add(bodyId);
-      else priorHidden.delete(bodyId);
-      return { kind: 'moved', bodyId, followed: path, priorHidden };
-    };
+    const move = (bodyId: string, path: readonly string[]): IsolationState => ({
+      kind: 'moved',
+      bodyId,
+      followed: path
+    });
     const successor = successorOf(recorded.bodyId);
     if (successor !== null && bodyIds.includes(successor))
       return move(successor, [...followed, recorded.bodyId]);
@@ -115,7 +109,7 @@ export function bodyIsolationState(
   return {
     kind: 'ended',
     reason: removed ? 'removed' : 'hidden',
-    hidden: new Set(recorded.priorHidden)
+    hidden: new Set(restoredHidden(recorded))
   };
 }
 
@@ -145,7 +139,7 @@ export function persistedHiddenBodyIds(
   recorded: BodyIsolation | null
 ): ReadonlySet<string> {
   return recorded && sameSet(recorded.appliedHidden, localHidden)
-    ? recorded.priorHidden
+    ? restoredHidden(recorded)
     : localHidden;
 }
 
@@ -171,7 +165,7 @@ export function toggleBodyIsolation(
     activeIsolatedBodyId(bodyIds, hidden, localHidden, isolation) === bodyId
   ) {
     return {
-      hidden: new Set(isolation.priorHidden),
+      hidden: new Set(restoredHidden(isolation)),
       isolation: null,
       entered: false
     };
@@ -182,7 +176,7 @@ export function toggleBodyIsolation(
     // Isolating a second body keeps the set from before the first.
     isolation: {
       bodyId,
-      priorHidden: new Set(isolation?.priorHidden ?? localHidden),
+      priorHidden: new Set(isolation ? restoredHidden(isolation) : localHidden),
       appliedHidden: hiddenNow
     },
     entered: true
@@ -228,6 +222,29 @@ export function isolatedBodySuccessor(
     );
     return replacements?.length === 1 ? replacements[0]!.to : null;
   };
+}
+
+const restoredBySession = new WeakMap<BodyIsolation, ReadonlySet<string>>();
+
+/**
+ * The hidden set leaving `recorded` puts back: the one from before it began,
+ * where the body now isolated takes the choice the user had made for the
+ * body they isolated (#2268). Every other id keeps its own choice, so a body
+ * isolation followed away from, or one it moved back from, is found as the
+ * user left it when an Undo or a rollback brings it back.
+ */
+function restoredHidden(recorded: BodyIsolation): ReadonlySet<string> {
+  const isolated = recorded.followed?.[0] ?? recorded.bodyId;
+  if (isolated === recorded.bodyId) return recorded.priorHidden;
+  // The view's save effect re-runs when this set's identity changes, and a
+  // record is never changed in place, so each record keeps one.
+  const cached = restoredBySession.get(recorded);
+  if (cached) return cached;
+  const hidden = new Set(recorded.priorHidden);
+  if (hidden.has(isolated)) hidden.add(recorded.bodyId);
+  else hidden.delete(recorded.bodyId);
+  restoredBySession.set(recorded, hidden);
+  return hidden;
 }
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
