@@ -5,7 +5,12 @@ import {
 } from '@openzcad/document-core';
 import { toUserId } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
-import { expect, stubApi, test } from './openzcad-fixtures';
+import {
+  expect,
+  stubApi,
+  test,
+  waitForStillViewport
+} from './openzcad-fixtures';
 
 /**
  * L13: a 3Dconnexion SpaceMouse over WebHID. The browser's device is
@@ -119,8 +124,15 @@ async function openBlock(page: Page) {
   await expect(canvas).toHaveAttribute('data-e2e-camera-distance', /.+/, {
     timeout: 30_000
   });
-  // Let the opening fit settle so every reading below starts still.
-  await page.waitForTimeout(800);
+  // Start from the revealed workspace with the view at rest. Under the
+  // startup cover the opening fit keeps framing the stage as it settles, and
+  // on a slow runner a fixed 800 ms wait still left the cover up ("Building
+  // the model"): the twist then read the fit's own frames as its turn and
+  // let go after one step (0.04 rad).
+  await expect(page.locator('.workspace-reveal')).toHaveClass(/\bis-ready\b/, {
+    timeout: 60_000
+  });
+  await waitForStillViewport(page);
   return canvas;
 }
 
@@ -212,9 +224,9 @@ const sendReport = (page: Page, reportId: number, values: number[]) =>
  * axes at once, so no later frame may turn the view.
  *
  * The page decides the release, frame by frame. A runner-side poll held the
- * cap for as long as its round took: on a loaded runner the twist (2.4
- * rad/s at full deflection) went most of a full turn before the poll saw it
- * pass, and a turn near 2π reads as almost none (0.04 rad in a daily run).
+ * cap for as long as its round took, so how far the view turned depended on
+ * the runner's speed (2.4 rad/s at full deflection), and past half a turn
+ * the angle between two orientations reads smaller again.
  */
 async function holdUntilTurned(
   canvas: Locator,
