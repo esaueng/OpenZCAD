@@ -4869,6 +4869,9 @@ interface BoreSpan {
   near: number;
   far: number;
   origin: Vector3;
+  /** Its own cylinder faces, whose triangles say which side of a face it
+   * lies on. */
+  faces: readonly FaceTopology[];
 }
 
 /**
@@ -5031,7 +5034,8 @@ function meshCrossesBore(
   origin: Vector3,
   from: number,
   to: number,
-  within: number
+  within: number,
+  counts: (t: number) => boolean = () => true
 ): boolean {
   const { frame, bounds } = index;
   const u = dot(origin, frame.x);
@@ -5059,7 +5063,10 @@ function meshCrossesBore(
       bounds[b + 4]! > to + slack
     )
       return false;
-    return triangleCrossesBore(index, t * 3, origin, base, from, to, within);
+    return (
+      triangleCrossesBore(index, t * 3, origin, base, from, to, within) &&
+      counts(t)
+    );
   };
   if (index.wide.some(crosses)) return true;
   const lo = boreCell(index, u - reach, v - reach);
@@ -5148,6 +5155,50 @@ function triangleCrossesBore(
   }
   if (nearest < within) return true;
   return Math.abs(area) > 0 && (positive || negative);
+}
+
+/**
+ * Whether the plane of the triangle from `indices[3t]` parts two bores:
+ * every corner of the one's walls on one side of it, and of the other's on
+ * the other, within `margin` of it counting as either (#2824 review). A
+ * floor both halves of one bore stand over, or a wall unread, parts
+ * nothing.
+ */
+function parts(
+  mesh: { vertices: Float32Array; indices: Uint32Array },
+  t: number,
+  one: readonly FaceTopology[],
+  other: readonly FaceTopology[],
+  margin: number
+): boolean {
+  const { vertices: p, indices } = mesh;
+  const corner = (k: number): Vector3 => {
+    const i = indices[k]! * 3;
+    return { x: p[i]!, y: p[i + 1]!, z: p[i + 2]! };
+  };
+  const a = corner(3 * t);
+  const normal = cross(sub(corner(3 * t + 1), a), sub(corner(3 * t + 2), a));
+  const size = Math.hypot(normal.x, normal.y, normal.z);
+  if (!(size > 0)) return false;
+  const side = (faces: readonly FaceTopology[]) => {
+    let above = false;
+    let below = false;
+    for (const face of faces) {
+      const start = Math.max(0, face.triangleStart);
+      const end = Math.min(
+        face.triangleStart + face.triangleCount,
+        Math.floor(indices.length / 3)
+      );
+      for (let k = 3 * start; k < 3 * end; k += 1) {
+        const d = dot(sub(corner(k), a), normal) / size;
+        if (d > margin) above = true;
+        else if (d < -margin) below = true;
+        else if (!(Math.abs(d) <= margin)) return 0;
+      }
+    }
+    return above === below ? 0 : above ? 1 : -1;
+  };
+  return side(one) * side(other) < 0;
 }
 
 /** A measured size as a table groups it: the model's, not float noise. */
@@ -5313,16 +5364,25 @@ function holeTable(
       if (Math.abs(b.near - a.far) <= tolerance(a.far)) return true;
       // Read from every triangle, not sampled, within 0.85 of its radius:
       // its own wall's facets, and a rim's chords, stand further out.
-      const crossed = (from: number, to: number) =>
-        meshCrossesBore(mesh!, a.origin, from, to, 0.85 * radius);
+      const crossed = (
+        from: number,
+        to: number,
+        counts?: (t: number) => boolean
+      ) => meshCrossesBore(mesh!, a.origin, from, to, 0.85 * radius, counts);
       if (b.near < a.far) {
         // Side by side along the axis: a seam's twins, or pieces whose
         // sloped ends pass each other. One bore unless a face of the body
-        // crosses it where both run (a sloped web between two bores,
-        // #2824 review). Without a mesh to read, a seam's twins: one.
-        const overlap = Math.min(a.far, b.far) - b.near;
-        if (!mesh || overlap <= 2 * inside) return true;
-        return !crossed(b.near + inside, b.near + overlap - inside);
+        // crosses it, anywhere along either, with the one's own wall on
+        // one side of it and the other's on the other: a sloped web
+        // between two bores, not a sloped floor both halves of one stand
+        // over (#2824 review). Without a mesh or walls to read, a seam's
+        // twins: one.
+        if (!mesh) return true;
+        const length = Math.max(a.far, b.far) - a.near;
+        if (length <= 2 * inside) return true;
+        return !crossed(a.near + inside, a.near + length - inside, (t) =>
+          parts(mesh.mesh, t, a.faces, b.faces, inside)
+        );
       }
       // Apart: one bore if no face of the body crosses it between them,
       // from just inside the one's far end to just inside the other's near
@@ -5349,7 +5409,10 @@ function holeTable(
       kept!.span = {
         ...kept!.span,
         near: Math.min(span.near, ...same.map((bore) => bore.span.near)),
-        far: Math.max(span.far, ...same.map((bore) => bore.span.far))
+        far: Math.max(span.far, ...same.map((bore) => bore.span.far)),
+        faces: [span, ...same.map((bore) => bore.span)].flatMap(
+          (piece) => piece.faces
+        )
       };
       for (const bore of joined) bores.splice(bores.indexOf(bore), 1);
       return;
@@ -5485,7 +5548,8 @@ function holeTable(
       listHole(bodyId, holeId!, callout, at, {
         near: along(mouth),
         far: along(end),
-        origin: geometry.axisStart
+        origin: geometry.axisStart,
+        faces: [face]
       });
     }
     // The rest: per axis, the pieces that follow on from each other along
@@ -5918,7 +5982,8 @@ function holeTable(
         listHole(bodyId, owner.holeId, owner.callout, at, {
           near: Math.min(...cylinders.map((piece) => piece.near)),
           far: Math.max(...cylinders.map((piece) => piece.far)),
-          origin
+          origin,
+          faces: cylinders.map((piece) => piece.face)
         });
         continue;
       }
@@ -5985,7 +6050,8 @@ function holeTable(
         span: {
           near: Math.min(...cylinders.map((piece) => piece.near)),
           far: Math.max(...cylinders.map((piece) => piece.far)),
-          origin
+          origin,
+          faces: cylinders.map((piece) => piece.face)
         }
       });
     }

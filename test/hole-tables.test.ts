@@ -696,29 +696,122 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
     ).toEqual(['Ø8 × 4 DEEP']);
   });
 
-  it('keeps one hole’s bores a sloped web parts as two rows (#2824 review)', () => {
-    // A 1 mm web at 45° across a Ø8 bore: the bores' sloped ends pass each
-    // other along the axis, so their spans overlap with the web between.
-    const sloped = (webs: number[]) => {
-      const piece = body([
-        { hole: 'feat_hole', x: 20, z0: 1.7, z1: 10 },
-        { hole: 'feat_hole', x: 20, z0: 0, z1: 8.3 }
-      ]);
-      const vertices: number[] = [0, 0, 5, 2, 0, 5, 2, 2, 5];
-      const indices: number[] = [0, 1, 2];
-      for (const z of webs) {
+  /**
+   * One hole's Ø8 bore pieces about (20, 20) down Z, each a wall of
+   * triangles from `from` to `to` round the axis, between heights that may
+   * slope with x, and flat faces of the body (planes z = z + slope (x − 20))
+   * across it.
+   */
+  function walled(
+    pieces: {
+      from: number;
+      to: number;
+      bottom: (x: number) => number;
+      top: (x: number) => number;
+    }[],
+    planes: { z: number; slope: number }[]
+  ) {
+    const vertices: number[] = [];
+    const indices: number[] = [];
+    const faces = pieces.map(({ from, to, bottom, top }, index) => {
+      const triangleStart = indices.length / 3;
+      const steps = Math.round(((to - from) / (2 * Math.PI)) * 32);
+      let low = Infinity;
+      let high = -Infinity;
+      for (let k = 0; k < steps; k += 1) {
         const at = vertices.length / 3;
-        // z = z + (x − 20) from x 16 to 24, across the whole plate in y.
-        vertices.push(16, 0, z - 4, 24, 0, z + 4, 24, 40, z + 4, 16, 40, z - 4);
-        indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
+        for (const t of [k, k + 1]) {
+          const angle = from + ((to - from) * t) / steps;
+          const x = 20 + 4 * Math.cos(angle);
+          const y = 20 + 4 * Math.sin(angle);
+          vertices.push(x, y, bottom(x), x, y, top(x));
+          low = Math.min(low, bottom(x));
+          high = Math.max(high, top(x));
+        }
+        indices.push(at, at + 2, at + 3, at, at + 3, at + 1);
       }
-      piece.mesh.vertices = new Float32Array(vertices);
-      piece.mesh.indices = new Uint32Array(indices);
-      return sizes(resolve({ body_sloped: piece }, () => eight(), true));
+      return {
+        hash: index + 1,
+        triangleStart,
+        triangleCount: indices.length / 3 - triangleStart,
+        reference: {
+          producingFeatureId: 'feat_hole',
+          lineageName: 'hole.face.bore'
+        },
+        geometry: {
+          surfaceType: 'Cylinder',
+          radius: 4,
+          axisStart: { x: 20, y: 20, z: low },
+          axisEnd: { x: 20, y: 20, z: high }
+        }
+      };
+    });
+    for (const { z, slope } of planes) {
+      const at = vertices.length / 3;
+      const lift = (x: number) => z + slope * (x - 20);
+      vertices.push(15, 15, lift(15), 25, 15, lift(25), 25, 25, lift(25));
+      vertices.push(15, 25, lift(15));
+      indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
+    }
+    const body = {
+      bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 40, y: 40, z: 10 } },
+      mesh: {
+        kind: 'mesh',
+        vertices: new Float32Array(vertices),
+        indices: new Uint32Array(indices)
+      },
+      topology: { faces, edges: [] }
     };
-    expect(sloped([4.3, 5.7])).toEqual(['Ø8 THRU', 'Ø8 THRU']);
+    return sizes(resolve({ body_walled: body }, () => eight(), true));
+  }
+  const round = { from: 0, to: 2 * Math.PI };
+  const flat = (z: number) => () => z;
+  const sloped = (z: number, slope: number) => (x: number) =>
+    z + slope * (x - 20);
+
+  it('keeps one hole’s bores a sloped web parts as two rows (#2824 review)', () => {
+    // A 1 mm web at 45° across the bore: the bores' sloped ends pass each
+    // other along the axis, so their spans overlap with the web between.
+    const two = ['Ø8 THRU', 'Ø8 THRU'];
+    const parted = (z: number, slope: number, thick: number) =>
+      walled(
+        [
+          { ...round, bottom: flat(0), top: sloped(z, slope) },
+          { ...round, bottom: sloped(z + thick, slope), top: flat(10) }
+        ],
+        [
+          { z, slope },
+          { z: z + thick, slope }
+        ]
+      );
+    expect(parted(4.5, 1, 1)).toEqual(two);
+    // A shallow web whose faces pass the bores' overlap (re-check).
+    expect(parted(5, 0.13, 1)).toEqual(two);
     // Only air between them (a sloped slot): one bore across it.
-    expect(sloped([])).toEqual(['Ø8 THRU']);
+    expect(
+      walled(
+        [
+          { ...round, bottom: flat(0), top: sloped(4.5, 1) },
+          { ...round, bottom: sloped(5.5, 1), top: flat(10) }
+        ],
+        []
+      )
+    ).toEqual(['Ø8 THRU']);
+  });
+
+  it('keeps one hole’s bore split at its seam over a sloped floor one row (#2824 re-check)', () => {
+    // Two halves of one blind bore, each down to a floor at 45°: the floor
+    // crosses both halves' span, but both stand over it.
+    const floor = sloped(4.3, 1);
+    expect(
+      walled(
+        [
+          { from: 0, to: Math.PI, bottom: floor, top: flat(10) },
+          { from: Math.PI, to: 2 * Math.PI, bottom: floor, top: flat(10) }
+        ],
+        [{ z: 4.3, slope: 1 }]
+      )
+    ).toEqual(['Ø8 THRU']);
   });
 
   it('reads a perforated plate’s bores across a slot without reading every face per bore (#2824 review)', () => {
