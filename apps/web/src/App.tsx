@@ -26171,11 +26171,8 @@ export function App() {
         // input's edges are not, so only a fingerprint stands for it there.
         onInput ||
           !editing ||
-          !managerRef.current ||
-          inPlaceEditMovedBodies(
-            managerRef.current.document,
-            editing.featureId
-          ).has(selection.bodyId)
+          !doc ||
+          inPlaceEditMovedBodies(doc, editing.featureId).has(selection.bodyId)
           ? null
           : inPlaceBlendPredecessor(target, selection)
       );
