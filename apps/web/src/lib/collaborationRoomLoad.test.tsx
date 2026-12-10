@@ -343,13 +343,21 @@ describe('the room session loads with the first join', () => {
     const logged = vi
       .spyOn(console, 'error')
       .mockImplementation(() => undefined);
-    codec.load.mockReturnValueOnce(Promise.reject(new Error('Keys locked.')));
+    const locked = Promise.reject(new Error('Keys locked.'));
+    codec.load.mockReturnValueOnce(locked);
     const document = createProjectDocument('Locked keys', toUserId('member'));
     vi.mocked(loadRoomSession)
       .mockReturnValueOnce(Promise.reject(new TypeError('Failed to fetch')))
       .mockImplementationOnce(realSession);
     const hook = render(document, { encrypted: true });
+    // The hook's codec import (the mocked module) and the codec's rejection
+    // both settle here, before any timer can fire.
+    await act(async () => {
+      await import('./e2ee/encryptedRoomCodec');
+      await locked.catch(() => undefined);
+    });
     await flush();
+    expect(codec.load).toHaveBeenCalledOnce();
     expect(hook.result.current.status).toBe('offline');
     // The codec's failure has settled before the retry fires: what the
     // retry then says is the only thing left to decide the status.
