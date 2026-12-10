@@ -1613,8 +1613,6 @@ interface HalfEdge {
 }
 
 interface NodeRecord {
-  x: number;
-  y: number;
   outgoing: number[];
 }
 
@@ -2705,6 +2703,356 @@ function profileBounds(outer: RegionLoop): {
   };
 }
 
+/**
+ * Assigns each endpoint a graph node, returning one node id per point.
+ *
+ * Two endpoints share a node when a chain of endpoints links them with every
+ * step at most `mergeTolerance` long: the nodes are the connected components
+ * of the "within tolerance" graph (single linkage) — except that the two ends
+ * of a sub-curve longer than the tolerance (a `links` pair) never share one.
+ * Without that exception a stray end near the middle of a short edge chains
+ * the edge's two ends together, the edge is dropped, and the cells either
+ * side no longer stitch into one wire. A component holding such a pair is
+ * rebuilt pair by pair, closest first (ties by coordinate order), skipping
+ * any join that would bring a pair together. The nodes depend only on the
+ * points and links, never on the order the sketch lists its objects in.
+ *
+ * The earlier first-come rule joined a point to the first node it met within
+ * tolerance, so with A–B and B–C within tolerance the result depended on
+ * which of them came first (#2837). Joining in coordinate order instead, or
+ * only into a node the point is within tolerance of throughout, is
+ * order-independent too, but depends on rotation or splits a corner whose
+ * ends a crossing joins (a bottom end and a stub end 1.13 tolerances apart,
+ * each within tolerance of the crossing between them). Where every point
+ * within tolerance of another is within it of all of them — ordinary
+ * coincident ends — every rule agrees.
+ *
+ * Node ids number the components by their first point, so they are stable
+ * for a given order; the arrangement only uses them as identities.
+ *
+ * Exported for tests only; the package index does not re-export it.
+ */
+export function mergeEndpointNodes(
+  points: Vec2Like[],
+  mergeTolerance: number,
+  /** Counts distance comparisons, for cost tests. */
+  stats?: { distanceChecks: number },
+  /**
+   * Pairs of indices into `points`, such as a sub-curve's two ends, that
+   * must not share a node when they are farther apart than the tolerance.
+   */
+  links: readonly (readonly [number, number])[] = []
+): number[] {
+  // Coincident endpoints are the common case: give them one entry first. A
+  // non-finite point is never within tolerance of anything, itself included.
+  const distinct: Vec2Like[] = [];
+  const distinctOf = new Map<string, number>();
+  const pointDistinct = points.map((point) => {
+    const finite = Number.isFinite(point.x) && Number.isFinite(point.y);
+    const key = `${point.x},${point.y}`;
+    let index = finite ? distinctOf.get(key) : undefined;
+    if (index === undefined) {
+      index = distinct.length;
+      distinct.push(point);
+      if (finite) distinctOf.set(key, index);
+    }
+    return index;
+  });
+
+  const parent = distinct.map((_, index) => index);
+  const find = (index: number): number => {
+    let root = index;
+    while (parent[root] !== root) root = parent[root]!;
+    while (parent[index] !== root) {
+      const up = parent[index]!;
+      parent[index] = root;
+      index = up;
+    }
+    return root;
+  };
+  const union = (left: number, right: number): void => {
+    const a = find(left);
+    const b = find(right);
+    if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+  };
+  const within = (left: number, right: number): boolean => {
+    if (stats) stats.distanceChecks += 1;
+    const a = distinct[left]!;
+    const b = distinct[right]!;
+    return Math.hypot(b.x - a.x, b.y - a.y) <= mergeTolerance;
+  };
+
+  // Cells a little under tolerance/√2 wide, so the points sharing a cell
+  // are all within tolerance of each other (a clique) and join in one pass.
+  // That keeps a dense cluster — many crossings inside one tolerance — linear
+  // rather than comparing every pair. Two points within tolerance are then at
+  // most two cells apart on each axis.
+  const cellSize = (mergeTolerance / Math.SQRT2) * 0.99;
+  const reach = 2;
+  // Box tests decide only with a margin: `Math.hypot` is not monotonic in
+  // its last bit, so a box corner can measure just beyond the tolerance
+  // while a point past it measures just within. Anything in the margin goes
+  // to the pairwise check itself.
+  const clearlyBeyond = mergeTolerance * (1 + 1e-9);
+  const clearlyWithin = mergeTolerance * (1 - 1e-9);
+  const boxGap = (
+    a: { minX: number; minY: number; maxX: number; maxY: number },
+    b: { minX: number; minY: number; maxX: number; maxY: number }
+  ): number =>
+    Math.hypot(
+      Math.max(0, b.minX - a.maxX, a.minX - b.maxX),
+      Math.max(0, b.minY - a.maxY, a.minY - b.maxY)
+    );
+  interface Cell {
+    x: number;
+    y: number;
+    members: number[];
+    /** Every member checked within tolerance of the first. */
+    clique: boolean;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  }
+  const cells = new Map<string, Cell>();
+  distinct.forEach((point, index) => {
+    const x = Math.floor(point.x / cellSize);
+    const y = Math.floor(point.y / cellSize);
+    const key = `${x},${y}`;
+    const cell = cells.get(key);
+    if (!cell) {
+      cells.set(key, {
+        x,
+        y,
+        members: [index],
+        clique: true,
+        minX: point.x,
+        minY: point.y,
+        maxX: point.x,
+        maxY: point.y
+      });
+      return;
+    }
+    cell.members.push(index);
+    cell.minX = Math.min(cell.minX, point.x);
+    cell.minY = Math.min(cell.minY, point.y);
+    cell.maxX = Math.max(cell.maxX, point.x);
+    cell.maxY = Math.max(cell.maxY, point.y);
+    // Rounding in the division can, at the edge, put a point slightly
+    // beyond tolerance into a cell: confirm against the cell's first point.
+    if (within(cell.members[0]!, index)) union(cell.members[0]!, index);
+    else cell.clique = false;
+  });
+  /**
+   * Some pair, one point from each set, within tolerance, or null.
+   *
+   * Two dense clusters a cell apart can have bounding boxes within tolerance
+   * while every pair is just beyond it, so the sets are split at the median
+   * of the wider one's longer axis and each half is tried again: a pair of
+   * pieces whose boxes are farther apart than the tolerance is dropped, and
+   * one whose boxes lie wholly within it links without a search.
+   */
+  const linkBetween = (
+    left: number[],
+    right: number[]
+  ): [number, number] | null => {
+    if (left.length * right.length <= 16) {
+      for (const a of left)
+        for (const b of right) if (within(a, b)) return [a, b];
+      return null;
+    }
+    const boundsOf = (members: number[]) => {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const member of members) {
+        const point = distinct[member]!;
+        minX = Math.min(minX, point.x);
+        minY = Math.min(minY, point.y);
+        maxX = Math.max(maxX, point.x);
+        maxY = Math.max(maxY, point.y);
+      }
+      return { minX, minY, maxX, maxY };
+    };
+    const a = boundsOf(left);
+    const b = boundsOf(right);
+    if (stats) stats.distanceChecks += 1;
+    if (boxGap(a, b) > clearlyBeyond) return null;
+    const far = Math.hypot(
+      Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX),
+      Math.max(a.maxY, b.maxY) - Math.min(a.minY, b.minY)
+    );
+    if (far <= clearlyWithin) return [left[0]!, right[0]!];
+    const widthA = Math.max(a.maxX - a.minX, a.maxY - a.minY);
+    const widthB = Math.max(b.maxX - b.minX, b.maxY - b.minY);
+    const splitLeft = left.length > 1 && (widthA >= widthB || right.length < 2);
+    const members = splitLeft ? left : right;
+    const box = splitLeft ? a : b;
+    const alongX = box.maxX - box.minX >= box.maxY - box.minY;
+    const sorted = [...members].sort((p, q) => {
+      const first = distinct[p]!;
+      const second = distinct[q]!;
+      return alongX
+        ? first.x - second.x || first.y - second.y
+        : first.y - second.y || first.x - second.x;
+    });
+    const half = sorted.length >> 1;
+    const pieces = [sorted.slice(0, half), sorted.slice(half)];
+    for (const piece of pieces) {
+      const link = splitLeft
+        ? linkBetween(piece, right)
+        : linkBetween(left, piece);
+      if (link) return link;
+    }
+    return null;
+  };
+
+  /**
+   * Rebuilds each component that holds both ends of a link pair farther
+   * apart than the tolerance, joining its within-tolerance pairs closest
+   * first and skipping any join that would bring a link pair together.
+   */
+  const separateLinkedEnds = (): void => {
+    const partners = new Map<number, number[]>();
+    let conflicted = false;
+    for (const [left, right] of links) {
+      const a = pointDistinct[left];
+      const b = pointDistinct[right];
+      if (a === undefined || b === undefined || a === b || within(a, b))
+        continue;
+      partners.set(a, [...(partners.get(a) ?? []), b]);
+      partners.set(b, [...(partners.get(b) ?? []), a]);
+      if (find(a) === find(b)) conflicted = true;
+    }
+    if (!conflicted) return;
+    const membersOf = new Map<number, number[]>();
+    distinct.forEach((_, index) => {
+      const root = find(index);
+      membersOf.set(root, [...(membersOf.get(root) ?? []), index]);
+    });
+    const conflictedRoots = new Set<number>();
+    for (const [point, others] of partners)
+      for (const other of others)
+        if (find(point) === find(other)) conflictedRoots.add(find(point));
+    for (const root of conflictedRoots) {
+      const members = membersOf.get(root)!;
+      // Coordinate order breaks distance ties, so the result does not
+      // depend on input order.
+      const rank = new Map<number, number>();
+      [...members]
+        .sort((p, q) => {
+          const a = distinct[p]!;
+          const b = distinct[q]!;
+          return a.x - b.x || a.y - b.y;
+        })
+        .forEach((member, position) => rank.set(member, position));
+      const pairs: { a: number; b: number; distance: number }[] = [];
+      const grid = new Map<string, number[]>();
+      const cellOf = (point: Vec2Like): [number, number] => [
+        Math.floor(point.x / mergeTolerance),
+        Math.floor(point.y / mergeTolerance)
+      ];
+      for (const member of members) {
+        const [x, y] = cellOf(distinct[member]!);
+        const key = `${x},${y}`;
+        grid.set(key, [...(grid.get(key) ?? []), member]);
+      }
+      for (const member of members) {
+        const point = distinct[member]!;
+        const [x, y] = cellOf(point);
+        for (let dx = -2; dx <= 2; dx += 1)
+          for (let dy = -2; dy <= 2; dy += 1)
+            for (const other of grid.get(`${x + dx},${y + dy}`) ?? []) {
+              if (rank.get(other)! <= rank.get(member)!) continue;
+              if (stats) stats.distanceChecks += 1;
+              const peer = distinct[other]!;
+              const distance = Math.hypot(peer.x - point.x, peer.y - point.y);
+              if (distance <= mergeTolerance)
+                pairs.push({ a: member, b: other, distance });
+            }
+      }
+      pairs.sort(
+        (p, q) =>
+          p.distance - q.distance ||
+          rank.get(p.a)! - rank.get(q.a)! ||
+          rank.get(p.b)! - rank.get(q.b)!
+      );
+      for (const member of members) parent[member] = member;
+      /** Members with link partners, per current root. */
+      const linked = new Map<number, number[]>();
+      for (const member of members)
+        if (partners.has(member)) linked.set(member, [member]);
+      for (const { a, b } of pairs) {
+        const rootA = find(a);
+        const rootB = find(b);
+        if (rootA === rootB) continue;
+        const listA = linked.get(rootA) ?? [];
+        const listB = linked.get(rootB) ?? [];
+        const [small, otherRoot] =
+          listA.length <= listB.length ? [listA, rootB] : [listB, rootA];
+        const clash = small.some((point) =>
+          partners.get(point)!.some((partner) => find(partner) === otherRoot)
+        );
+        if (clash) continue;
+        union(rootA, rootB);
+        const root = find(rootA);
+        linked.delete(rootA);
+        linked.delete(rootB);
+        if (listA.length + listB.length > 0)
+          linked.set(root, [...listA, ...listB]);
+      }
+    }
+  };
+
+  for (const cell of cells.values()) {
+    if (cell.clique) continue;
+    // Rare: settle every pair inside the cell.
+    cell.members.forEach((left, position) => {
+      for (const right of cell.members.slice(position + 1))
+        if (within(left, right)) union(left, right);
+    });
+  }
+
+  for (const cell of cells.values()) {
+    for (let dx = -reach; dx <= reach; dx += 1) {
+      for (let dy = -reach; dy <= reach; dy += 1) {
+        // Each unordered pair of cells once.
+        if (dx < 0 || (dx === 0 && dy <= 0)) continue;
+        const other = cells.get(`${cell.x + dx},${cell.y + dy}`);
+        if (!other) continue;
+        const bothCliques = cell.clique && other.clique;
+        if (bothCliques && find(cell.members[0]!) === find(other.members[0]!))
+          continue;
+        if (bothCliques) {
+          // One link joins two cliques whole.
+          const link = linkBetween(cell.members, other.members);
+          if (link) union(link[0], link[1]);
+          continue;
+        }
+        // Rare: a cell rounding left unconfirmed; settle every pair.
+        if (boxGap(cell, other) > clearlyBeyond) continue;
+        for (const left of cell.members)
+          for (const right of other.members)
+            if (within(left, right)) union(left, right);
+      }
+    }
+  }
+
+  separateLinkedEnds();
+
+  const nodeOfRoot = new Map<number, number>();
+  return pointDistinct.map((index) => {
+    const root = find(index);
+    let node = nodeOfRoot.get(root);
+    if (node === undefined) {
+      node = nodeOfRoot.size;
+      nodeOfRoot.set(root, node);
+    }
+    return node;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Main entry
 // ---------------------------------------------------------------------------
@@ -2720,42 +3068,34 @@ function extractSketchProfiles(
 
   const subCurves = buildSubCurves(curves, tolerance);
 
-  // Merge endpoints on a tolerance grid into shared nodes.
+  // Merge endpoints within the tolerance into shared nodes.
   const mergeTolerance = Math.max(tolerance, 1e-7);
-  const nodes: NodeRecord[] = [];
-  const nodeIndex = new Map<string, number[]>();
-  const nodeFor = (point: Vec2Like): number => {
-    const gridX = Math.round(point.x / mergeTolerance);
-    const gridY = Math.round(point.y / mergeTolerance);
-    for (let dx = -1; dx <= 1; dx += 1) {
-      for (let dy = -1; dy <= 1; dy += 1) {
-        const candidates = nodeIndex.get(`${gridX + dx},${gridY + dy}`) ?? [];
-        const existing = candidates.find((candidate) => {
-          const node = nodes[candidate]!;
-          return (
-            Math.hypot(node.x - point.x, node.y - point.y) <= mergeTolerance
-          );
-        });
-        if (existing !== undefined) {
-          return existing;
-        }
-      }
-    }
-    const id = nodes.length;
-    nodes.push({ x: point.x, y: point.y, outgoing: [] });
-    const key = `${gridX},${gridY}`;
-    nodeIndex.set(key, [...(nodeIndex.get(key) ?? []), id]);
-    return id;
-  };
+  // A sub-curve's two ends never share a node when they are farther apart
+  // than the tolerance: that would drop a real edge.
+  const endpointNodes = mergeEndpointNodes(
+    subCurves.flatMap((sub) => [sub.start, sub.end]),
+    mergeTolerance,
+    undefined,
+    subCurves.map((_, index) => [2 * index, 2 * index + 1] as const)
+  );
+  const nodes: NodeRecord[] = Array.from(
+    {
+      length: endpointNodes.reduce(
+        (count, node) => Math.max(count, node + 1),
+        0
+      )
+    },
+    () => ({ outgoing: [] })
+  );
 
   // Pieces of overlapping collinear segments run between the same two nodes
   // once `buildSubCurves` has cut them at each other's ends. A straight edge
   // is fixed by its ends, so those pieces are one edge: keep the canonical
   // source's piece, or the twin edges would trace zero-area slivers and leave
   // the cells on either side unclosed.
-  const ends = subCurves.map((sub) => ({
-    start: nodeFor(sub.start),
-    end: nodeFor(sub.end)
+  const ends = subCurves.map((_, index) => ({
+    start: endpointNodes[index * 2]!,
+    end: endpointNodes[index * 2 + 1]!
   }));
   const straightEdges = new Map<string, SubCurve>();
   subCurves.forEach((sub, index) => {
