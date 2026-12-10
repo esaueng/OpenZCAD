@@ -1032,12 +1032,14 @@ function modeledTapCallout(
       Math.abs(Math.abs(dot(run, rimAxis)) / length - 1) > 1e-6
     )
       return null;
+    // Measured from the rim, so how far the body stands from the origin
+    // never widens what counts as on its axis or end to end (re-check).
     const off = sub(geometry.axisStart, circle.center);
     const at = dot(off, rimAxis);
-    const reach = Math.max(norm(circle.center), Math.abs(at), length);
+    const to = at + dot(run, rimAxis);
+    const reach = Math.max(radius, Math.abs(at), Math.abs(to));
     if (norm(sub(off, scale(rimAxis, at))) > tolerance(reach)) return null;
     if (!facesIn(face)) return null;
-    const to = at + dot(run, rimAxis);
     return {
       radius: geometry.radius,
       from: Math.min(at, to),
@@ -1050,12 +1052,18 @@ function modeledTapCallout(
     return span ? [{ ...span, face }] : [];
   });
   type Span = { from: number; to: number; reach: number };
+  /** Whether `a` and `b` meet end to end, or overlap. */
   const meet = (a: Span, b: Span) =>
     a.to >= b.from - tolerance(Math.max(a.reach, b.reach)) &&
     a.from <= b.to + tolerance(Math.max(a.reach, b.reach));
+  /** Whether `a` and `b` share a length along the axis, not only an end. */
+  const overlap = (a: Span, b: Span) =>
+    a.to > b.from + tolerance(Math.max(a.reach, b.reach)) &&
+    a.from < b.to - tolerance(Math.max(a.reach, b.reach));
   // The rim's own bore: the cylinders of its radius on its axis it bounds,
   // then those of that radius they meet end to end (a thread stopped short
-  // leaves its plain drill beyond the roots).
+  // leaves its plain drill beyond the roots, its crests running on along
+  // them).
   const drill = cylinders.filter(
     (span) => Math.abs(span.radius - radius) <= tolerance(radius)
   );
@@ -1080,14 +1088,15 @@ function modeledTapCallout(
       Math.abs(callout.diameter / 2 - radius) > tolerance(radius)
     )
       continue;
-    // Its thread's roots along the rim's bore, not past material.
+    // Its thread's roots along the rim's bore, beside its crests: a wider
+    // bore that only meets it at a shoulder (a counterbore) is no root.
     const major = thread.majorDiameter / 2;
     if (
       !cylinders.some(
         (root) =>
           root.radius >= major - tolerance(major) &&
           root.radius <= major + thread.pitch &&
-          bores.some((bore) => meet(root, bore))
+          bores.some((bore) => overlap(root, bore))
       )
     )
       continue;

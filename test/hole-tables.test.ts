@@ -1748,6 +1748,129 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     }
   }, 180_000);
 
+  /**
+   * A 12 plate with a 1/4-20 tap modeled through it (`length`: stopped
+   * short), and a 12 plate joined under it, both corners at the origin.
+   */
+  async function tapOverPlate(tapped: { length?: number } = {}) {
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped
+    });
+    const plate = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Under',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Lower',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: -12 }
+    }).document;
+    return booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+  }
+
+  it('lends a modeled tap’s thread to no counterbored pilot whose recess is its major diameter (#2291 re-check)', async () => {
+    // Under the tap, 12 of material, then from the bottom a Ø6.35 recess 3
+    // deep and a Ø5.1054 pilot 3 past it: the recess is the thread's major
+    // diameter on its axis and meets the pilot at the shoulder, no root.
+    let document = await tapOverPlate();
+    document = await drill(
+      document,
+      15,
+      22,
+      {
+        style: 'counterbore',
+        diameter: 5.1054,
+        depthMode: 'blind',
+        depth: 6,
+        counterboreDiameter: 6.35,
+        counterboreDepth: 3
+      },
+      'bottom'
+    );
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const bottom: DrawingView = {
+      ...view(TOP, bodyId),
+      orientation: 'bottom'
+    };
+    const drillRadius = 5.1054 / 2;
+    expect(rimOf(bodies[bodyId], 15, 22, -12, 6.35 / 2)).toBeDefined();
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[])
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], 15, 22, -9, drillRadius)
+        )
+      ).not.toContain('UNC');
+  }, 180_000);
+
+  it('chains no bore across a thin floor to a modeled tap far from the origin (#2291 re-check)', async () => {
+    // A tap modeled 5 into the top of a 12 plate, its plain drill out the
+    // bottom onto the plate joined under it, a Ø5.1054 pocket 11.95 up into
+    // that from below, 0.05 short of the drill: all moved 100 000 along X.
+    let document = await tapOverPlate({ length: 5 });
+    document = await drill(
+      document,
+      15,
+      22,
+      { diameter: 5.1054, depthMode: 'blind', depth: 11.95 },
+      'bottom'
+    );
+    const far = 100_000;
+    document = transformBody(document, {
+      name: 'Far',
+      targetBodyId: last(document),
+      translation: { x: far, y: 0, z: 0 }
+    }).document;
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const bodies = derived.bodyRepresentations;
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    const drillRadius = 5.1054 / 2;
+    for (const read of [
+      bodies,
+      unnamedBores(bodies, bodyId)
+    ] as AnnotationBodies[]) {
+      // The tap still reads its thread at its own rim.
+      expect(
+        rimLabel(
+          document,
+          read,
+          top,
+          bodyId,
+          rimOf(read[bodyId], far + 15, 22, 12, drillRadius)
+        )
+      ).toBe('1/4-20 UNC × 5 DEEP, Ø5.11 THRU');
+      expect(
+        rimLabel(
+          document,
+          read,
+          bottom,
+          bodyId,
+          rimOf(read[bodyId], far + 15, 22, -12, drillRadius)
+        )
+      ).toBe('Ø5.11');
+    }
+  }, 180_000);
+
   it('lends a scaled modeled tap’s thread to no edge its scale makes the drill’s size (#2291 review)', async () => {
     // Scaled down by drill / major, the modeled tap's major diameter is the
     // stored tap drill's: still the thread's root, not a tap drill.
