@@ -648,6 +648,19 @@ describe('offsetBeforeBlends', () => {
         'Fillet 1'
       );
       expect(routed(committed(failing), [failing])).toBeNull();
+      // A document that carries its own record is read, not the session's.
+      expect(
+        routed(
+          {
+            ...committed(failing),
+            derived: {
+              ...committed(failing).derived,
+              featureWarnings: [failing]
+            }
+          },
+          []
+        )
+      ).toBeNull();
     });
   });
 
