@@ -12476,7 +12476,14 @@ export function App() {
     editCardSessionRef.current,
     {
       tool,
-      inspectorFeatureId: selectedFeatureNodeId,
+      // A History row re-armed as an in-place command (U09 phase 7) is the
+      // open card for as long as its edit runs, whatever the selection does
+      // meanwhile (the Inspector is not drawn under one). An applied History
+      // as text, an undo or a redo clears the selection and leaves the edit
+      // open on the rebuilt model; read from the selection, its session
+      // changed under it and its next Done was dropped as withdrawn, with
+      // nothing said (#2272).
+      inspectorFeatureId: inPlaceEditFeature?.id ?? selectedFeatureNodeId,
       modelingEditFeatureId: modelingEditFeature?.id ?? null
     }
   );
