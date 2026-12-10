@@ -2700,8 +2700,10 @@ function distanceFeet(
   const length = Math.hypot(...span);
   if (length < 1e-9) return { ok: false, reason: 'degenerate' };
   // Between two points, the span is true only in one plane parallel to the
-  // view, as an aligned dimension's.
-  if (Math.abs(to.depth - from.depth) > 1e-6 * Math.max(1, length))
+  // view, as an aligned dimension's. Every depth each stands on counts: an
+  // intersection mark whose edges cross at different depths lies in no one
+  // plane, whichever edge was picked first (#2392).
+  if (!levelDepths([...from.depths, ...to.depths], length))
     return { ok: false, reason: 'foreshortened' };
   const u: UV = [span[0] / length, span[1] / length];
   const r1 = radius(from);

@@ -692,11 +692,35 @@ describe('#2392 a Distance across a depth difference is marked projected', () =>
     expect(fromMark([lifted, level])).toBe('20 PROJECTED');
     expect(fromMark([level, flat])).toBe('20');
     expect(fromMark([flat, level])).toBe('20');
+    // Between two points the span must lie in one plane parallel to the
+    // view: a mark across a depth difference is refused in either order.
+    const onRow = edge([30, rows, top], [40, rows, top]);
+    const toPoint = (edges: [Ref, Ref]) =>
+      resolveIn([
+        {
+          annotationId: id('x'),
+          kind: 'intersection-mark',
+          viewId: topId,
+          edges,
+          placementMm: at
+        },
+        distance(
+          'rails',
+          topId,
+          { point: { anchor: 'mark', annotationId: id('x') } },
+          { point: { edge: onRow, anchor: 'first' } }
+        )
+      ]);
+    expect(toPoint([level, lifted])).toBe('foreshortened');
+    expect(toPoint([lifted, level])).toBe('foreshortened');
+    expect(toPoint([level, flat])).toBe('20');
+    expect(toPoint([flat, level])).toBe('20');
 
     // Two long lines, each level within the tolerance of its own length,
-    // whose page-left ends differ in depth by more than that of their gap.
+    // whose page-left ends differ in depth by more than that tolerance
+    // while their middles do not.
     const long1 = edge([0, 100, 0], [1000, 100, 0.0008]);
-    const long2 = edge([250, 120, 0.0002], [1250, 120, 0.001]);
+    const long2 = edge([250, 120, 0.0012], [1250, 120, 0.0004]);
     expect(
       resolveIn([distance('rails', topId, { line: long1 }, { line: long2 })])
     ).toBe('20');
