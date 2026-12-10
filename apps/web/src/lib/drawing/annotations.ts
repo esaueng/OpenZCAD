@@ -4416,41 +4416,106 @@ function nearestOnPolyline(points: XY[], to: XY): XY | null {
 const DRAWN_COINCIDENCE_MM = 0.05;
 
 /**
- * How far, in model units, a drawn line may lie from the edge polyline it
- * comes from. Views project from the canonical drawing tessellation (#777)
- * while edge identity comes from the display topology, whose curved edges
- * keep an earlier deflection through small edits: an R20 rim edited to R21
- * was measured 0.008 units off its canonical twin. A thousandth of the
- * largest body diagonal covers that with room; on paper the tolerance is
- * never tighter than {@link DRAWN_COINCIDENCE_MM}. Each body is sized as
- * the model builds it, except a pinned part's body a view draws from the
- * part's own row (#2840, `partRowBodyKey`), sized as that row builds it:
- * the tolerance the same geometry has in any view of that row.
+ * How far, in model units, a drawn line may lie from an edge polyline of
+ * body `bodyId` it comes from. Views project from the canonical drawing
+ * tessellation (#777) while edge identity comes from the display topology,
+ * whose curved edges keep an earlier deflection through small edits: an
+ * R20 rim edited to R21 was measured 0.008 units off its canonical twin. A
+ * thousandth of the body's diagonal covers that with room; on paper the
+ * tolerance is never tighter than {@link DRAWN_COINCIDENCE_MM}.
+ *
+ * #2891: each body is sized by itself, never by the largest body the view
+ * draws, so a 2,000 mm body beside a 40 mm part leaves the part's edges at
+ * the part's own tolerance. Where edges of two bodies compete for one drawn
+ * line, each still lies on it within its own body's tolerance, and the two
+ * coincide (a tie the nearer one wins) only within the smaller of their
+ * tolerances: the tighter body is never loosened by the larger one. A view
+ * drawing one body keeps exactly the tolerance it had.
+ *
+ * The body is sized as the model builds it, except a pinned part's body a
+ * view draws from the part's own row (#2840, `partRowBodyKey`), sized as
+ * that row builds it: the tolerance the same geometry has in any view of
+ * that row. A body with no box gets the paper floor.
  */
 export function drawnCoincidence(
   bodies: AnnotationBodies,
-  view: Pick<DrawingView, 'viewId' | 'bodyIds'>,
+  view: Pick<DrawingView, 'viewId'>,
+  bodyId: string,
   paperPerModelUnit: number
 ): number {
-  let diagonal = 0;
-  for (const bodyId of view.bodyIds) {
-    const part = partRowBodyKey(view.viewId, bodyId);
-    const box = (
-      Object.prototype.hasOwnProperty.call(bodies, part)
-        ? bodies[part]
-        : bodies[bodyId]
-    )?.bbox;
-    if (!box) continue;
-    diagonal = Math.max(
-      diagonal,
-      Math.hypot(
+  const part = partRowBodyKey(view.viewId, bodyId);
+  const box = (
+    Object.prototype.hasOwnProperty.call(bodies, part)
+      ? bodies[part]
+      : bodies[bodyId]
+  )?.bbox;
+  const diagonal = box
+    ? Math.hypot(
         box.max.x - box.min.x,
         box.max.y - box.min.y,
         box.max.z - box.min.z
       )
-    );
-  }
+    : 0;
   return Math.max(DRAWN_COINCIDENCE_MM / paperPerModelUnit, 1e-3 * diagonal);
+}
+
+/** An edge's claim on a drawn segment (see {@link coincidentOwner}). */
+export interface CoincidentClaim<T> {
+  edge: T;
+  /** How far the segment strays from the edge: its worst point. */
+  stray: number;
+  /** The edge's depth into the view at the segment. */
+  depth: number;
+  /** The edge's body's drawn coincidence, in the units of `stray`. */
+  tolerance: number;
+}
+
+/**
+ * The edge a drawn segment belongs to, or null when none lies on it within
+ * its own tolerance. The segment belongs to the edge it lies on most
+ * closely, unless another edge coincides with that one there (a box's back
+ * top edge behind its front one) and is nearer the viewer: two edges
+ * coincide within a tenth of the smaller of their tolerances (#2891), so a
+ * large body's loose tolerance never ties its edge with a small body's.
+ *
+ * Every edge is measured against the closest distance, never against the
+ * others in turn, so which edges compete does not depend on the order they
+ * are listed in (review: a pairwise rule can cycle across three edges).
+ * Where several edges are equally closest, the loosest of their tolerances
+ * sets the band, whichever comes first. Of the competing edges the nearest
+ * owns the segment: a later one takes it from an earlier one only by being
+ * nearer by more than `depthTolerance(depth)`, so the first listed keeps a
+ * tie, as before (a leader lists its own edge first).
+ *
+ * The tradeoff, by design: a segment a small body's edge lies on closely
+ * belongs to that edge even where a large body's edge, nearer the viewer,
+ * lies on it more loosely (a curved edge's tessellation 0.15 mm off its
+ * drawn line). The geometry cannot tell which edge drew it, and the
+ * tighter body is never loosened by the larger one. With one body, two
+ * edges are judged as before; a chain of three or more is judged against
+ * the closest edge, not walked in list order.
+ */
+export function coincidentOwner<T>(
+  claims: readonly CoincidentClaim<T>[],
+  depthTolerance: (depth: number) => number = () => 0
+): T | null {
+  const lying = claims.filter((claim) => claim.stray <= claim.tolerance);
+  if (lying.length === 0) return null;
+  // Walked, not spread into Math.min: any number of edges may lie on it.
+  let closest = Infinity;
+  let band = 0;
+  for (const claim of lying)
+    if (claim.stray < closest) {
+      closest = claim.stray;
+      band = claim.tolerance;
+    } else if (claim.stray === closest) band = Math.max(band, claim.tolerance);
+  let owner: CoincidentClaim<T> | null = null;
+  for (const claim of lying) {
+    if (claim.stray - closest > 0.1 * Math.min(claim.tolerance, band)) continue;
+    if (!owner || claim.depth < owner.depth - depthTolerance(owner.depth))
+      owner = claim;
+  }
+  return owner!.edge;
 }
 
 function nearestOnPieces(pieces: readonly XY[][], to: XY): XY | null {
@@ -6245,7 +6310,7 @@ export function markHiddenLeaders(
       resolution.resolved,
       entry,
       bodies,
-      drawnCoincidence(bodies, entry.view, k)
+      k
     ).flatMap((piece) =>
       clip ? clipPieceToCircle(piece, toPage, clip) : [piece]
     );
@@ -6370,17 +6435,28 @@ function ownedLeaderPieces(
   >,
   entry: ComposedView,
   bodies: AnnotationBodies,
-  tolerance: number
+  paperPerModelUnit: number
 ): number[][] {
   const { view, projection } = entry;
   const leader = uvPoints(resolved.leader ?? []);
   const leaderDepths = resolved.leaderDepths ?? leader.map(() => 0);
   const frame = drawingViewFrame(view);
+  // #2891: each edge lies on a drawn line within its own body's tolerance.
+  // A leader whose edge names no body keeps the widest of the view's.
+  const toleranceOf = (bodyId: string) =>
+    drawnCoincidence(bodies, view, bodyId, paperPerModelUnit);
+  const tolerance = resolved.leaderEdge
+    ? toleranceOf(resolved.leaderEdge.bodyId)
+    : Math.max(
+        DRAWN_COINCIDENCE_MM / paperPerModelUnit,
+        ...view.bodyIds.map(toleranceOf)
+      );
   // Every other physical edge of the view's bodies, in (u, v) with depths.
-  const others: { points: XY[]; depths: number[] }[] = [];
+  const others: { points: XY[]; depths: number[]; tolerance: number }[] = [];
   for (const bodyId of view.bodyIds) {
     const body = annotationBody(bodies, view, bodyId);
     if (!body?.topology || body.consumed) continue;
+    const bodyTolerance = toleranceOf(bodyId);
     for (const edge of body.topology.edges) {
       if (edge.displayRole === 'seam' || edge.points.length < 6) continue;
       if (
@@ -6399,7 +6475,7 @@ function ownedLeaderPieces(
         points.push([projected.u, projected.v]);
         depths.push(projected.depth);
       }
-      others.push({ points, depths });
+      others.push({ points, depths, tolerance: bodyTolerance });
     }
   }
   // Physical edges only: a silhouette lying on a hidden edge is not it.
@@ -6414,32 +6490,42 @@ function ownedLeaderPieces(
       const a = points[i]!;
       const b = points[i + 1]!;
       const middle: XY = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      const own = nearestWithDepth(leader, leaderDepths, middle);
-      // How far the segment strays from an edge: its worst of three points.
-      const stray = (points: readonly XY[], depths: readonly number[]) =>
-        Math.max(
-          nearestWithDepth(points, depths, a).distance,
-          nearestWithDepth(points, depths, middle).distance,
-          nearestWithDepth(points, depths, b).distance
-        );
-      const ownStray = stray(leader, leaderDepths);
-      if (ownStray > tolerance) continue;
-      // The segment belongs to the edge it lies on. Another edge claims it
-      // only by lying on it more closely, or, when the two coincide (a
-      // box's back top edge behind its front one), by being nearer the
-      // viewer there. A separate edge merely within tolerance, drawn as its
-      // own run beside this one, does not take this edge's run.
-      const coincide = 0.1 * tolerance;
-      const depthTolerance = 1e-6 * Math.max(1, Math.abs(own.depth));
-      const nearer = others.some((other) => {
-        const otherStray = stray(other.points, other.depths);
-        if (otherStray > tolerance) return false;
-        if (otherStray < ownStray - coincide) return true;
-        if (otherStray > ownStray + coincide) return false;
-        const at = nearestWithDepth(other.points, other.depths, middle);
-        return at.depth < own.depth - depthTolerance;
-      });
-      if (!nearer) pieces.push([a[0], a[1], b[0], b[1]]);
+      // How far the segment strays from an edge (its worst of three
+      // points), and the edge's depth at the segment's middle.
+      const claim = (
+        edge: number,
+        points: readonly XY[],
+        depths: readonly number[],
+        edgeTolerance: number
+      ): CoincidentClaim<number> => {
+        const at = nearestWithDepth(points, depths, middle);
+        return {
+          edge,
+          stray: Math.max(
+            nearestWithDepth(points, depths, a).distance,
+            at.distance,
+            nearestWithDepth(points, depths, b).distance
+          ),
+          depth: at.depth,
+          tolerance: edgeTolerance
+        };
+      };
+      // The leader edge is claim -1, listed first so it keeps an exact tie.
+      const own = claim(-1, leader, leaderDepths, tolerance);
+      if (own.stray > tolerance) continue;
+      // The segment is the leader edge's only when that edge owns it: a
+      // separate edge merely within tolerance, drawn as its own run beside
+      // this one, does not take this edge's run (`coincidentOwner`).
+      const owner = coincidentOwner(
+        [
+          own,
+          ...others.map((other, index) =>
+            claim(index, other.points, other.depths, other.tolerance)
+          )
+        ],
+        (depth) => 1e-6 * Math.max(1, Math.abs(depth))
+      );
+      if (owner === -1) pieces.push([a[0], a[1], b[0], b[1]]);
     }
   }
   return pieces;

@@ -43,7 +43,9 @@ import {
 } from '../apps/web/src/lib/drawing/sheetExport';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
 import {
+  coincidentOwner,
   composeSheetAnnotations,
+  drawnCoincidence,
   formatDrawingNumber,
   layoutAnnotation,
   markHiddenLeaders,
@@ -1762,6 +1764,285 @@ describe('D02 page and export', () => {
         withBeside
       ).get(id('n'))
     ).toMatchObject({ ok: true });
+  });
+
+  describe('#2891: each body keeps its own coincidence beside a large one', () => {
+    /**
+     * The 20 × 10 × 6 box (its tolerance the paper's 0.05 mm at 1:1) drawn
+     * in one front view with a body 2,000 long, whose own tolerance is
+     * 2 mm. An edge 0.1 mm above the box's top edge, and nearer the
+     * viewer, is drawn as its own run: on the box itself (`small`), or on
+     * the large body (`large`). Only the large body's size matters here.
+     */
+    async function besideLargeBody(owner: 'small' | 'large') {
+      const { bodies, bodyId, top } = await boxModel();
+      const body = bodies[bodyId]!;
+      const large = 'body_large' as BodyId;
+      const offset = 0.1;
+      const shifted = top.points.map((value, index) =>
+        index % 3 === 2 ? value + offset : index % 3 === 1 ? value - 1 : value
+      );
+      const beside = {
+        ...top,
+        topologyId: 'beside',
+        hash: 4242,
+        reference: undefined,
+        points: shifted
+      };
+      const withLarge: AnnotationBodies = {
+        [bodyId]:
+          owner === 'small'
+            ? {
+                ...body,
+                topology: {
+                  ...body.topology!,
+                  edges: [...body.topology!.edges, beside]
+                }
+              }
+            : body,
+        [large]: {
+          ...body,
+          bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 2000, y: 0, z: 0 } },
+          topology:
+            owner === 'large'
+              ? { ...body.topology!, faces: [], edges: [beside] }
+              : undefined
+        }
+      };
+      const front = view(frontId, 'front', [bodyId, large]);
+      const projection = projectView({
+        orientation: 'front',
+        hiddenLines: false,
+        bodies: [projectionBodyInput(body)!]
+      });
+      const besideRun = Float64Array.from(
+        [0, shifted.length - 3].flatMap((i) => {
+          const p = projectToView(DRAWING_VIEW_FRAMES.front, {
+            x: shifted[i]!,
+            y: shifted[i + 1]!,
+            z: shifted[i + 2]!
+          });
+          return [p.u, p.v];
+        })
+      );
+      const drawn = {
+        ...projection,
+        edgeRuns: {
+          visible: [...projection.edgeRuns!.visible, besideRun],
+          hidden: []
+        }
+      };
+      return { bodies: withLarge, bodyId, large, top, front, drawn };
+    }
+
+    it('sizes each body by its own diagonal', async () => {
+      const { bodies, bodyId, large, front } = await besideLargeBody('small');
+      expect(drawnCoincidence(bodies, front, bodyId, 1)).toBeCloseTo(0.05, 9);
+      expect(drawnCoincidence(bodies, front, large, 1)).toBeCloseTo(2, 9);
+      // The paper floor holds at any scale: 0.05 mm on paper at 1:2.
+      expect(drawnCoincidence(bodies, front, bodyId, 0.5)).toBeCloseTo(0.1, 9);
+      // A body with no box gets the floor.
+      expect(drawnCoincidence(bodies, front, 'body_none', 1)).toBeCloseTo(
+        0.05,
+        9
+      );
+    });
+
+    /**
+     * Review: three edges within a hair of one drawn line, A on it, B
+     * 0.006 mm off on a small body (0.05 mm tolerance), C 0.012 mm off on
+     * the large one (2 mm), C nearest the viewer and A farthest. Compared
+     * pairwise A beats B, B beats C and C beats A; the owner must not
+     * depend on the order the edges are listed in.
+     */
+    const permutations = <T>(items: readonly T[]): T[][] =>
+      items.length <= 1
+        ? [[...items]]
+        : items.flatMap((item, i) =>
+            permutations([...items.slice(0, i), ...items.slice(i + 1)]).map(
+              (rest) => [item, ...rest]
+            )
+          );
+
+    it('gives a drawn segment one owner whatever order its edges are listed in', () => {
+      const claims = [
+        { edge: 'A', stray: 0, depth: 5, tolerance: 2 },
+        { edge: 'B', stray: 0.006, depth: 3, tolerance: 0.05 },
+        { edge: 'C', stray: 0.012, depth: 1, tolerance: 2 }
+      ];
+      // A lies on it most closely; C coincides with A and is nearer; B
+      // lies 0.006 off A, beyond a tenth of its own 0.05.
+      for (const order of permutations(claims))
+        expect(coincidentOwner(order)).toBe('C');
+      // Off every edge's own tolerance: no owner.
+      expect(
+        coincidentOwner([{ edge: 'B', stray: 0.06, depth: 0, tolerance: 0.05 }])
+      ).toBeNull();
+      // Two edges keep the rule they had: a coinciding nearer one wins, a
+      // nearer one past a tenth of the smaller tolerance does not.
+      expect(
+        coincidentOwner([
+          { edge: 'far', stray: 0, depth: 5, tolerance: 2 },
+          { edge: 'near', stray: 0.1, depth: 1, tolerance: 2 }
+        ])
+      ).toBe('near');
+      expect(
+        coincidentOwner([
+          { edge: 'far', stray: 0, depth: 5, tolerance: 0.05 },
+          { edge: 'near', stray: 0.1, depth: 1, tolerance: 2 }
+        ])
+      ).toBe('far');
+
+      // Re-check: two equally closest edges of different bodies, the
+      // loosest setting the band whichever comes first, so a nearer edge
+      // of the large body 0.006 off them competes in every order.
+      const tied = [
+        { edge: 'A', stray: 0, depth: 5, tolerance: 2 },
+        { edge: 'B', stray: 0, depth: 5, tolerance: 0.05 },
+        { edge: 'C', stray: 0.006, depth: 1, tolerance: 2 }
+      ];
+      for (const order of permutations(tied))
+        expect(coincidentOwner(order)).toBe('C');
+      // Two edges of one body at one depth within the band: the first
+      // listed keeps it, as main's picking did, whichever lies closer.
+      const level = (edge: string, stray: number) => ({
+        edge,
+        stray,
+        depth: 2,
+        tolerance: 0.05
+      });
+      expect(coincidentOwner([level('first', 0.002), level('second', 0)])).toBe(
+        'first'
+      );
+      expect(coincidentOwner([level('first', 0), level('second', 0.002)])).toBe(
+        'first'
+      );
+      // A leader's edge, listed first, keeps a segment from a rival on it
+      // that is nearer by less than the depth tolerance, as on main.
+      const leaderDepth = (depth: number) =>
+        1e-6 * Math.max(1, Math.abs(depth));
+      expect(
+        coincidentOwner(
+          [
+            { edge: 'leader', stray: 0, depth: 1, tolerance: 0.05 },
+            { edge: 'rival', stray: 0, depth: 0.9999995, tolerance: 0.05 }
+          ],
+          leaderDepth
+        )
+      ).toBe('leader');
+      expect(
+        coincidentOwner(
+          [
+            { edge: 'leader', stray: 0, depth: 1, tolerance: 0.05 },
+            { edge: 'rival', stray: 0, depth: 0.99, tolerance: 0.05 }
+          ],
+          leaderDepth
+        )
+      ).toBe('rival');
+    });
+
+    it('judges any number of edges lying on one segment (re-check)', () => {
+      // More claims than a call can take as spread arguments.
+      const many = Array.from({ length: 200_000 }, (_, i) => ({
+        edge: i,
+        stray: 0.001 + (i % 7) * 1e-4,
+        depth: 10 + (i % 5),
+        tolerance: 0.05
+      }));
+      many.push({ edge: -1, stray: 0, depth: 1, tolerance: 0.05 });
+      expect(coincidentOwner(many)).toBe(-1);
+    });
+
+    it('picks the same edge off one drawn line whatever order the edges come in', () => {
+      const front = view(frontId, 'front', ['body_a' as BodyId]);
+      const entry = (
+        hash: number,
+        y: number,
+        depth: number,
+        coincidenceMm: number
+      ) => ({
+        view: front,
+        bodyId: 'body_a' as BodyId,
+        edge: { topologyId: `e${hash}`, hash, points: [] },
+        page: [
+          [0, y],
+          [20, y]
+        ] as [number, number][],
+        depths: [depth, depth],
+        coincidenceMm
+      });
+      const edges = [
+        entry(1, 0, 5, 2),
+        entry(2, 0.006, 3, 0.05),
+        entry(3, 0.012, 1, 2)
+      ];
+      const drawn = new Map([[frontId, [edges[0]!.page]]]);
+      for (const order of permutations(edges))
+        expect(hitEdge(order, [10, 0], 1, drawn)?.edge.hash).toBe(3);
+    });
+
+    for (const owner of ['small', 'large'] as const)
+      it(`picks the edge clicked, not one 0.1 mm off it on the ${owner} body`, async () => {
+        const { bodies, bodyId, top, front, drawn } =
+          await besideLargeBody(owner);
+        const sheet = sheetOf([bodyId]);
+        const edges = pickableEdges(
+          sheet,
+          [{ view: front, projection: drawn }],
+          bodies,
+          'mm'
+        );
+        const topPick = edges.find((entry) => entry.edge === top)!;
+        const besidePick = edges.find(
+          (entry) => entry.edge.topologyId === 'beside'
+        )!;
+        expect(topPick.coincidenceMm).toBeCloseTo(0.05, 9);
+        expect(besidePick.coincidenceMm).toBeCloseTo(
+          owner === 'small' ? 0.05 : 2,
+          9
+        );
+        const lines = new Map([[frontId, [topPick.page, besidePick.page]]]);
+        const middle = (page: [number, number][]): [number, number] => {
+          const [a, b] = [page[0]!, page.at(-1)!];
+          return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        };
+        // On the farther top edge: that edge, never the nearer one beside.
+        expect(hitEdge(edges, middle(topPick.page), 1, lines)?.edge).toBe(top);
+        expect(
+          hitEdge(edges, middle(besidePick.page), 1, lines)?.edge.topologyId
+        ).toBe('beside');
+      });
+
+    for (const owner of ['small', 'large'] as const)
+      it(`keeps a leader on its edge beside a nearer one 0.1 mm off it on the ${owner} body`, async () => {
+        const { bodies, bodyId, top, front, drawn } =
+          await besideLargeBody(owner);
+        const sheet = {
+          ...sheetOf(
+            [bodyId],
+            [
+              {
+                annotationId: id('n'),
+                kind: 'note',
+                text: 'TOP',
+                viewId: frontId,
+                leader: refOf(bodyId, top),
+                placementMm: { x: -30, y: 20 }
+              }
+            ]
+          ),
+          views: [front]
+        };
+        expect(
+          markHiddenLeaders(
+            sheet,
+            resolveSheetAnnotations(sheet, bodies, 'mm'),
+            [{ view: front, projection: drawn }],
+            'mm',
+            bodies
+          ).get(id('n'))
+        ).toMatchObject({ ok: true });
+      });
   });
 
   it('lands radial arrowheads on a partial arc, not on its full circle', () => {

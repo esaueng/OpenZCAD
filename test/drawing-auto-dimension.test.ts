@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
   drawingPaperPerModelUnit,
+  type BodyId,
+  type BodyRepresentation,
   type DrawingAnnotation,
   type DrawingAnnotationId,
   type DrawingLinearDimension
@@ -572,5 +574,64 @@ describe('D06 Auto-dimension: rules', () => {
     expect(vertical.map((entry) => entry.value).sort()).toEqual([10, 20]);
     const [short, long] = [...vertical].sort((p, q) => p.value - q.value);
     expect(short!.distance).toBeLessThan(long!.distance);
+  });
+});
+
+describe('#2891: Auto-dimension reads each body by its own coincidence', () => {
+  it('never counts a small part’s edge visible off a line 0.1 mm beside it because a large body shares its views', async () => {
+    const { bodies, bodyId } = await buildPart(adapter, boxOperations());
+    // Every visible line drawn 0.1 mm above where the box's edges are: at
+    // 1:1 the box's own tolerance (the paper's 0.05 mm) reads its level
+    // edges as not drawn visible (an upright one still lies on its line).
+    const views = drawnViews(sheetOf(bodyId), bodies).map((entry) => ({
+      ...entry,
+      projection: {
+        ...entry.projection,
+        edgeRuns: {
+          visible: (entry.projection.edgeRuns ?? entry.projection).visible.map(
+            (run) =>
+              Float64Array.from(run, (value, i) =>
+                i % 2 === 1 ? value + 0.1 : value
+              )
+          ),
+          hidden: []
+        }
+      }
+    }));
+    const alone = planAutoDimensions(
+      sheetOf(bodyId),
+      views,
+      bodies,
+      'mm',
+      counter()
+    );
+    expect(alone.annotations.length).toBeGreaterThan(0);
+    expect(alone.onHiddenLines).toBeGreaterThan(0);
+    // A body 2,000 long in the same views (only its size matters here,
+    // with no edges of its own) leaves the box's edges at its tolerance,
+    // never 2 mm off the large body's.
+    const large = 'body_large' as BodyId;
+    const withLarge: Record<string, BodyRepresentation> = {
+      ...bodies,
+      [large]: {
+        ...bodies[bodyId]!,
+        bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 2000, y: 0, z: 0 } },
+        topology: undefined
+      }
+    };
+    const both = (view: (typeof views)[number]['view']) => ({
+      ...view,
+      bodyIds: [bodyId, large]
+    });
+    const sheet = sheetOf(bodyId);
+    const mixed = planAutoDimensions(
+      { ...sheet, views: sheet.views.map(both) },
+      views.map((entry) => ({ ...entry, view: both(entry.view) })),
+      withLarge,
+      'mm',
+      counter()
+    );
+    expect(mixed.onHiddenLines).toBe(alone.onHiddenLines);
+    expect(mixed.annotations).toEqual(alone.annotations);
   });
 });
