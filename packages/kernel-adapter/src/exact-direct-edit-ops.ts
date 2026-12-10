@@ -859,11 +859,13 @@ class SparedCutRefused extends HeldEndCutRefused {
  * The regions' reach is read from their tessellation, which is exact on a
  * plane square to the axis but can fall short of a curved boundary's
  * extreme, so a gap narrower than that error could put the cap inside a
- * spared region. So the shortened cutter is split into regions again: it
- * must meet exactly the regions it does not spare, and a cap inside a spared
- * region would add a sliver of it. That check is topological; the body's
- * volume is not compared, since Remus may measure a body with a NURBS-trimmed
- * quadric face on its mesh.
+ * spared region, or short of the end of one it must cut. So the shortened
+ * cutter, and the original cutter's run past each of its caps, are split into
+ * regions again: the shortened cutter must meet exactly the regions it does
+ * not spare, and each run past a cap exactly the regions spared on that side.
+ * A cap inside any region splits it and adds a sliver to one count or the
+ * other. The check is topological; the body's volume is not compared, since
+ * Remus may measure a body with a NURBS-trimmed quadric face on its mesh.
  *
  * `span` itself comes back, with `shortened` false, when there is nothing to
  * spare, or when the regions cannot be computed or the wall's region not
@@ -993,39 +995,46 @@ function sparedSpan(
     else if (start < low || end > high) throw new SparedCutRefused(radius);
   }
   if (from === span[0] && to === span[1]) return unchanged;
-  // The shortened cutter meets exactly the regions it does not spare.
-  const kept = reaches.filter(
-    ([start, end]) => start <= high && end >= low
-  ).length;
   const shortened: [number, number] = [from, to];
-  // The cylinder, or (where a cap in a groove's hollow is refused, as the
-  // cut itself may be) the annulus outside the old bore: the same material,
-  // since the bore is empty.
-  const tools = [
-    () => cylinder(shortened, radius),
-    () =>
-      exactCut(
-        kernel,
-        cylinder(shortened, radius),
-        cylinder([from - 1, to + 1], geometry.radius)
-      )
-  ];
-  let met: number | null = null;
-  for (const make of tools) {
-    let check: number | null = null;
-    try {
-      check = make();
-      met = kernel.getCompoundSolids(
-        kernel.booleanRegions('intersect', check, solid)
-      ).length;
-      break;
-    } catch {
-      // Try the next tool.
-    } finally {
-      if (check !== null) kernel.deleteSolid(check);
+  // How many regions the cutter over `part` meets: through the cylinder, or
+  // (where a cap in a groove's hollow is refused, as the cut itself may be)
+  // through the annulus outside the old bore. Null when both are refused.
+  const regionsOver = (part: [number, number]): number | null => {
+    const tools = [
+      () => cylinder(part, radius),
+      () =>
+        exactCut(
+          kernel,
+          cylinder(part, radius),
+          cylinder([part[0] - 1, part[1] + 1], geometry.radius)
+        )
+    ];
+    for (const make of tools) {
+      let check: number | null = null;
+      try {
+        check = make();
+        return kernel.getCompoundSolids(
+          kernel.booleanRegions('intersect', check, solid)
+        ).length;
+      } catch {
+        // Try the next tool.
+      } finally {
+        if (check !== null) kernel.deleteSolid(check);
+      }
     }
-  }
-  if (met !== kept) throw new SparedCutRefused(radius);
+    return null;
+  };
+  const count = (keep: (reach: [number, number]) => boolean) =>
+    reaches.filter(keep).length;
+  if (
+    regionsOver(shortened) !==
+      count(([start, end]) => start <= high && end >= low) ||
+    (to < span[1] &&
+      regionsOver([to, span[1]]) !== count(([start]) => start > high)) ||
+    (from > span[0] &&
+      regionsOver([span[0], from]) !== count(([, end]) => end < low))
+  )
+    throw new SparedCutRefused(radius);
   return { span: shortened, shortened: true };
 }
 
