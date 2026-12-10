@@ -4475,8 +4475,15 @@ function ToleranceFields(props: {
     next: DrawingTolerance,
     edited: 'upper' | 'lower' | 'amount' | undefined
   ): string => {
-    const signed = (amount: number) =>
-      `${amount > 0 ? '+' : ''}${amountText(amount)}${typedUnit === '°' ? '' : ' '}${typedUnit}`;
+    const signed = (amount: number, unit: string) =>
+      `${amount > 0 ? '+' : ''}${amountText(amount)}${unit === '°' ? '' : ' '}${unit}`;
+    // The bound as the field shows it and, when the pair is in other units,
+    // as it is stored, since the field's rounded reading is not the limit
+    // (7 mm shows as 0.275591 in, and 0.275590945 in is above it).
+    const bound = (amount: number) =>
+      factor === 1 || pairUnits === undefined
+        ? signed(shown(amount), typedUnit)
+        : `${signed(shown(amount), typedUnit)} (${signed(amount, unitLabel(pairUnits))})`;
     if (
       'upper' in next &&
       next.upper <= next.lower &&
@@ -4484,9 +4491,9 @@ function ToleranceFields(props: {
       'upper' in tolerance
     ) {
       if (edited === 'lower')
-        return `The lower deviation must be below the upper, ${signed(shown(tolerance.upper))}.`;
+        return `The lower deviation must be below the upper, ${bound(tolerance.upper)}.`;
       if (edited === 'upper')
-        return `The upper deviation must be above the lower, ${signed(shown(tolerance.lower))}.`;
+        return `The upper deviation must be above the lower, ${bound(tolerance.lower)}.`;
     }
     if (next.kind === 'symmetric' && next.value <= 0)
       return 'The ± amount must be greater than zero.';

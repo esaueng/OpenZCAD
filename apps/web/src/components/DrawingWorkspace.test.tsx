@@ -2506,6 +2506,22 @@ describe('DrawingWorkspace', () => {
       );
     });
 
+    it('names a refused bound as stored when the pair is in other units (#2287 review)', async () => {
+      // 7 mm shows as 0.275591 in, but 0.275590945 in is 7.00001 mm.
+      const { field, type, updates } = await tolerancedOn('inch', {
+        kind: 'deviation',
+        upper: 7,
+        lower: 0,
+        units: 'mm'
+      });
+      expect(field('upper').value).toBe('0.275591');
+      await type('lower', '0.275590945');
+      expect(updates()).toHaveLength(0);
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'The lower deviation must be below the upper, +0.275591 in (+7 mm).'
+      );
+    });
+
     it('refuses a zero ± amount with a message (#2287)', async () => {
       const { updates } = await tolerancedOn('mm', {
         kind: 'symmetric',
