@@ -92,6 +92,7 @@ export * from './scene/moveCopyPreview';
 // Labels: screen-space dimension label layout.
 export * from './labels/dimensionLabel';
 export * from './labels/calloutLayout';
+export * from './labels/pmiCardLayout';
 export * from './annotation/dimensionGraphic';
 export * from './selection/hoverDwell';
 
