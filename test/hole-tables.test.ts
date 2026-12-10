@@ -1468,6 +1468,152 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
     expect(label(modeledRim, elsewhere)).toBe('Ø5.11');
   }, 180_000);
 
+  /** A fresh diameter's label on `edge` of body `bodyId`, in `viewed`. */
+  function rimLabel(
+    document: ProjectDocument,
+    bodies: AnnotationBodies,
+    viewed: DrawingView,
+    bodyId: BodyId,
+    edge: { hash: number } | undefined
+  ) {
+    expect(edge).toBeDefined();
+    const resolved = resolveDrawingAnnotation(
+      {
+        annotationId: 'dann_d' as DrawingAnnotationId,
+        kind: 'diameter',
+        viewId: viewed.viewId,
+        edge: { bodyId, hash: edge!.hash },
+        placementMm: { x: 10, y: 10 }
+      },
+      viewed,
+      bodies,
+      'mm',
+      // Read from the document's own build, which `document` carries.
+      holeCalloutLookup(document)
+    );
+    return resolved.ok ? resolved.resolved.label : resolved;
+  }
+
+  it('lends a modeled tap’s thread to no coaxial bore past material (#2291 review)', async () => {
+    // A 1/4-20 tap modeled through a 12 plate, a second plate joined under
+    // it, and a plain bore of the tap drill's size 6 into the bottom: one
+    // axis, one diameter, 6 of material between them.
+    let document = plateOf(12);
+    document = await drill(document, 15, 22, {
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: {}
+    });
+    const plate = last(document);
+    document = addPrimitiveFeature(document, {
+      name: 'Under',
+      primitiveKind: 'box',
+      dimensions: { width: 60, height: 40, depth: 12 }
+    });
+    document = transformBody(document, {
+      name: 'Lower',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: -12 }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Join',
+      operation: 'union',
+      targetBodyIds: [plate, last(document)]
+    }).document;
+    document = await drill(
+      document,
+      15,
+      22,
+      { diameter: 5.1054, depthMode: 'blind', depth: 6 },
+      'bottom'
+    );
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const rimAt = (z: number) =>
+      body.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - 5.1054 / 2) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - z) < 1e-6 &&
+          Math.hypot(
+            edge.curve.circle.center.x - 15,
+            edge.curve.circle.center.y - 22
+          ) < 1e-6
+      );
+    const top = view(TOP, bodyId);
+    const bottom: DrawingView = { ...top, orientation: 'bottom' };
+    // The tap's own rim reads its thread; the plain bore's its diameter.
+    expect(
+      rimLabel(document, derived.bodyRepresentations, top, bodyId, rimAt(12))
+    ).toBe('1/4-20 UNC THRU');
+    expect(
+      rimLabel(
+        document,
+        derived.bodyRepresentations,
+        bottom,
+        bodyId,
+        rimAt(-12)
+      )
+    ).toBe('Ø5.11');
+    // Nor where the plain bore's faces name no hole (a cut, an import):
+    // its cylinder meets none of the thread's roots.
+    const unnamed: AnnotationBodies = {
+      ...derived.bodyRepresentations,
+      [bodyId]: {
+        ...body,
+        topology: {
+          ...body.topology!,
+          faces: body.topology!.faces.map((face) =>
+            face.reference && holeOfBoreFace(face.reference)
+              ? { ...face, reference: undefined }
+              : face
+          )
+        }
+      }
+    };
+    expect(rimLabel(document, unnamed, bottom, bodyId, rimAt(-12))).toBe(
+      'Ø5.11'
+    );
+    expect(rimLabel(document, unnamed, top, bodyId, rimAt(12))).toBe(
+      '1/4-20 UNC THRU'
+    );
+  }, 180_000);
+
+  it('lends a scaled modeled tap’s thread to no edge its scale makes the drill’s size (#2291 review)', async () => {
+    // Scaled down by drill / major, the modeled tap's major diameter is the
+    // stored tap drill's: still the thread's root, not a tap drill.
+    const { document: cosmetic, modeled } = await tappedPlate();
+    let document = modeledThread(cosmetic, modeled);
+    document = transformBody(document, {
+      name: 'Shrink',
+      targetBodyId: last(document),
+      translation: { x: 0, y: 0, z: 0 },
+      scale: 5.1054 / 6.35
+    }).document;
+    const derived = await adapter.syncDocument(document);
+    document = { ...document, derived };
+    const bodyId = last(document);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const rims = body.topology!.edges.filter(
+      (edge) =>
+        edge.curve?.circle &&
+        Math.abs(edge.curve.circle.radius - 5.1054 / 2) < 1e-6 &&
+        Math.abs(edge.curve.circle.center.z - body.bbox.max.z) < 1e-6
+    );
+    expect(rims.length).toBeGreaterThan(0);
+    for (const rim of rims)
+      expect(
+        rimLabel(
+          document,
+          derived.bodyRepresentations,
+          view(TOP, bodyId),
+          bodyId,
+          rim
+        )
+      ).toBe('Ø5.11');
+  }, 180_000);
+
   it('reads an imported STEP’s holes from their geometry (#2081)', async () => {
     let source = addPrimitiveFeature(
       createProjectDocument('Housing', toUserId('user_m01')),
