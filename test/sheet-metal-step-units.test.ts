@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addSketchFeature,
   createProjectDocument,
@@ -124,12 +125,38 @@ function tabbedSheet(units: UnitSystem) {
   });
 }
 
+/**
+ * The physical length, in millimetres, of `step`'s declared uncertainty,
+ * read through the length unit the file declares for it.
+ */
+function uncertaintyMillimetres(step: string): number {
+  const match =
+    /UNCERTAINTY_MEASURE_WITH_UNIT\(\s*LENGTH_MEASURE\(\s*([^\s)]+)\s*\)\s*,\s*(#\d+)/.exec(
+      step
+    );
+  expect(match, 'uncertainty').not.toBeNull();
+  const unit = new RegExp(`^${match![2]}\\s*=\\s*(.*);\\s*$`, 'm').exec(
+    step
+  )![1]!;
+  const perUnit = /CONVERSION_BASED_UNIT\(\s*'INCH'/.test(unit)
+    ? 25.4
+    : /SI_UNIT\(\s*\.MILLI\./.test(unit)
+      ? 1
+      : /SI_UNIT\(\s*\.CENTI\./.test(unit)
+        ? 10
+        : /SI_UNIT\(\s*\$/.test(unit)
+          ? 1000
+          : Number.NaN;
+  return Number(match![1]) * perUnit;
+}
+
 /** The millimetre STEP of `units`'s sheet, read back as the file says it. */
 async function exportedSolid(units: UnitSystem) {
   const { document, bodyId } = tabbedSheet(units);
   const derived = await adapter.syncDocument(document);
   expect(derived.warnings).toEqual([]);
   const step = await adapter.exportStep(document, [bodyId], { units: 'mm' });
+  const uncertainty = uncertaintyMillimetres(step);
   expect(step).toMatch(/SI_UNIT\(\.MILLI\.,\.METRE\.\)/);
   const solids = kernel.deserializeSolids(
     io.importStep(new TextEncoder().encode(step))
@@ -146,7 +173,8 @@ async function exportedSolid(units: UnitSystem) {
     faces: kernel.getSolidFaces(solid).length,
     box: [...kernel.boundingBox(solid)],
     volume: kernel.volume(solid, 0.01),
-    radii
+    radii,
+    uncertainty
   };
 }
 
@@ -177,5 +205,50 @@ describe('sheet-metal STEP export across storage units (#2307)', () => {
     expect(
       Math.abs(metre.volume - control.volume) / control.volume
     ).toBeLessThan(1e-6);
+    // The control writes as before; the metre file declares the 1e-7 m its
+    // model was built to, which covers the 1.26e-9 m relief-cap residual.
+    expect(control.uncertainty).toBeCloseTo(1e-7, 15);
+    expect(metre.uncertainty).toBeGreaterThan(1.27e-6);
+    expect(metre.uncertainty).toBeLessThanOrEqual(1e-4 * (1 + 1e-12));
+  }, 120_000);
+
+  it('declares the same physical uncertainty in a centimetre file, and an inch file as before', async () => {
+    const { document, bodyId } = tabbedSheet('m');
+    await adapter.syncDocument(document);
+    const [mm, cm, inch] = await Promise.all(
+      (['mm', 'cm', 'inch'] as const).map(async (units) =>
+        uncertaintyMillimetres(
+          await adapter.exportStep(document, [bodyId], { units })
+        )
+      )
+    );
+    // ×100 takes the residual to 1.26e-7 cm, past the gate: restated, and
+    // the same 1e-7 m within the restatement's 1e-8 rounding headroom (the
+    // millimetre stamps lose it to the kernel's maximum).
+    expect(Math.abs(cm! / mm! - 1)).toBeLessThan(2e-8);
+    // ×39.37 leaves it at 5e-8 in, inside the gate: nothing restated, so
+    // the file is the one main wrote, at the writer's 1e-7 mm floor.
+    expect(inch).toBeCloseTo(1e-7, 15);
+  }, 120_000);
+
+  it('keeps the writer floor on a metre export that already wrote', async () => {
+    const manager = new CommandManager(
+      createProjectDocument('Plate', toUserId('user_2307'), 'm')
+    );
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Plate',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 0.012, height: 0.002 }
+      })
+    );
+    const document = manager.document;
+    await adapter.syncDocument(document);
+    const step = await adapter.exportStep(document, document.bodyOrder, {
+      units: 'mm'
+    });
+    // The writer's own 1e-7 mm floor: no stamp was restated.
+    expect(uncertaintyMillimetres(step)).toBeCloseTo(1e-7, 15);
+    expect(step).toMatch(/LENGTH_MEASURE\(1\.E-0?7\)/);
   }, 120_000);
 });

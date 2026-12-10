@@ -17,6 +17,12 @@ import { uniformScaleMatrix } from './exact-math';
  * exactly as `declareStepLengthUnit` restates the file's uncertainty. Only an
  * enlarging scale needs it: a shrinking one shrinks every residual with the
  * geometry, so the old stamps still hold. Geometry is never touched.
+ *
+ * The STEP writer declares the largest stamp as the file's uncertainty, so a
+ * restated stamp changes that number. {@link scaleExportBodies} therefore
+ * restates only when the plain scaled copies would be refused: every export
+ * that wrote before writes the same file, and one that was refused declares
+ * the uncertainty its model was actually built to.
  */
 
 /** Remus's default linear tolerance, in model units. */
@@ -74,32 +80,66 @@ export function restateArenaTolerances(
   return new TextEncoder().encode(JSON.stringify(document));
 }
 
+/** The export solids of one body. */
+export interface ExportBodySolids<Id> {
+  bodyId: Id;
+  solids: number[];
+  /**
+   * #2307: the solids' tolerance stamps were restated in the export unit, so
+   * an uncertainty the STEP writer takes from them is in file units.
+   */
+  stampsInExportUnits?: true;
+}
+
 /**
- * Copies of `solids` scaled uniformly by `scale`, in order, with their
- * tolerance stamps restated in the scaled unit when the scale enlarges them.
- * The copies are new kernel solids; the caller retires them like any other.
+ * Copies of each body's solids scaled uniformly by `scale`, in order. When an
+ * enlarging scale leaves a copy the arena gate refuses, every copy is
+ * re-made with its tolerance stamps restated in the scaled unit and marked
+ * so. If the restated copies are refused too, the plain copies are returned
+ * and the writers refuse them exactly as before. The copies are new kernel
+ * solids; the caller retires them like any other.
  */
-export function scaleExportSolids(
+export function scaleExportBodies<Id>(
   kernel: RemusKernel,
-  solids: readonly number[],
+  bodies: readonly { bodyId: Id; solids: readonly number[] }[],
   scale: number
-): number[] {
-  const copies = solids.map((solid) =>
-    kernel.copyAndTransformSolid(solid, uniformScaleMatrix(scale))
-  );
-  if (scale <= 1 || copies.length === 0) return copies;
-  const restated = [
-    ...kernel.deserializeSolids(
-      restateArenaTolerances(
-        kernel.serializeSolids(new Uint32Array(copies)),
-        scale
-      )
+): ExportBodySolids<Id>[] {
+  const copies = bodies.map(({ bodyId, solids }) => ({
+    bodyId,
+    solids: solids.map((solid) =>
+      kernel.copyAndTransformSolid(solid, uniformScaleMatrix(scale))
     )
-  ];
-  if (restated.length !== copies.length) {
-    throw new Error(
-      `Restating ${copies.length} scaled export solids returned ${restated.length}.`
-    );
+  }));
+  const all = copies.flatMap(({ solids }) => solids);
+  if (scale <= 1 || all.length === 0) return copies;
+  const arena = kernel.serializeSolids(new Uint32Array(all));
+  if (passesArenaGate(kernel, arena)) return copies;
+  let restated: number[];
+  try {
+    restated = [
+      ...kernel.deserializeSolids(restateArenaTolerances(arena, scale))
+    ];
+  } catch {
+    return copies;
   }
-  return restated;
+  if (restated.length !== all.length) return copies;
+  let next = 0;
+  return copies.map(({ bodyId, solids }) => ({
+    bodyId,
+    solids: solids.map(() => restated[next++]!),
+    stampsInExportUnits: true as const
+  }));
+}
+
+/**
+ * Whether `arena` loads: the same parse every writer runs first. The probe's
+ * solids are scratch the caller's checkpoint restore retires.
+ */
+function passesArenaGate(kernel: RemusKernel, arena: Uint8Array): boolean {
+  try {
+    kernel.deserializeSolids(arena);
+    return true;
+  } catch {
+    return false;
+  }
 }
