@@ -67,6 +67,7 @@ import {
 } from './revolve';
 import type { ModelingOperationFormState } from '../modelingOperations';
 import { roundShownLength } from '../liveLabels';
+import { formatNumber } from '../model';
 import {
   holePositionAxes,
   holePositionFieldOrder,
@@ -479,6 +480,14 @@ export interface ValueSpec {
    * field under its own label ("X"). Chips keep the label alone.
    */
   vector?: string;
+  /**
+   * #2327: shown exactly, as the shortest text that reads back as the value
+   * held, never rounded. A coordinate whose smallest change decides the
+   * model (a loft apex point just off a section's plane, or on it) must not
+   * read the same as the value it differs from: any rounding, to places or
+   * to digits, leaves some accepted value reading as a refused one.
+   */
+  exact?: boolean;
   /** One arrow-key or scrub step; else 1, or 0.1 for a length under 10. */
   step?: number;
   /** Whether the row means anything with the other choices as they stand. */
@@ -1605,9 +1614,32 @@ const loft: InPlaceToolSpec = {
     // How far the apex stands off the last section, along its normal.
     { id: 'apex', label: 'Apex', unit: 'length', initial: 10 },
     // Or the apex anywhere, as the card's X, Y and Z fields placed it.
-    { id: 'apexX', label: 'X', unit: 'length', initial: 0, vector: 'Point' },
-    { id: 'apexY', label: 'Y', unit: 'length', initial: 0, vector: 'Point' },
-    { id: 'apexZ', label: 'Z', unit: 'length', initial: 0, vector: 'Point' }
+    // Exact (#2327): an apex a micrometre off the closing plane builds, one
+    // on it is refused, so the fields never round the one onto the other.
+    {
+      id: 'apexX',
+      label: 'X',
+      unit: 'length',
+      initial: 0,
+      vector: 'Point',
+      exact: true
+    },
+    {
+      id: 'apexY',
+      label: 'Y',
+      unit: 'length',
+      initial: 0,
+      vector: 'Point',
+      exact: true
+    },
+    {
+      id: 'apexZ',
+      label: 'Z',
+      unit: 'length',
+      initial: 0,
+      vector: 'Point',
+      exact: true
+    }
   ],
   options: [
     {
@@ -1643,6 +1675,8 @@ const loft: InPlaceToolSpec = {
   // stands.
   defaults(slots, ctx, numbers): Record<string, number> {
     const apex = loftApex(slots, ctx, numbers.apex ?? 10);
+    // As computed, never tidied (#2327): the apex offset may stand it a
+    // micrometre off the plane, where any rounding could put it on it.
     return apex
       ? { apexX: apex.point.x, apexY: apex.point.y, apexZ: apex.point.z }
       : {};
@@ -8888,12 +8922,13 @@ export function valueRangeSentence(spec: ValueSpec, unit: string): string {
 /**
  * A value as a chip or the keypad shows it: to two places, unless that
  * would show a value the spec refuses (179.9999995° is not 180°), when it
- * is shown in full.
+ * is shown in full. An exact spec's value is never rounded to places.
  */
 export function displayedValue(
   spec: ValueSpec | undefined,
   value: number
 ): number {
+  if (spec?.exact) return value;
   const rounded = Math.round(value * 100) / 100;
   // Two places only where they keep the value: a typed 0.005 is not 0.01,
   // and a valid 179.9999995° is not the refused 180°.
@@ -8907,6 +8942,23 @@ export function displayedValue(
   return !spec || valueInRange(spec, shortened) || !valueInRange(spec, value)
     ? shortened
     : value;
+}
+
+/**
+ * The text a value's Options field shows, in the unit shown: three places
+ * as numbers are written elsewhere, but an exact spec's value exactly
+ * (#2327: −40.000002 is not the refused −40).
+ */
+export function panelValueText(
+  spec: ValueSpec,
+  value: number,
+  inShownUnit: (amount: number) => number = (amount) => amount
+): string {
+  if (spec.exact) {
+    const shown = inShownUnit(value);
+    return Number.isFinite(shown) ? String(shown) : formatNumber(shown);
+  }
+  return formatNumber(inShownUnit(displayedValue(spec, value)));
 }
 
 /**

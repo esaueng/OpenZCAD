@@ -1319,3 +1319,102 @@ test(
     await expect(editBadge).toHaveAccessibleName('Edit Loft options, Cut');
   }
 );
+
+test('a Loft point apex a micrometre off its closing plane keeps its digits through commit and reopen (#2327)', async ({
+  page
+}) => {
+  test.setTimeout(150_000);
+  await stubApi(page, { panelLayout: MODEL_ONLY });
+  let document = addPrimitiveFeature(
+    createProjectDocument('Near-plane loft apex', toUserId('user_e2e')),
+    {
+      name: 'Marker',
+      primitiveKind: 'box',
+      dimensions: { width: 2, height: 2, depth: 2 }
+    }
+  );
+  // The issue's squares on Front planes through Y = 0, −20 and −40, centred
+  // at Z = 0, −4 and −8 (sketch y runs along −Z), moved 60 along X off the
+  // marker.
+  for (const [name, offset, side, centerX, centerY] of [
+    ['Base', 0, 32, 60, 0],
+    ['Middle', -20, 24, 65, 4],
+    ['Top', -40, 16, 70, 8]
+  ] as const) {
+    document = addSketchFeature(document, {
+      name,
+      plane: 'XZ',
+      offset,
+      object: {
+        objectKind: 'rectangle',
+        width: side,
+        height: side,
+        centerX,
+        centerY
+      }
+    }).document;
+  }
+  const { canvas, bar } = await startTool(page, document, /^Loft\b/);
+  for (const index of [0, 1, 2]) {
+    await canvas.evaluate(
+      (element, detail) =>
+        element.dispatchEvent(
+          new CustomEvent('openzcad:e2e-select-profile', { detail })
+        ),
+      { index, additive: index > 0 }
+    );
+  }
+  await expect(bar).toContainText('3 sections');
+  await chooseBarOption(bar, 'End', 'Point');
+  const done = bar.getByRole('button', { name: /Done/ });
+  // Typed in the Options' parameters (a refusal's Technical details fold
+  // shares the options class, so the shared helper would find two).
+  const parameters = bar.locator('details.in-place-command-parameters');
+  const typePoint = async (axis: 'X' | 'Y' | 'Z', value: string) => {
+    if ((await parameters.getAttribute('open')) === null) {
+      await parameters.locator('summary').click();
+    }
+    const field = bar.getByRole('textbox', {
+      name: `Point ${axis}`,
+      exact: true
+    });
+    await field.fill(value);
+    await field.press('Enter');
+    await expect(field).not.toHaveAttribute('aria-invalid', 'true');
+    await field.blur();
+    // What was typed is what the field reads after it.
+    await expect(field).toHaveValue(value);
+  };
+  // On the closing plane: refused, and Done with it.
+  await typePoint('X', '73');
+  await typePoint('Y', '-40');
+  await typePoint('Z', '-7');
+  await expect(bar).toContainText(/lies on the plane of the section/, {
+    timeout: 30_000
+  });
+  await expect(done).toBeDisabled();
+  // Two micrometres off it: built, and the field still reads what was typed.
+  await typePoint('Y', '-40.000002');
+  await expect(done).toBeEnabled({ timeout: 30_000 });
+  await expect(bar).not.toContainText(/lies on the plane of the section/);
+  await done.click();
+  await expect(bar).toHaveCount(0);
+  const saved = await exportedDocument(page);
+  const loft = listFeaturesInOrder(saved).find(
+    (feature) => feature.data.featureKind === 'loft'
+  )!;
+  if (loft.data.featureKind !== 'loft') throw new Error('Expected a loft.');
+  expect(loft.data.endPoint).toEqual({ x: 73, y: -40.000002, z: -7 });
+
+  // Reopened, the field reads the stored value, not the refused −40.
+  await revealModelPanel(page, 'History');
+  await page.locator('.feature-row-main').filter({ hasText: /^Loft/ }).click();
+  const edit = page.getByRole('group', { name: 'Edit Loft command' });
+  await edit.locator('details.in-place-command-parameters summary').click();
+  await expect(
+    edit.getByRole('textbox', { name: 'Point Y', exact: true })
+  ).toHaveValue('-40.000002');
+  await expect(edit.getByRole('button', { name: /Done/ })).toBeEnabled({
+    timeout: 30_000
+  });
+});

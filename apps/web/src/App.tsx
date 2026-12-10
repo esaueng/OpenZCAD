@@ -2475,6 +2475,7 @@ import {
   IN_PLACE_TOOL_SPECS,
   clampValue,
   displayedValue,
+  panelValueText,
   isInPlaceTool,
   keypadText,
   profileRegionLoops,
@@ -33848,13 +33849,12 @@ export function App() {
             : value.unit === 'length'
               ? inPlaceShownName
               : undefined);
-        const displayed = displayedValue(value, number);
         const inShownUnit = (amount: number) =>
           value.unit === 'length' && value.suffix === undefined
             ? inPlaceShown(amount)
             : amount;
         const raw = inPlace.raws[value.id];
-        const text = raw ?? formatNumber(inShownUnit(displayed));
+        const text = raw ?? panelValueText(value, number, inShownUnit);
         return {
           id: value.id,
           label: labelOf(value),
@@ -34017,6 +34017,11 @@ export function App() {
         );
         // A value two places would show as a refused one is shown in full.
         const round = (value: number) => {
+          // #2327: an exact value reads as its Options field does.
+          if (valueSpec?.exact)
+            return panelValueText(valueSpec, value, (amount) =>
+              valueSpec.unit === 'length' ? inPlaceShown(amount) : amount
+            );
           const shown = displayedValue(valueSpec, value);
           // I03: a length reads in the display unit.
           if (

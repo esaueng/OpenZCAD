@@ -24,6 +24,7 @@ import {
   clampValue,
   displayedValue,
   isInPlaceTool,
+  panelValueText,
   keypadText,
   principalAxisDefinition,
   requestNewAxis,
@@ -176,6 +177,42 @@ describe('the in-place tool table', () => {
     expect(keypadText(12.3456)).toBe('12.3456');
     expect(Number(keypadText(1.0000000000004))).toBe(1.0000000000004);
     expect(Number(keypadText(179.9999999999))).toBe(179.9999999999);
+  });
+
+  it('shows a loft apex point exactly, never as the coplanar value (#2327)', () => {
+    const apex = (id: string) =>
+      IN_PLACE_TOOL_SPECS.loft.values.find((value) => value.id === id)!;
+    const [x, y, z] = [apex('apexX'), apex('apexY'), apex('apexZ')];
+    for (const spec of [x, y, z]) expect(spec.exact).toBe(true);
+    // A micrometre off the closing plane at −40 builds; −40 is refused. The
+    // field and its chip tell them apart, and the text reads back as held.
+    expect(panelValueText(y, -40.000002)).toBe('-40.000002');
+    expect(panelValueText(y, -40)).toBe('-40');
+    expect(displayedValue(y, -40.000002)).toBe(-40.000002);
+    // Exactly, not to some number of digits: −40.00000100001 clears the
+    // kernel's 1e-6 standoff, −40.000001 does not, and neither reads as the
+    // other.
+    expect(Math.abs(-40.00000100001 + 40)).toBeGreaterThanOrEqual(1e-6);
+    expect(Math.abs(-40.000001 + 40)).toBeLessThan(1e-6);
+    for (const held of [-40.00000100001, 12.999999999999998, 0.1 + 0.2]) {
+      expect(Number(panelValueText(x, held))).toBe(held);
+    }
+    // In the unit shown, the text reads back as the value in that unit, so
+    // entering it again is the held value, not a rounded neighbour.
+    const inches = (amount: number) => amount / 25.4;
+    for (const held of [-40.000002, -40]) {
+      expect(Number(panelValueText(y, held, inches))).toBe(inches(held));
+    }
+    expect(panelValueText(y, -40.000002, inches)).not.toBe(
+      panelValueText(y, -40, inches)
+    );
+    // Other values keep their places: a depth reads as it did.
+    const depth = IN_PLACE_TOOL_SPECS.hole.values.find(
+      (value) => value.id === 'counterboreDepth'
+    )!;
+    expect(depth.exact).toBeUndefined();
+    expect(panelValueText(depth, 12.3456)).toBe('12.35');
+    expect(panelValueText(depth, 40.000002)).toBe('40');
   });
 
   it('clamps a value to its range and falls back when not finite', () => {
@@ -3425,6 +3462,26 @@ describe('review: loft apex and guided sweeps', () => {
     expect(
       loft.handles(slots, {}, ctx, { end: 'apex' }).map((h) => h.valueId)
     ).toEqual(['apex']);
+  });
+
+  it('a loft point apex starts exactly where the apex offset stood it (#2327)', () => {
+    const loft = IN_PLACE_TOOL_SPECS.loft;
+    const slots = { ...EMPTY, profiles: [pick('s1', 1), pick('s2', 2)] };
+    const apexZ = loft.values.find((value) => value.id === 'apexZ')!;
+    // An apex a hair past the 1e-6 standoff below the closing plane at
+    // z = 10: switched to Point, it stays off the plane, not rounded onto
+    // a refused neighbour, and its field reads it exactly.
+    const offset = -0.000001000001;
+    const defaults = loft.defaults?.(slots, ctx, { apex: offset });
+    expect(defaults).toMatchObject({ apexX: 2, apexY: 2 });
+    expect(Math.abs(defaults!.apexZ! - 10)).toBeGreaterThanOrEqual(1e-6);
+    expect(Number(panelValueText(apexZ, defaults!.apexZ!))).toBe(
+      defaults!.apexZ
+    );
+    // The Point request stores that same apex.
+    expect(
+      loft.request(slots, defaults!, { end: 'point' }, ctx, defaults)
+    ).toMatchObject({ endPoint: { z: defaults!.apexZ } });
   });
 
   it('a helix can coil about a typed axis, stored as typed', () => {
