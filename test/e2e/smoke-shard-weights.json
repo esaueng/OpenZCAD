@@ -79,6 +79,7 @@
   "dxf-curve-import.spec.ts": 8,
   "edge-form-preview.spec.ts": 7,
   "edge-overlay-growth.spec.ts": 5,
+  "edit-chamfer-adjoining-edge.spec.ts": 35,
   "edit-section-note.spec.ts": 31,
   "encrypted-comments.spec.ts": 12,
   "encrypted-content-blobs.spec.ts": 41,
