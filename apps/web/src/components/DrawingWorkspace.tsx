@@ -62,6 +62,7 @@ import {
   assemblyComponentBodies,
   sharedAssemblySourceNames,
   assemblyExplodedMatrices,
+  assemblyExplodedOpenLoop,
   getParameterHiddenBodyIds,
   updateDrawingView
 } from '@openzcad/document-core';
@@ -361,6 +362,9 @@ import {
   drawingSourceFingerprint,
   estimateViewExtent,
   explodedSheetFingerprint,
+  explodedViewRefusal,
+  NO_EXPLODED_VIEW_REFUSALS,
+  type ExplodedViewRefusals,
   placedProjectionInput,
   placedSourceBody,
   sectionInputKey,
@@ -1275,19 +1279,6 @@ export function retainedRowBodyIds(projectId: string): {
 }
 
 /** Projections for the sheet's views, cached by model and view intent. */
-const NO_SHARED_DRAWING_SOURCES: ReadonlyMap<BodyId, readonly string[]> =
-  new Map();
-
-function explodedSourceRefusal(
-  view: DrawingView,
-  sharedSources: ReadonlyMap<BodyId, readonly string[]>
-): string | null {
-  const names = view.bodyIds.flatMap((id) => sharedSources.get(id) ?? []);
-  return names.length > 0
-    ? `Exploded views cannot show shared-source assembly instances: ${names.join(', ')}.`
-    : null;
-}
-
 function useViewProjections(
   sheet: DrawingSheet | null,
   /** Every projection key some sheet draws of the current model. */
@@ -1309,7 +1300,7 @@ function useViewProjections(
   resources = '',
   /** Counts the geometry worker's respawns. */
   workerSpawns = 0,
-  sharedSources = NO_SHARED_DRAWING_SOURCES,
+  explodedRefusals = NO_EXPLODED_VIEW_REFUSALS,
   /** Whether the active build shows a body (#2840, PR 3: a section's cut). */
   isLive: (bodyId: BodyId) => boolean = () => true
 ): Map<DrawingViewId, ViewState> {
@@ -1516,7 +1507,8 @@ function useViewProjections(
     /** Whether this pass answered a view itself, with no request. */
     let answered = false;
     for (const view of sheet.views) {
-      if (view.exploded && explodedSourceRefusal(view, sharedSources)) continue;
+      if (view.exploded && explodedViewRefusal(view, explodedRefusals))
+        continue;
       const key = projectionKey(fingerprint, view);
       // #2840: a view drawn from a build of a part's row that the row has
       // since answered again is drawn again from the new answer (a failed
@@ -2178,13 +2170,13 @@ function useViewProjections(
     resources,
     drawRows,
     workerSpawns,
-    sharedSources
+    explodedRefusals
   ]);
   const states = new Map<DrawingViewId, ViewState>();
   if (sheet)
     for (const view of sheet.views) {
       const refusal =
-        view.exploded && explodedSourceRefusal(view, sharedSources);
+        view.exploded && explodedViewRefusal(view, explodedRefusals);
       if (refusal) {
         states.set(view.viewId, { state: 'error', message: refusal });
         continue;
@@ -5575,9 +5567,33 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
               (id) => !!bodies[id] && !bodies[id].consumed
             )
           )
-        : NO_SHARED_DRAWING_SOURCES,
+        : NO_EXPLODED_VIEW_REFUSALS.shared,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [bodies, document.assembly, document.bodyOrder, document.nodes]
+  );
+  /**
+   * AS09 (#2893): a loop that does not close at the stored joint values,
+   * which an exploded view's tree-solved poses would draw open. Read from
+   * the whole document, as the toggle needs it before any view is exploded.
+   */
+  const explodedOpenLoop = useMemo(
+    () =>
+      assemblyExplodedOpenLoop(
+        document,
+        (id) => !!bodies[id] && !bodies[id].consumed
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      bodies,
+      document.assembly,
+      document.bodyOrder,
+      document.nodes,
+      document.units
+    ]
+  );
+  const explodedRefusals = useMemo<ExplodedViewRefusals>(
+    () => ({ shared: sharedSources, openLoop: explodedOpenLoop }),
+    [sharedSources, explodedOpenLoop]
   );
   const explodedMatrices = useMemo(
     () =>
@@ -6114,7 +6130,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     props.requestDrawRow ? drawRows : null,
     drawResources,
     props.workerSpawns,
-    sharedSources,
+    explodedRefusals,
     isLiveBody
   );
   // The rows the sheet draws now: never one a move still being checked asks.
@@ -6239,7 +6255,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const sharedExplodedRefusal =
     sheet?.views
       .map((view) =>
-        view.exploded ? explodedSourceRefusal(view, sharedSources) : null
+        view.exploded ? explodedViewRefusal(view, explodedRefusals) : null
       )
       .find((reason) => reason !== null) ?? null;
   /** Why the sheet's source holds `step` back, or null: it is sound. */
@@ -7492,7 +7508,18 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    */
   const toggleExploded = (view: DrawingView, exploded: boolean) => {
     if (!sheet) return;
-    const refusal = exploded && explodedSourceRefusal(view, sharedSources);
+    // The views the toggle draws exploded: the base and those projected
+    // from it, each with its own bodies.
+    const refusal =
+      exploded &&
+      (sheet.views
+        .filter(
+          (entry) =>
+            entry.viewId === view.viewId || entry.parentViewId === view.viewId
+        )
+        .map((entry) => explodedViewRefusal(entry, explodedRefusals))
+        .find((reason) => reason !== null) ??
+        null);
     if (refusal) {
       props.onStatus(refusal);
       return;

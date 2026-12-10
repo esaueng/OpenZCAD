@@ -1,4 +1,10 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
@@ -11,6 +17,7 @@ import {
   type DrawingAnnotationId,
   type DrawingSheet,
   type DrawingSheetId,
+  type DrawingView,
   type DrawingViewId,
   type ProjectDocument
 } from '@openzcad/shared';
@@ -182,7 +189,12 @@ function tessellation(bodies: Record<string, BodyRepresentation>) {
 
 function workspace(
   document: ProjectDocument,
-  bodies: Record<string, BodyRepresentation>
+  bodies: Record<string, BodyRepresentation>,
+  host: {
+    requestTessellation?: ReturnType<typeof tessellation>;
+    onCommand?: () => boolean;
+    onStatus?: (message: string) => void;
+  } = {}
 ) {
   const shown = {
     ...document,
@@ -194,10 +206,10 @@ function workspace(
       bodies={bodies}
       geometryPending={false}
       defaultBodyIds={Object.keys(bodies) as BodyId[]}
-      requestTessellation={tessellation(bodies)}
+      requestTessellation={host.requestTessellation ?? tessellation(bodies)}
       editDisabledReason={null}
-      onCommand={vi.fn(() => true)}
-      onStatus={vi.fn()}
+      onCommand={host.onCommand ?? vi.fn(() => true)}
+      onStatus={host.onStatus ?? vi.fn()}
     />
   );
 }
@@ -266,6 +278,161 @@ describe('DrawingWorkspace: a stale exploded sheet (#2115)', () => {
         /cannot show shared-source assembly instances: Base, Base copy/
       ).length
     ).toBeGreaterThan(0);
+  });
+
+  it('refuses an exploded view of a loop that does not close (#2893)', async () => {
+    const { manager, bodies, base, left, right } = railAssembly();
+    const at = (x: number, y: number) => ({
+      origin: { x, y, z: 0 },
+      zAxis: { x: 0, y: 0, z: 1 },
+      xAxis: { x: 1, y: 0, z: 0 }
+    });
+    // A triangle of hinges, closed as committed.
+    for (const [id, parent, pAt, child, cAt] of [
+      ['j_a', 'c_base', at(0, 0), 'c_left', at(0, 0)],
+      ['j_b', 'c_left', at(10, 0), 'c_right', at(0, 0)],
+      ['j_c', 'c_right', at(0, 0), 'c_base', at(10, 0)]
+    ] as const)
+      manager.execute(
+        commandFactories.addAssemblyJoint({
+          joint: {
+            id,
+            name: id,
+            kind: 'revolute',
+            parent: { componentId: parent, frame: pAt },
+            child: { componentId: child, frame: cAt },
+            values: [0],
+            limits: [null]
+          }
+        })
+      );
+    // The closing hinge's frame edited afterwards: the loop is 10 mm open,
+    // though the tree solve still places every part where it was.
+    const opened = (document: ProjectDocument): ProjectDocument => ({
+      ...document,
+      assembly: {
+        ...document.assembly!,
+        joints: document.assembly!.joints.map((joint) =>
+          joint.id === 'j_c'
+            ? { ...joint, child: { ...joint.child, frame: at(0, 0) } }
+            : joint
+        )
+      }
+    });
+    const view = (
+      viewId: string,
+      bodyIds: BodyId[],
+      exploded: boolean
+    ): DrawingView => ({
+      viewId: viewId as DrawingViewId,
+      orientation: 'front',
+      bodyIds,
+      centerMm: { x: 200, y: 170 },
+      hiddenLines: false,
+      ...(exploded ? { exploded } : {})
+    });
+    const sheet: DrawingSheet = {
+      sheetId: 'dsht_open_loop' as DrawingSheetId,
+      name: 'Open loop sheet',
+      paper: { size: 'A3', orientation: 'landscape' },
+      scale: { numerator: 1, denominator: 2 },
+      projectionAngle: 'first',
+      titleBlock: {},
+      source: { fingerprint: 'v1:pending' },
+      views: [view('dvw_front', [base, left, right], true)],
+      annotations: []
+    };
+    const message =
+      'The loop of j_a, j_b and j_c does not close as it stands. Close it in Assemble to draw the view exploded.';
+    // Fenced by its own Update while the loop closed.
+    const onUpdate = vi.fn(() => true);
+    const closed = { ...manager.document, drawings: { sheets: [sheet] } };
+    const first = render(workspace(closed, bodies, { onCommand: onUpdate }));
+    expect(screen.queryAllByText(message)).toHaveLength(0);
+    await userEvent.click(screen.getByRole('button', { name: /Update/ }));
+    const { source } = (
+      onUpdate.mock.calls[0] as unknown as [
+        { payload: { source: DrawingSheet['source'] } }
+      ]
+    )[0].payload;
+    first.unmount();
+    const fenced = { ...sheet, source };
+    // Closed, the fenced sheet projects its exploded view.
+    const drawn = vi.fn(tessellation(bodies));
+    const second = render(
+      workspace(
+        { ...manager.document, drawings: { sheets: [fenced] } },
+        bodies,
+        { requestTessellation: drawn }
+      )
+    );
+    await waitFor(() => expect(drawn).toHaveBeenCalled());
+    second.unmount();
+    resetRetainedProjections();
+    // Open, the same fenced sheet is refused and never projected.
+    const refused = vi.fn(tessellation(bodies));
+    const third = render(
+      workspace(
+        opened({ ...manager.document, drawings: { sheets: [fenced] } }),
+        bodies,
+        { requestTessellation: refused }
+      )
+    );
+    expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+    expect(screen.getAllByText(message).length).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(refused).not.toHaveBeenCalled();
+    third.unmount();
+
+    // The toggle refuses when a view projected from the base draws a part,
+    // though the base itself draws none.
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Bracket',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 20 }
+      })
+    );
+    const bracket = manager.document.bodyOrder.at(-1) as BodyId;
+    const withBracket = {
+      ...bodies,
+      [bracket]: box(bracket, 'Bracket Body', 100, 10, 3000)
+    };
+    const onCommand = vi.fn(() => true);
+    const onStatus = vi.fn();
+    render(
+      workspace(
+        opened({
+          ...manager.document,
+          drawings: {
+            sheets: [
+              {
+                ...sheet,
+                views: [
+                  view('dvw_front', [bracket], false),
+                  {
+                    ...view('dvw_right', [left], false),
+                    orientation: 'right',
+                    parentViewId: 'dvw_front' as DrawingViewId,
+                    centerMm: { x: 320, y: 170 }
+                  }
+                ]
+              }
+            ]
+          }
+        }),
+        withBracket,
+        { onCommand, onStatus }
+      )
+    );
+    await userEvent.click(
+      within(
+        screen.getByRole('listbox', { name: 'Views on this sheet' })
+      ).getByRole('option', { name: /^Front/ })
+    );
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Exploded' }));
+    expect(onStatus).toHaveBeenCalledWith(message);
+    expect(onCommand).not.toHaveBeenCalled();
   });
 
   it('exports the parts list and balloons of the assembly its views drew', async () => {

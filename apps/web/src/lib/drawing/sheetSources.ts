@@ -25,6 +25,41 @@ import { projectedExtent, sheetViewArea, type ViewExtent } from './sheetPage';
 type SourceBody = DerivedBodyRepresentation | GeometryBodyRepresentation;
 type SourceBodies = Readonly<Record<string, SourceBody | undefined>>;
 
+/**
+ * What keeps exploded views (AS03) from drawing the assembly: the bodies
+ * that stand for several shared-source parts, by the names of those parts
+ * (`sharedAssemblySourceNames`), and a loop that does not close at the
+ * stored joint values (`assemblyExplodedOpenLoop`, AS09 #2893), with the
+ * bodies an exploded view would place.
+ */
+export interface ExplodedViewRefusals {
+  shared: ReadonlyMap<BodyId, readonly string[]>;
+  openLoop: { message: string; bodyIds: ReadonlySet<BodyId> } | null;
+}
+
+export const NO_EXPLODED_VIEW_REFUSALS: ExplodedViewRefusals = {
+  shared: new Map(),
+  openLoop: null
+};
+
+/**
+ * Why `view`, drawn exploded, is refused, or null: it draws a body several
+ * shared-source parts stand for, or (#2893) any part while a loop does not
+ * close, which its tree-solved poses would draw open.
+ */
+export function explodedViewRefusal(
+  view: Pick<DrawingView, 'bodyIds'>,
+  refusals: ExplodedViewRefusals
+): string | null {
+  const names = view.bodyIds.flatMap((id) => refusals.shared.get(id) ?? []);
+  if (names.length > 0)
+    return `Exploded views cannot show shared-source assembly instances: ${names.join(', ')}.`;
+  const open = refusals.openLoop;
+  return open && view.bodyIds.some((id) => open.bodyIds.has(id))
+    ? open.message
+    : null;
+}
+
 /** Every body any view of the sheet draws, in first-use order. */
 export function sheetBodyIds(sheet: Pick<DrawingSheet, 'views'>): BodyId[] {
   return [...new Set(sheet.views.flatMap((view) => view.bodyIds))];

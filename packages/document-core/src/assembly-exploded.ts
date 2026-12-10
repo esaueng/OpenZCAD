@@ -1,5 +1,8 @@
 import {
   assemblyExplodeOffset,
+  assemblyOpenLoopMessage,
+  assemblyOpenLoops,
+  millimetresPerUnit,
   solveAssembly,
   transformToMatrix4,
   type BodyId,
@@ -55,6 +58,40 @@ export function assemblyExplodedMatrices(
     );
   }
   return matrices;
+}
+
+/**
+ * AS09 (#2893): why exploded views cannot draw the assembly, or null. An
+ * exploded view places each part from the tree solve of the stored joint
+ * values (`assemblyExplodedMatrices`); while a loop does not close at
+ * those values (a loop the solver drives, or one it declines whose closing
+ * joints do not line up), that solve draws it open. As export, interference
+ * and saved positions do, the view is refused instead: `bodyIds` are every
+ * body the exploded view would place, so a view drawing any of them is
+ * refused, and one drawing none is drawn as before.
+ *
+ * Solved exactly as `assemblyExplodedMatrices` solves (the same parts left
+ * out for want of a live body), so it speaks of the loops the view draws.
+ */
+export function assemblyExplodedOpenLoop(
+  document: ProjectDocument,
+  isLive: (bodyId: BodyId) => boolean = (bodyId) =>
+    isLiveAssemblyBody(document, bodyId)
+): { message: string; bodyIds: ReadonlySet<BodyId> } | null {
+  const set = document.assembly;
+  if (!set || set.joints.length === 0) return null;
+  const bodies = assemblyComponentBodies(document, isLive);
+  const loop = assemblyOpenLoops(set, {
+    millimetresPerUnit: millimetresPerUnit(document.units),
+    staleComponents: staleAssemblyComponents(bodies)
+  })[0];
+  if (!loop) return null;
+  const bodyIds = new Set<BodyId>();
+  for (const bodyId of bodies.values()) if (bodyId) bodyIds.add(bodyId);
+  return {
+    message: `${assemblyOpenLoopMessage(set, loop)} Close it in Assemble to draw the view exploded.`,
+    bodyIds
+  };
 }
 
 /**
