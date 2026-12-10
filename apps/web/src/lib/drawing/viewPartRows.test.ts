@@ -24,12 +24,15 @@ import {
 import {
   allPinnedPartBodies,
   keptPartRowsHeld,
+  partRowBuilds,
   partRowState,
   partRowSwapper,
   sheetDrawsAnyOf,
   viewPartRowMismatches,
+  type PartRowBuilds,
   type SheetPartRowSwaps
 } from './viewPartRows';
+import { geometryContentKey } from '../../worker/exactRebuildCache';
 
 /**
  * #2840: a view that draws a part in another configuration than the one the
@@ -172,8 +175,8 @@ describe('viewPartRowMismatches (#2840)', () => {
     expect(found[0]!.reason).toBe(
       'Front: Pin and Pin 2 show Narrow in the assembly; this view draws Wide. The view’s Configuration can be set by hand.'
     );
-    // No row is offered (#2856).
-    expect(Object.keys(found[0]!).sort()).toEqual(['reason', 'view']);
+    // No row is offered while no row's build is known (#2856).
+    expect(found[0]!.offer).toBeNull();
   });
 
   it('says a view whose pinned parts name different rows needs splitting', () => {
@@ -711,5 +714,315 @@ describe('keptPartRowsHeld (#2840, PR 3)', () => {
       keptPartRowsHeld(sheet([front({ bodyIds: [pin] })]), pinned, states())
     ).toBe(false);
     expect(keptPartRowsHeld(sheet([front()]), new Set(), states())).toBe(false);
+  });
+});
+
+describe('the row offered to a view drawing a part in another row (#2856)', () => {
+  /** Each row's build as known to show `rows[rowId]`; unknown otherwise. */
+  const showing =
+    (rows: Record<string, BodyId[]>): PartRowBuilds =>
+    (rowId) => {
+      const shown = rows[rowId];
+      return shown ? (bodyId) => shown.includes(bodyId) : null;
+    };
+  const offers = (
+    document: ProjectDocument,
+    on: Pick<DrawingSheet, 'views' | 'annotations'>,
+    builds?: PartRowBuilds,
+    options: Omit<
+      NonNullable<Parameters<typeof viewPartRowMismatches>[3]>,
+      'builds'
+    > = {}
+  ) =>
+    viewPartRowMismatches(on, document, drawingViewOrientationLabel, {
+      ...options,
+      ...(builds ? { builds } : {})
+    }).map((entry) => entry.offer);
+  const toNarrow = {
+    baseViewId: 'dvw_front' as DrawingViewId,
+    rowId: 'narrow',
+    rowName: 'Narrow'
+  };
+  const top = (over: Partial<DrawingView> = {}) =>
+    front({
+      viewId: 'dvw_top' as DrawingViewId,
+      orientation: 'top',
+      parentViewId: 'dvw_front' as DrawingViewId,
+      ...over
+    });
+
+  it('offers the parts’ row only once it is known to build every body the view draws', () => {
+    const document = project({ pin: 'narrow' });
+    const on = sheet([front()]);
+    expect(offers(document, on, showing({ narrow: [plate, pin] }))).toEqual([
+      toNarrow
+    ]);
+    // Unknown: no builds read, or none of Narrow.
+    expect(offers(document, on)).toEqual([null]);
+    expect(offers(document, on, showing({ third: [plate, pin] }))).toEqual([
+      null
+    ]);
+    // Known not to build the plate the view also draws.
+    expect(offers(document, on, showing({ narrow: [pin] }))).toEqual([null]);
+  });
+
+  it('offers no row that replaces the body the view draws (the issue’s Wide/Narrow example)', () => {
+    // The plate's part shows Narrow, where a later feature replaces its
+    // body A with B: a view of A drawn in Narrow would be Not built.
+    const { document, a, b } = lineage();
+    const narrow = showing({ narrow: [b] });
+    expect(offers(document, sheet([front({ bodyIds: [a] })]), narrow)).toEqual([
+      null
+    ]);
+    // A view of B, which Narrow builds, is offered Narrow.
+    expect(offers(document, sheet([front({ bodyIds: [b] })]), narrow)).toEqual([
+      toNarrow
+    ]);
+  });
+
+  it('offers a row only where every view made from the base view is drawn there too', () => {
+    const document = project({ pin: 'narrow' });
+    const both = sheet([front({ bodyIds: [pin] }), top({ bodyIds: [pin] })]);
+    // Each view's notice offers the base view's row.
+    expect(offers(document, both, showing({ narrow: [pin] }))).toEqual([
+      toNarrow,
+      toNarrow
+    ]);
+    // A view made from it draws a body Narrow does not build.
+    expect(
+      offers(
+        document,
+        sheet([front({ bodyIds: [pin] }), top({ bodyIds: [plate] })]),
+        showing({ narrow: [pin] })
+      )
+    ).toEqual([null]);
+    // A view made from it draws a part from that part's own row, Third:
+    // moving the base to Narrow would name it there instead (review of
+    // #2850).
+    const third = project({ plate: 'third', pin: 'narrow' });
+    expect(
+      offers(
+        third,
+        sheet([front({ bodyIds: [pin] }), top({ bodyIds: [plate] })]),
+        showing({ narrow: [plate, pin] }),
+        {
+          drawn: new Map([
+            ['dvw_top' as DrawingViewId, new Map([[plate, 'right' as const]])]
+          ])
+        }
+      )
+    ).toEqual([null]);
+  });
+
+  it('offers no row to a family that draws a part from its own row now, whose move would leave the sheet out of date (review)', () => {
+    // Front draws the pin from Narrow already (the swapper), and the plate,
+    // pinned to Narrow too, as the active row has it.
+    const document = project({ plate: 'narrow', pin: 'narrow' });
+    const on = sheet([front()]);
+    const narrow = showing({ narrow: [plate, pin] });
+    const pinFromNarrow = new Map([
+      ['dvw_front' as DrawingViewId, new Map([[pin, 'right' as const]])]
+    ]);
+    expect(offers(document, on, narrow)).toEqual([toNarrow]);
+    expect(offers(document, on, narrow, { drawn: pinFromNarrow })).toEqual([
+      null
+    ]);
+    const pinSwap = { rowId: 'narrow', componentIds: ['c_pin', 'c_pin2'] };
+    const swapping = (...viewIds: string[]): SheetPartRowSwaps =>
+      new Map(
+        viewIds.map((viewId) => [
+          viewId as DrawingViewId,
+          new Map([[pin, pinSwap]])
+        ])
+      );
+    expect(
+      offers(document, on, narrow, {
+        drawn: pinFromNarrow,
+        swaps: swapping('dvw_front')
+      })
+    ).toEqual([null]);
+    // Re-check: another base view draws the pin from Narrow too, so the
+    // sheet stays fenced to it and the move is saved with the sheet current.
+    const right = front({
+      viewId: 'dvw_right' as DrawingViewId,
+      orientation: 'right',
+      bodyIds: [pin]
+    });
+    const both = sheet([front(), right]);
+    const pinFromBoth = new Map([
+      ...pinFromNarrow,
+      ['dvw_right' as DrawingViewId, new Map([[pin, 'right' as const]])]
+    ]);
+    expect(
+      offers(document, both, narrow, {
+        drawn: pinFromBoth,
+        swaps: swapping('dvw_front', 'dvw_right')
+      })
+    ).toEqual([toNarrow]);
+    // But not by a view made from the same base, which moves with it.
+    expect(
+      offers(
+        document,
+        sheet([
+          front(),
+          { ...right, parentViewId: 'dvw_front' as DrawingViewId }
+        ]),
+        narrow,
+        {
+          drawn: pinFromBoth,
+          swaps: swapping('dvw_front', 'dvw_right')
+        }
+      )
+    ).toEqual([null]);
+  });
+
+  it('offers no row to an exploded view, a family with a section, a substituted row or a view to split', () => {
+    const document = project({ pin: 'narrow' });
+    const narrow = showing({ narrow: [plate, pin] });
+    expect(
+      offers(document, sheet([front({ exploded: true })]), narrow)
+    ).toEqual([null]);
+    const section = front({
+      viewId: 'dvw_section' as DrawingViewId,
+      section: {
+        sourceViewId: 'dvw_front' as DrawingViewId
+      } as DrawingView['section']
+    });
+    expect(
+      offers(document, sheet([front(), section]), narrow).every(
+        (offer) => offer === null
+      )
+    ).toBe(true);
+    // Narrow is substituted by the active row for this export.
+    expect(
+      offers(document, sheet([front({ configurationId: 'third' })]), narrow, {
+        substituted: new Set(['narrow'])
+      })
+    ).toEqual([null]);
+    expect(
+      offers(
+        project({ plate: 'third', pin: 'narrow' }),
+        sheet([front()]),
+        showing({ narrow: [plate, pin], third: [plate, pin] })
+      )
+    ).toEqual([null]);
+  });
+
+  it('offers the active row from the model’s own build', () => {
+    const document = project({ pin: 'wide' });
+    expect(
+      offers(
+        document,
+        sheet([front({ configurationId: 'narrow' })]),
+        showing({ wide: [plate, pin] })
+      )
+    ).toEqual([{ ...toNarrow, rowId: 'wide', rowName: 'Wide' }]);
+  });
+});
+
+describe('partRowBuilds (#2856)', () => {
+  const { document, a, b } = lineage();
+  /** Narrow's build, where B replaced A. */
+  const row = {
+    ...document,
+    derived: {
+      ...document.derived,
+      bodyRepresentations: {
+        [a]: { bodyId: a, consumed: true },
+        [b]: { bodyId: b }
+      } as unknown as ProjectDocument['derived']['bodyRepresentations']
+    }
+  };
+  const part = (settledContentKey?: string) =>
+    new Map([
+      [
+        'c_plate',
+        {
+          rowId: 'narrow',
+          rowName: 'Narrow',
+          bodyId: b,
+          document: row,
+          ...(settledContentKey ? { settledContentKey } : {})
+        }
+      ]
+    ]);
+
+  it('reads the bodies a settled build of the model as it stands shows', () => {
+    const builds = partRowBuilds(
+      document,
+      part(geometryContentKey(document)),
+      null
+    );
+    const narrow = builds('narrow')!;
+    expect(narrow(a)).toBe(false);
+    expect(narrow(b)).toBe(true);
+    expect(builds('third')).toBeNull();
+    // A view of A on a sheet with a parts list is offered nothing.
+    expect(
+      viewPartRowMismatches(
+        sheet([front({ bodyIds: [a] })]),
+        document,
+        drawingViewOrientationLabel,
+        { builds }
+      ).map((entry) => entry.offer)
+    ).toEqual([null]);
+  });
+
+  it('counts a body its row hides as not shown, in another row or the active one (review)', () => {
+    // Narrow hides B through the table's body column: never drawn there.
+    const set = document.configurations!;
+    const hiding = (activeRowId: string): ProjectDocument => ({
+      ...row,
+      configurations: {
+        ...set,
+        activeRowId,
+        columns: [...set.columns, { kind: 'body', bodyId: b }],
+        rows: set.rows.map((entry) => ({
+          ...entry,
+          bodies: entry.id === 'narrow' ? {} : { [b]: true }
+        }))
+      }
+    });
+    const narrowRow = hiding('narrow');
+    const hidden = new Map([
+      ['c_plate', { ...part('k').get('c_plate')!, document: narrowRow }]
+    ]);
+    const model = hiding('wide');
+    expect(
+      partRowBuilds(
+        { ...model, derived: document.derived },
+        new Map([
+          [
+            'c_plate',
+            {
+              ...hidden.get('c_plate')!,
+              settledContentKey: geometryContentKey({
+                ...model,
+                derived: document.derived
+              })
+            }
+          ]
+        ]),
+        null
+      )('narrow')!(b)
+    ).toBe(false);
+    // The active row hiding it: not shown, whatever its build holds.
+    expect(
+      partRowBuilds(hiding('narrow'), undefined, () => true)('narrow')!(b)
+    ).toBe(false);
+    expect(
+      partRowBuilds(hiding('narrow'), undefined, () => true)('narrow')!(a)
+    ).toBe(true);
+  });
+
+  it('knows nothing of a stand-in, a build of another state of the model, or the active row it is not told of', () => {
+    expect(partRowBuilds(document, part(), null)('narrow')).toBeNull();
+    expect(
+      partRowBuilds(document, part('another model'), null)('narrow')
+    ).toBeNull();
+    expect(partRowBuilds(document, undefined, null)('wide')).toBeNull();
+    const active = (bodyId: BodyId) => bodyId === a;
+    const wide = partRowBuilds(document, undefined, active)('wide')!;
+    expect([wide(a), wide(b)]).toEqual([true, false]);
   });
 });

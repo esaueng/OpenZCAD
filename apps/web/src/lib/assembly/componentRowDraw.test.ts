@@ -403,11 +403,25 @@ describe('Assemble’s view of a part pinned to another row (#2463)', () => {
             rowId: 'large',
             rowName: 'Large',
             bodyId: plate,
-            document: current.document
+            document: current.document,
+            // #2856: settled, so Draw may read which bodies it shows.
+            settledContentKey: 'k'
           }
         ]
       ])
     );
+    // A stand-in, or a build waiting on a font, is listed but not settled.
+    for (const unsettled of [
+      { ...current, standIn: true },
+      { ...current, standIn: true, waiting: true }
+    ]) {
+      const part = assemblyComponentRows(
+        document,
+        geometry({ builds: new Map([['large', unsettled]]) })
+      ).bom.get('c_plate');
+      expect(part).toMatchObject({ bodyId: plate, document: current.document });
+      expect(part).not.toHaveProperty('settledContentKey');
+    }
     const none = new Map([
       [
         'c_plate',
