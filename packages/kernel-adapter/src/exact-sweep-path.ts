@@ -477,33 +477,46 @@ function chainSampledCurves(
   const shortest = Math.min(
     ...curves.map((_, index) => gap(index * 2, index * 2 + 1))
   );
-  const drawnJoined = search(Math.min(joinTolerance, shortest / 4));
-  const found = drawnJoined === null ? search(joinTolerance) : drawnJoined;
-  if (found === 'limit') return null;
-  const chosen = found;
-  if (!chosen) return null;
-  // Each end's own joint gap; a free end has none.
-  const ownGap = new Array<number>(count * 2).fill(Infinity);
-  for (let index = chosen.closed ? 0 : 1; index < count; index += 1) {
-    const exit = chosen.entries[(index + count - 1) % count]! ^ 1;
-    const entry = chosen.entries[index]!;
-    ownGap[exit] = ownGap[entry] = gap(exit, entry);
-  }
-  // A branch: a third curve's end meets a joint, as near both ends joined
-  // there as they are to each other, and is not joined more closely in a
-  // joint of its own.
-  for (let index = chosen.closed ? 0 : 1; index < count; index += 1) {
-    const exit = chosen.entries[(index + count - 1) % count]! ^ 1;
-    const entry = chosen.entries[index]!;
-    const joined = gap(exit, entry);
-    for (let other = 0; other < count * 2; other += 1) {
-      const curve = other >> 1;
-      if (curve === exit >> 1 || curve === entry >> 1) continue;
-      if (ownGap[other]! < joined) continue;
-      if (gap(other, exit) <= joined && gap(other, entry) <= joined) {
-        return null;
+  /**
+   * Whether a run branches: a third curve's end meets one of its joints,
+   * as near both ends joined there as they are to each other, and is not
+   * joined more closely in a joint of its own.
+   */
+  const branches = (run: Run) => {
+    const first = run.closed ? 0 : 1;
+    // Each end's own joint gap; a free end has none.
+    const ownGap = new Array<number>(count * 2).fill(Infinity);
+    for (let index = first; index < count; index += 1) {
+      const exit = run.entries[(index + count - 1) % count]! ^ 1;
+      const entry = run.entries[index]!;
+      ownGap[exit] = ownGap[entry] = gap(exit, entry);
+    }
+    for (let index = first; index < count; index += 1) {
+      const exit = run.entries[(index + count - 1) % count]! ^ 1;
+      const entry = run.entries[index]!;
+      const joined = gap(exit, entry);
+      for (let other = 0; other < count * 2; other += 1) {
+        const curve = other >> 1;
+        if (curve === exit >> 1 || curve === entry >> 1) continue;
+        if (ownGap[other]! < joined) continue;
+        if (gap(other, exit) <= joined && gap(other, entry) <= joined) {
+          return true;
+        }
       }
     }
+    return false;
+  };
+  // Drawn joined first; a run there that branches, or none, is searched
+  // again at every joint the kernel would make, and that run is held to
+  // the same test.
+  const drawnJoined = search(Math.min(joinTolerance, shortest / 4));
+  if (drawnJoined === 'limit') return null;
+  let chosen: Run | null =
+    drawnJoined && !branches(drawnJoined) ? drawnJoined : null;
+  if (!chosen) {
+    const wide = search(joinTolerance);
+    if (wide === 'limit' || !wide || branches(wide)) return null;
+    chosen = wide;
   }
   return {
     pieces: chosen.entries.map((end) => ({

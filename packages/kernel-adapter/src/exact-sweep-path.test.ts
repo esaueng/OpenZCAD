@@ -1107,6 +1107,23 @@ describe('sampled sweep path runs (#2841)', () => {
     ).toEqual(startOf(quad(line('a', 0.0001, 20.000000015, 0, 20.00000003))));
   });
 
+  it('searches every joint the kernel would make when the drawn-joined run branches', () => {
+    // At a join distance of 1, the near joints give A → B → D → C, where
+    // D's end sits on the A–B joint; the closed run through every curve,
+    // A reversed, does not branch.
+    const curves = [
+      line('A', -0.75, 0, 0.05, 0),
+      line('B', -0.05, 0, 0, 10),
+      line('D', 0, 10, 0, 0.05),
+      line('C', 0, 0.2, 0.75, 0)
+    ];
+    const level = () => [0, 0] as const;
+    const runs = sampledSweepPathRuns(curves, level, 1);
+    expect(runs).not.toBeNull();
+    expect(runs!.map((run) => run.id).sort()).toEqual(['A', 'B', 'C', 'D']);
+    expect(sampledSweepPathRuns([...curves].reverse(), level, 1)).toEqual(runs);
+  });
+
   it('leaves a path that is not one chain to be taken as stored', () => {
     expect(
       runsOf([line('a', 0, 0, 10, 0), line('b', 20, 0, 30, 0)], fromOrigin)
