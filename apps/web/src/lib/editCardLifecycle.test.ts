@@ -115,6 +115,34 @@ describe('edit card Apply sessions', () => {
     expect(editCardSessionMatches(editing, editing, 'hole')).toBe(true);
   });
 
+  it('keeps an in-place edit’s session when its pinned row is cleared under it (#2272)', () => {
+    // A History row re-armed as an in-place Thread: the row is pinned and
+    // the command edits that feature.
+    const thread = {
+      tool: null,
+      inspectorFeatureId: 'thread',
+      modelingEditFeatureId: null,
+      inPlaceEditFeatureId: 'thread'
+    };
+    const started = advanceEditCardSession(null, thread);
+    // History as text applied (or an undo): the selection is cleared and the
+    // edit stays open on the rebuilt model.
+    const applied = advanceEditCardSession(started, {
+      ...thread,
+      inspectorFeatureId: null
+    });
+    expect(applied).toBe(started);
+    // Done, pressed now, is still this edit's.
+    expect(editCardSessionMatches(applied, applied, 'thread')).toBe(true);
+    // Once the edit ends, the selection names the card again.
+    const ended = advanceEditCardSession(applied, {
+      ...thread,
+      inspectorFeatureId: null,
+      inPlaceEditFeatureId: null
+    });
+    expect(editCardSessionMatches(ended, applied, 'thread')).toBe(false);
+  });
+
   it('never closes a card for a missing session or a different feature', () => {
     const current = advanceEditCardSession(null, box);
     expect(editCardSessionMatches(current, null, 'box')).toBe(false);

@@ -12477,7 +12477,8 @@ export function App() {
     {
       tool,
       inspectorFeatureId: selectedFeatureNodeId,
-      modelingEditFeatureId: modelingEditFeature?.id ?? null
+      modelingEditFeatureId: modelingEditFeature?.id ?? null,
+      inPlaceEditFeatureId: inPlaceEditFeature?.id ?? null
     }
   );
   function validateSelectionEdit({
