@@ -1,3 +1,6 @@
+import { toBodyId, type ProjectDocument } from '@openzcad/shared';
+import { drawingBodyReplacements } from './drawing/bodySuccessors';
+
 /**
  * Isolation is a temporary view over the user's own hidden set: entering it
  * remembers that set, and leaving it puts the set back rather than showing
@@ -13,6 +16,12 @@ export interface BodyIsolation {
   readonly priorHidden: ReadonlySet<string>;
   /** The hidden set isolation itself applied. */
   readonly appliedHidden: ReadonlySet<string>;
+  /**
+   * Bodies this isolation followed to `bodyId`, oldest first: each was
+   * replaced one-to-one by the next (a Fillet consumes its body and makes a
+   * successor). Undoing that feature brings the earlier body back.
+   */
+  readonly followed?: readonly string[];
 }
 
 export interface IsolationStep {
@@ -33,15 +42,25 @@ export interface IsolationStep {
  *   the user's, so the record is dropped and the set left as it is.
  * - `suspended`: a preview stands in for the model and has removed or hidden
  *   the isolated body. A preview is not a change yet, so the record waits.
+ * - `moved`: the committed model replaced the isolated body one-to-one (a
+ *   Fillet, Chamfer, Hole and the like consume it and make one successor),
+ *   or an Undo brought back a body isolation followed from. It is still the
+ *   body the user isolated, so isolation carries over to `bodyId` (#2268).
  * - `ended`: the committed model no longer shows the isolated body (deleted,
- *   consumed by a boolean, undone, or switched off by a parameter). Ending
- *   puts back the hidden set from before isolation began.
+ *   consumed by a boolean, undone, or switched off by a parameter) and it has
+ *   no unambiguous successor. Ending puts back the hidden set from before
+ *   isolation began.
  */
 export type IsolationState =
   | { readonly kind: 'none' }
   | { readonly kind: 'active'; readonly bodyId: string }
   | { readonly kind: 'replaced' }
   | { readonly kind: 'suspended' }
+  | {
+      readonly kind: 'moved';
+      readonly bodyId: string;
+      readonly followed: readonly string[];
+    }
   | {
       readonly kind: 'ended';
       readonly reason: 'removed' | 'hidden';
@@ -53,7 +72,13 @@ export function bodyIsolationState(
   hidden: ReadonlySet<string>,
   localHidden: ReadonlySet<string>,
   recorded: BodyIsolation | null,
-  previewing: boolean
+  previewing: boolean,
+  /**
+   * The one body that replaced `bodyId` through one-to-one features in the
+   * committed model, or null when it has none or more than one. Never
+   * guessed from names or geometry.
+   */
+  successorOf: (bodyId: string) => string | null = () => null
 ): IsolationState {
   if (!recorded) return { kind: 'none' };
   if (!sameSet(recorded.appliedHidden, localHidden))
@@ -62,6 +87,25 @@ export function bodyIsolationState(
   if (!removed && !hidden.has(recorded.bodyId))
     return { kind: 'active', bodyId: recorded.bodyId };
   if (previewing) return { kind: 'suspended' };
+  if (removed) {
+    const followed = recorded.followed ?? [];
+    const successor = successorOf(recorded.bodyId);
+    if (successor !== null && bodyIds.includes(successor))
+      return {
+        kind: 'moved',
+        bodyId: successor,
+        followed: [...followed, recorded.bodyId]
+      };
+    // An Undo or a deleted Fillet brings back a body isolation followed from.
+    for (let index = followed.length - 1; index >= 0; index -= 1) {
+      if (bodyIds.includes(followed[index]!))
+        return {
+          kind: 'moved',
+          bodyId: followed[index]!,
+          followed: followed.slice(0, index)
+        };
+    }
+  }
   return {
     kind: 'ended',
     reason: removed ? 'removed' : 'hidden',
@@ -158,6 +202,25 @@ export function releaseIsolationToParameter<T extends BodyIsolation>(
     ...recorded,
     priorHidden: keep(recorded.priorHidden),
     appliedHidden: keep(recorded.appliedHidden)
+  };
+}
+
+/**
+ * The successor `bodyIsolationState` follows in `document`: the one body a
+ * chain of one-to-one features (Fillet, Chamfer, Hole, Shell, Draft and the
+ * like) made from it, as a drawing's Update proposes. A boolean, split,
+ * pattern or copy has no single successor, so isolating its input still ends.
+ */
+export function isolatedBodySuccessor(
+  document: ProjectDocument
+): (bodyId: string) => string | null {
+  return (bodyId) => {
+    const replacements = drawingBodyReplacements(
+      document,
+      document.derived.bodyRepresentations,
+      [toBodyId(bodyId)]
+    );
+    return replacements?.length === 1 ? replacements[0]!.to : null;
   };
 }
 

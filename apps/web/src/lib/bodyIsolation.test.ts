@@ -1,7 +1,9 @@
+import type { ProjectDocument } from '@openzcad/shared';
 import { describe, expect, it } from 'vitest';
 import {
   activeIsolatedBodyId,
   bodyIsolationState,
+  isolatedBodySuccessor,
   persistedHiddenBodyIds,
   releaseIsolationToParameter,
   toggleBodyIsolation
@@ -273,5 +275,171 @@ describe('isolation across model changes', () => {
     const manual = new Set(['b', 'c']);
     expect(persistedHiddenBodyIds(manual, enter.isolation)).toBe(manual);
     expect(persistedHiddenBodyIds(before, null)).toBe(before);
+  });
+});
+
+// #2268: filleting an isolated body consumed it and made one successor under
+// a new id; isolation ended and said the body was no longer in the model.
+describe('isolation through a feature that replaces its body', () => {
+  const before = new Set(['c']);
+  const enter = toggleBodyIsolation(bodies, 'a', before, before, null);
+  /** Only what a successor walk reads: feature nodes and body records. */
+  const documentWith = (
+    features: { bodyId: string; featureKind: string; targetBodyId: string }[],
+    present: readonly string[],
+    consumed: readonly string[]
+  ) =>
+    ({
+      nodes: Object.fromEntries(
+        features.map(({ bodyId, featureKind, targetBodyId }, index) => [
+          `f${index}`,
+          { kind: 'feature', bodyId, data: { featureKind, targetBodyId } }
+        ])
+      ),
+      derived: {
+        bodyRepresentations: Object.fromEntries<{
+          bodyId: string;
+          consumed?: boolean;
+        }>([
+          ...present.map((id) => [id, { bodyId: id }] as const),
+          ...consumed.map((id) => [id, { bodyId: id, consumed: true }] as const)
+        ])
+      }
+    }) as unknown as ProjectDocument;
+  const filleted = ['a-fillet', 'b', 'c', 'd'];
+  const fillet = documentWith(
+    [{ bodyId: 'a-fillet', featureKind: 'fillet', targetBodyId: 'a' }],
+    filleted,
+    ['a']
+  );
+
+  it('follows a fillet to its one result and keeps the hidden sets', () => {
+    const state = bodyIsolationState(
+      filleted,
+      enter.hidden,
+      enter.hidden,
+      enter.isolation,
+      false,
+      isolatedBodySuccessor(fillet)
+    );
+    expect(state).toEqual({
+      kind: 'moved',
+      bodyId: 'a-fillet',
+      followed: ['a']
+    });
+    const moved = { ...enter.isolation!, bodyId: 'a-fillet', followed: ['a'] };
+    expect(
+      bodyIsolationState(
+        filleted,
+        enter.hidden,
+        enter.hidden,
+        moved,
+        false,
+        isolatedBodySuccessor(fillet)
+      )
+    ).toEqual({ kind: 'active', bodyId: 'a-fillet' });
+    // Exit puts back the set from before isolating, as it did for `a`.
+    const leave = toggleBodyIsolation(
+      filleted,
+      'a-fillet',
+      enter.hidden,
+      enter.hidden,
+      moved
+    );
+    expect(leave.entered).toBe(false);
+    expect([...leave.hidden]).toEqual(['c']);
+    expect(persistedHiddenBodyIds(enter.hidden, moved)).toEqual(before);
+  });
+
+  it('follows a chain of finishing features and an Undo back along it', () => {
+    const chamfered = ['a-chamfer', 'b', 'c', 'd'];
+    const chain = documentWith(
+      [
+        { bodyId: 'a-fillet', featureKind: 'fillet', targetBodyId: 'a' },
+        {
+          bodyId: 'a-chamfer',
+          featureKind: 'chamfer',
+          targetBodyId: 'a-fillet'
+        }
+      ],
+      chamfered,
+      ['a', 'a-fillet']
+    );
+    expect(
+      bodyIsolationState(
+        chamfered,
+        enter.hidden,
+        enter.hidden,
+        enter.isolation,
+        false,
+        isolatedBodySuccessor(chain)
+      )
+    ).toEqual({ kind: 'moved', bodyId: 'a-chamfer', followed: ['a'] });
+    // Undoing the fillet brings `a` back; the document no longer has it.
+    const undone = documentWith([], bodies, []);
+    expect(
+      bodyIsolationState(
+        bodies,
+        enter.hidden,
+        enter.hidden,
+        { ...enter.isolation!, bodyId: 'a-chamfer', followed: ['a'] },
+        false,
+        isolatedBodySuccessor(undone)
+      )
+    ).toEqual({ kind: 'moved', bodyId: 'a', followed: [] });
+  });
+
+  it('still ends when the body has no single successor', () => {
+    const ended = {
+      kind: 'ended',
+      reason: 'removed',
+      hidden: new Set(['c'])
+    };
+    // A boolean consuming the body is not a one-to-one replacement.
+    const union = documentWith(
+      [{ bodyId: 'ab', featureKind: 'boolean', targetBodyId: 'a' }],
+      ['ab', 'c', 'd'],
+      ['a', 'b']
+    );
+    expect(
+      bodyIsolationState(
+        ['ab', 'c', 'd'],
+        enter.hidden,
+        enter.hidden,
+        enter.isolation,
+        false,
+        isolatedBodySuccessor(union)
+      )
+    ).toEqual(ended);
+    // Two features replacing one body leave no unambiguous successor.
+    const twice = documentWith(
+      [
+        { bodyId: 'a1', featureKind: 'fillet', targetBodyId: 'a' },
+        { bodyId: 'a2', featureKind: 'chamfer', targetBodyId: 'a' }
+      ],
+      ['a1', 'a2', 'b', 'c', 'd'],
+      ['a']
+    );
+    expect(
+      bodyIsolationState(
+        ['a1', 'a2', 'b', 'c', 'd'],
+        enter.hidden,
+        enter.hidden,
+        enter.isolation,
+        false,
+        isolatedBodySuccessor(twice)
+      )
+    ).toEqual(ended);
+    // A preview of the fillet is not a change yet.
+    expect(
+      bodyIsolationState(
+        filleted,
+        enter.hidden,
+        enter.hidden,
+        enter.isolation,
+        true,
+        isolatedBodySuccessor(fillet)
+      )
+    ).toEqual({ kind: 'suspended' });
   });
 });

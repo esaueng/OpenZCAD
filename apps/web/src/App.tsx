@@ -139,6 +139,7 @@ import { LatestTask } from './lib/latestTask';
 import { rebuildProgressLabel } from './lib/rebuildProgressLabel';
 import {
   bodyIsolationState,
+  isolatedBodySuccessor,
   persistedHiddenBodyIds,
   releaseIsolationToParameter,
   toggleBodyIsolation,
@@ -12182,6 +12183,9 @@ export function App() {
       ),
     [partBodies, viewerHiddenBodyIds, localHiddenBodyIds, componentRows]
   );
+  // #2268: the committed document whose bodies partBodies draws, so a body
+  // a Fillet (or another one-to-one feature) replaced keeps its isolation.
+  const isolationSuccessorDocument = viewerRowDocument ?? doc;
   const isolationState = useMemo(
     () =>
       bodyIsolationState(
@@ -12189,18 +12193,24 @@ export function App() {
         hiddenBodyIds,
         localHiddenBodyIds,
         currentBodyIsolation,
-        previewDoc !== null
+        previewDoc !== null,
+        isolationSuccessorDocument
+          ? isolatedBodySuccessor(isolationSuccessorDocument)
+          : undefined
       ),
     [
       partBodies,
       hiddenBodyIds,
       localHiddenBodyIds,
       currentBodyIsolation,
-      previewDoc
+      previewDoc,
+      isolationSuccessorDocument
     ]
   );
   const isolatedBodyId =
-    isolationState.kind === 'active' ? isolationState.bodyId : null;
+    isolationState.kind === 'active' || isolationState.kind === 'moved'
+      ? isolationState.bodyId
+      : null;
   // A hidden set the user replaced, or another project, ends the session
   // permanently: merely hiding the indicator would let an old snapshot revive
   // if the same set returns later.
@@ -12209,6 +12219,19 @@ export function App() {
     (isolationState.kind === 'replaced' || isolationState.kind === 'none')
   )
     setBodyIsolation(null);
+  // The isolated body was replaced one-to-one (#2268): isolation follows it,
+  // keeping the hidden sets it recorded and taking the successor's name.
+  if (currentBodyIsolation && isolationState.kind === 'moved') {
+    const successor = partBodies.find(
+      (body) => body.bodyId === isolationState.bodyId
+    );
+    setBodyIsolation({
+      ...currentBodyIsolation,
+      bodyId: isolationState.bodyId,
+      followed: isolationState.followed,
+      bodyName: successor?.name ?? currentBodyIsolation.bodyName
+    });
+  }
   // The committed model took the isolated body away (deleted, consumed,
   // undone, or switched off by a parameter). Before QA 2026-11-14 #17 the
   // session ended silently and left every other body hidden, through a
