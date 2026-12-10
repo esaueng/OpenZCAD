@@ -22,12 +22,13 @@ import { openLoopWarnings } from './loopDrive';
  * about (`openLoopWarnings`, the warning on each of their joints). Where
  * Assemble shows no warning, the export goes through as on `main`.
  *
- * Not checked, as on `main` (#2898): an assembly with a part pinned to
- * another configuration row. The panel draws that part from its row's
- * build, which this document does not hold, so the loops it shows cannot be
- * known here; a missing body can even turn a block the solver declines
- * into an "open" one. Nor is an export of another configuration row
- * (#2897).
+ * Not checked here: an assembly with a part pinned to another
+ * configuration row. The panel draws that part from its row's build, which
+ * this document does not hold, so the loops it shows cannot be known here;
+ * a missing body can even turn a block the solver declines into an "open"
+ * one. Nor is an export of another configuration row (#2897). The exact
+ * writer checks both, and every other set it places, against the parts it
+ * places itself (`exportOpenLoopRefusal` in the kernel adapter, #2898).
  *
  * Only an export that may write a part is refused: `bodyIds` empty means
  * every shown body, and a body a part's body was made into may stand for

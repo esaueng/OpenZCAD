@@ -210,6 +210,7 @@ import type {
 } from './exact-section';
 
 import type * as ExactSectionModule from './exact-section';
+import type * as ExportLoopCheckModule from './export-loop-check';
 
 type SectionModule = typeof ExactSectionModule;
 let sectionModule: Promise<SectionModule> | null = null;
@@ -221,6 +222,19 @@ function loadSectionModule(): Promise<SectionModule> {
     throw error;
   });
   return sectionModule;
+}
+
+/**
+ * AS09 (#2898): the writer's open-loop check (`exportOpenLoopRefusal`), in
+ * its own chunk with the loop solver. Loaded before an export build of an
+ * assembly with joints (`withOwnedExportBuild`), so that the synchronous
+ * writers can ask it; null until then.
+ */
+let exportLoopCheck:
+  (typeof ExportLoopCheckModule)['exportOpenLoopRefusal'] | null = null;
+async function loadExportLoopCheck(): Promise<void> {
+  exportLoopCheck ??= (await import('./export-loop-check'))
+    .exportOpenLoopRefusal;
 }
 export type {
   ExactSectionLoop,
@@ -2779,12 +2793,36 @@ function exportAssemblyPlacements(
   const stale = staleAssemblyComponents(shown);
   // A pinned row can supply geometry that the active model does not build.
   for (const { componentId } of rowSolids.values()) stale.delete(componentId);
+  // AS09 (#2898): a part pinned to another row that this file writes
+  // neither from that row nor from the active build is not in the file:
+  // its row is not built here, and may build nothing for it.
+  const fromRow = new Set<string>();
+  for (const [bodyId, { componentId }] of rowSolids)
+    if (written.has(bodyId)) fromRow.add(componentId);
+  const absent = new Set<string>();
   for (const component of set.components)
     if (
       component.configurationId &&
       component.configurationId !== document.configurations?.activeRowId
-    )
+    ) {
       stale.delete(component.id);
+      const bodyId = shown.get(component.id);
+      if (!fromRow.has(component.id) && !(bodyId && written.has(bodyId)))
+        absent.add(component.id);
+    }
+  // A loop open in this solve would be written open: the export is
+  // refused, whole, whenever it writes a part, whatever Assemble shows.
+  if (
+    set.joints.length > 0 &&
+    [...shown.values(), ...rowSolids.keys()].some(
+      (bodyId) => !!bodyId && written.has(bodyId)
+    )
+  ) {
+    if (!exportLoopCheck)
+      throw new Error('The assembly loop check is not loaded.');
+    const refusal = exportLoopCheck(set, document.units, stale, absent);
+    if (refusal) throw new Error(refusal);
+  }
   const solution = solveAssembly(set, undefined, undefined, stale);
   const place = (bodyId: BodyId, componentId: string) => {
     const pose = solution.poses.get(componentId);
@@ -9343,6 +9381,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // does: the replay is transactional (no checkpoint of a partial build
     // is kept), and nothing below has run, so there is no scratch to retire.
     const cancellation = this.historySignal(run.cancellation);
+    // AS09 (#2898): the writers check the assembly's loops synchronously.
+    if ((document.assembly?.joints.length ?? 0) > 0)
+      await loadExportLoopCheck();
     const { sources, pinned } = await this.prefetchImportSources(
       document,
       cancellation
