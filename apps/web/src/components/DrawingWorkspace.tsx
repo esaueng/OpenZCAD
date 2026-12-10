@@ -574,6 +574,12 @@ export interface DrawingWorkspaceProps {
    */
   assemblyRows?: SheetBomRows;
   /**
+   * #2855: why the parts `assemblyRows` says are being checked are not:
+   * the configuration rows' chunk did not load (it is tried again). A
+   * parts list waiting on them says so instead of waiting.
+   */
+  assemblyRowsStalled?: string;
+  /**
    * Changes as a text font or an imported source lands in the geometry
    * worker: a row build that waited on one is built again.
    */
@@ -9652,6 +9658,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   );
   // #2805: the parts list or a balloon reads a part not built yet.
   const bomWaiting = bomTable?.checking === true && sheetListsParts(sheet);
+  // #2855: nothing is checking those parts while the rows' chunk is not
+  // loaded, so the export (one sheet or all) says so rather than wait.
+  const bomStalled =
+    bomWaiting && !keptDrawing ? (props.assemblyRowsStalled ?? null) : null;
   // #2840: a kept drawing held for its pinned parts waits on an Update; when
   // a failed feature or a deleted body withholds the Update, that is said
   // first, as what to do.
@@ -9671,7 +9681,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           : drawsWaiting
             ? WAITING_ROW_REASON
             : bomWaiting
-              ? BOM_WAITING_REASON
+              ? (bomStalled ?? BOM_WAITING_REASON)
               : viewsPending
                 ? outdated
                   ? 'Update the sheet to draw every view, then export.'
@@ -9697,7 +9707,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         !refusalReason &&
         !partRowReason &&
         !drawsWaiting &&
-        bomWaiting));
+        bomWaiting &&
+        bomStalled === null));
   const pdfBatchFailure = !pdfBatch
     ? null
     : batchChanged
