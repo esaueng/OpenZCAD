@@ -532,6 +532,63 @@ describe('CompactDrawTray (U12 slice 9)', () => {
     expect(control.onSelect).toHaveBeenCalledWith('a');
   });
 
+  it('renames, duplicates and moves a sheet on the lift of the tap after a flick', async () => {
+    // #2411: as Delete, the row's other actions run on a finger's lift. The
+    // tap that stops a flick of the grabber makes no click on Linux and
+    // ChromeOS; a click that does follow at the lift runs nothing twice.
+    const control = sheets();
+    render(shell({ sheets: control, sheet: content(), run: null }));
+    fireEvent.click(
+      within(await tray()).getByRole('button', { name: 'Sheets' })
+    );
+    const page = within(panel());
+    let pointerId = 20;
+    const tapNoClick = (name: string) => {
+      const finger = {
+        pointerId: pointerId++,
+        pointerType: 'touch',
+        isPrimary: true,
+        clientX: 10,
+        clientY: 10
+      };
+      const button = page.getByRole('button', { name });
+      // Held for its lift, the press makes no mousedown that would take
+      // the focus the action gives (Rename's field kept its focus).
+      expect(fireEvent.pointerDown(button, finger)).toBe(false);
+      fireEvent.pointerUp(button, finger);
+      return button;
+    };
+    const clickAtLift = (button: HTMLElement) =>
+      fireEvent.click(button, { clientX: 10, clientY: 10 });
+
+    await page.findByRole('button', { name: 'Duplicate Sheet 1' });
+    clickAtLift(tapNoClick('Duplicate Sheet 1'));
+    expect(control.onDuplicate).toHaveBeenCalledTimes(1);
+    expect(control.onDuplicate).toHaveBeenLastCalledWith('a');
+
+    clickAtLift(tapNoClick('Move Sheet 1 down'));
+    expect(control.onMove).toHaveBeenCalledTimes(1);
+    expect(control.onMove).toHaveBeenLastCalledWith('a', 1);
+    clickAtLift(tapNoClick('Move Sheet 2 up'));
+    expect(control.onMove).toHaveBeenCalledTimes(2);
+    expect(control.onMove).toHaveBeenLastCalledWith('b', 0);
+
+    // Rename opens its field on the lift, focused for typing.
+    tapNoClick('Rename Sheet 2');
+    const field = page.getByRole('textbox', { name: 'Sheet name' });
+    expect(field).toHaveValue('Sheet 2');
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    fireEvent.change(field, { target: { value: 'Plan' } });
+    fireEvent.submit(field);
+    expect(control.onRename).toHaveBeenCalledWith('b', 'Plan');
+
+    // The ends of the list stay ends: their Move off, a lift on it moves
+    // nothing.
+    tapNoClick('Move Sheet 1 up');
+    tapNoClick('Move Sheet 2 down');
+    expect(control.onMove).toHaveBeenCalledTimes(2);
+  });
+
   it('deletes a sheet only for one finger or a pen’s tip lifted over Delete', async () => {
     const control = sheets();
     render(shell({ sheets: control, sheet: content(), run: null }));
