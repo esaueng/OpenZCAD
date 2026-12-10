@@ -24,6 +24,7 @@ declare global {
   interface Window {
     __holdRebuild?: { hold: boolean; held: number; release(): void };
     __noticeFrames?: { stop: boolean; frames: NoticeFrame[] };
+    __refusalEntered?: boolean;
   }
 }
 
@@ -542,10 +543,29 @@ test(
     await expect(notice).toBeVisible({ timeout: 30_000 });
     await notice.hover();
 
+    // #3020: the row a refusal is measured at is its card. The duplicate's
+    // ordinary line stands at the 28px row, and a one-line refusal's card
+    // is that row: the notice does not move, so the refusal takes the
+    // line's place as it always has, without starting hidden.
+    await expect(status).not.toHaveClass(/\bhidden\b/);
+    await expect(status).not.toHaveClass(/\bis-refusal\b/);
+    await page.evaluate(() => {
+      const footer = document.querySelector('.workspace-toast')!;
+      window.__refusalEntered = false;
+      new MutationObserver(() => {
+        if (footer.classList.contains('is-entering'))
+          window.__refusalEntered = true;
+      }).observe(footer, { attributes: true, attributeFilter: ['class'] });
+    });
+
     // The placement above the body it places: a one-line refusal, drawn.
     const line = status.locator('.workspace-toast-body > [role="status"]');
     await grip(page, PLACEMENT).press('ArrowUp');
     await expect(line).toHaveText(/^Cannot reorder: .*before the body/);
+    await expect(status).toHaveClass(/\bis-refusal\b/);
+    const card = status.locator('.workspace-toast-pill');
+    expect((await card.boundingBox())!.height).toBeLessThanOrEqual(28);
+    expect(await page.evaluate(() => window.__refusalEntered)).toBe(false);
     const body = status.locator('.workspace-toast-body');
     await expect
       .poll(() =>
