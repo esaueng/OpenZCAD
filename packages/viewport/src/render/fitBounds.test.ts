@@ -5,6 +5,7 @@ import {
   type BodyRepresentation,
   type TopologySelection
 } from '@openzcad/shared';
+import { createLinearProfilePreview } from '../gizmo/cylinderProfilePreview';
 import { createBodyEdgeOverlay } from './edgeOverlay';
 import { computeFitPose, createObjectForBody, type NdcFrame } from './scene';
 
@@ -158,6 +159,27 @@ describe('Fit bounds of an installed body (#2394)', () => {
     expect(overlay.selectedEdges.geometry.instanceCount).toBe(1);
     const drawn = new THREE.Box3().setFromObject(overlay.selectedEdges);
     expect(drawn.min.x).toBeCloseTo(OFF_ORIGIN.x, 4);
+    const bounds = new THREE.Box3().setFromObject(object);
+    expect(bounds.min.distanceTo(solid.min)).toBeLessThan(1e-4);
+    expect(bounds.max.distanceTo(solid.max)).toBeLessThan(1e-4);
+  });
+
+  it('keeps the bounds after a drag preview is applied and cancelled', () => {
+    // A box has no tangent edges, so its tangent batch holds only the
+    // placeholder segment. The preview moves the idle batches in place and
+    // remeasures every geometry it moved, on each move and on cancel.
+    const { object, overlay, solid } = installedBox(OFF_ORIGIN);
+    expect(overlay.idleTangentEdges.visible).toBe(false);
+    const preview = createLinearProfilePreview(object, {
+      axisStart: { x: OFF_ORIGIN.x, y: OFF_ORIGIN.y, z: OFF_ORIGIN.z },
+      axisEnd: { x: solid.max.x, y: OFF_ORIGIN.y, z: OFF_ORIGIN.z }
+    });
+    expect(preview).not.toBeNull();
+    expect(preview!.apply(4)).toBe(true);
+    const stretched = new THREE.Box3().setFromObject(object);
+    expect(stretched.min.distanceTo(solid.min)).toBeLessThan(1e-4);
+    expect(stretched.max.x).toBeCloseTo(solid.max.x + 4, 4);
+    preview!.restore();
     const bounds = new THREE.Box3().setFromObject(object);
     expect(bounds.min.distanceTo(solid.min)).toBeLessThan(1e-4);
     expect(bounds.max.distanceTo(solid.max)).toBeLessThan(1e-4);

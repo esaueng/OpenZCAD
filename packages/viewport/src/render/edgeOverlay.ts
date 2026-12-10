@@ -186,27 +186,63 @@ function replacePositions(line: LineSegments2, positions: readonly number[]) {
   storage.set(positions);
   instanceStart.data.needsUpdate = true;
   line.geometry.instanceCount = positions.length / 6;
-  setLiveSegmentBounds(line, positions);
+  line.geometry.computeBoundingBox();
+  line.geometry.computeBoundingSphere();
   line.visible = positions.length > 0;
 }
 
 /**
- * Bounds a batch by the segments it draws, not by its whole buffer.
+ * Makes a batch measure only the segments it draws, not its whole buffer.
  *
  * Three measures a fat line over every slot of its instance buffer, so an
  * empty batch's placeholder segment and a refilled batch's zeroed tail both
  * put the world origin inside the body. Fit and every other framing measure a
  * body with `Box3.expandByObject`, which does not skip hidden children, so a
  * small body away from the origin was framed together with the origin: tiny
- * and off-centre (#2394). An empty batch reports empty bounds.
+ * and off-centre (#2394). The geometry's own measuring is replaced, not its
+ * result, because a drag preview remeasures every batch it moves, on each
+ * move and on cancel. The live segments are the first `instanceCount`; an
+ * empty batch has none and reports empty bounds.
  */
-function setLiveSegmentBounds(
-  line: LineSegments2,
-  positions: ArrayLike<number>
-) {
-  const box = (line.geometry.boundingBox ??= new THREE.Box3());
-  box.setFromArray(positions);
-  box.getBoundingSphere((line.geometry.boundingSphere ??= new THREE.Sphere()));
+function measureLiveSegments(line: LineSegments2) {
+  const geometry = line.geometry;
+  const point = new THREE.Vector3();
+  const forEachLivePoint = (visit: (point: THREE.Vector3) => void) => {
+    const start = geometry.getAttribute('instanceStart');
+    if (!(start instanceof THREE.InterleavedBufferAttribute)) return;
+    const values = start.data.array;
+    const stride = start.data.stride;
+    const live = Math.min(geometry.instanceCount, start.count);
+    for (let segment = 0; segment < live; segment += 1) {
+      // Each instance packs its start and end point: xyz xyz.
+      for (let end = 0; end < 2; end += 1) {
+        visit(point.fromArray(values, segment * stride + end * 3));
+      }
+    }
+  };
+  geometry.computeBoundingBox = () => {
+    const box = (geometry.boundingBox ??= new THREE.Box3());
+    box.makeEmpty();
+    forEachLivePoint((live) => box.expandByPoint(live));
+  };
+  // As three centres it: on the box, reaching the farthest live point.
+  geometry.computeBoundingSphere = () => {
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    const sphere = (geometry.boundingSphere ??= new THREE.Sphere());
+    if (box.isEmpty()) {
+      sphere.makeEmpty();
+      return;
+    }
+    box.getCenter(sphere.center);
+    let farthest = 0;
+    forEachLivePoint((live) => {
+      farthest = Math.max(farthest, sphere.center.distanceToSquared(live));
+    });
+    sphere.radius = Math.sqrt(farthest);
+  };
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
 }
 
 /** The largest axis span of every sampled edge point. */
@@ -680,7 +716,9 @@ export class BodyEdgeOverlay extends THREE.Group {
         depthBias: this.depthBias
       }
     );
-    if (batch.positions.length === 0) setLiveSegmentBounds(line, []);
+    // An empty batch is never shown; its placeholder segment is not live.
+    if (batch.positions.length === 0) line.geometry.instanceCount = 0;
+    measureLiveSegments(line);
     line.name = name;
     line.renderOrder = VIEWPORT_RENDER_ORDER.BODY_EDGE;
     line.visible = batch.positions.length > 0;
@@ -722,7 +760,7 @@ export class BodyEdgeOverlay extends THREE.Group {
     // reads `instanceCount` for the hover tiers — draws a body's entire edge
     // set as degenerate zero-length segments until the first hover.
     overlay.geometry.instanceCount = 0;
-    setLiveSegmentBounds(overlay, []);
+    measureLiveSegments(overlay);
     overlay.name = name;
     overlay.visible = false;
     overlay.renderOrder = renderOrder;
