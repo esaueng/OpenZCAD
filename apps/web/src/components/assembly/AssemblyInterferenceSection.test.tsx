@@ -1538,7 +1538,10 @@ describe('Interference of a loop through a part its pinned row leaves out (AS09,
     // The blade and the stand stay at rest, but the check posed the parts
     // with Blade C: its verdict is not this sweep's.
     expect(section()).not.toHaveTextContent('clear in the check above');
-    expect(section()).toHaveTextContent('left at rest, not checked');
+    // Checking again would count Blade C again: it is not asked for.
+    expect(section()).toHaveTextContent(
+      'left at rest, not checked: the check above counts parts this sweep leaves out'
+    );
   });
 
   it('posts a refusal resolved after the parts changed as out of date (review)', async () => {

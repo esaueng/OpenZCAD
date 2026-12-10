@@ -810,6 +810,26 @@ describe(
       expect([...(await probe(false))]).toEqual(['c_scan']);
     });
 
+    it('says a pinned row that fails leaves out a part it hides as the model does (#2914, re-check)', async () => {
+      // Boss shows Large, which cannot be built, and both rows hide it:
+      // the check has nothing of it to pose, and no loop runs through it.
+      const { document: base, boss } = fixture({ conflict: true });
+      const document = withBodyShown(base, boss, {
+        row_small: false,
+        row_large: false
+      });
+      const live = attachDerivedState(
+        document,
+        await adapter.syncDocument(document)
+      );
+      const leftOut = await assemblyRowLeftOutParts(
+        live,
+        (doc, components, positions, sweep) =>
+          adapter.assemblyInterferenceSweep(doc, components, positions, sweep)
+      );
+      expect([...leftOut]).toEqual(['c_boss']);
+    });
+
     it('does not list a mesh reference its pinned row hides, as the STEP selection reads it', async () => {
       // Narrow (active) shows the scan; its part shows Wide, which hides it.
       const { document } = scanPinnedDocument({ narrow: true, wide: false });

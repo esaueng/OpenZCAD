@@ -398,6 +398,14 @@ export function AssemblyMotionInterference({
           )
         }
       : null;
+  // #2914: a current static result that counted other parts than this
+  // sweep (it left out pinned parts the static check kept, or the other
+  // way round): checking again gives the same, so it is not asked for.
+  const otherParts =
+    state.kind === 'done' &&
+    !stale &&
+    rest !== null &&
+    !sameParts(state.leftOut, restLeftOut);
   // Beside the rows as they stood when it was posted, as the check above.
   const notFinal = done
     ? describeNotFinal('sweep', done.report, done.rows)
@@ -628,7 +636,9 @@ export function AssemblyMotionInterference({
                 ? `${plural(quietRest, 'pair')} left at rest, clear in the check above`
                 : '',
               unchecked > 0
-                ? `${plural(unchecked, 'pair')} left at rest, not checked: run Check above`
+                ? otherParts
+                  ? `${plural(unchecked, 'pair')} left at rest, not checked: the check above counts parts this sweep leaves out`
+                  : `${plural(unchecked, 'pair')} left at rest, not checked: run Check above`
                 : '',
               done.report.missing.length > 0
                 ? `${plural(done.report.missing.length, 'part')} with no geometry to check`

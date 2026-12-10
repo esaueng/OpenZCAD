@@ -3718,9 +3718,11 @@ interface AssemblyCheckRowPart {
   /** The row's build waited on a font or source (`ExportBuildState`). */
   waiting: boolean;
   /**
-   * AS09 (#2914): the row built and shows no body for the part, so
-   * Assemble draws nothing for it. False where it shows one, even one
-   * with no exact solids (a mesh reference), and where it did not build.
+   * AS09 (#2914): the row shows no body for the part, so Assemble draws
+   * nothing for it: it built and shows none, or it failed and hides the
+   * part as the model does (`failedPinHidden`). False where it shows one,
+   * even one with no exact solids (a mesh reference), and where it could
+   * not say.
    */
   leftOut?: true;
   /**
@@ -9816,7 +9818,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               rowHidden
             )
           )
-            return entry(part, true, null, { clean: true, waiting: false });
+            // Hidden as the model stands and in its row: Assemble draws
+            // nothing for it, so no loop runs through it (#2914).
+            return entry(
+              part,
+              true,
+              null,
+              { clean: true, waiting: false },
+              true
+            );
           const [componentId, read] = entry(part, false, null, {
             clean: false,
             waiting: false
