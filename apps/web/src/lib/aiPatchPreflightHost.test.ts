@@ -342,10 +342,33 @@ describe('App routes a failed load of the module into each handler’s catch', (
     );
   });
 
+  // #2861 review: a load that fails while an agent's check is out must not
+  // overrule that check's withdrawal, so the check settles first, as before.
+  it('Preview: a withdrawn check returns before the module is awaited', () => {
+    const preview = handler(
+      'async function handlePreviewPatch(',
+      'function handleApplyPatch('
+    );
+    const model = preview.slice(preview.indexOf('if (drawingModeRef.current)'));
+    expect(model).not.toContain('Promise.all(');
+    const asked = model.indexOf(
+      "const load = import('./lib/aiPatchPreflight');"
+    );
+    const checked = model.indexOf('const preflight = await pending;');
+    const withdrawn = model.indexOf(
+      "return { ok: false, reason: 'The agent withdrew this check.' };"
+    );
+    const loaded = model.indexOf('const run = await load;');
+    expect(asked).toBeGreaterThan(-1);
+    expect(model.slice(asked, checked)).toContain('load.catch(');
+    expect(asked).toBeLessThan(checked);
+    expect(checked).toBeLessThan(withdrawn);
+    expect(withdrawn).toBeLessThan(loaded);
+  });
+
   it('keeps the moved steps out of App', () => {
     for (const moved of [
       'Previewing exact proposed geometry.',
-      'The agent withdrew this check.',
       'before applying it.',
       'commitCheckedPatch'
     ])

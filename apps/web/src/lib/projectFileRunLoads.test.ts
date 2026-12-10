@@ -97,6 +97,11 @@ describe('project-file gestures load their runs on the gesture', () => {
       "`Archive local sources: upload failed for ${failed.join(', ')} — try again.`"
     );
     expect(caught).toContain('return { archived: [], missing: [], failed };');
+    // #2861 review: said only while the archived project is still open, as
+    // the run's own outcome is.
+    expect(caught).toMatch(
+      /if \(managerRef\.current === originatingManager\)\s*setStatus\(\s*`Archive local sources: upload failed/
+    );
     // The run itself is outside the try: what it throws reaches the caller
     // as it did before the move.
     expect(body.indexOf('run.archiveLocalSources(')).toBeGreaterThan(

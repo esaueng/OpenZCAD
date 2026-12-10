@@ -39,9 +39,13 @@ vi.mock('./collaborationRoomLoader', async (importOriginal) => {
 });
 
 // An encrypted project's codec that never finishes loading: the hook must
-// treat the project as encrypted from the effect onwards regardless.
+// treat the project as encrypted from the effect onwards regardless. A case
+// may make it fail instead.
+const codec = vi.hoisted(() => ({
+  load: vi.fn<() => Promise<never>>(() => new Promise<never>(() => undefined))
+}));
 vi.mock('./e2ee/encryptedRoomCodec', () => ({
-  loadEncryptedRoomCodec: () => new Promise(() => undefined)
+  loadEncryptedRoomCodec: () => codec.load()
 }));
 
 class Socket extends EventTarget {
@@ -327,6 +331,32 @@ describe('the room session loads with the first join', () => {
     expect(vi.mocked(loadRoomSession)).toHaveBeenCalledTimes(2);
     expect(Socket.instances).toHaveLength(1);
     expect(hook.result.current.status).toBe('connecting');
+    hook.unmount();
+  });
+
+  // #2861 review: a codec that failed leaves its room offline, as before the
+  // split; a retried download of the session must not say "connecting".
+  it('keeps an encrypted room whose codec failed offline across a retried load', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    codec.load.mockReturnValueOnce(Promise.reject(new Error('Keys locked.')));
+    const document = createProjectDocument('Locked keys', toUserId('member'));
+    vi.mocked(loadRoomSession)
+      .mockReturnValueOnce(Promise.reject(new TypeError('Failed to fetch')))
+      .mockImplementationOnce(realSession);
+    const hook = render(document, { encrypted: true });
+    await flush();
+    expect(hook.result.current.status).toBe('offline');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_500);
+    });
+    await flush();
+    expect(vi.mocked(loadRoomSession)).toHaveBeenCalledTimes(2);
+    expect(Socket.instances).toHaveLength(1);
+    expect(hook.result.current.status).toBe('offline');
     hook.unmount();
   });
 

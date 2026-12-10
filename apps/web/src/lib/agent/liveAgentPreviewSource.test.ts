@@ -85,12 +85,15 @@ describe('the agent preview path in App.tsx', () => {
       'async function handlePreviewPatch(',
       'function handleApplyPatch('
     );
-    // App awaits the check (with the module that shows it) and hands the
-    // result straight over; nothing in between changes what is shown.
-    const checked = handler.search(
-      /const \[run, preflight\] = await Promise\.all\(\[\s*import\('\.\/lib\/aiPatchPreflight'\),\s*pending\s*\]\);/
-    );
+    // App awaits the check, returns on a discarded one, then awaits the
+    // module that shows it (asked for beside the check) and hands the result
+    // straight over; nothing in between changes what is shown.
+    const checked = handler.search(/const preflight = await pending;/);
     expect(checked).toBeGreaterThan(-1);
+    const withdrawn = handler.search(
+      /const preflight = await pending;\s*if \(!preflight\)\s*return \{ ok: false, reason: 'The agent withdrew this check\.' \};\s*const run = await load;/
+    );
+    expect(withdrawn).toBe(checked);
     const handedOver = handler.indexOf(
       'return run.showModelPatchPreview(modelPatchHost(), {',
       checked

@@ -22776,11 +22776,15 @@ export function App() {
           assistantPreviewRef.current.checking -= 1;
         });
       }
-      // What follows the check rides with the check's own module (#2861).
-      const [run, preflight] = await Promise.all([
-        import('./lib/aiPatchPreflight'),
-        pending
-      ]);
+      // What follows the check rides with the check's own module (#2861),
+      // asked for beside it. The check settles first, as before: an agent's
+      // withdrawn check changes nothing shown, whatever that load does.
+      const load = import('./lib/aiPatchPreflight');
+      load.catch(() => undefined);
+      const preflight = await pending;
+      if (!preflight)
+        return { ok: false, reason: 'The agent withdrew this check.' };
+      const run = await load;
       return run.showModelPatchPreview(modelPatchHost(), {
         current,
         epoch,
@@ -23619,9 +23623,11 @@ export function App() {
       const failed = [
         ...new Set(localOnlySources.map((source) => source.sourceName))
       ];
-      setStatus(
-        `Archive local sources: upload failed for ${failed.join(', ')} — try again.`
-      );
+      // As a run's own outcome: said only while its project is still open.
+      if (managerRef.current === originatingManager)
+        setStatus(
+          `Archive local sources: upload failed for ${failed.join(', ')} — try again.`
+        );
       return { archived: [], missing: [], failed };
     }
     return run.archiveLocalSources(

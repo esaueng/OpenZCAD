@@ -376,7 +376,11 @@ export function useCollaboration({
           loadEncryptedRoomCodec(projectId)
         )
       : null;
+    // Set once the codec fails: a later retry of the session's download
+    // must not turn that room's "offline" back into "connecting".
+    let codecFailed = false;
     codecLoad?.catch((error: unknown) => {
+      codecFailed = true;
       // Locked keys or a device that only reads: the room stays unused and
       // the account's own paths report why.
       console.error(
@@ -463,7 +467,7 @@ export function useCollaboration({
             () => {
               loadRetryTimer = undefined;
               if (!isCurrentRoom()) return;
-              setStatus('connecting');
+              if (!codecFailed) setStatus('connecting');
               load();
             },
             Math.min(10_000, 750 * 2 ** loadAttempt)
