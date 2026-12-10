@@ -6,7 +6,7 @@ import {
   renderHook,
   screen
 } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   activateConfiguration,
@@ -90,7 +90,7 @@ import {
   untrackedMotions
 } from './motionStudy';
 import { MotionStudyTimeline } from '../../components/assembly/MotionStudyTimeline';
-import { playbackFrame } from './assemblyPlayback';
+import { playbackFrame, useAssemblyPlaybackDriver } from './assemblyPlayback';
 import { encodeStudy } from '../motionExport/animationExport';
 
 /**
@@ -1809,6 +1809,125 @@ describe('driving a loop from its closing joint (AS09 slice 3)', () => {
     expect(getAssemblyRuntime().loopNotice).toBeNull();
     expect(tieShown()).toBeCloseTo(75, 9);
     expectAtTie(document, 75);
+  });
+
+  it('leaves a running sweep and its pose alone when a typed tie is refused (#2876)', () => {
+    const { manager } = fourBarDocument(links, 40, 1);
+    // A wheel on the ground, outside the loop, is the joint that sweeps.
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Wheel',
+        primitiveKind: 'box',
+        dimensions: { width: 2, height: 2, depth: 2 }
+      })
+    );
+    const bodies = manager.document.bodyOrder;
+    manager.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'wheel',
+            name: 'Wheel',
+            bodyId: bodies[4] as BodyId,
+            grounded: false
+          }
+        ]
+      })
+    );
+    manager.execute(
+      commandFactories.addAssemblyJoint({
+        joint: {
+          id: 'spin',
+          name: 'spin',
+          kind: 'revolute',
+          parent: { componentId: 'ground', frame: frame(v(0, 100)) },
+          child: { componentId: 'wheel', frame: frame(v(0, 0)) },
+          values: [0],
+          limits: [null]
+        }
+      })
+    );
+    const document = withLiveBodies(
+      manager.document,
+      Object.fromEntries(
+        ['Ground', 'Crank', 'Coupler', 'Rocker', 'Wheel'].map((name, i) => [
+          bodies[i] as string,
+          name
+        ])
+      )
+    );
+    const commits = attach(() => document);
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrame = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.set(++nextFrame, callback);
+      return nextFrame;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    const tick = (now: number) => {
+      const pending = [...frames.values()];
+      frames.clear();
+      act(() => {
+        for (const callback of pending) callback(now);
+      });
+    };
+    const driver = renderHook(() =>
+      useAssemblyPlaybackDriver(document.assembly)
+    );
+    try {
+      act(() => {
+        expect(toggleJointPlayback(workspaceApp(document), 'spin')).toBe(true);
+      });
+      const playback = getAssemblyRuntime().playback;
+      if (playback?.kind !== 'joint') throw new Error('no sweep');
+      tick(playback.startedAtMs + 300);
+      const swept = getAssemblyRuntime().editOverrides.get('spin');
+      expect(swept).toBeDefined();
+      const model = view(document);
+      const tie = model.set.joints.find((j) => j.id === 'tie');
+      if (!tie) throw new Error('no tie');
+      render(
+        createElement(JointDetails, {
+          document,
+          execute: () => true,
+          onStatus: () => {},
+          model,
+          joint: tie
+        })
+      );
+      const field = screen.getByRole('textbox', {
+        name: dofLabel('revolute', 0)
+      });
+      // Past the tie's reach: refused, and nothing changes.
+      act(() => {
+        fireEvent.change(field, { target: { value: String(tieMin - 5) } });
+        fireEvent.keyDown(field, { key: 'Enter' });
+      });
+      expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
+      expect(commits).toEqual([]);
+      expect(getAssemblyRuntime().playback).toBe(playback);
+      expect([...getAssemblyRuntime().editOverrides]).toEqual([
+        ['spin', swept]
+      ]);
+      // The sweep plays on, and the refusal stays said over its frames.
+      tick(playback.startedAtMs + 600);
+      expect(getAssemblyRuntime().playback).toBe(playback);
+      expect(getAssemblyRuntime().editOverrides.get('spin')).not.toEqual(swept);
+      expect(getAssemblyRuntime().loopNotice?.code).toBe('loop:singular');
+      // A reachable typed value still stops the sweep and moves the loop.
+      act(() => {
+        fireEvent.change(field, { target: { value: '75' } });
+        fireEvent.keyDown(field, { key: 'Enter' });
+      });
+      expect(getAssemblyRuntime().playback).toBeNull();
+      expect(getAssemblyRuntime().loopNotice).toBeNull();
+      expect(commits).toHaveLength(1);
+      expect(commits[0]?.['tie']?.[0]).toBeCloseTo(75, 9);
+      expect(commits[0]).not.toHaveProperty('spin');
+    } finally {
+      driver.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

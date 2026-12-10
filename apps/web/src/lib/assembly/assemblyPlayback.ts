@@ -179,11 +179,16 @@ export function useAssemblyPlaybackDriver(set: AssemblySet | undefined): void {
             assemblyRuntime.stop();
             return;
           }
+          // A joint sweep's frame has no notice of its own: it keeps the
+          // one a typed value refused while it plays (#2876). A study's
+          // frame shows its own.
           assemblyRuntime.setOverrides(
             next.overrides,
             next.drivers,
             [],
-            next.notice ?? null
+            runtime.playback.kind === 'joint'
+              ? runtime.loopNotice
+              : (next.notice ?? null)
           );
           if (next.studyTimeS !== undefined)
             assemblyRuntime.setStudyTime(next.studyTimeS);
