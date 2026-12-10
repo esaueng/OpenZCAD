@@ -292,13 +292,30 @@ for (const kind of ['loft', 'sweep', 'helical-sweep'] as const) {
     expect(findFeature(await backup(page), data.featureId)?.data).toEqual(
       original.data
     );
-    // An untouched Done writes the feature back exactly as stored.
+    // An untouched Done writes the feature back exactly as stored. The one
+    // addition is deliberate: a sampled sweep saved before #2841 (this
+    // fixture, built without `pathOrder`) is chained on its next edit, as
+    // #2949 and its owner decision set out. Its path is drawn from the
+    // profile's end, so the chained solid is the same one.
+    const asEdited =
+      kind === 'sweep'
+        ? { ...original.data, pathOrder: 'chained' }
+        : original.data;
     await openEditor();
     await apply();
     const unchanged = await backup(page);
-    expect(findFeature(unchanged, data.featureId)?.data).toEqual(original.data);
+    expect(findFeature(unchanged, data.featureId)?.data).toEqual(asEdited);
     expect(unchanged.featureOrder).toEqual(data.document.featureOrder);
     expect(unchanged.bodyOrder).toEqual(data.document.bodyOrder);
+    expect(await volume()).toEqual(originalVolume);
+    if (kind === 'sweep') {
+      // Once chained, an untouched Done changes nothing at all.
+      await openEditor();
+      await apply();
+      expect(findFeature(await backup(page), data.featureId)?.data).toEqual(
+        asEdited
+      );
+    }
     // A later sketch is a forward reference, which the edit refuses by name.
     await openEditor();
     if (kind !== 'helical-sweep') {
@@ -331,9 +348,10 @@ for (const kind of ['loft', 'sweep', 'helical-sweep'] as const) {
         .locator('.feature-row', { hasText: /Downstream (mirror|move)/ })
         .getByTitle('Feature failed to build')
     ).toHaveCount(0);
+    // Undo goes back to the feature as the untouched Done left it.
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     expect(findFeature(await backup(page), data.featureId)?.data).toEqual(
-      original.data
+      asEdited
     );
     await page.getByRole('button', { name: 'Redo', exact: true }).click();
     expect(findFeature(await backup(page), data.featureId)?.data).toEqual(
