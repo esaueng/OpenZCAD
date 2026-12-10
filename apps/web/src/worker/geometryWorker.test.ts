@@ -2041,7 +2041,7 @@ describe('geometry worker rebuild coordination', () => {
 
     it.each([
       ['still misses it', false],
-      ['reads it', true]
+      ['reads it, with analysis still to run', true]
     ] as const)(
       'holds the stall for an idle analysis run, which %s (#3000)',
       async (_label, analysisRecovers) => {
@@ -2055,6 +2055,8 @@ describe('geometry worker rebuild coordination', () => {
         const waiting = withAnalysis('waiting', true);
         const analysedMissing = withAnalysis('analysed missing', false);
         const complete = withAnalysis('complete', false);
+        // The idle run read the source but ran out of analysis budget.
+        const recoveredPartly = withAnalysis('recovered partly', true);
         let recovered = false;
         const syncDocument = vi.fn(
           async (
@@ -2062,7 +2064,7 @@ describe('geometry worker rebuild coordination', () => {
           ): Promise<ProjectDocument['derived']> => {
             if (_args[4]?.analysisBudgetMs !== undefined) {
               if (analysisRecovers) recovered = true;
-              return analysisRecovers ? complete : analysedMissing;
+              return analysisRecovers ? recoveredPartly : analysedMissing;
             }
             return recovered ? complete : waiting;
           }
@@ -2112,6 +2114,49 @@ describe('geometry worker rebuild coordination', () => {
         expect(analysisRuns()).toBe(4);
       }
     );
+
+    it('takes a stall back once a demand reopens parked analysis (#3000)', async () => {
+      vi.useFakeTimers();
+      const bodyId = toBodyId('body_parked_analysis');
+      const waiting = releasedBody(bodyId, 'waiting');
+      waiting.bodyRepresentations[bodyId]!.analysis = 'pending';
+      const syncDocument = vi.fn(
+        async (
+          ...args: Parameters<ExactKernelAdapter['syncDocument']>
+        ): Promise<ProjectDocument['derived']> => {
+          if (args[4]?.analysisBudgetMs !== undefined)
+            throw new Error('Analysis failed.');
+          return waiting;
+        }
+      );
+      const { scope } = await installWorker(syncDocument, {
+        hasTransientFailures: (result: object) => result === waiting
+      });
+      liveWorkers.push(scope);
+      const document = boxDocument('Parked analysis');
+      post(scope, { type: 'sync', document, liveSequence: 1 });
+      for (const delay of [0, 1_000, 5_000, 15_000, 60_000])
+        await vi.advanceTimersByTimeAsync(delay);
+      // Retries spent, the last broadcast's idle analysis parked: stalled.
+      expect(liveStalls(scope).map(({ reason }) => reason)).toEqual([
+        expect.stringContaining('built without a font') as unknown
+      ]);
+      // An Inspector demand reopens it: that run may read the source.
+      post(scope, {
+        type: 'analysis-demand',
+        projectId: document.projectId,
+        version: document.version,
+        bodyIds: [bodyId]
+      });
+      expect(liveStalls(scope).at(-1)).toMatchObject({ reason: '' });
+      // It fails again and parks: stalled once more.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(liveStalls(scope).map(({ reason }) => reason)).toEqual([
+        expect.stringContaining('built without a font') as unknown,
+        '',
+        expect.stringContaining('built without a font') as unknown
+      ]);
+    });
 
     it('does not poll a permanent missing source', async () => {
       vi.useFakeTimers();

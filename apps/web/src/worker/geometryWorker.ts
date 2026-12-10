@@ -3687,7 +3687,11 @@ function noteAnalysisDemand(
     : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
   if (prioritized.length === 0) return;
   pending.demanded = [...new Set([...prioritized, ...pending.demanded])];
-  if (retry) pending.failures = 0;
+  if (retry) {
+    pending.failures = 0;
+    // #3000: the idle run reopened may read what the broadcast waited on.
+    takeBackLiveStall();
+  }
   // A run under way stops at its next analysis job and the next one starts
   // with these bodies.
   analysisDemandSerial += 1;
@@ -3744,6 +3748,14 @@ async function completePendingAnalysis(
         : { ...input, version: pending.liveVersion };
     const transient = exact.hasTransientFailures(result);
     if (transient) transientResults.add(result);
+    // #3000: the idle run read what the broadcast's own build waited on:
+    // the broadcast runs again (its analysis with it), so the live model
+    // reads complete (a ready state, not only a projection) rather than
+    // waiting on a retry that may never come.
+    if (!transient && broadcastAwaitsEnvironment) {
+      rerunLatestBroadcast();
+      return true;
+    }
     lastExactSyncKey = pending.contentKey;
     lastExactSyncEpoch = exact.currentMassPropertiesEpoch();
     const stillPending = hasPendingAnalysis(result);
@@ -3789,10 +3801,6 @@ async function completePendingAnalysis(
       return true;
     }
     pendingAnalysisCompletion = null;
-    // #3000: the idle run read what the broadcast's own build waited on:
-    // the broadcast runs again, so the live model reads complete (a ready
-    // state, not only this projection) rather than waiting on a retry.
-    if (!transient && broadcastAwaitsEnvironment) rerunLatestBroadcast();
     // Complete now: the live model may be captured and warmed, as after
     // any complete broadcast.
     if (!transient && !sync.proposeCarry)
