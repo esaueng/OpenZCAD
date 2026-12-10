@@ -653,6 +653,7 @@
 
 .assembly-animate {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-1);
 }
@@ -664,8 +665,12 @@
   padding: 0 var(--sp-3);
 }
 
-.assembly-animate .assembly-select:last-child {
-  flex: 0 0 64px;
+/* #2317: each select keeps the width of its longest choice and its arrow,
+   so "Normal · 1.5 s" shows whole; the row wraps where the panel has no
+   room for all three, and a select never runs past the panel. */
+.assembly-animate .assembly-select {
+  flex: 1 0 auto;
+  max-width: 100%;
 }
 
 .assembly-select {
@@ -871,6 +876,15 @@
   text-align: right;
 }
 
+/* #2312: a joint's value and limit fields fit the value they show, its
+   sign and every decimal: the mono face makes each character one ch wide.
+   The slider beside the value, or the limit row under it, gives up room;
+   2px for the border and 2px for the caret and sub-pixel rounding. */
+.assembly-number-fit input {
+  width: calc(var(--assembly-number-chars, 6) * 1ch + 2 * var(--sp-2) + 4px);
+  min-width: 56px;
+}
+
 .assembly-number input:focus {
   border-color: var(--color-accent);
   outline: none;
@@ -895,8 +909,12 @@
 
 .assembly-limit-range {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-1);
+  /* #2312: limits as long as the fields show them wrap the maximum under
+     the minimum rather than run past the panel. */
+  max-width: 100%;
 }
 
 .primary.assembly-play {
