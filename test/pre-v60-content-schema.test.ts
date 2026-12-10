@@ -793,4 +793,134 @@ describe('teeth over part of a body face need schema v55', () => {
       })
     ).not.toThrow();
   });
+
+  // Review findings (#3109): a reused feature id is judged where it sits,
+  // and a merged patch is judged as the gear it leaves.
+  function reused(command: SerializedCommand, featureId: FeatureId) {
+    const copy = clone(command);
+    (copy.payload as { ids: { featureId: FeatureId } }).ids.featureId =
+      featureId;
+    return copy;
+  }
+  const deleted = (from: SerializedCommand, featureId: FeatureId) =>
+    ({
+      ...from,
+      kind: 'feature.delete',
+      payload: { featureId }
+    }) as SerializedCommand;
+
+  it('reads a reused id by the gear it named at the patch', () => {
+    // A new gear's width edited, the gear deleted, and its id made again as
+    // whole-face teeth on a body: the edit was a new gear's, v40 content.
+    const fresh = made(newGear);
+    const id = featureIdOf(fresh.made, 'gear');
+    const onBody = reused(made(teeth).command, id);
+    accepts(
+      logged(
+        base,
+        older,
+        fresh.command,
+        patch(fresh.command, id, { faceWidth: 8 }),
+        deleted(fresh.command, id),
+        onBody
+      )
+    );
+    // The same edit after the teeth is theirs.
+    refuses(
+      logged(
+        base,
+        older,
+        fresh.command,
+        deleted(fresh.command, id),
+        onBody,
+        patch(fresh.command, id, { faceWidth: 8 })
+      ),
+      error
+    );
+  });
+
+  it('leaves an id the document holds as two kinds unjudged out of place', () => {
+    // A thread's offset edit, kept alone in an undo splice, on an id the
+    // document has since made whole-face teeth: nothing says which it was.
+    const manager = new CommandManager(base);
+    manager.execute(
+      commandFactories.threadBody({
+        name: 'Thread',
+        targetBodyId: base.bodyOrder[0]!,
+        faceHash: 7,
+        profile: 'iso-metric'
+      })
+    );
+    const thread = manager.document.commandLog.at(-1)!;
+    const id = featureIdOf(manager.document, 'thread');
+    const edit = patch(thread, id, { offset: 1, anchor: 'end' });
+    const gear = made(teeth);
+    const document = versioned(gear.made, THREAD_SCHEMA_VERSION + 1);
+    for (const node of Object.values(document.nodes))
+      if (node.kind === 'feature' && node.featureKind === 'gear')
+        node.featureId = id;
+    document.commandLog = [
+      thread,
+      edit,
+      deleted(thread, id),
+      reused(gear.command, id)
+    ];
+    document.editHistory = {
+      schemaVersion: 1,
+      projectId: document.projectId,
+      actorUserId: document.ownerUserId,
+      entries: [
+        {
+          id: 'entry_edit',
+          label: 'Edit thread',
+          changes: [
+            {
+              kind: 'splice',
+              field: 'commandLog',
+              index: 1,
+              before: [],
+              after: [clone(edit)]
+            }
+          ]
+        }
+      ],
+      cursor: 1,
+      trimmed: 0
+    };
+    accepts(document);
+  });
+
+  it('judges a patch by the gear it leaves', () => {
+    // Raw, unvalidated: a target body under a new gear's face width.
+    const fresh = gearBody(versioned(base, older), newGear);
+    expect(() =>
+      updateFeature(fresh.document, {
+        featureId: featureIdOf(fresh.document, 'gear'),
+        data: { targetBodyId: base.bodyOrder[0]!, faceHash: 1 }
+      })
+    ).toThrow(error);
+  });
+});
+
+describe('a patch carrying a field only a thread has needs schema v53', () => {
+  const error = new RegExp(
+    `Screw threads require project schema v${THREAD_SCHEMA_VERSION}`
+  );
+  const base = createProjectDocument('M15 untagged', user);
+  const edit: SerializedCommand = {
+    kind: 'feature.update',
+    payload: {
+      featureId: 'feat_unknown_thread',
+      data: { chamferStart: true }
+    },
+    replayVersion: 1,
+    label: 'Edit thread',
+    timestamp: '2026-12-10T00:00:00.000Z'
+  };
+
+  it('refuses it below v53, alone in an undo splice, and accepts it there', () => {
+    refuses(loggedInHistory(base, THREAD_SCHEMA_VERSION - 1, [edit]), error);
+    refuses(logged(base, THREAD_SCHEMA_VERSION - 1, edit), error);
+    accepts(loggedInHistory(base, THREAD_SCHEMA_VERSION, [edit]));
+  });
 });

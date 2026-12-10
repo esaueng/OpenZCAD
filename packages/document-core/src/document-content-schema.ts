@@ -1,5 +1,7 @@
 import {
+  COMMAND_FEATURE_KINDS,
   documentCommandUpdateKinds,
+  documentFeatureKinds,
   documentNodesWithHistory,
   filletRadiusStationsProblem,
   filletVertexRadiiProblem,
@@ -1507,59 +1509,162 @@ function atLeast(version: unknown, minimum: number): boolean {
   );
 }
 
+/** What a `feature.update` edits: its kind and, for a gear, whether it cuts teeth into a body. */
+interface PatchTarget {
+  kind: string;
+  /** Unknown where the document holds the id both on a body and not. */
+  onBody: boolean | undefined;
+}
+
 /**
- * M14: every gear feature id that cuts teeth into a body, wherever the
- * document holds the gear: its nodes, its undo history's node snapshots, or
- * a logged creation command. A gear is made on a body or as a new body and
- * stays so, so a later patch's `faceWidth` is read by it.
+ * What each `feature.update` in `commandLogs` edits, at its own position: a
+ * list runs in order (transactions in place), so an update means the
+ * feature the latest earlier creation of its id made, unless a
+ * `feature.delete` has removed it since, and a patch that gives a gear a
+ * target body puts the rest of the list on a body. An update its list does
+ * not settle takes what the whole document says of its id, only where that
+ * is one answer: an id deleted and made again as another kind, judged by a
+ * guess, could refuse a valid document (#2964 review).
  */
-function gearFeaturesOnBody(
+function featurePatchTargets(
   document: {
     nodes?: Record<string, unknown>;
     editHistory?: ProjectDocument['editHistory'];
+    commandLog?: unknown;
   },
   commandLogs: readonly unknown[]
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  const nodes = documentNodesWithHistory({
+): ReadonlyMap<object, PatchTarget> {
+  const kinds = documentFeatureKinds(document);
+  // Whether each gear id is on a body, wherever the document holds it.
+  const onBody = new Map<string, Set<boolean>>();
+  const note = (featureId: string, value: boolean) =>
+    (
+      onBody.get(featureId) ?? onBody.set(featureId, new Set()).get(featureId)!
+    ).add(value);
+  for (const node of documentNodesWithHistory({
     nodes: document.nodes ?? {},
     editHistory: document.editHistory
-  } as ProjectDocument);
-  for (const node of nodes) {
+  } as ProjectDocument)) {
     const data: unknown = (node as { data?: unknown }).data;
     if (
       node.kind === 'feature' &&
       typeof node.featureId === 'string' &&
       record(data) &&
-      data.featureKind === 'gear' &&
-      data.targetBodyId !== undefined
+      data.featureKind === 'gear'
     )
-      ids.add(node.featureId);
+      note(node.featureId, data.targetBodyId !== undefined);
   }
-  const pending = [...commandLogs];
-  const seen = new Set<object>();
-  while (pending.length) {
-    const command = pending.pop();
-    if (typeof command !== 'object' || command === null || seen.has(command))
-      continue;
-    seen.add(command);
-    if (Array.isArray(command)) {
-      pending.push(...(command as unknown[]));
-      continue;
-    }
-    const entry = command as Record<string, unknown>;
-    if (entry.kind === 'transaction') pending.push(entry.payload);
+  const created = (command: Record<string, unknown>) => {
+    const payload = command.payload;
     if (
-      entry.kind === 'feature.gear' &&
-      record(entry.payload) &&
-      entry.payload.targetBodyId !== undefined &&
-      record(entry.payload.ids) &&
-      typeof entry.payload.ids.featureId === 'string'
+      typeof command.kind !== 'string' ||
+      !Object.hasOwn(COMMAND_FEATURE_KINDS, command.kind) ||
+      !record(payload) ||
+      !record(payload.ids) ||
+      typeof payload.ids.featureId !== 'string'
     )
-      ids.add(entry.payload.ids.featureId);
-  }
-  return ids;
+      return undefined;
+    const kind: string =
+      COMMAND_FEATURE_KINDS[command.kind as keyof typeof COMMAND_FEATURE_KINDS];
+    return {
+      featureId: payload.ids.featureId,
+      target: {
+        kind,
+        onBody: kind === 'gear' && payload.targetBodyId !== undefined
+      }
+    };
+  };
+  const lists: unknown[][] = [];
+  const seen = new Set<object>();
+  const collect = (list: unknown): void => {
+    if (!Array.isArray(list) || seen.has(list)) return;
+    seen.add(list);
+    lists.push(list as unknown[]);
+    for (const command of list as unknown[])
+      if (record(command)) {
+        if (command.kind === 'transaction') collect(command.payload);
+        const made = created(command);
+        if (made?.target.kind === 'gear')
+          note(made.featureId, made.target.onBody === true);
+      }
+  };
+  for (const list of commandLogs) collect(list);
+  const elsewhere = (featureId: string): PatchTarget | undefined => {
+    const ever = kinds.get(featureId);
+    if (ever?.size !== 1) return undefined;
+    const kind: string = ever.values().next().value!;
+    const body = onBody.get(featureId);
+    return {
+      kind,
+      onBody:
+        kind === 'gear' && body?.size === 1
+          ? body.values().next().value
+          : kind === 'gear'
+            ? undefined
+            : false
+    };
+  };
+  const targets = new Map<object, PatchTarget>();
+  const visited = new Set<object>();
+  const visit = (
+    list: unknown,
+    current: Map<string, PatchTarget | null>
+  ): void => {
+    if (!Array.isArray(list) || visited.has(list)) return;
+    visited.add(list);
+    for (const command of list as unknown[]) {
+      if (!record(command)) continue;
+      const payload = command.payload;
+      if (command.kind === 'transaction') {
+        visit(payload, current);
+        continue;
+      }
+      const made = created(command);
+      if (made) current.set(made.featureId, made.target);
+      else if (record(payload) && typeof payload.featureId === 'string') {
+        if (command.kind === 'feature.delete')
+          current.set(payload.featureId, null);
+        else if (command.kind === 'feature.update') {
+          const known = current.get(payload.featureId);
+          // Deleted earlier in its list: the update cannot run.
+          if (known === null) continue;
+          const target = known ?? elsewhere(payload.featureId);
+          if (!target) continue;
+          targets.set(payload, target);
+          if (
+            known &&
+            known.kind === 'gear' &&
+            record(payload.data) &&
+            payload.data.targetBodyId !== undefined
+          )
+            current.set(payload.featureId, { ...known, onBody: true });
+        }
+      }
+    }
+  };
+  // Each list is replayed on its own; its transactions run within it.
+  for (const list of commandLogs) visit(list, new Map());
+  return targets;
 }
+
+/**
+ * M15: the fields only a thread has (no other feature kind takes them), so
+ * a patch carrying one edits a thread, however it names its kind.
+ */
+const THREAD_ONLY_FIELDS = [
+  'majorDiameter',
+  'crestWidth',
+  'upperFlankAngleDeg',
+  'lowerFlankAngleDeg',
+  'clearance',
+  'starts',
+  'chamferStart',
+  'chamferEnd',
+  'chamferAngleDeg',
+  'runoutStart',
+  'runoutEnd',
+  'pipeSize'
+] as const;
 
 /** Inspect only known command carriers, including saved undo/redo log copies. */
 export function assertDocumentContentCommandSchema(
@@ -1582,7 +1687,7 @@ export function assertDocumentContentCommandSchema(
   const pending = [...commandLogs];
   const seen = new Set<object>();
   let updateKinds: ReturnType<typeof documentCommandUpdateKinds> | undefined;
-  let gearsOnBody: ReadonlySet<string> | undefined;
+  let patchTargets: ReadonlyMap<object, PatchTarget> | undefined;
   // Objects whose kind or fields need a newer schema: a projection (v33)
   // or a point (v59), wherever a saved command carries one.
   const object = (value: unknown) => {
@@ -1967,24 +2072,22 @@ export function assertDocumentContentCommandSchema(
           command.payload.data.anchor !== undefined) &&
           !atLeast(document.schemaVersion, GEAR_TEETH_SPAN_SCHEMA_VERSION)))
     ) {
-      updateKinds ??= documentCommandUpdateKinds(commandLogs, document);
-      const kind =
-        updateKinds.get(command.payload) ?? command.payload.data.featureKind;
+      patchTargets ??= featurePatchTargets(document, commandLogs);
+      const target = patchTargets.get(command.payload);
+      // An id nothing settles is judged by the kind the patch names.
+      const kind = target ? target.kind : command.payload.data.featureKind;
       assertRevolveProfileSchema(
         kind,
         command.payload.data,
         document.schemaVersion
       );
-      if (kind === 'gear') {
-        gearsOnBody ??= gearFeaturesOnBody(document, commandLogs);
+      if (kind === 'gear')
         assertGearTeethSpanSchema(
           command.payload.data,
           document.schemaVersion,
           command.payload.data.targetBodyId !== undefined ||
-            (typeof command.payload.featureId === 'string' &&
-              gearsOnBody.has(command.payload.featureId))
+            target?.onBody === true
         );
-      }
     }
     // M10 (schema v168): only a Move carries a reference Align, so a patch
     // that does is a Move's, however it names its kind.
@@ -2017,9 +2120,19 @@ export function assertDocumentContentCommandSchema(
         command.payload.data.featureKind === 'thread')
     )
       assertThreadContentSchema(command.payload.data, document.schemaVersion);
+    // M15 (v53): a patch that names the thread, or that carries a field only
+    // a thread has, edits one.
     if (
       record(command.payload.data) &&
-      command.payload.data.featureKind === 'thread'
+      (command.payload.data.featureKind === 'thread' ||
+        (command.kind === 'feature.update' &&
+          command.payload.data.featureKind === undefined &&
+          THREAD_ONLY_FIELDS.some(
+            (field) =>
+              (command.payload as { data: Record<string, unknown> }).data[
+                field
+              ] !== undefined
+          )))
     )
       assertThreadSchema(document.schemaVersion);
     // M17 (schema v77): `hole` is a standard part's only, so a patch that

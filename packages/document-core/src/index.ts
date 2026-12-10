@@ -7944,14 +7944,6 @@ export function updateFeature(
     }
     if (feature.featureKind === 'gear') {
       assertGearContentSchema(input.data, document.schemaVersion);
-      assertGearTeethSpanSchema(
-        input.data,
-        document.schemaVersion,
-        feature.data.featureKind === 'gear' &&
-          (feature.data.targetBodyId !== undefined ||
-            (input.data as { targetBodyId?: unknown }).targetBodyId !==
-              undefined)
-      );
     }
     if (feature.featureKind === 'hole') {
       assertHoleContentSchema(input.data, document.schemaVersion);
@@ -8036,6 +8028,15 @@ export function updateFeature(
       }
       delete data[key];
     }
+  }
+  if (feature.data.featureKind === 'gear' && input.data) {
+    // M14 (v55): judged on the merged data, so a patch giving a gear a
+    // target body cannot leave a face width it held beside it.
+    assertGearTeethSpanSchema(
+      feature.data,
+      document.schemaVersion,
+      feature.data.targetBodyId !== undefined
+    );
   }
   if (feature.data.featureKind === 'imported-mesh') {
     // I03 (v153): judged on the merged data, so a patch cannot put payload
