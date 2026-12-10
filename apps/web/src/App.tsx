@@ -26094,21 +26094,18 @@ export function App() {
     input: BodyId,
     selection: TopologySelection
   ): EdgePick | 'ambiguous' | null {
-    const matches = (edge: { topologyId: string; hash: number }) =>
-      (selection.topologyId !== undefined &&
-        edge.topologyId === selection.topologyId) ||
-      (selection.hash !== undefined && edge.hash === selection.hash);
-    // The body as it is drawn, which is what was clicked.
-    const clicked =
-      renderedRepresentations[selection.bodyId]?.topology?.edges.find(
-        matches
-      ) ?? representations[selection.bodyId]?.topology?.edges.find(matches);
-    const inputEdges = representations[input]?.topology?.edges;
-    if (!clicked || !inputEdges) return null;
-    const found = blendInputPredecessor(clicked, inputEdges);
-    return found === null || found === 'ambiguous'
-      ? found
-      : inPlaceEdgePick(input, found.topologyId, found.hash);
+    // The body as it is drawn (what was clicked) before the committed one.
+    const found = blendInputPredecessor(
+      selection,
+      [
+        renderedRepresentations[selection.bodyId],
+        representations[selection.bodyId]
+      ],
+      representations[input]
+    );
+    return found && found !== 'ambiguous'
+      ? inPlaceEdgePick(input, found.topologyId, found.hash)
+      : found;
   }
 
   /**
@@ -26172,19 +26169,12 @@ export function App() {
         representations[target]?.topology !== undefined,
         onInput ? null : inPlaceBlendPredecessor(target, selection)
       );
-      if (remapped === 'ambiguous') {
+      if (remapped === 'reshaped' || remapped === 'ambiguous') {
         if (editing) {
           setStatus(
-            `That edge runs along more than one edge of the body ${editing.name} rounds, so it cannot be matched to one · pick another edge.`,
-            { refusal: true }
-          );
-        }
-        return null;
-      }
-      if (remapped === 'reshaped') {
-        if (editing) {
-          setStatus(
-            `${editing.name} reshaped that edge, so it cannot be matched to the body ${editing.name} rounds · only edges its rounds do not touch can be added here.`,
+            remapped === 'ambiguous'
+              ? 'That edge lies along more than one edge · pick another edge.'
+              : `${editing.name} reshaped that edge, so it cannot be matched to the body ${editing.name} rounds · only edges its rounds do not touch can be added here.`,
             { refusal: true }
           );
         }
@@ -26202,15 +26192,14 @@ export function App() {
       selection.bodyId !== held &&
       !doc?.derived.bodyRepresentations[selection.bodyId]
     ) {
-      const onHeld =
-        selection.hash !== undefined
-          ? inPlaceEdgePick(held, undefined, selection.hash)
-          : null;
-      if (onHeld) return onHeld;
       // An edge the preview's blend only shortened names the held edge it
       // was cut from, as an edit's click does.
-      const predecessor = inPlaceBlendPredecessor(held, selection);
-      return predecessor === 'ambiguous' ? null : predecessor;
+      const cut = inPlaceBlendPredecessor(held, selection);
+      return (
+        (selection.hash !== undefined
+          ? inPlaceEdgePick(held, undefined, selection.hash)
+          : null) ?? (cut === 'ambiguous' ? null : cut)
+      );
     }
     return inPlaceEdgePick(
       selection.bodyId,

@@ -91,14 +91,19 @@ describe('Edit Chamfer adds an adjoining edge', { timeout: 120_000 }, () => {
     expect(shortened).toBeDefined();
     // Its fingerprint is new: the hash lookup the editor used finds nothing.
     expect(inputEdges.some((edge) => edge.hash === shortened.hash)).toBe(false);
-    expect(blendInputPredecessor(shortened, inputEdges)).toBe(front);
+    const input = { topology: { edges: inputEdges } };
+    const predecessor = (edge: EdgeTopology) =>
+      blendInputPredecessor(
+        edge,
+        [{ topology: { edges: resultEdges } }],
+        input
+      );
+    expect(predecessor(shortened)).toBe(front);
     // No edge the chamfer made maps onto the input.
     const made = resultEdges.filter(
       (edge) => !inputEdges.some((input) => input.hash === edge.hash)
     );
-    const mapped = made.filter(
-      (edge) => blendInputPredecessor(edge, inputEdges) !== null
-    );
+    const mapped = made.filter((edge) => predecessor(edge) !== null);
     expect(mapped.map(ends).sort()).toEqual(
       [
         [

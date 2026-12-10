@@ -65,53 +65,77 @@ describe('remapped blend edge', () => {
   });
 });
 
+/** The input edge `clicked` lies along, `clicked` drawn on the result. */
+const holder = (clicked: EdgeTopology, input = INPUT) =>
+  blendInputPredecessor(clicked, [{ topology: { edges: [clicked] } }], {
+    topology: { edges: input }
+  });
+
 describe('blend input predecessor', () => {
   it('maps an edge the blend shortened to the one input edge it lies along', () => {
     // Regression (#2275): the adjoining Top · Front edge, cut 5 mm short at
     // the chamfered corner, was refused as reshaped.
-    expect(
-      blendInputPredecessor(line(90, [0, 0, 44], [55, 0, 44]), INPUT)
-    ).toBe(INPUT[0]);
+    expect(holder(line(90, [0, 0, 44], [55, 0, 44]), INPUT)).toBe(INPUT[0]);
     // Either direction, and shortened at the other end.
-    expect(
-      blendInputPredecessor(line(91, [60, 0, 42], [60, 0, 0]), INPUT)
-    ).toBe(INPUT[3]);
+    expect(holder(line(91, [60, 0, 42], [60, 0, 0]), INPUT)).toBe(INPUT[3]);
   });
 
   it('refuses an edge the blend made', () => {
     // The chamfer's set-back edge on the top face, parallel to the edge it
     // replaced but not on it.
-    expect(
-      blendInputPredecessor(line(92, [55, 0, 44], [55, 26, 44]), INPUT)
-    ).toBeNull();
+    expect(holder(line(92, [55, 0, 44], [55, 26, 44]), INPUT)).toBeNull();
     // Its cross edge, which leaves the input's lines.
-    expect(
-      blendInputPredecessor(line(93, [60, 0, 42], [55, 0, 44]), INPUT)
-    ).toBeNull();
+    expect(holder(line(93, [60, 0, 42], [55, 0, 44]), INPUT)).toBeNull();
   });
 
   it('refuses an edge that only partly lies along an input edge', () => {
-    expect(
-      blendInputPredecessor(line(94, [-5, 0, 44], [55, 0, 44]), INPUT)
-    ).toBeNull();
+    expect(holder(line(94, [-5, 0, 44], [55, 0, 44]), INPUT)).toBeNull();
   });
 
   it('keeps ambiguity explicit', () => {
     const overlapping = [...INPUT, line(6, [10, 0, 44], [50, 0, 44])];
+    expect(holder(line(95, [20, 0, 44], [40, 0, 44]), overlapping)).toBe(
+      'ambiguous'
+    );
+  });
+
+  it('reads the clicked edge from the drawn body first, and needs the input', () => {
+    const shortened = line(98, [0, 0, 44], [55, 0, 44]);
+    const made = { ...line(98, [55, 0, 44], [55, 26, 44]) };
+    const input = { topology: { edges: INPUT } };
     expect(
-      blendInputPredecessor(line(95, [20, 0, 44], [40, 0, 44]), overlapping)
-    ).toBe('ambiguous');
+      blendInputPredecessor(
+        { hash: 98 },
+        [{ topology: { edges: [shortened] } }, { topology: { edges: [made] } }],
+        input
+      )
+    ).toBe(INPUT[0]);
+    expect(
+      blendInputPredecessor(
+        { topologyId: 'e98' },
+        [undefined, { topology: { edges: [shortened] } }],
+        input
+      )
+    ).toBe(INPUT[0]);
+    expect(
+      blendInputPredecessor({ hash: 98 }, [{ topology: { edges: [] } }], input)
+    ).toBeNull();
+    expect(
+      blendInputPredecessor(
+        { hash: 98 },
+        [{ topology: { edges: [shortened] } }],
+        undefined
+      )
+    ).toBeNull();
   });
 
   it('refuses curved and degenerate edges', () => {
     expect(
-      blendInputPredecessor(
-        { ...line(96, [0, 0, 44], [55, 0, 44]), curve: { type: 'CIRCLE' } },
-        INPUT
-      )
+      holder({
+        ...line(96, [0, 0, 44], [55, 0, 44]),
+        curve: { type: 'CIRCLE' }
+      })
     ).toBeNull();
-    expect(
-      blendInputPredecessor(line(97, [10, 0, 44], [10, 0, 44]), INPUT)
-    ).toBeNull();
+    expect(holder(line(97, [10, 0, 44], [10, 0, 44]), INPUT)).toBeNull();
   });
 });

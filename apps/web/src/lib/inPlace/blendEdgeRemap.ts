@@ -33,6 +33,11 @@ const ON_EDGE_TOLERANCE = 1e-6;
 
 type Point = [number, number, number];
 
+/** A body as far as edge picks need it: its published edges, if any. */
+interface BodyEdges {
+  topology?: { edges: readonly EdgeTopology[] };
+}
+
 function straightEnds(edge: EdgeTopology): [Point, Point] | null {
   const points = edge.points;
   if (edge.curve?.type !== 'LINE' || points.length < 6) return null;
@@ -69,27 +74,33 @@ function distanceToSegment(point: Point, [a, b]: [Point, Point]): number {
  * shortened it: the one straight input edge the clicked straight edge lies
  * wholly along. A blend never makes a new edge along an input edge (its
  * band's edges are set back from the edges it rounds, and its cross edges
- * leave the input's lines), so lying along one is lineage enough. Null when
- * no input edge holds it (the blend made it, or it is curved) and
- * `'ambiguous'` when more than one does, rather than guessing.
+ * leave the input's lines), so lying along one is lineage enough. The
+ * clicked edge is looked up by `selection` in the first of `drawn` that has
+ * it. Null when no input edge holds it (the blend made it, or it is curved)
+ * and `'ambiguous'` when more than one does, rather than guessing.
  */
 export function blendInputPredecessor(
-  clicked: EdgeTopology,
-  inputEdges: readonly EdgeTopology[]
+  selection: { topologyId?: string; hash?: number },
+  drawn: readonly (BodyEdges | undefined)[],
+  input: BodyEdges | undefined
 ): EdgeTopology | 'ambiguous' | null {
-  const ends = straightEnds(clicked);
-  if (!ends) return null;
+  const named = (edge: EdgeTopology) =>
+    (selection.topologyId !== undefined &&
+      edge.topologyId === selection.topologyId) ||
+    (selection.hash !== undefined && edge.hash === selection.hash);
+  let clicked: EdgeTopology | undefined;
+  for (const body of drawn) {
+    clicked ??= body?.topology?.edges.find(named);
+  }
+  const ends = clicked && straightEnds(clicked);
+  if (!ends || !input?.topology) return null;
   // A point lies on every edge through it: it names none of them.
   if (distanceToSegment(ends[0], [ends[1], ends[1]]) <= ON_EDGE_TOLERANCE)
     return null;
-  const holders = inputEdges.filter((candidate) => {
+  const holders = input.topology.edges.filter((candidate) => {
     const segment = straightEnds(candidate);
     if (!segment) return false;
-    const length = Math.hypot(
-      segment[1][0] - segment[0][0],
-      segment[1][1] - segment[0][1],
-      segment[1][2] - segment[0][2]
-    );
+    const length = distanceToSegment(segment[0], [segment[1], segment[1]]);
     const tolerance = ON_EDGE_TOLERANCE * Math.max(1, length);
     return ends.every((end) => distanceToSegment(end, segment) <= tolerance);
   });
