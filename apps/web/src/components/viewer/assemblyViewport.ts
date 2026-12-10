@@ -150,7 +150,7 @@ function blockedHint(
   blocked: 'joint' | 'view'
 ): string {
   // The joint moves; only this view cannot read the pointer along it.
-  if (blocked === 'view') return 'Edge-on here — orbit or switch views to drag';
+  if (blocked === 'view') return 'Edge-on — orbit or switch views';
   const role = view.solution.roles.get(componentId);
   if (role === 'grounded') return 'Grounded';
   if (role === 'free') return 'Not jointed — add a joint to move it';

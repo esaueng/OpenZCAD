@@ -395,7 +395,7 @@ describe('Assemble viewport', () => {
     pointer('pointerdown', 40, 0);
     expect(getAssemblyRuntime().selectedComponentId).toBe('comp_b');
     pointer('pointermove', 40 * Math.cos(a12), 40 * Math.sin(a12));
-    expect(chip()).toBe('Edge-on here — orbit or switch views to drag');
+    expect(chip()).toBe('Edge-on — orbit or switch views');
     expect(chip()).not.toContain('No movable joint');
     expect(getAssemblyRuntime().overrides.has('joint_pivot')).toBe(false);
     pointer('pointerup', 40 * Math.cos(a12), 40 * Math.sin(a12));
