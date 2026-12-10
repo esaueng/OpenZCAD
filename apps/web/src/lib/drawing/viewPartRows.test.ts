@@ -814,6 +814,21 @@ describe('the row offered to a view drawing a part in another row (#2856)', () =
     ).toEqual([null]);
   });
 
+  it('offers no row to a family that draws a part from its own row now, whose move would leave the sheet out of date (review)', () => {
+    // Front draws the pin from Narrow already (the swapper), and the plate,
+    // pinned to Narrow too, as the active row has it.
+    const document = project({ plate: 'narrow', pin: 'narrow' });
+    const on = sheet([front()]);
+    const narrow = showing({ narrow: [plate, pin] });
+    const pinFromNarrow = new Map([
+      ['dvw_front' as DrawingViewId, new Map([[pin, 'right' as const]])]
+    ]);
+    expect(offers(document, on, narrow)).toEqual([toNarrow]);
+    expect(offers(document, on, narrow, { drawn: pinFromNarrow })).toEqual([
+      null
+    ]);
+  });
+
   it('offers no row to an exploded view, a family with a section, a substituted row or a view to split', () => {
     const document = project({ pin: 'narrow' });
     const narrow = showing({ narrow: [plate, pin] });
@@ -906,6 +921,53 @@ describe('partRowBuilds (#2856)', () => {
     ).toEqual([null]);
   });
 
+  it('counts a body its row hides as not shown, in another row or the active one (review)', () => {
+    // Narrow hides B through the table's body column: never drawn there.
+    const set = document.configurations!;
+    const hiding = (activeRowId: string): ProjectDocument => ({
+      ...row,
+      configurations: {
+        ...set,
+        activeRowId,
+        columns: [...set.columns, { kind: 'body', bodyId: b }],
+        rows: set.rows.map((entry) => ({
+          ...entry,
+          bodies: entry.id === 'narrow' ? {} : { [b]: true }
+        }))
+      }
+    });
+    const narrowRow = hiding('narrow');
+    const hidden = new Map([
+      ['c_plate', { ...part('k').get('c_plate')!, document: narrowRow }]
+    ]);
+    const model = hiding('wide');
+    expect(
+      partRowBuilds(
+        { ...model, derived: document.derived },
+        new Map([
+          [
+            'c_plate',
+            {
+              ...hidden.get('c_plate')!,
+              settledContentKey: geometryContentKey({
+                ...model,
+                derived: document.derived
+              })
+            }
+          ]
+        ]),
+        null
+      )('narrow')!(b)
+    ).toBe(false);
+    // The active row hiding it: not shown, whatever its build holds.
+    expect(
+      partRowBuilds(hiding('narrow'), undefined, () => true)('narrow')!(b)
+    ).toBe(false);
+    expect(
+      partRowBuilds(hiding('narrow'), undefined, () => true)('narrow')!(a)
+    ).toBe(true);
+  });
+
   it('knows nothing of a stand-in, a build of another state of the model, or the active row it is not told of', () => {
     expect(partRowBuilds(document, part(), null)('narrow')).toBeNull();
     expect(
@@ -913,6 +975,7 @@ describe('partRowBuilds (#2856)', () => {
     ).toBeNull();
     expect(partRowBuilds(document, undefined, null)('wide')).toBeNull();
     const active = (bodyId: BodyId) => bodyId === a;
-    expect(partRowBuilds(document, undefined, active)('wide')).toBe(active);
+    const wide = partRowBuilds(document, undefined, active)('wide')!;
+    expect([wide(a), wide(b)]).toEqual([true, false]);
   });
 });
