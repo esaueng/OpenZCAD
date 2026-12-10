@@ -2130,7 +2130,10 @@ describe('geometry worker rebuild coordination', () => {
         }
       );
       const { scope } = await installWorker(syncDocument, {
-        hasTransientFailures: (result: object) => result === waiting
+        hasTransientFailures: (result: object) => result === waiting,
+        previewGeometry: vi.fn(async () => {
+          throw new Error('Exact edit refused.');
+        })
       });
       liveWorkers.push(scope);
       const document = boxDocument('Parked analysis');
@@ -2149,6 +2152,9 @@ describe('geometry worker rebuild coordination', () => {
         bodyIds: [bodyId]
       });
       expect(liveStalls(scope).at(-1)).toMatchObject({ reason: '' });
+      // A drag frame takes the worker before that idle run starts, and the
+      // drag never says it ended: the run still comes once it goes quiet.
+      post(scope, { type: 'preview-geometry', document, requestId: 'frame' });
       // It fails again and parks: stalled once more.
       await vi.advanceTimersByTimeAsync(60_000);
       expect(liveStalls(scope).map(({ reason }) => reason)).toEqual([

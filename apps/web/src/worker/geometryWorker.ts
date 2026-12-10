@@ -3202,7 +3202,14 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       cancelledRequests.delete(job.requestId);
     }
     // A drag's frames say a gesture is under way: no idle work behind them.
-    if (request.type !== 'preview-geometry') armDisplayRefinement();
+    // #3000: except the idle analysis an awaiting broadcast's stall waits
+    // on, armed past the gesture's hold, so the stall is said or the model
+    // recovers once the drag goes quiet, even if it never says it ended.
+    if (
+      request.type !== 'preview-geometry' ||
+      (broadcastAwaitsEnvironment && nextAnalysisCompletion() !== null)
+    )
+      armDisplayRefinement();
   }
 }
 
