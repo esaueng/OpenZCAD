@@ -5131,10 +5131,16 @@ export function App() {
   function typedFeatureWarningsOf(
     derived: ProjectDocument['derived']
   ): readonly FeatureWarning[] | undefined {
+    const recorded = typedFeatureWarningsRef.current;
+    // A retained rebuild re-attaches the same projection under a new
+    // `derived` (`retainReadyGeometry`) and keeps its warnings array, as
+    // `withFeatureAttribution` reads it.
     return (
       derived.featureWarnings ??
-      (typedFeatureWarningsRef.current?.derived === derived
-        ? typedFeatureWarningsRef.current.featureWarnings
+      (recorded &&
+      (recorded.derived === derived ||
+        recorded.derived.warnings === derived.warnings)
+        ? recorded.featureWarnings
         : undefined)
     );
   }

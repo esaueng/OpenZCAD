@@ -336,7 +336,9 @@ export function offsetBeforeBlends(
   // A row that does not build today is not replayed either: on the moved
   // face its stale pick could start to resolve, and its change would ride
   // along with this one.
-  const attributed = input.featureWarnings ?? document.derived.featureWarnings;
+  // The document's own record wins, as in `followMovedEdges`; the session's
+  // stands in only for a committed document, which carries none.
+  const attributed = document.derived.featureWarnings ?? input.featureWarnings;
   const failing = failed(attributed);
   const unattributed = !attributed && document.derived.warnings.length > 0;
   for (const feature of features.slice(toIndex)) {

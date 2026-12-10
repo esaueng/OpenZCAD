@@ -1021,6 +1021,63 @@ describe('followMovedEdges', () => {
     ).toBeNull();
   });
 
+  it('reads what already failed from the route on a committed document', () => {
+    // A committed document carries no typed warnings. The route keeps the
+    // session's, so a row before it that already failed is not taken for
+    // one the move broke, and the fillet's lost edge is still followed.
+    const model = filleted();
+    const box = listFeaturesInOrder(model.document)[0]!;
+    const earlier: FeatureWarning = {
+      featureId: box.featureId,
+      featureName: box.name,
+      message: `Feature "${box.name}": failed.`,
+      kind: 'build-failed'
+    };
+    const { featureWarnings: _typed, ...derived } = model.document.derived;
+    const committed: ProjectDocument = {
+      ...model.document,
+      derived: { ...derived, warnings: [earlier.message] }
+    };
+    const route = (featureWarnings?: FeatureWarning[]) =>
+      offsetBeforeBlends({
+        document: committed,
+        bodyId: model.route.before.bodyId!,
+        face: model.document.derived.bodyRepresentations[
+          model.route.before.bodyId!
+        ]!.topology!.faces[0]!,
+        offset: 2,
+        name: 'Offset face',
+        ...(featureWarnings ? { featureWarnings } : {})
+      });
+    const routed = route([earlier]);
+    expect(routed?.before.featureId).toBe(model.filletId);
+    // The moved edge, published by this route's row.
+    const moved = edge(21, [201, 202], {
+      featureId: routed!.featureId,
+      lineageName: 'boundary.edge.["right","top"]'
+    });
+    const rebuilt = model.rebuilt(
+      [moved, edge(12, [202, 103]), edge(13, [201, 103])],
+      undefined,
+      [earlier, model.lost]
+    );
+    const next = followMovedEdges(routed!, committed, rebuilt);
+    expect(
+      next && next !== 'needs-topology' && next.picks.get(model.filletId)
+    ).toEqual({ edgeReferences: [moved.reference], edgeHashes: [21] });
+    // The document's own record, when it has one, is the one read.
+    expect(
+      followMovedEdges(
+        routed!,
+        {
+          ...committed,
+          derived: { ...committed.derived, featureWarnings: [] }
+        },
+        rebuilt
+      )
+    ).toBeNull();
+  });
+
   it('leaves a fillet sized along its edge alone', () => {
     // A radius that runs from one end of the edge to the other reads the
     // edge's own direction, which the proof says nothing about.

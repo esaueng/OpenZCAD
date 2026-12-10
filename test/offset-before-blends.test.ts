@@ -287,9 +287,9 @@ describe(
     it('is offered on the document as the app holds it, with only advisories', async () => {
       // The app plans on its committed document, whose typed warnings
       // `attachDerivedState` strips; the session keeps them beside it. The
-      // fillets that refuse the local move here are NURBS fits, so their
-      // approximation advisories are always there: read without the
-      // session's record, they withheld the route on every such part.
+      // junction fillet here is a NURBS fit, as the bands that refuse a
+      // local move usually are, so its approximation advisory is there: read
+      // without the session's record, it withheld the route on such parts.
       const typed = document.derived.featureWarnings ?? [];
       expect(document.derived.warnings.length).toBeGreaterThan(0);
       expect(typed.length).toBe(document.derived.warnings.length);
