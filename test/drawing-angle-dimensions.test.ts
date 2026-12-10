@@ -40,6 +40,10 @@ import {
   repairToolKind,
   startAnnotationTool
 } from '../apps/web/src/lib/drawing/annotationPicking';
+import {
+  annotationFootprint,
+  footprintClash
+} from '../apps/web/src/lib/drawing/autoDimension';
 
 /**
  * D02 arc and three-point angles (schema v82): an arc's included angle at
@@ -492,6 +496,62 @@ describe('D02 arc and three-point angles (schema v82)', () => {
     expect(plain.texts[0]!.x).toBeCloseTo(0, 9);
     expect(plain.texts[0]!.y).toBeCloseTo(radius + 2 - 1.5, 9);
     expect(arcPieces(plain, radius)).toEqual([plain.strokes[0]]);
+  });
+
+  it('counts every piece of a broken arc as its dimension line, and keeps a short arc whole (#2289)', () => {
+    const toPage = (u: number, v: number): [number, number] => [u, v];
+    const angle = (half: number, radius: number): ResolvedAnnotation => {
+      const ray = (deg: number): [number, number] => [
+        radius * Math.cos((deg * Math.PI) / 180),
+        radius * Math.sin((deg * Math.PI) / 180)
+      ];
+      return {
+        kind: 'angle',
+        vertex: [0, 0],
+        rays: [
+          [[0, 0], ray(-half)],
+          [[0, 0], ray(half)]
+        ],
+        value: 2 * half,
+        label: `${2 * half}°`
+      };
+    };
+    // A 120° angle at R20, its label on the bisector over the arc: the arc
+    // breaks in two, and auto-dimension still may not cross either piece.
+    const wide = angle(60, 20);
+    const broken = layoutAnnotation(wide, toPage, 1, [20, 0]);
+    expect(broken.arcStrokes).toBe(2);
+    const footprint = annotationFootprint(broken, wide, toPage);
+    const at = (deg: number, r: number): [number, number] => [
+      r * Math.cos((deg * Math.PI) / 180),
+      r * Math.sin((deg * Math.PI) / 180)
+    ];
+    for (const deg of [-31.5, 31.5]) {
+      const extension = [at(deg, 18), at(deg, 22)] as [
+        [number, number],
+        [number, number]
+      ];
+      expect(
+        footprintClash(footprint, {
+          box: { x: 500, y: 500, width: 1, height: 1 },
+          lines: [extension],
+          measuring: new Set(),
+          feet: []
+        }),
+        `an extension line across the arc at ${deg}°`
+      ).toBe('crossing');
+    }
+    // A 20° angle at R3 whose label covers its arrowheads keeps its arc,
+    // as before, rather than leave two arrows with no line between them.
+    const short = layoutAnnotation(angle(10, 3), toPage, 1, [1, 0]);
+    expect(short.arcStrokes).toBeUndefined();
+    const arc = short.strokes[0]!;
+    expect(arc.closed).toBeUndefined();
+    const [first, last] = [at(-10, 3), at(10, 3)];
+    expect(arc.points[0]).toBeCloseTo(first[0], 9);
+    expect(arc.points[1]).toBeCloseTo(first[1], 9);
+    expect(arc.points.at(-2)).toBeCloseTo(last[0], 9);
+    expect(arc.points.at(-1)).toBeCloseTo(last[1], 9);
   });
 
   it('reads the angle at a vertex between two points in one plane parallel to the view', async () => {

@@ -1858,12 +1858,13 @@ export function annotationFootprint(
   if (centre) feet.push(centre);
   open.forEach((stroke, index) => {
     // A linear dimension draws its extension lines, then its dimension
-    // line; an angle its arc first; anything else is one leader.
+    // line; an angle its arc first, in pieces where its label breaks it
+    // (#2289); anything else is one leader.
     const isMeasuring =
       resolved.kind === 'linear'
         ? index === open.length - 1
         : resolved.kind === 'angle'
-          ? index === 0
+          ? index < (layout.arcStrokes ?? 1)
           : true;
     const p = stroke.points;
     for (let i = 0; i + 3 < p.length; i += 2) {

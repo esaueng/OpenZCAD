@@ -4034,6 +4034,11 @@ export interface AnnotationLayout {
   images?: SheetImage[];
   /** Where the annotation's text sits, for picking and selection. */
   box: AnnotationBox;
+  /**
+   * How many of the leading open strokes are an angle's dimension arc,
+   * broken round its label (#2289); one when absent.
+   */
+  arcStrokes?: number;
 }
 
 type XY = [number, number];
@@ -4547,20 +4552,36 @@ function angleLayout(
   // #2289: the arc breaks where the label's text lies on it (a wide or
   // stacked label reaches it beside or below the bisector), so no stroke
   // runs through the value in the drawing or its exports.
+  // A label over an end of the arc already sits on its arrowhead: the arc
+  // stays whole there rather than leave the arrows with no line between.
   const inset = LABEL_BOX_PAD_MM - ANGLE_TEXT_GAP_MM;
-  const runs = outsideBox(points, {
+  const gap: AnnotationBox = {
     x: placed.box.x + inset,
     y: placed.box.y + inset,
     width: placed.box.width - 2 * inset,
     height: placed.box.height - 2 * inset
-  });
+  };
+  const within = (x: number, y: number) =>
+    x >= gap.x &&
+    x <= gap.x + gap.width &&
+    y >= gap.y &&
+    y <= gap.y + gap.height;
+  const runs =
+    within(points[0]!, points[1]!) || within(points.at(-2)!, points.at(-1)!)
+      ? [points]
+      : outsideBox(points, gap);
   strokes.splice(
     0,
     1,
     ...runs.map((run): SheetStroke => ({ kind: 'dimension', points: run }))
   );
   strokes.push(...placed.strokes);
-  return { strokes, texts: placed.texts, box: placed.box };
+  return {
+    strokes,
+    texts: placed.texts,
+    box: placed.box,
+    ...(runs.length !== 1 ? { arcStrokes: runs.length } : {})
+  };
 }
 
 /** The padding {@link placedLabel} sets round a label's text in its box. */
