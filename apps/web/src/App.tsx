@@ -47766,6 +47766,7 @@ export function App() {
                 document={doc}
                 bodies={doc.derived.bodyRepresentations}
                 geometryPending={!geometry.isReadyFor(doc)}
+                geometryStall={geometry.stall}
                 failedBodies={failedHistoryBodies}
                 failedFeatures={failedHistoryFeatureNames}
                 rebuildProgress={

@@ -392,6 +392,7 @@ import {
   viewNamedRows,
   type ProjectionView
 } from '../lib/drawing/viewConfigurations';
+import { stalledFor, type LiveStall } from '../lib/liveStall';
 import {
   NO_ROW_BUILD,
   failedRowMessage,
@@ -497,6 +498,14 @@ export interface DrawingWorkspaceProps {
    * Sheet edits keep the ready geometry, so they never set this.
    */
   geometryPending: boolean;
+  /**
+   * #3000: what the geometry worker said will never finish by itself (its
+   * hook's `stall`), read of `document` (`stalledFor`) only while the model
+   * is pending. Export of every sheet, which waits for a pending model,
+   * stops on it at once, and a sheet's export says it in place of waiting.
+   * Absent or null: whatever is pending can still finish.
+   */
+  geometryStall?: LiveStall | null;
   /**
    * #2382: bodies standing in for a feature that failed to rebuild, by id
    * (`failedHistoryExportBodies`): each is the failed feature's unfinished
@@ -9704,10 +9713,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       (status?.kind === 'missing' ? message : null) ??
       KEPT_PINNED_PART_REASON)
     : (partRowMismatches[0]?.reason ?? null);
+  // #3000: the model this sheet waits for will not finish by itself.
+  const modelStalled = geometryPending
+    ? stalledFor(props.geometryStall, document)
+    : null;
   const exportReason = failureBlocks
     ? exportFailureReason
     : !sheetReady
-      ? message
+      ? (modelStalled ?? message)
       : refusalReason
         ? refusalReason
         : partRowReason
@@ -9748,9 +9761,11 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     ? null
     : batchChanged
       ? 'The drawing changed during export. Export all sheets again.'
-      : exportReason && !exportPending
-        ? `${sheet?.name ?? 'Drawing sheet'}: ${exportReason}`
-        : null;
+      : modelStalled && !sheetReady
+        ? `${sheet?.name ?? 'Drawing sheet'}: ${modelStalled}`
+        : exportReason && !exportPending
+          ? `${sheet?.name ?? 'Drawing sheet'}: ${exportReason}`
+          : null;
   const batchPage =
     pdfBatch && !exportPending && exportReason === null && !composed?.ghost
       ? page
