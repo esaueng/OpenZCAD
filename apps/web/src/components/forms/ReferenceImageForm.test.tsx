@@ -1,10 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  addDatumPlane,
   addReferenceImage,
-  createProjectDocument
+  createProjectDocument,
+  listFeaturesInOrder,
+  type ReferenceImageUpdateInput
 } from '@openzcad/document-core';
 import {
+  FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type ArtifactId,
   type ReferenceImage,
@@ -291,5 +295,73 @@ describe('ReferenceImageWorkspaceCard', () => {
     fireEvent.keyDown(screen.getByLabelText('Name'), { key: 'Escape' });
     fireEvent.keyDown(screen.getByLabelText('Name'), { key: 'Escape' });
     expect(props.onClose).toHaveBeenCalled();
+  });
+
+  it('keeps a suppressed datum named in the Plane selector, and Top repairs it in one choice', async () => {
+    // #2343: the selector showed Top (XY) for an image on a suppressed
+    // datum, and choosing Top (XY) then changed nothing.
+    const added = addDatumPlane(
+      createProjectDocument('Images', toUserId('test')),
+      {
+        name: 'Tilted datum',
+        definition: {
+          kind: 'offset',
+          source: { type: 'canonical', plane: 'XY', offset: 0 },
+          offset: 5
+        }
+      }
+    );
+    const suppressed = structuredClone(added.document);
+    const node = listFeaturesInOrder(suppressed).find(
+      (feature) => feature.featureId === added.featureId
+    )!;
+    suppressed.nodes[node.id] = {
+      ...node,
+      metadata: { ...node.metadata, [FEATURE_SUPPRESSED_METADATA_KEY]: true }
+    };
+    const document = addReferenceImage(suppressed, {
+      image: {
+        ...stored,
+        plane: { type: 'datum', datumFeatureId: added.featureId }
+      }
+    });
+    // The workspace offers only the datums that resolve: none here.
+    const onApply = vi.fn((update: ReferenceImageUpdateInput) =>
+      Boolean(update)
+    );
+    setup({
+      document,
+      image: document.referenceImages!.images[0]!,
+      datumPlanes: [],
+      onApply
+    });
+    const select = screen.getByRole<HTMLSelectElement>('combobox', {
+      name: 'Plane'
+    });
+    expect(select.value).toBe(`datum:${added.featureId}`);
+    expect(select.selectedOptions[0]!.textContent).toBe(
+      'Tilted datum (suppressed)'
+    );
+    expect(
+      screen.getByText(
+        'Tilted datum is suppressed, so the image isn’t drawn until it is unsuppressed.'
+      )
+    ).toBeTruthy();
+    // Nothing changed: Done closes without an edit.
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    expect(onApply).not.toHaveBeenCalled();
+
+    fireEvent.change(select, { target: { value: 'canonical:XY' } });
+    expect(screen.getByLabelText('Offset (mm)')).toBeTruthy();
+    expect(screen.queryByText(/is suppressed/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(onApply).toHaveBeenCalledTimes(1));
+    const update = onApply.mock.calls[0]![0];
+    expect(update.imageId).toBe('rimg_one');
+    expect(update.plane).toMatchObject({
+      type: 'canonical',
+      plane: 'XY',
+      offset: 0
+    });
   });
 });

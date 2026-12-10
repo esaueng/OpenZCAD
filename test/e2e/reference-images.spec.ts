@@ -756,3 +756,63 @@ test(
     await expect.poll(imageCenter).toEqual(moved(built!.center));
   }
 );
+
+test(
+  'an image on a suppressed datum keeps that datum named in its card and flagged in Objects',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    // #2343: the card's Plane selector showed Top (XY) for it, and the
+    // Objects row offered only Hide image.
+    test.setTimeout(120_000);
+    await openImageOnDatum(page, 'Suppressed datum', 'tilt');
+    const canvas = page.locator('.viewer-host canvas');
+    await expect
+      .poll(async () => (await drawnImages(canvas)).length, {
+        timeout: 30_000
+      })
+      .toBe(1);
+    const [built] = await drawnImages(canvas);
+
+    const tiltRow = page.locator('.feature-row', { hasText: 'Tilt plane' });
+    await tiltRow.hover();
+    await tiltRow
+      .getByRole('button', { name: 'Suppress Tilt plane', exact: true })
+      .click();
+    await page
+      .getByRole('alertdialog', { name: 'Suppress “Tilt plane”?' })
+      .getByRole('button', { name: /^Suppress (them|it) too$/ })
+      .click();
+    await expect(tiltRow).toHaveClass(/\bsuppressed\b/, { timeout: 60_000 });
+    await expect.poll(async () => drawnImages(canvas)).toEqual([]);
+
+    await revealModelPanel(page, 'Objects');
+    const objects = page.getByRole('list', { name: 'Objects' });
+    const imageRow = objects.getByRole('button', { name: /^Marked plan/ });
+    await expect(imageRow).toContainText('plane suppressed');
+    await expect(
+      objects.getByRole('button', { name: 'Hide image Marked plan' })
+    ).toBeVisible();
+    await imageRow.click();
+    const inspector = page.getByRole('region', { name: 'Feature inspector' });
+    const plane = inspector.getByRole('combobox', { name: 'Plane' });
+    await expect(plane.locator('option:checked')).toHaveText(
+      'Tilt plane (suppressed)'
+    );
+    await expect(inspector).toContainText(
+      'Tilt plane is suppressed, so the image isn’t drawn until it is unsuppressed.'
+    );
+    await inspector.getByRole('button', { name: 'Cancel' }).click();
+
+    // Undoing the suppression puts the picture back on its own datum.
+    await page.getByLabel('Undo', { exact: true }).click();
+    await expect
+      .poll(async () => drawnImages(canvas), { timeout: 30_000 })
+      .toEqual([
+        expect.objectContaining({
+          center: built!.center,
+          normal: built!.normal
+        })
+      ]);
+    await expect(imageRow).not.toContainText('plane suppressed');
+  }
+);

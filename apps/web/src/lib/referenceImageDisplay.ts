@@ -1,5 +1,8 @@
+import { listFeaturesInOrder } from '@openzcad/document-core';
 import { frameForPlaneRef, type PlaneBasis } from '@openzcad/geometry';
 import {
+  isFeatureManuallySuppressed,
+  isFeatureRollbackSuppressed,
   referenceImageHeight,
   type FeatureId,
   type ProjectDocument,
@@ -170,6 +173,65 @@ export function referenceImagePlaneMissing(
   image: ReferenceImage
 ): boolean {
   return referenceImagePlaneBasis(document, image.plane, image.name) === null;
+}
+
+/**
+ * Why an image's datum plane draws nothing, or null when it is drawn (or the
+ * image is not on a datum). The card's Plane selector keeps the saved datum
+ * by name with this state, and Objects shows it, so a suppressed datum is
+ * not mistaken for Top (XY) or for a picture the user hid (#2343).
+ */
+export type ReferenceImageDatumState =
+  | { state: 'suppressed' | 'rolled-back' | 'unresolved'; datumName: string }
+  | { state: 'deleted' };
+
+export function referenceImageDatumState(
+  document: ProjectDocument,
+  plane: ReferenceImagePlane
+): ReferenceImageDatumState | null {
+  if (plane.type !== 'datum') return null;
+  const datum = listFeaturesInOrder(document).find(
+    (feature) => feature.featureId === plane.datumFeatureId
+  );
+  if (!datum) return { state: 'deleted' };
+  const datumName = datum.name;
+  if (isFeatureManuallySuppressed(datum))
+    return { state: 'suppressed', datumName };
+  if (isFeatureRollbackSuppressed(datum))
+    return { state: 'rolled-back', datumName };
+  return document.derived.datumFrames?.[plane.datumFeatureId]
+    ? null
+    : { state: 'unresolved', datumName };
+}
+
+/** The selector's word for a datum in that state: "Plane 1 (suppressed)". */
+export function referenceImageDatumLabel(
+  state: ReferenceImageDatumState
+): string {
+  if (state.state === 'deleted') return 'Deleted plane';
+  const status =
+    state.state === 'rolled-back'
+      ? 'rolled back'
+      : state.state === 'suppressed'
+        ? 'suppressed'
+        : 'unresolved';
+  return `${state.datumName} (${status})`;
+}
+
+/** Why the image is not drawn, in a sentence. */
+export function referenceImageDatumNote(
+  state: ReferenceImageDatumState
+): string {
+  switch (state.state) {
+    case 'suppressed':
+      return `${state.datumName} is suppressed, so the image isn’t drawn until it is unsuppressed.`;
+    case 'rolled-back':
+      return `${state.datumName} is after the history rollback, so the image isn’t drawn until history resumes.`;
+    case 'deleted':
+      return 'Its datum plane was deleted, so the image isn’t drawn. Choose another plane.';
+    case 'unresolved':
+      return `${state.datumName} hasn’t resolved, so the image isn’t drawn yet.`;
+  }
 }
 
 /**
