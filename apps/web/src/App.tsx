@@ -23899,6 +23899,13 @@ export function App() {
       // happens to open first while the account is still creating it.
       onCreated: (projectId) => {
         pending.projectId = projectId;
+        // #2266: the workspace is a device preference, so the new project
+        // would open in whichever one was left — Assemble, Draw, View or
+        // Tweak, none of which imports — and the file waited unseen in an
+        // empty project. The import is modeling: it opens in Build, once,
+        // with Measure off as the Build switch leaves it.
+        setMeasuring(false);
+        setWorkspaceMode('build');
       }
     });
     if (!created && pendingStartImportRef.current === pending) {

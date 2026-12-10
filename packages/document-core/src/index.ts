@@ -94,7 +94,10 @@ import {
   assertHoleContentSchema,
   assertSketchObjectContentSchema,
   assertThreadContentSchema,
+  assertThreadSchema,
   assertGearContentSchema,
+  assertGearTeethSpanSchema,
+  assertRevolveProfileSchema,
   assertMinimumProjectSchema,
   assertImportedMeshContentSchema,
   MESH_PAYLOAD_UNITS_SCHEMA_VERSION
@@ -3756,6 +3759,7 @@ export function revolveSketch(
   input: RevolveInput
 ): { document: ProjectDocument; bodyId: BodyId } {
   assertProfileOperationContentSchema('revolve', input, document.schemaVersion);
+  assertRevolveProfileSchema('revolve', input, document.schemaVersion);
   validateProfileOperation(document, input);
   assertFeatureProfileProvenance(input, document);
   const next = cloneDocument(document);
@@ -5787,6 +5791,11 @@ export function gearBody(
   const { name, ids, bodyName, ...parameters } = input;
   // M14: a gear, or a later gear kind, only in a schema that holds it.
   assertGearContentSchema(parameters, document.schemaVersion, true);
+  assertGearTeethSpanSchema(
+    parameters,
+    document.schemaVersion,
+    parameters.targetBodyId !== undefined
+  );
   return addBodyResultFeature(
     document,
     name,
@@ -5808,7 +5817,8 @@ export function threadBody(
   const { name, ids, ...parameters } = input;
   // Schema v57 runouts and pipe threads are refused on a document that
   // declares an older schema, as v56 couplings are: written there, the
-  // document would no longer open.
+  // document would no longer open. So is the thread itself below v53.
+  assertThreadSchema(document.schemaVersion);
   assertThreadContentSchema(parameters, document.schemaVersion);
   return addBodyResultFeature(
     document,
@@ -7921,6 +7931,11 @@ export function updateFeature(
       document.schemaVersion
     );
     assertFeatureProfileProvenance(input.data, document);
+    assertRevolveProfileSchema(
+      feature.featureKind,
+      input.data,
+      document.schemaVersion
+    );
     if (feature.featureKind === 'thread') {
       assertThreadContentSchema(input.data, document.schemaVersion);
     }
@@ -7929,6 +7944,15 @@ export function updateFeature(
     }
     if (feature.featureKind === 'gear') {
       assertGearContentSchema(input.data, document.schemaVersion);
+      // The patch as logged, which a load judges: its own fields too.
+      assertGearTeethSpanSchema(
+        input.data,
+        document.schemaVersion,
+        feature.data.featureKind === 'gear' &&
+          (feature.data.targetBodyId !== undefined ||
+            (input.data as { targetBodyId?: unknown }).targetBodyId !==
+              undefined)
+      );
     }
     if (feature.featureKind === 'hole') {
       assertHoleContentSchema(input.data, document.schemaVersion);
@@ -8013,6 +8037,15 @@ export function updateFeature(
       }
       delete data[key];
     }
+  }
+  if (feature.data.featureKind === 'gear' && input.data) {
+    // M14 (v55): judged on the merged data, so a patch giving a gear a
+    // target body cannot leave a face width it held beside it.
+    assertGearTeethSpanSchema(
+      feature.data,
+      document.schemaVersion,
+      feature.data.targetBodyId !== undefined
+    );
   }
   if (feature.data.featureKind === 'imported-mesh') {
     // I03 (v153): judged on the merged data, so a patch cannot put payload
