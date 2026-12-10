@@ -521,7 +521,7 @@ describe('WorkspaceReadout', () => {
           0,
           0,
           0,
-          this.classList.contains('workspace-toast-body')
+          this.classList.contains('workspace-toast-pill')
             ? (this.textContent?.length ?? 0) > 60
               ? 56
               : 28
@@ -575,6 +575,105 @@ describe('WorkspaceReadout', () => {
     );
   });
 
+  it('draws a refusal its Why? opens onto a longer detail hidden until the notice has glided', () => {
+    // #3020: the detail Why? opens is drawn beside the line, inside the
+    // card, not inside the line. The card grows (the Undo notice lifts by
+    // it) while the line keeps its height, and the opened refusal stood at
+    // once under the notice's foot for its glide.
+    vi.useFakeTimers();
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const height = this.classList.contains('workspace-toast-body')
+          ? 28
+          : this.classList.contains('workspace-toast-pill')
+            ? this.querySelector('.workspace-toast-detail')
+              ? 74
+              : 28
+            : 0;
+        return new DOMRect(0, 0, 0, height);
+      });
+    try {
+      render(
+        <div className="viewer-area">
+          <WorkspaceReadout
+            {...SUMMARY}
+            status="Cannot fillet: radius too large."
+            statusAt={Date.now()}
+            statusImmediate
+            tone="warning"
+            statusRefusal
+            statusDetail="fillet_r: Radius 999 mm is larger than the shortest adjacent edge allows; the blend would consume the neighbouring faces of the body."
+            onOpenLog={vi.fn()}
+          />
+        </div>
+      );
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).toHaveClass('is-refusal');
+      expect(toast).not.toHaveClass('is-entering');
+      act(() => {
+        screen.getByRole('button', { name: 'Why?' }).click();
+      });
+      expect(toast.querySelector('.workspace-toast-detail')).not.toBeNull();
+      expect(toast).toHaveClass('is-entering');
+      act(() => {
+        vi.advanceTimersByTime(50);
+      });
+      expect(toast).not.toHaveClass('is-entering');
+    } finally {
+      rect.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('draws a one-line refusal replacing an ordinary status without waiting', () => {
+    // #3020: the row is now the card, which holds the line and its actions.
+    // A one-line refusal's card is the 28px row the ordinary status stood
+    // at, so the notice does not move and the refusal does not start hidden.
+    vi.useFakeTimers();
+    const rect = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        return new DOMRect(
+          0,
+          0,
+          0,
+          this.classList.contains('workspace-toast-pill')
+            ? 28
+            : this.classList.contains('workspace-toast-body')
+              ? 16
+              : 0
+        );
+      });
+    try {
+      const view = (status: string, statusAt: number, refusal: boolean) => (
+        <div className="viewer-area">
+          <WorkspaceReadout
+            {...SUMMARY}
+            status={status}
+            statusAt={statusAt}
+            statusImmediate
+            tone={refusal ? 'warning' : 'ready'}
+            statusRefusal={refusal}
+            onOpenLog={vi.fn()}
+          />
+        </div>
+      );
+      const { rerender } = render(view('Added box.', Date.now(), false));
+      const toast = screen.getByRole('contentinfo');
+      expect(toast).not.toHaveClass('hidden');
+      expect(toast).not.toHaveClass('is-refusal');
+      rerender(
+        view('Cannot reorder: "Lug" would run first.', Date.now() + 1, true)
+      );
+      expect(toast).toHaveClass('is-refusal');
+      expect(toast).not.toHaveClass('is-entering');
+    } finally {
+      rect.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('remembers a drawn refusal at the height a resize leaves it', () => {
     // #2449: a three-line refusal, then the window widened until it fits on
     // one. The Undo above comes down to that one line, so the next
@@ -606,7 +705,7 @@ describe('WorkspaceReadout', () => {
           0,
           0,
           0,
-          this.classList.contains('workspace-toast-body')
+          this.classList.contains('workspace-toast-pill')
             ? length > (wide ? 100 : 30)
               ? 84
               : 28
