@@ -9662,11 +9662,16 @@ export function App() {
     try {
       // Loaded with the choice: only a conflict being resolved needs it.
       const run = await import('./lib/accountGestureRun');
-      await run.resolveRoomConflict(accountGestureHost(), conflict, resolution, {
-        role: collaboration.role,
-        lease: collaboration.lease,
-        leasesEnforced: collaborationRollout.editLeasesEnforced
-      });
+      await run.resolveRoomConflict(
+        accountGestureHost(),
+        conflict,
+        resolution,
+        {
+          role: collaboration.role,
+          lease: collaboration.lease,
+          leasesEnforced: collaborationRollout.editLeasesEnforced
+        }
+      );
     } catch (error) {
       setStatus(errorMessage(error, 'Could not resolve the conflict.'));
       throw error;

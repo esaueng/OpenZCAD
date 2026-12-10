@@ -94,7 +94,7 @@ describe('project-file gestures load their runs on the gesture', () => {
     // The same sentence an offline run gives when every upload fails, and a
     // result an account save turns into its "still need uploading" note.
     expect(caught).toContain(
-      '`Archive local sources: upload failed for ${failed.join(\', \')} — try again.`'
+      "`Archive local sources: upload failed for ${failed.join(', ')} — try again.`"
     );
     expect(caught).toContain('return { archived: [], missing: [], failed };');
     // The run itself is outside the try: what it throws reaches the caller
