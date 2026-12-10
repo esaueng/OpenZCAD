@@ -18,6 +18,7 @@ import {
   SAVE_PREVIEW_SHARE_REASON,
   SAVE_PREVIEW_SKETCH_REASON,
   SAVE_PREVIEW_VIEW_REASON,
+  previewFitDue,
   previewFitsView,
   previewInitialView,
   previewLiveOutputRefusal,
@@ -437,6 +438,28 @@ describe('the view over a previewed version in another unit (#2431)', () => {
   });
 });
 
+describe('when a previewed version is fitted (#3001)', () => {
+  const a = { name: 'version a' };
+  const b = { name: 'version b' };
+
+  it('waits for a drawn body when every body of the version is hidden', () => {
+    // The project's hidden set applies to the version. With all of its
+    // bodies hidden the fit framed nothing, and showing one left a
+    // millimetre version at the inch project's numbers.
+    expect(previewFitDue(null, a, 0, 'inch', 'mm')).toBe(false);
+    expect(previewFitDue(null, a, 1, 'inch', 'mm')).toBe(true);
+  });
+
+  it('fits each version once, and every one after the first fit', () => {
+    // Hiding every body and showing one again does not fit it again.
+    expect(previewFitDue(a, a, 2, 'inch', 'mm')).toBe(false);
+    // A version in the project's unit, after one was fitted.
+    expect(previewFitDue(a, b, 1, 'inch', 'inch')).toBe(true);
+    // None over a version in the project's unit before any fit.
+    expect(previewFitDue(null, a, 2, 'inch', 'inch')).toBe(false);
+  });
+});
+
 describe('what a previewed version has, for the model panels (#2431)', () => {
   it('lists the version’s steps, bodies and images by the ids rows use', () => {
     const manager = new CommandManager(
@@ -511,13 +534,9 @@ describe('the project view held over a previewed version (#2431)', () => {
     const effect = app.slice(start, app.indexOf('\n  }, [', start) + 80);
     expect(start).toBeGreaterThan(0);
     expect(effect).toMatch(
-      /if \(\s*previewFittedRef\.current === previewedVersionDocument \|\|\s*!viewerBodies\.length \|\|\s*!previewFitsView\(\{\s*fittedThisPreview: !!previewFittedRef\.current,[\s\S]{0,120}?\}\)\s*\)\s*return;\s*previewFittedRef\.current = previewedVersionDocument;\s*requestFit\(\);/
+      /if \(\s*!previewFitDue\(\s*previewFittedRef\.current,\s*previewedVersionDocument,\s*viewerBodies\.length,\s*doc\.units,\s*viewportUnits\s*\)\s*\)\s*return;\s*previewFittedRef\.current = previewedVersionDocument;\s*requestFit\(\);/
     );
-    // #3001: the project's hidden set applies to the version, and Fit
-    // frames only what is drawn. With every body of the version hidden the
-    // fit framed nothing, and showing one left a millimetre version at the
-    // inch project's numbers: the fit waits for a drawn body instead, asked
-    // again as one is shown, once per version.
+    // #3001: asked again as a body of the version is shown.
     expect(effect).toContain(
       '}, [previewedVersionDocument, viewerBodies.length]);'
     );

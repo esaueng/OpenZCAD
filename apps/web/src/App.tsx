@@ -171,7 +171,7 @@ import {
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
-  previewFitsView,
+  previewFitDue,
   previewInitialView,
   previewedVersionContents,
   viewportSectionView,
@@ -17928,7 +17928,7 @@ export function App() {
   // #2431: a version saved before a unit conversion is drawn in its old
   // unit, so opening it fits the view to it; left as it was, a millimetre
   // version opened 25.4 times too close. Once fitted, every version moved to
-  // straight after is fitted too (`previewFitsView`). The project's pose is
+  // straight after is fitted too (`previewFitDue`). The project's pose is
   // held meanwhile, and closing puts it back (the effect above). Asked for
   // after the version's bodies are in the viewer: the viewer's effects ran
   // in the commit that drew them. #3001: the project's hidden set applies to
@@ -17942,13 +17942,13 @@ export function App() {
       return;
     }
     if (
-      previewFittedRef.current === previewedVersionDocument ||
-      !viewerBodies.length ||
-      !previewFitsView({
-        fittedThisPreview: !!previewFittedRef.current,
-        projectUnits: doc.units,
+      !previewFitDue(
+        previewFittedRef.current,
+        previewedVersionDocument,
+        viewerBodies.length,
+        doc.units,
         viewportUnits
-      })
+      )
     )
       return;
     previewFittedRef.current = previewedVersionDocument;

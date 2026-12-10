@@ -206,6 +206,33 @@ export function previewFitsView(state: {
 }
 
 /**
+ * #3001: whether App fits the view to `version` now. A version is fitted
+ * once (`fitted` is the last version fitted in this preview, null before
+ * the first), as `previewFitsView` says, and only once the viewer draws one
+ * of its bodies: the project's hidden set applies to the version, and Fit
+ * frames only what is drawn, so with every body hidden it framed nothing
+ * and a version in another unit stayed at the project's numbers once one
+ * was shown. Positional, as App calls it from its entry chunk.
+ */
+export function previewFitDue<Version>(
+  fitted: Version | null,
+  version: Version,
+  drawnBodyCount: number,
+  projectUnits: UnitSystem,
+  viewportUnits: UnitSystem
+): boolean {
+  return (
+    fitted !== version &&
+    drawnBodyCount > 0 &&
+    previewFitsView({
+      fittedThisPreview: fitted !== null,
+      projectUnits,
+      viewportUnits
+    })
+  );
+}
+
+/**
  * #2431: the pose a viewer mounting now opens on. The project's pose is in
  * the project's unit; a viewer that mounts (a late chunk, a remount) while a
  * version in another unit is on screen gets none, and frames the version
