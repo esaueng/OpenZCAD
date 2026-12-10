@@ -296,6 +296,13 @@ export function SheetMetalBendPanel({
                     onCommit={(value) => set(row, 'kFactor', value)}
                     {...guards(row, 'kFactor')}
                   />
+                </div>
+                {/* The relief has its own rows: beside position, radius and K
+                    it ran past the panel's right edge (#2309). They keep to
+                    the panel's right, clear of the Tools drawer that can
+                    stand over its left. */}
+                <div className="sheet-bend-row sheet-bend-row-more sheet-bend-row-relief">
+                  <span className="sheet-bend-unit">Relief</span>
                   <select
                     className="sheet-bend-select"
                     aria-label={`${name} relief`}
@@ -310,8 +317,7 @@ export function SheetMetalBendPanel({
                   </select>
                 </div>
                 {row.relief && row.relief.shape !== 'none' ? (
-                  <div className="sheet-bend-row sheet-bend-row-more">
-                    <span className="sheet-bend-unit">Relief</span>
+                  <div className="sheet-bend-row sheet-bend-row-more sheet-bend-row-relief">
                     <ExprField
                       label={`${name} relief width (${unitLabel})`}
                       value={text(row.relief.width)}
