@@ -1303,6 +1303,8 @@ function NumericKeypadControl({
     };
     const untouched =
       untouchedPrefill.current &&
+      // A same-text edit of a cleaned prefill is typed (#2304).
+      (!cleansPrefill || cleanedPrefillKept.current) &&
       value === prefill &&
       (request.unitKind !== 'length' || entryUnit === initialEntryUnit);
     if (untouched || value.trim() === '') {

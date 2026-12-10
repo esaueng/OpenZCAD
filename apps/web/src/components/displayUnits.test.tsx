@@ -69,6 +69,15 @@ describe('length text across display units', () => {
     expect(storedNumberText('12.3456789012345')).toBe('12.3456789012345');
     expect(storedNumberText('12.34567890123456')).toBe('12.34567890123456');
     expect(storedNumberText('1.500000000000001')).toBe('1.500000000000001');
+    // Three doubles under a power of two is deliberate, not noise.
+    expect(storedNumberText('1023.9999999999997')).toBe('1023.9999999999997');
+    expect(storedNumberText('-1023.9999999999997')).toBe('-1023.9999999999997');
+    expect(storedNumberText('0.0009765624999999997')).toBe(
+      '0.0009765624999999997'
+    );
+    // One double over a power of two, and in the subnormal range, is noise.
+    expect(storedNumberText(String(1024 + 2 ** -42))).toBe('1024');
+    expect(storedNumberText(String(203.2e-310 / 25.4))).toBe('8e-310');
     expect(storedNumberText(String(-1.5 * 25.4))).toBe('-38.1');
     expect(storedNumberText(String((0.1 + 0.2) / 1e9))).toBe('3e-10');
     expect(storedNumberText('0.0000001')).toBe('0.0000001');
@@ -303,6 +312,48 @@ describe('the keypad in a project shown in other units', () => {
     expect(keyed.input.value).toBe('3');
     fireEvent.keyDown(keyed.input, { key: 'Enter' });
     expect(keyed.onCommit).toHaveBeenCalledWith(3, '3');
+  });
+
+  it('steps a same-text edit of a cleaned prefill as typed', () => {
+    // Re-check of #2304: Tab hands the pasted `38.1` on, not "unchanged".
+    const onStep = vi.fn();
+    render(
+      <DisplayUnitsProvider units="mm">
+        <NumericKeypad
+          request={{
+            kind: 'command',
+            label: 'Height',
+            initial: '38.099999999999994',
+            unitKind: 'length'
+          }}
+          units="mm"
+          scope={{}}
+          anchorRef={{ current: null }}
+          onPreview={vi.fn()}
+          onCommit={vi.fn()}
+          onStep={onStep}
+          onCancel={() => undefined}
+        />
+      </DisplayUnitsProvider>
+    );
+    const input = screen.getByRole<HTMLInputElement>('textbox', {
+      name: 'Height'
+    });
+    fireEvent(
+      input,
+      new InputEvent('beforeinput', {
+        inputType: 'insertFromPaste',
+        data: '38.1',
+        bubbles: true,
+        cancelable: true
+      })
+    );
+    fireEvent.keyDown(input, { key: 'Tab' });
+    expect(onStep).toHaveBeenCalledWith(
+      1,
+      { value: 38.1, raw: '38.1' },
+      expect.anything()
+    );
   });
 
   it('keeps a fine stored number and an expression as written', () => {
