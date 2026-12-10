@@ -821,8 +821,222 @@ function throughHoleHeldEnds(
   };
 }
 
-/** Thrown when a held end's exact cut is refused; shown as written. */
+/**
+ * Thrown when the wider bore cannot be cut exactly without moving another
+ * feature (a held end's step, or material beyond an open end); shown as
+ * written.
+ */
 class HeldEndCutRefused extends Error {}
+
+/** Thrown when a widened bore cannot stop short of material beyond it. */
+class SparedCutRefused extends HeldEndCutRefused {
+  constructor(radius: number) {
+    super(
+      `Through-hole diameter ${formatSize(radius * 2)} would cut into ` +
+        'material along the hole’s axis beyond the selected wall, with no ' +
+        'gap to stop in before it, so the resize was not applied.'
+    );
+  }
+}
+
+/**
+ * The part of `span` (axial positions from `axisStart`) that a cutter of
+ * `radius` may run along without reaching material beyond the selected wall.
+ *
+ * Past an end that is not held, the cutter runs on: through a countersunk
+ * mouth to the body's full depth, or by its overtravel. Whatever lay along
+ * the axis beyond the end, inside the new radius, was cut with it: a second
+ * plate's narrower coaxial bore was widened across an empty gap (#2793).
+ * The material the cutter takes is split exactly into its disconnected
+ * regions. The hole's own is the region against the selected wall, found by
+ * points just outside the wall at its mid-span; every region that lies along
+ * the axis wholly beyond it is spared by stopping the cutter halfway across
+ * the empty gap before it, where its cap meets no face. A region beside the
+ * wall's own reach is in the new bore's way and is cut as always. One that
+ * reaches past the wall's region with no gap along the axis between them
+ * cannot be spared by a square cap, so the resize is refused.
+ *
+ * The regions' reach is read from their tessellation, which is exact on a
+ * plane square to the axis but can fall short of a curved boundary's
+ * extreme, so a gap narrower than that error could put the cap inside a
+ * spared region, or short of the end of one it must cut. So the shortened
+ * cutter, and the original cutter's run past each of its caps, are split into
+ * regions again: the shortened cutter must meet exactly the regions it does
+ * not spare, and each run past a cap exactly the regions spared on that side.
+ * A cap inside any region splits it and adds a sliver to one count or the
+ * other. The check is topological; the body's volume is not compared, since
+ * Remus may measure a body with a NURBS-trimmed quadric face on its mesh.
+ *
+ * `span` itself comes back, with `shortened` false, when there is nothing to
+ * spare, or when the regions cannot be computed or the wall's region not
+ * found; the cut then runs exactly as it always has.
+ */
+function sparedSpan(
+  kernel: RemusKernel,
+  solid: number,
+  face: number,
+  geometry: ThroughHoleGeometry,
+  axis: Vec3,
+  radius: number,
+  span: [number, number],
+  cylinder: (span: [number, number], radius: number) => number
+): { span: [number, number]; shortened: boolean } {
+  // The regions' reach is read from tessellations to this deflection.
+  const deflection = Math.max(DIRECT_EDIT_TOLERANCE, geometry.radius * 1e-4);
+  const unchanged = { span, shortened: false };
+  const tool = cylinder(span, radius);
+  let regions: number[];
+  try {
+    regions = Array.from(
+      kernel.getCompoundSolids(kernel.booleanRegions('intersect', tool, solid))
+    );
+  } catch {
+    return unchanged;
+  } finally {
+    kernel.deleteSolid(tool);
+  }
+  // The regions stay owned by the kernel's region compound, which has no
+  // release call: they are left to the build's arena, never deleted.
+  if (regions.length < 2) return unchanged;
+  const along = (point: Vec3) => dot(subtract(point, geometry.axisStart), axis);
+  // Just outside the wall at its mid-span, in each direction the wall faces.
+  const nudge = Math.min(
+    (radius - geometry.radius) / 2,
+    Math.max(DIRECT_EDIT_TOLERANCE * 10, geometry.radius * 1e-3)
+  );
+  const directions: Vec3[] = [];
+  try {
+    const mesh = kernel.tessellateFace(face, geometry.radius * 1e-2);
+    try {
+      const positions = mesh.positions;
+      for (let index = 0; index + 2 < positions.length; index += 3) {
+        const offset = subtract(
+          {
+            x: positions[index]!,
+            y: positions[index + 1]!,
+            z: positions[index + 2]!
+          },
+          geometry.axisStart
+        );
+        const radial = normalized(
+          subtract(offset, scale(axis, dot(offset, axis)))
+        );
+        if (
+          radial &&
+          directions.length < 16 &&
+          directions.every((seen) => dot(seen, radial) < Math.cos(0.2))
+        )
+          directions.push(radial);
+      }
+    } finally {
+      mesh.free();
+    }
+  } catch {
+    return unchanged;
+  }
+  const middle = add(geometry.axisStart, scale(axis, geometry.axialLength / 2));
+  const witnesses = directions.map((radial) =>
+    add(middle, scale(radial, geometry.radius + nudge))
+  );
+  const wall = regions.filter((region) =>
+    witnesses.some(
+      (point) =>
+        kernel.classifyPoint(
+          region,
+          point.x,
+          point.y,
+          point.z,
+          nudge * 1e-3
+        ) === 'inside'
+    )
+  );
+  if (wall.length === 0 || wall.length === regions.length) return unchanged;
+  // Each region's reach along the axis, from its tessellation.
+  const reachOf = (region: number): [number, number] => {
+    const mesh = kernel.tessellateSolid(region, deflection);
+    try {
+      let low = Infinity;
+      let high = -Infinity;
+      const positions = mesh.positions;
+      for (let index = 0; index + 2 < positions.length; index += 3) {
+        const at = along({
+          x: positions[index]!,
+          y: positions[index + 1]!,
+          z: positions[index + 2]!
+        });
+        low = Math.min(low, at);
+        high = Math.max(high, at);
+      }
+      return [low, high];
+    } finally {
+      mesh.free();
+    }
+  };
+  let reaches: [number, number][];
+  try {
+    reaches = regions.map(reachOf);
+  } catch {
+    return unchanged;
+  }
+  if (reaches.some((reach) => !reach.every(Number.isFinite))) return unchanged;
+  let low = Infinity;
+  let high = -Infinity;
+  regions.forEach((region, index) => {
+    if (!wall.includes(region)) return;
+    low = Math.min(low, reaches[index]![0]);
+    high = Math.max(high, reaches[index]![1]);
+  });
+  let [from, to] = span;
+  for (const [index, region] of regions.entries()) {
+    if (wall.includes(region)) continue;
+    const [start, end] = reaches[index]!;
+    if (start > high) to = Math.min(to, (high + start) / 2);
+    else if (end < low) from = Math.max(from, (end + low) / 2);
+    else if (start < low || end > high) throw new SparedCutRefused(radius);
+  }
+  if (from === span[0] && to === span[1]) return unchanged;
+  const shortened: [number, number] = [from, to];
+  // How many regions the cutter over `part` meets: through the cylinder, or
+  // (where a cap in a groove's hollow is refused, as the cut itself may be)
+  // through the annulus outside the old bore. Null when both are refused.
+  const regionsOver = (part: [number, number]): number | null => {
+    const tools = [
+      () => cylinder(part, radius),
+      () =>
+        exactCut(
+          kernel,
+          cylinder(part, radius),
+          cylinder([part[0] - 1, part[1] + 1], geometry.radius)
+        )
+    ];
+    for (const make of tools) {
+      let check: number | null = null;
+      try {
+        check = make();
+        return kernel.getCompoundSolids(
+          kernel.booleanRegions('intersect', check, solid)
+        ).length;
+      } catch {
+        // Try the next tool.
+      } finally {
+        if (check !== null) kernel.deleteSolid(check);
+      }
+    }
+    return null;
+  };
+  const count = (keep: (reach: [number, number]) => boolean) =>
+    reaches.filter(keep).length;
+  if (
+    regionsOver(shortened) !==
+      count(([start, end]) => start <= high && end >= low) ||
+    (to < span[1] &&
+      regionsOver([to, span[1]]) !== count(([start]) => start > high)) ||
+    (from > span[0] &&
+      regionsOver([span[0], from]) !== count(([, end]) => end < low))
+  )
+    throw new SparedCutRefused(radius);
+  return { span: shortened, shortened: true };
+}
 
 /**
  * Cut the wider bore. At a chamfered mouth the cutter must clear the body's
@@ -922,26 +1136,49 @@ function enlargeThroughHole(
     ...steps.map((r) => staged([r])),
     ...(steps.length > 1 ? [staged([...steps].reverse())] : [])
   ];
+  // Stop short of material along the axis beyond the wall (#2793).
+  const spared = (span: [number, number]) =>
+    sparedSpan(kernel, solid, face, geometry, axis, radius, span, cylinder);
   if (!held.start && !held.end) {
-    // Neither end is a step: exactly the cut this function always made.
-    const fullDepthCut = () => ({
-      solid: cut(fullDepth()),
-      boundedCutter: false
-    });
+    // Neither end is a step: the cut this function always made, stopped
+    // short of anything beyond the wall. A cutter stopped in a gap can end
+    // inside a groove's hollow, where the kernel may refuse the plain cut
+    // and accept the annulus.
+    const sparedCut = (spare: ReturnType<typeof sparedSpan>) => {
+      try {
+        return cut(spare.span);
+      } catch {
+        return staged([])(spare.span);
+      }
+    };
+    const fullDepthCut = () => {
+      const spare = spared(fullDepth());
+      return {
+        solid: spare.shortened ? sparedCut(spare) : cut(spare.span),
+        boundedCutter: false
+      };
+    };
     if (hasConicalMouth) return fullDepthCut();
+    const near = spared(bounded());
     try {
-      return { solid: exactCut(kernel, solid, newBore), boundedCutter: true };
+      return {
+        solid: near.shortened
+          ? sparedCut(near)
+          : exactCut(kernel, solid, newBore),
+        boundedCutter: true
+      };
     } catch {
       return fullDepthCut();
     }
   }
-  const spans = hasConicalMouth ? [fullDepth()] : [bounded(), fullDepth()];
-  for (const span of spans) {
+  const spans = hasConicalMouth ? [fullDepth] : [bounded, fullDepth];
+  for (const reach of spans) {
+    const spare = spared(reach());
     for (const attempt of attempts) {
       try {
         return {
-          solid: attempt(span),
-          boundedCutter: !hasConicalMouth && span === spans[0]
+          solid: attempt(spare.span),
+          boundedCutter: !hasConicalMouth && reach === spans[0]
         };
       } catch {
         // Try the next construction.
