@@ -2793,24 +2793,25 @@ function exportAssemblyPlacements(
   const stale = staleAssemblyComponents(shown);
   // A pinned row can supply geometry that the active model does not build.
   for (const { componentId } of rowSolids.values()) stale.delete(componentId);
-  // AS09 (#2898): the parts left out of the loops this file can hold: those
-  // the solve leaves out, and a part pinned to another row that is not
-  // written from it, so is not in the file (its row is not built here, and
-  // may build nothing for it).
-  const unplaced = new Set(stale);
+  // AS09 (#2898): a part pinned to another row that this file writes
+  // neither from that row nor from the active build is not in the file:
+  // its row is not built here, and may build nothing for it.
   const fromRow = new Set<string>();
   for (const [bodyId, { componentId }] of rowSolids)
     if (written.has(bodyId)) fromRow.add(componentId);
+  const absent = new Set<string>();
   for (const component of set.components)
     if (
       component.configurationId &&
       component.configurationId !== document.configurations?.activeRowId
     ) {
       stale.delete(component.id);
-      if (!fromRow.has(component.id)) unplaced.add(component.id);
+      const bodyId = shown.get(component.id);
+      if (!fromRow.has(component.id) && !(bodyId && written.has(bodyId)))
+        absent.add(component.id);
     }
-  // A loop open among them would be written open: the export is refused,
-  // whole, whenever it writes a part, whatever Assemble shows.
+  // A loop open in this solve would be written open: the export is
+  // refused, whole, whenever it writes a part, whatever Assemble shows.
   if (
     set.joints.length > 0 &&
     [...shown.values(), ...rowSolids.keys()].some(
@@ -2819,7 +2820,7 @@ function exportAssemblyPlacements(
   ) {
     if (!exportLoopCheck)
       throw new Error('The assembly loop check is not loaded.');
-    const refusal = exportLoopCheck(set, document.units, unplaced);
+    const refusal = exportLoopCheck(set, document.units, stale, absent);
     if (refusal) throw new Error(refusal);
   }
   const solution = solveAssembly(set, undefined, undefined, stale);

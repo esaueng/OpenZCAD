@@ -6,6 +6,7 @@ import {
   addConfigurationColumn,
   addConfigurationRow,
   addPrimitiveFeature,
+  addSketchConstraint,
   createConfigurations,
   createProjectDocument,
   setConfigurationCell,
@@ -13,6 +14,7 @@ import {
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
+  type ActiveRowOverride,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
@@ -24,6 +26,7 @@ import {
   type Vector3
 } from '@openzcad/shared';
 import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
+import { drivenSketchesDocument } from './support/driven-sketches';
 
 /**
  * AS09 (#2898): the exact writer checks an assembly's loops against the
@@ -39,6 +42,9 @@ import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterReso
 
 const OPEN =
   'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to export the assembly.';
+/** Any loop's refusal, for a block whose joints the message lists. */
+const ANY_OPEN =
+  /does not close as it stands\. Close it in Assemble to export the assembly\./;
 const DEG = Math.PI / 180;
 const v = (x: number, y: number): Vector3 => ({ x, y, z: 0 });
 const frame = (origin: Vector3): AssemblyFrame => ({
@@ -55,12 +61,8 @@ beforeAll(async () => {
 });
 afterAll(() => adapter.dispose());
 
-/** The four-bar, plus a box that is no part, with `tieOffset` at the tie. */
-function fourBar(tieOffset: number) {
-  const [a, b, c, d] = [20, 70, 50, 60];
-  const theta = 40;
-  let document = createProjectDocument('Four-bar', toUserId('user_as09'));
-  const names = ['Ground', 'Crank', 'Coupler', 'Rocker', 'Spare'];
+/** Boxes named `names`, each its own feature, appended to `document`. */
+function withBoxes(document: ProjectDocument, names: readonly string[]) {
   for (const name of names)
     document = addPrimitiveFeature(document, {
       name,
@@ -68,14 +70,51 @@ function fourBar(tieOffset: number) {
       primitiveKind: 'box',
       dimensions: { width: 2, height: 2, depth: 2 }
     });
-  const bodies = document.bodyOrder;
+  return document;
+}
+
+/** The id of the feature named `name`. */
+function featureNamed(document: ProjectDocument, name: string) {
+  return Object.values(document.nodes).find(
+    (node): node is FeatureNode => node.kind === 'feature' && node.name === name
+  )!.featureId;
+}
+
+/**
+ * The four-bar's parts and joints on `links` (ground, crank, coupler,
+ * rocker), with `tieOffset` at the tie. With `bypass`, a part turned 45°
+ * about the crank's pivot and holding the crank rigidly, joined before the
+ * crank's own joint: where the tree solve keeps it, it drives the crank
+ * to 45° and the crank's joint (at 40°) closes the loop.
+ */
+function withLinkage(
+  document: ProjectDocument,
+  links: readonly BodyId[],
+  tieOffset: number,
+  bypass?: BodyId
+) {
+  const [a, b, c, d] = [20, 70, 50, 60];
+  const theta = 40;
+  const ids = ['ground', 'crank', 'coupler', 'rocker'];
   document = addAssemblyComponents(document, {
-    components: ['ground', 'crank', 'coupler', 'rocker'].map((id, i) => ({
-      componentId: id,
-      name: names[i]!,
-      bodyId: bodies[i]!,
-      grounded: id === 'ground'
-    }))
+    components: [
+      ...ids.map((id, i) => ({
+        componentId: id,
+        name: id,
+        bodyId: links[i]!,
+        grounded: id === 'ground'
+      })),
+      ...(bypass
+        ? [
+            {
+              componentId: 'bypass',
+              name: 'bypass',
+              bodyId: bypass,
+              grounded: false
+            }
+          ]
+        : [])
+    ]
   });
   // The coupler tip: the circles about the crank tip and the rocker pivot.
   const A = v(a * Math.cos(theta * DEG), a * Math.sin(theta * DEG));
@@ -90,17 +129,23 @@ function fourBar(tieOffset: number) {
     id: string,
     parent: [string, Vector3],
     child: [string, Vector3],
-    value: number
+    value: number | null
   ) => ({
     id,
     name: id,
-    kind: 'revolute' as const,
+    kind: value === null ? ('rigid' as const) : ('revolute' as const),
     parent: { componentId: parent[0], frame: frame(parent[1]) },
     child: { componentId: child[0], frame: frame(child[1]) },
-    values: [value],
-    limits: [null]
+    values: value === null ? [] : [value],
+    limits: value === null ? [] : [null]
   });
   for (const j of [
+    ...(bypass
+      ? [
+          joint('bypass', ['ground', v(0, 0)], ['bypass', v(0, 0)], 45),
+          joint('hold', ['bypass', v(0, 0)], ['crank', v(0, 0)], null)
+        ]
+      : []),
     joint('crank', ['ground', v(0, 0)], ['crank', v(0, 0)], theta),
     joint('coupler', ['crank', v(a, 0)], ['coupler', v(0, 0)], coupler - theta),
     joint('rocker', ['ground', v(d, 0)], ['rocker', v(0, 0)], rocker),
@@ -112,11 +157,36 @@ function fourBar(tieOffset: number) {
     )
   ])
     document = addAssemblyJoint(document, { joint: j });
-  const rockerFeature = Object.values(document.nodes).find(
-    (node): node is FeatureNode =>
-      node.kind === 'feature' && node.name === 'Rocker'
-  )!.featureId;
-  return { document, bodies, rockerFeature };
+  return document;
+}
+
+/**
+ * The four-bar, plus a box that is no part (and, with `bypass`, the
+ * bypass of `withLinkage` after it), with `tieOffset` at the tie.
+ */
+function fourBar(tieOffset: number, options: { bypass?: boolean } = {}) {
+  const document = withBoxes(
+    createProjectDocument('Four-bar', toUserId('user_as09')),
+    [
+      'Ground',
+      'Crank',
+      'Coupler',
+      'Rocker',
+      'Spare',
+      ...(options.bypass ? ['Bypass'] : [])
+    ]
+  );
+  const bodies = document.bodyOrder;
+  return {
+    document: withLinkage(
+      document,
+      bodies.slice(0, 4),
+      tieOffset,
+      options.bypass ? bodies[5] : undefined
+    ),
+    bodies,
+    rockerFeature: featureNamed(document, 'Rocker')
+  };
 }
 
 /**
@@ -160,7 +230,7 @@ function everyExport(document: ProjectDocument, ids: BodyId[]) {
 
 function expectAll(
   results: PromiseSettledResult<unknown>[],
-  outcome: 'fulfilled' | typeof OPEN
+  outcome: string | RegExp
 ) {
   for (const result of results)
     if (outcome === 'fulfilled')
@@ -169,9 +239,7 @@ function expectAll(
         result.status === 'rejected' ? String(result.reason) : ''
       ).toBe('fulfilled');
     else
-      expect(String((result as PromiseRejectedResult).reason)).toContain(
-        outcome
-      );
+      expect(String((result as PromiseRejectedResult).reason)).toMatch(outcome);
 }
 
 describe('the exact writer refuses a loop it would write open (AS09, #2898)', () => {
@@ -246,6 +314,19 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
       ]),
       OPEN
     );
+    // As the issue states case 6, with Lean active: the model builds no
+    // rocker to write the row's under, so the export is refused before
+    // any loop is checked, and nothing is written open.
+    for (const result of await everyExport(
+      updateAssemblyComponent(lean, {
+        componentId: 'rocker',
+        configurationId: 'full'
+      }),
+      bodies.slice(0, 4)
+    ))
+      expect(String((result as PromiseRejectedResult).reason)).toMatch(
+        /Assemble shows rocker in Full, but an export writes every part in the active configuration, Lean/
+      );
     // Pinned to Lean, which builds no rocker, it is not placed: no loop.
     const leftOut = updateAssemblyComponent(full, {
       componentId: 'rocker',
@@ -253,5 +334,78 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
     });
     for (const ids of [bodies.slice(0, 3), bodies.slice(0, 4)])
       expectAll(await everyExport(leftOut, ids), 'fulfilled');
+  }, 240_000);
+
+  it('checks the loops the writer’s own solve poses, through a part the file leaves out', async () => {
+    // Review of #3042: a bypass pinned to a row that suppresses it is not
+    // in the file, but the writer's solve keeps it and drives the crank to
+    // 45° through it, against the crank joint's 40°: the four-bar is
+    // written open. Checked on a solve without the bypass, it would close.
+    const { document, bodies } = fourBar(0, { bypass: true });
+    const bypassFeature = featureNamed(document, 'Bypass');
+    // Built, the bypass holds the crank 5° off its joint: open, as
+    // Assemble shows it. Suppressed by the active row, the four-bar closes.
+    const full = withRows(document, bypassFeature, 'full');
+    expectAll(await everyExport(full, bodies.slice(0, 4)), ANY_OPEN);
+    expectAll(
+      await everyExport(
+        withRows(document, bypassFeature, 'lean'),
+        bodies.slice(0, 4)
+      ),
+      'fulfilled'
+    );
+    const pinned = updateAssemblyComponent(full, {
+      componentId: 'bypass',
+      configurationId: 'lean'
+    });
+    for (const result of await everyExport(pinned, bodies.slice(0, 4)))
+      expect(String((result as PromiseRejectedResult).reason)).toMatch(
+        ANY_OPEN
+      );
+  }, 240_000);
+
+  it('counts a pinned part the export writes from the active row instead (#2463)', async () => {
+    // Review of #3042: Boss is pinned to Large, which cannot be built; the
+    // export chosen to write it with the active row places it from the
+    // active build, so it is in the loop the file holds.
+    const driven = drivenSketchesDocument();
+    let document = addSketchConstraint(driven.document, {
+      sketchId: driven.distanceSketch,
+      constraint: {
+        constraintKind: 'lock',
+        point: { objectId: driven.circleId as never, point: 'center' },
+        x: 30,
+        y: 0
+      }
+    }).document;
+    document = withBoxes(document, ['Ground', 'Crank', 'Coupler']);
+    const links = [...document.bodyOrder.slice(-3), driven.circleBody];
+    document = withLinkage(document, links, 5);
+    document = updateAssemblyComponent(document, {
+      componentId: 'rocker',
+      configurationId: 'row_large'
+    });
+    const activeRowFor: ActiveRowOverride[] = [
+      { componentId: 'rocker', rowId: 'row_large' }
+    ];
+    // Unchosen, the pinned row refuses as before.
+    await expect(
+      adapter.exportExact('step', document, { rowId: null, bodyIds: links })
+    ).rejects.toThrow(/cannot be built/);
+    expectAll(
+      await Promise.allSettled([
+        adapter.exportExact('step', document, {
+          rowId: null,
+          bodyIds: links,
+          activeRowFor
+        }),
+        adapter.exportMesh(document, links, {
+          format: '3mf',
+          deflection: 0.2,
+          activeRowFor
+        })
+      ]),
+      OPEN
+    );
   }, 240_000);
 });

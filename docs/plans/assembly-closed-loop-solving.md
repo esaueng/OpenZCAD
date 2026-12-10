@@ -830,10 +830,13 @@ loop through the solve or refuses, naming the loop.
   Since #2898 the writer checks too, against the set it places:
   `exportAssemblyPlacements` asks `exportOpenLoopRefusal`
   ([`export-loop-check.ts`](../../packages/kernel-adapter/src/export-loop-check.ts))
-  with the parts its own solve leaves out, and refuses with the same
-  message whenever the file writes a part. A part pinned to another row
-  counts only when the file writes it from that row; otherwise its row is
-  not built and it is not in the file. That covers a part the writer
+  with exactly the parts its own solve leaves out, so the loops checked
+  are the ones its placements pose, and refuses with the same message
+  whenever the file writes a part. A part pinned to another row that the
+  file writes neither from that row nor from the active build is kept by
+  the solve but is not in the file (its row is not built here): a loop
+  through it is refused only where a closing joint between parts the file
+  may hold does not line up at the writer's poses. That covers a part the writer
   rebuilds, a part dropped from the export's build, another row's export
   and a part placed from its pinned row, with no window between a
   captured document and the check. The check and the loop solver it runs
