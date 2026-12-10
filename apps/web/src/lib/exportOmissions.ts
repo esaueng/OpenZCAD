@@ -253,7 +253,10 @@ function staleProjectionAttributions(document: ProjectDocument): {
   // or of anything built from one, into a later sheet, and what only the
   // shared provenance counts (a retired id a whole-sketch read keeps) does
   // not. Neither trace reads the other, so `traced` is main's walk exactly.
-  const sheetTraced = new Map<BodyId, StaleOrigin>();
+  // #2971: each trace names a body by the same rule (`nearer`, `readers`),
+  // so where both count it they name the same sketch; only which bodies
+  // each counts differs.
+  const sheetTraced = new Map<BodyId, StaleAttribution>();
   // #2829: the history index from which each traced body is stale, in each
   // trace. A sketch reads a body as it stands at the sketch, so a link to it
   // is stale only if the body was by then; a later in-place edit that makes
@@ -282,13 +285,35 @@ function staleProjectionAttributions(document: ProjectDocument): {
   // resolution rather than the origin of whichever sketch reached it
   // first, so it names the sketch the feature it follows names.
   const readers = new Map<number, { origin: StaleOrigin; rank: 0 | 1 }>();
+  const sheetReaders = new Map<number, { origin: StaleOrigin; rank: 0 | 1 }>();
   // Every body id built from last-valid geometry so far, on screen or not,
-  // with the broken sketch it traces back to. History order: every sketch a
+  // with the broken sketch it traces back to, in one trace: what `reader`
+  // (at history index `at`) builds is named for `origin`, what is downstream
+  // of it for the reader's resolution so far. History order: every sketch a
   // body's features read is before it, so whether a body is stale at a
   // sketch projecting it (`since`) is settled before that sketch is read.
-  const attribute = (bodyId: BodyId, next: StaleAttribution) => {
-    const held = traced.get(bodyId);
-    if (!held || nearer(next, held)) traced.set(bodyId, next);
+  const attributeBranch = (
+    trace: Map<BodyId, StaleAttribution>,
+    resolutions: Map<number, { origin: StaleOrigin; rank: 0 | 1 }>,
+    stale: Map<BodyId, number>,
+    reader: FeatureNode,
+    at: number,
+    origin: StaleOrigin,
+    rank: 0 | 1
+  ) => {
+    const resolved = resolutions.get(at);
+    if (!resolved || rank < resolved.rank)
+      resolutions.set(at, { origin, rank });
+    const carried = resolutions.get(at)!.origin;
+    const built = new Set(readerResultBodyIds(reader));
+    for (const [bodyId, from] of branchBodyIds(document, features, reader)) {
+      mark(stale, bodyId, from);
+      const next: StaleAttribution = built.has(bodyId)
+        ? { origin, rank, reader: at }
+        : { origin: carried, rank: 2, reader: at };
+      const held = trace.get(bodyId);
+      if (!held || nearer(next, held)) trace.set(bodyId, next);
+    }
   };
   features.forEach((feature, index) => {
     if (feature.data.featureKind !== 'sketch' || isFeatureSuppressed(feature))
@@ -329,10 +354,11 @@ function staleProjectionAttributions(document: ProjectDocument): {
       originIn(sources, (bodyId) => traced.get(bodyId)?.origin)
     );
     const nearestForSheets = nearestBy(
-      originIn(sheetSources, (bodyId) => sheetTraced.get(bodyId))
+      originIn(sheetSources, (bodyId) => sheetTraced.get(bodyId)?.origin)
     );
     features.slice(index + 1).forEach((reader, offset) => {
       if (isFeatureSuppressed(reader)) return;
+      const at = index + 1 + offset;
       // The flat pattern's trace: what a sheet's pattern may be cut from
       // (every live profile curve and bend line, which covers all the
       // shared provenance names), and what it says any other feature reads.
@@ -352,16 +378,17 @@ function staleProjectionAttributions(document: ProjectDocument): {
             )
       );
       if (sheetOrigin) {
-        for (const [bodyId, from] of branchBodyIds(
-          document,
-          features,
-          reader
-        )) {
-          if (!sheetTraced.has(bodyId)) sheetTraced.set(bodyId, sheetOrigin);
-          mark(sheetSince, bodyId, from);
-        }
+        const rank = sheetOrigin === own ? 0 : 1;
+        attributeBranch(
+          sheetTraced,
+          sheetReaders,
+          sheetSince,
+          reader,
+          at,
+          sheetOrigin,
+          rank
+        );
         if (reader.data.featureKind === 'sheet-metal') {
-          const rank = sheetOrigin === own ? 0 : 1;
           const held = sheets.get(reader.featureId);
           if (!held || rank < held.rank)
             sheets.set(reader.featureId, { origin: sheetOrigin, rank });
@@ -374,21 +401,15 @@ function staleProjectionAttributions(document: ProjectDocument): {
         featureStaleSketchReads(document, reader, sketch, sources.keys())
       );
       if (!origin) return;
-      const at = index + 1 + offset;
-      const built = new Set(readerResultBodyIds(reader));
-      const rank = origin === own ? 0 : 1;
-      const resolved = readers.get(at);
-      if (!resolved || rank < resolved.rank) readers.set(at, { origin, rank });
-      const carried = readers.get(at)!.origin;
-      for (const [bodyId, from] of branchBodyIds(document, features, reader)) {
-        mark(since, bodyId, from);
-        attribute(
-          bodyId,
-          built.has(bodyId)
-            ? { origin, rank, reader: at }
-            : { origin: carried, rank: 2, reader: at }
-        );
-      }
+      attributeBranch(
+        traced,
+        readers,
+        since,
+        reader,
+        at,
+        origin,
+        origin === own ? 0 : 1
+      );
     });
   });
   return { bodies: traced, sheets };

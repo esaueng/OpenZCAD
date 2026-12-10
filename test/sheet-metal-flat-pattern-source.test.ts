@@ -1219,13 +1219,17 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
         translation: { x: 0, y: 0, z: 30 },
         copy: true
       });
+      const states = {
+        ...Object.fromEntries(
+          [...outlineIds, ...cap.ids].map((id) => [id, 'broken' as const])
+        ),
+        ...Object.fromEntries(rim.ids.map((id) => [id, 'current' as const]))
+      };
       return {
-        stale: withStates(copy.document, {
-          ...Object.fromEntries(
-            [...outlineIds, ...cap.ids].map((id) => [id, 'broken' as const])
-          ),
-          ...Object.fromEntries(rim.ids.map((id) => [id, 'current' as const]))
-        }),
+        stale: withStates(copy.document, states),
+        document: copy.document,
+        states,
+        reference,
         padId: pad.bodyId,
         loftId: loft.bodyId,
         copyId: copy.bodyId
@@ -1251,6 +1255,46 @@ describe('flat-pattern source validity (#2458)', { timeout: 240_000 }, () => {
           [loftId, 'Cap'],
           [copyId, 'Cap']
         ]);
+      }
+    });
+
+    it('refuses a sheet bent on the copy for the sketch the STEP note names it for (#2971)', async () => {
+      for (const capFirst of [false, true]) {
+        const { document, states, reference, copyId } = await loftedCopy(
+          `Stale loft copy sheet ${capFirst ? 'cap first' : 'rim first'}`,
+          capFirst
+        );
+        // Lid: a drawn blank bent on a line linked to the Copy, whose link
+        // resolves, but on a Copy of a Loft that no longer follows.
+        const lidSketch = addSketchFeature(document, {
+          name: 'Lid sketch',
+          planeRef: planeAt(40),
+          objects: [rectangle(400), link(copyId, reference, 400, true)]
+        });
+        const [blankId, bendId] = findSketch(
+          lidSketch.document,
+          lidSketch.sketchId
+        )!.objectIds;
+        const lid = fold(
+          lidSketch.document,
+          'Lid',
+          lidSketch.sketchId,
+          { all: true, sourceEntityIds: [blankId!] },
+          bendId!
+        );
+        const stale = withStates(lid.document, {
+          ...states,
+          [bendId!]: 'current'
+        });
+        // The refusal names the sketch to repair the export note names the
+        // Copy for: Cap, the Loft's own broken section, not the Outline the
+        // Pad under Rim traces to.
+        expect(staleProjectionExportBodies(stale)).toContainEqual(
+          expect.objectContaining({ bodyId: copyId, sketchName: 'Cap' })
+        );
+        expect(staleSheetMetalSource(stale, lid.featureId)).toMatchObject({
+          sketchName: 'Cap'
+        });
       }
     });
   });
