@@ -821,8 +821,163 @@ function throughHoleHeldEnds(
   };
 }
 
-/** Thrown when a held end's exact cut is refused; shown as written. */
+/**
+ * Thrown when the wider bore cannot be cut exactly without moving another
+ * feature (a held end's step, or material beyond an open end); shown as
+ * written.
+ */
 class HeldEndCutRefused extends Error {}
+
+/**
+ * The part of `span` (axial positions from `axisStart`) that a cutter of
+ * `radius` may run along without reaching material beyond the selected wall.
+ *
+ * Past an end that is not held, the cutter runs on: through a countersunk
+ * mouth to the body's full depth, or by its overtravel. Whatever lay along
+ * the axis beyond the end, inside the new radius, was cut with it: a second
+ * plate's narrower coaxial bore was widened across an empty gap (#2793).
+ * The material the cutter takes is split exactly into its disconnected
+ * regions. The hole's own is the region against the selected wall, found by
+ * points just outside the wall at its mid-span; every region that lies along
+ * the axis wholly beyond it is spared by stopping the cutter halfway across
+ * the empty gap before it, where its cap meets no face. A region beside the
+ * wall's own reach is in the new bore's way and is cut as always. One that
+ * reaches past the wall's region with no gap along the axis between them
+ * cannot be spared by a square cap, so the resize is refused.
+ *
+ * `span` itself comes back when there is nothing to spare, or when the
+ * regions cannot be computed or the wall's region not found; the cut then
+ * runs exactly as it always has.
+ */
+function sparedSpan(
+  kernel: RemusKernel,
+  solid: number,
+  face: number,
+  geometry: ThroughHoleGeometry,
+  axis: Vec3,
+  radius: number,
+  span: [number, number],
+  cylinder: (span: [number, number], radius: number) => number
+): [number, number] {
+  const tool = cylinder(span, radius);
+  let regions: number[];
+  try {
+    regions = Array.from(
+      kernel.getCompoundSolids(kernel.booleanRegions('intersect', tool, solid))
+    );
+  } catch {
+    return span;
+  } finally {
+    kernel.deleteSolid(tool);
+  }
+  // The regions stay owned by the kernel's region compound, which has no
+  // release call: they are left to the build's arena, never deleted.
+  if (regions.length < 2) return span;
+  const along = (point: Vec3) => dot(subtract(point, geometry.axisStart), axis);
+  // Just outside the wall at its mid-span, in each direction the wall faces.
+  const nudge = Math.min(
+    (radius - geometry.radius) / 2,
+    Math.max(DIRECT_EDIT_TOLERANCE * 10, geometry.radius * 1e-3)
+  );
+  const directions: Vec3[] = [];
+  try {
+    const mesh = kernel.tessellateFace(face, geometry.radius * 1e-2);
+    try {
+      const positions = mesh.positions;
+      for (let index = 0; index + 2 < positions.length; index += 3) {
+        const offset = subtract(
+          {
+            x: positions[index]!,
+            y: positions[index + 1]!,
+            z: positions[index + 2]!
+          },
+          geometry.axisStart
+        );
+        const radial = normalized(
+          subtract(offset, scale(axis, dot(offset, axis)))
+        );
+        if (
+          radial &&
+          directions.length < 16 &&
+          directions.every((seen) => dot(seen, radial) < Math.cos(0.2))
+        )
+          directions.push(radial);
+      }
+    } finally {
+      mesh.free();
+    }
+  } catch {
+    return span;
+  }
+  const middle = add(geometry.axisStart, scale(axis, geometry.axialLength / 2));
+  const witnesses = directions.map((radial) =>
+    add(middle, scale(radial, geometry.radius + nudge))
+  );
+  const wall = regions.filter((region) =>
+    witnesses.some(
+      (point) =>
+        kernel.classifyPoint(
+          region,
+          point.x,
+          point.y,
+          point.z,
+          nudge * 1e-3
+        ) === 'inside'
+    )
+  );
+  if (wall.length === 0 || wall.length === regions.length) return span;
+  // Each region's reach along the axis, from its tessellation: a curved
+  // boundary's extreme can fall up to `slack` beyond its vertices.
+  const slack = Math.max(DIRECT_EDIT_TOLERANCE, geometry.radius * 1e-4);
+  const reachOf = (region: number): [number, number] => {
+    const mesh = kernel.tessellateSolid(region, slack);
+    try {
+      let low = Infinity;
+      let high = -Infinity;
+      const positions = mesh.positions;
+      for (let index = 0; index + 2 < positions.length; index += 3) {
+        const at = along({
+          x: positions[index]!,
+          y: positions[index + 1]!,
+          z: positions[index + 2]!
+        });
+        low = Math.min(low, at);
+        high = Math.max(high, at);
+      }
+      return [low, high];
+    } finally {
+      mesh.free();
+    }
+  };
+  let reaches: [number, number][];
+  try {
+    reaches = regions.map(reachOf);
+  } catch {
+    return span;
+  }
+  if (reaches.some((reach) => !reach.every(Number.isFinite))) return span;
+  let low = Infinity;
+  let high = -Infinity;
+  regions.forEach((region, index) => {
+    if (!wall.includes(region)) return;
+    low = Math.min(low, reaches[index]![0]);
+    high = Math.max(high, reaches[index]![1]);
+  });
+  let [from, to] = span;
+  for (const [index, region] of regions.entries()) {
+    if (wall.includes(region)) continue;
+    const [start, end] = reaches[index]!;
+    if (start > high + 2 * slack) to = Math.min(to, (high + start) / 2);
+    else if (end < low - 2 * slack) from = Math.max(from, (end + low) / 2);
+    else if (start < low - 2 * slack || end > high + 2 * slack)
+      throw new HeldEndCutRefused(
+        `Through-hole diameter ${formatSize(radius * 2)} would cut into ` +
+          'material along the hole’s axis beyond the selected wall, with no ' +
+          'gap to stop in before it, so the resize was not applied.'
+      );
+  }
+  return from === span[0] && to === span[1] ? span : [from, to];
+}
 
 /**
  * Cut the wider bore. At a chamfered mouth the cutter must clear the body's
@@ -922,26 +1077,52 @@ function enlargeThroughHole(
     ...steps.map((r) => staged([r])),
     ...(steps.length > 1 ? [staged([...steps].reverse())] : [])
   ];
+  // Stop short of material along the axis beyond the wall (#2793).
+  const spared = (span: [number, number]) =>
+    sparedSpan(kernel, solid, face, geometry, axis, radius, span, cylinder);
   if (!held.start && !held.end) {
-    // Neither end is a step: exactly the cut this function always made.
-    const fullDepthCut = () => ({
-      solid: cut(fullDepth()),
-      boundedCutter: false
-    });
+    // Neither end is a step: the cut this function always made, stopped
+    // short of anything beyond the wall. A cutter stopped in a gap can end
+    // inside a groove's hollow, where the kernel may refuse the plain cut
+    // and accept the annulus.
+    const sparedCut = (span: [number, number]) => {
+      try {
+        return cut(span);
+      } catch {
+        return staged([])(span);
+      }
+    };
+    const fullDepthCut = () => {
+      const reach = fullDepth();
+      const span = spared(reach);
+      return {
+        solid: span === reach ? cut(span) : sparedCut(span),
+        boundedCutter: false
+      };
+    };
     if (hasConicalMouth) return fullDepthCut();
+    const near = bounded();
+    const sparedNear = spared(near);
     try {
-      return { solid: exactCut(kernel, solid, newBore), boundedCutter: true };
+      return {
+        solid:
+          sparedNear === near
+            ? exactCut(kernel, solid, newBore)
+            : sparedCut(sparedNear),
+        boundedCutter: true
+      };
     } catch {
       return fullDepthCut();
     }
   }
-  const spans = hasConicalMouth ? [fullDepth()] : [bounded(), fullDepth()];
-  for (const span of spans) {
+  const spans = hasConicalMouth ? [fullDepth] : [bounded, fullDepth];
+  for (const reach of spans) {
+    const span = spared(reach());
     for (const attempt of attempts) {
       try {
         return {
           solid: attempt(span),
-          boundedCutter: !hasConicalMouth && span === spans[0]
+          boundedCutter: !hasConicalMouth && reach === spans[0]
         };
       } catch {
         // Try the next construction.
