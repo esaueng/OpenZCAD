@@ -297,9 +297,11 @@ export function SheetMetalBendPanel({
                     {...guards(row, 'kFactor')}
                   />
                 </div>
-                {/* The relief has its own row: beside position, radius and K
-                    it ran past the panel's right edge (#2309). */}
-                <div className="sheet-bend-row sheet-bend-row-more">
+                {/* The relief has its own rows: beside position, radius and K
+                    it ran past the panel's right edge (#2309). They keep to
+                    the panel's right, clear of the Tools drawer that can
+                    stand over its left. */}
+                <div className="sheet-bend-row sheet-bend-row-more sheet-bend-row-relief">
                   <span className="sheet-bend-unit">Relief</span>
                   <select
                     className="sheet-bend-select"
@@ -313,31 +315,31 @@ export function SheetMetalBendPanel({
                     <option value="obround">Obround</option>
                     <option value="none">No relief</option>
                   </select>
-                  {row.relief && row.relief.shape !== 'none' ? (
-                    <>
-                      <ExprField
-                        label={`${name} relief width (${unitLabel})`}
-                        value={text(row.relief.width)}
-                        placeholder="Width = T"
-                        optional
-                        evaluate={evaluate}
-                        locked={locked}
-                        onCommit={(value) => set(row, 'reliefWidth', value)}
-                        {...guards(row, 'reliefWidth')}
-                      />
-                      <ExprField
-                        label={`${name} relief extension (${unitLabel})`}
-                        value={text(row.relief.extension)}
-                        placeholder="Extension = T"
-                        optional
-                        evaluate={evaluate}
-                        locked={locked}
-                        onCommit={(value) => set(row, 'reliefExtension', value)}
-                        {...guards(row, 'reliefExtension')}
-                      />
-                    </>
-                  ) : null}
                 </div>
+                {row.relief && row.relief.shape !== 'none' ? (
+                  <div className="sheet-bend-row sheet-bend-row-more sheet-bend-row-relief">
+                    <ExprField
+                      label={`${name} relief width (${unitLabel})`}
+                      value={text(row.relief.width)}
+                      placeholder="Width = T"
+                      optional
+                      evaluate={evaluate}
+                      locked={locked}
+                      onCommit={(value) => set(row, 'reliefWidth', value)}
+                      {...guards(row, 'reliefWidth')}
+                    />
+                    <ExprField
+                      label={`${name} relief extension (${unitLabel})`}
+                      value={text(row.relief.extension)}
+                      placeholder="Extension = T"
+                      optional
+                      evaluate={evaluate}
+                      locked={locked}
+                      onCommit={(value) => set(row, 'reliefExtension', value)}
+                      {...guards(row, 'reliefExtension')}
+                    />
+                  </div>
+                ) : null}
               </li>
             );
           })}

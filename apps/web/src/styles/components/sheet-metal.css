@@ -104,6 +104,12 @@
   padding-left: 22px;
 }
 
+/* The relief select, and its width and extension under it, keep to the
+   panel's right: its left can lie under the open Tools drawer. */
+.sheet-bend-row-relief {
+  justify-content: flex-end;
+}
+
 .sheet-bend-index {
   width: 16px;
   color: var(--color-text-subtle);

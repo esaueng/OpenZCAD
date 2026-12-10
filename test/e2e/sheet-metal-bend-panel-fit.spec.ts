@@ -10,16 +10,18 @@ import {
   test,
   expect,
   stubApi,
+  ALL_PANELS_DOCKED,
   MODEL_ONLY,
   expectBodyCount,
-  revealModelPanel
+  revealModelPanel,
+  type SeedPanelLayout
 } from './openzcad-fixtures';
 
 /**
  * #2309: the Sheet metal bend table, editing a valid two-bend channel (the
  * second bend with an obround relief override), shows every select whole
- * inside the panel at desktop and portrait-tablet widths, with no
- * horizontal scrolling.
+ * inside the panel and within a pointer's reach at desktop and
+ * portrait-tablet widths, with no horizontal scrolling.
  */
 
 const READ = { timeout: 120_000 };
@@ -87,8 +89,8 @@ function channel() {
   }).document;
 }
 
-async function openBendTable(page: Page) {
-  await stubApi(page, { panelLayout: MODEL_ONLY });
+async function openBendTable(page: Page, panelLayout: SeedPanelLayout) {
+  await stubApi(page, { panelLayout });
   await page.goto('/');
   await page.getByRole('button', { name: 'Import project' }).click();
   await page.getByLabel('Import project backup').setInputFiles({
@@ -104,6 +106,13 @@ async function openBendTable(page: Page) {
     )
   });
   await expectBodyCount(page, 1, 60_000);
+  // The Tools drawer stays open over the left of the stage, as it does by
+  // default on a first visit: the selects must stay clear of it.
+  const moreTools = page.getByRole('button', { name: /^More tools/ });
+  if ((await moreTools.getAttribute('aria-expanded')) !== 'true') {
+    await moreTools.click();
+  }
+  await expect(moreTools).toHaveAttribute('aria-expanded', 'true');
   await revealModelPanel(page, 'History');
   await page
     .locator('.feature-row', { hasText: 'Channel' })
@@ -147,6 +156,21 @@ const spill = async (panel: Locator, control: Locator) =>
     await panel.elementHandle()
   );
 
+/**
+ * Whether a pointer at the control's middle and at its dropdown arrow
+ * reaches it: a control can sit inside the panel and still lie under
+ * another surface, such as the open Tools drawer.
+ */
+const reachable = (control: Locator) =>
+  control.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const y = box.top + box.height / 2;
+    return [box.left + box.width / 2, box.right - 8].every((x) => {
+      const top = document.elementFromPoint(x, y);
+      return top !== null && (top === element || element.contains(top));
+    });
+  });
+
 async function expectSelectsWhole(table: Locator) {
   expect(
     await table.evaluate(
@@ -172,38 +196,58 @@ async function expectSelectsWhole(table: Locator) {
       0.5
     );
   }
+  // The panel's left can lie under the open Tools drawer when the model
+  // panels are docked; the relief controls stay at its right, in reach.
+  for (const control of [
+    table.getByRole('combobox', { name: 'Bend 1 relief', exact: true }),
+    table.getByRole('combobox', { name: 'Bend 2 relief', exact: true }),
+    table.getByRole('textbox', { name: 'Bend 2 relief width (mm)' }),
+    table.getByRole('textbox', { name: 'Bend 2 relief extension (mm)' })
+  ]) {
+    expect(
+      await reachable(control),
+      `${await control.getAttribute('aria-label')} is covered`
+    ).toBe(true);
+  }
 }
 
 const VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 800 },
   { name: 'portrait tablet', width: 820, height: 1180 }
 ];
+const LAYOUTS = [
+  { name: 'model only', layout: MODEL_ONLY },
+  { name: 'panels docked', layout: ALL_PANELS_DOCKED }
+];
 
 for (const viewport of VIEWPORTS) {
-  test(
-    `the bend table's position and relief selects show whole at ${viewport.name} width (#2309)`,
-    { tag: '@ci-smoke' },
-    async ({ page }, testInfo) => {
-      test.setTimeout(180_000);
-      await page.setViewportSize(viewport);
-      const table = await openBendTable(page);
-      await expectSelectsWhole(table);
+  for (const { name, layout } of LAYOUTS) {
+    test(
+      `the bend table's selects show whole at ${viewport.name} width, ${name} (#2309)`,
+      { tag: '@ci-smoke' },
+      async ({ page }, testInfo) => {
+        test.setTimeout(180_000);
+        await page.setViewportSize(viewport);
+        const table = await openBendTable(page, layout);
+        await expectSelectsWhole(table);
 
-      // Tabbing from a K-factor lands on that bend's relief, still whole
-      // and with the panel unscrolled.
-      await table.getByLabel('Bend 1 K-factor').focus();
-      await page.keyboard.press('Tab');
-      await expect(
-        table.getByRole('combobox', { name: 'Bend 1 relief', exact: true })
-      ).toBeFocused();
-      await expectSelectsWhole(table);
+        // Tabbing from a K-factor lands on that bend's relief, still whole
+        // and with the panel unscrolled.
+        await table.getByLabel('Bend 1 K-factor').focus();
+        await page.keyboard.press('Tab');
+        await expect(
+          table.getByRole('combobox', { name: 'Bend 1 relief', exact: true })
+        ).toBeFocused();
+        await expectSelectsWhole(table);
 
-      await testInfo.attach(`bend-table-${viewport.width}`, {
-        body: await table.screenshot({
-          path: testInfo.outputPath(`bend-table-${viewport.width}.png`)
-        }),
-        contentType: 'image/png'
-      });
-    }
-  );
+        const shot = `bend-table-${viewport.width}-${name.replace(' ', '-')}`;
+        await testInfo.attach(shot, {
+          body: await page.screenshot({
+            path: testInfo.outputPath(`${shot}.png`)
+          }),
+          contentType: 'image/png'
+        });
+      }
+    );
+  }
 }
