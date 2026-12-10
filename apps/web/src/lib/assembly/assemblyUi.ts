@@ -125,6 +125,42 @@ export function formatAssemblyValue(
     : `${text} ${unitSymbol(unit, lengthUnit)}`;
 }
 
+/**
+ * A sweep's spacing or error bound along its motion, in the motion's unit
+ * (a study's seconds, a joint's degrees or length): at least the unit's
+ * usual decimals (two for seconds), and more where it takes them to show
+ * the first nonzero digit, so a positive span never reads as "0 s"
+ * (#2314). An error bound (`round: 'up'`) rounds up, never claiming more
+ * precision than was found: 1/384 s reads "0.003 s".
+ */
+export function formatSweepSpan(
+  value: number,
+  unit: AssemblyDofUnit | 's',
+  lengthUnit: UnitSystem = 'mm',
+  round: 'nearest' | 'up' = 'nearest'
+): string {
+  const base =
+    unit === 's'
+      ? 2
+      : unit === 'deg'
+        ? 1
+        : assemblyLengthScale(lengthUnit).decimals;
+  const decimals =
+    value > 0 && Number.isFinite(value)
+      ? Math.max(base, -Math.floor(Math.log10(value)))
+      : base;
+  const scale = 10 ** decimals;
+  // Up past a hair of floating-point noise: 0.01 stays 0.01.
+  const rounded =
+    round === 'up'
+      ? Math.ceil(value * scale - 1e-9) / scale
+      : Math.round(value * scale) / scale;
+  const text = (Object.is(rounded, -0) ? 0 : rounded).toFixed(decimals);
+  return unit === 's'
+    ? `${Number(text)} s`
+    : `${text}${unit === 'deg' ? '°' : ` ${unitSymbol(unit, lengthUnit)}`}`;
+}
+
 /** A joint's current values on one line; a rigid joint has none to show. */
 export function jointValueSummary(
   kind: AssemblyJointKind,

@@ -3,6 +3,7 @@ import {
   assemblyName,
   defaultLimit,
   formatAssemblyValue,
+  formatSweepSpan,
   jointValueSummary,
   nextPositionName,
   sliderRange,
@@ -30,6 +31,26 @@ describe('assembly presentation helpers', () => {
     expect(formatAssemblyValue(-0.01, 'deg')).toBe('0.0°');
     expect(jointValueSummary('cylindrical', [90, 5])).toBe('90.0° · 5.0 mm');
     expect(jointValueSummary('rigid', [])).toBe('Fixed');
+  });
+
+  it('never shows a positive sweep span as zero, and rounds a bound up (#2314)', () => {
+    // A 1 s study: 1/24 s apart, each turn found to within 1/384 s.
+    expect(formatSweepSpan(1 / 24, 's')).toBe('0.04 s');
+    expect(formatSweepSpan(1 / 384, 's', 'mm', 'up')).toBe('0.003 s');
+    expect(formatSweepSpan(1 / 384, 's')).toBe('0.003 s');
+    expect(formatSweepSpan(0.0042, 's')).toBe('0.004 s');
+    expect(formatSweepSpan(2 / 24 / 16, 's', 'mm', 'up')).toBe('0.006 s');
+    // Exactly representable bounds stay as they are.
+    expect(formatSweepSpan(0.01, 's', 'mm', 'up')).toBe('0.01 s');
+    expect(formatSweepSpan(0.5, 's', 'mm', 'up')).toBe('0.5 s');
+    expect(formatSweepSpan(10, 's')).toBe('10 s');
+    expect(formatSweepSpan(0, 's', 'mm', 'up')).toBe('0 s');
+    // Turns and lengths keep their decimals, a bound rounded up.
+    expect(formatSweepSpan(10, 'deg')).toBe('10.0°');
+    expect(formatSweepSpan(10 / 16, 'deg', 'mm', 'up')).toBe('0.7°');
+    expect(formatSweepSpan(0.02, 'deg', 'mm', 'up')).toBe('0.02°');
+    expect(formatSweepSpan(80 / 36 / 16, 'mm', 'mm', 'up')).toBe('0.2 mm');
+    expect(formatSweepSpan(0.111, 'mm', 'inch', 'up')).toBe('0.12 in');
   });
 
   it('labels lengths in the document unit (review I56)', () => {

@@ -29,7 +29,8 @@ import {
 import { assemblyRuntime } from '../../lib/assembly/assemblyRuntime';
 import {
   dofLabel,
-  formatAssemblyValue
+  formatAssemblyValue,
+  formatSweepSpan
 } from '../../lib/assembly/assemblyUi';
 import {
   NO_INTERFERENCE_ROWS,
@@ -252,6 +253,12 @@ export function AssemblyMotionInterference({
     unit === 's'
       ? `${formatNumber(Math.round(value * 100) / 100)} s`
       : formatAssemblyValue(value, unit, document.units);
+  // A spacing, and an upper bound on where a start or end lies: rounded up
+  // and never shown as zero (#2314).
+  const span = (value: number, unit: AssemblyDofUnit | 's') =>
+    formatSweepSpan(value, unit, document.units);
+  const bound = (value: number, unit: AssemblyDofUnit | 's') =>
+    formatSweepSpan(value, unit, document.units, 'up');
 
   const start = () => {
     if (!selected || selected.unavailable) return;
@@ -619,7 +626,7 @@ export function AssemblyMotionInterference({
                             {`Positions that could not be checked exactly lie beside this overlap: ${pair.overlaps
                               .map(
                                 (stretch) =>
-                                  `it may start up to ${format(stretch.fromWithin, done.unit)} before ${format(stretch.from, done.unit)} and end up to ${format(stretch.toWithin, done.unit)} after ${format(stretch.to, done.unit)}`
+                                  `it may start up to ${bound(stretch.fromWithin, done.unit)} before ${format(stretch.from, done.unit)} and end up to ${bound(stretch.toWithin, done.unit)} after ${format(stretch.to, done.unit)}`
                               )
                               .join('; ')}.`}
                           </p>
@@ -666,7 +673,7 @@ export function AssemblyMotionInterference({
               .join(' · ')}
           </p>
           <p className="assembly-muted">
-            {`Sampled: ${plural(evenly, 'position')}, every ${format(done.report.step, done.unit)}${refined > 0 ? `, plus ${refined} more between them where a result changes` : ''}, with each start and end found to within ${format(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
+            {`Sampled: ${plural(evenly, 'position')}, every ${span(done.report.step, done.unit)}${refined > 0 ? `, plus ${refined} more between them where a result changes` : ''}, with each start and end found to within ${bound(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
           </p>
         </>
       ) : null}

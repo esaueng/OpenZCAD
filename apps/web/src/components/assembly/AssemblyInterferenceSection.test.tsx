@@ -453,7 +453,7 @@ describe('Interference through motion (AS04)', () => {
       name: 'Blade A and Blade B: 85.6° to 184.4°'
     });
     expect(section()).toHaveTextContent(
-      'Sampled: 37 positions, every 10.0°, plus 8 more between them where a result changes, with each start and end found to within 0.6° where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.'
+      'Sampled: 37 positions, every 10.0°, plus 8 more between them where a result changes, with each start and end found to within 0.7° where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.'
     );
     fireEvent.click(row);
     expect(section()).toHaveTextContent('Largest overlap at 184.4°');
@@ -983,6 +983,15 @@ describe('Interference through motion (AS04)', () => {
       'Sampled: 25 positions, every 0.08 s, plus 8 more between them where a result changes, with each start and end'
     );
     expect(section()).not.toHaveTextContent('33 positions, every');
+  });
+
+  it("shows a short study's boundary tolerance as a positive upper bound (#2314)", async () => {
+    const { section } = await sweepStudy(1);
+    // 24 steps over 1 s, halved four times: 1/384 s, about 2.6 ms.
+    expect(section()).toHaveTextContent(
+      'Sampled: 25 positions, every 0.04 s, plus 8 more between them where a result changes, with each start and end found to within 0.003 s where the positions beside it could be checked exactly.'
+    );
+    expect(section()).not.toHaveTextContent('within 0 s');
   });
 
   it('does not say no overlap for a position the check never answered', async () => {
