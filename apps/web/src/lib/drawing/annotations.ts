@@ -1150,6 +1150,12 @@ export type ResolvedAnnotation =
       from: UV;
       to: UV;
       value: number;
+      /**
+       * #2392: a Distance between targets at different depths along the
+       * view direction: `value` is the gap the view plane shows, and the
+       * label ends in {@link PROJECTED_DISTANCE_QUALIFIER}.
+       */
+      projected?: true;
       label: string;
       /** v68: a stacked or framed label's parts; absent is `label` alone. */
       text?: DimensionText;
@@ -2334,7 +2340,9 @@ function resolveToleranceAnnotation(
 function straightEnds(
   view: DrawingView,
   edge: EdgeTopology
-): { ok: true; ends: [UV, UV] } | { ok: false; reason: AnnotationBreak } {
+):
+  | { ok: true; ends: [UV, UV]; depth: number }
+  | { ok: false; reason: AnnotationBreak } {
   if (edge.curve?.type !== 'LINE') return { ok: false, reason: 'not-straight' };
   const ends = edgeEndsWithDepth(view, edge);
   if (!ends) return { ok: false, reason: 'not-straight' };
@@ -2345,7 +2353,7 @@ function straightEnds(
   // it makes on the page is not the part's.
   if (!parallelToView(a, b, length))
     return { ok: false, reason: 'foreshortened' };
-  return { ok: true, ends: [a.uv, b.uv] };
+  return { ok: true, ends: [a.uv, b.uv], depth: a.depth };
 }
 
 /** v73: the sheet's annotations by id, for points that marks mark. */
@@ -2435,10 +2443,72 @@ function markPoint(
   return { ok: true, point: pointAt(frame, crossed.point, crossed.depth) };
 }
 
-/** v75: a distance target in the view: a disc (a point is one of radius 0) or a line. */
+/**
+ * v75: a distance target in the view: a disc (a point is one of radius 0) or
+ * a line. A line's `depth` is undefined when it does not lie in one plane
+ * parallel to the view (a centreline between edges at different depths).
+ */
 type DistanceShape =
   | { kind: 'disc'; center: UV; depth: number; radius: number }
-  | { kind: 'line'; a: UV; b: UV };
+  | { kind: 'line'; a: UV; b: UV; depth: number | undefined };
+
+/**
+ * #2392: what a Distance whose targets lie at different depths along the
+ * view direction appends to its value. It measures the gap the view plane
+ * shows, not the targets' separation in space, and says so on the sheet and
+ * in every export.
+ */
+export const PROJECTED_DISTANCE_QUALIFIER = 'PROJECTED';
+
+/**
+ * The depth every one of `depths` shares, within the tolerance
+ * {@link parallelToView} allows over `span`; undefined when any is unknown
+ * or they differ.
+ */
+function sharedDepth(
+  depths: readonly (number | undefined)[],
+  span: number
+): number | undefined {
+  const first = depths[0];
+  if (first === undefined) return undefined;
+  for (const depth of depths)
+    if (
+      depth === undefined ||
+      Math.abs(depth - first) > 1e-6 * Math.max(1, span)
+    )
+      return undefined;
+  return first;
+}
+
+/**
+ * #2392: the depth a straight centreline lies at in `view`: its two points',
+ * or the four ends of the edges it runs midway between, when they share one.
+ * `span` is its drawn length.
+ */
+function centerlineDepth(
+  line: Extract<DrawingGeometryAnnotation, { kind: 'centerline' }>,
+  view: DrawingView,
+  bodies: AnnotationBodies,
+  marks: MarkLookup | undefined,
+  span: number
+): number | undefined {
+  const depths: number[] = [];
+  if (line.mode === 'lines')
+    for (const ref of line.edges) {
+      const found = lookupEdge(ref, view, bodies);
+      const ends = found.ok ? edgeEndsWithDepth(view, found.edge) : null;
+      if (!ends) return undefined;
+      depths.push(ends[0].depth, ends[1].depth);
+    }
+  else if (line.mode === 'points')
+    for (const ref of [line.from, line.to]) {
+      const found = pointOf(view, ref, bodies, null, null, marks);
+      if (!found.ok) return undefined;
+      depths.push(found.point.depth);
+    }
+  else return undefined;
+  return sharedDepth(depths, span);
+}
 
 type DistanceEnd =
   { ok: true; end: DistanceShape } | { ok: false; reason: AnnotationBreak };
@@ -2470,7 +2540,12 @@ function distanceEnd(
     if (!straight.ok) return straight;
     return {
       ok: true,
-      end: { kind: 'line', a: straight.ends[0], b: straight.ends[1] }
+      end: {
+        kind: 'line',
+        a: straight.ends[0],
+        b: straight.ends[1],
+        depth: straight.depth
+      }
     };
   }
   if ('circle' in target) {
@@ -2501,7 +2576,19 @@ function distanceEnd(
   const segment =
     drawn.resolved.kind === 'centerline' ? drawn.resolved.segment : undefined;
   if (!segment) return { ok: false, reason: 'mark-missing' };
-  return { ok: true, end: { kind: 'line', a: segment[0], b: segment[1] } };
+  const span = Math.hypot(
+    segment[1][0] - segment[0][0],
+    segment[1][1] - segment[0][1]
+  );
+  return {
+    ok: true,
+    end: {
+      kind: 'line',
+      a: segment[0],
+      b: segment[1],
+      depth: centerlineDepth(line, view, bodies, marks, span)
+    }
+  };
 }
 
 /**
@@ -2997,6 +3084,23 @@ export function resolveDrawingAnnotation(
       const du = feet.to[0] - feet.from[0];
       const dv = feet.to[1] - feet.from[1];
       const value = Math.hypot(du, dv);
+      // #2392: targets at different depths along the view direction are
+      // further apart in space than the gap the view shows. The value stays
+      // that view-plane gap, and the label says it is projected. (Two discs
+      // at different depths never get here: distanceFeet refuses them.)
+      const projected =
+        sharedDepth(
+          ends.map(({ end }) => end.depth),
+          value
+        ) === undefined;
+      const stated = projected
+        ? {
+            ...annotation,
+            suffix: annotation.suffix
+              ? `${annotation.suffix} ${PROJECTED_DISTANCE_QUALIFIER}`
+              : PROJECTED_DISTANCE_QUALIFIER
+          }
+        : annotation;
       return {
         ok: true,
         resolved: {
@@ -3005,7 +3109,8 @@ export function resolveDrawingAnnotation(
           from: feet.from,
           to: feet.to,
           value,
-          ...formatDimension(annotation, measuredLength('', value), format)
+          ...(projected ? { projected: true as const } : {}),
+          ...formatDimension(stated, measuredLength('', value), format)
         }
       };
     }
