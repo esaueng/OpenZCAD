@@ -684,6 +684,35 @@ describe('Interference through motion (AS04)', () => {
     ).toHaveTextContent(groundedReason);
   });
 
+  it("names each of a ball joint's turns that share one range (#2316)", () => {
+    const fixture = scissorsManager({ joint: true, ball: true });
+    render(
+      <AssemblyPanel
+        document={fixture.live()}
+        execute={recordingExecute(fixture.manager).execute}
+        onStatus={vi.fn()}
+        checkInterference={async () => ({ pairs: [], missing: [] })}
+        checkInterferenceSweep={sweep}
+      />
+    );
+    const picker = within(
+      screen.getByRole('region', { name: 'Interference' })
+    ).getByRole('combobox', { name: 'Motion to check' });
+    const names = within(picker)
+      .getAllByRole('option')
+      .map((option) => option.textContent);
+    expect(names).toEqual([
+      'Pivot · Turn Z (0.0° to 360.0°)',
+      'Pivot · Turn Y (0.0° to 360.0°)',
+      'Pivot · Turn X (0.0° to 360.0°)'
+    ]);
+    // Each is told apart by its accessible name, and picking one shows it.
+    for (const name of names)
+      expect(within(picker).getByRole('option', { name })).toBeEnabled();
+    fireEvent.change(picker, { target: { value: 'joint:joint_pin:1' } });
+    expect(picker).toHaveDisplayValue('Pivot · Turn Y (0.0° to 360.0°)');
+  });
+
   it('does not post a sweep of one motion once another is chosen', async () => {
     const fixture = scissorsManager({ joint: true });
     fixture.manager.execute(

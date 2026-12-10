@@ -27,7 +27,10 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { assemblyRuntime } from '../../lib/assembly/assemblyRuntime';
-import { formatAssemblyValue } from '../../lib/assembly/assemblyUi';
+import {
+  dofLabel,
+  formatAssemblyValue
+} from '../../lib/assembly/assemblyUi';
 import {
   NO_INTERFERENCE_ROWS,
   type InterferenceRows
@@ -182,9 +185,16 @@ export function AssemblyMotionInterference({
           jointId: joint.id,
           dof
         };
+        // A joint with more than one free value names which one moves, as
+        // its details and the motion timeline do (#2316): a ball's three
+        // turns can share one range.
+        const motion =
+          units.length > 1
+            ? `${joint.name} · ${dofLabel(joint.kind, dof)}`
+            : joint.name;
         out.push({
           value: sourceValue(source),
-          label: `${joint.name} (${formatAssemblyValue(range.min, unit, document.units)} to ${formatAssemblyValue(range.max, unit, document.units)})`,
+          label: `${motion} (${formatAssemblyValue(range.min, unit, document.units)} to ${formatAssemblyValue(range.max, unit, document.units)})`,
           source,
           unavailable: assemblySweepGroundedRefusal(
             set,
