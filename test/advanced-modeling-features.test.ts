@@ -411,6 +411,67 @@ describe('advanced exact modeling features', { timeout: 30_000 }, () => {
     });
   });
 
+  it('does not pass off an apex behind the closing face as a true apex (#2326)', async () => {
+    // A 2e-6 mm thick run with the point far below it. The triangles to the
+    // point would run back through the body and an unsigned volume cannot
+    // tell, so the exact rebuild is declined and the kernel's cap is named.
+    let document = createProjectDocument('Back apex', toUserId('user_back'));
+    const lower = addSection(document, 'Lower', 0, {
+      objectKind: 'rectangle',
+      width: 8,
+      height: 8,
+      centerX: 0,
+      centerY: 0
+    });
+    document = lower.document;
+    const upper = addSection(document, 'Upper', 0.000002, {
+      objectKind: 'rectangle',
+      width: 4,
+      height: 4,
+      centerX: 0,
+      centerY: 0
+    });
+    const lofted = loftSections(upper.document, {
+      name: 'Back apex loft',
+      sections: [lower.section, upper.section],
+      mode: 'ruled',
+      endPoint: { x: 0, y: 0, z: -500_000 }
+    });
+    const derived = await adapter.syncDocument(lofted.document);
+    expect(derived.warnings).not.toEqual([]);
+    expect(derived.warnings.join('\n')).toMatch(
+      /Back apex loft[\s\S]*apex point is approximated: the kernel ends this loft in a flat cap 2\.0e-6 mm across/
+    );
+  });
+
+  it('ends in the point when a section corner sits just beneath it (#2326)', async () => {
+    let document = createProjectDocument('Corner apex', toUserId('user_cnr'));
+    const lower = addSection(document, 'Lower', 0, {
+      objectKind: 'rectangle',
+      width: 4,
+      height: 4,
+      centerX: 0,
+      centerY: 0
+    });
+    document = lower.document;
+    const upper = addSection(document, 'Upper', 10, {
+      objectKind: 'rectangle',
+      width: 8,
+      height: 8,
+      centerX: 0,
+      centerY: 0
+    });
+    const lofted = loftSections(upper.document, {
+      name: 'Corner apex loft',
+      sections: [lower.section, upper.section],
+      mode: 'ruled',
+      endPoint: { x: 4, y: 4, z: 10.00005 }
+    });
+    const derived = await adapter.syncDocument(lofted.document);
+    expect(derived.warnings).toEqual([]);
+    expect(derived.bodyRepresentations[lofted.bodyId]?.faceCount).toBe(9);
+  });
+
   it('keeps an apex the model can barely measure', async () => {
     // The other edge of the same comparison: the slack has to be small enough
     // that a legitimately tiny apex is not thrown away as measurement noise.

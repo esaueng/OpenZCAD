@@ -84,9 +84,9 @@ import {
 } from './exact-shape-utils';
 import { MEASUREMENT_DEFLECTION } from './exact-witnesses';
 import {
-  apexCapSpan,
   apexCapWarning,
-  endsInApexVertex,
+  apexVertices,
+  endsInApex,
   sewLoftApex
 } from './exact-loft-apex';
 import { fuseUniformSolid } from './exact-boolean-helpers';
@@ -2620,20 +2620,17 @@ export function buildLoft(
   // otherwise sew the true apex, and only when that cannot be proved keep
   // the kernel's cap and say so with its measured size.
   let apexed = validated;
-  if (!endsInApexVertex(kernel, validated, options.endPoint)) {
+  const near = apexVertices(kernel, validated, plain.solid, options.endPoint);
+  if (!endsInApex(near, options.endPoint)) {
     const sewn = sewLoftApex(
       kernel,
       plain.solid,
       plain.volume,
       faces[faces.length - 1]!,
-      closingPlane,
       options.endPoint
     );
-    if (sewn === null) {
-      warn(apexCapWarning(apexCapSpan(kernel, validated, options.endPoint)));
-    } else {
-      apexed = sewn;
-    }
+    if (sewn === null) warn(apexCapWarning(near));
+    else apexed = sewn;
   }
   return {
     solids: [apexed],

@@ -6,7 +6,7 @@ A Loft Point end now terminates in one vertex at the authored point
 ([#2326](https://github.com/esaueng/OpenZCAD/issues/2326)): the pinned
 kernel's apex loft rings the point with a 1e-6 mm flat square cap, so the
 adapter sews the plain loft, less its closing section face, to one exact
-planar triangle per closing edge. The rebuild is admitted only as a valid
+planar triangle per closing edge. The rebuild is admitted only for a point on the closing face's outward side, as a valid
 closed solid with one new vertex, at the point, measuring the plain loft plus
 the analytic pyramid over the closing section; otherwise the kernel build is
 kept with a Diagnostics warning giving the cap's measured size. The issue's
