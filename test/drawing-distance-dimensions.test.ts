@@ -634,6 +634,93 @@ describe('#2392 a Distance across a depth difference is marked projected', () =>
     expect(labelOf(sheet, back.bodies)).toBe('20');
   });
 
+  it('reads depths independent of pick order and of the near-tolerance slope of a line', async () => {
+    const { bodies, aId, bId, b } = await rails(0);
+    // Straight edges added to the first rail, by hash.
+    let next = 9000;
+    const extra: EdgeTopology[] = [];
+    const edge = (from: number[], to: number[]): Ref => {
+      next += 1;
+      extra.push({
+        topologyId: `extra-${next}`,
+        hash: next,
+        curve: { type: 'LINE' },
+        vertexIds: [next * 2, next * 2 + 1],
+        points: [...from, ...to]
+      });
+      return { bodyId: aId, hash: next };
+    };
+    const resolveIn = (annotations: DrawingAnnotation[]) => {
+      const body = bodies[aId]!;
+      const withExtra = {
+        ...bodies,
+        [aId]: {
+          ...body,
+          topology: {
+            ...body.topology!,
+            edges: [...body.topology!.edges, ...extra]
+          }
+        }
+      };
+      return labelOf(sheetOf([aId, bId], annotations), withExtra);
+    };
+    const top = bodies[bId]!.bbox.max.z;
+    const rows = 20 + bodies[bId]!.bbox.min.y;
+
+    // An intersection mark where a level edge crosses one 15 above it on
+    // the page: the point has no one depth, whichever edge was picked first.
+    const level = edge([-5, rows, top], [45, rows, top]);
+    const lifted = edge([10, rows - 5, top + 15], [10, rows + 5, top + 15]);
+    const flat = edge([10, rows - 5, top], [10, rows + 5, top]);
+    const fromMark = (edges: [Ref, Ref]) =>
+      resolveIn([
+        {
+          annotationId: id('x'),
+          kind: 'intersection-mark',
+          viewId: topId,
+          edges,
+          placementMm: at
+        },
+        distance(
+          'rails',
+          topId,
+          { point: { anchor: 'mark', annotationId: id('x') } },
+          { line: b }
+        )
+      ]);
+    expect(fromMark([level, lifted])).toBe('20 PROJECTED');
+    expect(fromMark([lifted, level])).toBe('20 PROJECTED');
+    expect(fromMark([level, flat])).toBe('20');
+    expect(fromMark([flat, level])).toBe('20');
+
+    // Two long lines, each level within the tolerance of its own length,
+    // whose page-left ends differ in depth by more than that of their gap.
+    const long1 = edge([0, 100, 0], [1000, 100, 0.0008]);
+    const long2 = edge([250, 120, 0.0002], [1250, 120, 0.001]);
+    expect(
+      resolveIn([distance('rails', topId, { line: long1 }, { line: long2 })])
+    ).toBe('20');
+
+    // A centreline between a level edge and one sloping into the view past
+    // a line's tolerance: projected, whichever edge it names first.
+    const even = edge([0, 200, 0], [100, 200, 0]);
+    const tilted = edge([0, 240, 0.00009], [100, 240, -0.00009]);
+    const toCentreline = (edges: [Ref, Ref]) =>
+      resolveIn([
+        {
+          annotationId: id('mid'),
+          kind: 'centerline',
+          viewId: topId,
+          mode: 'lines',
+          edges,
+          placementMm: at
+        },
+        distance('rails', topId, { centerline: id('mid') }, { line: even })
+      ]);
+    expect(toCentreline([even, tilted])).toBe('20 PROJECTED');
+    expect(toCentreline([tilted, even])).toBe('20 PROJECTED');
+  });
+
   it('carries the qualifier into SVG, DXF and PDF exports', async () => {
     const exports = async (lift: number) => {
       const { document, bodies, aId, bId, a, b } = await rails(lift);

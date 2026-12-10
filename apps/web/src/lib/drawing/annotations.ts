@@ -1782,6 +1782,12 @@ interface ViewPoint {
   depth: number;
   /** The same point in model space. */
   model: Vector3;
+  /**
+   * #2392: at an intersection mark, the second edge's depth where the two
+   * edges cross on the page (`depth` is the first's). They differ when the
+   * edges pass each other at different depths.
+   */
+  crossDepth?: number;
 }
 
 /** {@link edgeEndsInPageOrder}, keeping each end's depth. */
@@ -2353,7 +2359,9 @@ function straightEnds(
   // it makes on the page is not the part's.
   if (!parallelToView(a, b, length))
     return { ok: false, reason: 'foreshortened' };
-  return { ok: true, ends: [a.uv, b.uv], depth: a.depth };
+  // Its middle's depth: the ends agree within that tolerance, and neither
+  // stands for the line better than the other.
+  return { ok: true, ends: [a.uv, b.uv], depth: (a.depth + b.depth) / 2 };
 }
 
 /** v73: the sheet's annotations by id, for points that marks mark. */
@@ -2375,7 +2383,7 @@ function crossing(
   view: DrawingView,
   edges: readonly EdgeTopology[]
 ):
-  | { ok: true; point: UV; depth: number; near: [UV, UV] }
+  | { ok: true; point: UV; depth: number; crossDepth: number; near: [UV, UV] }
   | { ok: false; reason: AnnotationBreak } {
   // Where the lines cross on the page: an edge sloping into the view still
   // has one, so only straightness is asked of it, not true length.
@@ -2404,6 +2412,9 @@ function crossing(
   const t =
     ((a2.uv[0] - a1.uv[0]) * e2[1] - (a2.uv[1] - a1.uv[1]) * e2[0]) / cross;
   const point: UV = [a1.uv[0] + t * e1[0], a1.uv[1] + t * e1[1]];
+  // The same point along the second line.
+  const s =
+    ((a2.uv[0] - a1.uv[0]) * e1[1] - (a2.uv[1] - a1.uv[1]) * e1[0]) / cross;
   const nearer = ([a, b]: [ViewPoint, ViewPoint]): UV =>
     Math.hypot(a.uv[0] - point[0], a.uv[1] - point[1]) <=
     Math.hypot(b.uv[0] - point[0], b.uv[1] - point[1])
@@ -2413,6 +2424,7 @@ function crossing(
     ok: true,
     point,
     depth: a1.depth + t * (b1.depth - a1.depth),
+    crossDepth: a2.depth + s * (b2.depth - a2.depth),
     near: [nearer(lines[0]!), nearer(lines[1]!)]
   };
 }
@@ -2440,17 +2452,27 @@ function markPoint(
   if (edges[0] === edges[1]) return { ok: false, reason: 'ambiguous' };
   const crossed = crossing(view, edges);
   if (!crossed.ok) return crossed;
-  return { ok: true, point: pointAt(frame, crossed.point, crossed.depth) };
+  return {
+    ok: true,
+    point: {
+      ...pointAt(frame, crossed.point, crossed.depth),
+      crossDepth: crossed.crossDepth
+    }
+  };
 }
 
 /**
  * v75: a distance target in the view: a disc (a point is one of radius 0) or
- * a line. A line's `depth` is undefined when it does not lie in one plane
- * parallel to the view (a centreline between edges at different depths).
+ * a line. #2392: `depths` are the depths along the view direction of what
+ * it stands on (a line's middle, a crossing's two edges, a centreline's
+ * points or edge ends), undefined where one cannot be read; `span` is its
+ * drawn length (0 for a disc), which sizes the tolerance they are compared
+ * within.
  */
-type DistanceShape =
+type DistanceShape = (
   | { kind: 'disc'; center: UV; depth: number; radius: number }
-  | { kind: 'line'; a: UV; b: UV; depth: number | undefined };
+  | { kind: 'line'; a: UV; b: UV }
+) & { depths: readonly (number | undefined)[]; span: number };
 
 /**
  * #2392: what a Distance whose targets lie at different depths along the
@@ -2461,53 +2483,59 @@ type DistanceShape =
 export const PROJECTED_DISTANCE_QUALIFIER = 'PROJECTED';
 
 /**
- * The depth every one of `depths` shares, within the tolerance
- * {@link parallelToView} allows over `span`; undefined when any is unknown
- * or they differ.
+ * Whether `depths` all lie in one plane parallel to the view, within the
+ * tolerance {@link parallelToView} allows over `span`: their whole range is
+ * compared, so the order they are listed in never matters. An unknown depth
+ * is never level.
  */
-function sharedDepth(
+function levelDepths(
   depths: readonly (number | undefined)[],
   span: number
-): number | undefined {
-  const first = depths[0];
-  if (first === undefined) return undefined;
-  for (const depth of depths)
-    if (
-      depth === undefined ||
-      Math.abs(depth - first) > 1e-6 * Math.max(1, span)
-    )
-      return undefined;
-  return first;
+): boolean {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const depth of depths) {
+    if (depth === undefined) return false;
+    low = Math.min(low, depth);
+    high = Math.max(high, depth);
+  }
+  return high - low <= 1e-6 * Math.max(1, span);
 }
 
 /**
- * #2392: the depth a straight centreline lies at in `view`: its two points',
- * or the four ends of the edges it runs midway between, when they share one.
- * `span` is its drawn length.
+ * #2392: the depths a straight centreline stands on in `view`: its two
+ * points' (both edges' at a crossing), or the four ends of the edges it runs
+ * midway between.
  */
-function centerlineDepth(
+function centerlineDepths(
   line: Extract<DrawingGeometryAnnotation, { kind: 'centerline' }>,
   view: DrawingView,
   bodies: AnnotationBodies,
-  marks: MarkLookup | undefined,
-  span: number
-): number | undefined {
-  const depths: number[] = [];
+  marks: MarkLookup | undefined
+): { depths: (number | undefined)[]; span: number } {
+  const depths: (number | undefined)[] = [];
+  let span = 0;
   if (line.mode === 'lines')
     for (const ref of line.edges) {
       const found = lookupEdge(ref, view, bodies);
       const ends = found.ok ? edgeEndsWithDepth(view, found.edge) : null;
-      if (!ends) return undefined;
+      if (!ends) return { depths: [undefined], span };
       depths.push(ends[0].depth, ends[1].depth);
+      span = Math.max(
+        span,
+        Math.hypot(ends[1].uv[0] - ends[0].uv[0], ends[1].uv[1] - ends[0].uv[1])
+      );
     }
   else if (line.mode === 'points')
     for (const ref of [line.from, line.to]) {
       const found = pointOf(view, ref, bodies, null, null, marks);
-      if (!found.ok) return undefined;
+      if (!found.ok) return { depths: [undefined], span };
       depths.push(found.point.depth);
+      if (found.point.crossDepth !== undefined)
+        depths.push(found.point.crossDepth);
     }
-  else return undefined;
-  return sharedDepth(depths, span);
+  else depths.push(undefined);
+  return { depths, span };
 }
 
 type DistanceEnd =
@@ -2529,7 +2557,12 @@ function distanceEnd(
         kind: 'disc',
         center: found.point.uv,
         depth: found.point.depth,
-        radius: 0
+        radius: 0,
+        depths:
+          found.point.crossDepth === undefined
+            ? [found.point.depth]
+            : [found.point.depth, found.point.crossDepth],
+        span: 0
       }
     };
   }
@@ -2544,7 +2577,11 @@ function distanceEnd(
         kind: 'line',
         a: straight.ends[0],
         b: straight.ends[1],
-        depth: straight.depth
+        depths: [straight.depth],
+        span: Math.hypot(
+          straight.ends[1][0] - straight.ends[0][0],
+          straight.ends[1][1] - straight.ends[0][1]
+        )
       }
     };
   }
@@ -2559,7 +2596,9 @@ function distanceEnd(
         kind: 'disc',
         center: circle.center,
         depth: circle.depth,
-        radius: circle.radius
+        radius: circle.radius,
+        depths: [circle.depth],
+        span: 0
       }
     };
   }
@@ -2576,17 +2615,18 @@ function distanceEnd(
   const segment =
     drawn.resolved.kind === 'centerline' ? drawn.resolved.segment : undefined;
   if (!segment) return { ok: false, reason: 'mark-missing' };
-  const span = Math.hypot(
-    segment[1][0] - segment[0][0],
-    segment[1][1] - segment[0][1]
-  );
+  const under = centerlineDepths(line, view, bodies, marks);
   return {
     ok: true,
     end: {
       kind: 'line',
       a: segment[0],
       b: segment[1],
-      depth: centerlineDepth(line, view, bodies, marks, span)
+      depths: under.depths,
+      span: Math.max(
+        under.span,
+        Math.hypot(segment[1][0] - segment[0][0], segment[1][1] - segment[0][1])
+      )
     }
   };
 }
@@ -3088,11 +3128,10 @@ export function resolveDrawingAnnotation(
       // further apart in space than the gap the view shows. The value stays
       // that view-plane gap, and the label says it is projected. (Two discs
       // at different depths never get here: distanceFeet refuses them.)
-      const projected =
-        sharedDepth(
-          ends.map(({ end }) => end.depth),
-          value
-        ) === undefined;
+      const projected = !levelDepths(
+        ends.flatMap(({ end }) => end.depths),
+        Math.max(value, ...ends.map(({ end }) => end.span))
+      );
       const stated = projected
         ? {
             ...annotation,
