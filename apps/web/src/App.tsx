@@ -34266,13 +34266,16 @@ export function App() {
       ? inPlace.slots.bodies.map((body) => body.bodyId).join(',')
       : null;
   // Again after an undo or redo, which clears the selection while the
-  // command keeps its bodies.
+  // command keeps its bodies, and for each new command session: a History
+  // row opened straight from another edit with the same picks (#3004)
+  // writes its row's selection first, and its own picks must replace it.
+  const inPlaceSessionId = inPlace.sessionId;
   useEffect(() => {
     if (inPlaceBodyIds === null) return;
     const picks = inPlaceBodyIds ? (inPlaceBodyIds.split(',') as BodyId[]) : [];
     commandPickBodyIdsRef.current = picks;
     setSelectedBodyIds(picks);
-  }, [inPlaceBodyIds, inPlaceBaseVersion]);
+  }, [inPlaceBodyIds, inPlaceBaseVersion, inPlaceSessionId]);
   /**
    * What a fillet's or chamfer's card offered besides its fields: every
    * edge of the body at once (or none), and a chamfer's two setbacks

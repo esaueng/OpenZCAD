@@ -136,7 +136,7 @@
   "import-project-switch.spec.ts": 10,
   "imported-box-shell.spec.ts": 8,
   "in-place-fillet-refused-radius.spec.ts": 11,
-  "in-place-history-edit.spec.ts": 12,
+  "in-place-history-edit.spec.ts": 20,
   "in-place-primitives.spec.ts": 31,
   "in-place-refused-value-chip.spec.ts": 20,
   "in-place-thread.spec.ts": 101,
