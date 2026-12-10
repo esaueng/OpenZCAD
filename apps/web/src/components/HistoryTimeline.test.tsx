@@ -705,7 +705,14 @@ describe('HistoryTimeline', () => {
             localAppend={{ projectId: 'history', nodeId: 'node-5', version: 5 }}
           />
         );
-      return { host, append, props };
+      const rerender = (next: ComponentProps<typeof HistoryTimeline>) =>
+        view.rerender(
+          <HistoryTimeline
+            {...next}
+            localAppend={{ projectId: 'history', nodeId: 'node-5', version: 5 }}
+          />
+        );
+      return { host, append, props, rerender };
     }
 
     afterEach(() => {
@@ -763,6 +770,42 @@ describe('HistoryTimeline', () => {
       ).toBeInTheDocument();
       // A new query shows it, with no scroll or resize to remeasure on.
       fireEvent.change(input, { target: { value: 'Feature 5' } });
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+    });
+
+    it('drops the shortcut when closing Find lifts its row into view', () => {
+      const { host, append, props, rerender } = mountInPanel(130, {
+        findOpen: true
+      });
+      // The open Find bar pushes the rows down by 40px.
+      const findBarHeight = () =>
+        host.querySelector('.history-find') ? 40 : 0;
+      vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(
+        function (this: HTMLElement) {
+          const id = this.getAttribute('data-node-id');
+          const top = id
+            ? (Number(id.replace('node-', '')) - 1) * ROW +
+              findBarHeight() -
+              host.scrollTop
+            : 0;
+          const height = id ? ROW : 0;
+          return { top, bottom: top + height, height } as DOMRect;
+        }
+      );
+      append();
+      // Feature 5 spans 144-170px under the Find bar: below a 130px panel.
+      expect(
+        screen.getByRole('button', { name: 'Show new operation: Feature 5' })
+      ).toBeInTheDocument();
+      // Closed, the bar goes and the row rises to 104-130px: its middle
+      // shows, though the rows, the list and the panel keep their sizes.
+      rerender({
+        ...props,
+        findOpen: false,
+        features: [...props.features, feature(5)]
+      });
       expect(
         screen.queryByRole('button', { name: /Show new operation/ })
       ).toBeNull();

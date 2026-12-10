@@ -1524,20 +1524,27 @@ export function HistoryTimeline({
           (summaries[index] ?? '').toLowerCase().includes(needle))
     );
   const filtering = needle.length > 0 || related !== null || problems;
-  // The rows on screen, while a New shortcut waits: a Find change can bring
-  // its row into view without a scroll or a resize.
-  const visibleKey = pendingAppendId
-    ? visible.map(({ feature }) => feature.id).join('\n')
-    : '';
-  useLayoutEffect(() => {
-    if (pendingAppendId) dropPendingInView();
-  }, [pendingAppendId, visibleKey, dropPendingInView]);
   // Only rows on screen act: a step a filter hides is never deleted unseen.
   const batchIds = onDeleteFeatures
     ? visible
         .filter(({ feature }) => batch.has(feature.featureId))
         .map(({ feature }) => feature.featureId)
     : [];
+  // While a New shortcut waits: the rows on screen and the bars above them.
+  // A Find change, or a bar coming or going, can bring its row into view
+  // without a scroll or a resize of the list or the panel.
+  const pendingLayoutKey = pendingAppendId
+    ? [
+        findOpen,
+        Boolean(previewNote),
+        pausedCount > 0,
+        batchIds.length > 0,
+        ...visible.map(({ feature }) => feature.id)
+      ].join('\n')
+    : '';
+  useLayoutEffect(() => {
+    if (pendingAppendId) dropPendingInView();
+  }, [pendingAppendId, pendingLayoutKey, dropPendingInView]);
 
   useEffect(() => {
     if (!findOpen) {
