@@ -638,6 +638,11 @@ describe('SketchToolRail', () => {
     expect(
       container.querySelector('.sketch-flyouts .sketch-palette')
     ).not.toBeNull();
+    // The button names the palette it opened (#2630).
+    expect(palette).toHaveAttribute(
+      'aria-controls',
+      container.querySelector('.sketch-palette')?.id
+    );
     expect(screen.getByLabelText('Snap to grid')).toBeInTheDocument();
     expect(container.querySelector('.sketch-palette-header')).toHaveTextContent(
       'Boss profile'

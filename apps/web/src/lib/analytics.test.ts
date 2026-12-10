@@ -99,6 +99,39 @@ describe('Glimpse explicit consent', () => {
       bucket: '1s_10s'
     });
   });
+  // Safari before 17.4 combines signals by hand; each completed send left a
+  // listener on the offline switch (#2816).
+  it('leaves completed sends off the offline switch without AbortSignal.any', async () => {
+    vi.stubGlobal(
+      'AbortSignal',
+      new Proxy(AbortSignal, {
+        get: (target, key) =>
+          key === 'any' ? undefined : (Reflect.get(target, key) as unknown)
+      })
+    );
+    const { setCloudFunctionsEnabled } = await import('./cloudMode');
+    analytics.setAnalyticsEnabled(true);
+    for (let sent = 0; sent < 12; sent += 1) {
+      analytics.trackUsage('workspace_opened');
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(sent + 1));
+      // Let the send settle and leave the pending set.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    const completed = send.mock.calls.map(([, init]) => init!.signal!);
+    send.mockImplementation(() => new Promise<Response>(() => undefined));
+    analytics.trackUsage('workspace_opened');
+    const inFlight = send.mock.calls.at(-1)![1]!.signal!;
+
+    setCloudFunctionsEnabled(false);
+
+    expect(completed.filter((signal) => signal.aborted)).toEqual([]);
+    expect(inFlight.aborted).toBe(true);
+    setCloudFunctionsEnabled(true);
+    analytics.trackUsage('workspace_opened');
+    const withdrawn = send.mock.calls.at(-1)![1]!.signal!;
+    analytics.setAnalyticsEnabled(false);
+    expect(withdrawn.aborted).toBe(true);
+  });
   it('withdraws immediately and aborts in-flight sends without reload or retries', () => {
     send.mockImplementation(() => new Promise<Response>(() => undefined));
     analytics.setAnalyticsEnabled(true);

@@ -37,6 +37,25 @@ export function launcherMarkerLeaks(
   assets: { file: string; contents: string }[]
 ): { file: string; library: string }[];
 
+export interface RawBudgetFailure {
+  file: string;
+  bytes: number;
+  budgetBytes: number;
+  reason: string;
+}
+
+export function evaluateRawBudget(
+  asset: { file: string; bytes: number },
+  budgets: {
+    defaultBytes: number;
+    approvedAssets: readonly {
+      pattern: RegExp;
+      maxBytes: number;
+      reason: string;
+    }[];
+  }
+): RawBudgetFailure | null;
+
 export const KERNEL_WASM_POLICY: Readonly<{
   rawReviewBytes: number;
   rawHardBytes: number;

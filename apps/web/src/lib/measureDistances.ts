@@ -39,6 +39,9 @@ export interface DistanceAnswer {
 
 export type DistanceRefusal = { refused: string };
 
+/** The note a concentric pair's parallel distance carries. */
+export const RADIAL_DIFFERENCE_NOTE = 'radial difference';
+
 /** Angles (as sines) and lengths below which two entities count as aligned. */
 const PARALLEL_SINE = 1e-9;
 const COINCIDENT = 1e-9;
@@ -116,19 +119,22 @@ export function parallelDistance(
     const originB = b.type === 'circle' ? b.center : b.origin;
     const offAxis = distance(originB, footOnLine(originB, originA, a.axis));
     if (offAxis <= COINCIDENT * Math.max(1, size)) {
-      // Concentric: the radial difference, measured along one radius, each
-      // end on its own rim (a circle's plane, or level with the other pick
-      // on a cylinder).
+      // Concentric: the radial difference, measured along one radius in ONE
+      // plane square to the axis — the first pick's (a circle's own plane,
+      // or level with the other pick on a cylinder). Ending each side on its
+      // own rim drew two rims at different stations as a span along the
+      // axis, so a 0 mm difference was drawn one cylinder height long
+      // (#2357). Here the span's length is the figure.
       const radius = perpendicular(a.axis);
       const atA =
         a.type === 'circle' ? a.center : footOnLine(originB, originA, a.axis);
-      const atB =
-        b.type === 'circle' ? b.center : footOnLine(atA, originB, b.axis);
+      // One centre for both ends: the pair is concentric, so re-projecting
+      // onto the second axis only adds its tolerance to the span.
       return {
         value: Math.abs(a.radius - b.radius),
         from: add(atA, scale(radius, a.radius)),
-        to: add(atB, scale(radius, b.radius)),
-        note: 'radial difference'
+        to: add(atA, scale(radius, b.radius)),
+        note: RADIAL_DIFFERENCE_NOTE
       };
     }
   }

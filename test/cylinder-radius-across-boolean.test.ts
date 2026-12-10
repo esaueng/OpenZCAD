@@ -154,8 +154,9 @@ describe('a cylinder radius drag across a boolean', () => {
   );
 
   it('keeps a hash-only seam fillet on the local wall resize, which removes, resizes and re-blends it', async () => {
-    // Box ∪ boss with its seam filleted. The kernel's evolution declines to
-    // trace the seam, so the fillet holds a hash. A source radius edit would
+    // Box ∪ boss with its seam filleted, the fillet holding the seam by its
+    // hash alone, as one saved before the seam had a name (#2510) does. A
+    // source radius edit would
     // make a new seam and lose that pick, so the drag must not cross the
     // union here. The kernel's own local resize leaves the fillet band at
     // r 6 capped by a new annulus — a 46.9 mm³ groove (K10) — so the adapter
@@ -212,7 +213,9 @@ describe('a cylinder radius drag across a boolean', () => {
         edge.displayRole !== 'seam' &&
         types.includes('cylinder') &&
         types.includes('plane') &&
-        edge.reference === undefined
+        // The union made it, so it is named after the faces that meet
+        // there; the boss's top rim carries the cylinder's own name.
+        edge.reference?.lineageName.startsWith('boolean.edge.between.')
       );
     });
     expect(seams).toHaveLength(1);

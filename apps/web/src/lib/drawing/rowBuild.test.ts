@@ -261,4 +261,46 @@ describe('drawRowBytes (#2463)', () => {
     // Three buffers a mesh; the cut's two faces; an allowance per node.
     expect(drawRowBytes(read)).toBe(3 * 4000 + 3 * 8000 + 2 * 8 + nodes * 1024);
   });
+
+  it('counts a cut’s edge records and their sampled points (#2554)', () => {
+    const empty = {
+      vertices: new Float32Array(),
+      indices: new Uint32Array(),
+      faces: [],
+      edges: []
+    };
+    const read = (edgeTopology: { points: number[] }[]) => ({
+      kind: 'built' as const,
+      row: project,
+      built: {
+        bodies: {},
+        failedBodies: new Map(),
+        failedFeatures: [],
+        tessellations: {},
+        sections: {
+          cut: {
+            bodies: {
+              body_a: {
+                ...empty,
+                cutFaces: [],
+                edgeTopology: edgeTopology as never
+              }
+            }
+          }
+        },
+        mass: {}
+      }
+    });
+    const bare = drawRowBytes(read([]));
+    // Two edges sampled with 300 and 3 numbers: eight bytes a number, and
+    // the allowance `rowBodiesBytes` gives an edge record.
+    expect(
+      drawRowBytes(
+        read([
+          { points: Array.from({ length: 300 }, () => 0) },
+          { points: [0, 0, 0] }
+        ])
+      ) - bare
+    ).toBe(2 * 256 + 303 * 8);
+  });
 });

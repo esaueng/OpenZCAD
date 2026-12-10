@@ -34,6 +34,16 @@ import type {
   AssemblyRuntimeState
 } from './assemblyRuntime';
 import { loopStatus, type LoopStatus } from './loopDrive';
+import { assemblyRowRenderId } from './componentRows';
+
+/**
+ * #2808: the parts Assemble draws as their own row body, under
+ * `assemblyRowRenderId`, rather than as the live body other parts share
+ * (`AssemblyComponentRows.own`).
+ */
+export interface AssemblyOwnRowParts {
+  has(componentId: string): boolean;
+}
 
 /**
  * Everything the viewport and panels draw for an assembly, derived from the
@@ -179,10 +189,15 @@ export function nextJointName(
     if (!names.has(`${base} ${n}`)) return `${base} ${n}`;
 }
 
-/** Allocate viewport identities independently of placements and playback. */
+/**
+ * Allocate viewport identities independently of placements and playback.
+ * A part in `own` (#2808) is drawn under its own id, its body supplied by
+ * its row, so it neither takes nor copies the live body others share.
+ */
 export function assemblyViewParts(
   document: ProjectDocument,
-  isLive: (bodyId: BodyId) => boolean
+  isLive: (bodyId: BodyId) => boolean,
+  own?: AssemblyOwnRowParts
 ) {
   const bodyByComponent = assemblyComponentBodies(document, isLive);
   const renderBodyByComponent = new Map<string, BodyId>();
@@ -192,7 +207,8 @@ export function assemblyViewParts(
   for (const [componentId, bodyId] of bodyByComponent) {
     if (!bodyId) continue;
     let renderId = bodyId;
-    if (componentByBody.has(bodyId)) {
+    if (own?.has(componentId)) renderId = assemblyRowRenderId(componentId);
+    else if (componentByBody.has(bodyId)) {
       const copies = copiesByBody.get(bodyId) ?? [];
       let suffix = 0;
       do {

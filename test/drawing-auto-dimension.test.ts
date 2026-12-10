@@ -14,6 +14,7 @@ import {
   resolveDrawingAnnotation
 } from '../apps/web/src/lib/drawing/annotations';
 import { planAutoDimensions } from '../apps/web/src/lib/drawing/autoDimension';
+import { auditDrawingDimensions } from '../apps/web/src/lib/drawing/dimensionAudit';
 import {
   viewPageBox,
   viewPageTransform
@@ -139,6 +140,97 @@ describe('D06 Auto-dimension: the corpus', () => {
     expect(audit).toMatchObject({ missing: [], redundant: [], unchecked: [] });
     expect(audit.stated).toBe(audit.required);
     expectClearLayout(after, views, bodies);
+  });
+
+  it('never counts a reference dimension as stating a requirement (#2573)', async () => {
+    const { bodies, bodyId } = await buildPart(
+      adapter,
+      plateOperations([
+        [10, 6],
+        [30, 6]
+      ])
+    );
+    const sheet = sheetOf(bodyId);
+    const driving = autoDimension(sheet, bodies);
+    expect(driving.audit).toMatchObject({ missing: [], redundant: [] });
+    expect(driving.audit.stated).toBe(driving.audit.required);
+    expect(kinds(driving.plan.annotations)).toContain('diameter');
+
+    // The same dimensions, each changed to reference: still read, stated
+    // nothing, so the sheet misses what an empty one does.
+    const asReference = (annotation: DrawingAnnotation) =>
+      ({ ...annotation, reference: true }) as DrawingAnnotation;
+    const allReference = auditDrawingDimensions(
+      { ...sheet, annotations: driving.plan.annotations.map(asReference) },
+      bodies,
+      'mm'
+    );
+    expect(allReference.stated).toBe(0);
+    expect(allReference.required).toBe(driving.audit.required);
+    expect(allReference.redundant).toEqual([]);
+    expect(allReference.unchecked).toEqual([]);
+    expect(allReference.missing.map((entry) => entry.message)).toEqual(
+      driving.before.missing.map((entry) => entry.message)
+    );
+
+    // Only the diameter changed to reference: that size is missing again.
+    const annotations = driving.plan.annotations.map((annotation) =>
+      annotation.kind === 'diameter' ? asReference(annotation) : annotation
+    );
+    const referenced = { ...sheet, annotations };
+    const audit = auditDrawingDimensions(referenced, bodies, 'mm');
+    expect(audit.missing.map((entry) => entry.message)).toEqual([
+      '2× Ø6 diameter.'
+    ]);
+    expect(audit.redundant).toEqual([]);
+    expect(audit.stated).toBe(audit.required - 1);
+
+    // Auto-dimension proposes it, and the driving diameter it adds beside
+    // the reference one states it without being called a repeat.
+    let next = 0;
+    const plan = planAutoDimensions(
+      referenced,
+      drawnViews(referenced, bodies),
+      bodies,
+      'mm',
+      () => `dann_driving${(next += 1)}` as DrawingAnnotationId
+    );
+    expect(plan.skipped).toEqual([]);
+    expect(kinds(plan.annotations)).toEqual(['diameter']);
+    const after = auditDrawingDimensions(
+      { ...referenced, annotations: [...annotations, ...plan.annotations] },
+      bodies,
+      'mm'
+    );
+    expect(after).toMatchObject({ missing: [], redundant: [], unchecked: [] });
+    expect(after.stated).toBe(after.required);
+
+    // A reference dimension that no longer measures anything is still
+    // listed for repair, though it states nothing.
+    const broken = annotations.map((annotation) =>
+      annotation.kind === 'diameter'
+        ? {
+            ...annotation,
+            edge: {
+              bodyId: annotation.edge.bodyId,
+              hash: -1
+            }
+          }
+        : annotation
+    );
+    const brokenId = broken.find((a) => a.kind === 'diameter')!.annotationId;
+    const unread = auditDrawingDimensions(
+      { ...sheet, annotations: broken },
+      bodies,
+      'mm'
+    );
+    expect(unread.unchecked).toEqual([
+      {
+        annotationId: brokenId,
+        message: 'It does not measure anything in the current model.'
+      }
+    ]);
+    expect(unread.stated).toBe(audit.stated);
   });
 
   it('dimensions the bracket with fillets and a slot completely', async () => {

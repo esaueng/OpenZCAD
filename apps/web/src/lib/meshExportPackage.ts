@@ -10,13 +10,19 @@ import {
   type CadBinaryExportFormat
 } from './desktopBridge';
 import { exportFileStem } from './model';
+import { PER_BODY_ROW_MESSAGE } from './modelExportScope';
 import { saveFile } from './saveFile';
 import {
   MESH_PACKAGE_UNITS_MANIFEST,
   meshPackageUnitsManifest
 } from './meshExportUnits';
 
-import type { BodyId, ProjectDocument, UnitSystem } from '@openzcad/shared';
+import {
+  avoidWindowsReservedName,
+  type BodyId,
+  type ProjectDocument,
+  type UnitSystem
+} from '@openzcad/shared';
 import type { ExactExportFailures } from '@openzcad/kernel-adapter/exact';
 import {
   substitutableOf,
@@ -82,7 +88,9 @@ function fitStem(stem: string, suffix: string, bytes: number): string {
     cut += char;
     used += size;
   }
-  return `${cut.replace(/[-. ]+$/, '') || cut}${suffix}`;
+  // #2508: trimming the cut can leave a bare device name (`NUL---…X` cut
+  // to `NUL`). The trim freed at least a byte, so the `_` still fits.
+  return `${avoidWindowsReservedName(cut.replace(/[-. ]+$/, '') || cut)}${suffix}`;
 }
 
 export interface MeshPackageResult {
@@ -366,7 +374,7 @@ function exportMeshPackage(input: MeshExportRequest): void {
     input.options;
   const { target } = input;
   if (perBody && target.allShownBodies) {
-    input.setStatus('Show this configuration to export one file per body.');
+    input.setStatus(PER_BODY_ROW_MESSAGE);
     return;
   }
   const stem = input.stemOf(target.rowName);

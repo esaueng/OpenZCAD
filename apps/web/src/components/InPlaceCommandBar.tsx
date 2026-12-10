@@ -30,6 +30,7 @@ import {
 import type { InPlacePanelSectionView } from '../lib/inPlace/panel';
 import { booleanOperandRole, type BodyPick } from '../lib/inPlace/tools';
 import { spokenValueName } from '../lib/inPlace/chipNames';
+import { ENTRY_PENDING_ATTRIBUTE } from '../lib/inPlace/optionsFold';
 import {
   blendSizesWithUnit,
   quotedBlendSizes,
@@ -105,6 +106,12 @@ export interface InPlaceOptionValue {
   integer?: boolean;
   /** What the value means, as its row's tooltip. */
   note?: string;
+  /**
+   * #2393: why the value as held makes nothing beside the others (a typed
+   * plane's normal of 0, 0, 0): the field is marked invalid while it stands.
+   * The bar's status says it in full.
+   */
+  invalid?: string;
 }
 
 /**
@@ -1257,6 +1264,9 @@ function ValueRow({
   pendingEntries?: PendingEntries;
 }) {
   const firstId = useId();
+  const invalidId = useId();
+  // #2393: values that together make nothing say why once, under the row.
+  const invalid = fields.find((field) => field.invalid)?.invalid;
   const scrub = useRef<{
     pointer: number;
     x: number;
@@ -1341,9 +1351,15 @@ function ValueRow({
             onRestore={onRestore}
             scope={scope}
             pendingEntries={pendingEntries}
+            invalidId={invalidId}
           />
         ))}
       </div>
+      {invalid ? (
+        <span id={invalidId} className="in-place-param-error">
+          {invalid}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -1357,7 +1373,8 @@ function ValueField({
   onCommit,
   onRestore,
   scope,
-  pendingEntries
+  pendingEntries,
+  invalidId
 }: {
   id: string | undefined;
   field: InPlaceOptionValue;
@@ -1368,6 +1385,8 @@ function ValueField({
   onRestore: ((valueId: string) => void) | undefined;
   scope: Record<string, number>;
   pendingEntries?: PendingEntries;
+  /** The row's line saying why {@link InPlaceOptionValue.invalid}. */
+  invalidId?: string;
 }) {
   // The text being typed, while the field has focus; else what is held.
   const [draft, setDraft] = useState<string | null>(null);
@@ -1384,6 +1403,13 @@ function ValueField({
   // shows its value rounded reads the same before and after "1" is typed
   // over a held 1.001, so only this tells the entry from the display (#2190).
   const typed = useRef(false);
+  // The same, drawn: a rounded value typed over is an entry in progress
+  // though the text is unchanged (#2472).
+  const [typedShown, setTypedShown] = useState(false);
+  const markTyped = (value: boolean) => {
+    typed.current = value;
+    setTypedShown(value);
+  };
   /** The text says nothing new: what is held, shown and left as it was. */
   const holdsAlready = (text: string) =>
     text.trim() === field.text.trim() && !(field.rounded && typed.current);
@@ -1423,7 +1449,7 @@ function ValueField({
     }
     const accepted = onCommit(field.id, text);
     setRefused(!accepted);
-    if (accepted) typed.current = false;
+    if (accepted) markTyped(false);
     return accepted;
   };
   // The missing name defined (here or in Parameters), the entry is offered
@@ -1459,7 +1485,7 @@ function ValueField({
   }, [pendingEntries]);
   /** The entry given up: the field holds its value again, refusal gone. */
   const giveUp = () => {
-    typed.current = false;
+    markTyped(false);
     setDraft(null);
     setRefused(false);
     onRestore?.(field.id);
@@ -1474,8 +1500,22 @@ function ValueField({
   return (
     <span
       ref={wrapperRef}
-      className={`in-place-param-field${refused ? ' is-refused' : ''}`}
-      title={refused ? `${label} cannot take ${shown}` : undefined}
+      className={`in-place-param-field${
+        refused || field.invalid ? ' is-refused' : ''
+      }`}
+      title={
+        refused ? `${label} cannot take ${shown}` : (field.invalid ?? undefined)
+      }
+      // An entry in progress: typed and saying something new (a rounded
+      // value typed over counts), or refused and kept for correcting, its
+      // define offer included. Leaving the field ends it, so Options
+      // holding it stay open for a panel asked for meanwhile (#2472).
+      {...(refused ||
+      (draft !== null &&
+        (draft.trim() !== field.text.trim() ||
+          (field.rounded === true && typedShown)))
+        ? { [ENTRY_PENDING_ATTRIBUTE]: '' }
+        : {})}
       onBlur={(event) => {
         // Leaving the define offer for anywhere outside the field gives the
         // entry up, as leaving the field itself does. Not the offer going
@@ -1505,13 +1545,15 @@ function ValueField({
         spellCheck={false}
         autoComplete="off"
         aria-label={spokenValueName(label)}
-        aria-invalid={refused || undefined}
+        aria-invalid={refused || field.invalid !== undefined || undefined}
         aria-describedby={
           refused
             ? undefinedName && DefinePrompt
               ? noteId
               : errorId
-            : undefined
+            : field.invalid
+              ? invalidId
+              : undefined
         }
         value={shown}
         disabled={locked}
@@ -1522,7 +1564,7 @@ function ValueField({
             returning.current = false;
             return;
           }
-          typed.current = false;
+          markTyped(false);
           setDraft(field.text);
           event.currentTarget.select();
         }}
@@ -1533,7 +1575,7 @@ function ValueField({
           // after Enter on the untouched field there is no entry in
           // progress, and with no change reported none would begin, so
           // leaving the field would drop what was typed.
-          typed.current = true;
+          markTyped(true);
           setDraft(event.currentTarget.value);
           setRefused(false);
         }}
@@ -1553,7 +1595,7 @@ function ValueField({
             onRestore?.(field.id);
           }
           dropOnBlur.current = false;
-          typed.current = false;
+          markTyped(false);
           setDraft(null);
           setRefused(false);
         }}

@@ -41,7 +41,7 @@ export function exactExportCheckFailed(error: string): string {
  * counts an all-bodies scope.
  */
 function exactScopeLabel(
-  scope: ExportScope,
+  scope: Pick<ExportScope, 'hiddenExcluded'>,
   exact: number,
   meshes: number
 ): string {
@@ -51,6 +51,9 @@ function exactScopeLabel(
   ].join(', ');
   return `${scope.hiddenExcluded > 0 ? 'visible ' : ''}exact bodies (${exact}, ${left} left out)`;
 }
+
+/** Another row's scope, which hides nothing the label could count. */
+const NO_HIDDEN = { hiddenExcluded: 0 };
 
 /**
  * What the STEP and IGES controls show of `state`, or null when there is
@@ -85,21 +88,34 @@ export function exactExportControls(
       note: `${plan.refusal} ${EXACT_EXPORT_SUBSTITUTE_HINT}`,
       scopeLabel: null
     };
+  // #2460: a refusal of mesh references alone counts them too ("exact
+  // bodies (0, 1 mesh reference left out)"), not "all bodies", for another
+  // row as well: nothing in its scope is written, whatever it hides.
+  const meshes = plan.meshReferences.length;
+  const labelScope =
+    scope ?? (plan.refusal !== null && meshes > 0 ? NO_HIDDEN : null);
   return {
     unavailableReason: plan.refusal,
     note: plan.refusal === null ? plan.note : null,
     scopeLabel:
-      plan.refusal === null &&
-      scope !== null &&
-      !scope.selection &&
-      plan.meshReferences.length > 0
-        ? exactScopeLabel(
-            scope,
-            plan.bodyIds.length,
-            plan.meshReferences.length
-          )
+      labelScope !== null && !scope?.selection && meshes > 0
+        ? exactScopeLabel(labelScope, plan.bodyIds.length, meshes)
         : null
   };
+}
+
+/**
+ * #2942: whether an entry point that opens now has a plan to read first:
+ * nothing has asked for it yet (`unknown`), and nothing known without the
+ * kernel (`syncReason`) already stops STEP and IGES. Until the opening
+ * takes its hold, such an entry point says `EXACT_EXPORT_CHECKING`, not
+ * the scope the controls offer before any read.
+ */
+export function exactExportUnread(
+  syncReason: string | null,
+  state: ExactExportPlanState
+): boolean {
+  return syncReason === null && state.status === 'unknown';
 }
 
 /**

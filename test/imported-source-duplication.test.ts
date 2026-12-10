@@ -1369,6 +1369,73 @@ it('streams a STEP source larger than one upload part into independently owned b
   ).toEqual(reference(bytes));
 });
 
+describe.each(['memory', 'D1/R2'] as const)(
+  '%s duplicate of a legacy IGES archive (#2430)',
+  (backend) => {
+    it('names the copied STEP translation as STEP, and leaves a STEP archive alone', async () => {
+      const service =
+        backend === 'memory'
+          ? new InMemoryPersistenceService()
+          : d1Service().service;
+      const { document: base } = await service.createProject(owner, {
+        name: 'Legacy IGES'
+      });
+      const archive = async (fileName: string, contentType: string) => {
+        const bytes = new TextEncoder().encode(
+          `ISO-10303-21;\nHEADER;\nFILE_NAME('${fileName}');\nENDSEC;\nEND-ISO-10303-21;`
+        );
+        const { session } = await service.createUploadSession(owner, {
+          projectId: base.projectId,
+          fileName,
+          contentType,
+          kind: 'step-import'
+        });
+        await service.putUpload(owner, session.uploadSessionId, bytes.buffer);
+        await service.finalizeArtifact(owner, {
+          projectId: base.projectId,
+          uploadSessionId: session.uploadSessionId,
+          artifactId: session.artifactId
+        });
+        return { artifactId: session.artifactId, ref: reference(bytes) };
+      };
+      // Archived before #2428: STEP text under the IGES file's name.
+      const plate = await archive('plate.igs', 'model/iges');
+      const block = await archive('block.step', 'model/step');
+      const manager = new CommandManager(base);
+      for (const [sourceName, { artifactId, ref }] of [
+        ['plate.igs', plate],
+        ['block.step', block]
+      ] as const)
+        manager.execute(
+          commandFactories.importStep({
+            name: sourceName,
+            sourceName,
+            artifactId,
+            stepSourceRef: ref
+          })
+        );
+      await service.saveDocument(owner, {
+        projectId: base.projectId,
+        expectedVersion: base.version,
+        document: manager.document
+      });
+      const copy = await service.duplicateProject(owner, {
+        projectId: base.projectId
+      });
+      const copied = (
+        await service.listArtifacts(owner, copy.document.projectId)
+      ).artifacts
+        .filter((artifact) => artifact.kind === 'step-import')
+        .map(({ name, contentType }) => ({ name, contentType }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+      expect(copied).toEqual([
+        { name: 'block.step', contentType: 'model/step' },
+        { name: 'plate.igs.step', contentType: 'model/step' }
+      ]);
+    });
+  }
+);
+
 it('local duplicate and branch references can be archived independently of their source', () => {
   const manager = new CommandManager(
     createProjectDocument('Local scan', owner)

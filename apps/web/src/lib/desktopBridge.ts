@@ -4,7 +4,11 @@ import {
   LEGACY_PROJECT_FRAME_CONTENT_TYPE,
   SHARE_LINK_TOKEN_HEADER
 } from '@openzcad/shared';
-import { assertCloudFunctionsEnabled, cloudRequestSignal } from './cloudMode';
+import {
+  assertCloudFunctionsEnabled,
+  openCloudRequest,
+  releaseAfterBody
+} from './cloudMode';
 import { hasSendCheck, runSendCheck } from './sendChecks';
 import {
   NATIVE_PREPARED_HEADER,
@@ -18,6 +22,8 @@ import {
   checkProjectRequest,
   type ResolvedProjectRequest
 } from './projectWriteGate';
+import type { ExactExportPlanState } from '../hooks/useExactExportPlans';
+import { exactExportControls } from './exactExportScope';
 
 export type DesktopMenuCommand =
   | 'open-model'
@@ -574,7 +580,31 @@ async function sendCloudRequest(
   init: RequestInit,
   request: ResolvedProjectRequest
 ): Promise<Response> {
-  const signal = cloudRequestSignal(init.signal);
+  // Released once the response settles and its body is read out, so a
+  // caller that never aborts its own signal leaves nothing listening on the
+  // offline switch (#2816).
+  const lifetime = openCloudRequest(init.signal);
+  let response: Response;
+  try {
+    response = await sendCloudRequestWith(
+      input,
+      init,
+      request,
+      lifetime.signal
+    );
+  } catch (error) {
+    lifetime.release();
+    throw error;
+  }
+  return releaseAfterBody(response, lifetime);
+}
+
+async function sendCloudRequestWith(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  request: ResolvedProjectRequest,
+  signal: AbortSignal
+): Promise<Response> {
   if (isIosShell()) {
     return sendShellRequest(input, init, request, signal);
   }
@@ -806,6 +836,7 @@ function contentTypeFor(name: string): string {
   const lower = name.toLowerCase();
   if (lower.endsWith('.stl')) return 'model/stl';
   if (lower.endsWith('.dxf')) return 'image/vnd.dxf';
+  if (lower.endsWith('.igs') || lower.endsWith('.iges')) return 'model/iges';
   return 'model/step';
 }
 
@@ -958,6 +989,57 @@ export async function listenForDesktopMenu(
   return listen<DesktopMenuCommand>('openzcad://menu', (event) => {
     handler(event.payload);
   });
+}
+
+/**
+ * #2459: the native menu items the workspace turns on and off, by command
+ * id (`WORKSPACE_TOGGLED_MENU_ITEMS` in the shell, which refuses others).
+ */
+export type DesktopToggledMenuItem = Extract<DesktopMenuCommand, 'export-step'>;
+
+/**
+ * #2459: turns a native menu item on or off; nothing outside the desktop
+ * app. The shell's refusal reaches the caller as an Error.
+ */
+export async function setDesktopMenuItemEnabled(
+  id: DesktopToggledMenuItem,
+  enabled: boolean
+): Promise<void> {
+  if (!isDesktopApp()) {
+    return;
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  try {
+    await invoke('set_menu_item_enabled', { id, enabled });
+  } catch (reason) {
+    // The shell rejects with its message as a plain string.
+    throw reason instanceof Error ? reason : new Error(String(reason));
+  }
+}
+
+/**
+ * #2459: whether the native File menu offers Export STEP…, by the rule the
+ * web STEP and IGES controls follow (`exactExportControls`): off for a
+ * reason known without the kernel (`syncReason`: a previewed version, an
+ * empty scope) or for the refusal of the kernel's plan of the export (a
+ * mesh reference alone has no exact solid). A plan that asks which row a
+ * part uses leaves it on, as the web controls do. While the plan is unread,
+ * being read or could not be read, or the plan is transient, it stays on:
+ * the native menu cannot say "Checking…" and has no opening to read the
+ * plan again on, and the click reads the plan itself and says why it
+ * refuses.
+ */
+export function desktopExactExportMenuEnabled(
+  syncReason: string | null,
+  plan: ExactExportPlanState
+): boolean {
+  if (syncReason !== null) return false;
+  if (plan.status !== 'ready') return true;
+  // A plan of this device's moment (an import source not reachable yet, a
+  // row that failed to solve for now) is read again by the click: the
+  // native menu shows the plan without an opening to read it on.
+  if (plan.plan.transient) return true;
+  return exactExportControls(plan, null)?.unavailableReason == null;
 }
 
 export async function protectDesktopClose(

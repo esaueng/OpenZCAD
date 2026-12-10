@@ -563,11 +563,16 @@ export interface BodyMeshQuality {
   /** Edges used by more than two triangles after position welding. */
   nonManifoldEdges: number;
   watertight: boolean;
-  /** Triangles the export writes for this body at the checked tolerances. */
+  /**
+   * Triangles the export writes for this body at the checked tolerances.
+   * #2926: of several formats, the first one's file.
+   */
   triangleCount: number;
   /**
    * Largest measured distance, in millimetres, from those triangles (their
-   * stored vertices, and on curved faces their interiors) to the exact faces.
+   * vertices as the checked formats store them, and on curved faces their
+   * interiors) to the exact faces. #2858: of several formats, the coarsest.
+   * #2926: each on the mesh its writer makes (per face for OBJ, PLY, glTF).
    */
   maxDeviation: number;
   /** Triangles measured, and how many there were. */
@@ -585,6 +590,14 @@ export interface MeshQualityReport {
   maxDeviation: number;
   /** True when a large body was measured on a stride, not every triangle. */
   sampled: boolean;
+  /**
+   * #2926: with `formats` requested, each one's own figures in request
+   * order: its worst deviation (mm), the triangles its files hold, and
+   * whether its mesh was measured on a stride. The formats write different
+   * meshes, so a dialog can tell what a check says of the files selected
+   * now from what it said of others.
+   */
+  formats?: { maxDeviation: number; triangleCount: number; sampled: boolean }[];
 }
 
 /**

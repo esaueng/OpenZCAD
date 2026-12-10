@@ -145,6 +145,10 @@ function vertexPoints(body: {
     .sort();
 }
 
+function dot(a: Vector3, b: Vector3): number {
+  return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
 function snapshot(face: FaceTopology): OffsetFaceSnapshot {
   return {
     faceHash: face.hash,
@@ -191,6 +195,97 @@ async function edit(
   operation: DirectEditOperation
 ) {
   return adapter!.syncDocument(withEdit(document, bodyId, operation));
+}
+
+/**
+ * The #2377 body: a 64 x 42 x 16 box with a shallow pocket 4 mm in front of
+ * its back face (X 4-14, Y 30-38, floor at Z 9), and optionally a notch
+ * through the back at X 24-30 that splits the back face in two.
+ */
+async function pocketedBox(notched: boolean) {
+  adapter ??= await createExactKernelAdapter();
+  let document = addPrimitiveFeature(
+    createProjectDocument('Pocketed box', toUserId('user_offset_faces')),
+    {
+      name: 'Box',
+      primitiveKind: 'box',
+      dimensions: { width: 64, height: 42, depth: 16 }
+    }
+  );
+  const boxId = document.bodyOrder.at(-1)!;
+  const tools: BodyId[] = [];
+  const cuts = [
+    { size: { width: 10, height: 8, depth: 8 }, at: { x: 4, y: 30, z: 9 } },
+    ...(notched
+      ? [
+          {
+            size: { width: 6, height: 20, depth: 18 },
+            at: { x: 24, y: 23, z: -1 }
+          }
+        ]
+      : [])
+  ];
+  for (const [index, cut] of cuts.entries()) {
+    document = addPrimitiveFeature(document, {
+      name: `Tool ${index + 1}`,
+      primitiveKind: 'box',
+      dimensions: cut.size
+    });
+    const toolId = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: `Seat tool ${index + 1}`,
+      targetBodyId: toolId,
+      translation: cut.at,
+      rotationDeg: { x: 0, y: 0, z: 0 }
+    }).document;
+    tools.push(toolId);
+  }
+  const cut = booleanBodies(document, {
+    name: 'Cut',
+    operation: 'subtract',
+    targetBodyIds: [boxId, ...tools]
+  });
+  const bodyId = cut.bodyId;
+  const derived = await adapter.syncDocument(cut.document);
+  expect(derived.warnings).toEqual([]);
+  const source = { ...cut.document, derived };
+  return {
+    /** The `count` faces along `normal` at `extent` on that axis. */
+    outside(normal: Vector3, extent: number, count: number) {
+      const found = planar(
+        facesOf(source, bodyId),
+        normal,
+        (face) => Math.abs(dot(face.geometry!.center, normal) - extent) < 1e-9
+      );
+      expect(found).toHaveLength(count);
+      return found;
+    },
+    /**
+     * Commits the faces offset by +1.25 and returns a reader of the warnings
+     * the step gives when its value is edited, as History edits it.
+     */
+    async offsetTo(faces: FaceTopology[]) {
+      const committed = withEdit(source, bodyId, offsetFaces(faces, 1.25));
+      expect((await adapter!.syncDocument(committed)).warnings).toEqual([]);
+      const step = listFeaturesInOrder(committed).at(-1)!;
+      if (
+        step.data.featureKind !== 'direct-edit' ||
+        step.data.operation.kind !== 'offset-faces'
+      ) {
+        throw new Error('not an offset set');
+      }
+      const { operation } = step.data;
+      return async (offset: number) =>
+        (
+          await adapter!.syncDocument(
+            updateFeature(committed, {
+              featureId: step.featureId,
+              data: { operation: { ...operation, offset } }
+            })
+          )
+        ).warnings;
+    }
+  };
 }
 
 describe('offsetting a face set', () => {
@@ -327,12 +422,63 @@ describe('offsetting a face set', () => {
     );
     expect(derived.warnings).toHaveLength(1);
     expect(derived.warnings[0]).toContain(
-      "Offsetting face 2 after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      "Offsetting face 2 (Top face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
     );
     expect(derived.bodyRepresentations[bodyId]!.volume).toBeCloseTo(
       PLATE_VOLUME + 2 * POST_AREA * POST_HEIGHT,
       6
     );
+  }, 60_000);
+
+  /*
+    #2377: the refusal named "face 1" while the Inspector listed no face by
+    number, and face 1 was the back wall, picked last. It now names the
+    face as the Inspector lists it: its place in the set and its direction.
+  */
+  it('names a refused face by its place in the set and its direction', async () => {
+    const { outside, offsetTo } = await pocketedBox(false);
+    const [back] = outside({ x: 0, y: 1, z: 0 }, 42, 1);
+    const [right] = outside({ x: 1, y: 0, z: 0 }, 64, 1);
+    const [top] = outside({ x: 0, y: 0, z: 1 }, 16, 1);
+    // Stored with the face picked last first, as the workspace stores it.
+    const at = await offsetTo([back!, right!, top!]);
+    // The back wall thins to 0.125 mm: still a closed solid.
+    expect(await at(-3.875)).toEqual([]);
+    // Onto the pocket's wall (-4: the move closes the wall and leaves no
+    // journal, so the right face is lost after it) and through it (-4.5:
+    // the kernel refuses the move): either way the back wall, face 1, is
+    // the step to name, never the face the chain lost after it.
+    for (const offset of [-4, -4.5]) {
+      const warnings = await at(offset);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(
+        "Offsetting face 1 (Back face) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      );
+    }
+  }, 60_000);
+
+  it('names every face of a refused plane the kernel cannot pin on one', async () => {
+    // A notch through the back splits it into two walls on one plane, moved
+    // in one step. Only the left wall (face 2) backs the pocket, but the
+    // kernel's sweep check can print a face that moves cleanly alone, so
+    // the refusal names both walls rather than guess: never face 1 alone.
+    const { outside, offsetTo } = await pocketedBox(true);
+    const backs = outside({ x: 0, y: 1, z: 0 }, 42, 2).sort(
+      (a, b) => b.geometry!.center.x - a.geometry!.center.x
+    );
+    const [right] = outside({ x: 1, y: 0, z: 0 }, 64, 1);
+    const [top] = outside({ x: 0, y: 0, z: 1 }, 16, 1);
+    const at = await offsetTo([...backs, top!, right!]);
+    const without = await offsetTo([backs[0]!, top!, right!]);
+    for (const offset of [-4, -4.5]) {
+      const warnings = await at(offset);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(
+        "Offsetting faces 1 and 2 (Back faces) after the others would change the body's topology. Offset fewer faces, or a smaller distance."
+      );
+      // Without face 2 the same edit builds.
+      expect(await without(offset)).toEqual([]);
+    }
   }, 60_000);
 
   it('moves a post top with its own side wall: faces that meet at an edge', async () => {

@@ -907,6 +907,17 @@ export interface AssemblyRowDrawnPart {
    * leaves the part out on purpose, or gave no reason.
    */
   rowFailure?: AssemblyRowFailure;
+  /**
+   * #2808: the other parts, by id, that stand for `liveBodyId` too but are
+   * not drawn as this part is: one that follows the model, or one pinned
+   * to another row or shown as another body of it (two parts whose built
+   * rows both show nothing are drawn alike). The row's body cannot
+   * be drawn in place of the live body without drawing it for them as
+   * well, so Assemble draws it as the part's own body
+   * (`AssemblyRowDraw.shared`), and an export, which writes the live body
+   * once, refuses the part. Absent when no such part shares it.
+   */
+  sharesLiveBodyWith?: string[];
 }
 
 /** The feature whose failure in a part's own row left the part unbuilt. */
@@ -977,7 +988,7 @@ export function assemblyRowDrawnParts(
     }
     return shownIn.get(rowId) ?? null;
   };
-  return pinned.map((c) => {
+  const parts: AssemblyRowDrawnPart[] = pinned.map((c) => {
     const row = rows.get(c.configurationId!)!;
     const bodies = shown(row.id);
     const rowBodyId = bodies?.get(c.id) ?? null;
@@ -996,6 +1007,32 @@ export function assemblyRowDrawnParts(
       ...(failure ? { rowFailure: failure } : {})
     };
   });
+  // #2808: parts that stand for one live body (a body and its rigid copy
+  // joined, say) are drawn differently once one shows another row.
+  const standFor = new Map<BodyId, string[]>();
+  for (const [componentId, bodyId] of live)
+    if (bodyId)
+      standFor.set(bodyId, [...(standFor.get(bodyId) ?? []), componentId]);
+  const drawnFromRow = new Map(parts.map((part) => [part.componentId, part]));
+  for (const part of parts) {
+    if (part.liveBodyId === null) continue;
+    const others = (standFor.get(part.liveBodyId) ?? []).filter((id) => {
+      if (id === part.componentId) return false;
+      const other = drawnFromRow.get(id);
+      if (!other) return true;
+      // Two parts whose built rows both show nothing are drawn alike.
+      if (
+        !part.pending &&
+        !other.pending &&
+        part.rowBodyId === null &&
+        other.rowBodyId === null
+      )
+        return false;
+      return other.rowId !== part.rowId || other.rowBodyId !== part.rowBodyId;
+    });
+    if (others.length > 0) part.sharesLiveBodyWith = others;
+  }
+  return parts;
 }
 
 /**
@@ -1049,14 +1086,24 @@ export interface AssemblyRowDraw {
    * hidden: an export reports each as left out by that failure.
    */
   failed: Map<BodyId, AssemblyRowDrawnPart>;
+  /**
+   * #2808: parts drawn from their own row whose live body other parts stand
+   * for and draw otherwise (`AssemblyRowDrawnPart.sharesLiveBodyWith`), by
+   * part id. They decide nothing about that body, which stays the model's
+   * (or another part's): Assemble draws each as its own body, and an export,
+   * which writes the live body once, refuses them.
+   */
+  shared: Map<string, AssemblyRowDrawnPart>;
 }
 
 /**
  * F06: `assemblyRowDrawnParts` by body, for the viewport's hidden set and
- * an export's scope alike. Where parts stand for one model body the later
- * one decides. A part whose row is not built counts as drawn from it: the
- * cautious reading for an export, whose exact build of every row it needs
- * then decides. The viewport passes only the parts whose rows are built.
+ * an export's scope alike. Where parts stand for one model body and are
+ * drawn alike, the later one decides; where they are drawn otherwise, none
+ * does (`shared`). A part whose row is not built counts as drawn from it:
+ * the cautious reading for an export, whose exact build of every row it
+ * needs then decides. The viewport passes only the parts whose rows are
+ * built.
  */
 export function assemblyRowDraw(
   parts: readonly AssemblyRowDrawnPart[]
@@ -1064,6 +1111,7 @@ export function assemblyRowDraw(
   const fromRow = new Map<BodyId, AssemblyRowDrawnPart>();
   const removed = new Set<BodyId>();
   const failed = new Map<BodyId, AssemblyRowDrawnPart>();
+  const shared = new Map<string, AssemblyRowDrawnPart>();
   // Re-inserted, so the map stays in the deciding parts' display order.
   const draw = (bodyId: BodyId, part: AssemblyRowDrawnPart) => {
     fromRow.delete(bodyId);
@@ -1079,7 +1127,8 @@ export function assemblyRowDraw(
     if (part.rowFailure) failed.set(bodyId, part);
   };
   for (const part of parts) {
-    if (part.pending) draw(part.liveBodyId ?? part.componentBodyId, part);
+    if (part.sharesLiveBodyWith) shared.set(part.componentId, part);
+    else if (part.pending) draw(part.liveBodyId ?? part.componentBodyId, part);
     else if (part.liveBodyId !== null) {
       if (part.rowBodyId !== null) draw(part.liveBodyId, part);
       else {
@@ -1098,7 +1147,7 @@ export function assemblyRowDraw(
       !fromRow.has(part.componentBodyId)
     )
       remove(part.componentBodyId, part);
-  return { fromRow, removed, failed };
+  return { fromRow, removed, failed, shared };
 }
 
 /**

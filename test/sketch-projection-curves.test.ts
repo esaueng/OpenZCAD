@@ -46,6 +46,117 @@ function projected(curve: ProjectableEdgeCurve, basis = xy) {
   return outcome;
 }
 
+type Point2 = { x: number; y: number };
+
+/**
+ * Exact distance from a point to the nearest member of `cloud`. The cloud is
+ * sorted by x once; each query scans outward from its own x and stops once
+ * the x gap alone reaches the best distance found, since no point beyond can
+ * be nearer. The minimum is the one a brute-force scan finds (same
+ * `Math.hypot` per candidate), without its queries × cloud cost: the 2,001
+ * queries against a 24,401-point fit cloud below took about 2.1 s brute force
+ * and timed out in the merge queue (#2830).
+ */
+function nearestDistanceTo(cloud: readonly Point2[]) {
+  const finite = ({ x, y }: Point2) => Number.isFinite(x) && Number.isFinite(y);
+  const bruteForce = (point: Point2) =>
+    Math.min(
+      ...cloud.map((other) => Math.hypot(point.x - other.x, point.y - other.y))
+    );
+  // A non-finite cloud coordinate defeats the x-gap bound, and a NaN fit
+  // sample must still fail the assertion, so such a cloud takes the plain
+  // scan. A non-finite query already gives the plain scan's answer (tested).
+  if (!cloud.every(finite)) return bruteForce;
+  const sorted = [...cloud].sort((a, b) => a.x - b.x);
+  return (point: Point2) => {
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (sorted[middle]!.x < point.x) low = middle + 1;
+      else high = middle;
+    }
+    let best = Infinity;
+    for (let index = low; index < sorted.length; index += 1) {
+      const other = sorted[index]!;
+      if (other.x - point.x >= best) break;
+      best = Math.min(best, Math.hypot(point.x - other.x, point.y - other.y));
+    }
+    for (let index = low - 1; index >= 0; index -= 1) {
+      const other = sorted[index]!;
+      if (point.x - other.x >= best) break;
+      best = Math.min(best, Math.hypot(point.x - other.x, point.y - other.y));
+    }
+    return best;
+  };
+}
+
+describe('nearest-distance oracle', () => {
+  it('finds the same minimum as a brute-force scan', () => {
+    // Deterministic scatter with repeated x values and a curve-like cloud.
+    let seed = 2830;
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const cloud = [
+      ...Array.from({ length: 400 }, () => ({
+        x: Math.round(random() * 50) / 10,
+        y: random() * 5 - 2.5
+      })),
+      ...Array.from({ length: 400 }, (_, index) => ({
+        x: index / 80,
+        y: Math.sin(index / 40) * 1e-3
+      }))
+    ];
+    const brute = (point: Point2, points: readonly Point2[]) =>
+      Math.min(
+        ...points.map((other) =>
+          Math.hypot(point.x - other.x, point.y - other.y)
+        )
+      );
+    const nearest = nearestDistanceTo(cloud);
+    // Every cloud point (so both ends of the sorted order), then points off
+    // the cloud on every side of it.
+    const queries = [
+      ...cloud,
+      ...Array.from({ length: 200 }, () => ({
+        x: random() * 7 - 1,
+        y: random() * 7 - 3.5
+      }))
+    ];
+    for (const point of queries) {
+      expect(nearest(point)).toBe(brute(point, cloud));
+    }
+    // A two-point cloud queried at its ends, and non-finite input, which
+    // must stay NaN or infinite exactly as the plain scan reports it.
+    const pair = [
+      { x: 0, y: 0 },
+      { x: 1, y: 0 }
+    ];
+    for (const point of pair) expect(nearestDistanceTo(pair)(point)).toBe(0);
+    const poisoned = [...cloud, { x: 1e6, y: Number.NaN }];
+    expect(nearestDistanceTo(poisoned)(cloud[0]!)).toBeNaN();
+    // NaN in x poisons it too; an infinite point does not hide a finite hit.
+    for (const nonFinite of [
+      [...pair, { x: Number.NaN, y: 0 }],
+      [pair[0]!, { x: 1, y: Number.POSITIVE_INFINITY }]
+    ]) {
+      expect(nearestDistanceTo(nonFinite)(pair[0]!)).toBe(
+        brute(pair[0]!, nonFinite)
+      );
+    }
+    for (const point of [
+      { x: Number.NaN, y: 0 },
+      { x: Number.POSITIVE_INFINITY, y: 0 },
+      { x: 0, y: Number.NEGATIVE_INFINITY }
+    ]) {
+      expect(nearest(point)).toBe(brute(point, cloud));
+    }
+    expect(nearestDistanceTo([])(pair[0]!)).toBe(Infinity);
+  });
+});
+
 function ellipseOf(data: SketchObjectData) {
   if (data.objectKind !== 'ellipse') throw new Error(data.objectKind);
   return data;
@@ -307,20 +418,12 @@ describe('B-spline edge projection', () => {
     const exact = Array.from({ length: 2001 }, (_, index) =>
       evaluateProjectedBSpline(curve, index / 2000)
     );
-    const nearest = (
-      point: { x: number; y: number },
-      cloud: { x: number; y: number }[]
-    ) =>
-      Math.min(
-        ...cloud.map((other) =>
-          Math.hypot(point.x - other.x, point.y - other.y)
-        )
-      );
+    const nearestFit = nearestDistanceTo(fit);
     // The clouds' own spacing (< 0.05) bounds how much nearest-point
     // distance can overstate the true one.
     const spacing = 0.05;
     for (const point of exact.filter((_, index) => index % 10 === 0)) {
-      expect(nearest(point, fit)).toBeLessThanOrEqual(
+      expect(nearestFit(point)).toBeLessThanOrEqual(
         SKETCH_PROJECTION_APPROXIMATION_TOLERANCE + spacing
       );
     }
@@ -417,10 +520,7 @@ describe('B-spline edge projection', () => {
         400
       );
       const point = evaluateProjectedBSpline(curve, 0.10025);
-      const nearest = Math.min(
-        ...fit.map((other) => Math.hypot(point.x - other.x, point.y - other.y))
-      );
-      expect(nearest).toBeLessThanOrEqual(
+      expect(nearestDistanceTo(fit)(point)).toBeLessThanOrEqual(
         SKETCH_PROJECTION_APPROXIMATION_TOLERANCE * 2
       );
     } else {
@@ -494,14 +594,10 @@ describe('B-spline edge projection', () => {
         ),
         400
       );
+      const nearestFit = nearestDistanceTo(fit);
       for (let index = 0; index <= 2000; index += 1) {
         const point = evaluateProjectedBSpline(curve, index / 2000);
-        const nearest = Math.min(
-          ...fit.map((other) =>
-            Math.hypot(point.x - other.x, point.y - other.y)
-          )
-        );
-        expect(nearest).toBeLessThanOrEqual(
+        expect(nearestFit(point)).toBeLessThanOrEqual(
           SKETCH_PROJECTION_APPROXIMATION_TOLERANCE
         );
       }

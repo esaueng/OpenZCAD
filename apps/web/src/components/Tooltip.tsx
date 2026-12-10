@@ -47,6 +47,12 @@ interface TooltipPosition {
   placement: 'above' | 'below' | 'left' | 'right';
   /** Beside an open rail flyout: label and shortcut only, no description. */
   compact?: boolean;
+  /**
+   * The help would overlap the trigger's own open flyout (ownFlyoutBoxes):
+   * it stays hidden (and out of `aria-describedby`) until that flyout
+   * closes, or it covers the flyout's first rows.
+   */
+  covered?: boolean;
 }
 
 /**
@@ -81,6 +87,69 @@ const TOOLTIP_SIDE_SELECTOR = '[data-tooltip-side]';
  * for borders without reaching across the viewport.
  */
 const ADJACENT_PX = 24;
+
+/**
+ * The boxes of the trigger's own open flyout: the trigger is expanded, and
+ * a shown rail flyout is (or holds, or sits in) what its `aria-controls`
+ * names. Only the named flyout counts: Tweak's Parts and Parameters panels
+ * can be open together, and a fold that reveals a flyout someone else
+ * opened (the phone rail's More tools over an open section panel) does not
+ * own it.
+ */
+function ownFlyoutBoxes(trigger: HTMLElement): DOMRect[] {
+  if (trigger.getAttribute('aria-expanded') !== 'true') {
+    return [];
+  }
+  const controlled = (trigger.getAttribute('aria-controls') ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((id) => trigger.ownerDocument.getElementById(id))
+    .filter((element): element is HTMLElement => element !== null);
+  if (controlled.length === 0) {
+    return [];
+  }
+  return Array.from(
+    trigger.ownerDocument.querySelectorAll(RAIL_FLYOUT_SELECTOR)
+  )
+    .filter((flyout) =>
+      controlled.some(
+        (element) => flyout.contains(element) || element.contains(flyout)
+      )
+    )
+    .map((flyout) => flyout.getBoundingClientRect())
+    .filter((box) => box.width > 0 && box.height > 0);
+}
+
+/**
+ * Whether help of `width` × `height` placed at `position` (anchored as
+ * tooltip.css's per-placement transforms anchor it) overlaps any of `boxes`.
+ */
+function overlapsAny(
+  position: TooltipPosition,
+  width: number,
+  height: number,
+  boxes: readonly DOMRect[]
+): boolean {
+  const left =
+    position.placement === 'right'
+      ? position.left
+      : position.placement === 'left'
+        ? position.left - width
+        : position.left - width / 2;
+  const top =
+    position.placement === 'below'
+      ? position.top
+      : position.placement === 'above'
+        ? position.top - height
+        : position.top - height / 2;
+  return boxes.some(
+    (box) =>
+      box.left < left + width &&
+      box.right > left &&
+      box.top < top + height &&
+      box.bottom > top
+  );
+}
 
 /** Sub-pixel moves are not worth a re-render. */
 const POSITION_EPSILON_PX = 0.5;
@@ -347,6 +416,7 @@ export function Tooltip({
       previous &&
       previous.placement === next.placement &&
       previous.compact === next.compact &&
+      previous.covered === next.covered &&
       Math.abs(previous.left - next.left) < POSITION_EPSILON_PX &&
       Math.abs(previous.top - next.top) < POSITION_EPSILON_PX
         ? previous
@@ -355,17 +425,34 @@ export function Tooltip({
   }, []);
 
   const updatePosition = useCallback(() => {
-    const triggerBox = triggerRef.current?.getBoundingClientRect();
+    const triggerElement = triggerRef.current;
+    const triggerBox = triggerElement?.getBoundingClientRect();
     const tooltipBox = tooltipRef.current?.getBoundingClientRect();
-    if (!triggerBox || !tooltipBox) {
+    if (!triggerElement || !triggerBox || !tooltipBox) {
       return;
     }
+    // Even label-only help covered the first row of the toggle's own flyout
+    // when the keyboard opened it, since focus stays on the toggle and no
+    // pointer press closes the help (onPointerDown). Help that would overlap
+    // that flyout, wherever it is placed (help that fits beside neither side
+    // falls back below the trigger), stays hidden until the flyout closes.
+    const ownFlyouts = ownFlyoutBoxes(triggerElement);
+    const place = (next: TooltipPosition) =>
+      applyPosition({
+        ...next,
+        covered: overlapsAny(
+          next,
+          tooltipBox.width,
+          tooltipBox.height,
+          ownFlyouts
+        )
+      });
     const gap = 8;
     const viewportPadding = 8;
     // On a vertical rail, open beside the rail rather than below the
     // button: below, the tooltip covers the rail's next buttons and, once
     // clamped into the viewport, whatever panel sits beside the rail.
-    const rail = triggerRef.current ? verticalRail(triggerRef.current) : null;
+    const rail = verticalRail(triggerElement);
     if (rail) {
       const railBox = rail.getBoundingClientRect();
       const halfHeight = tooltipBox.height / 2;
@@ -422,20 +509,21 @@ export function Tooltip({
           : null;
       if (side) {
         const edge = side === 'right' ? rightEdge : leftEdge;
-        applyPosition({
+        // An open flyout already fills that side; a label-only tooltip
+        // covers as little of it as possible.
+        const compact =
+          besideEdge(
+            edge,
+            side,
+            rowTop,
+            rowBottom,
+            document.querySelectorAll(RAIL_FLYOUT_SELECTOR)
+          ) !== null;
+        place({
           left: side === 'right' ? edge + gap : edge - gap,
           top,
           placement: side,
-          // An open flyout already fills that side; a label-only tooltip
-          // covers as little of it as possible.
-          compact:
-            besideEdge(
-              edge,
-              side,
-              rowTop,
-              rowBottom,
-              document.querySelectorAll(RAIL_FLYOUT_SELECTOR)
-            ) !== null
+          compact
         });
         return;
       }
@@ -447,7 +535,7 @@ export function Tooltip({
         ? 'above'
         : 'below';
     const halfWidth = tooltipBox.width / 2;
-    applyPosition({
+    place({
       left: Math.min(
         window.innerWidth - halfWidth - viewportPadding,
         Math.max(
@@ -483,9 +571,10 @@ export function Tooltip({
     };
   }, [open, updatePosition]);
 
+  const shown = open && !position?.covered;
   const describedBy = [
     trigger.props['aria-describedby'],
-    open ? tooltipId : undefined
+    shown ? tooltipId : undefined
   ]
     .filter(Boolean)
     .join(' ');
@@ -518,7 +607,9 @@ export function Tooltip({
               style={{
                 left: position?.left ?? 0,
                 top: position?.top ?? 0,
-                visibility: position ? 'visible' : 'hidden'
+                // Kept mounted while covered so it is still measured, and the
+                // help returns as soon as the flyout closes.
+                visibility: position && !position.covered ? 'visible' : 'hidden'
               }}
             >
               <span className="tooltip-label">{label}</span>

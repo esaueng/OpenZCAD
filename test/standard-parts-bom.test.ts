@@ -1,17 +1,26 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
+  activateConfiguration,
   addAssemblyComponents,
+  addConfigurationColumn,
+  addConfigurationRow,
   addPrimitiveFeature,
   addSketchFeature,
   assemblyBomTable,
   assemblyBomToCsv,
+  createConfigurations,
   createProjectDocument,
   deriveAssemblyBom,
   findSketch,
   holeBody,
   listFeaturesInOrder,
-  standardPartBody
+  listParameters,
+  setConfigurationCell,
+  setParameter,
+  standardPartBody,
+  updateAssemblyComponent,
+  type AssemblyBomRowPart
 } from '@openzcad/document-core';
 import {
   createExactKernelAdapter,
@@ -23,6 +32,9 @@ import {
   type DerivedState,
   type ProjectDocument
 } from '@openzcad/shared';
+import { buildConfigurationRowState } from '../apps/web/src/lib/useConfigurationRowGeometry';
+import { workerRowBuild } from './support/worker-row-build';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 
 /**
  * M17 slice 3: standard parts in the AS03 bill of materials. A part is
@@ -137,7 +149,10 @@ describe('M17 standard parts in the bill of materials', () => {
 describe('M17 standard parts in the bill of materials: built', () => {
   let adapter: ExactKernelAdapter;
   beforeAll(async () => {
-    adapter = await createExactKernelAdapter();
+    // As the geometry worker's: it solves another row's sketches itself.
+    adapter = await createExactKernelAdapter({
+      solveConfigurationRowSketches: solvedConfigurationRow
+    });
   });
 
   function topFace(derived: DerivedState, bodyId: BodyId) {
@@ -235,5 +250,145 @@ describe('M17 standard parts in the bill of materials: built', () => {
       ['ISO 4762 M6×1 × 20 socket head cap screw', 2]
     ]);
     expect(bom.totalQuantity).toBe(3);
+  }, 900_000);
+
+  it('counts a part pinned to another row at that row’s own matched length (#2807)', async () => {
+    // A plate `t` thick with a through clearance hole and a screw in it.
+    // Thin (10) and Thick (20) build the screw; Bare suppresses it.
+    let document = setParameter(createProjectDocument('Plate', owner, 'mm'), {
+      name: 't',
+      expression: '10'
+    });
+    document = addPrimitiveFeature(document, {
+      name: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 40, height: 40, depth: 't' }
+    });
+    const plateId = document.bodyOrder[0]!;
+    const face = topFace(await adapter.syncDocument(document), plateId);
+    document = holeBody(document, {
+      name: 'Hole 1',
+      targetBodyId: plateId,
+      faceHash: face.hash,
+      ...(face.reference ? { faceReference: face.reference } : {}),
+      style: 'simple',
+      diameter: 6.6,
+      depthMode: 'through',
+      position: { u: 0, v: 0 },
+      positionAnchor: 'centroid',
+      standard: { system: 'iso', size: 'M6', kind: 'clearance' }
+    }).document;
+    const hole = listFeaturesInOrder(document).at(-1)!;
+    document = standardPartBody(document, {
+      name: 'Screw',
+      partKind: 'screw',
+      system: 'iso',
+      size: 'M6',
+      origin: ORIGIN,
+      axis: DOWN,
+      hole: { featureId: hole.featureId }
+    }).document;
+    const screw = listFeaturesInOrder(document).at(-1)!;
+    const thickness = {
+      kind: 'parameter' as const,
+      parameterId: listParameters(document).find((p) => p.name === 't')!
+        .parameterId
+    };
+    const suppressed = {
+      kind: 'suppression' as const,
+      featureId: screw.featureId
+    };
+    document = createConfigurations(document, { rowId: 'thin', name: 'Thin' });
+    document = addConfigurationColumn(document, { column: thickness });
+    document = addConfigurationColumn(document, { column: suppressed });
+    document = addConfigurationRow(document, { rowId: 'thick', name: 'Thick' });
+    document = setConfigurationCell(document, {
+      rowId: 'thick',
+      column: thickness,
+      value: '20'
+    });
+    document = addConfigurationRow(document, { rowId: 'bare', name: 'Bare' });
+    document = setConfigurationCell(document, {
+      rowId: 'bare',
+      column: suppressed,
+      value: true
+    });
+    document = addAssemblyComponents(document, {
+      components: [
+        {
+          componentId: 'plate',
+          name: 'Plate',
+          bodyId: hole.bodyId!,
+          grounded: true
+        },
+        {
+          componentId: 'screw',
+          name: 'Screw',
+          bodyId: screw.bodyId!,
+          grounded: false
+        }
+      ]
+    });
+
+    /** The BOM with the screw pinned to `rowId`, over the active row's build. */
+    async function pinnedBom(model: ProjectDocument, rowId: string) {
+      const pinned = updateAssemblyComponent(model, {
+        componentId: 'screw',
+        configurationId: rowId
+      });
+      const derived = await adapter.syncDocument(pinned);
+      const built = { ...pinned, derived };
+      // The worker's one row build, as Assemble draws it.
+      const row = (
+        await buildConfigurationRowState(
+          built,
+          rowId,
+          workerRowBuild(adapter),
+          new AbortController().signal
+        )
+      ).document;
+      const exact = await adapter.syncDocument(row);
+      const parts = new Map<string, AssemblyBomRowPart>([
+        [
+          'screw',
+          { rowId, rowName: rowId, bodyId: screw.bodyId!, document: row }
+        ]
+      ]);
+      return {
+        active: derived.standardParts?.[screw.featureId]?.lengthsMm,
+        row: row.derived.standardParts?.[screw.featureId]?.lengthsMm,
+        exact: exact.standardParts?.[screw.featureId]?.lengthsMm,
+        rows: deriveAssemblyBom(built, undefined, parts).rows.map((entry) => [
+          entry.name,
+          entry.quantity,
+          entry.status
+        ])
+      };
+    }
+
+    // Thin is active and builds the screw at the preferred 20; Thick's own
+    // build matches it longer, and the BOM lists Thick's length.
+    const thick = await pinnedBom(document, 'thick');
+    expect(thick.active).toEqual([20]);
+    expect(thick.row).toEqual(thick.exact);
+    expect(thick.row).toHaveLength(1);
+    expect(thick.row![0]).toBeGreaterThan(20);
+    expect(thick.rows).toEqual([
+      ['Plate Body', 1, 'ready'],
+      [`ISO 4762 M6×1 × ${thick.row![0]} socket head cap screw`, 1, 'ready']
+    ]);
+
+    // Bare is active and builds no screw: the part pinned to Thin is still
+    // counted, at Thin's own length, never Missing.
+    const thin = await pinnedBom(
+      activateConfiguration(document, { rowId: 'bare' }),
+      'thin'
+    );
+    expect(thin.active).toBeUndefined();
+    expect(thin.row).toEqual([20]);
+    expect(thin.rows).toEqual([
+      ['Plate Body', 1, 'ready'],
+      ['ISO 4762 M6×1 × 20 socket head cap screw', 1, 'ready']
+    ]);
   }, 900_000);
 });

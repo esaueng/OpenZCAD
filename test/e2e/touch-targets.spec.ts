@@ -292,6 +292,12 @@ test(
 
     await page.locator('.topbar-menu > summary').click();
     await expect(page.locator('.topbar-menu-panel')).toBeVisible();
+    // On touch, STEP and IGES say "Checking…" in a line under their row
+    // while the menu reads their plan (#2460); measure the menu once that
+    // settles, as the animations above, not while the rows below it move.
+    await expect(
+      page.locator('.topbar-menu-reason', { hasText: 'Checking…' })
+    ).toHaveCount(0, { timeout: 30_000 });
     await expectTouchSized(page, 'File menu', '.topbar-menu-panel');
     await page.locator('.topbar-menu > summary').click();
 

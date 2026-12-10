@@ -93,9 +93,23 @@ describe('the stage’s foot claim', () => {
   });
 
   it('leaves the wide stage’s sidebar where it was', () => {
-    // Outside the narrow rule the timeline starts past the sidebar.
+    // Outside the narrow rule the timeline starts past the sidebar: its
+    // foot rises only over the notices (#2420), never by the foot claim.
+    const bottom = /\.assembly-panel-float \{[^}]*bottom:\s*([^;]*);/.exec(
+      read('assembly.css')
+    )?.[1];
+    expect(bottom?.replace(/\s+/g, ' ')).toBe(
+      'max( calc(var(--island-gap) * 2 + var(--readout-reserve, 0px)), var(--assembly-notice-foot, 0px) )'
+    );
+  });
+
+  it('ends the sidebar above the notices over the search bar (#2420)', () => {
+    const block = mediaBlock(read('motion-study.css'), '(max-width: 620px)');
+    expect(block).toMatch(
+      /\.assembly-panel-float \{[^}]*bottom:\s*max\([^;]*var\(--assembly-notice-foot, 0px\)/
+    );
     expect(read('assembly.css')).toMatch(
-      /\.assembly-panel-float \{[^}]*bottom:\s*calc\(var\(--island-gap\) \* 2 \+ var\(--readout-reserve, 0px\)\);/
+      /> \.assembly-panel-float \{\s*--assembly-notice-foot:\s*min\(\s*calc\(\s*var\(--lane-base, 52px\) \+ var\(--assembly-notice-status, 0px\) \+\s*var\(--assembly-notice-undo, 0px\)\s*\),\s*calc\(100% - var\(--stage-top\) - var\(--assembly-sidebar-least-h\)\)\s*\);/
     );
   });
 });

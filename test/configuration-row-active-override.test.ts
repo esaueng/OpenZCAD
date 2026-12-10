@@ -235,14 +235,28 @@ describe(
       expect(box![3]).toBeCloseTo(32, 6);
     });
 
-    it('checks a refused part as the file using the active row writes it (#2498)', async () => {
-      // The export refuses Boss until the user chooses the active row; that
-      // file is the only one it can write of Boss, so the check measures it
-      // (as the check before #2498 measured the active build), never refuses.
+    it('checks the request the export is given: refused unchosen, the 3MF chosen, refused where no record is kept (#2860)', async () => {
       const { document, boss } = fixture();
       for (const failures of [undefined, exportFailureReader]) {
+        const reading = failures ? { failures } : {};
+        // Not chosen, the export refuses Boss, and so does its check, with
+        // the parts the refusal offers: never a verdict on the active row.
+        const unchosen = await refusalOf(
+          adapter.meshQuality(document, [boss], 0.2, {
+            ...reading,
+            formats: ['3mf']
+          })
+        );
+        expect((unchosen as Error).message).toMatch(refused);
+        expect(unchosen).toMatchObject({ exportRefusal: true });
+        expect(
+          substitutableOf(unchosen).map((part) => part.componentId)
+        ).toEqual(['c_boss']);
+        // Chosen, a 3MF records it: the check measures that file.
         const report = await adapter.meshQuality(document, [boss], 0.2, {
-          ...(failures ? { failures } : {})
+          ...reading,
+          activeRowFor: [BOSS],
+          formats: ['3mf']
         });
         expect(report.bodies.map((body) => body.bodyId)).toEqual([boss]);
         expect(report.watertight).toBe(true);
@@ -250,11 +264,35 @@ describe(
           format: '3mf',
           deflection: 0.2,
           activeRowFor: [BOSS],
-          ...(failures ? { failures } : {})
+          ...reading
         });
         expect(report.triangleCount).toBe(
           [...threeMfModel(data).matchAll(/<triangle\b/g)].length
         );
+        // STL and OBJ keep no record of it: they refuse even chosen, and so
+        // does the check of any package with one, in the same words.
+        for (const format of ['stl-ascii', 'stl-binary', 'obj'] as const) {
+          const written = await refusalOf(
+            adapter.exportMesh(document, [boss], {
+              format,
+              deflection: 0.2,
+              activeRowFor: [BOSS],
+              ...reading
+            })
+          );
+          expect(written, format).toBeInstanceOf(Error);
+          const checked = await refusalOf(
+            adapter.meshQuality(document, [boss], 0.2, {
+              ...reading,
+              activeRowFor: [BOSS],
+              formats: ['3mf', format]
+            })
+          );
+          expect((checked as Error).message, format).toBe(
+            (written as Error).message
+          );
+          expect(checked, format).toMatchObject({ exportRefusal: true });
+        }
       }
     });
 

@@ -121,6 +121,80 @@ ${product(110, 'Bolt', 211)}
     expect(flatStepProductNames(aspect, 1, [0])).toEqual(['Bolt']);
   });
 
+  it('reads every edition 3 data section, named or not (#2797)', () => {
+    const schema = "('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF')";
+    const sections = `ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('DATA; ENDSEC;'),'3;1');
+ENDSEC;
+ANCHOR;
+<plate> = #120;
+ENDSEC;
+DATA('products; ENDSEC;',${schema});
+${product(110, 'Bolt', 211)}
+${product(120, 'Plate', 212)}
+ENDSEC;
+DATA;
+#211=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#302),#1);
+#302=MANIFOLD_SOLID_BREP('',#1);
+ENDSEC;
+DATA('plate',${schema});
+#212=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#301),#1);
+#301=MANIFOLD_SOLID_BREP('',#1);
+ENDSEC;
+SIGNATURE;
+MIIBDATA+/ZW5kc2Vj
+ENDSEC;
+END-ISO-10303-21;`;
+    expect(flatStepProductNames(sections, 2, [0, 1])).toEqual([
+      'Plate',
+      'Bolt'
+    ]);
+    // A root in a later section still counts against the declared total.
+    expect(flatStepProductNames(sections, 1, [0])).toBeUndefined();
+  });
+
+  it('reads a resource URI as one token and a header across ignored octets (#2797)', () => {
+    const schema = "('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF')";
+    const anchored = `ISO-10303-21;
+HEADER;
+ENDSEC;
+ANCHOR;
+<photo> = <https://example.org/*part;a'b.jpg>;
+ENDSEC;
+DATA('solids',${schema});
+#1=MANIFOLD_SOLID_BREP('',#9);
+ENDSEC;
+END-ISO-10303-21;`;
+    expect(flatStepProductNames(anchored, 1, [0])).toEqual([null]);
+    // Part 21 ignores a control octet inside the DATA keyword.
+    const split = `ISO-10303-21;
+HEADER;
+ENDSEC;
+DA\u0001TA('products',${schema});
+${product(110, 'Bolt', 211)}
+#211=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#301),#1);
+#301=MANIFOLD_SOLID_BREP('',#1);
+END\r\nSEC;
+END-ISO-10303-21;`;
+    expect(flatStepProductNames(split, 1, [0])).toEqual(['Bolt']);
+    // Ignored octets before the keyword, and many inside ENDSEC.
+    const leading = split
+      .replace('DA\u0001TA', '\u0001 DA\u0001TA')
+      .replace('END\r\nSEC', `END${'\n'.repeat(59)}SEC`);
+    expect(flatStepProductNames(leading, 1, [0])).toEqual(['Bolt']);
+    // A comment whose delimiters a line break splits still hides a `<`.
+    const commented = step(`
+${product(110, 'Bolt', 211)}
+/
+* < ; */
+#211=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#301),#1);
+#301=MANIFOLD_SOLID_BREP('',#1);
+/* > *
+/`).replace('ENDSEC;\nDATA;', '/\n* < *\n/ENDSEC;\nDATA;');
+    expect(flatStepProductNames(commented, 1, [0])).toEqual(['Bolt']);
+  });
+
   it('does not align by position when the declared root count disagrees', () => {
     expect(flatStepProductNames(assembly, 6, [0, 1])).toBeUndefined();
     expect(flatStepProductNames(assembly, 4, [0, 1])).toBeUndefined();

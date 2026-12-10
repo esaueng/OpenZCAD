@@ -813,6 +813,81 @@ describe('ExportDialog', () => {
    * centimetre STL's 0.01052: the check measures both and holds the ZIP on
    * the worse, naming it.
    */
+  it('checks the export’s request: each unit’s formats and one file per body, and says its refusal (#2860)', async () => {
+    const user = userEvent.setup();
+    const refusal =
+      'Export refused: Pocket part is shown in configuration “Broken”, which cannot be built.';
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async (_deflection, options) => {
+        if (options?.perBody) return watertight('body_a', 'body_b');
+        throw Object.assign(new Error(refusal), { exportRefusal: true });
+      }
+    );
+    renderDialog({
+      onCheckQuality,
+      exportUnits: 'cm',
+      documentUnits: 'mm',
+      onExportUnitsChange: vi.fn()
+    });
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Also export glTF (GLB)' })
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    // One file of them all: the export would refuse it, and the check says
+    // so in the export's words rather than as a check that could not run.
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    expect(screen.queryByText(/could not run/)).toBeNull();
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    // Each unit's check carries the formats meshed in it; a refusal ends
+    // the check.
+    expect(onCheckQuality).toHaveBeenCalledOnce();
+    expect(onCheckQuality).toHaveBeenCalledWith(0.08, {
+      onProgress: expect.any(Function) as unknown,
+      formats: ['3mf'],
+      units: 'cm'
+    });
+    // Other formats are another request too: the refusal answered the
+    // package it was asked of, and comes back with it.
+    const glb = screen.getByRole('checkbox', {
+      name: 'Also export glTF (GLB)'
+    });
+    await user.click(glb);
+    expect(screen.queryByText(refusal)).toBeNull();
+    await user.click(glb);
+    expect(screen.getByRole('alert')).toHaveTextContent(refusal);
+    // One file per body is another request: the refusal of one file of
+    // them all says nothing of it, and the files it writes pass.
+    await user.click(
+      screen.getByRole('checkbox', { name: 'One file per body' })
+    );
+    expect(screen.queryByText(refusal)).toBeNull();
+    await user.click(
+      screen.getByRole('checkbox', { name: 'One file per body' })
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent(refusal);
+    await user.click(
+      screen.getByRole('checkbox', { name: 'One file per body' })
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    expect(await screen.findByText(/measured deviation/)).toBeInTheDocument();
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(onCheckQuality).toHaveBeenCalledWith(0.08, {
+      onProgress: expect.any(Function) as unknown,
+      formats: ['3mf'],
+      perBody: true,
+      units: 'cm'
+    });
+    expect(onCheckQuality).toHaveBeenCalledWith(0.08, {
+      onProgress: expect.any(Function) as unknown,
+      formats: ['glb'],
+      perBody: true
+    });
+  });
+
   it('checks every unit a package meshes in and holds it on the worst', async () => {
     const user = userEvent.setup();
     const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
@@ -877,9 +952,11 @@ describe('ExportDialog', () => {
 
   /**
    * #2080 review round 2: each unit's check stands on its own. A 3MF in
-   * centimetres within its limit keeps its verdict when an OBJ (the same
-   * mesh) is added; a glTF beside it is a millimetre mesh nobody checked,
-   * which does not hold the export but keeps the check asking.
+   * centimetres within its limit keeps its verdict when a glTF is added
+   * beside it: a millimetre mesh nobody checked, which does not hold the
+   * export but keeps the check asking. #2926: so is an OBJ added in the
+   * same unit, a different mesh (face by face), while the 3MF's verdict
+   * stands.
    */
   it('keeps what each unit’s check found as the files change', async () => {
     const user = userEvent.setup();
@@ -907,6 +984,17 @@ describe('ExportDialog', () => {
     expect(
       screen.getByText(/measured deviation 0\.071 mm of 0\.08 mm allowed$/)
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Not checked yet: OBJ in centimeters. Re-check to include it.'
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeEnabled();
+    // Back to the 3MF alone: nothing is unchecked.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(
+      screen.getByText(/measured deviation 0\.071 mm of 0\.08 mm allowed$/)
+    ).toBeInTheDocument();
     expect(screen.queryByText(/Not checked yet/)).toBeNull();
 
     await user.click(
@@ -927,6 +1015,410 @@ describe('ExportDialog', () => {
       screen.getByRole('checkbox', { name: 'Also export glTF (GLB)' })
     );
     expect(screen.queryByText(/Not checked yet/)).toBeNull();
+  });
+
+  /**
+   * #2926: within one unit, formats write different meshes (an OBJ is
+   * meshed face by face, a 3MF from one shared-edge mesh), and the check
+   * reports each one's own figures. The dialog holds the files selected
+   * now to the figures of those files: a format removed takes its overrun
+   * with it, one added is not checked yet and lifts no known overrun.
+   */
+  it('holds each file to its own format’s figures', async () => {
+    const user = userEvent.setup();
+    const figures: Record<
+      string,
+      { maxDeviation: number; triangleCount: number; sampled: boolean }
+    > = {
+      '3mf': { maxDeviation: 0.0712, triangleCount: 1200, sampled: false },
+      obj: { maxDeviation: 0.0991, triangleCount: 900, sampled: false }
+    };
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async (_deflection, options) => {
+        const own = (options?.formats ?? []).map((format) => figures[format]!);
+        return {
+          ...watertight('body_a', 'body_b'),
+          maxDeviation: Math.max(...own.map((f) => f.maxDeviation)),
+          triangleCount: own[0]!.triangleCount,
+          formats: own
+        };
+      }
+    );
+    renderDialog({ onCheckQuality });
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/measured deviation 0\.099 mm exceeds/);
+    expect(onCheckQuality).toHaveBeenLastCalledWith(
+      0.08,
+      expect.objectContaining({ formats: ['3mf', 'obj'] })
+    );
+    expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeDisabled();
+
+    // The OBJ removed: the 3MF is held to its own figures, within.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(
+      screen.getByText(
+        /^1,200 triangles · measured deviation 0\.071 mm of 0\.08 mm allowed/
+      )
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeEnabled();
+
+    // A file the check never meshed: the 3MF's figures stand beside it.
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Also export PLY (binary)' })
+    );
+    expect(screen.getByText(/measured deviation 0\.071 mm/)).toBeVisible();
+    expect(
+      screen.getByText(
+        'Not checked yet: PLY (binary) in millimeters. Re-check to include it.'
+      )
+    ).toBeVisible();
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Also export PLY (binary)' })
+    );
+
+    // The OBJ alone: its own overrun and triangles.
+    await user.click(screen.getByRole('radio', { name: 'OBJ' }));
+    expect(
+      screen.getByText(/^900 triangles · measured deviation 0\.099 mm exceeds/)
+    ).toBeVisible();
+    expect(screen.getByRole('button', { name: /^Export OBJ/ })).toBeDisabled();
+    expect(onCheckQuality).toHaveBeenCalledTimes(1);
+  });
+
+  /** #2926: a file added after an over-limit check lifts no known overrun. */
+  it('keeps an over-limit file held when a format is added beside it', async () => {
+    const user = userEvent.setup();
+    const props = renderDialog({
+      onCheckQuality: vi.fn(async (): Promise<MeshQualityReport> => ({
+        ...watertight('body_a', 'body_b'),
+        maxDeviation: 0.0991,
+        formats: [{ maxDeviation: 0.0991, triangleCount: 24, sampled: false }]
+      }))
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/measured deviation 0\.099 mm exceeds/);
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(
+      screen.getByText(/measured deviation 0\.099 mm exceeds/)
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        'Not checked yet: OBJ in millimeters. Re-check to include it.'
+      )
+    ).toBeVisible();
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeDisabled();
+    await user.click(exportButton);
+    expect(props.onExport).not.toHaveBeenCalled();
+  });
+
+  /**
+   * #2926: a re-check of some formats keeps what is known of the others at
+   * the same quality: an OBJ measured over the limit stays over when a
+   * 3MF-only re-check runs while it is out of the package.
+   */
+  it('keeps a format’s overrun through a re-check of the others', async () => {
+    const user = userEvent.setup();
+    const own: Record<
+      string,
+      { maxDeviation: number; triangleCount: number; sampled: boolean }
+    > = {
+      '3mf': { maxDeviation: 0.0712, triangleCount: 1200, sampled: true },
+      obj: { maxDeviation: 0.0991, triangleCount: 900, sampled: false }
+    };
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async (_deflection, options) => {
+        const figures = (options?.formats ?? []).map((format) => own[format]!);
+        return {
+          ...watertight('body_a', 'body_b'),
+          maxDeviation: Math.max(...figures.map((f) => f.maxDeviation)),
+          triangleCount: figures[0]!.triangleCount,
+          sampled: figures.some((f) => f.sampled),
+          formats: figures
+        };
+      }
+    );
+    const props = renderDialog({ onCheckQuality });
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/measured deviation 0\.099 mm exceeds/);
+    // The OBJ out: the 3MF's own figures, sampled as its mesh was.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(
+      screen.getByText(
+        /measured deviation 0\.071 mm of 0\.08 mm allowed \(sampled\)/
+      )
+    ).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    await waitFor(() => expect(onCheckQuality).toHaveBeenCalledTimes(2));
+    expect(onCheckQuality).toHaveBeenLastCalledWith(
+      0.08,
+      expect.objectContaining({ formats: ['3mf'] })
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: /Re-check watertightness/ })
+      ).not.toHaveAttribute('aria-disabled')
+    );
+    // The OBJ back: still over, as measured before, and held.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(
+      screen.getByText(/measured deviation 0\.099 mm exceeds/)
+    ).toBeVisible();
+    expect(screen.queryByText(/Not checked yet/)).toBeNull();
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeDisabled();
+    await user.click(exportButton);
+    expect(props.onExport).not.toHaveBeenCalled();
+  });
+
+  /**
+   * #2950: a refused re-check answers the request it was asked of. It must
+   * not forget an overrun already known for a file still selected: with the
+   * refused format removed, the over-limit 3MF stays held until accepted,
+   * and its acceptance still travels with the export.
+   */
+  it('keeps a known overrun held through a refused re-check (#2950)', async () => {
+    const user = userEvent.setup();
+    const refusal =
+      'Export refused: OBJ cannot record the active-configuration substitution.';
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async (_deflection, options) => {
+        if (options?.formats?.includes('obj')) {
+          throw Object.assign(new Error(refusal), { exportRefusal: true });
+        }
+        return {
+          ...watertight('body_a', 'body_b'),
+          maxDeviation: 0.0991,
+          formats: [{ maxDeviation: 0.0991, triangleCount: 24, sampled: false }]
+        };
+      }
+    );
+    const props = renderDialog({ onCheckQuality });
+    const exportButton = () =>
+      screen.getByRole('button', { name: /^Export 3MF/ });
+    // 1. The 3MF measures over the limit: Export is held.
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/measured deviation 0\.099 mm exceeds/);
+    expect(exportButton()).toBeDisabled();
+    // 2–3. An OBJ the export refuses, re-checked: the refusal is said, and
+    // the 3MF's overrun still holds the export.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    expect(onCheckQuality).toHaveBeenLastCalledWith(
+      0.08,
+      expect.objectContaining({ formats: ['3mf', 'obj'] })
+    );
+    expect(exportButton()).toBeDisabled();
+    // No earlier passing verdict stands beside the refusal (#2860).
+    expect(screen.queryByText('Watertight')).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Bodies' })).toBeNull();
+    // 4. The OBJ out: the refusal belonged to the other request, but the
+    // overrun known for the 3MF stands and holds it.
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(
+      screen.getByText(/measured deviation 0\.099 mm exceeds/)
+    ).toBeVisible();
+    expect(screen.getByText('Over tolerance')).toBeVisible();
+    expect(exportButton()).toBeDisabled();
+    await user.click(exportButton());
+    expect(props.onExport).not.toHaveBeenCalled();
+    // Accepting it releases the export, with the overrun for the summary.
+    await user.click(
+      screen.getByRole('checkbox', {
+        name: 'Accept the 0.099 mm deviation and export'
+      })
+    );
+    expect(exportButton()).toBeEnabled();
+    await user.click(exportButton());
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.08, {
+      overLimit: { measured: 0.0991, limit: 0.08, units: 'mm' }
+    });
+  });
+
+  /**
+   * #2950 review: a refine adopted a tighter mesh because the one chosen
+   * measured over the limit. A refused re-check must not drop the files
+   * back to that mesh unaccepted: they still export at the refined one.
+   */
+  it('keeps a refined mesh through a refused re-check (#2950)', async () => {
+    const user = userEvent.setup();
+    const refusal =
+      'Export refused: OBJ cannot record the active-configuration substitution.';
+    const props = renderDialog({
+      onCheckQuality: vi.fn<ExportDialogProps['onCheckQuality']>(
+        async (deflection, options) => {
+          if (options?.formats?.includes('obj')) {
+            throw Object.assign(new Error(refusal), { exportRefusal: true });
+          }
+          const maxDeviation = deflection >= 0.08 ? 0.0991 : 0.0712;
+          return {
+            ...watertight('body_a', 'body_b'),
+            maxDeviation,
+            formats: [{ maxDeviation, triangleCount: 24, sampled: false }]
+          };
+        }
+      )
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Refine mesh' })
+    );
+    await screen.findByText(
+      '0.071 mm measured, 0.08 mm allowed, meshed at 0.0581 mm'
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    expect(props.onCheckQuality).toHaveBeenLastCalledWith(
+      0.0581,
+      expect.objectContaining({ formats: ['3mf', 'obj'] })
+    );
+    // The refused request's passing verdict is gone (#2860).
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.queryByText(refusal)).toBeNull();
+    // The 3MF is written at the refined mesh, never at the 0.08 mm one a
+    // check found over the limit.
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeEnabled();
+    await user.click(exportButton);
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.0581);
+  });
+
+  /**
+   * #2950: with no overrun known, a refusal clears the earlier verdict as
+   * before (#2860), and the export is not held on it.
+   */
+  it('clears a passing verdict on a refused re-check, as before (#2950)', async () => {
+    const user = userEvent.setup();
+    const refusal =
+      'Export refused: OBJ cannot record the active-configuration substitution.';
+    const props = renderDialog({
+      onCheckQuality: vi.fn<ExportDialogProps['onCheckQuality']>(
+        async (_deflection, options) => {
+          if (options?.formats?.includes('obj')) {
+            throw Object.assign(new Error(refusal), { exportRefusal: true });
+          }
+          return {
+            ...watertight('body_a', 'body_b'),
+            maxDeviation: 0.0712,
+            formats: [
+              { maxDeviation: 0.0712, triangleCount: 24, sampled: false }
+            ]
+          };
+        }
+      )
+    });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/measured deviation 0\.071 mm of 0\.08 mm/);
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Re-check watertightness/ })
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal);
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(screen.queryByText(/measured deviation/)).toBeNull();
+    const exportButton = screen.getByRole('button', { name: /^Export 3MF/ });
+    expect(exportButton).toBeEnabled();
+    await user.click(exportButton);
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.08);
+  });
+
+  /** #2926: an overrun is blamed on the files a check measured, not one added. */
+  it('names only measured files as the worst', async () => {
+    const user = userEvent.setup();
+    renderDialog({
+      onCheckQuality: vi.fn<ExportDialogProps['onCheckQuality']>(
+        async (_deflection, options) => {
+          const deviation = options?.units === 'cm' ? 0.0991 : 0.0712;
+          return {
+            ...watertight('body_a', 'body_b'),
+            maxDeviation: deviation,
+            formats: (options?.formats ?? []).map(() => ({
+              maxDeviation: deviation,
+              triangleCount: 24,
+              sampled: false
+            }))
+          };
+        }
+      ),
+      exportUnits: 'cm',
+      documentUnits: 'mm',
+      onExportUnitsChange: vi.fn()
+    });
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Also export glTF (GLB)' })
+    );
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/worst in the 3MF in centimeters$/);
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    expect(screen.getByText(/worst in the 3MF in centimeters$/)).toBeVisible();
+    expect(
+      screen.getByText(
+        'Not checked yet: OBJ in centimeters. Re-check to include it.'
+      )
+    ).toBeVisible();
+  });
+
+  /**
+   * #2926: the slicer hand-off writes the 3MF alone, so it is held on the
+   * 3MF's own check, not on an OBJ checked before it.
+   */
+  it('holds the slicer hand-off on the 3MF’s own check only', async () => {
+    const user = userEvent.setup();
+    const onOpenInSlicer = vi.fn();
+    renderDialog({
+      slicerTargets: [
+        { id: 'download', label: 'Download for slicer', hint: 'Downloads.' }
+      ],
+      onOpenInSlicer,
+      onCheckQuality: vi.fn(async (): Promise<MeshQualityReport> => ({
+        ...watertight('body_a', 'body_b'),
+        maxDeviation: 0.0991,
+        formats: [{ maxDeviation: 0.0991, triangleCount: 24, sampled: false }]
+      }))
+    });
+    await user.click(screen.getByRole('radio', { name: 'OBJ' }));
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await screen.findByText(/measured deviation 0\.099 mm exceeds/);
+    await user.click(screen.getByRole('radio', { name: '3MF' }));
+    expect(
+      screen.getByText(
+        'Not checked yet: 3MF in millimeters. Re-check to include it.'
+      )
+    ).toBeVisible();
+    const handOff = screen.getByRole('button', { name: 'Download for slicer' });
+    expect(handOff).toBeEnabled();
+    await user.click(handOff);
+    expect(onOpenInSlicer).toHaveBeenCalledWith('download', 0.08);
   });
 
   /**
@@ -1096,7 +1588,8 @@ describe('ExportDialog', () => {
   /**
    * Round 2, P2: the files an overrun is blamed on are the ones selected
    * when the export runs. After the STL was removed, the summary still
-   * named it from the check.
+   * named it from the check. (#2926: the OBJ comes first, so the check of
+   * both still stands for it alone.)
    */
   it('names the files selected now, not those of the check', async () => {
     const user = userEvent.setup();
@@ -1112,15 +1605,15 @@ describe('ExportDialog', () => {
       onExportUnitsChange: vi.fn()
     });
     await user.click(screen.getByRole('radio', { name: 'glTF (GLB)' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
     await user.click(
       screen.getByRole('checkbox', { name: 'Also export STL (binary)' })
     );
-    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
     await user.click(
       screen.getByRole('button', { name: /Check watertightness/ })
     );
     await screen.findByText(
-      /worst in the STL \(binary\) and OBJ in centimeters$/
+      /worst in the OBJ and STL \(binary\) in centimeters$/
     );
 
     await user.click(
@@ -1293,6 +1786,65 @@ describe('ExportDialog', () => {
     expect(
       screen.getByText(/measured deviation 0\.099 mm exceeds the 0\.08 mm/)
     ).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(props.onExport).not.toHaveBeenCalled();
+    expect(onCheckQuality).toHaveBeenCalledTimes(2);
+  });
+
+  /**
+   * #2926: a format added in the same unit while a refine runs was never
+   * meshed at the tighter deviation: the refine is not adopted for it.
+   */
+  it('does not adopt a refined mesh for a same-unit format added during the refine', async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    const onCheckQuality = vi.fn<ExportDialogProps['onCheckQuality']>(
+      async (deflection) => {
+        if (deflection < 0.08) {
+          await held;
+          return {
+            ...watertight('body_a', 'body_b'),
+            maxDeviation: 0.0712,
+            formats: [
+              { maxDeviation: 0.0712, triangleCount: 48, sampled: false }
+            ]
+          };
+        }
+        return {
+          ...watertight('body_a', 'body_b'),
+          maxDeviation: 0.0991,
+          formats: [{ maxDeviation: 0.0991, triangleCount: 24, sampled: false }]
+        };
+      }
+    );
+    const props = renderDialog({ onCheckQuality });
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'Refine mesh' })
+    );
+    await waitFor(() =>
+      expect(onCheckQuality).toHaveBeenLastCalledWith(
+        0.0581,
+        expect.objectContaining({ formats: ['3mf'] })
+      )
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'Also export OBJ' }));
+    release();
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: /Re-check watertightness/ })
+      ).not.toHaveAttribute('aria-disabled')
+    );
+    // The checks at the original deviation stay in force.
+    expect(
+      screen.getByText(/measured deviation 0\.099 mm exceeds the 0\.08 mm/)
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Export 3MF/ })).toBeDisabled();
     await user.keyboard('{Enter}');
     expect(props.onExport).not.toHaveBeenCalled();
     expect(onCheckQuality).toHaveBeenCalledTimes(2);

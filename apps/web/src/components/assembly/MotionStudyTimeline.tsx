@@ -358,6 +358,22 @@ export function MotionStudyTimeline({
     return execute(commandFactories.setAssemblyStudy({ study: next }, label));
   }
 
+  /**
+   * Commits a field outside the timeline that holds a typed value (the
+   * joint's value in the details) before the playhead moves, so its blur
+   * keys the value at the time it was typed at, never at the new time
+   * (#2835). A press on the ruler seeks before the browser moves focus,
+   * and a touch tap seeks on release: the field must settle first.
+   */
+  function settleFieldOutside() {
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement)) return;
+    if (timelineRef.current?.contains(active)) return;
+    if (!active.matches('input, textarea, select, [contenteditable="true"]'))
+      return;
+    active.blur();
+  }
+
   function pause() {
     const at = Math.min(getAssemblyRuntime().studyTimeS, base.durationS);
     assemblyRuntime.stop();
@@ -365,6 +381,7 @@ export function MotionStudyTimeline({
   }
 
   function play() {
+    settleFieldOutside();
     let from = Math.min(getAssemblyRuntime().studyTimeS, base.durationS);
     // From the end every mode would start by wrapping or stopping: restart.
     if (from >= base.durationS - 1e-6) from = 0;
@@ -377,11 +394,13 @@ export function MotionStudyTimeline({
   }
 
   function toStart() {
+    settleFieldOutside();
     if (playing) assemblyRuntime.startStudy(base.id, speed, 0);
     else showAt(set, base, 0);
   }
 
   function seek(at: number) {
+    settleFieldOutside();
     // Any motion (this study, or an Animate sweep) yields to the scrub.
     if (getAssemblyRuntime().playback) assemblyRuntime.stop();
     showAt(set, base, Math.min(base.durationS, Math.max(0, at)));

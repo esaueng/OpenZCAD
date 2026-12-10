@@ -1238,6 +1238,67 @@ describe('direct-edit readout', () => {
     expect(within(inspector).getByText('live')).toBeVisible();
     expect(within(inspector).queryByText('last applied model')).toBeNull();
   });
+  /*
+    #2377: a refused Offset faces edit named "face 1", but the panel showed
+    only "source face: Face" and a count. It lists each face of the set by
+    the number and direction name a refusal uses, from the recorded normals,
+    since the body may no longer hold the faces.
+  */
+  it("lists an offset set's faces by number and direction", () => {
+    const face = (
+      hash: number,
+      normal: { x: number; y: number; z: number }
+    ) => ({
+      faceHash: hash,
+      sourceSurfaceType: 'plane',
+      sourceArea: 100,
+      sourceCenter: { x: 0, y: 0, z: 0 },
+      sourceNormal: normal
+    });
+    const offsetSet = {
+      ...feature,
+      featureKind: 'direct-edit',
+      name: 'Offset 3 faces',
+      data: {
+        featureKind: 'direct-edit',
+        targetBodyId: bodyId,
+        operation: {
+          kind: 'offset-faces',
+          ...face(801, { x: 0, y: 1, z: 0 }),
+          offset: 1.25,
+          additionalFaces: [
+            face(802, { x: 1, y: 0, z: 0 }),
+            face(803, { x: 0, y: 0, z: 1 }),
+            face(804, { x: 0.6, y: 0, z: 0.8 })
+          ]
+        }
+      }
+    } as unknown as FeatureNode;
+    render(
+      <Inspector
+        {...makeProps({
+          selectedFeature: offsetSet,
+          selectedTopology: null,
+          commandSession: null,
+          featureSelectionSource: 'pinned'
+        })}
+      />
+    );
+    const inspector = screen.getByRole('region', { name: 'Feature inspector' });
+    // The operation's own readout, not the body's measurements below it.
+    const readout = within(inspector).getByText('operation', {
+      selector: 'b'
+    }).parentElement!;
+    const value = (label: string) =>
+      within(readout).getByText(label, { selector: 'b' }).nextElementSibling
+        ?.textContent;
+    expect(value('faces')).toBe('4');
+    expect(value('face 1')).toBe('Back face');
+    expect(value('face 2')).toBe('Right face');
+    expect(value('face 3')).toBe('Top face');
+    expect(value('face 4')).toBe('Planar face');
+    expect(within(readout).queryByText('source face')).toBeNull();
+  });
 });
 
 describe('Inspector sketch editing (S04)', () => {

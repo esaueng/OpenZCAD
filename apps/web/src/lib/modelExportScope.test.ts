@@ -38,6 +38,7 @@ import {
   exportScopeBodyName,
   exportTargetEmpty,
   exportTargetFor,
+  meshExportRequest,
   rowDrawnHiddenBodyIds
 } from './modelExportScope';
 
@@ -199,6 +200,36 @@ function scopeOf(
     )
   };
 }
+
+describe('what a mesh export asks for, and its check measures (#2860)', () => {
+  it('asks for the scope STEP is asked for, each body on screen per body, and another row by its id', () => {
+    const { document } = configuredPlate();
+    const shown = ['a' as BodyId];
+    const requested = ['a' as BodyId, 'held' as BodyId];
+    // One file of the active row: the scope STEP is asked for, held-back
+    // bodies included, as the worker reads its failures.
+    const active = exportTargetFor(document, null, shown);
+    expect(meshExportRequest(active, document, null, requested)).toEqual({
+      ...active,
+      bodyIds: requested
+    });
+    // One file per body: the bodies on screen, each a file of its own.
+    expect(meshExportRequest(active, document, null, requested, true)).toBe(
+      active
+    );
+    // Another row: the model and the row's id, built in the worker as its
+    // file is (`exportConfigurationRow`), never the app's own build of it.
+    const wide = exportTargetFor(document, 'wide', shown);
+    const request = meshExportRequest(wide, document, 'wide', requested);
+    expect(request.document).toBe(document);
+    expect(request).toMatchObject({
+      rowId: 'wide',
+      allShownBodies: true,
+      bodyIds: [],
+      rowName: 'Wide'
+    });
+  });
+});
 
 describe('the export scope of a configured assembly (F06, #2412)', () => {
   it('exports another row with every part in it, an explicit pin included', () => {

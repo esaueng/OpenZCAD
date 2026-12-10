@@ -106,6 +106,12 @@ test(
     await expect(history.getByText('Tray', { exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: 'Redo', exact: true }).click();
     await expect(history.getByText('Tray', { exact: true })).toBeVisible();
+    // Reload only once the redone step is saved, as a person closing the
+    // tab would: a reload under the write reopened the undone state on a
+    // slow runner (#2904).
+    await expect(
+      page.getByRole('status', { name: 'Saved', exact: true })
+    ).toBeVisible();
     await page.reload();
     await revealModelPanel(page, 'History');
     await expect(

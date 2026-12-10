@@ -1,5 +1,10 @@
 import type { ProjectDocument } from '@openzcad/shared';
-import { isWorkerDown, type ForegroundWork } from './backgroundWork';
+import {
+  isWorkerDown,
+  isWorkerQueued,
+  isWorkerQueuedBehindStarted,
+  type ForegroundWork
+} from './backgroundWork';
 import type {
   ConfigurationRowHealth,
   EvaluateRowHealth
@@ -73,6 +78,24 @@ export const WORKER_DOWN: ConfigurationRowHealth = {
 };
 
 /**
+ * When a row whose build the worker went down ahead of, by the host's hint
+ * (`isWorkerQueued`: still queued behind other work), is taken as
+ * `WORKER_DOWN` (#2550). A build that was queued could not have taken the
+ * worker down, so it is built again once the worker is back rather than
+ * left unchecked until the next edit. The hint can be wrong (a build that
+ * crashed before its first word arrived), so each such outage counts
+ * `QUEUED_DOWN`, or `QUEUED_DOWN_BEHIND_STARTED` when the worker had last
+ * said another job was under way (`isWorkerQueuedBehindStarted`), and the
+ * row is held once the count for its content reaches this: a row the hint
+ * wrongly spares restarts the worker at most four times, and someone
+ * else's job that keeps crashing it must do so four times to hold the row.
+ * As `useConfigurationRowGeometry` bounds its rows.
+ */
+const QUEUED_DOWNS_BEFORE_HOLD = 4;
+const QUEUED_DOWN = 2;
+const QUEUED_DOWN_BEHIND_STARTED = 1;
+
+/**
  * A row's answer that another try may change with nothing edited: a
  * stand-in that waited on a text font or an imported file. It is shown,
  * since it is what the row builds to for now, but never taken as the row's
@@ -108,6 +131,8 @@ export class RowValidationScheduler {
     string,
     { health: ConfigurationRowHealth; final: boolean }
   >();
+  /** Each row's queued worker-down outages, by content (`cacheKey`). */
+  private readonly queuedDowns = new Map<string, number>();
   /** Each document's content key, once a quiet spell has read it. */
   private readonly keys = new WeakMap<ProjectDocument, string>();
   private readonly options: Required<Omit<RowValidationOptions, 'foreground'>> &
@@ -273,6 +298,22 @@ export class RowValidationScheduler {
             abort.signal
           );
         } catch (error) {
+          // The worker went down while the row waited behind other work
+          // (#2550): someone else's job took it down. Nothing is cached, so
+          // the row is built again once the restarted worker has built the
+          // model (`ready` again), and says `checking` until then.
+          if (
+            isWorkerQueued(error) &&
+            this.spareQueuedDown(
+              key,
+              isWorkerQueuedBehindStarted(error)
+                ? QUEUED_DOWN_BEHIND_STARTED
+                : QUEUED_DOWN
+            )
+          ) {
+            if (abort.signal.aborted) return;
+            continue;
+          }
           // The worker went down while this row was being built: it may be
           // what took it down, so it is not built again for this content.
           // Built again on every restart, a row that crashes the worker would
@@ -297,7 +338,25 @@ export class RowValidationScheduler {
     }
   }
 
+  /**
+   * Counts a queued worker-down outage of `key`'s build; whether the row is
+   * still built again for it (`QUEUED_DOWNS_BEFORE_HOLD`).
+   */
+  private spareQueuedDown(key: string, weight: number): boolean {
+    const downs = (this.queuedDowns.get(key) ?? 0) + weight;
+    this.queuedDowns.delete(key);
+    if (downs >= QUEUED_DOWNS_BEFORE_HOLD) return false;
+    this.queuedDowns.set(key, downs);
+    while (this.queuedDowns.size > this.options.cacheLimit) {
+      const oldest = this.queuedDowns.keys().next().value;
+      if (oldest === undefined) break;
+      this.queuedDowns.delete(oldest);
+    }
+    return true;
+  }
+
   private remember(key: string, health: ConfigurationRowHealth) {
+    this.queuedDowns.delete(key);
     this.cache.delete(key);
     this.cache.set(key, { health, final: isFinal(health) });
     while (this.cache.size > this.options.cacheLimit) {

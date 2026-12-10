@@ -78,6 +78,8 @@ export interface BooleanEvolutionEvidence {
   readonly sphereCarriers?: ReadonlyMap<number, QuantizedSphereCarrier>;
   /** Why no payload is being used. Null when one is. */
   readonly declined: string | null;
+  /** The boolean the payload describes, when there is one. */
+  readonly operation?: BooleanEvolutionOperation;
 }
 
 export type BooleanEvolutionOperation = 'cut' | 'fuse' | 'intersect';
@@ -287,7 +289,8 @@ export function probeBooleanEntityEvolution(input: {
       ...copiedOperands.flatMap((operand) => operand.candidates),
       ...candidates
     ]),
-    declined: null
+    declined: null,
+    operation
   };
 }
 
@@ -329,6 +332,7 @@ export function deriveBooleanLineage(input: {
   const probed = deriveRemusBooleanEvolutionLineage({
     producingFeatureId: input.producingFeatureId,
     evolution: evidence.evolution,
+    ...(evidence.operation ? { operation: evidence.operation } : {}),
     resultSolid: evidence.evolution.solid,
     operands: evidence.operands,
     resultCandidates: evidence.candidates,

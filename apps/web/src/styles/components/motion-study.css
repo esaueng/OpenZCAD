@@ -701,7 +701,8 @@
   .assembly-panel-float {
     bottom: max(
       calc(var(--island-gap) * 2 + var(--readout-reserve, 0px)),
-      calc(var(--stage-foot-claim, 0px) + var(--island-gap))
+      calc(var(--stage-foot-claim, 0px) + var(--island-gap)),
+      var(--assembly-notice-foot, 0px)
     );
   }
 

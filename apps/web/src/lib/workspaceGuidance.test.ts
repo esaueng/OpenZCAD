@@ -8,14 +8,19 @@ import {
   TOOL_ARMED_GUIDANCE,
   TWEAK_AT_REST_GUIDANCE,
   TWEAK_NO_PARAMETERS_GUIDANCE,
+  SAVE_PREVIEW_GUIDANCE,
   VIEW_AT_REST_GUIDANCE,
   bodiesPickedGuidance,
+  composeWorkspaceGuidance,
   faceSelectedGuidance,
   isStepChip,
   measureGuidance,
   restingGuidance,
-  type Guidance
+  type Guidance,
+  type WorkspaceGuidanceState
 } from './workspaceGuidance';
+import type { InteractionState } from './interaction/machine';
+import { commandPromptChip, commandPromptText } from './interaction/prompt';
 
 /**
  * U13 owner decision 7: each line the workspace's stage used to read has a
@@ -135,5 +140,132 @@ describe('the step chip beside each workspace line', () => {
     expect(isStepChip('Drag to place a view')).toBe(true);
     expect(isStepChip('Pick a plane or a flat face')).toBe(false);
     expect(isStepChip('')).toBe(false);
+  });
+});
+
+/**
+ * #2424: a saved version open for preview is read only, and the stage line
+ * used to keep Build's edit steps over it — "Drag the arrow to set the fillet
+ * on edge…" among them.
+ */
+describe('composeWorkspaceGuidance with a saved version open (#2424)', () => {
+  const idle = restingGuidance('Search commands · ? shortcuts');
+  const filletArmed: InteractionState = {
+    mode: 'edges',
+    op: 'fillet',
+    edges: [{ bodyId: 'body-1' as never, kind: 'edge', topologyId: 'edge-0' }],
+    phase: 'armed',
+    lastValue: null,
+    error: null
+  };
+  const filletLine = commandPromptText(filletArmed);
+  const filletCommand: Guidance | null =
+    filletLine === null
+      ? null
+      : { text: filletLine, chip: commandPromptChip(filletArmed) };
+  const build = (
+    overrides: Partial<WorkspaceGuidanceState> = {}
+  ): WorkspaceGuidanceState => ({
+    savePreviewOpen: false,
+    geometryReady: true,
+    drawingMode: false,
+    drawingHasViews: false,
+    readingHints: false,
+    viewModeHint: VIEW_AT_REST_GUIDANCE,
+    panelModeHint: null,
+    command: null,
+    tool: null,
+    selectedBodyCount: 0,
+    booleanKeys: null,
+    selectedTopologyKind: null,
+    faceSelectedHint: faceSelectedGuidance(false, null),
+    featureSelected: false,
+    idleGuidance: idle,
+    ...overrides
+  });
+  // Every Build step that names an edit.
+  const editSteps: [string, Partial<WorkspaceGuidanceState>, Guidance][] = [
+    [
+      "a picked edge's fillet arrow",
+      { command: filletCommand },
+      filletCommand!
+    ],
+    ['an armed tool', { tool: 'box' }, TOOL_ARMED_GUIDANCE],
+    ['Sketch before a plane', { tool: 'sketch' }, SKETCH_PICK_PLANE_GUIDANCE],
+    [
+      'an edge picked',
+      { selectedTopologyKind: 'edge' },
+      EDGE_SELECTED_GUIDANCE
+    ],
+    ['a feature picked', { featureSelected: true }, FEATURE_SELECTED_GUIDANCE],
+    [
+      'two bodies picked',
+      { selectedBodyCount: 2, booleanKeys: 'U union' },
+      bodiesPickedGuidance(2, 'U union')
+    ],
+    [
+      'the model still preparing',
+      { geometryReady: false },
+      PREPARING_MODEL_GUIDANCE
+    ]
+  ];
+
+  it('reads the fillet step in Build with no preview open', () => {
+    expect(filletCommand?.text).toMatch(/^Drag the arrow to set the fillet/);
+  });
+
+  for (const [name, state, normal] of editSteps) {
+    it(`shows the preview line, not ${name}, while the version is open`, () => {
+      const previewing = composeWorkspaceGuidance(
+        build({ ...state, savePreviewOpen: true })
+      );
+      expect(previewing).toEqual(SAVE_PREVIEW_GUIDANCE);
+      expect(previewing.text).not.toBe(normal.text);
+      // Closing the preview gives the step its line back.
+      expect(composeWorkspaceGuidance(build(state))).toEqual(normal);
+    });
+  }
+
+  it('says the version is read only and how to edit, with no chip', () => {
+    expect(SAVE_PREVIEW_GUIDANCE.text).toBe(
+      'Previewing a saved version · read only · close it to edit'
+    );
+    expect(SAVE_PREVIEW_GUIDANCE.chip).toBeNull();
+    expect(
+      composeWorkspaceGuidance(
+        build({ savePreviewOpen: true, readingHints: true })
+      )
+    ).toEqual(SAVE_PREVIEW_GUIDANCE);
+  });
+
+  it('keeps each workspace its own line with no preview open', () => {
+    expect(composeWorkspaceGuidance(build())).toEqual(idle);
+    expect(
+      composeWorkspaceGuidance(
+        build({ readingHints: true, command: filletCommand })
+      )
+    ).toEqual(VIEW_AT_REST_GUIDANCE);
+    expect(
+      composeWorkspaceGuidance(
+        build({ panelModeHint: TWEAK_AT_REST_GUIDANCE, command: filletCommand })
+      )
+    ).toEqual(TWEAK_AT_REST_GUIDANCE);
+    expect(
+      composeWorkspaceGuidance(
+        build({
+          drawingMode: true,
+          drawingHasViews: true,
+          geometryReady: false
+        })
+      )
+    ).toEqual(DRAW_PLACE_VIEW_GUIDANCE);
+    expect(composeWorkspaceGuidance(build({ drawingMode: true }))).toEqual(
+      idle
+    );
+    expect(
+      composeWorkspaceGuidance(
+        build({ selectedTopologyKind: 'face', command: null })
+      )
+    ).toEqual(faceSelectedGuidance(false, null));
   });
 });
