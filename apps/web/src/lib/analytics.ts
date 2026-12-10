@@ -1,7 +1,9 @@
 import {
   CLOUD_FUNCTIONS_STORAGE_KEY,
   cloudFunctionsAreEnabled,
-  cloudRequestSignal
+  cloudRequestSignal,
+  openCloudRequest,
+  type CloudRequestLifetime
 } from './cloudMode';
 import { isDesktopApp } from './desktopBridge';
 import { isIosShell } from './nativeShell';
@@ -145,7 +147,10 @@ function sendMetric(event: string, bucket: string, detailed = false): void {
   if (pending.size >= 4) return;
   const controller = new AbortController();
   pending.add(controller);
+  let request: CloudRequestLifetime | undefined;
   try {
+    // Its body is never read, so the request is done once fetch settles.
+    request = openCloudRequest(controller.signal);
     void fetch('/api/glimpse/usage', {
       method: 'POST',
       credentials: 'omit',
@@ -153,12 +158,16 @@ function sendMetric(event: string, bucket: string, detailed = false): void {
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ event, bucket }),
-      signal: cloudRequestSignal(controller.signal)
+      signal: request.signal
     })
       .catch(() => undefined)
-      .finally(() => pending.delete(controller));
+      .finally(() => {
+        pending.delete(controller);
+        request?.release();
+      });
   } catch {
     pending.delete(controller);
+    request?.release();
   }
 }
 export function trackUsage(event: UsageEvent, elapsedMs?: number): void {

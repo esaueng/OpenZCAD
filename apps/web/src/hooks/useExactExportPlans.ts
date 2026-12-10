@@ -173,9 +173,23 @@ function failureText(error: unknown): string {
 export function useExactExportPlans(
   plan: PlanExactExport,
   wanted: readonly ExactExportRequest[],
-  options: { debounceMs?: number; capacity?: number; retryMs?: number } = {}
+  options: {
+    debounceMs?: number;
+    capacity?: number;
+    retryMs?: number;
+    /**
+     * #2459: a count of the entry points' openings, for an opening `wanted`
+     * does not show (an entry point opened while another one, such as the
+     * desktop app's native menu, already shows the same request). When it
+     * changes, a read that failed or a transient plan is read again, as a
+     * new opening reads it.
+     */
+    openings?: number;
+  } = {}
 ) {
   const debounceMs = options.debounceMs ?? 120;
+  const openings = options.openings ?? 0;
+  const openingsRef = useRef(openings);
   const capacity = options.capacity ?? 16;
   const retryMs = options.retryMs ?? 400;
   const entries = useRef<Entry[]>([]);
@@ -314,9 +328,14 @@ export function useExactExportPlans(
     // is carried to it; a read, a retry, a failed read or a transient plan
     // they no longer show is dropped, so it is read again when one opens.
     generation.current += 1;
+    const reopened = openingsRef.current !== openings;
+    openingsRef.current = openings;
     let dropped = false;
     for (const entry of [...entries.current]) {
-      if (isShown(entry)) entry.generation = generation.current;
+      if (reopened && heldOnlyWhileShown(entry)) {
+        drop(entry);
+        dropped = true;
+      } else if (isShown(entry)) entry.generation = generation.current;
       else if (ofItsOpening(entry)) {
         drop(entry);
         dropped = true;
@@ -333,7 +352,7 @@ export function useExactExportPlans(
       for (const request of missing) if (find(request) === null) start(request);
     }, debounceMs);
     return () => clearTimeout(timer);
-  }, [wantedToken, debounceMs, find, start, isShown, drop]);
+  }, [wantedToken, openings, debounceMs, find, start, isShown, drop]);
 
   useEffect(() => {
     mounted.current = true;

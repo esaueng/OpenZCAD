@@ -1,5 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import {
+  addAssemblyComponents,
+  addPrimitiveFeature,
+  createProjectDocument
+} from '@openzcad/document-core';
+import { toUserId } from '@openzcad/shared';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { newCompactProject } from './compactHelpers';
 import {
@@ -1216,6 +1222,139 @@ for (const [width, height, touch] of [
 }
 
 /*
+  Very short windows (#2783). An Undo stacked on a wrapped refusal took the
+  lifted cube's bottom-front-right corner at 768 × 350: the cube's lift
+  stops under the top bar, and the stack grew past it. And the instrument
+  rail, whose foot reaches the notice band in a window this short, covered
+  the card's Dismiss at 844 × 390 and 768 × 600. The card is capped below
+  the cube's room, with its reason scrolling inside it, and the rows end
+  clear of the rail.
+*/
+for (const [width, height] of [
+  [768, 350],
+  [844, 390],
+  [768, 600]
+] as const) {
+  test(`a refusal and its Undo leave the cube and Dismiss their taps at ${width} × ${height}`, async ({
+    page
+  }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width, height });
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await createProject(page, `Short refusal ${width}`);
+    await createPrimitiveInPlace(page, 'box');
+    await createPrimitiveInPlace(page, 'box');
+    await expectBodyCount(page, 2);
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: `${'customer-order-1042-rev-c-left-hand-mounting-bracket-'.repeat(4)}final.step`,
+      mimeType: 'application/step',
+      buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+    });
+    const card = page.locator('.activity-pill.error');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await closeToolsDrawer(page);
+    await waitForSurfacesToSettle(page, [
+      '.activity-pill',
+      '.viewer-rail-stack'
+    ]);
+    const dismiss = card.getByRole('button', {
+      name: 'Dismiss import status'
+    });
+    const cube = page.locator('.orientation-cube');
+    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    await expect.poll(() => reachable(dismiss)).toBe(true);
+
+    await deleteFeatureFromHistory(page, page.locator('.feature-row').last());
+    await expectBodyCount(page, 1);
+    const undo = page.locator('.toast:not(.closing)');
+    await expect(undo).toBeVisible();
+    await expect(card).toBeVisible();
+    await waitForSurfacesToSettle(page, [
+      '.activity-pill',
+      '.viewer-rail-stack'
+    ]);
+    await expect.poll(() => cubeFacetsTaken(page)).toEqual([]);
+    await expect.poll(() => reachable(dismiss)).toBe(true);
+    await expect
+      .poll(() => reachable(undo.getByRole('button', { name: 'Undo' })))
+      .toBe(true);
+    const cubeBox = (await cube.boundingBox())!;
+    expect(overlap((await undo.boundingBox())!, cubeBox)).toBe(false);
+    expect(overlap((await card.boundingBox())!, cubeBox)).toBe(false);
+    // Capped, the reason is still all there, scrolling inside the card.
+    const reasonShown = await card
+      .locator('.activity-pill-main')
+      .evaluate((main) => {
+        main.scrollTop = main.scrollHeight;
+        const room = main.getBoundingClientRect();
+        const reason = main
+          .querySelector('.activity-pill-detail')!
+          .getBoundingClientRect();
+        return reason.top >= room.top - 1 && reason.bottom <= room.bottom + 1;
+      });
+    expect(reasonShown).toBe(true);
+    // And the keyboard reaches it: clipped, and only then, the words take
+    // a tab stop (768 × 350 clips them; the taller windows do not).
+    const main = card.locator('.activity-pill-main');
+    const clipped = await main.evaluate(
+      (element) => element.scrollHeight > element.clientHeight + 1
+    );
+    if (width === 768 && height === 350) expect(clipped).toBe(true);
+    if (clipped) await expect(main).toHaveAttribute('tabindex', '0');
+    else await expect(main).not.toHaveAttribute('tabindex');
+  });
+}
+
+/*
+  A lane 220px wide or less is too narrow for Dismiss beside the words: it
+  wraps to a line of its own, outside the words that scroll, and the cap
+  that keeps a wider card under the cube clipped it at 320 × 390 (review of
+  #2783). The card keeps its full height there, Dismiss inside it. (At
+  this size the phone's two-island rail still stands over the card's end,
+  as on main: a lane ending before it would leave the card about 96px.)
+*/
+test('a narrow refusal under its Undo keeps Dismiss inside the card at 320 × 390', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 320, height: 390 });
+  await stubApi(page, { commandFoldClosed: true });
+  await seedDismissedWorkspaceTour(page);
+  await createProject(page, 'Narrow refusal');
+  await createPrimitiveInPlace(page, 'box');
+  await createPrimitiveInPlace(page, 'box');
+  await expectBodyCount(page, 2);
+  await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+    name: `${'customer-order-1042-rev-c-left-hand-mounting-bracket-'.repeat(4)}final.step`,
+    mimeType: 'application/step',
+    buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+  });
+  const card = page.locator('.activity-pill.error');
+  await expect(card).toBeVisible({ timeout: 60_000 });
+  await closeToolsDrawer(page);
+  await deleteFeatureFromHistory(page, page.locator('.feature-row').last());
+  await expectBodyCount(page, 1);
+  const history = page
+    .getByRole('toolbar', { name: 'Model panels' })
+    .getByRole('button', { name: 'History panel' });
+  if ((await history.getAttribute('aria-pressed')) === 'true') {
+    await history.click();
+  }
+  await expect(page.locator('.toast:not(.closing)')).toBeVisible();
+  await waitForSurfacesToSettle(page, ['.activity-pill', '.viewer-rail-stack']);
+  const dismiss = (await card
+    .getByRole('button', { name: 'Dismiss import status' })
+    .boundingBox())!;
+  const box = (await card.boundingBox())!;
+  expect(dismiss.y).toBeGreaterThanOrEqual(box.y);
+  expect(dismiss.y + dismiss.height).toBeLessThanOrEqual(box.y + box.height);
+  await expect(card.locator('.activity-pill-main')).not.toHaveAttribute(
+    'tabindex'
+  );
+});
+
+/*
   An import into an empty project brings the modeling guide, which stands
   over the notice stack; with the cube lifted into that band the guide took
   its top facets at 390 × 844 and 768 × 1024 (preview check on #2624). It
@@ -1381,6 +1520,152 @@ for (const [width, height] of [
       });
       expect(intoColumn).toBe(0);
     }
+    await context.close();
+  });
+}
+
+/*
+  The Assembly sidebar is 304px wide and ran to the stage's foot, while the
+  notice rows started 200px in: at 390 × 844 the open sidebar covered most
+  of an import's refusal, and through what was left its file name read a
+  few letters a line (#2420); at 1024 × 768 it still took the card's first
+  32px. While a notice is up the sidebar ends above it, and on a phone the
+  rows take the stage's width.
+*/
+function fiveParts(name: string) {
+  let document = createProjectDocument(name, toUserId('user_e2e'));
+  for (let index = 1; index <= 5; index += 1)
+    document = addPrimitiveFeature(document, {
+      name: `Box ${index}`,
+      bodyName: `Box ${index}`,
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 10, depth: 4 }
+    });
+  return addAssemblyComponents(document, {
+    components: document.bodyOrder.map((bodyId, index) => ({
+      componentId: `part_${index + 1}`,
+      name: `Box ${index + 1}`,
+      bodyId,
+      grounded: index === 0
+    }))
+  });
+}
+
+for (const [width, height, touch] of [
+  [390, 844, false],
+  [390, 844, true],
+  [1024, 768, false],
+  [390, 380, false]
+] as const) {
+  // In a window this short (390 × 380) the card and the sidebar's header and first
+  // rows do not both fit over the search bar: the sidebar keeps those
+  // (review of #2961) and the card its Dismiss, past the sidebar's end.
+  const short = height < 500;
+  test(`a long refusal stays clear of the open Assembly sidebar at ${width} × ${height}${touch ? ' (touch)' : ''}`, async ({
+    browser
+  }) => {
+    test.setTimeout(120_000);
+    const context = await browser.newContext({
+      viewport: { width, height },
+      hasTouch: touch,
+      isMobile: touch,
+      colorScheme: 'dark'
+    });
+    const page = await context.newPage();
+    const project = fiveParts(`Sidebar notice ${width}`);
+    await stubApi(page, { commandFoldClosed: true });
+    await seedDismissedWorkspaceTour(page);
+    await page.route('**/api/projects', (route) =>
+      route.request().method() === 'POST'
+        ? route.fulfill({
+            status: 201,
+            json: {
+              project: {
+                projectId: project.projectId,
+                name: project.name,
+                revisionCount: 1,
+                updatedAt: new Date().toISOString()
+              },
+              document: project
+            }
+          })
+        : route.fulfill({ json: { projects: [] } })
+    );
+    await createProject(page, project.name);
+    await expectBodyCount(page, 5);
+    // Assemble edits the assembly only, so the import is refused in Build
+    // and its card stays up into Assemble.
+    const fileName = `${'customer-order-1042-rev-c-left-hand-mounting-bracket-'.repeat(2)}final.step`;
+    await page.getByLabel('Import STEP or a mesh file…').setInputFiles({
+      name: fileName,
+      mimeType: 'application/step',
+      buffer: Buffer.from('ISO-10303-21;\nnot a step file\n')
+    });
+    const card = page.locator('.activity-pill.error');
+    await expect(card).toBeVisible({ timeout: 60_000 });
+    await page.getByRole('button', { name: 'Assemble', exact: true }).click();
+    const sidebar = page.getByRole('complementary', { name: 'Assembly' });
+    await expect(
+      sidebar.getByRole('button', { name: 'Box 1', exact: false }).first()
+    ).toBeVisible({
+      timeout: 60_000
+    });
+    await expect(card).toBeVisible();
+    await waitForSurfacesToSettle(page, [
+      '.activity-pill',
+      '.assembly-panel-float'
+    ]);
+    const panel = page.locator('.assembly-panel');
+    await expect
+      .poll(() => reachable(card.getByRole('button', { name: /^Dismiss/ })))
+      .toBe(true);
+    // The sidebar keeps its header and its first part to a press.
+    await expect
+      .poll(() => reachable(panel.locator('.assembly-row-name').first()))
+      .toBe(true);
+    if (short) {
+      expect((await panel.boundingBox())!.height).toBeGreaterThanOrEqual(131);
+      await context.close();
+      return;
+    }
+    await expect
+      .poll(async () =>
+        overlap((await card.boundingBox())!, (await panel.boundingBox())!)
+      )
+      .toBe(false);
+    // Every letter of the file name shows, none under the sidebar, and a
+    // line of it holds more than a few of them.
+    const name = card.locator('.activity-pill-name');
+    await expect(name).toContainText(fileName);
+    const letters = await name.evaluate((element) => {
+      const lines = new Map<number, number>();
+      let hidden = 0;
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const text = node.textContent ?? '';
+        for (let index = 0; index < text.length; index += 1) {
+          if (!text[index]!.trim()) continue;
+          const range = document.createRange();
+          range.setStart(node, index);
+          range.setEnd(node, index + 1);
+          const box = range.getBoundingClientRect();
+          if (box.width === 0) continue;
+          const hit = document.elementFromPoint(
+            box.x + box.width / 2,
+            box.y + box.height / 2
+          );
+          if (!hit || !element.contains(hit)) hidden += 1;
+          const top = Math.round(box.y);
+          lines.set(top, (lines.get(top) ?? 0) + 1);
+        }
+      }
+      const counts = [...lines.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([, count]) => count);
+      return { hidden, fewest: Math.min(...counts.slice(0, -1)) };
+    });
+    expect(letters.hidden).toBe(0);
+    expect(letters.fewest).toBeGreaterThan(12);
     await context.close();
   });
 }

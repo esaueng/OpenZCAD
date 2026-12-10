@@ -35,6 +35,7 @@ import {
   savedHoleAnchor
 } from '../holePositionAxes';
 import type { RevolveAxisCandidate } from './revolve';
+import type { RefPick } from './datums';
 import { threadEditOptions } from './thread';
 import { standardPartEditSeed } from './standardPart';
 import { sheetMetalCleared, sheetMetalEditOptions } from './sheetMetal';
@@ -140,6 +141,11 @@ export interface InPlaceEditContext {
   datumAxis?(
     featureId: FeatureId
   ): { origin: Vector3; direction: Vector3 } | null;
+  /**
+   * Where a datum point resolved in the model on screen, for a point offset
+   * from it (#2346); null while it has not.
+   */
+  datumPoint?(featureId: FeatureId): Vector3 | null;
 }
 
 /** Keep the authored face identity together while placing handles on its live geometry. */
@@ -177,6 +183,11 @@ export interface InPlaceEditSeed {
      * held; the last is `plane`, edited like a one-plane Split's.
      */
     splitTools?: SplitToolHold[];
+    /**
+     * A datum's sources, as the command's picks hold them: a point offset
+     * from an earlier datum point holds that point (#2346).
+     */
+    refs?: RefPick[];
   };
   values: Record<string, number>;
   raws: Record<string, string>;
@@ -300,11 +311,14 @@ export function inPlaceToolForFeature(data: FeatureData): InPlaceToolId | null {
       return null;
     }
     // R01 (schema v99): a point typed from the world origin, and a system
-    // placed at a typed origin, reopen their tool with the drag handles.
+    // placed at a typed origin, reopen their tool with the drag handles. A
+    // point offset from an earlier datum point reopens with that point as
+    // its pick (#2346).
     case 'datum-point':
       return data.definition.kind === 'offset' &&
-        data.definition.from.type === 'point' &&
-        zeroVector(data.definition.from.point)
+        (data.definition.from.type === 'datum-point' ||
+          (data.definition.from.type === 'point' &&
+            zeroVector(data.definition.from.point)))
         ? 'datum-point'
         : null;
     case 'datum-csys':
@@ -702,6 +716,24 @@ export function inPlaceEditSeed(
     }
     case 'datum-point':
       if (data.definition.kind === 'offset') {
+        const from = data.definition.from;
+        if (from.type === 'datum-point') {
+          // The earlier point stays the pick, as the command's own pick of
+          // it would be: Done writes it back unless another is picked. One
+          // that does not resolve now is still held, so the stored source
+          // survives, and the handles stand at the world origin until it
+          // resolves again.
+          const at = ctx.datumPoint?.(from.datumFeatureId) ?? null;
+          if (!at) missing.push('point');
+          seed.slots.refs = [
+            {
+              kind: 'point',
+              key: `datum-point:${from.datumFeatureId}`,
+              source: { ...from },
+              at: at ? { ...at } : { x: 0, y: 0, z: 0 }
+            }
+          ];
+        }
         value('x', data.definition.offset.x);
         value('y', data.definition.offset.y);
         value('z', data.definition.offset.z);
@@ -1603,7 +1635,10 @@ export function inPlaceFeatureUpdate(
             : { cornerRadius: request.cornerRadius }),
           ...(request.profilePosition === undefined
             ? {}
-            : { profilePosition: request.profilePosition })
+            : { profilePosition: request.profilePosition }),
+          ...(request.pathOrder === undefined
+            ? {}
+            : { pathOrder: request.pathOrder })
         },
         // An absent construction keeps a sampled sweep sampled. Exact
         // construction is written explicitly and cannot be cleared; an
@@ -1629,6 +1664,11 @@ export function inPlaceFeatureUpdate(
             ...(request.profilePosition === undefined &&
             stored?.profilePosition !== undefined
               ? ['profilePosition']
+              : []),
+            // #2841: an exact sweep takes no path order.
+            ...(request.pathOrder === undefined &&
+            stored?.pathOrder !== undefined
+              ? ['pathOrder']
               : [])
           ];
           return clear.length ? { clearData: clear } : {};

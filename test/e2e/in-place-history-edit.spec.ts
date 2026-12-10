@@ -20,7 +20,9 @@ import {
   createShellInPlace,
   enterCommandValue,
   finishInPlaceCommand,
+  modelPanel,
   revealModelPanel,
+  selectBodyFromObjects,
   waitForStillViewport
 } from './openzcad-fixtures';
 
@@ -194,7 +196,58 @@ test('Linear pattern re-arms its count and spacing on chips', async ({
   });
 });
 
-test('Linear pattern edits its stored vector part by part', async ({ page }) => {
+test(
+  'a Linear pattern edit leaves the readout on its rebuilt body (#2371)',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(120_000);
+    let document = createProjectDocument('Ring row', toUserId('user_e2e'));
+    document = addPrimitiveFeature(document, {
+      name: 'Ring',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const [seed] = listFeaturesInOrder(document).flatMap((feature) =>
+      feature.bodyId ? [feature.bodyId] : []
+    );
+    // Three separate copies over 40 mm: one body of three solids.
+    ({ document } = patternBody(document, {
+      name: 'Row',
+      targetBodyId: seed!,
+      patternKind: 'linear',
+      count: 3,
+      axis: 'x',
+      spacing: 40,
+      spacingMode: 'total'
+    }));
+    await openDocument(page, document, '1');
+    await selectBodyFromObjects(page);
+    const readout = page.locator('.selection-readout');
+    await expect(readout).toContainText('50 × 10 × 10 mm');
+
+    await editFromHistory(page, 'Row');
+    await enterCommandValue(page, 'total', '30');
+    await finishInPlaceCommand(page, 'Edit Row');
+    await expect(page.getByRole('contentinfo')).toContainText('Edited Row', {
+      timeout: 30_000
+    });
+    // The pattern's own body, rebuilt over 30 mm, not the seed it consumed
+    // (10 × 10 × 10), and without another click in Objects.
+    await expect(readout).toContainText('40 × 10 × 10 mm', {
+      timeout: 30_000
+    });
+    await revealModelPanel(page, 'Objects');
+    await expect(
+      modelPanel(page, 'Objects').locator(
+        '.body-row:not(.consumed) .body-row-main'
+      )
+    ).toHaveAttribute('aria-pressed', 'true');
+  }
+);
+
+test('Linear pattern edits its stored vector part by part', async ({
+  page
+}) => {
   test.setTimeout(120_000);
   let document = createProjectDocument('Diagonal row', toUserId('user_e2e'));
   document = addPrimitiveFeature(document, {

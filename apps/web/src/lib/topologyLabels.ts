@@ -5,7 +5,10 @@ import type {
   TopologySelection,
   Vector3
 } from '@openzcad/shared';
-import { GEOMETRY_LINEAR_TOLERANCE } from '@openzcad/geometry';
+import {
+  GEOMETRY_LINEAR_TOLERANCE,
+  axisFaceDirection
+} from '@openzcad/geometry';
 import { formatNumber } from './model';
 import { resolveEdge, resolveFace } from './topologyResolution';
 
@@ -14,40 +17,6 @@ import { resolveEdge, resolveFace } from './topologyResolution';
  * `face:2298710382` are stable identity for the kernel, not something a person
  * should have to read; every user-facing surface goes through here.
  */
-
-const AXIS_TOLERANCE = 0.999;
-
-function dominantAxis(
-  normal: Vector3
-): { axis: 'x' | 'y' | 'z'; sign: 1 | -1 } | null {
-  const magnitude = Math.hypot(normal.x, normal.y, normal.z);
-  if (magnitude < 1e-9) {
-    return null;
-  }
-  const x = Math.abs(normal.x / magnitude);
-  const y = Math.abs(normal.y / magnitude);
-  const z = Math.abs(normal.z / magnitude);
-  if (x >= AXIS_TOLERANCE) {
-    return { axis: 'x', sign: normal.x >= 0 ? 1 : -1 };
-  }
-  if (y >= AXIS_TOLERANCE) {
-    return { axis: 'y', sign: normal.y >= 0 ? 1 : -1 };
-  }
-  if (z >= AXIS_TOLERANCE) {
-    return { axis: 'z', sign: normal.z >= 0 ? 1 : -1 };
-  }
-  return null;
-}
-
-/** Directional planar names assume the app's Z-up world. */
-const PLANAR_DIRECTIONS: Record<string, string> = {
-  'z:1': 'Top',
-  'z:-1': 'Bottom',
-  'x:1': 'Right',
-  'x:-1': 'Left',
-  'y:1': 'Back',
-  'y:-1': 'Front'
-};
 
 /**
  * Both lookups go through the same fail-closed resolver the measurement tape
@@ -83,8 +52,17 @@ function planarDirection(
   if (geometry?.surfaceType !== 'plane' || !geometry.normal) {
     return undefined;
   }
-  const axis = dominantAxis(geometry.normal);
-  return axis ? PLANAR_DIRECTIONS[`${axis.axis}:${axis.sign}`] : undefined;
+  return axisFaceDirection(geometry.normal);
+}
+
+/**
+ * A planar face's name from its outward normal alone ("Back face"), the name
+ * a picked face of that orientation reads by. Used where the face itself may
+ * no longer exist on the body, such as the faces a saved offset set recorded.
+ */
+export function planarFaceLabelFromNormal(normal: Vector3): string {
+  const direction = axisFaceDirection(normal);
+  return direction ? `${direction} face` : 'Planar face';
 }
 
 /**

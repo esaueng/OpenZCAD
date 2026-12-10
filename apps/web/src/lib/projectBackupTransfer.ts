@@ -10,7 +10,9 @@ import type { ImportProgressSink } from './importProgress';
 import {
   documentAssetsWithHistory,
   documentNodesWithHistory,
-  importedStepSourceFormat
+  importedSourceReferenceOf,
+  importedStepSourceFormat,
+  isImportedSourceReference
 } from '@openzcad/shared';
 import type { StoredMeasurementRecord } from './measurementRecord';
 import { withoutDerivedProjection } from '@openzcad/document-core';
@@ -137,6 +139,8 @@ export async function createProjectBackup(
     onSaveState?(revisionId: string): void;
     /** A bulk export can impose a smaller remaining staging budget. */
     maxBytes?: number;
+    /** The finished backup's sources, for a notice about what they hold. */
+    onSources?(sources: readonly BackupSource[]): void;
   } = {}
 ): Promise<string> {
   const maxBytes = Math.min(
@@ -201,11 +205,25 @@ export async function createProjectBackup(
       ? (options.artifacts ??
         (await api.listArtifacts(snapshot.projectId)).artifacts)
       : [];
-  const sourceChecksums = new Set<string>();
+  // One payload per checksum. Every import that reads it still adds its
+  // provenance: a native STEP import visited first must not hide that the
+  // same bytes are also an IGES import's translation (#2430).
+  const sourcesByChecksum = new Map<string, BackupSource>();
   let decodedSourceBytes = 0;
   async function archiveSource(source: ProjectSource): Promise<string> {
     const { ref, artifactId } = source;
-    if (sourceChecksums.has(ref.checksumSha256)) return artifactId;
+    // The bytes are STEP whatever the import's name says; an IGES import's
+    // original file is not stored, so the backup says it holds the
+    // translation instead (#2380).
+    const igesName =
+      source.kind === 'step-import' &&
+      importedStepSourceFormat(source.name) === 'iges'
+        ? source.name
+        : null;
+    if (sourcesByChecksum.has(ref.checksumSha256)) {
+      if (igesName) noteTranslation(ref.checksumSha256, igesName);
+      return artifactId;
+    }
     const mayCompress =
       source.kind === 'step-import' &&
       ref.logicalBytes <= MAX_STEP_SOURCE_BYTES;
@@ -245,23 +263,49 @@ export async function createProjectBackup(
       ),
       ...(compressed ? { encoding: 'gzip' as const } : {}),
       contentType: source.contentType,
-      // The bytes are STEP whatever the import's name says; an IGES
-      // import's original file is not stored, so the backup says it holds
-      // the translation instead (#2380).
-      ...(source.kind === 'step-import' &&
-      importedStepSourceFormat(source.name) === 'iges'
-        ? {
-            translatedFrom: { format: 'iges' as const, sourceName: source.name }
-          }
+      ...(igesName
+        ? { translatedFrom: withTranslation(undefined, igesName) }
         : {})
     };
     reserve(new Blob([JSON.stringify(packed)]).size);
     if (compressed) backup.version = 2;
     backup.sources!.push(packed);
-    sourceChecksums.add(ref.checksumSha256);
+    sourcesByChecksum.set(ref.checksumSha256, packed);
     return artifactId;
   }
+  /** Adds an IGES import's name to the STEP source its translation is. */
+  function noteTranslation(sha256: string, sourceName: string) {
+    const existing = sourcesByChecksum.get(sha256);
+    if (existing?.contentType !== 'model/step') return;
+    const translatedFrom = withTranslation(existing.translatedFrom, sourceName);
+    if (translatedFrom === existing.translatedFrom) return;
+    reserve(
+      translationBytes(translatedFrom) -
+        translationBytes(existing.translatedFrom)
+    );
+    existing.translatedFrom = translatedFrom;
+  }
+  /**
+   * `prepareProjectSources` archives once per artifact, so an IGES import
+   * sharing an archive with a STEP import met first (a duplicate maps equal
+   * bytes to one archive) never reaches `archiveSource`. Every prepared
+   * import names its source here instead (#2430).
+   */
+  function labelTranslations(prepared: ProjectDocument) {
+    for (const node of documentNodesWithHistory(prepared)) {
+      if (
+        node.kind === 'feature' &&
+        node.data.featureKind === 'imported-step' &&
+        importedStepSourceFormat(node.data.sourceName) === 'iges'
+      ) {
+        const ref = importedSourceReferenceOf(node.data);
+        if (isImportedSourceReference(ref))
+          noteTranslation(ref.checksumSha256, node.data.sourceName);
+      }
+    }
+  }
   backup.document = await prepareProjectSources(snapshot, archiveSource);
+  labelTranslations(backup.document);
   reserve(new Blob([JSON.stringify(backup.document)]).size - 4);
   const canonicalIds = new Set(
     snapshot.checkpoints.map((checkpoint) => checkpoint.checkpointId)
@@ -323,6 +367,7 @@ export async function createProjectBackup(
         document: await prepareProjectSources(saved, archiveSource),
         ...(privatePoint ? { deviceOnly: true as const } : {})
       };
+      labelTranslations(state.document);
       reserve(new Blob([JSON.stringify(state)]).size);
       backup.saveStates!.push(state);
       const revisionId = state.document.revisions.at(-1)?.revisionId;
@@ -338,7 +383,7 @@ export async function createProjectBackup(
     for (const asset of documentAssetsWithHistory(candidate)) {
       if (
         asset.artifactId &&
-        (!asset.checksum || !sourceChecksums.has(asset.checksum))
+        (!asset.checksum || !sourcesByChecksum.has(asset.checksum))
       )
         requiredFiles.add(asset.artifactId);
     }
@@ -354,7 +399,7 @@ export async function createProjectBackup(
   const addFile = (file: ProjectBackup['files'][number]) => {
     if (
       file.artifact.kind === 'step-import' &&
-      sourceChecksums.has(file.sha256)
+      sourcesByChecksum.has(file.sha256)
     ) {
       // Even an opt-in original under a different archive ID need not repeat
       // identical STEP bytes. Its metadata can resolve the canonical source.
@@ -391,7 +436,7 @@ export async function createProjectBackup(
       // fits. Only charge it if its verified bytes actually differ.
       const mayDeduplicate =
         artifact.kind === 'step-import' &&
-        sourceChecksums.size > 0 &&
+        sourcesByChecksum.size > 0 &&
         logicalBytes !== undefined &&
         logicalBytes <= MAX_STEP_SOURCE_BYTES;
       if (!mayDeduplicate && logicalBytes !== undefined)
@@ -408,24 +453,53 @@ export async function createProjectBackup(
   const text = JSON.stringify(backup);
   if (new Blob([text]).size > maxBytes) throw capacityError();
   await parseProjectBackup(text);
+  options.onSources?.(backup.sources!);
   return text;
 }
 
 /**
- * What a backup of this project does not hold, said when it is exported. An
- * IGES import keeps only the exact STEP it was restated as, so neither the
- * device nor a backup has the original IGES file (#2380). Empty when every
- * import's backup holds the bytes that were imported.
+ * Adds an IGES import's name to the provenance of the STEP bytes it was
+ * restated as. One import keeps the original `{ format, sourceName }`
+ * shape; a second distinct name adds `sourceNames`, listing every one.
  */
-export function backupRetentionNote(document: ProjectDocument): string {
+function withTranslation(
+  current: BackupSource['translatedFrom'],
+  sourceName: string
+): NonNullable<BackupSource['translatedFrom']> {
+  if (!current) return { format: 'iges', sourceName };
+  const names = current.sourceNames ?? [current.sourceName];
+  return names.includes(sourceName)
+    ? current
+    : { ...current, sourceNames: [...names, sourceName] };
+}
+
+/** What a source's `translatedFrom` adds to the serialized backup. */
+function translationBytes(
+  translatedFrom: BackupSource['translatedFrom']
+): number {
+  return translatedFrom
+    ? new Blob([JSON.stringify({ translatedFrom })]).size - 1
+    : 0;
+}
+
+/**
+ * What a backup does not hold, said when it is exported. An IGES import
+ * keeps only the exact STEP it was restated as, so neither the device nor a
+ * backup has the original IGES file (#2380). Read from the backup's own
+ * sources, so an IGES import kept only in a save state is named too
+ * (#2430). Empty when every import's backup holds the bytes that were
+ * imported.
+ */
+export function backupRetentionNote(
+  sources: readonly BackupSource[] | undefined
+): string {
   const names = new Set<string>();
-  for (const node of documentNodesWithHistory(document)) {
-    if (
-      node.kind === 'feature' &&
-      node.data.featureKind === 'imported-step' &&
-      importedStepSourceFormat(node.data.sourceName) === 'iges'
-    )
-      names.add(node.data.sourceName);
+  for (const { translatedFrom } of sources ?? []) {
+    if (translatedFrom?.format !== 'iges') continue;
+    for (const name of translatedFrom.sourceNames ?? [
+      translatedFrom.sourceName
+    ])
+      names.add(name);
   }
   if (names.size === 0) return '';
   const [first] = names;
@@ -513,11 +587,17 @@ export async function exportProjectBackup(
 ): Promise<void> {
   const { snapshot, inAccount, localOnly, fileName, sink, analyticsStarted } =
     input;
+  let retentionNote = '';
   const text = await createProjectBackup(
     snapshot,
     inAccount,
     host.measurementRecord(),
-    localOnly ? { localOnly: true } : {}
+    {
+      ...(localOnly ? { localOnly: true } : {}),
+      onSources: (sources) => {
+        retentionNote = backupRetentionNote(sources);
+      }
+    }
   );
   sink.update({ phase: 'writing', fraction: null });
   downloadBackupFile(fileName, new Blob([text], { type: 'application/json' }));
@@ -531,7 +611,7 @@ export async function exportProjectBackup(
     // Only what this device holds: files kept only in the account
     // (archived exports, save states never opened here) are not in it.
     host.setStatus(
-      `Exported this device’s copy of ${snapshot.name}. Files stored only in your account are not included.${backupRetentionNote(snapshot)}`
+      `Exported this device’s copy of ${snapshot.name}. Files stored only in your account are not included.${retentionNote}`
     );
     sink.finish({
       tone: 'ok',
@@ -540,7 +620,7 @@ export async function exportProjectBackup(
     });
   } else {
     host.setStatus(
-      `Exported complete project ${snapshot.name}.${backupRetentionNote(snapshot)}`
+      `Exported complete project ${snapshot.name}.${retentionNote}`
     );
     sink.finish({ tone: 'ok', message: 'complete project', landed: true });
   }

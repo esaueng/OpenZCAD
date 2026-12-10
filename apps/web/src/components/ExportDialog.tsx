@@ -9,7 +9,10 @@ import {
   ShieldCheck,
   TriangleAlert
 } from 'lucide-react';
-import type { MeshQualityReport } from '@openzcad/kernel-adapter/exact';
+import type {
+  BodyMeshOverlap,
+  MeshQualityReport
+} from '@openzcad/kernel-adapter/exact';
 import {
   resolveExportUnits,
   type ExportUnits,
@@ -288,8 +291,134 @@ interface CheckSession {
    * tighter one a refine adopted. The export writes every file at this.
    */
   meshDeflection: number;
-  /** Each unit's check at `meshDeflection`. */
+  /**
+   * Each unit's latest check at `meshDeflection`: its bodies and their
+   * watertightness, which do not depend on the format.
+   */
   units: Partial<Record<UnitSystem, MeshQualityReport>>;
+  /**
+   * #2926: each format's own figures in each unit, from every check at
+   * `meshDeflection`. Formats in one unit can write different meshes (OBJ,
+   * PLY and glTF mesh face by face), so the session holds each format to
+   * its own figures (`standingUnitCheck`), and a re-check of some formats
+   * keeps what is known of the others.
+   */
+  figures: Partial<Record<UnitSystem, UnitFormatFigures>>;
+}
+
+/** #2860: the export's request for the files meshed in one unit. */
+interface MeshCheckRequest {
+  formats: MeshExportDialogFormat[];
+  perBody?: boolean;
+  units?: UnitSystem;
+}
+
+/** #2926: one format's own figures from a check. */
+interface FormatFigures {
+  maxDeviation: number;
+  triangleCount: number;
+  sampled: boolean;
+}
+
+type UnitFormatFigures = Partial<Record<MeshExportDialogFormat, FormatFigures>>;
+
+/**
+ * #2926: the figures `report` gives each of the `formats` it was asked
+ * for: its own (`report.formats`, in request order), or, from a report
+ * without them, the whole report's, which bound each format it measured.
+ */
+export function formatFigures(
+  report: MeshQualityReport,
+  formats: readonly MeshExportDialogFormat[]
+): UnitFormatFigures {
+  const own =
+    report.formats && report.formats.length === formats.length
+      ? report.formats
+      : null;
+  return Object.fromEntries(
+    formats.map((format, index) => [
+      format,
+      own
+        ? {
+            maxDeviation: own[index]!.maxDeviation,
+            triangleCount: own[index]!.triangleCount,
+            sampled: own[index]!.sampled
+          }
+        : {
+            maxDeviation: report.maxDeviation,
+            triangleCount: report.triangleCount,
+            sampled: report.sampled
+          }
+    ])
+  );
+}
+
+/**
+ * #2926: what a unit's checks say of the files it writes now (`current`):
+ * the formats measured, as their own figures, worst kept, with the first
+ * one's triangles; and the formats not measured, which read "Not checked
+ * yet". A format removed since takes its figures with it; one added never
+ * borrows another's. How the bodies split into files does not re-key a
+ * check, as before.
+ */
+export function standingUnitCheck(
+  report: MeshQualityReport | undefined,
+  figures: UnitFormatFigures | undefined,
+  current: readonly MeshExportDialogFormat[]
+): {
+  result: MeshQualityReport | null;
+  known: MeshExportDialogFormat[];
+  unchecked: MeshExportDialogFormat[];
+} {
+  const known = current.filter((format) => report && figures?.[format]);
+  const unchecked = current.filter((format) => !known.includes(format));
+  if (!report || known.length === 0) return { result: null, known, unchecked };
+  const own = known.map((format) => figures![format]!);
+  return {
+    result: {
+      ...report,
+      maxDeviation: Math.max(...own.map((figure) => figure.maxDeviation)),
+      triangleCount: own[0]!.triangleCount,
+      sampled: own.some((figure) => figure.sampled)
+    },
+    known,
+    unchecked
+  };
+}
+
+/**
+ * #2950: what of `session` stands after an export refusal: only the figures
+ * already over its limit, with their units' reports. A refusal clears every
+ * earlier verdict that would pass the files (#2860), but an overrun can only
+ * hold an export, never release one, so forgetting it would let a file still
+ * selected export over the limit without acceptance once the refused format
+ * is removed. A refined mesh deflection stands too, even with no figure
+ * left: the mesh chosen before the refine is one a check found over the
+ * limit, so the files are not to fall back to it unaccepted. Null, as
+ * before, when no overrun was known and no refine was adopted.
+ */
+function overrunsOnly(session: CheckSession): CheckSession | null {
+  const units: CheckSession['units'] = {};
+  const figures: CheckSession['figures'] = {};
+  for (const [unit, unitFigures] of Object.entries(session.figures) as [
+    UnitSystem,
+    UnitFormatFigures
+  ][]) {
+    const report = session.units[unit];
+    if (!report) continue;
+    const over = (
+      Object.entries(unitFigures) as [MeshExportDialogFormat, FormatFigures][]
+    ).filter(([, figure]) =>
+      exceedsTolerance(figure.maxDeviation, session.limit)
+    );
+    if (over.length === 0) continue;
+    units[unit] = report;
+    figures[unit] = Object.fromEntries(over);
+  }
+  return Object.keys(figures).length > 0 ||
+    session.meshDeflection < session.limit
+    ? { ...session, units, figures }
+    : null;
 }
 
 /** What the dialog shows of the checks that cover the files it writes. */
@@ -368,6 +497,61 @@ function watertightDetail({ result }: CheckedMesh): string {
       : `all ${total} bodies closed, no open or non-manifold edges`;
   }
   return `${open} of ${countLabel(total, 'body', 'bodies')} with open or non-manifold edges`;
+}
+
+/**
+ * #2367: what the check found of bodies sharing material, kept apart from
+ * watertightness (each body closed says nothing of two overlapping). Null
+ * where there is no pair to tell (one body) or the report did not look.
+ */
+function overlapVerdict({ result }: CheckedMesh): {
+  ok: boolean;
+  label: string;
+  detail: string;
+} | null {
+  const { overlaps } = result;
+  if (!overlaps || result.bodies.length < 2) return null;
+  const sharing = overlaps.filter((pair) => pair.kind === 'overlap').length;
+  const unknown = overlaps.filter((pair) => pair.kind === 'unknown').length;
+  const touching = overlaps.filter((pair) => pair.kind === 'touching').length;
+  if (sharing > 0) {
+    return {
+      ok: false,
+      label: 'Bodies overlap',
+      detail: `${countLabel(sharing, 'pair shares', 'pairs share')} material`
+    };
+  }
+  if (unknown > 0) {
+    return {
+      ok: false,
+      label: 'Overlap not ruled out',
+      detail: `${countLabel(unknown, 'pair', 'pairs')} could not be checked`
+    };
+  }
+  return {
+    ok: true,
+    label: 'No overlap',
+    detail:
+      touching > 0
+        ? `${countLabel(touching, 'pair touches', 'pairs touch')}, no shared material`
+        : 'no bodies share material'
+  };
+}
+
+/** #2367: one pair's row: which bodies, and what is between them. */
+function overlapPairDetail(pair: BodyMeshOverlap): string {
+  if (pair.kind === 'touching') return 'touch, no shared material';
+  if (pair.kind === 'unknown') return 'could not be checked';
+  return pair.volume === null
+    ? 'share material'
+    : `share ${formatSharedVolume(pair.volume)} mm³`;
+}
+
+function formatSharedVolume(volume: number): string {
+  return volume.toLocaleString('en-US', {
+    maximumSignificantDigits: 4,
+    maximumFractionDigits: 3
+  });
 }
 
 function toleranceDetail(checked: CheckedMesh, overLimit: boolean): string {
@@ -504,13 +688,20 @@ export function ExportDialog({
   // A package of both is two meshes, and the check measures each (#2080).
   const checkUnits = tessellationUnitsOf(packageFormats, exportUnit);
   /** #2860: the export's request for the files meshed in `units`. */
-  const checkRequest = (units: UnitSystem) => ({
+  const checkRequest = (units: UnitSystem): MeshCheckRequest => ({
     formats: packageFormats.filter(
       (entry) => (UNIT_FREE_FORMATS.has(entry) ? 'mm' : exportUnit) === units
     ),
     ...(splitBodies ? { perBody: true } : {}),
     ...(units === 'mm' ? {} : { units })
   });
+  /** What a unit's check says of the files it writes now. */
+  const standingCheck = (current: CheckSession, units: UnitSystem) =>
+    standingUnitCheck(
+      current.units[units],
+      current.figures[units],
+      checkRequest(units).formats
+    );
   const bodyName = (bodyId: string) =>
     bodies.find((body) => body.bodyId === bodyId)?.name ?? bodyId;
   // The checks stand for one scope, limit and facet angle. Within them each
@@ -521,14 +712,20 @@ export function ExportDialog({
     session.limit === deflection &&
     session.angle === angle;
   const liveSession = sessionValid ? session : null;
-  const knownChecks: UnitMeshCheck[] = liveSession
+  const knownChecks: (UnitMeshCheck & {
+    known: MeshExportDialogFormat[];
+  })[] = liveSession
     ? checkUnits.flatMap((units) => {
-        const result = liveSession.units[units];
-        return result ? [{ units, result }] : [];
+        const { result, known } = standingCheck(liveSession, units);
+        return result ? [{ units, result, known }] : [];
       })
     : [];
-  const uncheckedUnits = liveSession
-    ? checkUnits.filter((units) => !liveSession.units[units])
+  // #2926: the files of each unit no check measured, named in package order.
+  const uncheckedFiles = liveSession
+    ? checkUnits.flatMap((units) => {
+        const { unchecked } = standingCheck(liveSession, units);
+        return unchecked.length > 0 ? [{ units, formats: unchecked }] : [];
+      })
     : [];
   // #2498: a session that still stands is not stale because none of the
   // files selected now was in it: those are "Not checked yet", below.
@@ -551,10 +748,16 @@ export function ExportDialog({
     worst !== null &&
     deflection !== null &&
     exceedsTolerance(worst.result.maxDeviation, deflection);
-  // Labels from the files selected now, never from when the check ran.
+  // Labels from the files selected now, never from when the check ran, and
+  // only those a check measured (#2926).
   const where =
     worst !== null && checkUnits.length > 1
-      ? filesIn(packageFormats, exportUnit, worst.worstUnits)
+      ? filesIn(
+          knownChecks.find((check) => check.units === worst.worstUnits)
+            ?.known ?? [],
+          exportUnit,
+          worst.worstUnits
+        )
       : null;
   const freshReport: CheckedMesh | null =
     worst !== null && deflection !== null
@@ -575,6 +778,12 @@ export function ExportDialog({
     freshReport !== null &&
     freshReport.result.bodies.length > 0 &&
     freshReport.result.bodies.every((body) => body.watertight);
+  // #2367: a warning, never a hold: an intended overlap (a modifier, a
+  // multi-material part) exports as it is, but is not "ready for slicing".
+  const overlap = freshReport ? overlapVerdict(freshReport) : null;
+  const overlapPairs = (freshReport?.result.overlaps ?? []).filter(
+    (pair) => pair.kind !== 'touching'
+  );
   // Acceptance covers the worst known overrun of the files: the one shown.
   const gatedMeasured = overLimit && worst ? worst.result.maxDeviation : null;
   const accepted =
@@ -596,15 +805,23 @@ export function ExportDialog({
       setAcceptance(null);
     }
   }, [acceptance, gatedMeasured, deflection, meshDeflection]);
-  // The units the selection writes now, for a refine still running when it
-  // changes.
+  // The units and files the selection writes now, for a refine still
+  // running when it changes.
   const checkUnitsRef = useRef(checkUnits);
+  const checkRequestRef = useRef(checkRequest);
   useEffect(() => {
     checkUnitsRef.current = checkUnits;
+    checkRequestRef.current = checkRequest;
   });
   // The slicer hand-off writes the 3MF alone, in the export unit: it is held
-  // on that mesh's check, not on a glTF beside it in the package.
-  const slicerCheck = liveSession?.units[exportUnit] ?? null;
+  // on that file's own check (#2926), not on another format's beside it.
+  const slicerCheck = liveSession
+    ? standingUnitCheck(
+        liveSession.units[exportUnit],
+        liveSession.figures[exportUnit],
+        ['3mf']
+      ).result
+    : null;
   const slicerOverLimit =
     slicerCheck !== null &&
     deflection !== null &&
@@ -612,18 +829,32 @@ export function ExportDialog({
 
   /** Records one unit's check into the session it belongs to. */
   function recordCheck(
-    bound: Omit<CheckSession, 'units'>,
+    bound: Omit<CheckSession, 'units' | 'figures'>,
     units: UnitSystem,
-    result: MeshQualityReport
+    result: MeshQualityReport,
+    request: MeshCheckRequest
   ) {
+    const figures = formatFigures(result, request.formats);
     setSession((current) =>
       current &&
       current.scope === bound.scope &&
       current.limit === bound.limit &&
       current.angle === bound.angle &&
       current.meshDeflection === bound.meshDeflection
-        ? { ...current, units: { ...current.units, [units]: result } }
-        : { ...bound, units: { [units]: result } }
+        ? {
+            ...current,
+            units: { ...current.units, [units]: result },
+            // #2926: what was known of the formats not asked for stands.
+            figures: {
+              ...current.figures,
+              [units]: { ...current.figures[units], ...figures }
+            }
+          }
+        : {
+            ...bound,
+            units: { [units]: result },
+            figures: { [units]: figures }
+          }
     );
   }
 
@@ -634,6 +865,10 @@ export function ExportDialog({
     error?.kind === 'refused' && refusedScope !== requestKey(scope)
       ? null
       : error;
+  // #2860: beside a refusal of the files selected now, no earlier passing
+  // verdict stands. #2950 keeps only overruns, but their units' watertight
+  // results came from those earlier checks too.
+  const refusalShown = shownError?.kind === 'refused';
 
   function checkFailed(
     checkError: unknown,
@@ -642,12 +877,13 @@ export function ExportDialog({
   ) {
     // #2860: the export would refuse what was checked: that refusal is the
     // answer for that request, and no earlier verdict of it stands beside it.
+    // #2950: but an overrun already known still holds the files it measured.
     if (
       checkError instanceof Error &&
       (checkError as { exportRefusal?: unknown }).exportRefusal === true
     ) {
       setSession((current) =>
-        current?.scope === checkedScope ? null : current
+        current?.scope === checkedScope ? overrunsOnly(current) : current
       );
       setRefusedScope(checkedRequest);
       setError({ kind: 'refused', message: checkError.message });
@@ -694,7 +930,7 @@ export function ExportDialog({
           ...(angularTolerance === undefined ? {} : { angularTolerance }),
           ...checkRequest(unit)
         });
-        recordCheck(bound, unit, result);
+        recordCheck(bound, unit, result, checkRequest(unit));
       }
     } catch (checkError) {
       checkFailed(checkError, bound.scope, request);
@@ -730,22 +966,36 @@ export function ExportDialog({
         const next = tighterMeshDeflection(mesh, limit, measured);
         if (next === null) break;
         const results: Partial<Record<UnitSystem, MeshQualityReport>> = {};
+        const figures: Partial<Record<UnitSystem, UnitFormatFigures>> = {};
         for (const unit of units) {
-          results[unit] = await onCheckQuality(next, {
+          const result = await onCheckQuality(next, {
             onProgress: setProgress,
             ...(angularTolerance === undefined ? {} : { angularTolerance }),
             ...checkRequest(unit)
           });
+          results[unit] = result;
+          figures[unit] = formatFigures(result, checkRequest(unit).formats);
         }
-        // A unit added while this step ran was never meshed at `next`: the
-        // files would be written there unchecked. Keep the checks in force.
-        if (!checkUnitsRef.current.every((unit) => results[unit])) break;
+        // A unit or a file added while this step ran was never meshed at
+        // `next`: it would be written there unchecked. Keep the checks in
+        // force.
+        if (
+          !checkUnitsRef.current.every(
+            (unit) =>
+              results[unit] &&
+              checkRequestRef
+                .current(unit)
+                .formats.every((format) => figures[unit]?.[format])
+          )
+        )
+          break;
         setSession({
           scope: liveSession.scope,
           limit,
           angle: liveSession.angle,
           meshDeflection: next,
-          units: results
+          units: results,
+          figures
         });
         mesh = next;
         measured = Math.max(
@@ -846,7 +1096,10 @@ export function ExportDialog({
     scopeLabel,
     packageFormats,
     exportUnit,
-    { readyForSlicing: !freshReport || (allWatertight && !overLimit) }
+    {
+      readyForSlicing:
+        !freshReport || (allWatertight && !overLimit && overlap?.ok !== false)
+    }
   );
 
   return (
@@ -1104,15 +1357,28 @@ export function ExportDialog({
             // #2080: two results, never one. A closed mesh can still stray
             // further from the model than the quality chosen allows.
             <ul className="export-dialog-verdicts" aria-label="Check results">
-              <li data-ok={allWatertight}>
-                {allWatertight ? (
-                  <CircleCheck size={13} aria-hidden="true" />
-                ) : (
-                  <TriangleAlert size={13} aria-hidden="true" />
-                )}
-                <span>{allWatertight ? 'Watertight' : 'Not watertight'}</span>
-                <small>{watertightDetail(freshReport)}</small>
-              </li>
+              {refusalShown ? null : (
+                <li data-ok={allWatertight}>
+                  {allWatertight ? (
+                    <CircleCheck size={13} aria-hidden="true" />
+                  ) : (
+                    <TriangleAlert size={13} aria-hidden="true" />
+                  )}
+                  <span>{allWatertight ? 'Watertight' : 'Not watertight'}</span>
+                  <small>{watertightDetail(freshReport)}</small>
+                </li>
+              )}
+              {refusalShown || !overlap ? null : (
+                <li data-ok={overlap.ok}>
+                  {overlap.ok ? (
+                    <CircleCheck size={13} aria-hidden="true" />
+                  ) : (
+                    <TriangleAlert size={13} aria-hidden="true" />
+                  )}
+                  <span>{overlap.label}</span>
+                  <small>{overlap.detail}</small>
+                </li>
+              )}
               <li data-ok={!overLimit}>
                 {overLimit ? (
                   <TriangleAlert size={13} aria-hidden="true" />
@@ -1183,7 +1449,7 @@ export function ExportDialog({
               </div>
             </div>
           ) : null}
-          {freshReport ? (
+          {freshReport && !refusalShown ? (
             <ul className="export-dialog-report" aria-label="Bodies">
               {freshReport.result.bodies.map((body) => (
                 <li key={body.bodyId} data-ok={body.watertight}>
@@ -1202,12 +1468,33 @@ export function ExportDialog({
               ))}
             </ul>
           ) : null}
-          {liveSession && uncheckedUnits.length > 0 ? (
+          {freshReport && !refusalShown && overlapPairs.length > 0 ? (
+            <>
+              <ul
+                className="export-dialog-report"
+                aria-label="Overlapping bodies"
+              >
+                {overlapPairs.map((pair) => (
+                  <li key={`${pair.a}|${pair.b}`} data-ok={false}>
+                    <TriangleAlert size={13} aria-hidden="true" />
+                    <span>{`${bodyName(pair.a)} and ${bodyName(pair.b)}`}</span>
+                    <small>{overlapPairDetail(pair)}</small>
+                  </li>
+                ))}
+              </ul>
+              <p className="export-dialog-hint">
+                {overlap?.label === 'Bodies overlap'
+                  ? 'The file keeps the overlap as it is, and a slicer may print the shared material twice. Combine the bodies, or export as is if the overlap is intended.'
+                  : 'These bodies may or may not share material. The file keeps them as they are.'}
+              </p>
+            </>
+          ) : null}
+          {liveSession && uncheckedFiles.length > 0 ? (
             // A file meshed in a unit no check has measured: it does not hold
             // the export, but the dialog keeps asking for the check, also
             // when no file selected now was measured at all (#2498).
             <p className="export-dialog-hint">
-              {`Not checked yet: ${uncheckedUnits.map((units) => filesIn(packageFormats, exportUnit, units)).join('; ')}. Re-check to include it.`}
+              {`Not checked yet: ${uncheckedFiles.map(({ units, formats }) => filesIn(formats, exportUnit, units)).join('; ')}. Re-check to include it.`}
             </p>
           ) : null}
           {freshReport || liveSession ? null : (

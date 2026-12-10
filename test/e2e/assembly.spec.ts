@@ -808,3 +808,65 @@ test(
     ).toBeVisible();
   }
 );
+
+// #2374: with both ends of a joint fixed, the header's "1 can’t move"
+// warning squeezed "Make it move" to three lines and pushed the Joint button
+// about 28 px past the 304px sidebar's right edge, its label cut and part of
+// it unclickable. The header's actions now wrap below the title and warning
+// instead, whole, at every width that draws the sidebar.
+for (const [width, height] of [
+  [1440, 900],
+  [1280, 800],
+  [820, 1180],
+  [390, 844]
+] as const) {
+  test(
+    `keeps the Joint button whole inside the sidebar while a joint can’t move at ${width}px (#2374)`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const blocked = blades('Blocked joint header', true);
+      blocked.assembly!.components = blocked.assembly!.components.map(
+        (component) => ({ ...component, grounded: true })
+      );
+      blocked.assembly!.joints = blocked.assembly!.joints.map((joint) => ({
+        ...joint,
+        kind: 'planar',
+        values: [0, 0, 0],
+        limits: [null, null, null]
+      }));
+      await openDocument(page, blocked);
+      await assemble(page);
+      const sidebar = panel(page);
+      await expect(
+        sidebar.getByRole('status', { name: /^Assembly status: 1 can’t move/ })
+      ).toBeVisible({ timeout: 30_000 });
+      const header = sidebar.locator('.assembly-panel-header');
+      const joint = header.getByRole('button', { name: 'Joint', exact: true });
+      const motion = header.getByRole('button', {
+        name: 'Make it move',
+        exact: true
+      });
+      await expect(joint).toBeEnabled();
+      const outer = (await sidebar.boundingBox())!;
+      for (const button of [joint, motion]) {
+        const box = (await button.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(outer.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(outer.x + outer.width);
+        expect(box.y).toBeGreaterThanOrEqual(outer.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(outer.y + outer.height);
+        // Each label stays on one line rather than being squeezed.
+        expect(box.height).toBeLessThan(32);
+      }
+      // The whole Joint button takes the pointer: its far edge is the
+      // button, not the stage beneath a clipped sidebar.
+      const box = (await joint.boundingBox())!;
+      const hit = await page.evaluate(
+        ([x, y]) =>
+          document.elementFromPoint(x!, y!)?.closest('button')?.textContent,
+        [box.x + box.width - 2, box.y + box.height / 2]
+      );
+      expect(hit?.trim()).toBe('Joint');
+    }
+  );
+}

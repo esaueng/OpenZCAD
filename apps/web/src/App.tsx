@@ -164,9 +164,13 @@ import {
   SAVE_PREVIEW_MEASURE_REASON,
   previewLiveOutputRefusal,
   projectSectionView,
+  savePreviewBlockedReason,
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
+  previewFitsView,
+  previewInitialView,
+  previewedVersionContents,
   viewportSectionView,
   viewportStoredUnits,
   type PreviewLiveOutput
@@ -187,6 +191,7 @@ import {
 import {
   exactExportControls,
   exactExportFailureNote,
+  exactExportUnread,
   runExactExportClick,
   exportClickMindsSelection,
   type ExportClickToken
@@ -398,8 +403,7 @@ import {
 import type {
   ExactExportFailures,
   ExportBodySummary,
-  SketchSolveOutcome,
-  UnitsConversionPreparation
+  SketchSolveOutcome
 } from '@openzcad/kernel-adapter/exact';
 import type { RowSubstitution } from '@openzcad/kernel-adapter/row-substitution';
 import type { RowOverrideOffer } from './components/RowOverrideDialog';
@@ -538,6 +542,14 @@ import {
 import type { CompositeShape } from './lib/sketch/composites';
 import type { SketchSnapHint } from './lib/sketch/inference';
 import type { DrawnEntity } from './lib/sketch/inferenceCommit';
+import {
+  currentSketchRefusal,
+  sketchFinishStatus,
+  sketchEditOpening,
+  startedSketchWork,
+  type SketchEditRefusalRecord,
+  type SketchWorkSnapshot
+} from './lib/sketch/finishStatus';
 import { resolvedSketchPlaneBasis } from './lib/sketch/planeBasis';
 import { sketchEntityEditTarget } from './lib/sketch/editTarget';
 import {
@@ -552,6 +564,7 @@ import {
   lazyWithStaleChunkNotice,
   isOffline,
   loadRetryingOnReconnect,
+  loadChunkRetryingFresh,
   loadWhenOnline,
   OFFLINE_CHUNK_MESSAGE,
   preloadableLazy,
@@ -566,6 +579,8 @@ import {
   allowKeySession,
   announceKeySessionChange,
   blockKeySession,
+  blockKeySessionFor,
+  captureKeySession,
   getKeySessionRevision,
   isCurrentKeySession,
   subscribeKeySession,
@@ -607,6 +622,7 @@ import {
 } from './lib/inPlace/chipEntrySlots';
 import { commandChipName } from './lib/inPlace/chipNames';
 import { loneBodyFor } from './lib/inPlace/loneBody';
+import { foldCommandOptions } from './lib/inPlace/optionsFold';
 import {
   committedFaceForPreviewPick,
   previewedMove
@@ -649,7 +665,12 @@ import {
   retryWhileStorageCleanupPending,
   isProjectFormatUnsupportedError
 } from './lib/api';
-import { readAccountSession } from './lib/accountSession';
+import {
+  readAccountSession,
+  startupDefersTo,
+  type AccountSessionRead,
+  sessionOrSignedOut
+} from './lib/accountSession';
 import {
   useEncryptedPins,
   type PinResetTarget
@@ -722,8 +743,16 @@ import {
 } from './lib/collaborationCheckpointFallback';
 import { currentCheckpointAuthor } from './lib/checkpointAuthor';
 import {
+  holdRow,
+  holdShown,
+  NO_EXACT_EXPORT_HOLDS,
+  openedPalette,
+  type ExactExportHolds
+} from './lib/exactExportHolds';
+import {
   cancelDesktopSignIn,
   DESKTOP_SLICERS,
+  desktopExactExportMenuEnabled,
   isDesktopApp,
   listenForDesktopMenu,
   openDesktopCadFile,
@@ -732,6 +761,7 @@ import {
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
+  setDesktopMenuItemEnabled,
   startDesktopSignIn,
   type CadBinaryExportFormat,
   type DesktopMenuCommand
@@ -949,6 +979,7 @@ import {
   reportedConfigurationRows,
   reportedInterferenceRows,
   reportedRowHealth,
+  wholeRowRequest,
   type BuildRowGeometry,
   type ConfigurationRowsReport
 } from './lib/configurationRowGeometry';
@@ -1107,16 +1138,10 @@ import {
 } from './lib/interaction/cylinderPrimitiveAncestry';
 import { commandPromptChip, commandPromptText } from './lib/interaction/prompt';
 import {
-  DRAW_PLACE_VIEW_GUIDANCE,
-  EDGE_SELECTED_GUIDANCE,
-  FEATURE_SELECTED_GUIDANCE,
-  PREPARING_MODEL_GUIDANCE,
-  SKETCH_PICK_PLANE_GUIDANCE,
-  TOOL_ARMED_GUIDANCE,
   TWEAK_AT_REST_GUIDANCE,
   TWEAK_NO_PARAMETERS_GUIDANCE,
   VIEW_AT_REST_GUIDANCE,
-  bodiesPickedGuidance,
+  composeWorkspaceGuidance,
   faceSelectedGuidance,
   measureGuidance,
   restingGuidance,
@@ -1271,9 +1296,11 @@ import {
   type SelectionCalloutVerbId
 } from './lib/selectionCallout';
 import {
+  committedEditBodySelection,
   ghostBodiesFor,
   historyFeatureFocus,
-  isCutFace
+  isCutFace,
+  selectionAfterCommittedEdit
 } from './lib/historyFocus';
 import { useLocalAutoFrame } from './hooks/useLocalAutoFrame';
 import type { AutoFrameRequest } from './lib/autoFrame';
@@ -1741,9 +1768,13 @@ function MoveOverlay(props: ComponentProps<typeof LazyMoveOverlay>) {
 // row's background check, which draw nothing themselves; loaded once a model
 // has a configuration table (`useRetryingImport`). Until it loads no row is
 // built, and Assemble shows its pinned parts as not built yet, never as the
-// model's; a load that fails is tried again, and the parts say so.
-const loadConfigurationRowsHost = () =>
-  import('./components/ConfigurationRowsHost');
+// model's; a load that fails is tried again, and the parts say so. Each try
+// after a failed download asks for the chunk afresh (#2550): Chrome 155 and
+// earlier would otherwise answer every retry with the cached failure.
+const loadConfigurationRowsHost = loadChunkRetryingFresh(
+  'ConfigurationRowsHost',
+  () => import('./components/ConfigurationRowsHost')
+);
 // The compact workspace's View and Tweak trays (U12 slice 7): loaded only
 // where the compact workspace is in force, off the entry chunk.
 const LazyCompactModeTray = lazyWithStaleChunkNotice(
@@ -2408,6 +2439,7 @@ import {
 import { SEALED_SHELF_APPLIED_EVENT } from './lib/sealedShelfCore';
 import type * as SealedShelf from './lib/sealedShelfState';
 import type * as UnitsConversionRun from './lib/unitsConversionRun';
+import type { UnitsConversionPreparationWithMeasurements } from './lib/unitsConversionWorkerClient';
 import type * as CloudDataDeletionRun from './lib/cloudDataDeletionRun';
 import type * as AccountProjectRestoreRun from './lib/accountProjectRestoreRun';
 import {
@@ -2651,6 +2683,7 @@ import {
   stepPmiOmissionNote
 } from './lib/pmi/stepPmiDisclosure';
 import { exportShellClause, exportShellNote } from './lib/exportShellWarnings';
+import { exportOutcomeTone, exportStatusTone } from './lib/exportOutcomeTone';
 import { PreviewRefusalError, splitRefusal } from './lib/featureValidation';
 import {
   keptOffsetValue,
@@ -4566,6 +4599,12 @@ export function App() {
   const selectedBodyIdsRef = useRef(selectedBodyIds);
   selectedBodyIdsRef.current = selectedBodyIds;
   /**
+   * #2371: the array a body command last mirrored into the selection, by
+   * identity, so a landing edit tells its own picks from a body the user
+   * picked again meanwhile.
+   */
+  const commandPickBodyIdsRef = useRef<readonly BodyId[] | null>(null);
+  /**
    * Faces taken by one box sweep with the Face filter. They are the selection
    * only while the body selection that sweep set is still the one in force:
    * any later pick, clear or sweep replaces `selectedBodyIds` (or sets a
@@ -5134,6 +5173,9 @@ export function App() {
       !shareSessionRef.current ||
       shareSessionKeepsView(projectId, knownProjectsRef.current)
   );
+  // #2431: the latest render's, for a preview that lands after an await.
+  const suspendProjectViewRef = useRef(suspendProjectView);
+  suspendProjectViewRef.current = suspendProjectView;
   // Read at callback time: the section slider's release handler runs after
   // the change that moved it.
   const viewerSettingsRef = useRef(viewerSettings);
@@ -5174,6 +5216,9 @@ export function App() {
     () => new Set<string>([...localHiddenBodyIds, ...parameterHiddenBodyIds]),
     [localHiddenBodyIds, parameterHiddenBodyIds]
   );
+  // Read when an edit lands after a rebuild (#2371), not as Done was pressed.
+  const hiddenBodyIdsRef = useRef(hiddenBodyIds);
+  hiddenBodyIdsRef.current = hiddenBodyIds;
   // D01: a new drawing sheet shows the live bodies on screen. Deliberately
   // not the export scope, which follows the Build selection.
   const drawingDefaultBodyIds = useMemo(
@@ -5415,7 +5460,7 @@ export function App() {
     // The notice never grants access or identifies a new account. Only a fresh
     // server read may reopen keys, and an intervening notice/login wins.
     void Promise.resolve()
-      .then(() => api.session())
+      .then(() => sessionOrSignedOut(api.session()))
       .then((active) => {
         if (
           !keySessionListenerMountedRef.current ||
@@ -5723,9 +5768,36 @@ export function App() {
     detail: PickDetail;
   } | null>(null);
   /** Selection-first direct-manipulation mode machine (behind experiment flag). */
-  const [interaction, dispatchInteraction] = useReducer(
+  const [interaction, dispatchInteractionEvent] = useReducer(
     interactionReducer,
     IDLE
+  );
+  // #2471: each sketch opened, even straight from another one or the same
+  // one again, so a pending Finish closes only the opening it was asked for.
+  const sketchEntryRef = useRef(0);
+  // The opening a Finish already closed: a second Finish resuming before
+  // React renders the exit must not publish a second status over it.
+  const sketchFinishClaimRef = useRef<number | null>(null);
+  // Presses in the viewport, so a pending Finish yields to a gesture the
+  // user carries on with while it waits (re-check of #2934).
+  const viewportPressesRef = useRef(0);
+  useEffect(() => {
+    const pressed = (event: PointerEvent) => {
+      // A pick is the primary button; panning with another one is not work
+      // in the sketch.
+      if (event.button === 0 && event.target instanceof HTMLCanvasElement) {
+        viewportPressesRef.current += 1;
+      }
+    };
+    window.addEventListener('pointerdown', pressed, true);
+    return () => window.removeEventListener('pointerdown', pressed, true);
+  }, []);
+  const dispatchInteraction = useCallback(
+    (event: Parameters<typeof interactionReducer>[1]) => {
+      if (event.type === 'enter-sketch') sketchEntryRef.current += 1;
+      dispatchInteractionEvent(event);
+    },
+    []
   );
   // The live-preview coalescer survives for the App lifetime. Its build
   // callback must read the current mode/selection rather than the initial
@@ -5747,6 +5819,13 @@ export function App() {
   // even on the same plane. Counted here, with `interactionRef`, so async
   // work that reads one sees the other in step.
   const sketchSessionGenerationRef = useRef(0);
+  // #2471: each sketch's last edit whose rebuild refused it ("Edit not
+  // saved"), by sketch id, and the sketch edits still being checked, which
+  // Finish waits for.
+  const sketchEditRefusalsRef = useRef(
+    new Map<string, SketchEditRefusalRecord>()
+  );
+  const sketchEditsInFlightRef = useRef(new Set<Promise<void>>());
   const lastInteractionModeRef = useRef(interaction.mode);
   if (interaction.mode !== lastInteractionModeRef.current) {
     if (lastInteractionModeRef.current === 'sketch') {
@@ -8943,18 +9022,12 @@ export function App() {
    */
   const [viewerRowId, setViewerRowId] = useState<string | null>(null);
   if (viewerRowId !== null && !viewMode) setViewerRowId(null);
-  const solveConfigurationRowSketch = useCallback(
-    (
-      rowDocument: ProjectDocument,
-      sketchId: SketchId,
-      options?: { signal?: AbortSignal; background?: boolean }
-    ): Promise<SketchSolveOutcome> =>
-      geometryRef.current.solveSketch(rowDocument, sketchId, options),
-    []
-  );
+  // #2552: a row Assemble or View draws, and every row's health, is the
+  // worker's one row build of it, kept whole (`everyBody`): classified as
+  // STEP export and Draw classify it, never by a build of its own.
   const buildConfigurationRowGeometry = useCallback<BuildRowGeometry>(
-    (rowDocument, options) =>
-      geometryRef.current.previewGeometry(rowDocument, options),
+    (source, rowId, options) =>
+      geometryRef.current.drawRow(source, rowId, wholeRowRequest(), options),
     []
   );
   /** AS04: interference checks and sweeps asked for, counted. */
@@ -8967,8 +9040,9 @@ export function App() {
   // check being asked for is a retry, every time. A text face landing in
   // the worker after a row was built without it, or the model itself
   // building to other geometry (a font or a source arrived for it too), is
-  // a recovery: one try per geometry, so a row that wedges the worker,
-  // whose restart lands fonts again, cannot restart it for ever.
+  // a recovery: a try for each one (#2473), held only for a row whose tries
+  // keep taking the worker down, so one that wedges the worker, whose
+  // restart lands fonts again, cannot restart it for ever.
   const liveBuildFingerprint = useMemo(
     () => (assembleMode && doc ? modelBuildFingerprint(doc) : ''),
     [assembleMode, doc]
@@ -9206,6 +9280,18 @@ export function App() {
   const overlayDocument = doc
     ? viewportOverlayDocument(doc, savePreviewActive ? savePreview : null)
     : null;
+  // #2431: the model panels list the project over a previewed version, and
+  // mark the rows the version does not have.
+  const previewedVersionDocument = savePreviewActive
+    ? savePreview.document
+    : null;
+  const previewedVersionRows = useMemo(
+    () =>
+      previewedVersionDocument
+        ? previewedVersionContents(previewedVersionDocument)
+        : null,
+    [previewedVersionDocument]
+  );
   const savePreviewActiveRef = useRef(savePreviewActive);
   savePreviewActiveRef.current = savePreviewActive;
   const projectEditDisabledReason =
@@ -9316,7 +9402,12 @@ export function App() {
   // L03: a preview whose geometry something else replaced, or whose project
   // closed, is over; its notice must not outlive it.
   useEffect(() => {
-    if (savePreview && !savePreviewActive) setSavePreview(null);
+    if (!savePreview || savePreviewActive) return;
+    setSavePreview(null);
+    // A preview held for (#2431) that never came on screen lets the view
+    // go; one that did was already resumed as it ended, and this is a no-op.
+    resumeProjectView();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savePreview, savePreviewActive]);
   // A banner action runs once the preview's edit lock has gone, so Restore
   // meets the project's own guards rather than the preview's.
@@ -10418,7 +10509,7 @@ export function App() {
     // The compact project sheet's Properties belong to the project they
     // were opened for.
     setProjectPropertiesOpen(false);
-  }, [doc?.projectId]);
+  }, [doc?.projectId, dispatchInteraction]);
 
   useEffect(() => {
     // Read through the manager so the latch keys on the project alone: the
@@ -10806,6 +10897,10 @@ export function App() {
         const verifiedMetadata = new Map<string, ProjectSummary>();
         const local = listLocalProjects();
         let listingPublished = false;
+        // The shelf as startup found it. Once another read has confirmed the
+        // account (#2799), startup shows this device's rows only on a shelf
+        // no listing has replaced since.
+        const shelfAtStartup = latestProjects.current;
         const prepareLibrary = async (
           projects: ProjectSummary[],
           accountId: string | null
@@ -10852,6 +10947,16 @@ export function App() {
           }
         });
         let sessionLookupFailed = false;
+        let startupRead: AccountSessionRead | null = null;
+        // The session another read (Settings' refresh, a sign-in) confirmed
+        // while startup's own check was out and came back unavailable
+        // (#2799). Startup then leaves that session, its keys, listing and
+        // organization mirror standing instead of publishing its own answer.
+        const handoffSession = () =>
+          startupRead ? startupDefersTo(startupRead, sessionRef.current) : null;
+        // An unavailable check blocks keys but does not supersede a session
+        // read still on its way (#2938); a 401 blocks as before.
+        const blockStartupKeys = () => blockKeySessionFor(startupRead);
         const sessionPromise = bootCloudFunctionsEnabledRef.current
           ? timedAsync('startup.session', async () => {
               // Only a 401 is signed out. A rate limit or server error is
@@ -10863,7 +10968,8 @@ export function App() {
                   isCurrent: () => !cancelled
                 }
               );
-              if (!cancelled)
+              startupRead = read;
+              if (!cancelled && !handoffSession())
                 setSessionUnavailable(read.state === 'unavailable');
               if (read.state === 'signed-in') return read.session;
               sessionLookupFailed = true;
@@ -10879,6 +10985,10 @@ export function App() {
           sessionPromise
         ]);
         if (!isCurrent()) return;
+        // Settled before the listing: a startup that defers lists no shelf of
+        // its own, so it neither replaces the account's listing nor moves the
+        // organization mirror to the signed-out scope.
+        let handoff = handoffSession();
         // Signed out is known now; there is no account left to wait for, so
         // the sign-in form need not wait on the project listing below.
         if (!activeSession) endAccountResolution(accountResolution);
@@ -10886,9 +10996,9 @@ export function App() {
         // listing/decryption still proceeds progressively, with actions gated.
         void local
           .then(async (projects) => {
-            if (startupProjectId) return;
+            if (startupProjectId || handoff) return;
             await prepareLibrary(projects, activeSession?.userId ?? null);
-            if (!isCurrent() || listingPublished) return;
+            if (!isCurrent() || listingPublished || handoffSession()) return;
             setStartupLibraryAccountId(activeSession?.userId ?? null);
             setProjects(projects);
             mark('startup.localLibrary.ready');
@@ -10928,20 +11038,22 @@ export function App() {
               .collaborationCapabilities()
               .catch(() => DISABLED_COLLABORATION_ROLLOUT)
           : Promise.resolve(DISABLED_COLLABORATION_ROLLOUT);
-        const listedPromise = timedAsync('startup.projectList', () =>
-          loadProjectSummaries(
-            activeSession?.userId ?? null,
-            !sessionLookupFailed,
-            { local, progress }
-          )
-        );
+        const listedPromise = handoff
+          ? null
+          : timedAsync('startup.projectList', () =>
+              loadProjectSummaries(
+                activeSession?.userId ?? null,
+                !sessionLookupFailed,
+                { local, progress }
+              )
+            );
         const lastSyncedVersionPromise = startupProjectId
           ? loadLastSyncedVersion(startupProjectId)
           : Promise.resolve(null);
         const [listed, rememberedRemoteResult, lastSyncedVersion] =
           await Promise.all([
             listedPromise,
-            activeSession && startupProjectId
+            activeSession && startupProjectId && listedPromise
               ? lastSyncedVersionPromise.then((baseline) =>
                   loadAccountProjectResult(startupProjectId, {
                     localDocument: rememberedLocal,
@@ -10955,7 +11067,7 @@ export function App() {
             lastSyncedVersionPromise
           ]);
         if (!isCurrent()) return;
-        const merged = listed.projects.map((project) =>
+        const merged = (listed?.projects ?? []).map((project) =>
           withVerifiedShelfMetadata(
             project,
             verifiedMetadata.get(project.projectId)
@@ -10963,7 +11075,7 @@ export function App() {
         );
         const rememberedRemote = rememberedRemoteResult.document;
         const accountOwnsStartupProject = Boolean(
-          startupProjectId && listed.cloudProjectIds.has(startupProjectId)
+          startupProjectId && listed?.cloudProjectIds.has(startupProjectId)
         );
         const accountDocumentNeedsRepair = Boolean(
           accountOwnsStartupProject &&
@@ -10976,7 +11088,7 @@ export function App() {
         const accountMayOwnStartupProject = Boolean(
           accountOwnsStartupProject ||
           (startupProjectId &&
-            !listed.remoteReached &&
+            !listed?.remoteReached &&
             lastSyncedVersion !== null)
         );
         const accountDocumentLoadFailed = Boolean(
@@ -11033,24 +11145,61 @@ export function App() {
             rememberedRemote.version
           );
         }
-        if (!startupProjectId) {
+        if (!startupProjectId && listed && !handoff) {
           await prepareLibrary(merged, activeSession?.userId ?? null);
           if (!isCurrent()) return;
         }
+        // Asked again as startup publishes: Settings can confirm the account
+        // after startup's check gave up and its device listing began.
+        handoff ??= handoffSession();
         listingPublished = true;
-        setStartupLibraryAccountId(activeSession?.userId ?? null);
-        // The session this startup installs just below is the shelf's.
-        const kept = keepingLandedCopies(listed, activeSession?.userId ?? null);
-        if (!kept) return;
-        setProjects(kept.projects(merged));
-        setCloudProjectIds(kept.cloudProjectIds());
-        setAccountProjectListReached(listed.remoteReached);
-        setCloudAvailable(canUseCloud);
-        if (getKeySessionRevision() === keySessionRevision) {
-          if (activeSession) allowKeySession(keySessionRevision);
-          else blockKeySession();
-          sessionRef.current = activeSession;
-          setSession(activeSession);
+        if (handoff || !listed) {
+          // The confirmed session, its keys, cloud state and account listing
+          // stand. Startup adds only this device's rows, and only to a shelf
+          // nothing has listed since startup began (the confirming read may
+          // have failed before it listed), never over the account's listing.
+          // Read as a listing reads it: a device without IndexedDB has no
+          // projects of its own, while a blocked upgrade (an older tab holding
+          // the database) reaches the catch below to say so.
+          const accountId = handoff?.userId ?? null;
+          const rows = listed
+            ? merged
+            : await local.catch((error: unknown) => {
+                if (isLocalStorageBlockedError(error)) throw error;
+                return [];
+              });
+          if (!startupProjectId) {
+            await prepareLibrary(rows, accountId);
+            if (!isCurrent()) return;
+          }
+          // Shelf moves made on these rows go to the confirmed account, as
+          // they do on the rows a signed-in startup shows before its listing:
+          // the confirming read set the mirror's scope but may have stopped
+          // before its own listing named the account.
+          if (accountId !== null && sessionRef.current?.userId === accountId)
+            shelfListingAccount = accountId;
+          setStartupLibraryAccountId(accountId);
+          setProjects((current) =>
+            current === shelfAtStartup ? rows : current
+          );
+        } else {
+          setStartupLibraryAccountId(activeSession?.userId ?? null);
+          // The session this startup installs just below is the shelf's.
+          const kept = keepingLandedCopies(
+            listed,
+            activeSession?.userId ?? null
+          );
+          if (!kept) return;
+          setProjects(kept.projects(merged));
+          setCloudProjectIds(kept.cloudProjectIds());
+          setAccountProjectListReached(listed.remoteReached);
+          setCloudAvailable(canUseCloud);
+          if (getKeySessionRevision() === keySessionRevision) {
+            if (activeSession) allowKeySession(keySessionRevision);
+            else blockStartupKeys();
+            sessionRef.current = activeSession;
+            setSession(activeSession);
+          }
         }
         void collaborationPromise.then((capabilities) => {
           if (
@@ -11170,11 +11319,13 @@ export function App() {
           clearActiveProject(undefined, startupPointer);
         }
         // The mode only: the shelf heading beside this footer counts the
-        // parts, and a second count here said the same thing twice.
+        // parts, and a second count here said the same thing twice. A
+        // confirmed session startup deferred to writes its own.
+        if (handoff) return;
         setStatus(
           !bootCloudFunctionsEnabledRef.current
             ? LIBRARY_MODE_STATUS.offlineMode
-            : activeSession && listed.remoteReached
+            : activeSession && listed?.remoteReached
               ? LIBRARY_MODE_STATUS.cloudReady
               : sessionLookupFailed
                 ? LIBRARY_MODE_STATUS.offline
@@ -12967,6 +13118,7 @@ export function App() {
     measurementHydratedProjectId,
     measurementDisplay,
     flushMeasurementPersistence,
+    installCheckedMeasurements,
     previewMeasurement,
     clearMeasurementPicks,
     chooseMeasurementReading,
@@ -12987,6 +13139,21 @@ export function App() {
     demandAnalysis: geometry.demandAnalysis,
     setStatus
   });
+  // The Convert units check reads the kept rows after awaits, for whichever
+  // project is open by then, and keeps the rows it re-attached (#2361).
+  const keptMeasurementsRef = useRef({
+    projectId: measurementHydratedProjectId,
+    measurements
+  });
+  keptMeasurementsRef.current = {
+    projectId: measurementHydratedProjectId,
+    measurements
+  };
+  const measurementsLoadedListenersRef = useRef(new Set<() => void>());
+  useEffect(() => {
+    for (const listener of [...measurementsLoadedListenersRef.current])
+      listener();
+  }, [measurementHydratedProjectId]);
   // #2422: where a save preview still building was asked from. Leaving it
   // any way (a workspace, a tool, a sketch, an edit, Measure, the Revisions
   // panel closed or moved, another project) ends that request when it lands.
@@ -15448,6 +15615,8 @@ export function App() {
           (datum) => datum.featureId === featureId
         ),
       datumAxis: (featureId) => current.derived.datumAxes?.[featureId] ?? null,
+      datumPoint: (featureId) =>
+        current.derived.datumPoints?.[featureId] ?? null,
       bodyVertices: (bodyId) => representations[bodyId]?.mesh.vertices ?? null,
       bodyName: (bodyId) => findBodyNode(current, bodyId)?.name ?? null,
       // The feature's own typed refusal in the rebuild `current` carries:
@@ -15592,6 +15761,11 @@ export function App() {
       inPlaceRef.current.settleEdit(edit, false);
       return;
     }
+    // A body command's picks are the selection while it runs (#2371): the
+    // edit's seed or operands, which the edited feature consumes.
+    const picksSelected = Boolean(
+      inPlaceBodyMode(inPlaceRef.current.spec, inPlaceRef.current.options)
+    );
     // The edit stays open until this lands: refused, it is still there to
     // correct and try again.
     applyValidatedFeature(
@@ -15599,7 +15773,40 @@ export function App() {
       feature,
       feature.name,
       inPlaceEditResultBodyId(request, edit),
-      (committed) => inPlaceRef.current.settleEdit(edit, committed),
+      (committed) => {
+        // Landed while still the open edit, the selection leaves the
+        // consumed picks for what the feature's row selects on the
+        // committed model: its rebuilt result, or nothing. Kept, the
+        // readout went on sizing the seed body a pattern had consumed.
+        // Visibility and the selection are read as the edit lands: one the
+        // user made while Done validated, even of the same bodies, stays.
+        const landed = managerRef.current?.document;
+        if (
+          committed &&
+          picksSelected &&
+          landed &&
+          inPlaceRef.current.editing === edit
+        ) {
+          const next = committedEditBodySelection(
+            landed,
+            edit.featureId,
+            (bodyId) => {
+              const body = ownEntry(landed.derived.bodyRepresentations, bodyId);
+              return Boolean(
+                body && !body.consumed && !hiddenBodyIdsRef.current.has(bodyId)
+              );
+            }
+          );
+          setSelectedBodyIds((current) =>
+            selectionAfterCommittedEdit(
+              current,
+              commandPickBodyIdsRef.current,
+              next
+            )
+          );
+        }
+        inPlaceRef.current.settleEdit(edit, committed);
+      },
       withdrawn
     );
   }
@@ -17665,6 +17872,34 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savePreviewActive]);
 
+  // #2431: a version saved before a unit conversion is drawn in its old
+  // unit, so opening it fits the view to it; left as it was, a millimetre
+  // version opened 25.4 times too close. Once fitted, every version moved to
+  // straight after is fitted too (`previewFitsView`). The project's pose is
+  // held meanwhile, and closing puts it back (the effect above). Asked for
+  // after the version's bodies are in the viewer: the viewer's effects ran
+  // in the commit that drew them.
+  const previewFittedRef = useRef(false);
+  useEffect(() => {
+    if (!previewedVersionDocument || !doc || !viewportUnits) {
+      previewFittedRef.current = false;
+      return;
+    }
+    if (
+      !previewFitsView({
+        fittedThisPreview: previewFittedRef.current,
+        projectUnits: doc.units,
+        viewportUnits
+      })
+    )
+      return;
+    previewFittedRef.current = true;
+    requestFit();
+    // Each version that comes on screen, once; the project's own unit does
+    // not change while a version is previewed (editing is off).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewedVersionDocument]);
+
   function turnSectionViewOff() {
     if (!viewerSettingsRef.current.sectionView) return;
     // A pick armed over the cut ends with it.
@@ -18497,6 +18732,11 @@ export function App() {
   }
 
   function endCloudSettingsSession() {
+    // Every caller ends the session on a definite answer: a 401, another
+    // tab's sign-out, account erasure or a signed-out recheck. Blocking keys
+    // moves the key-session revision, so a session read begun before the
+    // ending, and every key operation in flight, is refused (#2938).
+    blockKeySession();
     organizationBackground.cancel();
     clearAssistantHistory();
     endCloudSettingsAutosave();
@@ -18520,14 +18760,24 @@ export function App() {
     if (!cloudFunctionsEnabledRef.current) {
       return;
     }
-    const keySessionRevision = getKeySessionRevision();
+    const keySession = captureKeySession();
     const ownsMode = cloudConfigurationReads.current.captureMode();
     const ownsAuth = cloudConfigurationReads.current.begin('auth');
     const ownsHealth = cloudConfigurationReads.current.begin('health');
     const isCurrent = () =>
-      cloudFunctionsEnabledRef.current &&
-      ownsMode() &&
-      getKeySessionRevision() === keySessionRevision;
+      cloudFunctionsEnabledRef.current && ownsMode() && keySession.current();
+    // The session read's own answer also stands when only startup's
+    // unanswered check blocked the key session since it began (#2938): that
+    // block says nothing about the account, while a sign-out, an account
+    // switch, a session ending (a 401 blocks keys in
+    // `endCloudSettingsSession`) or a later-begun read's definite answer
+    // since then discards it.
+    const sessionReadOwned = () =>
+      cloudFunctionsEnabledRef.current && ownsMode();
+    const sessionReadIsCurrent = () =>
+      sessionReadOwned() && keySession.follows();
+    const adoptSessionRead = (answer: AccountSessionRead['state']) =>
+      sessionReadOwned() && keySession.adopt(answer);
     setAuthConfigStatus('loading');
     // Re-enabling cloud features (or a refresh with no session yet) waits on
     // the account as a reload does; a signed-in refresh keeps its rows.
@@ -18537,10 +18787,12 @@ export function App() {
     const listedAccount = reuseProjectList ? sessionRef.current?.userId : null;
     try {
       await refreshCloudAccount(
-        keySessionRevision,
+        keySession.revision,
         ownsAuth,
         ownsHealth,
         isCurrent,
+        sessionReadIsCurrent,
+        adoptSessionRead,
         () => endAccountResolution(accountResolution),
         listedAccount
       );
@@ -18550,10 +18802,12 @@ export function App() {
   }
 
   async function refreshCloudAccount(
-    keySessionRevision: number,
+    keySessionRevision: () => number,
     ownsAuth: () => boolean,
     ownsHealth: () => boolean,
     isCurrent: () => boolean,
+    sessionReadIsCurrent: () => boolean,
+    adoptSessionRead: (answer: AccountSessionRead['state']) => boolean,
     accountKnown: () => void,
     listedAccount: UserId | null | undefined
   ) {
@@ -18570,14 +18824,19 @@ export function App() {
         .authConfig()
         .then((config) => ({ config, status: 'ready' as const }))
         .catch(() => ({ config: null, status: 'unavailable' as const })),
-      readAccountSession((signal) => api.session({ signal }), { isCurrent })
+      readAccountSession((signal) => api.session({ signal }), {
+        isCurrent: sessionReadIsCurrent
+      })
     ]);
-    if (!isCurrent()) {
-      return;
-    }
+    // Sign-in options belong to the deployment, not the account: the latest
+    // refresh publishes them even when its session answer is refused, or a
+    // session ending meanwhile leaves Settings checking them forever.
     if (ownsAuth()) {
       setAuthConfig(nextAuth.config);
       setAuthConfigStatus(nextAuth.status);
+    }
+    if (!adoptSessionRead(sessionRead.state)) {
+      return;
     }
     if (sessionRead.state === 'unavailable') {
       // An unreachable session check says nothing about the account: a
@@ -18599,7 +18858,6 @@ export function App() {
     sessionRef.current = activeSession;
     setSession(activeSession);
     if (!activeSession) {
-      blockKeySession();
       endCloudSettingsSession();
       setSettingsMessage(
         nextAuth.status === 'ready'
@@ -18610,7 +18868,7 @@ export function App() {
       );
       return;
     }
-    allowKeySession(keySessionRevision);
+    allowKeySession(keySessionRevision());
     setCollaborationRollout(DISABLED_COLLABORATION_ROLLOUT);
     try {
       const [remoteSettings, collaborationCapabilities] = await Promise.all([
@@ -21339,6 +21597,26 @@ export function App() {
     const manager = managerRef.current;
     const current = manager?.document;
     if (!manager || !current || shareSessionRef.current) return;
+    // #2424: a sketch open, or an edit's Done still landing, keeps the
+    // project live: the version would open under the sketch's tools, or its
+    // quiet close would withdraw the edit the user just confirmed.
+    const blockedReason = () => {
+      const running = interactionRef.current;
+      return savePreviewBlockedReason({
+        sketching: running.mode === 'sketch',
+        // Any validated commit (an in-place Done, an Extrude edit's Apply, a
+        // direct edit's release) holds the commit lock while it lands.
+        editLanding:
+          validatedFeature.isRunning() ||
+          inPlaceRef.current.isCommitting() ||
+          (isOperationState(running) && running.phase === 'validating')
+      });
+    };
+    const blocked = blockedReason();
+    if (blocked) {
+      setStatus(blocked);
+      return;
+    }
     const request = ++savePreviewRequestRef.current;
     const context = savePreviewContextRef.current;
     const superseded = () =>
@@ -21355,13 +21633,18 @@ export function App() {
         );
         return;
       }
+      // An edit confirmed while the version loaded keeps its own progress
+      // line: the preview it would have been ends here (#2424).
+      if (blockedReason() !== null) return;
       const { document: snapshot, recovered } = loaded;
       const label = checkpointLabel(checkpoint);
       setStatus(`Building “${label}” for preview…`);
       const derived = await geometry.syncOnce(snapshot);
       // #2422: the user went elsewhere (another workspace, a tool, Close)
-      // while it built; that ends the preview it would have been.
-      if (superseded()) return;
+      // while it built; that ends the preview it would have been. So does an
+      // edit confirmed meanwhile, still landing (#2424): the user's last act
+      // was that edit, and closing its command now would withdraw it.
+      if (superseded() || blockedReason() !== null) return;
       const shown: ProjectDocument = { ...snapshot, derived };
       // A save point this device never drew gets its card now.
       void captureCheckpointThumbnail(
@@ -21369,6 +21652,15 @@ export function App() {
         checkpoint.checkpointId,
         derived.bodyRepresentations
       );
+      // #2424: a command running in place (a picked edge's fillet arrow, an
+      // in-place tool) is an edit the preview refuses. It ends, quietly, as
+      // a workspace switch ends it: its bar and its "Drag the arrow…" line
+      // must not stand over the version.
+      // Nothing is landing here (checked just above), and no sketch is open.
+      cancelPanel();
+      if (interactionRef.current.mode !== 'idle') {
+        dispatchInteraction({ type: 'clear' });
+      }
       setSelectedFeatureNode(null);
       setSelectedTopology(null);
       setSelectedEdges([]);
@@ -21382,6 +21674,13 @@ export function App() {
       // Its pins are hidden over the version, so none stays selected for
       // Delete to remove unseen (#2422).
       setActiveMeasurementId(null);
+      // #2431: the project's view is held now, while the camera on screen
+      // is still the project's. With no pose to open on, the viewer frames
+      // the version as it arrives, and reports that pose from its own
+      // effects, which run before App's: held there, the version's pose in
+      // its unit was put back (or rescaled) as the project's. A version
+      // already previewed keeps the hold it has.
+      suspendProjectViewRef.current();
       setPreviewDoc(shown);
       setSavePreview({
         projectId: current.projectId,
@@ -24356,7 +24655,18 @@ export function App() {
       ]
         .filter((part) => part)
         .join(' ');
-      setStatus(said);
+      // #2444: the card's tone is the status line's, so the activity log
+      // files a partial file (PMI left out or unchecked) as a warning.
+      const finishTone = exportOutcomeTone({
+        substituted: substituted !== null,
+        pmiNote,
+        shellNote,
+        meshesLeftOut,
+        heldOut,
+        stale,
+        overLimit: overLimit !== null
+      });
+      setStatus(said, { tone: exportStatusTone(finishTone) });
       const clause = stepPmiOmissionClause(bodies, pmiWarnings);
       // The activity card says the file is partial or built from retained
       // geometry, not a plain success; the status names which.
@@ -24373,16 +24683,7 @@ export function App() {
         overLimit ? meshToleranceOverrunClause(overLimit) : null
       ].filter((part) => part);
       sink.finish({
-        tone:
-          substituted ||
-          pmiNote ||
-          shellNote ||
-          meshesLeftOut > 0 ||
-          heldOut > 0 ||
-          stale > 0 ||
-          overLimit
-            ? 'warning'
-            : 'ok',
+        tone: finishTone,
         message:
           caveats.length > 0 ? `${clause}; ${caveats.join('; ')}` : clause,
         landed: true
@@ -24487,36 +24788,32 @@ export function App() {
   // a configuration row's export selector its own row. Only these are read,
   // and only while open: an edit with none open reads no plan, and builds
   // no row.
-  const [exactExportHolds, setExactExportHolds] = useState<{
-    shown: number;
-    rows: ReadonlyMap<string, number>;
-  }>(() => ({ shown: 0, rows: new Map() }));
+  const [exactExportHolds, setExactExportHolds] = useState<ExactExportHolds>(
+    () => NO_EXACT_EXPORT_HOLDS
+  );
   const holdShownExactExport = useCallback(() => {
     let held = true;
-    setExactExportHolds((holds) => ({ ...holds, shown: holds.shown + 1 }));
+    setExactExportHolds((holds) => holdShown(holds, 1));
     return () => {
       if (!held) return;
       held = false;
-      setExactExportHolds((holds) => ({ ...holds, shown: holds.shown - 1 }));
+      setExactExportHolds((holds) => holdShown(holds, -1));
     };
   }, []);
   const holdRowExactExport = useCallback((rowId: string) => {
     let held = true;
-    const count = (by: number) =>
-      setExactExportHolds((holds) => {
-        const rows = new Map(holds.rows);
-        const next = (rows.get(rowId) ?? 0) + by;
-        if (next > 0) rows.set(rowId, next);
-        else rows.delete(rowId);
-        return { ...holds, rows };
-      });
-    count(1);
+    setExactExportHolds((holds) => holdRow(holds, rowId, 1));
     return () => {
       if (!held) return;
       held = false;
-      count(-1);
+      setExactExportHolds((holds) => holdRow(holds, rowId, -1));
     };
   }, []);
+  // #2459: the palette's opening is counted as an entry point's; its
+  // closing is not.
+  useEffect(() => {
+    if (paletteOpen) setExactExportHolds(openedPalette);
+  }, [paletteOpen]);
   const exactExportWanted: ExactExportRequest[] = [];
   for (const rowId of [
     ...(exactExportHolds.shown > 0 || paletteOpen ? [shownExportRowId] : []),
@@ -24528,7 +24825,11 @@ export function App() {
   }
   const exactPlans = useExactExportPlans(
     geometry.planExactExport,
-    exactExportWanted
+    exactExportWanted,
+    // #2459: the desktop app's native menu keeps the row on screen shown,
+    // so an entry point opening over it is counted here, and a failed read
+    // or a transient plan is read again as it opens.
+    { openings: exactExportHolds.openings }
   );
   /**
    * What the STEP and IGES controls of `rowId` add to the shared scope:
@@ -24571,6 +24872,39 @@ export function App() {
     exactExportSyncReason(shownExportRowId) ??
     shownExactExportControls?.unavailableReason ??
     null;
+  // Why STEP and IGES of the row on screen cannot export now, as File, the
+  // compact sheets and the palette all say it (#2421): the reason above, or
+  // a parameter edit still being checked or drafted.
+  const exactExportStartReason =
+    shownExactExportReason !== null
+      ? shownExactExportReason
+      : parameterEditPending || parameterDraftActive
+        ? 'Finish the parameter edit first'
+        : null;
+  // #2459: the native File menu shows the row on screen too, and it has no
+  // opening to read the plan on, so the desktop app holds that plan while it
+  // runs. Its Export STEP… follows the web rule: off for a mesh reference
+  // alone, back on once an exact solid is in scope.
+  useEffect(
+    () => (isDesktopApp() ? holdShownExactExport() : undefined),
+    [holdShownExactExport]
+  );
+  const shownExactExportRequest = exactExportRequest(shownExportRowId);
+  const shownExactExportState: ExactExportPlanState = shownExactExportRequest
+    ? exactPlans.stateFor(shownExactExportRequest)
+    : { status: 'unknown' };
+  const desktopExportStepEnabled = desktopExactExportMenuEnabled(
+    exactExportSyncReason(shownExportRowId),
+    shownExactExportState
+  );
+  useEffect(() => {
+    void setDesktopMenuItemEnabled(
+      'export-step',
+      desktopExportStepEnabled
+    ).catch((error: unknown) => {
+      console.error('Could not update the desktop File menu.', error);
+    });
+  }, [desktopExportStepEnabled]);
 
   /**
    * F06: the document an export of what is on screen reads: the row View
@@ -28056,7 +28390,57 @@ export function App() {
     );
   }
 
-  async function commitSketchEdit(
+  /**
+   * Every sketch edit runs through here, so Finish Sketch can wait for the
+   * ones still rebuilding (#2471) rather than call a sketch finished while
+   * its last edit may yet be refused.
+   */
+  function commitSketchEdit(
+    base: ProjectDocument,
+    sketchId: SketchId,
+    commands: AnyCommand[],
+    label: string,
+    objectId?: string,
+    validation?: SketchEditValidation
+  ): Promise<boolean> {
+    return trackSketchEdit(
+      runSketchEditCommit(base, sketchId, commands, label, objectId, validation)
+    );
+  }
+
+  /** Holds Finish Sketch until `work` settles (#2471). */
+  function trackSketchEdit<T>(work: Promise<T>): Promise<T> {
+    const inFlight = sketchEditsInFlightRef.current;
+    const settled = work.then(
+      () => undefined,
+      () => undefined
+    );
+    inFlight.add(settled);
+    void settled.then(() => inFlight.delete(settled));
+    return work;
+  }
+
+  /**
+   * Waits until no sketch edit is solving or rebuilding, then one task more
+   * so the callers' own handlers (their refusal status and error) have run.
+   */
+  async function settleSketchEdits() {
+    const busy = () =>
+      sketchEditsInFlightRef.current.size > 0 ||
+      sketchSolvingCountRef.current > 0;
+    if (!busy()) return;
+    // No cap: every `setSketchSolving(true)` is paired with a `false` in its
+    // handler's `finally`, so a solve always ends the wait (re-check of
+    // #2934). Leaving or switching sketches ends Finish's interest in it.
+    while (busy()) {
+      const inFlight = [...sketchEditsInFlightRef.current];
+      if (inFlight.length > 0) await Promise.all(inFlight);
+      else await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  async function runSketchEditCommit(
     base: ProjectDocument,
     sketchId: SketchId,
     commands: AnyCommand[],
@@ -28064,15 +28448,46 @@ export function App() {
     objectId?: string,
     validation?: SketchEditValidation
   ) {
+    // The session and opening the edit was made in, before any await: a
+    // refusal that lands after the user moved to another sketch still
+    // belongs to this one, and not to a later opening of it.
+    const generation = sketchSessionGenerationRef.current;
+    const entry = sketchEditOpening(
+      sketchEntryRef.current,
+      solvingSinceEntryRef.current
+    );
     const { checkSketchEdit, sketchEditRaceRefusal } =
       await import('./lib/sketch/editing');
-    const derived = await checkSketchEdit(
-      base,
-      sketchId,
-      commands,
-      (document) => syncCandidate(document),
-      validation?.checkCandidate
-    );
+    let derived: Awaited<ReturnType<typeof checkSketchEdit>>;
+    try {
+      derived = await checkSketchEdit(
+        base,
+        sketchId,
+        commands,
+        (document) => syncCandidate(document),
+        validation?.checkCandidate
+      );
+    } catch (error) {
+      // #2471: the rebuild after this edit failed, so the edit was not saved
+      // and the model is the one `base` holds. Finish reports it with the
+      // reason History's "Edit not saved" card gives.
+      // An edit its caller abandoned (a fillet cancelled mid-rebuild) was
+      // never the user's last word, so its refusal is not reported.
+      if (
+        error instanceof FeatureBuildError &&
+        (!validation || validation.isCurrent())
+      ) {
+        sketchEditRefusalsRef.current.set(sketchId, {
+          generation,
+          entry,
+          sketchId,
+          projectId: base.projectId,
+          version: base.version,
+          message: error.message
+        });
+      }
+      throw error;
+    }
     if (validation && !validation.isCurrent()) return false;
     const refusal = sketchEditRaceRefusal(
       base,
@@ -28114,15 +28529,37 @@ export function App() {
       }
       return;
     }
-    void validatedFeature.runTransaction(commands, {
-      label,
-      targets,
-      derive: (document) =>
-        syncOperationForCommit(document, geometry.liveLineageDemand()),
-      successMessage: commandOutcomeMessage(label),
-      onSuccess: () => finishFeatureEdit(feature, editSession),
-      cancelled: () => !editSessionIsCurrent(feature, editSession)
-    });
+    // #2471: this sketch may be open in the viewport too. A refused Apply is
+    // that sketch's unsaved edit, which Finish Sketch then reports.
+    const generation = sketchSessionGenerationRef.current;
+    const entry = sketchEntryRef.current;
+    const base = managerRef.current?.document;
+    const sketchId =
+      feature.data.featureKind === 'sketch' ? feature.data.sketchId : null;
+    void trackSketchEdit(
+      validatedFeature.runTransaction(commands, {
+        label,
+        targets,
+        derive: (document) =>
+          syncOperationForCommit(document, geometry.liveLineageDemand()),
+        successMessage: commandOutcomeMessage(label),
+        onSuccess: () => finishFeatureEdit(feature, editSession),
+        onFailure: (message) => {
+          if (base && sketchId) {
+            sketchEditRefusalsRef.current.set(sketchId, {
+              generation,
+              entry,
+              sketchId,
+              projectId: base.projectId,
+              version: base.version,
+              message
+            });
+          }
+          setFeatureFormError(message);
+        },
+        cancelled: () => !editSessionIsCurrent(feature, editSession)
+      })
+    );
   }
 
   /**
@@ -28868,7 +29305,30 @@ export function App() {
       )
     };
   }
-  const [sketchSolving, setSketchSolving] = useState(false);
+  const [sketchSolving, setSketchSolvingState] = useState(false);
+  // #2471: how many sketch edits are solving, read by Finish Sketch after
+  // an await. An edit solves before it reaches `commitSketchEdit`, and
+  // Finish waits for both. Counted, not a flag: each handler pairs its
+  // `true` with a `false` in `finally`, so an older solve that ends while a
+  // newer one runs does not clear the newer one.
+  const sketchSolvingCountRef = useRef(0);
+  // The sketch opening the current spell of solving began in: an edit
+  // solves before it commits, so its refusal belongs to that opening, not
+  // to one entered meanwhile (re-check of #2934).
+  const solvingSinceEntryRef = useRef<number | null>(null);
+  const setSketchSolving = useCallback((solving: boolean) => {
+    if (solving && sketchSolvingCountRef.current === 0) {
+      solvingSinceEntryRef.current = sketchEntryRef.current;
+    }
+    sketchSolvingCountRef.current = Math.max(
+      0,
+      sketchSolvingCountRef.current + (solving ? 1 : -1)
+    );
+    if (sketchSolvingCountRef.current === 0) {
+      solvingSinceEntryRef.current = null;
+    }
+    setSketchSolvingState(sketchSolvingCountRef.current > 0);
+  }, []);
   const [sketchDimensionDraft, setSketchDimensionDraft] = useState<{
     kind: DrivingDimensionKind | 'radius' | 'offset';
     picks: ConstraintPick[];
@@ -28898,7 +29358,9 @@ export function App() {
       startedSketchRef.current = null;
       setRecentInferredConstraintIds([]);
       setSketchSolveStatus(null);
-      setSketchSolving(false);
+      // Only what the bar shows: a solve still running keeps its count
+      // until its own `finally` (#2471).
+      setSketchSolvingState(false);
       setSketchDimensionDraft(null);
       setSketchEditDraft(null);
       if (
@@ -28993,7 +29455,11 @@ export function App() {
         constraintId: null
       });
     }
-  }, [selectedSketchConstraintId, selectedSketchConstraintDrawn]);
+  }, [
+    selectedSketchConstraintId,
+    selectedSketchConstraintDrawn,
+    dispatchInteraction
+  ]);
   // The drawn curves relation glyphs keep clear of, only while any show.
   const sketchRelationStrokeSegments = useStructurallyStable(
     useMemo(
@@ -29513,7 +29979,67 @@ export function App() {
     [selectedSketchEntity, interaction.mode]
   );
 
+  /** The sketch the open session edits, once it has one. */
+  function openSketchIdentity() {
+    const live = interactionRef.current;
+    if (live.mode !== 'sketch') return null;
+    return {
+      generation: sketchSessionGenerationRef.current,
+      entry: sketchEntryRef.current,
+      plane: live.session.plane,
+      sketchId:
+        live.session.sketchId ??
+        (startedSketchRef.current?.plane === live.session.plane
+          ? startedSketchRef.current.sketchId
+          : null)
+    };
+  }
+
+  /** What the user has going in the open sketch, for a pending Finish. */
+  function sketchWorkSnapshot(): SketchWorkSnapshot | null {
+    const live = interactionRef.current;
+    if (live.mode !== 'sketch') return null;
+    return {
+      tool: live.session.tool,
+      drawing: live.session.drawing,
+      pendingConstraint: live.session.pendingConstraint,
+      pendingEdit: live.session.pendingEdit,
+      keypad: keypadRef.current,
+      drawQueue: sketchDrawQueueRef.current,
+      viewportPresses: viewportPressesRef.current
+    };
+  }
+
   async function finishSketchSession() {
+    const asked = openSketchIdentity();
+    const atClick = sketchWorkSnapshot();
+    if (!asked || !atClick) return;
+    // #2471: an edit still solving or rebuilding may yet be refused. Let it
+    // settle before deciding what Finish reports. Finish closes the sketch
+    // it was asked for: if the user left it or opened another meanwhile,
+    // that later choice stands.
+    if (
+      sketchEditsInFlightRef.current.size > 0 ||
+      sketchSolvingCountRef.current > 0
+    ) {
+      setStatus('Finishing the sketch once its last edit settles…', {
+        unlogged: true
+      });
+    }
+    await settleSketchEdits();
+    const settled = openSketchIdentity();
+    if (
+      !settled ||
+      settled.generation !== asked.generation ||
+      settled.entry !== asked.entry ||
+      settled.plane !== asked.plane ||
+      (asked.sketchId !== null && settled.sketchId !== asked.sketchId)
+    )
+      return;
+    // Work the user started in the sketch during the wait supersedes this
+    // Finish (review of #2934).
+    const afterWait = sketchWorkSnapshot();
+    if (!afterWait || startedSketchWork(atClick, afterWait)) return;
     const starting = interactionRef.current;
     if (starting.mode !== 'sketch') return;
     const generation = sketchSessionGenerationRef.current;
@@ -29528,6 +30054,8 @@ export function App() {
       current.mode !== 'sketch' ||
       current.session.plane !== starting.session.plane ||
       sketchSessionGenerationRef.current !== generation ||
+      // Another sketch, or this one opened again, during the wait (#2471).
+      sketchEntryRef.current !== asked.entry ||
       managerRef.current !== manager ||
       // New work supersedes the pending exit.
       sketchDrawQueueRef.current !== queued ||
@@ -29536,10 +30064,16 @@ export function App() {
       current.session.pendingConstraint !==
         starting.session.pendingConstraint ||
       current.session.pendingEdit !== starting.session.pendingEdit ||
-      keypadRef.current !== valueEntry
+      keypadRef.current !== valueEntry ||
+      // A pick the viewer keeps to itself, during this wait too.
+      viewportPressesRef.current !== afterWait.viewportPresses
     ) {
       return;
     }
+    // Only one Finish closes an opening: a second one resuming before the
+    // exit renders would overwrite the first one's status (review of #2934).
+    if (sketchFinishClaimRef.current === asked.entry) return;
+    sketchFinishClaimRef.current = asked.entry;
     const sketchId =
       current.session.sketchId ??
       (startedSketchRef.current?.plane === current.session.plane
@@ -29549,11 +30083,26 @@ export function App() {
       manager && sketchId
         ? findSketch(manager.document, sketchId as SketchId)
         : null;
+    // #2471: an edit this session refused left the model as it was; say so
+    // with History's reason rather than calling the sketch finished.
+    const finished = sketchFinishStatus(
+      sketch?.name ?? null,
+      currentSketchRefusal(
+        sketchId ? (sketchEditRefusalsRef.current.get(sketchId) ?? null) : null,
+        {
+          generation,
+          entry: asked.entry,
+          sketchId,
+          document: manager?.document
+        }
+      )
+    );
+    sketchEditRefusalsRef.current.clear();
     dispatchInteraction({ type: 'exit-sketch' });
     setTool(null);
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
-    setStatus(sketch ? `${sketch.name} finished.` : 'Sketch closed.');
+    setStatus(finished.text, finished.refusal ? { refusal: true } : undefined);
   }
 
   /**
@@ -30098,7 +30647,9 @@ export function App() {
     const label = await sketchFillet.commit({
       document,
       commit: commitSketchEdit,
-      solve: geometry.solveSketch,
+      // #2471: the fillet solves before it commits; Finish waits for both.
+      solve: (...args: Parameters<typeof geometry.solveSketch>) =>
+        trackSketchEdit(geometry.solveSketch(...args)),
       isCurrent: () => {
         const live = interactionRef.current;
         return (
@@ -30763,6 +31314,16 @@ export function App() {
       openElsewhereNotice: PROJECT_OPEN_ELSEWHERE_NOTICE,
       deviceOnlyHistory: () => sharedAccountProjectRef.current,
       collaboration: () => unitsConversionRoomRef.current,
+      keptMeasurements: (projectId) => {
+        const kept = keptMeasurementsRef.current;
+        return kept.projectId === projectId ? kept.measurements : undefined;
+      },
+      onMeasurementsLoaded: (listener) => {
+        const listeners = measurementsLoadedListenersRef.current;
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      keepCheckedMeasurements: installCheckedMeasurements,
       showConverted: (result) => {
         const next = result.document;
         recordLocalCommit(next, result.checkpoint.derived.bodyRepresentations);
@@ -30787,7 +31348,7 @@ export function App() {
     to: ConvertibleUnit,
     signal?: AbortSignal,
     expectedProjectId?: string
-  ): Promise<UnitsConversionPreparation> {
+  ): Promise<UnitsConversionPreparationWithMeasurements> {
     const run = await loadUnitsConversionRun();
     return run.prepareStoredUnitsConversion(
       unitsConversionHost(),
@@ -31664,7 +32225,10 @@ export function App() {
             : { cornerRadius: request.cornerRadius }),
           ...(request.profilePosition === undefined
             ? {}
-            : { profilePosition: request.profilePosition })
+            : { profilePosition: request.profilePosition }),
+          ...(request.pathOrder === undefined
+            ? {}
+            : { pathOrder: request.pathOrder })
         });
       case 'rib':
         return commandFactories.ribBody({
@@ -33287,7 +33851,11 @@ export function App() {
           ...(value.min === undefined ? {} : { min: value.min }),
           ...(value.max === undefined ? {} : { max: value.max }),
           ...(value.integer ? { integer: true } : {}),
-          ...(value.note ? { note: value.note } : {})
+          ...(value.note ? { note: value.note } : {}),
+          // #2393: values that together make nothing are marked.
+          ...(inPlace.standingRefusal?.valueIds.includes(value.id)
+            ? { invalid: inPlace.standingRefusal.message }
+            : {})
         };
       });
     return {
@@ -33321,6 +33889,7 @@ export function App() {
     inPlace.optionSpecs,
     inPlace.touched,
     inPlace.editing,
+    inPlace.standingRefusal,
     inPlaceUnits,
     inPlaceShownUnits
   ]);
@@ -33699,9 +34268,9 @@ export function App() {
   // command keeps its bodies.
   useEffect(() => {
     if (inPlaceBodyIds === null) return;
-    setSelectedBodyIds(
-      inPlaceBodyIds ? (inPlaceBodyIds.split(',') as BodyId[]) : []
-    );
+    const picks = inPlaceBodyIds ? (inPlaceBodyIds.split(',') as BodyId[]) : [];
+    commandPickBodyIdsRef.current = picks;
+    setSelectedBodyIds(picks);
   }, [inPlaceBodyIds, inPlaceBaseVersion]);
   /**
    * What a fillet's or chamfer's card offered besides its fields: every
@@ -38079,12 +38648,21 @@ export function App() {
     handleSelectFeatureFromTree(nodeId, false);
   }
 
-  function handleSelectFeatureFromTree(nodeId: string, toggle = true) {
+  /**
+   * `asPick` false opens the row's own editor even while a running command
+   * takes datum rows as picks: Edit properties edits the datum, it never
+   * picks it (#2346).
+   */
+  function handleSelectFeatureFromTree(
+    nodeId: string,
+    toggle = true,
+    asPick = true
+  ) {
     const current = managerRef.current?.document;
     if (!current) return;
     // A datum plane's row is a plane an in-place Mirror or Split can take:
     // the way to reach one a body hides in the viewport.
-    const clicked = ownEntry(current.nodes, nodeId);
+    const clicked = asPick ? ownEntry(current.nodes, nodeId) : undefined;
     // So is it a Plane's or Axis's source, or a plane for a picture.
     // M10: an Align by references takes a datum axis's or point's row as
     // its target too.
@@ -38101,6 +38679,25 @@ export function App() {
       )
     ) {
       const featureId = clicked.featureId;
+      // #2346: an edited datum stands only on what is built before it; its
+      // own row or a later one would make it depend on itself.
+      const editing = inPlaceRef.current.editing;
+      const order = editing
+        ? listFeaturesInOrder(current).map((feature) => feature.featureId)
+        : [];
+      if (
+        editing &&
+        !(
+          order.indexOf(featureId) >= 0 &&
+          order.indexOf(featureId) < order.indexOf(editing.featureId)
+        )
+      ) {
+        setStatus(
+          `${editing.name} can only stand on a datum built before it in History.`,
+          { refusal: true }
+        );
+        return;
+      }
       pickDatumRef((picks, document) =>
         picks.datumFeatureRef(document, featureId)
       );
@@ -40275,7 +40872,10 @@ export function App() {
         run: () => {
           // In the compact workspace the edit form is the sheet's next page.
           if (compactShell) openCompactPanel(null);
-          handleSelectFeatureFromTree(feature.id);
+          // Already open in its editor: it stays open, its draft kept.
+          if (inPlaceRef.current.editing?.featureId === feature.featureId)
+            return;
+          handleSelectFeatureFromTree(feature.id, true, false);
         }
       },
       ...(featureEditsInPlace(feature)
@@ -41816,17 +42416,18 @@ export function App() {
    * up, a resize, a failure presenting History), a drawer a command has
    * folded and one a held rail has put away for a drag leave the
    * remembered drawer as it was: the drawer is only closed when it is drawn.
+   *
+   * A running command's open Options stand over the same lane, and give it
+   * way the same way (#2472): they fold, keeping every value, and their
+   * button on the bar opens them again over the panel.
    */
   const presentPanelChange = (
     change: (current: PanelLayout) => PanelLayout,
     id: PanelId | null
   ) => {
-    if (
-      toolFold.commandFoldOpen &&
-      toolsDrawerShownRef.current &&
-      !modelingLocked &&
-      panelStage
-    ) {
+    // The compact workspace's sheet arbitrates its own front.
+    const drawerShown = toolFold.commandFoldOpen && toolsDrawerShownRef.current;
+    if ((drawerShown || !compactShell) && !modelingLocked && panelStage) {
       const next = change(panelLayout);
       const geometry = computePanelGeometry(next, panelStage);
       if (
@@ -41835,11 +42436,14 @@ export function App() {
         geometry.phonePanel !== null &&
         (id === null || geometry.phonePanel === id)
       ) {
-        setPanelState((current) =>
-          current.commandFoldOpen
-            ? { ...current, commandFoldOpen: false }
-            : current
-        );
+        if (drawerShown) {
+          setPanelState((current) =>
+            current.commandFoldOpen
+              ? { ...current, commandFoldOpen: false }
+              : current
+          );
+        }
+        if (!compactShell) foldCommandOptions(workspaceRef.current);
       }
     }
     setPanelLayout((current) => change(current));
@@ -42493,6 +43097,15 @@ export function App() {
       run: actionHandlers[drawingTool.id]
     };
   };
+  // #2097, #2102, #2421: why the palette's STEP and IGES rows cannot start,
+  // one reason for both, as File's STEP and IGES share theirs: the kernel's
+  // plan of the row on screen's export, read while the palette is open (its
+  // refusal, a mesh reference alone among them), a parameter edit File and
+  // the compact sheets wait for too, or the model updating.
+  const paletteExactExportReason =
+    currentGeometrySnapshot !== null
+      ? 'Wait for the model to finish updating'
+      : exactExportStartReason;
   // No two rows share a name: a repeated one is numbered.
   const paletteCommands = withDistinctLabels<PaletteCommand>([
     // Typed search reaches tools across modes, with the destination stated
@@ -42832,12 +43445,22 @@ export function App() {
       // #2097, #2102: the kernel's plan of the row on screen's export, read
       // while the palette is open: its refusal, or the mesh references it
       // leaves out, named before it runs.
-      disabledReason:
-        currentGeometrySnapshot !== null
-          ? 'Wait for the model to finish updating'
-          : shownExactExportReason,
+      disabledReason: paletteExactExportReason,
       note: shownExactExportControls?.note ?? null,
       run: () => void handleExportStep()
+    },
+    {
+      // #2421: File offers IGES beside STEP in every workspace, Assemble
+      // included; the palette did not list it at all. Gated as STEP is, by
+      // the same plan of the row on screen, and run as File's IGES runs.
+      id: 'file-export-iges',
+      label: 'Export IGES',
+      group: 'File',
+      keywords: ['igs'],
+      icon: <Download size={16} aria-hidden="true" />,
+      disabledReason: paletteExactExportReason,
+      note: shownExactExportControls?.note ?? null,
+      run: () => void handleExportIges()
     },
     {
       id: 'file-export-mesh',
@@ -43361,52 +43984,35 @@ export function App() {
     cylinderDimensionMode,
     commandPromptContext
   );
-  const workspaceGuidance: Guidance | null =
-    !displayedGeometryComplete && !drawingMode
-      ? PREPARING_MODEL_GUIDANCE
-      : drawingMode
-        ? drawingHasViews
-          ? DRAW_PLACE_VIEW_GUIDANCE
-          : idleGuidance
-        : readingHints
-          ? viewModeHint
-          : tweakMode || assembleMode
-            ? panelModeHint
-            : commandLine !== null
-              ? {
-                  text: commandLine,
-                  chip: commandPromptChip(
-                    interaction,
-                    cylinderDimensionMode,
-                    commandPromptContext
-                  )
-                }
-              : tool === 'sketch'
-                ? // The plane chooser says it too; the chip and its ⓘ are the
-                  // stage's step all the same (the owner's mockup, U13
-                  // decision 7).
-                  SKETCH_PICK_PLANE_GUIDANCE
-                : tool
-                  ? TOOL_ARMED_GUIDANCE
-                  : selectedBodyIds.length >= 2
-                    ? bodiesPickedGuidance(
-                        selectedBodyIds.length,
-                        booleanKeyHints() ?? null
-                      )
-                    : selectedTopology?.kind === 'face'
-                      ? faceSelectedHint
-                      : selectedTopology?.kind === 'edge'
-                        ? EDGE_SELECTED_GUIDANCE
-                        : selectedFeature
-                          ? FEATURE_SELECTED_GUIDANCE
-                          : // Nothing picked and no tool: the bar rests,
-                            // folded under its own name. "Click a body,
-                            // face, or edge · Shift+Click adds to
-                            // selection" was the same for every model and
-                            // stood on a card over the bar, the widest thing
-                            // at the foot of the stage when nothing was
-                            // happening.
-                            idleGuidance;
+  // #2424: one place picks the line, and a saved version open for preview
+  // outranks every edit step there (it is read only until it closes).
+  const workspaceGuidance: Guidance | null = composeWorkspaceGuidance({
+    savePreviewOpen: savePreviewActive,
+    geometryReady: displayedGeometryComplete,
+    drawingMode,
+    drawingHasViews,
+    readingHints,
+    viewModeHint,
+    panelModeHint: tweakMode || assembleMode ? panelModeHint : null,
+    command:
+      commandLine !== null
+        ? {
+            text: commandLine,
+            chip: commandPromptChip(
+              interaction,
+              cylinderDimensionMode,
+              commandPromptContext
+            )
+          }
+        : null,
+    tool,
+    selectedBodyCount: selectedBodyIds.length,
+    booleanKeys: selectedBodyIds.length >= 2 ? booleanKeyHints() : null,
+    selectedTopologyKind: selectedTopology?.kind ?? null,
+    faceSelectedHint,
+    featureSelected: Boolean(selectedFeature),
+    idleGuidance
+  });
   const workspacePrompt = workspaceGuidance?.text ?? null;
   const openReferenceImageEntry =
     (openReferenceImageId &&
@@ -43878,6 +44484,7 @@ export function App() {
     representations,
     objectRepresentations: inPlaceEditObjectRows?.representations,
     pickOnlyBodyIds: inPlaceEditObjectRows?.pickOnly,
+    previewedVersion: previewedVersionRows,
     failedFeatureIds: failedHistoryFeatureIds,
     blockedFailures: blockedHistoryFailures,
     geometryPending: panelGeometryPending,
@@ -44463,14 +45070,6 @@ export function App() {
         }}
       />
     ) : null;
-  // Why STEP and IGES of the row on screen cannot export now: compact
-  // IGES, which shares the File menu's STEP row, and the desktop File menu.
-  const compactExportReason =
-    shownExactExportReason !== null
-      ? shownExactExportReason
-      : parameterEditPending || parameterDraftActive
-        ? 'Finish the parameter edit first'
-        : null;
   // The project sheet (U12 slice 10): what the top bar's name field, its
   // File menu and the library tile's Properties hold, for the compact
   // header's project name.
@@ -44513,7 +45112,7 @@ export function App() {
                 : editDisabledReason
           },
           exportIges: {
-            disabledReason: compactExportReason,
+            disabledReason: exactExportStartReason,
             note: shownExactExportControls?.note ?? null,
             run: () => void handleExportIges()
           },
@@ -44992,9 +45591,15 @@ export function App() {
           // F06: STEP and IGES of the row View shows are gated by that row;
           // the active row's keep `canExport` and its withheld wording.
           {...(shownExportRowId !== null
-            ? { exactExportDisabledReason: compactExportReason }
+            ? { exactExportDisabledReason: exactExportStartReason }
             : {})}
           onExactExportShown={holdShownExactExport}
+          // #2942: a plan no entry point has read yet: the closed File menu
+          // says Checking… for it, so it never opens on STEP showing on.
+          exactExportUnread={exactExportUnread(
+            exactExportSyncReason(shownExportRowId),
+            shownExactExportState
+          )}
           saveState={presentedSaveState}
           saveToAccount={
             // Not known to be device-only until the account has answered.
@@ -45466,7 +46071,14 @@ export function App() {
             touchHistoryGestures={appSettings.viewport.touchHistoryGestures}
             pencilDrawsOnly={appSettings.viewport.pencilDrawsOnly}
             key={`workspace-view-${resumeViewGeneration}`}
-            initialView={initialView}
+            initialView={
+              doc && viewportUnits
+                ? previewInitialView(initialView, {
+                    projectUnits: doc.units,
+                    viewportUnits
+                  })
+                : initialView
+            }
             onViewChange={handleViewportChange}
             onViewSettled={handleViewportSettled}
             onGeometryPresented={(ms) => {
@@ -47134,6 +47746,9 @@ export function App() {
                   geometry.drawRow(source, rowId, request, { signal })
                 }
                 assemblyRows={drawingAssemblyRows}
+                {...(drawingComponentRows.stalled
+                  ? { assemblyRowsStalled: drawingComponentRows.stalled }
+                  : {})}
                 resources={String(geometry.fontsArrived)}
                 workerSpawns={geometry.workerSpawns}
                 editDisabledReason={drawingEditDisabledReason}
@@ -47278,7 +47893,9 @@ export function App() {
             promptResting={workspacePrompt === idleHint}
             step={workspaceGuidance?.chip ?? null}
             instructionDetails={
-              displayedGeometryComplete && offsetHandleTarget
+              displayedGeometryComplete &&
+              offsetHandleTarget &&
+              !savePreviewActive
                 ? `Offset is how far this edit moves the face, + out, − in. ${
                     offsetHandleTarget.totalBaseline === undefined
                       ? 'Where a flat face lies opposite, the tag switches to Total: the distance from this face to that face behind the picked point. Holes, fillets and chamfers are not counted; a stepped face can read differently where you pick.'
@@ -47958,6 +48575,9 @@ export function App() {
             logged={!(visibleStatus === status && statusEntry.unlogged)}
             geometryStatus={geometryLogLine}
             tone={tone}
+            {...(visibleStatus === status && statusEntry.tone
+              ? { statusTone: statusEntry.tone }
+              : {})}
             workspace={workspaceModeLabel(resolvedWorkspaceMode)}
             project={doc.name}
           />
@@ -48663,7 +49283,6 @@ export function App() {
           viewRowId={viewMode ? viewerRowId : null}
           assemble={assembleMode || drawingPartRows}
           build={buildConfigurationRowGeometry}
-          solve={solveConfigurationRowSketch}
           ready={exactGeometryReady}
           retry={configurationRowRetry}
           recover={configurationRowRecover}

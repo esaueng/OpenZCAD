@@ -36,6 +36,7 @@ describe('ViewModeRail', () => {
       name: 'Show the parts list'
     });
     expect(parts).toHaveAttribute('aria-expanded', 'false');
+    expect(parts).not.toHaveAttribute('aria-controls');
     expect(parts.querySelector('.rail-count')).toHaveTextContent('2');
     expect(screen.queryByRole('complementary', { name: 'Parts' })).toBeNull();
     fireEvent.click(parts);
@@ -48,6 +49,11 @@ describe('ViewModeRail', () => {
       screen.getByRole('button', { name: 'Hide the parts list' })
     ).toHaveClass('active');
     const list = screen.getByRole('complementary', { name: 'Parts' });
+    // The button names the list it opened, so its help stays off the list
+    // (#2630, Tooltip's ownFlyoutBoxes).
+    expect(
+      screen.getByRole('button', { name: 'Hide the parts list' })
+    ).toHaveAttribute('aria-controls', list.id);
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
     fireEvent.click(within(list).getByRole('button', { name: 'Hide Boss' }));
     expect(onToggleVisibility).toHaveBeenCalledWith('b2');

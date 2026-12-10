@@ -364,10 +364,16 @@ export function useProjectView(
     setHiddenReferenceImageIds,
     restore(id, defaults, units, legacyUnits, initialHidden) {
       // The view restored is the project's from here; nothing is held.
+      // #2431: a restore that ends a suspension of this project (an account
+      // refresh while a saved version is previewed) carries on from the
+      // project's own pose, held in `unitsRef`'s unit. The pose on screen
+      // frames the version, in the version's stored unit: scaled as the
+      // project's, it landed 25.4 times off and was then remembered.
+      const held = heldRef.current?.projectId === id ? heldRef.current : null;
       heldRef.current = null;
       const shownUnits =
         restoredProjectRef.current === id ? unitsRef.current : null;
-      const shownCamera = cameraRef.current;
+      const shownCamera = held ? held.camera : cameraRef.current;
       restoredProjectRef.current = id;
       const saved = loadProjectView(id);
       savedHiddenReferencesProject.current = saved?.hiddenReferences
@@ -394,7 +400,11 @@ export function useProjectView(
       const refreshed =
         shownUnits && units && shownUnits !== units && shownCamera
           ? scaledCameraPose(shownCamera, storedUnitFactor(shownUnits, units))
-          : null;
+          : // In the same unit, the viewer still frames the version: it is
+            // sent back to the project's pose, held or else remembered.
+            held
+            ? (shownCamera ?? camera)
+            : null;
       const projection = saved?.projection ?? defaults.projection;
       cameraRef.current = refreshed ?? camera;
       restoredCameraRef.current = (refreshed ?? camera) !== null;

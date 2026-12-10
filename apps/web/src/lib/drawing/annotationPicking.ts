@@ -25,6 +25,7 @@ import {
 import { resolveEdge, resolveFace } from '../topologyResolution';
 import {
   annotationBody,
+  coincidentOwner,
   dimensionPointInView,
   drawnCoincidence,
   drawnLines,
@@ -67,7 +68,10 @@ export interface PickableEdge {
   page: XY[];
   /** Each polyline point's distance into the view, in model units. */
   depths: number[];
-  /** How far a drawn line of this view may lie from it, in paper mm. */
+  /**
+   * How far a drawn line of this view may lie from it, in paper mm: sized
+   * by its own body, not the view's largest (#2891, `drawnCoincidence`).
+   */
   coincidenceMm: number;
   /** The view's (u, v) to paper millimetres. */
   toPage?: (u: number, v: number) => XY;
@@ -100,10 +104,10 @@ export function pickableEdges(
     const toPage = viewPageTransform(view, projection.bounds, sheet, units);
     const frame = drawingViewFrame(view);
     const k = viewPaperPerModelUnit(view, sheet, units);
-    const coincidenceMm = drawnCoincidence(bodies, view, k) * k;
     for (const bodyId of view.bodyIds) {
       const body = annotationBody(bodies, view, bodyId);
       if (!body?.topology || body.consumed) continue;
+      const coincidenceMm = drawnCoincidence(bodies, view, bodyId, k) * k;
       for (const edge of body.topology.edges) {
         if (edge.displayRole === 'seam' || edge.points.length < 6) continue;
         const page: XY[] = [];
@@ -409,48 +413,39 @@ function drawsEdgeAt(
         const a = line[i]!;
         const b = line[i + 1]!;
         if (distanceToSegment(sample, a, b) > entry.coincidenceMm) continue;
-        if (segmentOwner(a, b, viewEdges, entry.coincidenceMm) === entry)
-          return true;
+        if (segmentOwner(a, b, viewEdges) === entry) return true;
       }
     return false;
   });
 }
 
 /**
- * The edge of `edges` a drawn segment belongs to: the one it strays from
- * least (worst of its ends and middle), the nearer one to the viewer when
- * two coincide within a tenth of `coincidenceMm`; null when none lies
- * within it.
+ * The edge of `edges` a drawn segment belongs to, by `coincidentOwner`:
+ * each edge lies on it within its own body's `coincidenceMm` (#2891), and
+ * the one it strays from least owns it unless a coinciding edge is nearer
+ * the viewer; null when none lies on it.
  */
 function segmentOwner(
   a: XY,
   b: XY,
-  edges: readonly PickableEdge[],
-  coincidenceMm: number
+  edges: readonly PickableEdge[]
 ): PickableEdge | null {
   const middle: XY = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  const coincide = 0.1 * coincidenceMm;
-  let owner: PickableEdge | null = null;
-  let ownerStray = Infinity;
-  let ownerDepth = Infinity;
-  for (const edge of edges) {
-    const stray = Math.max(
-      nearestOnEdge(edge, a).distance,
-      nearestOnEdge(edge, b).distance,
-      nearestOnEdge(edge, middle).distance
-    );
-    if (stray > coincidenceMm) continue;
-    const depth = nearestOnEdge(edge, middle).depth;
-    if (
-      stray < ownerStray - coincide ||
-      (Math.abs(stray - ownerStray) <= coincide && depth < ownerDepth)
-    ) {
-      owner = edge;
-      ownerStray = stray;
-      ownerDepth = depth;
-    }
-  }
-  return owner;
+  return coincidentOwner(
+    edges.map((edge) => {
+      const at = nearestOnEdge(edge, middle);
+      return {
+        edge,
+        stray: Math.max(
+          nearestOnEdge(edge, a).distance,
+          nearestOnEdge(edge, b).distance,
+          at.distance
+        ),
+        depth: at.depth,
+        tolerance: edge.coincidenceMm
+      };
+    })
+  );
 }
 
 /**

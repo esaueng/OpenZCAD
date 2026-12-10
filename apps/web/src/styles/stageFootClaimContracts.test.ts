@@ -47,9 +47,14 @@ describe('the stage’s foot claim', () => {
       )?.[1];
     expect(lane).toBeDefined();
     expect(lane).toMatch(
-      /--panel-lane-bottom:\s*max\(\s*calc\(var\(--lane-base\) \+ 40px\),\s*calc\(var\(--stage-foot-claim\) \+ var\(--island-gap\)\)\s*\)/
+      /--panel-lane-bottom:\s*max\(\s*calc\(var\(--lane-base\) \+ var\(--panel-lane-status, 40px\)\),\s*calc\(var\(--stage-foot-claim\) \+ var\(--island-gap\)\)\s*\)/
     );
     expect(lane).toMatch(/bottom:\s*var\(--panel-lane-bottom\)/);
+    // #2414: over a drawn status the lane stands its real height and the
+    // row gap, never less than the one-line 40px.
+    expect(block).toMatch(
+      /\.viewer-area:has\(\.workspace-toast:is\(\.is-refusal, :not\(\.hidden\)\)\)\s+\.stage-right:has\(> \.panel-lane-float\) \{\s*--panel-lane-status:\s*max\(\s*40px,\s*calc\(var\(--workspace-status-live-h, 28px\) \+ 12px\)\s*\);\s*\}/
+    );
     expect(lane).toMatch(
       /max-height:\s*min\(\s*40dvh,\s*calc\(100% - var\(--stage-top\) - var\(--panel-lane-bottom\)\)\s*\)/
     );
@@ -93,9 +98,23 @@ describe('the stage’s foot claim', () => {
   });
 
   it('leaves the wide stage’s sidebar where it was', () => {
-    // Outside the narrow rule the timeline starts past the sidebar.
+    // Outside the narrow rule the timeline starts past the sidebar: its
+    // foot rises only over the notices (#2420), never by the foot claim.
+    const bottom = /\.assembly-panel-float \{[^}]*bottom:\s*([^;]*);/.exec(
+      read('assembly.css')
+    )?.[1];
+    expect(bottom?.replace(/\s+/g, ' ')).toBe(
+      'max( calc(var(--island-gap) * 2 + var(--readout-reserve, 0px)), var(--assembly-notice-foot, 0px) )'
+    );
+  });
+
+  it('ends the sidebar above the notices over the search bar (#2420)', () => {
+    const block = mediaBlock(read('motion-study.css'), '(max-width: 620px)');
+    expect(block).toMatch(
+      /\.assembly-panel-float \{[^}]*bottom:\s*max\([^;]*var\(--assembly-notice-foot, 0px\)/
+    );
     expect(read('assembly.css')).toMatch(
-      /\.assembly-panel-float \{[^}]*bottom:\s*calc\(var\(--island-gap\) \* 2 \+ var\(--readout-reserve, 0px\)\);/
+      /> \.assembly-panel-float \{\s*--assembly-notice-foot:\s*min\(\s*calc\(\s*var\(--lane-base, 52px\) \+ var\(--assembly-notice-status, 0px\) \+\s*var\(--assembly-notice-undo, 0px\)\s*\),\s*calc\(100% - var\(--stage-top\) - var\(--assembly-sidebar-least-h\)\)\s*\);/
     );
   });
 });

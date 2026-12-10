@@ -1,7 +1,8 @@
 /*
  * D07 model PMI. In the viewport, each datum symbol or feature control frame
  * is drawn as on a drawing (its SVG from the PMI module), on a light card up
- * and right of a dot marking where it lands on its face. A broken one turns
+ * and right of a dot marking where it lands on its face; cards that would
+ * cover each other stack, each with a leader to its dot. A broken one turns
  * amber. In Objects, the rows and the open entry's fields.
  */
 .pmi-label {
@@ -33,6 +34,22 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
   color: #111;
   line-height: 0;
+}
+
+/* #2376: a card raised off its usual place, so it does not cover another
+   card on the same feature, keeps a line back to its own dot. The viewer
+   sets its length and angle; it starts at the dot. */
+.pmi-label-leader {
+  position: absolute;
+  left: 0;
+  top: -0.5px;
+  height: 1px;
+  background: var(--color-accent);
+  transform-origin: 0 50%;
+}
+
+.pmi-label.is-broken .pmi-label-leader {
+  background: var(--color-warning);
 }
 
 .pmi-label-frame .pmi-stroke {
@@ -105,6 +122,36 @@
 .pmi-field input,
 .pmi-field select {
   min-width: 0;
+}
+
+/* #2444: a menu shows its whole chosen value. In the Objects dock of a
+   390px window the 9em label left the menu 105px, which cut "A
+   (undeclared)" and "Regardless of size". The menu is as wide as its
+   value at least: the label gives way first, wrapping by word, and a value
+   that still does not fit beside it ("Concentricity (ISO 1101)") goes under
+   it, the row's whole width, rather than past the panel's edge. A wide
+   panel keeps the 9em label and a menu filling the rest, as the grid drew
+   them. Only where the menu can size to its value; elsewhere the grid
+   above stands. */
+@supports (field-sizing: content) {
+  .pmi-field:has(> select) {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  /* Its words decide the line; then the label takes the free room first, up
+     to the 9em the other fields' labels keep, and the menu the rest. */
+  .pmi-field:has(> select) > span {
+    flex: 1000 0 0;
+    min-width: min-content;
+    max-width: 9em;
+  }
+
+  .pmi-field:has(> select) > select {
+    flex: 1 0 auto;
+    max-width: 100%;
+    field-sizing: content;
+  }
 }
 
 .pmi-check {

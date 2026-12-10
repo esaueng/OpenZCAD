@@ -146,6 +146,46 @@ export function assertReferenceAlignSchema(
   );
 }
 
+/** M14: the schema that first holds a gear feature. */
+export const GEAR_SCHEMA_VERSION = 40;
+
+/** M14: the schema that first holds a straight bevel gear. */
+export const BEVEL_GEAR_SCHEMA_VERSION = 41;
+
+/**
+ * M14: the schema that first holds each gear kind after the first ones
+ * (external, internal and rack, schema v40). A Map, so a stored kind such as
+ * "constructor" names nothing.
+ */
+const GEAR_TYPE_SCHEMAS: ReadonlyMap<
+  unknown,
+  { version: number; content: string }
+> = new Map([
+  ['bevel', { version: BEVEL_GEAR_SCHEMA_VERSION, content: 'Bevel gears' }],
+  ['worm', { version: 42, content: 'Worms and worm wheels' }],
+  ['worm-wheel', { version: 42, content: 'Worms and worm wheels' }],
+  ['enveloping-worm', { version: 44, content: 'Double-enveloping worms' }],
+  ['enveloping-wheel', { version: 45, content: 'Double-enveloping wheels' }]
+]);
+
+/**
+ * M14 gears (schema v40) and the gear kinds added after them: a gear, its
+ * command (`gear` set, as its payload names no kind), or a patch of one. An
+ * older reader has no builder for the feature or the kind, so it would drop
+ * the gear body or send the kernel a gear kind it cannot build.
+ */
+export function assertGearContentSchema(
+  data: unknown,
+  version: unknown,
+  gear = false
+): void {
+  if (!record(data)) return;
+  if (gear || data.featureKind === 'gear' || data.gearType !== undefined)
+    assertMinimumProjectSchema(version, GEAR_SCHEMA_VERSION, 'Gears');
+  const kind = GEAR_TYPE_SCHEMAS.get(data.gearType);
+  if (kind) assertMinimumProjectSchema(version, kind.version, kind.content);
+}
+
 /** M06 ribs (schema v106). */
 export function assertRibSchema(version: unknown): void {
   assertMinimumProjectSchema(version, 101, 'Ribs');
@@ -1337,6 +1377,13 @@ export function assertProfileOperationContentSchema(
       PROFILE_OPERATION_SCHEMA_VERSION,
       `${kind} targetBodyId fields`
     );
+  // #2841: checked where a sweep is created or patched, as well as on load.
+  if (kind === 'sweep' && data.pathOrder !== undefined)
+    assertMinimumProjectSchema(
+      version,
+      SWEEP_PATH_ORDER_SCHEMA_VERSION,
+      'Sampled sweep path orders'
+    );
 }
 
 /** Inspect only known command carriers, including saved undo/redo log copies. */
@@ -1647,6 +1694,16 @@ export function assertDocumentContentCommandSchema(
       assertTransformStampsSchema(command.payload, document.schemaVersion);
       assertReferenceAlignSchema(command.payload, document.schemaVersion);
     }
+    if (command.kind === 'feature.gear')
+      assertGearContentSchema(command.payload, document.schemaVersion, true);
+    // A gear patch, however it names its kind: `gearType` is the gear's
+    // alone.
+    if (
+      record(command.payload.data) &&
+      (command.payload.data.featureKind === undefined ||
+        command.payload.data.featureKind === 'gear')
+    )
+      assertGearContentSchema(command.payload.data, document.schemaVersion);
     if (command.kind === 'feature.split')
       assertSplitToolsSchema(command.payload, document.schemaVersion);
     if (command.kind === 'feature.extrude')
@@ -1872,7 +1929,23 @@ function assertSweepContentSchema(
     assertMinimumProjectSchema(version, 135, 'Round sweep corners');
   if (sweep.profilePosition !== undefined)
     assertMinimumProjectSchema(version, 136, 'Sweep profile position');
+  if (sweep.pathOrder !== undefined) {
+    assertMinimumProjectSchema(
+      version,
+      SWEEP_PATH_ORDER_SCHEMA_VERSION,
+      'Sampled sweep path orders'
+    );
+    // As on entry: a stored exact sweep carrying one is refused on load,
+    // rather than opening and then refusing its next edit.
+    if (sweep.construction === 'in-place')
+      throw new Error(
+        'An exact sweep chains its path itself and takes no path order.'
+      );
+  }
 }
+
+/** #2841: the schema that first holds a sampled sweep's path order. */
+export const SWEEP_PATH_ORDER_SCHEMA_VERSION = 173;
 
 /**
  * M03 (schema v151): a stored fillet's per-vertex radii need the version and
@@ -2242,6 +2315,8 @@ export function assertDocumentContentSchema(document: ProjectDocument): void {
     }
     if (node.kind === 'feature' && node.data.featureKind === 'hole')
       assertHoleContentSchema(node.data, document.schemaVersion);
+    if (node.kind === 'feature' && node.data.featureKind === 'gear')
+      assertGearContentSchema(node.data, document.schemaVersion);
     if (node.kind === 'feature' && node.data.featureKind === 'sheet-metal')
       assertSheetMetalSchema(document.schemaVersion);
     if (node.kind === 'feature' && hasDatumPointCsysContent(node.data))

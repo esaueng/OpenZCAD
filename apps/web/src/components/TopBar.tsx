@@ -77,7 +77,10 @@ import {
   type ReloadPrompt
 } from '../lib/staleChunk';
 import type { UnusedMeshPayloadsProps } from './UnusedMeshPayloads';
-import type { ExactExportControls } from '../lib/exactExportScope';
+import {
+  EXACT_EXPORT_CHECKING,
+  type ExactExportControls
+} from '../lib/exactExportScope';
 
 // Only an end-to-end encrypted project shows the lock, so a plaintext
 // workspace never loads it: it waits in its own chunk, outside the entry
@@ -98,6 +101,10 @@ const UnusedMeshPayloads = createLazyPanel<UnusedMeshPayloadsProps>(
   () => import('./UnusedMeshPayloads'),
   'menu-section'
 );
+
+/** What File › CNC DXF writes, when it can. */
+const CNC_LAYOUT_TITLE =
+  'Bodies laid flat as DXF outlines, one layer per height';
 
 /**
  * What the save button says, per state. Every one of these except `saving`
@@ -135,6 +142,12 @@ export interface TopBarProps {
    * plan of their export; the returned function says it closed.
    */
   onExactExportShown?(): () => void;
+  /**
+   * #2942: nothing has read STEP and IGES's plan yet
+   * (`exactExportUnread`), so the menu's opening reads it. Closed, the
+   * menu says Checking… for them already.
+   */
+  exactExportUnread?: boolean;
   saveState: WorkspaceSaveState;
   geometryPending?: boolean;
   geometryFailed?: boolean;
@@ -430,9 +443,10 @@ export function TopBar({
   exportScope,
   exportWithheld = null,
   exportUnavailableReason = null,
-  exactExport = null,
-  exactExportDisabledReason,
+  exactExport: exactExportShown = null,
+  exactExportDisabledReason: exactExportDisabledShown,
   onExactExportShown,
+  exactExportUnread = false,
   saveState,
   geometryPending = false,
   geometryFailed = false,
@@ -531,10 +545,28 @@ export function TopBar({
   const refocusProjectTitleRef = useRef(false);
   const fileMenuRef = useRef<HTMLDetailsElement>(null);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
-  useEffect(
+  // #2913: a layout effect, so the open menu's STEP and IGES say Checking…
+  // in the same task that renders the menu open. A passive effect left them
+  // on for the frames until the plan's check began, then off: a press that
+  // landed as they turned off did nothing, and the menu stayed open.
+  useLayoutEffect(
     () => (fileMenuOpen ? onExactExportShown?.() : undefined),
     [fileMenuOpen, onExactExportShown]
   );
+  // #2942: the browser shows the menu open a task before its `toggle`,
+  // whose hold (above) starts the plan's check. A plan nothing had read
+  // yet said nothing until then, so STEP and IGES showed on for that frame
+  // ("Export all bodies as STEP"), even for a row of mesh references
+  // alone, such as one View had just switched to (the switch closes the
+  // menu). Closed, they say Checking… already, as the hold makes them say.
+  const exactExportAwaitsHold = exactExportUnread && !fileMenuOpen;
+  const exactExport: ExactExportControls | null = exactExportAwaitsHold
+    ? { unavailableReason: EXACT_EXPORT_CHECKING, note: null, scopeLabel: null }
+    : exactExportShown;
+  const exactExportDisabledReason =
+    exactExportAwaitsHold && exactExportDisabledShown === null
+      ? EXACT_EXPORT_CHECKING
+      : exactExportDisabledShown;
   const importInputRef = useRef<HTMLInputElement>(null);
   const insertProjectInputRef = useRef<HTMLInputElement>(null);
   const topbarRef = useRef<HTMLElement>(null);
@@ -693,6 +725,16 @@ export function TopBar({
     onExportIges?.();
   }
 
+  /**
+   * Export project, like a STEP export, reports in the status line: the
+   * backup's notice (an IGES import kept only as its STEP translation, #2430)
+   * sat under the open menu, nearly unreadable at phone width.
+   */
+  function exportProjectFromMenu() {
+    closeFileMenuForDialog();
+    onExportProject?.();
+  }
+
   function exportCncLayoutFromMenu() {
     closeFileMenuForDialog();
     onExportCncLayout?.();
@@ -838,6 +880,13 @@ export function TopBar({
         (canExport && exactExport?.unavailableReason
           ? exactExport.unavailableReason
           : exportTitle(format)));
+  // #2460: why STEP and IGES are off, or the mesh references they leave
+  // out, as a line under their row. A phone or a touch screen shows it
+  // (a tooltip is out of a finger's reach); a wide window with a pointer
+  // keeps it for assistive technology only, beside the tooltip.
+  const exactExportReason = canExportExact
+    ? (exactExport?.note ?? null)
+    : exactExportTitle('STEP');
   // A project that is not in the account has no room to join, so its room
   // status is `offline` — which, beside "Save to my account", read as a
   // connection problem rather than the plain fact that nothing is shared yet.
@@ -950,6 +999,14 @@ export function TopBar({
 
   const reloadDescriptionId = useId();
   const exactExportReasonId = useId();
+  const exportWithheldId = useId();
+  // On, the line under STEP and IGES stands in for their tooltip as their
+  // description, so it keeps the tooltip's rebuild warning beside it.
+  const exactExportDescribedBy = exactExportReason
+    ? canExportExact && exportWithheld
+      ? `${exportWithheldId} ${exactExportReasonId}`
+      : exactExportReasonId
+    : undefined;
   const reloadMessage =
     reloadPrompt === 'update'
       ? NEW_VERSION_MESSAGE
@@ -1431,28 +1488,26 @@ export function TopBar({
               <div className="topbar-menu-sep" />
               <strong className="topbar-menu-label">Export</strong>
               {exportWithheld && (
-                <span className="topbar-menu-note" role="note">
+                <span
+                  id={exportWithheldId}
+                  className="topbar-menu-note"
+                  role="note"
+                >
                   {exportWithheld}
                 </span>
               )}
               {/* IGES shares STEP's row: a row of its own pushed the File
                   menu past a 900px window's height. */}
+              {/* #2097, #2102: off, STEP and IGES stay in the Tab order
+                  and say why (the plan's refusal, or Checking…) as their
+                  description, not only in a tooltip; on, the mesh
+                  references they leave out (#2460). */}
               <div className="topbar-menu-item-row">
-                {/* #2097, #2102: off, STEP and IGES stay in the Tab order
-                    and say why (the plan's refusal, or Checking…) as
-                    their description, not only in a tooltip. */}
-                {!canExportExact && (
-                  <span id={exactExportReasonId} className="visually-hidden">
-                    {exactExportTitle('STEP')}
-                  </span>
-                )}
                 <button
                   type="button"
                   className="topbar-menu-item"
                   aria-disabled={!canExportExact || undefined}
-                  aria-describedby={
-                    canExportExact ? undefined : exactExportReasonId
-                  }
+                  aria-describedby={exactExportDescribedBy}
                   title={exactExportTitle('STEP')}
                   onClick={exportStepFromMenu}
                 >
@@ -1465,9 +1520,7 @@ export function TopBar({
                     type="button"
                     className="topbar-menu-item topbar-menu-item-compact"
                     aria-disabled={!canExportExact || undefined}
-                    aria-describedby={
-                      canExportExact ? undefined : exactExportReasonId
-                    }
+                    aria-describedby={exactExportDescribedBy}
                     title={exactExportTitle('IGES')}
                     aria-label="Export IGES"
                     onClick={exportIgesFromMenu}
@@ -1477,6 +1530,11 @@ export function TopBar({
                   </button>
                 )}
               </div>
+              {exactExportReason && (
+                <span id={exactExportReasonId} className="topbar-menu-reason">
+                  {exactExportReason}
+                </span>
+              )}
               {/* The CNC cut layout shares the mesh row, as IGES shares
                   STEP's: both are maker hand-offs, and a row of its own
                   would push the File menu past a 900px window. */}
@@ -1497,7 +1555,13 @@ export function TopBar({
                     type="button"
                     className="topbar-menu-item topbar-menu-item-compact"
                     disabled={!canExport}
-                    title="Bodies laid flat as DXF outlines, one layer per height"
+                    // #2431: off, it says why, as Export mesh beside it does
+                    // (a previewed version, nothing in scope, a failure).
+                    title={
+                      canExport
+                        ? CNC_LAYOUT_TITLE
+                        : exportTitle('a CNC cut layout (DXF)')
+                    }
                     aria-label="Export CNC cut layout (DXF)"
                     onClick={exportCncLayoutFromMenu}
                   >
@@ -1536,7 +1600,7 @@ export function TopBar({
                   type="button"
                   className="topbar-menu-item"
                   disabled={!projectName || projectTransferBusy}
-                  onClick={onExportProject}
+                  onClick={exportProjectFromMenu}
                 >
                   <Download size={13} aria-hidden="true" />
                   <span>Export project</span>

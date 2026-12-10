@@ -37,7 +37,9 @@ import {
 import { describeWorkerFailure } from '../lib/workerFailure';
 import {
   createForegroundWork,
+  isWorkerDown,
   workerOutage,
+  workerQueuedOutage,
   type ForegroundWork
 } from '../lib/backgroundWork';
 import {
@@ -279,8 +281,9 @@ export interface GeometryWorkerApi {
   state: LiveGeometryState;
   /**
    * Counts the times a text face a geometry preview was built without has
-   * since loaded in the worker. A preview kept past its request (a
-   * configuration row) is worth asking for again when it changes.
+   * since loaded in the worker, and (#2554) an import source a read failed
+   * on for the moment has since been read. A preview kept past its request
+   * (a configuration row) is worth asking for again when it changes.
    */
   fontsArrived: number;
   /**
@@ -514,7 +517,14 @@ export interface GeometryWorkerApi {
     document: ProjectDocument,
     rowId: string,
     request: DrawRowRequest,
-    options?: { signal?: AbortSignal }
+    options?: {
+      signal?: AbortSignal;
+      /**
+       * #2552: a configuration row's background check, which the worker
+       * runs behind every other job (`GeometryWorkerQueue`).
+       */
+      background?: boolean;
+    }
   ): Promise<DrawRowResult>;
   /**
    * Counts the geometry worker's respawns (a crash, a stall): what it
@@ -912,9 +922,23 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
     let quietBudgetUntil = 0;
 
     const rejectOutstanding = (error: Error) => {
+      // A request the worker had not said it started (its clock never left
+      // null) was most likely still queued behind the job that took the
+      // worker down: said so, as a hint (`isWorkerQueued`), but still
+      // worker-down, so no bound on restarts depends on it (#2473). Said
+      // more firmly when the newest state the worker sent was a job under
+      // way (#2550): that job (a cancelled one too) was most likely the one
+      // running. Still a hint, since a crash can be handled before the
+      // worker's last messages: anything bounding restarts still counts it.
+      const started =
+        workerPhase === 'loading-remus' || workerPhase === 'rebuilding';
+      const queued = isWorkerDown(error)
+        ? workerQueuedOutage(error.message, started)
+        : error;
       for (const pending of pendingRequests()) {
-        for (const request of pending.values()) {
-          request.reject(error);
+        for (const [requestId, request] of pending) {
+          const clock = requestClocks.current.get(requestId);
+          request.reject(clock && clock.phase === null ? queued : error);
         }
         pending.clear();
       }
@@ -1049,7 +1073,11 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       > | null = null;
       worker.onmessage = (event: MessageEvent<GeometryWorkerResult>) => {
         let message = event.data;
-        if (message.type === 'fonts-arrived') {
+        // #2554: a source a kept build waited on counts as a font does.
+        if (
+          message.type === 'fonts-arrived' ||
+          message.type === 'sources-arrived'
+        ) {
           setFontsArrived((count) => count + 1);
           return;
         }
@@ -1468,7 +1496,14 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           if (!pending) return;
           drawingTessellationRequests.current.delete(message.requestId);
           if (message.ok) pending.resolve(message.bodies);
-          else pending.reject(new Error(message.error));
+          // #2900: a section's miss stays one across the boundary.
+          else
+            pending.reject(
+              Object.assign(
+                new Error(message.error),
+                message.missed ? { missed: true } : {}
+              )
+            );
           return;
         }
         if (message.type === 'export-bodies') {
@@ -2242,7 +2277,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         type: 'draw-row',
         document: documentForWorker(document),
         rowId,
-        request
+        request,
+        ...(options?.background ? { background: true } : {})
       });
       if (!posted.ok)
         return Promise.reject(workerOutage('Geometry worker unavailable.'));

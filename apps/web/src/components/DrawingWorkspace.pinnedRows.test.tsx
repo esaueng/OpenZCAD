@@ -72,10 +72,12 @@ import type * as DesktopBridge from '../lib/desktopBridge';
  */
 
 const saved = vi.hoisted(() => [] as { name: string; text: string }[]);
+const savePdf = vi.hoisted(() => vi.fn(async () => true));
 vi.mock('../lib/desktopBridge', async (importOriginal) => {
   const actual = await importOriginal<typeof DesktopBridge>();
   return {
     ...actual,
+    saveCadBinaryFile: savePdf,
     saveCadTextFile: vi.fn((name: string, _format: string, text: string) => {
       saved.push({ name, text });
       return Promise.resolve(true);
@@ -709,6 +711,143 @@ describe('DrawingWorkspace: views pinned to a configuration row', () => {
     );
     expect(spans).toContain(70);
     expect(spans).toContain(40);
+  });
+
+  /** `twoFronts()` as Sheet 2, after a Sheet 1 of one Front pinned to Wide. */
+  const batchSheets = (): DrawingSheet[] => {
+    const second = { ...twoFronts(), name: 'Sheet 2' };
+    const front = second.views[0]!;
+    const first = fenced({
+      ...second,
+      sheetId: 'dsht_wide' as DrawingSheetId,
+      name: 'Sheet 1',
+      views: [{ ...front, configurationId: WIDE }],
+      annotations: [across(front.viewId, 'dann_wide')]
+    });
+    return [first, second];
+  };
+
+  it('exports all sheets from a deleted body’s kept drawing with a view on another row (#2855)', async () => {
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    const view = render(
+      workspace({ ...configured(WIDE), drawings: { sheets } }, { onStatus })
+    );
+    await drawn(1);
+    // Sheet 2 draws completely, so its drawing is kept.
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 2' }));
+    const canvas = await drawn(2, 'Sheet 2');
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    // Bare is made active: the plate is deleted there, so Sheet 2 is out of
+    // date for a deleted body, and shows and exports what it kept.
+    view.rerender(
+      workspace({ ...configured(BARE), drawings: { sheets } }, { onStatus })
+    );
+    await waitFor(() =>
+      expect(
+        document.querySelector('.drawing-banner.is-missing')
+      ).not.toBeNull()
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export PDF' })).toBeEnabled()
+    );
+    savePdf.mockClear();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    // The Narrow row is never built for a sheet whose body was deleted; the
+    // batch does not wait for it.
+    await waitFor(() => expect(savePdf).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /^Exported 2 sheets to .*\. Includes drawings from an earlier model\.$/
+        )
+      )
+    );
+  });
+
+  it('stops all sheets at once on a deleted body with no kept drawing and a view on another row (#2855)', async () => {
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    // Never drawn while the plate was there: nothing is kept of Sheet 2.
+    render(
+      workspace({ ...configured(BARE), drawings: { sheets } }, { onStatus })
+    );
+    await drawn(1);
+    savePdf.mockClear();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.stringMatching(/^Sheet 2: .*deleted body/)
+      )
+    );
+    expect(savePdf).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel export' })).toBeNull();
+  });
+
+  it('stops all sheets at once on a pinned view with no row build available (#2855)', async () => {
+    // No row is ever built, so none may be waited for. Sheet 2's refusal is
+    // also first read in a render React bails out of (the batch's move to
+    // it ends a tool that was never on): the batch still stops on it.
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    render(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets } },
+        { onStatus, requestBodies: false }
+      )
+    );
+    savePdf.mockClear();
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.stringMatching(/^Sheet 2: Front cannot be drawn/)
+      )
+    );
+    expect(savePdf).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Cancel export' })).toBeNull();
+  });
+
+  it('stops all sheets when a sheet it has yet to prepare is removed (#2855 review)', async () => {
+    const sheets = batchSheets();
+    const onStatus = vi.fn();
+    // Narrow is never answered: Sheet 2 waits for it, as it should.
+    const requestDrawRow: Props['requestDrawRow'] = () =>
+      new Promise<never>(() => {});
+    const view = render(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets } },
+        { onStatus, requestDrawRow }
+      )
+    );
+    await drawn(1);
+    savePdf.mockClear();
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await screen.findByText('Preparing sheet 2 of 2: Sheet 2');
+    // A collaborator deletes Sheet 2: one sheet is left, and one page is
+    // collected, but it is not the set the batch was asked for.
+    view.rerender(
+      workspace(
+        { ...configured(WIDE), drawings: { sheets: [sheets[0]!] } },
+        { onStatus, requestDrawRow }
+      )
+    );
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        'The drawing changed during export. Export all sheets again.'
+      )
+    );
+    expect(savePdf).not.toHaveBeenCalled();
+    expect(screen.queryByText('Saving drawing PDF…')).toBeNull();
   });
 
   it('checks and Auto-dimensions a pinned view from its own row (#2236)', async () => {
@@ -1481,6 +1620,167 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
     expect(screen.queryByText('Model changed')).toBeNull();
   });
 
+  it('keeps a sheet whose every view is pinned current when the model switches rows, one of them the active one (#2435)', async () => {
+    // Drawn while Wide is active: one view pinned to Wide, one to Narrow.
+    const sheet = fronts(WIDE, NARROW);
+    const view = render(sizedWorkspace(sized.document, sheet));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Each view's outline, as projected: Wide's is 30 mm wider at 1:1.
+    const outlines = () =>
+      [...canvas.querySelectorAll('.drawing-view-hit')].map((hit) =>
+        Number(hit.getAttribute('width'))
+      );
+    const [wide, narrow] = outlines();
+    expect(wide! - narrow!).toBeCloseTo(30, 3);
+    // Narrow, then a row no view draws, then Wide again is made active:
+    // every view still draws the row it is pinned to, as it was drawn,
+    // never the outline the other view drew from the active build.
+    for (const rowId of [NARROW, THIRD, WIDE]) {
+      view.rerender(
+        sizedWorkspace(activateConfiguration(sized.document, { rowId }), sheet)
+      );
+      await drawn();
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      await waitFor(() => expect(outlines()).toEqual([wide, narrow]));
+      expect(screen.queryByText('Model changed')).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
+      const texts = svgTexts(await exported('SVG'));
+      expect(texts).toEqual(expect.arrayContaining(['70', '40']));
+    }
+  });
+
+  it('keeps a fully pinned sheet’s drawing from before an Update through a row switch, for an Undo (#2435)', async () => {
+    const sheet = fronts(WIDE, NARROW);
+    const onCommand = vi.fn<Props['onCommand']>(() => true);
+    const view = render(sizedWorkspace(sized.document, sheet, { onCommand }));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    // Narrow is widened and the sheet Updated to it.
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    view.rerender(sizedWorkspace(edited, sheet, { onCommand }));
+    await screen.findByText('Model changed');
+    await userEvent.click(screen.getByRole('button', { name: 'Update' }));
+    const updated = updatedSheet(sheet, onCommand);
+    view.rerender(sizedWorkspace(edited, updated, { onCommand }));
+    await waitFor(() => expect(dimension(canvas, 45)).toBeTruthy());
+    await drawn();
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Narrow is made active: the Updated sheet is drawn again, from the
+    // other active build, under the same saved fence.
+    view.rerender(
+      sizedWorkspace(
+        activateConfiguration(edited, { rowId: NARROW }),
+        updated,
+        { onCommand }
+      )
+    );
+    await drawn();
+    await waitFor(() => expect(dimension(canvas, 45)).toBeTruthy());
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+    );
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Both undone: the sheet is stale again, and still shows and exports
+    // the drawing it had before the Update.
+    view.rerender(sizedWorkspace(edited, sheet, { onCommand }));
+    await screen.findByText('Model changed');
+    const kept = await drawn();
+    await waitFor(() => expect(dimension(kept, 40)).toBeTruthy());
+    expect(dimension(kept, 45)).toBeNull();
+    const texts = svgTexts(await exported('SVG'));
+    expect(texts).toEqual(expect.arrayContaining(['70', '40']));
+    expect(texts).not.toContain('45');
+  });
+
+  it('keeps what a fully pinned sheet drew under one active row through a switch away and back (#2435)', async () => {
+    const sheet = fronts(WIDE, NARROW);
+    const toggled: DrawingSheet = {
+      ...sheet,
+      views: sheet.views.map((entry, index) =>
+        index === 0 ? { ...entry, hiddenLines: !entry.hiddenLines } : entry
+      )
+    };
+    const view = render(sizedWorkspace(sized.document, sheet));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    // The Wide view's hidden lines are toggled, drawn, with Wide active;
+    // then Narrow and Wide again are made active, each drawn.
+    for (const rowId of [WIDE, NARROW, WIDE]) {
+      view.rerender(
+        sizedWorkspace(
+          activateConfiguration(sized.document, { rowId }),
+          toggled
+        )
+      );
+      await drawn();
+      await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+      );
+    }
+    // Narrow is edited, so the sheet is stale, and the toggle undone: its
+    // kept drawing still has the Wide view as first drawn.
+    const edited = setConfigurationCell(sized.document, {
+      rowId: NARROW,
+      column: sized.column,
+      value: '45'
+    });
+    view.rerender(sizedWorkspace(edited, sheet));
+    await screen.findByText('Model changed');
+    const kept = await drawn();
+    await waitFor(() => expect(dimension(kept, 40)).toBeTruthy());
+    expect(dimension(kept, 70)).toBeTruthy();
+    const texts = svgTexts(await exported('SVG'));
+    expect(texts).toEqual(expect.arrayContaining(['70', '40']));
+    expect(texts).not.toContain('45');
+  });
+
+  it('marks a sheet whose every view is pinned stale once the active row it draws is edited (#2435)', async () => {
+    const sheet = fronts(WIDE, NARROW);
+    const narrow = activateConfiguration(sized.document, { rowId: NARROW });
+    const view = render(sizedWorkspace(narrow, sheet));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+    expect(screen.queryByText('Model changed')).toBeNull();
+    // Narrow is active and one view is pinned to it: editing its width
+    // changes what that view draws.
+    view.rerender(
+      sizedWorkspace(
+        setConfigurationCell(narrow, {
+          rowId: NARROW,
+          column: sized.column,
+          value: '45'
+        }),
+        sheet
+      )
+    );
+    await screen.findByText('Model changed');
+  });
+
+  it('marks a sheet with a view on the model’s row stale when another row is made active (#2435)', async () => {
+    // One view draws whichever row is active; the other is pinned to Narrow.
+    const sheet = fronts(null, NARROW);
+    const view = render(sizedWorkspace(sized.document, sheet));
+    const canvas = await drawn();
+    await waitFor(() => expect(dimension(canvas, 70)).toBeTruthy());
+    expect(screen.queryByText('Model changed')).toBeNull();
+    view.rerender(
+      sizedWorkspace(
+        activateConfiguration(sized.document, { rowId: THIRD }),
+        sheet
+      )
+    );
+    await screen.findByText('Model changed');
+  });
+
   it('asks for an Update of a sheet saved without its rows’ content', async () => {
     // As saved before sheets were fenced to their rows: what Narrow built
     // when it was drawn is unknown, so it is not called current.
@@ -1640,8 +1940,15 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       })
     );
     // Known as soon as the model is: the sheet names it, and offers no
-    // Update that would fence it to that build.
-    await screen.findByText(reason('Update the sheet to export it'));
+    // Update that would fence it to that build. Its view still draws the
+    // row it is pinned to, unchanged, so it is not out of date (#2435).
+    await drawn(1);
+    const held = screen.getByRole<HTMLButtonElement>('button', {
+      name: 'Export SVG'
+    });
+    await waitFor(() => expect(held.title).toBe(reason('export')));
+    expect(held.disabled).toBe(true);
+    expect(screen.queryByText('Model changed')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Update' })).toBeNull();
     expect(screen.queryByText('Drawing up to date')).toBeNull();
     expect(onCommand).not.toHaveBeenCalled();
@@ -2589,6 +2896,127 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       expect(screen.queryByText(/in the assembly/)).toBeNull();
     });
 
+    it('leaves a view unchecked while its pinned part’s row is drawn, never checking the active row’s part, then checks the part’s own (#2889)', async () => {
+      const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
+      let release!: () => void;
+      const built = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      render(
+        sizedWorkspace(assembled, sheet, {
+          requestDrawRow: drawRowFrom(async (row) => {
+            await built;
+            return { bodies: sizedBodies(row) };
+          })
+        })
+      );
+      // Narrow is still being built: the view will draw the plate at 40,
+      // so Wide's 70 mm plate is never what the check reads.
+      const unread = await screen.findByRole('list', {
+        name: 'Views not checked'
+      });
+      expect(unread).toHaveTextContent(
+        'Front: a part it draws in its own configuration is still being built.'
+      );
+      expect(
+        screen.queryByRole('list', { name: 'Missing dimensions' })
+      ).toBeNull();
+      expect(screen.queryByText(/x = 70/)).toBeNull();
+      expect(screen.queryByText(/Every size and position/)).toBeNull();
+      await act(async () => {
+        release();
+        await built;
+      });
+      await drawn(1);
+      // Drawn: the plate is checked as Narrow builds it.
+      const missing = await screen.findByRole('list', {
+        name: 'Missing dimensions'
+      });
+      expect(missing).toHaveTextContent('x = 40');
+      expect(missing).not.toHaveTextContent('x = 70');
+      expect(
+        screen.queryByRole('list', { name: 'Views not checked' })
+      ).toBeNull();
+    });
+
+    it('neither breaks nor checks a saved dimension on a pinned part while its view is drawn (#2889 review)', async () => {
+      const sheet = partFenced(listed(fronts(null)), assembled, [
+        [bodyId, NARROW]
+      ]);
+      let release!: () => void;
+      const built = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      render(
+        sizedWorkspace(assembled, sheet, {
+          requestDrawRow: drawRowFrom(async (row) => {
+            await built;
+            return { bodies: sizedBodies(row) };
+          })
+        })
+      );
+      const unread = await screen.findByRole('list', {
+        name: 'Views not checked'
+      });
+      expect(unread).toHaveTextContent(
+        'a part it draws in its own configuration is still being built.'
+      );
+      // The dimension is whole, and the check says nothing of it until the
+      // view is drawn.
+      expect(document.querySelector('.drawing-sheet-item.is-broken')).toBeNull();
+      expect(screen.queryByText(/Not checked ·/)).toBeNull();
+      expect(
+        screen.queryByText(/does not measure anything/)
+      ).toBeNull();
+      expect(screen.queryByText(/x = 70/)).toBeNull();
+      await act(async () => {
+        release();
+        await built;
+      });
+      const canvas = await drawn(1);
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      await waitFor(() =>
+        expect(
+          screen.queryByRole('list', { name: 'Views not checked' })
+        ).toBeNull()
+      );
+      expect(document.querySelector('.drawing-sheet-item.is-broken')).toBeNull();
+      expect(screen.queryByText(/Not checked ·/)).toBeNull();
+      expect(screen.queryByText(/x = 70/)).toBeNull();
+    });
+
+    it('leaves a view unchecked whose pinned part’s row failed, never checking the active row’s part (#2889)', async () => {
+      const sheet = partFenced(front(), assembled, [[bodyId, NARROW]]);
+      render(
+        sizedWorkspace(assembled, sheet, {
+          requestDrawRow: async () => ({
+            kind: 'failed',
+            stage: 'solve',
+            reason: 'Profile is Over-constrained.',
+            sketchId: 'sketch_profile',
+            status: 'Over-constrained',
+            transient: false
+          })
+        })
+      );
+      const canvas = await screen.findByRole('application', {
+        name: 'Sheet Sheet 1'
+      });
+      await waitFor(() =>
+        expect(
+          canvas.querySelector('.drawing-view.is-not-built')
+        ).not.toBeNull()
+      );
+      const unread = await screen.findByRole('list', {
+        name: 'Views not checked'
+      });
+      expect(unread).toHaveTextContent(
+        'Front: a part it draws in its own configuration could not be drawn ('
+      );
+      expect(screen.queryByText(/x = 70/)).toBeNull();
+      expect(screen.queryByText(/Every size and position/)).toBeNull();
+    });
+
     it('draws a part as the model has it, named and held, where its row does not show its body', async () => {
       // Third suppresses the plate: which body stands for the part there is
       // not known, so it is drawn as Wide has it and the guard names it.
@@ -3091,6 +3519,7 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
         [bodyId]: {
           ...projectionBodyInput(whole)!,
           cutFaces: [1],
+          crossed: true as const,
           edgeTopology: whole.topology!.edges
         }
       };
@@ -3185,10 +3614,98 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       expect(saved).toEqual([]);
     });
 
+    /** As the worker refuses a cut whose plane crosses none of its bodies. */
+    const missedCut = () =>
+      Promise.reject(
+        Object.assign(
+          new Error('The section line does not cut any body in this view.'),
+          { missed: true }
+        )
+      );
+    /** Whether the section view says it cannot be drawn. */
+    const refusedSection = () =>
+      waitFor(() =>
+        expect(
+          screen.getAllByText(/Section A-A cannot be drawn/).length
+        ).toBeGreaterThan(0)
+      );
+
+    it('draws a pinned part’s own complete cut where the plane misses every body of the active row (#2900)', async () => {
+      const requestSection = vi.fn((row: ProjectDocument) =>
+        row.configurations!.activeRowId === NARROW
+          ? Promise.resolve(plateCut(row))
+          : missedCut()
+      );
+      render(sizedWorkspace(assembled, sectioned(), { requestSection }));
+      const canvas = await drawn(2);
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      expect(dimension(canvas, 70)).toBeNull();
+      expect(screen.queryAllByText(/Section A-A cannot be drawn/)).toEqual([]);
+      expect(svgTexts(await exported('SVG'))).toContain('40');
+      // The active row was asked, and missed.
+      expect(
+        requestSection.mock.calls.some(
+          ([row]) => row.configurations!.activeRowId !== NARROW
+        )
+      ).toBe(true);
+    });
+
+    it('asks a missed section again once a pinned part’s row that waited without the part lands with it (#2900 review)', async () => {
+      // Narrow's first build waits on a font and has no plate yet: the
+      // plate is left to Wide's cut, which misses it, so the view refuses.
+      let fontLanded = false;
+      const requestSection = vi.fn((row: ProjectDocument) =>
+        row.configurations!.activeRowId === NARROW
+          ? Promise.resolve(plateCut(row))
+          : missedCut()
+      );
+      const sheet = sectioned();
+      const shown = (resources: string) =>
+        sizedWorkspace(assembled, sheet, {
+          requestSection,
+          requestBodies: (row: ProjectDocument) =>
+            Promise.resolve({
+              bodies:
+                row.configurations!.activeRowId === NARROW && !fontLanded
+                  ? {}
+                  : sizedBodies(row)
+            }),
+          rowOptions: { waiting: (rowId) => rowId === NARROW && !fontLanded },
+          resources
+        });
+      const view = render(shown('0'));
+      await refusedSection();
+      // The font lands and Narrow builds and cuts the plate: drawn from it.
+      fontLanded = true;
+      view.rerender(shown('1'));
+      const canvas = await drawn(2);
+      await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
+      expect(screen.queryAllByText(/Section A-A cannot be drawn/)).toEqual([]);
+    });
+
+    it('still refuses a section whose active row’s cut failed rather than missed, beside a pinned part’s complete cut (#2900)', async () => {
+      const requestSection = vi.fn((row: ProjectDocument) =>
+        row.configurations!.activeRowId === NARROW
+          ? Promise.resolve(plateCut(row))
+          : Promise.reject(new Error('The kernel could not cut it.'))
+      );
+      render(sizedWorkspace(assembled, sectioned(), { requestSection }));
+      await refusedSection();
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+    });
+
+    it('still refuses a section that cuts nothing, in the active row or the part’s own (#2900)', async () => {
+      const requestSection = vi.fn(() => missedCut());
+      render(sizedWorkspace(assembled, sectioned(), { requestSection }));
+      await refusedSection();
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+    });
+
     /** `body` as a section's cut of it: whole, its top face cut. */
     const cutOf = (body: BodyRepresentation) => ({
       ...projectionBodyInput(body)!,
       cutFaces: [1],
+      crossed: true as const,
       edgeTopology: body.topology!.edges
     });
     /** `sheet` as Updated in a workspace on `document` built by `build`. */
@@ -3277,6 +3794,40 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await waitFor(() => expect(dimension(canvas, 40)).toBeTruthy());
       expect(screen.queryByText(/in the assembly/)).toBeNull();
       expect(svgTexts(await exported('SVG'))).toContain('40');
+    });
+
+    it('still refuses a missed section where a body is left to the active row beside a pinned part’s complete cut (#2900)', async () => {
+      // The lug is in no configuration: whether it lies behind the plane
+      // (drawn) or in front of it (not) is not known of a miss.
+      const spaced = withParts(
+        { ...sized.document, bodyOrder: [bodyId, lugId] },
+        component('c_plate', 'Plate part', bodyId, NARROW),
+        component('c_lug', 'Indicator lug part', lugId)
+      );
+      const build: Build = (row) => ({
+        [bodyId]: plate(getParameterScope(row).scope.width!),
+        [lugId]: lug()
+      });
+      const requestSection = vi.fn(
+        (row: ProjectDocument, ids: readonly BodyId[]) =>
+          row.configurations!.activeRowId === NARROW
+            ? Promise.resolve(
+                Object.fromEntries(
+                  ids.map((id) => [id, cutOf(build(row)[id]!)])
+                )
+              )
+            : missedCut()
+      );
+      const base = front([bodyId, lugId]);
+      const source = base.views[0]!;
+      const section = topSection(source, 'dvw_section', [bodyId, lugId]);
+      const sheet = await updated(
+        spaced,
+        { ...base, views: [source, section] },
+        { build, requestSection }
+      );
+      render(sizedWorkspace(spaced, sheet, { build, requestSection }));
+      await refusedSection();
     });
 
     it('never lets a part its row does not build spoil that row’s own section on the same plane (PR 3 review)', async () => {
@@ -4087,5 +4638,183 @@ describe('DrawingWorkspace: pinned rows read one answer per row', () => {
       expect(held).toHaveLength(1);
       expect(held[0]).toContain(WIDE);
     });
+  });
+
+  it('draws a view its row’s waiting build lacked a body for once the font lands (#2554)', async () => {
+    // Narrow's first build waits on a font and has no plate yet: its view
+    // is not built. The font lands, and the next build has the plate.
+    let landed = false;
+    const requestDrawRow = vi.fn(
+      drawRowFrom(
+        (row) =>
+          Promise.resolve({
+            bodies:
+              landed || row.configurations!.activeRowId !== NARROW
+                ? rowBodies(row)
+                : {}
+          }),
+        { waiting: () => !landed }
+      )
+    );
+    const document = {
+      ...configured(WIDE),
+      drawings: { sheets: [twoFronts()] }
+    };
+    const view = render(
+      workspace(document, { requestDrawRow, resources: '0' })
+    );
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    await within(canvas).findByText('Front — Not built');
+    landed = true;
+    view.rerender(workspace(document, { requestDrawRow, resources: '1' }));
+    await within(await drawn()).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    expect(canvas.querySelectorAll('.drawing-view.is-not-built')).toHaveLength(
+      0
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+    );
+  });
+
+  it('asks again for a row whose build waited once the worker respawns, and exports it (#2554)', async () => {
+    // An import's download failed for the moment: Narrow's build waited on
+    // it. No font lands and nothing is edited; the worker respawns.
+    let waiting = true;
+    const requestDrawRow = vi.fn(answer({ waiting: () => waiting }));
+    const document = {
+      ...configured(WIDE),
+      drawings: { sheets: [twoFronts()] }
+    };
+    const view = render(
+      workspace(document, { requestDrawRow, resources: '0', workerSpawns: 0 })
+    );
+    await within(await drawn()).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled()
+    );
+    waiting = false;
+    view.rerender(
+      workspace(document, { requestDrawRow, resources: '0', workerSpawns: 1 })
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Export SVG' })).toBeEnabled()
+    );
+    expect(requestDrawRow).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses only the section that draws a body its row does not build, never another cut by the same plane (#2554)', async () => {
+    const other = 'body_other' as BodyId;
+    const base = twoFronts();
+    const front: DrawingView = { ...base.views[0]!, configurationId: NARROW };
+    const sectionOf = (id: string, bodies: BodyId[], x: number) =>
+      ({
+        viewId: id as DrawingViewId,
+        orientation: 'right',
+        bodyIds: bodies,
+        centerMm: { x, y: front.centerMm.y },
+        hiddenLines: false,
+        configurationId: NARROW,
+        section: { sourceViewId: front.viewId, label: 'A', depth: -20 }
+      }) as DrawingView;
+    // Two sections of Narrow on one plane: one of the plate, one of a body
+    // Narrow does not build.
+    const plateCut = sectionOf('dvw_plate', [bodyId], front.centerMm.x + 110);
+    const otherCut = sectionOf('dvw_other', [other], front.centerMm.x + 200);
+    // The Narrow plate's x <= 20 half, cut at x = 20.
+    const whole = plate(40);
+    const clip = (values: ArrayLike<number>) =>
+      Array.from(values, (value, index) =>
+        index % 3 === 0 ? Math.min(value, 20) : value
+      );
+    const half = {
+      ...projectionBodyInput({
+        ...whole,
+        mesh: {
+          ...whole.mesh,
+          vertices: Float32Array.from(clip(whole.mesh.vertices))
+        }
+      })!,
+      cutFaces: [4],
+      crossed: true as const,
+      edgeTopology: whole.topology!.edges.map((edge) => ({
+        ...edge,
+        points: clip(edge.points)
+      }))
+    };
+    const missing = `Body ${other} has no exact geometry to draw.`;
+    // As the worker answers: the plate cut, the body Narrow does not build
+    // left out of the cut and named.
+    const built = answer({
+      section: (_row, ids) =>
+        Promise.resolve(ids.includes(bodyId) ? { [bodyId]: half } : {})
+    });
+    const requestDrawRow = vi.fn<NonNullable<Props['requestDrawRow']>>(
+      async (...args) => {
+        const result = await built(...args);
+        if (result.kind === 'failed') return result;
+        const [, , ask] = args;
+        for (const section of ask.sections)
+          if (section.bodyIds.includes(other)) {
+            const made = result.sections[section.key]!;
+            result.sections[section.key] = {
+              ...made,
+              missing: { [other]: missing }
+            };
+          }
+        return result;
+      }
+    );
+    const depth: DrawingLinearDimension = {
+      ...across(plateCut.viewId, 'dann_cut'),
+      from: { edge: { bodyId, hash: 201 }, anchor: 'first' },
+      to: { edge: { bodyId, hash: 201 }, anchor: 'second' }
+    };
+    const model = { ...configured(WIDE), bodyOrder: [bodyId, other] };
+    const sheet = fenced(
+      {
+        ...base,
+        source: { fingerprint: 'v1:any' },
+        views: [front, plateCut, otherCut],
+        annotations: [across(front.viewId, 'dann_front'), depth]
+      },
+      model
+    );
+    // The active row (Wide) builds both: the sheet places every view.
+    const build = (row: ProjectDocument): Record<string, BodyRepresentation> =>
+      row.configurations!.activeRowId === NARROW
+        ? { [bodyId]: plate(40) }
+        : {
+            [bodyId]: plate(70),
+            [other]: { ...plate(30), bodyId: other, name: 'Other' }
+          };
+    render(
+      workspace(
+        { ...model, drawings: { sheets: [sheet] } },
+        { requestDrawRow, build }
+      )
+    );
+    const canvas = screen.getByRole('application', { name: 'Sheet Sheet 1' });
+    // The plate's section is cut and measured; so is the Front beside it.
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 28'
+    });
+    await within(canvas).findByRole('button', {
+      name: 'Horizontal dimension 40'
+    });
+    // Only the section drawing the body Narrow does not build is refused.
+    await within(canvas).findByText(new RegExp(`— ${missing}$`));
+    expect(
+      [...canvas.querySelectorAll('.drawing-view-label')].filter((label) =>
+        label.textContent?.includes('no exact geometry')
+      )
+    ).toHaveLength(1);
+    // Both sections were asked of Narrow's one build, as one cut.
+    const asked = requestDrawRow.mock.calls.at(-1)![2].sections;
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.bodyIds).toEqual([bodyId, other].sort());
   });
 });

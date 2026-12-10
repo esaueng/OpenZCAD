@@ -594,9 +594,17 @@ export function WorkspaceReadout({
   // wherever it is (compact-shell.css), so nothing is published there. The
   // body is taken by a callback ref: the sheet coming up to full moves the
   // line onto the notice host as a new node, which the measure must follow.
+  //
+  // Any status a phone wraps (quiet-stage.css) is taller than that row too,
+  // and the panel in a phone's lane, which stood a fixed 40px over the
+  // lane's foot, covered its last lines with Hide panels (#2414). Every
+  // drawn status publishes its height for that lane alone
+  // (--workspace-status-live-h), so the notice rows above keep the fixed
+  // row for an ordinary status, as before.
   const [statusBody, setStatusBody] = useState<HTMLElement | null>(null);
+  const drawn = refusal || shown;
   useLayoutEffect(() => {
-    if (!refusal || !statusBody) return;
+    if (!drawn || !statusBody) return;
     const viewer = statusBody.closest<HTMLElement>('.viewer-area');
     if (!viewer) return;
     const row = statusBody.parentElement;
@@ -608,10 +616,9 @@ export function WorkspaceReadout({
     const measure = () => {
       const height = measured.getBoundingClientRect().height;
       if (height <= 0) return;
-      viewer.style.setProperty(
-        '--workspace-toast-live-h',
-        `${Math.ceil(height)}px`
-      );
+      const value = `${Math.ceil(height)}px`;
+      viewer.style.setProperty('--workspace-status-live-h', value);
+      if (refusal) viewer.style.setProperty('--workspace-toast-live-h', value);
     };
     measure();
     const observer =
@@ -621,9 +628,10 @@ export function WorkspaceReadout({
     observer?.observe(measured);
     return () => {
       observer?.disconnect();
+      viewer.style.removeProperty('--workspace-status-live-h');
       viewer.style.removeProperty('--workspace-toast-live-h');
     };
-  }, [refusal, statusBody, shownStatus]);
+  }, [drawn, refusal, statusBody, shownStatus]);
   // On the stage, a refusal fades in once the Undo toast's glide up to its
   // row has made room (quiet-stage.css). Taking the place of a status
   // already drawn, it had no fade to wait: the taller text stood at once and
@@ -647,6 +655,21 @@ export function WorkspaceReadout({
     rowBefore.current = height;
     if (refusal && shown && before > 0 && height > before) setEntering(true);
   }, [compactShell, statusBody, shown, refusal, shownStatus, expanded]);
+  // The row a drawn refusal stands at follows the window: widened until its
+  // three lines fit on one, the Undo above comes down to that one, and the
+  // next three-line refusal had to wait for its glide back up. Remembered
+  // at its earlier three lines, it stood at once under the toast's foot
+  // (#2449).
+  useLayoutEffect(() => {
+    if (compactShell || !statusBody || !shown || !refusal) return;
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const height = statusBody.getBoundingClientRect().height;
+      if (height > 0) rowBefore.current = height;
+    });
+    observer.observe(statusBody);
+    return () => observer.disconnect();
+  }, [compactShell, statusBody, shown, refusal]);
   // Drawn hidden for a frame, then handed to the delayed fade.
   useEffect(() => {
     if (!entering) return;

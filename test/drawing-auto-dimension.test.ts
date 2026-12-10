@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import {
   drawingPaperPerModelUnit,
+  type BodyId,
+  type BodyRepresentation,
   type DrawingAnnotation,
   type DrawingAnnotationId,
   type DrawingLinearDimension
@@ -12,6 +14,7 @@ import {
   resolveDrawingAnnotation
 } from '../apps/web/src/lib/drawing/annotations';
 import { planAutoDimensions } from '../apps/web/src/lib/drawing/autoDimension';
+import { auditDrawingDimensions } from '../apps/web/src/lib/drawing/dimensionAudit';
 import {
   viewPageBox,
   viewPageTransform
@@ -34,6 +37,7 @@ import {
 import {
   autoDimension,
   counter,
+  drawnViews,
   expectClearLayout
 } from './helpers/drawing-auto-dimension-harness';
 
@@ -136,6 +140,97 @@ describe('D06 Auto-dimension: the corpus', () => {
     expect(audit).toMatchObject({ missing: [], redundant: [], unchecked: [] });
     expect(audit.stated).toBe(audit.required);
     expectClearLayout(after, views, bodies);
+  });
+
+  it('never counts a reference dimension as stating a requirement (#2573)', async () => {
+    const { bodies, bodyId } = await buildPart(
+      adapter,
+      plateOperations([
+        [10, 6],
+        [30, 6]
+      ])
+    );
+    const sheet = sheetOf(bodyId);
+    const driving = autoDimension(sheet, bodies);
+    expect(driving.audit).toMatchObject({ missing: [], redundant: [] });
+    expect(driving.audit.stated).toBe(driving.audit.required);
+    expect(kinds(driving.plan.annotations)).toContain('diameter');
+
+    // The same dimensions, each changed to reference: still read, stated
+    // nothing, so the sheet misses what an empty one does.
+    const asReference = (annotation: DrawingAnnotation) =>
+      ({ ...annotation, reference: true }) as DrawingAnnotation;
+    const allReference = auditDrawingDimensions(
+      { ...sheet, annotations: driving.plan.annotations.map(asReference) },
+      bodies,
+      'mm'
+    );
+    expect(allReference.stated).toBe(0);
+    expect(allReference.required).toBe(driving.audit.required);
+    expect(allReference.redundant).toEqual([]);
+    expect(allReference.unchecked).toEqual([]);
+    expect(allReference.missing.map((entry) => entry.message)).toEqual(
+      driving.before.missing.map((entry) => entry.message)
+    );
+
+    // Only the diameter changed to reference: that size is missing again.
+    const annotations = driving.plan.annotations.map((annotation) =>
+      annotation.kind === 'diameter' ? asReference(annotation) : annotation
+    );
+    const referenced = { ...sheet, annotations };
+    const audit = auditDrawingDimensions(referenced, bodies, 'mm');
+    expect(audit.missing.map((entry) => entry.message)).toEqual([
+      '2× Ø6 diameter.'
+    ]);
+    expect(audit.redundant).toEqual([]);
+    expect(audit.stated).toBe(audit.required - 1);
+
+    // Auto-dimension proposes it, and the driving diameter it adds beside
+    // the reference one states it without being called a repeat.
+    let next = 0;
+    const plan = planAutoDimensions(
+      referenced,
+      drawnViews(referenced, bodies),
+      bodies,
+      'mm',
+      () => `dann_driving${(next += 1)}` as DrawingAnnotationId
+    );
+    expect(plan.skipped).toEqual([]);
+    expect(kinds(plan.annotations)).toEqual(['diameter']);
+    const after = auditDrawingDimensions(
+      { ...referenced, annotations: [...annotations, ...plan.annotations] },
+      bodies,
+      'mm'
+    );
+    expect(after).toMatchObject({ missing: [], redundant: [], unchecked: [] });
+    expect(after.stated).toBe(after.required);
+
+    // A reference dimension that no longer measures anything is still
+    // listed for repair, though it states nothing.
+    const broken = annotations.map((annotation) =>
+      annotation.kind === 'diameter'
+        ? {
+            ...annotation,
+            edge: {
+              bodyId: annotation.edge.bodyId,
+              hash: -1
+            }
+          }
+        : annotation
+    );
+    const brokenId = broken.find((a) => a.kind === 'diameter')!.annotationId;
+    const unread = auditDrawingDimensions(
+      { ...sheet, annotations: broken },
+      bodies,
+      'mm'
+    );
+    expect(unread.unchecked).toEqual([
+      {
+        annotationId: brokenId,
+        message: 'It does not measure anything in the current model.'
+      }
+    ]);
+    expect(unread.stated).toBe(audit.stated);
   });
 
   it('dimensions the bracket with fillets and a slot completely', async () => {
@@ -479,5 +574,64 @@ describe('D06 Auto-dimension: rules', () => {
     expect(vertical.map((entry) => entry.value).sort()).toEqual([10, 20]);
     const [short, long] = [...vertical].sort((p, q) => p.value - q.value);
     expect(short!.distance).toBeLessThan(long!.distance);
+  });
+});
+
+describe('#2891: Auto-dimension reads each body by its own coincidence', () => {
+  it('never counts a small part’s edge visible off a line 0.1 mm beside it because a large body shares its views', async () => {
+    const { bodies, bodyId } = await buildPart(adapter, boxOperations());
+    // Every visible line drawn 0.1 mm above where the box's edges are: at
+    // 1:1 the box's own tolerance (the paper's 0.05 mm) reads its level
+    // edges as not drawn visible (an upright one still lies on its line).
+    const views = drawnViews(sheetOf(bodyId), bodies).map((entry) => ({
+      ...entry,
+      projection: {
+        ...entry.projection,
+        edgeRuns: {
+          visible: (entry.projection.edgeRuns ?? entry.projection).visible.map(
+            (run) =>
+              Float64Array.from(run, (value, i) =>
+                i % 2 === 1 ? value + 0.1 : value
+              )
+          ),
+          hidden: []
+        }
+      }
+    }));
+    const alone = planAutoDimensions(
+      sheetOf(bodyId),
+      views,
+      bodies,
+      'mm',
+      counter()
+    );
+    expect(alone.annotations.length).toBeGreaterThan(0);
+    expect(alone.onHiddenLines).toBeGreaterThan(0);
+    // A body 2,000 long in the same views (only its size matters here,
+    // with no edges of its own) leaves the box's edges at its tolerance,
+    // never 2 mm off the large body's.
+    const large = 'body_large' as BodyId;
+    const withLarge: Record<string, BodyRepresentation> = {
+      ...bodies,
+      [large]: {
+        ...bodies[bodyId]!,
+        bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 2000, y: 0, z: 0 } },
+        topology: undefined
+      }
+    };
+    const both = (view: (typeof views)[number]['view']) => ({
+      ...view,
+      bodyIds: [bodyId, large]
+    });
+    const sheet = sheetOf(bodyId);
+    const mixed = planAutoDimensions(
+      { ...sheet, views: sheet.views.map(both) },
+      views.map((entry) => ({ ...entry, view: both(entry.view) })),
+      withLarge,
+      'mm',
+      counter()
+    );
+    expect(mixed.onHiddenLines).toBe(alone.onHiddenLines);
+    expect(mixed.annotations).toEqual(alone.annotations);
   });
 });

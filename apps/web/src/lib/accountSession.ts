@@ -119,3 +119,36 @@ async function readWithRetries(
     }
   }
 }
+
+/**
+ * The session startup leaves standing instead of publishing its own answer
+ * (#2799), or null when startup publishes as before. Startup's check gives
+ * up only at {@link SESSION_READ_DEADLINE_MS}, and another read (Settings'
+ * refresh, a sign-in) can confirm the account meanwhile. An unavailable
+ * answer says nothing about the account, so it never replaces a session
+ * confirmed since; a definite answer (signed in or signed out) is startup's
+ * own and is published as it always was.
+ *
+ * `confirmed` is the session another read has published; startup begins
+ * with none, so any session at all came from a newer confirmed read.
+ */
+export function startupDefersTo(
+  read: AccountSessionRead,
+  confirmed: AuthSession | null
+): AuthSession | null {
+  return read.state === 'unavailable' ? confirmed : null;
+}
+
+/**
+ * The session a single read found, or null when it answered 401: the session
+ * has ended. Every other failure still rejects, since it says nothing about
+ * the account.
+ */
+export function sessionOrSignedOut(
+  read: Promise<AuthSession>
+): Promise<AuthSession | null> {
+  return read.catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 401) return null;
+    throw error;
+  });
+}

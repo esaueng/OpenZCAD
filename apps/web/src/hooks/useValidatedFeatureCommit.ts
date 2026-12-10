@@ -429,7 +429,11 @@ export function useValidatedFeatureCommit(
     // A new attempt answers whatever refusal is still on screen, even when it
     // goes on to fail for a different reason — that reason replaces this.
     host.onFailure?.(null);
-    host.onStatus(input.validatingMessage ?? 'Checking geometry…');
+    // Progress, not an outcome: in the ready tone whatever names it carries
+    // ("Checking the copy of Error Check…" stood as a warning, #2449).
+    host.onStatus(input.validatingMessage ?? 'Checking geometry…', {
+      tone: 'ready'
+    });
     try {
       let derived: ProjectDocument['derived'];
       let documentMoved: boolean;
@@ -658,6 +662,14 @@ export function useValidatedFeatureCommit(
      */
     reserve(): ValidatedFeatureReservation | null {
       return inFlight.current ? null : takeLock();
+    },
+
+    /**
+     * Whether a validated commit holds the lock now (read live): an edit
+     * confirmed and still landing, which a quiet close would cancel.
+     */
+    isRunning(): boolean {
+      return inFlight.current !== null;
     },
 
     async run(

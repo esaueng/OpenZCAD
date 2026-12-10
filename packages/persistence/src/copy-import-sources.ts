@@ -6,6 +6,7 @@ import {
   ARTIFACT_UPLOAD_PART_BYTES,
   documentNodesWithHistory,
   importedSourceReferenceOf,
+  isIgesFileName,
   isImportedSourceReference,
   type FeatureNode,
   type ImportSourceCopyRef,
@@ -22,6 +23,26 @@ import {
   MAX_STEP_SOURCE_BYTES,
   STEP_SOURCE_GZIP_ENCODING
 } from './step-source-archive';
+
+/**
+ * The copy's archive name and type. An IGES import's source is the STEP it
+ * was restated as (I06), archived since #2428 as `plate.igs.step`; one
+ * archived before that is still `plate.igs`, and a copy kept offering STEP
+ * bytes under it (#2430). The copy names it as a new archive is named. The
+ * name is capped as the import archive's is.
+ */
+function copiedArchiveName(
+  kind: ImportSourceCopyRef['kind'],
+  artifact: { name: string; contentType: string }
+): { fileName: string; contentType: string } {
+  if (kind !== 'step-import' || !isIgesFileName(artifact.name))
+    return { fileName: artifact.name, contentType: artifact.contentType };
+  const suffix = '.step';
+  return {
+    fileName: `${artifact.name.slice(0, 255 - suffix.length)}${suffix}`,
+    contentType: 'model/step'
+  };
+}
 
 /** The source resolver and exact readers already refuse larger imports. */
 const MAX_IMPORT_SOURCE_BYTES = MAX_STEP_SOURCE_BYTES;
@@ -261,8 +282,7 @@ export async function copyImportSourceArtifacts(
       }
       const { session } = await service.createUploadSession(userId, {
         projectId: copyProjectId,
-        fileName: download.artifact.name,
-        contentType: download.artifact.contentType,
+        ...copiedArchiveName(kind, download.artifact),
         kind,
         metadata: {
           source: 'project-copy',

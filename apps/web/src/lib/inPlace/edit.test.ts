@@ -152,7 +152,7 @@ function untouched(
     bodies: armed.seed.slots.bodies,
     plane: armed.seed.slots.plane,
     edges: armed.seed.slots.edges,
-    refs: [],
+    refs: armed.seed.slots.refs ?? [],
     image: null,
     ...(armed.seed.slots.splitTools
       ? { splitTools: armed.seed.slots.splitTools }
@@ -804,6 +804,13 @@ describe('an untouched edit writes the feature back as stored', () => {
       kind: 'datum',
       featureId: 'plane_1'
     });
+    // #2348: reopened, the datum plane still has no slide to offer.
+    expect(
+      IN_PLACE_TOOL_SPECS[usable.tool].hint(
+        { ...usable.seed.slots, axis: null, refs: [], image: null },
+        usable.seed.options
+      )
+    ).toBe('Pick another plane, or edit the datum plane to move it');
   });
 
   it('mirror: a typed plane goes back as written', () => {
@@ -920,6 +927,36 @@ describe('an untouched edit writes the feature back as stored', () => {
       pitch: 2,
       turns: 7
     });
+  });
+
+  it('sampled sweep: an untouched edit adds only the path order, once (#2841, #3018)', () => {
+    const stored = {
+      featureKind: 'sweep',
+      profile: {
+        sketchId: SKETCH,
+        profile: { all: true as const, sourceEntityIds: ['a'] }
+      },
+      path: { sketchId: SKETCH, entityIds: ['p1'] },
+      mode: 'standard'
+    } as FeatureData;
+    const update = (data: FeatureData) => {
+      const node = feature(data, BODY);
+      const request = untouched(node);
+      if (request?.tool !== 'sweep') throw new Error('Expected a sweep.');
+      return inPlaceFeatureUpdate(
+        { featureId: node.featureId, name: node.name, data },
+        request
+      );
+    };
+    // Saved before #2841: the next edit, even an untouched one, chains its
+    // path (#2949's owner decision) and changes nothing else.
+    const migrated = update(stored);
+    expect(migrated?.data).toEqual({ ...stored, pathOrder: 'chained' });
+    expect(migrated?.clearData).toEqual(['guide']);
+    // Already chained: an untouched edit writes it back exactly as stored.
+    const chained = update(migrated!.data as FeatureData);
+    expect(chained?.data).toEqual(migrated?.data);
+    expect(chained?.clearData).toEqual(['guide']);
   });
 
   it('thread: whole-face and partial threads go back as stored, and its end drags', () => {
@@ -3074,6 +3111,58 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(cleared?.clearData).toEqual(['guide', 'twistDeg', 'endScale']);
   });
 
+  it('sweep: a sampled edit chains its path from the profile, and a switch to Exact clears that (#2841)', () => {
+    const profile = {
+      sketchId: SKETCH,
+      profile: { all: true as const, sourceEntityIds: ['a'] }
+    };
+    const path = { sketchId: SKETCH, entityIds: ['p2', 'p1'] as never[] };
+    // Saved before the fix: no path order, so it replays as stored.
+    const legacy = feature({
+      featureKind: 'sweep',
+      profile,
+      path,
+      mode: 'standard'
+    });
+    const spec = IN_PLACE_TOOL_SPECS.sweep;
+    const slots = {
+      profiles: [
+        {
+          sketchId: SKETCH,
+          reference: { all: true, sourceEntityIds: ['a'] },
+          regionFingerprint: 7
+        }
+      ],
+      path: [
+        { sketchId: SKETCH, entityId: 'p2' },
+        { sketchId: SKETCH, entityId: 'p1' }
+      ],
+      guide: []
+    } as unknown as InPlaceSlots;
+    const sampled = spec.request(
+      slots,
+      {},
+      { build: 'sampled', mode: 'standard' },
+      {} as never
+    );
+    if (sampled?.tool !== 'sweep') throw new Error('Expected a sweep.');
+    const edited = inPlaceFeatureUpdate(legacy, sampled);
+    expect(edited?.data).toMatchObject({ pathOrder: 'chained' });
+    expect(edited?.data).not.toHaveProperty('construction');
+    const chained = feature({
+      featureKind: 'sweep',
+      profile,
+      path,
+      mode: 'standard',
+      pathOrder: 'chained'
+    });
+    const exact = spec.request(slots, {}, { build: 'exact' }, {} as never);
+    if (exact?.tool !== 'sweep') throw new Error('Expected a sweep.');
+    const switched = inPlaceFeatureUpdate(chained, exact);
+    expect(switched?.data).not.toHaveProperty('pathOrder');
+    expect(switched?.clearData).toEqual(expect.arrayContaining(['pathOrder']));
+  });
+
   it('sweep: the card writes a twist and end scale only when they are not none, on Exact only', () => {
     const spec = IN_PLACE_TOOL_SPECS.sweep;
     const slots = {
@@ -4079,5 +4168,118 @@ describe('what a Boolean edit picks from', () => {
     expect(representations[bodies.block]!.consumed).toBe(true);
     const mirror = { ...edit, data: { featureKind: 'mirror' } as FeatureData };
     expect(inPlaceEditObjects(representations, document, mirror)).toBeNull();
+  });
+});
+
+describe('editing a point offset from an earlier datum point (#2346)', () => {
+  const EARLIER = 'point_1' as FeatureId;
+  const stored: FeatureData = {
+    featureKind: 'datum-point',
+    definition: {
+      kind: 'offset',
+      from: { type: 'datum-point', datumFeatureId: EARLIER },
+      offset: { x: 0, y: 'wall', z: 3.25 }
+    }
+  };
+  const ctx: InPlaceEditContext = {
+    ...EDIT_CTX,
+    datumPoint: (featureId) =>
+      featureId === EARLIER ? { x: 4, y: 5, z: 6 } : null
+  };
+
+  it('reopens the Point command, not an empty card', () => {
+    expect(inPlaceToolForFeature(stored)).toBe('datum-point');
+    expect(featureEditsInPlace(feature(stored))).toBe(true);
+  });
+
+  it('holds the earlier point as its pick and the offsets on X, Y and Z', () => {
+    const armed = inPlaceEditSeed(feature(stored), ctx)!;
+    expect(armed.tool).toBe('datum-point');
+    expect(armed.seed.slots.refs).toEqual([
+      {
+        kind: 'point',
+        key: `datum-point:${EARLIER}`,
+        source: { type: 'datum-point', datumFeatureId: EARLIER },
+        at: { x: 4, y: 5, z: 6 }
+      }
+    ]);
+    expect(armed.seed.values).toMatchObject({ x: 0, y: 2.5, z: 3.25 });
+    // A typed expression stays typed.
+    expect(armed.seed.raws).toEqual({ y: 'wall' });
+    expect(armed.seed.notice).toBeNull();
+    // The handles stand on the earlier point.
+    const handles = IN_PLACE_TOOL_SPECS['datum-point'].handles(
+      { ...EMPTY_SLOTS_FOR_EDIT, refs: armed.seed.slots.refs! },
+      armed.seed.values,
+      {
+        sketchViews: [],
+        datumAxes: undefined,
+        datumLabel: () => 'Axis',
+        evaluate: EDIT_CTX.evaluate
+      },
+      {}
+    );
+    expect(
+      handles.map((handle) => (handle.params as { origin?: unknown }).origin)
+    ).toEqual([
+      { x: 4, y: 5, z: 6 },
+      { x: 4, y: 5, z: 6 },
+      { x: 4, y: 5, z: 6 }
+    ]);
+  });
+
+  it('writes an untouched edit back as stored', () => {
+    const request = untouched(feature(stored), {}, ctx);
+    expect(request).toEqual({
+      tool: 'datum-point',
+      definition: stored.definition
+    });
+  });
+
+  it('commits a new height and keeps the source point', () => {
+    const request = untouched(feature(stored), { z: 7.5 }, ctx)!;
+    expect(request).toEqual({
+      tool: 'datum-point',
+      definition: {
+        kind: 'offset',
+        from: { type: 'datum-point', datumFeatureId: EARLIER },
+        offset: { x: 0, y: 'wall', z: 7.5 }
+      }
+    });
+    if (request.tool !== 'datum-point') throw new Error('not a point');
+    expect(
+      inPlaceFeatureUpdate(
+        { featureId: 'feat_1' as FeatureId, name: 'Stored', data: stored },
+        request
+      )
+    ).toEqual({
+      featureId: 'feat_1',
+      name: 'Stored',
+      data: {
+        featureKind: 'datum-point',
+        definition: {
+          kind: 'offset',
+          from: { type: 'datum-point', datumFeatureId: EARLIER },
+          offset: { x: 0, y: 'wall', z: 7.5 }
+        }
+      }
+    });
+  });
+
+  it('keeps a source point that does not resolve now, and says so', () => {
+    const armed = inPlaceEditSeed(feature(stored), EDIT_CTX)!;
+    expect(armed.seed.slots.refs).toEqual([
+      expect.objectContaining({
+        kind: 'point',
+        source: { type: 'datum-point', datumFeatureId: EARLIER }
+      })
+    ]);
+    expect(armed.seed.notice).toBe(
+      'Stored: its saved point no longer resolves · pick it again.'
+    );
+    expect(untouched(feature(stored), {}, EDIT_CTX)).toEqual({
+      tool: 'datum-point',
+      definition: stored.definition
+    });
   });
 });

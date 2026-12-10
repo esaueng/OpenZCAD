@@ -62,7 +62,7 @@ import {
 export type { DrawingBodyTessellation } from './exact-drawing-tessellation';
 import {
   drawingSectionOfShape,
-  DrawingSectionError,
+  DrawingSectionMissError,
   type DrawingSectionBody,
   type DrawingSectionPlane
 } from './exact-drawing-section';
@@ -153,6 +153,7 @@ export type {
 } from './exact-cnc-layout';
 import {
   exactBodyClash,
+  nearPairwiseBodyClash,
   pairwiseBodyClash,
   rowMajorMatrix,
   type PairwiseClashOperand
@@ -425,7 +426,6 @@ export { importMeshFile, type ImportedMeshTriangles } from './mesh-file-import';
 import {
   sanitizeBinaryPly,
   sanitizeBinaryStl,
-  countExportedTriangles,
   sanitizeThreeMf,
   sanitizeThreeMfModel
 } from './mesh-export-sanitize';
@@ -438,7 +438,6 @@ import {
   declareThreeMfUnit,
   explicitAngularTolerance,
   exportLengthScale,
-  measureMeshDeviation,
   type ExportUnitOptions,
   type MeshExportTolerances
 } from './export-units';
@@ -502,13 +501,16 @@ export {
   type MeshExportTolerances
 } from './export-units';
 import {
+  bodyMeshOverlap,
   readMeshQuality,
+  type BodyMeshOverlap,
   type BodyMeshQuality,
   type MeshExportFormat,
   type MeshQualityReport
 } from './exact-shape-utils';
 export {
   readMeshQuality,
+  type BodyMeshOverlap,
   type BodyMeshQuality,
   type MeshExportFormat,
   type MeshQualityReport
@@ -1170,7 +1172,8 @@ export interface ExactKernelAdapter {
     document: ProjectDocument,
     rowId: string,
     request: DrawRowRequest,
-    options?: { cancellation?: BuildCancellationSignal }
+    /** #2552: `yieldControl` lets `cancellation` stop it part way. */
+    options?: RowBuildInterrupt
   ): Promise<DrawRowResult>;
   /**
    * STEP (AP214) of the given bodies, in millimetres unless `options.units`
@@ -1377,8 +1380,10 @@ export interface ExactKernelAdapter {
    * watertightness, triangle count and the measured deviation from the
    * exact faces, per body, at the given deflection (mm) and angular
    * tolerance. `units` is the space the writer tessellates in — the export
-   * unit, or millimetres for GLB — so the float32 mesh measured is the one
-   * saved; deviations are still reported in millimetres. #2498: the
+   * unit, or millimetres for GLB — so the mesh measured is the one saved;
+   * deviations are still reported in millimetres. #2858: its corners are
+   * measured as each of `formats` stores them (float32, six decimals or
+   * every digit; float32 without formats). #2498: the
    * bodies and solids are the mesh writers' own, each part posed where the
    * assembly solved it, and `failures` reads the builds as they do.
    * #2860: of the export's whole request (`MeshQualityOptions`); what the
@@ -1643,6 +1648,23 @@ export interface DrawRowRequest {
   bodyIds: BodyId[];
   /** Each section view's cut, by its plane's key (`sectionPlaneKey`). */
   sections: { key: string; plane: DrawingSectionPlane; bodyIds: BodyId[] }[];
+  /**
+   * #2552: keep every body the build has in `DrawRowResult.geometry`, not
+   * only the ones asked for. Assemble and View draw the whole row from it
+   * (and the row's health reads its status), with no drawing tessellation
+   * or mass of their own.
+   */
+  everyBody?: boolean;
+}
+
+/**
+ * #2552: how a configuration row's build can be stopped part way: the
+ * cancellation it checks, and a turn for the worker's messages between
+ * steps, so a cancellation can arrive while it runs.
+ */
+export interface RowBuildInterrupt {
+  cancellation?: BuildCancellationSignal;
+  yieldControl?: () => Promise<void> | void;
 }
 
 /** What `ExactKernelAdapter.drawConfigurationRow` makes of a row. */
@@ -1655,17 +1677,28 @@ export type DrawRowResult =
       waiting: boolean;
       /**
        * The display geometry of the build, holding only the bodies asked
-       * for (as many as the build has): what dimensions measure.
+       * for (as many as the build has): what dimensions measure. Every
+       * body it has with `DrawRowRequest.everyBody`.
        */
       geometry: GeometryReadyState;
       /** Each asked body's drawing tessellation, as `drawingTessellation`. */
       tessellations: Record<BodyId, DrawingBodyTessellation>;
       /** Why the tessellations could not be made (too large, say). */
       tessellationError?: string;
-      /** Each section's cut bodies, or why it cannot be cut. */
+      /**
+       * Each section's cut bodies, or why it cannot be cut: `missed` when
+       * the plane crosses none of them (#2900), not when the cut failed.
+       * #2554: `missing` names, with why, each body asked of the cut that
+       * the build has no geometry for (hidden or not built in the row):
+       * left out of the cut, and refusing only the views that draw it.
+       */
       sections: Record<
         string,
-        { bodies: Record<BodyId, DrawingSectionBody> } | { refusal: string }
+        | {
+            bodies: Record<BodyId, DrawingSectionBody>;
+            missing?: Record<BodyId, string>;
+          }
+        | { refusal: string; missed?: true; missing?: Record<BodyId, string> }
       >;
       /** Each asked body's mass properties and exact volume. */
       mass: Record<BodyId, DocumentMassRead>;
@@ -3608,13 +3641,18 @@ function exactExportPlanOf(
     return refuse(`Body ${selection.unbuilt} has no exact geometry.`);
   const meshReferences = selection.meshes.map((mesh) => mesh.name);
   if (selection.bodyIds.length === 0)
-    return refuse(
-      meshReferences.length > 0
-        ? [meshReferenceOnlyMessage(meshReferences), selection.heldOutNote]
-            .filter((part) => part !== null)
-            .join(' ')
-        : (selection.heldOutNote ?? EXACT_EXPORT_EMPTY_MESSAGE)
-    );
+    return meshReferences.length > 0
+      ? {
+          ...refuse(
+            [meshReferenceOnlyMessage(meshReferences), selection.heldOutNote]
+              .filter((part) => part !== null)
+              .join(' ')
+          ),
+          // #2460: the refusal keeps the references it names, so the
+          // controls can count them in the STEP scope label.
+          meshReferences
+        }
+      : refuse(selection.heldOutNote ?? EXACT_EXPORT_EMPTY_MESSAGE);
   return {
     bodyIds: selection.bodyIds,
     meshReferences,
@@ -4699,11 +4737,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     const tessellations: Record<BodyId, DrawingBodyTessellation> = {};
     let tessellationError: string | undefined;
     // #2463: one allowance for the whole reply, its bodies and every cut
-    // alike, as `drawingTessellation` has one for its request.
+    // alike, as `drawingTessellation` has one for its request. #2554: a
+    // body or a cut is charged only once it is kept: one refused gives
+    // back what it took, for the cuts after it.
     const budget = { remainingBytes: MAX_DRAWING_TESSELLATION_BYTES };
+    let kept = budget.remainingBytes;
     try {
       for (const bodyId of request.bodyIds) {
         const shape = drawable(bodyId);
+        kept = budget.remainingBytes;
         if (shape)
           tessellations[bodyId] = drawingTessellationOfShape(
             kernel,
@@ -4712,18 +4754,26 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           );
       }
     } catch (error) {
+      budget.remainingBytes = kept;
       tessellationError =
         error instanceof Error ? error.message : String(error);
     }
     const sections: Exclude<DrawRowResult, { kind: 'failed' }>['sections'] = {};
     for (const section of request.sections) {
+      const before = budget.remainingBytes;
+      // #2554: a body the build has no geometry for is left out of the cut,
+      // named, and refuses only the views that draw it, never the others
+      // cut by the same plane.
+      const missing: Record<BodyId, string> = {};
       try {
         const bodies: Record<BodyId, DrawingSectionBody> = {};
         let cut = false;
         for (const bodyId of section.bodyIds) {
           const shape = drawable(bodyId);
-          if (!shape)
-            throw new Error(`Body ${bodyId} has no exact geometry to draw.`);
+          if (!shape) {
+            missing[bodyId] = `Body ${bodyId} has no exact geometry to draw.`;
+            continue;
+          }
           const body = drawingSectionOfShape(
             kernel,
             shape,
@@ -4740,7 +4790,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 ...(body.edgeCurves ? { edgeCurves: body.edgeCurves } : {}),
                 cutFaces: body.cutFaces,
                 edgeTopology: body.edgeTopology,
-                ...(body.approximate ? { approximate: body.approximate } : {})
+                ...(body.approximate ? { approximate: body.approximate } : {}),
+                ...(body.crossed ? { crossed: true as const } : {})
               }
             : {
                 vertices: new Float32Array(),
@@ -4751,17 +4802,27 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 edgeTopology: []
               };
         }
-        if (!cut)
-          throw new DrawingSectionError(
-            'The section line does not cut any body in this view.'
-          );
-        sections[section.key] = { bodies };
+        const absent = Object.values(missing);
+        // Nothing the build has to cut: refused as the first body lacking.
+        if (Object.keys(bodies).length === 0 && absent.length > 0)
+          throw new Error(absent[0]);
+        if (!cut) throw new DrawingSectionMissError();
+        sections[section.key] = {
+          bodies,
+          ...(absent.length > 0 ? { missing } : {})
+        };
       } catch (error) {
+        budget.remainingBytes = before;
         sections[section.key] = {
           refusal:
             error instanceof Error
               ? error.message
-              : 'The section could not be cut.'
+              : 'The section could not be cut.',
+          // #2900: a miss, told apart from a failure.
+          ...(error instanceof DrawingSectionMissError
+            ? { missed: true as const }
+            : {}),
+          ...(Object.keys(missing).length > 0 ? { missing } : {})
         };
       }
     }
@@ -4786,7 +4847,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     document: ProjectDocument,
     rowId: string,
     request: DrawRowRequest,
-    options?: { cancellation?: BuildCancellationSignal }
+    /**
+     * #2552: `yieldControl` gives the worker a turn during the row's solve
+     * and build, so `cancellation` can stop it part way (a row's background
+     * check giving way to the user's own work), as a preview build is.
+     */
+    options?: RowBuildInterrupt
   ): Promise<DrawRowResult> {
     type Pieces = ReturnType<RemusKernelAdapter['drawRowPieces']>;
     let drawn: { geometry: GeometryReadyState; pieces: Pieces } | null = null;
@@ -4818,7 +4884,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             undefined,
             options?.cancellation,
             undefined,
-            undefined,
+            options?.yieldControl,
             true,
             false,
             false,
@@ -4866,13 +4932,15 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           for (const [bodyId, body] of Object.entries(
             ready.bodyRepresentations
           ))
-            if (asked.has(bodyId)) bodyRepresentations[body.bodyId] = body;
+            if (request.everyBody === true || asked.has(bodyId))
+              bodyRepresentations[body.bodyId] = body;
           drawn = {
             geometry: { ...ready, bodyRepresentations },
             pieces
           };
           return last.classified.value;
-        })
+        }),
+      options
     );
     if (result.kind !== 'failed') {
       const { geometry, pieces } = drawn!;
@@ -8939,6 +9007,12 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             // Whoever keeps this preview (a configuration row drawn beside
             // the model) reads a failure in it as one that may yet clear.
             ...(transient ? { waiting: true as const } : {}),
+            // #2807: a shown-only build (another configuration row) lists
+            // its own standard parts: the lengths each placed, and how many
+            // bores of a hole each stands in, as an exact rebuild says them.
+            ...(build.standardParts?.size
+              ? { standardParts: Object.fromEntries(build.standardParts) }
+              : {}),
             // A shown-only build (another configuration row, say) draws its
             // sketches from this build's solve, as an exact rebuild does.
             ...(build.sketchObjectOverrides?.size
@@ -9348,7 +9422,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     source: ProjectDocument,
     applied: ProjectDocument,
     rowId: string,
-    applying: 'row' | 'export'
+    applying: 'row' | 'export',
+    /**
+     * #2552: a caller that can be cancelled (a row's background check)
+     * gives the worker a turn before each sketch it solves, and stops there
+     * once cancelled: never a held failure.
+     */
+    interrupt?: RowBuildInterrupt
   ): Promise<{
     document: ProjectDocument;
     drivenSketchIds: readonly SketchId[];
@@ -9382,6 +9462,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     // A solver that throws (a worker lost, a kernel fault) says nothing of
     // the row: once more, then the whole solve is this moment's failure.
     const solve = async (candidate: ProjectDocument, sketchId: SketchId) => {
+      await interrupt?.yieldControl?.();
+      throwIfBuildCancelled(interrupt?.cancellation);
       try {
         return await this.solveSketch(candidate, sketchId);
       } catch (first) {
@@ -9469,7 +9551,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         state: ExportBuildState
       ) => R
     ) => Promise<R> = (row, classify) =>
-      this.withExportBuild(row, classify, lineageDemand)
+      this.withExportBuild(row, classify, lineageDemand),
+    /** Cancels the row's solve, and gives the worker turns during it. */
+    interrupt?: RowBuildInterrupt
   ): Promise<ConfigurationRowBuild<T>> {
     let driven: readonly SketchId[] = [];
     return buildConfigurationRowWith(document, rowId, {
@@ -9478,7 +9562,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           source,
           applied,
           rowId,
-          'row'
+          'row',
+          interrupt
         );
         driven = solved.drivenSketchIds;
         return solved.document;
@@ -9980,18 +10065,33 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     deflection: number,
     angularTolerance: number
   ): number[] {
-    return solids.flatMap((solid) => {
-      const mesh = kernel.tessellateSolid(solid, deflection, angularTolerance);
-      try {
-        return [
-          ...kernel.deserializeSolids(
-            io.importIndexedMesh(mesh.positions, mesh.indices)
-          )
-        ];
-      } finally {
-        mesh.free();
-      }
-    });
+    return solids.flatMap((solid) =>
+      this.angularExportSolid(kernel, io, solid, deflection, angularTolerance)
+    );
+  }
+
+  /**
+   * One solid of {@link angularExportSolids}. #2946: the mesh check runs
+   * this same rebuild, so it measures (or is refused as) what the writers
+   * are handed.
+   */
+  private angularExportSolid(
+    kernel: RemusKernel,
+    io: RemusIo,
+    solid: number,
+    deflection: number,
+    angularTolerance: number
+  ): number[] {
+    const mesh = kernel.tessellateSolid(solid, deflection, angularTolerance);
+    try {
+      return [
+        ...kernel.deserializeSolids(
+          io.importIndexedMesh(mesh.positions, mesh.indices)
+        )
+      ];
+    } finally {
+      mesh.free();
+    }
   }
 
   async exportIges(
@@ -11438,37 +11538,61 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const placement = placements.get(id);
       return placement ? transformedPoints(vertices, placement) : vertices;
     };
+    const isReference = (id: BodyId) =>
+      !rowSolids.has(id) && !!build.shapes.get(id)?.referenceMesh;
+    for (const id of selected)
+      if (!rowSolids.has(id) && !build.shapes.has(id))
+        throw new Error(`Body ${id} has no geometry to export.`);
+    // #2926: the solids scaled and posed first, as every other mesh export
+    // writes them, then tessellated: the float32 mesh is narrowed once, in
+    // the file's own space. Tessellating in the document's space and placing
+    // after narrowed a far part before moving it (a face at x = 16,777,217
+    // mm moved by -16,777,216 mm was written at 0, not 1).
+    const solidBodies = selected.filter(
+      (id) =>
+        !isReference(id) &&
+        (rowSolids.has(id) || build.shapes.get(id)!.solids.length > 0)
+    );
+    const posed = new Map(
+      (solidBodies.length > 0
+        ? this.exportBodySolidsFor(
+            kernel,
+            build,
+            document,
+            solidBodies,
+            units,
+            true,
+            rowSolids
+          )
+        : []
+      ).map(({ bodyId, solids }) => [bodyId, solids])
+    );
     return selected.flatMap((id) => {
-      const fromRow = rowSolids.get(id);
-      const shape = fromRow
-        ? { solids: [...kernel.deserializeSolids(fromRow.solids)] }
-        : build.shapes.get(id);
-      if (!shape) throw new Error(`Body ${id} has no geometry to export.`);
-      if ('referenceMesh' in shape && shape.referenceMesh) {
+      const reference = isReference(id)
+        ? build.shapes.get(id)!.referenceMesh
+        : undefined;
+      if (reference) {
         return [
           {
             name: id,
             vertices: placed(
               id,
-              shape.referenceMesh.vertices.map((value) => value * scale)
+              reference.vertices.map((value) => value * scale)
             ),
-            indices: shape.referenceMesh.indices
+            indices: reference.indices
           }
         ];
       }
-      return shape.solids.map((solid) => {
+      return (posed.get(id) ?? []).map((solid) => {
         const mesh = kernel.tessellateSolidGroupedBinary(
           solid,
-          deflection / scale,
+          deflection,
           angular ?? undefined
         );
         try {
           return {
             name: id,
-            vertices: placed(
-              id,
-              Float64Array.from(mesh.positions, (value) => value * scale)
-            ),
+            vertices: Float64Array.from(mesh.positions),
             indices: mesh.indices.slice()
           };
         } finally {
@@ -12010,7 +12134,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 ...(body.edgeCurves ? { edgeCurves: body.edgeCurves } : {}),
                 cutFaces: body.cutFaces,
                 edgeTopology: body.edgeTopology,
-                ...(body.approximate ? { approximate: body.approximate } : {})
+                ...(body.approximate ? { approximate: body.approximate } : {}),
+                ...(body.crossed ? { crossed: true as const } : {})
               }
             : {
                 vertices: new Float32Array(),
@@ -12021,10 +12146,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
                 edgeTopology: []
               };
         }
-        if (!cut)
-          throw new DrawingSectionError(
-            'The section line does not cut any body in this view.'
-          );
+        if (!cut) throw new DrawingSectionMissError();
         return result;
       },
       []
@@ -12064,6 +12186,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       tolerances.failures !== undefined
     ).catch(refused);
     const records = await substitutionRecords(tolerances.activeRowFor);
+    // #2858: loaded on a check's request, so the exact chunk does not carry
+    // the writers' precision rules.
+    const written = await import('./mesh-written-precision');
+    // #2946: with an angle, the check runs the writers' own rebuild.
+    const io = angular === null ? null : await loadRemusTranslators();
     return this.withExportBuild(document, (kernel, build) => {
       // #2498: the bodies the mesh writers write, each as they write it:
       // from its part's own row, scaled into the export unit and placed
@@ -12075,6 +12202,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // a format cannot record (`exportMesh`, `exportStl`).
       const listed: BodyId[] = [];
       const rowSolids = new Map<BodyId, RowWrittenBody>();
+      // #2858: the bodies of the file each body is written in.
+      const fileOf = new Map<BodyId, BodyId[]>();
       try {
         for (const file of tolerances.perBody
           ? requested.map((bodyId) => [bodyId])
@@ -12092,8 +12221,10 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           );
           if (records && selection.substitutions.length > 0 && unrecorded)
             throw new Error(records.unrecordedSubstitutionRefusal(unrecorded));
-          for (const bodyId of selection.bodyIds)
+          for (const bodyId of selection.bodyIds) {
             if (!listed.includes(bodyId)) listed.push(bodyId);
+            fileOf.set(bodyId, selection.bodyIds);
+          }
           for (const [bodyId, solid] of selection.rowSolids)
             rowSolids.set(bodyId, solid);
         }
@@ -12140,27 +12271,122 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       const posed = new Map(
         prepared.map(({ bodyId, solids }) => [bodyId, solids])
       );
+      // #2858, #2926: the mesh each selected format writes for a body (how
+      // it meshes, the precision it stores, the triangles it keeps), from
+      // the file it is written in. Without formats, binary STL's: float32,
+      // the coarsest any writer stores.
+      const formsOf = (bodyId: BodyId) => {
+        const file = (fileOf.get(bodyId) ?? [bodyId]).filter((id) =>
+          bodyIds.includes(id)
+        );
+        return written.meshWrittenForms(
+          tolerances.formats,
+          {
+            solidCount: file.reduce(
+              (sum, id) => sum + (posed.get(id)?.length ?? 0),
+              0
+            ),
+            referenceMesh: file.some(
+              (id) =>
+                !rowSolids.has(id) && !!build.shapes.get(id)?.referenceMesh
+            )
+          },
+          angular
+        );
+      };
+      // #2926: each requested format's own figures, in request order.
+      const checkedFormats = tolerances.formats ?? [];
+      const perFormat = checkedFormats.map(() => ({
+        maxDeviation: 0,
+        triangleCount: 0,
+        sampled: false
+      }));
+      const isStl = (format: MeshExportFormat | undefined) =>
+        format === 'stl-binary' || format === 'stl-ascii';
       const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
         const solids = posed.get(bodyId) ?? [];
+        const forms = formsOf(bodyId);
         let boundaryEdges = 0;
         let nonManifoldEdges = 0;
-        let triangleCount = 0;
+        // #2926: a mesh reference has no exact faces to measure, but STL
+        // (the only format that takes one) writes every facet it holds.
+        const reference = rowSolids.has(bodyId)
+          ? undefined
+          : build.shapes.get(bodyId)?.referenceMesh;
+        const referenceFacets = reference
+          ? Math.floor(reference.indices.length / 3)
+          : 0;
+        let triangleCount = isStl(checkedFormats[0] ?? 'stl-binary')
+          ? referenceFacets
+          : 0;
+        checkedFormats.forEach((format, index) => {
+          if (isStl(format)) perFormat[index]!.triangleCount += referenceFacets;
+        });
         let maxDeviation = 0;
         let sampledTriangles = 0;
         let totalTriangles = 0;
         // A body with no solids has nothing to print, which is a failed
         // check, not a vacuous pass.
         let watertight = solids.length > 0;
+        // #2946: with an angle, the writers are handed mesh-backed solids
+        // re-made from the mesh at that angle (`angularExportSolids`).
+        const rebuilds =
+          angular !== null &&
+          forms.some((form) => form.tessellation === 'rebuilt');
+        const direct = forms.some((form) => form.tessellation !== 'rebuilt');
         for (const measured of solids) {
+          // The writers' own rebuild: what it refuses, the export refuses.
+          let rebuild: number[] | null = null;
+          if (rebuilds) {
+            try {
+              rebuild = this.angularExportSolid(
+                kernel,
+                io!,
+                measured,
+                unitDeflection,
+                angular
+              );
+            } catch (error) {
+              refused(error);
+            }
+          }
           // Checked in the same space the export tessellates (scaled into
-          // the export unit and posed before the float32 quantization the
-          // file stores), so the verdict describes the file being written.
-          const quality = readMeshQuality(
-            kernel.meshQuality(measured, unitDeflection, angular)
+          // the export unit and posed before the quantization the file
+          // stores), so the verdict describes the file being written: each
+          // mesh a selected format writes, the worst kept.
+          const qualities: ReturnType<typeof readMeshQuality>[] = [];
+          if (direct)
+            qualities.push(
+              readMeshQuality(
+                kernel.meshQuality(measured, unitDeflection, angular)
+              )
+            );
+          if (rebuild) {
+            const rebuilt = rebuild.map((solid) =>
+              readMeshQuality(kernel.meshQuality(solid, unitDeflection))
+            );
+            qualities.push({
+              boundaryEdges: rebuilt.reduce(
+                (sum, each) => sum + each.boundaryEdges,
+                0
+              ),
+              nonManifoldEdges: rebuilt.reduce(
+                (sum, each) => sum + each.nonManifoldEdges,
+                0
+              ),
+              isWatertight:
+                rebuilt.length > 0 && rebuilt.every((each) => each.isWatertight)
+            });
+          }
+          boundaryEdges += Math.max(
+            0,
+            ...qualities.map((quality) => quality.boundaryEdges)
           );
-          boundaryEdges += quality.boundaryEdges;
-          nonManifoldEdges += quality.nonManifoldEdges;
-          watertight &&= quality.isWatertight;
+          nonManifoldEdges += Math.max(
+            0,
+            ...qualities.map((quality) => quality.nonManifoldEdges)
+          );
+          watertight &&= qualities.every((quality) => quality.isWatertight);
           // The same tessellation, grouped by face, measured against the
           // exact faces: what the tolerance promises, checked rather than
           // assumed.
@@ -12170,26 +12396,58 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             angular
           );
           try {
-            const deviation = measureMeshDeviation({
-              positions: grouped.positions,
-              indices: grouped.indices,
-              faceOffsets: grouped.faceOffsets,
-              faces: kernel.getSolidFaces(measured),
-              isPlanar: (face) => kernel.getSurfaceType(face) === 'plane',
-              distance: (x, y, z, face) =>
-                kernel.pointToFaceDistance(x, y, z, face)[0] ?? 0
-            });
-            // Counted the way the sanitizers filter the written file (zero
-            // area at float32, the precision STL and PLY store), not the
-            // kernel's welded count, which drops a different set.
-            triangleCount += countExportedTriangles(
-              grouped.positions,
-              grouped.indices
+            // #2946: the rebuilt solids' triangles, grouped by the exact
+            // face each came from in the mesh the rebuild was made of.
+            let rebuilt:
+              ReturnType<typeof written.rebuiltWrittenMesh> | undefined;
+            if (rebuild) {
+              const source = written.groupedFloat64Mesh(kernel, measured, {
+                deflection: unitDeflection,
+                angular
+              });
+              if (!source)
+                throw new Error(
+                  'The mesh check could not read this tessellation at the precision the selected format writes.'
+                );
+              rebuilt = written.rebuiltWrittenMesh(
+                kernel,
+                source,
+                kernel.getSolidFaces(measured).length,
+                rebuild,
+                unitDeflection
+              );
+            }
+            // #2858, #2926: each selected format's own mesh, at the corners
+            // it stores, worst kept: what the files promise. The triangles
+            // are counted as the first format's file keeps them (its
+            // writer's and sanitizer's filters), not the kernel's welded
+            // count, which drops a different set.
+            const deviation = written.measureWrittenSolid(
+              kernel,
+              measured,
+              grouped,
+              forms,
+              {
+                deflection: unitDeflection,
+                angular,
+                ...(rebuilt ? { rebuilt } : {})
+              }
             );
+            triangleCount += deviation.triangleCount;
             maxDeviation = Math.max(
               maxDeviation,
               deviation.maxDeviation * unitMm
             );
+            deviation.forms.forEach((form, index) => {
+              const entry = perFormat[index];
+              if (!entry) return;
+              entry.maxDeviation = Math.max(
+                entry.maxDeviation,
+                form.maxDeviation * unitMm
+              );
+              entry.triangleCount += form.triangleCount;
+              entry.sampled ||= form.sampled;
+            });
             sampledTriangles += deviation.sampledTriangles;
             totalTriangles += deviation.totalTriangles;
           } finally {
@@ -12207,10 +12465,34 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           totalTriangles
         };
       });
+      // #2367: closed bodies can still share material, which no per-body
+      // watertightness sees. The exact clash query (AS04's) on every pair
+      // whose boxes meet, posed where the files place them; touching and
+      // unknown pairs are kept apart from overlaps, and an unknown is never
+      // read as clear. A mesh reference has no exact solid to clash, so
+      // each of its pairs is unknown rather than left out.
+      const overlaps: BodyMeshOverlap[] = [];
+      const operands: PairwiseClashOperand<BodyId>[] = bodyIds.map((bodyId) =>
+        !rowSolids.has(bodyId) && build.shapes.get(bodyId)?.referenceMesh
+          ? {
+              id: bodyId,
+              unknown: {
+                kind: 'unknown',
+                reason: 'mesh_reference',
+                message: 'a mesh reference has no exact solid to check'
+              }
+            }
+          : { id: bodyId, solids: posed.get(bodyId) ?? [] }
+      );
+      for (const { a, b, verdict } of nearPairwiseBodyClash(kernel, operands)) {
+        const overlap = bodyMeshOverlap(a, b, verdict, unitMm ** 3);
+        if (overlap) overlaps.push(overlap);
+      }
       return {
         watertight:
           bodies.length > 0 && bodies.every((body) => body.watertight),
         bodies,
+        overlaps,
         triangleCount: bodies.reduce(
           (sum, body) => sum + body.triangleCount,
           0
@@ -12218,7 +12500,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         maxDeviation: Math.max(0, ...bodies.map((body) => body.maxDeviation)),
         sampled: bodies.some(
           (body) => body.sampledTriangles < body.totalTriangles
-        )
+        ),
+        ...(tolerances.formats ? { formats: perFormat } : {})
       };
     });
   }

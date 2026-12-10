@@ -19,6 +19,7 @@ import { FeatureHistoryPanel } from './FeatureHistoryPanel';
 import { HistoryRevealContext } from './historyReveal';
 import { blockedFailures, failedFeatureIds } from '../lib/featureRepair';
 import { FeatureBuildError } from '../lib/featureValidation';
+import { mirroredHolesFixture } from '../test/mirroredHolesFixture';
 import {
   MIRROR_SOURCE_UNAVAILABLE,
   TARGET_BODY_UNAVAILABLE
@@ -739,4 +740,29 @@ describe('an untyped warning on the History details', () => {
     show(document, plate.id);
     expect(screen.queryByText('Needs repair')).toBeNull();
   });
+});
+
+it('lists every feature a mirror pattern repeats under Uses (#2397)', () => {
+  const { document, holes } = mirroredHolesFixture();
+  const pattern = listFeaturesInOrder(document).at(-1)!;
+  render(
+    <FeatureHistoryPanel
+      document={document}
+      selectedId={pattern.id}
+      failure={null}
+      onSelect={vi.fn()}
+      onDismissFailure={vi.fn()}
+    />
+  );
+  const details = screen.getByRole('region', { name: 'History details' });
+  expect(details).toHaveTextContent('Uses 2 earlier features');
+  expect(
+    screen.getByRole('button', { name: `Inspect ${holes[0]!.name}` })
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole('button', { name: `Inspect ${holes[2]!.name}` })
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole('button', { name: `Inspect ${holes[1]!.name}` })
+  ).toBeNull();
 });

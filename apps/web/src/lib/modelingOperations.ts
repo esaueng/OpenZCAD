@@ -660,8 +660,12 @@ export function modelingFeatureUpdate(
           path,
           mode,
           ...(guide === undefined ? {} : { guide }),
-          // Kept as built: an edit never changes how the sweep is made.
-          ...(construction === undefined ? {} : { construction })
+          // Kept as built: an edit never changes how the sweep is made. An
+          // edited sampled sweep chains its path from the profile's end
+          // (#2841).
+          ...(construction === undefined
+            ? { pathOrder: 'chained' as const }
+            : { construction })
         },
         ...(guide === undefined ? { clearData: ['guide'] } : {})
       };
@@ -1295,8 +1299,9 @@ export function buildModelingOperationSubmission(
         ...(state.value.guideId === ''
           ? {}
           : { guide: requirePath(state.value.guideId, pathOptions) }),
+        // #2841: a sampled sweep chains its path from the profile's end.
         ...(state.value.construction === undefined
-          ? {}
+          ? { pathOrder: 'chained' as const }
           : { construction: state.value.construction })
       }
     };

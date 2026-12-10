@@ -7,6 +7,8 @@
 :root {
   /* The sidebar's width; the motion timeline starts past it. */
   --assembly-sidebar-w: 304px;
+  /* Its header and first rows, which a notice never takes (below). */
+  --assembly-sidebar-least-h: 132px;
 }
 
 /* ── The sidebar island ──────────────────────────────────── */
@@ -16,11 +18,78 @@
   z-index: var(--z-inspector-float);
   top: var(--stage-top);
   left: var(--island-gap);
-  bottom: calc(var(--island-gap) * 2 + var(--readout-reserve, 0px));
+  bottom: max(
+    calc(var(--island-gap) * 2 + var(--readout-reserve, 0px)),
+    var(--assembly-notice-foot, 0px)
+  );
   width: min(var(--assembly-sidebar-w), calc(100% - var(--island-gap) * 2));
   display: flex;
   flex-direction: column;
   pointer-events: none;
+}
+
+/* The notices over the search bar (quiet-stage.css: the status row, the
+   activity card, the Undo toast) know nothing of this sidebar. Their rows
+   start past the tool column's room (200px in on a phone), inside its
+   304px, and centre on the search bar: the open sidebar, reaching the
+   stage's foot, covered most of an import's refusal and its file name at
+   390 × 844 (#2420), its left half at 600 and 768px, and the card's first
+   32px at 1024 × 768. While one is up the sidebar ends above the stack, by
+   the heights the lane reserves for it (the status row, or the card's or
+   the refusal's measured height, each with its 12px gap, then the Undo
+   toast's 34px and gap), and its sections scroll in what is left. It
+   keeps its header and first rows, though (--assembly-sidebar-least-h):
+   at 390 × 380 a refusal's card left it 113px, and under a motion
+   timeline next to nothing (review of #2961). There the card's end, with
+   its Dismiss, still stands clear past the sidebar's 314px. Each
+   rule names the float as its subject, so a notice coming and going
+   restyles the sidebar, not the whole stage
+   (test/has-invalidation-scope.test.ts). */
+.viewer-area:has(.workspace-toast:not(.hidden)) > .assembly-panel-float {
+  --assembly-notice-status: 40px;
+}
+
+.viewer-area:has(.workspace-toast.is-refusal) > .assembly-panel-float {
+  --assembly-notice-status: calc(var(--workspace-toast-live-h, 28px) + 12px);
+}
+
+.viewer-area:has(.activity-lane > .activity-pill) > .assembly-panel-float {
+  --assembly-notice-status: calc(var(--activity-pill-live-h, 58px) + 12px);
+}
+
+.viewer-area:has(.toast:not(.closing)) > .assembly-panel-float {
+  --assembly-notice-undo: 46px;
+}
+
+.viewer-area:has(
+    :is(
+      .workspace-toast:not(.hidden),
+      .activity-lane > .activity-pill,
+      .toast:not(.closing)
+    )
+  )
+  > .assembly-panel-float {
+  --assembly-notice-foot: min(
+    calc(
+      var(--lane-base, 52px) + var(--assembly-notice-status, 0px) +
+        var(--assembly-notice-undo, 0px)
+    ),
+    calc(100% - var(--stage-top) - var(--assembly-sidebar-least-h))
+  );
+}
+
+/* A phone's stage beside the sidebar left the rows 180px (150px at 360px),
+   so a refusal's reason and a long file name stood in a narrow column,
+   eight or nine letters a line (#2420). Over the sidebar's foot they take
+   the stage's width instead, as they do beside a phone's panel in the lane
+   (quiet-stage.css), off the search bar's centre: the bar keeps its place
+   beside the ruler, and a span centred on it is never wider. */
+@media (max-width: 520px) {
+  .viewer-area:has(> .assembly-panel-float)
+    :is(.workspace-toast, .activity-lane, .toast) {
+    --notice-start: var(--island-gap);
+    --notice-least-w: 100vw;
+  }
 }
 
 .assembly-panel {
@@ -244,8 +313,15 @@
 
 /* ── The Assembly panel ──────────────────────────────────── */
 
+/* The title, the status chip and the actions share one row while they fit.
+   A warning chip ("1 can’t move") left no room in the 304px sidebar: it
+   squeezed Make it move to three lines and pushed Joint ~28px past the
+   sidebar's edge, cut and partly unclickable (#2374). The actions now wrap
+   below as one group, kept right, each label on one line; a chip too long
+   for its row ends in an ellipsis instead of widening the header. */
 .assembly-panel-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
@@ -253,13 +329,32 @@
 }
 
 .assembly-panel-title {
+  flex: none;
   margin: 0;
   font-size: var(--fs-base);
   font-weight: var(--fw-medium);
 }
 
 .assembly-panel-header .assembly-chip {
-  margin-right: auto;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  line-height: 20px;
+  text-overflow: ellipsis;
+}
+
+.assembly-panel-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+
+.assembly-panel-actions .assembly-tool-button {
+  flex: none;
+  white-space: nowrap;
 }
 
 .assembly-tool-button {

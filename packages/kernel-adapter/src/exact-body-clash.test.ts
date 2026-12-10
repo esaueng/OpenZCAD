@@ -5,6 +5,7 @@ import {
   combineClashVerdicts,
   exactBodyClash,
   exactSolidClash,
+  nearPairwiseBodyClash,
   pairwiseBodyClash,
   rowMajorMatrix
 } from './exact-body-clash';
@@ -264,6 +265,93 @@ describe('exact body clash (M09, shared by AS04)', () => {
       { a: 'b', b: 'c', verdict: unknown }
     ]);
     expect(pairs[1]!.verdict.kind).toBe('clear');
+  });
+});
+
+describe('near pairwise clash (#2367)', () => {
+  /** The kernel, counting every query but the bounding box. */
+  function counting(kernel: RemusKernel) {
+    const calls: string[] = [];
+    const proxy = new Proxy(kernel, {
+      get(target, key, receiver) {
+        const value = Reflect.get(target, key, receiver) as unknown;
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) => {
+          if (key !== 'boundingBox') calls.push(String(key));
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+    });
+    return { kernel: proxy, calls };
+  }
+
+  it('queries no pair of bodies whose boxes are apart', () => {
+    const real = new RemusKernel();
+    const operands = Array.from({ length: 40 }, (_, index) => ({
+      id: index,
+      solids: [
+        moved(
+          real,
+          real.makeBox(1, 1, 1),
+          (index % 8) * 3,
+          Math.floor(index / 8) * 3,
+          0
+        )
+      ]
+    }));
+    const { kernel, calls } = counting(real);
+    expect(nearPairwiseBodyClash(kernel, operands)).toEqual([]);
+    // 780 pairs, every one apart: no boolean and no distance query.
+    expect(calls).toEqual([]);
+    // Each pair is held to its own scale: a body a million kilometres off
+    // does not widen the grid's tolerance to a metre and pull its pairs in.
+    const outlier = {
+      id: 40,
+      solids: [moved(real, real.makeBox(1, 1, 1), 1e12, 0, 0)]
+    };
+    const spread = counting(real);
+    expect(
+      nearPairwiseBodyClash(spread.kernel, [...operands, outlier])
+    ).toEqual([]);
+    expect(spread.calls).toEqual([]);
+  });
+
+  it('answers the pairs that meet as the full pairwise query does, in input order', () => {
+    const kernel = new RemusKernel();
+    const operands = [
+      { id: 'far', solids: [moved(kernel, kernel.makeBox(2, 2, 2), 50, 0, 0)] },
+      { id: 'low', solids: [kernel.makeBox(4, 6, 1)] },
+      { id: 'high', solids: [moved(kernel, kernel.makeBox(4, 6, 1), 0, 0, 1)] },
+      {
+        id: 'sunk',
+        solids: [moved(kernel, kernel.makeBox(4, 6, 1.5), 0, 0, -1)]
+      },
+      {
+        id: 'scan',
+        unknown: { kind: 'unknown' as const, reason: 'r', message: 'm' }
+      },
+      { id: 'empty', solids: [] }
+    ];
+    const near = nearPairwiseBodyClash(kernel, operands);
+    const full = pairwiseBodyClash(kernel, operands);
+    const isNear = ({ a, b }: { a: string; b: string }) =>
+      near.some((pair) => pair.a === a && pair.b === b);
+    expect(near).toEqual(full.filter(isNear));
+    expect(near.map(({ a, b, verdict }) => [a, b, verdict.kind])).toEqual([
+      ['far', 'scan', 'unknown'],
+      ['low', 'high', 'clear'],
+      ['low', 'sunk', 'interference'],
+      ['low', 'scan', 'unknown'],
+      ['high', 'scan', 'unknown'],
+      ['sunk', 'scan', 'unknown'],
+      ['scan', 'empty', 'unknown']
+    ]);
+    expect(near[1]!.verdict).toMatchObject({ touching: true });
+    // Every pair it leaves out is apart and not touching in the full query.
+    for (const pair of full) {
+      if (isNear(pair)) continue;
+      expect(pair.verdict).toMatchObject({ kind: 'clear', touching: false });
+    }
   });
 });
 

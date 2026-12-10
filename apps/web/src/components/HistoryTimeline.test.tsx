@@ -351,6 +351,47 @@ describe('HistoryTimeline', () => {
     );
   });
 
+  it('describes a transform row by what it authors (#2395)', () => {
+    const zero = { x: 0, y: 0, z: 0 };
+    renderTimeline({
+      features: [
+        feature(1, {
+          featureKind: 'transform',
+          targetBodyId: 'body_box',
+          transform: {
+            translation: zero,
+            rotationDeg: zero,
+            scale: 2,
+            pivot: { x: 5, y: 5, z: 5 }
+          }
+        }),
+        feature(2, {
+          featureKind: 'transform',
+          targetBodyId: 'body_box',
+          transform: { translation: { x: 10, y: 0, z: 0 }, rotationDeg: zero }
+        }),
+        feature(3, {
+          featureKind: 'transform',
+          targetBodyId: 'body_box',
+          transform: {
+            translation: { x: 10, y: 0, z: 0 },
+            rotationDeg: { x: 0, y: 0, z: 45 },
+            scale: 2
+          }
+        })
+      ]
+    });
+    const title = (name: string) =>
+      row(name).querySelector('.feature-row-main')!.getAttribute('title');
+    expect(title('Feature 1')).toMatch(/^Feature 1 — Scale\b/);
+    expect(title('Feature 1')).not.toContain('Move');
+    expect(title('Feature 2')).toMatch(/^Feature 2 — Move \/ Rotate\b/);
+    expect(title('Feature 2')).not.toContain('Scale');
+    expect(title('Feature 3')).toMatch(
+      /^Feature 3 — Move \/ Rotate \/ Scale\b/
+    );
+  });
+
   it('offers Show latest operation only while the latest row is scrolled away', () => {
     renderTimeline();
     // Every row fits: the latest is already in view.
@@ -1611,5 +1652,72 @@ describe('featureIcon with a forged selector', () => {
     expect(() => renderTimeline({ features: rows })).not.toThrow();
     expect(row('Feature 1')).toBeTruthy();
     expect(row('Feature 2')).toBeTruthy();
+  });
+});
+
+describe('HistoryTimeline over a previewed version (#2431)', () => {
+  const version = {
+    featureIds: new Set(['feature-1', 'feature-2']),
+    bodyIds: new Set<string>(),
+    imageIds: new Set<string>()
+  };
+
+  it('marks the steps the previewed version does not have, and says so above the list', () => {
+    renderTimeline({ previewedVersion: version });
+    for (const name of ['Feature 1', 'Feature 2']) {
+      expect(row(name)).not.toHaveClass('is-live-only');
+      expect(row(name).querySelector('.feature-row-main')).not.toHaveAttribute(
+        'title',
+        expect.stringContaining('Not in the version')
+      );
+    }
+    for (const name of ['Feature 3', 'Feature 4']) {
+      const marked = row(name);
+      expect(marked).toHaveClass('is-live-only');
+      expect(marked.querySelector('.history-row-status.is-live-only')).not.toBe(
+        null
+      );
+      expect(marked.querySelector('.feature-row-main')).toHaveTextContent(
+        'not in the previewed version'
+      );
+      expect(marked.querySelector('.feature-row-main')).toHaveAttribute(
+        'title',
+        expect.stringContaining(
+          'Not in the version being previewed: added to the project since.'
+        )
+      );
+    }
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'Listing the project, not the previewed version · 2 steps not in it'
+    );
+  });
+
+  it('keeps a live-only failure in Problems, so previewing does not turn its filter off', async () => {
+    // The project's only failure was added after the version: marking it
+    // live-only must not hide it from Problems, whose filter turns off at
+    // zero problems and would stay off once the preview closed.
+    const user = userEvent.setup();
+    const { container, rerender, props } = renderTimeline({
+      findOpen: true,
+      failedFeatureIds: new Set(['feature-4' as FeatureId])
+    });
+    const toggle = screen.getByRole('button', { name: 'Problems' });
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    rerender(<HistoryTimeline {...props} previewedVersion={version} />);
+    expect(toggle).toBeEnabled();
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    const rows = container.querySelectorAll('.feature-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveClass('is-live-only');
+    rerender(<HistoryTimeline {...props} />);
+    expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    expect(container.querySelectorAll('.feature-row')).toHaveLength(1);
+  });
+
+  it('marks nothing, and adds no note, while no version is previewed', () => {
+    renderTimeline();
+    expect(document.querySelector('.is-live-only')).toBeNull();
+    expect(screen.queryByRole('note')).toBeNull();
   });
 });

@@ -383,17 +383,23 @@ export const assemblyRuntime = {
    * to it follow it rather than a value an earlier scrub left behind.
    * False when a closed loop refused the value and nothing changed (a typed
    * value it cannot reach): the caller then commits nothing.
+   *
+   * `endPlayback`: the edit ends whatever plays, as `stop` would, and starts
+   * from the saved pose. It does so only once the value is accepted: a
+   * refused one leaves the playback, and the pose it shows, running (#2876).
    */
   setOverride(
     jointId: string,
     values: readonly number[] | null,
     dof?: number,
-    mode: LoopDriveMode = 'gesture'
+    mode: LoopDriveMode = 'gesture',
+    { endPlayback = false }: { endPlayback?: boolean } = {}
   ): boolean {
     // An edit during a preview starts from the saved pose: it drops the
     // preview, and the transient values under it, rather than build on them.
-    const previewing = state.preview !== null;
-    let overrides = previewing
+    // So does one that ends playback.
+    const fresh = state.preview !== null || endPlayback;
+    let overrides = fresh
       ? new Map<string, readonly number[]>()
       : new Map(state.editOverrides);
     let loopNotice: AssemblyLoopDiagnostic | null = null;
@@ -409,6 +415,7 @@ export const assemblyRuntime = {
       patch({ loopNotice: looped.notice });
       return false;
     }
+    const ended = endPlayback ? { playback: null } : {};
     if (looped) {
       overrides = looped.overrides;
       loopNotice = looped.notice;
@@ -416,8 +423,9 @@ export const assemblyRuntime = {
     else overrides.delete(jointId);
     if (!values || dof === undefined) {
       patch(
-        previewing
+        fresh
           ? {
+              ...ended,
               editOverrides: overrides,
               editDrivers: [],
               moved: [],
@@ -437,9 +445,10 @@ export const assemblyRuntime = {
             ...list.filter((d) => d.jointId !== jointId || d.dof !== dof)
           ];
     patch({
+      ...ended,
       editOverrides: overrides,
-      editDrivers: toFront(previewing ? [] : state.editDrivers),
-      moved: toFront(previewing ? [] : state.moved),
+      editDrivers: toFront(fresh ? [] : state.editDrivers),
+      moved: toFront(fresh ? [] : state.moved),
       loopNotice
     });
     return true;
@@ -575,7 +584,9 @@ export const assemblyRuntime = {
         startedAtMs: performance.now(),
         ...(cycles !== undefined ? { cycles } : {})
       },
-      selectedJointId: jointId
+      selectedJointId: jointId,
+      // Its frames keep only a notice a value refused while it plays.
+      loopNotice: null
     });
   },
   startStudy(studyId: string, speed = 1, fromS = state.studyTimeS): void {
@@ -589,6 +600,15 @@ export const assemblyRuntime = {
       },
       selectedStudyId: studyId
     });
+  },
+  /**
+   * Stops a motion study's clock where it is, keeping the pose it shows,
+   * as a pause at that frame would (#2835). Anything else playing is left
+   * to `stop`.
+   */
+  pauseStudy(): void {
+    if (state.playback?.kind !== 'study') return;
+    patch({ playback: null });
   },
   /** Stops playback; the parts return to their saved values. */
   stop(): void {

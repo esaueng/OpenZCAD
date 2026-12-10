@@ -320,8 +320,13 @@ describe('validated feature commit', () => {
         featureName: 'Approximate profile',
         featureId: resultFeatureId,
         resultBodyId,
+        validatingMessage: 'Checking the copy of Error Check…',
         successMessage: 'Duplicated Error Check.'
       });
+    });
+    // #2449: and so is the progress line before it.
+    expect(onStatus).toHaveBeenCalledWith('Checking the copy of Error Check…', {
+      tone: 'ready'
     });
     expect(onStatus).toHaveBeenLastCalledWith('Duplicated Error Check.', {
       tone: 'ready'
@@ -1253,7 +1258,8 @@ describe('validated STEP import', () => {
       refusal: true
     });
     expect(onStatus.mock.calls[0]).toEqual([
-      'Rebuilding frame.step with the exact geometry kernel…'
+      'Rebuilding frame.step with the exact geometry kernel…',
+      { tone: 'ready' }
     ]);
     // An import has no feature form; its refusal must not land in whichever
     // inspector happens to be open.
@@ -1555,12 +1561,15 @@ describe('the validated commit lock', () => {
       expect(stale).not.toBeNull();
       stale?.release();
 
+      expect(result.current.isRunning()).toBe(false);
       const first = result.current.run(running.command, {
         featureName: 'Running',
         resultBodyId: running.ids.bodyId,
         successMessage: 'running'
       });
       await flush();
+      // #2424: a saved-version preview reads this before its quiet close.
+      expect(result.current.isRunning()).toBe(true);
 
       // The turned-away import's `finally` fires, late, on a reservation whose
       // lock somebody else now holds.
@@ -1581,6 +1590,7 @@ describe('the validated commit lock', () => {
       listFeaturesInOrder(manager.document).map((feature) => feature.name)
     ).toEqual(['Running']);
     // And the lock really was let go once the run that owned it finished.
+    expect(result.current.isRunning()).toBe(false);
     const afterwards = result.current.reserve();
     expect(afterwards).not.toBeNull();
     afterwards?.release();

@@ -61,6 +61,94 @@ export interface SheetStroke {
   closed?: boolean;
   /** Filled rather than outlined (dimension arrowheads); implies closed. */
   filled?: boolean;
+  /**
+   * #2877: a view's line that bends on the paper: a curved edge or
+   * silhouette sampled to the display tolerance (`polylineBendsOnPaper`).
+   * Every writer draws it as straight segments; an export that keeps
+   * geometry (DXF, SVG) says so (`sheetSampledCurveCount`).
+   */
+  sampled?: true;
+}
+
+/**
+ * How far off one straight line, in paper millimetres, a view's line must
+ * stray to be a curve: the SVG writes a thousandth of a millimetre, so a
+ * smaller bend never reaches a file, and it sits well above the rounding a
+ * straight edge's samples carry.
+ */
+const SAMPLED_BEND_MM = 1e-3;
+
+/** The points of a flat `[x0, y0, …]` line, repeated points dropped. */
+function distinctPoints(points: readonly number[]): {
+  xs: number[];
+  ys: number[];
+} {
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i + 1 < points.length; i += 2) {
+    const x = points[i]!;
+    const y = points[i + 1]!;
+    const last = xs.length - 1;
+    if (last >= 0 && Math.hypot(x - xs[last]!, y - ys[last]!) <= 1e-9) continue;
+    xs.push(x);
+    ys.push(y);
+  }
+  return { xs, ys };
+}
+
+/**
+ * #2877: whether flat `[x0, y0, x1, y1, …]` paper points leave the straight
+ * line through them by more than `SAMPLED_BEND_MM`, measured from the line
+ * through the first point and the point farthest from it (which a closed
+ * curve, first point repeated last, has too). A projected view line is one
+ * edge's or one silhouette's: a straight edge projects straight, so a line
+ * that bends is a curve written as its chords. The one exception, a mesh
+ * section's cut outline across flat faces, whose corners bend it, the
+ * projection names (`ViewProjection.visibleStraight`). Linear in the points.
+ */
+export function polylineBendsOnPaper(points: readonly number[]): boolean {
+  const { xs, ys } = distinctPoints(points);
+  const count = xs.length;
+  if (count < 3) return false;
+  let far = 0;
+  let farDistance = 0;
+  for (let i = 1; i < count; i += 1) {
+    const distance = Math.hypot(xs[i]! - xs[0]!, ys[i]! - ys[0]!);
+    if (distance > farDistance) {
+      farDistance = distance;
+      far = i;
+    }
+  }
+  if (farDistance <= SAMPLED_BEND_MM) return false;
+  const dx = (xs[far]! - xs[0]!) / farDistance;
+  const dy = (ys[far]! - ys[0]!) / farDistance;
+  for (let i = 1; i < count; i += 1)
+    if (
+      Math.abs((xs[i]! - xs[0]!) * dy - (ys[i]! - ys[0]!) * dx) >
+      SAMPLED_BEND_MM
+    )
+      return true;
+  return false;
+}
+
+/**
+ * A view's line as a stroke, marked when it is a sampled curve (#2877):
+ * when it bends, unless the projection says it is straight-sided.
+ */
+function viewStroke(
+  kind: 'visible' | 'hidden',
+  points: number[],
+  closed?: boolean,
+  straightSided?: boolean
+): SheetStroke {
+  return {
+    kind,
+    points,
+    ...(closed ? { closed: true as const } : {}),
+    ...(!straightSided && polylineBendsOnPaper(points)
+      ? { sampled: true as const }
+      : {})
+  };
 }
 
 export interface SheetText {
@@ -2485,6 +2573,8 @@ export function composeSheetPage(
       const straight =
         kind === 'hidden' ? projection.hiddenStraight : undefined;
       const straightDrawn: number[][] = [];
+      // #2877: per piece of a visible line, whether it is straight-sided.
+      const straightSided: boolean[] = [];
       lines.forEach((line, index) => {
         let drawn: number[][];
         if (clip) {
@@ -2504,6 +2594,7 @@ export function composeSheetPage(
         }
         for (const piece of drawn) {
           if (straight?.[index]) {
+            // The kernel calls it straight: never a sampled curve.
             strokes.push({ kind, points: piece });
             straightDrawn.push(piece);
             continue;
@@ -2511,6 +2602,9 @@ export function composeSheetPage(
           pieces.push(piece);
           sources.push(projection.hiddenSources?.[index]);
           curveOf.push(hiddenCurves?.[index] ?? -1);
+          straightSided.push(
+            kind === 'visible' && projection.visibleStraight?.[index] === 1
+          );
         }
       });
       // #2073: hidden pieces joined, so the dash runs on along a curve.
@@ -2527,12 +2621,11 @@ export function composeSheetPage(
             : undefined,
           straightDrawn
         ))
-          strokes.push({
-            kind,
-            points: run.points,
-            ...(run.closed ? { closed: true } : {})
-          });
-      else for (const points of pieces) strokes.push({ kind, points });
+          strokes.push(viewStroke(kind, run.points, run.closed));
+      else
+        pieces.forEach((points, index) =>
+          strokes.push(viewStroke(kind, points, false, straightSided[index]))
+        );
     }
     // M01: cosmetic threads, drawn by convention over the view's lines.
     const threads = context.cosmeticThreads?.(view);

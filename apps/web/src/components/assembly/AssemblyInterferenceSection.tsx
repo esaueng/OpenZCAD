@@ -132,8 +132,9 @@ export function AssemblyInterferenceSection({
     exploded,
     explodeOverrides
   });
-  // AS09: `open` when a loop the solver drives does not close at the rest
-  // position; there is no assembled pose to check until it does.
+  // AS09: `open` when a loop is open at the rest position (a driven loop
+  // that does not close, or a declined one that does not line up, #2892);
+  // there is no assembled pose to check until it closes.
   const { operands, missing, open } = useMemo(
     () => assemblyInterferenceOperands(document),
     [document]

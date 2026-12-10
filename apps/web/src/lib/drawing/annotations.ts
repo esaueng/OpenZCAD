@@ -1150,6 +1150,12 @@ export type ResolvedAnnotation =
       from: UV;
       to: UV;
       value: number;
+      /**
+       * #2392: a Distance between targets at different depths along the
+       * view direction: `value` is the gap the view plane shows, and the
+       * label ends in {@link PROJECTED_DISTANCE_QUALIFIER}.
+       */
+      projected?: true;
       label: string;
       /** v68: a stacked or framed label's parts; absent is `label` alone. */
       text?: DimensionText;
@@ -1776,6 +1782,12 @@ interface ViewPoint {
   depth: number;
   /** The same point in model space. */
   model: Vector3;
+  /**
+   * #2392: at an intersection mark, the second edge's depth where the two
+   * edges cross on the page (`depth` is the first's). They differ when the
+   * edges pass each other at different depths.
+   */
+  crossDepth?: number;
 }
 
 /** {@link edgeEndsInPageOrder}, keeping each end's depth. */
@@ -2334,7 +2346,9 @@ function resolveToleranceAnnotation(
 function straightEnds(
   view: DrawingView,
   edge: EdgeTopology
-): { ok: true; ends: [UV, UV] } | { ok: false; reason: AnnotationBreak } {
+):
+  | { ok: true; ends: [UV, UV]; depth: number }
+  | { ok: false; reason: AnnotationBreak } {
   if (edge.curve?.type !== 'LINE') return { ok: false, reason: 'not-straight' };
   const ends = edgeEndsWithDepth(view, edge);
   if (!ends) return { ok: false, reason: 'not-straight' };
@@ -2345,7 +2359,9 @@ function straightEnds(
   // it makes on the page is not the part's.
   if (!parallelToView(a, b, length))
     return { ok: false, reason: 'foreshortened' };
-  return { ok: true, ends: [a.uv, b.uv] };
+  // Its middle's depth: the ends agree within that tolerance, and neither
+  // stands for the line better than the other.
+  return { ok: true, ends: [a.uv, b.uv], depth: (a.depth + b.depth) / 2 };
 }
 
 /** v73: the sheet's annotations by id, for points that marks mark. */
@@ -2367,7 +2383,7 @@ function crossing(
   view: DrawingView,
   edges: readonly EdgeTopology[]
 ):
-  | { ok: true; point: UV; depth: number; near: [UV, UV] }
+  | { ok: true; point: UV; depth: number; crossDepth: number; near: [UV, UV] }
   | { ok: false; reason: AnnotationBreak } {
   // Where the lines cross on the page: an edge sloping into the view still
   // has one, so only straightness is asked of it, not true length.
@@ -2396,6 +2412,9 @@ function crossing(
   const t =
     ((a2.uv[0] - a1.uv[0]) * e2[1] - (a2.uv[1] - a1.uv[1]) * e2[0]) / cross;
   const point: UV = [a1.uv[0] + t * e1[0], a1.uv[1] + t * e1[1]];
+  // The same point along the second line.
+  const s =
+    ((a2.uv[0] - a1.uv[0]) * e1[1] - (a2.uv[1] - a1.uv[1]) * e1[0]) / cross;
   const nearer = ([a, b]: [ViewPoint, ViewPoint]): UV =>
     Math.hypot(a.uv[0] - point[0], a.uv[1] - point[1]) <=
     Math.hypot(b.uv[0] - point[0], b.uv[1] - point[1])
@@ -2405,6 +2424,7 @@ function crossing(
     ok: true,
     point,
     depth: a1.depth + t * (b1.depth - a1.depth),
+    crossDepth: a2.depth + s * (b2.depth - a2.depth),
     near: [nearer(lines[0]!), nearer(lines[1]!)]
   };
 }
@@ -2432,13 +2452,91 @@ function markPoint(
   if (edges[0] === edges[1]) return { ok: false, reason: 'ambiguous' };
   const crossed = crossing(view, edges);
   if (!crossed.ok) return crossed;
-  return { ok: true, point: pointAt(frame, crossed.point, crossed.depth) };
+  return {
+    ok: true,
+    point: {
+      ...pointAt(frame, crossed.point, crossed.depth),
+      crossDepth: crossed.crossDepth
+    }
+  };
 }
 
-/** v75: a distance target in the view: a disc (a point is one of radius 0) or a line. */
-type DistanceShape =
+/**
+ * v75: a distance target in the view: a disc (a point is one of radius 0) or
+ * a line. #2392: `depths` are the depths along the view direction of what
+ * it stands on (a line's middle, a crossing's two edges, a centreline's
+ * points or edge ends), undefined where one cannot be read; `span` is its
+ * drawn length (0 for a disc), which sizes the tolerance they are compared
+ * within.
+ */
+type DistanceShape = (
   | { kind: 'disc'; center: UV; depth: number; radius: number }
-  | { kind: 'line'; a: UV; b: UV };
+  | { kind: 'line'; a: UV; b: UV }
+) & { depths: readonly (number | undefined)[]; span: number };
+
+/**
+ * #2392: what a Distance whose targets lie at different depths along the
+ * view direction appends to its value. It measures the gap the view plane
+ * shows, not the targets' separation in space, and says so on the sheet and
+ * in every export.
+ */
+export const PROJECTED_DISTANCE_QUALIFIER = 'PROJECTED';
+
+/**
+ * Whether `depths` all lie in one plane parallel to the view, within the
+ * tolerance {@link parallelToView} allows over `span`: their whole range is
+ * compared, so the order they are listed in never matters. An unknown depth
+ * is never level.
+ */
+function levelDepths(
+  depths: readonly (number | undefined)[],
+  span: number
+): boolean {
+  let low = Infinity;
+  let high = -Infinity;
+  for (const depth of depths) {
+    if (depth === undefined) return false;
+    low = Math.min(low, depth);
+    high = Math.max(high, depth);
+  }
+  return high - low <= 1e-6 * Math.max(1, span);
+}
+
+/**
+ * #2392: the depths a straight centreline stands on in `view`: its two
+ * points' (both edges' at a crossing), or the four ends of the edges it runs
+ * midway between.
+ */
+function centerlineDepths(
+  line: Extract<DrawingGeometryAnnotation, { kind: 'centerline' }>,
+  view: DrawingView,
+  bodies: AnnotationBodies,
+  marks: MarkLookup | undefined
+): { depths: (number | undefined)[]; span: number } {
+  const depths: (number | undefined)[] = [];
+  let span = 0;
+  if (line.mode === 'lines')
+    for (const ref of line.edges) {
+      const found = lookupEdge(ref, view, bodies);
+      const ends = found.ok ? edgeEndsWithDepth(view, found.edge) : null;
+      if (!ends) return { depths: [undefined], span };
+      depths.push(ends[0].depth, ends[1].depth);
+      span = Math.max(
+        span,
+        Math.hypot(ends[1].uv[0] - ends[0].uv[0], ends[1].uv[1] - ends[0].uv[1])
+      );
+    }
+  else if (line.mode === 'points')
+    for (const ref of [line.from, line.to]) {
+      const found = pointOf(view, ref, bodies, null, null, marks);
+      if (!found.ok) return { depths: [undefined], span };
+      depths.push(found.point.depth);
+      if (found.point.crossDepth !== undefined)
+        depths.push(found.point.crossDepth);
+    }
+  else depths.push(undefined);
+  return { depths, span };
+}
 
 type DistanceEnd =
   { ok: true; end: DistanceShape } | { ok: false; reason: AnnotationBreak };
@@ -2459,7 +2557,12 @@ function distanceEnd(
         kind: 'disc',
         center: found.point.uv,
         depth: found.point.depth,
-        radius: 0
+        radius: 0,
+        depths:
+          found.point.crossDepth === undefined
+            ? [found.point.depth]
+            : [found.point.depth, found.point.crossDepth],
+        span: 0
       }
     };
   }
@@ -2470,7 +2573,16 @@ function distanceEnd(
     if (!straight.ok) return straight;
     return {
       ok: true,
-      end: { kind: 'line', a: straight.ends[0], b: straight.ends[1] }
+      end: {
+        kind: 'line',
+        a: straight.ends[0],
+        b: straight.ends[1],
+        depths: [straight.depth],
+        span: Math.hypot(
+          straight.ends[1][0] - straight.ends[0][0],
+          straight.ends[1][1] - straight.ends[0][1]
+        )
+      }
     };
   }
   if ('circle' in target) {
@@ -2484,7 +2596,9 @@ function distanceEnd(
         kind: 'disc',
         center: circle.center,
         depth: circle.depth,
-        radius: circle.radius
+        radius: circle.radius,
+        depths: [circle.depth],
+        span: 0
       }
     };
   }
@@ -2501,7 +2615,20 @@ function distanceEnd(
   const segment =
     drawn.resolved.kind === 'centerline' ? drawn.resolved.segment : undefined;
   if (!segment) return { ok: false, reason: 'mark-missing' };
-  return { ok: true, end: { kind: 'line', a: segment[0], b: segment[1] } };
+  const under = centerlineDepths(line, view, bodies, marks);
+  return {
+    ok: true,
+    end: {
+      kind: 'line',
+      a: segment[0],
+      b: segment[1],
+      depths: under.depths,
+      span: Math.max(
+        under.span,
+        Math.hypot(segment[1][0] - segment[0][0], segment[1][1] - segment[0][1])
+      )
+    }
+  };
 }
 
 /**
@@ -2573,8 +2700,10 @@ function distanceFeet(
   const length = Math.hypot(...span);
   if (length < 1e-9) return { ok: false, reason: 'degenerate' };
   // Between two points, the span is true only in one plane parallel to the
-  // view, as an aligned dimension's.
-  if (Math.abs(to.depth - from.depth) > 1e-6 * Math.max(1, length))
+  // view, as an aligned dimension's. Every depth each stands on counts: an
+  // intersection mark whose edges cross at different depths lies in no one
+  // plane, whichever edge was picked first (#2392).
+  if (!levelDepths([...from.depths, ...to.depths], length))
     return { ok: false, reason: 'foreshortened' };
   const u: UV = [span[0] / length, span[1] / length];
   const r1 = radius(from);
@@ -2997,6 +3126,22 @@ export function resolveDrawingAnnotation(
       const du = feet.to[0] - feet.from[0];
       const dv = feet.to[1] - feet.from[1];
       const value = Math.hypot(du, dv);
+      // #2392: targets at different depths along the view direction are
+      // further apart in space than the gap the view shows. The value stays
+      // that view-plane gap, and the label says it is projected. (Two discs
+      // at different depths never get here: distanceFeet refuses them.)
+      const projected = !levelDepths(
+        ends.flatMap(({ end }) => end.depths),
+        Math.max(value, ...ends.map(({ end }) => end.span))
+      );
+      const stated = projected
+        ? {
+            ...annotation,
+            suffix: annotation.suffix
+              ? `${annotation.suffix} ${PROJECTED_DISTANCE_QUALIFIER}`
+              : PROJECTED_DISTANCE_QUALIFIER
+          }
+        : annotation;
       return {
         ok: true,
         resolved: {
@@ -3005,7 +3150,8 @@ export function resolveDrawingAnnotation(
           from: feet.from,
           to: feet.to,
           value,
-          ...formatDimension(annotation, measuredLength('', value), format)
+          ...(projected ? { projected: true as const } : {}),
+          ...formatDimension(stated, measuredLength('', value), format)
         }
       };
     }
@@ -4416,41 +4562,106 @@ function nearestOnPolyline(points: XY[], to: XY): XY | null {
 const DRAWN_COINCIDENCE_MM = 0.05;
 
 /**
- * How far, in model units, a drawn line may lie from the edge polyline it
- * comes from. Views project from the canonical drawing tessellation (#777)
- * while edge identity comes from the display topology, whose curved edges
- * keep an earlier deflection through small edits: an R20 rim edited to R21
- * was measured 0.008 units off its canonical twin. A thousandth of the
- * largest body diagonal covers that with room; on paper the tolerance is
- * never tighter than {@link DRAWN_COINCIDENCE_MM}. Each body is sized as
- * the model builds it, except a pinned part's body a view draws from the
- * part's own row (#2840, `partRowBodyKey`), sized as that row builds it:
- * the tolerance the same geometry has in any view of that row.
+ * How far, in model units, a drawn line may lie from an edge polyline of
+ * body `bodyId` it comes from. Views project from the canonical drawing
+ * tessellation (#777) while edge identity comes from the display topology,
+ * whose curved edges keep an earlier deflection through small edits: an
+ * R20 rim edited to R21 was measured 0.008 units off its canonical twin. A
+ * thousandth of the body's diagonal covers that with room; on paper the
+ * tolerance is never tighter than {@link DRAWN_COINCIDENCE_MM}.
+ *
+ * #2891: each body is sized by itself, never by the largest body the view
+ * draws, so a 2,000 mm body beside a 40 mm part leaves the part's edges at
+ * the part's own tolerance. Where edges of two bodies compete for one drawn
+ * line, each still lies on it within its own body's tolerance, and the two
+ * coincide (a tie the nearer one wins) only within the smaller of their
+ * tolerances: the tighter body is never loosened by the larger one. A view
+ * drawing one body keeps exactly the tolerance it had.
+ *
+ * The body is sized as the model builds it, except a pinned part's body a
+ * view draws from the part's own row (#2840, `partRowBodyKey`), sized as
+ * that row builds it: the tolerance the same geometry has in any view of
+ * that row. A body with no box gets the paper floor.
  */
 export function drawnCoincidence(
   bodies: AnnotationBodies,
-  view: Pick<DrawingView, 'viewId' | 'bodyIds'>,
+  view: Pick<DrawingView, 'viewId'>,
+  bodyId: string,
   paperPerModelUnit: number
 ): number {
-  let diagonal = 0;
-  for (const bodyId of view.bodyIds) {
-    const part = partRowBodyKey(view.viewId, bodyId);
-    const box = (
-      Object.prototype.hasOwnProperty.call(bodies, part)
-        ? bodies[part]
-        : bodies[bodyId]
-    )?.bbox;
-    if (!box) continue;
-    diagonal = Math.max(
-      diagonal,
-      Math.hypot(
+  const part = partRowBodyKey(view.viewId, bodyId);
+  const box = (
+    Object.prototype.hasOwnProperty.call(bodies, part)
+      ? bodies[part]
+      : bodies[bodyId]
+  )?.bbox;
+  const diagonal = box
+    ? Math.hypot(
         box.max.x - box.min.x,
         box.max.y - box.min.y,
         box.max.z - box.min.z
       )
-    );
-  }
+    : 0;
   return Math.max(DRAWN_COINCIDENCE_MM / paperPerModelUnit, 1e-3 * diagonal);
+}
+
+/** An edge's claim on a drawn segment (see {@link coincidentOwner}). */
+export interface CoincidentClaim<T> {
+  edge: T;
+  /** How far the segment strays from the edge: its worst point. */
+  stray: number;
+  /** The edge's depth into the view at the segment. */
+  depth: number;
+  /** The edge's body's drawn coincidence, in the units of `stray`. */
+  tolerance: number;
+}
+
+/**
+ * The edge a drawn segment belongs to, or null when none lies on it within
+ * its own tolerance. The segment belongs to the edge it lies on most
+ * closely, unless another edge coincides with that one there (a box's back
+ * top edge behind its front one) and is nearer the viewer: two edges
+ * coincide within a tenth of the smaller of their tolerances (#2891), so a
+ * large body's loose tolerance never ties its edge with a small body's.
+ *
+ * Every edge is measured against the closest distance, never against the
+ * others in turn, so which edges compete does not depend on the order they
+ * are listed in (review: a pairwise rule can cycle across three edges).
+ * Where several edges are equally closest, the loosest of their tolerances
+ * sets the band, whichever comes first. Of the competing edges the nearest
+ * owns the segment: a later one takes it from an earlier one only by being
+ * nearer by more than `depthTolerance(depth)`, so the first listed keeps a
+ * tie, as before (a leader lists its own edge first).
+ *
+ * The tradeoff, by design: a segment a small body's edge lies on closely
+ * belongs to that edge even where a large body's edge, nearer the viewer,
+ * lies on it more loosely (a curved edge's tessellation 0.15 mm off its
+ * drawn line). The geometry cannot tell which edge drew it, and the
+ * tighter body is never loosened by the larger one. With one body, two
+ * edges are judged as before; a chain of three or more is judged against
+ * the closest edge, not walked in list order.
+ */
+export function coincidentOwner<T>(
+  claims: readonly CoincidentClaim<T>[],
+  depthTolerance: (depth: number) => number = () => 0
+): T | null {
+  const lying = claims.filter((claim) => claim.stray <= claim.tolerance);
+  if (lying.length === 0) return null;
+  // Walked, not spread into Math.min: any number of edges may lie on it.
+  let closest = Infinity;
+  let band = 0;
+  for (const claim of lying)
+    if (claim.stray < closest) {
+      closest = claim.stray;
+      band = claim.tolerance;
+    } else if (claim.stray === closest) band = Math.max(band, claim.tolerance);
+  let owner: CoincidentClaim<T> | null = null;
+  for (const claim of lying) {
+    if (claim.stray - closest > 0.1 * Math.min(claim.tolerance, band)) continue;
+    if (!owner || claim.depth < owner.depth - depthTolerance(owner.depth))
+      owner = claim;
+  }
+  return owner!.edge;
 }
 
 function nearestOnPieces(pieces: readonly XY[][], to: XY): XY | null {
@@ -6674,7 +6885,7 @@ export function markHiddenLeaders(
       resolution.resolved,
       entry,
       bodies,
-      drawnCoincidence(bodies, entry.view, k)
+      k
     ).flatMap((piece) =>
       clip ? clipPieceToCircle(piece, toPage, clip) : [piece]
     );
@@ -6799,17 +7010,28 @@ function ownedLeaderPieces(
   >,
   entry: ComposedView,
   bodies: AnnotationBodies,
-  tolerance: number
+  paperPerModelUnit: number
 ): number[][] {
   const { view, projection } = entry;
   const leader = uvPoints(resolved.leader ?? []);
   const leaderDepths = resolved.leaderDepths ?? leader.map(() => 0);
   const frame = drawingViewFrame(view);
+  // #2891: each edge lies on a drawn line within its own body's tolerance.
+  // A leader whose edge names no body keeps the widest of the view's.
+  const toleranceOf = (bodyId: string) =>
+    drawnCoincidence(bodies, view, bodyId, paperPerModelUnit);
+  const tolerance = resolved.leaderEdge
+    ? toleranceOf(resolved.leaderEdge.bodyId)
+    : Math.max(
+        DRAWN_COINCIDENCE_MM / paperPerModelUnit,
+        ...view.bodyIds.map(toleranceOf)
+      );
   // Every other physical edge of the view's bodies, in (u, v) with depths.
-  const others: { points: XY[]; depths: number[] }[] = [];
+  const others: { points: XY[]; depths: number[]; tolerance: number }[] = [];
   for (const bodyId of view.bodyIds) {
     const body = annotationBody(bodies, view, bodyId);
     if (!body?.topology || body.consumed) continue;
+    const bodyTolerance = toleranceOf(bodyId);
     for (const edge of body.topology.edges) {
       if (edge.displayRole === 'seam' || edge.points.length < 6) continue;
       if (
@@ -6828,7 +7050,7 @@ function ownedLeaderPieces(
         points.push([projected.u, projected.v]);
         depths.push(projected.depth);
       }
-      others.push({ points, depths });
+      others.push({ points, depths, tolerance: bodyTolerance });
     }
   }
   // Physical edges only: a silhouette lying on a hidden edge is not it.
@@ -6843,32 +7065,42 @@ function ownedLeaderPieces(
       const a = points[i]!;
       const b = points[i + 1]!;
       const middle: XY = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      const own = nearestWithDepth(leader, leaderDepths, middle);
-      // How far the segment strays from an edge: its worst of three points.
-      const stray = (points: readonly XY[], depths: readonly number[]) =>
-        Math.max(
-          nearestWithDepth(points, depths, a).distance,
-          nearestWithDepth(points, depths, middle).distance,
-          nearestWithDepth(points, depths, b).distance
-        );
-      const ownStray = stray(leader, leaderDepths);
-      if (ownStray > tolerance) continue;
-      // The segment belongs to the edge it lies on. Another edge claims it
-      // only by lying on it more closely, or, when the two coincide (a
-      // box's back top edge behind its front one), by being nearer the
-      // viewer there. A separate edge merely within tolerance, drawn as its
-      // own run beside this one, does not take this edge's run.
-      const coincide = 0.1 * tolerance;
-      const depthTolerance = 1e-6 * Math.max(1, Math.abs(own.depth));
-      const nearer = others.some((other) => {
-        const otherStray = stray(other.points, other.depths);
-        if (otherStray > tolerance) return false;
-        if (otherStray < ownStray - coincide) return true;
-        if (otherStray > ownStray + coincide) return false;
-        const at = nearestWithDepth(other.points, other.depths, middle);
-        return at.depth < own.depth - depthTolerance;
-      });
-      if (!nearer) pieces.push([a[0], a[1], b[0], b[1]]);
+      // How far the segment strays from an edge (its worst of three
+      // points), and the edge's depth at the segment's middle.
+      const claim = (
+        edge: number,
+        points: readonly XY[],
+        depths: readonly number[],
+        edgeTolerance: number
+      ): CoincidentClaim<number> => {
+        const at = nearestWithDepth(points, depths, middle);
+        return {
+          edge,
+          stray: Math.max(
+            nearestWithDepth(points, depths, a).distance,
+            at.distance,
+            nearestWithDepth(points, depths, b).distance
+          ),
+          depth: at.depth,
+          tolerance: edgeTolerance
+        };
+      };
+      // The leader edge is claim -1, listed first so it keeps an exact tie.
+      const own = claim(-1, leader, leaderDepths, tolerance);
+      if (own.stray > tolerance) continue;
+      // The segment is the leader edge's only when that edge owns it: a
+      // separate edge merely within tolerance, drawn as its own run beside
+      // this one, does not take this edge's run (`coincidentOwner`).
+      const owner = coincidentOwner(
+        [
+          own,
+          ...others.map((other, index) =>
+            claim(index, other.points, other.depths, other.tolerance)
+          )
+        ],
+        (depth) => 1e-6 * Math.max(1, Math.abs(depth))
+      );
+      if (owner === -1) pieces.push([a[0], a[1], b[0], b[1]]);
     }
   }
   return pieces;

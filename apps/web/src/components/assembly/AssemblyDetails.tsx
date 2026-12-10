@@ -42,6 +42,7 @@ import {
 } from '../../lib/assembly/assembleWorkspace';
 import {
   assemblyRuntime,
+  getAssemblyRuntime,
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import type { AssemblyViewModel } from '../../lib/assembly/assemblyView';
@@ -71,6 +72,7 @@ import {
   applyPositionLoopRefusal,
   drivenBlock,
   loopJointNote,
+  loopStudyPose,
   savePositionLoopRefusal
 } from '../../lib/assembly/loopDrive';
 
@@ -87,6 +89,8 @@ function NumberField({
   unit,
   lengthUnit,
   disabled = false,
+  holdDraft = false,
+  onEdit,
   onCommit
 }: {
   value: number;
@@ -94,7 +98,15 @@ function NumberField({
   unit?: AssemblyDofUnit;
   lengthUnit?: UnitSystem;
   disabled?: boolean;
-  onCommit(value: number): void;
+  /**
+   * Frames are replacing the value (an Animate sweep plays): a draft typed
+   * now is kept over them until it commits or is abandoned (#2957).
+   */
+  holdDraft?: boolean;
+  /** The user typed into it. */
+  onEdit?(): void;
+  /** `duringSweep`: the value was typed while an Animate sweep played. */
+  onCommit(value: number, duringSweep: boolean): void;
 }) {
   const shown = Number((Math.round(value * 1000) / 1000).toString());
   const [draft, setDraft] = useState(String(shown));
@@ -104,17 +116,30 @@ function NumberField({
   // renders before the draft catches up, and the field's blur in between
   // would key its stale text there (#2087).
   const edited = useRef(false);
+  // Whether that draft was typed while frames were replacing the value,
+  // so a frame (or the sweep ending) does not replace it (#2957).
+  const held = useRef(false);
   useEffect(() => {
+    if (edited.current && held.current) return;
     // A value from outside replaces whatever was typed over the old one.
     edited.current = false;
+    held.current = false;
     setDraft(String(shown));
   }, [shown]);
   const commit = () => {
     if (!edited.current) return;
     edited.current = false;
+    const duringSweep = held.current;
+    held.current = false;
     const parsed = Number(draft.trim());
-    if (draft.trim() !== '' && Number.isFinite(parsed) && parsed !== shown)
-      onCommit(parsed);
+    // Typed over a sweep, the shown value is only the frame it reached, so
+    // a draft that happens to match it is still the value to save.
+    if (
+      draft.trim() !== '' &&
+      Number.isFinite(parsed) &&
+      (duringSweep || parsed !== shown)
+    )
+      onCommit(parsed, duringSweep);
     // A refused value (AS09: a loop that cannot reach it) leaves the shown
     // value unchanged, so put it back; an accepted one re-renders over it.
     setDraft(String(shown));
@@ -128,8 +153,12 @@ function NumberField({
         value={draft}
         disabled={disabled}
         onChange={(event) => {
+          // Once typed over a sweep, the draft stays so until it commits or
+          // is replaced, however many keystrokes come after the sweep ends.
+          held.current = (edited.current && held.current) || holdDraft;
           edited.current = true;
           setDraft(event.target.value);
+          onEdit?.();
         }}
         onBlur={commit}
         onKeyDown={(event) => {
@@ -279,12 +308,38 @@ export function JointDetails({
   const preview = (
     dof: number,
     value: number,
-    mode: 'gesture' | 'typed' = 'gesture'
+    mode: 'gesture' | 'typed' = 'gesture',
+    /** Typed while a sweep played, which may have ended since. */
+    duringSweep = false
   ) => {
-    if (playback) assemblyRuntime.stop();
-    const next = [...values];
+    // A sweep's frame is never an edit: the edit that ends it, or a value
+    // typed over it that commits after a `once` sweep left its last frame
+    // showing, starts from where the joint's other motions rest (or, with
+    // a study open, from the study's pose), not from where the sweep
+    // showed them (#2957).
+    const sweepEnded = playback?.kind === 'joint' || duringSweep;
+    // The edit stops playback only once it is accepted: a typed value a
+    // closed loop refuses leaves a running sweep and its pose alone (#2876).
+    const endPlayback = playback !== null || duringSweep;
+    // With a study open the value is keyed at the playhead, so the joint's
+    // other motions start from the pose the study shows there (its loops
+    // closed, as the timeline shows it), not from the displayed values: a
+    // key a limit holds short (#2958) is no edit, and writing it back would
+    // key it.
+    const held = study
+      ? (loopStudyPose(
+          model.set,
+          study,
+          Math.min(getAssemblyRuntime().studyTimeS, study.durationS)
+        ).overrides.get(joint.id) ?? joint.values)
+      : sweepEnded
+        ? joint.values
+        : values;
+    const next = [...held];
     next[dof] = value;
-    return assemblyRuntime.setOverride(joint.id, next, dof, mode);
+    return assemblyRuntime.setOverride(joint.id, next, dof, mode, {
+      endPlayback
+    });
   };
   const commit = () => assemblyRuntime.commitOverrides();
 
@@ -384,9 +439,17 @@ export function JointDetails({
                 lengthUnit={lengthUnit}
                 label={label}
                 disabled={lockedDof(dof)}
-                onCommit={(next) => {
+                // Typing pauses a playing study where it shows, so the
+                // value is keyed at the time it was typed at, not wherever
+                // the clock has run on to by the time it commits (#2835).
+                onEdit={() => assemblyRuntime.pauseStudy()}
+                // An Animate sweep plays on while a value is typed: the
+                // draft is kept over its frames, and committing it stops
+                // the sweep (#2957).
+                holdDraft={playback?.kind === 'joint'}
+                onCommit={(next, duringSweep) => {
                   // A value a closed loop refused saves nothing (AS09).
-                  if (preview(dof, next, 'typed')) commit();
+                  if (preview(dof, next, 'typed', duringSweep)) commit();
                 }}
               />
             </div>
@@ -956,7 +1019,11 @@ export function AssemblyPositions({
           onCommit={(name) => {
             // Again as it is saved: the pose may have moved (a study
             // playing) while the name was typed.
-            const refusal = savePositionLoopRefusal(model.set, model.loops);
+            const refusal = savePositionLoopRefusal(
+              model.set,
+              model.loops,
+              currentValues()
+            );
             if (refusal) {
               onStatus(refusal, { refusal: true });
               return;
@@ -976,7 +1043,11 @@ export function AssemblyPositions({
           className="assembly-link-button"
           title="Save where every joint is now, to come back to"
           onClick={() => {
-            const refusal = savePositionLoopRefusal(model.set, model.loops);
+            const refusal = savePositionLoopRefusal(
+              model.set,
+              model.loops,
+              currentValues()
+            );
             if (refusal) onStatus(refusal, { refusal: true });
             else setSaving(true);
           }}

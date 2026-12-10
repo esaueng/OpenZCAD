@@ -10,6 +10,7 @@ import {
   Axis3d,
   Box,
   ChevronRight,
+  CircleDashed,
   Combine,
   Eye,
   EyeOff,
@@ -63,6 +64,11 @@ import { ObjectRenameField } from './ObjectRenameField';
 import { useInCompactShell } from '../compact/compactSlots';
 import { BodyAppearanceEditor } from './BodyAppearanceEditor';
 import { lazyWithStaleChunkNotice } from '../../lib/staleChunk';
+import {
+  SAVE_PREVIEW_LIVE_ONLY_NOTE,
+  SAVE_PREVIEW_LIVE_ONLY_TAG,
+  previewedVersionPanelNote
+} from '../../lib/saveStatePreview';
 // D07: the PMI rows and their modules load on first use, off every
 // eagerly loaded chunk.
 const PmiRows = lazyWithStaleChunkNotice(() =>
@@ -80,6 +86,7 @@ export type ObjectsPanelProps = ObjectsSource &
     ModelPanelSource,
     | 'geometryPending'
     | 'incoming'
+    | 'previewedVersion'
     | 'selectedFeatureNodeId'
     | 'selectedSketchProfileId'
     | 'selectedBodyIds'
@@ -180,6 +187,18 @@ function bodyIcon(body: DerivedBodyRepresentation) {
   );
 }
 
+/** #2431: the tag on a row the previewed version does not have. */
+const LIVE_ONLY_FLAG = (
+  <span
+    className="feature-flag is-live-only"
+    title={SAVE_PREVIEW_LIVE_ONLY_NOTE}
+  >
+    {SAVE_PREVIEW_LIVE_ONLY_TAG}
+  </span>
+);
+
+const PREVIEW_NOTE_ICON = <CircleDashed size={13} aria-hidden="true" />;
+
 /** How long a new row keeps `.is-arrival`: its accent wash drains in 900ms. */
 const ARRIVAL_MS = 900;
 
@@ -187,7 +206,10 @@ const ARRIVAL_MS = 900;
 export function modelBodies({
   features,
   representations
-}: Pick<ObjectsSource, 'features' | 'representations'>): DerivedBodyRepresentation[] {
+}: Pick<
+  ObjectsSource,
+  'features' | 'representations'
+>): DerivedBodyRepresentation[] {
   // Bodies in feature-history order so the tree matches the timeline below.
   const bodies: DerivedBodyRepresentation[] = [];
   const seen = new Set<string>();
@@ -342,6 +364,7 @@ export function ObjectsPanel({
   onCommitBodyAppearance,
   objectFolderActions,
   pickOnlyBodyIds,
+  previewedVersion = null,
   view
 }: ObjectsPanelProps) {
   // The phone keeps an empty filter to its first sentence: the how-to after
@@ -457,6 +480,26 @@ export function ObjectsPanel({
         matchesObject(image.name)
       )
     : [];
+  // #2431: the list is the project's over a previewed version too (its
+  // actions are, and are refused meanwhile); a row the version does not
+  // have is tagged, so it does not read as part of what is on screen.
+  const liveOnlyBody = (bodyId: string) =>
+    previewedVersion !== null && !previewedVersion.bodyIds.has(bodyId);
+  const liveOnlyFeature = (featureId: string) =>
+    previewedVersion !== null && !previewedVersion.featureIds.has(featureId);
+  const liveOnlyImage = (imageId: string) =>
+    previewedVersion !== null && !previewedVersion.imageIds.has(imageId);
+  const previewNote = previewedVersionPanelNote(
+    previewedVersion,
+    bodies.filter((body) => !body.consumed && liveOnlyBody(body.bodyId))
+      .length +
+      allSketches.filter((sketch) => liveOnlyFeature(sketch.featureId)).length +
+      allPlanes.filter((plane) => liveOnlyFeature(plane.featureId)).length +
+      (document?.referenceImages?.images ?? []).filter((image) =>
+        liveOnlyImage(image.imageId)
+      ).length,
+    { one: 'object', many: 'objects' }
+  );
   const filteredCount =
     (showBodies ? matchingBodies.length : 0) +
     (showSketches ? sketches.length : 0) +
@@ -707,7 +750,7 @@ export function ObjectsPanel({
         enabled={bodies.length > WINDOWED_ROW_THRESHOLD}
         pinned={selected || appearanceOpen || renamingBodyId === body.bodyId}
         key={body.bodyId}
-        className={`body-row ${selected ? 'selected' : ''} ${body.consumed ? 'consumed' : ''} ${hidden ? 'hidden-body' : ''}${bodyArrivals.has(body.bodyId) ? ' is-arrival' : ''}`}
+        className={`body-row ${selected ? 'selected' : ''} ${body.consumed ? 'consumed' : ''} ${hidden ? 'hidden-body' : ''}${bodyArrivals.has(body.bodyId) ? ' is-arrival' : ''}${liveOnlyBody(body.bodyId) ? ' is-live-only' : ''}`}
         role="listitem"
         style={depth > 0 ? depthStyle(depth) : undefined}
         draggable={draggable}
@@ -766,6 +809,7 @@ export function ObjectsPanel({
                   <span className="feature-icon">{bodyIcon(body)}</span>
                 )}
                 <span className="feature-name">{body.name}</span>
+                {liveOnlyBody(body.bodyId) ? LIVE_ONLY_FLAG : null}
               </button>
             )}
             {live && (
@@ -868,6 +912,12 @@ export function ObjectsPanel({
 
   return (
     <>
+      {previewNote && (
+        <p className="model-preview-note" role="note">
+          {PREVIEW_NOTE_ICON}
+          <span>{previewNote}</span>
+        </p>
+      )}
       {/* Find and the type filter share one row: two full-width rows of
           controls stood above a list that was often one row long. */}
       <div className="object-toolbar">
@@ -924,7 +974,7 @@ export function ObjectsPanel({
         {filteredCount === 0 && !geometryPending && (
           <p className="muted sidebar-hint" role="listitem">
             {emptyHint(
-                objectNeedle
+              objectNeedle
                 ? `No objects match “${objectQuery.trim()}”.`
                 : // A file on its way in brings bodies, never planes, axes,
                   // images or sketches of its own.
@@ -981,7 +1031,7 @@ export function ObjectsPanel({
             return [
               <div
                 key={sketch.id}
-                className={`object-row${selected ? ' selected' : ''}${hidden ? ' hidden-body' : ''}${sketchArrivals.has(sketch.id) ? ' is-arrival' : ''}`}
+                className={`object-row${selected ? ' selected' : ''}${hidden ? ' hidden-body' : ''}${sketchArrivals.has(sketch.id) ? ' is-arrival' : ''}${liveOnlyFeature(sketch.featureId) ? ' is-live-only' : ''}`}
                 role="listitem"
               >
                 <button
@@ -995,7 +1045,9 @@ export function ObjectsPanel({
                     <PenLine size={13} aria-hidden="true" />
                   </span>
                   <span className="feature-name">{sketch.name}</span>
-                  {broken > 0 && !geometryPending ? (
+                  {liveOnlyFeature(sketch.featureId) ? (
+                    LIVE_ONLY_FLAG
+                  ) : broken > 0 && !geometryPending ? (
                     <span
                       className="feature-flag error"
                       title="A projection lost its edge. Open the sketch to re-pick or unlink."
@@ -1078,7 +1130,7 @@ export function ObjectsPanel({
           return (
             <div
               key={plane.nodeId}
-              className={`object-row${selected ? ' selected' : ''}${hidden ? ' hidden-body' : ''}`}
+              className={`object-row${selected ? ' selected' : ''}${hidden ? ' hidden-body' : ''}${liveOnlyFeature(plane.featureId) ? ' is-live-only' : ''}`}
               role="listitem"
             >
               <button
@@ -1097,7 +1149,9 @@ export function ObjectsPanel({
                   )}
                 </span>
                 <span className="feature-name">{plane.name}</span>
-                {plane.suppressed ? (
+                {liveOnlyFeature(plane.featureId) ? (
+                  LIVE_ONLY_FLAG
+                ) : plane.suppressed ? (
                   <span className="feature-flag">suppressed</span>
                 ) : !plane.resolved && !geometryPending ? (
                   <span className="feature-flag error">unresolved</span>
@@ -1146,7 +1200,7 @@ export function ObjectsPanel({
           return (
             <div
               key={image.imageId}
-              className={`object-row${selected ? ' selected' : ''}${hidden ? ' hidden-body' : ''}`}
+              className={`object-row${selected ? ' selected' : ''}${hidden ? ' hidden-body' : ''}${liveOnlyImage(image.imageId) ? ' is-live-only' : ''}`}
               role="listitem"
             >
               <button
@@ -1161,6 +1215,7 @@ export function ObjectsPanel({
                   <ImageIcon size={13} aria-hidden="true" />
                 </span>
                 <span className="feature-name">{image.name}</span>
+                {liveOnlyImage(image.imageId) ? LIVE_ONLY_FLAG : null}
               </button>
               {onHiddenReferenceImageIdsChange ? (
                 <button

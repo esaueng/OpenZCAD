@@ -1,8 +1,7 @@
 import type { ConfigurationRowBuild } from '@openzcad/document-core';
 import type { DrawRowResult } from '@openzcad/kernel-adapter/exact';
 import type { GeometryReadyState, ProjectDocument } from '@openzcad/shared';
-import { workerOutage } from '../backgroundWork';
-import { failedFeaturesOf } from '../configurationRowHealth';
+import { failedFeaturesOf, rowBuildOfAnswer } from '../configurationRowHealth';
 import {
   failedHistoryExportBodies,
   failedHistoryFeatures
@@ -21,31 +20,8 @@ export function readDrawRow(
   result: DrawRowResult,
   rowId: string
 ): DrawingRowBuild {
-  if (result.kind === 'failed') {
-    if (result.transient) throw workerOutage(result.reason);
-    return {
-      kind: 'failed',
-      rowId,
-      stage: result.stage,
-      reason: result.reason,
-      error: Object.assign(
-        new Error(result.reason),
-        result.sketchId ? { sketchId: result.sketchId } : {},
-        result.status ? { status: result.status } : {}
-      )
-    };
-  }
-  const read = drawingRowBuildOf(
-    result.kind === 'stand-in'
-      ? {
-          kind: 'stand-in',
-          row: result.row,
-          built: result.geometry,
-          waiting: result.waiting
-        }
-      : { kind: 'built', row: result.row, built: result.geometry }
-  );
-  if (read.kind === 'failed') return read;
+  const read = drawingRowBuildOf(rowBuildOfAnswer(result, rowId));
+  if (read.kind === 'failed' || result.kind === 'failed') return read;
   return {
     ...read,
     built: {

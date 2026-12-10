@@ -6,6 +6,7 @@ import {
   waitFor,
   within
 } from '@testing-library/react';
+import { useCallback, useEffect, useState, type ComponentProps } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AuthSession } from '@openzcad/shared';
 import type { WorkspaceSaveState } from '../lib/cloudProjectAutosave';
@@ -18,7 +19,11 @@ import {
   IDENTITY_DISCONTINUED_PROBLEM
 } from '../lib/e2ee/encryptionStatus';
 import { CAD_IMPORT_ACCEPT } from '../lib/appleTouch';
-import type { ExactExportControls } from '../lib/exactExportScope';
+import { SAVE_PREVIEW_EXPORT_REASON } from '../lib/saveStatePreview';
+import {
+  EXACT_EXPORT_CHECKING,
+  type ExactExportControls
+} from '../lib/exactExportScope';
 
 function renderTopBar(
   options: {
@@ -40,6 +45,11 @@ function renderTopBar(
     exactExport?: ExactExportControls | null;
     exactExportDisabledReason?: string | null;
     onExactExportShown?: () => () => void;
+    /**
+     * Props the TopBar's parent derives from its own state, as App derives
+     * STEP's Checking… from the hold `onExactExportShown` takes.
+     */
+    useParentProps?: () => Partial<ComponentProps<typeof TopBar>>;
     projectName?: string;
     encryption?: EncryptionIndicatorProps | null;
     shareSession?: {
@@ -76,61 +86,68 @@ function renderTopBar(
     onReviewConflict: vi.fn()
   };
   const { onReviewConflict, ...rest } = handlers;
-  render(
-    <TopBar
-      projectName={options.projectName ?? 'Plate'}
-      units="mm"
-      canExport={options.canExport ?? false}
-      exportScope={null}
-      exportWithheld={options.exportWithheld ?? null}
-      exportUnavailableReason={options.exportUnavailableReason ?? null}
-      exactExport={options.exactExport ?? null}
-      {...(options.onExactExportShown
-        ? { onExactExportShown: options.onExactExportShown }
-        : {})}
-      {...('exactExportDisabledReason' in options
-        ? { exactExportDisabledReason: options.exactExportDisabledReason }
-        : {})}
-      saveState={options.saveState ?? 'local'}
-      geometryPending={options.geometryPending}
-      geometryFailed={options.geometryFailed}
-      editPending={options.editPending}
-      editRefusal={options.editRefusal}
-      editRefusalReopens={options.editRefusalReopens}
-      warningCount={options.warningCount}
-      reloadPrompt={options.reloadPrompt ?? null}
-      saveToAccount={options.saveToAccount ?? false}
-      knownDeviceOnly={options.knownDeviceOnly ?? false}
-      localOnlySourceCount={options.localOnlySourceCount ?? 0}
-      artifacts={[]}
-      session={
-        options.signedIn
-          ? ({ userId: 'user-1', email: 'a@example.com' } as AuthSession)
-          : null
-      }
-      accountState={
-        options.accountState ?? (options.signedIn ? 'signed-in' : 'signed-out')
-      }
-      collaborationStatus={options.collaborationStatus ?? 'offline'}
-      collaborationFailure={options.collaborationFailure}
-      readOnlySeat={options.readOnlySeat}
-      collaboratorCount={0}
-      shareSession={options.shareSession ?? null}
-      projectSharingEnabled
-      workspaceMode="build"
-      canRenameProject
-      buildModeDisabledReason={options.buildModeDisabledReason ?? null}
-      tweakModeDisabledReason={options.tweakModeDisabledReason ?? null}
-      drawingModeDisabledReason={options.drawingModeDisabledReason ?? null}
-      assembleModeDisabledReason={options.assembleModeDisabledReason ?? null}
-      onArchiveLocalSources={vi.fn()}
-      onGoHome={vi.fn()}
-      onOpenSettings={vi.fn()}
-      encryption={options.encryption ?? null}
-      {...rest}
-      {...(options.conflictDeferred ? { onReviewConflict } : {})}
-    />
-  );
+  const useParentProps = options.useParentProps ?? (() => ({}));
+  function Parent() {
+    const parentProps = useParentProps();
+    return (
+      <TopBar
+        projectName={options.projectName ?? 'Plate'}
+        units="mm"
+        canExport={options.canExport ?? false}
+        exportScope={null}
+        exportWithheld={options.exportWithheld ?? null}
+        exportUnavailableReason={options.exportUnavailableReason ?? null}
+        exactExport={options.exactExport ?? null}
+        {...(options.onExactExportShown
+          ? { onExactExportShown: options.onExactExportShown }
+          : {})}
+        {...('exactExportDisabledReason' in options
+          ? { exactExportDisabledReason: options.exactExportDisabledReason }
+          : {})}
+        saveState={options.saveState ?? 'local'}
+        geometryPending={options.geometryPending}
+        geometryFailed={options.geometryFailed}
+        editPending={options.editPending}
+        editRefusal={options.editRefusal}
+        editRefusalReopens={options.editRefusalReopens}
+        warningCount={options.warningCount}
+        reloadPrompt={options.reloadPrompt ?? null}
+        saveToAccount={options.saveToAccount ?? false}
+        knownDeviceOnly={options.knownDeviceOnly ?? false}
+        localOnlySourceCount={options.localOnlySourceCount ?? 0}
+        artifacts={[]}
+        session={
+          options.signedIn
+            ? ({ userId: 'user-1', email: 'a@example.com' } as AuthSession)
+            : null
+        }
+        accountState={
+          options.accountState ??
+          (options.signedIn ? 'signed-in' : 'signed-out')
+        }
+        collaborationStatus={options.collaborationStatus ?? 'offline'}
+        collaborationFailure={options.collaborationFailure}
+        readOnlySeat={options.readOnlySeat}
+        collaboratorCount={0}
+        shareSession={options.shareSession ?? null}
+        projectSharingEnabled
+        workspaceMode="build"
+        canRenameProject
+        buildModeDisabledReason={options.buildModeDisabledReason ?? null}
+        tweakModeDisabledReason={options.tweakModeDisabledReason ?? null}
+        drawingModeDisabledReason={options.drawingModeDisabledReason ?? null}
+        assembleModeDisabledReason={options.assembleModeDisabledReason ?? null}
+        onArchiveLocalSources={vi.fn()}
+        onGoHome={vi.fn()}
+        onOpenSettings={vi.fn()}
+        encryption={options.encryption ?? null}
+        {...rest}
+        {...(options.conflictDeferred ? { onReviewConflict } : {})}
+        {...parentProps}
+      />
+    );
+  }
+  render(<Parent />);
   return handlers;
 }
 
@@ -686,10 +703,18 @@ function expectExactExportOff(button: HTMLElement, reason: string) {
   expect(button).toHaveAttribute('title', reason);
 }
 
-function expectExactExportOn(button: HTMLElement) {
+/** On; described by the mesh references it leaves out, when it does. */
+function expectExactExportOn(button: HTMLElement, note?: string) {
   expect(button).toBeEnabled();
   expect(button).not.toHaveAttribute('aria-disabled');
-  expect(button).not.toHaveAttribute('aria-describedby');
+  if (note === undefined)
+    expect(button).not.toHaveAttribute('aria-describedby');
+  else expect(button).toHaveAccessibleDescription(note);
+}
+
+/** #2460: the line under STEP and IGES a phone or touch screen reads. */
+function exactExportReasonLine(): HTMLElement | null {
+  return document.querySelector<HTMLElement>('.topbar-menu-reason');
 }
 
 describe('TopBar File menu', () => {
@@ -808,6 +833,44 @@ describe('TopBar File menu', () => {
     expectExactExportOff(exportStep, reason);
   });
 
+  it('says why CNC DXF is off in its tooltip, as Export mesh does (#2431)', () => {
+    // A previewed version refuses the project's outputs; the palette said
+    // so, while the menu's CNC DXF only described the export.
+    renderTopBar({
+      exportUnavailableReason: SAVE_PREVIEW_EXPORT_REASON,
+      useParentProps: () => ({ onExportCncLayout: vi.fn() })
+    });
+    fileMenu().open = true;
+    const cnc = screen.getByRole('button', {
+      name: 'Export CNC cut layout (DXF)'
+    });
+    expect(cnc).toBeDisabled();
+    expect(cnc).toHaveAttribute('title', SAVE_PREVIEW_EXPORT_REASON);
+    expect(
+      screen.getByRole('button', { name: /^Export mesh/ })
+    ).toHaveAttribute('title', SAVE_PREVIEW_EXPORT_REASON);
+    expectExactExportOff(
+      screen.getByRole('button', { name: /^Export STEP/ }),
+      SAVE_PREVIEW_EXPORT_REASON
+    );
+  });
+
+  it('describes the CNC cut layout while it can be exported', () => {
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => ({ onExportCncLayout: vi.fn() })
+    });
+    fileMenu().open = true;
+    const cnc = screen.getByRole('button', {
+      name: 'Export CNC cut layout (DXF)'
+    });
+    expect(cnc).toBeEnabled();
+    expect(cnc).toHaveAttribute(
+      'title',
+      'Bodies laid flat as DXF outlines, one layer per height'
+    );
+  });
+
   it('tells users to show a hidden body before exporting', () => {
     renderTopBar({ exportUnavailableReason: 'Show a body before exporting.' });
     fileMenu().open = true;
@@ -845,6 +908,62 @@ describe('TopBar File menu', () => {
     expect(screen.getByRole('button', { name: /^Export mesh/ })).toBeEnabled();
   });
 
+  it('says in the menu why STEP and IGES are off for mesh references alone, and counts them (#2460)', () => {
+    const reason =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    renderTopBar({
+      canExport: true,
+      exactExport: {
+        unavailableReason: reason,
+        note: null,
+        scopeLabel: 'exact bodies (0, 1 mesh reference left out)'
+      }
+    });
+    fileMenu().open = true;
+    const step = screen.getByRole('button', { name: /^Export STEP/ });
+    expectExactExportOff(step, reason);
+    expectExactExportOff(
+      screen.getByRole('button', { name: 'Export IGES' }),
+      reason
+    );
+    // One line under the row says it, in the menu rather than a tooltip a
+    // finger cannot reach, and the row counts what it holds.
+    expect(exactExportReasonLine()).toHaveTextContent(reason);
+    expect(document.querySelectorAll('.topbar-menu-reason')).toHaveLength(1);
+    expect(step).toHaveTextContent(
+      'exact bodies (0, 1 mesh reference left out)'
+    );
+    expect(step).not.toHaveTextContent('all bodies');
+  });
+
+  it('keeps the rebuild warning in the description of STEP and IGES beside the mesh note (#2460)', () => {
+    const withheld = 'Duct 1 not exported: “Duct wall” failed to rebuild.';
+    const note =
+      'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
+    renderTopBar({
+      canExport: true,
+      exportWithheld: withheld,
+      exactExport: {
+        unavailableReason: null,
+        note,
+        scopeLabel: 'exact bodies (1, 1 mesh reference left out)'
+      }
+    });
+    fileMenu().open = true;
+    for (const name of [/^Export STEP/, /^Export IGES$/])
+      expectExactExportOn(
+        screen.getByRole('button', { name }),
+        `${withheld} ${note}`
+      );
+  });
+
+  it('adds no line under STEP and IGES when they write the scope as it is (#2460)', () => {
+    renderTopBar({ canExport: true });
+    fileMenu().open = true;
+    expect(exactExportReasonLine()).toBeNull();
+    expectExactExportOn(screen.getByRole('button', { name: /^Export STEP/ }));
+  });
+
   it("gates STEP and IGES by the row they export, not the active row's bodies (F06)", () => {
     // The active row hides every body; View shows a row with an exact one.
     renderTopBar({
@@ -871,6 +990,153 @@ describe('TopBar File menu', () => {
     expect(shown).toHaveBeenCalledTimes(1);
   });
 
+  it('says Checking… in the task that opens the File menu, not a task later (#2913)', async () => {
+    // As App does: the hold the open menu takes starts the plan's check,
+    // and STEP and IGES say Checking… until it is read.
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => {
+        const [held, setHeld] = useState(0);
+        const onExactExportShown = useCallback(() => {
+          setHeld((count) => count + 1);
+          return () => setHeld((count) => count - 1);
+        }, []);
+        return {
+          onExactExportShown,
+          exactExportDisabledReason: held > 0 ? EXACT_EXPORT_CHECKING : null
+        };
+      }
+    });
+    const step = screen.getByRole('button', { name: /^Export STEP/ });
+    expectExactExportOn(step);
+    // Outside act(), so React schedules its work as in a browser: the toggle
+    // is a discrete event, rendered in a microtask of its own task. Anything
+    // left to a later task (a passive effect's update) has not run when the
+    // microtasks below have.
+    const actEnvironment = (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT;
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      const toggled = new Promise<void>((resolve) =>
+        fileMenu().addEventListener('toggle', () => resolve(), { once: true })
+      );
+      fileMenu().open = true;
+      await toggled;
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      expectExactExportOff(step, EXACT_EXPORT_CHECKING);
+    } finally {
+      (
+        globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      ).IS_REACT_ACT_ENVIRONMENT = actEnvironment;
+    }
+    // The closed menu lets the hold go, and STEP says its scope again.
+    fileMenu().open = false;
+    await waitFor(() => expectExactExportOn(step));
+  });
+
+  it('never opens on STEP on while the plan of a mesh-only row View just switched to is unread (#2942)', async () => {
+    const meshOnly =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    // As App does for the row View shows: switching to it closed the menu
+    // (the press outside), so nothing has read its plan. The opening's
+    // hold starts the check; the plan lands a little later, refused.
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => {
+        const [held, setHeld] = useState(0);
+        const [read, setRead] = useState(false);
+        const onExactExportShown = useCallback(() => {
+          setHeld((count) => count + 1);
+          return () => setHeld((count) => count - 1);
+        }, []);
+        useEffect(() => {
+          if (held === 0 || read) return;
+          const timer = setTimeout(() => setRead(true), 20);
+          return () => clearTimeout(timer);
+        }, [held, read]);
+        return {
+          onExactExportShown,
+          exactExportUnread: held === 0 && !read,
+          exactExportDisabledReason: read
+            ? meshOnly
+            : held > 0
+              ? EXACT_EXPORT_CHECKING
+              : null
+        };
+      }
+    });
+    const step = screen.getByRole('button', { name: /^Export STEP/ });
+    const iges = screen.getByRole('button', { name: 'Export IGES' });
+    const actEnvironment = (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT;
+    (
+      globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = false;
+    // Every state STEP and IGES pass through from the opening to the plan.
+    const seen: { step: string | null; iges: string | null }[] = [];
+    const record = () =>
+      seen.push({
+        step: step.getAttribute('aria-disabled') && step.getAttribute('title'),
+        iges: iges.getAttribute('aria-disabled') && iges.getAttribute('title')
+      });
+    const observer = new MutationObserver(record);
+    observer.observe(fileMenu(), {
+      subtree: true,
+      attributes: true,
+      childList: true,
+      characterData: true
+    });
+    try {
+      // The browser shows the menu open now; `toggle`, which takes the
+      // hold, comes a task later.
+      fileMenu().open = true;
+      record();
+      expectExactExportOff(step, EXACT_EXPORT_CHECKING);
+      expectExactExportOff(iges, EXACT_EXPORT_CHECKING);
+      await waitFor(() => expect(step).toHaveAttribute('title', meshOnly));
+      record();
+    } finally {
+      observer.disconnect();
+      (
+        globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+      ).IS_REACT_ACT_ENVIRONMENT = actEnvironment;
+    }
+    // Off throughout: Checking… until the plan, then its refusal.
+    expect(seen.length).toBeGreaterThan(1);
+    for (const state of seen)
+      expect([EXACT_EXPORT_CHECKING, meshOnly]).toContain(state.step);
+    for (const state of seen) expect(state.iges).toBe(state.step);
+    expect(seen.map((state) => state.step)).toContain(EXACT_EXPORT_CHECKING);
+  });
+
+  it('says Checking… in a closed menu only for an unread plan, never over a known reason (#2942)', () => {
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => ({
+        exactExportUnread: false,
+        exactExportDisabledReason: null
+      })
+    });
+    expectExactExportOn(screen.getByRole('button', { name: /^Export STEP/ }));
+    cleanup();
+    const reason = 'Close the saved version preview to export.';
+    renderTopBar({
+      canExport: true,
+      useParentProps: () => ({
+        exactExportUnread: true,
+        exactExportDisabledReason: reason
+      })
+    });
+    expectExactExportOff(
+      screen.getByRole('button', { name: /^Export STEP/ }),
+      reason
+    );
+  });
+
   it('says why STEP and IGES of the row on screen cannot start (F06)', () => {
     const reason =
       'Configuration "Wide": Parameter "width": Unknown identifier "nosuch" in expression.';
@@ -894,7 +1160,9 @@ describe('TopBar File menu', () => {
     });
     fileMenu().open = true;
     const step = screen.getByRole('button', { name: /^Export STEP/ });
-    expectExactExportOn(step);
+    expectExactExportOn(step, note);
+    // #2460: in the menu, not only in the tooltip, for a finger.
+    expect(exactExportReasonLine()).toHaveTextContent(note);
     expect(step).toHaveTextContent(
       'exact bodies (3, 1 mesh reference left out)'
     );
@@ -903,7 +1171,7 @@ describe('TopBar File menu', () => {
       `Export exact bodies (3, 1 mesh reference left out) as STEP. ${note}`
     );
     const iges = screen.getByRole('button', { name: 'Export IGES' });
-    expect(iges).toBeEnabled();
+    expectExactExportOn(iges, note);
     expect(iges.getAttribute('title')).toContain(note);
     // The mesh export writes every body, the reference included.
     expect(
@@ -953,6 +1221,21 @@ describe('TopBar File menu', () => {
     step.focus();
     fireEvent.click(step);
     expect(onExportStep).toHaveBeenCalledOnce();
+    expect(fileMenu().open).toBe(false);
+    expect(summary).toHaveFocus();
+  });
+
+  it('closes before a project export so its notice is not hidden behind it (#2430)', () => {
+    const onExportProject = vi.fn();
+    renderTopBar({ useParentProps: () => ({ onExportProject }) });
+    const summary = fileMenu().querySelector('summary')!;
+    fileMenu().open = true;
+    const exportProject = screen.getByRole('button', {
+      name: /^Export project/
+    });
+    exportProject.focus();
+    fireEvent.click(exportProject);
+    expect(onExportProject).toHaveBeenCalledOnce();
     expect(fileMenu().open).toBe(false);
     expect(summary).toHaveFocus();
   });

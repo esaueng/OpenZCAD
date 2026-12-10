@@ -24,7 +24,8 @@ import {
   kernelRefusalRecordOf
 } from './kernel-refusal';
 import { resolveParamValue } from '@openzcad/document-core';
-import { type Vec3 } from '@openzcad/geometry';
+import { axisFaceDirection, type Vec3 } from '@openzcad/geometry';
+import { kernelRefusedMovingFace } from './exact-offset-set-refusal';
 import {
   type DirectEditOperation,
   type FaceGeometry,
@@ -55,7 +56,7 @@ import {
   tryExactAnalyticCylinderCapOffset
 } from './exact-cylinder-ops';
 import { applyEdgeModifier } from './exact-edge-modifiers';
-import { brepEdgeCurve } from './exact-brep';
+import { analyticSurfaceRecord, brepEdgeCurve } from './exact-brep';
 import { recognizeImportedFeatureOnSolid } from './imported-feature-query';
 import type {
   BlindCylindricalHoleProof,
@@ -78,6 +79,7 @@ import {
   add,
   cross,
   dot,
+  finiteVec3,
   length,
   normalized,
   scale,
@@ -413,9 +415,15 @@ export function resolveFaceByFingerprint(
  *   as a full circle again, past its plane. A full circle bounding the plane
  *   face around the rim is that face's outer loop, so the cylinder is a
  *   pocket's concave wall; a raised pad's convex arc is not one.
- * Every other end (an open mouth, a countersink, a slanted or rounded end,
- * anything ambiguous) is left to the cut `main` always made. `steps` lists
- * the held pockets' radii, which a wider cut is staged through.
+ * An end is also held when every face across its rim is either such a
+ * shoulder or a coaxial cone or torus that turns in from the rim and lies,
+ * whole, inside the wall's radius and past its end (#2794): a conical step
+ * down to a narrower bore, a bead fused into the bore, or a round on the
+ * concave corner of a shoulder. The material just past such an end sits at
+ * the wall's own radius, so any overtravel would cut into the feature.
+ * Every other end (an open mouth, a countersink, a slanted or outward-rounded
+ * end, a groove, anything ambiguous) is left to the cut `main` always made.
+ * `steps` lists the held pockets' radii, which a wider cut is staged through.
  */
 function throughHoleHeldEnds(
   kernel: RemusKernel,
@@ -423,10 +431,11 @@ function throughHoleHeldEnds(
   face: number,
   geometry: ThroughHoleGeometry,
   tolerance: number
-): { start: boolean; end: boolean; steps: number[] } {
+): { start: boolean; end: boolean; steps: number[]; across: number[] } {
   const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
   if (!axis) throw new Error('The selected face has a degenerate axis.');
   const steps: number[] = [];
+  const heldAcross: number[] = [];
   const facesOfEdge = new Map<number, number[]>();
   for (const candidate of kernel.getSolidFaces(solid))
     for (const edge of kernel.getFaceEdges(candidate)) {
@@ -450,6 +459,55 @@ function throughHoleHeldEnds(
         2 * Math.PI * tolerance
       ? circle
       : null;
+  };
+  // Coaxial circles or arcs of them, grouped by axial position and radius;
+  // only groups whose arcs together run a full revolution are kept. A
+  // boolean can leave a rim split into pieces.
+  const fullRings = (edges: Iterable<number>, match: number) => {
+    const rings: {
+      at: number;
+      radius: number;
+      edges: number[];
+      run: number;
+    }[] = [];
+    const strays: number[] = [];
+    for (const edge of edges) {
+      const circle = coaxialEdgeCircle(
+        kernel,
+        edge,
+        geometry.axisStart,
+        axis,
+        tolerance
+      );
+      if (!circle) {
+        strays.push(edge);
+        continue;
+      }
+      let ring = rings.find(
+        (entry) =>
+          Math.abs(entry.at - circle.at) <= match &&
+          Math.abs(entry.radius - circle.radius) <= match
+      );
+      if (!ring) {
+        ring = { ...circle, edges: [], run: 0 };
+        rings.push(ring);
+      }
+      ring.edges.push(edge);
+      ring.run += kernel.edgeLength(edge);
+    }
+    return {
+      rings: rings.filter(
+        (ring) =>
+          Math.abs(ring.run - 2 * Math.PI * ring.radius) <=
+          2 * Math.PI * tolerance
+      ),
+      partial: rings.filter(
+        (ring) =>
+          Math.abs(ring.run - 2 * Math.PI * ring.radius) >
+          2 * Math.PI * tolerance
+      ),
+      strays
+    };
   };
   const squarePlane = (candidate: number) => {
     const measured = measureFaceGeometry(kernel, candidate);
@@ -483,12 +541,161 @@ function throughHoleHeldEnds(
       );
     });
   };
-  const rims = Array.from(kernel.getFaceEdges(face)).flatMap((edge) => {
-    const circle = circleOf(edge);
-    return circle && Math.abs(circle.radius - geometry.radius) <= tolerance
-      ? [{ edge, at: circle.at }]
-      : [];
-  });
+  // A coaxial cone or torus across the rim at `at` that runs from the rim
+  // inward and past the end, never wider than the wall nor back along it.
+  // Its boundary must be two full coaxial circles (the rim and one more,
+  // each possibly split into arcs) and seams; every tessellation vertex must
+  // lie on its profile in the axial half-plane, which confirms the surface
+  // is coaxial. A torus's two circles split its profile into two arcs, and a
+  // vertex picks which one is the face; the arc's extremes are then exact.
+  // Radial and profile comparisons use a tolerance scaled by the wall's
+  // radius, not its length: on a long bore the rim tolerance would pass a
+  // shallow groove as a step in, or miss a shallow step.
+  // A boolean or a STEP file can split the surface into several faces (two
+  // half-cones, say) that meet along edges of their own: `faces` are judged
+  // together as one face, bounded by the edges no two of them share.
+  const fine = Math.max(DIRECT_EDIT_TOLERANCE, geometry.radius * 1e-6);
+  const turnsInward = (faces: number[], at: number, outward: number) => {
+    const type = surfaceTypeOf(kernel, faces[0]!);
+    if (
+      (type !== 'cone' && type !== 'torus') ||
+      faces.some((candidate) => surfaceTypeOf(kernel, candidate) !== type)
+    )
+      return false;
+    const group = new Set(faces);
+    const owners = (edge: number) => facesOfEdge.get(edge) ?? [];
+    const boundary = new Set<number>();
+    for (const candidate of faces)
+      for (const edge of kernel.getFaceEdges(candidate))
+        if (owners(edge).filter((owner) => group.has(owner)).length < 2)
+          boundary.add(edge);
+    const { rings, partial, strays } = fullRings(boundary, fine);
+    if (
+      partial.length > 0 ||
+      strays.some((edge) => owners(edge).some((owner) => !group.has(owner)))
+    )
+      return false;
+    const rimIndex = rings.findIndex(
+      (ring) =>
+        Math.abs(ring.at - at) <= tolerance &&
+        Math.abs(ring.radius - geometry.radius) <= fine
+    );
+    if (rings.length !== 2 || rimIndex < 0) return false;
+    const other = rings[1 - rimIndex]!;
+    const past = (position: number) => (position - at) * outward >= -fine;
+    const profile: { at: number; radius: number }[] = [];
+    try {
+      for (const candidate of faces) {
+        const mesh = kernel.tessellateFace(
+          candidate,
+          Math.max(fine, geometry.radius * 1e-3)
+        );
+        try {
+          const positions = mesh.positions;
+          for (let index = 0; index + 2 < positions.length; index += 3) {
+            const offset = subtract(
+              {
+                x: positions[index]!,
+                y: positions[index + 1]!,
+                z: positions[index + 2]!
+              },
+              geometry.axisStart
+            );
+            const along = dot(offset, axis);
+            profile.push({
+              at: along,
+              radius: length(subtract(offset, scale(axis, along)))
+            });
+          }
+        } finally {
+          mesh.free();
+        }
+      }
+    } catch {
+      return false;
+    }
+    if (profile.length === 0) return false;
+    if (type === 'cone') {
+      // A cone's radius runs linearly along it, so its two circles are its
+      // extremes: one narrower than the wall, past the end.
+      const span = {
+        at: other.at - at,
+        radius: other.radius - geometry.radius
+      };
+      const reach = Math.hypot(span.at, span.radius);
+      return (
+        other.radius < geometry.radius - fine &&
+        (other.at - at) * outward > fine &&
+        profile.every(
+          (vertex) =>
+            Math.abs(
+              (vertex.at - at) * span.radius -
+                (vertex.radius - geometry.radius) * span.at
+            ) /
+              reach <=
+            fine
+        )
+      );
+    }
+    // Every face's vertices are checked against this one face's profile.
+    const record = analyticSurfaceRecord(kernel, faces[0]!);
+    const centre = finiteVec3(record?.center);
+    const major = record?.majorRadius;
+    const minor = record?.minorRadius;
+    if (
+      !centre ||
+      typeof major !== 'number' ||
+      typeof minor !== 'number' ||
+      !(minor > fine)
+    )
+      return false;
+    const centreAt = dot(subtract(centre, geometry.axisStart), axis);
+    const angleOf = (point: { at: number; radius: number }) =>
+      Math.atan2(point.at - centreAt, point.radius - major);
+    const onProfile = (point: { at: number; radius: number }) =>
+      Math.abs(Math.hypot(point.at - centreAt, point.radius - major) - minor) <=
+      fine;
+    if (!rings.every(onProfile) || !profile.every(onProfile)) return false;
+    // Angles counter-clockwise from `from`, in [0, 2π).
+    const turn = (from: number, to: number) =>
+      (((to - from) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    const start = angleOf(rings[rimIndex]!);
+    const sweep = turn(start, angleOf(other));
+    // An angle closer than the tolerance's to either end of the arc does not
+    // tell the two arcs apart.
+    const margin = (4 * fine) / minor;
+    const sample = profile
+      .map((vertex) => turn(start, angleOf(vertex)))
+      .find(
+        (angle) =>
+          Math.abs(angle - sweep) > margin &&
+          angle > margin &&
+          angle < 2 * Math.PI - margin
+      );
+    if (sample === undefined) return false;
+    // The face is the arc from the rim to the other circle that holds the
+    // sample, running counter-clockwise or the other way round.
+    const forward = sample < sweep;
+    const contains = (angle: number) => {
+      const offset = turn(start, angle);
+      return forward ? offset <= sweep : offset === 0 || offset >= sweep;
+    };
+    const widest = contains(0)
+      ? major + minor
+      : Math.max(geometry.radius, other.radius);
+    return (
+      widest <= geometry.radius + fine &&
+      past(other.at) &&
+      (!contains(Math.PI / 2) || past(centreAt + minor)) &&
+      (!contains(-Math.PI / 2) || past(centreAt - minor))
+    );
+  };
+  const rims = fullRings(kernel.getFaceEdges(face), tolerance).rings.flatMap(
+    (ring) =>
+      Math.abs(ring.radius - geometry.radius) <= tolerance
+        ? ring.edges.map((edge) => ({ edge, at: ring.at }))
+        : []
+  );
   const held = (at: number, outward: number) => {
     const rim = new Set(
       rims
@@ -498,13 +705,98 @@ function throughHoleHeldEnds(
     const planes = [...new Set([...rim].flatMap((edge) => across(edge, face)))];
     if (planes.length === 0) return false;
     const normals = planes.map(squarePlane);
-    if (normals.some((normal) => normal === null)) return false;
-    let isHeld = false;
-    planes.forEach((plane, index) => {
-      if (dot(normals[index]!, axis) * outward < 0) {
-        isHeld = true;
-        return;
+    if (normals.some((normal) => normal === null)) {
+      // Curved faces that meet one another are pieces of one surface.
+      const curved = new Set(planes.filter((_, index) => !normals[index]));
+      const groups: number[][] = [];
+      const grouped = new Set<number>();
+      for (const first of curved) {
+        if (grouped.has(first)) continue;
+        const group = [first];
+        grouped.add(first);
+        for (let index = 0; index < group.length; index++)
+          for (const edge of kernel.getFaceEdges(group[index]!))
+            for (const next of across(edge, group[index]!))
+              if (curved.has(next) && !grouped.has(next)) {
+                grouped.add(next);
+                group.push(next);
+              }
+        groups.push(group);
       }
+      const isHeld =
+        normals.every(
+          (normal) => normal === null || dot(normal, axis) * outward < 0
+        ) && groups.every((group) => turnsInward(group, at, outward));
+      if (isHeld) heldAcross.push(...planes);
+      return isHeld;
+    }
+    // A rim split into arcs can meet several planes, all in the rim's plane.
+    // All of them shoulders: held. A shoulder beside a plane facing away is
+    // half an open mouth: not held. All facing away: held only when the
+    // connected coplanar region they belong to is a pocket's ceiling, bounded
+    // by a full circle of the pocket's wall (a ceiling can be split into
+    // faces only one of which reaches that wall).
+    const into = normals.map((normal) => dot(normal!, axis) * outward < 0);
+    if (into.every(Boolean)) return true;
+    if (into.some(Boolean)) return false;
+    // In the rim's plane: both the face's boundary and its own analytic
+    // plane, over that boundary, lie within the radius-scaled part of the rim
+    // tolerance of the rim's plane. Checking both admits a ceiling whose seam
+    // or plane sits off Z by an edge-tolerance sliver. The full rim tolerance
+    // scales with the wall's length and would let the search climb a shallow
+    // ramp.
+    const level = Math.max(DIRECT_EDIT_TOLERANCE, geometry.radius * 1e-5);
+    const coplanar = (candidate: number) => {
+      const normal = squarePlane(candidate);
+      if (normal === null || dot(normal, axis) * outward <= 0) return false;
+      const record = analyticSurfaceRecord(kernel, candidate);
+      const raw = finiteVec3(record?.normal);
+      const scale = raw === null ? 0 : Math.hypot(raw.x, raw.y, raw.z);
+      if (
+        raw === null ||
+        !(scale > 0) ||
+        typeof record?.d !== 'number' ||
+        !Number.isFinite(record.d)
+      )
+        return false;
+      const unit = { x: raw.x / scale, y: raw.y / scale, z: raw.z / scale };
+      const offset = record.d / scale;
+      return Array.from(kernel.getFaceEdges(candidate)).every((edge) => {
+        const points = kernel.tessellateEdge(edge, tolerance);
+        for (let index = 0; index + 2 < points.length; index += 3) {
+          const point = {
+            x: points[index]!,
+            y: points[index + 1]!,
+            z: points[index + 2]!
+          };
+          const off = dot(unit, point) - offset;
+          const onPlane = {
+            x: point.x - off * unit.x,
+            y: point.y - off * unit.y,
+            z: point.z - off * unit.z
+          };
+          const height = (value: Vec3) =>
+            Math.abs(dot(subtract(value, geometry.axisStart), axis) - at);
+          if (height(point) > level || height(onPlane) > level) return false;
+        }
+        return points.length >= 3;
+      });
+    };
+    const region = new Set(planes);
+    const pending = [...planes];
+    while (pending.length > 0) {
+      const plane = pending.pop()!;
+      for (const edge of kernel.getFaceEdges(plane)) {
+        if (rim.has(edge)) continue;
+        for (const next of across(edge, plane))
+          if (!region.has(next) && coplanar(next)) {
+            region.add(next);
+            pending.push(next);
+          }
+      }
+    }
+    const found: number[] = [];
+    for (const plane of region)
       for (const edge of kernel.getFaceEdges(plane)) {
         if (rim.has(edge)) continue;
         const circle = circleOf(edge);
@@ -515,18 +807,17 @@ function throughHoleHeldEnds(
           across(edge, plane).some((wall) =>
             pocketWall(wall, circle.radius, at, outward)
           )
-        ) {
-          isHeld = true;
-          steps.push(circle.radius);
-        }
+        )
+          found.push(circle.radius);
       }
-    });
-    return isHeld;
+    steps.push(...found);
+    return found.length > 0;
   };
   return {
     start: held(0, -1),
     end: held(geometry.axialLength, 1),
-    steps
+    steps,
+    across: heldAcross
   };
 }
 
@@ -558,13 +849,16 @@ function enlargeThroughHole(
   radius: number,
   newBore: number,
   extension: number,
-  held: { start: boolean; end: boolean; steps: number[] }
+  held: { start: boolean; end: boolean; steps: number[]; across: number[] }
 ): { solid: number; boundedCutter: boolean } {
   const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart));
   if (!axis) throw new Error('The selected face has a degenerate axis.');
   const boreEdges = new Set(kernel.getFaceEdges(face));
+  // A cone across a held end is a step in, not a countersunk mouth: the
+  // cutter stops on its rim, and it must not send the other end full depth.
   const hasConicalMouth = [...kernel.getSolidFaces(solid)].some(
     (candidate) =>
+      !held.across.includes(candidate) &&
       surfaceTypeOf(kernel, candidate) === 'cone' &&
       [...kernel.getFaceEdges(candidate)].some((edge) => boreEdges.has(edge))
   );
@@ -1850,12 +2144,66 @@ function offsetSetFaceDrifted(index: number, cause?: unknown): Error {
   );
 }
 
-/** A later step of the chained move refused: the faces would collide. */
-function offsetSetStepRefused(index: number, cause: unknown): Error {
-  return new Error(
-    `Offsetting face ${index} after the others would change the body's topology. Offset fewer faces, or a smaller distance.`,
-    { cause }
+/**
+ * A later step of the chained move refused: the faces would collide.
+ *
+ * The faces are named as the Inspector lists an offset set's faces: by their
+ * place in the stored set ("face 1") and, when they face along an axis, by
+ * the direction name a picked face of that orientation reads by ("Back
+ * face"). Both come from the stored set, never from the body: the stored
+ * order need not be the order the faces were picked, so a number alone
+ * pointed at nothing the user could see (#2377). `faces` are the faces the
+ * refusal can be pinned on: the one the kernel named when it named one in
+ * the step, otherwise every face the step moved.
+ */
+function offsetSetStepRefused(
+  faces: readonly OffsetSetFace[],
+  cause?: unknown
+): Error {
+  const labels = faces.map((face) => face.label).sort((a, b) => a - b);
+  const directions = new Set(
+    faces.map((face) => axisFaceDirection(face.recordedNormal))
   );
+  const [direction] = directions;
+  const several = labels.length > 1;
+  const numbers = several
+    ? `faces ${labels.slice(0, -1).join(', ')} and ${labels.at(-1)!}`
+    : `face ${labels[0]!}`;
+  const name =
+    directions.size === 1 && direction
+      ? `${numbers} (${direction} face${several ? 's' : ''})`
+      : numbers;
+  return new Error(
+    `Offsetting ${name} after the others would change the body's topology. Offset fewer faces, or a smaller distance.`,
+    cause === undefined ? undefined : { cause }
+  );
+}
+
+/**
+ * The faces of a refused step to name: the moving face the kernel's refusal
+ * blames, when the refusal can be trusted to name it
+ * (`kernelRefusedMovingFace`) and it is one of the step's faces, otherwise
+ * all of them. A step moves every face on one plane, and the face that
+ * collides need not be the first in the set, so naming only the first would
+ * blame a face that may move cleanly.
+ */
+function refusedStepFaces(
+  group: readonly OffsetSetFace[],
+  handleOf: (face: OffsetSetFace) => number | undefined,
+  error?: unknown
+): readonly OffsetSetFace[] {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : '';
+  const handle = kernelRefusedMovingFace(message);
+  if (handle !== undefined) {
+    const face = group.filter((entry) => handleOf(entry) === handle);
+    if (face.length === 1) return face;
+  }
+  return group;
 }
 
 /** A face the chained move must still move has no exact image to move. */
@@ -1874,6 +2222,8 @@ interface OffsetSetFace {
   readonly center: Vector3;
   /** Its measured outward unit normal. */
   readonly normal: Vector3;
+  /** The outward normal the operation recorded for it, which names it. */
+  readonly recordedNormal: Vector3;
 }
 
 /**
@@ -2078,7 +2428,8 @@ function offsetFaces(
       label: 1,
       source: face,
       center: geometry.center,
-      normal
+      normal,
+      recordedNormal: operation.sourceNormal
     }
   ];
   for (const [index, snapshot] of operation.additionalFaces.entries()) {
@@ -2114,7 +2465,8 @@ function offsetFaces(
       label,
       source: resolved.face,
       center: other.center,
-      normal: other.normal
+      normal: other.normal,
+      recordedNormal: snapshot.sourceNormal
     });
   }
   const handles = setFaces.map((entry) => entry.source);
@@ -2172,7 +2524,7 @@ function offsetFaces(
       if (error instanceof KernelRefusal) throw error;
       if (step > 0) {
         throw offsetSetStepRefused(
-          Math.min(...group.map((entry) => entry.label)),
+          refusedStepFaces(group, (entry) => current.get(entry.source), error),
           error
         );
       }
@@ -2210,6 +2562,18 @@ function offsetFaces(
         !carried.normal ||
         dot(carried.normal, later.normal) < OFFSET_SET_PARALLEL
       ) {
+        // A later step that leaves the body with a different number of faces
+        // changed its topology itself: a back wall pushed exactly onto a
+        // pocket's wall closes the wall between them and the kernel keeps
+        // no journal of the move (#2377). That step's face is the one to
+        // name, not the face the chain then lost track of.
+        if (
+          step > 0 &&
+          kernel.getSolidFaces(moved.solid).length !==
+            kernel.getSolidFaces(body).length
+        ) {
+          throw offsetSetStepRefused(group);
+        }
         throw offsetSetFaceLost(later.label);
       }
       current.set(later.source, image);

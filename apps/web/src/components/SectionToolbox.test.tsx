@@ -361,6 +361,129 @@ describe('I03: an edit typed back to the shown value', () => {
   });
 });
 
+describe('#2351: the same position typed again after the bodies changed', () => {
+  const exactCut = {
+    kind: 'exact',
+    regions: [],
+    area: 12,
+    boundary: 'exact',
+    missed: 0,
+    unsectioned: 0
+  } as SectionOutlineState;
+
+  // Stands in for the workspace: a commit asks for the exact section of
+  // what is on screen, which lands as an exact cut.
+  function Workspace({
+    initial,
+    onCommit
+  }: {
+    initial: SectionOutlineState;
+    onCommit: (offset?: number) => void;
+  }) {
+    const [outline, setOutline] = useState(initial);
+    return (
+      <>
+        <button type="button" onClick={() => setOutline({ kind: 'clipping' })}>
+          Isolate a body
+        </button>
+        <SectionToolbox
+          section={{ plane: 'XZ', offset: -6.75 }}
+          range={{ min: -20, max: 20 }}
+          outline={outline}
+          units="mm"
+          onSwitch={vi.fn()}
+          onPlane={vi.fn()}
+          onOffset={vi.fn()}
+          onCommit={(offset) => {
+            onCommit(offset);
+            setOutline({ kind: 'computing' });
+            setOutline(exactCut);
+          }}
+          onExport={vi.fn()}
+        />
+      </>
+    );
+  }
+
+  function typeAndEnter(value: string) {
+    const field = screen.getByLabelText('Cut position');
+    field.focus();
+    // Replacing the text passes through what is typed on the way: the
+    // field's value changes before it reads the same number again.
+    fireEvent.change(field, { target: { value: '-6' } });
+    fireEvent.change(field, { target: { value } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+  }
+
+  it('cuts exactly again on Enter and turns DXF back on', () => {
+    const onCommit = vi.fn();
+    render(<Workspace initial={exactCut} onCommit={onCommit} />);
+    const dxf = () => screen.getByLabelText('Export the section as DXF');
+    expect(dxf()).toBeEnabled();
+    // Isolating a body in Objects drops the exact cut to the preview.
+    fireEvent.click(screen.getByText('Isolate a body'));
+    expect(dxf()).toBeDisabled();
+    typeAndEnter('-6.75');
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(-6.75);
+    expect(dxf()).toBeEnabled();
+    cleanup();
+  });
+
+  it('cuts again on Enter when what is typed never changes the field', () => {
+    // A "5" typed over a selected "5", or a paste of the shown text, leaves
+    // the value as it was: React reports no change, so no edit is seen.
+    const onCommit = vi.fn();
+    render(<Workspace initial={exactCut} onCommit={onCommit} />);
+    fireEvent.click(screen.getByText('Isolate a body'));
+    const field = screen.getByLabelText('Cut position');
+    // Focused and left without Enter: nothing was confirmed.
+    field.focus();
+    fireEvent.blur(field);
+    expect(onCommit).not.toHaveBeenCalled();
+    field.focus();
+    fireEvent.change(field, { target: { value: '-6.75' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    // The cut where it is, exactly as stored: no offset read off the text.
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect(screen.getByLabelText('Export the section as DXF')).toBeEnabled();
+    // With the exact cut back, Enter asks for nothing more.
+    field.focus();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(onCommit).toHaveBeenCalledOnce();
+    cleanup();
+  });
+
+  it('asks again after a refusal, but not over a cut standing or on its way', () => {
+    const onCommit = vi.fn();
+    const toolbox = (outline: SectionOutlineState) => (
+      <SectionToolbox
+        section={{ plane: 'XZ', offset: -6.75 }}
+        range={{ min: -20, max: 20 }}
+        outline={outline}
+        units="mm"
+        onSwitch={vi.fn()}
+        onPlane={vi.fn()}
+        onOffset={vi.fn()}
+        onCommit={onCommit}
+        onExport={vi.fn()}
+      />
+    );
+    const view = render(toolbox(exactCut));
+    typeAndEnter('-6.75');
+    view.rerender(toolbox({ kind: 'computing' }));
+    typeAndEnter('-6.75');
+    expect(onCommit).not.toHaveBeenCalled();
+    view.rerender(toolbox({ kind: 'refused', detail: 'The kernel refused.' }));
+    typeAndEnter('-6.75');
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith(-6.75);
+    // An emptied field is no position: nothing is asked for.
+    view.rerender(toolbox({ kind: 'clipping' }));
+    typeAndEnter('');
+    expect(onCommit).toHaveBeenCalledOnce();
+    cleanup();
+  });
+});
+
 describe('inline in the compact sheet (U12 slice 7)', () => {
   function panel(inline: boolean) {
     const { container, unmount } = render(

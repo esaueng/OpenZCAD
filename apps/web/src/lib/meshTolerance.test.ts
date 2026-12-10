@@ -130,6 +130,45 @@ describe('mesh tolerance (#2080)', () => {
     expect(exceedsTolerance(result.maxDeviation, 0.01)).toBe(true);
   });
 
+  /**
+   * #2367 review: the overlap pairs of every unit stand, each at its
+   * gravest. A 3MF in centimetres that could not settle a pair is not
+   * hidden behind a millimetre glTF that measured a worse deviation.
+   */
+  it('keeps every unit’s overlap pairs, each at its gravest', () => {
+    const a = toBodyId('body_a');
+    const b = toBodyId('body_b');
+    const c = toBodyId('body_c');
+    const { result, worstUnits } = worstMeshCheck([
+      {
+        units: 'cm',
+        result: {
+          ...report(0.02, 12),
+          overlaps: [
+            { a, b, kind: 'unknown', volume: null },
+            { a, b: c, kind: 'overlap', volume: 12 }
+          ]
+        }
+      },
+      {
+        units: 'mm',
+        result: {
+          ...report(0.05, 12),
+          overlaps: [{ a, b: c, kind: 'overlap', volume: null }]
+        }
+      }
+    ]);
+    expect(worstUnits).toBe('mm');
+    expect(result.overlaps).toEqual([
+      { a, b, kind: 'unknown', volume: null },
+      { a, b: c, kind: 'overlap', volume: 12 }
+    ]);
+    // No unit looked: nothing is claimed either way.
+    expect(
+      worstMeshCheck([{ units: 'mm', result: report(0.05, 12) }]).result
+    ).not.toHaveProperty('overlaps');
+  });
+
   it('calls a body open if any unit meshes it open', () => {
     const { result, worstUnits } = worstMeshCheck([
       { units: 'mm', result: report(0.05, 12, 3) },

@@ -1,7 +1,9 @@
 import {
   ASSEMBLY_JOINT_DOFS,
+  assemblyDeclinedLoops,
   assemblyDrivenLoopBlocks,
   assemblyLoopBlockMoves,
+  assemblyLoopOpenAt,
   assemblyLoopStudyFrame,
   assemblyLoopStudyTracks,
   assemblyOpenLoopMessage,
@@ -16,6 +18,7 @@ import {
   motionStudyDrivers,
   solveAssembly,
   transformToMatrix4,
+  unsolvedAssemblyJoints,
   type AssemblyCheckedConfiguration,
   type AssemblyCouplingEnd,
   type AssemblyInterferenceReport,
@@ -24,6 +27,7 @@ import {
   type AssemblySweepPosition,
   type AssemblySweepPositionResult,
   type AssemblyTrack,
+  type AssemblyUnsolvedReason,
   type BodyClashVerdict,
   type BodyId,
   type ProjectDocument
@@ -286,7 +290,8 @@ export function sweepMovedJoints(
 /**
  * Why a motion cannot be swept through closed loops (AS09 slice 4), or
  * null: a sweep never checks a pose whose loop is open. The saved pose
- * must close the loops the solver drives. A joint sweep sets one motion,
+ * must close every loop (a loop the solver declines must line up, #2892;
+ * see also {@link sweepDeclinedLoopRefusal} for its positions). A joint sweep sets one motion,
  * which would open a loop it belongs to. A study must key a loop on one
  * motion, and follow it to its end without stopping.
  */
@@ -331,8 +336,102 @@ function sweepLoopRefusal(
 }
 
 /**
+ * Why a motion cannot be swept through a loop the solver declines (#2892),
+ * or null. Such a loop is not solved, so the motion sets its joints on
+ * their own (a joint sweep its one motion, a study each keyed joint along
+ * its track): at a position where its closing joints do not line up, the
+ * poses describe it open, and the sweep is refused, naming the loop and,
+ * for a study, the first time it opens. A declined loop the motion leaves
+ * closed (untouched, or carried as a whole) does not refuse it.
+ */
+function sweepDeclinedLoopRefusal(
+  set: AssemblySet,
+  source: AssemblySweepSource,
+  positions: readonly number[],
+  millimetresPerUnit: number,
+  staleComponents: ReadonlySet<string>
+): string | null {
+  const context = { millimetresPerUnit, staleComponents };
+  const declined = assemblyDeclinedLoops(set, context);
+  if (declined.length === 0) return null;
+  const drivers = sourceDrivers(set, source);
+  const name =
+    source.kind === 'joint'
+      ? set.joints.find((joint) => joint.id === source.jointId)?.name
+      : set.studies.find((study) => study.id === source.studyId)?.name;
+  for (const at of positions) {
+    const values = sourceValues(
+      set,
+      source,
+      at,
+      millimetresPerUnit,
+      staleComponents
+    );
+    for (const report of declined)
+      if (assemblyLoopOpenAt(set, report.closures, values, context, drivers))
+        return `${name ?? 'This motion'} can’t be swept. ${assemblyOpenLoopMessage(
+          set,
+          report,
+          source.kind === 'study' ? `at ${at.toFixed(2)} s` : 'along its sweep'
+        )}`;
+  }
+  return null;
+}
+
+/**
+ * Why positions `at` of a planned sweep cannot be checked, or null: a
+ * loop the solver declines does not line up at one of them, posed as
+ * {@link assemblySweepPositions} poses it (#2892). The plan's own positions
+ * passed this when it was planned; a refinement between them is asked
+ * again before it is checked.
+ */
+export function assemblySweepLoopRefusal(
+  document: ProjectDocument,
+  plan: AssemblySweepPlan,
+  at: readonly number[]
+): string | null {
+  const set = document.assembly;
+  if (!set) return null;
+  return sweepDeclinedLoopRefusal(
+    set,
+    plan.source,
+    at,
+    unitMillimetres(document.units),
+    new Set(plan.missing)
+  );
+}
+
+/**
+ * Why a joint's sweep can move nothing because it is grounded at both ends,
+ * or null (#2373). Such a joint is in no coupling (grounding both ends of a
+ * coupled joint is refused), so nothing else moves with it. A joint with a
+ * stale end says that instead. Graph only, so a picker can ask it of every
+ * range it lists; a source it does not refuse may still move no pair, which
+ * {@link planAssemblySweep} says when asked.
+ */
+export function assemblySweepGroundedRefusal(
+  set: AssemblySet,
+  source: AssemblySweepSource,
+  staleComponents: ReadonlySet<string> = new Set(),
+  /**
+   * The joints the solve cannot move, when the caller already has them for
+   * the same set and stale parts: a picker asks of every range at once.
+   */
+  unsolved: ReadonlyMap<
+    string,
+    AssemblyUnsolvedReason
+  > = unsolvedAssemblyJoints(set, staleComponents)
+): string | null {
+  if (source.kind !== 'joint') return null;
+  const joint = set.joints.find((entry) => entry.id === source.jointId);
+  if (!joint || unsolved.get(joint.id) !== 'grounded-both') return null;
+  return `Both ends of ${joint.name} are grounded, so it cannot move. Unfix one of its parts to sweep it.`;
+}
+
+/**
  * The sweep a source asks for, or the reason it cannot be swept: an
- * unknown joint or study, a rigid joint, an unlimited slide, an empty
+ * unknown joint or study, a rigid joint, an unlimited slide, a joint
+ * grounded at both ends ({@link assemblySweepGroundedRefusal}), an empty
  * study, or a motion that moves no pair of parts relative to each other.
  */
 export function planAssemblySweep(
@@ -374,6 +473,13 @@ export function planAssemblySweep(
       };
     if (rest.unsolved.get(joint.id) === 'stale-source')
       return { ok: false, reason: `${joint.name} has a stale source.` };
+    const grounded = assemblySweepGroundedRefusal(
+      set,
+      source,
+      stale,
+      rest.unsolved
+    );
+    if (grounded) return { ok: false, reason: grounded };
     unit = dofUnit;
     from = range.min;
     to = range.max;
@@ -399,6 +505,14 @@ export function planAssemblySweep(
     (_, index) => from + ((to - from) * index) / steps
   );
   positions[steps] = to;
+  const declinedRefusal = sweepDeclinedLoopRefusal(
+    set,
+    source,
+    positions,
+    millimetres,
+    stale
+  );
+  if (declinedRefusal) return { ok: false, reason: declinedRefusal };
   const poses = positions.map((at) =>
     assemblySweepPoses(set, source, at, stale, millimetres)
   );
@@ -1032,6 +1146,15 @@ export async function runAssemblySweep(
       }))
       .filter(({ pairs }) => pairs.length > 0);
     if (asks.length === 0) return false;
+    // A refinement lies between the planned positions: a loop the solver
+    // declines can be open there while it lines up at both (#2892). Such a
+    // pose is never checked: the sweep is refused, naming the loop.
+    const open = assemblySweepLoopRefusal(
+      document,
+      plan,
+      asks.map(({ at }) => at)
+    );
+    if (open) throw new Error(open);
     for (const { at, pairs } of asks)
       for (const [a, b] of pairs) asked.add(`${at}:${pairKey(a, b)}`);
     const response = await check(

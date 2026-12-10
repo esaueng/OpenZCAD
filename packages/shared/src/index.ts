@@ -675,7 +675,13 @@ export type SketchCompositeId = Brand<string, 'SketchCompositeId'>;
 // would build it from the sketch plane, so it must refuse the document.
 // Additive: absent starts on the sketch plane, and earlier documents open
 // unchanged. Builds on v171 (#2751).
-export const PROJECT_DOCUMENT_SCHEMA_VERSION = 172 as const;
+// v173 adds the sampled sweep path order (`pathOrder: 'chained'` on a
+// sweep, #2841): the path's curves are chained end to end from the end
+// nearer the profile, whatever order they were picked in. An older client
+// would take them as stored and sweep another solid, so it must refuse the
+// document. Additive: absent takes the curves as stored, and every earlier
+// sweep replays bit-identically. Builds on v172.
+export const PROJECT_DOCUMENT_SCHEMA_VERSION = 173 as const;
 /** M04 (v133): a section vertex a loft connection starts from. */
 export type LoftConnectionVertex =
   | {
@@ -3096,6 +3102,77 @@ export function isTransformCopy(data: FeatureData): data is Extract<
 }
 
 /**
+ * Which of move, rotate and scale a transform authors, read from its stored
+ * values so feedback can name the operation (#2395: a pure Scale said
+ * "Moved body" and History called it "Move / Rotate"). A component counts
+ * only when it is not the identity: a literal 0 translation or rotation, or
+ * a literal 1 scale, does nothing. An expression counts as authored, since
+ * its value is not known here; an alignment places the body, so it counts as
+ * a move and a turn. A stored scale with nothing else authored is a Scale
+ * even at ×1: only the Scale tool stores one, and its default is 1.
+ */
+export interface TransformOperations {
+  moves: boolean;
+  rotates: boolean;
+  scales: boolean;
+}
+
+export function transformOperations(transform: {
+  translation: ParametricVector3;
+  rotationDeg?: ParametricVector3 | undefined;
+  scale?: ParamValue | undefined;
+  axisRotation?: { angleDeg: ParamValue } | undefined;
+  csysAlign?: unknown;
+  referenceAlign?: unknown;
+}): TransformOperations {
+  const placed =
+    transform.csysAlign !== undefined || transform.referenceAlign !== undefined;
+  const differs = (value: ParamValue, identity: number) =>
+    literalParamNumber(value) !== identity;
+  const vectorDiffers = (vector: ParametricVector3 | undefined) =>
+    vector !== undefined &&
+    (differs(vector.x, 0) || differs(vector.y, 0) || differs(vector.z, 0));
+  const moves = placed || vectorDiffers(transform.translation);
+  const rotates =
+    placed ||
+    (transform.axisRotation !== undefined &&
+      differs(transform.axisRotation.angleDeg, 0)) ||
+    vectorDiffers(transform.rotationDeg);
+  const scales =
+    transform.scale !== undefined &&
+    (differs(transform.scale, 1) || (!moves && !rotates));
+  return { moves, rotates, scales };
+}
+
+/**
+ * The operations a transform authors as an imperative phrase, in the order
+ * they apply in words ("Move", "Rotate and scale", "Move, rotate and
+ * scale"); null when it authors none.
+ */
+export function transformOperationsPhrase(
+  operations: TransformOperations
+): string | null {
+  const verbs = [
+    operations.moves ? 'move' : null,
+    operations.rotates ? 'rotate' : null,
+    operations.scales ? 'scale' : null
+  ].filter((verb): verb is string => verb !== null);
+  if (verbs.length === 0) return null;
+  const phrase =
+    verbs.length === 1
+      ? verbs[0]!
+      : `${verbs.slice(0, -1).join(', ')} and ${verbs[verbs.length - 1]}`;
+  return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+}
+
+/** A parameter's value when it is a plain number literal; otherwise NaN. */
+function literalParamNumber(value: ParamValue): number {
+  if (typeof value === 'number') return value;
+  const trimmed = value.trim();
+  return trimmed === '' ? Number.NaN : Number(trimmed);
+}
+
+/**
  * M10 (schema v137): the further copies a linked transform copy stamps after
  * its first, in stamp order. Empty for every other feature.
  */
@@ -3455,6 +3532,21 @@ export type FeatureData =
        */
       profilePosition?:
         'auto' | 'intersection' | 'closest-point' | 'closest-endpoint';
+      /**
+       * #2841 (v173), sampled only: `'chained'` joins the path's curves end
+       * to end and runs them from the end nearer the profile (nearer its
+       * plane, then the profile itself, as the exact sweep starts), each the
+       * way the path goes, so the solid depends on the curves and never on
+       * the order they were picked in or the way each was drawn. A tie goes
+       * to the end with the smaller sketch x, then y; a closed path runs
+       * counter-clockwise in its sketch from the joint nearest the profile.
+       * Curves that are not one chain are taken as stored. Absent takes the
+       * curves in stored order, each as drawn: the call every sampled sweep
+       * authored before this field existed took, so those documents replay
+       * bit-identically. An exact sweep chains its path itself and takes no
+       * path order.
+       */
+      pathOrder?: 'chained';
     } & ProfileOperationData)
   | {
       featureKind: 'helical-sweep';
@@ -5281,6 +5373,12 @@ export interface GeometryReadyState {
    * `DerivedState.sketchGeometry`. Only `previewGeometry` sets it.
    */
   sketchGeometry?: DerivedState['sketchGeometry'];
+  /**
+   * #2807: each standard part this build placed, shaped as
+   * `DerivedState.standardParts`; absent when it placed none. Only
+   * `previewGeometry` sets it.
+   */
+  standardParts?: DerivedState['standardParts'];
   updatedAt: string;
   analysis: 'pending';
 }

@@ -4,7 +4,10 @@ import { ApiError } from './api';
 import {
   isTransientSessionFailure,
   readAccountSession,
-  SESSION_READ_DEADLINE_MS
+  SESSION_READ_DEADLINE_MS,
+  sessionOrSignedOut,
+  startupDefersTo,
+  type AccountSessionRead
 } from './accountSession';
 
 const session = { userId: 'user_1', email: 'a@example.com' } as AuthSession;
@@ -164,6 +167,118 @@ describe('readAccountSession deadline', () => {
   });
 });
 
+// #2799: startup's check gives up at the deadline. If Settings' own read
+// confirmed the account meanwhile, startup's late "unavailable" published a
+// null session over it, blocked its keys and showed "Cloud unavailable".
+describe('startup session hand-off', () => {
+  const other = { userId: 'user_2', email: 'b@example.com' } as AuthSession;
+
+  /**
+   * The page's published session, written the way App's startup and
+   * Settings' refresh write it: a refresh never replaces a session with an
+   * unavailable answer, and startup publishes its own answer unless it
+   * defers to one confirmed meanwhile.
+   */
+  function page() {
+    const published: { session: AuthSession | null; unavailable: boolean } = {
+      session: null,
+      unavailable: false
+    };
+    return {
+      published,
+      async startup(read: Promise<AccountSessionRead>) {
+        const answer = await read;
+        if (startupDefersTo(answer, published.session)) return;
+        published.session =
+          answer.state === 'signed-in' ? answer.session : null;
+        published.unavailable = answer.state === 'unavailable';
+      },
+      async settings(read: Promise<AccountSessionRead>) {
+        const answer = await read;
+        if (answer.state === 'unavailable') return;
+        published.session =
+          answer.state === 'signed-in' ? answer.session : null;
+        published.unavailable = false;
+      }
+    };
+  }
+  const stalled = () => new Promise<AuthSession>(() => undefined);
+  const answersAt = (ms: number, outcome: AuthSession | Error) => () =>
+    new Promise<AuthSession>((resolve, reject) =>
+      setTimeout(
+        () => (outcome instanceof Error ? reject(outcome) : resolve(outcome)),
+        ms
+      )
+    );
+
+  it('keeps a session Settings confirmed before startup’s deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const app = page();
+      const startup = app.startup(readAccountSession(stalled));
+      await vi.advanceTimersByTimeAsync(2000);
+      // Settings opens and its own read answers in half a second.
+      const settings = app.settings(
+        readAccountSession(answersAt(500, session))
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      await settings;
+      expect(app.published.session).toEqual(session);
+      await vi.advanceTimersByTimeAsync(SESSION_READ_DEADLINE_MS);
+      await startup;
+      expect(app.published).toEqual({ session, unavailable: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('publishes unavailable at the deadline when nothing confirmed the account', async () => {
+    vi.useFakeTimers();
+    try {
+      const app = page();
+      const startup = app.startup(readAccountSession(stalled));
+      await vi.advanceTimersByTimeAsync(SESSION_READ_DEADLINE_MS);
+      await startup;
+      expect(app.published).toEqual({ session: null, unavailable: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets a confirmation after the deadline sign in as usual', async () => {
+    vi.useFakeTimers();
+    try {
+      const app = page();
+      const startup = app.startup(readAccountSession(stalled));
+      await vi.advanceTimersByTimeAsync(SESSION_READ_DEADLINE_MS);
+      await startup;
+      expect(app.published).toEqual({ session: null, unavailable: true });
+      const settings = app.settings(
+        readAccountSession(answersAt(500, session))
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      await settings;
+      expect(app.published).toEqual({ session, unavailable: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still publishes startup’s own definite answer', () => {
+    // Only an answer that says nothing about the account defers.
+    expect(
+      startupDefersTo({ state: 'signed-in', session: other }, session)
+    ).toBeNull();
+    expect(startupDefersTo({ state: 'signed-out' }, session)).toBeNull();
+    expect(
+      startupDefersTo({ state: 'unavailable', error: new Error() }, null)
+    ).toBeNull();
+    expect(
+      startupDefersTo({ state: 'unavailable', error: new Error() }, session)
+    ).toBe(session);
+  });
+});
+
 describe('isTransientSessionFailure', () => {
   it('names the failures worth another read', () => {
     expect(isTransientSessionFailure(new ApiError(429, ''))).toBe(true);
@@ -175,5 +290,20 @@ describe('isTransientSessionFailure', () => {
     expect(
       isTransientSessionFailure(new DOMException('aborted', 'AbortError'))
     ).toBe(false);
+  });
+});
+
+describe('sessionOrSignedOut', () => {
+  it('reads a 401 as an ended session and keeps every other failure', async () => {
+    await expect(sessionOrSignedOut(Promise.resolve(session))).resolves.toBe(
+      session
+    );
+    await expect(
+      sessionOrSignedOut(Promise.reject(new ApiError(401, '')))
+    ).resolves.toBeNull();
+    for (const failure of [new ApiError(503, ''), new TypeError('offline')])
+      await expect(sessionOrSignedOut(Promise.reject(failure))).rejects.toBe(
+        failure
+      );
   });
 });

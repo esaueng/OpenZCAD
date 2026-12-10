@@ -11,6 +11,7 @@ import {
   deriveWithNativeDeviceKey,
   deleteNativeDeviceKeys,
   desktopCollaborationUrl,
+  desktopExactExportMenuEnabled,
   desktopFetch,
   isDesktopApp,
   NativeDeviceKeysError,
@@ -23,6 +24,7 @@ import {
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
+  setDesktopMenuItemEnabled,
   signPqWithNativeDeviceKey,
   signWithNativeDeviceKey
 } from './desktopBridge';
@@ -35,6 +37,8 @@ import { sharedBlobPath } from './e2ee/sharedSnapshotLoader';
 import { createContentBlobsApi } from './e2ee/encryptedContentBlobs';
 import { LEGACY_PROJECT_FRAME_CONTENT_TYPE } from '@openzcad/shared';
 import { projectRequest } from './projectWriteGate';
+import type { BodyId } from '@openzcad/shared';
+import type { ExactExportPlan } from '@openzcad/kernel-adapter/exact';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: vi.fn() }));
@@ -283,6 +287,130 @@ describe('desktop bridge', () => {
     ).toMatch(/generate_handler!\[[^\]]*\bopen_in_slicer\b/);
   });
 
+  describe('the native File menu follows the STEP and IGES rule (#2459)', () => {
+    function ready(overrides: Partial<ExactExportPlan>) {
+      return {
+        status: 'ready' as const,
+        plan: {
+          bodyIds: ['a'] as BodyId[],
+          meshReferences: [],
+          note: null,
+          refusal: null,
+          rowName: null,
+          ...overrides
+        }
+      };
+    }
+    const meshOnly =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+
+    it('turns Export STEP… off for a mesh reference alone', () => {
+      expect(
+        desktopExactExportMenuEnabled(
+          null,
+          ready({ bodyIds: [], meshReferences: ['Scan'], refusal: meshOnly })
+        )
+      ).toBe(false);
+      // An exact solid beside the mesh reference writes a file.
+      expect(
+        desktopExactExportMenuEnabled(
+          null,
+          ready({
+            meshReferences: ['Scan'],
+            note: 'Mesh reference “Scan” is left out of STEP and IGES.'
+          })
+        )
+      ).toBe(true);
+      expect(desktopExactExportMenuEnabled(null, ready({}))).toBe(true);
+    });
+
+    it('turns it off for a reason known without the kernel', () => {
+      expect(
+        desktopExactExportMenuEnabled('Nothing to export', ready({}))
+      ).toBe(false);
+      expect(
+        desktopExactExportMenuEnabled('Nothing to export', {
+          status: 'unknown'
+        })
+      ).toBe(false);
+    });
+
+    it('leaves it on until a plan refuses, and for a refusal the click answers', () => {
+      for (const state of [
+        { status: 'unknown' as const },
+        { status: 'checking' as const },
+        { status: 'failed' as const, error: 'The worker restarted.' }
+      ])
+        expect(desktopExactExportMenuEnabled(null, state)).toBe(true);
+      // A refusal of this device's moment (a source not reachable yet): the
+      // native menu has no opening to read it again on, so the click does.
+      expect(
+        desktopExactExportMenuEnabled(
+          null,
+          ready({
+            bodyIds: [],
+            refusal: 'Show a body before exporting.',
+            transient: true
+          })
+        )
+      ).toBe(true);
+      // #2463: the click asks which row the part uses, as the web rows do.
+      expect(
+        desktopExactExportMenuEnabled(
+          null,
+          ready({
+            refusal: 'Part “Arm” is pinned to a row that cannot be built.',
+            substitutable: [
+              {
+                componentId: 'arm',
+                componentName: 'Arm',
+                rowId: 'long',
+                rowName: 'Long',
+                activeRowName: 'Short',
+                kind: 'failed',
+                reason: 'Row “Long” cannot be built.'
+              }
+            ]
+          })
+        )
+      ).toBe(true);
+    });
+
+    it('sets the item in the desktop app only', async () => {
+      await setDesktopMenuItemEnabled('export-step', false);
+      expect(invoke).not.toHaveBeenCalled();
+
+      markDesktopRuntime();
+      vi.mocked(invoke).mockResolvedValue(undefined);
+      await setDesktopMenuItemEnabled('export-step', false);
+      expect(invoke).toHaveBeenCalledWith('set_menu_item_enabled', {
+        id: 'export-step',
+        enabled: false
+      });
+      vi.mocked(invoke).mockRejectedValueOnce(
+        'That menu item cannot be changed.'
+      );
+      await expect(
+        setDesktopMenuItemEnabled('export-step', true)
+      ).rejects.toThrow('That menu item cannot be changed.');
+    });
+
+    it('is a command the shell registers, for an item it lets the page toggle', () => {
+      const shell = readFileSync(
+        resolve(process.cwd(), '../desktop/src-tauri/src/lib.rs'),
+        'utf8'
+      );
+      expect(shell).toMatch(
+        /generate_handler!\[[^\]]*\bset_menu_item_enabled\b/
+      );
+      expect(shell).toMatch(
+        /WORKSPACE_TOGGLED_MENU_ITEMS: \[&str; 1\] = \["export-step"\]/
+      );
+      // The toggled item is the built one, not a fixed `.text` entry.
+      expect(shell).not.toMatch(/\.text\("export-step"/);
+    });
+  });
+
   it('downloads binary exports through a blob anchor in the browser', async () => {
     vi.useFakeTimers();
     const createObjectURL = vi.fn<(blob: Blob) => string>(() => 'blob:mesh');
@@ -430,6 +558,128 @@ describe('desktop bridge', () => {
   it('types a native DXF pick as a DXF drawing', () => {
     const file = nativeCadFile({ name: 'plate.DXF', bytes: [48] });
     expect(file.type).toBe('image/vnd.dxf');
+  });
+
+  it('types a native IGES pick as IGES, not STEP (#2430)', () => {
+    expect(nativeCadFile({ name: 'plate.igs', bytes: [83] }).type).toBe(
+      'model/iges'
+    );
+    expect(nativeCadFile({ name: 'plate.IGES', bytes: [83] }).type).toBe(
+      'model/iges'
+    );
+  });
+
+  // Safari before 17.4 combines signals by hand; every browser request with
+  // a caller signal left a listener on the offline switch (#2816).
+  describe('without AbortSignal.any', () => {
+    function withoutAny() {
+      vi.stubGlobal(
+        'AbortSignal',
+        new Proxy(AbortSignal, {
+          get: (target, key) =>
+            key === 'any' ? undefined : (Reflect.get(target, key) as unknown)
+        })
+      );
+    }
+
+    it('releases read-out requests from the offline switch', async () => {
+      withoutAny();
+      const fetch = vi.fn(async () => Response.json({ ok: true }));
+      vi.stubGlobal('fetch', fetch);
+      for (let index = 0; index < 20; index += 1) {
+        const response = await desktopFetch('/api/settings', {
+          signal: new AbortController().signal
+        });
+        expect(await response.json()).toEqual({ ok: true });
+      }
+      const failing = vi.fn(async () => {
+        throw new TypeError('offline');
+      });
+      vi.stubGlobal('fetch', failing);
+      await expect(
+        desktopFetch('/api/settings', { signal: new AbortController().signal })
+      ).rejects.toThrow('offline');
+      const signals = [...fetch.mock.calls, ...failing.mock.calls].map(
+        (call) => (call as unknown as [string, RequestInit])[1].signal!
+      );
+
+      setCloudFunctionsEnabled(false);
+
+      expect(signals).toHaveLength(21);
+      expect(signals.filter((signal) => signal.aborted)).toEqual([]);
+    });
+
+    it('still aborts a body being read when cloud features go off', async () => {
+      withoutAny();
+      let sent: AbortSignal | undefined;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          sent = init!.signal!;
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              sent!.addEventListener('abort', () =>
+                controller.error(sent!.reason)
+              );
+              controller.enqueue(new TextEncoder().encode('first'));
+            }
+          });
+          return new Response(body, { status: 200 });
+        })
+      );
+      const response = await desktopFetch('/api/assistant', {
+        signal: new AbortController().signal
+      });
+      const reader = response.body!.getReader();
+      expect((await reader.read()).done).toBe(false);
+
+      setCloudFunctionsEnabled(false);
+
+      expect(sent!.aborted).toBe(true);
+      // A reader paused between reads learns at once, without reading again.
+      await expect(reader.closed).rejects.toBeDefined();
+      await expect(reader.read()).rejects.toBeDefined();
+    });
+
+    it('releases refused responses whose body is never read', async () => {
+      withoutAny();
+      const fetch = vi.fn(async () =>
+        Response.json({ error: 'rate_limited' }, { status: 429 })
+      );
+      vi.stubGlobal('fetch', fetch);
+      for (let index = 0; index < 20; index += 1) {
+        const response = await desktopFetch('/api/assistant/status', {
+          signal: new AbortController().signal
+        });
+        expect(response.status).toBe(429);
+      }
+      const signals = fetch.mock.calls.map(
+        (call) => (call as unknown as [string, RequestInit])[1].signal!
+      );
+
+      setCloudFunctionsEnabled(false);
+
+      expect(signals.filter((signal) => signal.aborted)).toEqual([]);
+    });
+
+    it('still follows the caller’s own abort', async () => {
+      withoutAny();
+      let sent: AbortSignal | undefined;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          sent = init!.signal!;
+          return new Promise<Response>(() => undefined);
+        })
+      );
+      const caller = new AbortController();
+      void desktopFetch('/api/settings', { signal: caller.signal });
+      await vi.waitFor(() => expect(sent).toBeDefined());
+
+      caller.abort(new Error('closed'));
+
+      expect((sent!.reason as Error).message).toBe('closed');
+    });
   });
 
   it('keeps cloud credentials in Rust while returning a fetch response', async () => {

@@ -131,11 +131,24 @@ test(
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await expect(overlay).toContainText('Pivot of');
 
+    // Options open over the stage, and where the box is framed depends on
+    // when its preview landed: the centre ball sat 6 px clear of them, or
+    // under them, where the press went to the panel instead (#2768). It is
+    // dragged with Options shut, and must be what the press lands on.
+    const options = overlay.locator('details.in-place-command-options');
+    await options.locator('summary').click();
+    await expect(options).not.toHaveAttribute('open', '');
     const box = (await canvas.boundingBox())!;
     const handle = {
       x: box.x + Number(await canvas.getAttribute('data-e2e-move-gizmo-x')),
       y: box.y + Number(await canvas.getAttribute('data-e2e-move-gizmo-y'))
     };
+    expect(
+      await canvas.evaluate(
+        (element, at) => document.elementFromPoint(at.x, at.y) === element,
+        handle
+      )
+    ).toBe(true);
     await page.mouse.move(handle.x, handle.y);
     await page.mouse.down();
     for (let step = 1; step <= 12; step += 1)

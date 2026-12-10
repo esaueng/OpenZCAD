@@ -252,6 +252,7 @@ import {
   projectToScreen,
   projectedWorldSizePx,
   shouldShowGroundShadow,
+  stackPmiCards,
   shouldShowStudioGrid,
   snapTo,
   syncFatLineResolution,
@@ -2606,6 +2607,109 @@ function updateMeasurementCallouts(
   }
 }
 
+/** D07: one model PMI label in the viewport, for the card layout below. */
+interface PmiCardBinding {
+  /** The zero-size CSS2D element at the dot on the face. */
+  element: HTMLDivElement;
+  /** The card: the frame or datum symbol, up and right of the dot. */
+  frame: HTMLDivElement;
+  /** The line from the dot to a card raised off its usual place. */
+  leader: HTMLDivElement;
+  anchor: THREE.Vector3;
+  /**
+   * The card's size, CSS px, read once it is laid out. Its SVG carries a
+   * fixed width and height, and a selection change builds new labels, so
+   * the size never changes under a binding and the frame loop need not
+   * force a layout to read it again.
+   */
+  size: { width: number; height: number } | null;
+}
+
+/**
+ * #2376: keeps model PMI cards from covering each other. Two frames on one
+ * bore anchor a few pixels apart, so their cards (each a fixed step up and
+ * right of its dot) landed on top of each other. `stackPmiCards` lays them
+ * out against this frame's camera — a card that would overlap an earlier
+ * one rises above it, or drops below where rising would leave the view —
+ * and this applies the result as a translate on the card plus a leader
+ * back to its dot. Rewritten from scratch every frame, like
+ * `updateMeasurementCallouts`; a card's size is read once, before any
+ * write.
+ */
+function updatePmiCards(
+  bindings: readonly PmiCardBinding[],
+  camera: THREE.Camera,
+  viewportWidth: number,
+  viewportHeight: number
+) {
+  if (bindings.length === 0) {
+    return;
+  }
+  const visible: {
+    binding: PmiCardBinding;
+    anchor: { x: number; y: number };
+    width: number;
+    height: number;
+  }[] = [];
+  for (const binding of bindings) {
+    const anchor =
+      binding.element.style.display === 'none'
+        ? null
+        : projectToScreen(
+            binding.anchor,
+            camera,
+            viewportWidth,
+            viewportHeight
+          );
+    if (!anchor) {
+      continue;
+    }
+    if (!binding.size?.width) {
+      binding.size = {
+        width: binding.frame.offsetWidth,
+        height: binding.frame.offsetHeight
+      };
+    }
+    visible.push({ binding, anchor, ...binding.size });
+  }
+  const placements = stackPmiCards(visible, viewportHeight);
+  const placed = new Set<PmiCardBinding>();
+  for (let index = 0; index < visible.length; index += 1) {
+    const entry = visible[index];
+    const placement = placements[index];
+    if (!entry || !placement) {
+      continue;
+    }
+    placed.add(entry.binding);
+    const { frame, leader } = entry.binding;
+    const transform = placement.offsetY
+      ? `translateY(${placement.offsetY.toFixed(1)}px)`
+      : '';
+    if (frame.style.transform !== transform) {
+      frame.style.transform = transform;
+    }
+    if (!placement.leader) {
+      leader.style.display = 'none';
+      continue;
+    }
+    // From the dot (the element's origin) to the card's nearest corner.
+    const { x: toX, y: toY } = placement.leaderEnd;
+    leader.style.display = '';
+    leader.style.width = `${Math.hypot(toX, toY).toFixed(1)}px`;
+    leader.style.transform = `rotate(${THREE.MathUtils.radToDeg(
+      Math.atan2(toY, toX)
+    ).toFixed(2)}deg)`;
+  }
+  // A card off screen or behind the camera starts from its usual place.
+  for (const binding of bindings) {
+    if (placed.has(binding)) {
+      continue;
+    }
+    binding.frame.style.transform = '';
+    binding.leader.style.display = 'none';
+  }
+}
+
 interface FaceDragState {
   pointerId: number;
   selection: TopologySelection;
@@ -3303,6 +3407,13 @@ export function ModelViewer({
   /** The opening fit following the stage under the cover (see its use). */
   const openingFollowRef = useRef(0);
   useEffect(() => () => cancelAnimationFrame(openingFollowRef.current), []);
+  /** An opening fit waiting for a hand to leave the viewport (#2768). */
+  const openingFitWaitsRef = useRef(false);
+  /**
+   * Counts opening fits settled after such a wait: a clear-stage request
+   * that met the unframed body is looked at again (review on #2924).
+   */
+  const [openingFitSettled, setOpeningFitSettled] = useState(0);
   /** The Assemble workspace's posing, glyphs and drags (AS02). */
   const assemblyViewportRef = useRef<AssemblyViewport | null>(null);
   /**
@@ -3814,6 +3925,7 @@ export function ModelViewer({
   /** Separate from direct-edit overlays so body rebuilds do not erase it. */
   const measurementGroupRef = useRef<THREE.Group | null>(null);
   const pmiGroupRef = useRef<THREE.Group | null>(null);
+  const pmiCardsRef = useRef<PmiCardBinding[]>([]);
   /**
    * Live dimension graphics with the world points they span.
    *
@@ -8418,7 +8530,8 @@ export function ModelViewer({
               (['XY', 'XZ', 'YZ'] as const).map((plane) => [
                 plane,
                 // The first point a real click there would give this plane:
-                // not covered by another panel, nor near a model edge.
+                // not covered by another panel, nor near a model edge, nor
+                // under the page's own chrome (a rail or a floating panel).
                 ghostRig
                   .exposedPoints(plane, context.activeCamera)
                   .find((point) => {
@@ -8431,6 +8544,10 @@ export function ModelViewer({
                     });
                     const ghost = pickGhostPlane(probe);
                     return (
+                      document.elementFromPoint(
+                        probe.clientX,
+                        probe.clientY
+                      ) === renderer.domElement &&
                       ghost?.plane === plane &&
                       ghostPlaneTakesPick(ghost.distance, pick(probe))
                     );
@@ -16089,6 +16206,11 @@ export function ModelViewer({
           context.controls.target
         );
         renderer.domElement.dataset.e2eCameraDistance = String(distance);
+        // Which way the view faces, for a spec to tell a reframe from a turn
+        // without reading it off projected axes, whose angles perspective
+        // changes wherever the origin lands on screen.
+        renderer.domElement.dataset.e2eCameraQuaternion =
+          context.activeCamera.quaternion.toArray().join(',');
         renderer.domElement.dataset.e2eOrthographicZoom = String(
           orthographic.zoom
         );
@@ -16157,6 +16279,12 @@ export function ModelViewer({
       updateMeasurementCallouts(
         measurementCalloutsRef.current,
         measurementBoundsRef.current,
+        context.activeCamera,
+        canvasWidth(),
+        canvasHeight()
+      );
+      updatePmiCards(
+        pmiCardsRef.current,
         context.activeCamera,
         canvasWidth(),
         canvasHeight()
@@ -16511,11 +16639,13 @@ export function ModelViewer({
 
   // D07: the model's PMI labels, one CSS2D label each at its anchor, the
   // frame offset up and right of a dot on the face so it never hides it.
+  // Cards that would overlap are stacked each frame (#2376, updatePmiCards).
   useEffect(() => {
     const context = contextRef.current;
     const group = pmiGroupRef.current;
     if (!context || !group) return;
     clearGroup(group);
+    const cards: PmiCardBinding[] = [];
     for (const entry of pmiLabels) {
       const element = document.createElement('div');
       element.className = `pmi-label${entry.selected ? ' selected' : ''}${
@@ -16531,12 +16661,23 @@ export function ModelViewer({
       frame.className = 'pmi-label-frame';
       // Generated by the PMI module from validated fields, its text escaped.
       frame.innerHTML = entry.svg;
-      element.append(frame);
+      const leader = document.createElement('div');
+      leader.className = 'pmi-label-leader';
+      leader.style.display = 'none';
+      element.append(leader, frame);
       const label = new CSS2DObject(element);
       label.name = 'pmi-label';
       label.position.set(entry.anchor.x, entry.anchor.y, entry.anchor.z);
       group.add(label);
+      cards.push({
+        element,
+        frame,
+        leader,
+        anchor: label.position.clone(),
+        size: null
+      });
     }
+    pmiCardsRef.current = cards;
     context.requestRender();
   }, [pmiLabels]);
 
@@ -17587,7 +17728,11 @@ export function ModelViewer({
       addSelectionCallout(focusBox, callout.label ?? [], null);
     }
 
-    if (!context.hasFitCamera && context.bodyGroup.children.length > 0) {
+    if (
+      !context.hasFitCamera &&
+      !openingFitWaitsRef.current &&
+      context.bodyGroup.children.length > 0
+    ) {
       // Into the clear stage on a phone, where the rails cover a third of
       // the canvas; the whole canvas otherwise.
       const canvas = context.renderer.domElement;
@@ -17609,52 +17754,109 @@ export function ModelViewer({
         onViewChangeRef.current(view);
         onViewSettledRef.current(view);
       };
-      let frame = measureOpeningFrame(canvas);
-      fitOpening(frame);
-      context.hasFitCamera = true;
-      // A model built before the workspace's panels mount (a second project
-      // in a session, its kernel and chunks already warm) was framed
-      // without them: the Mounting Bracket opened on an iPad with its boss
-      // and second hole behind History. Under the cover nobody can have
-      // moved the camera, so the fit follows the stage until the reveal,
-      // and stops at once if anything else does move it.
-      cancelAnimationFrame(openingFollowRef.current);
-      if (openingCoverHides(canvas)) {
-        const pose = () => [
-          ...context.camera.position.toArray(),
-          ...context.controls.target.toArray()
-        ];
-        // Rounding drifts the pose in its last digits from frame to frame.
-        const moved = (from: number[]) => {
-          const now = pose();
-          const reach = 1e-6 * (1 + context.camera.position.length());
-          return now.some(
-            (value, axis) => Math.abs(value - from[axis]!) > reach
-          );
-        };
-        let fitted = pose();
-        const until = performance.now() + OPENING_FOLLOW_MS;
-        const follow = () => {
-          // Revealed (or past the deadline) before this frame ran: what is
-          // on screen now is the user's to move.
-          if (
-            contextRef.current !== context ||
-            moved(fitted) ||
-            !openingCoverHides(canvas) ||
-            performance.now() >= until
-          ) {
+      const open = () => {
+        let frame = measureOpeningFrame(canvas);
+        fitOpening(frame);
+        context.hasFitCamera = true;
+        // A model built before the workspace's panels mount (a second project
+        // in a session, its kernel and chunks already warm) was framed
+        // without them: the Mounting Bracket opened on an iPad with its boss
+        // and second hole behind History. Under the cover nobody can have
+        // moved the camera, so the fit follows the stage until the reveal,
+        // and stops at once if anything else does move it.
+        cancelAnimationFrame(openingFollowRef.current);
+        if (openingCoverHides(canvas)) {
+          const pose = () => [
+            ...context.camera.position.toArray(),
+            ...context.controls.target.toArray()
+          ];
+          // Rounding drifts the pose in its last digits from frame to frame.
+          const moved = (from: number[]) => {
+            const now = pose();
+            const reach = 1e-6 * (1 + context.camera.position.length());
+            return now.some(
+              (value, axis) => Math.abs(value - from[axis]!) > reach
+            );
+          };
+          let fitted = pose();
+          const until = performance.now() + OPENING_FOLLOW_MS;
+          const follow = () => {
+            // Revealed (or past the deadline) before this frame ran: what is
+            // on screen now is the user's to move.
+            if (
+              contextRef.current !== context ||
+              moved(fitted) ||
+              !openingCoverHides(canvas) ||
+              performance.now() >= until
+            ) {
+              return;
+            }
+            const next = measureOpeningFrame(canvas);
+            if (!sameOpeningFrame(next, frame)) {
+              frame = next;
+              fitOpening(frame);
+              fitted = pose();
+              context.requestRender();
+            }
+            openingFollowRef.current = requestAnimationFrame(follow);
+          };
+          openingFollowRef.current = requestAnimationFrame(follow);
+        }
+      };
+      // An empty project's first body is a command's preview, and it can
+      // land while a hand is on the viewport: a footprint half drawn, a
+      // handle held, an orbit. Fitting then moved the ground under the
+      // pointer, so the rest of the drag measured somewhere else (a box
+      // drawn 20 mm wide read 11 mm, #2768). The fit waits for the hand to
+      // let go, as any automatic camera move does (`autoCameraMove`), and
+      // is dropped if the user takes the camera meanwhile.
+      const handHeld = () =>
+        context.cameraGestureHeld() ||
+        commandDragRef.current !== null ||
+        footprintDragActiveRef.current ||
+        moveDragActiveRef.current ||
+        edgeDragActiveRef.current ||
+        offsetDragActiveRef.current ||
+        cylinderRadiusDragActiveRef.current;
+      if (!handHeld()) {
+        open();
+      } else {
+        const since = performance.now();
+        openingFitWaitsRef.current = true;
+        cancelAnimationFrame(openingFollowRef.current);
+        const awaitRelease = () => {
+          if (contextRef.current !== context || context.hasFitCamera) {
+            openingFitWaitsRef.current = false;
             return;
           }
-          const next = measureOpeningFrame(canvas);
-          if (!sameOpeningFrame(next, frame)) {
-            frame = next;
-            fitOpening(frame);
-            fitted = pose();
-            context.requestRender();
+          const verdict = autoCameraMove(
+            {
+              inputHeld: handHeld(),
+              tweenActive: context.cameraTweenActive(),
+              cameraRequestedAt: context.cameraRequestedAt,
+              cameraInputAt: context.cameraInputAt()
+            },
+            since
+          );
+          if (verdict === 'wait') {
+            openingFollowRef.current = requestAnimationFrame(awaitRelease);
+            return;
           }
-          openingFollowRef.current = requestAnimationFrame(follow);
+          openingFitWaitsRef.current = false;
+          if (verdict === 'drop') {
+            // The view on screen is the one the user chose.
+            context.hasFitCamera = true;
+            setOpeningFitSettled((count) => count + 1);
+            return;
+          }
+          // A drag cancelled takes its preview with it: the next body
+          // arriving makes the opening fit instead.
+          if (context.bodyGroup.children.length === 0) return;
+          open();
+          context.requestRender();
+          setOpeningFitSettled((count) => count + 1);
         };
-        openingFollowRef.current = requestAnimationFrame(follow);
+        openingFollowRef.current = requestAnimationFrame(awaitRelease);
       }
     }
     context.requestRender();
@@ -21099,7 +21301,9 @@ export function ModelViewer({
       frame = requestAnimationFrame(run);
     });
     return () => cancelAnimationFrame(frame);
-  }, [clearStageRequests, bodies]);
+    // An opening fit that waited for a hand settles after the bodies that
+    // brought it: until then this request found no fitted camera.
+  }, [clearStageRequests, bodies, openingFitSettled]);
   // View requests keep the current zoom and glide the camera to the axis —
   // named standard views and the cube's corner diagonals alike.
   useEffect(() => {

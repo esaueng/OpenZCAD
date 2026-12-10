@@ -1,5 +1,8 @@
 import { saveFile } from './saveFile';
-import { avoidWindowsReservedName } from '@openzcad/shared';
+import {
+  avoidWindowsReservedName,
+  transformOperations
+} from '@openzcad/shared';
 import {
   evaluateExpression,
   isValidParameterName,
@@ -7,6 +10,7 @@ import {
   type FieldQuantity
 } from '@openzcad/document-core';
 import type {
+  FeatureData,
   FeatureKind,
   ParamValue,
   PlaneId,
@@ -220,6 +224,26 @@ export const FEATURE_KIND_LABELS: Record<FeatureKind, string> = {
   'datum-point': 'Datum point',
   'datum-csys': 'Coordinate system'
 };
+
+/**
+ * The kind a feature is described as in History and the Inspector. A
+ * transform says what it authors (#2395): a pure Scale is "Scale", and a
+ * scale combined with a move or turn names all of it; one without a scale
+ * keeps "Move / Rotate", the tool that makes it.
+ */
+export function featureKindLabel(data: FeatureData): string {
+  if (data.featureKind !== 'transform') {
+    return FEATURE_KIND_LABELS[data.featureKind];
+  }
+  const { moves, rotates, scales } = transformOperations({
+    ...data.transform,
+    axisRotation: data.axisRotation,
+    csysAlign: data.csysAlign,
+    referenceAlign: data.referenceAlign
+  });
+  if (!scales) return FEATURE_KIND_LABELS.transform;
+  return moves || rotates ? 'Move / Rotate / Scale' : 'Scale';
+}
 
 /**
  * Sketch plane names, in the Z-up terms the rest of the app already uses.

@@ -282,19 +282,20 @@ describe('#2840: a leader’s drawn coincidence is the drawn body’s', () => {
     // paper's 0.05 mm, never 2 mm off the active row's, which would take a
     // neighbouring edge 0.1 mm away for the one a leader names.
     expect(
-      drawnCoincidence({ [part]: box(2000), ...pinned(40) }, view, 1)
+      drawnCoincidence({ [part]: box(2000), ...pinned(40) }, view, part, 1)
     ).toBeCloseTo(0.05, 9);
     // Drawn 4000 long where the active row builds it 20 long, or not at
     // all: 4 mm, what any view of that row gives the same geometry.
     expect(
-      drawnCoincidence({ [part]: box(20), ...pinned(4000) }, view, 1)
+      drawnCoincidence({ [part]: box(20), ...pinned(4000) }, view, part, 1)
     ).toBeCloseTo(4, 9);
-    expect(drawnCoincidence(pinned(4000), view, 1)).toBeCloseTo(4, 9);
+    expect(drawnCoincidence(pinned(4000), view, part, 1)).toBeCloseTo(4, 9);
     // A view drawing the active row's body keeps that body's.
     expect(
       drawnCoincidence(
         { [part]: box(2000), ...pinned(40) },
-        { viewId: PLAIN, bodyIds: [part] },
+        { viewId: PLAIN },
+        part,
         1
       )
     ).toBeCloseTo(2, 9);
@@ -308,11 +309,11 @@ describe('#2840: a leader’s drawn coincidence is the drawn body’s', () => {
       [rowViewBodyKey(TOP, part)]: box(drawn)
     });
     expect(
-      drawnCoincidence({ [part]: box(2000), ...f06(40) }, view, 1)
+      drawnCoincidence({ [part]: box(2000), ...f06(40) }, view, part, 1)
     ).toBeCloseTo(2, 9);
     expect(
-      drawnCoincidence({ [part]: box(20), ...f06(4000) }, view, 1)
+      drawnCoincidence({ [part]: box(20), ...f06(4000) }, view, part, 1)
     ).toBeCloseTo(0.05, 9);
-    expect(drawnCoincidence(f06(4000), view, 1)).toBeCloseTo(0.05, 9);
+    expect(drawnCoincidence(f06(4000), view, part, 1)).toBeCloseTo(0.05, 9);
   });
 });

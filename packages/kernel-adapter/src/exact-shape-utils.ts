@@ -7,6 +7,7 @@ import type { RemusKernel } from './remus-runtime';
 import { remusTranslators } from './remus-runtime';
 import type { Vec3 } from '@openzcad/geometry';
 import type {
+  BodyClashVerdict,
   BodyId,
   FaceGeometry,
   ParamValue,
@@ -563,11 +564,16 @@ export interface BodyMeshQuality {
   /** Edges used by more than two triangles after position welding. */
   nonManifoldEdges: number;
   watertight: boolean;
-  /** Triangles the export writes for this body at the checked tolerances. */
+  /**
+   * Triangles the export writes for this body at the checked tolerances.
+   * #2926: of several formats, the first one's file.
+   */
   triangleCount: number;
   /**
    * Largest measured distance, in millimetres, from those triangles (their
-   * stored vertices, and on curved faces their interiors) to the exact faces.
+   * vertices as the checked formats store them, and on curved faces their
+   * interiors) to the exact faces. #2858: of several formats, the coarsest.
+   * #2926: each on the mesh its writer makes (per face for OBJ, PLY, glTF).
    */
   maxDeviation: number;
   /** Triangles measured, and how many there were. */
@@ -575,16 +581,75 @@ export interface BodyMeshQuality {
   totalTriangles: number;
 }
 
+/**
+ * #2367: two exported bodies that are not proven apart, as the exact clash
+ * query (`exact-body-clash.ts`) finds them where the export places them.
+ * `overlap` shares material (`volume`, mm³, where the kernel measured all
+ * of it);
+ * `touching` meets with no shared volume; `unknown` is a pair the kernel
+ * could not settle either way, never read as clear.
+ */
+export interface BodyMeshOverlap {
+  a: BodyId;
+  b: BodyId;
+  kind: 'overlap' | 'touching' | 'unknown';
+  volume: number | null;
+}
+
+/**
+ * #2367: the overlap row of one clash verdict, or null for a pair proven
+ * apart. `volumeScale` turns the solids' unit cubed into mm³.
+ */
+export function bodyMeshOverlap(
+  a: BodyId,
+  b: BodyId,
+  verdict: BodyClashVerdict,
+  volumeScale: number
+): BodyMeshOverlap | null {
+  if (verdict.kind === 'interference') {
+    return {
+      a,
+      b,
+      kind: 'overlap',
+      // A pair measured in part is a lower bound: no figure, not a short one.
+      volume:
+        verdict.volume === null || !verdict.complete
+          ? null
+          : verdict.volume * volumeScale
+    };
+  }
+  if (verdict.kind === 'unknown')
+    return { a, b, kind: 'unknown', volume: null };
+  return verdict.touching === true
+    ? { a, b, kind: 'touching', volume: null }
+    : null;
+}
+
 export interface MeshQualityReport {
   /** True only when every exported body is individually watertight. */
   watertight: boolean;
   bodies: BodyMeshQuality[];
+  /**
+   * #2367: pairs of exported bodies that overlap, touch, or could not be
+   * told apart, in the frame the files place them in. Watertightness is
+   * per body and says nothing of two closed bodies sharing material.
+   * Absent from a report that did not look.
+   */
+  overlaps?: BodyMeshOverlap[];
   /** Triangles across every body. */
   triangleCount: number;
   /** The largest body deviation, millimetres. */
   maxDeviation: number;
   /** True when a large body was measured on a stride, not every triangle. */
   sampled: boolean;
+  /**
+   * #2926: with `formats` requested, each one's own figures in request
+   * order: its worst deviation (mm), the triangles its files hold, and
+   * whether its mesh was measured on a stride. The formats write different
+   * meshes, so a dialog can tell what a check says of the files selected
+   * now from what it said of others.
+   */
+  formats?: { maxDeviation: number; triangleCount: number; sampled: boolean }[];
 }
 
 /**

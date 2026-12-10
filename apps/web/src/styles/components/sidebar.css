@@ -751,6 +751,42 @@
   background: var(--color-accent-dim);
 }
 
+/* #2431: over a previewed version, Objects and History still list the
+   project. A note heads each, shaped like the rollback note, and a row the
+   version does not have is dimmed and tagged (a shape cue as well as tone). */
+.model-preview-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  padding: 5px 6px 5px 8px;
+  border-radius: var(--radius-md);
+  background: var(--color-accent-dim);
+  color: var(--color-text);
+  font-size: var(--fs-xs);
+}
+
+.model-preview-note > svg {
+  flex: 0 0 auto;
+  color: var(--color-accent);
+}
+
+.model-preview-note > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.history-timeline .feature-row.is-live-only,
+.object-row.is-live-only,
+.body-row.is-live-only {
+  opacity: 0.55;
+}
+
+.feature-flag.is-live-only {
+  font-style: italic;
+  white-space: nowrap;
+}
+
 /* Held while an exact check runs, Resume's own included. */
 .history-resume:disabled {
   opacity: 0.5;

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   addConfigurationColumn,
   addConfigurationRow,
@@ -15,24 +15,27 @@ import {
   type DrawRowRequest,
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
-import type {
-  BodyId,
-  GeometryReadyState,
-  ProjectDocument
-} from '@openzcad/shared';
+import type { BodyId, ProjectDocument } from '@openzcad/shared';
 import { geometryContentKey } from '../apps/web/src/worker/exactRebuildCache';
-import { rowHealthFromBuild } from '../apps/web/src/lib/configurationRowHealth';
-import { evaluateConfigurationRow } from '../apps/web/src/lib/useConfigurationRowGeometry';
+import {
+  configurationRowFailureOf,
+  rowHealthFromBuild,
+  type ConfigurationRowHealth
+} from '../apps/web/src/lib/configurationRowHealth';
+import { describeRowHealth } from '../apps/web/src/lib/configurationRowHealthWords';
+import {
+  buildConfigurationRowState,
+  evaluateConfigurationRow
+} from '../apps/web/src/lib/useConfigurationRowGeometry';
+import { assemblyComponentRows } from '../apps/web/src/lib/assembly/componentRowDraw';
+import { listFeaturesInOrder } from '@openzcad/document-core';
 import { readDrawRow } from '../apps/web/src/lib/drawing/evaluateDrawingRow';
 import {
   failedRowMessage,
   type DrawingRowBuild
 } from '../apps/web/src/lib/drawing/rowBuild';
 import { rowContentKey } from '../apps/web/src/lib/drawing/viewConfigurations';
-import {
-  solvedConfigurationRow,
-  type SolveSketch
-} from '../apps/web/src/lib/sketch/parameterResolve';
+import { solvedConfigurationRow } from '../apps/web/src/lib/sketch/parameterResolve';
 import {
   RemusKernel,
   loadRemusTranslators
@@ -44,7 +47,13 @@ import {
   plateDocument
 } from './support/crossed-fillet';
 import { exportFailureReader } from '../apps/web/src/lib/rowExportScope';
-import { projectedEdgeDocument } from './support/projected-edge';
+import {
+  pinnedPegDocument,
+  projectedEdgeDocument
+} from './support/projected-edge';
+import { workerRowBuild } from './support/worker-row-build';
+import type * as ExactDrawingSection from '../packages/kernel-adapter/src/exact-drawing-section';
+import { wholeRowRequest } from '../apps/web/src/lib/configurationRowGeometry';
 import { rowExportScopeModel } from './support/row-export-scope-fixture';
 
 /**
@@ -68,10 +77,35 @@ import { rowExportScopeModel } from './support/row-export-scope-fixture';
  *   cannot be solved, so the row fails, with the solver's reason.
  */
 
+/**
+ * #2554: a cut at this depth is refused as over the reply's allowance,
+ * having taken far more of it than the whole allowance: as an over-budget
+ * cut does part way. Every other cut is the kernel's own.
+ */
+const OVER_BUDGET_DEPTH = 987_654.321;
+
+vi.mock(
+  '../packages/kernel-adapter/src/exact-drawing-section',
+  async (importOriginal) => {
+    const actual = await importOriginal<typeof ExactDrawingSection>();
+    return {
+      ...actual,
+      drawingSectionOfShape: (
+        ...args: Parameters<typeof actual.drawingSectionOfShape>
+      ) => {
+        const [, , plane, budget] = args;
+        if (plane.depth === OVER_BUDGET_DEPTH && budget) {
+          budget.remainingBytes -= 1024 * 1024 * 1024;
+          throw new Error('The cut exceeds the drawing memory budget.');
+        }
+        return actual.drawingSectionOfShape(...args);
+      }
+    };
+  }
+);
+
 let adapter: ExactKernelAdapter;
 let kernel: RemusKernel;
-const solve: SolveSketch = (document, sketchId) =>
-  adapter.solveSketch(document, sketchId);
 
 beforeAll(async () => {
   adapter = await createExactKernelAdapter({
@@ -113,23 +147,8 @@ function fixture() {
   return {
     document,
     boss: driven.circleBody,
-    copy: driven.copyBody
-  };
-}
-
-/** The app's worker build of a row, over the exact kernel. */
-async function viewportBuild(
-  row: ProjectDocument
-): Promise<GeometryReadyState> {
-  const derived = await adapter.syncDocument(row);
-  return {
-    bodyRepresentations: derived.bodyRepresentations,
-    warnings: derived.warnings,
-    ...(derived.featureWarnings
-      ? { featureWarnings: derived.featureWarnings }
-      : {}),
-    updatedAt: derived.updatedAt,
-    analysis: 'pending'
+    copy: driven.copyBody,
+    columnOf: driven.columnOf
   };
 }
 
@@ -222,7 +241,31 @@ async function exportReading(
   };
 }
 
-/** Assemble: the viewport's build of the row, as it draws a pinned part. */
+/**
+ * Export's words for its row build: a row that cannot be built is refused
+ * as such; a feature that failed in it withholds its body (a stand-in);
+ * otherwise it writes the row.
+ */
+async function exportStatus(
+  document: ProjectDocument,
+  rowId: string
+): Promise<Reading['status']> {
+  const plan = await adapter.planExactExport(
+    document,
+    { rowId },
+    { failures: exportFailureReader }
+  );
+  return /cannot be built|cannot be exported/.test(plan.refusal ?? '')
+    ? 'failed'
+    : plan.refusal !== null || plan.failures?.note
+      ? 'stand-in'
+      : 'built';
+}
+
+/**
+ * Assemble: the row as App asks the worker for it (`workerRowBuild`), as it
+ * draws a pinned part.
+ */
 async function assembleReading(
   document: ProjectDocument,
   rowId: string,
@@ -231,9 +274,8 @@ async function assembleReading(
   const result = await evaluateConfigurationRow(
     document,
     rowId,
-    viewportBuild,
-    new AbortController().signal,
-    solve
+    workerRowBuild(adapter),
+    new AbortController().signal
   );
   const health = rowHealthFromBuild(result);
   if (result.kind === 'failed')
@@ -249,6 +291,35 @@ async function assembleReading(
     bodies.set(bodyId, meshShape(body.mesh.vertices, body.mesh.indices));
   }
   return { status: result.kind, reason: null, row: result.row, bodies };
+}
+
+/**
+ * The configuration table's health of a row: the background check, as
+ * `ConfigurationRowsHost` runs it.
+ */
+async function healthReading(
+  document: ProjectDocument,
+  rowId: string
+): Promise<ConfigurationRowHealth> {
+  const build = workerRowBuild(adapter);
+  return rowHealthFromBuild(
+    await evaluateConfigurationRow(
+      document,
+      rowId,
+      (source, id, options) =>
+        build(source, id, { ...options, background: true }),
+      new AbortController().signal
+    )
+  );
+}
+
+/** A row's health in the table's words, as Draw words a failed row. */
+function healthWords(
+  document: ProjectDocument,
+  rowName: string,
+  health: ConfigurationRowHealth
+): string {
+  return describeRowHealth(listFeaturesInOrder(document), rowName, health);
 }
 
 /**
@@ -438,6 +509,12 @@ describe(
       const reason = large.assembled.reason!;
       expect(reason).toMatch(/^Distance is /);
       expect(large.exported.reason).toContain(reason);
+      // The configuration table's health fails it too, with that reason.
+      const largeHealth = await healthReading(document, 'row_large');
+      expect(largeHealth).toMatchObject({
+        kind: 'failed',
+        failure: { reason }
+      });
       // Draw words it as the configuration table does.
       expect(large.drawn.reason).toMatch(
         /^Failed — Large: sketch Distance can't be solved — /
@@ -448,7 +525,7 @@ describe(
       drawSections = [];
     });
 
-    it('fails a row for Draw and its mass readout as STEP export fails it, when a sketch fails after the rebuild through a linked edge', async () => {
+    it('fails a row for Assemble, the row health, Draw and its mass readout as STEP export fails it, when a sketch fails after the rebuild through a linked edge (#2552)', async () => {
       answers.clear();
       // Wide moves the Block's edge 12 mm past the circle the sketch Above
       // locks: Above solves for the row's values, then cannot follow the
@@ -474,6 +551,65 @@ describe(
         /^Failed — Wide: sketch Above can't be solved — /
       );
       expect(weighed.reason).toBe(drawn.reason);
+      // #2552: Assemble and the configuration table's health fail it too,
+      // from the same row build: never a stand-in of the upstream Block.
+      const assembled = await assembleReading(document, 'row_wide', bodyIds);
+      expect(assembled.status).toBe('failed');
+      expect(assembled.row).toBeNull();
+      expect(assembled.bodies.size).toBe(0);
+      expect(exported.reason).toContain(assembled.reason!);
+      const health = await healthReading(document, 'row_wide');
+      expect(health.kind).toBe('failed');
+      // In the words Draw uses for it.
+      expect(`Failed — ${healthWords(document, 'Wide', health)}`).toBe(
+        drawn.reason
+      );
+      // Assemble draws nothing of the row: its build is refused.
+      await expect(
+        buildConfigurationRowState(
+          document,
+          'row_wide',
+          workerRowBuild(adapter),
+          new AbortController().signal
+        )
+      ).rejects.toThrow(/Above cannot be solved: /);
+      // A part pinned to Wide, as Assemble reports it from that build: left
+      // out and listed as refused with the row's failure, drawn from
+      // nothing (never the upstream Block in the Peg's place).
+      const { document: pinned, pegId: pinnedPeg } = await pinnedPegDocument(
+        adapter,
+        { lockCircle: true }
+      );
+      const pinnedRow = await evaluateConfigurationRow(
+        pinned,
+        'row_wide',
+        workerRowBuild(adapter),
+        new AbortController().signal
+      );
+      expect(pinnedRow.kind).toBe('failed');
+      if (pinnedRow.kind !== 'failed') return;
+      const parts = assemblyComponentRows(
+        pinned,
+        {
+          builds: new Map(),
+          failures: new Map([
+            ['row_wide', configurationRowFailureOf(pinnedRow)]
+          ]),
+          contentKey: geometryContentKey(pinned)
+        },
+        new Map([['row_wide', rowHealthFromBuild(pinnedRow)]])
+      );
+      expect(parts.unavailable.get('c_peg')).toMatchObject({
+        rowId: 'row_wide',
+        failure: {
+          reason: expect.stringMatching(/Above cannot be solved: /) as unknown
+        }
+      });
+      expect(parts.bom.get('c_peg')).toMatchObject({
+        bodyId: null,
+        document: null
+      });
+      expect(parts.swaps.get(pinnedPeg) ?? null).toBeNull();
       // The model's own row builds, for all of them.
       const narrow = await adapter.planExactExport(document, { rowId: null });
       expect(narrow.refusal).toBeNull();
@@ -488,13 +624,22 @@ describe(
       const assembled = await evaluateConfigurationRow(
         document,
         'broken',
-        viewportBuild,
-        new AbortController().signal,
-        solve
+        workerRowBuild(adapter),
+        new AbortController().signal
       );
       const drawn = await drawRow(document, 'broken', [pocket]);
       expect(assembled.kind).toBe('stand-in');
       expect(drawn.kind).toBe('stand-in');
+      // #2552: every reader agrees it is a stand-in, export and the
+      // configuration table's health too, naming the feature that failed.
+      expect(await exportStatus(document, 'broken')).toBe('stand-in');
+      const health = await healthReading(document, 'broken');
+      expect(health).toMatchObject({
+        kind: 'stand-in',
+        features: expect.arrayContaining([
+          expect.objectContaining({ name: 'Pocket' })
+        ]) as unknown
+      });
       if (assembled.kind !== 'stand-in' || drawn.kind !== 'stand-in') return;
       expect(assembled.built.bodyRepresentations[pocket]).toBeDefined();
       expect(drawn.built.bodies[pocket]?.consumed).toBe(false);
@@ -504,6 +649,48 @@ describe(
       expect(read.status).toBe('ready');
       if (read.status === 'ready')
         expect(read.volume).toBeCloseTo(20 * 10 * 6, 3);
+    });
+
+    it('stops a row’s solve part way once cancelled, and holds nothing of it (#2552)', async () => {
+      // Content of its own, so no earlier test's solve of the row is held.
+      const base = fixture();
+      const document = setConfigurationCell(base.document, {
+        rowId: 'row_pitch',
+        column: base.columnOf('pitch'),
+        value: '16 mm'
+      });
+      const solves = vi.spyOn(adapter, 'solveSketch');
+      let turns = 0;
+      let cancelled = false;
+      try {
+        // A background check cancelled while its row solves: the worker's
+        // first turn delivers the cancel, and no sketch is solved after it.
+        await expect(
+          adapter.drawConfigurationRow(
+            document,
+            'row_pitch',
+            wholeRowRequest(),
+            {
+              cancellation: { isCancelled: () => cancelled },
+              yieldControl: () => {
+                turns += 1;
+                cancelled = true;
+              }
+            }
+          )
+        ).rejects.toMatchObject({ category: 'cancelled' });
+        expect(turns).toBe(1);
+        expect(solves).not.toHaveBeenCalled();
+      } finally {
+        solves.mockRestore();
+      }
+      // Never held as the row's failure: asked again, it builds.
+      const again = await adapter.drawConfigurationRow(
+        document,
+        'row_pitch',
+        wholeRowRequest()
+      );
+      expect(again.kind).toBe('built');
     });
 
     it('classifies the clean retry’s own build when a broken history cache is rebuilt (#2463)', async () => {
@@ -675,6 +862,154 @@ describe(
         stamp
       );
       expect(after.report.text).toBe(before.report.text);
+    });
+
+    it('tells a row’s section that misses its bodies from one that fails (#2900)', async () => {
+      const { document, boss } = fixture();
+      const answer = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'past',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: 10_000 },
+            bodyIds: [boss]
+          },
+          {
+            key: 'unbuilt',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: 30 },
+            bodyIds: ['body_missing' as BodyId]
+          }
+        ]
+      });
+      expect(answer.kind).toBe('built');
+      if (answer.kind === 'failed') return;
+      expect(answer.sections.past).toEqual({
+        refusal: 'The section line does not cut any body in this view.',
+        missed: true
+      });
+      expect(answer.sections.unbuilt).toEqual({
+        refusal: expect.stringMatching(/no exact geometry/) as unknown,
+        missing: {
+          body_missing: expect.stringMatching(/no exact geometry/) as unknown
+        }
+      });
+      // A plane through the boss's middle cuts it, and says so (review).
+      const { min, max } = answer.geometry.bodyRepresentations[boss]!.bbox;
+      const through = await adapter.drawConfigurationRow(
+        document,
+        'row_pitch',
+        {
+          bodyIds: [boss],
+          sections: [
+            {
+              key: 'through',
+              plane: {
+                normal: { x: 1, y: 0, z: 0 },
+                depth: (min.x + max.x) / 2
+              },
+              bodyIds: [boss]
+            }
+          ]
+        }
+      );
+      if (through.kind === 'failed') throw new Error(through.reason);
+      const cut = through.sections.through!;
+      expect('bodies' in cut && cut.bodies[boss]!.crossed).toBe(true);
+      // An inclined plane across the corner of the round boss's bounding
+      // box, clear of the boss itself and before it: the kernel cuts it
+      // exactly, but takes no material, and the row never says crossed
+      // (re-check).
+      const radius = (max.x - min.x) / 2;
+      expect(max.y - min.y).toBeCloseTo(2 * radius, 6);
+      const centre = (min.x + max.x + min.y + max.y) / 2 / Math.SQRT2;
+      const corner = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'corner',
+            plane: {
+              normal: { x: Math.SQRT1_2, y: Math.SQRT1_2, z: 0 },
+              depth: centre - 1.2 * radius
+            },
+            bodyIds: [boss]
+          }
+        ]
+      });
+      if (corner.kind === 'failed') throw new Error(corner.reason);
+      const clear = corner.sections.corner!;
+      expect('bodies' in clear).toBe(true);
+      if (!('bodies' in clear)) return;
+      // Cut exactly, and kept whole: never a cut made only from its mesh.
+      expect(clear.bodies[boss]!.approximate).toBeUndefined();
+      expect(clear.bodies[boss]!.indices.length).toBeGreaterThan(0);
+      expect(clear.bodies[boss]!.crossed).toBeUndefined();
+    });
+
+    it('cuts the bodies a row builds and names the one it does not, not refusing the plane (#2554)', async () => {
+      const { document, boss } = fixture();
+      const probe = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: []
+      });
+      if (probe.kind === 'failed') throw new Error(probe.reason);
+      const { min, max } = probe.geometry.bodyRepresentations[boss]!.bbox;
+      const plane = {
+        normal: { x: 1, y: 0, z: 0 },
+        depth: (min.x + max.x) / 2
+      };
+      const answer = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'shared',
+            plane,
+            bodyIds: [boss, 'body_missing' as BodyId]
+          }
+        ]
+      });
+      if (answer.kind === 'failed') throw new Error(answer.reason);
+      const cut = answer.sections.shared!;
+      expect('bodies' in cut).toBe(true);
+      if (!('bodies' in cut)) return;
+      // The boss is cut as it would be alone; the body the row has no
+      // geometry for is named, and left out.
+      expect(cut.bodies[boss]!.crossed).toBe(true);
+      expect(cut.bodies[boss]!.indices.length).toBeGreaterThan(0);
+      expect(Object.keys(cut.bodies)).toEqual([boss]);
+      expect(cut.missing).toEqual({
+        body_missing: expect.stringMatching(/no exact geometry/) as unknown
+      });
+    });
+
+    it('gives back what a refused cut took of the reply’s allowance, so a later cut still fits (#2554)', async () => {
+      const { document, boss } = fixture();
+      const probe = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: []
+      });
+      if (probe.kind === 'failed') throw new Error(probe.reason);
+      const { min, max } = probe.geometry.bodyRepresentations[boss]!.bbox;
+      const answer = await adapter.drawConfigurationRow(document, 'row_pitch', {
+        bodyIds: [boss],
+        sections: [
+          {
+            key: 'over',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: OVER_BUDGET_DEPTH },
+            bodyIds: [boss]
+          },
+          {
+            key: 'small',
+            plane: { normal: { x: 1, y: 0, z: 0 }, depth: (min.x + max.x) / 2 },
+            bodyIds: [boss]
+          }
+        ]
+      });
+      if (answer.kind === 'failed') throw new Error(answer.reason);
+      expect(answer.sections.over).toEqual({
+        refusal: 'The cut exceeds the drawing memory budget.'
+      });
+      const small = answer.sections.small!;
+      expect('bodies' in small && small.bodies[boss]!.crossed).toBe(true);
     });
   }
 );

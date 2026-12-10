@@ -319,7 +319,7 @@ describe('AssemblyPanel (one left sidebar)', () => {
                 waiting: false,
                 retry: '',
                 epoch: 0,
-                recoveries: 0
+                workerDowns: 0
               }
             ]
           ])

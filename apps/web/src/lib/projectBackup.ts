@@ -52,8 +52,18 @@ export interface BackupSource {
    * The original IGES file is not stored anywhere, so it is not in the
    * backup either; this says so rather than leaving STEP bytes behind an
    * IGES file name (#2380). Informational, like {@link contentType}.
+   *
+   * One payload serves every import with its checksum. When more than one
+   * IGES import's translation is these bytes, `sourceNames` lists each of
+   * them, `sourceName` first; with one, it is omitted, as it was before
+   * (#2430). A native STEP import of the same bytes leaves the label: they
+   * are that translation either way.
    */
-  translatedFrom?: { format: 'iges'; sourceName: string };
+  translatedFrom?: {
+    format: 'iges';
+    sourceName: string;
+    sourceNames?: string[];
+  };
 }
 
 export interface ProjectBackup {
@@ -230,6 +240,21 @@ export function backupFileBytes(file: {
   return out;
 }
 
+/**
+ * The decoded bytes, or null for base64 that does not decode. The decoder's
+ * own error named neither the file nor the import reading it, so a restore
+ * reports the entry as damaged, by name, instead (#2430).
+ */
+function decodedOrNull(
+  decode: () => Uint8Array<ArrayBuffer>
+): Uint8Array<ArrayBuffer> | null {
+  try {
+    return decode();
+  } catch {
+    return null;
+  }
+}
+
 export async function backupSourceBytes(
   source: BackupSource
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -388,8 +413,11 @@ export async function parseProjectBackup(
     )
       throw new Error('Invalid archived file.');
     ids.add(artifact.artifactId);
-    const bytes = backupFileBytes(value as BackupFile);
+    // Base64 that does not decode is a damaged file like any other, named
+    // rather than reported as the decoder's error (#2430).
+    const bytes = decodedOrNull(() => backupFileBytes(value as BackupFile));
     if (
+      !bytes ||
       bytes.length !== artifact.bytes ||
       (await checksum(bytes)) !== file.sha256
     )
@@ -435,7 +463,7 @@ export async function parseProjectBackup(
         ? await backupSourceBytes(source as unknown as BackupSource).catch(
             () => null
           )
-        : backupFileBytes(source as { base64: string });
+        : decodedOrNull(() => backupFileBytes(source as { base64: string }));
     if (
       !bytes ||
       bytes.length !== source.logicalBytes ||

@@ -16,6 +16,7 @@ import {
   type DxfLayer
 } from '@openzcad/io-dxf';
 import { exportFileStem } from '../model';
+import { sampledCurvesNote } from '../dxfSampledCurves';
 import { asciiRecordPieces } from '@openzcad/kernel-adapter/row-substitution';
 
 /** The longest file name the desktop save dialog accepts, in bytes. */
@@ -42,6 +43,32 @@ export function drawingExportFileName(
     exportFileStem(projectName).slice(0, room - sheet.length)
   );
   return `${project || 'openzcad-part'}-${sheet}${extension}`;
+}
+
+/**
+ * #2877: how many curves the page draws as straight segments: the view
+ * lines `composeSheetPage` marked `sampled`.
+ */
+export function sheetSampledCurveCount(page: SheetPage): number {
+  let count = 0;
+  for (const stroke of page.strokes) if (stroke.sampled) count += 1;
+  return count;
+}
+
+/**
+ * #2877: what a sheet export's save adds about its curves, with its leading
+ * space. A DXF or SVG is reused as geometry, so one that writes a curve as
+ * straight segments says so in the words every other DXF export uses
+ * (`sampledCurvesNote`); a PDF is a print, where chords within the display
+ * tolerance are what a printed curve is.
+ */
+export function sheetExportCurvesNote(
+  page: SheetPage,
+  format: 'pdf' | 'svg' | 'dxf'
+): string {
+  return format === 'pdf'
+    ? ''
+    : sampledCurvesNote(sheetSampledCurveCount(page));
 }
 
 /**
@@ -432,7 +459,8 @@ export function dxfTextPieces(text: string): string[] {
  * POLYLINE on its kind's layer, each filled arrowhead a SOLID, and each text
  * a TEXT on `TEXT` at its cap height, aligned and turned as drawn. Curves
  * are the page's polylines: the exact edges sampled to the display
- * tolerance, as the PDF draws them. Deterministic, like the other writers.
+ * tolerance, as the PDF draws them, and the save says so when there are any
+ * (`sheetExportCurvesNote`, #2877). Deterministic, like the other writers.
  */
 export function sheetPageToDxf(page: SheetPage): string {
   const entities: DxfEntity[] = [];

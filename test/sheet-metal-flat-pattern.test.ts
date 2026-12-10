@@ -26,6 +26,7 @@ import {
   type SheetMetalFlatPattern
 } from '@openzcad/kernel-adapter/sheet-metal-flat-pattern';
 import {
+  FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
   FEATURE_SUPPRESSED_METADATA_KEY,
   sheetMetalBendMetrics,
   toUserId,
@@ -41,7 +42,10 @@ import {
   type UnitSystem
 } from '@openzcad/shared';
 import { computeSketchRegions, profileContainsPoint } from '@openzcad/geometry';
-import { sheetScalesAfter } from '../packages/kernel-adapter/src/exact-sheet-metal';
+import {
+  featuresChangingBodyAfter,
+  sheetScalesAfter
+} from '../packages/kernel-adapter/src/exact-sheet-metal';
 import { importDxfSketch } from '../apps/web/src/lib/dxfImport';
 import {
   bendTableCsv,
@@ -510,6 +514,129 @@ describe('bend table and flat-pattern lookups', { timeout: 240_000 }, () => {
   });
 });
 
+/**
+ * #2419: a suppressed (or failed) Hole hands the sheet on under its own
+ * result id, so a later edit of that id is still on the sheet's lineage.
+ * Document reads only: no build.
+ */
+describe('sheet lineage across a suppressed or failed edit', () => {
+  const drill = (
+    document: ProjectDocument,
+    name: string,
+    targetBodyId: BodyId
+  ) => {
+    const { document: next, bodyId } = holeBody(document, {
+      name,
+      targetBodyId,
+      faceHash: 1,
+      position: { u: 0, v: 0 },
+      positionAnchor: 'centroid',
+      diameter: 6,
+      depthMode: 'through',
+      style: 'simple'
+    });
+    const feature = listFeaturesInOrder(next).at(-1)!;
+    return { document: next, bodyId, feature };
+  };
+  /** The bracket, Hole 1 on it, and Hole 2 on Hole 1's result. */
+  const chain = () => {
+    const bracket = lBracket();
+    const first = drill(bracket.document, 'Hole 1', bracket.bodyId);
+    const second = drill(first.document, 'Hole 2', first.bodyId);
+    const sheetFeature = listFeaturesInOrder(second.document).find(
+      (entry) => entry.featureId === bracket.featureId
+    )!;
+    return { bracket, first, second, sheetFeature };
+  };
+  const names = (features: { name: string }[]) =>
+    features.map((entry) => entry.name);
+
+  it('finds the sheet behind an edit of a suppressed Hole', () => {
+    const { bracket, first, second } = chain();
+    // Unsuppressed: unchanged, every id on the chain leads to the sheet.
+    for (const bodyId of [bracket.bodyId, first.bodyId, second.bodyId]) {
+      expect(sheetMetalFeatureForBody(second.document, bodyId)?.featureId).toBe(
+        bracket.featureId
+      );
+    }
+    const document = suppressed(second.document, first.feature.featureId);
+    // The build carries the sheet under Hole 1's id, and Hole 2 edits it.
+    expect(sheetMetalFeatureForBody(document, first.bodyId)?.featureId).toBe(
+      bracket.featureId
+    );
+    expect(sheetMetalFeatureForBody(document, second.bodyId)?.featureId).toBe(
+      bracket.featureId
+    );
+  });
+
+  it('does not carry the sheet into a subtract it is only a tool of', () => {
+    const bracket = lBracket();
+    const withBox = addPrimitiveFeature(bracket.document, {
+      name: 'Box 1',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 }
+    });
+    const boxBodyId = withBox.bodyOrder.at(-1)!;
+    const cut = booleanBodies(withBox, {
+      name: 'Subtract 1',
+      operation: 'subtract',
+      targetBodyIds: [boxBodyId, bracket.bodyId],
+      keepOriginals: 'tools'
+    });
+    const first = drill(cut.document, 'Hole 1', cut.bodyId);
+    const second = drill(first.document, 'Drill box', first.bodyId);
+    const document = suppressed(second.document, first.feature.featureId);
+    const sheetFeature = listFeaturesInOrder(document).find(
+      (entry) => entry.featureId === bracket.featureId
+    )!;
+    for (const bodyId of [cut.bodyId, first.bodyId, second.bodyId]) {
+      expect(sheetMetalFeatureForBody(document, bodyId)).toBeNull();
+    }
+    expect(sheetMetalFeatureForBody(document, bracket.bodyId)?.featureId).toBe(
+      bracket.featureId
+    );
+    expect(names(featuresChangingBodyAfter(document, sheetFeature))).toEqual([
+      'Subtract 1'
+    ]);
+  });
+
+  it('does not follow a Hole a rollback paused', () => {
+    const { first, second, sheetFeature } = chain();
+    // A rollback pause passes nothing through: Hole 2's input is not built.
+    const document = withMetadata(
+      second.document,
+      first.feature.featureId,
+      FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY
+    );
+    expect(sheetMetalFeatureForBody(document, first.bodyId)).toBeNull();
+    expect(sheetMetalFeatureForBody(document, second.bodyId)).toBeNull();
+    expect(featuresChangingBodyAfter(document, sheetFeature)).toEqual([]);
+  });
+
+  it('lists the edit of a suppressed or failed Hole as changing the sheet', () => {
+    const { first, second, sheetFeature } = chain();
+    // Unsuppressed: unchanged, both holes cut the sheet.
+    expect(
+      names(featuresChangingBodyAfter(second.document, sheetFeature))
+    ).toEqual(['Hole 1', 'Hole 2']);
+    const document = suppressed(second.document, first.feature.featureId);
+    expect(names(featuresChangingBodyAfter(document, sheetFeature))).toEqual([
+      'Hole 2'
+    ]);
+    // A Hole the build ran and failed hands the sheet on the same way and
+    // changed nothing itself.
+    expect(
+      names(
+        featuresChangingBodyAfter(
+          second.document,
+          sheetFeature,
+          (later) => later.featureId === first.feature.featureId
+        )
+      )
+    ).toEqual(['Hole 2']);
+  });
+});
+
 describe('review fixes (PR #1560)', { timeout: 240_000 }, () => {
   it('refuses the flat pattern of a part the build refused (folded-overlap)', async () => {
     // Spec example: a 20 mm base, two outward 135° up bends, 30 mm flanges.
@@ -708,12 +835,12 @@ describe(
   'flat-pattern units and scale (#2306, #2122, #2305)',
   { timeout: 240_000 },
   () => {
-    // Metres are covered by the writer's own test: this L bracket at metre
-    // scale trips the build's absolute volume check, not the export.
     it.each([
       ['mm', '4'],
       ['cm', '5'],
-      ['inch', '1']
+      ['inch', '1'],
+      // #2416: the metre part builds now that its volumes are read at size.
+      ['m', '6']
     ] as const)(
       'writes a %s DXF whose geometry and bend dashes match the mm part physically',
       async (units, code) => {
@@ -880,6 +1007,15 @@ function suppressed(
   document: ProjectDocument,
   featureId: FeatureId
 ): ProjectDocument {
+  return withMetadata(document, featureId, FEATURE_SUPPRESSED_METADATA_KEY);
+}
+
+/** `document` with one feature's metadata flag `key` set. */
+function withMetadata(
+  document: ProjectDocument,
+  featureId: FeatureId,
+  key: string
+): ProjectDocument {
   const [nodeId, node] = Object.entries(document.nodes).find(
     ([, entry]) => entry.kind === 'feature' && entry.featureId === featureId
   )!;
@@ -889,7 +1025,7 @@ function suppressed(
       ...document.nodes,
       [nodeId]: {
         ...node,
-        metadata: { ...node.metadata, [FEATURE_SUPPRESSED_METADATA_KEY]: true }
+        metadata: { ...node.metadata, [key]: true }
       }
     }
   };

@@ -443,6 +443,9 @@ export function ViewerToolbar({
   const laneHeld = useLaneHeld(sectionAnchorRef);
   const sectionControlsShown = sectionPanelShown && !laneHeld;
   const panelId = useId();
+  // Named by the Section button's aria-controls, so its help stays hidden
+  // while the controls are open beside it (Tooltip's ownFlyoutBoxes).
+  const sectionPanelId = useId();
   // X-ray rides over the display mode, so it lives in the Display menu
   // rather than on a button of its own: the rail is sized to centre on the
   // stage (and to fit beside the cube) down to a phone's height, and another
@@ -829,6 +832,9 @@ export function ViewerToolbar({
               // focus or show the tooltip that says why.
               aria-disabled={!sectionOn && nothingToSection ? true : undefined}
               aria-expanded={sectionControlsShown}
+              aria-controls={
+                sectionControlsShown && shownCut ? sectionPanelId : undefined
+              }
             >
               <SquareSplitVertical size={16} aria-hidden="true" />
             </button>
@@ -836,6 +842,7 @@ export function ViewerToolbar({
           {sectionPanelShown && shownCut && (
             <SectionToolbox
               key={sectionCutKey(shownCut.section)}
+              id={sectionPanelId}
               section={shownCut.section}
               range={shownCut.range}
               active={sectionOn}

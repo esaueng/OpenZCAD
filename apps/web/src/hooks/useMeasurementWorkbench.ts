@@ -59,7 +59,10 @@ export interface MeasurementWorkbenchInput {
   /** What the viewport draws right now, previews included; picks resolve here. */
   renderedRepresentations: Record<string, DerivedBodyRepresentation>;
   viewerBodies: DerivedBodyRepresentation[];
-  demandAnalysis?: (document: ProjectDocument, bodyIds: readonly BodyId[]) => void;
+  demandAnalysis?: (
+    document: ProjectDocument,
+    bodyIds: readonly BodyId[]
+  ) => void;
   setStatus(message: string): void;
 }
 
@@ -366,6 +369,43 @@ export function useMeasurementWorkbench({
     byUnit: Map<UnitSystem, DerivedBodyRepresentation[]>;
   } | null>(null);
 
+  /**
+   * A stored-unit conversion's check of the kept rows (#2361), waiting for
+   * the converted document's own bodies: installed on the first refresh
+   * against them, so they are held when an installed row next needs them
+   * (an undo re-attaches it back from them). Each installed reading is
+   * stamped with `version`, the converted document it was measured on, so
+   * a later revision reached first (a display-unit change, an edit) keeps
+   * the check and the refresh re-measures the row there. Dropped once the
+   * document is stored in another unit first (the conversion undone) or
+   * another project opens.
+   */
+  const pendingCheckRef = useRef<{
+    projectId: string;
+    unit: UnitSystem;
+    version: number;
+    apply: (
+      rows: Measurement[],
+      revision: number,
+      bodies: readonly DerivedBodyRepresentation[]
+    ) => Measurement[];
+  } | null>(null);
+  const installCheckedMeasurements = useCallback(
+    (
+      projectId: string,
+      unit: UnitSystem,
+      version: number,
+      apply: (
+        rows: Measurement[],
+        revision: number,
+        bodies: readonly DerivedBodyRepresentation[]
+      ) => Measurement[]
+    ) => {
+      pendingCheckRef.current = { projectId, unit, version, apply };
+    },
+    []
+  );
+
   useEffect(() => {
     if (!doc || !exactGeometryReady || geometryPending) {
       return;
@@ -388,6 +428,18 @@ export function useMeasurementWorkbench({
       };
     const { byUnit } = lastExactBodiesRef.current;
     byUnit.set(doc.units, bodies);
+    const pending = pendingCheckRef.current;
+    if (
+      pending &&
+      (pending.projectId !== doc.projectId || pending.unit !== doc.units)
+    )
+      pendingCheckRef.current = null;
+    else if (pending && measurementHydratedProjectId === doc.projectId) {
+      pendingCheckRef.current = null;
+      setMeasurements((current) =>
+        pending.apply(current, pending.version, bodies)
+      );
+    }
     if (!measurementApi) return;
     const previous = [...byUnit]
       .filter(([unit]) => unit !== doc.units)
@@ -409,7 +461,8 @@ export function useMeasurementWorkbench({
     exactGeometryReady,
     geometryPending,
     measurementApi,
-    measurementRestoreGeneration
+    measurementRestoreGeneration,
+    measurementHydratedProjectId
   ]);
 
   function recordMeasurement(measurement: Measurement): boolean {
@@ -645,9 +698,13 @@ export function useMeasurementWorkbench({
       point: detail?.point,
       snap: detail?.snap
     };
-    const pendingVolume = selection.kind === 'body' && body.analysis === 'pending';
+    const pendingVolume =
+      selection.kind === 'body' && body.analysis === 'pending';
     if (pendingVolume && doc) demandAnalysis?.(doc, [body.bodyId]);
-    if (!pendingVolume && !pickIsMeasurable(measurementApi, readingsInput, pick)) {
+    if (
+      !pendingVolume &&
+      !pickIsMeasurable(measurementApi, readingsInput, pick)
+    ) {
       setStatus(
         (measurementPointKind !== 'auto'
           ? measurementApi.pointKindFailure(
@@ -844,6 +901,7 @@ export function useMeasurementWorkbench({
     measurementHydratedProjectId,
     measurementDisplay,
     flushMeasurementPersistence,
+    installCheckedMeasurements,
     measurementApi,
     recordMeasurement,
     previewMeasurement,

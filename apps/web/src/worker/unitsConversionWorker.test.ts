@@ -100,4 +100,102 @@ describe('stored-unit conversion worker', () => {
       })
     );
   });
+
+  it('checks the kept rows across the two verified builds (#2361)', async () => {
+    const preparation = { ok: true, sourceVersion: document.version };
+    const source = { bodyRepresentations: { a: { bodyId: 'a' } } };
+    const converted = { bodyRepresentations: { a: { bodyId: 'a', k: 1 } } };
+    const prepareUnitsConversion = vi.fn(
+      async (
+        _document: unknown,
+        _to: unknown,
+        options: { onVerifiedBuilds: (s: unknown, c: unknown) => void }
+      ) => {
+        options.onVerifiedBuilds(source, converted);
+        return preparation;
+      }
+    );
+    const check = { projectId: document.projectId, rows: [], lost: [] };
+    const checkKeptMeasurementsAcrossConversion = vi.fn(() => check);
+    vi.doMock('../lib/measurementConversionCheck', () => ({
+      checkKeptMeasurementsAcrossConversion
+    }));
+    const scope = await startWorker(prepareUnitsConversion);
+    const rows = [{ id: 'row-1' }];
+    scope.onmessage?.({
+      data: {
+        type: 'prepare',
+        requestId: 'units-3',
+        document,
+        to: 'inch',
+        actorUserId: actor,
+        measurements: rows
+      }
+    } as unknown as MessageEvent<UnitsConversionWorkerRequest>);
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'result',
+        requestId: 'units-3',
+        ok: true,
+        preparation,
+        measurements: check
+      })
+    );
+    expect(checkKeptMeasurementsAcrossConversion).toHaveBeenCalledWith(
+      document.projectId,
+      rows,
+      {
+        unit: 'mm',
+        bodies: Object.values(source.bodyRepresentations),
+        revision: document.version
+      },
+      {
+        unit: 'inch',
+        bodies: Object.values(converted.bodyRepresentations),
+        revision: document.version
+      }
+    );
+  });
+
+  it('posts a passing preparation without a list when the rows cannot be checked', async () => {
+    const preparation = { ok: true, sourceVersion: document.version };
+    vi.doMock('../lib/measurementConversionCheck', () => ({
+      checkKeptMeasurementsAcrossConversion: () => {
+        throw new Error('no bodies');
+      }
+    }));
+    const scope = await startWorker(
+      vi.fn(
+        async (
+          _document: unknown,
+          _to: unknown,
+          options: { onVerifiedBuilds: (s: unknown, c: unknown) => void }
+        ) => {
+          options.onVerifiedBuilds(
+            { bodyRepresentations: {} },
+            { bodyRepresentations: {} }
+          );
+          return preparation;
+        }
+      )
+    );
+    scope.onmessage?.({
+      data: {
+        type: 'prepare',
+        requestId: 'units-4',
+        document,
+        to: 'inch',
+        actorUserId: actor,
+        measurements: [{ id: 'row-1' }]
+      }
+    } as unknown as MessageEvent<UnitsConversionWorkerRequest>);
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({
+        type: 'result',
+        requestId: 'units-4',
+        ok: true,
+        preparation
+      })
+    );
+  });
 });

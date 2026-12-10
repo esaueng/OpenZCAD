@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import {
   assemblyCheckComponents,
+  assemblySweepGroundedRefusal,
   assemblySweepOverrides,
   coverSweepRestPairs,
   planAssemblySweep,
@@ -18,6 +19,7 @@ import {
   coupledJointLimits,
   jointSweepRange,
   millimetresPerUnit,
+  unsolvedAssemblyJoints,
   type AssemblyDofUnit,
   type AssemblyInterferenceReport,
   type ProjectDocument
@@ -125,10 +127,24 @@ export function AssemblyMotionInterference({
   onStatus(message: string): void;
 }) {
   const set = document.assembly;
+  // The parts a sweep plans with: which have a live body is derived state,
+  // so it is not in the model's content.
+  const checked = useMemo(() => assemblyCheckComponents(document), [document]);
+  const parts = useMemo(() => JSON.stringify(checked), [checked]);
   const sources = useMemo(() => {
-    const out: { value: string; label: string; source: AssemblySweepSource }[] =
-      [];
+    const out: {
+      value: string;
+      label: string;
+      source: AssemblySweepSource;
+      /**
+       * Why it cannot be swept as the assembly stands, said before Sweep
+       * is clicked (#2373), or null. The planner still asks again.
+       */
+      unavailable: string | null;
+    }[] = [];
     if (!set) return out;
+    const stale = new Set(checked.missing);
+    const unsolved = unsolvedAssemblyJoints(set, stale);
     for (const joint of set.joints) {
       const units = ASSEMBLY_JOINT_DOFS[joint.kind];
       units.forEach((unit, dof) => {
@@ -146,7 +162,13 @@ export function AssemblyMotionInterference({
         out.push({
           value: sourceValue(source),
           label: `${joint.name} (${formatAssemblyValue(range.min, unit, document.units)} to ${formatAssemblyValue(range.max, unit, document.units)})`,
-          source
+          source,
+          unavailable: assemblySweepGroundedRefusal(
+            set,
+            source,
+            stale,
+            unsolved
+          )
         });
       });
     }
@@ -156,24 +178,27 @@ export function AssemblyMotionInterference({
       out.push({
         value: sourceValue(source),
         label: `${study.name} (${formatNumber(study.durationS)} s study)`,
-        source
+        source,
+        unavailable: null
       });
     }
     return out;
-  }, [set, document.units]);
+  }, [set, document.units, checked]);
   const [chosen, setChosen] = useState<string>('');
   const [state, setState] = useState<SweepState>({ kind: 'idle' });
   const [openPair, setOpenPair] = useState<string | null>(null);
   const run = useRef(0);
+  // The motion picked, while it can be swept; else the first that can. The
+  // pick is kept, so it comes back once its joint can move again (#2373).
+  // When none can, the pick (else the first) is shown with why.
   const selected =
-    sources.find((entry) => entry.value === chosen) ?? sources[0] ?? null;
+    sources.find((entry) => entry.value === chosen && !entry.unavailable) ??
+    sources.find((entry) => !entry.unavailable) ??
+    sources.find((entry) => entry.value === chosen) ??
+    sources[0] ??
+    null;
+  const blocked = selected?.unavailable ?? null;
   const names = new Map(set?.components.map((c) => [c.id, c.name]) ?? []);
-  // The parts a sweep plans with: which have a live body is derived state,
-  // so it is not in the model's content.
-  const parts = useMemo(
-    () => JSON.stringify(assemblyCheckComponents(document)),
-    [document]
-  );
   const key = selected ? `${model}:${selected.value}:${parts}` : '';
   // What a sweep that is still running is compared with when it returns,
   // the static result it may take for the pairs left at rest, and the rows
@@ -196,7 +221,7 @@ export function AssemblyMotionInterference({
       : formatAssemblyValue(value, unit, document.units);
 
   const start = () => {
-    if (!selected) return;
+    if (!selected || selected.unavailable) return;
     const planned = planAssemblySweep(document, selected.source);
     if (!planned.ok) {
       onStatus(planned.reason);
@@ -345,8 +370,14 @@ export function AssemblyMotionInterference({
         onChange={(event) => setChosen(event.target.value)}
       >
         {sources.map((entry) => (
-          <option key={entry.value} value={entry.value}>
-            {entry.label}
+          <option
+            key={entry.value}
+            value={entry.value}
+            disabled={entry.unavailable !== null}
+          >
+            {entry.unavailable
+              ? `${entry.label}: cannot move, both ends grounded`
+              : entry.label}
           </option>
         ))}
       </select>
@@ -364,26 +395,30 @@ export function AssemblyMotionInterference({
               ]
                 .filter(Boolean)
                 .join(', and ')}…`
-            : state.kind === 'failed'
-              ? `The check failed: ${state.message}`
-              : stale
-                ? SWEEP_OUTDATED_HEADLINE
-                : notFinal
-                  ? notFinal.headline
-                  : done
-                    ? describeSweepSummary(
-                        summarizeSweptPairs(done.report),
-                        done.report.checked,
-                        done.label
-                      ).headline
-                    : 'Checks the parts that move against each other, at positions along the motion.'}
+            : blocked
+              ? blocked
+              : state.kind === 'failed'
+                ? `The check failed: ${state.message}`
+                : stale
+                  ? SWEEP_OUTDATED_HEADLINE
+                  : notFinal
+                    ? notFinal.headline
+                    : done
+                      ? describeSweepSummary(
+                          summarizeSweptPairs(done.report),
+                          done.report.checked,
+                          done.label
+                        ).headline
+                      : 'Checks the parts that move against each other, at positions along the motion.'}
         </p>
         <button
           type="button"
           className="assembly-link-button"
-          disabled={busy}
+          disabled={busy || blocked !== null}
           onClick={start}
-          title="Exact pairwise check at positions along the motion"
+          title={
+            blocked ?? 'Exact pairwise check at positions along the motion'
+          }
         >
           {state.kind === 'idle' ? 'Sweep' : 'Sweep again'}
         </button>

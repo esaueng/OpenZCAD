@@ -147,8 +147,11 @@ interface ViewContext {
   box: AnnotationBox;
   /** Physical edges the view draws visible, in (u, v), with their extents. */
   visibleRuns: { points: XY[]; min: XY; max: XY }[];
-  /** How far a drawn line may lie from its edge, in model units. */
-  tolerance: number;
+  /**
+   * How far a drawn line may lie from an edge of body `bodyId`, in model
+   * units: that body's own tolerance, not the view's largest (#2891).
+   */
+  toleranceOf: (bodyId: string) => number;
   /** Every line the view draws, silhouettes and hidden lines too, on the paper. */
   drawn: [XY, XY][];
 }
@@ -275,11 +278,13 @@ export function planAutoDimensions(
         }
         return { points, min, max };
       }),
-      tolerance: drawnCoincidence(
-        bodies,
-        view,
-        viewPaperPerModelUnit(view, sheet, units)
-      ),
+      toleranceOf: (bodyId: string) =>
+        drawnCoincidence(
+          bodies,
+          view,
+          bodyId,
+          viewPaperPerModelUnit(view, sheet, units)
+        ),
       drawn: pageSegments(
         [...projection.visible, ...projection.hidden],
         viewPageTransform(view, projection.bounds, sheet, units)
@@ -364,7 +369,7 @@ export function planAutoDimensions(
       if (edge.displayRole === 'seam' || edge.points.length < 6) continue;
       const ref = refOf(context, bodyId, edge);
       if (!ref) continue;
-      const edgeShown = edgeVisible(context, edge);
+      const edgeShown = edgeVisible(context, edge, bodyId);
       for (const anchor of ['first', 'second', 'center'] as const) {
         if (anchor === 'center' && !edge.curve?.circle) continue;
         const point = drawingPointInView(context.view, edge, anchor);
@@ -376,7 +381,8 @@ export function planAutoDimensions(
           uv: point.uv,
           depth: point.depth,
           visible:
-            edgeShown && (anchor === 'center' || onRuns(context, point.uv))
+            edgeShown &&
+            (anchor === 'center' || onRuns(context, point.uv, bodyId))
         });
       }
       // A rim seen side-on draws as a line with no ends of its own: its
@@ -402,7 +408,7 @@ export function planAutoDimensions(
             model: at.model,
             uv: at.uv,
             depth: at.depth,
-            visible: edgeShown && onRuns(context, at.uv)
+            visible: edgeShown && onRuns(context, at.uv, bodyId)
           });
         }
     }
@@ -518,8 +524,8 @@ export function planAutoDimensions(
           })
           .sort(
             (a, b) =>
-              Number(edgeVisible(circle.context, b)) -
-              Number(edgeVisible(circle.context, a))
+              Number(edgeVisible(circle.context, b, bodyId)) -
+              Number(edgeVisible(circle.context, a, bodyId))
           );
         for (const rim of rims) {
           const bore = refOf(circle.context, bodyId, rim);
@@ -606,8 +612,8 @@ export function planAutoDimensions(
           .sort(
             (a, b) =>
               b.curve!.circle!.radius - a.curve!.circle!.radius ||
-              Number(edgeVisible(circle.context, b)) -
-                Number(edgeVisible(circle.context, a))
+              Number(edgeVisible(circle.context, b, bodyId)) -
+                Number(edgeVisible(circle.context, a, bodyId))
           );
         for (const rim of rims) {
           const ref = refOf(circle.context, bodyId, rim);
@@ -715,7 +721,7 @@ export function planAutoDimensions(
         for (const context of sideOn(measuring, bodyId, reading.axis))
           options.push({
             context,
-            visible: faceShown(context, face, bodyEdges),
+            visible: faceShown(context, face, bodyEdges, bodyId),
             annotation: {
               annotationId,
               kind: 'chamfer',
@@ -756,7 +762,7 @@ export function planAutoDimensions(
           for (const side of ['high', 'low'] as const)
             options.push({
               context,
-              visible: faceShown(context, face, bodyEdges),
+              visible: faceShown(context, face, bodyEdges, bodyId),
               annotation: {
                 annotationId,
                 kind: 'radius',
@@ -1079,7 +1085,7 @@ function circleOptions(
         continue;
       const ref = refOf(context, bodyId, edge);
       if (!ref) continue;
-      const visible = edgeVisible(context, edge);
+      const visible = edgeVisible(context, edge, bodyId);
       out.push({
         context,
         edge,
@@ -1184,7 +1190,8 @@ function angleOptions(
         const otherRef = refOf(context, bodyId, other);
         if (!otherRef) continue;
         const visible =
-          edgeVisible(context, slope) && edgeVisible(context, other);
+          edgeVisible(context, slope, bodyId) &&
+          edgeVisible(context, other, bodyId);
         out.push({
           context,
           edges: [slopeRef, otherRef],
@@ -1277,7 +1284,7 @@ function boltSpanOptions(
       if (!same(off, circle.pitchRadius)) continue;
       const ref = refOf(context, bodyId, edge);
       if (!ref) continue;
-      const visible = edgeVisible(context, edge);
+      const visible = edgeVisible(context, edge, bodyId);
       // Keyed by the hole's position across the axis.
       const key = [
         between.x - (along * d.x) / length,
@@ -1421,17 +1428,18 @@ function sideOn(
   });
 }
 
-/** Whether the view draws visible any edge bounding `face`. */
+/** Whether the view draws visible any edge bounding `face` of `bodyId`. */
 function faceShown(
   context: ViewContext,
   face: FaceTopology,
-  edges: readonly EdgeTopology[]
+  edges: readonly EdgeTopology[],
+  bodyId: string
 ): boolean {
   return edges.some(
     (edge) =>
       edge.displayRole !== 'seam' &&
       (edge.adjacentFaceHashes ?? []).includes(face.hash) &&
-      edgeVisible(context, edge)
+      edgeVisible(context, edge, bodyId)
   );
 }
 
@@ -1459,9 +1467,12 @@ function distanceToSegment(p: XY, a: XY, b: XY): number {
   return Math.hypot(a[0] + dx * t - p[0], a[1] + dy * t - p[1]);
 }
 
-/** Whether `uv` lies on a line the view draws visible. */
-function onRuns(context: ViewContext, uv: XY): boolean {
-  const t = context.tolerance;
+/**
+ * Whether `uv`, on an edge of body `bodyId`, lies on a line the view draws
+ * visible, within that body's tolerance.
+ */
+function onRuns(context: ViewContext, uv: XY, bodyId: string): boolean {
+  const t = context.toleranceOf(bodyId);
   for (const { points, min, max } of context.visibleRuns) {
     if (
       uv[0] < min[0] - t ||
@@ -1476,8 +1487,12 @@ function onRuns(context: ViewContext, uv: XY): boolean {
   return false;
 }
 
-/** Whether the view draws most of `edge` visible. */
-function edgeVisible(context: ViewContext, edge: EdgeTopology): boolean {
+/** Whether the view draws most of `edge`, of body `bodyId`, visible. */
+function edgeVisible(
+  context: ViewContext,
+  edge: EdgeTopology,
+  bodyId: string
+): boolean {
   const frame = drawingViewFrame(context.view);
   const count = edge.points.length / 3;
   const samples = Math.min(9, count);
@@ -1489,7 +1504,7 @@ function edgeVisible(context: ViewContext, edge: EdgeTopology): boolean {
       y: edge.points[i + 1]!,
       z: edge.points[i + 2]!
     });
-    if (onRuns(context, [u, v])) shown += 1;
+    if (onRuns(context, [u, v], bodyId)) shown += 1;
   }
   return 2 * shown >= samples;
 }

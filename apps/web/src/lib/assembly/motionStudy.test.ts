@@ -408,6 +408,57 @@ describe('motion study helpers', () => {
     ).toEqual({ t: 2, value: 30, easing: 'linear' });
   });
 
+  it('keys only the moved motion when the others come back as shown, a limit holding them short of their keys (#2958)', () => {
+    const base = assembly();
+    // The slide's turn is keyed to 80° at 1 s but limited to 40°, and the
+    // pivot, saved at 15°, is limited to 10°: both show their limit.
+    const set: AssemblySet = {
+      ...base,
+      joints: base.joints.map((j) =>
+        j.id === 'j_slide'
+          ? { ...j, limits: [{ min: -90, max: 40 }, null] }
+          : j.id === 'j_pivot'
+            ? { ...j, limits: [{ min: -90, max: 10 }] }
+            : j
+      )
+    };
+    const turn = (value: number) => [
+      { t: 0, value: 0, easing: 'linear' as const },
+      { t: 1, value, easing: 'linear' as const }
+    ];
+    const held: AssemblyMotionStudy = {
+      ...study(),
+      tracks: [{ jointId: 'j_slide', dof: 0, keys: turn(80) }]
+    };
+    // The joint's controls write its shown values back beside the slide
+    // that was typed, and so does the pivot's untouched value.
+    const { study: keyed, changed } = keyPoseAt(
+      set,
+      held,
+      1,
+      { j_pivot: [10], j_slide: [40, 9] },
+      [{ jointId: 'j_slide', dof: 1 }]
+    );
+    expect(changed).toBe(true);
+    expect(keyed?.tracks).toEqual([
+      { jointId: 'j_slide', dof: 0, keys: turn(80) },
+      {
+        jointId: 'j_slide',
+        dof: 1,
+        keys: [
+          { t: 0, value: 4, easing: 'linear' },
+          { t: 1, value: 9, easing: 'linear' }
+        ]
+      }
+    ]);
+    // Moving the turn itself to the value it shows still keys it.
+    expect(
+      keyPoseAt(set, held, 1, { j_slide: [40, 4] }, [
+        { jointId: 'j_slide', dof: 0 }
+      ]).study?.tracks
+    ).toEqual([{ jointId: 'j_slide', dof: 0, keys: turn(40) }]);
+  });
+
   it('turns a joint sweep into a study that moves exactly like Animate', () => {
     const pivot = { ...joint('j_pivot', 'revolute', 'a', 'b', [0]) };
     const limited = { ...pivot, limits: [{ min: -55, max: 0 }] };

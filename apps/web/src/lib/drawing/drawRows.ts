@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DrawRowRequest } from '@openzcad/kernel-adapter/exact';
 import type { ProjectDocument } from '@openzcad/shared';
 import { readDrawRow } from './evaluateDrawingRow';
-import { rowBodiesBytes } from './rowBodies';
+import { rowBodiesBytes, TOPOLOGY_RECORD_BYTES } from './rowBodies';
 import {
   isWaiting,
   type DrawingRowBuild,
@@ -123,7 +123,8 @@ const DOCUMENT_NODE_BYTES = 1024;
 /**
  * #2463: everything an answer keeps alive, in bytes: its display bodies
  * (`rowBodiesBytes`), every tessellation and every cut's buffers, and an
- * estimate for its row document.
+ * estimate for its row document. #2554: a cut's edge records count as
+ * `rowBodiesBytes` counts a body's, their sampled points included.
  */
 export function drawRowBytes(
   read: Exclude<DrawingRowBuild, { kind: 'failed' }>
@@ -133,8 +134,11 @@ export function drawRowBytes(
     bytes += meshBytes(mesh);
   for (const section of Object.values(read.built.sections))
     if ('bodies' in section)
-      for (const body of Object.values(section.bodies))
+      for (const body of Object.values(section.bodies)) {
         bytes += meshBytes(body) + body.cutFaces.length * 8;
+        for (const edge of body.edgeTopology)
+          bytes += TOPOLOGY_RECORD_BYTES + edge.points.length * 8;
+      }
   bytes += Object.keys(read.row.nodes).length * DOCUMENT_NODE_BYTES;
   return bytes;
 }
@@ -241,6 +245,14 @@ export function useDrawRows(
     wasActive.current = active;
     if (!active || !request || !lifetime.current) return;
     const { signal } = lifetime.current;
+    // #2855: what this hook is now told of a settled request: its lifetime
+    // as it is now, which a Strict Mode replay renews (the request asked
+    // under the one before it is aborted, while the replay skipped the row
+    // as loading), and a real unmount ends. Nothing for an unmounted hook.
+    const notify = () => {
+      const live = lifetime.current;
+      if (live && !live.signal.aborted) setRevision((value) => value + 1);
+    };
     const trigger = `${workerSpawns}|${resources}|${recoveries.current}`;
     for (const [rowKey, ask] of wanted) {
       const id = `${projectId}${ROW_SEPARATOR}${ask.key}`;
@@ -268,7 +280,7 @@ export function useDrawRows(
           ),
           now.budgetBytes
         );
-        if (!signal.aborted) setRevision((value) => value + 1);
+        notify();
       };
       const attempt = (tries: number): void => {
         request(current, rowId, ask.request, signal)
@@ -284,7 +296,11 @@ export function useDrawRows(
               ),
             (error: unknown) => {
               if (signal.aborted) {
-                if (cache.get(id)?.state === 'loading') cache.delete(id);
+                if (cache.get(id)?.state === 'loading') {
+                  cache.delete(id);
+                  // A replay that skipped it as loading asks for it again.
+                  notify();
+                }
                 return;
               }
               if (tries < DRAW_ROW_ATTEMPTS) {

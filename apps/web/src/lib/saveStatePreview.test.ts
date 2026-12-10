@@ -1,16 +1,30 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { SketchId } from '@openzcad/shared';
+import { CommandManager, commandFactories } from '@openzcad/command-system';
+import { createProjectDocument } from '@openzcad/document-core';
+import {
+  toUserId,
+  type BodyId,
+  type DerivedBodyRepresentation,
+  type SketchId
+} from '@openzcad/shared';
 import {
   PREVIEW_LIVE_OUTPUTS,
   SAVE_PREVIEW_ACCOUNT_REASON,
+  SAVE_PREVIEW_EDIT_LANDING_REASON,
   SAVE_PREVIEW_EXPORT_REASON,
   SAVE_PREVIEW_MEASURE_REASON,
   SAVE_PREVIEW_SHARE_REASON,
+  SAVE_PREVIEW_SKETCH_REASON,
   SAVE_PREVIEW_VIEW_REASON,
+  previewFitsView,
+  previewInitialView,
   previewLiveOutputRefusal,
+  previewedVersionContents,
+  previewedVersionPanelNote,
   projectSectionView,
+  savePreviewBlockedReason,
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
@@ -308,5 +322,191 @@ describe('the central preview gate (#2422)', () => {
     const version = { name: 'version' };
     expect(viewportOverlayDocument(live, { document: version })).toBe(version);
     expect(viewportOverlayDocument(live, null)).toBe(live);
+  });
+});
+
+describe('savePreviewBlockedReason (#2424)', () => {
+  it('opens a version with no sketch open and no edit landing', () => {
+    expect(
+      savePreviewBlockedReason({ sketching: false, editLanding: false })
+    ).toBeNull();
+  });
+
+  it('keeps an open sketch live: its tools would name edits the preview refuses', () => {
+    expect(
+      savePreviewBlockedReason({ sketching: true, editLanding: false })
+    ).toBe(SAVE_PREVIEW_SKETCH_REASON);
+    expect(
+      savePreviewBlockedReason({ sketching: true, editLanding: true })
+    ).toBe(SAVE_PREVIEW_SKETCH_REASON);
+  });
+
+  it('lets a confirmed edit land rather than withdraw it', () => {
+    expect(
+      savePreviewBlockedReason({ sketching: false, editLanding: true })
+    ).toBe(SAVE_PREVIEW_EDIT_LANDING_REASON);
+  });
+});
+
+describe('the view over a previewed version in another unit (#2431)', () => {
+  it('fits a version drawn in another unit than the project as it opens', () => {
+    // The reported bug: a millimetre version opened over an inch project at
+    // the project's numbers, a face filling the viewport and the ruler
+    // reading 0.02 in.
+    expect(
+      previewFitsView({
+        fittedThisPreview: false,
+        projectUnits: 'inch',
+        viewportUnits: 'mm'
+      })
+    ).toBe(true);
+    expect(
+      previewFitsView({
+        fittedThisPreview: false,
+        projectUnits: 'mm',
+        viewportUnits: 'inch'
+      })
+    ).toBe(true);
+  });
+
+  it('leaves the project’s view as it is over a version in its own unit', () => {
+    expect(
+      previewFitsView({
+        fittedThisPreview: false,
+        projectUnits: 'inch',
+        viewportUnits: 'inch'
+      })
+    ).toBe(false);
+  });
+
+  it('fits every version moved to after a fit, whatever its unit', () => {
+    // An empty millimetre version had nothing to frame, so its fit left the
+    // project's inch pose on screen; a millimetre box moved to next must
+    // still be fitted, not taken as already framed in its unit.
+    expect(
+      previewFitsView({
+        fittedThisPreview: true,
+        projectUnits: 'inch',
+        viewportUnits: 'mm'
+      })
+    ).toBe(true);
+    // And a version in the project's unit, after the camera framed one in
+    // millimetres.
+    expect(
+      previewFitsView({
+        fittedThisPreview: true,
+        projectUnits: 'inch',
+        viewportUnits: 'inch'
+      })
+    ).toBe(true);
+  });
+
+  it('opens a viewer mounting over a version in another unit on no pose of the project’s', () => {
+    // A viewer that mounts late (its chunk, a remount) does not answer a Fit
+    // asked for before it: given the project's inch pose over a millimetre
+    // version it opened clipped. With none, it frames the version itself.
+    const pose = { position: [1, 2, 3] };
+    expect(
+      previewInitialView(pose, { projectUnits: 'inch', viewportUnits: 'mm' })
+    ).toBeNull();
+    expect(
+      previewInitialView(pose, { projectUnits: 'inch', viewportUnits: 'inch' })
+    ).toBe(pose);
+    expect(
+      previewInitialView(null, { projectUnits: 'mm', viewportUnits: 'mm' })
+    ).toBeNull();
+  });
+});
+
+describe('what a previewed version has, for the model panels (#2431)', () => {
+  it('lists the version’s steps, bodies and images by the ids rows use', () => {
+    const manager = new CommandManager(
+      createProjectDocument('Preview rows', toUserId('user_2431'))
+    );
+    manager.execute(
+      commandFactories.addSketch({
+        name: 'Sketch 01',
+        planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+        objects: [{ objectKind: 'line', x1: 0, y1: 0, x2: 10, y2: 0 }]
+      })
+    );
+    const version = manager.document;
+    const contents = previewedVersionContents({
+      ...version,
+      derived: {
+        ...version.derived,
+        bodyRepresentations: {
+          ['body-box' as BodyId]: {} as DerivedBodyRepresentation
+        }
+      }
+    });
+    const sketchFeature = Object.values(version.nodes).find(
+      (node) => node.kind === 'feature'
+    ) as { featureId: string } | undefined;
+    expect(sketchFeature).toBeDefined();
+    expect([...contents.featureIds]).toEqual([sketchFeature!.featureId]);
+    expect([...contents.bodyIds]).toEqual(['body-box']);
+    expect(contents.imageIds.size).toBe(0);
+  });
+
+  it('heads the panels with what they list, counting what the version lacks', () => {
+    const contents = {
+      featureIds: new Set<string>(),
+      bodyIds: new Set<string>(),
+      imageIds: new Set<string>()
+    };
+    const steps = { one: 'step', many: 'steps' };
+    expect(previewedVersionPanelNote(null, 3, steps)).toBeNull();
+    expect(previewedVersionPanelNote(contents, 0, steps)).toBe(
+      'Listing the project, not the previewed version.'
+    );
+    expect(previewedVersionPanelNote(contents, 1, steps)).toBe(
+      'Listing the project, not the previewed version · 1 step not in it'
+    );
+  });
+});
+
+describe('the project view held over a previewed version (#2431)', () => {
+  const app = readFileSync(resolve(__dirname, '../App.tsx'), 'utf8');
+
+  it('is held before the version goes on screen, not in an effect after it', () => {
+    // The viewer is App's child: its effects run before App's. With no pose
+    // to open on, it frames the version as it arrives and reports that
+    // pose, so a hold taken in App's effect kept the version's pose, in the
+    // version's unit, as the project's.
+    const start = app.indexOf('async function handlePreviewSaveState(');
+    const body = app.slice(start, app.indexOf('\n  }\n', start));
+    const held = body.indexOf('suspendProjectViewRef.current();');
+    const shown = body.indexOf('setPreviewDoc(shown);');
+    expect(held).toBeGreaterThan(0);
+    expect(shown).toBeGreaterThan(held);
+    // From the latest render: the preview lands after awaits.
+    expect(app).toMatch(/suspendProjectViewRef\.current = suspendProjectView;/);
+  });
+
+  it('fits each version that comes on screen as `previewFitsView` says, and converts no camera', () => {
+    const start = app.indexOf('const previewFittedRef = useRef(false);');
+    const effect = app.slice(start, app.indexOf('\n  }, [', start) + 50);
+    expect(start).toBeGreaterThan(0);
+    expect(effect).toMatch(
+      /if \(\s*!previewFitsView\(\{[\s\S]{0,160}?\}\)\s*\)\s*return;\s*previewFittedRef\.current = true;\s*requestFit\(\);/
+    );
+    expect(effect).toContain('}, [previewedVersionDocument]);');
+    // The owner chose fitting over moving the live camera between units:
+    // a camera with no pose, or gliding, made every conversion race.
+    expect(app).not.toMatch(/previewCameraPose|keepPreviewedViewIn/);
+  });
+
+  it('gives the viewer its opening pose through `previewInitialView`', () => {
+    expect(app).toMatch(
+      /initialView=\{\s*doc && viewportUnits\s*\? previewInitialView\(initialView, \{/
+    );
+    expect(app.match(/initialView=\{/g)).toHaveLength(1);
+  });
+
+  it('is let go when a preview it was held for never comes on screen', () => {
+    expect(app).toMatch(
+      /if \(!savePreview \|\| savePreviewActive\) return;\s+setSavePreview\(null\);[\s\S]{0,240}?resumeProjectView\(\);/
+    );
   });
 });

@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CirclePause,
+  CircleDashed,
   CirclePlay,
   FileCode2,
   GripVertical,
@@ -48,6 +49,11 @@ import {
 } from './rowGestures';
 import { SheetHeadAction } from './sheetHeadAction';
 import { SwipeActionTaps } from './swipeActionTap';
+import {
+  SAVE_PREVIEW_LIVE_ONLY_NOTE,
+  SAVE_PREVIEW_LIVE_ONLY_TAG,
+  previewedVersionPanelNote
+} from '../../lib/saveStatePreview';
 
 export type CompactHistoryListProps = Pick<
   ModelPanelSource,
@@ -70,6 +76,7 @@ export type CompactHistoryListProps = Pick<
   | 'onDeleteFeatures'
   | 'pendingHistoryStep'
   | 'editingHistoryFeatureId'
+  | 'previewedVersion'
 > &
   Partial<Pick<ModelPanelSource, 'onSelectFeature'>> & {
     /** A tap on a row: opens the step's edit (a sketch opens to edit it). */
@@ -78,7 +85,7 @@ export type CompactHistoryListProps = Pick<
     historyText?: { open: boolean; toggle(): void } | null;
   };
 
-type RowStatus = 'suppressed' | 'paused' | 'failed' | null;
+type RowStatus = 'live-only' | 'suppressed' | 'paused' | 'failed' | null;
 
 /** Keeps the pointer's moves on the row while it swipes or drags. */
 function capture(event: ReactPointerEvent<HTMLElement>) {
@@ -90,6 +97,7 @@ function capture(event: ReactPointerEvent<HTMLElement>) {
 }
 
 const STATUS_WORDS: Record<Exclude<RowStatus, null>, string> = {
+  'live-only': 'not in the previewed version',
   suppressed: 'suppressed',
   paused: 'rolled back',
   failed: 'needs repair'
@@ -139,7 +147,8 @@ export function CompactHistoryList({
   onEditStep,
   historyText,
   pendingHistoryStep = null,
-  editingHistoryFeatureId = null
+  editingHistoryFeatureId = null,
+  previewedVersion = null
 }: CompactHistoryListProps) {
   const listRef = useRef<HTMLOListElement | null>(null);
   const shownUnits = useDisplayUnits(units);
@@ -253,6 +262,17 @@ export function CompactHistoryList({
     );
   }
 
+  // #2431: as the regular History says, the list is the project's.
+  const previewNote = previewedVersionPanelNote(
+    previewedVersion,
+    previewedVersion
+      ? features.filter(
+          (feature) => !previewedVersion.featureIds.has(feature.featureId)
+        ).length
+      : 0,
+    { one: 'step', many: 'steps' }
+  );
+
   return (
     <div className="compact-panel-list">
       {historyText ? (
@@ -272,6 +292,12 @@ export function CompactHistoryList({
           </button>
         </SheetHeadAction>
       ) : null}
+      {previewNote ? (
+        <p className="model-preview-note" role="note">
+          <CircleDashed size={16} aria-hidden="true" />
+          <span>{previewNote}</span>
+        </p>
+      ) : null}
       <ol
         ref={listRef}
         className="compact-rows"
@@ -287,14 +313,23 @@ export function CompactHistoryList({
       >
         {features.map((feature, index) => {
           const actions = rowActions(feature, index);
-          const status: RowStatus = isFeatureManuallySuppressed(feature)
-            ? 'suppressed'
-            : isFeatureRollbackSuppressed(feature)
-              ? 'paused'
-              : !geometryPending &&
-                  featureNeedsRepair(feature, representations, failedFeatureIds)
-                ? 'failed'
-                : null;
+          // #2431: a step the previewed version does not have says so first.
+          const status: RowStatus =
+            previewedVersion &&
+            !previewedVersion.featureIds.has(feature.featureId)
+              ? 'live-only'
+              : isFeatureManuallySuppressed(feature)
+                ? 'suppressed'
+                : isFeatureRollbackSuppressed(feature)
+                  ? 'paused'
+                  : !geometryPending &&
+                      featureNeedsRepair(
+                        feature,
+                        representations,
+                        failedFeatureIds
+                      )
+                    ? 'failed'
+                    : null;
           const value = featureValueSummary(
             feature,
             parameterValues,
@@ -700,6 +735,15 @@ function CompactHistoryRow({
             </span>
             {value ? (
               <span className="compact-row-value mono">{value}</span>
+            ) : null}
+            {status === 'live-only' ? (
+              <span
+                className="compact-row-tag"
+                aria-hidden="true"
+                title={SAVE_PREVIEW_LIVE_ONLY_NOTE}
+              >
+                {SAVE_PREVIEW_LIVE_ONLY_TAG}
+              </span>
             ) : null}
             {status === 'failed' ? (
               <AlertTriangle

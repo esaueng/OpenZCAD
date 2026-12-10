@@ -8,6 +8,7 @@ import {
   pathArcSpan,
   pathJoinTolerance,
   roundLineCorners,
+  sampledSweepPathRuns,
   type RoundedPathPiece
 } from './exact-sweep-path';
 
@@ -643,6 +644,489 @@ describe('round corners on a path of lines', () => {
   it('refuses lines that are not one chain', () => {
     expect(
       roundLineCorners([line('a', 0, 0, 0, 10), line('b', 5, 5, 9, 9)], 1)
+    ).toBeNull();
+  });
+});
+
+describe('sampled sweep path runs (#2841)', () => {
+  const runsOf = (
+    curves: Parameters<typeof sampledSweepPathRuns>[0],
+    nearness: Parameters<typeof sampledSweepPathRuns>[1]
+  ) => sampledSweepPathRuns(curves, nearness, pathJoinTolerance(0));
+  const line = (id: string, x1: number, y1: number, x2: number, y2: number) =>
+    ({
+      kind: 'line',
+      id,
+      start: { x: x1, y: y1 },
+      end: { x: x2, y: y2 }
+    }) as const;
+  /** Nearness to a profile at the sketch origin, in the sketch's plane. */
+  const fromOrigin = (point: { x: number; y: number }) =>
+    [0, Math.hypot(point.x, point.y)] as const;
+
+  it('chains an open path from the end nearer the profile, each curve the way it runs', () => {
+    // Drawn from the far end, and listed out of order.
+    expect(
+      runsOf([line('a', 0, 20, 0, 7), line('b', 0, 7, 0, 0)], fromOrigin)
+    ).toEqual([
+      { id: 'b', forward: false },
+      { id: 'a', forward: false }
+    ]);
+  });
+
+  it('prefers the end nearer the profile plane, then the profile itself', () => {
+    const curves = [line('a', 0, 0, 10, 0), line('b', 10, 0, 20, 0)];
+    // Both ends on the plane: the nearer one to the profile point leads.
+    expect(runsOf(curves, (point) => [0, Math.abs(point.x - 20)])).toEqual([
+      { id: 'b', forward: false },
+      { id: 'a', forward: false }
+    ]);
+    // Off the plane counts first, however near the point.
+    expect(
+      runsOf(curves, (point) => [
+        point.x === 20 ? 1 : 0,
+        Math.abs(point.x - 20)
+      ])
+    ).toEqual([
+      { id: 'a', forward: true },
+      { id: 'b', forward: true }
+    ]);
+  });
+
+  it('settles a tie by where the ends lie, never by how the curves were entered', () => {
+    const tie = () => [0, 0] as const;
+    expect(
+      runsOf([line('a', 0, 0, 10, 0), line('b', 10, 0, 20, 0)], tie)
+    ).toEqual([
+      { id: 'a', forward: true },
+      { id: 'b', forward: true }
+    ]);
+    // Listed and drawn the other way: the end with the smaller x still leads.
+    expect(
+      runsOf([line('b', 20, 0, 10, 0), line('a', 10, 0, 0, 0)], tie)
+    ).toEqual([
+      { id: 'a', forward: false },
+      { id: 'b', forward: false }
+    ]);
+    // A lone line through the profile, equally far from both ends.
+    expect(runsOf([line('a', 0, 10, 0, -10)], tie)).toEqual([
+      { id: 'a', forward: false }
+    ]);
+    expect(runsOf([line('a', 0, -10, 0, 10)], tie)).toEqual([
+      { id: 'a', forward: true }
+    ]);
+  });
+
+  it('runs a closed path counter-clockwise from the joint nearest the profile', () => {
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.hypot(point.x - 30, point.y - 20)] as const;
+    // Drawn clockwise: up, across, down, back.
+    const loop = [
+      line('a', 0, 0, 0, 20),
+      line('b', 0, 20, 30, 20),
+      line('c', 30, 20, 30, 0),
+      line('d', 30, 0, 0, 0)
+    ];
+    expect(runsOf(loop, near)).toEqual([
+      { id: 'b', forward: false },
+      { id: 'a', forward: false },
+      { id: 'd', forward: false },
+      { id: 'c', forward: false }
+    ]);
+    // One side drawn the other way, and listed in another order: the same.
+    expect(
+      runsOf([loop[2]!, line('a', 0, 20, 0, 0), loop[3]!, loop[1]!], near)
+    ).toEqual([
+      { id: 'b', forward: false },
+      { id: 'a', forward: true },
+      { id: 'd', forward: false },
+      { id: 'c', forward: false }
+    ]);
+  });
+
+  const arc = (
+    id: string,
+    cx: number,
+    cy: number,
+    r: number,
+    startDeg: number,
+    sweepDeg: number
+  ) =>
+    ({
+      kind: 'arc',
+      id,
+      center: { x: cx, y: cy },
+      radius: r,
+      startAngle: (startDeg * Math.PI) / 180,
+      sweep: (sweepDeg * Math.PI) / 180
+    }) as const;
+  const level = () => [0, 0] as const;
+  /** Which way a closed run goes round: the ids in order, rotated to `a`. */
+  const round = (runs: ReturnType<typeof runsOf>) => {
+    const ids = runs!.map((run) => run.id);
+    const at = ids.indexOf('a');
+    return [...ids.slice(at), ...ids.slice(0, at)];
+  };
+
+  it('runs a loop with an arc counter-clockwise by its true area, however the arc is split', () => {
+    // The upper half of a circle of radius 10, closed under it through
+    // (−7, 7), (0, 9.9) and (7, 7): counter-clockwise from (10, 0).
+    const closers = [
+      line('c', -10, 0, -7, 7),
+      line('d', -7, 7, 0, 9.9),
+      line('e', 0, 9.9, 7, 7),
+      line('f', 7, 7, 10, 0)
+    ];
+    const whole = runsOf([arc('a', 0, 0, 10, 0, 180), ...closers], level);
+    expect(round(whole)).toEqual(['a', 'c', 'd', 'e', 'f']);
+    expect(whole!.find((run) => run.id === 'a')!.forward).toBe(true);
+    const split = runsOf(
+      [arc('a', 0, 0, 10, 0, 90), arc('b', 0, 0, 10, 90, 90), ...closers],
+      level
+    );
+    expect(round(split)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+  });
+
+  it('keeps its choices far from the sketch origin', () => {
+    const far = 1e10;
+    const loop = (first: ReturnType<typeof line>) => [
+      first,
+      line('b', far, far + 20, far + 30, far + 20),
+      line('c', far + 30, far + 20, far + 30, far),
+      line('d', far + 30, far, far, far)
+    ];
+    const drawn = runsOf(loop(line('a', far, far, far, far + 20)), level);
+    const back = runsOf(loop(line('a', far, far + 20, far, far)), level);
+    expect(round(drawn)).toEqual(['a', 'd', 'c', 'b']);
+    expect(round(back)).toEqual(['a', 'd', 'c', 'b']);
+    // A line through a profile far out, equally near both ends.
+    const centre = (point: { x: number; y: number }) =>
+      [0, Math.abs(point.y - far)] as const;
+    expect(runsOf([line('a', 0, far - 4, 0, far + 4)], centre)).toEqual([
+      { id: 'a', forward: true }
+    ]);
+    expect(runsOf([line('a', 0, far + 4, 0, far - 4)], centre)).toEqual([
+      { id: 'a', forward: false }
+    ]);
+  });
+
+  it('chains a curve far shorter than its neighbours, as the kernel joins it', () => {
+    const sliver = [
+      line('c', 0, 7.00001, 0, 20),
+      line('b', 0, 7, 0, 7.00001),
+      line('a', 0, 0, 0, 7)
+    ];
+    expect(runsOf(sliver, fromOrigin)).toEqual([
+      { id: 'a', forward: true },
+      { id: 'b', forward: true },
+      { id: 'c', forward: true }
+    ]);
+  });
+
+  it('chains far from the origin at the kernel’s own join distance', () => {
+    // At 1,000,000 out the kernel joins ends 0.001 apart, twice the middle
+    // line's length: each end still joins the end that meets it.
+    const out = 1e6;
+    const tolerance = pathJoinTolerance(Math.hypot(out, 20));
+    expect(tolerance).toBeGreaterThan(0.0005);
+    const sliver = [
+      line('a', out, 0, out, 7),
+      line('b', out, 7, out, 7.0005),
+      line('c', out, 7.0005, out, 20)
+    ];
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.hypot(point.x - out, point.y)] as const;
+    const along = [
+      { id: 'a', forward: true },
+      { id: 'b', forward: true },
+      { id: 'c', forward: true }
+    ];
+    expect(sampledSweepPathRuns(sliver, near, tolerance)).toEqual(along);
+    expect(
+      sampledSweepPathRuns([...sliver].reverse(), near, tolerance)
+    ).toEqual(along);
+    // A line 8 long at 1e10 is shorter than the join distance there (10),
+    // but one line never closes on itself: it runs from the smaller y.
+    const far = 1e10;
+    const level = () => [0, 0] as const;
+    const farTolerance = pathJoinTolerance(far);
+    expect(farTolerance).toBeGreaterThan(8);
+    for (const drawn of [
+      line('a', 0, far - 4, 0, far + 4),
+      line('a', 0, far + 4, 0, far - 4)
+    ]) {
+      const runs = sampledSweepPathRuns([drawn], level, farTolerance);
+      expect(runs).toHaveLength(1);
+      const start = runs![0]!.forward ? drawn.start : drawn.end;
+      expect(start.y).toBe(far - 4);
+    }
+  });
+
+  it('settles equally near joints by curve, never by the order they come in', () => {
+    // Two pairs of ends equally far apart: the pairing does not follow the
+    // listing.
+    const pieces = [
+      line('a', 0, 0, 10, 0),
+      line('b', 10, 0, 20, 0),
+      line('c', 20, 0, 30, 0)
+    ];
+    const level = () => [0, 0] as const;
+    const tolerance = pathJoinTolerance(0);
+    const expected = sampledSweepPathRuns(pieces, level, tolerance);
+    for (const order of [
+      [2, 0, 1],
+      [1, 2, 0],
+      [2, 1, 0]
+    ]) {
+      expect(
+        sampledSweepPathRuns(
+          order.map((index) => pieces[index]!),
+          level,
+          tolerance
+        )
+      ).toEqual(expected);
+    }
+  });
+
+  it('reads a loop’s direction the same from whichever curve is listed first', () => {
+    // At 1e10 the kernel closes this loop across a gap of 4; the area
+    // counts that gap, so the direction does not turn with the listing.
+    const far = 1e10;
+    const loop = [
+      line('a', far, 0, far + 12, 0),
+      line('b', far + 12, 0, far + 6, 1),
+      line('c', far + 6, 1, far, 4)
+    ];
+    const level = () => [0, 0] as const;
+    const tolerance = pathJoinTolerance(far);
+    const directions = [
+      [0, 1, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0]
+    ].map((order) => {
+      const runs = sampledSweepPathRuns(
+        order.map((index) => loop[index]!),
+        level,
+        tolerance
+      )!;
+      return runs.map((run) => `${run.id}${run.forward ? '+' : '-'}`);
+    });
+    for (const direction of directions)
+      expect(direction).toEqual(directions[0]);
+  });
+
+  it('takes a junction of three curves as no chain, whatever the curves are called', () => {
+    // A tail into a triangle's corner: three ends meet at the origin.
+    for (const [tail, ...sides] of [
+      ['t', 'a', 'b', 'c'],
+      ['a', 'b', 'c', 'd']
+    ]) {
+      const curves = [
+        line(tail!, -5, 0, 0, 0),
+        line(sides[0]!, 0, 0, 5, 0),
+        line(sides[1]!, 5, 0, 5, 5),
+        line(sides[2]!, 5, 5, 0, 0)
+      ];
+      expect(runsOf(curves, fromOrigin)).toBeNull();
+    }
+  });
+
+  it('takes a branch at an inner joint as no chain, and a figure of eight too', () => {
+    const triangle = [
+      line('a', 0, 0, 5, 0),
+      line('b', 5, 0, 5, 5),
+      line('c', 5, 5, 0, 0)
+    ];
+    // Two tails into one corner: four ends meet there.
+    expect(
+      runsOf(
+        [line('t', -5, 0, 0, 0), ...triangle, line('u', 0, 0, 0, -5)],
+        fromOrigin
+      )
+    ).toBeNull();
+    // Two loops through one point.
+    expect(
+      runsOf(
+        [
+          ...triangle,
+          line('d', 0, 0, -5, 0),
+          line('e', -5, 0, -5, -5),
+          line('f', -5, -5, 0, 0)
+        ],
+        fromOrigin
+      )
+    ).toBeNull();
+  });
+
+  it('joins a short curve far out whose own ends lie nearer each other than the joint', () => {
+    // At 1e10 the join distance is 10: a (1 long) joins b across a gap of 2.
+    const far = 1e10;
+    const curves = [line('a', far, 0, far, 1), line('b', far, 3, far, 30)];
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.abs(point.y)] as const;
+    const along = [
+      { id: 'a', forward: true },
+      { id: 'b', forward: true }
+    ];
+    const tolerance = pathJoinTolerance(far);
+    expect(sampledSweepPathRuns(curves, near, tolerance)).toEqual(along);
+    expect(
+      sampledSweepPathRuns([...curves].reverse(), near, tolerance)
+    ).toEqual(along);
+  });
+
+  it('does not count an end against a joint when it is joined more closely elsewhere', () => {
+    // At 1e10 (join distance 10): a joins b across √17, and b's end meets
+    // c's start exactly, within √17 of both ends of the first joint.
+    const far = 1e10;
+    const curves = [
+      line('a', far - 20, -20, far, 0),
+      line('b', far + 4, 1, far + 2, 2),
+      line('c', far + 2, 2, far + 20, 20)
+    ];
+    const level = () => [0, 0] as const;
+    const tolerance = pathJoinTolerance(far);
+    const along = [
+      { id: 'a', forward: true },
+      { id: 'b', forward: true },
+      { id: 'c', forward: true }
+    ];
+    for (const order of [
+      [0, 1, 2],
+      [2, 1, 0],
+      [1, 2, 0]
+    ]) {
+      expect(
+        sampledSweepPathRuns(
+          order.map((index) => curves[index]!),
+          level,
+          tolerance
+        )
+      ).toEqual(along);
+    }
+  });
+
+  it('chains a long unbranched path within the search limit', () => {
+    const curves = Array.from({ length: 300 }, (_, index) =>
+      line(`s${String(index).padStart(3, '0')}`, index, 0, index + 1, 0)
+    );
+    const runs = sampledSweepPathRuns(
+      [...curves].reverse(),
+      fromOrigin,
+      pathJoinTolerance(300)
+    );
+    expect(runs).toEqual(
+      curves.map((curve) => ({ id: curve.id, forward: true }))
+    );
+  });
+
+  it('finds the run through every curve when the nearest ends would not make one', () => {
+    // At a join distance of 1, a's end is nearest b's end (0.41), but only
+    // a → b → c (gaps of 0.76) runs through all three.
+    const curves = [
+      line('a', -10, 0, 0, 0),
+      line('b', -0.75, 0.1, 0.4, 0.1),
+      line('c', 1.15, 0, 10, 0)
+    ];
+    const level = () => [0, 0] as const;
+    const along = [
+      { id: 'a', forward: true },
+      { id: 'b', forward: true },
+      { id: 'c', forward: true }
+    ];
+    expect(sampledSweepPathRuns(curves, level, 1)).toEqual(along);
+    expect(sampledSweepPathRuns([...curves].reverse(), level, 1)).toEqual(
+      along
+    );
+  });
+
+  it('chains a path drawn joined in few steps, however many of its ends lie within the join distance', () => {
+    // At 1,000,000 out the join distance is 0.001: every end of the ten
+    // 0.00009 lines in the middle lies within it of every other.
+    const out = 1e6;
+    const stations = [
+      0,
+      ...Array.from({ length: 11 }, (_, index) => 7 + index * 0.00009),
+      20
+    ];
+    const curves = stations
+      .slice(1)
+      .map((to, index) =>
+        line(
+          `s${String(index).padStart(2, '0')}`,
+          out,
+          stations[index]!,
+          out,
+          to
+        )
+      );
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.hypot(point.x - out, point.y)] as const;
+    const tolerance = pathJoinTolerance(Math.hypot(out, 20));
+    const along = curves.map((curve) => ({ id: curve.id, forward: true }));
+    expect(sampledSweepPathRuns(curves, near, tolerance)).toEqual(along);
+    expect(
+      sampledSweepPathRuns([...curves].reverse(), near, tolerance)
+    ).toEqual(along);
+  });
+
+  it('settles a tie between equal gaps by where the curve is entered, not how it was drawn', () => {
+    // At a join distance of 10, a's end is 5 from both ends of b.
+    const a = line('a', 0, -20, 0, 0);
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.hypot(point.x, point.y + 20)] as const;
+    const entered = (b: ReturnType<typeof line>) => {
+      const runs = sampledSweepPathRuns([a, b], near, 10)!;
+      const run = runs.find((each) => each.id === 'b')!;
+      return run.forward ? b.start : b.end;
+    };
+    expect(entered(line('b', -4, 3, 4, 3))).toEqual(
+      entered(line('b', 4, 3, -4, 3))
+    );
+  });
+
+  it('starts a closed path at the same joint whichever way a side was drawn', () => {
+    // Three joints within rounding of each other in distance from the
+    // profile's plane: the start must not follow the traversal.
+    const quad = (first: ReturnType<typeof line>) => [
+      first,
+      line('b', 0.0001, 20.000000015, 0.0002, 20),
+      line('c', 0.0002, 20, 0.0002, 30),
+      line('d', 0.0002, 30, 0, 20.00000003)
+    ];
+    const near = (point: { x: number; y: number }) =>
+      [Math.abs(point.y), Math.hypot(point.x, point.y)] as const;
+    const startOf = (curves: ReturnType<typeof quad>) => {
+      const runs = sampledSweepPathRuns(curves, near, pathJoinTolerance(30))!;
+      const first = curves.find((curve) => curve.id === runs[0]!.id)!;
+      return runs[0]!.forward ? first.start : first.end;
+    };
+    expect(
+      startOf(quad(line('a', 0, 20.00000003, 0.0001, 20.000000015)))
+    ).toEqual(startOf(quad(line('a', 0.0001, 20.000000015, 0, 20.00000003))));
+  });
+
+  it('searches every joint the kernel would make when the drawn-joined run branches', () => {
+    // At a join distance of 1, the near joints give A → B → D → C, where
+    // D's end sits on the A–B joint; the closed run through every curve,
+    // A reversed, does not branch.
+    const curves = [
+      line('A', -0.75, 0, 0.05, 0),
+      line('B', -0.05, 0, 0, 10),
+      line('D', 0, 10, 0, 0.05),
+      line('C', 0, 0.2, 0.75, 0)
+    ];
+    const level = () => [0, 0] as const;
+    const runs = sampledSweepPathRuns(curves, level, 1);
+    expect(runs).not.toBeNull();
+    expect(runs!.map((run) => run.id).sort()).toEqual(['A', 'B', 'C', 'D']);
+    expect(sampledSweepPathRuns([...curves].reverse(), level, 1)).toEqual(runs);
+  });
+
+  it('leaves a path that is not one chain to be taken as stored', () => {
+    expect(
+      runsOf([line('a', 0, 0, 10, 0), line('b', 20, 0, 30, 0)], fromOrigin)
     ).toBeNull();
   });
 });
