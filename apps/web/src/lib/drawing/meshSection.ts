@@ -42,9 +42,30 @@ export interface ClippedBody {
    * pieces, any edge's when it survives whole; none for the cut's own.
    */
   edgeCurves?: (EdgeCurve | null)[];
+  /**
+   * #2877: per edge, 1 when it is a chain of straight pieces: a cut
+   * outline that bends only where it passes from one face to another (a
+   * box's corners, a bore's walls cut along its axis), never within a face,
+   * so its bends are corners, not a curve's samples. Every other edge is 0.
+   */
+  edgeStraightSided: Uint8Array;
   /** The rebuilt cut face, last in `faces`, when one closed. */
   cutFaces: number[];
 }
+
+/**
+ * How far, in multiples of the rounding its three crossings carry, a cut
+ * vertex must lie off the line through its neighbours on the same face for
+ * the cut to bend there. A float32 tessellation rounds each coordinate by
+ * up to 2^-24 of the body's size (a float64 one by 2^-53); a crossing on a
+ * triangle side carries that rounding times the side's length over how far
+ * across the plane it reaches, so a cut grazing a flat face is uncertain
+ * along it and one square to a face is not. A part far from the origin
+ * keeps its curves (a 12 mm circle of 64 facets 2 m out, a 20 m arc 20 m
+ * out). A curve whose sag is below that rounding is one the tessellation
+ * itself cannot tell from straight.
+ */
+const CUT_BEND_ROUNDINGS = 4;
 
 type P3 = [number, number, number];
 
@@ -181,10 +202,15 @@ export function clipBodyToSection(
   for (let i = 0; i < body.vertices.length; i += 1)
     extent = Math.max(extent, Math.abs(body.vertices[i]!));
   const quantum = extent * 1e-7;
+  /** #2877: how far the tessellation may have rounded a coordinate. */
+  const rounding =
+    extent * (body.vertices instanceof Float32Array ? 2 ** -24 : 2 ** -52);
   // Plane crossings, welded so neighbouring triangles' segments chain.
   const crossingIds = new Map<string, number>();
   const crossings: Vector2[] = [];
-  const crossingId = (p: P3) => {
+  /** #2877: per crossing, the most rounding any side gave it. */
+  const crossingRounding: number[] = [];
+  const crossingId = (p: P3, slack = rounding) => {
     const u = frame.x.x * p[0] + frame.x.y * p[1] + frame.x.z * p[2];
     const v = frame.up.x * p[0] + frame.up.y * p[1] + frame.up.z * p[2];
     const k = `${Math.round(u / quantum)},${Math.round(v / quantum)}`;
@@ -193,10 +219,15 @@ export function clipBodyToSection(
       id = crossings.length;
       crossingIds.set(k, id);
       crossings.push(new Vector2(u, v));
-    }
+      crossingRounding.push(slack);
+    } else crossingRounding[id] = Math.max(crossingRounding[id]!, slack);
     return id;
   };
   const segments: [number, number][] = [];
+  /** #2877: per cut segment (by its two ids), the face it crosses. */
+  const segmentFace = new Map<string, number>();
+  const segmentKey = (a: number, b: number) =>
+    a < b ? `${a},${b}` : `${b},${a}`;
   const emit = (polygon: P3[]) => {
     for (let k = 1; k + 1 < polygon.length; k += 1) {
       for (const p of [polygon[0]!, polygon[k]!, polygon[k + 1]!]) {
@@ -208,7 +239,7 @@ export function clipBodyToSection(
   const ranges = body.faces ?? [
     { triangleStart: 0, triangleCount: Math.floor(body.indices.length / 3) }
   ];
-  for (const face of ranges) {
+  for (const [faceIndex, face] of ranges.entries()) {
     const start = indices.length / 3;
     for (
       let t = face.triangleStart;
@@ -226,6 +257,7 @@ export function clipBodyToSection(
       // two straddling sides make one segment of the cut outline.
       const kept: P3[] = [];
       const cut: P3[] = [];
+      const cutRounding: number[] = [];
       for (let k = 0; k < 3; k += 1) {
         const p = tri[k]!;
         const q = tri[(k + 1) % 3]!;
@@ -241,11 +273,25 @@ export function clipBodyToSection(
           ];
           kept.push(x);
           cut.push(x);
+          // #2877: rounding in either end's distance moves the crossing
+          // along the side by its length over its reach.
+          cutRounding.push(
+            rounding *
+              (1 +
+                Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) /
+                  Math.abs(dp - dq))
+          );
         }
       }
       if (kept.length >= 3) emit(kept);
-      if (cut.length === 2)
-        segments.push([crossingId(cut[0]!), crossingId(cut[1]!)]);
+      if (cut.length === 2) {
+        const ids: [number, number] = [
+          crossingId(cut[0]!, cutRounding[0]),
+          crossingId(cut[1]!, cutRounding[1])
+        ];
+        segments.push(ids);
+        segmentFace.set(segmentKey(ids[0], ids[1]), faceIndex);
+      }
     }
     const count = indices.length / 3 - start;
     faces.push({ triangleStart: start, triangleCount: count });
@@ -266,9 +312,10 @@ export function clipBodyToSection(
     return pieces;
   });
   // The cut face: closed loops nested by containment, even depths material.
-  const loops = chainLoops(segments)
+  const loopIds = chainLoops(segments)
     .filter((chain) => chain.closed && chain.ids.length >= 3)
-    .map((chain) => chain.ids.map((id) => crossings[id]!));
+    .map((chain) => chain.ids);
+  const loops = loopIds.map((ids) => ids.map((id) => crossings[id]!));
   const lift = (p: Vector2): P3 => {
     const d = clip.depth;
     return [
@@ -277,10 +324,41 @@ export function clipBodyToSection(
       frame.x.z * p.x + frame.up.z * p.y + n.z * d
     ];
   };
-  for (const loop of loops) {
+  const edgeStraightSided = new Uint8Array(edges.length + loops.length);
+  loops.forEach((loop, index) => {
+    // #2877: straight-sided when it bends at no vertex between two of its
+    // segments on one face. Without its faces a body is one face, and its
+    // cut never straight-sided.
+    const ids = loopIds[index]!;
+    const n = ids.length;
+    const bendsWithinFace = ids.some((id, k) => {
+      const before = ids[(k + n - 1) % n]!;
+      const after = ids[(k + 1) % n]!;
+      const face = segmentFace.get(segmentKey(before, id));
+      if (face === undefined || face !== segmentFace.get(segmentKey(id, after)))
+        return false;
+      const a = crossings[before]!;
+      const b = crossings[id]!;
+      const c = crossings[after]!;
+      const chord = Math.hypot(c.x - a.x, c.y - a.y);
+      const offset =
+        chord > 0
+          ? Math.abs((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) /
+            chord
+          : Math.hypot(b.x - a.x, b.y - a.y);
+      return (
+        offset >
+        CUT_BEND_ROUNDINGS *
+          (crossingRounding[before]! +
+            crossingRounding[id]! +
+            crossingRounding[after]!)
+      );
+    });
+    if (body.faces !== undefined && !bendsWithinFace)
+      edgeStraightSided[edges.length] = 1;
     edges.push(Float64Array.from([...loop, loop[0]!].flatMap((p) => lift(p))));
     edgeCurves.push(null);
-  }
+  });
   const depthOf = loops.map(
     (loop, i) =>
       loops.filter((other, j) => j !== i && contains(other, loop[0]!)).length
@@ -313,6 +391,7 @@ export function clipBodyToSection(
     faces,
     edges,
     ...(body.edgeCurves ? { edgeCurves } : {}),
+    edgeStraightSided,
     cutFaces
   };
 }
