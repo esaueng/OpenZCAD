@@ -941,7 +941,16 @@ function boreCallout(
   // A bore that names its hole is that hole's alone (#2291 review).
   const circle = edge.curve?.circle;
   return circle && !named
-    ? modeledTapCallout(circle, radius, adjacent, faces, holes, viewId, bodyId)
+    ? modeledTapCallout(
+        circle,
+        radius,
+        adjacent,
+        faces,
+        body?.mesh,
+        holes,
+        viewId,
+        bodyId
+      )
     : null;
 }
 
@@ -951,10 +960,12 @@ function boreCallout(
  * callout of the modeled tapped holes of `bodyId` whose tap drill is the
  * rim's diameter, whose bore, where the body's later Moves and copies place
  * it, runs down the rim's axis past the rim's centre, and whose thread's
- * roots (a cylinder of its major diameter on that axis, as the hole table
- * tells a modeled thread) run along the rim's own bore. Null where no such
- * hole is there, where those that are call it out differently, or where a
- * hole's copies were not all followed: never a guess.
+ * roots (a bore of its major diameter on that axis, as the hole table tells
+ * a modeled thread) meet the rim's own bore: the drill-size bore the rim
+ * bounds, followed along the axis while its pieces meet end to end. Null
+ * where no such hole is there, where those that are call it out
+ * differently, or where a hole's copies were not all followed: never a
+ * guess.
  */
 function modeledTapCallout(
   circle: { center: Vector3; axis: Vector3 },
@@ -963,6 +974,8 @@ function modeledTapCallout(
   adjacent: readonly FaceTopology[],
   /** Every face of the rim's body. */
   faces: readonly FaceTopology[],
+  /** The body's mesh, which says which way a cylinder faces. */
+  mesh: { vertices: Float32Array; indices: Uint32Array } | undefined,
   holes: HoleCalloutLookup,
   viewId: DrawingViewId | undefined,
   bodyId: string
@@ -972,7 +985,37 @@ function modeledTapCallout(
   const rimAxis = scale(circle.axis, 1 / axisLength);
   const tolerance = (n: number) =>
     BORE_RIM_TOLERANCE * Math.max(1, Math.abs(n));
-  /** A cylinder about the rim's axis: its radius and its span along it. */
+  /**
+   * Whether `face` faces into the rim's axis (a bore, not a boss), by its
+   * triangles' area, as the hole table reads a bore (`readLoosePiece`).
+   */
+  const facesIn = (face: FaceTopology) => {
+    const p = mesh?.vertices;
+    const indices = mesh?.indices;
+    if (!p || !indices) return false;
+    let inward = 0;
+    let outward = 0;
+    const end = Math.min(
+      face.triangleStart + face.triangleCount,
+      Math.floor(indices.length / 3)
+    );
+    for (let t = Math.max(0, face.triangleStart); t < end; t += 1) {
+      const [a, b, c] = [0, 1, 2].map((k) => {
+        const i = indices[3 * t + k]! * 3;
+        return { x: p[i]!, y: p[i + 1]!, z: p[i + 2]! };
+      }) as [Vector3, Vector3, Vector3];
+      const off = sub(scale(add(add(a, b), c), 1 / 3), circle.center);
+      const radial = sub(off, scale(rimAxis, dot(off, rimAxis)));
+      const facing = dot(cross(sub(b, a), sub(c, a)), radial);
+      if (facing < 0) inward -= facing;
+      else outward += facing;
+    }
+    return inward > 0 && inward > 2 * outward;
+  };
+  /**
+   * A bore about the rim's axis: its radius and its span along it; null
+   * for any other face.
+   */
   const coaxial = (face: FaceTopology) => {
     const geometry = face.geometry;
     if (
@@ -993,6 +1036,7 @@ function modeledTapCallout(
     const at = dot(off, rimAxis);
     const reach = Math.max(norm(circle.center), Math.abs(at), length);
     if (norm(sub(off, scale(rimAxis, at))) > tolerance(reach)) return null;
+    if (!facesIn(face)) return null;
     const to = at + dot(run, rimAxis);
     return {
       radius: geometry.radius,
@@ -1001,18 +1045,30 @@ function modeledTapCallout(
       reach
     };
   };
-  // The rim's own bore: a cylinder of its radius on its axis.
-  const bores = adjacent.flatMap((face) => {
-    const span = coaxial(face);
-    return span && Math.abs(span.radius - radius) <= tolerance(radius)
-      ? [span]
-      : [];
-  });
-  if (bores.length === 0) return null;
   const cylinders = faces.flatMap((face) => {
     const span = coaxial(face);
-    return span ? [span] : [];
+    return span ? [{ ...span, face }] : [];
   });
+  type Span = { from: number; to: number; reach: number };
+  const meet = (a: Span, b: Span) =>
+    a.to >= b.from - tolerance(Math.max(a.reach, b.reach)) &&
+    a.from <= b.to + tolerance(Math.max(a.reach, b.reach));
+  // The rim's own bore: the cylinders of its radius on its axis it bounds,
+  // then those of that radius they meet end to end (a thread stopped short
+  // leaves its plain drill beyond the roots).
+  const drill = cylinders.filter(
+    (span) => Math.abs(span.radius - radius) <= tolerance(radius)
+  );
+  const bores = drill.filter(({ face }) => adjacent.includes(face));
+  if (bores.length === 0) return null;
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const span of drill)
+      if (!bores.includes(span) && bores.some((bore) => meet(bore, span))) {
+        bores.push(span);
+        grew = true;
+      }
+  }
   const found = new Map<string, HoleCallout>();
   for (const holeId of holes.holeIds(viewId, bodyId)) {
     const callout = holes(holeId, viewId, bodyId);
@@ -1031,11 +1087,7 @@ function modeledTapCallout(
         (root) =>
           root.radius >= major - tolerance(major) &&
           root.radius <= major + thread.pitch &&
-          bores.some(
-            (bore) =>
-              root.to > bore.from + tolerance(root.reach) &&
-              root.from < bore.to - tolerance(root.reach)
-          )
+          bores.some((bore) => meet(root, bore))
       )
     )
       continue;
