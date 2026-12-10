@@ -774,35 +774,60 @@ describe('endpoint node merging does not depend on object order (#2837)', () => 
 
   it('keeps a short edge whose ends a stray end lies between', () => {
     // The bottom edge's 1.4 µm first piece has a stray end 0.81 µm from both
-    // of its ends. Joining every chain of ends within tolerance merged the
-    // piece's two ends and dropped it, so the two halves no longer stitched
-    // into one wire. Merging keeps them apart in every order, as main did.
-    const objects = [
-      line(1.4e-6, 0, 10, 0),
-      line(0, 0, 1.4e-6, 0),
-      line(-5, -4e-7, 7e-7, -4e-7),
-      line(10, 0, 10, 10),
-      line(10, 10, 0, 10),
-      line(0, 10, 0, 0),
-      line(0, 5, 10, 5)
+    // of its ends. A node wider than the tolerance merged the piece's two
+    // ends and dropped it, so the two halves no longer stitched into one
+    // wire. Main merged them to 100 in every order; so must every rotation
+    // and reflection here, since a coordinate-order rule sees each
+    // differently.
+    const edges: [number, number, number, number][] = [
+      [1.4e-6, 0, 10, 0],
+      [0, 0, 1.4e-6, 0],
+      [-5, -4e-7, 7e-7, -4e-7],
+      [10, 0, 10, 10],
+      [10, 10, 0, 10],
+      [0, 10, 0, 0],
+      [0, 5, 10, 5]
     ];
-    const orders = permutations(objects);
-    expect(orders).toHaveLength(5040);
-    for (const ordered of orders) {
-      const { profiles } = computeSketchProfileAnalysis(ordered, resolve);
+    const symmetries: ((x: number, y: number) => [number, number])[] = [
+      (x, y) => [x, y],
+      (x, y) => [y, -x],
+      (x, y) => [-x, -y],
+      (x, y) => [-y, x],
+      (x, y) => [-x, y],
+      (x, y) => [x, -y],
+      (x, y) => [y, x],
+      (x, y) => [-y, -x]
+    ];
+    const expectMergesToWhole = (objects: SketchRegionObject[]): void => {
+      const { profiles } = computeSketchProfileAnalysis(objects, resolve);
       expect(profiles.map((profile) => profile.area)).toEqual([
         expect.closeTo(50, 4),
         expect.closeTo(50, 4)
       ]);
       expect(mergeAdjacentProfiles(profiles).area).toBeCloseTo(100, 4);
-    }
-  });
+    };
+    symmetries.forEach((map, symmetry) => {
+      const objects = edges.map(([x1, y1, x2, y2]) => {
+        const [ax, ay] = map(x1, y1);
+        const [bx, by] = map(x2, y2);
+        return line(ax, ay, bx, by);
+      });
+      const orders = permutations(objects);
+      expect(orders).toHaveLength(5040);
+      // Every order for the original and a quarter turn; a sample of 90
+      // spread across the orders for the rest.
+      const step = symmetry < 2 ? 1 : 56;
+      for (let index = 0; index < orders.length; index += step)
+        expectMergesToWhole(orders[index]!);
+    });
+  }, 120_000);
 });
 
 describe('mergeEndpointNodes', () => {
   /**
    * The rule by brute force: visit the points sorted by x then y; each joins
-   * the earliest node whose seed is within tolerance, else starts one.
+   * the earliest node all of whose members are within tolerance of it, else
+   * starts one.
    */
   function bruteForceNodes(
     points: { x: number; y: number }[],
@@ -815,17 +840,21 @@ describe('mergeEndpointNodes', () => {
           points[left]!.x - points[right]!.x ||
           points[left]!.y - points[right]!.y
       );
-    const seeds: { x: number; y: number }[] = [];
+    const groups: { x: number; y: number }[][] = [];
     const node: number[] = new Array<number>(points.length);
     for (const index of order) {
       const point = points[index]!;
-      let found = seeds.findIndex(
-        (seed) => Math.hypot(seed.x - point.x, seed.y - point.y) <= tolerance
+      let found = groups.findIndex((members) =>
+        members.every(
+          (member) =>
+            Math.hypot(member.x - point.x, member.y - point.y) <= tolerance
+        )
       );
       if (found === -1) {
-        found = seeds.length;
-        seeds.push(point);
+        found = groups.length;
+        groups.push([]);
       }
+      groups[found]!.push(point);
       node[index] = found;
     }
     return node;
@@ -887,7 +916,28 @@ describe('mergeEndpointNodes', () => {
     }
   });
 
-  it('keeps every point within tolerance of its node seed', () => {
+  it('matches the rule by brute force on dense clusters', () => {
+    // Nodes with many members, so the box, hull and member checks all run.
+    let seed = 4242;
+    const random = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const tolerance = 1e-6;
+    for (const offset of [0, -3.7, 1234.5]) {
+      for (const spread of [0.9, 1.5, 3]) {
+        const points = Array.from({ length: 800 }, () => ({
+          x: offset + random() * spread * tolerance,
+          y: offset + random() * spread * tolerance
+        }));
+        expect(partition(mergeEndpointNodes(points, tolerance))).toBe(
+          partition(bruteForceNodes(points, tolerance))
+        );
+      }
+    }
+  });
+
+  it('keeps every node within the tolerance across', () => {
     // A chain of steps each 0.6 tolerances long: single linkage would make
     // it one node 6 tolerances wide.
     const tolerance = 1e-3;
@@ -897,6 +947,31 @@ describe('mergeEndpointNodes', () => {
     }));
     const ids = mergeEndpointNodes(points, tolerance);
     expect(ids).toEqual([0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5]);
+    // A point within tolerance of a node's seed but not of all its members
+    // starts its own node: the ends of a 1.4-tolerance edge stay apart even
+    // when a stray point between them comes first.
+    const edge = [
+      { x: -0.4 * tolerance, y: -0.7 * tolerance },
+      { x: 0, y: 0 },
+      { x: 0, y: -1.4 * tolerance }
+    ];
+    const edgeIds = mergeEndpointNodes(edge, tolerance);
+    expect(edgeIds[1]).not.toBe(edgeIds[2]);
+  });
+
+  it('never merges non-finite points, even exact copies', () => {
+    const ids = mergeEndpointNodes(
+      [
+        { x: Infinity, y: 0 },
+        { x: Infinity, y: 0 },
+        { x: NaN, y: 0 },
+        { x: NaN, y: 0 },
+        { x: 1, y: 1 },
+        { x: 1, y: 1 }
+      ],
+      1e-6
+    );
+    expect(ids).toEqual([0, 1, 2, 3, 4, 4]);
   });
 
   it('stays linear on a dense cluster of distinct points', () => {
@@ -911,6 +986,26 @@ describe('mergeEndpointNodes', () => {
     expect(new Set(ids).size).toBe(1);
     expect(stats.distanceChecks).toBeGreaterThan(0);
     expect(stats.distanceChecks).toBeLessThan(points.length * 4);
+  });
+
+  it('stays near-linear on a dense random cluster wider than tolerance', () => {
+    // 40,000 points scattered over a square 1.5 tolerances wide: nodes of
+    // thousands of members, most points close to several of them. Checking
+    // each candidate node's hull, not every member, keeps it near-linear.
+    let seed = 2952;
+    const random = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2 ** 32;
+    };
+    const tolerance = 1e-6;
+    const points = Array.from({ length: 40000 }, () => ({
+      x: random() * 1.5 * tolerance,
+      y: random() * 1.5 * tolerance
+    }));
+    const stats = { distanceChecks: 0 };
+    const ids = mergeEndpointNodes(points, tolerance, stats);
+    expect(new Set(ids).size).toBeGreaterThan(1);
+    expect(stats.distanceChecks).toBeLessThan(points.length * 40);
   });
 
   it('stays linear on two dense clusters just beyond tolerance apart', () => {

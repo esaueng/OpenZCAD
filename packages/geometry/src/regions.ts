@@ -2706,28 +2706,36 @@ function profileBounds(outer: RegionLoop): {
 /**
  * Assigns each endpoint a graph node, returning one node id per point.
  *
- * First come, first served — in coordinate order. The distinct points are
- * visited sorted by x, then y. Each joins the earliest existing node whose
- * seed (the point that started it) is within `mergeTolerance`; a point with
- * no such seed starts a new node. Every member is therefore within the
- * tolerance of its node's seed, and the nodes depend only on the set of
- * points, never on the order the sketch lists its objects in.
+ * First come, first served — in coordinate order, and only into a node the
+ * point is within `mergeTolerance` of throughout. The distinct points are
+ * visited sorted by x, then y. Each joins the earliest existing node all of
+ * whose members are within the tolerance of it; a point no node accepts
+ * starts a new one. So the nodes depend only on the set of points, never on
+ * the order the sketch lists its objects in, and no node spans more than the
+ * tolerance: two ends farther apart than that — the two ends of a real edge
+ * — never share one.
  *
- * The earlier rule visited endpoints in object order, so with A–B and B–C
- * within tolerance but A–C beyond it, the nodes depended on which came first
- * (#2837). Joining every chain of steps within tolerance (single linkage)
- * would also be order-independent, but it lets a node grow wider than the
- * tolerance: a stray end near the middle of a short edge then merges the
- * edge's two ends, the edge is dropped, and the cells either side no longer
- * stitch into one wire. A node here spans at most twice the tolerance, as
- * the old rule's did. Where every point within tolerance of another is
- * within it of all of them — ordinary coincident ends — every rule agrees.
+ * The earlier rule visited endpoints in object order and joined the first
+ * node whose seed was within tolerance, so with A–B and B–C within tolerance
+ * but A–C beyond it, the nodes depended on which came first (#2837). Any rule
+ * that lets a node span more than the tolerance — joining every chain of
+ * close ends, or joining a seed in coordinate order — lets a stray end near
+ * the middle of a short edge merge the edge's two ends: the edge is dropped
+ * and the cells either side no longer stitch into one wire. Where every
+ * point within tolerance of another is within it of all of them — ordinary
+ * coincident ends — every rule agrees.
  *
- * Seeds are more than the tolerance apart, so a grid cell one tolerance wide
- * holds only a few of them, and each point compares with the seeds of the
- * 5 × 5 cells around its own (two either side, which covers rounding in the
- * division for coordinates under about 10^15 tolerances): linear apart from
- * the sort.
+ * A point can join a node only within tolerance of its seed, so each point
+ * looks up the seeds of the 5 × 5 tolerance-wide grid cells around its own
+ * (two either side covers rounding in the division for coordinates under
+ * about 10^15 tolerances). A node's farthest member from the point is a
+ * vertex of the node's convex hull, which is kept as members arrive — in
+ * sorted order, so a monotone chain needs no re-sort. The bounding box
+ * settles most points first: every member is within tolerance when the
+ * box's farthest corner is. Box and hull accept only with a 1e-9 relative
+ * margin, since `Math.hypot` is not monotonic in its last bit and rounding
+ * can leave a member a hair outside the kept hull; a point inside that band
+ * is checked against every member.
  *
  * Node ids number the nodes by their first point in input order; the
  * arrangement only uses them as identities.
@@ -2740,16 +2748,18 @@ export function mergeEndpointNodes(
   /** Counts distance comparisons, for cost tests. */
   stats?: { distanceChecks: number }
 ): number[] {
-  // Coincident endpoints are the common case: give them one entry first.
+  // Coincident endpoints are the common case: give them one entry first. A
+  // non-finite point is never within tolerance of anything, itself included.
   const distinct: Vec2Like[] = [];
   const distinctOf = new Map<string, number>();
   const pointDistinct = points.map((point) => {
+    const finite = Number.isFinite(point.x) && Number.isFinite(point.y);
     const key = `${point.x},${point.y}`;
-    let index = distinctOf.get(key);
+    let index = finite ? distinctOf.get(key) : undefined;
     if (index === undefined) {
       index = distinct.length;
       distinct.push(point);
-      distinctOf.set(key, index);
+      if (finite) distinctOf.set(key, index);
     }
     return index;
   });
@@ -2772,43 +2782,105 @@ export function mergeEndpointNodes(
       return compare(a.x, b.x) || compare(a.y, b.y);
     });
 
+  const within = (a: Vec2Like, b: Vec2Like): boolean => {
+    if (stats) stats.distanceChecks += 1;
+    return Math.hypot(b.x - a.x, b.y - a.y) <= mergeTolerance;
+  };
+  const clearlyWithin = mergeTolerance * (1 - 1e-9);
+  interface Node {
+    seed: Vec2Like;
+    members: Vec2Like[];
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    /** Lower and upper monotone-chain hulls of the members. */
+    lower: Vec2Like[];
+    upper: Vec2Like[];
+  }
+  const turn = (a: Vec2Like, b: Vec2Like, c: Vec2Like): number =>
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const accepts = (node: Node, point: Vec2Like): boolean => {
+    if (!within(node.seed, point)) return false;
+    if (stats) stats.distanceChecks += 1;
+    const box = Math.hypot(
+      Math.max(Math.abs(point.x - node.minX), Math.abs(point.x - node.maxX)),
+      Math.max(Math.abs(point.y - node.minY), Math.abs(point.y - node.maxY))
+    );
+    if (box <= clearlyWithin) return true;
+    let farthest = 0;
+    for (const chain of [node.lower, node.upper]) {
+      for (const vertex of chain) {
+        if (stats) stats.distanceChecks += 1;
+        const distance = Math.hypot(vertex.x - point.x, vertex.y - point.y);
+        if (!(distance <= mergeTolerance)) return false;
+        farthest = Math.max(farthest, distance);
+      }
+    }
+    if (farthest <= clearlyWithin) return true;
+    return node.members.every((member) => within(member, point));
+  };
+
   const cellOf = (value: number): number => Math.floor(value / mergeTolerance);
   const reach = 2;
-  /** Seed point index per node, in the order the nodes were started. */
-  const seeds: number[] = [];
-  const seedsInCell = new Map<string, number[]>();
+  const nodes: Node[] = [];
+  const nodesInCell = new Map<string, number[]>();
   const nodeOfDistinct: number[] = new Array<number>(distinct.length);
   for (const index of visit) {
     const point = distinct[index]!;
     const cellX = cellOf(point.x);
     const cellY = cellOf(point.y);
-    let node = -1;
+    let found = -1;
     for (let dx = -reach; dx <= reach; dx += 1) {
       for (let dy = -reach; dy <= reach; dy += 1) {
-        for (const candidate of seedsInCell.get(
+        for (const candidate of nodesInCell.get(
           `${cellX + dx},${cellY + dy}`
         ) ?? []) {
           // The earliest node wins, so the cell scan order does not matter.
-          if (node !== -1 && candidate > node) continue;
-          if (stats) stats.distanceChecks += 1;
-          const seed = distinct[seeds[candidate]!]!;
-          if (
-            Math.hypot(seed.x - point.x, seed.y - point.y) <= mergeTolerance
-          ) {
-            node = candidate;
-          }
+          if (found !== -1 && candidate > found) continue;
+          if (accepts(nodes[candidate]!, point)) found = candidate;
         }
       }
     }
-    if (node === -1) {
-      node = seeds.length;
-      seeds.push(index);
+    if (found === -1) {
+      found = nodes.length;
+      nodes.push({
+        seed: point,
+        members: [point],
+        minX: point.x,
+        minY: point.y,
+        maxX: point.x,
+        maxY: point.y,
+        lower: [point],
+        upper: [point]
+      });
       const key = `${cellX},${cellY}`;
-      const cell = seedsInCell.get(key);
-      if (cell) cell.push(node);
-      else seedsInCell.set(key, [node]);
+      const cell = nodesInCell.get(key);
+      if (cell) cell.push(found);
+      else nodesInCell.set(key, [found]);
+    } else {
+      const node = nodes[found]!;
+      node.members.push(point);
+      node.minX = Math.min(node.minX, point.x);
+      node.minY = Math.min(node.minY, point.y);
+      node.maxX = Math.max(node.maxX, point.x);
+      node.maxY = Math.max(node.maxY, point.y);
+      // Members arrive sorted by x, then y: extend the monotone chains.
+      const { lower, upper } = node;
+      while (
+        lower.length >= 2 &&
+        turn(lower[lower.length - 2]!, lower[lower.length - 1]!, point) <= 0
+      )
+        lower.pop();
+      lower.push(point);
+      while (
+        upper.length >= 2 &&
+        turn(upper[upper.length - 2]!, upper[upper.length - 1]!, point) >= 0
+      )
+        upper.pop();
+      upper.push(point);
     }
-    nodeOfDistinct[index] = node;
+    nodeOfDistinct[index] = found;
   }
 
   const idOfNode = new Map<number, number>();
