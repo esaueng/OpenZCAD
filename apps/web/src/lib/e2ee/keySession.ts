@@ -34,6 +34,14 @@ export function createKeySessionSignals(transport: Transport) {
   let revision = 0;
   let version = 0;
   let blocked = false;
+  // The revision of the last change that said something about the account:
+  // a teardown, a switch, another tab's notice or a definite block. A block
+  // for a session check that answered nothing (#2938) leaves it alone.
+  let informed = 0;
+  // Session reads in the order they began, and the latest-begun read whose
+  // definite answer has settled (#2938 review).
+  let reads = 0;
+  let settledRead = 0;
   const seen = new Set<string>();
   const completed = new Set<string>();
   const listeners = new Set<(event: KeySessionEvent) => void>();
@@ -59,6 +67,7 @@ export function createKeySessionSignals(transport: Transport) {
     if (value.phase === 'prepare' && completed.has(value.operation)) return;
     if (value.phase !== 'prepare') boundedAdd(completed, value.operation);
     revision++;
+    informed = revision;
     blocked = true;
     notify(value.phase, remote);
   };
@@ -77,8 +86,52 @@ export function createKeySessionSignals(transport: Transport) {
     retry: () => publish('retry'),
     block: () => {
       revision++;
+      informed = revision;
       blocked = true;
       notify('blocked', false);
+    },
+    /**
+     * Blocks keys because a session check answered nothing (#2938). Like
+     * `block`, it fences every operation begun at an earlier revision, but
+     * it does not supersede a session read begun before it: see `capture`.
+     */
+    blockUnanswered: () => {
+      revision++;
+      blocked = true;
+      notify('blocked', false);
+    },
+    /**
+     * Captures the revision one session read belongs to. `current` holds
+     * while nothing has moved the revision. `follows` also holds when only
+     * unanswered blocks moved it: any teardown, switch, remote notice or
+     * definite block since the capture rejects the read. A 401 that ends the
+     * session blocks keys too, so a read begun before it never restores it.
+     *
+     * `adopt` settles the read's answer and takes the newer revision for
+     * it, `allow` and later `current` checks. A read is also refused once a
+     * read that began after it has settled a definite answer (#2938 review):
+     * the newer answer stands, and a renewal it confirmed need not move the
+     * revision. An unavailable answer says nothing about the account, so it
+     * never settles the order.
+     */
+    capture: () => {
+      let expected = revision;
+      const read = ++reads;
+      const follows = () =>
+        revision === expected || (expected < revision && informed <= expected);
+      return {
+        revision: () => expected,
+        current: () => revision === expected,
+        follows,
+        adopt: (answer: 'signed-in' | 'signed-out' | 'unavailable') => {
+          if (!follows()) return false;
+          if (settledRead > read) return false;
+          expected = revision;
+          if (answer !== 'unavailable')
+            settledRead = Math.max(settledRead, read);
+          return true;
+        }
+      };
     },
     allow: (expected: number) => {
       if (revision !== expected) return false;
@@ -157,6 +210,19 @@ export const requestKeySessionRecheck = () => {
   signals().retry();
 };
 export const blockKeySession = () => signals().block();
+export const captureKeySession = () => signals().capture();
+/**
+ * Blocks keys for a startup session answer without a session. Only an
+ * unavailable answer, which says nothing about the account, blocks as
+ * unanswered (#2938); a signed-out answer, or none at all, blocks as before.
+ */
+export const blockKeySessionFor = (
+  answer: { state: 'signed-in' | 'signed-out' | 'unavailable' } | null,
+  keys: Pick<
+    ReturnType<typeof createKeySessionSignals>,
+    'block' | 'blockUnanswered'
+  > = signals()
+) => (answer?.state === 'unavailable' ? keys.blockUnanswered() : keys.block());
 export const allowKeySession = (revision: number) => signals().allow(revision);
 export const getKeySessionRevision = () => signals().revision();
 export const getKeySessionVersion = () => signals().version();

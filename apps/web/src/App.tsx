@@ -569,6 +569,8 @@ import {
   allowKeySession,
   announceKeySessionChange,
   blockKeySession,
+  blockKeySessionFor,
+  captureKeySession,
   getKeySessionRevision,
   isCurrentKeySession,
   subscribeKeySession,
@@ -656,7 +658,8 @@ import {
 import {
   readAccountSession,
   startupDefersTo,
-  type AccountSessionRead
+  type AccountSessionRead,
+  sessionOrSignedOut
 } from './lib/accountSession';
 import {
   useEncryptedPins,
@@ -5432,7 +5435,7 @@ export function App() {
     // The notice never grants access or identifies a new account. Only a fresh
     // server read may reopen keys, and an intervening notice/login wins.
     void Promise.resolve()
-      .then(() => api.session())
+      .then(() => sessionOrSignedOut(api.session()))
       .then((active) => {
         if (
           !keySessionListenerMountedRef.current ||
@@ -10875,6 +10878,9 @@ export function App() {
         // organization mirror standing instead of publishing its own answer.
         const handoffSession = () =>
           startupRead ? startupDefersTo(startupRead, sessionRef.current) : null;
+        // An unavailable check blocks keys but does not supersede a session
+        // read still on its way (#2938); a 401 blocks as before.
+        const blockStartupKeys = () => blockKeySessionFor(startupRead);
         const sessionPromise = bootCloudFunctionsEnabledRef.current
           ? timedAsync('startup.session', async () => {
               // Only a 401 is signed out. A rate limit or server error is
@@ -11114,7 +11120,7 @@ export function App() {
           setCloudAvailable(canUseCloud);
           if (getKeySessionRevision() === keySessionRevision) {
             if (activeSession) allowKeySession(keySessionRevision);
-            else blockKeySession();
+            else blockStartupKeys();
             sessionRef.current = activeSession;
             setSession(activeSession);
           }
@@ -18568,6 +18574,11 @@ export function App() {
   }
 
   function endCloudSettingsSession() {
+    // Every caller ends the session on a definite answer: a 401, another
+    // tab's sign-out, account erasure or a signed-out recheck. Blocking keys
+    // moves the key-session revision, so a session read begun before the
+    // ending, and every key operation in flight, is refused (#2938).
+    blockKeySession();
     organizationBackground.cancel();
     clearAssistantHistory();
     endCloudSettingsAutosave();
@@ -18591,14 +18602,24 @@ export function App() {
     if (!cloudFunctionsEnabledRef.current) {
       return;
     }
-    const keySessionRevision = getKeySessionRevision();
+    const keySession = captureKeySession();
     const ownsMode = cloudConfigurationReads.current.captureMode();
     const ownsAuth = cloudConfigurationReads.current.begin('auth');
     const ownsHealth = cloudConfigurationReads.current.begin('health');
     const isCurrent = () =>
-      cloudFunctionsEnabledRef.current &&
-      ownsMode() &&
-      getKeySessionRevision() === keySessionRevision;
+      cloudFunctionsEnabledRef.current && ownsMode() && keySession.current();
+    // The session read's own answer also stands when only startup's
+    // unanswered check blocked the key session since it began (#2938): that
+    // block says nothing about the account, while a sign-out, an account
+    // switch, a session ending (a 401 blocks keys in
+    // `endCloudSettingsSession`) or a later-begun read's definite answer
+    // since then discards it.
+    const sessionReadOwned = () =>
+      cloudFunctionsEnabledRef.current && ownsMode();
+    const sessionReadIsCurrent = () =>
+      sessionReadOwned() && keySession.follows();
+    const adoptSessionRead = (answer: AccountSessionRead['state']) =>
+      sessionReadOwned() && keySession.adopt(answer);
     setAuthConfigStatus('loading');
     // Re-enabling cloud features (or a refresh with no session yet) waits on
     // the account as a reload does; a signed-in refresh keeps its rows.
@@ -18608,10 +18629,12 @@ export function App() {
     const listedAccount = reuseProjectList ? sessionRef.current?.userId : null;
     try {
       await refreshCloudAccount(
-        keySessionRevision,
+        keySession.revision,
         ownsAuth,
         ownsHealth,
         isCurrent,
+        sessionReadIsCurrent,
+        adoptSessionRead,
         () => endAccountResolution(accountResolution),
         listedAccount
       );
@@ -18621,10 +18644,12 @@ export function App() {
   }
 
   async function refreshCloudAccount(
-    keySessionRevision: number,
+    keySessionRevision: () => number,
     ownsAuth: () => boolean,
     ownsHealth: () => boolean,
     isCurrent: () => boolean,
+    sessionReadIsCurrent: () => boolean,
+    adoptSessionRead: (answer: AccountSessionRead['state']) => boolean,
     accountKnown: () => void,
     listedAccount: UserId | null | undefined
   ) {
@@ -18641,14 +18666,19 @@ export function App() {
         .authConfig()
         .then((config) => ({ config, status: 'ready' as const }))
         .catch(() => ({ config: null, status: 'unavailable' as const })),
-      readAccountSession((signal) => api.session({ signal }), { isCurrent })
+      readAccountSession((signal) => api.session({ signal }), {
+        isCurrent: sessionReadIsCurrent
+      })
     ]);
-    if (!isCurrent()) {
-      return;
-    }
+    // Sign-in options belong to the deployment, not the account: the latest
+    // refresh publishes them even when its session answer is refused, or a
+    // session ending meanwhile leaves Settings checking them forever.
     if (ownsAuth()) {
       setAuthConfig(nextAuth.config);
       setAuthConfigStatus(nextAuth.status);
+    }
+    if (!adoptSessionRead(sessionRead.state)) {
+      return;
     }
     if (sessionRead.state === 'unavailable') {
       // An unreachable session check says nothing about the account: a
@@ -18670,7 +18700,6 @@ export function App() {
     sessionRef.current = activeSession;
     setSession(activeSession);
     if (!activeSession) {
-      blockKeySession();
       endCloudSettingsSession();
       setSettingsMessage(
         nextAuth.status === 'ready'
@@ -18681,7 +18710,7 @@ export function App() {
       );
       return;
     }
-    allowKeySession(keySessionRevision);
+    allowKeySession(keySessionRevision());
     setCollaborationRollout(DISABLED_COLLABORATION_ROLLOUT);
     try {
       const [remoteSettings, collaborationCapabilities] = await Promise.all([

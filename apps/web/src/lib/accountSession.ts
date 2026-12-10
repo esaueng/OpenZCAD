@@ -138,3 +138,17 @@ export function startupDefersTo(
 ): AuthSession | null {
   return read.state === 'unavailable' ? confirmed : null;
 }
+
+/**
+ * The session a single read found, or null when it answered 401: the session
+ * has ended. Every other failure still rejects, since it says nothing about
+ * the account.
+ */
+export function sessionOrSignedOut(
+  read: Promise<AuthSession>
+): Promise<AuthSession | null> {
+  return read.catch((error: unknown) => {
+    if (error instanceof ApiError && error.status === 401) return null;
+    throw error;
+  });
+}
