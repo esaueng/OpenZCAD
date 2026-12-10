@@ -339,6 +339,28 @@ describe('sampled sweep path order (#2841)', { timeout: 300_000 }, () => {
         schemaVersion: 172
       } as unknown as ProjectDocument)
     ).toThrow(/Sampled sweep path orders require project schema v173/);
+    // A stored exact sweep carrying one is refused on load too (#2949
+    // review), not opened only to refuse its next edit.
+    const exact = sweepProfile(document, {
+      name: 'Exact',
+      profile: section,
+      path: { sketchId, entityIds: [...ids] },
+      mode: 'standard',
+      construction: 'in-place'
+    });
+    const exactNode = listFeaturesInOrder(exact.document).at(-1)!;
+    expect(() =>
+      assertDocumentContentSchema({
+        ...exact.document,
+        nodes: {
+          ...exact.document.nodes,
+          [exactNode.id]: {
+            ...exactNode,
+            data: { ...exactNode.data, pathOrder: 'chained' }
+          }
+        }
+      } as unknown as ProjectDocument)
+    ).toThrow(/An exact sweep chains its path itself/);
     // Created or patched in place, the gate holds as it does on load.
     const older = {
       ...document,

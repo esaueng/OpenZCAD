@@ -1041,6 +1041,72 @@ describe('sampled sweep path runs (#2841)', () => {
     );
   });
 
+  it('chains a path drawn joined in few steps, however many of its ends lie within the join distance', () => {
+    // At 1,000,000 out the join distance is 0.001: every end of the ten
+    // 0.00009 lines in the middle lies within it of every other.
+    const out = 1e6;
+    const stations = [
+      0,
+      ...Array.from({ length: 11 }, (_, index) => 7 + index * 0.00009),
+      20
+    ];
+    const curves = stations
+      .slice(1)
+      .map((to, index) =>
+        line(
+          `s${String(index).padStart(2, '0')}`,
+          out,
+          stations[index]!,
+          out,
+          to
+        )
+      );
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.hypot(point.x - out, point.y)] as const;
+    const tolerance = pathJoinTolerance(Math.hypot(out, 20));
+    const along = curves.map((curve) => ({ id: curve.id, forward: true }));
+    expect(sampledSweepPathRuns(curves, near, tolerance)).toEqual(along);
+    expect(
+      sampledSweepPathRuns([...curves].reverse(), near, tolerance)
+    ).toEqual(along);
+  });
+
+  it('settles a tie between equal gaps by where the curve is entered, not how it was drawn', () => {
+    // At a join distance of 10, a's end is 5 from both ends of b.
+    const a = line('a', 0, -20, 0, 0);
+    const near = (point: { x: number; y: number }) =>
+      [0, Math.hypot(point.x, point.y + 20)] as const;
+    const entered = (b: ReturnType<typeof line>) => {
+      const runs = sampledSweepPathRuns([a, b], near, 10)!;
+      const run = runs.find((each) => each.id === 'b')!;
+      return run.forward ? b.start : b.end;
+    };
+    expect(entered(line('b', -4, 3, 4, 3))).toEqual(
+      entered(line('b', 4, 3, -4, 3))
+    );
+  });
+
+  it('starts a closed path at the same joint whichever way a side was drawn', () => {
+    // Three joints within rounding of each other in distance from the
+    // profile's plane: the start must not follow the traversal.
+    const quad = (first: ReturnType<typeof line>) => [
+      first,
+      line('b', 0.0001, 20.000000015, 0.0002, 20),
+      line('c', 0.0002, 20, 0.0002, 30),
+      line('d', 0.0002, 30, 0, 20.00000003)
+    ];
+    const near = (point: { x: number; y: number }) =>
+      [Math.abs(point.y), Math.hypot(point.x, point.y)] as const;
+    const startOf = (curves: ReturnType<typeof quad>) => {
+      const runs = sampledSweepPathRuns(curves, near, pathJoinTolerance(30))!;
+      const first = curves.find((curve) => curve.id === runs[0]!.id)!;
+      return runs[0]!.forward ? first.start : first.end;
+    };
+    expect(
+      startOf(quad(line('a', 0, 20.00000003, 0.0001, 20.000000015)))
+    ).toEqual(startOf(quad(line('a', 0.0001, 20.000000015, 0, 20.00000003))));
+  });
+
   it('leaves a path that is not one chain to be taken as stored', () => {
     expect(
       runsOf([line('a', 0, 0, 10, 0), line('b', 20, 0, 30, 0)], fromOrigin)
