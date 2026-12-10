@@ -106,6 +106,7 @@ import { faceAlignSpec } from './faceAlign';
 import type { InPlaceReferenceAlign } from './referenceAlign';
 import { bendSpec, sheetMetalSpec, type SheetMetalRequest } from './sheetMetal';
 import { standardPartSpec, type StandardPartRequest } from './standardPart';
+import { filletStationPoint } from './blendEdgeRemap';
 
 export type { RefPick } from './datums';
 export type { ThreadRequest } from './thread';
@@ -310,6 +311,8 @@ export interface EdgePick {
   outward?: Vector3;
   /** Its far end, where a variable fillet reaches its end radius. */
   end?: Vector3;
+  /** Its near end, the first point of its drawn polyline. */
+  start?: Vector3;
 }
 
 /** A picked body, with the box its handles are placed from. */
@@ -8224,25 +8227,6 @@ function alongEdge(options: Readonly<Record<string, string>>): boolean {
     (options.law === 'linear' || options.law === 'scurve') &&
     options.radiusAt === 'along'
   );
-}
-
-/**
- * M03 (v152): where the interior radius stands on the first picked edge, at
- * `fraction` from its witness end 0, and the way into the body there. Null
- * without an open lineage witness to measure along.
- */
-function filletStationPoint(
-  edge: Pick<EdgePick, 'reference' | 'outward'> | undefined,
-  fraction: number
-): { point: Vector3; inward: Vector3 } | null {
-  const witness = edge?.reference?.witness;
-  if (!witness || witness.closed || !edge?.outward) return null;
-  const [a, b] = witness.endpoints;
-  const at = (i: 0 | 1 | 2) => (a[i] + (b[i] - a[i]) * fraction) * 1e-6;
-  return {
-    point: { x: at(0), y: at(1), z: at(2) },
-    inward: scaled(unit(edge.outward), -1)
-  };
 }
 
 /**

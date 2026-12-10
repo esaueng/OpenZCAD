@@ -3573,8 +3573,8 @@ class ParameterCheckStale extends Error {
 /**
  * A blend command's edges read again from the model as it is now: by
  * lineage first, and afresh where they stand (the handle's middle and way
- * out, a variable fillet's far end), so the chips and the highlight follow
- * an edge an update moved or renamed. An edge the model no longer has is
+ * out, a variable fillet's two ends), so the chips, the station arrow and
+ * the highlight follow an edge an update moved or renamed. An edge the model no longer has is
  * dropped.
  */
 function refreshedEdgePicks(
@@ -3593,7 +3593,8 @@ function refreshedEdgePicks(
       pick.topologyId,
       pick.middle,
       pick.outward,
-      pick.end
+      pick.end,
+      pick.start
     ]);
   const edges = picks.flatMap((pick) => {
     const body = representations[pick.bodyId];
@@ -15587,6 +15588,7 @@ export function App() {
         : {}),
       ...(last >= 0
         ? {
+            start: { x: points[0]!, y: points[1]!, z: points[2]! },
             end: {
               x: points[last]!,
               y: points[last + 1]!,
