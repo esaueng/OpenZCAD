@@ -3439,6 +3439,81 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
       });
     });
 
+    it('refuses to export a study that interpolates a declined loop open between keys that line up (#2909)', async () => {
+      const closed = withArm(declinedFourBar());
+      const set = closed.assembly!;
+      // A full turn of the crank, set on its own: both keys line up (40°
+      // and 400°), the frames between them do not.
+      const turning = study([
+        {
+          jointId: 'crank',
+          keys: [
+            [0, 40],
+            [2, 400]
+          ]
+        }
+      ]);
+      const still = study([{ jointId: 'crank', keys: [[0, 40]] }]);
+      expect(studyKeyLoopRefusal(set, still, turning)).toBeNull();
+      let drawn = 0;
+      const source = (component: string) =>
+        ({
+          maxSide: 4096,
+          viewSize: () => ({ width: 8, height: 8 }),
+          motionView: () => ({
+            bodyByComponent: new Map([[component, 'body' as BodyId]]),
+            capture: () => {
+              drawn += 1;
+              throw new Error('frame drawn');
+            }
+          })
+        }) as unknown as Parameters<typeof encodeStudy>[2];
+      const encode = (keyed: AssemblyMotionStudy, component: string) =>
+        encodeStudy(
+          set,
+          keyed,
+          source(component),
+          { format: 'gif', size: 'viewport', fps: 10 },
+          new AbortController().signal,
+          () => {}
+        );
+      // Refused at its first open frame (0.10 s), before any is drawn.
+      await expect(encode(turning, 'crank')).rejects.toThrow(
+        `“Crank” can’t be exported: ${LOOP} does not close at 0.10 s. ${WHY}`
+      );
+      expect(drawn).toBe(0);
+      // Checked past the first 32 frames too: still until 4 s, then turning.
+      const later: AssemblyMotionStudy = {
+        ...study([
+          {
+            jointId: 'crank',
+            keys: [
+              [0, 40],
+              [4, 40],
+              [6, 400]
+            ]
+          }
+        ]),
+        durationS: 6
+      };
+      await expect(encode(later, 'crank')).rejects.toThrow(
+        `“Crank” can’t be exported: ${LOOP} does not close at 4.10 s. ${WHY}`
+      );
+      expect(drawn).toBe(0);
+      // A study that leaves the declined loop closed is drawn as on main.
+      const arm = study([
+        {
+          jointId: 'arm',
+          keys: [
+            [0, 0],
+            [2, 90]
+          ]
+        }
+      ]);
+      await expect(encode(arm, 'arm')).rejects.toThrow('frame drawn');
+      expect(drawn).toBe(1);
+    });
+
     it('saves and applies positions of a closed declined loop, and refuses open ones', () => {
       const closedDocument = declinedFourBar();
       const set = closedDocument.assembly!;

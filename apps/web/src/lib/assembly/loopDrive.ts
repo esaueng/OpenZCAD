@@ -344,6 +344,45 @@ export function loopStudyPose(
 }
 
 /**
+ * #2909: why a study's frames at `times` cannot be shown as an export: a
+ * loop the solver declines (`loop:unsupported`) does not line up at one of
+ * them. Such a loop is not solved, so the study sets each keyed joint of it
+ * on its own, and keys that each line up can still interpolate it open
+ * between them. Checked as the interference sweep checks a study's
+ * positions (`assemblyLoopOpenAt`, same tolerance), at the pose
+ * {@link loopStudyPose} gives each time; names the loop and the first time
+ * it opens. Null when every declined loop lines up at every time.
+ */
+export function studyDeclinedLoopRefusal(
+  set: AssemblySet,
+  study: AssemblyMotionStudy,
+  times: Iterable<number>
+): string | null {
+  const context = loopStudyContext();
+  const declined = assemblyDeclinedLoops(set, context);
+  if (declined.length === 0) return null;
+  for (const t of times) {
+    const frame = assemblyLoopStudyFrame(set, study, t, context);
+    for (const report of declined)
+      if (
+        assemblyLoopOpenAt(
+          set,
+          report.closures,
+          frame.values,
+          context,
+          frame.drivers
+        )
+      )
+        return assemblyOpenLoopMessage(
+          set,
+          report,
+          `at ${Math.min(study.durationS, Math.max(0, t)).toFixed(2)} s`
+        );
+  }
+  return null;
+}
+
+/**
  * Whether a drag on this joint has a fixed axis while its loop moves: the
  * joint hangs from a part that no motion of the loop carries. A follower
  * whose axis moves with the loop needs a point-target drag (a later

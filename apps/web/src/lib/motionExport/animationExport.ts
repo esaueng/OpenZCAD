@@ -14,7 +14,7 @@ import {
   webmType
 } from './animationWriters';
 import { getAssemblyRuntime } from '../assembly/assemblyRuntime';
-import { loopStudyPose } from '../assembly/loopDrive';
+import { loopStudyPose, studyDeclinedLoopRefusal } from '../assembly/loopDrive';
 import { motionFrameSchedule } from './frameSchedule';
 import { avoidWindowsReservedName } from '@openzcad/shared';
 
@@ -84,6 +84,23 @@ export async function encodeStudy(
   if (end.notice)
     throw new Error(`“${study.name}” can’t be exported: ${end.notice.message}`);
   const schedule = motionFrameSchedule(study.durationS, options.fps);
+  // #2909: a loop the solver declines is not solved, so the study sets its
+  // keyed joints on their own and can interpolate it open between keys
+  // that each line up. Refused at the first frame where it does not line
+  // up, before any frame is drawn, as the interference sweep refuses it.
+  for (let from = 0; from < schedule.count; from += 32) {
+    if (from > 0) await frameScheduleYield(0, signal);
+    const declined = studyDeclinedLoopRefusal(
+      set,
+      study,
+      Array.from(
+        { length: Math.min(32, schedule.count - from) },
+        (_, i) => schedule.frame(from + i).timeS
+      )
+    );
+    if (declined)
+      throw new Error(`“${study.name}” can’t be exported: ${declined}`);
+  }
   const { exploded, explodeOverrides } = getAssemblyRuntime();
   const offsets = new Map(
     exploded
