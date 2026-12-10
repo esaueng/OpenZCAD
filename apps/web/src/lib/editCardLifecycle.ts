@@ -12,13 +12,6 @@ import type { ToolId } from './tools';
  * Shell, Loft …) while that operation's tool is running. This names the
  * feature whichever host is showing, so a late Apply can tell whether its
  * card is still the one on screen.
- *
- * A History row re-armed as an in-place command (U09 phase 7) is the third:
- * its edit is the open card for as long as it runs, whatever the selection
- * does meanwhile. An applied History-as-text patch, an undo or a redo clears
- * the selection and leaves the edit open on the rebuilt model; read from the
- * selection, its session changed under it and its next Done was dropped as
- * withdrawn, with nothing said (#2272).
  */
 export function editCardFeatureId(input: {
   tool: ToolId | null;
@@ -26,11 +19,9 @@ export function editCardFeatureId(input: {
   inspectorFeatureId: string | null;
   /** The feature the modeling card reopened, if it is editing one. */
   modelingEditFeatureId: string | null;
-  /** The feature an in-place command (or the in-place Extrude) is editing. */
-  inPlaceEditFeatureId?: string | null;
 }): string | null {
   return input.tool === null
-    ? (input.inPlaceEditFeatureId ?? input.inspectorFeatureId)
+    ? input.inspectorFeatureId
     : input.modelingEditFeatureId;
 }
 
