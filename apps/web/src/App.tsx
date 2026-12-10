@@ -748,27 +748,21 @@ import {
   type ExactExportHolds
 } from './lib/exactExportHolds';
 import {
-  cancelDesktopSignIn,
   DESKTOP_SLICERS,
   desktopExactExportMenuEnabled,
   isDesktopApp,
   listenForDesktopMenu,
   openDesktopCadFile,
   openInDesktopSlicer,
-  pollDesktopSignIn,
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
   setDesktopMenuItemEnabled,
-  startDesktopSignIn,
   type CadBinaryExportFormat,
   type DesktopMenuCommand
 } from './lib/desktopBridge';
 import { isIosShell, nativeSignIn, NativeShellError } from './lib/nativeShell';
-import {
-  iosSignInCallbackUrl,
-  oneTapAppApprovalFromSearch
-} from './lib/appSignInApproval';
+import { oneTapAppApprovalFromSearch } from './lib/appSignInApproval';
 import {
   meshProducerAtClick,
   startMeshExportAtClick
@@ -2436,6 +2430,7 @@ import type * as SealedShelf from './lib/sealedShelfState';
 import type * as UnitsConversionRun from './lib/unitsConversionRun';
 import type { UnitsConversionPreparationWithMeasurements } from './lib/unitsConversionWorkerClient';
 import type * as CloudDataDeletionRun from './lib/cloudDataDeletionRun';
+import type * as AccountGestureRun from './lib/accountGestureRun';
 import type * as AccountProjectRestoreRun from './lib/accountProjectRestoreRun';
 import {
   preparePartThumbnails,
@@ -2574,7 +2569,7 @@ import {
   faceSetOffsetUnavailable,
   offsetFacesCommitMessage
 } from './lib/faceSetOffset';
-import { describeSyncFailure, type SyncEntry } from './lib/syncRun';
+import type { SyncEntry } from './lib/syncRun';
 import { useGeometryWorker } from './hooks/useGeometryWorker';
 import { useProjectView } from './hooks/useProjectView';
 import { useAppSettingsSync } from './hooks/useAppSettingsSync';
@@ -2722,16 +2717,12 @@ import type {
   AssistantPreviewOutcome
 } from './components/assistant/AssistantPanel';
 import {
-  clearUnresolvedConflict,
   conflictFromDocuments,
   reaskConflict,
   hasUnresolvedConflict,
-  conflictCopyNote,
   type ConflictResolution,
-  type ConflictResolutionHandlers,
   type ProjectConflict
 } from './lib/conflictRecovery';
-import { localConflictCopy } from './lib/conflictLocalCopy';
 import {
   buildModelingOperationSubmission,
   modelingFaceOptions,
@@ -9612,140 +9603,29 @@ export function App() {
     return false;
   }
 
-  const conflictHandlers: ConflictResolutionHandlers = {
-    async saveLocalAsCopy(source) {
-      const copy = await localConflictCopy(
-        source,
-        projects.map((project) => project.name),
-        session?.userId ?? localUserId
-      );
-      // A copy of a project this device keeps encrypted stays encrypted.
-      carryEncryptionRequirement(source.projectId, copy.projectId, {
-        account: false
-      });
-      await saveLocalProject(copy);
-      // The shelf never loads a document to draw a card, so a copy saved
-      // without a preview would stay a placeholder until it is opened. Seed it
-      // now, while the meshes are in memory. The durable copy is complete;
-      // optional preview rendering must not delay the user's resolution.
-      void Promise.all([
-        import('./lib/recoveryCopyThumbnail'),
-        import('./lib/partThumbnail')
-      ])
-        .then(([{ seedRecoveryCopyThumbnail }, { renderPartThumbnail }]) =>
-          seedRecoveryCopyThumbnail(source, copy, {
-            loadCached: loadProjectThumbnail,
-            save: saveProjectThumbnail,
-            render: renderPartThumbnail
-          })
-        )
-        .catch(() => undefined);
-      // From the document just written, so the card counts the copy's own
-      // initial save point rather than claiming it has none.
-      setProjects((current) =>
-        mergeProjectSummaries([summarizeLocalDocument(copy)], current)
-      );
-      return copy.projectId;
-    },
-    async localCopyExists(projectId) {
-      const [document, snapshot] = await Promise.all([
-        loadLocalProject(projectId),
-        loadLocalProjectOrganizationSnapshot(projectId)
-      ]);
-      return document !== null && snapshot?.organization.status !== 'deleted';
-    },
-    useRemoteVersion(remoteDocument, outcome) {
-      if (!collaboration.useRemoteVersion(remoteDocument.version)) {
-        throw new Error(
-          'The live version changed before your choice could be applied.'
-        );
-      }
-      setStatus(`Using the live version${conflictCopyNote(outcome)}.`);
-    },
-    async keepMyVersion({ expectedRemoteVersion }) {
-      await collaboration.keepLocalVersion(expectedRemoteVersion);
-      setStatus('Kept this device’s version in the live session.');
-    }
-  };
-
-  /**
-   * The same three resolutions, for a conflict the account raised rather than a
-   * room. There is no lease and no live channel here: taking the account's copy
-   * is a local hydrate, and keeping this device's is an ordinary fenced write
-   * against the version the account reported.
-   */
-  const accountConflictHandlers: ConflictResolutionHandlers = {
-    saveLocalAsCopy: conflictHandlers.saveLocalAsCopy,
-    localCopyExists: conflictHandlers.localCopyExists,
-    async useRemoteVersion(incomingDocument, outcome) {
-      // Account documents are stored without their derived projection.
-      // Reattach the local one when it provably describes the same canonical
-      // model rather than hydrating a blank viewport.
-      const live = managerRef.current?.document;
-      const remoteDocument =
-        live && live.projectId === incomingDocument.projectId
-          ? withLocalDerived(incomingDocument, live)
-          : incomingDocument;
-      await saveLocalProject(remoteDocument);
-      remoteVersionsRef.current.set(
-        remoteDocument.projectId,
-        remoteDocument.version
-      );
-      await saveLastSyncedVersion(
-        remoteDocument.projectId,
-        remoteDocument.version
-      );
-      cloudProjectAutosaveRef.current?.adoptAccountVersion(
-        remoteDocument.projectId,
-        remoteDocument.version
-      );
-      hydrateDocument(remoteDocument, {
-        restoreView: false,
-        // The open project's own conflict: nothing to reopen differently.
-        rememberProject: false
-      });
-      setAccountConflict(null);
-      setStatus(`Using the cloud version${conflictCopyNote(outcome)}.`);
-    },
-    async keepMyVersion({ document, expectedRemoteVersion }, outcome) {
-      const saved = await api.saveRevision({
-        projectId: document.projectId,
-        reason: 'Kept this device’s version',
-        expectedVersion: expectedRemoteVersion,
-        document: withoutDerivedProjection(document)
-      });
-      const restored = withLocalDerived(saved, document);
-      remoteVersionsRef.current.set(restored.projectId, restored.version);
-      const live = managerRef.current?.document;
-      if (
-        live &&
-        (live.projectId !== document.projectId ||
-          live.version !== document.version)
-      ) {
-        // The canonical document moved while the fenced write round-tripped.
-        // Adopting the server echo now would erase those edits; record the
-        // account version and let autosave carry the newer document up.
-        await saveLastSyncedVersion(restored.projectId, restored.version);
-        cloudProjectAutosaveRef.current?.adoptAccountVersion(
-          restored.projectId,
-          restored.version
-        );
-        setAccountConflict(null);
-        setStatus(`Kept this browser’s version${conflictCopyNote(outcome)}.`);
-        return;
-      }
-      await saveLocalProject(restored);
-      await saveLastSyncedVersion(restored.projectId, restored.version);
-      showAccountEcho(restored);
-      cloudProjectAutosaveRef.current?.adoptAccountVersion(
-        restored.projectId,
-        restored.version
-      );
-      setAccountConflict(null);
-      setSaveState('synced');
-      setStatus(`Kept this browser’s version${conflictCopyNote(outcome)}.`);
-    }
-  };
+  /** The account gestures' host (`lib/accountGestureRun`). */
+  function accountGestureHost(): AccountGestureRun.AccountGestureHost {
+    return {
+      ...accountRestoreHost(),
+      accountConflict: () => accountConflictRef.current,
+      setAccountConflict,
+      setSaveState,
+      setSyncRun,
+      setProjects,
+      projects: () => projects,
+      userId: () => session?.userId ?? localUserId,
+      accountCopyNeedsRepair: (projectId) => {
+        accountDocumentUnavailableProjectIdRef.current = projectId;
+        setCloudAvailable(false);
+        setSaveState('repair');
+        setStatus(ACCOUNT_COPY_REPAIR_STATUS);
+      },
+      hydrateDocument,
+      showAccountEcho,
+      adoptLocalProject,
+      collaboration
+    };
+  }
 
   async function resolveAccountConflict(resolution: ConflictResolution) {
     if (!accountConflict) {
@@ -9754,15 +9634,12 @@ export function App() {
     setBusy(true);
     try {
       // Loaded with the choice: only a conflict being resolved needs it.
-      const { resolveProjectConflict } =
-        await import('./lib/conflictResolution');
-      await resolveProjectConflict(
+      const run = await import('./lib/accountGestureRun');
+      await run.resolveAccountConflict(
+        accountGestureHost(),
         accountConflict,
-        resolution,
-        { role: collaboration.role, lease: null, leasesEnforced: false },
-        accountConflictHandlers
+        resolution
       );
-      clearUnresolvedConflict(accountConflict.projectId, 'account');
     } catch (error) {
       setStatus(errorMessage(error, 'Could not resolve the conflict.'));
       throw error;
@@ -9784,18 +9661,12 @@ export function App() {
     setBusy(true);
     try {
       // Loaded with the choice: only a conflict being resolved needs it.
-      const { resolveProjectConflict } =
-        await import('./lib/conflictResolution');
-      await resolveProjectConflict(
-        conflict,
-        resolution,
-        {
-          role: collaboration.role,
-          lease: collaboration.lease,
-          leasesEnforced: collaborationRollout.editLeasesEnforced
-        },
-        conflictHandlers
-      );
+      const run = await import('./lib/accountGestureRun');
+      await run.resolveRoomConflict(accountGestureHost(), conflict, resolution, {
+        role: collaboration.role,
+        lease: collaboration.lease,
+        leasesEnforced: collaborationRollout.editLeasesEnforced
+      });
     } catch (error) {
       setStatus(errorMessage(error, 'Could not resolve the conflict.'));
       throw error;
@@ -19216,30 +19087,14 @@ export function App() {
     if (isIosShell()) return handleStartShellLogin();
     setSettingsBusy(true);
     setSettingsMessage('Opening secure sign-in in your browser…');
-    let authorized = false;
     try {
-      const started = await startDesktopSignIn();
-      const deadline = Date.now() + started.expiresInSeconds * 1_000;
-      setSettingsMessage(
-        `Finish the email sign-in in your browser, then enter desktop code ${started.userCode}. OpenZCAD will reconnect automatically.`
-      );
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => globalThis.setTimeout(resolve, 1_000));
-        const result = await pollDesktopSignIn();
-        if (result.status === 'authorized' && result.session) {
-          await activateCloudSession(result.session as AuthSession);
-          authorized = true;
-          return;
-        }
-      }
-      throw new Error('The desktop sign-in attempt expired. Start again.');
+      // Cancels an attempt that did not end signed in (lib/desktopSignInRun).
+      const run = await import('./lib/desktopSignInRun');
+      await run.startDesktopLogin({ setSettingsMessage, activateCloudSession });
     } catch (error) {
       setSettingsMessage(errorMessage(error, 'Desktop sign-in failed.'));
       throw error;
     } finally {
-      if (!authorized) {
-        await cancelDesktopSignIn().catch(() => undefined);
-      }
       setSettingsBusy(false);
     }
   }
@@ -19274,29 +19129,14 @@ export function App() {
     setSettingsBusy(true);
     setSettingsMessage('Connecting the OpenZCAD app…');
     try {
-      if (desktopAuthorizationOneTap) {
-        const approval = await api.approveAppLogin(desktopAuthorizationAttempt);
-        const callback = iosSignInCallbackUrl(
-          approval.callbackUrl,
-          desktopAuthorizationAttempt
-        );
-        if (!callback) {
-          throw new Error('The server returned an unexpected app sign-in.');
-        }
-        setDesktopAuthorizationApproved(true);
-        setSettingsMessage('Connected. Returning to the OpenZCAD app…');
-        // The app's sign-in sheet takes this and closes itself.
-        globalThis.location.assign(callback);
-        return;
-      }
-      await api.approveDesktopLogin(
-        desktopAuthorizationAttempt,
-        desktopAuthorizationCode
-      );
-      setDesktopAuthorizationApproved(true);
-      setSettingsMessage(
-        'The OpenZCAD app is connected. You can return to it.'
-      );
+      const run = await import('./lib/desktopSignInRun');
+      await run.approveDesktopLogin({
+        attempt: desktopAuthorizationAttempt,
+        code: desktopAuthorizationCode,
+        oneTap: desktopAuthorizationOneTap,
+        setApproved: setDesktopAuthorizationApproved,
+        setSettingsMessage
+      });
     } catch (error) {
       setSettingsMessage(
         errorMessage(error, 'Could not connect the OpenZCAD app.')
@@ -19757,28 +19597,8 @@ export function App() {
     setBusy(true);
     try {
       await flushPendingLocalSave();
-      const outcome = await adoptLocalProject(project.projectId);
-      if (outcome.state === 'conflict') {
-        // Unguarded: the adoption can rekey the pointer to the account id
-        // before it reports a conflict.
-        hydrateDocument(outcome.conflict.localDocument);
-        cloudProjectAutosaveRef.current?.haltForConflict(project.projectId);
-        setAccountConflict(outcome.conflict);
-        setCloudAvailable(true);
-        setSaveState('conflict');
-        setStatus(
-          `${project.name} changed here and in your account. Nothing has been discarded — choose which to keep.`
-        );
-        return;
-      }
-      setStatus(
-        outcome.sourceWarning ??
-          (outcome.state === 'adopted'
-            ? `Saved ${project.name} to your account.`
-            : outcome.state === 'already-adopted'
-              ? `${project.name} was already in your account.`
-              : `${project.name} has no copy on this device to save.`)
-      );
+      const run = await import('./lib/accountGestureRun');
+      await run.saveToAccount(accountGestureHost(), project);
     } catch (error) {
       setStatus(
         errorMessage(error, `Could not save ${project.name} to your account.`)
@@ -19787,76 +19607,6 @@ export function App() {
     } finally {
       accountSavePendingRef.current = false;
       setBusy(false);
-    }
-  }
-
-  function patchSyncEntry(projectId: string, patch: Partial<SyncEntry>) {
-    setSyncRun((current) =>
-      current
-        ? current.map((entry) =>
-            entry.projectId === projectId ? { ...entry, ...patch } : entry
-          )
-        : current
-    );
-  }
-
-  /**
-   * Runs one project's adoption and records the outcome on its sync entry.
-   * Returns whether the attempt should stop the run: an expired session fails
-   * every later project identically, so retrying N more times is just noise.
-   */
-  async function syncOneToAccount(candidate: {
-    projectId: string;
-    name: string;
-  }): Promise<{ adopted: boolean; failed: boolean; halt: boolean }> {
-    patchSyncEntry(candidate.projectId, {
-      state: 'syncing',
-      detail: undefined
-    });
-    try {
-      const outcome = await adoptLocalProject(candidate.projectId);
-      if (outcome.state === 'missing') {
-        patchSyncEntry(candidate.projectId, {
-          state: 'failed',
-          detail: 'No copy of this project exists on this device.'
-        });
-        return { adopted: false, failed: true, halt: false };
-      }
-      if (outcome.state === 'conflict') {
-        patchSyncEntry(candidate.projectId, {
-          state: 'failed',
-          detail:
-            'Changed on this device and in your account. Open it to choose which to keep.'
-        });
-        return { adopted: false, failed: true, halt: false };
-      }
-      if (outcome.sourceWarning) {
-        patchSyncEntry(candidate.projectId, {
-          state: 'failed',
-          detail: outcome.sourceWarning
-        });
-        return { adopted: true, failed: true, halt: false };
-      }
-      patchSyncEntry(candidate.projectId, {
-        state: 'synced',
-        detail:
-          outcome.state === 'already-adopted'
-            ? 'Was already in your account.'
-            : undefined
-      });
-      return {
-        adopted: outcome.state === 'adopted',
-        failed: false,
-        halt: false
-      };
-    } catch (error) {
-      const { detail, auth } = describeSyncFailure(error);
-      patchSyncEntry(candidate.projectId, { state: 'failed', detail });
-      if (auth) {
-        remoteVersionsRef.current.clear();
-        endCloudSettingsSession();
-      }
-      return { adopted: false, failed: true, halt: auth };
     }
   }
 
@@ -19884,39 +19634,28 @@ export function App() {
     );
     try {
       await flushPendingLocalSave();
-      let saved = 0;
-      let failed = 0;
-      let halted = false;
-      for (const candidate of candidates) {
-        if (halted) {
-          failed += 1;
-          patchSyncEntry(candidate.projectId, {
-            state: 'failed',
-            detail: 'Not attempted — sign in again first.'
-          });
-          continue;
+      const run = await import('./lib/accountGestureRun').catch(
+        (error: unknown) => {
+          // Nothing was attempted: no entry is left pending.
+          setSyncRun(null);
+          accountSyncLoadFailed(error);
         }
-        const result = await syncOneToAccount(candidate);
-        if (result.adopted) {
-          saved += 1;
-        }
-        if (result.failed) {
-          failed += 1;
-        }
-        halted = result.halt;
-      }
-      // The names and reasons live in the sync panel; repeating them here
-      // would overflow the status line with the very names that failed.
-      setStatus(
-        failed === 0
-          ? `Saved ${countLabel(saved, 'project', 'projects')} to your account.`
-          : `Saved ${countLabel(saved, 'project', 'projects')} · ${failed} could not be saved.`
       );
+      await run?.saveAllToAccount(accountGestureHost(), candidates);
     } catch {
       // The local writer already reported the failure and retained the model.
     } finally {
       setBusy(false);
     }
+  }
+
+  /**
+   * The sync panel's saves report a device save that failed and nothing
+   * else (each entry carries its own reason); a module that could not load
+   * says so in the status line.
+   */
+  function accountSyncLoadFailed(error: unknown) {
+    setStatus(errorMessage(error, 'Could not save to your account.'));
   }
 
   /** Re-attempts a single failed entry from the sync panel. */
@@ -19934,7 +19673,10 @@ export function App() {
     setBusy(true);
     try {
       await flushPendingLocalSave();
-      await syncOneToAccount(entry);
+      const run = await import('./lib/accountGestureRun').catch(
+        accountSyncLoadFailed
+      );
+      await run?.syncOneToAccount(accountGestureHost(), entry);
     } catch {
       // Keep failed local work open instead of starting an account transfer.
     } finally {
@@ -22326,120 +22068,35 @@ export function App() {
           : `This project changed elsewhere (account version ${accountVersion}). Your work is saved on this device.`
       );
     }
-    // A re-check replaces an open account question rather than raising a new
-    // one: an outcome that needs no decision retires it and its marker. Only
-    // that exact question — one raised meanwhile (a 409 on a manual save) is
-    // still owed to the user.
-    const retireOpenConflict = () => {
-      if (!recheck) return;
-      if (accountConflictRef.current !== recheck.conflict) return;
-      clearUnresolvedConflict(projectId, 'account');
-      setAccountConflict((current) =>
-        current === recheck.conflict ? null : current
-      );
-    };
     void (async () => {
       try {
-        await reconcile();
+        // Loaded here: every step after this one needs the account.
+        const run = await import('./lib/accountGestureRun').catch(
+          (error: unknown) => {
+            // As when the account copy cannot be read: the question, if
+            // any, still stands, but about this document.
+            if (recheck) {
+              setAccountConflict((current) =>
+                current === recheck.conflict
+                  ? reaskConflict(current, localDocument)
+                  : current
+              );
+            }
+            setStatus(
+              `${errorMessage(error, 'Could not load the account copy.')} Your work remains saved on this device.`
+            );
+          }
+        );
+        await run?.reconcileAccountConflict(
+          accountGestureHost(),
+          projectId,
+          localDocument,
+          recheck
+        );
       } finally {
         recheck?.onSettled();
       }
     })();
-    async function reconcile() {
-      let remote: ProjectDocument;
-      try {
-        remote = await api.loadProject(projectId);
-      } catch (error) {
-        // Unanswered, the question still stands, but about this document:
-        // re-showing the copy from before the room choice let "Keep mine"
-        // write that superseded copy over the account.
-        if (recheck) {
-          setAccountConflict((current) =>
-            current === recheck.conflict
-              ? reaskConflict(current, localDocument)
-              : current
-          );
-        }
-        if (isProjectDocumentUnavailableError(error)) {
-          accountDocumentUnavailableProjectIdRef.current = projectId;
-          setCloudAvailable(false);
-          setSaveState('repair');
-          setStatus(ACCOUNT_COPY_REPAIR_STATUS);
-          return;
-        }
-        setStatus(
-          `${errorMessage(error, 'Could not load the account copy.')} Your work remains saved on this device.`
-        );
-        return;
-      }
-      accountDocumentUnavailableProjectIdRef.current = null;
-      setCloudAvailable(true);
-      remoteVersionsRef.current.set(projectId, remote.version);
-      // A fenced 409 says the numbers disagree, not that the work does. The
-      // room hands this device documents at versions the account has never
-      // seen, so read the baseline and the lineage before asking: only a
-      // divergence — both sides moved, neither descending from the other —
-      // is the user's decision to make.
-      const lastSyncedVersion = await loadLastSyncedVersion(projectId).catch(
-        () => null
-      );
-      const outcome = chooseProjectDocument(
-        localDocument,
-        remote,
-        lastSyncedVersion
-      );
-      if (outcome.choice === 'remote') {
-        await acceptAccountDocument(outcome.document, localDocument);
-        retireOpenConflict();
-        setSaveState('synced');
-        if (!recheck) {
-          setStatus(
-            outcome.document.version === localDocument.version
-              ? 'Your account already holds this version.'
-              : 'Opened the newer copy from your account.'
-          );
-        }
-        return;
-      }
-      if (outcome.choice === 'local') {
-        try {
-          const candidate = {
-            ...outcome.document,
-            ownerUserId: remote.ownerUserId
-          };
-          const saved = await api.saveProjectDocument({
-            projectId: candidate.projectId,
-            expectedVersion: remote.version,
-            document: withoutDerivedProjection(candidate)
-          });
-          await acceptAccountDocument(
-            {
-              ...candidate,
-              version: saved.version,
-              derived: { ...candidate.derived, updatedAt: saved.updatedAt }
-            },
-            localDocument
-          );
-          retireOpenConflict();
-          setSaveState('synced');
-          if (!recheck) setStatus('Synced with your account.');
-          return;
-        } catch (error) {
-          if (!(error instanceof ApiError && error.status === 409)) {
-            setStatus(
-              `${errorMessage(error, 'Could not sync with your account.')} Your work remains saved on this device.`
-            );
-            return;
-          }
-          // The account moved again under the push: a divergence after all.
-          remote = await api.loadProject(projectId).catch(() => remote);
-        }
-      }
-      cloudProjectAutosaveRef.current?.haltForConflict(projectId);
-      setAccountConflict(
-        conflictFromDocuments(localDocument, remote, 'account')
-      );
-    }
   }
 
   /** The account-copy check and restore's host (`lib/accountProjectRestoreRun`). */
