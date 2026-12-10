@@ -374,6 +374,85 @@ describe('Assemble viewport', () => {
     viewport.dispose();
   });
 
+  it('shows the hover cursor as soon as Escape or the browser cancels a drag (#2319)', () => {
+    const { document: doc, b } = scissors();
+    const committed: Record<string, number[]>[] = [];
+    registerAssemblyCommitHandlers({
+      commitPose: (values) => committed.push(values),
+      createJoint: () => undefined
+    });
+    assemblyRuntime.setActive(true);
+    let overBlade = true;
+    const { viewport, pointer, host } = harness(b, () =>
+      overBlade ? onBlade(b, new THREE.Vector3(40, 0, 1)) : null
+    );
+    const canvas = host.querySelector('canvas')!;
+    viewport.setView(
+      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: new Map() })
+    );
+    const a = THREE.MathUtils.degToRad(12.2);
+    const [x, y] = [40 * Math.cos(a), 40 * Math.sin(a)];
+    // Escape, then a release without moving: the part is still under the
+    // pointer, so it offers a grab again, not a drag in progress.
+    pointer('pointerdown', 40, 0);
+    pointer('pointermove', x, y);
+    expect(canvas.style.cursor).toBe('grabbing');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(getAssemblyRuntime().overrides.size).toBe(0);
+    expect(canvas.style.cursor).toBe('grab');
+    pointer('pointerup', x, y);
+    expect(canvas.style.cursor).toBe('grab');
+    // A browser cancel over empty space drops the cursor entirely.
+    pointer('pointerdown', 40, 0);
+    pointer('pointermove', x, y);
+    expect(canvas.style.cursor).toBe('grabbing');
+    overBlade = false;
+    pointer('pointercancel', x, y);
+    expect(getAssemblyRuntime().overrides.size).toBe(0);
+    expect(canvas.style.cursor).toBe('');
+    expect(committed).toEqual([]);
+    viewport.dispose();
+  });
+
+  it('re-hovers a cancelled drag once the viewer draws the restored pose (#2319)', () => {
+    const { document: doc, b } = scissors();
+    assemblyRuntime.setActive(true);
+    // The pick follows the drawn blade: a 50 mm bar along its local +X.
+    let blade: THREE.Object3D | null = null;
+    const { viewport, pointer, host, objects } = harness(b, (event) => {
+      const local = new THREE.Vector3(event.clientX, event.clientY, 0)
+        .applyMatrix4(blade!.matrix.clone().invert());
+      return Math.abs(local.y) < 2 && local.x > 0 && local.x < 50
+        ? onBlade(b, new THREE.Vector3(event.clientX, event.clientY, 1))
+        : null;
+    });
+    blade = objects.get(b)!;
+    const canvas = host.querySelector('canvas')!;
+    // What the viewer would draw from the runtime's current values.
+    const draw = () =>
+      viewport.setView(
+        buildAssemblyView(doc, {
+          ...VIEW_RUNTIME,
+          overrides: new Map(getAssemblyRuntime().overrides)
+        })
+      );
+    draw();
+    const a = THREE.MathUtils.degToRad(12.2);
+    const [x, y] = [40 * Math.cos(a), 40 * Math.sin(a)];
+    pointer('pointerdown', 40, 0);
+    pointer('pointermove', x, y);
+    draw();
+    expect(getAssemblyRuntime().overrides.get('joint_pivot')).toEqual([12]);
+    expect(canvas.style.cursor).toBe('grabbing');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    pointer('pointerup', x, y);
+    // The blade swings back out from under the pointer only when drawn.
+    draw();
+    expect(getAssemblyRuntime().overrides.size).toBe(0);
+    expect(canvas.style.cursor).toBe('');
+    viewport.dispose();
+  });
+
   it('tells an edge-on view from a part with no movable joint (#2378)', () => {
     const { document: doc, a, b } = scissors();
     const committed: Record<string, number[]>[] = [];
