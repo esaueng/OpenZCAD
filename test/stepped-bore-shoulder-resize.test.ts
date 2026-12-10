@@ -617,12 +617,59 @@ describe('resizing one wall of a stepped bore keeps its shoulder (#2135)', () =>
           [diameter, 7, 10]
         ]);
         // The pocket wall reaches down to the slanted underside, unchanged.
-        expect(profile.bores[0]![1]).toBeCloseTo(1.043516 - slope * 3, 3);
+        expect(profile.bores[0]![1]).toBeCloseTo(1.043516 - slope * 3, 6);
       } finally {
         kernel.free();
       }
     }
   );
+
+  it('stops at the ceiling of a pocket whose far rim is two arcs meeting just below it (#2800)', () => {
+    const kernel = new RemusKernel();
+    try {
+      // The underside is a roof, z = 7 − 0.00001 − |y|, so the Ø6 pocket's
+      // far rim is two elliptical arcs that meet 10 µm below the ceiling, at
+      // (±3, 0) where the wall's seam lies, and bow 3 mm down at y = ±3.
+      const gap = 1e-5;
+      const c = Math.SQRT1_2;
+      const roof = kernel.copyAndTransformSolid(
+        kernel.makeBox(60, 40, 40),
+        new Float64Array([
+          1,
+          0,
+          0,
+          -30,
+          0,
+          c,
+          -c,
+          0,
+          0,
+          c,
+          c,
+          7 - gap - 80 * c,
+          0,
+          0,
+          0,
+          1
+        ])
+      );
+      let solid = kernel.cut(
+        cylinder(kernel, 2 * STOCK.radius, -20, 10),
+        cylinder(kernel, 4, -30, 11)
+      );
+      solid = kernel.cut(solid, cylinder(kernel, 6, -30, 7));
+      solid = kernel.cut(solid, roof);
+      const profile = kernelProfile(kernel, resize(kernel, solid, 4, 8));
+      expect(profile.planes).toEqual([7, 10]);
+      expect(profile.bores).toEqual([
+        [6, expect.any(Number), 7],
+        [8, 7, 10]
+      ]);
+      expect(profile.bores[0]![1]).toBeCloseTo(4 - gap, 6);
+    } finally {
+      kernel.free();
+    }
+  });
 
   it.each([8.02, 8.4, 10])(
     'widens a bore between two Ø8 counterbores to Ø%s and keeps both shoulders',

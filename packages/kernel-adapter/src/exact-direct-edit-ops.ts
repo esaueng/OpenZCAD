@@ -517,47 +517,48 @@ function throughHoleHeldEnds(
       ? measured.normal
       : null;
   };
-  // A cylinder of `radius` across the ceiling's full circle `rim` whose other
-  // edges run on past the plane at `at`. The full circle lies on it, so it
-  // is coaxial; and the region just past the ceiling is empty, so a wall
-  // running on beside it is a pocket's concave wall, where a raised pad's
-  // runs back. Its far rim may be any curve: a pocket can exit through a
-  // slanted face, where that rim is an ellipse, not a circle (#2800).
+  // A pocket's concave wall: a cylinder of `radius` across the ceiling's full
+  // circle at `ceiling`, lying wholly past it and running on past it. The
+  // full circle lies on it, so it is coaxial. Its reach is the face's exact
+  // axial extent, so its far rim may be any curve: a pocket can exit through
+  // a slanted face, where that rim is an ellipse, not a circle (#2800). Its
+  // outward normal must point toward the axis: a raised pad's convex wall is
+  // not a pocket's, even where it stays past the bore's end.
   const pocketWall = (
     candidate: number,
-    rim: number,
     radius: number,
-    at: number,
+    ceiling: number,
     outward: number
   ) => {
     const measured = measureFaceGeometry(kernel, candidate);
     if (
       measured?.surfaceType !== 'cylinder' ||
       measured.radius === undefined ||
-      Math.abs(measured.radius - radius) > tolerance
+      Math.abs(measured.radius - radius) > tolerance ||
+      !measured.axisStart ||
+      !measured.axisEnd
     ) {
       return false;
     }
+    const reach = [measured.axisStart, measured.axisEnd].map(
+      (point) =>
+        (dot(subtract(point, geometry.axisStart), axis) - ceiling) * outward
+    );
+    if (
+      Math.min(...reach) < -tolerance ||
+      Math.max(...reach) <= DIRECT_EDIT_TOLERANCE
+    )
+      return false;
     try {
-      return Array.from(kernel.getFaceEdges(candidate)).some((edge) => {
-        if (edge === rim) return false;
-        const points = kernel.tessellateEdge(edge, tolerance);
-        for (let index = 0; index + 2 < points.length; index += 3) {
-          const along = dot(
-            subtract(
-              {
-                x: points[index]!,
-                y: points[index + 1]!,
-                z: points[index + 2]!
-              },
-              geometry.axisStart
-            ),
-            axis
-          );
-          if ((along - at) * outward > DIRECT_EDIT_TOLERANCE) return true;
-        }
-        return false;
-      });
+      const domain = Array.from(kernel.getSurfaceDomain(candidate));
+      if (domain.length !== 4 || !domain.every(Number.isFinite)) return false;
+      const u = (domain[0]! + domain[1]!) / 2;
+      const v = (domain[2]! + domain[3]!) / 2;
+      const [px, py, pz] = kernel.evaluateSurface(candidate, u, v);
+      const [nx, ny, nz] = kernel.evaluateSurfaceNormal(candidate, u, v);
+      const offset = subtract({ x: px!, y: py!, z: pz! }, geometry.axisStart);
+      const radial = subtract(offset, scale(axis, dot(offset, axis)));
+      return dot({ x: nx!, y: ny!, z: nz! }, radial) < 0;
     } catch {
       return false;
     }
@@ -826,7 +827,7 @@ function throughHoleHeldEnds(
           Math.abs(circle.at - at) <= tolerance &&
           circle.radius > geometry.radius + tolerance &&
           across(edge, plane).some((wall) =>
-            pocketWall(wall, edge, circle.radius, at, outward)
+            pocketWall(wall, circle.radius, circle.at, outward)
           )
         )
           found.push(circle.radius);
