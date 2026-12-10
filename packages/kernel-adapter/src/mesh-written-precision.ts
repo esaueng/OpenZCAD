@@ -1,6 +1,7 @@
 import type { MeshExportFormat } from './exact-shape-utils';
 import { measureMeshDeviation } from './export-units';
 import { triangleHasArea } from './mesh-export-sanitize';
+import { readMeshQuality } from './mesh-quality-read';
 import type { RemusKernel } from './remus-runtime';
 
 /**
@@ -221,8 +222,15 @@ interface FaceGroupedMesh {
   faceOffsets: ArrayLike<number>;
 }
 
+/** A mesh's open and over-shared edges, and whether it closes. */
+export interface WrittenEdgeQuality {
+  boundaryEdges: number;
+  nonManifoldEdges: number;
+  watertight: boolean;
+}
+
 /** What {@link measureWrittenSolid} reports for one solid. */
-export interface WrittenSolidMeasure {
+export interface WrittenSolidMeasure extends WrittenEdgeQuality {
   /** The worst deviation over every form, in the solid's (export) unit. */
   maxDeviation: number;
   sampledTriangles: number;
@@ -243,7 +251,14 @@ export interface WrittenSolidMeasure {
  * form's own. `grouped` is the solid's grouped binary mesh at `tolerance`;
  * the per-face mesh and the grouped float64 corners are made only when a
  * form needs them. A `rebuilt` form measures `tolerance.rebuilt`, which the
- * caller makes from the writers' own rebuild ({@link rebuiltWrittenMesh}).
+ * caller makes from the writers' own rebuild ({@link rebuiltWrittenMesh}),
+ * the solids `tolerance.rebuild`.
+ *
+ * #2991: its edges are the worst of the kernel's (`meshQuality` on the
+ * solid, and on each rebuilt solid) and those of the triangles each grouped
+ * or rebuilt form keeps, at the corners it stores
+ * ({@link writtenEdgeQuality}): narrowing can join corners the kernel keeps
+ * apart, and a filter drop the triangles an edge needs.
  */
 export function measureWrittenSolid(
   kernel: RemusKernel,
@@ -258,6 +273,7 @@ export function measureWrittenSolid(
     deflection: number;
     angular: number | null;
     rebuilt?: RebuiltWrittenMesh;
+    rebuild?: readonly number[];
   }
 ): WrittenSolidMeasure {
   if (forms.length === 0) throw new Error('No mesh format to measure.');
@@ -336,26 +352,66 @@ export function measureWrittenSolid(
     }
     return result;
   };
-  const counted = new Map<string, number>();
-  const countOf = (form: MeshWrittenForm) => {
-    const key = `${form.tessellation}:${form.kept.join(',')}`;
-    let count = counted.get(key);
-    if (count === undefined) {
-      const { mesh, float32, float64: readFloat64 } = meshOf(form.tessellation);
-      const kept = form.kept.map((filter) => {
-        if (filter === 'float32') return { exact: false, positions: float32 };
-        // Only a text format's filters need the float64 corners.
-        const float64 = readFloat64();
-        if (!float64) throw new Error(UNREADABLE_TESSELLATION);
-        return filter === 'six-decimals'
-          ? { exact: false, positions: writtenMeshPositions(float64, filter) }
-          : { exact: true, positions: float64 };
-      });
-      count = countWrittenTriangles(mesh.indices, kept);
-      counted.set(key, count);
-    }
-    return count;
+  /** The corners `precision` stores for `tessellation`'s mesh. */
+  const storedAt = (
+    tessellation: MeshWrittenTessellation,
+    precision: MeshWrittenPrecision
+  ): ArrayLike<number> => {
+    const { float32, float64: readFloat64 } = meshOf(tessellation);
+    if (precision === 'float32') return float32;
+    // Only a text format needs the float64 corners.
+    const float64 = readFloat64();
+    if (!float64) throw new Error(UNREADABLE_TESSELLATION);
+    return writtenMeshPositions(float64, precision);
   };
+  const keptTriangles = new Map<string, number[]>();
+  /**
+   * The triangles `filters` keep of `tessellation`'s mesh: Remus's exact
+   * test, or the app's at a precision the corners are stored at.
+   */
+  const keptOf = (
+    tessellation: MeshWrittenTessellation,
+    filters: readonly ('exact-float64' | MeshWrittenPrecision)[]
+  ) => {
+    const key = `${tessellation}:${filters.join(',')}`;
+    let triangles = keptTriangles.get(key);
+    if (triangles === undefined) {
+      const kept = filters.map((filter) =>
+        filter === 'exact-float64'
+          ? { exact: true, positions: storedAt(tessellation, 'float64') }
+          : { exact: false, positions: storedAt(tessellation, filter) }
+      );
+      triangles = keptWrittenTriangles(meshOf(tessellation).mesh.indices, kept);
+      keptTriangles.set(key, triangles);
+    }
+    return triangles;
+  };
+  // #2991: the kernel's edges, on the meshes the writers make of the solid.
+  const edges: WrittenEdgeQuality[] = [];
+  const kernelEdges = (solid: number, angular?: number | null) => {
+    const quality = readMeshQuality(
+      kernel.meshQuality(solid, tolerance.deflection, angular)
+    );
+    return {
+      boundaryEdges: quality.boundaryEdges,
+      nonManifoldEdges: quality.nonManifoldEdges,
+      watertight: quality.isWatertight
+    };
+  };
+  if (forms.some((form) => form.tessellation !== 'rebuilt'))
+    edges.push(kernelEdges(solid, tolerance.angular));
+  if (tolerance.rebuild) {
+    const rebuilt = tolerance.rebuild.map((each) => kernelEdges(each));
+    edges.push({
+      boundaryEdges: rebuilt.reduce((sum, each) => sum + each.boundaryEdges, 0),
+      nonManifoldEdges: rebuilt.reduce(
+        (sum, each) => sum + each.nonManifoldEdges,
+        0
+      ),
+      watertight: rebuilt.length > 0 && rebuilt.every((each) => each.watertight)
+    });
+  }
+  const edgesMeasured = new Set<string>();
   let worst: ReturnType<typeof measureMeshDeviation> | null = null;
   const perForm = forms.map((form) => {
     let formWorst: ReturnType<typeof measureMeshDeviation> | null = null;
@@ -367,11 +423,34 @@ export function measureWrittenSolid(
     if (!formWorst) throw new Error('No mesh precision to measure.');
     if (!worst || formWorst.maxDeviation > worst.maxDeviation)
       worst = formWorst;
+    // #2991: the edges of the triangles the file keeps, at each precision
+    // it may store them at, its own filters tested on those corners (3MF's
+    // full-precision encoding drops what has no area at full precision).
+    // Not of a per-face mesh: each face samples its edges on its own, so
+    // at float32 neighbouring faces' corners part by a rounding step and
+    // every curved solid would read as open. Its edges stay the kernel's.
+    for (const precision of form.tessellation === 'per-face'
+      ? []
+      : form.precisions) {
+      const filters = form.kept.map((filter) =>
+        filter === 'exact-float64' ? filter : precision
+      );
+      const key = `${form.tessellation}:${filters.join(',')}:${precision}`;
+      if (edgesMeasured.has(key)) continue;
+      edgesMeasured.add(key);
+      edges.push(
+        writtenEdgeQuality(
+          meshOf(form.tessellation).mesh.indices,
+          keptOf(form.tessellation, filters),
+          storedAt(form.tessellation, precision)
+        )
+      );
+    }
     return {
       maxDeviation: formWorst.maxDeviation,
       // Counted as each format's file keeps them (its writer's and
       // sanitizer's filters).
-      triangleCount: countOf(form),
+      triangleCount: keptOf(form.tessellation, form.kept).length,
       sampled: formWorst.sampledTriangles < formWorst.totalTriangles
     };
   });
@@ -383,7 +462,10 @@ export function measureWrittenSolid(
     totalTriangles: result.totalTriangles,
     // The export's own file, which the dialog lists first.
     triangleCount: perForm[0]!.triangleCount,
-    forms: perForm
+    forms: perForm,
+    boundaryEdges: Math.max(...edges.map((each) => each.boundaryEdges)),
+    nonManifoldEdges: Math.max(...edges.map((each) => each.nonManifoldEdges)),
+    watertight: edges.every((each) => each.watertight)
   };
 }
 
@@ -616,15 +698,15 @@ export function rebuiltWrittenMesh(
 }
 
 /**
- * The triangles of `indices` that pass every one of `kept`: Remus's exact
- * test on float64 corners (`exact`), or the app's test on the corners as
- * stored. With no filters, every triangle.
+ * The triangles of `indices` that pass every one of `kept`, by the offset
+ * of their first index: Remus's exact test on float64 corners (`exact`), or
+ * the app's test on the corners as stored. With no filters, every triangle.
  */
-export function countWrittenTriangles(
+export function keptWrittenTriangles(
   indices: ArrayLike<number>,
   kept: readonly { exact: boolean; positions: ArrayLike<number> }[]
-): number {
-  let count = 0;
+): number[] {
+  const triangles: number[] = [];
   for (let t = 0; t + 2 < indices.length; t += 3) {
     const [a, b, c] = [indices[t]!, indices[t + 1]!, indices[t + 2]!];
     if (
@@ -634,9 +716,109 @@ export function countWrittenTriangles(
           : triangleHasArea(positions, a, b, c)
       )
     )
-      count += 1;
+      triangles.push(t);
   }
-  return count;
+  return triangles;
+}
+
+/** How many triangles {@link keptWrittenTriangles} keeps. */
+export function countWrittenTriangles(
+  indices: ArrayLike<number>,
+  kept: readonly { exact: boolean; positions: ArrayLike<number> }[]
+): number {
+  return keptWrittenTriangles(indices, kept).length;
+}
+
+/**
+ * #2991: the edges of the `triangles` a file keeps (offsets into
+ * `indices`), with corners at the same stored `positions` one corner, as a
+ * reader of the file sees them: an edge one triangle uses is open
+ * (`boundaryEdges`), one more than two use is non-manifold. A triangle two
+ * of whose corners are one has no edges of its own to add. No triangles is
+ * nothing to print, not a closed mesh.
+ */
+export function writtenEdgeQuality(
+  indices: ArrayLike<number>,
+  triangles: readonly number[],
+  positions: ArrayLike<number>
+): WrittenEdgeQuality {
+  const corners = new Map<string, number>();
+  const corner = (vertex: number) => {
+    const key = `${positions[vertex * 3]},${positions[vertex * 3 + 1]},${positions[vertex * 3 + 2]}`;
+    let id = corners.get(key);
+    if (id === undefined) corners.set(key, (id = corners.size));
+    return id;
+  };
+  const uses = new Map<string, number>();
+  for (const t of triangles) {
+    const [a, b, c] = [0, 1, 2].map((k) => corner(indices[t + k]!)) as [
+      number,
+      number,
+      number
+    ];
+    if (a === b || b === c || c === a) continue;
+    for (const [p, q] of [
+      [a, b],
+      [b, c],
+      [c, a]
+    ] as const) {
+      const key = p < q ? `${p},${q}` : `${q},${p}`;
+      uses.set(key, (uses.get(key) ?? 0) + 1);
+    }
+  }
+  let boundaryEdges = 0;
+  let nonManifoldEdges = 0;
+  for (const count of uses.values()) {
+    if (count === 1) boundaryEdges += 1;
+    else if (count > 2) nonManifoldEdges += 1;
+  }
+  return {
+    boundaryEdges,
+    nonManifoldEdges,
+    watertight: uses.size > 0 && boundaryEdges === 0 && nonManifoldEdges === 0
+  };
+}
+
+/**
+ * #2991: the binary STL and PLY sanitizers refuse a file left with no
+ * triangle (`sanitizeBinaryStl`, `sanitizeBinaryPly`), so the check refuses
+ * it too, with their words. Each body's solids add the triangles each form
+ * keeps (`WrittenSolidMeasure.forms`) to the file it is written in, named
+ * by any value the bodies of one file share; a file no solid was added to
+ * is left to the check's own verdict on bodies with nothing to print.
+ */
+export function writtenFileTally(
+  formats: readonly MeshExportFormat[] | undefined
+) {
+  const names = formats ?? ['stl-binary'];
+  const files = new Map<unknown, number[]>();
+  return {
+    add(
+      file: unknown,
+      forms: readonly MeshWrittenForm[],
+      measured: WrittenSolidMeasure
+    ) {
+      let counts = files.get(file);
+      if (!counts) files.set(file, (counts = names.map(() => 0)));
+      forms.forEach((form, index) => {
+        // A file beside a mesh reference is written whole (`kept: []`).
+        const sanitized =
+          (names[index] === 'stl-binary' || names[index] === 'ply') &&
+          form.kept.includes('float32');
+        counts[index]! += sanitized
+          ? (measured.forms[index]?.triangleCount ?? 0)
+          : Infinity;
+      });
+    },
+    /** Throws the sanitizer's refusal for a file it leaves empty. */
+    check() {
+      for (const counts of files.values())
+        if (counts.some((count) => count === 0))
+          throw new Error(
+            'Mesh export tessellated to zero non-degenerate triangles.'
+          );
+    }
+  };
 }
 
 /** A solid meshed face by face, float64 corners, in `getSolidFaces` order. */

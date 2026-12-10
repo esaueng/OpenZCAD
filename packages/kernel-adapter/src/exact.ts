@@ -12366,6 +12366,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       }));
       const isStl = (format: MeshExportFormat | undefined) =>
         format === 'stl-binary' || format === 'stl-ascii';
+      // #2991: what each file keeps, so a file its sanitizer would leave
+      // empty refuses the check as it refuses the export.
+      const tally = written.writtenFileTally(tolerances.formats);
       const bodies: BodyMeshQuality[] = bodyIds.map((bodyId) => {
         const solids = posed.get(bodyId) ?? [];
         const forms = formsOf(bodyId);
@@ -12396,7 +12399,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         const rebuilds =
           angular !== null &&
           forms.some((form) => form.tessellation === 'rebuilt');
-        const direct = forms.some((form) => form.tessellation !== 'rebuilt');
         for (const measured of solids) {
           // The writers' own rebuild: what it refuses, the export refuses.
           let rebuild: number[] | null = null;
@@ -12413,43 +12415,6 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               refused(error);
             }
           }
-          // Checked in the same space the export tessellates (scaled into
-          // the export unit and posed before the quantization the file
-          // stores), so the verdict describes the file being written: each
-          // mesh a selected format writes, the worst kept.
-          const qualities: ReturnType<typeof readMeshQuality>[] = [];
-          if (direct)
-            qualities.push(
-              readMeshQuality(
-                kernel.meshQuality(measured, unitDeflection, angular)
-              )
-            );
-          if (rebuild) {
-            const rebuilt = rebuild.map((solid) =>
-              readMeshQuality(kernel.meshQuality(solid, unitDeflection))
-            );
-            qualities.push({
-              boundaryEdges: rebuilt.reduce(
-                (sum, each) => sum + each.boundaryEdges,
-                0
-              ),
-              nonManifoldEdges: rebuilt.reduce(
-                (sum, each) => sum + each.nonManifoldEdges,
-                0
-              ),
-              isWatertight:
-                rebuilt.length > 0 && rebuilt.every((each) => each.isWatertight)
-            });
-          }
-          boundaryEdges += Math.max(
-            0,
-            ...qualities.map((quality) => quality.boundaryEdges)
-          );
-          nonManifoldEdges += Math.max(
-            0,
-            ...qualities.map((quality) => quality.nonManifoldEdges)
-          );
-          watertight &&= qualities.every((quality) => quality.isWatertight);
           // The same tessellation, grouped by face, measured against the
           // exact faces: what the tolerance promises, checked rather than
           // assumed.
@@ -12484,7 +12449,9 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
             // it stores, worst kept: what the files promise. The triangles
             // are counted as the first format's file keeps them (its
             // writer's and sanitizer's filters), not the kernel's welded
-            // count, which drops a different set.
+            // count, which drops a different set. #2991: so are its edges,
+            // in the same space the export tessellates (scaled into the
+            // export unit and posed before the file's quantization).
             const deviation = written.measureWrittenSolid(
               kernel,
               measured,
@@ -12493,9 +12460,13 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
               {
                 deflection: unitDeflection,
                 angular,
-                ...(rebuilt ? { rebuilt } : {})
+                ...(rebuilt ? { rebuilt, rebuild: rebuild! } : {})
               }
             );
+            tally.add(fileOf.get(bodyId), forms, deviation);
+            boundaryEdges += deviation.boundaryEdges;
+            nonManifoldEdges += deviation.nonManifoldEdges;
+            watertight &&= deviation.watertight;
             triangleCount += deviation.triangleCount;
             maxDeviation = Math.max(
               maxDeviation,
@@ -12528,6 +12499,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           totalTriangles
         };
       });
+      try {
+        tally.check();
+      } catch (error) {
+        refused(error);
+      }
       // #2367: closed bodies can still share material, which no per-body
       // watertightness sees. The exact clash query (AS04's) on every pair
       // whose boxes meet, posed where the files place them; touching and
