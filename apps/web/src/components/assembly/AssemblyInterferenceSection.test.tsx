@@ -638,6 +638,52 @@ describe('Interference through motion (AS04)', () => {
     expect(sweepButton()).toBeEnabled();
   });
 
+  it('keeps the motion picked on screen, with why, once every motion is blocked (#2373)', () => {
+    const fixture = scissorsManager({ joint: true, cylindrical: true });
+    const { execute } = recordingExecute(fixture.manager);
+    execute(
+      commandFactories.updateAssemblyJoint({
+        jointId: 'joint_pin',
+        limits: [null, { min: 0, max: 20 }]
+      })
+    );
+    const element = () => (
+      <AssemblyPanel
+        document={fixture.live()}
+        execute={execute}
+        onStatus={vi.fn()}
+        checkInterference={async () => ({ pairs: [], missing: [] })}
+        checkInterferenceSweep={sweep}
+      />
+    );
+    const view = render(element());
+    const section = () => screen.getByRole('region', { name: 'Interference' });
+    const picker = () =>
+      within(section()).getByRole('combobox', { name: 'Motion to check' });
+    // The second of the pivot's two ranges is picked, then the pivot grounded.
+    const options = within(picker()).getAllByRole('option');
+    expect(options).toHaveLength(2);
+    fireEvent.change(picker(), {
+      target: { value: (options[1] as HTMLOptionElement).value }
+    });
+    act(() => {
+      execute(
+        commandFactories.updateAssemblyComponent({
+          componentId: 'comp_b',
+          grounded: true
+        })
+      );
+    });
+    view.rerender(element());
+    expect(picker()).toHaveValue((options[1] as HTMLOptionElement).value);
+    expect(
+      within(section()).getByRole('button', { name: /^Sweep/ })
+    ).toBeDisabled();
+    expect(
+      section().querySelector('.assembly-interference-motion [aria-live]')
+    ).toHaveTextContent(groundedReason);
+  });
+
   it('does not post a sweep of one motion once another is chosen', async () => {
     const fixture = scissorsManager({ joint: true });
     fixture.manager.execute(

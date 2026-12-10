@@ -190,10 +190,11 @@ export function AssemblyMotionInterference({
   const run = useRef(0);
   // The motion picked, while it can be swept; else the first that can. The
   // pick is kept, so it comes back once its joint can move again (#2373).
-  // When none can, the first is shown with why.
+  // When none can, the pick (else the first) is shown with why.
   const selected =
     sources.find((entry) => entry.value === chosen && !entry.unavailable) ??
     sources.find((entry) => !entry.unavailable) ??
+    sources.find((entry) => entry.value === chosen) ??
     sources[0] ??
     null;
   const blocked = selected?.unavailable ?? null;
