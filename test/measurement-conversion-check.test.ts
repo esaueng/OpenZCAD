@@ -22,6 +22,7 @@ import {
 import {
   applyKeptMeasurementCheck,
   checkKeptMeasurementsAcrossConversion,
+  keptMeasurementsChecked,
   lostKeptMeasurementsSentence
 } from '../apps/web/src/lib/measurementConversionCheck';
 import {
@@ -252,6 +253,26 @@ describe(
         'unresolved'
       ]);
       const revision = document.version + 1;
+      // That refresh re-attached each cylinder target (named by lineage)
+      // but not the Boolean's: every row now names faces or edges in two
+      // units. The check still finishes each of them (#2999).
+      for (const row of unchecked)
+        expect(
+          new Set(
+            row.targets.map((target) => target.identityUnit ?? row.sourceUnit)
+          )
+        ).toEqual(new Set(['inch', 'mm']));
+      const finished = applyKeptMeasurementCheck(
+        unchecked,
+        check,
+        'inch',
+        revision,
+        inch
+      );
+      for (const [index, row] of finished.entries()) {
+        expect(row.status, row.kind).toBe('current');
+        expect(row.result.value).toBeCloseTo(mm[index]! / INCH, 9);
+      }
       const kept = applyKeptMeasurementCheck(
         rows,
         check,
@@ -509,6 +530,43 @@ describe('the conversion check of kept rows', () => {
         body(1 / INCH, [topFace(1 / INCH, 904), topFace(1 / INCH, 904)])
       ])
     ).toBe(kept);
+  });
+
+  it('binds the commit to the rows the check read (#2999)', () => {
+    const row = keptArea();
+    // The source build names the face by another fingerprint (a face named
+    // by lineage, resized): the workbench's refresh renames it the same way.
+    const renamed = body(1, [{ ...topFace(1, 22), topologyId: 'face:21' }]);
+    const check = checkKeptMeasurementsAcrossConversion(
+      'project-1',
+      [row],
+      { unit: 'mm', bodies: [renamed], revision: 1 },
+      {
+        unit: 'inch',
+        bodies: [body(1 / INCH, [topFace(1 / INCH, 904)])],
+        revision: 1
+      }
+    );
+    const [refreshed] = refreshMeasurements([row], [renamed], 1, {
+      force: true,
+      unit: 'mm'
+    });
+    expect(refreshed!.targets[0]!.hash).toBe(22);
+    expect(keptMeasurementsChecked([row], check, [refreshed!])).toBe(true);
+    expect(keptMeasurementsChecked([row], check, [])).toBe(true);
+    expect(
+      keptMeasurementsChecked([row], check, [{ ...row, label: 'Lid' }])
+    ).toBe(true);
+    // A row the check never read, or one naming another face.
+    expect(
+      keptMeasurementsChecked([row], check, [row, { ...row, id: 'added' }])
+    ).toBe(false);
+    expect(
+      keptMeasurementsChecked([row], check, [
+        { ...row, targets: [{ ...row.targets[0]!, hash: 99 }] }
+      ])
+    ).toBe(false);
+    expect(keptMeasurementsChecked([], undefined, [row])).toBe(false);
   });
 
   it('gives an installed row its checked identity back in the source unit (#2999)', () => {

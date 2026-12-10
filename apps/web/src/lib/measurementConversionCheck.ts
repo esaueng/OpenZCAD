@@ -44,10 +44,12 @@ export interface KeptMeasurementConversionCheck {
   from: UnitSystem;
   to: UnitSystem;
   /**
-   * Each row as it was checked, and the same row re-measured on the
-   * converted build, in `to`: re-attached when its status is `current`.
+   * Each row as it was checked, the same row re-measured on the source
+   * build (`resolved`; a refresh there can rename a target, a face named by
+   * lineage whose fingerprint changed, say) and on the converted build, in
+   * `to` (`after`): re-attached when its status is `current`.
    */
-  rows: { before: Measurement; after: Measurement }[];
+  rows: { before: Measurement; resolved?: Measurement; after: Measurement }[];
   /**
    * Rows that resolve on the source build but not on the converted one.
    * Each keeps its last reading, converted, and shows Unresolved.
@@ -96,54 +98,77 @@ export function checkKeptMeasurementsAcrossConversion(
     projectId,
     from: source.unit,
     to: converted.unit,
-    rows: rows.map((row, index) => ({ before: row, after: after[index]! })),
+    rows: rows.map((row, index) => ({
+      before: row,
+      resolved: before[index]!,
+      after: after[index]!
+    })),
     lost
   };
 }
 
 /**
- * What names a row's measured entities: its id, kind and each target's
- * identity with the unit it was captured in. A refresh changes none of it
- * (status, reading, annotation and revisions are all it rewrites, and a
- * rescale to another stored unit keeps each identity's own unit), so a row
- * the workbench re-measured since the check still matches; a re-pick does
- * change it.
+ * What names each of a row's measured entities: the target's identity with
+ * the unit it was captured in. A rescale to another stored unit keeps each
+ * identity's own unit, so a row rescaled since the check still matches.
  */
-function identityKey(row: Measurement): string {
-  return JSON.stringify([
-    row.id,
-    row.kind,
-    row.targets.map((target) => {
-      const named =
-        target.topologyId !== undefined ||
-        target.hash !== undefined ||
-        target.reference !== undefined;
-      return [
-        target.bodyId,
-        target.kind,
-        target.semantic,
-        target.topologyId ?? null,
-        target.hash ?? null,
-        target.reference ?? null,
-        named ? (target.identityUnit ?? row.sourceUnit) : null
-      ];
-    })
-  ]);
+function targetIdentities(row: Measurement): string[] {
+  return row.targets.map((target) => {
+    const named =
+      target.topologyId !== undefined ||
+      target.hash !== undefined ||
+      target.reference !== undefined;
+    return JSON.stringify([
+      target.bodyId,
+      target.kind,
+      target.semantic,
+      target.topologyId ?? null,
+      target.hash ?? null,
+      target.reference ?? null,
+      named ? (target.identityUnit ?? row.sourceUnit) : null
+    ]);
+  });
+}
+
+/**
+ * Whether `row` names, target by target, only what one of `forms` (the same
+ * row as the check saw it, in one unit or another) names there. Per target:
+ * a refresh can re-attach one target of a row (a face named by lineage) and
+ * leave another (a Boolean's, named by fingerprint) as it was (#2999).
+ */
+function namesOneOf(
+  row: Measurement,
+  forms: readonly (Measurement | undefined)[]
+): boolean {
+  const shaped = forms.filter(
+    (form): form is Measurement =>
+      form !== undefined &&
+      form.id === row.id &&
+      form.kind === row.kind &&
+      form.targets.length === row.targets.length
+  );
+  if (shaped.length === 0) return false;
+  const known = shaped.map(targetIdentities);
+  return targetIdentities(row).every((identity, index) =>
+    known.some((form) => form[index] === identity)
+  );
 }
 
 /**
  * Whether `now`, the kept list as it is when the conversion commits, names
- * only what the check read in `checked`: a row added or re-picked since
- * (a newer cloud record, say) would carry an identity the check never saw,
- * so nothing would re-attach it without the old-unit bodies (#2999). A row
- * deleted, renamed or re-measured since still counts as checked.
+ * only what the check read (`read`, and `check`'s rows as re-measured on
+ * the source build): a row added or re-picked since (a newer cloud record,
+ * say) carries an identity the check never saw, so nothing would re-attach
+ * it without the old-unit bodies (#2999). A row deleted, renamed or
+ * re-measured since still counts as checked.
  */
 export function keptMeasurementsChecked(
-  checked: readonly Measurement[],
+  read: readonly Measurement[],
+  check: KeptMeasurementConversionCheck | undefined,
   now: readonly Measurement[]
 ): boolean {
-  const read = new Set(checked.map(identityKey));
-  return now.every((row) => read.has(identityKey(row)));
+  const resolved = check?.rows.map((row) => row.resolved) ?? [];
+  return now.every((row) => namesOneOf(row, [...read, ...resolved]));
 }
 
 /**
@@ -208,7 +233,9 @@ function namesPresent(
  * the identity it has, for a later refresh to try again (the face edited
  * away and back, #2999). The workbench applies this on every refresh of
  * the project in either unit, so neither direction depends on it still
- * holding the bodies of the other unit. A row re-picked or deleted since
+ * holding the bodies of the other unit. A row is matched target by target,
+ * so one a refresh re-attached only partly (a named face re-attached, a
+ * Boolean face not yet) still installs. A row re-picked or deleted since
  * is left alone, and what the user set on a row (title, note, visibility)
  * is kept. Returns `current` itself when nothing changes.
  */
@@ -221,18 +248,23 @@ export function applyKeptMeasurementCheck(
 ): Measurement[] {
   const forward = unit === check.to;
   if (!forward && unit !== check.from) return current;
-  const swaps = new Map<string, Measurement>();
-  for (const { before, after } of check.rows) {
-    if (after.status !== 'current') continue;
-    if (forward) swaps.set(identityKey(before), after);
-    else swaps.set(identityKey(after), before);
-  }
-  if (swaps.size === 0) return current;
+  const checked = new Map<string, (typeof check.rows)[number]>();
+  for (const row of check.rows)
+    if (row.after.status === 'current') checked.set(row.before.id, row);
+  if (checked.size === 0) return current;
   const liveBodies = live(bodies);
   let changed = false;
   const next = current.map((row) => {
-    const swap = swaps.get(identityKey(row));
-    if (!swap || !namesPresent(swap, liveBodies)) return row;
+    const forms = checked.get(row.id);
+    if (!forms) return row;
+    const { before, resolved, after } = forms;
+    // Already named as it is in this unit: the refresh measures it.
+    const home = forward ? [after] : [before, resolved];
+    // Named, target by target, only as the check saw it: not re-picked.
+    if (namesOneOf(row, home) || !namesOneOf(row, [before, resolved, after]))
+      return row;
+    const swap = forward ? after : (resolved ?? before);
+    if (!namesPresent(swap, liveBodies)) return row;
     const [measured] = refreshMeasurements([swap], liveBodies, revision, {
       force: true,
       unit

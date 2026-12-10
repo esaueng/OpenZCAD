@@ -233,6 +233,10 @@ export async function convertStoredUnitsInPlace(
   const refusal = host.editRefusal();
   if (refusal) return unitsConversionRefusalOf(refusal);
   const read = prepared.measurementsRead;
+  const checked =
+    prepared.measurements?.projectId === source.projectId
+      ? prepared.measurements
+      : undefined;
   const result = await commitUnitsConversion(() => host.manager(), prepared, {
     expectedProjectId: source.projectId,
     expectedDocument: source,
@@ -242,7 +246,7 @@ export async function convertStoredUnitsInPlace(
       ? {
           unchangedSince: () => {
             const now = host.keptMeasurements(source.projectId);
-            return now && !keptMeasurementsChecked(read, now)
+            return now && !keptMeasurementsChecked(read, checked, now)
               ? 'The kept measurements changed after the conversion was checked. Check it again.'
               : null;
           }
@@ -261,10 +265,7 @@ export async function convertStoredUnitsInPlace(
   });
   if (!result.ok) return { ok: false, refusals: result.refusals };
   host.showConverted(result);
-  const check =
-    prepared.measurements?.projectId === source.projectId
-      ? prepared.measurements
-      : undefined;
+  const check = checked;
   // Each row the check re-attached keeps the identity it has in the unit
   // the document is stored in, so it does not depend on the workbench still
   // holding the bodies it was kept on (#2361, #2999).
