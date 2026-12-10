@@ -1451,10 +1451,24 @@ function resizeFilletedThroughHole(
   }
   const bore = Array.from(kernel.getSolidFaces(sharp)).find((candidate) => {
     const measured = measureFaceGeometry(kernel, candidate);
+    if (
+      measured?.surfaceType !== 'cylinder' ||
+      measured.axisStart === undefined ||
+      measured.axisEnd === undefined
+    ) {
+      return false;
+    }
+    // The selected wall itself, not another wall of the same size on the
+    // axis (the far recess of a part bored to one diameter from each end):
+    // setting a round aside only lengthens the wall, so it still overlaps
+    // the span it had.
+    const ends = [measured.axisStart, measured.axisEnd].map((point) =>
+      dot(subtract(point, geometry.axisStart), axis)
+    );
     return (
-      measured?.surfaceType === 'cylinder' &&
       measured.radius !== undefined &&
-      measured.axisStart !== undefined &&
+      Math.max(...ends) > tolerance &&
+      Math.min(...ends) < geometry.axialLength - tolerance &&
       Math.abs(measured.radius - geometry.radius) <= tolerance &&
       classifyThroughHoleFace(kernel, sharp, candidate, measured).status ===
         'through-hole' &&

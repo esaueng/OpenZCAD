@@ -236,6 +236,54 @@ describe('resizing a stepped bore with a filleted shoulder (#2785)', () => {
     }
   );
 
+  it('resizes the selected recess when a recess of the same size opens below', () => {
+    const kernel = new RemusKernel();
+    try {
+      // A Ø10.9 counterbore from the bottom to Z=3 as well: after the round
+      // is set aside both recess walls share the axis and the diameter, and
+      // the lower one comes first in face order.
+      let solid = filletedStep(kernel);
+      solid = kernel.cut(solid, cylinder(kernel, RECESS, -1, 3));
+      const walls = Array.from(kernel.getSolidFaces(solid)).filter((face) => {
+        const g = measureFaceGeometry(kernel, face);
+        return (
+          g?.surfaceType === 'cylinder' && Math.abs(g.diameter! - RECESS) < 1e-6
+        );
+      });
+      expect(walls).toHaveLength(2);
+      const upper = walls.find(
+        (face) => measureFaceGeometry(kernel, face)!.center.z > SHOULDER
+      )!;
+      const source = requireThroughHole(kernel, solid, upper);
+      const resized = resizeThroughHole(
+        kernel,
+        solid,
+        upper,
+        {
+          kind: 'resize-through-hole',
+          faceHash: 0,
+          sourceDiameter: source.diameter,
+          sourceAxisStart: source.axisStart,
+          sourceAxisEnd: source.axisEnd,
+          diameter: 12.5
+        },
+        {}
+      );
+      expect(kernel.validateSolid(resized.solid)).toBe(0);
+      expect(profile(kernel, resized.solid)).toEqual({
+        planes: [0, 3, SHOULDER, STOCK.height],
+        bores: [
+          [RECESS, 0, 3],
+          [OUTLET, 3, SHOULDER],
+          [12.5, round(SHOULDER + ROUND), STOCK.height]
+        ],
+        tori: [[round(SHOULDER + ROUND), round(12.5 / 2 - ROUND), ROUND]]
+      });
+    } finally {
+      kernel.free();
+    }
+  });
+
   it('widens the outlet under the round without touching it', () => {
     const kernel = new RemusKernel();
     try {
