@@ -253,8 +253,8 @@ function staleProjectionAttributions(document: ProjectDocument): {
   // or of anything built from one, into a later sheet, and what only the
   // shared provenance counts (a retired id a whole-sketch read keeps) does
   // not. The flat pattern's trace never changes what `traced` counts or
-  // names, so `traced` is main's walk exactly; it reads `traced` only for a
-  // name (#2971, `nearestForSheets`), never for what it counts.
+  // names; it reads the note's names (#2971, `nearestForSheets`), never
+  // what the note counts.
   const sheetTraced = new Map<BodyId, StaleOrigin>();
   // #2829: the history index from which each traced body is stale, in each
   // trace. A sketch reads a body as it stands at the sketch, so a link to it
@@ -292,11 +292,12 @@ function staleProjectionAttributions(document: ProjectDocument): {
     const held = traced.get(bodyId);
     if (!held || nearer(next, held)) traced.set(bodyId, next);
   };
-  // #2971: every name `traced` gave each body, in the order given, with the
-  // history index from which it holds. `traced` keeps the last nearest name
-  // whatever its index, so a later in-place edit (a Move about a datum
-  // taken from another stale part) renames the body for every sketch;
-  // `tracedAt` is the name as it stands at a sketch, for the flat pattern.
+  // #2971, #3101: every name `traced` gave each body, in the order given,
+  // with the history index from which it holds. `traced` keeps the last
+  // nearest name whatever its index (the name the body is exported under),
+  // so a later in-place edit (a Move about a datum taken from another stale
+  // part) would rename it for every sketch; a sketch reads the body as it
+  // stands there (`tracedAt`), in both traces.
   const tracedLog = new Map<
     BodyId,
     { next: StaleAttribution; from: number }[]
@@ -343,7 +344,7 @@ function staleProjectionAttributions(document: ProjectDocument): {
         return origins.find((entry) => entry === own) ?? origins[0];
       };
     const nearest = nearestBy(
-      originIn(sources, (bodyId) => traced.get(bodyId)?.origin)
+      originIn(sources, (bodyId) => tracedAt(bodyId, index))
     );
     // #2971: a body the export note also counts stale here is named as
     // the note names it as it stands here, so a refusal sends the user to
