@@ -2685,6 +2685,21 @@ button.command-rail.is-suggested {
   z-index: calc(var(--z-panel-float) + 10);
 }
 
+/* A running command's bar and its own panel over the bar (Bend's table)
+   stand over the open drawer: the command is the task at hand. With the
+   model panels docked at tablet width the lane leaves no room to keep a
+   400px panel clear of the drawer, and the table's index, angle, position
+   and radius lay under it, out of a pointer's reach (#3060). Level with the
+   drawer's column, which comes before the lane in the viewer area, so the
+   lane stands over it; still under the rail's popovers (+10), which share
+   that stacking context and are more temporary. Options open still lift
+   the lane to the popover layer (the :where() keeps this rule from
+   outranking that one). */
+:where(.viewer-area:has(.command-flyout))
+  .command-bar-lane:has(.in-place-command) {
+  z-index: calc(var(--z-panel-float) + 9);
+}
+
 /* The simple list stands on the stage's foot, lifted until its own foot is
    level with the More tools button (--flyout-lift, measured in
    CommandCard), but never past the frame's top. */

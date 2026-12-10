@@ -95,6 +95,7 @@ import type {
 import type { SketchEntityFreedomReport } from '../lib/sketch/entityFreedom';
 
 import { prepareStepWorker } from '../lib/preparedStepWorker';
+import type { LiveStall } from '../lib/liveStall';
 
 function createGeometryWorker(): Worker {
   return observeWorker(
@@ -183,6 +184,8 @@ function postSync(
   document: ProjectDocument,
   lastSyncedKey: { current: string | null },
   armed: { current: boolean },
+  /** #3000: numbers each broadcast posted (`liveSequence`). */
+  liveSequence: { current: number },
   // Sorted and unique, as `useLineageDemand` hands it over.
   lineageDemand: readonly BodyId[] = [],
   persistSession = false,
@@ -206,7 +209,8 @@ function postSync(
     ...(persistSession ? { persistSession: true } : {}),
     ...(persistSession && progressiveRestore
       ? { progressiveRestore: true }
-      : {})
+      : {}),
+    liveSequence: ++liveSequence.current
   });
   return true;
 }
@@ -279,6 +283,17 @@ export type LiveGeometryState = GeometryWorkerState & {
 export interface GeometryWorkerApi {
   /** Lifecycle for the broadcast document currently shown in the workspace. */
   state: LiveGeometryState;
+  /**
+   * #3000: the worker's last word on what the live model will never finish
+   * by itself — its rebuild failed with no retry, its retries for a font or
+   * a source ran out online, its draft display's refinement failed — or
+   * that the worker is out of restarts. `stalledFor` reads it of a document
+   * and of `liveSequence`, the broadcasts posted: one said of an earlier
+   * broadcast, or taken back (an empty reason), reads as none. Whoever waits
+   * for the model (Draw's export of every sheet) stops on it.
+   */
+  stall: LiveStall | null;
+  liveSequence: number;
   /**
    * Counts the times a text face a geometry preview was built without has
    * since loaded in the worker, and (#2554) an import source a read failed
@@ -833,6 +848,11 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
   });
   const [fontsArrived, setFontsArrived] = useState(0);
   const [workerSpawns, setWorkerSpawns] = useState(0);
+  // #3000: the broadcasts posted, and the worker's last word on what will
+  // not be built without an edit or a reload. `stalledFor` reads it only of
+  // the broadcast last posted, so a later broadcast retires it.
+  const liveSequence = useRef(0);
+  const [stall, setStall] = useState<LiveStall | null>(null);
 
   // The host closes over React state that changes every render; reading it
   // through a ref keeps the worker from being torn down and rebuilt.
@@ -973,6 +993,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           manager.document,
           lastSyncedKey,
           armedRef,
+          liveSequence,
           lastDemandRef.current ?? undefined,
           persistSessionFor(persistSessionRef, manager.document)
         );
@@ -1033,11 +1054,14 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           stale: true,
           error: message
         });
-        hostRef.current.onError(
-          reloadRequired
-            ? message
-            : `${message} The geometry worker could not be restarted; reload the page to recover.`
-        );
+        const reason = reloadRequired
+          ? message
+          : `${message} The geometry worker could not be restarted; reload the page to recover.`;
+        // #3000: no worker is left to build any document, whatever an
+        // edit's `invalidate` says of the phase.
+        if (!disposed)
+          setStall({ reason, liveSequence: liveSequence.current });
+        hostRef.current.onError(reason);
       }
     };
 
@@ -1079,6 +1103,10 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
           message.type === 'sources-arrived'
         ) {
           setFontsArrived((count) => count + 1);
+          return;
+        }
+        if (message.type === 'live-stalled') {
+          setStall(message);
           return;
         }
         if (message.type === 'prepare-pattern-display') {
@@ -1206,7 +1234,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
                 forceFull: true,
                 ...(persistSessionFor(persistSessionRef, document)
                   ? { persistSession: true }
-                  : {})
+                  : {}),
+                liveSequence: ++liveSequence.current
               });
             }
             return;
@@ -2004,6 +2033,8 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
 
   return {
     state,
+    stall,
+    liveSequence: liveSequence.current,
     fontsArrived,
     workerSpawns,
     foregroundWork: foreground.current.work,
@@ -2077,6 +2108,7 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
         document,
         lastSyncedKey,
         armedRef,
+        liveSequence,
         lastDemandRef.current ?? undefined,
         persistSession,
         options?.progressiveRestore === true

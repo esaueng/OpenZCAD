@@ -83,6 +83,17 @@ interface ActionPress<T> {
   startY: number;
 }
 
+/** Whether `event` stands within the slop of where `pressed` began. */
+function withinSlop(
+  pressed: Pick<ActionPress<unknown>, 'startX' | 'startY'>,
+  event: Pick<TapPointer, 'clientX' | 'clientY'>
+): boolean {
+  return (
+    Math.abs(event.clientX - pressed.startX) < SWIPE_ACTION_TAP_SLOP_PX &&
+    Math.abs(event.clientY - pressed.startY) < SWIPE_ACTION_TAP_SLOP_PX
+  );
+}
+
 export class SwipeActionTaps<T> {
   private pressed: ActionPress<T> | null = null;
   private swallowRow = false;
@@ -120,10 +131,18 @@ export class SwipeActionTaps<T> {
     const pressed = this.pressed;
     if (!pressed || pressed.pointerId !== event.pointerId) return null;
     this.pressed = null;
-    const still =
-      Math.abs(event.clientX - pressed.startX) < SWIPE_ACTION_TAP_SLOP_PX &&
-      Math.abs(event.clientY - pressed.startY) < SWIPE_ACTION_TAP_SLOP_PX;
-    return still ? pressed.target : null;
+    return withinSlop(pressed, event) ? pressed.target : null;
+  }
+
+  /**
+   * A move of the pressed pointer. Once it leaves the slop the press is a
+   * drag, not a tap, even if it comes back to lift where it started: the
+   * browser makes no click of such a press either.
+   */
+  move(event: TapPointer): void {
+    const pressed = this.pressed;
+    if (!pressed || pressed.pointerId !== event.pointerId) return;
+    if (!withinSlop(pressed, event)) this.pressed = null;
   }
 
   /** The browser took the pointer back: nothing runs on it. */

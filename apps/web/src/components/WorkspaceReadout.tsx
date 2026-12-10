@@ -75,6 +75,16 @@ export function keepMessage(
 /** The status row an unwrapped line takes on the stage (quiet-stage.css). */
 const STATUS_ROW_PX = 28;
 
+/**
+ * The status line's row: on the regular stage the line is one card with its
+ * actions (and a refusal's opened Why? detail), and the card is the row's
+ * height; a phone draws the line as its own row.
+ */
+function statusRow(body: HTMLElement): HTMLElement {
+  const row = body.parentElement;
+  return row?.classList.contains('workspace-toast-pill') ? row : body;
+}
+
 /** A section cut on screen whose controls are put away. */
 export interface SectionStatus {
   /** "Section · XY plane". */
@@ -607,12 +617,7 @@ export function WorkspaceReadout({
     if (!drawn || !statusBody) return;
     const viewer = statusBody.closest<HTMLElement>('.viewer-area');
     if (!viewer) return;
-    const row = statusBody.parentElement;
-    // On the regular stage the line is one card with its actions: the
-    // card is the row's height.
-    const measured = row?.classList.contains('workspace-toast-pill')
-      ? row
-      : statusBody;
+    const measured = statusRow(statusBody);
     const measure = () => {
       const height = measured.getBoundingClientRect().height;
       if (height <= 0) return;
@@ -639,6 +644,10 @@ export function WorkspaceReadout({
   // refusal starts hidden again, for the stylesheet to fade in after the
   // glide. The row it replaces is the 28px line, or a refusal's own height.
   // A refusal its Why? opens grows the same way, and waits the same way.
+  // The row is the element the lift is published from (the card on the
+  // regular stage): a source's longer word opened by Why? is drawn beside
+  // the line, not in it, and grew the card while the line kept its height,
+  // so the opened refusal stood at once under the notice's foot (#3020).
   const rowBefore = useRef(0);
   const [entering, setEntering] = useState(false);
   useLayoutEffect(() => {
@@ -649,7 +658,7 @@ export function WorkspaceReadout({
     const height = !shown
       ? 0
       : refusal
-        ? statusBody.getBoundingClientRect().height
+        ? statusRow(statusBody).getBoundingClientRect().height
         : STATUS_ROW_PX;
     const before = rowBefore.current;
     rowBefore.current = height;
@@ -663,11 +672,12 @@ export function WorkspaceReadout({
   useLayoutEffect(() => {
     if (compactShell || !statusBody || !shown || !refusal) return;
     if (typeof ResizeObserver === 'undefined') return;
+    const row = statusRow(statusBody);
     const observer = new ResizeObserver(() => {
-      const height = statusBody.getBoundingClientRect().height;
+      const height = row.getBoundingClientRect().height;
       if (height > 0) rowBefore.current = height;
     });
-    observer.observe(statusBody);
+    observer.observe(row);
     return () => observer.disconnect();
   }, [compactShell, statusBody, shown, refusal]);
   // Drawn hidden for a frame, then handed to the delayed fade.

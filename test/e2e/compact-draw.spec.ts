@@ -1178,6 +1178,15 @@ test.describe('Draw in the compact sheet', () => {
       await expect.poll(names).toEqual(['Plan', copy]);
       // Each ran once: one copy made, nothing else moved.
       await expect(list.getByRole('listitem')).toHaveCount(2);
+
+      // #3064: the sheet's Back, tapped right after a flick, goes back on
+      // that one tap: to the tray at peek, the Sheets page gone.
+      await flick();
+      await back(page);
+      await expect(
+        sheet(page).getByRole('heading', { name: 'Sheets', exact: true })
+      ).toHaveCount(0);
+      await expect(trayButton(page, 'Sheets')).toBeVisible();
       expect(errors).toEqual([]);
     }
   );

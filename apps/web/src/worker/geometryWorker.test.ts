@@ -142,6 +142,13 @@ function boxDocument(name: string, width = 1): ProjectDocument {
 
 const settle = (ms = 250) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** #3000: what the worker said will not be built without an edit or reload. */
+function liveStalls(scope: FakeWorkerScope) {
+  return scope.postMessage.mock.calls.flatMap(([message]) =>
+    message.type === 'live-stalled' ? [message] : []
+  );
+}
+
 /**
  * #2825: an active-row mesh file reads its builds' failures with the reader
  * STEP and IGES take, and hears what it holds before it is written.
@@ -1260,6 +1267,40 @@ describe('geometry worker rebuild coordination', () => {
       { timeout: 3_000 }
     );
     expect(syncDocument).toHaveBeenCalledTimes(3);
+    expect(liveStalls(scope)).toEqual([]);
+  });
+
+  it('says a live draft stalled once its refinement failed twice (#3000)', async () => {
+    const bodyId = toBodyId('body_unrefined_draft');
+    const document = boxDocument('Unrefined release');
+    const syncDocument = vi
+      .fn()
+      .mockResolvedValueOnce(releasedBody(bodyId, 'draft', 'draft'))
+      .mockRejectedValue(new Error('Draft display refinement failed'));
+    const { scope } = await installWorker(syncDocument);
+    post(scope, { type: 'sync', document, requestId: 'commit' });
+    await vi.waitFor(() => expect(syncDocument).toHaveBeenCalledOnce());
+    await settle(0);
+    adopt(scope, document);
+    await vi.waitFor(() => expect(liveStalls(scope)).toHaveLength(1), {
+      timeout: 3_000
+    });
+    expect(syncDocument).toHaveBeenCalledTimes(3);
+    expect(liveStalls(scope)[0]).toEqual({
+      type: 'live-stalled',
+      projectId: document.projectId,
+      version: document.version,
+      liveSequence: 0,
+      contentKey: geometryContentKey(document),
+      reason: expect.stringContaining(
+        'display could not be built: Draft display refinement failed.'
+      ) as unknown
+    });
+    expect(
+      scope.postMessage.mock.calls.some(
+        ([message]) => message.type === 'display-refined'
+      )
+    ).toBe(false);
   });
 
   it('does not load the exact-kernel chunk for an empty project', async () => {
@@ -1671,11 +1712,43 @@ describe('geometry worker rebuild coordination', () => {
     it('stops after the existing three timed translator retries', async () => {
       vi.useFakeTimers();
       const live = await translatorLive(Infinity);
-      for (const delay of [1_000, 5_000, 15_000])
+      for (const delay of [1_000, 5_000, 15_000]) {
+        // #3000: a retry is still to come, so the model may yet finish.
+        expect(liveStalls(live.scope)).toEqual([]);
         await vi.advanceTimersByTimeAsync(delay);
+      }
       expect(live.attempts()).toBe(4);
       await vi.advanceTimersByTimeAsync(60 * 60_000);
       expect(live.attempts()).toBe(4);
+      // Nothing runs it again now: said once, with the failure.
+      expect(liveStalls(live.scope)).toEqual([
+        expect.objectContaining({
+          projectId: live.document.projectId,
+          version: live.document.version,
+          reason: expect.stringMatching(
+            /^The model could not be rebuilt: .*Translator WASM fetch failed\..* reload the page/
+          ) as unknown
+        })
+      ]);
+    });
+
+    it('never says a translator retry stalled while the browser is offline (#3000)', async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal('navigator', { onLine: false });
+      const live = await translatorLive(4);
+      for (const delay of [1_000, 5_000, 15_000])
+        await vi.advanceTimersByTimeAsync(delay);
+      expect(live.attempts()).toBe(4);
+      // The connection's return runs it again.
+      expect(liveStalls(live.scope)).toEqual([]);
+      vi.stubGlobal('navigator', { onLine: true });
+      live.online();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(live.attempts()).toBe(5);
+      expect(live.scope.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'state', phase: 'ready', stale: false })
+      );
+      expect(liveStalls(live.scope)).toEqual([]);
     });
 
     it.each(['close', 'switch'] as const)(
@@ -1716,15 +1789,40 @@ describe('geometry worker rebuild coordination', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(live.attempts()).toBe(1);
       expect(live.syncDocument).toHaveBeenCalledOnce();
+      expect(liveStalls(live.scope)).toEqual([]);
     });
 
     it('does not retry a permanent parse failure after the translators load', async () => {
       vi.useFakeTimers();
       const live = await translatorLive(0, new Error('Invalid STEP header.'));
+      // #3000: nothing runs it again, so it is said stalled at once.
+      expect(liveStalls(live.scope)).toEqual([
+        {
+          type: 'live-stalled',
+          projectId: live.document.projectId,
+          version: live.document.version,
+          liveSequence: 0,
+          reason:
+            'The model could not be rebuilt: Invalid STEP header. Edit the model or reload the page to try again.'
+        }
+      ]);
       live.online();
       await vi.advanceTimersByTimeAsync(60_000);
       expect(live.attempts()).toBe(1);
       expect(live.syncDocument).toHaveBeenCalledOnce();
+      expect(liveStalls(live.scope)).toHaveLength(1);
+    });
+
+    it('echoes the broadcast a stall is said of (#3000)', async () => {
+      const live = await translatorLive(0, new Error('Invalid STEP header.'));
+      post(live.scope, {
+        type: 'sync',
+        document: live.document,
+        lineageDemand: [],
+        liveSequence: 7
+      });
+      await vi.waitFor(() => expect(liveStalls(live.scope)).toHaveLength(2));
+      expect(liveStalls(live.scope)[1]).toMatchObject({ liveSequence: 7 });
     });
   });
 
@@ -1869,12 +1967,201 @@ describe('geometry worker rebuild coordination', () => {
       vi.useFakeTimers();
       const live = await transientLive(async () => false, false);
       await live.finish();
-      for (const delay of [1_000, 5_000, 15_000])
+      for (const delay of [1_000, 5_000, 15_000]) {
+        // #3000: a retry is still to come.
+        expect(liveStalls(live.scope)).toEqual([]);
         await vi.advanceTimersByTimeAsync(delay);
+      }
       expect(live.syncDocument).toHaveBeenCalledTimes(4);
       await vi.advanceTimersByTimeAsync(60 * 60_000);
       expect(live.syncDocument).toHaveBeenCalledTimes(4);
       expect(liveReadyStaleness(live.scope)).toEqual([true, true, true, true]);
+      // Online with no retry left: the partly built model stays so.
+      expect(liveStalls(live.scope)).toEqual([
+        expect.objectContaining({
+          projectId: live.document.projectId,
+          version: live.document.version,
+          reason: expect.stringContaining(
+            'built without a font or an imported file'
+          ) as unknown
+        })
+      ]);
+    });
+
+    it('holds the stall while a font face it waits for may still land (#3000)', async () => {
+      vi.useFakeTimers();
+      const arrived = deferred<boolean>();
+      const live = await transientLive(() => arrived.promise, false);
+      await live.finish();
+      for (const delay of [1_000, 5_000, 15_000])
+        await vi.advanceTimersByTimeAsync(delay);
+      expect(live.syncDocument).toHaveBeenCalledTimes(4);
+      expect(liveStalls(live.scope)).toEqual([]);
+      // The face never comes: nothing is left to run it again.
+      arrived.resolve(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(liveStalls(live.scope)).toHaveLength(1);
+      expect(live.syncDocument).toHaveBeenCalledTimes(4);
+    });
+
+    it('takes a stall back once the connection goes, and re-runs on its return (#3000)', async () => {
+      vi.useFakeTimers();
+      const live = await transientLive(async () => false, false);
+      await live.finish();
+      for (const delay of [1_000, 5_000, 15_000])
+        await vi.advanceTimersByTimeAsync(delay);
+      expect(liveStalls(live.scope).map(({ reason }) => reason)).toEqual([
+        expect.stringContaining('built without a font') as unknown
+      ]);
+      // Offline: the connection's return runs it again, so it is not
+      // stalled any more.
+      vi.stubGlobal('navigator', { onLine: false });
+      (live.scope as { onoffline?: () => void }).onoffline?.();
+      expect(liveStalls(live.scope).at(-1)).toMatchObject({ reason: '' });
+      vi.stubGlobal('navigator', { onLine: true });
+      live.online();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(live.syncDocument).toHaveBeenCalledTimes(5);
+      // Still missing, with no timed retry left: stalled again.
+      expect(liveStalls(live.scope).map(({ reason }) => reason)).toEqual([
+        expect.stringContaining('built without a font') as unknown,
+        '',
+        expect.stringContaining('built without a font') as unknown
+      ]);
+    });
+
+    it('never says a recovered rebuild stalled (#3000)', async () => {
+      vi.useFakeTimers();
+      const live = await transientLive(async () => false);
+      await live.finish();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(live.syncDocument).toHaveBeenCalledTimes(2);
+      expect(liveStalls(live.scope)).toEqual([]);
+    });
+
+    it.each([
+      ['still misses it', false],
+      ['reads it, with analysis still to run', true]
+    ] as const)(
+      'holds the stall for an idle analysis run, which %s (#3000)',
+      async (_label, analysisRecovers) => {
+        vi.useFakeTimers();
+        const bodyId = toBodyId('body_waiting_analysis');
+        const withAnalysis = (label: string, pending: boolean) => {
+          const result = releasedBody(bodyId, label);
+          if (pending) result.bodyRepresentations[bodyId]!.analysis = 'pending';
+          return result;
+        };
+        const waiting = withAnalysis('waiting', true);
+        const analysedMissing = withAnalysis('analysed missing', false);
+        const complete = withAnalysis('complete', false);
+        // The idle run read the source but ran out of analysis budget.
+        const recoveredPartly = withAnalysis('recovered partly', true);
+        let recovered = false;
+        const syncDocument = vi.fn(
+          async (
+            ..._args: Parameters<ExactKernelAdapter['syncDocument']>
+          ): Promise<ProjectDocument['derived']> => {
+            if (_args[4]?.analysisBudgetMs !== undefined) {
+              if (analysisRecovers) recovered = true;
+              return analysisRecovers ? recoveredPartly : analysedMissing;
+            }
+            return recovered ? complete : waiting;
+          }
+        );
+        const { scope } = await installWorker(syncDocument, {
+          hasTransientFailures: (result: object) =>
+            result === waiting || result === analysedMissing
+        });
+        liveWorkers.push(scope);
+        const document = boxDocument('Waiting with analysis');
+        post(scope, { type: 'sync', document, liveSequence: 3 });
+        const analysisRuns = () =>
+          syncDocument.mock.calls.filter(
+            (call) => call[4]?.analysisBudgetMs !== undefined
+          ).length;
+        await vi.advanceTimersByTimeAsync(0);
+        if (analysisRecovers) {
+          // The idle run reads the source: the broadcast runs again, and
+          // the live model reads ready, never stalled.
+          await vi.advanceTimersByTimeAsync(500);
+          expect(analysisRuns()).toBe(1);
+          expect(liveReadyStaleness(scope).at(-1)).toBe(false);
+          await vi.advanceTimersByTimeAsync(60 * 60_000);
+          expect(liveStalls(scope)).toEqual([]);
+          return;
+        }
+        for (const delay of [1_000, 5_000, 15_000])
+          await vi.advanceTimersByTimeAsync(delay);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(liveStalls(scope)).toHaveLength(1);
+        expect(liveStalls(scope)[0]).toMatchObject({ liveSequence: 3 });
+        // Said only after the last broadcast's idle analysis run, which
+        // read its sources again.
+        const order = scope.postMessage.mock.calls.map(([message]) => message);
+        let lastAnalysis = -1;
+        order.forEach((message, index) => {
+          if (
+            message.type === 'projection-delta' &&
+            message.analysisCompletion === true
+          )
+            lastAnalysis = index;
+        });
+        expect(lastAnalysis).toBeGreaterThan(-1);
+        expect(
+          order.findIndex((message) => message.type === 'live-stalled')
+        ).toBeGreaterThan(lastAnalysis);
+        expect(analysisRuns()).toBe(4);
+      }
+    );
+
+    it('takes a stall back once a demand reopens parked analysis (#3000)', async () => {
+      vi.useFakeTimers();
+      const bodyId = toBodyId('body_parked_analysis');
+      const waiting = releasedBody(bodyId, 'waiting');
+      waiting.bodyRepresentations[bodyId]!.analysis = 'pending';
+      const syncDocument = vi.fn(
+        async (
+          ...args: Parameters<ExactKernelAdapter['syncDocument']>
+        ): Promise<ProjectDocument['derived']> => {
+          if (args[4]?.analysisBudgetMs !== undefined)
+            throw new Error('Analysis failed.');
+          return waiting;
+        }
+      );
+      const { scope } = await installWorker(syncDocument, {
+        hasTransientFailures: (result: object) => result === waiting,
+        previewGeometry: vi.fn(async () => {
+          throw new Error('Exact edit refused.');
+        })
+      });
+      liveWorkers.push(scope);
+      const document = boxDocument('Parked analysis');
+      post(scope, { type: 'sync', document, liveSequence: 1 });
+      for (const delay of [0, 1_000, 5_000, 15_000, 60_000])
+        await vi.advanceTimersByTimeAsync(delay);
+      // Retries spent, the last broadcast's idle analysis parked: stalled.
+      expect(liveStalls(scope).map(({ reason }) => reason)).toEqual([
+        expect.stringContaining('built without a font') as unknown
+      ]);
+      // An Inspector demand reopens it: that run may read the source.
+      post(scope, {
+        type: 'analysis-demand',
+        projectId: document.projectId,
+        version: document.version,
+        bodyIds: [bodyId]
+      });
+      expect(liveStalls(scope).at(-1)).toMatchObject({ reason: '' });
+      // A drag frame takes the worker before that idle run starts, and the
+      // drag never says it ended: the run still comes once it goes quiet.
+      post(scope, { type: 'preview-geometry', document, requestId: 'frame' });
+      // It fails again and parks: stalled once more.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(liveStalls(scope).map(({ reason }) => reason)).toEqual([
+        expect.stringContaining('built without a font') as unknown,
+        '',
+        expect.stringContaining('built without a font') as unknown
+      ]);
     });
 
     it('does not poll a permanent missing source', async () => {
@@ -1884,6 +2171,8 @@ describe('geometry worker rebuild coordination', () => {
       await vi.advanceTimersByTimeAsync(60 * 60_000);
       expect(live.syncDocument).toHaveBeenCalledOnce();
       expect(liveReadyStaleness(live.scope)).toEqual([false]);
+      // A complete build, missing what it reads for good: nothing pending.
+      expect(liveStalls(live.scope)).toEqual([]);
     });
 
     it('cancels pending retries and ignores late recovery after the project closes', async () => {

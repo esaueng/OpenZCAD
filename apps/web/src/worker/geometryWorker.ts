@@ -253,6 +253,12 @@ export type GeometryWorkerRequest =
        * remembered camera. Unset shows only the complete model.
        */
       progressiveRestore?: boolean;
+      /**
+       * #3000, a broadcast only: the main thread's count of the broadcasts
+       * it has posted, echoed by `live-stalled` so a stall said of an
+       * earlier broadcast is never read as one of a later.
+       */
+      liveSequence?: number;
     }
   | {
       type: 'export';
@@ -596,6 +602,33 @@ export type GeometryWorkerRequest =
       projectId: ProjectId;
       persistSession: boolean;
     };
+
+/**
+ * #3000: the live model will not be built (or its draft display refined)
+ * again without an edit or a reload: its rebuild failed with no retry, or
+ * its retries for a font or a source ran out while online, or its draft's
+ * refinement failed twice. Said once nothing the worker has scheduled (a
+ * timed retry, a font still loading, the connection's return) can run it
+ * again; a retry that does run says so with a new live state anyway.
+ */
+export interface LiveStalledMessage {
+  type: 'live-stalled';
+  projectId: ProjectId;
+  version: number;
+  /** The broadcast it is said of (`liveSequence` on its `sync`; 0: none). */
+  liveSequence: number;
+  /**
+   * Set when only that content's draft display is stalled: the main thread
+   * shows it under any version (a presentation edit keeps it).
+   */
+  contentKey?: string;
+  /**
+   * Human-readable: what failed and what to do. Empty takes a stall back:
+   * the worker runs the model again after all (the connection returned, or
+   * went, so its return will), or an idle run may still recover it.
+   */
+  reason: string;
+}
 
 export type GeometryWorkerPhase =
   'starting' | 'loading-remus' | 'rebuilding' | 'ready' | 'failed';
@@ -945,6 +978,7 @@ export type GeometryWorkerResult =
        */
       type: 'sources-arrived';
     }
+  | LiveStalledMessage
   | {
       type: 'prepare-pattern-display';
       projectId: string;
@@ -1454,6 +1488,80 @@ function clearEnvironmentRetry(): void {
   environmentRetryTimer = undefined;
 }
 
+/**
+ * #3000: what the awaiting broadcast's last build said it waited on, said
+ * as the stall's reason once nothing will run it again.
+ */
+let awaitingReason = '';
+/**
+ * The broadcast job (its gate token) whose watch for late font faces has
+ * not settled: a face it lands re-runs an awaiting broadcast, so the
+ * broadcast is not stalled until it has.
+ */
+let liveFontWatch: number | null = null;
+/** Whether a stall of the awaiting broadcast was said and not taken back. */
+let liveStallSaid = false;
+
+/** #3000: a transient build's stall, once its retries ran out online. */
+const TRANSIENT_STALL_REASON =
+  'The model was built without a font or an imported file it needs, which could not be loaded. Reload the page to try again.';
+
+/** #3000: a failed broadcast's stall. */
+function liveFailureStallReason(message: string): string {
+  return `The model could not be rebuilt: ${sentence(message)} Edit the model or reload the page to try again.`;
+}
+
+function sentence(message: string): string {
+  const trimmed = message.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+/** #3000: says the live model stalled (see `LiveStalledMessage`). */
+function postLiveStalled(
+  document: ProjectDocument,
+  reason: string,
+  contentKey?: string
+): void {
+  self.postMessage({
+    type: 'live-stalled',
+    projectId: document.projectId,
+    version: document.version,
+    liveSequence:
+      (latestBroadcast?.type === 'sync' && latestBroadcast.liveSequence) || 0,
+    ...(contentKey !== undefined ? { contentKey } : {}),
+    reason
+  } satisfies GeometryWorkerResult);
+}
+
+/** #3000: the awaiting broadcast's stall no longer holds; said once. */
+function takeBackLiveStall(): void {
+  if (!liveStallSaid || latestBroadcast?.type !== 'sync') return;
+  liveStallSaid = false;
+  postLiveStalled(latestBroadcast.document, '');
+}
+
+/**
+ * #3000: the awaiting broadcast is stalled once no timed retry is left, no
+ * font face it watches can still land, no idle analysis run of it (which
+ * reads its sources again) is still to come, and the browser is online
+ * (offline, the connection's return re-runs it). A new broadcast clears the
+ * wait.
+ */
+function stallIfNothingRetries(): void {
+  const request = latestBroadcast;
+  if (
+    request?.type !== 'sync' ||
+    !broadcastAwaitsEnvironment ||
+    environmentRetryTimer !== undefined ||
+    liveFontWatch !== null ||
+    nextAnalysisCompletion() !== null ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  )
+    return;
+  liveStallSaid = true;
+  postLiveStalled(request.document, awaitingReason);
+}
+
 function scheduleEnvironmentRetry(): void {
   const request = latestBroadcast;
   const delay = ENVIRONMENT_RETRY_DELAYS_MS[environmentRetry];
@@ -1469,6 +1577,7 @@ function scheduleEnvironmentRetry(): void {
 
 function rerunLatestBroadcast(): void {
   clearEnvironmentRetry();
+  takeBackLiveStall();
   broadcastAwaitsEnvironment = false;
   if (latestBroadcast)
     queue.enqueue({
@@ -1487,6 +1596,11 @@ function environmentRecovery(): void {
   if (awaitedSources.size > 0) sourcesArrived();
 }
 self.ononline = environmentRecovery;
+// #3000: offline, the connection's return re-runs an awaiting broadcast, so
+// a stall said of it no longer holds.
+self.onoffline = () => {
+  if (broadcastAwaitsEnvironment) takeBackLiveStall();
+};
 
 interface GeometryWorkerJob {
   refinementGeneration?: number;
@@ -1632,6 +1746,9 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
   }
   if (request.type === 'complete-analysis') {
     if (await completePendingAnalysis(request)) armDisplayRefinement();
+    // #3000: the last idle run of an awaiting broadcast may leave nothing
+    // that re-runs it.
+    stallIfNothingRetries();
     return;
   }
   if (request.type === 'refine-edit-preview') {
@@ -1996,13 +2113,17 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     // Watched from here, not from the result: a face that outlived the
     // budget may land while the rebuild is still running.
     if (!job.requestId) {
-      void documentFontsArrived(document).then(
-        (arrived) =>
-          arrived &&
-          broadcastGate.isCurrent(job.broadcastToken) &&
-          environmentRecovery(),
-        () => undefined
-      );
+      const token = job.broadcastToken;
+      liveFontWatch = token;
+      void documentFontsArrived(document)
+        .catch(() => false)
+        .then((arrived) => {
+          if (liveFontWatch === token) liveFontWatch = null;
+          if (!broadcastGate.isCurrent(token)) return;
+          if (arrived) environmentRecovery();
+          // #3000: the last thing that could re-run the broadcast.
+          else stallIfNothingRetries();
+        });
     }
 
     if (
@@ -2827,6 +2948,7 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       if (transient && environmentRecovered) rerunLatestBroadcast();
       else {
         broadcastAwaitsEnvironment = transient;
+        awaitingReason = TRANSIENT_STALL_REASON;
         if (transient) scheduleEnvironmentRetry();
       }
     }
@@ -2836,6 +2958,9 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
     if (request.type === 'sync' && !request.requestId)
       notePendingAnalysis(request, derived, job.broadcastToken);
     else if (request.type === 'sync') holdAnalysisCompletion(document);
+    // #3000: after the idle analysis it leaves is noted, which may yet
+    // read what it waited on.
+    if (!request.requestId) stallIfNothingRetries();
     // The live model at rest: persist its kernel session once idle, and
     // warm a restored kernel with this document, if the live policy allows
     // (`persistsLiveSession`; it may also allow it later). A draft waits for its
@@ -3049,8 +3174,14 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       if (environmentRecovered) rerunLatestBroadcast();
       else {
         broadcastAwaitsEnvironment = true;
+        awaitingReason = liveFailureStallReason(message);
         scheduleEnvironmentRetry();
+        stallIfNothingRetries();
       }
+    } else if (!job.requestId && request.type === 'sync') {
+      // #3000: nothing re-runs any other failed broadcast (a kernel chunk
+      // a deploy removed, a refusal): only an edit or a reload.
+      postLiveStalled(request.document, liveFailureStallReason(message));
     }
   } finally {
     if (runningBroadcast?.token === job.broadcastToken) runningBroadcast = null;
@@ -3071,7 +3202,14 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       cancelledRequests.delete(job.requestId);
     }
     // A drag's frames say a gesture is under way: no idle work behind them.
-    if (request.type !== 'preview-geometry') armDisplayRefinement();
+    // #3000: except the idle analysis an awaiting broadcast's stall waits
+    // on, armed past the gesture's hold, so the stall is said or the model
+    // recovers once the drag goes quiet, even if it never says it ended.
+    if (
+      request.type !== 'preview-geometry' ||
+      (broadcastAwaitsEnvironment && nextAnalysisCompletion() !== null)
+    )
+      armDisplayRefinement();
   }
 }
 
@@ -3395,10 +3533,19 @@ async function refineCommittedDisplay(
     // once, which after a dropped history cache is a full rebuild, so a
     // draft never stays on screen for want of a second attempt.
     pending.failures += 1;
-    if (pending.failures > 1)
+    if (pending.failures > 1) {
       pendingDisplayRefinements = pendingDisplayRefinements.filter(
         (entry) => entry !== pending
       );
+      // #3000: the draft on screen is never refined now; said, so what
+      // waits for the full-quality model (Draw) stops waiting.
+      if (pending.live && broadcastGate.isCurrent(pending.broadcastToken))
+        postLiveStalled(
+          document,
+          `The model’s full-quality display could not be built: ${sentence(errorMessage(error))} Edit the model or reload the page to try again.`,
+          contentKey
+        );
+    }
     return true;
   }
 }
@@ -3547,7 +3694,11 @@ function noteAnalysisDemand(
     : demand.bodyIds.filter((bodyId) => !pending.demanded.includes(bodyId));
   if (prioritized.length === 0) return;
   pending.demanded = [...new Set([...prioritized, ...pending.demanded])];
-  if (retry) pending.failures = 0;
+  if (retry) {
+    pending.failures = 0;
+    // #3000: the idle run reopened may read what the broadcast waited on.
+    takeBackLiveStall();
+  }
   // A run under way stops at its next analysis job and the next one starts
   // with these bodies.
   analysisDemandSerial += 1;
@@ -3604,6 +3755,14 @@ async function completePendingAnalysis(
         : { ...input, version: pending.liveVersion };
     const transient = exact.hasTransientFailures(result);
     if (transient) transientResults.add(result);
+    // #3000: the idle run read what the broadcast's own build waited on:
+    // the broadcast runs again (its analysis with it), so the live model
+    // reads complete (a ready state, not only a projection) rather than
+    // waiting on a retry that may never come.
+    if (!transient && broadcastAwaitsEnvironment) {
+      rerunLatestBroadcast();
+      return true;
+    }
     lastExactSyncKey = pending.contentKey;
     lastExactSyncEpoch = exact.currentMassPropertiesEpoch();
     const stillPending = hasPendingAnalysis(result);
@@ -3839,6 +3998,7 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
   if (isBroadcast) {
     clearEnvironmentRetry();
     environmentRetry = 0;
+    liveStallSaid = false;
     broadcastAwaitsEnvironment = environmentRecovered = false;
     latestBroadcast = request;
   }
