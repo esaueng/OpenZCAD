@@ -5194,13 +5194,20 @@ function axisFrame(direction: Vector3): {
 }
 
 /**
- * Each mesh's {@link boreMesh} down each hole axis a countersink callout has
+ * Each mesh's {@link boreMesh} down the hole axes countersink callouts last
  * read it along, kept while the mesh is, so a sheet of such callouts on one
  * body indexes it once per axis rather than once per callout (#2842 review).
+ * Only the {@link AXIS_BORE_MESHES} most recent axes are kept per mesh, so
+ * holes at many angles on one large body do not hold an index each (#2842
+ * re-check).
  */
 const axisBoreMeshes = new WeakMap<object, Map<string, BoreMesh>>();
 
-function axisBoreMesh(
+/** How many axes' indexes {@link axisBoreMesh} keeps per mesh. */
+export const AXIS_BORE_MESHES = 2;
+
+/** @internal Exported for tests: the index of `mesh` down `axis`. */
+export function axisBoreMesh(
   mesh: { vertices: Float32Array; indices: Uint32Array },
   axis: Vector3
 ): BoreMesh {
@@ -5212,17 +5219,25 @@ function axisBoreMesh(
   // Keyed on the mesh's arrays as well, should they be replaced in place.
   const key = `${axis.x},${axis.y},${axis.z}`;
   const known = byAxis.get(key);
+  byAxis.delete(key);
   if (
     known &&
     known.mesh.vertices === mesh.vertices &&
     known.mesh.indices === mesh.indices
-  )
+  ) {
+    byAxis.set(key, known);
     return known;
+  }
   const index = boreMesh(
     { vertices: mesh.vertices, indices: mesh.indices },
     axisFrame(axis)
   );
   byAxis.set(key, index);
+  // The least recently read first.
+  for (const stale of byAxis.keys()) {
+    if (byAxis.size <= AXIS_BORE_MESHES) break;
+    byAxis.delete(stale);
+  }
   return index;
 }
 

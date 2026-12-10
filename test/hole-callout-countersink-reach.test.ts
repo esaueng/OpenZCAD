@@ -18,7 +18,9 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  AXIS_BORE_MESHES,
   annotationModelReading,
+  axisBoreMesh,
   resolveDrawingAnnotation
 } from '../apps/web/src/lib/drawing/annotations';
 
@@ -328,4 +330,31 @@ describe('#2842 a countersink callout reads only a hole its cone opens onto', ()
       )
     ).toBe('Ø6 THRU, CSK Ø12 × 90°');
   }, 180_000);
+});
+
+describe('#2842 re-check: countersink callouts keep few mesh indexes', () => {
+  it('keeps a mesh’s index only for the axes it was last read along', () => {
+    // One triangle is enough: the cache is keyed on the mesh and the axis.
+    const mesh = {
+      vertices: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      indices: new Uint32Array([0, 1, 2])
+    };
+    const z = { x: 0, y: 0, z: 1 };
+    const x = { x: 1, y: 0, z: 0 };
+    const y = { x: 0, y: 1, z: 0 };
+    expect(AXIS_BORE_MESHES).toBe(2);
+    const alongZ = axisBoreMesh(mesh, z);
+    // Read again along an axis it keeps: the same index, not a rebuild.
+    expect(axisBoreMesh(mesh, z)).toBe(alongZ);
+    const alongX = axisBoreMesh(mesh, x);
+    expect(axisBoreMesh(mesh, z)).toBe(alongZ);
+    // A third axis drops the least recently read one (x), not z.
+    axisBoreMesh(mesh, y);
+    expect(axisBoreMesh(mesh, z)).toBe(alongZ);
+    expect(axisBoreMesh(mesh, x)).not.toBe(alongX);
+    // Replacing the mesh's arrays rebuilds its index.
+    const replaced = axisBoreMesh(mesh, x);
+    mesh.vertices = new Float32Array(mesh.vertices);
+    expect(axisBoreMesh(mesh, x)).not.toBe(replaced);
+  });
 });
