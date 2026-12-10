@@ -3998,7 +3998,7 @@ button.command-rail.is-suggested {
      stands over the card rather than across its text and Finish. */
   .viewer-area .stage-right:has(> .panel-lane-float) {
     --panel-lane-bottom: max(
-      calc(var(--lane-base) + 40px),
+      calc(var(--lane-base) + var(--panel-lane-status, 40px)),
       calc(var(--stage-foot-claim) + var(--island-gap))
     );
 
@@ -4010,6 +4010,19 @@ button.command-rail.is-suggested {
     max-height: min(
       40dvh,
       calc(100% - var(--stage-top) - var(--panel-lane-bottom))
+    );
+  }
+
+  /* 40px holds a one-line status and its gap. A status wraps here, and a
+     refusal's Why? opens the whole of it: the lane's panel stood over its
+     last lines, Hide panels across them (#2414). While one is drawn, or a
+     refusal fades, the panel stands its real height (WorkspaceReadout) and
+     the row gap over the lane's foot instead. */
+  .viewer-area:has(.workspace-toast:is(.is-refusal, :not(.hidden)))
+    .stage-right:has(> .panel-lane-float) {
+    --panel-lane-status: max(
+      40px,
+      calc(var(--workspace-status-live-h, 28px) + 12px)
     );
   }
 
@@ -4103,6 +4116,7 @@ button.command-rail.is-suggested {
   --motion-timeline-claim: initial;
   --motion-timeline-h: initial;
   --panel-lane-bottom: initial;
+  --panel-lane-status: initial;
   --stage-foot-claim: initial;
   --tour-bottom: initial;
   --tour-cube-room: initial;
@@ -4110,6 +4124,7 @@ button.command-rail.is-suggested {
   --tour-notice-room: initial;
   --tour-phone-notice-room: initial;
   --workspace-guidance-h: initial;
+  --workspace-status-live-h: initial;
   --workspace-toast-live-h: initial;
   --workspace-tour-claim: initial;
 
