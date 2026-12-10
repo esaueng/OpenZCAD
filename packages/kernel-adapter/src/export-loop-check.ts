@@ -1,4 +1,8 @@
 import {
+  assemblyComponentBodies,
+  type AssemblyRowDraw
+} from '@openzcad/document-core';
+import {
   assemblyLoopOpenAt,
   assemblyOpenLoopMessage,
   assemblyOpenLoops,
@@ -17,10 +21,12 @@ import {
  * a body (`exportAssemblyPlacements`) and leaves as exactly the parts it
  * leaves out, so the loops checked are the ones its placements pose. A part
  * pinned to another row is kept, as that row may build it, unless the
- * model shows no body for it and a clean build of its row shows none
- * either (`pinned`, #3045): Assemble leaves that part out of its solve,
- * and so does the writer. One whose body the model shows stays, as it
- * stays in Assemble's solve with its mesh hidden.
+ * model shows no body for it, a clean build of its row shows none either,
+ * and no other part's row draws a body it may stand for (`pinned`,
+ * #3045): Assemble leaves that part out of its solve, and so does the
+ * writer. One whose body the model shows stays, as it stays in Assemble's
+ * solve with its mesh hidden, and so does one another part's row lends a
+ * body to, as Assemble adds that body to the document it solves.
  *
  * A kept part that the file writes neither from its row nor from the
  * active build is not in the file (its row is not built here, or is out of
@@ -39,13 +45,12 @@ export function exportOpenLoopRefusal(
   /** The body each part shows in the model, or null. */
   shown: ReadonlyMap<string, BodyId | null>,
   /**
-   * Bodies written from a part's own row, by the part, with the parts that
-   * draw nothing and stand for no shown body (`AssemblyRowDraw.leftOut`)
-   * and the rows the export built.
+   * Bodies written from a part's own row, by the part, with what the
+   * pinned rows draw (`AssemblyRowDraw`) and the rows the export built.
    */
   rowSolids: ReadonlyMap<BodyId, { componentId: string }> & {
     pinned?: {
-      leftOut: ReadonlySet<string>;
+      draw: Pick<AssemblyRowDraw, 'fromRow' | 'leftOut'>;
       rows: { built: ReadonlyMap<string, { standIn: boolean }> };
     };
   },
@@ -53,6 +58,13 @@ export function exportOpenLoopRefusal(
 ): string | null {
   const set = document.assembly!;
   const { pinned } = rowSolids;
+  // The bodies other parts' rows draw, which Assemble adds to the document
+  // it solves: a part made from one of them stands for it there.
+  const lent = pinned
+    ? assemblyComponentBodies(document, (bodyId) =>
+        pinned.draw.fromRow.has(bodyId)
+      )
+    : null;
   const fromRow = new Set<string>();
   for (const [bodyId, { componentId }] of rowSolids)
     if (written.has(bodyId)) fromRow.add(componentId);
@@ -65,7 +77,8 @@ export function exportOpenLoopRefusal(
       // Only a clean build of its row says a part shows nothing: a
       // stand-in's may yet build it.
       if (
-        pinned?.leftOut.has(component.id) &&
+        pinned?.draw.leftOut.has(component.id) &&
+        !lent?.get(component.id) &&
         pinned.rows.built.get(component.configurationId)?.standIn === false
       ) {
         stale.add(component.id);

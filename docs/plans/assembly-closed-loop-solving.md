@@ -839,9 +839,9 @@ loop through the solve or refuses, naming the loop.
   with exactly the parts its own solve leaves out, so the loops checked
   are the ones its placements pose, and refuses with the same message
   whenever the file writes a part. A part pinned to another row that the
-  model shows no body for, and that a clean build of its row shows none
-  for either, is left out of the solve, as Assemble's solve leaves out a
-  part with no shown body (`AssemblyRowDraw.leftOut`, #3045); an export
+  model shows no body for, that a clean build of its row shows none for
+  either, and that no other part's row lends a body to, is left out of the
+  solve, as Assemble's solve leaves out a part with no shown body (`AssemblyRowDraw.leftOut`, #3045); an export
   that places a part of an assembly with joints builds the row of each
   such pinned part to know, in scope or not. A pinned part whose body the
   model shows stays in the solve, as in Assemble's, which only hides its

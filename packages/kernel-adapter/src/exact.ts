@@ -2999,15 +2999,15 @@ interface RowWrittenBody {
 
 /**
  * Bodies written from their part's row, by the model's live body id, and
- * (AS09, #3045) what the placing solve needs of the pinned rows: the parts
- * that draw nothing and stand for no body the model shows
- * (`AssemblyRowDraw.leftOut`), and the rows built, so that it leaves out
- * the ones a clean row build shows nothing for (`exportOpenLoopRefusal`).
+ * (AS09, #3045) what the placing solve needs of the pinned rows: their
+ * draw (`AssemblyRowDraw`, its `leftOut` parts) and the rows built, so
+ * that it leaves out the parts Assemble's solve leaves out
+ * (`exportOpenLoopRefusal`).
  * Carried on the map so that every writer it reaches has them; a copy
  * without them keeps those parts, as when their rows are not built.
  */
 type RowSolids = ReadonlyMap<BodyId, RowWrittenBody> & {
-  pinned?: { leftOut: ReadonlySet<string>; rows: AssemblyExportRows };
+  pinned?: { draw: AssemblyRowDraw; rows: AssemblyExportRows };
 };
 
 interface RowWrittenParts {
@@ -3030,7 +3030,7 @@ function rowWrittenParts(
   meshesNamed: boolean
 ): RowWrittenParts {
   const solids = Object.assign(new Map<BodyId, RowWrittenBody>(), {
-    pinned: { leftOut: draw.leftOut, rows }
+    pinned: { draw, rows }
   });
   const writtenAs = new Map<BodyId, BodyId>();
   const meshes = new Map<BodyId, AssemblyRowDrawnPart>();

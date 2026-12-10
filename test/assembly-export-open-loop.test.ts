@@ -17,6 +17,7 @@ import {
   setConfigurationCell,
   setParameter,
   staleAssemblyComponents,
+  transformBody,
   updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
@@ -538,6 +539,61 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
       { componentId: 'rocker', configurationId: 'bare' }
     );
     expectAll(await everyExport(standIn, bodies.slice(0, 3)), ANY_OPEN);
+    // A spare made from a copy of the rocker's body, pinned to Full, which
+    // builds it: Assemble adds that body to the document it solves, and
+    // the jointed rocker, made from its source, stands for it there, so
+    // the loop stays open. Refused, as before. (Two parts of one body
+    // cannot be pinned.)
+    const copied = transformBody(bare, {
+      name: 'Copy',
+      targetBodyId: bodies[3]!,
+      translation: { x: 0, y: 0, z: 10 },
+      copy: true,
+      bodyName: 'Rocker copy'
+    });
+    // Bare and Lean suppress the copy too, so Bare builds cleanly.
+    const copyColumn = {
+      kind: 'suppression' as const,
+      featureId: Object.values(copied.document.nodes).find(
+        (node): node is FeatureNode =>
+          node.kind === 'feature' && node.bodyId === copied.bodyId
+      )!.featureId
+    };
+    let withCopy = addConfigurationColumn(copied.document, {
+      column: copyColumn
+    });
+    for (const rowId of ['bare', 'lean'])
+      withCopy = setConfigurationCell(withCopy, {
+        rowId,
+        column: copyColumn,
+        value: true
+      });
+    const lent = updateAssemblyComponent(
+      addAssemblyComponents(withCopy, {
+        components: [
+          {
+            componentId: 'spare',
+            name: 'spare',
+            bodyId: copied.bodyId,
+            grounded: true
+          }
+        ]
+      }),
+      { componentId: 'spare', configurationId: 'full' }
+    );
+    expect(await assembleLeavesOut(lent)).toContain('rocker');
+    // Scoped: a whole-model export refuses the spare itself, which the
+    // active row cannot write.
+    const links = bodies.slice(0, 3);
+    expectAll(
+      await Promise.allSettled([
+        adapter.exportStep(lent, links),
+        adapter.exportIges(lent, links),
+        adapter.exportMesh(lent, links, { format: '3mf', deflection: 0.1 }),
+        adapter.exportStl(lent, links)
+      ]),
+      ANY_OPEN
+    );
   }, 300_000);
 
   it('builds no extra row where the adapter has no row solve (#3045)', async () => {
