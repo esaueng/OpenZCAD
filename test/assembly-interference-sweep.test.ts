@@ -863,6 +863,13 @@ describe('AS04 interference through motion', () => {
     );
     expect(mixed.checked).toBe(plan.positions.length);
     expect(mixed.heldOnly).toBeUndefined();
+
+    // A held pair with a part that has no geometry was not checked: the
+    // sweep never says it checked the pose once and the result stands.
+    const unchecked = summarizeAssemblySweep(plan, [at(0, unknown)], ['b']);
+    expect(unchecked.pairs).toEqual([]);
+    expect(unchecked.missing).toEqual(['b']);
+    expect(unchecked.heldOnly).toBeUndefined();
   });
 
   it('counts a refinement the check does not answer as unknown, and never asks the same position twice', async () => {

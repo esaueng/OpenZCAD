@@ -905,7 +905,8 @@ describe('Interference through motion (AS04)', () => {
     expect(section()).not.toHaveTextContent('Sampled:');
   });
 
-  it('says a clear held-only study was checked once, not at 25 positions (#3057)', async () => {
+  /** Sweeps a 1 s study holding the pivot at 90°, every pair answered so. */
+  async function sweepHeld(verdict: BodyClashVerdict) {
     const fixture = scissorsManager({ joint: true });
     fixture.manager.execute(
       commandFactories.setAssemblyStudy({
@@ -935,13 +936,7 @@ describe('Interference through motion (AS04)', () => {
           pairs: position.pairs.map(([a, b]) => ({
             a,
             b,
-            verdict: {
-              kind: 'clear' as const,
-              touching: false,
-              distance: null,
-              closest: null,
-              atLeast: null
-            }
+            verdict
           }))
         })),
         missing: []
@@ -964,6 +959,17 @@ describe('Interference through motion (AS04)', () => {
     await act(async () => {
       fireEvent.click(within(section()).getByRole('button', { name: 'Sweep' }));
     });
+    return { check, onStatus, section };
+  }
+
+  it('says a clear held-only study was checked once, not at 25 positions (#3057)', async () => {
+    const { check, onStatus, section } = await sweepHeld({
+      kind: 'clear',
+      touching: false,
+      distance: null,
+      closest: null,
+      atLeast: null
+    });
     expect(check).toHaveBeenCalledTimes(1);
     expect(check.mock.calls[0]![2]).toHaveLength(1);
     expect(section()).toHaveTextContent(
@@ -974,6 +980,23 @@ describe('Interference through motion (AS04)', () => {
     );
     expect(section()).not.toHaveTextContent('positions checked');
     expect(section()).not.toHaveTextContent('Sampled:');
+  });
+
+  it('says a held pair undecided in its one pose is unknown where held (#3057)', async () => {
+    const { section } = await sweepHeld({
+      kind: 'unknown',
+      reason: 'kernel',
+      message: 'the kernel could not decide'
+    });
+    expect(section()).toHaveTextContent(
+      '1 pair could not be checked exactly where the motion holds it'
+    );
+    expect(
+      within(section()).getByRole('button', {
+        name: 'Blade A and Blade B: Unknown where held'
+      })
+    ).toBeInTheDocument();
+    expect(section()).not.toHaveTextContent('Unknown at 25 positions');
   });
 
   /**

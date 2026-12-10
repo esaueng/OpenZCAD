@@ -807,7 +807,8 @@ export interface AssemblySweepReport {
   /**
    * The motion moves no pair: it holds every pair it checks in one pose,
    * so the sweep checked that pose once and sampled nothing along the
-   * motion (`step` and `resolution` describe no positions checked).
+   * motion (`step` and `resolution` describe no positions checked). Set
+   * only when a held pair has a verdict in `pairs`.
    */
   heldOnly?: true;
   /** The planned positions, `from` first and `to` last. */
@@ -961,7 +962,9 @@ export function summarizeAssemblySweep(
   // Where the check ran: a held pair's verdict stands for every planned
   // position, but it was checked at one of them, and is counted there.
   const atAll = new Set(results.map((result) => result.at));
-  const heldOnly = plan.pairs.length === 0 && plan.held.length > 0;
+  // Only when a held pair has a verdict: one whose part has no geometry
+  // was not checked, and is reported through `missing` instead.
+  const heldOnly = plan.pairs.length === 0 && pairs.some((pair) => pair.held);
   // A pair with a part that has no geometry is reported through `missing`.
   const rest = plan.rest.filter(([a, b]) => !missing.has(a) && !missing.has(b));
   return {

@@ -478,8 +478,13 @@ export function AssemblyMotionInterference({
             : `${format(stretch.from, unit)} to ${format(stretch.to, unit)}`
         )
         .join(', ');
+    // A pair checked once is unknown in that one pose, not at each position.
     if (pair.unknownAt.length > 0)
-      return `Unknown at ${plural(pair.unknownAt.length, 'position')}`;
+      return pair.held
+        ? 'Unknown where held'
+        : pair.atRest
+          ? 'Unknown at rest'
+          : `Unknown at ${plural(pair.unknownAt.length, 'position')}`;
     return 'Touching';
   };
 
