@@ -5,6 +5,7 @@
  * shadow pixels on a transparent background lose their colour on the way
  * through) and guarantees the file carries no metadata at all.
  */
+import { saveCadBinaryFile } from './desktopBridge';
 
 const SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -104,4 +105,26 @@ export async function encodePng(
     offset += part.length;
   }
   return png;
+}
+
+/**
+ * Export › PNG, once this module has loaded: encodes the pixels the viewer
+ * drew, saves the file and says how that went. This lived inline in
+ * `App.tsx` after its `import()` of this module; it runs here, loaded at
+ * that same point, so the entry chunk stays under its size budget
+ * (scripts/report-bundle-sizes.mjs). A failure rejects, for the caller's
+ * catch to report.
+ */
+export async function savePngExport(
+  pixels: { rgba: Uint8Array; width: number; height: number },
+  fileName: string,
+  setStatus: (message: string) => void
+): Promise<void> {
+  const png = await encodePng(pixels.rgba, pixels.width, pixels.height);
+  const saved = await saveCadBinaryFile(fileName, 'png', png);
+  setStatus(
+    saved
+      ? `Exported a ${pixels.width} × ${pixels.height} PNG to ${fileName}.`
+      : 'PNG export cancelled.'
+  );
 }

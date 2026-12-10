@@ -825,7 +825,6 @@ import {
   useModalFocus
 } from './lib/useModalFocus';
 import {
-  downloadText,
   evalParamValue,
   exportFileStem,
   formatMeasuredQuantity,
@@ -1660,8 +1659,6 @@ const preflightCadPatch: typeof AiPatchPreflight.preflightCadPatch = (
  * read only for its Settings export, neither of which waits on the result.
  */
 const interactionDiagnostics = () => import('./lib/interactionDiagnostics');
-// Loaded on Export diagnostics only, as the interaction log is.
-const projectDiagnostics = () => import('./lib/projectDiagnostics');
 const closedOpenings = () => import('./lib/closedOpenings');
 /** A refused rebuild saved as a corpus fixture, on its Save reproduction. */
 const refusalReproduction = () => import('./lib/refusalReproduction');
@@ -17641,47 +17638,22 @@ export function App() {
     sectionRequestAbortRef.current?.abort();
     const request = new AbortController();
     sectionRequestAbortRef.current = request;
-    const { resolveSectionBoundary, resolveSectionOutline, sectionSourceOf } =
-      await import('./lib/sectionOutline');
-    if (request.signal.aborted) return;
-    if (!sectionSourceOf(view).document) {
-      // Nothing on screen has an exact section to ask for — a stand-in is
-      // drawn over the model. The clipped preview stays and says so, rather
-      // than announcing a section that is not being computed.
-      return;
-    }
-    setSectionOutline({ kind: 'computing' });
-    const current = () =>
-      token === sectionTokenRef.current && !request.signal.aborted;
-    try {
-      const next = await resolveSectionOutline(
+    // The rest runs from the module, once loaded (`settleExactSection`).
+    const outline = await import('./lib/sectionOutline');
+    await outline.settleExactSection(
+      {
         geometry,
-        view,
-        section,
-        request.signal
-      );
-      if (!current()) return;
-      if (
-        restoredSectionRequestTokenRef.current === token &&
-        pendingSectionRestoreRef.current === view.document.projectId
-      ) {
-        pendingSectionRestoreRef.current = null;
-      }
-      setSectionOutline(next);
-      // The outline is on screen; its curved edges are checked after it,
-      // under the same token and signal, and it reads "Checking" until then.
-      const settled = await resolveSectionBoundary(
-        geometry,
-        view,
-        next,
-        request.signal
-      );
-      if (settled !== next && current()) setSectionOutline(settled);
-    } finally {
-      if (sectionRequestAbortRef.current === request) {
-        sectionRequestAbortRef.current = null;
-      }
-    }
+        setSectionOutline,
+        sectionTokenRef,
+        sectionRequestAbortRef,
+        restoredSectionRequestTokenRef,
+        pendingSectionRestoreRef
+      },
+      view,
+      section,
+      token,
+      request
+    );
   }
 
   /**
@@ -24239,14 +24211,9 @@ export function App() {
         ...options,
         ...(scope.bodyIds ? { bodyIds: scope.bodyIds } : {})
       });
-      const { encodePng } = await import('./lib/pngEncode');
-      const png = await encodePng(pixels.rgba, pixels.width, pixels.height);
-      const saved = await saveCadBinaryFile(fileName, 'png', png);
-      setStatus(
-        saved
-          ? `Exported a ${pixels.width} × ${pixels.height} PNG to ${fileName}.`
-          : 'PNG export cancelled.'
-      );
+      // Encoded, saved and reported from the module (`savePngExport`).
+      const { savePngExport } = await import('./lib/pngEncode');
+      await savePngExport(pixels, fileName, setStatus);
     } catch (error) {
       setStatus(errorMessage(error, 'PNG export failed.'));
     }
@@ -25531,28 +25498,11 @@ export function App() {
     }
     const failed = (error: unknown) =>
       setStatus(errorMessage(error, 'Saving the reproduction failed.'));
-    void refusalReproduction().then((reproduction) => {
-      try {
-        const fixture = reproduction.buildRefusalReproduction({
-          document: capture.document,
-          warning: capture.warning,
-          kernel: KERNEL_BUILD
-        });
-        const fileName = reproduction.reproductionFileName(fixture);
-        downloadText(
-          fileName,
-          `${JSON.stringify(fixture, null, 2)}\n`,
-          'application/json'
-        );
-        setStatus(
-          fixture.document
-            ? `Saved a sanitized reproduction to ${fileName}. Nothing was uploaded.`
-            : `Saved ${fileName} without the model: imported geometry is not sanitized. Nothing was uploaded.`
-        );
-      } catch (error) {
-        failed(error);
-      }
-    }, failed);
+    void refusalReproduction().then(
+      (reproduction) =>
+        reproduction.saveRefusalReproduction(capture, setStatus, failed),
+      failed
+    );
   }
   function saveRefusalReproduction(
     owner: string,
@@ -25584,21 +25534,10 @@ export function App() {
     }
     try {
       // The app build loads with the export, not at boot: imported here
-      // statically it pulled its own chunk into the entry (2.5 KB).
-      const [{ createProjectDiagnosticBundle }, { APP_BUILD }] =
-        await Promise.all([projectDiagnostics(), import('./lib/appBuild')]);
-      const bundle = createProjectDiagnosticBundle(doc, {
-        remusVersion: KERNEL_BUILD.packageVersion,
-        remusCommit: KERNEL_BUILD.sourceCommit,
-        app: APP_BUILD
-      });
-      const fileName = `${exportFileStem(doc.name)}.openzcad-diagnostic.json`;
-      downloadText(
-        fileName,
-        `${JSON.stringify(bundle, null, 2)}\n`,
-        'application/json'
-      );
-      reportSupportExport(`Exported sanitized diagnostics to ${fileName}.`);
+      // statically it pulled its own chunk into the entry (2.5 KB). The
+      // bundle is built and downloaded there (`downloadProjectDiagnostics`).
+      const { downloadProjectDiagnostics } = await import('./lib/appBuild');
+      reportSupportExport(downloadProjectDiagnostics(doc));
     } catch (error) {
       reportSupportExport(errorMessage(error, 'Diagnostic export failed.'));
     }
@@ -25606,17 +25545,9 @@ export function App() {
 
   async function handleExportInteractionLog() {
     try {
-      const file = await (
-        await interactionDiagnostics()
-      ).interactionLogFile(KERNEL_BUILD);
-      if (!file) {
-        reportSupportExport(
-          'No direct-edit attempts have been recorded on this device yet.'
-        );
-        return;
-      }
-      downloadText(file.fileName, file.text, 'application/json');
-      reportSupportExport(file.message);
+      // Read, downloaded and worded there (`downloadInteractionLog`).
+      const diagnostics = await interactionDiagnostics();
+      reportSupportExport(await diagnostics.downloadInteractionLog());
     } catch (error) {
       reportSupportExport(
         errorMessage(error, 'Interaction log export failed.')
