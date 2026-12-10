@@ -74,7 +74,11 @@ import {
   cloneDerivedSharingBodyGeometry,
   derivedSizeOfSharingBodyGeometry
 } from './exactRebuildCache';
-import { GeometryWorkerQueue } from './geometryWorkerQueue';
+import {
+  GeometryWorkerQueue,
+  MessageBarrier,
+  type MessageBarrierMessage
+} from './geometryWorkerQueue';
 import {
   TopologyTransport,
   type TopologyJson,
@@ -961,6 +965,11 @@ export type GeometrySheetMetalFlatPatternResult =
     };
 
 export type GeometryWorkerResult =
+  /**
+   * #2974: the worker asks to have this posted straight back, to know it
+   * has read every message sent before it (`MessageBarrier`).
+   */
+  | MessageBarrierMessage
   | {
       /**
        * A text face a geometry preview was built without has loaded. A
@@ -3833,7 +3842,12 @@ async function completePendingAnalysis(
   }
 }
 
-const queue = new GeometryWorkerQueue<GeometryWorkerJob>(execute);
+const messageBarrier = new MessageBarrier((message) =>
+  self.postMessage(message)
+);
+const queue = new GeometryWorkerQueue<GeometryWorkerJob>(execute, () =>
+  messageBarrier.wait()
+);
 let refinementGeneration = 0;
 let refinementTimer: ReturnType<typeof setTimeout> | undefined;
 let refinedPreviewKey: string | undefined;
@@ -3844,7 +3858,14 @@ function previewRefinementKey(document: ProjectDocument): string {
   return `${document.projectId}:${document.featureOrder.slice(0, -1).join(',')}`;
 }
 
-self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
+self.onmessage = (
+  event: MessageEvent<GeometryWorkerRequest | MessageBarrierMessage>
+) => {
+  // Not input: the main thread's echo of a read barrier (#2974).
+  if (event.data.type === 'message-barrier') {
+    messageBarrier.settle(event.data.id);
+    return;
+  }
   // Not input: preparing the kernel must not cancel a queued warm-up.
   if (event.data.type === 'prepare-kernel') {
     void loadExactKernel();

@@ -1097,6 +1097,13 @@ export function useGeometryWorker(host: GeometryWorkerHost): GeometryWorkerApi {
       > | null = null;
       worker.onmessage = (event: MessageEvent<GeometryWorkerResult>) => {
         let message = event.data;
+        // #2974: straight back, behind everything posted before it; the
+        // worker starts a background job only once it reads this.
+        if (message.type === 'message-barrier') {
+          lastWorkerMessageAt = Date.now();
+          worker.postMessage(message);
+          return;
+        }
         // #2554: a source a kept build waited on counts as a font does.
         if (
           message.type === 'fonts-arrived' ||
