@@ -90,18 +90,16 @@ export function bodyIsolationState(
   if (previewing) return { kind: 'suspended' };
   if (removed) {
     const followed = recorded.followed ?? [];
-    // A body hidden before isolating stays hidden under its new id, on Exit
-    // and in the view saved while isolated.
-    const move = (bodyId: string, path: readonly string[]): IsolationState => ({
-      kind: 'moved',
-      bodyId,
-      followed: path,
-      priorHidden: new Set(
-        [...recorded.priorHidden].map((id) =>
-          id === recorded.bodyId ? bodyId : id
-        )
-      )
-    });
+    // The body isolation moves to takes the isolated body's own choice from
+    // before isolating, on Exit and in the view saved while isolated. Every
+    // other id keeps its choice, the one left behind included, so an Undo
+    // that brings that body back finds it as the user left it.
+    const move = (bodyId: string, path: readonly string[]): IsolationState => {
+      const priorHidden = new Set(recorded.priorHidden);
+      if (priorHidden.has(recorded.bodyId)) priorHidden.add(bodyId);
+      else priorHidden.delete(bodyId);
+      return { kind: 'moved', bodyId, followed: path, priorHidden };
+    };
     const successor = successorOf(recorded.bodyId);
     if (successor !== null && bodyIds.includes(successor))
       return move(successor, [...followed, recorded.bodyId]);
