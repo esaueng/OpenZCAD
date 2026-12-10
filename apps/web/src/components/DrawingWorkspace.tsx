@@ -2,6 +2,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -4403,6 +4404,7 @@ function ToleranceFields(props: {
   // v156: why the last typed amount was refused, until another is taken.
   const [refusal, setRefusal] = useState<string | null>(null);
   useEffect(() => setRefusal(null), [selected.annotationId]);
+  const refusalId = useId();
   const angular = (
     DRAWING_ANGLE_DIMENSION_KINDS as readonly DrawingDimension['kind'][]
   ).includes(selected.kind);
@@ -4444,11 +4446,14 @@ function ToleranceFields(props: {
         : { upper: other, lower: typed };
     const inPair = storedDrawingToleranceAmount(value / factor);
     if (inPair !== null)
-      return set({
-        kind: pair.kind,
-        ...join(inPair, edited === 'upper' ? pair.lower : pair.upper),
-        ...(pairUnits === undefined ? {} : { units: pairUnits })
-      });
+      return set(
+        {
+          kind: pair.kind,
+          ...join(inPair, edited === 'upper' ? pair.lower : pair.upper),
+          ...(pairUnits === undefined ? {} : { units: pairUnits })
+        },
+        edited
+      );
     const typed = storedDrawingToleranceAmount(value);
     if (typed === null) return setRefusal(roundingRefusal(value, typedUnit));
     const other = storedDrawingToleranceAmount(
@@ -4458,9 +4463,39 @@ function ToleranceFields(props: {
       return setRefusal(
         `${amountText(value)} ${typedUnit} would round in ${UNIT_NAMES[pairUnits ?? props.units].toLowerCase()}, the units this tolerance is in, and its other bound would round in ${UNIT_NAMES[props.units].toLowerCase()}.`
       );
-    set({ kind: pair.kind, ...join(typed, other), ...printed });
+    set({ kind: pair.kind, ...join(typed, other), ...printed }, edited);
   };
-  const set = (next: DrawingTolerance | null) => {
+  /**
+   * #2287: why a typed amount leaves a tolerance the document refuses,
+   * named against the field it was typed in, as the editor's other
+   * refusals (and an assembly limit's minimum and maximum) are, so the
+   * field never just reverts.
+   */
+  const invalidRefusal = (
+    next: DrawingTolerance,
+    edited: 'upper' | 'lower' | 'amount' | undefined
+  ): string => {
+    const signed = (amount: number) =>
+      `${amount > 0 ? '+' : ''}${amountText(amount)}${typedUnit === '°' ? '' : ' '}${typedUnit}`;
+    if (
+      'upper' in next &&
+      next.upper <= next.lower &&
+      tolerance &&
+      'upper' in tolerance
+    ) {
+      if (edited === 'lower')
+        return `The lower deviation must be below the upper, ${signed(shown(tolerance.upper))}.`;
+      if (edited === 'upper')
+        return `The upper deviation must be above the lower, ${signed(shown(tolerance.lower))}.`;
+    }
+    if (next.kind === 'symmetric' && next.value <= 0)
+      return 'The ± amount must be greater than zero.';
+    return `The dimension ${drawingToleranceError(next)}.`;
+  };
+  const set = (
+    next: DrawingTolerance | null,
+    edited?: 'upper' | 'lower' | 'amount'
+  ) => {
     // v105: a toleranced diameter states its diameter, not a hole's
     // callout, so a thread class goes with the callout.
     const { tolerance: _previous, ...kept } = selected;
@@ -4468,7 +4503,8 @@ function ToleranceFields(props: {
       next && 'threadClass' in kept
         ? (({ threadClass: _thread, ...other }) => other)(kept)
         : kept;
-    if (next && drawingToleranceError(next)) return;
+    if (next && drawingToleranceError(next))
+      return setRefusal(invalidRefusal(next, edited));
     // v156: a new tolerance is at least the floor; what this one already
     // states keeps its meaning.
     const floor =
@@ -4552,6 +4588,7 @@ function ToleranceFields(props: {
           label="±"
           value={shown(tolerance.value)}
           disabled={!editable}
+          describedBy={refusal ? refusalId : undefined}
           onCommit={(value) => {
             const stored = storedTypedAmount(
               value,
@@ -4561,11 +4598,14 @@ function ToleranceFields(props: {
             );
             if (!stored) setRefusal(roundingRefusal(value, typedUnit));
             else
-              set({
-                kind: 'symmetric',
-                value: stored.amount,
-                ...(angular ? {} : { units: stored.units })
-              });
+              set(
+                {
+                  kind: 'symmetric',
+                  value: stored.amount,
+                  ...(angular ? {} : { units: stored.units })
+                },
+                'amount'
+              );
           }}
         />
       )}
@@ -4575,12 +4615,14 @@ function ToleranceFields(props: {
             label="Upper"
             value={shown(tolerance.upper)}
             disabled={!editable}
+            describedBy={refusal ? refusalId : undefined}
             onCommit={(upper) => setBound(tolerance, 'upper', upper)}
           />
           <AmountField
             label="Lower"
             value={shown(tolerance.lower)}
             disabled={!editable}
+            describedBy={refusal ? refusalId : undefined}
             onCommit={(lower) => setBound(tolerance, 'lower', lower)}
           />
         </div>
@@ -4597,7 +4639,7 @@ function ToleranceFields(props: {
           </p>
         )}
       {refusal && (
-        <p className="drawing-hint" role="alert">
+        <p className="drawing-hint" role="alert" id={refusalId}>
           {refusal}
         </p>
       )}
@@ -4608,12 +4650,15 @@ function ToleranceFields(props: {
 /**
  * A tolerance amount as typed: kept as text until committed, so "-0.05"
  * survives its intermediate "-" and "-0.0"; a value the tolerance refuses
- * (an upper below its lower, a non-positive ±) reverts.
+ * (an upper below its lower, a non-positive ±) reverts, and the editor
+ * says why in the message `describedBy` names (#2287).
  */
 function AmountField(props: {
   label: string;
   value: number;
   disabled: boolean;
+  /** The id of the editor's refusal, while one is shown. */
+  describedBy?: string;
   onCommit: (value: number) => void;
 }) {
   const [draft, setDraft] = useState(amountText(props.value));
@@ -4635,6 +4680,7 @@ function AmountField(props: {
         value={draft}
         disabled={props.disabled}
         aria-label={`Tolerance ${props.label === '±' ? 'amount' : props.label.toLowerCase()}`}
+        aria-describedby={props.describedBy}
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={(event) => {
