@@ -55,6 +55,10 @@ import { datumPlaneRows } from '../../lib/datumPlanes';
 import { useKeyboardRowEnter } from '../../lib/keyboardRowEnter';
 import { datumAxisRows } from '../../lib/datumAxes';
 import {
+  referenceImageDatumNote,
+  referenceImageDatumState
+} from '../../lib/referenceImageDisplay';
+import {
   projectionRoleLabel,
   sketchProjectionRows
 } from '../../lib/sketch/projection';
@@ -1197,6 +1201,16 @@ export function ObjectsPanel({
         {images.map((image) => {
           const hidden = hiddenReferenceImageIds?.has(image.imageId) ?? false;
           const selected = selectedReferenceImageId === image.imageId;
+          // #2343: a picture its datum cannot carry says so, apart from the
+          // eye, which is only the user's own show or hide.
+          const datumState = document
+            ? referenceImageDatumState(document, image.plane)
+            : null;
+          const unavailable =
+            datumState &&
+            (datumState.state !== 'unresolved' || !geometryPending)
+              ? datumState
+              : null;
           return (
             <div
               key={image.imageId}
@@ -1207,7 +1221,7 @@ export function ObjectsPanel({
                 type="button"
                 className="body-row-main"
                 aria-pressed={selected}
-                aria-description="Reference image. Not part of the model or its exports."
+                aria-description={`Reference image. Not part of the model or its exports.${unavailable ? ` ${referenceImageDatumNote(unavailable)}` : ''}`}
                 title={`${image.name} — reference image · click to place, scale or fade it`}
                 onClick={() => onSelectReferenceImage?.(image.imageId)}
               >
@@ -1215,7 +1229,18 @@ export function ObjectsPanel({
                   <ImageIcon size={13} aria-hidden="true" />
                 </span>
                 <span className="feature-name">{image.name}</span>
-                {liveOnlyImage(image.imageId) ? LIVE_ONLY_FLAG : null}
+                {liveOnlyImage(image.imageId) ? (
+                  LIVE_ONLY_FLAG
+                ) : unavailable ? (
+                  <span
+                    className={`feature-flag${unavailable.state === 'deleted' || unavailable.state === 'unresolved' ? ' error' : ''}`}
+                    title={referenceImageDatumNote(unavailable)}
+                  >
+                    {unavailable.state === 'rolled-back'
+                      ? 'plane rolled back'
+                      : `plane ${unavailable.state}`}
+                  </span>
+                ) : null}
               </button>
               {onHiddenReferenceImageIdsChange ? (
                 <button

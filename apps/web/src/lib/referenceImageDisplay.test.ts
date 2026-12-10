@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addDatumPlane,
   createProjectDocument,
-  addReferenceImage
+  addReferenceImage,
+  listFeaturesInOrder
 } from '@openzcad/document-core';
 import {
+  FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY,
+  FEATURE_SUPPRESSED_METADATA_KEY,
   toUserId,
   type ArtifactId,
   type FeatureId,
@@ -12,10 +16,14 @@ import {
   type ReferenceImageId
 } from '@openzcad/shared';
 import {
+  referenceImageDatumLabel,
+  referenceImageDatumNote,
+  referenceImageDatumState,
   referenceImageDisplays,
   referenceImageFrame,
   referenceImageInsertPlane,
-  referenceImagePlaneMissing
+  referenceImagePlaneMissing,
+  referenceImagesOnShiftedDatum
 } from './referenceImageDisplay';
 
 function image(extra: Partial<ReferenceImage> = {}): ReferenceImage {
@@ -166,6 +174,151 @@ describe('reference image placement', () => {
     );
     expect(frame.xAxis.x).toBeCloseTo(Math.SQRT1_2);
     expect(frame.xAxis.y).toBeCloseTo(Math.SQRT1_2);
+  });
+});
+
+describe('referenceImagesOnShiftedDatum', () => {
+  // #2342: an oblique offset datum, tilted 45° about X, with one image on it
+  // and one on Top. Its Plane card previews the offset 7 further out.
+  const datumFeatureId = 'feature_datum' as FeatureId;
+  const root = Math.SQRT1_2;
+  const oblique: ProjectDocument = (() => {
+    const onDatum = withImage(
+      image({
+        plane: { type: 'datum', datumFeatureId },
+        center: { u: 5, v: 2 }
+      })
+    );
+    const both = addReferenceImage(onDatum, {
+      image: image({ imageId: 'rimg_two' as ReferenceImageId })
+    });
+    return {
+      ...both,
+      derived: {
+        ...both.derived,
+        datumFrames: {
+          [datumFeatureId]: {
+            origin: { x: 0, y: 0, z: 3 },
+            u: { x: 1, y: 0, z: 0 },
+            v: { x: 0, y: root, z: root },
+            normal: { x: 0, y: -root, z: root }
+          }
+        }
+      }
+    };
+  })();
+
+  it('carries the datum’s images along its normal with the previewed offset', () => {
+    const shown = referenceImageDisplays(oblique, new Set(), null);
+    expect(shown.map((one) => one.datumFeatureId)).toEqual([
+      datumFeatureId,
+      undefined
+    ]);
+    const before = shown[0]!.frame.center;
+    const moved = referenceImagesOnShiftedDatum(shown, datumFeatureId, 7);
+    // Exactly where the plane ghost's origin moves: 7 along its normal.
+    expect(close(moved[0]!.frame.center)).toEqual(
+      close({
+        x: before.x,
+        y: before.y - 7 * root,
+        z: before.z + 7 * root
+      })
+    );
+    expect(moved[0]!.frame.xAxis).toEqual(shown[0]!.frame.xAxis);
+    expect(moved[0]!.frame.normal).toEqual(shown[0]!.frame.normal);
+    // The image on Top stays put.
+    expect(moved[1]).toBe(shown[1]);
+  });
+
+  it('leaves the images alone at no shift or for another datum', () => {
+    const shown = referenceImageDisplays(oblique, new Set(), null);
+    expect(referenceImagesOnShiftedDatum(shown, datumFeatureId, 0)).toBe(shown);
+    expect(
+      referenceImagesOnShiftedDatum(shown, 'feature_other' as FeatureId, 7)
+    ).toBe(shown);
+  });
+});
+
+describe('referenceImageDatumState', () => {
+  // #2343: the image's datum, by name and with why it draws nothing.
+  function onDatum(metadataKey: string | null, built: boolean) {
+    const added = addDatumPlane(
+      createProjectDocument('Images', toUserId('test')),
+      {
+        name: 'Tilted datum',
+        definition: {
+          kind: 'offset',
+          source: { type: 'canonical', plane: 'XY', offset: 0 },
+          offset: 5
+        }
+      }
+    );
+    const document = structuredClone(added.document);
+    const node = listFeaturesInOrder(document).find(
+      (feature) => feature.featureId === added.featureId
+    )!;
+    if (metadataKey)
+      document.nodes[node.id] = {
+        ...node,
+        metadata: { ...node.metadata, [metadataKey]: true }
+      };
+    if (built)
+      document.derived = {
+        ...document.derived,
+        datumFrames: {
+          [added.featureId]: {
+            origin: { x: 0, y: 0, z: 5 },
+            u: { x: 1, y: 0, z: 0 },
+            v: { x: 0, y: 1, z: 0 },
+            normal: { x: 0, y: 0, z: 1 }
+          }
+        }
+      };
+    return {
+      document,
+      plane: { type: 'datum' as const, datumFeatureId: added.featureId }
+    };
+  }
+
+  it('names a suppressed datum and says why the image is not drawn', () => {
+    const { document, plane } = onDatum(FEATURE_SUPPRESSED_METADATA_KEY, false);
+    const state = referenceImageDatumState(document, plane)!;
+    expect(state).toEqual({ state: 'suppressed', datumName: 'Tilted datum' });
+    expect(referenceImageDatumLabel(state)).toBe('Tilted datum (suppressed)');
+    expect(referenceImageDatumNote(state)).toMatch(
+      /^Tilted datum is suppressed, so the image isn’t drawn/
+    );
+  });
+
+  it('tells a rolled-back, unresolved and deleted datum apart', () => {
+    const rolled = onDatum(FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY, false);
+    expect(
+      referenceImageDatumLabel(
+        referenceImageDatumState(rolled.document, rolled.plane)!
+      )
+    ).toBe('Tilted datum (rolled back)');
+    const building = onDatum(null, false);
+    expect(referenceImageDatumState(building.document, building.plane)).toEqual(
+      { state: 'unresolved', datumName: 'Tilted datum' }
+    );
+    expect(
+      referenceImageDatumState(building.document, {
+        type: 'datum',
+        datumFeatureId: 'feature_gone' as FeatureId
+      })
+    ).toEqual({ state: 'deleted' });
+  });
+
+  it('is null for a built datum or an image on another plane', () => {
+    const built = onDatum(null, true);
+    expect(referenceImageDatumState(built.document, built.plane)).toBeNull();
+    expect(
+      referenceImageDatumState(built.document, {
+        type: 'canonical',
+        plane: 'XY',
+        offset: 0
+      })
+    ).toBeNull();
   });
 });
 

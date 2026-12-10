@@ -24,6 +24,11 @@ import {
   picturePointAt,
   type BoxInsets
 } from '../../lib/referenceImagePick';
+import {
+  referenceImageDatumLabel,
+  referenceImageDatumNote,
+  referenceImageDatumState
+} from '../../lib/referenceImageDisplay';
 
 /**
  * I05: the card for one reference image — its plane, position, turn, width
@@ -206,6 +211,18 @@ export function ReferenceImageWorkspaceCard({
   const changed = changes !== null && Object.keys(changes).length > 1;
 
   const choice = planeChoiceOf(plane);
+  // #2343: the saved datum stays a choice by its own name while it is
+  // suppressed, rolled back or deleted (the only datums not offered).
+  // Without its option the selector showed Top (XY), which choosing could
+  // not then select. A draft can only pick an offered datum or this one.
+  const savedDatumId =
+    image.plane.type === 'datum' ? image.plane.datumFeatureId : null;
+  const savedDatumState =
+    savedDatumId !== null &&
+    !datumPlanes.some((datum) => datum.featureId === savedDatumId)
+      ? referenceImageDatumState(document, image.plane)
+      : null;
+  const datumState = referenceImageDatumState(document, plane);
   const choosePlane = (next: string) => {
     if (next === 'stored-face') return;
     if (next === 'selected-face') {
@@ -304,6 +321,11 @@ export function ReferenceImageWorkspaceCard({
                   {datum.name}
                 </option>
               ))}
+              {savedDatumState ? (
+                <option value={`datum:${savedDatumId}`}>
+                  {referenceImageDatumLabel(savedDatumState)}
+                </option>
+              ) : null}
               {plane.type === 'face' || plane.type === 'frame' ? (
                 <option value="stored-face">
                   {plane.type === 'face' ? 'Face' : 'Face (fixed)'}
@@ -314,11 +336,8 @@ export function ReferenceImageWorkspaceCard({
               ) : null}
             </select>
           </label>
-          {plane.type === 'datum' &&
-          !document.derived.datumFrames?.[plane.datumFeatureId] ? (
-            <p className="muted">
-              The plane hasn’t resolved, so the image isn’t drawn yet.
-            </p>
+          {datumState ? (
+            <p className="muted">{referenceImageDatumNote(datumState)}</p>
           ) : null}
           {selectedFacePlane && 'reason' in selectedFacePlane ? (
             <p className="muted">{selectedFacePlane.reason}</p>
