@@ -289,6 +289,122 @@ describe('assembly kinematics (AS02)', () => {
     );
   });
 
+  it('drags the ball turn chosen for it about that turn’s current axis (#2379)', () => {
+    const parentFrame: AssemblyFrame = {
+      origin: v(3, -2, 5),
+      zAxis: v(0.6, 0, 0.8),
+      xAxis: v(0.8, 0, -0.6)
+    };
+    const childFrame: AssemblyFrame = {
+      origin: v(1, 1, 1),
+      zAxis: v(0, 1, 0),
+      xAxis: v(1, 0, 0)
+    };
+    // The moving part is reached forward (cup fixed, the stem's follower
+    // dragged) or from the child side (stem fixed, the cup dragged).
+    const ballSet = (forward: boolean, values: number[]): AssemblySet => ({
+      components: [
+        component('cup', forward),
+        component('stem', !forward),
+        component('tip')
+      ],
+      joints: [
+        joint('ball', 'ball', 'cup', 'stem', values, {
+          parent: parentFrame,
+          child: childFrame
+        }),
+        joint('mount', 'rigid', forward ? 'stem' : 'cup', 'tip')
+      ],
+      positions: [],
+      studies: []
+    });
+    const probes = [v(0, 0, 0), v(10, -4, 7), v(-3, 8, 2)];
+    // Distinct turns, and one near the 90° Y turn where Turn Z and Turn X
+    // line up.
+    for (const start of [
+      [70, 89.75, -55],
+      [25, -40, 130]
+    ]) {
+      for (const forward of [true, false]) {
+        const moving = forward ? 'stem' : 'cup';
+        for (const dof of [0, 1, 2]) {
+          const set = ballSet(forward, start);
+          const solution = solveAssembly(set);
+          const spec = dragSpecFor(
+            set,
+            solution,
+            'tip',
+            new Map([['ball', dof]])
+          );
+          expect(spec?.jointId).toBe('ball');
+          expect(spec?.dof).toBe(dof);
+          expect(spec?.unit).toBe('deg');
+          expect(spec?.startValue).toBe(start[dof]);
+          expect(spec?.direction).toBe(forward ? 1 : -1);
+          const axis = spec?.axis as Vector3;
+          const pivot = (spec as NonNullable<typeof spec>).axisFrame.origin;
+          // Changing that turn alone, the other two held, turns the moving
+          // part (and its follower) about the spec's axis by that much.
+          const step = 7;
+          const bumped = [...start];
+          bumped[dof] = (bumped[dof] as number) + step;
+          const after = solveAssembly(ballSet(forward, bumped));
+          const turn = axisAngleQuaternion(
+            axis,
+            ((forward ? 1 : -1) * step * Math.PI) / 180
+          );
+          for (const id of [moving, 'tip']) {
+            const before = solution.poses.get(id) as RigidTransform;
+            const moved = after.poses.get(id) as RigidTransform;
+            for (const probe of probes) {
+              const p = transformPoint(before, probe);
+              const turned = rotateVector(turn, {
+                x: p.x - pivot.x,
+                y: p.y - pivot.y,
+                z: p.z - pivot.z
+              });
+              expectPoint(
+                transformPoint(moved, probe),
+                {
+                  x: pivot.x + turned.x,
+                  y: pivot.y + turned.y,
+                  z: pivot.z + turned.z
+                },
+                1e-9
+              );
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it('drags a ball’s Turn Z unless another turn is chosen, and only a ball chooses', () => {
+    const set: AssemblySet = {
+      components: [component('base', true), component('arm')],
+      joints: [joint('pin', 'revolute', 'base', 'arm', [20])],
+      positions: [],
+      studies: []
+    };
+    const solution = solveAssembly(set);
+    // A choice for a joint with one way to drag, or out of range, is ignored.
+    expect(dragSpecFor(set, solution, 'arm', new Map([['pin', 2]]))?.dof).toBe(
+      0
+    );
+    const ball: AssemblySet = {
+      ...set,
+      joints: [joint('pin', 'ball', 'base', 'arm', [20, 30, 40])]
+    };
+    const ballSolution = solveAssembly(ball);
+    expect(dragSpecFor(ball, ballSolution, 'arm')?.dof).toBe(0);
+    expect(
+      dragSpecFor(ball, ballSolution, 'arm', new Map([['pin', 3]]))?.dof
+    ).toBe(0);
+    const turnX = dragSpecFor(ball, ballSolution, 'arm', new Map([['pin', 2]]));
+    expect(turnX?.dof).toBe(2);
+    expect(turnX?.startValue).toBe(40);
+  });
+
   it('builds deterministic orthonormal frames and flips them', () => {
     const frame = frameFromAxis(v(1, 1, 1), v(0, 0, 2)) as AssemblyFrame;
     expect(frame).toEqual({

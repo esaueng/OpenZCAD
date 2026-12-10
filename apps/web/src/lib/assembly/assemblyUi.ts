@@ -54,6 +54,17 @@ export function dofLabel(kind: AssemblyJointKind, dof: number): string {
   return DOF_LABELS[kind][dof] ?? `Value ${dof + 1}`;
 }
 
+/**
+ * The motions a drag in the view can be set to move, in DOF order, for a
+ * joint that offers the choice: a ball's three turns (#2379). Null where a
+ * drag always moves the joint's first motion.
+ */
+export function viewDragDofChoices(
+  kind: AssemblyJointKind
+): readonly number[] | null {
+  return kind === 'ball' ? [0, 1, 2] : null;
+}
+
 export function dofCountLabel(count: number): string {
   return `${count} DOF`;
 }

@@ -34,7 +34,11 @@ import {
   deriveJointFrame,
   type FramePickResult
 } from '../../lib/assembly/framePick';
-import { assemblyLengthScale } from '../../lib/assembly/assemblyUi';
+import {
+  assemblyLengthScale,
+  dofLabel,
+  viewDragDofChoices
+} from '../../lib/assembly/assemblyUi';
 import { loopDragAnchored } from '../../lib/assembly/loopDrive';
 import {
   beginExplodeDrag,
@@ -100,6 +104,8 @@ interface Drag {
   pointerId: number;
   jointId: string;
   unit: 'deg' | 'mm';
+  /** The motion's name before its value on the chip, where the user chose it. */
+  label: string | null;
   session: AssemblyDragSession;
   startValue: number;
   /**
@@ -557,7 +563,13 @@ export class AssemblyViewport {
       runtime.editDrivers,
       view.staleComponents
     );
-    const spec = dragSpecFor(view.set, solution, press.componentId);
+    // #2379: a ball drags the turn its details chose.
+    const spec = dragSpecFor(
+      view.set,
+      solution,
+      press.componentId,
+      runtime.dragDofs
+    );
     const joint = spec
       ? view.set.joints.find((j) => j.id === spec.jointId)
       : null;
@@ -606,6 +618,9 @@ export class AssemblyViewport {
       pointerId: press.pointerId,
       jointId: joint.id,
       unit: spec.unit,
+      label: viewDragDofChoices(joint.kind)
+        ? dofLabel(joint.kind, spec.dof)
+        : null,
       session,
       startValue: spec.startValue,
       previousOverrides: runtime.editOverrides,
@@ -648,12 +663,14 @@ export class AssemblyViewport {
         : undefined;
       this.showChip(
         event,
-        formatAssemblyDragValue(
-          held ?? shown.value,
-          drag.unit,
-          held !== undefined ? null : shown.atLimit,
-          this.view?.lengthUnit
-        ) + (held !== undefined ? ' · stopped' : ''),
+        (drag.label ? `${drag.label} ` : '') +
+          formatAssemblyDragValue(
+            held ?? shown.value,
+            drag.unit,
+            held !== undefined ? null : shown.atLimit,
+            this.view?.lengthUnit
+          ) +
+          (held !== undefined ? ' · stopped' : ''),
         shown.atLimit !== null || held !== undefined
       );
     }
@@ -754,7 +771,12 @@ export class AssemblyViewport {
     }
     const draggable =
       view.exploded ||
-      dragSpecFor(view.set, view.solution, hit.componentId) !== null;
+      dragSpecFor(
+        view.set,
+        view.solution,
+        hit.componentId,
+        getAssemblyRuntime().dragDofs
+      ) !== null;
     this.setCursor(draggable ? 'grab' : 'pointer');
   }
 
