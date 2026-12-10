@@ -9,4 +9,5 @@ faster style recalculation from #2748 had put every read inside them. The
 3D mouse twist and roll in `test/e2e/space-mouse.spec.ts` let go in the page
 on the first frame past the threshold, so a slow poll can no longer turn the
 view a full circle. The autosave-debounce case in `test/e2e/cloud-sync.spec.ts`
-installs its fake clock at an explicit time and pauses a fixed step after it.
+fixes the fake clock's wall time before pausing at that same time, so a
+stalled runner cannot leave the pause in the past.
