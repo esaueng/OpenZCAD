@@ -126,6 +126,29 @@ export function formatAssemblyValue(
 }
 
 /**
+ * A position along a sweep's motion as its results show it: a study's
+ * seconds to two decimals, a joint's value as {@link formatAssemblyValue}
+ * rounds it. A margin beside a shown position is measured from this.
+ */
+export function roundSweepPosition(
+  value: number,
+  unit: AssemblyDofUnit | 's',
+  lengthUnit: UnitSystem = 'mm'
+): number {
+  const decimals =
+    unit === 's'
+      ? 2
+      : unit === 'deg'
+        ? 1
+        : assemblyLengthScale(lengthUnit).decimals;
+  const scale = 10 ** decimals;
+  return Math.round(value * scale) / scale;
+}
+
+/** More decimals than any sweep needs, and within what `toFixed` takes. */
+const SWEEP_SPAN_MAX_DECIMALS = 12;
+
+/**
  * A sweep's spacing or error bound along its motion, in the motion's unit
  * (a study's seconds, a joint's degrees or length): at least the unit's
  * usual decimals (two for seconds), and more where it takes them to show
@@ -147,13 +170,17 @@ export function formatSweepSpan(
         : assemblyLengthScale(lengthUnit).decimals;
   const decimals =
     value > 0 && Number.isFinite(value)
-      ? Math.max(base, -Math.floor(Math.log10(value)))
+      ? Math.min(
+          SWEEP_SPAN_MAX_DECIMALS,
+          Math.max(base, -Math.floor(Math.log10(value)))
+        )
       : base;
   const scale = 10 ** decimals;
-  // Up past a hair of floating-point noise: 0.01 stays 0.01.
+  // Up, once the product's floating-point noise past 15 significant digits
+  // is dropped: 0.01 stays 0.01, and anything truly above a step goes up.
   const rounded =
     round === 'up'
-      ? Math.ceil(value * scale - 1e-9) / scale
+      ? Math.ceil(Number((value * scale).toPrecision(15))) / scale
       : Math.round(value * scale) / scale;
   const text = (Object.is(rounded, -0) ? 0 : rounded).toFixed(decimals);
   return unit === 's'

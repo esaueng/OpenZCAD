@@ -45,6 +45,13 @@ describe('assembly presentation helpers', () => {
     expect(formatSweepSpan(0.5, 's', 'mm', 'up')).toBe('0.5 s');
     expect(formatSweepSpan(10, 's')).toBe('10 s');
     expect(formatSweepSpan(0, 's', 'mm', 'up')).toBe('0 s');
+    // A bound a hair above a step still goes up; a vanishing one stays
+    // positive instead of asking toFixed for 102 decimals.
+    expect(formatSweepSpan(1.1520000001 / 384, 's', 'mm', 'up')).toBe(
+      '0.004 s'
+    );
+    expect(formatSweepSpan(1e-100 / 384, 's', 'mm', 'up')).toBe('1e-12 s');
+    expect(formatSweepSpan(1e-100 / 24, 's')).toBe('0 s');
     // Turns and lengths keep their decimals, a bound rounded up.
     expect(formatSweepSpan(10, 'deg')).toBe('10.0°');
     expect(formatSweepSpan(10 / 16, 'deg', 'mm', 'up')).toBe('0.7°');

@@ -30,7 +30,8 @@ import { assemblyRuntime } from '../../lib/assembly/assemblyRuntime';
 import {
   dofLabel,
   formatAssemblyValue,
-  formatSweepSpan
+  formatSweepSpan,
+  roundSweepPosition
 } from '../../lib/assembly/assemblyUi';
 import {
   NO_INTERFERENCE_ROWS,
@@ -251,7 +252,7 @@ export function AssemblyMotionInterference({
 
   const format = (value: number, unit: AssemblyDofUnit | 's') =>
     unit === 's'
-      ? `${formatNumber(Math.round(value * 100) / 100)} s`
+      ? `${formatNumber(roundSweepPosition(value, unit))} s`
       : formatAssemblyValue(value, unit, document.units);
   // A spacing, and an upper bound on where a start or end lies: rounded up
   // and never shown as zero (#2314).
@@ -259,6 +260,17 @@ export function AssemblyMotionInterference({
     formatSweepSpan(value, unit, document.units);
   const bound = (value: number, unit: AssemblyDofUnit | 's') =>
     formatSweepSpan(value, unit, document.units, 'up');
+  // How far before a shown start (after a shown end) a turn can lie,
+  // measured from the position as shown: "up to 0.009 s before 0.3 s"
+  // reaches back past the last position decided clear, 0.2917 s.
+  const margins = (
+    stretch: AssemblySweptPair['overlaps'][number],
+    unit: AssemblyDofUnit | 's'
+  ) => {
+    const from = roundSweepPosition(stretch.from, unit, document.units);
+    const to = roundSweepPosition(stretch.to, unit, document.units);
+    return `it may start up to ${bound(Math.max(0, from - (stretch.from - stretch.fromWithin)), unit)} before ${format(stretch.from, unit)} and end up to ${bound(Math.max(0, stretch.to + stretch.toWithin - to), unit)} after ${format(stretch.to, unit)}`;
+  };
 
   const start = () => {
     if (!selected || selected.unavailable) return;
@@ -624,10 +636,7 @@ export function AssemblyMotionInterference({
                         ) ? (
                           <p>
                             {`Positions that could not be checked exactly lie beside this overlap: ${pair.overlaps
-                              .map(
-                                (stretch) =>
-                                  `it may start up to ${bound(stretch.fromWithin, done.unit)} before ${format(stretch.from, done.unit)} and end up to ${bound(stretch.toWithin, done.unit)} after ${format(stretch.to, done.unit)}`
-                              )
+                              .map((stretch) => margins(stretch, done.unit))
                               .join('; ')}.`}
                           </p>
                         ) : null}
