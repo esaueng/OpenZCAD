@@ -4486,6 +4486,14 @@ export interface CoincidentClaim<T> {
  * owns the segment: a later one takes it from an earlier one only by being
  * nearer by more than `depthTolerance(depth)`, so the first listed keeps a
  * tie, as before (a leader lists its own edge first).
+ *
+ * The tradeoff, by design: a segment a small body's edge lies on closely
+ * belongs to that edge even where a large body's edge, nearer the viewer,
+ * lies on it more loosely (a curved edge's tessellation 0.15 mm off its
+ * drawn line). The geometry cannot tell which edge drew it, and the
+ * tighter body is never loosened by the larger one. With one body, two
+ * edges are judged as before; a chain of three or more is judged against
+ * the closest edge, not walked in list order.
  */
 export function coincidentOwner<T>(
   claims: readonly CoincidentClaim<T>[],
