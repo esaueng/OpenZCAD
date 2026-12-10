@@ -20,7 +20,8 @@ import { projectView } from '../apps/web/src/lib/drawing/projectView';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
 import {
   composeSheetPage,
-  polylineBendsOnPaper
+  polylineBendsOnPaper,
+  polylineCurvesOnPaper
 } from '../apps/web/src/lib/drawing/sheetPage';
 import {
   drawingExportFileName,
@@ -456,10 +457,17 @@ describe('#2877 sheet export of sampled curves', () => {
         views: [view],
         annotations: []
       };
-      return composeSheetPage(sheet, [{ view, projection }], {
-        projectName: 'Cut',
-        units: 'mm'
-      });
+      // As the workspace marks a view any of whose bodies it cut so.
+      return composeSheetPage(
+        sheet,
+        [
+          {
+            view,
+            projection: { ...projection, sectionApproximate: 'mesh cut' }
+          }
+        ],
+        { projectName: 'Cut', units: 'mm' }
+      );
     };
     const box = await sectioned(
       {
@@ -513,6 +521,23 @@ describe('#2877 sheet export of sampled curves', () => {
         ...circle.slice(4, 8)
       ])
     ).toBe(true);
+    // An 80 mm rim face-on, cut down to two chords: one turn of 2.8°.
+    const twoChords = [2.39932, 79.9411, 0, 80, -2.39932, 79.9411];
+    expect(polylineBendsOnPaper(twoChords)).toBe(true);
+    expect(polylineCurvesOnPaper(twoChords)).toBe(true);
+    // A 100 mm rim 3° off edge-on: the tip of its ellipse turns sharply at
+    // its middle samples, and gently beside them.
+    const tip: number[] = [];
+    for (let k = -2; k <= 2; k += 1) {
+      const t = (2 * Math.PI * k) / 100;
+      tip.push(
+        100 * Math.cos(t),
+        100 * Math.sin((3 * Math.PI) / 180) * Math.sin(t)
+      );
+    }
+    expect(polylineBendsOnPaper(tip)).toBe(true);
+    expect(polylineCurvesOnPaper(tip)).toBe(true);
+    expect(polylineCurvesOnPaper(circle)).toBe(true);
   });
 
   it('never takes a chain of straight edges for a curve (a mesh-cut section outline)', () => {
@@ -521,16 +546,18 @@ describe('#2877 sheet export of sampled curves', () => {
     const rectangle = [
       0, 0, 5, 0, 10, 0, 20, 0, 20, 4, 20, 10, 12, 10, 0, 10, 0, 3, 0, 0
     ];
-    expect(polylineBendsOnPaper(rectangle)).toBe(false);
+    // It bends, as any line with a corner does; it is not a curve.
+    expect(polylineBendsOnPaper(rectangle)).toBe(true);
+    expect(polylineCurvesOnPaper(rectangle)).toBe(false);
     // An L, a triangle and a chamfered corner: corners, not curves.
-    expect(polylineBendsOnPaper([0, 0, 10, 0, 10, 10])).toBe(false);
-    expect(polylineBendsOnPaper([0, 0, 10, 0, 5, 8, 0, 0])).toBe(false);
-    expect(polylineBendsOnPaper([0, 0, 8, 0, 10, 2, 10, 10, 0, 10, 0, 0])).toBe(
-      false
-    );
+    expect(polylineCurvesOnPaper([0, 0, 10, 0, 10, 10])).toBe(false);
+    expect(polylineCurvesOnPaper([0, 0, 10, 0, 5, 8, 0, 0])).toBe(false);
+    expect(
+      polylineCurvesOnPaper([0, 0, 8, 0, 10, 2, 10, 10, 0, 10, 0, 0])
+    ).toBe(false);
     // Float32 rounding along a straight side is not a turn.
     expect(
-      polylineBendsOnPaper([
+      polylineCurvesOnPaper([
         0, 0, 3.0000001, 0.0000002, 7, -0.0000001, 10, 0, 10, 5, 0, 5, 0, 0
       ])
     ).toBe(false);
@@ -542,6 +569,6 @@ describe('#2877 sheet export of sampled curves', () => {
         8 + 2 * Math.sin((Math.PI / 2) * (i / 8))
       );
     rounded.push(10, 10, 10, 0, 0, 0, 0, 2);
-    expect(polylineBendsOnPaper(rounded)).toBe(true);
+    expect(polylineCurvesOnPaper(rounded)).toBe(true);
   });
 });

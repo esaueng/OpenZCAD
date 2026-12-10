@@ -79,31 +79,22 @@ export interface SheetStroke {
 const SAMPLED_BEND_MM = 1e-3;
 /**
  * The turn, in radians, below which a vertex is taken as on a straight run
- * (a cut or a sample along a straight edge, or a float32 mesh's rounding).
- * A curve sampled to the display tolerance turns by far more at each sample.
+ * (a crossing along a straight side, or a mesh's rounding).
  */
 const SAMPLED_MIN_TURN = 1e-3;
 /**
- * The largest turn a sample of a curve makes: the display tessellation turns
- * by at most 0.24 rad in space (`display-tessellation.ts`), and a projection
- * leaves gentler turns along every curve. A larger turn is a corner.
+ * The largest turn taken as a curve's rather than a corner's: the display
+ * tessellation turns by at most 0.24 rad in space (`display-tessellation.ts`),
+ * and a projection leaves turns at least that gentle somewhere along every
+ * curve it draws. A larger turn is a corner.
  */
 const SAMPLED_MAX_TURN = (40 * Math.PI) / 180;
 
-/**
- * #2877: whether flat `[x0, y0, x1, y1, …]` paper points are a curve drawn
- * as its chords. A projected edge or silhouette that bends is one; but a
- * line may also be a chain of straight edges, such as the cut outline of a
- * section the kernel could not cut exactly (`meshSection.ts`), whose
- * corners bend it too. So a line is a sampled curve when it strays more than
- * `SAMPLED_BEND_MM` off the line through its first point and the point
- * farthest from it, and two of its turns in a row (vertices on a straight
- * run aside, the closing one of a closed line included) turn the same way,
- * each gently, as successive samples of one curve do and a polygon's
- * corners do not. A heuristic: a chain of straight edges meeting at gentle,
- * same-way corners reads as a curve. Linear in the points.
- */
-export function polylineBendsOnPaper(points: readonly number[]): boolean {
+/** The points of a flat `[x0, y0, …]` line, repeated points dropped. */
+function distinctPoints(points: readonly number[]): {
+  xs: number[];
+  ys: number[];
+} {
   const xs: number[] = [];
   const ys: number[] = [];
   for (let i = 0; i + 1 < points.length; i += 2) {
@@ -114,6 +105,19 @@ export function polylineBendsOnPaper(points: readonly number[]): boolean {
     xs.push(x);
     ys.push(y);
   }
+  return { xs, ys };
+}
+
+/**
+ * #2877: whether flat `[x0, y0, x1, y1, …]` paper points leave the straight
+ * line through them by more than `SAMPLED_BEND_MM`, measured from the line
+ * through the first point and the point farthest from it (which a closed
+ * curve, first point repeated last, has too). A projected view line is one
+ * edge's or one silhouette's: a straight edge projects straight, so a line
+ * that bends is a curve written as its chords. Linear in the points.
+ */
+export function polylineBendsOnPaper(points: readonly number[]): boolean {
+  const { xs, ys } = distinctPoints(points);
   const count = xs.length;
   if (count < 3) return false;
   let far = 0;
@@ -128,48 +132,67 @@ export function polylineBendsOnPaper(points: readonly number[]): boolean {
   if (farDistance <= SAMPLED_BEND_MM) return false;
   const dx = (xs[far]! - xs[0]!) / farDistance;
   const dy = (ys[far]! - ys[0]!) / farDistance;
-  let strays = false;
-  for (let i = 1; i < count && !strays; i += 1)
-    strays =
+  for (let i = 1; i < count; i += 1)
+    if (
       Math.abs((xs[i]! - xs[0]!) * dy - (ys[i]! - ys[0]!) * dx) >
-      SAMPLED_BEND_MM;
-  if (!strays) return false;
-  // The signed turn at each vertex between two others.
-  const turnAt = (a: number, b: number, c: number) =>
-    Math.atan2(
-      (xs[b]! - xs[a]!) * (ys[c]! - ys[b]!) -
-        (ys[b]! - ys[a]!) * (xs[c]! - xs[b]!),
-      (xs[b]! - xs[a]!) * (xs[c]! - xs[b]!) +
-        (ys[b]! - ys[a]!) * (ys[c]! - ys[b]!)
+      SAMPLED_BEND_MM
+    )
+      return true;
+  return false;
+}
+
+/**
+ * #2877: `polylineBendsOnPaper` for a line that may be a chain of straight
+ * edges: the cut outline of a section the kernel could not cut exactly,
+ * one closed line of the mesh's crossings (`meshSection.ts`), whose corners
+ * bend it as a curve's samples do. Such a line is a sampled curve only when
+ * it also turns gently somewhere (by more than `SAMPLED_MIN_TURN` and less
+ * than `SAMPLED_MAX_TURN`, the closing vertex of a closed line included), as
+ * a curve's samples do and a polygon's corners (square, chamfered, a
+ * hexagon's) do not. A heuristic: an approximate section of a polygon with
+ * corners gentler than 40° reads as curved. Linear in the points.
+ */
+export function polylineCurvesOnPaper(points: readonly number[]): boolean {
+  if (!polylineBendsOnPaper(points)) return false;
+  const { xs, ys } = distinctPoints(points);
+  const count = xs.length;
+  const gentle = (a: number, b: number, c: number) => {
+    const turn = Math.abs(
+      Math.atan2(
+        (xs[b]! - xs[a]!) * (ys[c]! - ys[b]!) -
+          (ys[b]! - ys[a]!) * (xs[c]! - xs[b]!),
+        (xs[b]! - xs[a]!) * (xs[c]! - xs[b]!) +
+          (ys[b]! - ys[a]!) * (ys[c]! - ys[b]!)
+      )
     );
+    return turn > SAMPLED_MIN_TURN && turn < SAMPLED_MAX_TURN;
+  };
+  for (let i = 1; i < count - 1; i += 1)
+    if (gentle(i - 1, i, i + 1)) return true;
   const closed =
     count > 3 &&
     Math.hypot(xs[count - 1]! - xs[0]!, ys[count - 1]! - ys[0]!) <= 1e-9;
-  const turns: number[] = [];
-  for (let i = 1; i < count - 1; i += 1) turns.push(turnAt(i - 1, i, i + 1));
-  // A closed line's first point is a vertex like the others.
-  if (closed) turns.push(turnAt(count - 2, 0, 1));
-  // Each turn off a straight run: its direction when gentle, else 0.
-  const ways = turns
-    .filter((turn) => Math.abs(turn) > SAMPLED_MIN_TURN)
-    .map((turn) => (Math.abs(turn) < SAMPLED_MAX_TURN ? Math.sign(turn) : 0));
-  for (let i = 1; i < ways.length; i += 1)
-    if (ways[i] !== 0 && ways[i] === ways[i - 1]) return true;
-  // Around a closed line, its last turn runs on into its first.
-  return closed && ways.length > 1 && ways[0] !== 0 && ways[0] === ways.at(-1);
+  return closed && gentle(count - 2, 0, 1);
 }
 
-/** A view's line as a stroke, marked when it is a sampled curve (#2877). */
+/**
+ * A view's line as a stroke, marked when it is a sampled curve (#2877).
+ * `chains` when the view's lines may join straight edges at corners.
+ */
 function viewStroke(
   kind: 'visible' | 'hidden',
   points: number[],
+  chains: boolean,
   closed?: boolean
 ): SheetStroke {
+  const curve = chains
+    ? polylineCurvesOnPaper(points)
+    : polylineBendsOnPaper(points);
   return {
     kind,
     points,
     ...(closed ? { closed: true as const } : {}),
-    ...(polylineBendsOnPaper(points) ? { sampled: true as const } : {})
+    ...(curve ? { sampled: true as const } : {})
   };
 }
 
@@ -2578,6 +2601,9 @@ export function composeSheetPage(
       strokes.push(...hatchStrokes(projection.hatch, toPage));
     // A detail draws only what lies inside its circle (D03, v78).
     const clip = viewClipCircle(view, context.units);
+    // #2877: a section cut from the mesh outlines its cut as one line,
+    // corners and all; every other line is one edge's or silhouette's.
+    const chains = projection.sectionApproximate !== undefined;
     // Hidden first, so a visible line drawn over a coincident hidden one wins.
     for (const [kind, lines] of [
       ['hidden', projection.hidden],
@@ -2638,8 +2664,10 @@ export function composeSheetPage(
             : undefined,
           straightDrawn
         ))
-          strokes.push(viewStroke(kind, run.points, run.closed));
-      else for (const points of pieces) strokes.push(viewStroke(kind, points));
+          strokes.push(viewStroke(kind, run.points, chains, run.closed));
+      else
+        for (const points of pieces)
+          strokes.push(viewStroke(kind, points, chains));
     }
     // M01: cosmetic threads, drawn by convention over the view's lines.
     const threads = context.cosmeticThreads?.(view);
