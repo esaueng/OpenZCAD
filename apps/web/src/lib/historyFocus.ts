@@ -148,12 +148,29 @@ function blendFacesOf(
  * selection becomes what the feature's History row selects on the
  * committed model instead: its rebuilt result while that is on screen, or
  * nothing when a later feature consumed it (its row lights faces then).
+ *
+ * Null leaves the selection alone: one changed while Done validated (a box
+ * sweep, say) is the user's, not the command's picks.
  */
 export function committedEditBodySelection(
   document: ProjectDocument,
   featureId: FeatureId,
+  selection: {
+    /** The selection when Done was pressed: the command's picks. */
+    atDone: readonly BodyId[];
+    /** The selection as the edit lands. */
+    now: readonly BodyId[];
+  },
+  /** Whether a body is on screen as the edit lands. */
   isVisible: (bodyId: BodyId) => boolean
-): BodyId[] {
+): BodyId[] | null {
+  const { atDone, now } = selection;
+  if (
+    atDone.length !== now.length ||
+    atDone.some((bodyId, index) => now[index] !== bodyId)
+  ) {
+    return null;
+  }
   const feature = findFeature(document, featureId);
   if (!feature) return [];
   const focus = historyFeatureFocus(document, feature, isVisible);

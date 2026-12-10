@@ -406,35 +406,74 @@ function patternedRing() {
 }
 
 describe('committedEditBodySelection (#2371)', () => {
+  /** The command's picks, unchanged from Done to the landing. */
+  const held = (bodyIds: BodyId[]) => ({ atDone: bodyIds, now: [...bodyIds] });
+
   it("leaves a pattern edit's consumed seed for the rebuilt result", () => {
     const { doc, seedId, resultId, row, visible } = patternedRing();
-    const selected = committedEditBodySelection(doc, row.featureId, visible);
+    const selected = committedEditBodySelection(
+      doc,
+      row.featureId,
+      held([seedId]),
+      visible
+    );
     expect(selected).toEqual([resultId]);
     expect(selected).not.toContain(seedId);
   });
 
-  it('selects nothing when the result is not on screen', () => {
-    const { doc, resultId, row, visible } = patternedRing();
+  it('selects nothing when the result is not on screen as the edit lands', () => {
+    const { doc, seedId, resultId, row, visible } = patternedRing();
     expect(
       committedEditBodySelection(
         doc,
         row.featureId,
+        held([seedId]),
         (id) => id !== resultId && visible(id)
       )
     ).toEqual([]);
   });
 
-  it('selects nothing for a feature the model no longer has', () => {
-    const { doc, visible } = patternedRing();
+  it('leaves a selection changed while Done validated alone', () => {
+    const { doc, seedId, resultId, row, visible } = patternedRing();
     expect(
-      committedEditBodySelection(doc, 'feature_gone' as FeatureId, visible)
+      committedEditBodySelection(
+        doc,
+        row.featureId,
+        { atDone: [seedId], now: [resultId] },
+        visible
+      )
+    ).toBeNull();
+    expect(
+      committedEditBodySelection(
+        doc,
+        row.featureId,
+        { atDone: [seedId], now: [] },
+        visible
+      )
+    ).toBeNull();
+  });
+
+  it('selects nothing for a feature the model no longer has', () => {
+    const { doc, seedId, visible } = patternedRing();
+    expect(
+      committedEditBodySelection(
+        doc,
+        'feature_gone' as FeatureId,
+        held([seedId]),
+        visible
+      )
     ).toEqual([]);
   });
 
   it("selects a Boolean edit's result rather than its consumed operands", () => {
     const { doc, bracket: feature, visible, bracketBodyId } = bracket(true);
-    expect(committedEditBodySelection(doc, feature.featureId, visible)).toEqual(
-      [bracketBodyId]
-    );
+    expect(
+      committedEditBodySelection(
+        doc,
+        feature.featureId,
+        held(doc.bodyOrder.slice(0, 2)),
+        visible
+      )
+    ).toEqual([bracketBodyId]);
   });
 });

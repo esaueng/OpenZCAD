@@ -5195,6 +5195,9 @@ export function App() {
     () => new Set<string>([...localHiddenBodyIds, ...parameterHiddenBodyIds]),
     [localHiddenBodyIds, parameterHiddenBodyIds]
   );
+  // Read when an edit lands after a rebuild (#2371), not as Done was pressed.
+  const hiddenBodyIdsRef = useRef(hiddenBodyIds);
+  hiddenBodyIdsRef.current = hiddenBodyIds;
   // D01: a new drawing sheet shows the live bodies on screen. Deliberately
   // not the export scope, which follows the Build selection.
   const drawingDefaultBodyIds = useMemo(
@@ -15675,7 +15678,7 @@ export function App() {
     const picksSelected = Boolean(
       inPlaceBodyMode(inPlaceRef.current.spec, inPlaceRef.current.options)
     );
-    const hidden = hiddenBodyIds;
+    const selectedAtDone = selectedBodyIdsRef.current;
     // The edit stays open until this lands: refused, it is still there to
     // correct and try again.
     applyValidatedFeature(
@@ -15688,20 +15691,31 @@ export function App() {
         // consumed picks for what the feature's row selects on the
         // committed model: its rebuilt result, or nothing. Kept, the
         // readout went on sizing the seed body a pattern had consumed.
+        // Visibility and the selection are read as the edit lands.
         const landed = managerRef.current?.document;
-        if (
+        const next =
           committed &&
           picksSelected &&
           landed &&
           inPlaceRef.current.editing === edit
-        ) {
-          setSelectedBodyIds(
-            committedEditBodySelection(landed, edit.featureId, (bodyId) => {
-              const body = ownEntry(landed.derived.bodyRepresentations, bodyId);
-              return Boolean(body && !body.consumed && !hidden.has(bodyId));
-            })
-          );
-        }
+            ? committedEditBodySelection(
+                landed,
+                edit.featureId,
+                { atDone: selectedAtDone, now: selectedBodyIdsRef.current },
+                (bodyId) => {
+                  const body = ownEntry(
+                    landed.derived.bodyRepresentations,
+                    bodyId
+                  );
+                  return Boolean(
+                    body &&
+                    !body.consumed &&
+                    !hiddenBodyIdsRef.current.has(bodyId)
+                  );
+                }
+              )
+            : null;
+        if (next) setSelectedBodyIds(next);
         inPlaceRef.current.settleEdit(edit, committed);
       },
       withdrawn
