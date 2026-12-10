@@ -8233,20 +8233,31 @@ function alongEdge(options: Readonly<Record<string, string>>): boolean {
  * M03: for each picked edge, whether it runs from its witness end 0 to end 1
  * as the kernel built it (its drawn far end, `end`, at witness end 1). Null
  * when an edge has no drawn end or no open witness.
+ *
+ * Read, as the build reads it, from the way the edge is drawn against the
+ * way its witness runs: a reopened edit's witness may be from before an
+ * upstream resize, and a far end measured against its ends would read an
+ * edge shrunk past half its stored length as turned (#2286). Only an edge
+ * without a drawn near end falls back to the nearer witness end.
  */
 export function filletEdgeRuns(
-  edges: readonly Pick<EdgePick, 'reference' | 'end'>[]
+  edges: readonly Pick<EdgePick, 'reference' | 'start' | 'end'>[]
 ): boolean[] | null {
   const runs: boolean[] = [];
   for (const pick of edges) {
     const witness = pick.reference?.witness;
     const far = pick.end;
     if (!witness || witness.closed || !far) return null;
-    const distance = (end: 0 | 1) => {
-      const [x, y, z] = witness.endpoints[end];
-      return Math.hypot(far.x - x * 1e-6, far.y - y * 1e-6, far.z - z * 1e-6);
-    };
-    runs.push(distance(1) < distance(0));
+    const [a, b] = witness.endpoints;
+    const near = pick.start;
+    const along = near
+      ? (far.x - near.x) * (b[0] - a[0]) +
+        (far.y - near.y) * (b[1] - a[1]) +
+        (far.z - near.z) * (b[2] - a[2])
+      : 0;
+    const distance = ([x, y, z]: typeof a) =>
+      Math.hypot(far.x - x * 1e-6, far.y - y * 1e-6, far.z - z * 1e-6);
+    runs.push(along !== 0 ? along > 0 : distance(b) < distance(a));
   }
   return runs;
 }

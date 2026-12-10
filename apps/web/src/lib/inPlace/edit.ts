@@ -1182,8 +1182,14 @@ export function inPlaceEditSeed(
               const witness = pick.reference?.witness;
               if (run === undefined || !witness || witness.closed) return;
               if (live?.[index] === run) return;
-              const [x, y, z] = witness.endpoints[run ? 1 : 0];
-              pick.end = { x: x * 1e-6, y: y * 1e-6, z: z * 1e-6 };
+              // Both drawn ends, as stored: the run is read from the way the
+              // edge is drawn (#2286).
+              const [near, far] = (run ? [0, 1] : [1, 0]).map((end) => {
+                const [x, y, z] = witness.endpoints[end as 0 | 1];
+                return { x: x * 1e-6, y: y * 1e-6, z: z * 1e-6 };
+              });
+              pick.start = near;
+              pick.end = far;
             });
           }
           if (data.vertexRadii && vertices) {
