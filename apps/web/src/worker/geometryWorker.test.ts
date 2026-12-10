@@ -52,16 +52,34 @@ interface FakeWorkerScope {
   onmessage: ((event: MessageEvent<GeometryWorkerRequest>) => void) | null;
 }
 
+/**
+ * #2974: the main thread posts each read barrier straight back, a task
+ * later, behind whatever the test posted before it.
+ */
+function echoBarriers(scope: FakeWorkerScope): FakeWorkerScope {
+  scope.postMessage.mockImplementation((message: { type: string }) => {
+    if (message.type !== 'message-barrier') return;
+    setTimeout(
+      () =>
+        scope.onmessage?.({
+          data: message
+        } as unknown as MessageEvent<GeometryWorkerRequest>),
+      0
+    );
+  });
+  return scope;
+}
+
 async function installWorker(
   syncDocument: (
     document: ProjectDocument
   ) => Promise<ProjectDocument['derived']>,
   adapterOverrides: Record<string, unknown> = {}
 ) {
-  const scope: FakeWorkerScope = {
+  const scope: FakeWorkerScope = echoBarriers({
     postMessage: vi.fn(),
     onmessage: null
-  };
+  });
   const createExactKernelAdapter = vi.fn(async () => ({
     syncDocument,
     currentMassPropertiesEpoch: vi.fn(() => 1),
@@ -165,6 +183,79 @@ beforeEach(() => {
   vi.resetModules();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+describe('a configuration row’s background job (#2974)', () => {
+  afterEach(() => {
+    if (vi.isFakeTimers()) vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  it('starts only once the cancel and the user’s request posted before it are read, even when the worker’s timers fire first', async () => {
+    // The race: the worker waited one zero-delay timer for its waiting
+    // messages before a row's background build, and a browser may serve
+    // that timer before them. The row then started before the cancel the
+    // main thread had posted for it, and before the user's own request.
+    const named = (name: string) =>
+      addPrimitiveFeature(createProjectDocument(name, toUserId('user')), {
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 8, depth: 6 }
+      });
+    const frame = {
+      bodyRepresentations: {},
+      warnings: [],
+      updatedAt: '2026-12-10T00:00:00.000Z',
+      analysis: 'pending' as const
+    };
+    const running = deferred<typeof frame>();
+    const previewGeometry = vi
+      .fn()
+      .mockReturnValueOnce(running.promise)
+      .mockResolvedValue(frame);
+    const { scope } = await installWorker(vi.fn(), { previewGeometry });
+    // The main thread holds every read barrier until the test echoes it.
+    const barriers: GeometryWorkerResult[] = [];
+    scope.postMessage.mockImplementation((message) => {
+      if (message.type === 'message-barrier') barriers.push(message);
+    });
+    post(scope, {
+      type: 'preview-geometry',
+      requestId: 'running',
+      document: named('Running')
+    });
+    await vi.waitFor(() => expect(previewGeometry).toHaveBeenCalledOnce());
+    post(scope, {
+      type: 'preview-geometry',
+      requestId: 'row',
+      document: named('Row'),
+      background: true
+    });
+    vi.useFakeTimers();
+    running.resolve(frame);
+    // The browser serves every due timer before the waiting messages.
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(previewGeometry).toHaveBeenCalledOnce();
+    expect(barriers).toHaveLength(1);
+    // The messages the main thread posted while the first build ran, in
+    // order, and then its echo of the worker's barrier.
+    post(scope, { type: 'cancel', requestId: 'row' });
+    post(scope, {
+      type: 'preview-geometry',
+      requestId: 'user',
+      document: named('User')
+    });
+    scope.onmessage?.({
+      data: barriers[0]
+    } as unknown as MessageEvent<GeometryWorkerRequest>);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      previewGeometry.mock.calls.map(
+        ([document]) => (document as ProjectDocument).name
+      )
+    ).toEqual(['Running', 'User']);
+  });
 });
 
 describe('geometry worker rebuild coordination', () => {
@@ -1504,10 +1595,10 @@ describe('geometry worker rebuild coordination', () => {
   });
 
   it('retries a failed prepare on the next rebuild', async () => {
-    const scope: FakeWorkerScope = {
+    const scope: FakeWorkerScope = echoBarriers({
       postMessage: vi.fn(),
       onmessage: null
-    };
+    });
     const syncDocument = vi.fn(async () => derived('recovered'));
     const createExactKernelAdapter = vi
       .fn()
@@ -1554,10 +1645,10 @@ describe('geometry worker rebuild coordination', () => {
   });
 
   it('retries the exact-kernel load after a failed fetch instead of staying bricked', async () => {
-    const scope: FakeWorkerScope = {
+    const scope: FakeWorkerScope = echoBarriers({
       postMessage: vi.fn(),
       onmessage: null
-    };
+    });
     const syncDocument = vi.fn(async () => derived('recovered'));
     const createExactKernelAdapter = vi
       .fn()
@@ -4042,10 +4133,10 @@ describe('resolveSourceBytes download safeguards', () => {
   }
 
   async function installResolver(translations?: TranslationStore) {
-    const scope: FakeWorkerScope = {
+    const scope: FakeWorkerScope = echoBarriers({
       postMessage: vi.fn(),
       onmessage: null
-    };
+    });
     let resolveSourceBytes!: ResolveSourceBytes;
     let adapterDeps!: {
       stepTranslations?: TranslationStore;

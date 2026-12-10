@@ -88,6 +88,47 @@ describe('useGeometryWorker', () => {
     expect(onDerived).not.toHaveBeenCalled();
   });
 
+  it('posts each read barrier straight back, from the live worker and a prepared import (#2974)', () => {
+    installWorker();
+    const base = createProjectDocument('Barrier', toUserId('user'));
+    const manager = { document: base } as CommandManager;
+    const onDerived = vi.fn();
+    const { result } = renderHook(() =>
+      useGeometryWorker({
+        manager: () => manager,
+        onDerived,
+        onError: vi.fn()
+      })
+    );
+    const live = FakeWorker.instances[0]!;
+    act(() => live.emit({ type: 'message-barrier', id: 3 }));
+    // Behind whatever the main thread posted before it: the worker starts
+    // a background job only once it reads this.
+    expect(live.postMessage).toHaveBeenLastCalledWith({
+      type: 'message-barrier',
+      id: 3
+    });
+    expect(onDerived).not.toHaveBeenCalled();
+
+    const next = importStepBody(base, {
+      name: 'Part',
+      artifactId: 'local',
+      sourceName: 'part.step',
+      stepText: 'fixture'
+    }).document;
+    const controller = new AbortController();
+    void result.current
+      .prepareFirstStepImport(next, controller.signal)
+      ?.catch(() => undefined);
+    const candidate = FakeWorker.instances[1]!;
+    candidate.emit({ type: 'message-barrier', id: 1 });
+    expect(candidate.postMessage).toHaveBeenLastCalledWith({
+      type: 'message-barrier',
+      id: 1
+    });
+    controller.abort();
+  });
+
   it.each([
     'commit',
     'archive',

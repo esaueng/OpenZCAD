@@ -55,6 +55,12 @@ export function prepareStepWorker(
     }
     signal.addEventListener('abort', cancel, { once: true });
     worker.onmessage = ({ data }: MessageEvent<GeometryWorkerResult>) => {
+      // #2974: answered here too, or a background job would wait for the
+      // worker to become the live one.
+      if (data.type === 'message-barrier') {
+        worker.postMessage(data);
+        return;
+      }
       if (data.type !== 'sync' || data.requestId !== requestId) return;
       if (!data.ok) {
         if (isChunkLoadError(data.error)) {

@@ -87,12 +87,33 @@ interface FakeWorkerScope {
   onmessage: ((event: MessageEvent<GeometryWorkerRequest>) => void) | null;
 }
 
+/**
+ * #2974: the main thread posts each read barrier straight back, a task
+ * later, behind whatever the test posted before it.
+ */
+function echoBarriers(scope: FakeWorkerScope): FakeWorkerScope {
+  scope.postMessage.mockImplementation((message: { type: string }) => {
+    if (message.type !== 'message-barrier') return;
+    setTimeout(
+      () =>
+        scope.onmessage?.({
+          data: message
+        } as unknown as MessageEvent<GeometryWorkerRequest>),
+      0
+    );
+  });
+  return scope;
+}
+
 async function installWorker(
   syncDocument: (
     ...args: unknown[]
   ) => Promise<ProjectDocument['derived']> = async () => derived()
 ) {
-  const scope: FakeWorkerScope = { postMessage: vi.fn(), onmessage: null };
+  const scope: FakeWorkerScope = echoBarriers({
+    postMessage: vi.fn(),
+    onmessage: null
+  });
   const created: {
     options?: {
       onRebuildCacheEvent?: (event: Record<string, unknown>) => void;
