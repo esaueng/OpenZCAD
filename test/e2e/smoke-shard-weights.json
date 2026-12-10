@@ -200,6 +200,7 @@
   "settings.spec.ts": 19,
   "share-link-drawings.spec.ts": 9,
   "share-link-without-history.spec.ts": 5,
+  "sheet-metal-bend-panel-fit.spec.ts": 8,
   "sheet-metal-flat-pattern.spec.ts": 5,
   "sheet-metal.spec.ts": 16,
   "shoulder-cap-offset.spec.ts": 359,

@@ -95,7 +95,11 @@
   gap: 6px;
 }
 
+/* Position, radius and K on one row, the relief on the next. A panel
+   narrower than both wraps them rather than scrolling sideways (#2309). */
 .sheet-bend-row-more {
+  flex-wrap: wrap;
+  row-gap: 4px;
   margin-top: 4px;
   padding-left: 22px;
 }
@@ -141,7 +145,8 @@
 
 .sheet-bend-select {
   min-height: 26px;
-  max-width: 150px;
+  /* Its natural width shows its longest choice and its arrow whole. */
+  max-width: 100%;
   color: var(--color-text);
   background: var(--color-surface-hover);
   border: 1px solid var(--color-border);
