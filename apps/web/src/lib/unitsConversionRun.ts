@@ -31,6 +31,7 @@ import type {
 import { copyLineageNote } from './copyBranchPoint';
 import {
   applyKeptMeasurementCheck,
+  keptMeasurementsChecked,
   lostKeptMeasurementsSentence,
   uncheckedKeptMeasurementsSentence
 } from './measurementConversionCheck';
@@ -83,17 +84,16 @@ export interface UnitsConversionHost {
     result: Extract<CommitUnitsConversionResult, { ok: true }>
   ): void;
   /**
-   * Installs the rows `apply` re-attached, measured at `version` (the
-   * converted document), on the first refresh of `projectId` against its
-   * own bodies in `unit`; dropped if the document is stored in another
-   * unit first (the conversion undone).
+   * Applies `apply` to `projectId`'s kept rows on each refresh against its
+   * own bodies, stored in `unit` at `revision`, while the project stays
+   * open: it installs the rows the check re-attached, in whichever of the
+   * conversion's two units the document is stored.
    */
   keepCheckedMeasurements(
     projectId: string,
-    unit: UnitSystem,
-    version: number,
     apply: (
       current: Measurement[],
+      unit: UnitSystem,
       revision: number,
       bodies: readonly DerivedBodyRepresentation[]
     ) => Measurement[]
@@ -190,10 +190,13 @@ export async function prepareStoredUnitsConversion(
   const unchecked =
     measurements === undefined ||
     (measurements.length > 0 && checked.ok && !checked.measurements);
-  const preparation =
-    checked.ok && unchecked
+  // A checked preparation names the rows it read, so the commit can refuse
+  // a list that gained a row since (#2999).
+  const preparation = !checked.ok
+    ? checked
+    : unchecked
       ? { ...checked, measurementsUnchecked: true as const }
-      : checked;
+      : { ...checked, measurementsRead: measurements };
   if (preparation.ok) host.sources.set(preparation, source);
   return preparation;
 }
@@ -229,9 +232,22 @@ export async function convertStoredUnitsInPlace(
     };
   const refusal = host.editRefusal();
   if (refusal) return unitsConversionRefusalOf(refusal);
+  const read = prepared.measurementsRead;
   const result = await commitUnitsConversion(() => host.manager(), prepared, {
     expectedProjectId: source.projectId,
     expectedDocument: source,
+    // The kept list can change without the document (a newer cloud record
+    // of it): a row the check never read would not be re-attached (#2999).
+    ...(read
+      ? {
+          unchangedSince: () => {
+            const now = host.keptMeasurements(source.projectId);
+            return now && !keptMeasurementsChecked(read, now)
+              ? 'The kept measurements changed after the conversion was checked. Check it again.'
+              : null;
+          }
+        }
+      : {}),
     confirmWriteAccess: (document) =>
       unitsConversionWriteAccess(
         () => host.ownership(),
@@ -249,16 +265,14 @@ export async function convertStoredUnitsInPlace(
     prepared.measurements?.projectId === source.projectId
       ? prepared.measurements
       : undefined;
-  // Each row the check re-attached is kept as it was re-measured on the
-  // converted build, so it does not depend on the workbench still holding
-  // the bodies it was kept on (#2361).
+  // Each row the check re-attached keeps the identity it has in the unit
+  // the document is stored in, so it does not depend on the workbench still
+  // holding the bodies it was kept on (#2361, #2999).
   if (check)
     host.keepCheckedMeasurements(
       check.projectId,
-      check.to,
-      result.document.version,
-      (current, revision, bodies) =>
-        applyKeptMeasurementCheck(current, check, revision, bodies)
+      (current, unit, revision, bodies) =>
+        applyKeptMeasurementCheck(current, check, unit, revision, bodies)
     );
   const { from, to } = prepared.payload;
   const message = `Converted stored units to ${CONVERT_UNIT_WORDS[to]}. “${unitsConvertCheckpointName(from, to)}” was saved first: restore it from Revisions to go back.${lostKeptMeasurementsSentence(check)}${uncheckedKeptMeasurementsSentence(prepared.measurementsUnchecked === true)}`;

@@ -16,9 +16,9 @@
  * evidence: a unique match under the conversion's scale, never proximity).
  * The review screen lists each row that resolves before the conversion and
  * would not after it, and applying the conversion keeps each re-attached
- * row ({@link applyKeptMeasurementCheck}) on the first refresh against the
- * converted bodies, so the result no longer depends on what the workspace
- * happened to have cached.
+ * row ({@link applyKeptMeasurementCheck}) on the refreshes against the
+ * converted bodies (and back, on the source unit's), so the result no
+ * longer depends on what the workspace happened to have cached.
  */
 import type { DerivedBodyRepresentation, UnitSystem } from '@openzcad/shared';
 import { refreshMeasurements, type Measurement } from './measurements';
@@ -102,27 +102,48 @@ export function checkKeptMeasurementsAcrossConversion(
 }
 
 /**
- * What names a row's measured entities: its id, the unit it is kept in and
- * each target's identity. A refresh changes none of it (status, reading,
- * annotation and revisions are all it rewrites, an unresolved target keeping
- * its identity), so a row the workbench re-measured since the check still
- * matches; a re-pick does change it.
+ * What names a row's measured entities: its id, kind and each target's
+ * identity with the unit it was captured in. A refresh changes none of it
+ * (status, reading, annotation and revisions are all it rewrites, and a
+ * rescale to another stored unit keeps each identity's own unit), so a row
+ * the workbench re-measured since the check still matches; a re-pick does
+ * change it.
  */
 function identityKey(row: Measurement): string {
   return JSON.stringify([
     row.id,
     row.kind,
-    row.sourceUnit,
-    row.targets.map((target) => [
-      target.bodyId,
-      target.kind,
-      target.semantic,
-      target.topologyId ?? null,
-      target.hash ?? null,
-      target.reference ?? null,
-      target.identityUnit ?? null
-    ])
+    row.targets.map((target) => {
+      const named =
+        target.topologyId !== undefined ||
+        target.hash !== undefined ||
+        target.reference !== undefined;
+      return [
+        target.bodyId,
+        target.kind,
+        target.semantic,
+        target.topologyId ?? null,
+        target.hash ?? null,
+        target.reference ?? null,
+        named ? (target.identityUnit ?? row.sourceUnit) : null
+      ];
+    })
   ]);
+}
+
+/**
+ * Whether `now`, the kept list as it is when the conversion commits, names
+ * only what the check read in `checked`: a row added or re-picked since
+ * (a newer cloud record, say) would carry an identity the check never saw,
+ * so nothing would re-attach it without the old-unit bodies (#2999). A row
+ * deleted, renamed or re-measured since still counts as checked.
+ */
+export function keptMeasurementsChecked(
+  checked: readonly Measurement[],
+  now: readonly Measurement[]
+): boolean {
+  const read = new Set(checked.map(identityKey));
+  return now.every((row) => read.has(identityKey(row)));
 }
 
 /**
@@ -170,39 +191,55 @@ function namesPresent(
 }
 
 /**
- * `current` with each row the check re-attached, and that still names what
- * it named when checked, replaced by its converted self measured at
- * `revision` (with what the user set on it since). The workbench applies it
- * once, on the first refresh against the converted document's own
- * `bodies`, so those bodies are held when the row next needs them (an undo
- * then re-attaches it back from them, as any converted row). A converted
- * row is installed only while `bodies` still have every entity it names:
- * one edited away first (a suppressed Boolean, say) keeps the identity it
- * was kept with, which an undo resolves again. A row re-picked or deleted
- * since is left to that refresh too. Returns `current` itself when nothing
- * changes.
+ * `current`, as the workbench refreshes it against `bodies` (stored in
+ * `unit`, the document at `revision`), with each row the check re-attached
+ * given the identity it has in that unit:
+ *
+ * - in the converted unit, a row still naming what it named when checked
+ *   becomes its converted self;
+ * - back in the source unit (an undo, a restored safety checkpoint), a row
+ *   naming its converted self becomes the row it was when checked.
+ *
+ * Either way the row is measured again on `bodies` before it is installed,
+ * so its reading and revision are those of the model on screen, not of
+ * the build the check ran on (an edit since that kept a face's
+ * fingerprint changes the reading, #2999). A row is installed only while
+ * `bodies` have every entity it would name, once each; otherwise it keeps
+ * the identity it has, for a later refresh to try again (the face edited
+ * away and back, #2999). The workbench applies this on every refresh of
+ * the project in either unit, so neither direction depends on it still
+ * holding the bodies of the other unit. A row re-picked or deleted since
+ * is left alone, and what the user set on a row (title, note, visibility)
+ * is kept. Returns `current` itself when nothing changes.
  */
 export function applyKeptMeasurementCheck(
   current: Measurement[],
   check: KeptMeasurementConversionCheck,
+  unit: UnitSystem,
   revision: number,
   bodies: readonly DerivedBodyRepresentation[]
 ): Measurement[] {
-  const installs = new Map<string, Measurement>();
+  const forward = unit === check.to;
+  if (!forward && unit !== check.from) return current;
+  const swaps = new Map<string, Measurement>();
   for (const { before, after } of check.rows) {
-    if (after.status !== 'current' || !namesPresent(after, bodies)) continue;
-    const { checkedRevision: _checkedRevision, ...converted } = after;
-    installs.set(identityKey(before), {
-      ...converted,
-      sourceRevision: revision
-    });
+    if (after.status !== 'current') continue;
+    if (forward) swaps.set(identityKey(before), after);
+    else swaps.set(identityKey(after), before);
   }
+  if (swaps.size === 0) return current;
+  const liveBodies = live(bodies);
   let changed = false;
   const next = current.map((row) => {
-    const installed = installs.get(identityKey(row));
-    if (!installed) return row;
+    const swap = swaps.get(identityKey(row));
+    if (!swap || !namesPresent(swap, liveBodies)) return row;
+    const [measured] = refreshMeasurements([swap], liveBodies, revision, {
+      force: true,
+      unit
+    });
+    if (measured?.status !== 'current') return row;
     changed = true;
-    return withUserFields(installed, row);
+    return withUserFields(measured, row);
   });
   return changed ? next : current;
 }

@@ -164,6 +164,13 @@ export interface CommitUnitsConversionOptions {
    */
   expectedDocument?: ProjectDocument;
   /**
+   * State outside the document the check also read (in the app, the kept
+   * measurement list): the stale refusal's message when it changed since,
+   * or null. Checked with the document, before anything is written and
+   * again just before the conversion executes.
+   */
+  unchangedSince?: () => string | null;
+  /**
    * Confirms this tab may write the project's storage, awaited after the
    * first checks and before the checkpoint is written (in the app, the
    * device-storage ownership autosave waits for). A refusal writes nothing.
@@ -293,6 +300,8 @@ export async function commitUnitsConversion(
         )
       ]
     };
+  const outside = options.unchangedSince?.();
+  if (outside) return { ok: false, refusals: [stale(outside)] };
   const collaboration = eligibility();
   if (collaboration) return { ok: false, refusals: [collaboration] };
   if (current.version !== prepared.sourceVersion)
@@ -395,6 +404,13 @@ export async function commitUnitsConversion(
           'The project changed while the safety checkpoint was being saved. Check the conversion again.'
         )
       ]
+    };
+  const outsideChanged = options.unchangedSince?.();
+  if (outsideChanged)
+    return {
+      ok: false,
+      checkpoint: guarded,
+      refusals: [stale(outsideChanged)]
     };
   const lost = lostAccess();
   if (lost) return { ok: false, checkpoint: guarded, refusals: [lost] };
