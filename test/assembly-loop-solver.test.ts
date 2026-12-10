@@ -1042,6 +1042,77 @@ describe('review regressions', () => {
       expect(floor.values.get('rocker')?.[0]).toBeCloseTo(rocker, 9);
     }
   });
+
+  /**
+   * The 40/30/45/60 mm four-bar on branch +1 with the auxiliary link of the
+   * test above (its pin saved at 10°, closed from there): the slider is
+   * held at 0 mm, with a maximum 1e-8 mm above, inside the contact distance.
+   */
+  function nearSlider(
+    theta: number,
+    rockerLimit: { min: number; max: number } | null,
+    auxFirst: boolean
+  ): AssemblySet {
+    const { set: base } = fourBar(40, 30, 45, 60, theta, 1);
+    const slide = (origin: Vector3) => frame(origin, v(1, 0, 0), v(0, 1, 0));
+    const aux = [
+      joint(
+        'auxPin',
+        'revolute',
+        ['ground', frame(v(0, 0))],
+        ['aux', frame(v(0, 0))],
+        [10]
+      ),
+      {
+        ...joint(
+          'auxSlide',
+          'slider',
+          ['aux', slide(v(0, 0))],
+          ['crank', slide(v(0, 0))],
+          [0]
+        ),
+        limits: [{ min: -1, max: 1e-8 }]
+      }
+    ];
+    const joints = base.joints.map((j) =>
+      j.id === 'rocker' && rockerLimit ? { ...j, limits: [rockerLimit] } : j
+    );
+    return {
+      ...base,
+      components: [...base.components, component('aux')],
+      joints: auxFirst ? [...aux, ...joints] : [...joints, ...aux]
+    };
+  }
+
+  it('names the clamped limit, not a nearby one the motion never reaches (#2812 review)', () => {
+    // Review finding: the rocker capped at its starting angle stops the
+    // crank, and the slider's maximum, scanned first, must not take its name.
+    const rocker0 = fourBar(40, 30, 45, 60, 40, 1).set.joints.find(
+      (j) => j.id === 'rocker'
+    )?.values[0] as number;
+    const set = nearSlider(40, { min: rocker0 - 90, max: rocker0 }, true);
+    const result = solveAssemblyLoops(set, {
+      driver: { jointId: 'crank', dof: 0, value: 41 },
+      maxRejectedSteps: 1
+    });
+    if (result.ok) throw new Error('expected the limit to stop it');
+    expect(result.diagnostic.code).toBe('loop:over-constrained');
+    expect(result.diagnostic.bound).toEqual({
+      jointId: 'rocker',
+      dof: 0,
+      side: 'max'
+    });
+  });
+
+  it('keeps a budget stop beside a limit the motion never reaches (#2812 review)', () => {
+    const result = solveAssemblyLoops(nearSlider(92, null, false), {
+      driver: { jointId: 'crank', dof: 0, value: 102 },
+      maxRejectedSteps: 1
+    });
+    if (result.ok) throw new Error('expected a stop');
+    expect(result.diagnostic.code).toBe('loop:budget');
+    expect(result.diagnostic.bound).toBeUndefined();
+  });
 });
 
 describe('in-line slider-crank against r cos θ ± √(l² − r² sin² θ)', () => {

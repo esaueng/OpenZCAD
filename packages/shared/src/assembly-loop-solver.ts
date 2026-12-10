@@ -1215,6 +1215,12 @@ interface Corrected {
   converged: boolean;
   /** A passive coordinate the projection holds at a bound. */
   bound: AssemblyLoopBound | null;
+  /**
+   * Every passive coordinate resting within `LIMIT_CONTACT` of a bound,
+   * `bound` among them: the projected iterates can stall a rounding error
+   * inside one (#2812). Only a trial step may name one of these.
+   */
+  contacts: AssemblyLoopBound[];
 }
 
 /**
@@ -1238,7 +1244,7 @@ function correct(
   let lambda = 0;
   for (let iteration = 0; iteration < ctx.maxIterations; iteration += 1) {
     if (withinPlanarTolerance(ctx, r, POLISH))
-      return { x, converged: true, bound: null };
+      return { x, converged: true, bound: null, contacts: [] };
     const jp = columns(jacobian(ctx, base, x, r.length), ctx.passive);
     const f = svd(jp);
     const top = f.s[0] ?? 0;
@@ -1268,22 +1274,26 @@ function correct(
     }
     if (!accepted) break;
   }
-  if (withinPlanarTolerance(ctx, r)) return { x, converged: true, bound: null };
+  if (withinPlanarTolerance(ctx, r))
+    return { x, converged: true, bound: null, contacts: [] };
   let bound: AssemblyLoopBound | null = null;
+  const contacts: AssemblyLoopBound[] = [];
   for (const index of ctx.passive) {
     const [lo, hi] = bounds(ctx, index);
     const c = ctx.model.coordinates[index] as Coordinate;
     const xi = x[index] as number;
-    // Resting on it, as `LIMIT_CONTACT` has it: the projected iterates can
-    // stall a rounding error inside (#2812).
-    const atLo = xi - lo <= LIMIT_CONTACT;
-    if (atLo || hi - xi <= LIMIT_CONTACT) {
-      // The member whose limit it is (a coupled mate's, maybe).
-      bound = atLo ? c.minBound : c.maxBound;
-      if (bound) break;
-    }
+    // The member whose limit it is (a coupled mate's, maybe).
+    if (!bound && (xi <= lo || xi >= hi))
+      bound = xi <= lo ? c.minBound : c.maxBound;
+    const near =
+      xi - lo <= LIMIT_CONTACT
+        ? c.minBound
+        : hi - xi <= LIMIT_CONTACT
+          ? c.maxBound
+          : null;
+    if (near) contacts.push(near);
   }
-  return { x, converged: false, bound };
+  return { x, converged: false, bound, contacts };
 }
 
 interface PoseQuality {
@@ -1681,6 +1691,9 @@ interface Walk {
   lastBound: AssemblyLoopBound | null;
   /** Driver change (scaled, signed) of the attempt that set `lastBound`. */
   boundDelta: number;
+  /** The last refused attempt's `contacts`, and its driver change. */
+  contacts: AssemblyLoopBound[];
+  contactDelta: number;
   /** Ended because it took all its steps, not on refused attempts. */
   outOfSteps: boolean;
   step: number;
@@ -2175,6 +2188,8 @@ function solveBlock(input: {
     let moved = false;
     let lastBound: AssemblyLoopBound | null = null;
     let boundDelta = 0;
+    let contacts: AssemblyLoopBound[] = [];
+    let contactDelta = 0;
     let taken = 0;
     let rejected = 0;
     while (taken < maxSteps && rejected < maxRejected) {
@@ -2206,6 +2221,10 @@ function solveBlock(input: {
         lastBound = corrected.bound;
         boundDelta = delta;
       }
+      if (corrected.contacts.length > 0) {
+        contacts = corrected.contacts;
+        contactDelta = delta;
+      }
       rejected += 1;
       step = Math.abs(delta) / 2;
     }
@@ -2215,6 +2234,8 @@ function solveBlock(input: {
       moved,
       lastBound,
       boundDelta,
+      contacts,
+      contactDelta,
       outOfSteps: taken >= maxSteps,
       step
     };
@@ -2254,13 +2275,17 @@ function solveBlock(input: {
       accepted.quality
     );
   /**
-   * Whether the walk's last refused attempt stopped on `lastBound`: the
-   * coordinate rests on that limit at the stop, and the motion towards the
-   * target pushes it further.
+   * Whether a refused attempt of `delta` stopped on `bound`: the coordinate
+   * rests on that limit at the walk's stop, and the motion towards the
+   * target pushes it further. `firstOrder` false asks for the trial step
+   * even where the tangent already pushes.
    */
-  const pushesInto = (w: Walk) => {
-    const bound = w.lastBound;
-    if (!bound) return false;
+  const pushesInto = (
+    w: Walk,
+    bound: AssemblyLoopBound,
+    attempt: number,
+    firstOrder = true
+  ) => {
     const pose = w.accepted;
     const direction = Math.sign(target - (pose.x[driverIndex] as number));
     const index = coordinateOf(model.coordinates, bound);
@@ -2284,7 +2309,8 @@ function solveBlock(input: {
     // predictor uses it.
     const tangent = tangentAt(pose);
     const outward = edge === 'max' ? 1 : -1;
-    if (outward * (tangent[k] as number) * direction > LIMIT_PUSH) return true;
+    if (firstOrder && outward * (tangent[k] as number) * direction > LIMIT_PUSH)
+      return true;
     // At an extremum of the coordinate the tangent is zero and the push is
     // second order (#2812), as it is for a limit that never binds (a
     // coordinate closure holds still). The refused attempt tells them
@@ -2292,7 +2318,7 @@ function solveBlock(input: {
     // the branch past the limit, by more than the closure tolerance can
     // absorb with the coordinate held on it.
     const delta =
-      direction * Math.min(Math.abs(w.boundDelta), Math.abs(target - xd));
+      direction * Math.min(Math.abs(attempt), Math.abs(target - xd));
     if (!(Math.abs(delta) > 0)) return false;
     const freed: Context = {
       ...ctx,
@@ -2315,10 +2341,27 @@ function solveBlock(input: {
     held[index] = edge === 'max' ? hi : lo;
     return !withinPlanarTolerance(ctx, residualAt(ctx, base, held));
   };
+  /**
+   * The limit a walk's stop is pushed into: the bound a refused attempt
+   * was held at, else one it stalled just inside (a trial step must then
+   * show the push, never the first-order test alone). Null when none is.
+   */
+  const pushedBound = (w: Walk): AssemblyLoopBound | null => {
+    if (w.lastBound && pushesInto(w, w.lastBound, w.boundDelta))
+      return w.lastBound;
+    for (const near of w.contacts)
+      if (
+        !(w.lastBound && sameBound(near, w.lastBound)) &&
+        pushesInto(w, near, w.contactDelta, false)
+      )
+        return near;
+    return null;
+  };
   // A passive coordinate resting on its limit at the stop, with the motion
   // pushing it further, names the stop, even where the pose is also close
   // to a fold. One that only touches its limit, or moves off it, does not.
-  if (lastBound && pushesInto(run)) return limitStop(lastBound);
+  const pushed = pushedBound(run);
+  if (pushed) return limitStop(pushed);
   // A singular stop is one the walk ran into: near the band and either
   // past the best-conditioned pose it reached, or unable to move at all.
   // A request that leaves a fold (a stop driven back in reverse) while
@@ -2344,7 +2387,7 @@ function solveBlock(input: {
     );
     const end = probe.accepted.x[driverIndex] as number;
     if (probe.outOfSteps || Math.abs(target - end) <= 1e-15) return false;
-    if (pushesInto(probe)) return false;
+    if (pushedBound(probe)) return false;
     return intoFold(probe);
   };
   const budgetStop = () =>

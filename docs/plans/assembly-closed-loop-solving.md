@@ -398,6 +398,8 @@ The scissor lift led to these solver changes:
   the refused attempt is repeated from the stop with that limit freed
   (#2812): it names the limit when it closes on the branch past it, by more
   than the closure tolerance absorbs with the coordinate held on it. A
+  limit the corrector stalls just inside (within the contact distance) is
+  named only by that trial, never by proximity alone. A
   clamped pose closes to the 0.001 mm acceptance target rather than the
   polished one.
 
