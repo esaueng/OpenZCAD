@@ -77,18 +77,6 @@ export interface SheetStroke {
  * straight edge's samples carry.
  */
 const SAMPLED_BEND_MM = 1e-3;
-/**
- * The turn, in radians, below which a vertex is taken as on a straight run
- * (a crossing along a straight side, or a mesh's rounding).
- */
-const SAMPLED_MIN_TURN = 1e-3;
-/**
- * The largest turn taken as a curve's rather than a corner's: the display
- * tessellation turns by at most 0.24 rad in space (`display-tessellation.ts`),
- * and a projection leaves turns at least that gentle somewhere along every
- * curve it draws. A larger turn is a corner.
- */
-const SAMPLED_MAX_TURN = (40 * Math.PI) / 180;
 
 /** The points of a flat `[x0, y0, …]` line, repeated points dropped. */
 function distinctPoints(points: readonly number[]): {
@@ -114,7 +102,9 @@ function distinctPoints(points: readonly number[]): {
  * through the first point and the point farthest from it (which a closed
  * curve, first point repeated last, has too). A projected view line is one
  * edge's or one silhouette's: a straight edge projects straight, so a line
- * that bends is a curve written as its chords. Linear in the points.
+ * that bends is a curve written as its chords. The one exception, a mesh
+ * section's cut outline across flat faces, whose corners bend it, the
+ * projection names (`ViewProjection.visibleStraight`). Linear in the points.
  */
 export function polylineBendsOnPaper(points: readonly number[]): boolean {
   const { xs, ys } = distinctPoints(points);
@@ -142,57 +132,22 @@ export function polylineBendsOnPaper(points: readonly number[]): boolean {
 }
 
 /**
- * #2877: `polylineBendsOnPaper` for a line that may be a chain of straight
- * edges: the cut outline of a section the kernel could not cut exactly,
- * one closed line of the mesh's crossings (`meshSection.ts`), whose corners
- * bend it as a curve's samples do. Such a line is a sampled curve only when
- * it also turns gently somewhere (by more than `SAMPLED_MIN_TURN` and less
- * than `SAMPLED_MAX_TURN`, the closing vertex of a closed line included), as
- * a curve's samples do and a polygon's corners (square, chamfered, a
- * hexagon's) do not. A heuristic: an approximate section of a polygon with
- * corners gentler than 40° reads as curved. Linear in the points.
- */
-export function polylineCurvesOnPaper(points: readonly number[]): boolean {
-  if (!polylineBendsOnPaper(points)) return false;
-  const { xs, ys } = distinctPoints(points);
-  const count = xs.length;
-  const gentle = (a: number, b: number, c: number) => {
-    const turn = Math.abs(
-      Math.atan2(
-        (xs[b]! - xs[a]!) * (ys[c]! - ys[b]!) -
-          (ys[b]! - ys[a]!) * (xs[c]! - xs[b]!),
-        (xs[b]! - xs[a]!) * (xs[c]! - xs[b]!) +
-          (ys[b]! - ys[a]!) * (ys[c]! - ys[b]!)
-      )
-    );
-    return turn > SAMPLED_MIN_TURN && turn < SAMPLED_MAX_TURN;
-  };
-  for (let i = 1; i < count - 1; i += 1)
-    if (gentle(i - 1, i, i + 1)) return true;
-  const closed =
-    count > 3 &&
-    Math.hypot(xs[count - 1]! - xs[0]!, ys[count - 1]! - ys[0]!) <= 1e-9;
-  return closed && gentle(count - 2, 0, 1);
-}
-
-/**
- * A view's line as a stroke, marked when it is a sampled curve (#2877).
- * `chains` when the view's lines may join straight edges at corners.
+ * A view's line as a stroke, marked when it is a sampled curve (#2877):
+ * when it bends, unless the projection says it is straight-sided.
  */
 function viewStroke(
   kind: 'visible' | 'hidden',
   points: number[],
-  chains: boolean,
-  closed?: boolean
+  closed?: boolean,
+  straightSided?: boolean
 ): SheetStroke {
-  const curve = chains
-    ? polylineCurvesOnPaper(points)
-    : polylineBendsOnPaper(points);
   return {
     kind,
     points,
     ...(closed ? { closed: true as const } : {}),
-    ...(curve ? { sampled: true as const } : {})
+    ...(!straightSided && polylineBendsOnPaper(points)
+      ? { sampled: true as const }
+      : {})
   };
 }
 
@@ -2601,9 +2556,6 @@ export function composeSheetPage(
       strokes.push(...hatchStrokes(projection.hatch, toPage));
     // A detail draws only what lies inside its circle (D03, v78).
     const clip = viewClipCircle(view, context.units);
-    // #2877: a section cut from the mesh outlines its cut as one line,
-    // corners and all; every other line is one edge's or silhouette's.
-    const chains = projection.sectionApproximate !== undefined;
     // Hidden first, so a visible line drawn over a coincident hidden one wins.
     for (const [kind, lines] of [
       ['hidden', projection.hidden],
@@ -2621,6 +2573,8 @@ export function composeSheetPage(
       const straight =
         kind === 'hidden' ? projection.hiddenStraight : undefined;
       const straightDrawn: number[][] = [];
+      // #2877: per piece of a visible line, whether it is straight-sided.
+      const straightSided: boolean[] = [];
       lines.forEach((line, index) => {
         let drawn: number[][];
         if (clip) {
@@ -2648,6 +2602,9 @@ export function composeSheetPage(
           pieces.push(piece);
           sources.push(projection.hiddenSources?.[index]);
           curveOf.push(hiddenCurves?.[index] ?? -1);
+          straightSided.push(
+            kind === 'visible' && projection.visibleStraight?.[index] === 1
+          );
         }
       });
       // #2073: hidden pieces joined, so the dash runs on along a curve.
@@ -2664,10 +2621,11 @@ export function composeSheetPage(
             : undefined,
           straightDrawn
         ))
-          strokes.push(viewStroke(kind, run.points, chains, run.closed));
+          strokes.push(viewStroke(kind, run.points, run.closed));
       else
-        for (const points of pieces)
-          strokes.push(viewStroke(kind, points, chains));
+        pieces.forEach((points, index) =>
+          strokes.push(viewStroke(kind, points, false, straightSided[index]))
+        );
     }
     // M01: cosmetic threads, drawn by convention over the view's lines.
     const threads = context.cosmeticThreads?.(view);

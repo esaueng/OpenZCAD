@@ -18,10 +18,10 @@ import {
 } from '@openzcad/shared';
 import { projectView } from '../apps/web/src/lib/drawing/projectView';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
+import { clipBodyToSection } from '../apps/web/src/lib/drawing/meshSection';
 import {
   composeSheetPage,
-  polylineBendsOnPaper,
-  polylineCurvesOnPaper
+  polylineBendsOnPaper
 } from '../apps/web/src/lib/drawing/sheetPage';
 import {
   drawingExportFileName,
@@ -457,19 +457,15 @@ describe('#2877 sheet export of sampled curves', () => {
         views: [view],
         annotations: []
       };
-      // As the workspace marks a view any of whose bodies it cut so.
-      return composeSheetPage(
-        sheet,
-        [
-          {
-            view,
-            projection: { ...projection, sectionApproximate: 'mesh cut' }
-          }
-        ],
-        { projectName: 'Cut', units: 'mm' }
-      );
+      return {
+        projection,
+        page: composeSheetPage(sheet, [{ view, projection }], {
+          projectName: 'Cut',
+          units: 'mm'
+        })
+      };
     };
-    const box = await sectioned(
+    const { projection, page: box } = await sectioned(
       {
         name: 'Box',
         primitiveKind: 'box',
@@ -477,9 +473,18 @@ describe('#2877 sheet export of sampled curves', () => {
       },
       'front'
     );
+    // The cut outline bends at its corners, and the projection says it is
+    // straight-sided.
+    expect(
+      projection.visible.some(
+        (line, index) =>
+          polylineBendsOnPaper(Array.from(line)) &&
+          projection.visibleStraight?.[index] === 1
+      )
+    ).toBe(true);
     expect(sheetSampledCurveCount(box)).toBe(0);
     expect(sheetExportCurvesNote(box, 'dxf')).toBe('');
-    const pin = await sectioned(
+    const { page: pin } = await sectioned(
       {
         name: 'Pin',
         primitiveKind: 'cylinder',
@@ -524,51 +529,155 @@ describe('#2877 sheet export of sampled curves', () => {
     // An 80 mm rim face-on, cut down to two chords: one turn of 2.8°.
     const twoChords = [2.39932, 79.9411, 0, 80, -2.39932, 79.9411];
     expect(polylineBendsOnPaper(twoChords)).toBe(true);
-    expect(polylineCurvesOnPaper(twoChords)).toBe(true);
-    // A 100 mm rim 3° off edge-on: the tip of its ellipse turns sharply at
-    // its middle samples, and gently beside them.
-    const tip: number[] = [];
-    for (let k = -2; k <= 2; k += 1) {
-      const t = (2 * Math.PI * k) / 100;
-      tip.push(
-        100 * Math.cos(t),
-        100 * Math.sin((3 * Math.PI) / 180) * Math.sin(t)
-      );
-    }
-    expect(polylineBendsOnPaper(tip)).toBe(true);
-    expect(polylineCurvesOnPaper(tip)).toBe(true);
-    expect(polylineCurvesOnPaper(circle)).toBe(true);
+    // A 100 mm rim 3° off edge-on: the tip of its ellipse, turning sharply.
+    expect(polylineBendsOnPaper(rimTip(2))).toBe(true);
+    expect(polylineBendsOnPaper(rimTip(1))).toBe(true);
   });
 
-  it('never takes a chain of straight edges for a curve (a mesh-cut section outline)', () => {
-    // The cut outline of a box whose section fell back to its mesh: one
-    // closed line, square corners, with the crossings along its sides.
-    const rectangle = [
-      0, 0, 5, 0, 10, 0, 20, 0, 20, 4, 20, 10, 12, 10, 0, 10, 0, 3, 0, 0
-    ];
-    // It bends, as any line with a corner does; it is not a curve.
-    expect(polylineBendsOnPaper(rectangle)).toBe(true);
-    expect(polylineCurvesOnPaper(rectangle)).toBe(false);
-    // An L, a triangle and a chamfered corner: corners, not curves.
-    expect(polylineCurvesOnPaper([0, 0, 10, 0, 10, 10])).toBe(false);
-    expect(polylineCurvesOnPaper([0, 0, 10, 0, 5, 8, 0, 0])).toBe(false);
-    expect(
-      polylineCurvesOnPaper([0, 0, 8, 0, 10, 2, 10, 10, 0, 10, 0, 0])
-    ).toBe(false);
-    // Float32 rounding along a straight side is not a turn.
-    expect(
-      polylineCurvesOnPaper([
-        0, 0, 3.0000001, 0.0000002, 7, -0.0000001, 10, 0, 10, 5, 0, 5, 0, 0
-      ])
-    ).toBe(false);
-    // A rounded rectangle's corners are curves.
-    const rounded: number[] = [0, 2, 0, 8];
-    for (let i = 0; i <= 8; i += 1)
-      rounded.push(
-        2 - 2 * Math.cos((Math.PI / 2) * (i / 8)),
-        8 + 2 * Math.sin((Math.PI / 2) * (i / 8))
+  it('names a mesh cut outline straight-sided only when every face it crosses is flat (#2877 review)', async () => {
+    const bodyOf = async (
+      primitive: Parameters<typeof addPrimitiveFeature>[1]
+    ) => {
+      const document = addPrimitiveFeature(
+        createProjectDocument('Cut', toUserId('test')),
+        primitive
       );
-    rounded.push(10, 10, 10, 0, 0, 0, 0, 2);
-    expect(polylineCurvesOnPaper(rounded)).toBe(true);
+      const body = (await adapter.syncDocument(document)).bodyRepresentations[
+        document.bodyOrder[0]!
+      ]!;
+      const { min, max } = body.bbox;
+      return {
+        input: projectionBodyInput(body)!,
+        middle: [(min.x + max.x) / 2, (min.y + max.y) / 2, (min.z + max.z) / 2]
+      };
+    };
+    /** The cut through the middle across `normal`, and its outline flags. */
+    const cutOutlines = (
+      body: Awaited<ReturnType<typeof bodyOf>>,
+      normal: [number, number, number],
+      withFaces = true
+    ) => {
+      const length = Math.hypot(...normal);
+      const n = {
+        x: normal[0] / length,
+        y: normal[1] / length,
+        z: normal[2] / length
+      };
+      // Any frame square to the normal.
+      const side =
+        Math.abs(n.z) < 0.9 ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 };
+      const cross = (a: typeof n, b: typeof n) => ({
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x
+      });
+      const raw = cross(side, n);
+      const xl = Math.hypot(raw.x, raw.y, raw.z);
+      const x = { x: raw.x / xl, y: raw.y / xl, z: raw.z / xl };
+      const { faces: _faces, ...faceless } = body.input;
+      const depth =
+        n.x * body.middle[0]! + n.y * body.middle[1]! + n.z * body.middle[2]!;
+      const clipped = clipBodyToSection(
+        withFaces ? body.input : faceless,
+        { normal: n, depth },
+        { direction: n, x, up: cross(n, x) }
+      );
+      expect(clipped.edgeStraightSided).toHaveLength(clipped.edges.length);
+      // The cut's own outlines: the edges lying wholly in its plane.
+      const outlines: number[] = [];
+      clipped.edges.forEach((edge, index) => {
+        let onPlane = true;
+        for (let i = 0; i + 2 < edge.length; i += 3)
+          onPlane &&=
+            Math.abs(
+              n.x * edge[i]! + n.y * edge[i + 1]! + n.z * edge[i + 2]! - depth
+            ) < 1e-6;
+        if (onPlane && edge.length >= 12)
+          outlines.push(clipped.edgeStraightSided[index]!);
+      });
+      return outlines;
+    };
+    const cube = await bodyOf({
+      name: 'Cube',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 20, depth: 20 }
+    });
+    // An oblique cut of a cube: six straight sides meeting at gentle turns.
+    const oblique = cutOutlines(cube, [1, 1, 0.1]);
+    expect(oblique).toEqual([1]);
+    expect(cutOutlines(cube, [0, 1, 0])).toEqual([1]);
+    // Without its faces a body's cut is never taken as straight-sided.
+    expect(cutOutlines(cube, [1, 1, 0.1], false)).toEqual([0]);
+    // A cylinder's cut across its axis is a circle, and one along it a
+    // rectangle whose long sides lie on the curved face.
+    const pin = await bodyOf({
+      name: 'Pin',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 5, height: 10 }
+    });
+    expect(cutOutlines(pin, [0, 0, 1])).toEqual([0]);
+    expect(cutOutlines(pin, [1, 0, 0])).toEqual([0]);
+  });
+
+  it('keeps the plain bend test for every other line of a view with a mesh cut (#2877 review)', () => {
+    const view = {
+      viewId: 'dvw_mixed' as DrawingViewId,
+      orientation: 'front' as const,
+      bodyIds: [],
+      centerMm: { x: 150, y: 120 },
+      hiddenLines: false
+    };
+    const sheet: DrawingSheet = {
+      sheetId: 'dsht_mixed' as DrawingSheetId,
+      name: 'Sheet 1',
+      paper: { size: 'A3', orientation: 'landscape' },
+      scale: { numerator: 1, denominator: 1 },
+      projectionAngle: 'third',
+      titleBlock: {},
+      source: { fingerprint: 'v1:test' },
+      views: [view],
+      annotations: []
+    };
+    // A mesh cut's rectangular outline and, beside it, the three-sample tip
+    // of a nearly edge-on rim: one sharp turn.
+    const rectangle = Float64Array.from([
+      -150, -40, -120, -40, -120, -10, -150, -10, -150, -40
+    ]);
+    const tip = Float64Array.from(rimTip(1));
+    const page = (visibleStraight?: Uint8Array) =>
+      composeSheetPage(
+        sheet,
+        [
+          {
+            view,
+            projection: {
+              visible: [rectangle, tip],
+              hidden: [],
+              bounds: { minU: -150, minV: -40, maxU: 100, maxV: 10 },
+              ...(visibleStraight ? { visibleStraight } : {})
+            }
+          }
+        ],
+        { projectName: 'Mixed', units: 'mm' }
+      ).strokes.filter((stroke) => stroke.kind === 'visible');
+    const [outline, rim] = page(Uint8Array.from([1, 0]));
+    expect(outline!.sampled).toBeUndefined();
+    expect(rim!.sampled).toBe(true);
+    // A projection made before the flag was recorded: every line that
+    // bends is taken as a curve.
+    expect(page().every((stroke) => stroke.sampled)).toBe(true);
   });
 });
+
+/** Samples `-n…n` of a 100 mm rim at 100 per turn, seen 3° off edge-on. */
+function rimTip(n: number): number[] {
+  const tip: number[] = [];
+  for (let k = -n; k <= n; k += 1) {
+    const t = (2 * Math.PI * k) / 100;
+    tip.push(
+      100 * Math.cos(t),
+      100 * Math.sin((3 * Math.PI) / 180) * Math.sin(t)
+    );
+  }
+  return tip;
+}

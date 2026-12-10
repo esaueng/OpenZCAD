@@ -61,6 +61,12 @@ export interface ProjectionBodyInput {
    */
   edgeCurves?: readonly (EdgeCurve | null | undefined)[];
   /**
+   * #2877: per entry of `edges`, 1 when it is a chain of straight pieces
+   * meeting at corners. Only a section cut here from the tessellation sets
+   * it (`clipBodyToSection`), on a cut outline that crosses only flat faces.
+   */
+  edgeStraightSided?: ArrayLike<number>;
+  /**
    * D03: indices into `faces` of the faces a section plane cut, which the
    * sheet hatches. Absent on a view that is not a section.
    */
@@ -117,6 +123,14 @@ export interface ViewProjection {
    * before #2073. Absent on a projection made before this was recorded.
    */
   hiddenStraight?: Uint8Array;
+  /**
+   * #2877: for each line of `visible`, 1 when it is straight or a chain of
+   * straight pieces: a piece of an edge the kernel calls `LINE`, or of the
+   * cut outline of a section cut from the tessellation across flat faces
+   * only. A sheet never takes such a line for a sampled curve, however its
+   * corners bend it. Absent on a projection made before this was recorded.
+   */
+  visibleStraight?: Uint8Array;
   /** Extent of everything the view draws, or null for an empty view. */
   bounds: { minU: number; minV: number; maxU: number; maxV: number } | null;
   /**
@@ -166,7 +180,8 @@ export function projectionBuffers(
     ...(projection.hiddenSources ? [projection.hiddenSources] : []),
     ...(projection.hiddenCurves ? [projection.hiddenCurves] : []),
     ...(projection.hiddenCurveShapes ? [projection.hiddenCurveShapes] : []),
-    ...(projection.hiddenStraight ? [projection.hiddenStraight] : [])
+    ...(projection.hiddenStraight ? [projection.hiddenStraight] : []),
+    ...(projection.visibleStraight ? [projection.visibleStraight] : [])
   ])
     buffers.add(line.buffer);
   return [...buffers];
@@ -1723,6 +1738,8 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
     scale: number;
     silhouette: boolean;
     curve?: EdgeCurve | null;
+    /** #2877: straight, or a chain of straight pieces. */
+    straight?: boolean;
   }[] = [];
   bodies.forEach((body, bodyIndex) => {
     const scale = scales[bodyIndex]!;
@@ -1730,14 +1747,17 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
     // A body cut here keeps each edge's curve where its piece still lies on
     // it (`clipBodyToSection`); its cut's own edges have none.
     const curves = body.edgeCurves;
-    body.edges.forEach((edge, edgeIndex) =>
+    body.edges.forEach((edge, edgeIndex) => {
+      const curve = curves?.[edgeIndex] ?? null;
       lines.push({
         points: Array.from(edge),
         scale,
         silhouette: false,
-        curve: curves?.[edgeIndex] ?? null
-      })
-    );
+        curve,
+        straight:
+          curve?.type === 'LINE' || body.edgeStraightSided?.[edgeIndex] === 1
+      });
+    });
     if (source.clip) {
       const { normal: n, depth } = source.clip;
       const distance = (p: readonly [number, number, number]) =>
@@ -1777,6 +1797,7 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
       hiddenCurves: new Int32Array(0),
       hiddenCurveShapes: new Float64Array(0),
       hiddenStraight: new Uint8Array(0),
+      visibleStraight: new Uint8Array(0),
       bounds: null,
       edgeRuns: { visible: [], hidden: [] },
       ...(hatch ? { hatch } : {})
@@ -1800,6 +1821,8 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
   const edgeHidden: Float64Array[] = [];
   /** The entry of `lines` each line of `hidden` is a piece of. */
   const hiddenLine: number[] = [];
+  /** #2877: per line of `visible`, whether it is straight-sided. */
+  const visibleStraight: number[] = [];
   let lineIndex = 0;
   let fromSilhouette = false;
   const emit = (points: number[], isHidden: boolean, scale: number) => {
@@ -1825,6 +1848,7 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
     if (drawn <= scale * 1e-9) return;
     (isHidden ? hidden : visible).push(flat);
     if (isHidden) hiddenLine.push(lineIndex);
+    else visibleStraight.push(lines[lineIndex]!.straight ? 1 : 0);
     if (!fromSilhouette) (isHidden ? edgeHidden : edgeVisible).push(flat);
   };
 
@@ -2018,6 +2042,7 @@ export function projectView(input: ViewProjectionInput): ViewProjection {
     hiddenCurves: Int32Array.from(keptCurves),
     hiddenCurveShapes: curves.shapes,
     hiddenStraight: Uint8Array.from(keptStraight),
+    visibleStraight: Uint8Array.from(visibleStraight),
 
     bounds,
     edgeRuns: {

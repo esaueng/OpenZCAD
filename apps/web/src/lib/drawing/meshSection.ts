@@ -42,8 +42,62 @@ export interface ClippedBody {
    * pieces, any edge's when it survives whole; none for the cut's own.
    */
   edgeCurves?: (EdgeCurve | null)[];
+  /**
+   * #2877: per edge, 1 when it is a chain of straight pieces: a cut
+   * outline that crosses only flat faces (a box's, a hexagon's), whose
+   * bends are corners, not a curve's samples. Every other edge is 0.
+   */
+  edgeStraightSided: Uint8Array;
   /** The rebuilt cut face, last in `faces`, when one closed. */
   cutFaces: number[];
+}
+
+/**
+ * The turn, in radians, between two triangles' normals still taken as one
+ * flat face: well above a float32 tessellation's rounding on a sliver, and
+ * below any curved face's facets worth calling a curve.
+ */
+const FLAT_FACE_TURN = 1e-2;
+
+/**
+ * #2877: whether a face's triangles all lie in one plane, by their normals.
+ * A face that is not one B-rep face (a body published without its faces)
+ * is never taken as flat.
+ */
+function faceIsFlat(
+  body: ClippableBody,
+  face: { triangleStart: number; triangleCount: number }
+): boolean {
+  let first: P3 | null = null;
+  const cosine = Math.cos(FLAT_FACE_TURN);
+  for (
+    let t = face.triangleStart;
+    t < face.triangleStart + face.triangleCount;
+    t += 1
+  ) {
+    const at = (k: number): P3 => {
+      const v = body.indices[t * 3 + k]! * 3;
+      return [body.vertices[v]!, body.vertices[v + 1]!, body.vertices[v + 2]!];
+    };
+    const [a, b, c] = [at(0), at(1), at(2)];
+    const e: P3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const f: P3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n: P3 = [
+      e[1] * f[2] - e[2] * f[1],
+      e[2] * f[0] - e[0] * f[2],
+      e[0] * f[1] - e[1] * f[0]
+    ];
+    const length = Math.hypot(n[0], n[1], n[2]);
+    if (!(length > 0)) continue;
+    const unit: P3 = [n[0] / length, n[1] / length, n[2] / length];
+    if (!first) {
+      first = unit;
+      continue;
+    }
+    if (unit[0] * first[0] + unit[1] * first[1] + unit[2] * first[2] < cosine)
+      return false;
+  }
+  return true;
 }
 
 type P3 = [number, number, number];
@@ -197,6 +251,10 @@ export function clipBodyToSection(
     return id;
   };
   const segments: [number, number][] = [];
+  /** #2877: per cut segment (by its two ids), whether its face is flat. */
+  const segmentFlat = new Map<string, boolean>();
+  const segmentKey = (a: number, b: number) =>
+    a < b ? `${a},${b}` : `${b},${a}`;
   const emit = (polygon: P3[]) => {
     for (let k = 1; k + 1 < polygon.length; k += 1) {
       for (const p of [polygon[0]!, polygon[k]!, polygon[k + 1]!]) {
@@ -210,6 +268,7 @@ export function clipBodyToSection(
   ];
   for (const face of ranges) {
     const start = indices.length / 3;
+    let flat: boolean | undefined;
     for (
       let t = face.triangleStart;
       t < face.triangleStart + face.triangleCount;
@@ -244,8 +303,16 @@ export function clipBodyToSection(
         }
       }
       if (kept.length >= 3) emit(kept);
-      if (cut.length === 2)
-        segments.push([crossingId(cut[0]!), crossingId(cut[1]!)]);
+      if (cut.length === 2) {
+        const ids: [number, number] = [
+          crossingId(cut[0]!),
+          crossingId(cut[1]!)
+        ];
+        segments.push(ids);
+        flat ??= body.faces !== undefined && faceIsFlat(body, face);
+        const key = segmentKey(ids[0], ids[1]);
+        segmentFlat.set(key, (segmentFlat.get(key) ?? true) && flat);
+      }
     }
     const count = indices.length / 3 - start;
     faces.push({ triangleStart: start, triangleCount: count });
@@ -266,9 +333,10 @@ export function clipBodyToSection(
     return pieces;
   });
   // The cut face: closed loops nested by containment, even depths material.
-  const loops = chainLoops(segments)
+  const loopIds = chainLoops(segments)
     .filter((chain) => chain.closed && chain.ids.length >= 3)
-    .map((chain) => chain.ids.map((id) => crossings[id]!));
+    .map((chain) => chain.ids);
+  const loops = loopIds.map((ids) => ids.map((id) => crossings[id]!));
   const lift = (p: Vector2): P3 => {
     const d = clip.depth;
     return [
@@ -277,10 +345,20 @@ export function clipBodyToSection(
       frame.x.z * p.x + frame.up.z * p.y + n.z * d
     ];
   };
-  for (const loop of loops) {
+  const edgeStraightSided = new Uint8Array(edges.length + loops.length);
+  loops.forEach((loop, index) => {
+    // #2877: straight-sided when every segment of it lies on a flat face.
+    const ids = loopIds[index]!;
+    if (
+      ids.every(
+        (id, k) =>
+          segmentFlat.get(segmentKey(id, ids[(k + 1) % ids.length]!)) === true
+      )
+    )
+      edgeStraightSided[edges.length] = 1;
     edges.push(Float64Array.from([...loop, loop[0]!].flatMap((p) => lift(p))));
     edgeCurves.push(null);
-  }
+  });
   const depthOf = loops.map(
     (loop, i) =>
       loops.filter((other, j) => j !== i && contains(other, loop[0]!)).length
@@ -313,6 +391,7 @@ export function clipBodyToSection(
     faces,
     edges,
     ...(body.edgeCurves ? { edgeCurves } : {}),
+    edgeStraightSided,
     cutFaces
   };
 }
