@@ -1,9 +1,32 @@
 import { describe, expect, it } from 'vitest';
-import type { BodyId } from '@openzcad/shared';
-import { remappedBlendEdge } from './blendEdgeRemap';
+import type { BodyId, EdgeTopology } from '@openzcad/shared';
+import { blendInputPredecessor, remappedBlendEdge } from './blendEdgeRemap';
 import type { EdgePick } from './tools';
 
 const target = 'body_input' as BodyId;
+
+function line(
+  hash: number,
+  from: [number, number, number],
+  to: [number, number, number]
+): EdgeTopology {
+  return {
+    topologyId: `e${hash}`,
+    hash,
+    curve: { type: 'LINE' },
+    points: [...from, ...to]
+  };
+}
+
+// The top of a 60 × 26 × 44 box: the chamfered x-max edge is gone from the
+// result, and the two edges meeting it are cut 5 mm and 2 mm short.
+const INPUT = [
+  line(1, [0, 0, 44], [60, 0, 44]),
+  line(2, [60, 0, 44], [60, 26, 44]),
+  line(3, [60, 26, 44], [0, 26, 44]),
+  line(4, [60, 0, 0], [60, 0, 44]),
+  line(5, [60, 26, 0], [60, 26, 44])
+];
 
 describe('remapped blend edge', () => {
   it('keeps an unblended edge found on the input', () => {
@@ -18,6 +41,20 @@ describe('remapped blend edge', () => {
     expect(remappedBlendEdge(null, target, 99, true)).toBe('reshaped');
   });
 
+  it('names the input edge a shortened edge was cut from (#2275)', () => {
+    const predecessor = {
+      bodyId: target,
+      hash: 1,
+      topologyId: 'e1'
+    } as EdgePick;
+    expect(remappedBlendEdge(null, target, 99, true, predecessor)).toBe(
+      predecessor
+    );
+    expect(remappedBlendEdge(null, target, 99, true, 'ambiguous')).toBe(
+      'ambiguous'
+    );
+  });
+
   it('leaves the hash to the validated commit when the input topology is unknown', () => {
     expect(remappedBlendEdge(null, target, 99, false)).toEqual({
       bodyId: target,
@@ -25,5 +62,56 @@ describe('remapped blend edge', () => {
       topologyId: ''
     });
     expect(remappedBlendEdge(null, target, undefined, false)).toBeNull();
+  });
+});
+
+describe('blend input predecessor', () => {
+  it('maps an edge the blend shortened to the one input edge it lies along', () => {
+    // Regression (#2275): the adjoining Top · Front edge, cut 5 mm short at
+    // the chamfered corner, was refused as reshaped.
+    expect(
+      blendInputPredecessor(line(90, [0, 0, 44], [55, 0, 44]), INPUT)
+    ).toBe(INPUT[0]);
+    // Either direction, and shortened at the other end.
+    expect(
+      blendInputPredecessor(line(91, [60, 0, 42], [60, 0, 0]), INPUT)
+    ).toBe(INPUT[3]);
+  });
+
+  it('refuses an edge the blend made', () => {
+    // The chamfer's set-back edge on the top face, parallel to the edge it
+    // replaced but not on it.
+    expect(
+      blendInputPredecessor(line(92, [55, 0, 44], [55, 26, 44]), INPUT)
+    ).toBeNull();
+    // Its cross edge, which leaves the input's lines.
+    expect(
+      blendInputPredecessor(line(93, [60, 0, 42], [55, 0, 44]), INPUT)
+    ).toBeNull();
+  });
+
+  it('refuses an edge that only partly lies along an input edge', () => {
+    expect(
+      blendInputPredecessor(line(94, [-5, 0, 44], [55, 0, 44]), INPUT)
+    ).toBeNull();
+  });
+
+  it('keeps ambiguity explicit', () => {
+    const overlapping = [...INPUT, line(6, [10, 0, 44], [50, 0, 44])];
+    expect(
+      blendInputPredecessor(line(95, [20, 0, 44], [40, 0, 44]), overlapping)
+    ).toBe('ambiguous');
+  });
+
+  it('refuses curved and degenerate edges', () => {
+    expect(
+      blendInputPredecessor(
+        { ...line(96, [0, 0, 44], [55, 0, 44]), curve: { type: 'CIRCLE' } },
+        INPUT
+      )
+    ).toBeNull();
+    expect(
+      blendInputPredecessor(line(97, [10, 0, 44], [10, 0, 44]), INPUT)
+    ).toBeNull();
   });
 });

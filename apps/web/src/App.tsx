@@ -616,7 +616,10 @@ import {
   historyStepMessage
 } from './lib/commandOutcome';
 import { tintPreviewResultBodies } from './lib/previewBodyTint';
-import { remappedBlendEdge } from './lib/inPlace/blendEdgeRemap';
+import {
+  blendInputPredecessor,
+  remappedBlendEdge
+} from './lib/inPlace/blendEdgeRemap';
 import { cancelCommandChipEntry } from './lib/inPlace/chipCancel';
 import {
   chipEntryLostItsPicks,
@@ -26083,6 +26086,32 @@ export function App() {
   }, [representations, displayedGeometryComplete]);
 
   /**
+   * The edge of `input` a clicked edge of a blend's result was shortened
+   * from (#2275): an edge ending on the blend's band gets a new fingerprint,
+   * but it still runs along the one input edge it was cut from.
+   */
+  function inPlaceBlendPredecessor(
+    input: BodyId,
+    selection: TopologySelection
+  ): EdgePick | 'ambiguous' | null {
+    const matches = (edge: { topologyId: string; hash: number }) =>
+      (selection.topologyId !== undefined &&
+        edge.topologyId === selection.topologyId) ||
+      (selection.hash !== undefined && edge.hash === selection.hash);
+    // The body as it is drawn, which is what was clicked.
+    const clicked =
+      renderedRepresentations[selection.bodyId]?.topology?.edges.find(
+        matches
+      ) ?? representations[selection.bodyId]?.topology?.edges.find(matches);
+    const inputEdges = representations[input]?.topology?.edges;
+    if (!clicked || !inputEdges) return null;
+    const found = blendInputPredecessor(clicked, inputEdges);
+    return found === null || found === 'ambiguous'
+      ? found
+      : inPlaceEdgePick(input, found.topologyId, found.hash);
+  }
+
+  /**
    * The edge a click names for an in-place Fillet or Chamfer, or null when
    * the click is refused (and says why).
    */
@@ -26140,8 +26169,18 @@ export function App() {
         onInput,
         target,
         selection.hash,
-        representations[target]?.topology !== undefined
+        representations[target]?.topology !== undefined,
+        onInput ? null : inPlaceBlendPredecessor(target, selection)
       );
+      if (remapped === 'ambiguous') {
+        if (editing) {
+          setStatus(
+            `That edge runs along more than one edge of the body ${editing.name} rounds, so it cannot be matched to one · pick another edge.`,
+            { refusal: true }
+          );
+        }
+        return null;
+      }
       if (remapped === 'reshaped') {
         if (editing) {
           setStatus(
@@ -26163,9 +26202,15 @@ export function App() {
       selection.bodyId !== held &&
       !doc?.derived.bodyRepresentations[selection.bodyId]
     ) {
-      return selection.hash !== undefined
-        ? inPlaceEdgePick(held, undefined, selection.hash)
-        : null;
+      const onHeld =
+        selection.hash !== undefined
+          ? inPlaceEdgePick(held, undefined, selection.hash)
+          : null;
+      if (onHeld) return onHeld;
+      // An edge the preview's blend only shortened names the held edge it
+      // was cut from, as an edit's click does.
+      const predecessor = inPlaceBlendPredecessor(held, selection);
+      return predecessor === 'ambiguous' ? null : predecessor;
     }
     return inPlaceEdgePick(
       selection.bodyId,

@@ -54,6 +54,7 @@ const STATUS_CALL =
 const FAMILIES: Array<[string, string, string]> = [
   ['App.tsx', 'a consumed Boolean operand', 'is already combined into'],
   ['App.tsx', 'a reshaped blend edge', 'reshaped that edge, so it cannot'],
+  ['App.tsx', 'an ambiguous blend edge', 'so it cannot be matched to one'],
   ['App.tsx', 'an in-place edit it cannot apply', 'could not be edited.`'],
   ['App.tsx', 'a constraint in conflict', 'was not added: it conflicts'],
   ['App.tsx', 'a constraint that could not apply', 'no change was applied.`'],
