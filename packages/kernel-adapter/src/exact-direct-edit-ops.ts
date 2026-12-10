@@ -517,37 +517,47 @@ function throughHoleHeldEnds(
       ? measured.normal
       : null;
   };
-  // A pocket's concave wall: a cylinder across the ceiling's full circle at
-  // `ceiling`, lying wholly past it and running on past it. The full circle
-  // lies on it, so it is coaxial and of the circle's radius. Its far rim may
-  // be any curve: a pocket can exit through a slanted face, where that rim is
-  // an ellipse, not a circle (#2800). Its reach is read at 65 points along
-  // each edge's exact curve, which find an elliptical arc's deepest point
-  // between its ends to within about 0.1% of its depth; neither the arc's
-  // vertices nor the kernel's domain (read from them) show it. Every such
-  // point lies on the wall, so a wall found to run on does. Its outward
-  // normal must point toward the axis: a raised pad's convex wall is not a
-  // pocket's, even where it stays past the bore's end. A point the kernel
-  // cannot read is NaN, which no comparison passes.
-  const pocketWall = (candidate: number, ceiling: number, outward: number) => {
-    if (surfaceTypeOf(kernel, candidate) !== 'cylinder') return false;
-    const start = geometry.axisStart;
-    // The offset of `point` from `axisStart`, projected on `direction`.
-    const towards = (point: ArrayLike<number>, direction: ArrayLike<number>) =>
-      (point[0]! - start.x) * direction[0]! +
-      (point[1]! - start.y) * direction[1]! +
-      (point[2]! - start.z) * direction[2]!;
-    const along = [axis.x, axis.y, axis.z];
+  // A pocket's concave wall: a cylinder of `radius` across the ceiling's full
+  // circle at `ceiling`, lying wholly past it and running on past it. The
+  // full circle lies on it, so it is coaxial. Its far rim may be any curve:
+  // a pocket can exit through a slanted face, where that rim is an ellipse,
+  // not a circle (#2800). Its reach is read at 65 points along each edge's
+  // exact curve, which find an elliptical arc's deepest point between its
+  // ends to within about 0.1% of its depth; neither the arc's vertices nor
+  // the kernel's domain (read from them) show it. Every such point lies on
+  // the wall, so a wall found to run on does. Its outward normal must point
+  // toward the axis: a raised pad's convex wall is not a pocket's, even
+  // where it stays past the bore's end. A value the kernel cannot read
+  // throws, and is refused.
+  const pocketWall = (
+    candidate: number,
+    radius: number,
+    ceiling: number,
+    outward: number
+  ) => {
+    const measured = measureFaceGeometry(kernel, candidate);
+    if (
+      measured?.surfaceType !== 'cylinder' ||
+      !(Math.abs(measured.radius! - radius) <= tolerance)
+    )
+      return false;
+    const vector = (values: ArrayLike<number>) =>
+      finiteVec3(Array.from(values))!;
+    // The offset of a point from `axisStart`.
+    const offset = (values: ArrayLike<number>) =>
+      subtract(vector(values), geometry.axisStart);
     try {
-      let deepest = -Infinity;
+      let deepest = 0;
       for (const edge of kernel.getFaceEdges(candidate)) {
         const [from, to] = kernel.getEdgeParamSpan(edge);
         // 1/64 is exact, so the last step lands on the end.
         for (let step = 0; step <= 1; step += 1 / 64) {
           const reach =
-            (towards(
-              kernel.evaluateEdgeCurve(edge, from! + (to! - from!) * step),
-              along
+            (dot(
+              offset(
+                kernel.evaluateEdgeCurve(edge, from! + (to! - from!) * step)
+              ),
+              axis
             ) -
               ceiling) *
             outward;
@@ -555,17 +565,15 @@ function throughHoleHeldEnds(
           deepest = Math.max(deepest, reach);
         }
       }
-      // A cylinder's normal is square to its axis, so its sign against the
-      // offset from the axis is its sign against the radial direction.
-      const [u0, u1, v0, v1] = kernel.getSurfaceDomain(candidate);
-      const u = (u0! + u1!) / 2;
-      const v = (v0! + v1!) / 2;
+      // A cylinder's normal faces the same way all round it, so any point
+      // on its surface will do.
+      const [u, , v] = kernel.getSurfaceDomain(candidate);
+      const point = offset(kernel.evaluateSurface(candidate, u!, v!));
+      const normal = vector(kernel.evaluateSurfaceNormal(candidate, u!, v!));
+      // The normal against the point's offset square to the axis.
       return (
         deepest > DIRECT_EDIT_TOLERANCE &&
-        towards(
-          kernel.evaluateSurface(candidate, u, v),
-          kernel.evaluateSurfaceNormal(candidate, u, v)
-        ) < 0
+        dot(normal, point) - dot(point, axis) * dot(normal, axis) < 0
       );
     } catch {
       return false;
@@ -835,7 +843,7 @@ function throughHoleHeldEnds(
           Math.abs(circle.at - at) <= tolerance &&
           circle.radius > geometry.radius + tolerance &&
           across(edge, plane).some((wall) =>
-            pocketWall(wall, circle.at, outward)
+            pocketWall(wall, circle.radius, circle.at, outward)
           )
         )
           found.push(circle.radius);
