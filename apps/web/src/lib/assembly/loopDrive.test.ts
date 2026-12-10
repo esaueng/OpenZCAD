@@ -991,6 +991,98 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     ]);
   });
 
+  it('drags the free slide of a shaft coupled to a loop with its turn where the study closes it (#2958 re-check)', () => {
+    const { live } = fourBarDocument(grashof, 40, 1);
+    const plain = live();
+    const four = plain.assembly;
+    if (!four) throw new Error('no assembly');
+    const rockerAt = four.joints.find((j) => j.id === 'rocker')?.values[0];
+    if (rockerAt === undefined) throw new Error('no rocker');
+    // A shaft beside the four-bar: its turn leads a coupling to the rocker
+    // (a group the study keys no motion of), its slide free. The study
+    // turns the crank, and closure turns the rocker and so the shaft away
+    // from its saved 10°.
+    const study = crankStudy([
+      [0, 40],
+      [2, 80]
+    ]);
+    const document: ProjectDocument = {
+      ...plain,
+      assembly: {
+        ...four,
+        components: [
+          ...four.components,
+          {
+            ...(four.components[1] as (typeof four.components)[number]),
+            id: 'shaft',
+            name: 'Shaft',
+            grounded: false
+          }
+        ],
+        joints: [
+          ...four.joints,
+          {
+            id: 'shaft',
+            name: 'Shaft',
+            kind: 'cylindrical' as const,
+            parent: { componentId: 'ground', frame: frame(v(-50, 0)) },
+            child: { componentId: 'shaft', frame: frame(v(0, 0)) },
+            values: [10, 0],
+            limits: [null, null]
+          }
+        ],
+        couplings: [
+          {
+            id: 'gear',
+            name: 'Gear',
+            driver: { jointId: 'shaft', dof: 0 },
+            driven: { jointId: 'rocker', dof: 0 },
+            ratio: 1,
+            offset: rockerAt - 10
+          }
+        ],
+        studies: [study]
+      }
+    };
+    const set = document.assembly as NonNullable<ProjectDocument['assembly']>;
+    attach(() => document);
+    showAssemblyDocument(document);
+    const pose = loopStudyPose(set, study, 1);
+    act(() => {
+      assemblyRuntime.setActive(true);
+      assemblyRuntime.selectStudy('study');
+      assemblyRuntime.setStudyTime(1);
+      assemblyRuntime.setOverrides(pose.overrides, pose.drivers);
+    });
+    const shown = view(document);
+    expectClosedView(shown);
+    const turn = shown.solution.values.get('shaft')?.[0];
+    const rocker = shown.solution.values.get('rocker')?.[0];
+    if (turn === undefined || rocker === undefined) throw new Error('no pose');
+    expect(Math.abs(turn - 10)).toBeGreaterThan(1);
+    const joint = shown.set.joints.find((j) => j.id === 'shaft');
+    if (!joint) throw new Error('no shaft');
+    render(
+      createElement(JointDetails, {
+        document,
+        execute: () => true,
+        onStatus: () => {},
+        model: shown,
+        joint
+      })
+    );
+    fireEvent.change(screen.getByRole('slider', { name: 'Distance slider' }), {
+      target: { value: '5' }
+    });
+    // Mid-gesture the loop stays closed: the turn stays where the study
+    // closes it, not at the saved 10° that the rocker would then follow.
+    const dragged = view(document);
+    expect(dragged.solution.values.get('shaft')?.[0]).toBeCloseTo(turn, 6);
+    expect(dragged.solution.values.get('shaft')?.[1]).toBe(5);
+    expect(dragged.solution.values.get('rocker')?.[0]).toBeCloseTo(rocker, 6);
+    expectClosedView(dragged);
+  });
+
   it('keys the turn of a shaft coupled to a loop on both its motions (re-check)', () => {
     const { live } = fourBarDocument(grashof, 40, 1);
     const plain = live().assembly;
@@ -2827,7 +2919,7 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
             waiting: false,
             retry: '',
             epoch: 0,
-            recoveries: 0
+            workerDowns: 0
           }
         ]
       ]),

@@ -366,6 +366,70 @@ describe('STEP and IGES plans read on demand (#2097, #2102)', () => {
     expect(plan).toHaveBeenCalledTimes(4);
   });
 
+  it('reads a transient or failed plan again when an entry point opens over one that keeps it shown (#2459)', async () => {
+    // The desktop app's native menu keeps the row on screen shown, so the
+    // File menu opening adds no request: only `openings` says it opened.
+    const offline: ExactExportPlan = {
+      ...plain,
+      bodyIds: [],
+      refusal: 'Show a body before exporting.',
+      transient: true
+    };
+    let answer: 'offline' | 'fail' | 'plain' = 'offline';
+    const plan: PlanExactExport = vi.fn(async () => {
+      if (answer === 'fail') throw new Error('The worker restarted.');
+      return answer === 'plain' ? plain : offline;
+    });
+    const request: ExactExportRequest = {
+      document: model(),
+      rowId: null,
+      bodyIds: []
+    };
+    const { result, rerender } = renderHook(
+      ({ openings }: { openings: number }) =>
+        useExactExportPlans(plan, [request], {
+          debounceMs: 50,
+          retryMs: 10,
+          openings
+        }),
+      { initialProps: { openings: 1 } }
+    );
+    await settle();
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'ready',
+      plan: offline
+    });
+    // Kept while nothing opens: no read on its own.
+    rerender({ openings: 1 });
+    await settle();
+    expect(plan).toHaveBeenCalledTimes(1);
+
+    // The File menu opens: the transient plan is read again, and fails.
+    answer = 'fail';
+    rerender({ openings: 2 });
+    await settle(200);
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'failed',
+      error: 'The worker restarted.'
+    });
+    const failedReads = vi.mocked(plan).mock.calls.length;
+
+    // Opened again: the failed read is read again, and lands.
+    answer = 'plain';
+    rerender({ openings: 3 });
+    await settle();
+    expect(plan).toHaveBeenCalledTimes(failedReads + 1);
+    expect(result.current.stateFor(request)).toEqual({
+      status: 'ready',
+      plan: plain
+    });
+
+    // A plan that stands is not read again by another opening.
+    rerender({ openings: 4 });
+    await settle();
+    expect(plan).toHaveBeenCalledTimes(failedReads + 1);
+  });
+
   it('drops a read the entry point closed on, so a refusal it lands with is never shown on reopening (P2)', async () => {
     // An import-backed plan: offline while File is first open.
     const offline: ExactExportPlan = {

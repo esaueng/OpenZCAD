@@ -9,6 +9,7 @@ import { drivenBlock, showAssemblyDocument } from './loopDrive';
 import {
   assemblyViewParts,
   buildAssemblyView,
+  type AssemblyOwnRowParts,
   type AssemblyViewModel
 } from './assemblyView';
 
@@ -19,7 +20,9 @@ import {
  * workspace shell around it.
  */
 export function useAssemblyView(
-  document: ProjectDocument | null
+  document: ProjectDocument | null,
+  /** #2808: parts drawn as their own row body (`assemblyViewParts`). */
+  own?: AssemblyOwnRowParts
 ): AssemblyViewModel | null {
   const active = useAssemblyRuntime((s) => s.active);
   const overrides = useAssemblyRuntime((s) => s.overrides);
@@ -38,8 +41,8 @@ export function useAssemblyView(
       const representation = representations[bodyId];
       return !!representation && !representation.consumed;
     };
-    return assemblyViewParts(document, isLive);
-  }, [active, document]);
+    return assemblyViewParts(document, isLive, own);
+  }, [active, document, own]);
   const model = useMemo(() => {
     if (!document || !parts) return null;
     return buildAssemblyView(

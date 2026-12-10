@@ -3366,6 +3366,8 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     // Cancel that would claim nothing was added.
     expect(hook.result.current.active).toBe(true);
     expect(hook.result.current.canFinish).toBe(false);
+    // #2424: a saved-version preview reads this before its quiet close.
+    expect(hook.result.current.isCommitting()).toBe(true);
     let closed = true;
     act(() => {
       closed = hook.result.current.cancel();
@@ -3380,6 +3382,7 @@ describe('useInPlaceCommand: editing a stored feature', () => {
     expect(hook.result.current.active).toBe(true);
     expect(hook.result.current.slots.profiles).toHaveLength(1);
     expect(hook.result.current.canFinish).toBe(true);
+    expect(hook.result.current.isCommitting()).toBe(false);
     act(() => {
       hook.result.current.done();
     });
@@ -5138,6 +5141,85 @@ describe('useInPlaceCommand: M11 Mirror of several bodies', () => {
     });
   });
 
+  it('#2393: a typed normal of 0, 0, 0 says why and holds Done until it has a direction', async () => {
+    const { hook, built } = harness();
+    act(() => hook.result.current.start('mirror', [], [], [LEFT]));
+    act(() => hook.result.current.setOption('planeMode', 'typed'));
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    expect(hook.result.current.standingRefusal).toBeNull();
+    const before = built.length;
+    act(() => {
+      expect(hook.result.current.setValue('planeNZ', 0)).toBe(true);
+    });
+    const why =
+      'The plane normal needs at least one nonzero component: type a nonzero Normal X, Y or Z.';
+    expect(hook.result.current.values.planeNZ).toBe(0);
+    expect(hook.result.current.request).toBeNull();
+    expect(hook.result.current.canFinish).toBe(false);
+    expect(hook.result.current.refusal).toBe(why);
+    expect(hook.result.current.refusalInput).toBeNull();
+    expect(hook.result.current.standingRefusal).toEqual({
+      valueIds: ['planeNX', 'planeNY', 'planeNZ'],
+      message: why
+    });
+    expect(built.length).toBe(before);
+    act(() => {
+      expect(hook.result.current.done()).toBe(false);
+    });
+    // A direction again: the refusal goes and the preview comes back.
+    act(() => {
+      expect(hook.result.current.setValue('planeNZ', 1)).toBe(true);
+    });
+    expect(hook.result.current.standingRefusal).toBeNull();
+    expect(hook.result.current.refusal).toBeNull();
+    expect(hook.result.current.hint).toBe(
+      'Slide the plane, or tap its chips to type'
+    );
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    expect(built.length).toBeGreaterThan(before);
+  });
+
+  it('#2393: with no body picked, a zero normal leaves the hint asking for one', async () => {
+    const { hook } = harness();
+    act(() => hook.result.current.start('mirror', [], [], [LEFT]));
+    act(() => hook.result.current.setOption('planeMode', 'typed'));
+    act(() => {
+      hook.result.current.setValue('planeNZ', 0);
+    });
+    expect(hook.result.current.standingRefusal).not.toBeNull();
+    // The only body taken off the picks: its chips, the Normal among them,
+    // go with it, so the bar asks for a body instead.
+    act(() => {
+      hook.result.current.pickBody(LEFT);
+    });
+    expect(hook.result.current.slots.bodies).toEqual([]);
+    expect(hook.result.current.standingRefusal).toBeNull();
+    expect(hook.result.current.refusal).toBeNull();
+    expect(hook.result.current.hint).toBe('Click the body to mirror');
+    // A body again: the normal is still 0, 0, 0, and says so.
+    act(() => {
+      hook.result.current.pickBody(LEFT);
+    });
+    expect(hook.result.current.refusal).toMatch(/plane normal needs/);
+  });
+
+  it('#2348: a picked datum plane is not offered a slide', async () => {
+    const { hook } = harness();
+    act(() => hook.result.current.start('mirror', [], [], [LEFT]));
+    act(() => {
+      hook.result.current.pickPlane({
+        kind: 'datum',
+        featureId: 'datum_1' as FeatureId
+      });
+    });
+    expect(hook.result.current.hint).toBe(
+      'Pick another plane, or edit the datum plane to move it'
+    );
+    expect(
+      hook.result.current.handles.some((handle) => handle.valueId === 'offset')
+    ).toBe(false);
+  });
+
   it('names the refused body, holds Done, keeps every pick, and clears once it is removed', async () => {
     const { hook, commit } = harness();
     act(() => hook.result.current.start('mirror', [], [], [LEFT, RIGHT]));
@@ -5376,5 +5458,106 @@ describe('useInPlaceCommand: a Split by several tools', () => {
     });
     expect(held).toBe(false);
     expect(hook.result.current.slots.splitTools).toBeUndefined();
+  });
+});
+
+describe('useInPlaceCommand: #2346 a point offset from an earlier point', () => {
+  const from = {
+    type: 'datum-point' as const,
+    datumFeatureId: 'point_1' as FeatureId
+  };
+  const sourceAt = (at: { x: number; y: number; z: number }) => ({
+    kind: 'point' as const,
+    key: 'datum-point:point_1',
+    source: from,
+    at
+  });
+  const seed = (at: { x: number; y: number; z: number }): InPlaceEditSeed => ({
+    featureId: 'point_2' as FeatureId,
+    nodeId: 'node_2',
+    name: 'Point 2',
+    data: {
+      featureKind: 'datum-point',
+      definition: { kind: 'offset', from, offset: { x: 0, y: 0, z: 3.25 } }
+    },
+    resultBodyId: undefined,
+    ownBodyIds: [],
+    slots: {
+      profiles: [],
+      axisId: null,
+      path: [],
+      guide: [],
+      faces: [],
+      bodies: [],
+      plane: null,
+      edges: [],
+      refs: [sourceAt(at)]
+    },
+    values: { x: 0, y: 0, z: 3.25 },
+    raws: {},
+    touched: ['x', 'y', 'z'],
+    options: {},
+    axes: [],
+    choices: {},
+    lockedOptions: [],
+    notice: null
+  });
+
+  it('edits the height and commits it from the same point', async () => {
+    const { hook, commit } = setup();
+    act(() =>
+      hook.result.current.edit('datum-point', seed({ x: 4, y: 5, z: 6 }))
+    );
+    expect(hook.result.current.slots.refs).toEqual([
+      sourceAt({ x: 4, y: 5, z: 6 })
+    ]);
+    expect(hook.result.current.values).toMatchObject({ x: 0, y: 0, z: 3.25 });
+    expect(hook.result.current.hint).toBe('Drag X, Y, Z from the picked point');
+    act(() => {
+      hook.result.current.setValue('z', 7.5);
+    });
+    await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+    act(() => {
+      hook.result.current.done();
+    });
+    expect(commit.mock.calls.at(-1)?.[0]).toEqual({
+      tool: 'datum-point',
+      definition: { kind: 'offset', from, offset: { x: 0, y: 0, z: 7.5 } }
+    });
+    expect(commit.mock.calls.at(-1)?.[1]).toBe('Point 2');
+  });
+
+  it('follows the source point while it is not picked again', () => {
+    let at = { x: 4, y: 5, z: 6 };
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      baseVersion: 1,
+      reseed: () => ({ tool: 'datum-point', seed: seed(at) })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options }
+    );
+    act(() => hook.result.current.edit('datum-point', seed(at)));
+    // An undo moves the earlier point: the handles stand on it again.
+    at = { x: 4, y: 5, z: 9 };
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.slots.refs).toEqual([sourceAt(at)]);
+    // Another point picked is the user's own, and stays.
+    const other = {
+      kind: 'point' as const,
+      key: 'datum-point:point_0',
+      source: {
+        type: 'datum-point' as const,
+        datumFeatureId: 'point_0' as FeatureId
+      },
+      at: { x: 1, y: 1, z: 1 }
+    };
+    act(() => {
+      void hook.result.current.pickRef(other);
+    });
+    at = { x: 4, y: 5, z: 12 };
+    hook.rerender({ ...options, baseVersion: 3 });
+    expect(hook.result.current.slots.refs).toEqual([other]);
   });
 });

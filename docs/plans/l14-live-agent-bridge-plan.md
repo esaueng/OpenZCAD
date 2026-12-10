@@ -206,9 +206,15 @@ Object storage (no D1 migration).
   directions counted, each frame at least 1 KiB so tiny frames are not free.
   A session reserves bytes from its account 8 MiB at a time and returns what
   it did not use when it ends. A reservation is never refunded into a month
-  that has closed. If the runtime resets the slot's object and the tab
+  that has closed. The slot records each refund it owes in its own storage
+  before offering it, and retries one its account does not acknowledge from
+  its alarm (after one minute, doubling up to an hour) until the account
+  does or the month closes; the slot's tombstone lasts until then. Each
+  refund carries a random id the account applies once, so a retry never
+  credits twice. If the runtime resets the slot's object and the tab
   socket's state is lost with it, that session's unspent reservation (at
-  most 8 MiB plus one frame) stays charged.
+  most 8 MiB plus one frame) still stays charged: what the session spent
+  lives only with the socket, so the slot cannot know how much to return.
 - **Visible to the server:** the slot id, the address that opened the slot,
   the account that claimed it, connection times, and frame sizes and timing.
   The pairing secret never reaches the server. The privacy copy says so.

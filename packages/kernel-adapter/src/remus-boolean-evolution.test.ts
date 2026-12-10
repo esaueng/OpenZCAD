@@ -363,24 +363,27 @@ describe('boolean entity evolution against the pinned kernel', () => {
       kernel,
       evolution.solid
     );
-    const derived = deriveRemusBooleanEvolutionLineage({
-      producingFeatureId: FEATURE_ID,
-      evolution,
-      resultSolid: evolution.solid,
-      operands: [
-        {
-          lineage: nameEverything(boxCandidates, 'box'),
-          candidates: boxCandidates,
-          role: 'target'
-        },
-        {
-          lineage: nameEverything(boreCandidates, 'bore'),
-          candidates: boreCandidates,
-          role: 'tool'
-        }
-      ],
-      resultCandidates
-    });
+    const derive = (operation?: 'cut') =>
+      deriveRemusBooleanEvolutionLineage({
+        producingFeatureId: FEATURE_ID,
+        evolution,
+        ...(operation ? { operation } : {}),
+        resultSolid: evolution.solid,
+        operands: [
+          {
+            lineage: nameEverything(boxCandidates, 'box'),
+            candidates: boxCandidates,
+            role: 'target'
+          },
+          {
+            lineage: nameEverything(boreCandidates, 'bore'),
+            candidates: boreCandidates,
+            role: 'tool'
+          }
+        ],
+        resultCandidates
+      });
+    const derived = derive('cut');
     for (const handle of evolution.edges.unresolved) {
       expect(derived.edgeReferences.has(handle)).toBe(false);
     }
@@ -389,9 +392,23 @@ describe('boolean entity evolution against the pinned kernel', () => {
         (entry) => entry.code === 'boolean-edge-unresolved'
       )
     ).toBe(true);
-    // Nor generated edges, which have no source.
+    // Generated edges have no source: the bore's two rims, full circles
+    // where it meets the plate's top and bottom, are named after the face
+    // pair that made each (#2510), never after a source edge.
+    expect(evolution.edges.generated.size).toBe(2);
+    const rimNames = [...evolution.edges.generated.keys()].map(
+      (handle) => derived.edgeReferences.get(handle)?.lineageName
+    );
+    for (const name of rimNames) {
+      expect(name).toMatch(/^boolean\.edge\.between\..*\.by\.cut$/);
+    }
+    expect(new Set(rimNames).size).toBe(2);
+    // A full circle's name says which boolean made it, so a cut's rim and a
+    // fuse's foot on the same two faces never share one (review); unknown,
+    // the circle is not named.
+    const blind = derive();
     for (const handle of evolution.edges.generated.keys()) {
-      expect(derived.edgeReferences.has(handle)).toBe(false);
+      expect(blind.edgeReferences.has(handle)).toBe(false);
     }
     // A modified edge carries when its exact witness is unchanged, or when it
     // is a straight remainder lying on its source's line (the adapter's
@@ -426,7 +443,9 @@ describe('boolean entity evolution against the pinned kernel', () => {
       );
     }
     expect(derived.edgeReferences.size).toBe(
-      evolution.edges.preserved.size + carriedModified.length
+      evolution.edges.preserved.size +
+        carriedModified.length +
+        evolution.edges.generated.size
     );
   });
 
@@ -710,7 +729,76 @@ describe('edgeLiesOnFaceCarriers', () => {
     ).toBe(true);
   });
 
-  it('fails closed for a closed edge and for no faces', () => {
+  it('accepts a full circle where a bore meets a plane, and nothing near it (#2510)', () => {
+    // A Ø6 bore on the vertical axis through (10, 15), meeting z = 5.
+    const bore: FaceWitnessV1 = {
+      surfaceType: 'cylinder',
+      perimeter: 0,
+      centroid: null,
+      analytic: {
+        kind: 'cylinder',
+        axis: [0, 0, 1_000_000_000],
+        axisFoot: [10_000_000, 15_000_000, 0],
+        radius: 3_000_000
+      },
+      closure: { u: 'closed', v: 'open' }
+    };
+    const circle = (
+      center: [number, number, number],
+      radius: number,
+      axis: [number, number, number] | null = [0, 0, 1]
+    ): EdgeWitnessV1 => ({
+      curveType: 'CIRCLE',
+      length: Math.round(2 * Math.PI * radius * 1_000_000),
+      closed: true,
+      center: center.map((value) => value * 1_000_000) as [
+        number,
+        number,
+        number
+      ],
+      axis: axis
+        ? (axis.map((value) => Math.round(value * 1_000_000_000)) as [
+            number,
+            number,
+            number
+          ])
+        : null
+    });
+    expect(edgeLiesOnFaceCarriers(circle([10, 15, 5], 3), [top, bore])).toBe(
+      true
+    );
+    // Off the plane, the wrong size, off the bore's axis.
+    expect(edgeLiesOnFaceCarriers(circle([10, 15, 6], 3), [top, bore])).toBe(
+      false
+    );
+    expect(edgeLiesOnFaceCarriers(circle([10, 15, 5], 3.5), [top, bore])).toBe(
+      false
+    );
+    expect(edgeLiesOnFaceCarriers(circle([11, 15, 5], 3), [top, bore])).toBe(
+      false
+    );
+    // Tilted: not a cross-section of the bore, nor in the plane.
+    const tilt = [0, Math.sin(0.01), Math.cos(0.01)] as [
+      number,
+      number,
+      number
+    ];
+    expect(edgeLiesOnFaceCarriers(circle([10, 15, 5], 3, tilt), [bore])).toBe(
+      false
+    );
+    // No axis, or not a circle: nothing to check, so it fails closed.
+    expect(
+      edgeLiesOnFaceCarriers(circle([10, 15, 5], 3, null), [top, bore])
+    ).toBe(false);
+    expect(
+      edgeLiesOnFaceCarriers(
+        { ...circle([10, 15, 5], 3), curveType: 'ELLIPSE' },
+        [top, bore]
+      )
+    ).toBe(false);
+  });
+
+  it('fails closed for a degenerate circle and for no faces', () => {
     expect(edgeLiesOnFaceCarriers(line([0, 5, 5], [80, 5, 5]), [])).toBe(false);
     expect(
       edgeLiesOnFaceCarriers(

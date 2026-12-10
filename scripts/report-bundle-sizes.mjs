@@ -5,11 +5,12 @@ import {
   readdirSync,
   writeFileSync
 } from 'node:fs';
-import { extname, join, relative } from 'node:path';
+import { extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isAppVersion } from './app-version.mjs';
 import {
   evaluateKernelWasm,
+  evaluateRawBudget,
   KERNEL_WASM_ASSET_PATTERN,
   LAZY_ENTRY_PATTERNS,
   launcherMarkerLeaks,
@@ -20,7 +21,14 @@ import {
   measureKernelWasm
 } from './bundle-size-policy.mjs';
 
-const DIST = fileURLToPath(new URL('../apps/web/dist/', import.meta.url));
+// `--dist=<dir>` points the report at another build output; the script's own
+// tests use it to check a synthetic dist. It is an explicit argument rather
+// than an environment variable so `pnpm build` always checks the output it
+// just produced.
+const DIST_ARG = process.argv.find((arg) => arg.startsWith('--dist='));
+const DIST = DIST_ARG
+  ? resolve(DIST_ARG.slice('--dist='.length))
+  : fileURLToPath(new URL('../apps/web/dist/', import.meta.url));
 const REPORTED_EXTENSIONS = new Set(['.css', '.js', '.mjs', '.wasm']);
 const CHECK = process.argv.includes('--check');
 // 2026-08-19: raised from 500 KiB with the index entry chunk at 511,809
@@ -241,23 +249,12 @@ const failures = rows.flatMap((row) => {
       brotliBytes: row.brotliBytes
     }).failures.map((failure) => ({ file: row.file, ...failure }));
   }
-  if (row.bytes <= DEFAULT_RAW_BUDGET) {
-    return [];
-  }
-  const exception = APPROVED_LAZY_ASSETS.find(({ pattern }) =>
-    pattern.test(row.file)
-  );
-  if (exception && row.bytes <= exception.maxBytes) {
-    return [];
-  }
-  return [
-    {
-      file: row.file,
-      bytes: row.bytes,
-      budgetBytes: exception?.maxBytes ?? DEFAULT_RAW_BUDGET,
-      reason: exception?.reason ?? 'No approved large-asset exception'
-    }
-  ];
+  // A listed asset is held to its own limit even below the default (#2863).
+  const failure = evaluateRawBudget(row, {
+    defaultBytes: DEFAULT_RAW_BUDGET,
+    approvedAssets: APPROVED_LAZY_ASSETS
+  });
+  return failure ? [failure] : [];
 });
 
 const warnings = rows.flatMap((row) => {

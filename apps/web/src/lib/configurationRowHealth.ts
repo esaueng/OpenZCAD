@@ -8,7 +8,11 @@ import type {
   GeometryReadyState,
   ProjectDocument
 } from '@openzcad/shared';
-import type { ConfigurationRowGeometry } from './configurationRowGeometry';
+import { workerOutage } from './backgroundWork';
+import type {
+  ConfigurationRowAnswer,
+  ConfigurationRowGeometry
+} from './configurationRowGeometry';
 
 /**
  * F06 (#2463, PR 2): each configuration row's health, read at edit time
@@ -91,6 +95,44 @@ export function configurationRowFailureOf(
     ...(sketchId ? { sketchId } : {}),
     ...(status ? { status } : {})
   };
+}
+
+/**
+ * #2552: the worker's answer for row `rowId` (`drawConfigurationRow`) as a
+ * row build: built, stand-in or failed exactly as STEP export classifies
+ * it, whoever reads it (Assemble, View, the row's health, Draw). A failed
+ * row keeps its step, reason and the sketch it names. A solver that failed
+ * this moment is no answer of the row: it throws as the worker being away
+ * does, so the row is tried again rather than shown failed.
+ */
+export function rowBuildOfAnswer(
+  answer: ConfigurationRowAnswer,
+  rowId: string
+): ConfigurationRowBuild<GeometryReadyState> {
+  switch (answer.kind) {
+    case 'failed':
+      if (answer.transient) throw workerOutage(answer.reason);
+      return {
+        kind: 'failed',
+        rowId,
+        stage: answer.stage,
+        reason: answer.reason,
+        error: Object.assign(
+          new Error(answer.reason),
+          answer.sketchId ? { sketchId: answer.sketchId } : {},
+          answer.status ? { status: answer.status } : {}
+        )
+      };
+    case 'stand-in':
+      return {
+        kind: 'stand-in',
+        row: answer.row,
+        built: answer.geometry,
+        waiting: answer.waiting
+      };
+    case 'built':
+      return { kind: 'built', row: answer.row, built: answer.geometry };
+  }
 }
 
 /** The features a build's own record says failed or were refused. */

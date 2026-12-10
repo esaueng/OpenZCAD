@@ -590,6 +590,15 @@ export const assemblyRuntime = {
       selectedStudyId: studyId
     });
   },
+  /**
+   * Stops a motion study's clock where it is, keeping the pose it shows,
+   * as a pause at that frame would (#2835). Anything else playing is left
+   * to `stop`.
+   */
+  pauseStudy(): void {
+    if (state.playback?.kind !== 'study') return;
+    patch({ playback: null });
+  },
   /** Stops playback; the parts return to their saved values. */
   stop(): void {
     if (

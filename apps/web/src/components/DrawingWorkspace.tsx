@@ -279,6 +279,10 @@ import {
   type SheetPartRowSwaps
 } from '../lib/drawing/viewPartRows';
 import {
+  sectionViewCut,
+  type SectionViewBody
+} from '../lib/drawing/sectionViewCut';
+import {
   cosmeticThreads,
   partRowCosmeticThreads,
   viewCosmeticThreads
@@ -350,6 +354,7 @@ const LazyCompactDrawTray = lazyWithStaleChunkNotice(
 );
 import { FIT_GRADES, FIT_LETTERS } from '../lib/drawing/isoTolerances';
 import {
+  ACTIVE_DRAW_FENCE,
   createStarterSheet,
   defaultDrawingPaper,
   drawingSourceFingerprint,
@@ -362,6 +367,7 @@ import {
   sheetBodyIds,
   sheetFenceParts,
   storedSheetFence,
+  withoutActiveDraw,
   type SectionBodyInput
 } from '../lib/drawing/sheetSources';
 import {
@@ -378,6 +384,7 @@ import {
   projectionViewPartRows,
   sheetNamedRows,
   viewConfigurationRows,
+  viewNamedRows,
   type ProjectionView
 } from '../lib/drawing/viewConfigurations';
 import {
@@ -445,6 +452,7 @@ import {
   nextSectionStepAt,
   sectionStepIds,
   sectionStepPositionError,
+  sectionStepsOffLineWarning,
   type SectionStepIds
 } from '../lib/drawing/sectionSteps';
 import { fieldNumberText, useDisplayUnits } from '../lib/displayUnits';
@@ -686,6 +694,18 @@ type ViewState =
        * is its tooltip, and the banner, readout and panel say it in full.
        */
       notBuilt?: true;
+      /**
+       * #2900: of a section refused beside pinned parts' own rows' cuts, the
+       * one build of each of those rows it was refused with: a newer answer
+       * may cut a part it could not, so the view is drawn again.
+       */
+      partBuilds?: ReadonlyMap<string, number>;
+      /**
+       * #2554: of a refusal read from a row's build that waited on a font or
+       * a source, the fonts and sources it was read with (as a ready view's
+       * `waitingAt`): once one lands the view is drawn again.
+       */
+      waitingAt?: string;
     };
 
 function sheetStatus(
@@ -746,7 +766,8 @@ function sheetStatus(
       bodyNames: missing.map((id) => bodies[id]?.name ?? 'a deleted body')
     };
   if (!fingerprint) return { kind: 'pending' };
-  return fingerprint === stored
+  // #2435: what it names of the active build is not what it is fenced to.
+  return withoutActiveDraw(fingerprint) === stored
     ? { kind: 'ready', fingerprint }
     : { kind: 'stale', fingerprint };
 }
@@ -1012,6 +1033,31 @@ let retainedProjections: {
  * as well, so undoing the Update brings that drawing back.
  */
 const KEPT_DRAWINGS_PER_SHEET = 2;
+
+/**
+ * #2435: the drawings a sheet keeps, latest first: those of up to
+ * `KEPT_DRAWINGS_PER_SHEET` fences it can be shown for, and of each fence up
+ * to as many of the active builds a view pinned to the active row drew
+ * (`ACTIVE_DRAW_FENCE`), so switching rows never pushes out the drawing of
+ * another fence, nor, while a fence has no more than two, the one a switch
+ * back draws on again. A third pushes out the oldest, as a third fence does.
+ */
+function keptWithinLimit<T extends { fingerprint: string }>(
+  drawings: readonly T[]
+): T[] {
+  const perFence = new Map<string, number>();
+  return drawings.filter((entry) => {
+    const fence = withoutActiveDraw(entry.fingerprint);
+    const count = perFence.get(fence);
+    const full =
+      count === undefined
+        ? perFence.size >= KEPT_DRAWINGS_PER_SHEET
+        : count >= KEPT_DRAWINGS_PER_SHEET;
+    if (full) return false;
+    perFence.set(fence, (count ?? 0) + 1);
+    return true;
+  });
+}
 
 /** The export buttons' titles, and the same while the sheet is outdated. */
 const EXPORT_TITLES = {
@@ -1428,9 +1474,10 @@ function useViewProjections(
     // waited on one is drawn again, on any sheet, open or not (the cache
     // outlives this workspace, and is swept whenever it is read). Never
     // exported meanwhile: such a view is not drawn until its new build is.
+    // #2554: and every view refused from such a build is read again.
     for (const [key, entry] of [...cache.current])
       if (
-        entry.state === 'ready' &&
+        (entry.state === 'ready' || entry.state === 'error') &&
         entry.waitingAt !== undefined &&
         entry.waitingAt !== resources
       )
@@ -1466,9 +1513,13 @@ function useViewProjections(
       const key = projectionKey(fingerprint, view);
       // #2840: a view drawn from a build of a part's row that the row has
       // since answered again is drawn again from the new answer (a failed
-      // one fails it), never kept beside it.
+      // one fails it), never kept beside it; #2900: and a section refused
+      // beside such a build is asked again.
       const kept = cache.current.get(key);
-      if (kept?.state === 'ready' && kept.partBuilds)
+      if (
+        (kept?.state === 'ready' || kept?.state === 'error') &&
+        kept.partBuilds
+      )
         for (const [rowKey, serial] of kept.partBuilds) {
           const entry = rows?.get(rowKey);
           if (
@@ -1526,7 +1577,11 @@ function useViewProjections(
                   .join(', ')} ${
                   unbuilt.length === 1 ? 'is' : 'are'
                 } not built in this configuration.`,
-              notBuilt: true
+              notBuilt: true,
+              // #2554: a build that waited may lack the body only for now.
+              ...(entry.waitingAt !== undefined
+                ? { waitingAt: entry.waitingAt }
+                : {})
             });
             answered = true;
             continue;
@@ -1608,7 +1663,11 @@ function useViewProjections(
           cache.current.set(key, {
             state: 'error',
             message: refusal,
-            notBuilt: true
+            notBuilt: true,
+            // #2554: read from a build that waited: read again once it lands.
+            ...(viewWaiting.has(key)
+              ? { waitingAt: viewWaiting.get(key)! }
+              : {})
           });
           answered = true;
           continue;
@@ -1735,6 +1794,18 @@ function useViewProjections(
       const cutOutages = new Map<string, unknown>();
       /** A section refused by the kernel: final, not a transport failure. */
       const refusals = new Map<string, string>();
+      /** #2900: the refused sections whose plane missed every body asked. */
+      const misses = new Set<string>();
+      /**
+       * #2554: of a row's cut, the bodies asked of it that the row does not
+       * build, each with why: left out of the cut, not refusing it.
+       */
+      const absent = new Map<string, Readonly<Record<string, string>>>();
+      /** Each section view's bodies as this pass draws them. */
+      const viewCuts = new Map<
+        string,
+        ReadonlyMap<BodyId, SectionViewBody<SectionBodyInput>>
+      >();
       /** F06: rows whose bodies could not be meshed, with why. */
       const rowFailures = new Map<string, unknown>();
       /**
@@ -1781,13 +1852,18 @@ function useViewProjections(
           // F06 (#2463): a row's cut is its row's answer's, made in its one
           // build: final either way.
           const made = rowReads.get(cut.row)?.built.sections[cut.plainKey];
+          // #2554: the bodies the row does not build, left out of its cut:
+          // only the views that draw one are refused for it.
+          if (made?.missing) absent.set(planeKey, made.missing);
           if (made && 'bodies' in made)
             known.sections.set(planeKey, made.bodies);
-          else
+          else {
             refusals.set(
               planeKey,
               made?.refusal ?? 'The section could not be cut.'
             );
+            if (made?.missed) misses.add(planeKey);
+          }
           return Promise.resolve();
         }
         if (!section)
@@ -1818,6 +1894,9 @@ function useViewProjections(
                 ? error.message
                 : 'The section could not be cut.'
             );
+            // #2900: a miss, as the worker tells it apart from a failure.
+            if ((error as { missed?: unknown } | null)?.missed === true)
+              misses.add(planeKey);
           }
         );
       });
@@ -1912,21 +1991,53 @@ function useViewProjections(
               failView(key, outage);
               continue;
             }
-            const refusal = refusals.get(planeKey);
+            // #2554: a body its row does not build refuses only this view,
+            // as the whole cut was refused for it before: never drawn from
+            // anything else.
+            const missing = absent.get(planeKey);
+            const lacking = missing
+              ? view.bodyIds.find((id) => missing[id] !== undefined)
+              : undefined;
+            const refusal =
+              lacking !== undefined
+                ? missing![lacking]
+                : refusals.get(planeKey);
             const cut = known.sections.get(planeKey);
-            if (refusal || !cut) {
+            // #2900: a plane that misses the row's bodies leaves a view
+            // whose parts are all cut in their own rows drawn from those.
+            const drawn = sectionViewCut<SectionBodyInput>(
+              view.bodyIds,
+              refusal !== undefined
+                ? {
+                    refusal,
+                    ...(lacking === undefined && misses.has(planeKey)
+                      ? { missed: true as const }
+                      : {})
+                  }
+                : cut && { bodies: cut },
+              viewPartCuts.get(key)
+            );
+            if ('refusal' in drawn) {
               markers.current.delete(key);
               cache.current.set(key, {
                 state: 'error',
-                message: refusal ?? 'The section could not be cut.'
+                message: drawn.refusal,
+                ...(viewPartBuilds.has(key)
+                  ? { partBuilds: viewPartBuilds.get(key)! }
+                  : {}),
+                // #2554: refused from a build that waited: read again once
+                // what it waited on lands.
+                ...(viewWaiting.has(key)
+                  ? { waitingAt: viewWaiting.get(key)! }
+                  : {})
               });
               continue;
             }
+            viewCuts.set(key, drawn.bodies);
             const ids: string[] = [];
-            const parts = viewPartCuts.get(key);
             for (const id of [...view.bodyIds].sort()) {
-              const part = parts?.get(id);
-              const body = part?.body ?? cut[id];
+              const part = drawn.bodies.get(id);
+              const body = part?.body;
               if (!body) throw new Error(`Body ${id} has no geometry to draw.`);
               if (body.indices.length === 0) continue;
               const inputKey = rowBodyKey(
@@ -1959,10 +2070,9 @@ function useViewProjections(
             projection: ViewProjection
           ): ViewProjection => {
             const view = sectionKeys.get(key);
-            const cut = view && known.sections.get(planeOf(view)!);
+            const cut = viewCuts.get(key);
             if (!view || !cut) return projection;
-            const parts = viewPartCuts.get(key);
-            const cutOf = (id: BodyId) => parts?.get(id)?.body ?? cut[id];
+            const cutOf = (id: BodyId) => cut.get(id)?.body;
             const approximate = view.bodyIds
               .map((id) => cutOf(id)?.approximate)
               .find((reason) => reason !== undefined);
@@ -2725,6 +2835,13 @@ function SectionStepFields(props: {
     ]);
   };
   const full = steps.length >= MAX_DRAWING_SECTION_STEPS;
+  const format = (value: number) =>
+    `${fieldNumberText(value * field.scale)} ${props.unitLabel}`;
+  // #2479: a saved step off the line (the part shrank under it, or a file
+  // from before the editor refused one) stays as saved, and is named.
+  const offLine = props.bounds
+    ? sectionStepsOffLineWarning(steps, props.bounds, format)
+    : null;
   return (
     <div className="drawing-section-steps">
       {steps.map((step, index) => (
@@ -2741,8 +2858,8 @@ function SectionStepFields(props: {
                   now,
                   which,
                   at,
-                  (value) =>
-                    `${fieldNumberText(value * field.scale)} ${props.unitLabel}`
+                  format,
+                  props.bounds
                 );
                 if (error) {
                   setRefusal(error);
@@ -2784,6 +2901,7 @@ function SectionStepFields(props: {
           {refusal}
         </p>
       )}
+      {offLine && <p className="drawing-field-warning">{offLine}</p>}
       <button
         type="button"
         className="secondary"
@@ -5569,22 +5687,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       if (fingerprintCache.current.bodies !== bodies)
         fingerprintCache.current = { bodies, byBodySet: new Map() };
       const { byBodySet } = fingerprintCache.current;
-      // F06: a sheet whose every view draws another row reads nothing of
-      // the active build, so its model fingerprint stays as it was made and
+      // F06: a sheet whose every view is pinned to a row draws each row's
+      // own content, whichever row is active (#2435: one pinned to the
+      // active row too), so its model fingerprint stays as it was made and
       // the rows' content alone says whether it is current. Otherwise the
       // fingerprint covers the sheet's bodies as it was made, leaving out
       // only a body that just views on other rows draw and that the active
       // build does not have; moving a view to a row with its body still
       // built leaves the fingerprint as it was.
       const rows = viewConfigurationRows(entry, document);
-      if (rows.size > 0 && rows.size === entry.views.length)
-        // No view on another row is exploded (v114), so the placements a
-        // removed exploded view left in the fence no longer count.
-        return rowSheetFingerprint(
-          sheetFenceParts(entry.source.fingerprint).base,
-          sheetNamedRows(entry, document),
-          rowKeyOf
-        );
       // #2840: a body a view draws from a pinned part's own row is read
       // as one a view on another row draws.
       const activeIds = new Set(
@@ -5592,13 +5703,41 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           activeRowSheet(withoutPartRows(entry, swapPartRows(entry)), rows)
         )
       );
+      const fingerprintOf = (ids: readonly BodyId[]): string | null => {
+        const key = [...ids].sort().join(',');
+        if (!byBodySet.has(key))
+          byBodySet.set(key, drawingSourceFingerprint(bodies, ids));
+        return byBodySet.get(key)!;
+      };
+      if (
+        entry.views.length > 0 &&
+        viewNamedRows(entry, document).size === entry.views.length
+      ) {
+        // No view on another row is exploded (v114), so the placements a
+        // removed exploded view left in the fence no longer count. #2840:
+        // a view pinned to the active row may draw pinned parts from their
+        // own rows, which stay in the fence.
+        const fence = partSheetFingerprint(
+          rowSheetFingerprint(
+            sheetFenceParts(entry.source.fingerprint).base,
+            sheetNamedRows(entry, document),
+            rowKeyOf
+          ),
+          partSwapList(swapPartRows(entry)),
+          rowKeyOf
+        );
+        if (activeIds.size === 0) return fence;
+        // #2435: a view pinned to the active row draws the active build, so
+        // the drawing is named by it too (`ACTIVE_DRAW_FENCE`): its
+        // projections and tessellations are never another row's. Whether
+        // the sheet is current reads the fence alone (`withoutActiveDraw`).
+        const drawnActive = fingerprintOf([...activeIds]);
+        return drawnActive ? `${fence}${ACTIVE_DRAW_FENCE}${drawnActive}` : null;
+      }
       const ids = sheetBodyIds(entry).filter(
         (id) => activeIds.has(id) || (!!bodies[id] && !bodies[id].consumed)
       );
-      const key = [...ids].sort().join(',');
-      if (!byBodySet.has(key))
-        byBodySet.set(key, drawingSourceFingerprint(bodies, ids));
-      const base = byBodySet.get(key)!;
+      const base = fingerprintOf(ids);
       // AS03 (v114): a sheet with exploded views is also fenced to where
       // those views place their parts, so posing or pulling a part out in
       // Assemble leaves the sheet stale until an explicit Update.
@@ -5891,6 +6030,13 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     }
     return asks;
   }, [builtKeys, builtScopes, keySheets]);
+  /**
+   * #2554: the fonts and sources the worker holds, as a waiting build is
+   * held for: a respawned worker may have what the old one waited on (a
+   * download that failed for the moment), so a build that waited is asked
+   * for again, and its views drawn again, then too.
+   */
+  const drawResources = `${props.resources ?? ''}#${props.workerSpawns ?? 0}`;
   // Asked for an out-of-date sheet too: a failure in a row a view draws
   // holds the sheet back, and names itself, as one in the active row does.
   // Never for a sheet whose body was deleted (`missing`), which no Update
@@ -5905,7 +6051,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     rowsAsked,
     document,
     props.requestDrawRow,
-    props.resources ?? '',
+    drawResources,
     props.workerSpawns ?? 0,
     inactiveRowBodiesBytes
   );
@@ -5959,7 +6105,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     props.requestSection,
     explodedMatrices,
     props.requestDrawRow ? drawRows : null,
-    props.resources,
+    drawResources,
     props.workerSpawns,
     sharedSources,
     isLiveBody
@@ -6193,7 +6339,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       status?.kind === 'missing')
       ? (keptDrawings
           .get(sheet.sheetId)
-          ?.find((entry) => entry.fingerprint === storedFence) ?? null)
+          // #2435: whichever build a view pinned to the active row drew.
+          ?.find(
+            (entry) => withoutActiveDraw(entry.fingerprint) === storedFence
+          ) ?? null)
       : null;
   /**
    * #2463: the views this sheet draws from a row that cannot be built (its
@@ -6488,6 +6637,24 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         : [],
     [shownSheet, projections]
   );
+  /**
+   * #2889: the state of each view on screen that draws pinned parts from
+   * their own rows (`projectionViewPartRows`) but is not drawn yet. Which of
+   * them its projection draws from those rows is known once it is drawn
+   * (`partRowsDrawn`); until then the active row's bodies stand for none of
+   * them, so Dimension Check reads nothing of the view.
+   */
+  const pendingPartRows = useMemo(() => {
+    const out = new Map<DrawingViewId, ViewState | undefined>();
+    if (keptDrawing) return out;
+    for (const view of shownSheet?.views ?? []) {
+      const state = projections.get(view.viewId);
+      if (state?.state === 'ready') continue;
+      if (projectionViewPartRows(drawnKeyView(view)).size > 0)
+        out.set(view.viewId, state);
+    }
+    return out;
+  }, [keptDrawing, shownSheet, projections, drawnKeyView]);
   /** #2463: whether a view on screen is drawn from a build that waited. */
   const drawsWaiting = useMemo(
     () =>
@@ -6825,10 +6992,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     };
     keptDrawings.set(
       shownSheet.sheetId,
-      [
+      keptWithinLimit([
         drawing,
         ...previous.filter((entry) => entry.fingerprint !== status.fingerprint)
-      ].slice(0, KEPT_DRAWINGS_PER_SHEET)
+      ])
     );
     pruneKeptRowBodies(keptDrawings, drawing, builtRowBodies);
   }, [
@@ -7029,6 +7196,20 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
             : `${name}: its configuration's geometry is unavailable here.`
       );
     }
+    // #2889: a view drawing pinned parts from their own rows is read once
+    // it is drawn; until then nothing of those parts is there to read.
+    for (const view of shownSheet?.views ?? []) {
+      if (!pendingPartRows.has(view.viewId) || unread.has(view.viewId))
+        continue;
+      const state = pendingPartRows.get(view.viewId);
+      const name = viewLabel(view);
+      unread.set(
+        view.viewId,
+        state?.state === 'error'
+          ? `${name}: a part it draws in its own configuration could not be drawn (${state.message})`
+          : `${name}: a part it draws in its own configuration is still being built.`
+      );
+    }
     return unread;
   }, [
     shownSheet,
@@ -7036,21 +7217,52 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     keptDrawing,
     liveRowBodies,
     hasRowBodies,
-    modelBodies
+    modelBodies,
+    pendingPartRows
   ]);
   // D06: checked against the model the sheet draws, as its dimensions are.
-  const dimensionAudit = useMemo(
-    () =>
-      shownSheet && sheetReady
-        ? auditDrawingDimensions(
-            shownSheet,
-            drawBodies,
-            document.units,
-            uncheckedViews
-          )
-        : null,
-    [shownSheet, sheetReady, drawBodies, document.units, uncheckedViews]
-  );
+  const dimensionAudit = useMemo(() => {
+    if (!shownSheet || !sheetReady) return null;
+    if (pendingPartRows.size === 0)
+      return auditDrawingDimensions(
+        shownSheet,
+        drawBodies,
+        document.units,
+        uncheckedViews
+      );
+    // #2889: a view not yet drawn from its pinned parts' rows is read for
+    // nothing (listed unchecked above): no body of it, never the active
+    // row's in a part's place, and none of its dimensions, which measure
+    // what it will draw. The check's alone: the sheet still resolves them.
+    const bodies: Record<string, DerivedBodyRepresentation | undefined> = {
+      ...drawBodies
+    };
+    for (const view of shownSheet.views)
+      if (pendingPartRows.has(view.viewId))
+        for (const bodyId of view.bodyIds)
+          bodies[rowViewBodyKey(view.viewId, bodyId)] = undefined;
+    return auditDrawingDimensions(
+      {
+        ...shownSheet,
+        annotations: shownSheet.annotations?.filter(
+          (annotation) =>
+            !('viewId' in annotation) ||
+            annotation.viewId === undefined ||
+            !pendingPartRows.has(annotation.viewId)
+        )
+      },
+      bodies,
+      document.units,
+      uncheckedViews
+    );
+  }, [
+    shownSheet,
+    sheetReady,
+    drawBodies,
+    document.units,
+    uncheckedViews,
+    pendingPartRows
+  ]);
   // A tool picks from one sheet's drawn model: a sheet that stops being
   // ready (a collaborator's model edit, a rebuild), or another sheet taking
   // its place (an undo, a delete, a collaborator's edit), ends it rather
@@ -7365,9 +7577,9 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
           now.exploded === was.exploded &&
           // #2840: nor a move that draws a part from another row.
           now.parts === was.parts &&
-          fingerprint !== current.source.fingerprint
+          withoutActiveDraw(fingerprint) !== current.source.fingerprint
         ) {
-          source = { fingerprint };
+          source = { fingerprint: withoutActiveDraw(fingerprint) };
           const named = viewConfigurationRows(next, document);
           const keyed = projectionSheet(
             next,
@@ -9884,7 +10096,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   const updateNow = () => {
     if (!canUpdate) return;
     updateSheet({
-      source: { fingerprint: status.fingerprint },
+      source: { fingerprint: withoutActiveDraw(status.fingerprint) },
       ...(status.kind === 'replaced'
         ? { bodyReplacements: status.replacements }
         : {})

@@ -665,6 +665,54 @@
   }
 }
 
+/* The lift stops under the top bar, and a card wrapped taller than the room
+   below that ran up into the cube: an Undo over a refusal took the cube's
+   bottom-front-right corner at 768 × 350 (#2783). Now the card ends where
+   the lifted cube's room begins. Its lane's top stands the cube below the
+   stage's top, plus the Undo's 66px while one is up: the same room the
+   lift above reserves, so the lift never reaches its cap. A longer reason
+   scrolls inside the card, and the glyph and Dismiss keep their place
+   beside it. A card that is not capped is laid out as before: its text
+   is already the tallest thing in it. */
+@media (max-width: 960px) {
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .activity-lane:has(> .activity-pill.needs-attention) {
+    top: calc(var(--stage-top) + var(--cube-size) + 18px);
+    align-items: flex-end;
+  }
+
+  .app-shell:not([data-shell='compact'])
+    .workspace.column-layout
+    .viewer-area:has(.toast:not(.closing))
+    .activity-lane:has(> .activity-pill.needs-attention) {
+    top: calc(var(--stage-top) + var(--cube-size) + 74px);
+  }
+
+  /* Only while Dismiss stands on the words' row. In a lane 220px wide or
+     less it wraps to a line of its own under them (activity-pill.css),
+     outside the scrolling words, and a capped card clipped it at
+     320 × 390 (review of #2783). There the card keeps its full height. */
+  @container activity-lane (min-width: 221px) {
+    .app-shell:not([data-shell='compact'])
+      .workspace.column-layout
+      .activity-lane
+      > .activity-pill.needs-attention {
+      max-height: 100%;
+    }
+
+    .app-shell:not([data-shell='compact'])
+      .workspace.column-layout
+      .activity-lane
+      > .activity-pill.needs-attention
+      .activity-pill-main {
+      align-self: stretch;
+      min-height: 0;
+      overflow-y: auto;
+    }
+  }
+}
+
 /* Same steps as the docked sidebar: labels go first, then width. */
 @media (max-width: 1120px) {
   .workspace.column-layout {

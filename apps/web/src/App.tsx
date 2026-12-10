@@ -164,6 +164,7 @@ import {
   SAVE_PREVIEW_MEASURE_REASON,
   previewLiveOutputRefusal,
   projectSectionView,
+  savePreviewBlockedReason,
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
@@ -179,13 +180,15 @@ import {
   exportScopeBodyName,
   exportTargetEmpty,
   exportTargetFor,
-  rowExportTarget,
+  meshExportRequest,
+  PER_BODY_ROW_MESSAGE,
   rowDrawnHiddenBodyIds,
   type ExportTarget
 } from './lib/modelExportScope';
 import {
   exactExportControls,
   exactExportFailureNote,
+  exactExportUnread,
   runExactExportClick,
   exportClickMindsSelection,
   type ExportClickToken
@@ -220,6 +223,7 @@ import {
 import type { SketchCompositeSummary } from './components/SketchEntityEditor';
 import { useWorkspaceResume } from './hooks/useWorkspaceResume';
 import { useWorkspaceResumeNotice } from './hooks/useWorkspaceResumeNotice';
+import { useStructurallyStable } from './hooks/useStructurallyStable';
 import { buildMeasurementRecord } from './lib/measurementRecord';
 import {
   loadProjectBackupFiles,
@@ -550,6 +554,7 @@ import {
   lazyWithStaleChunkNotice,
   isOffline,
   loadRetryingOnReconnect,
+  loadChunkRetryingFresh,
   loadWhenOnline,
   OFFLINE_CHUNK_MESSAGE,
   preloadableLazy,
@@ -605,6 +610,7 @@ import {
 } from './lib/inPlace/chipEntrySlots';
 import { commandChipName } from './lib/inPlace/chipNames';
 import { loneBodyFor } from './lib/inPlace/loneBody';
+import { foldCommandOptions } from './lib/inPlace/optionsFold';
 import {
   committedFaceForPreviewPick,
   previewedMove
@@ -647,7 +653,11 @@ import {
   retryWhileStorageCleanupPending,
   isProjectFormatUnsupportedError
 } from './lib/api';
-import { readAccountSession } from './lib/accountSession';
+import {
+  readAccountSession,
+  startupDefersTo,
+  type AccountSessionRead
+} from './lib/accountSession';
 import {
   useEncryptedPins,
   type PinResetTarget
@@ -720,8 +730,16 @@ import {
 } from './lib/collaborationCheckpointFallback';
 import { currentCheckpointAuthor } from './lib/checkpointAuthor';
 import {
+  holdRow,
+  holdShown,
+  NO_EXACT_EXPORT_HOLDS,
+  openedPalette,
+  type ExactExportHolds
+} from './lib/exactExportHolds';
+import {
   cancelDesktopSignIn,
   DESKTOP_SLICERS,
+  desktopExactExportMenuEnabled,
   isDesktopApp,
   listenForDesktopMenu,
   openDesktopCadFile,
@@ -730,6 +748,7 @@ import {
   protectDesktopClose,
   saveCadBinaryFile,
   saveCadTextFile,
+  setDesktopMenuItemEnabled,
   startDesktopSignIn,
   type CadBinaryExportFormat,
   type DesktopMenuCommand
@@ -947,6 +966,7 @@ import {
   reportedConfigurationRows,
   reportedInterferenceRows,
   reportedRowHealth,
+  wholeRowRequest,
   type BuildRowGeometry,
   type ConfigurationRowsReport
 } from './lib/configurationRowGeometry';
@@ -1105,16 +1125,10 @@ import {
 } from './lib/interaction/cylinderPrimitiveAncestry';
 import { commandPromptChip, commandPromptText } from './lib/interaction/prompt';
 import {
-  DRAW_PLACE_VIEW_GUIDANCE,
-  EDGE_SELECTED_GUIDANCE,
-  FEATURE_SELECTED_GUIDANCE,
-  PREPARING_MODEL_GUIDANCE,
-  SKETCH_PICK_PLANE_GUIDANCE,
-  TOOL_ARMED_GUIDANCE,
   TWEAK_AT_REST_GUIDANCE,
   TWEAK_NO_PARAMETERS_GUIDANCE,
   VIEW_AT_REST_GUIDANCE,
-  bodiesPickedGuidance,
+  composeWorkspaceGuidance,
   faceSelectedGuidance,
   measureGuidance,
   restingGuidance,
@@ -1739,9 +1753,13 @@ function MoveOverlay(props: ComponentProps<typeof LazyMoveOverlay>) {
 // row's background check, which draw nothing themselves; loaded once a model
 // has a configuration table (`useRetryingImport`). Until it loads no row is
 // built, and Assemble shows its pinned parts as not built yet, never as the
-// model's; a load that fails is tried again, and the parts say so.
-const loadConfigurationRowsHost = () =>
-  import('./components/ConfigurationRowsHost');
+// model's; a load that fails is tried again, and the parts say so. Each try
+// after a failed download asks for the chunk afresh (#2550): Chrome 155 and
+// earlier would otherwise answer every retry with the cached failure.
+const loadConfigurationRowsHost = loadChunkRetryingFresh(
+  'ConfigurationRowsHost',
+  () => import('./components/ConfigurationRowsHost')
+);
 // The compact workspace's View and Tweak trays (U12 slice 7): loaded only
 // where the compact workspace is in force, off the entry chunk.
 const LazyCompactModeTray = lazyWithStaleChunkNotice(
@@ -2649,6 +2667,7 @@ import {
   stepPmiOmissionNote
 } from './lib/pmi/stepPmiDisclosure';
 import { exportShellClause, exportShellNote } from './lib/exportShellWarnings';
+import { exportOutcomeTone, exportStatusTone } from './lib/exportOutcomeTone';
 import { PreviewRefusalError, splitRefusal } from './lib/featureValidation';
 import {
   keptOffsetValue,
@@ -2816,6 +2835,7 @@ function preloadWorkspaceMode(mode: WorkspaceMode) {
 }
 import { AssemblyPanelPending } from './components/assembly/AssemblyPanelPending';
 import { meshBoundsLookup } from './lib/assembly/motionSetup';
+import { rowDrawnViewerBodies } from './lib/assembly/componentRows';
 // The View-mode playback bar draws only for an assembly with something to
 // play, so a part-only session never downloads it. Its slot keeps a failure
 // local and retries on the next project.
@@ -8940,18 +8960,12 @@ export function App() {
    */
   const [viewerRowId, setViewerRowId] = useState<string | null>(null);
   if (viewerRowId !== null && !viewMode) setViewerRowId(null);
-  const solveConfigurationRowSketch = useCallback(
-    (
-      rowDocument: ProjectDocument,
-      sketchId: SketchId,
-      options?: { signal?: AbortSignal; background?: boolean }
-    ): Promise<SketchSolveOutcome> =>
-      geometryRef.current.solveSketch(rowDocument, sketchId, options),
-    []
-  );
+  // #2552: a row Assemble or View draws, and every row's health, is the
+  // worker's one row build of it, kept whole (`everyBody`): classified as
+  // STEP export and Draw classify it, never by a build of its own.
   const buildConfigurationRowGeometry = useCallback<BuildRowGeometry>(
-    (rowDocument, options) =>
-      geometryRef.current.previewGeometry(rowDocument, options),
+    (source, rowId, options) =>
+      geometryRef.current.drawRow(source, rowId, wholeRowRequest(), options),
     []
   );
   /** AS04: interference checks and sweeps asked for, counted. */
@@ -8964,8 +8978,9 @@ export function App() {
   // check being asked for is a retry, every time. A text face landing in
   // the worker after a row was built without it, or the model itself
   // building to other geometry (a font or a source arrived for it too), is
-  // a recovery: one try per geometry, so a row that wedges the worker,
-  // whose restart lands fonts again, cannot restart it for ever.
+  // a recovery: a try for each one (#2473), held only for a row whose tries
+  // keep taking the worker down, so one that wedges the worker, whose
+  // restart lands fonts again, cannot restart it for ever.
   const liveBuildFingerprint = useMemo(
     () => (assembleMode && doc ? modelBuildFingerprint(doc) : ''),
     [assembleMode, doc]
@@ -10803,6 +10818,10 @@ export function App() {
         const verifiedMetadata = new Map<string, ProjectSummary>();
         const local = listLocalProjects();
         let listingPublished = false;
+        // The shelf as startup found it. Once another read has confirmed the
+        // account (#2799), startup shows this device's rows only on a shelf
+        // no listing has replaced since.
+        const shelfAtStartup = latestProjects.current;
         const prepareLibrary = async (
           projects: ProjectSummary[],
           accountId: string | null
@@ -10849,6 +10868,13 @@ export function App() {
           }
         });
         let sessionLookupFailed = false;
+        let startupRead: AccountSessionRead | null = null;
+        // The session another read (Settings' refresh, a sign-in) confirmed
+        // while startup's own check was out and came back unavailable
+        // (#2799). Startup then leaves that session, its keys, listing and
+        // organization mirror standing instead of publishing its own answer.
+        const handoffSession = () =>
+          startupRead ? startupDefersTo(startupRead, sessionRef.current) : null;
         const sessionPromise = bootCloudFunctionsEnabledRef.current
           ? timedAsync('startup.session', async () => {
               // Only a 401 is signed out. A rate limit or server error is
@@ -10860,7 +10886,8 @@ export function App() {
                   isCurrent: () => !cancelled
                 }
               );
-              if (!cancelled)
+              startupRead = read;
+              if (!cancelled && !handoffSession())
                 setSessionUnavailable(read.state === 'unavailable');
               if (read.state === 'signed-in') return read.session;
               sessionLookupFailed = true;
@@ -10876,6 +10903,10 @@ export function App() {
           sessionPromise
         ]);
         if (!isCurrent()) return;
+        // Settled before the listing: a startup that defers lists no shelf of
+        // its own, so it neither replaces the account's listing nor moves the
+        // organization mirror to the signed-out scope.
+        let handoff = handoffSession();
         // Signed out is known now; there is no account left to wait for, so
         // the sign-in form need not wait on the project listing below.
         if (!activeSession) endAccountResolution(accountResolution);
@@ -10883,9 +10914,9 @@ export function App() {
         // listing/decryption still proceeds progressively, with actions gated.
         void local
           .then(async (projects) => {
-            if (startupProjectId) return;
+            if (startupProjectId || handoff) return;
             await prepareLibrary(projects, activeSession?.userId ?? null);
-            if (!isCurrent() || listingPublished) return;
+            if (!isCurrent() || listingPublished || handoffSession()) return;
             setStartupLibraryAccountId(activeSession?.userId ?? null);
             setProjects(projects);
             mark('startup.localLibrary.ready');
@@ -10925,20 +10956,22 @@ export function App() {
               .collaborationCapabilities()
               .catch(() => DISABLED_COLLABORATION_ROLLOUT)
           : Promise.resolve(DISABLED_COLLABORATION_ROLLOUT);
-        const listedPromise = timedAsync('startup.projectList', () =>
-          loadProjectSummaries(
-            activeSession?.userId ?? null,
-            !sessionLookupFailed,
-            { local, progress }
-          )
-        );
+        const listedPromise = handoff
+          ? null
+          : timedAsync('startup.projectList', () =>
+              loadProjectSummaries(
+                activeSession?.userId ?? null,
+                !sessionLookupFailed,
+                { local, progress }
+              )
+            );
         const lastSyncedVersionPromise = startupProjectId
           ? loadLastSyncedVersion(startupProjectId)
           : Promise.resolve(null);
         const [listed, rememberedRemoteResult, lastSyncedVersion] =
           await Promise.all([
             listedPromise,
-            activeSession && startupProjectId
+            activeSession && startupProjectId && listedPromise
               ? lastSyncedVersionPromise.then((baseline) =>
                   loadAccountProjectResult(startupProjectId, {
                     localDocument: rememberedLocal,
@@ -10952,7 +10985,7 @@ export function App() {
             lastSyncedVersionPromise
           ]);
         if (!isCurrent()) return;
-        const merged = listed.projects.map((project) =>
+        const merged = (listed?.projects ?? []).map((project) =>
           withVerifiedShelfMetadata(
             project,
             verifiedMetadata.get(project.projectId)
@@ -10960,7 +10993,7 @@ export function App() {
         );
         const rememberedRemote = rememberedRemoteResult.document;
         const accountOwnsStartupProject = Boolean(
-          startupProjectId && listed.cloudProjectIds.has(startupProjectId)
+          startupProjectId && listed?.cloudProjectIds.has(startupProjectId)
         );
         const accountDocumentNeedsRepair = Boolean(
           accountOwnsStartupProject &&
@@ -10973,7 +11006,7 @@ export function App() {
         const accountMayOwnStartupProject = Boolean(
           accountOwnsStartupProject ||
           (startupProjectId &&
-            !listed.remoteReached &&
+            !listed?.remoteReached &&
             lastSyncedVersion !== null)
         );
         const accountDocumentLoadFailed = Boolean(
@@ -11030,24 +11063,61 @@ export function App() {
             rememberedRemote.version
           );
         }
-        if (!startupProjectId) {
+        if (!startupProjectId && listed && !handoff) {
           await prepareLibrary(merged, activeSession?.userId ?? null);
           if (!isCurrent()) return;
         }
+        // Asked again as startup publishes: Settings can confirm the account
+        // after startup's check gave up and its device listing began.
+        handoff ??= handoffSession();
         listingPublished = true;
-        setStartupLibraryAccountId(activeSession?.userId ?? null);
-        // The session this startup installs just below is the shelf's.
-        const kept = keepingLandedCopies(listed, activeSession?.userId ?? null);
-        if (!kept) return;
-        setProjects(kept.projects(merged));
-        setCloudProjectIds(kept.cloudProjectIds());
-        setAccountProjectListReached(listed.remoteReached);
-        setCloudAvailable(canUseCloud);
-        if (getKeySessionRevision() === keySessionRevision) {
-          if (activeSession) allowKeySession(keySessionRevision);
-          else blockKeySession();
-          sessionRef.current = activeSession;
-          setSession(activeSession);
+        if (handoff || !listed) {
+          // The confirmed session, its keys, cloud state and account listing
+          // stand. Startup adds only this device's rows, and only to a shelf
+          // nothing has listed since startup began (the confirming read may
+          // have failed before it listed), never over the account's listing.
+          // Read as a listing reads it: a device without IndexedDB has no
+          // projects of its own, while a blocked upgrade (an older tab holding
+          // the database) reaches the catch below to say so.
+          const accountId = handoff?.userId ?? null;
+          const rows = listed
+            ? merged
+            : await local.catch((error: unknown) => {
+                if (isLocalStorageBlockedError(error)) throw error;
+                return [];
+              });
+          if (!startupProjectId) {
+            await prepareLibrary(rows, accountId);
+            if (!isCurrent()) return;
+          }
+          // Shelf moves made on these rows go to the confirmed account, as
+          // they do on the rows a signed-in startup shows before its listing:
+          // the confirming read set the mirror's scope but may have stopped
+          // before its own listing named the account.
+          if (accountId !== null && sessionRef.current?.userId === accountId)
+            shelfListingAccount = accountId;
+          setStartupLibraryAccountId(accountId);
+          setProjects((current) =>
+            current === shelfAtStartup ? rows : current
+          );
+        } else {
+          setStartupLibraryAccountId(activeSession?.userId ?? null);
+          // The session this startup installs just below is the shelf's.
+          const kept = keepingLandedCopies(
+            listed,
+            activeSession?.userId ?? null
+          );
+          if (!kept) return;
+          setProjects(kept.projects(merged));
+          setCloudProjectIds(kept.cloudProjectIds());
+          setAccountProjectListReached(listed.remoteReached);
+          setCloudAvailable(canUseCloud);
+          if (getKeySessionRevision() === keySessionRevision) {
+            if (activeSession) allowKeySession(keySessionRevision);
+            else blockKeySession();
+            sessionRef.current = activeSession;
+            setSession(activeSession);
+          }
         }
         void collaborationPromise.then((capabilities) => {
           if (
@@ -11167,11 +11237,13 @@ export function App() {
           clearActiveProject(undefined, startupPointer);
         }
         // The mode only: the shelf heading beside this footer counts the
-        // parts, and a second count here said the same thing twice.
+        // parts, and a second count here said the same thing twice. A
+        // confirmed session startup deferred to writes its own.
+        if (handoff) return;
         setStatus(
           !bootCloudFunctionsEnabledRef.current
             ? LIBRARY_MODE_STATUS.offlineMode
-            : activeSession && listed.remoteReached
+            : activeSession && listed?.remoteReached
               ? LIBRARY_MODE_STATUS.cloudReady
               : sessionLookupFailed
                 ? LIBRARY_MODE_STATUS.offline
@@ -11885,7 +11957,11 @@ export function App() {
   const configurationDrawnBodyIds = useMemo(
     () => [
       ...componentRows.swaps.keys(),
-      ...componentRows.added.map((body) => body.bodyId)
+      ...componentRows.added.map((body) => body.bodyId),
+      // #2808: parts drawn as their own row body, under their own ids.
+      ...[...componentRows.own.values()].flatMap(({ body }) =>
+        body ? [body.bodyId] : []
+      )
     ],
     [componentRows]
   );
@@ -11932,16 +12008,14 @@ export function App() {
   // Its own memo, so the array the viewer uploads meshes from keeps its
   // identity while a preview comes and goes over the top of it.
   const completedViewerBodies = useMemo<DerivedBodyRepresentation[]>(
-    () => [
-      ...partBodies
-        .filter((body) => !drawnHiddenBodyIds.has(body.bodyId))
-        .map((body) => componentRows.swaps.get(body.bodyId) ?? body),
-      // Parts whose body only their own row builds.
-      ...componentRows.added.filter(
-        (body) => !drawnHiddenBodyIds.has(body.bodyId)
-      )
-    ],
-    [partBodies, drawnHiddenBodyIds, componentRows]
+    () =>
+      rowDrawnViewerBodies(
+        partBodies,
+        drawnHiddenBodyIds,
+        localHiddenBodyIds,
+        componentRows
+      ),
+    [partBodies, drawnHiddenBodyIds, localHiddenBodyIds, componentRows]
   );
   const isolationState = useMemo(
     () =>
@@ -15443,6 +15517,8 @@ export function App() {
           (datum) => datum.featureId === featureId
         ),
       datumAxis: (featureId) => current.derived.datumAxes?.[featureId] ?? null,
+      datumPoint: (featureId) =>
+        current.derived.datumPoints?.[featureId] ?? null,
       bodyVertices: (bodyId) => representations[bodyId]?.mesh.vertices ?? null,
       bodyName: (bodyId) => findBodyNode(current, bodyId)?.name ?? null,
       // The feature's own typed refusal in the rebuild `current` carries:
@@ -21334,6 +21410,26 @@ export function App() {
     const manager = managerRef.current;
     const current = manager?.document;
     if (!manager || !current || shareSessionRef.current) return;
+    // #2424: a sketch open, or an edit's Done still landing, keeps the
+    // project live: the version would open under the sketch's tools, or its
+    // quiet close would withdraw the edit the user just confirmed.
+    const blockedReason = () => {
+      const running = interactionRef.current;
+      return savePreviewBlockedReason({
+        sketching: running.mode === 'sketch',
+        // Any validated commit (an in-place Done, an Extrude edit's Apply, a
+        // direct edit's release) holds the commit lock while it lands.
+        editLanding:
+          validatedFeature.isRunning() ||
+          inPlaceRef.current.isCommitting() ||
+          (isOperationState(running) && running.phase === 'validating')
+      });
+    };
+    const blocked = blockedReason();
+    if (blocked) {
+      setStatus(blocked);
+      return;
+    }
     const request = ++savePreviewRequestRef.current;
     const context = savePreviewContextRef.current;
     const superseded = () =>
@@ -21350,13 +21446,18 @@ export function App() {
         );
         return;
       }
+      // An edit confirmed while the version loaded keeps its own progress
+      // line: the preview it would have been ends here (#2424).
+      if (blockedReason() !== null) return;
       const { document: snapshot, recovered } = loaded;
       const label = checkpointLabel(checkpoint);
       setStatus(`Building “${label}” for preview…`);
       const derived = await geometry.syncOnce(snapshot);
       // #2422: the user went elsewhere (another workspace, a tool, Close)
-      // while it built; that ends the preview it would have been.
-      if (superseded()) return;
+      // while it built; that ends the preview it would have been. So does an
+      // edit confirmed meanwhile, still landing (#2424): the user's last act
+      // was that edit, and closing its command now would withdraw it.
+      if (superseded() || blockedReason() !== null) return;
       const shown: ProjectDocument = { ...snapshot, derived };
       // A save point this device never drew gets its card now.
       void captureCheckpointThumbnail(
@@ -21364,6 +21465,15 @@ export function App() {
         checkpoint.checkpointId,
         derived.bodyRepresentations
       );
+      // #2424: a command running in place (a picked edge's fillet arrow, an
+      // in-place tool) is an edit the preview refuses. It ends, quietly, as
+      // a workspace switch ends it: its bar and its "Drag the arrow…" line
+      // must not stand over the version.
+      // Nothing is landing here (checked just above), and no sketch is open.
+      cancelPanel();
+      if (interactionRef.current.mode !== 'idle') {
+        dispatchInteraction({ type: 'clear' });
+      }
       setSelectedFeatureNode(null);
       setSelectedTopology(null);
       setSelectedEdges([]);
@@ -24351,7 +24461,18 @@ export function App() {
       ]
         .filter((part) => part)
         .join(' ');
-      setStatus(said);
+      // #2444: the card's tone is the status line's, so the activity log
+      // files a partial file (PMI left out or unchecked) as a warning.
+      const finishTone = exportOutcomeTone({
+        substituted: substituted !== null,
+        pmiNote,
+        shellNote,
+        meshesLeftOut,
+        heldOut,
+        stale,
+        overLimit: overLimit !== null
+      });
+      setStatus(said, { tone: exportStatusTone(finishTone) });
       const clause = stepPmiOmissionClause(bodies, pmiWarnings);
       // The activity card says the file is partial or built from retained
       // geometry, not a plain success; the status names which.
@@ -24368,16 +24489,7 @@ export function App() {
         overLimit ? meshToleranceOverrunClause(overLimit) : null
       ].filter((part) => part);
       sink.finish({
-        tone:
-          substituted ||
-          pmiNote ||
-          shellNote ||
-          meshesLeftOut > 0 ||
-          heldOut > 0 ||
-          stale > 0 ||
-          overLimit
-            ? 'warning'
-            : 'ok',
+        tone: finishTone,
         message:
           caveats.length > 0 ? `${clause}; ${caveats.join('; ')}` : clause,
         landed: true
@@ -24482,36 +24594,32 @@ export function App() {
   // a configuration row's export selector its own row. Only these are read,
   // and only while open: an edit with none open reads no plan, and builds
   // no row.
-  const [exactExportHolds, setExactExportHolds] = useState<{
-    shown: number;
-    rows: ReadonlyMap<string, number>;
-  }>(() => ({ shown: 0, rows: new Map() }));
+  const [exactExportHolds, setExactExportHolds] = useState<ExactExportHolds>(
+    () => NO_EXACT_EXPORT_HOLDS
+  );
   const holdShownExactExport = useCallback(() => {
     let held = true;
-    setExactExportHolds((holds) => ({ ...holds, shown: holds.shown + 1 }));
+    setExactExportHolds((holds) => holdShown(holds, 1));
     return () => {
       if (!held) return;
       held = false;
-      setExactExportHolds((holds) => ({ ...holds, shown: holds.shown - 1 }));
+      setExactExportHolds((holds) => holdShown(holds, -1));
     };
   }, []);
   const holdRowExactExport = useCallback((rowId: string) => {
     let held = true;
-    const count = (by: number) =>
-      setExactExportHolds((holds) => {
-        const rows = new Map(holds.rows);
-        const next = (rows.get(rowId) ?? 0) + by;
-        if (next > 0) rows.set(rowId, next);
-        else rows.delete(rowId);
-        return { ...holds, rows };
-      });
-    count(1);
+    setExactExportHolds((holds) => holdRow(holds, rowId, 1));
     return () => {
       if (!held) return;
       held = false;
-      count(-1);
+      setExactExportHolds((holds) => holdRow(holds, rowId, -1));
     };
   }, []);
+  // #2459: the palette's opening is counted as an entry point's; its
+  // closing is not.
+  useEffect(() => {
+    if (paletteOpen) setExactExportHolds(openedPalette);
+  }, [paletteOpen]);
   const exactExportWanted: ExactExportRequest[] = [];
   for (const rowId of [
     ...(exactExportHolds.shown > 0 || paletteOpen ? [shownExportRowId] : []),
@@ -24523,7 +24631,11 @@ export function App() {
   }
   const exactPlans = useExactExportPlans(
     geometry.planExactExport,
-    exactExportWanted
+    exactExportWanted,
+    // #2459: the desktop app's native menu keeps the row on screen shown,
+    // so an entry point opening over it is counted here, and a failed read
+    // or a transient plan is read again as it opens.
+    { openings: exactExportHolds.openings }
   );
   /**
    * What the STEP and IGES controls of `rowId` add to the shared scope:
@@ -24566,6 +24678,39 @@ export function App() {
     exactExportSyncReason(shownExportRowId) ??
     shownExactExportControls?.unavailableReason ??
     null;
+  // Why STEP and IGES of the row on screen cannot export now, as File, the
+  // compact sheets and the palette all say it (#2421): the reason above, or
+  // a parameter edit still being checked or drafted.
+  const exactExportStartReason =
+    shownExactExportReason !== null
+      ? shownExactExportReason
+      : parameterEditPending || parameterDraftActive
+        ? 'Finish the parameter edit first'
+        : null;
+  // #2459: the native File menu shows the row on screen too, and it has no
+  // opening to read the plan on, so the desktop app holds that plan while it
+  // runs. Its Export STEP… follows the web rule: off for a mesh reference
+  // alone, back on once an exact solid is in scope.
+  useEffect(
+    () => (isDesktopApp() ? holdShownExactExport() : undefined),
+    [holdShownExactExport]
+  );
+  const shownExactExportRequest = exactExportRequest(shownExportRowId);
+  const shownExactExportState: ExactExportPlanState = shownExactExportRequest
+    ? exactPlans.stateFor(shownExactExportRequest)
+    : { status: 'unknown' };
+  const desktopExportStepEnabled = desktopExactExportMenuEnabled(
+    exactExportSyncReason(shownExportRowId),
+    shownExactExportState
+  );
+  useEffect(() => {
+    void setDesktopMenuItemEnabled(
+      'export-step',
+      desktopExportStepEnabled
+    ).catch((error: unknown) => {
+      console.error('Could not update the desktop File menu.', error);
+    });
+  }, [desktopExportStepEnabled]);
 
   /**
    * F06: the document an export of what is on screen reads: the row View
@@ -24596,42 +24741,31 @@ export function App() {
   }
 
   /**
-   * #2825: a mesh file of the active row is asked for the scope STEP and
-   * IGES are (`exportRequestBodyIds`): the worker reads the failures of the
-   * builds the file is written from, each pinned row's included, leaves out
-   * what they hold back and says it, as the kernel's plan of STEP does.
-   * Another row's target is the row's, as it is.
+   * #2825, #2860: what a mesh export of `ready` asks the worker for, and
+   * what its check measures (`meshExportRequest`): a file of the active row
+   * is asked for the scope STEP and IGES are (`exportRequestBodyIds`), and
+   * the worker reads the failures of the builds it is written from.
    */
-  function meshRequestTarget(target: ExportTarget): ExportTarget {
-    return target.allShownBodies
-      ? target
-      : { ...target, bodyIds: exportRequestBodyIds };
+  function meshRequestTarget(
+    ready: ExportTarget,
+    source: ProjectDocument,
+    perBody?: boolean
+  ): ExportTarget {
+    return meshExportRequest(
+      ready,
+      source,
+      exportRowId,
+      exportRequestBodyIds,
+      perBody
+    );
   }
 
   /** F06: what an export of `rowId` writes (`exportTargetFor`). */
   function exportTarget(rowId: string | null): ExportTarget | null {
     if (!doc) return null;
-    // Another row's sketches are solved for its values when an export
-    // starts (`solvedExportTarget`); this stays synchronous for the checks.
+    // Another row is built from the model in the worker when an export or
+    // its check starts (`rowExportTarget`); this stays synchronous.
     return exportTargetFor(doc, rowId, exportBodyIds);
-  }
-
-  /**
-   * F06: an export target whose document is another row, with the sketches
-   * that row's parameter values drive solved again, so the file has the
-   * row's geometry rather than the active row's stored sketch sizes. The
-   * active row's target is returned as it is.
-   */
-  async function solvedExportTarget<
-    T extends { document: ProjectDocument; allShownBodies: boolean }
-  >(target: T, source: ProjectDocument): Promise<T> {
-    if (!target.allShownBodies) return target;
-    const document = await resolvedForDisplay(
-      source,
-      target.document,
-      (candidate, sketchId) => geometry.solveSketch(candidate, sketchId)
-    );
-    return document === target.document ? target : { ...target, document };
   }
 
   /** The file stem of an export, naming a configuration that is not active. */
@@ -24981,9 +25115,8 @@ export function App() {
     }
     // #2825: one file of the active row asks for the scope STEP asks for;
     // one file per body splits the bodies on screen.
-    const target = tolerances.perBody ? ready : meshRequestTarget(ready);
     const source = doc;
-    const rowId = exportRowId;
+    const target = meshRequestTarget(ready, source, tolerances.perBody);
     // #2080: the unit is read at the click, the one the dialog showed and any
     // accepted deviation was measured in, never after the solve.
     void startMeshExportAtClick({
@@ -24993,7 +25126,7 @@ export function App() {
       // build, from the model, and refused there as STEP is.
       solve: () =>
         import('./lib/meshExportPackage').then(
-          (lazy) => [lazy, rowExportTarget(target, source, rowId)] as const
+          (lazy) => [lazy, target] as const
         ),
       write: ([lazy, solved], units) =>
         lazy.exportMesh({
@@ -25053,10 +25186,9 @@ export function App() {
     if (!ready || !doc) {
       return;
     }
-    const written = meshRequestTarget(ready);
     const source = doc;
+    const written = meshRequestTarget(ready, source);
     const { bodyIds, allShownBodies, rowName } = written;
-    const rowTarget = rowExportTarget(written, source, exportRowId);
     const slicer = DESKTOP_SLICERS.find((entry) => entry.id === target);
     if (!slicer && target !== 'download') return;
     const info = MESH_EXPORT_FILE_INFO['3mf'];
@@ -25074,7 +25206,7 @@ export function App() {
         overLimit,
         preferredUnits: () => exportUnitsFor(source.units),
         // F06 (#2464): another row is built in the worker, as STEP is.
-        solve: () => Promise.resolve(rowTarget),
+        solve: () => Promise.resolve(written),
         write: async ({ document: exported, rowId }, units, options) => {
           const result = await geometry.exportModel('3mf', exported, bodyIds, {
             deflection,
@@ -25109,6 +25241,8 @@ export function App() {
     options?: {
       angularTolerance?: number;
       units?: UnitSystem;
+      formats?: MeshExportDialogFormat[];
+      perBody?: boolean;
       onProgress?(progress: ExportProgress): void;
     }
   ) {
@@ -25131,21 +25265,31 @@ export function App() {
     }
     const source = doc;
     if (!source) return Promise.reject(new Error('No project is open.'));
-    return solvedExportTarget(target, source).then((solved) =>
-      geometry.meshQuality(solved.document, solved.bodyIds, deflection, {
-        ...(target.allShownBodies ? { allShownBodies: true } : {}),
-        ...(options?.angularTolerance !== undefined
-          ? { angularTolerance: options.angularTolerance }
-          : {}),
-        ...(options?.units !== undefined ? { units: options.units } : {}),
-        onState: (state) => {
-          const progress = exportProgressFor(state);
-          if (progress) {
-            options?.onProgress?.(progress);
-          }
+    // #2860: the request `handleExportMesh` sends: one file per body of the
+    // bodies on screen, else the scope STEP asks for, and another row as
+    // the worker builds it from the model.
+    const perBody = options?.perBody === true;
+    if (perBody && target.allShownBodies)
+      return Promise.reject(
+        Object.assign(new Error(PER_BODY_ROW_MESSAGE), { exportRefusal: true })
+      );
+    const request = meshRequestTarget(target, source, perBody);
+    return geometry.meshQuality(request.document, request.bodyIds, deflection, {
+      ...(request.allShownBodies ? { allShownBodies: true } : {}),
+      ...(request.rowId !== undefined ? { rowId: request.rowId } : {}),
+      ...(perBody ? { perBody } : {}),
+      ...(options?.formats ? { formats: options.formats } : {}),
+      ...(options?.angularTolerance !== undefined
+        ? { angularTolerance: options.angularTolerance }
+        : {}),
+      ...(options?.units !== undefined ? { units: options.units } : {}),
+      onState: (state) => {
+        const progress = exportProgressFor(state);
+        if (progress) {
+          options?.onProgress?.(progress);
         }
-      })
-    );
+      }
+    });
   }
 
   /** "Save reproduction": the held refusal as a corpus fixture, locally. */
@@ -28930,38 +29074,46 @@ export function App() {
     interaction.mode === 'sketch'
       ? (interaction.session.selectedConstraintId ?? null)
       : null;
-  const sketchRelationChips = useMemo(
-    () =>
-      sketchModeState && doc
-        ? sketchRelationGlyphs(
-            sketchModeState.objects,
-            editingSketchNode?.constraints ?? [],
-            (value) =>
-              evalParamValue(value, parameterScope.scope, doc.units) ??
-              undefined,
-            {
-              visibility: appSettings.sketching.relationGlyphs,
-              selectedObjectId: sketchModeState.selectedObjectId,
-              selectedConstraintId: selectedSketchConstraintId,
-              hiddenKinds: new Set(appSettings.sketching.hiddenRelationGlyphs),
-              alsoShownConstraintIds: new Set(recentInferredConstraintIds),
-              conflictingConstraintIds: new Set(
-                sketchSolveStatus?.conflictingConstraintIds ?? []
-              )
-            }
-          )
-        : [],
-    [
-      sketchModeState,
-      doc,
-      editingSketchNode,
-      parameterScope.scope,
-      appSettings.sketching.relationGlyphs,
-      appSettings.sketching.hiddenRelationGlyphs,
-      selectedSketchConstraintId,
-      sketchSolveStatus,
-      recentInferredConstraintIds
-    ]
+  // Recomputed from every new document (a save, a sync stamp) but rarely
+  // different: kept as the same arrays while they hold the same data, so the
+  // viewer does not tear its glyph layer down and leave the chips off the
+  // page for a frame on each save.
+  const sketchRelationChips = useStructurallyStable(
+    useMemo(
+      () =>
+        sketchModeState && doc
+          ? sketchRelationGlyphs(
+              sketchModeState.objects,
+              editingSketchNode?.constraints ?? [],
+              (value) =>
+                evalParamValue(value, parameterScope.scope, doc.units) ??
+                undefined,
+              {
+                visibility: appSettings.sketching.relationGlyphs,
+                selectedObjectId: sketchModeState.selectedObjectId,
+                selectedConstraintId: selectedSketchConstraintId,
+                hiddenKinds: new Set(
+                  appSettings.sketching.hiddenRelationGlyphs
+                ),
+                alsoShownConstraintIds: new Set(recentInferredConstraintIds),
+                conflictingConstraintIds: new Set(
+                  sketchSolveStatus?.conflictingConstraintIds ?? []
+                )
+              }
+            )
+          : [],
+      [
+        sketchModeState,
+        doc,
+        editingSketchNode,
+        parameterScope.scope,
+        appSettings.sketching.relationGlyphs,
+        appSettings.sketching.hiddenRelationGlyphs,
+        selectedSketchConstraintId,
+        sketchSolveStatus,
+        recentInferredConstraintIds
+      ]
+    )
   );
   // A relation is picked from its glyph, so the pick lasts only while that
   // glyph is drawn: a filter that hides its kind, glyphs turned off, or an
@@ -28983,37 +29135,41 @@ export function App() {
     }
   }, [selectedSketchConstraintId, selectedSketchConstraintDrawn]);
   // The drawn curves relation glyphs keep clear of, only while any show.
-  const sketchRelationStrokeSegments = useMemo(
-    () =>
-      sketchModeState && doc && sketchRelationChips.length > 0
-        ? sketchRelationStrokes(
-            sketchModeState.objects,
-            (value) =>
-              evalParamValue(value, parameterScope.scope, doc.units) ??
-              undefined,
-            textOutlineBudgetError
-          )
-        : undefined,
-    [
-      sketchModeState,
-      doc,
-      parameterScope.scope,
-      sketchRelationChips.length,
-      textOutlineBudgetError
-    ]
+  const sketchRelationStrokeSegments = useStructurallyStable(
+    useMemo(
+      () =>
+        sketchModeState && doc && sketchRelationChips.length > 0
+          ? sketchRelationStrokes(
+              sketchModeState.objects,
+              (value) =>
+                evalParamValue(value, parameterScope.scope, doc.units) ??
+                undefined,
+              textOutlineBudgetError
+            )
+          : undefined,
+      [
+        sketchModeState,
+        doc,
+        parameterScope.scope,
+        sketchRelationChips.length,
+        textOutlineBudgetError
+      ]
+    )
   );
   // And every pickable point (centres, ends, the origin), likewise.
-  const sketchRelationKeepOutPoints = useMemo(
-    () =>
-      sketchModeState && doc && sketchRelationChips.length > 0
-        ? sketchRelationKeepOuts(
-            sketchModeState.objects,
-            (value) =>
-              evalParamValue(value, parameterScope.scope, doc.units) ??
-              undefined
-          )
-        : undefined,
-    [sketchModeState, doc, parameterScope.scope, sketchRelationChips.length]
+  const sketchRelationKeepOutPoints = useStructurallyStable(
+    useMemo(
+      () =>
+        sketchModeState && doc && sketchRelationChips.length > 0
+          ? sketchRelationKeepOuts(
+              sketchModeState.objects,
+              (value) =>
+                evalParamValue(value, parameterScope.scope, doc.units) ??
+                undefined
+            )
+          : undefined,
+      [sketchModeState, doc, parameterScope.scope, sketchRelationChips.length]
+    )
   );
   // The viewport's copy of the session also knows whether a solve or rebuild
   // owns the sketch, so a click cannot place text the card has disabled.
@@ -33271,7 +33427,11 @@ export function App() {
           ...(value.min === undefined ? {} : { min: value.min }),
           ...(value.max === undefined ? {} : { max: value.max }),
           ...(value.integer ? { integer: true } : {}),
-          ...(value.note ? { note: value.note } : {})
+          ...(value.note ? { note: value.note } : {}),
+          // #2393: values that together make nothing are marked.
+          ...(inPlace.standingRefusal?.valueIds.includes(value.id)
+            ? { invalid: inPlace.standingRefusal.message }
+            : {})
         };
       });
     return {
@@ -33305,6 +33465,7 @@ export function App() {
     inPlace.optionSpecs,
     inPlace.touched,
     inPlace.editing,
+    inPlace.standingRefusal,
     inPlaceUnits,
     inPlaceShownUnits
   ]);
@@ -38063,12 +38224,21 @@ export function App() {
     handleSelectFeatureFromTree(nodeId, false);
   }
 
-  function handleSelectFeatureFromTree(nodeId: string, toggle = true) {
+  /**
+   * `asPick` false opens the row's own editor even while a running command
+   * takes datum rows as picks: Edit properties edits the datum, it never
+   * picks it (#2346).
+   */
+  function handleSelectFeatureFromTree(
+    nodeId: string,
+    toggle = true,
+    asPick = true
+  ) {
     const current = managerRef.current?.document;
     if (!current) return;
     // A datum plane's row is a plane an in-place Mirror or Split can take:
     // the way to reach one a body hides in the viewport.
-    const clicked = ownEntry(current.nodes, nodeId);
+    const clicked = asPick ? ownEntry(current.nodes, nodeId) : undefined;
     // So is it a Plane's or Axis's source, or a plane for a picture.
     // M10: an Align by references takes a datum axis's or point's row as
     // its target too.
@@ -38085,6 +38255,25 @@ export function App() {
       )
     ) {
       const featureId = clicked.featureId;
+      // #2346: an edited datum stands only on what is built before it; its
+      // own row or a later one would make it depend on itself.
+      const editing = inPlaceRef.current.editing;
+      const order = editing
+        ? listFeaturesInOrder(current).map((feature) => feature.featureId)
+        : [];
+      if (
+        editing &&
+        !(
+          order.indexOf(featureId) >= 0 &&
+          order.indexOf(featureId) < order.indexOf(editing.featureId)
+        )
+      ) {
+        setStatus(
+          `${editing.name} can only stand on a datum built before it in History.`,
+          { refusal: true }
+        );
+        return;
+      }
       pickDatumRef((picks, document) =>
         picks.datumFeatureRef(document, featureId)
       );
@@ -40259,7 +40448,10 @@ export function App() {
         run: () => {
           // In the compact workspace the edit form is the sheet's next page.
           if (compactShell) openCompactPanel(null);
-          handleSelectFeatureFromTree(feature.id);
+          // Already open in its editor: it stays open, its draft kept.
+          if (inPlaceRef.current.editing?.featureId === feature.featureId)
+            return;
+          handleSelectFeatureFromTree(feature.id, true, false);
         }
       },
       ...(featureEditsInPlace(feature)
@@ -41800,17 +41992,18 @@ export function App() {
    * up, a resize, a failure presenting History), a drawer a command has
    * folded and one a held rail has put away for a drag leave the
    * remembered drawer as it was: the drawer is only closed when it is drawn.
+   *
+   * A running command's open Options stand over the same lane, and give it
+   * way the same way (#2472): they fold, keeping every value, and their
+   * button on the bar opens them again over the panel.
    */
   const presentPanelChange = (
     change: (current: PanelLayout) => PanelLayout,
     id: PanelId | null
   ) => {
-    if (
-      toolFold.commandFoldOpen &&
-      toolsDrawerShownRef.current &&
-      !modelingLocked &&
-      panelStage
-    ) {
+    // The compact workspace's sheet arbitrates its own front.
+    const drawerShown = toolFold.commandFoldOpen && toolsDrawerShownRef.current;
+    if ((drawerShown || !compactShell) && !modelingLocked && panelStage) {
       const next = change(panelLayout);
       const geometry = computePanelGeometry(next, panelStage);
       if (
@@ -41819,11 +42012,14 @@ export function App() {
         geometry.phonePanel !== null &&
         (id === null || geometry.phonePanel === id)
       ) {
-        setPanelState((current) =>
-          current.commandFoldOpen
-            ? { ...current, commandFoldOpen: false }
-            : current
-        );
+        if (drawerShown) {
+          setPanelState((current) =>
+            current.commandFoldOpen
+              ? { ...current, commandFoldOpen: false }
+              : current
+          );
+        }
+        if (!compactShell) foldCommandOptions(workspaceRef.current);
       }
     }
     setPanelLayout((current) => change(current));
@@ -42477,6 +42673,15 @@ export function App() {
       run: actionHandlers[drawingTool.id]
     };
   };
+  // #2097, #2102, #2421: why the palette's STEP and IGES rows cannot start,
+  // one reason for both, as File's STEP and IGES share theirs: the kernel's
+  // plan of the row on screen's export, read while the palette is open (its
+  // refusal, a mesh reference alone among them), a parameter edit File and
+  // the compact sheets wait for too, or the model updating.
+  const paletteExactExportReason =
+    currentGeometrySnapshot !== null
+      ? 'Wait for the model to finish updating'
+      : exactExportStartReason;
   // No two rows share a name: a repeated one is numbered.
   const paletteCommands = withDistinctLabels<PaletteCommand>([
     // Typed search reaches tools across modes, with the destination stated
@@ -42816,12 +43021,22 @@ export function App() {
       // #2097, #2102: the kernel's plan of the row on screen's export, read
       // while the palette is open: its refusal, or the mesh references it
       // leaves out, named before it runs.
-      disabledReason:
-        currentGeometrySnapshot !== null
-          ? 'Wait for the model to finish updating'
-          : shownExactExportReason,
+      disabledReason: paletteExactExportReason,
       note: shownExactExportControls?.note ?? null,
       run: () => void handleExportStep()
+    },
+    {
+      // #2421: File offers IGES beside STEP in every workspace, Assemble
+      // included; the palette did not list it at all. Gated as STEP is, by
+      // the same plan of the row on screen, and run as File's IGES runs.
+      id: 'file-export-iges',
+      label: 'Export IGES',
+      group: 'File',
+      keywords: ['igs'],
+      icon: <Download size={16} aria-hidden="true" />,
+      disabledReason: paletteExactExportReason,
+      note: shownExactExportControls?.note ?? null,
+      run: () => void handleExportIges()
     },
     {
       id: 'file-export-mesh',
@@ -43345,52 +43560,35 @@ export function App() {
     cylinderDimensionMode,
     commandPromptContext
   );
-  const workspaceGuidance: Guidance | null =
-    !displayedGeometryComplete && !drawingMode
-      ? PREPARING_MODEL_GUIDANCE
-      : drawingMode
-        ? drawingHasViews
-          ? DRAW_PLACE_VIEW_GUIDANCE
-          : idleGuidance
-        : readingHints
-          ? viewModeHint
-          : tweakMode || assembleMode
-            ? panelModeHint
-            : commandLine !== null
-              ? {
-                  text: commandLine,
-                  chip: commandPromptChip(
-                    interaction,
-                    cylinderDimensionMode,
-                    commandPromptContext
-                  )
-                }
-              : tool === 'sketch'
-                ? // The plane chooser says it too; the chip and its ⓘ are the
-                  // stage's step all the same (the owner's mockup, U13
-                  // decision 7).
-                  SKETCH_PICK_PLANE_GUIDANCE
-                : tool
-                  ? TOOL_ARMED_GUIDANCE
-                  : selectedBodyIds.length >= 2
-                    ? bodiesPickedGuidance(
-                        selectedBodyIds.length,
-                        booleanKeyHints() ?? null
-                      )
-                    : selectedTopology?.kind === 'face'
-                      ? faceSelectedHint
-                      : selectedTopology?.kind === 'edge'
-                        ? EDGE_SELECTED_GUIDANCE
-                        : selectedFeature
-                          ? FEATURE_SELECTED_GUIDANCE
-                          : // Nothing picked and no tool: the bar rests,
-                            // folded under its own name. "Click a body,
-                            // face, or edge · Shift+Click adds to
-                            // selection" was the same for every model and
-                            // stood on a card over the bar, the widest thing
-                            // at the foot of the stage when nothing was
-                            // happening.
-                            idleGuidance;
+  // #2424: one place picks the line, and a saved version open for preview
+  // outranks every edit step there (it is read only until it closes).
+  const workspaceGuidance: Guidance | null = composeWorkspaceGuidance({
+    savePreviewOpen: savePreviewActive,
+    geometryReady: displayedGeometryComplete,
+    drawingMode,
+    drawingHasViews,
+    readingHints,
+    viewModeHint,
+    panelModeHint: tweakMode || assembleMode ? panelModeHint : null,
+    command:
+      commandLine !== null
+        ? {
+            text: commandLine,
+            chip: commandPromptChip(
+              interaction,
+              cylinderDimensionMode,
+              commandPromptContext
+            )
+          }
+        : null,
+    tool,
+    selectedBodyCount: selectedBodyIds.length,
+    booleanKeys: selectedBodyIds.length >= 2 ? booleanKeyHints() : null,
+    selectedTopologyKind: selectedTopology?.kind ?? null,
+    faceSelectedHint,
+    featureSelected: Boolean(selectedFeature),
+    idleGuidance
+  });
   const workspacePrompt = workspaceGuidance?.text ?? null;
   const openReferenceImageEntry =
     (openReferenceImageId &&
@@ -44447,14 +44645,6 @@ export function App() {
         }}
       />
     ) : null;
-  // Why STEP and IGES of the row on screen cannot export now: compact
-  // IGES, which shares the File menu's STEP row, and the desktop File menu.
-  const compactExportReason =
-    shownExactExportReason !== null
-      ? shownExactExportReason
-      : parameterEditPending || parameterDraftActive
-        ? 'Finish the parameter edit first'
-        : null;
   // The project sheet (U12 slice 10): what the top bar's name field, its
   // File menu and the library tile's Properties hold, for the compact
   // header's project name.
@@ -44497,7 +44687,7 @@ export function App() {
                 : editDisabledReason
           },
           exportIges: {
-            disabledReason: compactExportReason,
+            disabledReason: exactExportStartReason,
             note: shownExactExportControls?.note ?? null,
             run: () => void handleExportIges()
           },
@@ -44976,9 +45166,15 @@ export function App() {
           // F06: STEP and IGES of the row View shows are gated by that row;
           // the active row's keep `canExport` and its withheld wording.
           {...(shownExportRowId !== null
-            ? { exactExportDisabledReason: compactExportReason }
+            ? { exactExportDisabledReason: exactExportStartReason }
             : {})}
           onExactExportShown={holdShownExactExport}
+          // #2942: a plan no entry point has read yet: the closed File menu
+          // says Checking… for it, so it never opens on STEP showing on.
+          exactExportUnread={exactExportUnread(
+            exactExportSyncReason(shownExportRowId),
+            shownExactExportState
+          )}
           saveState={presentedSaveState}
           saveToAccount={
             // Not known to be device-only until the account has answered.
@@ -45222,6 +45418,7 @@ export function App() {
                 : undefined
             }
             view={viewportGeometry}
+            assemblyOwnRowParts={componentRows.own}
             // #2365: the kept results were taken on the project's geometry;
             // none is drawn over a previewed version's.
             measurementAnnotations={viewportMeasurementAnnotations(
@@ -47261,7 +47458,9 @@ export function App() {
             promptResting={workspacePrompt === idleHint}
             step={workspaceGuidance?.chip ?? null}
             instructionDetails={
-              displayedGeometryComplete && offsetHandleTarget
+              displayedGeometryComplete &&
+              offsetHandleTarget &&
+              !savePreviewActive
                 ? `Offset is how far this edit moves the face, + out, − in. ${
                     offsetHandleTarget.totalBaseline === undefined
                       ? 'Where a flat face lies opposite, the tag switches to Total: the distance from this face to that face behind the picked point. Holes, fillets and chamfers are not counted; a stepped face can read differently where you pick.'
@@ -47941,6 +48140,9 @@ export function App() {
             logged={!(visibleStatus === status && statusEntry.unlogged)}
             geometryStatus={geometryLogLine}
             tone={tone}
+            {...(visibleStatus === status && statusEntry.tone
+              ? { statusTone: statusEntry.tone }
+              : {})}
             workspace={workspaceModeLabel(resolvedWorkspaceMode)}
             project={doc.name}
           />
@@ -48646,7 +48848,6 @@ export function App() {
           viewRowId={viewMode ? viewerRowId : null}
           assemble={assembleMode || drawingPartRows}
           build={buildConfigurationRowGeometry}
-          solve={solveConfigurationRowSketch}
           ready={exactGeometryReady}
           retry={configurationRowRetry}
           recover={configurationRowRecover}

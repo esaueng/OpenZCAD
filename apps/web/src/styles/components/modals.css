@@ -1813,6 +1813,9 @@
   /* The implicit track grew to the longest unwrapped disabled reason, so
      every row ran past the list at phone width. */
   grid-template-columns: minmax(0, 1fr);
+  /* A row whose reason wraps is taller than its min-height: each row takes
+     the height of what it says, or the second line ran over the next row. */
+  grid-auto-rows: max-content;
   gap: 1px;
 }
 
@@ -1872,16 +1875,18 @@
 }
 
 /* On a short row a disabled command's reason gives way before its name
-   does: the name keeps its width and the reason ellipsizes (the row's title
-   keeps it whole). Unshrinkable, the reason squeezed the name to "Crea…". */
+   does: the name keeps its width and the reason wraps beside it.
+   Unshrinkable, the reason squeezed the name to "Crea…"; cut to one line,
+   it ellipsized the later names of a long mesh-reference note before
+   Enter (#2460). */
 .palette-label:has(+ .palette-reason) {
   flex: 1 0 auto;
 }
 
 .palette-reason {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .shortcuts-card {

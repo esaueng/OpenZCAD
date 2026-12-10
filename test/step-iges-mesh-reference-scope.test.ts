@@ -264,8 +264,13 @@ describe(
       expect(selected.plan.refusal).toBe(
         'STEP and IGES need an exact solid, and “Scan B” is a mesh reference. Export it as STL from Export mesh… instead.'
       );
+      // #2460: a mesh-only refusal names its references, for the STEP
+      // scope label; a refusal of nothing names none.
+      expect(all.plan.meshReferences).toEqual(['Scan A', 'Scan B']);
+      expect(selected.plan.meshReferences).toEqual(['Scan B']);
       const empty = await planAndWrite(document, { rowId: null, bodyIds: [] });
       expect(empty.plan.refusal).toBe('Show a body before exporting.');
+      expect(empty.plan.meshReferences).toEqual([]);
     });
 
     it('leaves out a mesh reference Assemble draws from another row, and refuses a pinned exact body (F06)', async () => {

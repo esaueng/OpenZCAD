@@ -93,8 +93,27 @@ export function objectContext(): TestObjectContext {
           writes.push({ key, value: structuredClone(value) });
           values.set(key, structuredClone(value));
         },
+        async delete(key: string | string[]): Promise<number> {
+          let deleted = 0;
+          for (const entry of Array.isArray(key) ? key : [key]) {
+            if (values.delete(entry)) deleted += 1;
+          }
+          return deleted;
+        },
+        async list<T>(options: { prefix: string }): Promise<Map<string, T>> {
+          const listed = new Map<string, T>();
+          for (const key of [...values.keys()].sort()) {
+            if (key.startsWith(options.prefix)) {
+              listed.set(key, structuredClone(values.get(key)) as T);
+            }
+          }
+          return listed;
+        },
         async deleteAll(): Promise<void> {
           values.clear();
+        },
+        async getAlarm(): Promise<number | null> {
+          return alarm;
         },
         async setAlarm(time: number): Promise<void> {
           alarm = time;

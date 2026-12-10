@@ -705,7 +705,27 @@ test('accepts exact visual selection and direct editing on the seeded boss', asy
     const radius = await canvas.getAttribute('data-e2e-cylinder-proxy-radius');
     return radius === null ? null : Number(radius) * 2;
   };
-  await expect.poll(displayedDiameter, REPUBLISH).toBeCloseTo(18, 3);
+  // The handle follows the pointer along its radial line's screen image
+  // (`pointerAxisTravel`, #2781), not the press-time pixels-per-unit used to
+  // aim the move: in perspective one unit of that linear scale moves the
+  // wall a little under a unit (Ø18.009 here, not Ø18). Shift keeps the value
+  // free, so the readback is that exact reading, near the linear aim, and
+  // the exact contract is the grab point standing under the pointer. The
+  // chip and the profile must still agree with each other to the thousandth.
+  const grabOffPointer = (units: number) =>
+    canvas.evaluate(
+      (element, target) =>
+        Math.hypot(
+          Number(element.dataset.e2eHandleX) - target.x,
+          Number(element.dataset.e2eHandleY) - target.y
+        ),
+      {
+        x: handle.x - handle.dx * handle.pixelsPerUnit * units,
+        y: handle.y - handle.dy * handle.pixelsPerUnit * units
+      }
+    );
+  await expect.poll(displayedDiameter, REPUBLISH).toBeCloseTo(18, 1);
+  await expect.poll(() => grabOffPointer(1), REPUBLISH).toBeLessThan(1);
   const firstPreviewDiameter = (await displayedDiameter())!;
   // Judge the chip once the frame carrying the deformation has landed.
   await expect
@@ -733,7 +753,8 @@ test('accepts exact visual selection and direct editing on the seeded boss', asy
     },
     { ...handle, ...handleStart }
   );
-  await expect.poll(displayedDiameter, REPUBLISH).toBeCloseTo(17.4, 3);
+  await expect.poll(displayedDiameter, REPUBLISH).toBeCloseTo(17.4, 1);
+  await expect.poll(() => grabOffPointer(1.3), REPUBLISH).toBeLessThan(1);
   const secondPreviewDiameter = (await displayedDiameter())!;
   await expect
     .poll(async () => readChipValue(await chip.innerText()), REPUBLISH)

@@ -1,9 +1,9 @@
 import { Copy, Download, SlidersHorizontal, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { ParameterNode, UnitSystem } from '@openzcad/shared';
 import { ParameterRow, parameterTable } from './ParameterRows';
 import { Tooltip } from './Tooltip';
-import { PartsListModeProvider } from './ViewModeRail';
+import { PartsListIdProvider, PartsListModeProvider } from './ViewModeRail';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { parameterDisplayName } from '../lib/parameterDisplayName';
 import type { ExactExportControls } from '../lib/exactExportScope';
@@ -146,6 +146,9 @@ export function TweakPanel({
   const partsOpen = parts?.open ?? Boolean(parts?.list);
   const previousOpen = useRef({ parameters: panelOpen, parts: partsOpen });
   const parametersButtonRef = useRef<HTMLButtonElement>(null);
+  // Named by the Parameters button's aria-controls, so its help stays hidden
+  // while the table is open beside the rail (Tooltip's ownFlyoutBoxes).
+  const parametersPanelId = useId();
   useEffect(() => {
     if (panelOpen && !previousOpen.current.parameters)
       setPhonePanel('parameters');
@@ -190,7 +193,7 @@ export function TweakPanel({
       : exportTitle('STEP');
   const table = parameterTable(parameters);
   return (
-    <>
+    <PartsListIdProvider>
       <div className="tweak-rail" role="toolbar" aria-label="Tweak tools">
         {parts && (
           <>
@@ -213,6 +216,7 @@ export function TweakPanel({
             className={showParameters ? 'active' : undefined}
             aria-label="Parameters"
             aria-expanded={showParameters}
+            aria-controls={showParameters ? parametersPanelId : undefined}
             onClick={() => {
               if (phone && !showParameters) {
                 setPhonePanel('parameters');
@@ -319,7 +323,11 @@ export function TweakPanel({
           </PartsListModeProvider>
         )}
         {showParameters && (
-          <aside className="sidebar tweak-panel" aria-label="Parameters">
+          <aside
+            id={parametersPanelId}
+            className="sidebar tweak-panel"
+            aria-label="Parameters"
+          >
             <div className="tweak-panel-heading">
               <div className="sidebar-label">Parameters</div>
               <button
@@ -406,6 +414,6 @@ export function TweakPanel({
           </aside>
         )}
       </div>
-    </>
+    </PartsListIdProvider>
   );
 }

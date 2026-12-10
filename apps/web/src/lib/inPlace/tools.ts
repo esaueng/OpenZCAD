@@ -1199,6 +1199,16 @@ export interface InPlaceToolSpec {
      */
     context?: InPlaceValueContext
   ): string | null;
+  /**
+   * Why the values as they stand make nothing, when each was accepted on
+   * its own (a typed plane's normal of 0, 0, 0), and the values that say
+   * so; null while they make something. The bar says why in place of the
+   * hint and marks those fields while Done waits.
+   */
+  standingRefusal?(
+    numbers: Readonly<Record<string, number>>,
+    options: Readonly<Record<string, string>>
+  ): StandingRefusal | null;
   hint(
     slots: InPlaceSlots,
     options?: Record<string, string>,
@@ -1249,6 +1259,12 @@ export interface InPlaceToolSpec {
     refused: InPlaceRequest,
     frames?: { built: InPlaceFrameInputs; refused: InPlaceFrameInputs }
   ): string[] | null;
+}
+
+/** Values that together make nothing, and why (`standingRefusal`). */
+export interface StandingRefusal {
+  valueIds: readonly string[];
+  message: string;
 }
 
 /** What a preview frame's request was made from. */
@@ -5819,6 +5835,38 @@ function planeHint(
 }
 
 /**
+ * The hint once a plane is picked: one with a slide handle is slid, a
+ * datum plane (stored by reference, with no handle) is moved by its own
+ * feature, or swapped for another plane.
+ */
+function pickedPlaneHint(plane: PlanePick | null): string {
+  return plane?.kind === 'datum'
+    ? 'Pick another plane, or edit the datum plane to move it'
+    : 'Slide the plane, or pick another';
+}
+
+/** The typed plane's normal fields, which together set its direction. */
+const TYPED_NORMAL_IDS = ['planeNX', 'planeNY', 'planeNZ'] as const;
+
+/**
+ * #2393: a typed normal of 0, 0, 0 gives no plane. Each field alone may be
+ * 0, so the three are refused together, while they stand.
+ */
+function typedPlaneRefusal(
+  numbers: Readonly<Record<string, number>>,
+  options: Readonly<Record<string, string>>
+): StandingRefusal | null {
+  if (options.planeMode !== 'typed') return null;
+  const normal = typedNumbers(numbers, 'planeN', { x: 0, y: 0, z: 1 });
+  if (Math.hypot(normal.x, normal.y, normal.z) !== 0) return null;
+  return {
+    valueIds: TYPED_NORMAL_IDS,
+    message:
+      'The plane normal needs at least one nonzero component: type a nonzero Normal X, Y or Z.'
+  };
+}
+
+/**
  * M11 (D4): Mirror takes several bodies about one plane. Each body is its own
  * Mirror feature, editable and deletable on its own, and Done commits them
  * all as one step. One body is the Mirror it always was. With a body picked,
@@ -5841,11 +5889,12 @@ const mirror: InPlaceToolSpec = {
   options: [PLANE_MODE_OPTION],
   hint: (slots, options) => {
     const hint =
-      planeHint(slots, 'mirror', options) ?? 'Slide the plane, or pick another';
+      planeHint(slots, 'mirror', options) ?? pickedPlaneHint(slots.plane);
     return slots.bodies.length > 1
       ? `${slots.bodies.length} bodies · ${hint}`
       : hint;
   },
+  standingRefusal: typedPlaneRefusal,
   ready: (slots, options) =>
     slots.bodies.length > 0 &&
     (slots.plane !== null || options?.planeMode === 'typed'),
@@ -5949,10 +5998,10 @@ const split: InPlaceToolSpec = {
         : `${held} ${held === 1 ? 'tool' : 'tools'} · Pick another plane or flat face, or Done`;
     }
     return (
-      planeHint(slots, 'split', options, true) ??
-      'Slide the plane, or pick another'
+      planeHint(slots, 'split', options, true) ?? pickedPlaneHint(slots.plane)
     );
   },
+  standingRefusal: typedPlaneRefusal,
   ready: (slots, options) =>
     slots.bodies.length > 0 &&
     (slots.plane !== null ||
@@ -7675,8 +7724,9 @@ const mirrorPattern: InPlaceToolSpec = {
       return 'Slide the plane, or tap its chips to type';
     }
     if (!slots.plane) return 'Pick a plane or flat face to mirror in';
-    return 'Slide the plane, or pick another';
+    return pickedPlaneHint(slots.plane);
   },
+  standingRefusal: typedPlaneRefusal,
   ready: (slots, options, ctx) =>
     patternSource(slots, options, ctx) !== null &&
     (slots.plane !== null || options?.planeMode === 'typed'),

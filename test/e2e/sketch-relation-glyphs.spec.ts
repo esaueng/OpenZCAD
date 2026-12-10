@@ -333,3 +333,70 @@ test('relation glyphs keep clear of their anchors and each other, select on clic
     page.locator('.sketch-relation-glyph[data-selected="true"]')
   ).toHaveCount(0);
 });
+
+/**
+ * A save recomputes the sketch's glyphs from a new document. While they hold
+ * the same relations the drawn chips must stay: rebuilding the layer took
+ * every chip off the page until the next frame, a blink on each save that
+ * also left a read between the two with no chips at all (#2904).
+ */
+test(
+  'relation glyphs stay on the page through a save that changes none of them',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(60_000);
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Glyph saves');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await page.getByRole('button', { name: /^Sketch \(S\)/ }).click();
+    await page.getByRole('button', { name: 'Top (XY)' }).click();
+    const rail = page.getByRole('toolbar', { name: 'Sketch tools' });
+    await expect(rail).toBeVisible();
+    await page.waitForTimeout(800);
+
+    const bounds = (await page.locator('.viewer-host canvas').boundingBox())!;
+    const corner = {
+      x: bounds.x + bounds.width * 0.3,
+      y: bounds.y + bounds.height * 0.7
+    };
+    await rail.getByRole('button', { name: 'Rectangle', exact: true }).click();
+    await page.mouse.click(corner.x, corner.y);
+    await page.mouse.move(corner.x + 90, corner.y - 50, { steps: 4 });
+    await page.keyboard.type('40');
+    await page.keyboard.press('Tab');
+    await page.keyboard.type('20');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('contentinfo')).toContainText(
+      'Sketch 01 started.'
+    );
+
+    const visibility = page.getByRole('combobox', {
+      name: 'Relation glyphs',
+      exact: true
+    });
+    if (!(await visibility.isVisible()))
+      await page.getByRole('button', { name: /Sketch palette/ }).click();
+    await visibility.selectOption('always');
+    const chips = page.locator('.sketch-relation-chip');
+    await expect(chips).toHaveCount(8);
+    const saved = page.getByRole('status', { name: 'Saved', exact: true });
+    await expect(saved).toBeVisible();
+
+    // Mark the chips on the page, then change the document but not the sketch.
+    await chips.evaluateAll((elements) => {
+      for (const element of elements) element.dataset.e2eKept = 'true';
+    });
+    await page.getByRole('button', { name: 'Rename project' }).click();
+    await page.getByLabel('Project name').fill('Glyph saves renamed');
+    await page.getByLabel('Project name').press('Enter');
+    await expect(
+      page.getByRole('button', { name: 'Rename project' })
+    ).toContainText('Glyph saves renamed');
+    await expect(saved).toBeVisible();
+    await expect(chips).toHaveCount(8);
+    await expect(
+      page.locator('.sketch-relation-chip[data-e2e-kept="true"]')
+    ).toHaveCount(8);
+  }
+);

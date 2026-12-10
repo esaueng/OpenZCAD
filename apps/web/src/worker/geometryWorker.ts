@@ -372,6 +372,16 @@ export type GeometryWorkerRequest =
       /** The space the writer tessellates in; millimetres when unset. */
       units?: UnitSystem; /** F06: as for an export, every body the document shows. */
       allShownBodies?: boolean;
+      /**
+       * #2860: the rest of the export's request, as its 'export' requests
+       * carry it: the row built from `document` (`rowId`), the parts chosen
+       * to write using the active configuration, the formats written and
+       * whether each body is a file of its own.
+       */
+      rowId?: string;
+      activeRowFor?: ActiveRowOverride[];
+      formats?: (GeometryBinaryExportFormat | 'stl')[];
+      perBody?: boolean;
     }
   | {
       /**
@@ -418,6 +428,8 @@ export type GeometryWorkerRequest =
       document: ProjectDocument;
       rowId: string;
       request: DrawRowRequest;
+      /** #2552: a configuration row's background check. */
+      background?: boolean;
     }
   | {
       /**
@@ -712,7 +724,14 @@ export type GeometryMeshQualityResult =
       requestId: string;
       report: MeshQualityReport;
     }
-  | { type: 'mesh-quality'; ok: false; requestId: string; error: string };
+  | {
+      type: 'mesh-quality';
+      ok: false;
+      requestId: string;
+      error: string;
+      /** #2860: `error` is the export's refusal of the request checked. */
+      exportRefusal?: true;
+    };
 
 export type GeometryDrawingTessellationResult =
   | {
@@ -727,6 +746,8 @@ export type GeometryDrawingTessellationResult =
       ok: false;
       requestId: string;
       error: string;
+      /** #2900: the section plane crosses none of the bodies asked. */
+      missed?: true;
     };
 
 export type GeometryMassPropertiesResult =
@@ -916,6 +937,15 @@ export type GeometryWorkerResult =
       type: 'fonts-arrived';
     }
   | {
+      /**
+       * #2554: an import source a read failed on for the moment (a cloud
+       * download that did not come) has since been read, or the network is
+       * back while one is awaited. Whoever kept a build that waited on it (a
+       * configuration row drawn beside the model) asks for it again.
+       */
+      type: 'sources-arrived';
+    }
+  | {
       type: 'prepare-pattern-display';
       projectId: string;
       version: number;
@@ -1033,6 +1063,20 @@ const EXACT_EXPORT_PLAN_OPTIONS = { failures: exportFailureReader };
  * the reader the exact plan uses. A row a failure leaves nothing of is
  * refused, by reason. #2498: the printability check reads the same list.
  */
+/**
+ * #2860: `error`, thrown where a mesh export of the same request is
+ * refused, marked as that refusal for the check (`exportRefusal`). A
+ * cancellation is not one.
+ */
+function exportRefused(error: unknown): never {
+  if (
+    error instanceof Error &&
+    (error as { category?: unknown }).category !== 'cancelled'
+  )
+    Object.assign(error, { exportRefusal: true });
+  throw error;
+}
+
 async function rowMeshBodies(exact: ExactKernel, document: ProjectDocument) {
   const row = await exact.documentExportBuild(document);
   const scope = rowExportScope(document, row);
@@ -1066,6 +1110,106 @@ let lastSessionRestore: 'restored' | 'rejected' | undefined;
  */
 const KERNEL_LOAD_BUDGET_MS = 90_000;
 
+/**
+ * #2554: the import sources a read failed on for the moment, by checksum: a
+ * cloud download that did not come, which a later read may get. Only the
+ * live model's build is run again by the worker; a build kept past its
+ * request (a configuration row Draw holds) is asked for again only when
+ * told the source has been read (`sources-arrived`).
+ */
+const awaitedSources = new Set<string>();
+
+/** Counts the network coming back (`ononline`). */
+let networkReturns = 0;
+
+function sourcesArrived(): void {
+  self.postMessage({ type: 'sources-arrived' });
+}
+
+/**
+ * An awaited source's bytes, or a stored translation of them, were read:
+ * said once. Never on a check alone that the source could be read (a
+ * download that then fails would be awaited again, and said again, on every
+ * build its saying asks for).
+ */
+function sourceRead(checksumSha256: string): void {
+  if (awaitedSources.delete(checksumSha256)) sourcesArrived();
+}
+
+/**
+ * The reads of each source now out, by checksum: overlapping reads join
+ * one download (`resolveExactSourceBytes`), so a network return is judged
+ * against when the first of them began, never when a later one joined it.
+ */
+const sourceReads = new Map<
+  string,
+  { readers: number; returnsAtStart: number; announced: boolean }
+>();
+
+/** `resolveExactSourceBytes`, noting sources that fail and later come. */
+const watchedSourceBytes: typeof resolveExactSourceBytes = async (
+  ref,
+  context
+) => {
+  const key = ref.checksumSha256;
+  const reads = sourceReads.get(key) ?? {
+    readers: 0,
+    returnsAtStart: networkReturns,
+    announced: false
+  };
+  reads.readers += 1;
+  sourceReads.set(key, reads);
+  try {
+    const bytes = await resolveExactSourceBytes(ref, context);
+    sourceRead(key);
+    return bytes;
+  } catch (error) {
+    // A device-only source missing here never comes; a cancelled read
+    // failed on nothing (a read still joined to it says what it must).
+    if (
+      !(error as { permanent?: unknown } | null)?.permanent &&
+      !context.signal?.aborted
+    ) {
+      awaitedSources.add(key);
+      // The network came back while this source's reads were failing (a
+      // download that stalled through the outage): the return was said
+      // before there was anything awaited to say it for, so it is said
+      // now. Once for the reads that overlapped it: a read begun after the
+      // return, joined to none begun before it, never says it again.
+      if (networkReturns !== reads.returnsAtStart && !reads.announced) {
+        reads.announced = true;
+        sourcesArrived();
+      }
+    }
+    throw error;
+  } finally {
+    reads.readers -= 1;
+    if (reads.readers === 0 && sourceReads.get(key) === reads)
+      sourceReads.delete(key);
+  }
+};
+
+/**
+ * `store`, noting an awaited source whose stored translation is read in
+ * place of its bytes (W01): the build that reads it no longer waits on it.
+ */
+function watchedTranslations<T extends { load: StepTranslationLoad }>(
+  store: T
+): T {
+  return {
+    ...store,
+    load: async (key) => {
+      const translation = await store.load(key);
+      if (translation) sourceRead(key.checksumSha256);
+      return translation;
+    }
+  };
+}
+
+type StepTranslationLoad = NonNullable<
+  ReturnType<typeof deviceStepTranslationStore>
+>['load'];
+
 function loadExactKernel(): Promise<ExactKernel | null> {
   if (exactKernelPromise) {
     return exactKernelPromise;
@@ -1085,12 +1229,15 @@ function loadExactKernel(): Promise<ExactKernel | null> {
       )
     );
     return module.createExactKernelAdapter({
-      resolveSourceBytes: resolveExactSourceBytes,
+      resolveSourceBytes: watchedSourceBytes,
       // W01: an import's STEP translation is read from this device's store
       // instead of translating its source again on every reopen, for a
       // source the resolver would serve right now.
       ...(stepTranslations
-        ? { stepTranslations, sourceAvailable: confirmExactSourceAvailable }
+        ? {
+            stepTranslations: watchedTranslations(stepTranslations),
+            sourceAvailable: confirmExactSourceAvailable
+          }
         : {}),
       // F06 (#2464): every build of another configuration row (an export's
       // named or pinned rows, an interference check's pinned rows) solves
@@ -1334,6 +1481,10 @@ function rerunLatestBroadcast(): void {
 function environmentRecovery(): void {
   environmentRecovered = true;
   if (broadcastAwaitsEnvironment) rerunLatestBroadcast();
+  // #2554: a source a kept build waited on may come now: asked again. A
+  // read still out says it when it fails (`watchedSourceBytes`).
+  networkReturns += 1;
+  if (awaitedSources.size > 0) sourcesArrived();
 }
 self.ononline = environmentRecovery;
 
@@ -1726,7 +1877,11 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         {
           cancellation: {
             isCancelled: () => cancelledRequests.has(request.requestId)
-          }
+          },
+          // #2552: turns for the worker's messages, as a preview build
+          // takes, so a cancel (a row's background check giving way to the
+          // user's own work) can stop the row's solve and build part way.
+          yieldControl: geometryYield()
         }
       );
       if (cancelledRequests.has(request.requestId)) return;
@@ -2108,13 +2263,22 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         return;
       }
       if (request.type === 'mesh-quality') {
+        // #2860: another row is built as its mesh file builds it
+        // (`exportConfigurationRow`), and refused with the same reason.
+        const checked =
+          request.rowId !== undefined
+            ? await exact
+                .exportConfigurationRow(document, request.rowId)
+                .catch(exportRefused)
+            : document;
         // #2498: the bodies the mesh file writes, read as the export reads
-        // them: a row's, less what its build holds back; the active row's,
-        // through its builds' failures (#2825).
+        // them: a row's, less what its build holds back (refused, as its
+        // file is, when that is all of it); the active row's, through its
+        // builds' failures (#2825).
         const report = await exact.meshQuality(
-          document,
+          checked,
           request.allShownBodies
-            ? (await rowMeshBodies(exact, document)).bodyIds
+            ? (await rowMeshBodies(exact, checked).catch(exportRefused)).bodyIds
             : request.bodyIds,
           request.deflection,
           {
@@ -2124,7 +2288,18 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
             ...(request.units ? { units: request.units } : {}),
             ...(request.angularTolerance !== undefined
               ? { angularTolerance: request.angularTolerance }
-              : {})
+              : {}),
+            ...(request.activeRowFor
+              ? { activeRowFor: request.activeRowFor }
+              : {}),
+            ...(request.formats
+              ? {
+                  formats: request.formats.map((format) =>
+                    format === 'stl' ? ('stl-ascii' as const) : format
+                  )
+                }
+              : {}),
+            ...(request.perBody ? { perBody: true } : {})
           }
         );
         post({
@@ -2765,14 +2940,21 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
         type: 'mesh-quality',
         ok: false,
         requestId: request.requestId,
-        error: message
+        error: message,
+        ...((error as { exportRefusal?: unknown } | null)?.exportRefusal ===
+        true
+          ? { exportRefusal: true as const }
+          : {})
       });
     } else if (request.type === 'drawing-tessellation') {
       post({
         type: 'drawing-tessellation',
         ok: false,
         requestId: request.requestId,
-        error: message
+        error: message,
+        ...((error as { missed?: unknown } | null)?.missed === true
+          ? { missed: true as const }
+          : {})
       });
     } else if (request.type === 'section') {
       post({
@@ -3668,7 +3850,8 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
     // Behind everything else, and only once the messages already sent
     // have been read (`GeometryWorkerQueue`).
     ...((request.type === 'solve-sketch' ||
-      request.type === 'preview-geometry') &&
+      request.type === 'preview-geometry' ||
+      request.type === 'draw-row') &&
     request.background === true
       ? { background: true }
       : {}),

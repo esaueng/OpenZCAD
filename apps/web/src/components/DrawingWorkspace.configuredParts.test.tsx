@@ -225,7 +225,7 @@ function assemblyRows(
               waiting: false,
               retry: '',
               epoch: 0,
-              recoveries: 0
+              workerDowns: 0
             }
           ]
         ])

@@ -818,6 +818,9 @@ export function SketchToolRail({
   const [modifyOpen, setModifyOpen] = useState(false);
   const modifyTriggerRef = useRef<HTMLButtonElement>(null);
   const modifyGroupId = useId();
+  // Named by the palette button's aria-controls, so its help stays hidden
+  // while the palette is open beside it (Tooltip's ownFlyoutBoxes).
+  const paletteId = useId();
   const reviewRequested = useRef(false);
   // The constraint whose geometry is shown: held here, not in the palette's
   // body, so it survives the palette closing and opening again.
@@ -1584,6 +1587,7 @@ export function SketchToolRail({
         className={paletteOpen ? 'active' : undefined}
         aria-label="Sketch palette"
         aria-expanded={paletteOpen}
+        aria-controls={paletteOpen ? paletteId : undefined}
         onClick={togglePalette}
       >
         <Grid3x3 size={16} aria-hidden="true" />
@@ -1592,7 +1596,11 @@ export function SketchToolRail({
   ) : null;
   const palette =
     paletteVisible && paletteOpen ? (
-      <aside className="sketch-palette" aria-label="Sketch palette">
+      <aside
+        id={paletteId}
+        className="sketch-palette"
+        aria-label="Sketch palette"
+      >
         <header className="sketch-palette-header">
           <span>
             <Grid3x3 size={14} aria-hidden="true" />

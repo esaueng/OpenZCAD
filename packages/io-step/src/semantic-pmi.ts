@@ -219,16 +219,40 @@ const STRING = 1;
 const STRING_QUOTE = 2;
 const BINARY = 3;
 const COMMENT = 4;
+/**
+ * An edition 3 resource or anchor name, `<...>`: one token, so the `;`,
+ * `'` and `/*` a URI may hold are not delimiters.
+ */
+const RESOURCE = 5;
+
+/** A keyword octet: a letter (folded to upper case), digit, `_` or `-`. */
+const keywordByte = (byte: number) =>
+  (byte >= 0x41 && byte <= 0x5a) ||
+  (byte >= 0x61 && byte <= 0x7a) ||
+  (byte >= 0x30 && byte <= 0x39) ||
+  byte === 0x5f ||
+  byte === 0x2d;
+/** Longer than any section keyword, so a longer word never matches one. */
+const KEYWORD_LIMIT = 16;
 
 /**
- * Each statement of the DATA section that may declare PMI, its comments
+ * Each statement of every DATA section that may declare PMI, its comments
  * and ignored octets removed. One pass over the bytes that reads delimiters
- * (`'`, `''`, `"`, `/*`, `*\/`, `;`) across ignored octets. A statement is
- * decoded only when it is short enough to be `DATA` or `ENDSEC` or names
- * a PMI type outside its strings and comments, so a large file, its header
- * included, is never decoded or copied whole. Statements are decoded a byte per
- * character: type names are ASCII, and what a string or comment says does
- * not matter here.
+ * (`'`, `''`, `"`, `<>`, `/*`, `*\/`, `;`) across ignored octets. A statement is
+ * decoded only when it names a PMI type outside its strings and comments,
+ * so a large file, its header included, is never decoded or copied whole.
+ * Statements are decoded a byte per character: type names are ASCII, and
+ * what a string or comment says does not matter here.
+ *
+ * Sections are told apart by each statement's leading keyword, read outside
+ * strings and comments. Edition 2 has one `DATA;` section; edition 3 (ISO
+ * 10303-21:2016) allows several, each optionally named, as in
+ * `DATA('a',('SCHEMA'));`, so every section that opens with `DATA` alone or
+ * `DATA(` is read until its `ENDSEC;`, and every other section (HEADER,
+ * ANCHOR, REFERENCE, SIGNATURE) is passed over. None of those can open with
+ * a statement that reads as a DATA header: an anchor begins with `<`, a
+ * reference with `#`, a header entity with its own name, and a signature's
+ * Base64 content has no `(` to follow a `DATA` it might begin with.
  */
 function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
   const { step, matched } = AUTOMATON;
@@ -244,8 +268,12 @@ function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
   /** The name automaton over the statement's own (unquoted) octets. */
   let state = 0;
   let named = false;
-  /** Its uncommented octets other than spaces, to spot `DATA`/`ENDSEC`. */
-  let size = 0;
+  /** The statement's leading keyword, upper case, outside strings and comments. */
+  let keyword = '';
+  let keywordDone = false;
+  /** The first octet after the keyword other than a space, or -1, and where. */
+  let next = -1;
+  let nextAt = -1;
   for (let at = 0; at < bytes.length; at += 1) {
     const byte = bytes[at]!;
     if (ignorable(byte)) continue;
@@ -261,16 +289,24 @@ function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
       case NORMAL:
         if (byte === 0x27) mode = STRING;
         else if (byte === 0x22) mode = BINARY;
+        else if (byte === 0x3c) mode = RESOURCE;
         else if (byte === 0x2a && last === 0x2f) {
           stretches.push(from, lastAt);
-          // The `/` was counted before it turned out to open a comment.
-          size -= 1;
+          // The `/` was read before it turned out to open a comment, which
+          // separates tokens like a space.
+          if (nextAt === lastAt) {
+            next = nextAt = -1;
+            if (keyword === '') keywordDone = false;
+          }
           mode = COMMENT;
           last = -1;
           continue;
         } else if (byte === 0x3b) {
           stretches.push(from, at);
-          if (named || size <= 6) {
+          const header = keyword === 'DATA' && (next === -1 || next === 0x28);
+          if (!inData) inData = header;
+          else if (keyword === 'ENDSEC' && next === -1) inData = false;
+          else if (named) {
             const text: string[] = [];
             for (let edge = 0; edge < stretches.length; edge += 2) {
               text.push(
@@ -279,21 +315,28 @@ function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
                 )
               );
             }
-            const statement = text.join(' ').replace(IGNORABLE, '').trim();
-            if (!inData) inData = /^DATA$/i.test(statement);
-            else if (/^ENDSEC$/i.test(statement)) return;
-            else if (named) yield statement;
+            yield text.join(' ').replace(IGNORABLE, '').trim();
           }
           stretches = [];
           from = at + 1;
           state = 0;
           named = false;
-          size = 0;
+          keyword = '';
+          keywordDone = false;
+          next = nextAt = -1;
           last = byte;
           lastAt = at;
           break;
         }
-        if (byte !== 0x20) size += 1;
+        if (!keywordDone) {
+          if (keywordByte(byte) && keyword.length < KEYWORD_LIMIT) {
+            keyword += String.fromCharCode(byte >= 0x61 ? byte - 0x20 : byte);
+          } else if (byte !== 0x20 || keyword !== '') keywordDone = true;
+        }
+        if (keywordDone && next === -1 && byte !== 0x20) {
+          next = byte;
+          nextAt = at;
+        }
         state = step[state * 256 + byte]!;
         if (matched[state]) named = true;
         last = byte;
@@ -304,6 +347,12 @@ function* dataSectionStatements(bytes: Uint8Array): Generator<string> {
         break;
       case BINARY:
         if (byte === 0x22) {
+          mode = NORMAL;
+          last = byte;
+        }
+        break;
+      case RESOURCE:
+        if (byte === 0x3e) {
           mode = NORMAL;
           last = byte;
         }

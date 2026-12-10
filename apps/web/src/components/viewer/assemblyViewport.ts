@@ -212,9 +212,15 @@ export class AssemblyViewport {
     this.deps.requestRender();
   }
 
+  /**
+   * Each visible part by the id it is drawn and posed under
+   * (`renderBodyByComponent`): a part sharing its source with another, or
+   * drawn as its own row body (#2808), has its own, so a capture poses
+   * each part rather than one of them twice.
+   */
   visibleComponentBodies(): Map<string, BodyId> {
     const bodies = new Map<string, BodyId>();
-    for (const [id, body] of this.view?.bodyByComponent ?? []) {
+    for (const [id, body] of this.view?.renderBodyByComponent ?? []) {
       if (body && this.deps.objectsByBodyId.get(body)?.visible)
         bodies.set(id, body);
     }

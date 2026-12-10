@@ -22,7 +22,8 @@ import type { ExportScopeBody } from './exportScope';
 export const NO_ROW_DRAW: AssemblyRowDraw = {
   fromRow: new Map(),
   removed: new Set(),
-  failed: new Map()
+  failed: new Map(),
+  shared: new Map()
 };
 
 /**
@@ -116,9 +117,18 @@ export function exportHiddenBodyIds(
   draw: AssemblyRowDraw
 ): ReadonlySet<string> {
   const hidden = rowDrawnHiddenBodyIds(base, local, draw);
-  if (draw.failed.size === 0) return hidden;
+  // #2808: a part drawn from its row as its own body, while the body it
+  // stands for is shared, is on screen even where the model hides that
+  // body: the body stays in scope, so the export names the part (it cannot
+  // write it) rather than leave it out unsaid.
+  const shown = [...draw.shared.values()].flatMap((part) =>
+    part.liveBodyId !== null && (part.pending || part.rowBodyId !== null)
+      ? [part.liveBodyId]
+      : []
+  );
+  if (draw.failed.size === 0 && shown.length === 0) return hidden;
   const counted = new Set(hidden);
-  for (const bodyId of draw.failed.keys())
+  for (const bodyId of [...draw.failed.keys(), ...shown])
     if (!local.has(bodyId)) counted.delete(bodyId);
   return counted;
 }
@@ -197,6 +207,13 @@ export interface ExportTarget {
 }
 
 /**
+ * Why a mesh export of a row not on screen cannot write one file per body:
+ * only its build knows its bodies. Its check says the same (#2860).
+ */
+export const PER_BODY_ROW_MESSAGE =
+  'Show this configuration to export one file per body.';
+
+/**
  * F06 (#2464): `target` of row `rowId`, handed to the worker as the model
  * and the row's id, so the worker builds the row by the one row build and
  * refuses it as STEP does; the active row's target as it is.
@@ -209,6 +226,30 @@ export function rowExportTarget(
   return target.allShownBodies && rowId !== null
     ? { ...target, document: source, rowId }
     : target;
+}
+
+/**
+ * #2825, F06, #2860: what a mesh export of `ready` (of row `rowId`) asks
+ * the worker for, and what its check measures, so the two never differ.
+ * One file per body splits the bodies on screen (`ready`'s); one file of
+ * the active row asks for the scope STEP asks for (`requestBodyIds`), held
+ * back bodies included; another row is built from `source` in the worker
+ * (`rowExportTarget`).
+ */
+export function meshExportRequest(
+  ready: ExportTarget,
+  source: ProjectDocument,
+  rowId: string | null,
+  requestBodyIds: BodyId[],
+  perBody?: boolean
+): ExportTarget {
+  return rowExportTarget(
+    perBody || ready.allShownBodies
+      ? ready
+      : { ...ready, bodyIds: requestBodyIds },
+    source,
+    rowId
+  );
 }
 
 /**

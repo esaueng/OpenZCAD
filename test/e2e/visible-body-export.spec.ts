@@ -21,10 +21,45 @@ import {
   type SolidExchangeFormat
 } from '../support/exchange-harness';
 
-async function download(page: Page, click: () => Promise<void>) {
-  const pending = page.waitForEvent('download');
+/**
+ * How long a download may take to start once its click is taken. A STEP or
+ * mesh export of these few boxes takes about a second locally; this only
+ * bounds a stuck one, so it fails here, naming the export, rather than at
+ * the test's deadline (#2913).
+ */
+const DOWNLOAD_START_MS = 60_000;
+
+/**
+ * What the app says it is doing, for a failure message. Best effort: a
+ * closed or crashed page must not hide the failure it describes.
+ */
+async function appActivity(page: Page): Promise<string> {
+  try {
+    const said = [
+      ...(await page.locator('.activity-pill').allInnerTexts()),
+      ...(await page.locator('.workspace-status-summary').allInnerTexts())
+    ]
+      .map((text) => text.replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    return said.length ? said.join(' | ') : '(nothing)';
+  } catch (error) {
+    return `(unreadable: ${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
+async function download(page: Page, what: string, click: () => Promise<void>) {
+  const pending = page.waitForEvent('download', {
+    timeout: DOWNLOAD_START_MS
+  });
+  // A click that fails first must not leave this rejection unhandled.
+  pending.catch(() => undefined);
   await click();
-  const file = await pending;
+  const file = await pending.catch(async (error: unknown) => {
+    throw new Error(
+      `${what}: no download started within ${DOWNLOAD_START_MS / 1000} s of the click. The app says: ${await appActivity(page)}`,
+      { cause: error }
+    );
+  });
   const chunks: Buffer[] = [];
   for await (const chunk of await file.createReadStream()) {
     chunks.push(chunk as Buffer);
@@ -115,16 +150,49 @@ test('STEP and every mesh format export only visible result bodies through hide,
   await page.keyboard.press('Escape');
 
   const fileMenu = page.locator('details.file-menu');
+  const stepItem = fileMenu.getByRole('button', { name: /Export STEP/ });
   const openFileMenu = async () => {
-    if ((await fileMenu.getAttribute('open')) === null) {
+    if ((await fileMenu.getAttribute('open')) !== null) return;
+    // #2913: the menu opens natively before the app hears of it. Until its
+    // toggle event is handled, STEP shows as on without its plan check;
+    // handling it turns STEP to Checking… in the same task, and a press
+    // that lands then does nothing. Wait for the toggle, so what STEP says
+    // next is the app's answer.
+    // Boxed: evaluateHandle would wait for a promise it was handed back.
+    // Bounded, so a menu replaced under the listener fails here, not at the
+    // test's deadline.
+    const toggled = await fileMenu.evaluateHandle((menu) => ({
+      opened: new Promise<void>((resolve, reject) => {
+        menu.addEventListener('toggle', () => resolve(), { once: true });
+        setTimeout(
+          () => reject(new Error('The File menu never reported opening')),
+          10_000
+        );
+      })
+    }));
+    try {
       await fileMenu.locator('summary').click();
+      await toggled.evaluate(({ opened }) => opened);
+    } finally {
+      await toggled.dispose().catch(() => undefined);
     }
   };
   const exportStep = async () => {
     await openFileMenu();
-    return download(page, () =>
-      fileMenu.getByRole('button', { name: /Export STEP/ }).click()
-    );
+    // Ready: the plan is read and STEP is on, naming what it writes.
+    await expect(
+      stepItem,
+      'Export STEP never became ready in the open File menu'
+    ).toHaveAttribute('title', /^Export .+ as STEP/);
+    return download(page, 'Export STEP', async () => {
+      const ready = await stepItem.getAttribute('title');
+      await stepItem.click();
+      // A press STEP takes closes the menu before the export starts.
+      await expect(
+        fileMenu,
+        `Export STEP did not take the click: the File menu stayed open (it said "${ready}" before the click)`
+      ).not.toHaveAttribute('open', { timeout: 10_000 });
+    });
   };
   const checkFile = async (
     format: SolidExchangeFormat,
@@ -172,7 +240,7 @@ test('STEP and every mesh format export only visible result bodies through hide,
         await page.screenshot({ path: process.env.OZ_EXPORT_SCREENSHOT });
       }
     }
-    const bytes = await download(page, () =>
+    const bytes = await download(page, `Export ${label}`, () =>
       dialog
         .getByRole('button', { name: `Export ${button}`, exact: true })
         .click()

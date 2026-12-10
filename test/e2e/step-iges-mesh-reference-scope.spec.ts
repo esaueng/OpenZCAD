@@ -170,7 +170,8 @@ function scanConfigurations(scanInSmall = true) {
 async function openScanRows(
   page: Page,
   document: ProjectDocument,
-  activeRow = 'Small'
+  /** The configuration row in use, or null for a project without rows. */
+  activeRow: string | null = 'Small'
 ) {
   await stubApi(page);
   await page.route('**/api/projects', (route) =>
@@ -196,6 +197,7 @@ async function openScanRows(
       .getByRole('group', { name: 'Workspace status' })
       .getByLabel(/ · \d+ features? · \d+ bod(y|ies)\. Sync /)
   ).toBeVisible({ timeout: 30_000 });
+  if (activeRow === null) return;
   await expect(
     page.getByRole('radio', { name: `Use ${activeRow}` })
   ).toBeChecked();
@@ -339,6 +341,77 @@ test("File STEP and IGES follow View's row when the active row shows no body", a
 });
 
 /**
+ * #2942: View switches from Large (plate and scan, STEP on) to Small (the
+ * scan alone). The switch closes the File menu; opened again, its STEP and
+ * IGES say Checking… until Small's plan is read, then its refusal. The
+ * browser shows the menu open a task before its `toggle`, and STEP showed
+ * on ("Export all bodies as STEP") for that frame.
+ */
+test(
+  'File STEP is never on while the mesh-only row View switched to is read',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(150_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await openScanRows(page, scanConfigurations());
+    await page.getByRole('radio', { name: 'Use Large' }).click();
+    await expect(page.getByRole('radio', { name: 'Use Large' })).toBeChecked();
+    await page
+      .getByRole('group', { name: 'Workspace mode' })
+      .getByRole('button', { name: 'View', exact: true })
+      .click();
+    const menu = page.locator('details.file-menu');
+    const step = menu.getByRole('button', { name: /^Export STEP/ });
+    await menu.locator('summary').click();
+    await expect(step).toHaveAttribute('title', /left out of STEP and IGES/);
+    await expect(step).not.toHaveAttribute('aria-disabled', 'true');
+
+    // Moving to View's configuration closes the menu; switch to Small.
+    const rows = page.locator('.view-mode-rail-configuration select');
+    await rows.focus();
+    await expect(menu).not.toHaveAttribute('open');
+    await rows.selectOption('small');
+
+    // Every state STEP and IGES pass through, from the press that opens
+    // the menu until Small's plan is read.
+    await menu.evaluate((details: HTMLDetailsElement) => {
+      const seen: string[] = [];
+      (window as unknown as { __exactSeen: string[] }).__exactSeen = seen;
+      const record = () => {
+        if (!details.open) return;
+        for (const button of details.querySelectorAll('button'))
+          if (
+            /^Export (STEP|IGES)/.test(button.textContent ?? '') ||
+            button.getAttribute('aria-label') === 'Export IGES'
+          )
+            seen.push(
+              button.getAttribute('aria-disabled') === 'true'
+                ? `off: ${button.getAttribute('title')}`
+                : `on: ${button.getAttribute('title')}`
+            );
+      };
+      new MutationObserver(record).observe(details, {
+        subtree: true,
+        attributes: true,
+        childList: true,
+        characterData: true
+      });
+    });
+    await menu.locator('summary').click();
+    const only =
+      'STEP and IGES need an exact solid, and “Scan” is a mesh reference. Export it as STL from Export mesh… instead.';
+    await expect(step).toHaveAttribute('title', only);
+    const seen = await page.evaluate(
+      () => (window as unknown as { __exactSeen: string[] }).__exactSeen
+    );
+    expect(seen.length).toBeGreaterThan(0);
+    expect([...new Set(seen)]).toEqual([`off: Checking…`, `off: ${only}`]);
+    expect(errors).toEqual([]);
+  }
+);
+
+/**
  * F06: STEP and IGES read every row an assembly part pins, in any
  * workspace, as the exporter does. Narrow (active) shows the block and
  * suppresses the scan; the scan's part shows Wide (a mesh reference there),
@@ -424,6 +497,8 @@ test(
         .getByRole('group', { name: 'Workspace mode' })
         .getByRole('button', { name, exact: true })
         .click();
+    const downloads: unknown[] = [];
+    page.on('download', (file) => downloads.push(file));
     for (const mode of ['Assemble', 'Build']) {
       await workspace(mode);
       await expect
@@ -436,7 +511,112 @@ test(
       await expect(step).toBeDisabled();
       await expect(iges).toBeDisabled();
       await page.keyboard.press('Escape');
+      // #2421: the palette's Export IGES is off with File's refusal, and
+      // picking it writes nothing.
+      const row = await paletteIges(page);
+      await expect(row).toHaveAttribute('aria-disabled', 'true');
+      await expect(row).toHaveAttribute('title', only);
+      // Enter on the highlighted row: a click waits for it to turn on.
+      await expect(row).toHaveAttribute('aria-selected', 'true');
+      await page.keyboard.press('Enter');
+      // Not run at all: the palette stays open on the same row, so the
+      // exporter's own refusal is never what keeps the file from writing.
+      await expect(row).toBeVisible();
+      await expect(row).toHaveAttribute('aria-selected', 'true');
+      await expect(row).toHaveAttribute('aria-disabled', 'true');
+      await page.keyboard.press('Escape');
+      expect(downloads).toEqual([]);
     }
+    expect(errors).toEqual([]);
+  }
+);
+
+/** The command palette's Export IGES row, searched for by its format. */
+async function paletteIges(page: Page) {
+  await page
+    .getByRole('combobox', { name: 'Search commands' })
+    .fill('Export IGES');
+  const row = page
+    .getByRole('listbox', { name: 'Commands' })
+    .getByRole('option', { name: /^Export IGES/ });
+  await expect(row).toHaveCount(1);
+  return row;
+}
+
+/**
+ * #2421: Assemble's command palette offers Export IGES as File does: on
+ * once an exact part is in scope, naming the mesh reference it leaves out,
+ * and run through File's IGES export.
+ */
+test(
+  'the palette offers Export IGES in Assemble, gated and run as File’s',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(150_000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    let document = addPrimitiveFeature(
+      createProjectDocument('Palette IGES', toUserId('user_e2e')),
+      {
+        name: 'Block',
+        bodyName: 'Block',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 10, depth: 4 }
+      }
+    );
+    const [block] = document.bodyOrder;
+    const imported = importMeshBody(document, {
+      name: 'Scan',
+      artifactId: 'artifact_palette_iges',
+      sourceName: 'scan.stl',
+      ...coincidentBoxSoup()
+    });
+    document = addAssemblyComponents(imported.document, {
+      components: [
+        {
+          componentId: 'c_block',
+          name: 'Block',
+          bodyId: block!,
+          grounded: true
+        },
+        {
+          componentId: 'c_scan',
+          name: 'Scan',
+          bodyId: imported.bodyId,
+          grounded: true
+        }
+      ]
+    });
+    await openScanRows(page, document, null);
+    await page
+      .getByRole('group', { name: 'Workspace mode' })
+      .getByRole('button', { name: 'Assemble', exact: true })
+      .click();
+
+    const note =
+      'Mesh reference “Scan” is left out of STEP and IGES: it has no exact solid. Export it as STL from Export mesh… instead.';
+    const menu = page.locator('details.file-menu');
+    const iges = menu.getByRole('button', { name: 'Export IGES' });
+    await expect
+      .poll(async () => {
+        if ((await menu.getAttribute('open')) === null)
+          await menu.locator('summary').click();
+        return iges.getAttribute('title');
+      })
+      .toContain(note);
+    await expect(iges).toBeEnabled();
+    await page.keyboard.press('Escape');
+
+    const row = await paletteIges(page);
+    await expect(row).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(row).toHaveAttribute('title', note);
+    const file = await download(page, () => row.click());
+    expect(
+      (await reimportSolids('iges', Uint8Array.from(file))).bodyCount
+    ).toBe(1);
+    await expect(page.getByRole('contentinfo')).toContainText(
+      /Exported 1 body to .+\.igs\. Mesh reference “Scan” is left out of STEP and IGES/
+    );
     expect(errors).toEqual([]);
   }
 );

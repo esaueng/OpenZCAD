@@ -12,7 +12,7 @@ import { RemusKernel, loadRemusTranslators } from './remus-runtime';
 import { MEASUREMENT_DEFLECTION } from './exact-witnesses';
 import { importMeshSolid } from './exact-shape-utils';
 import { glbPlacement, glbWithIdentityNodes } from './glb-scene';
-import { scaleUnitlessMeshFile } from './unitless-mesh-units';
+import { plyWithLineFeeds, scaleUnitlessMeshFile } from './unitless-mesh-units';
 import {
   applyThreeMfTransform,
   readThreeMfPackage,
@@ -109,6 +109,9 @@ export async function importMeshFile(
   if (format === 'obj') {
     assertObjTriangleBudget(data, policy);
   }
+  // The translator ends a PLY header only at `end_header` + line feed
+  // (#2436); a CRLF or lone-CR file is otherwise refused. Never longer.
+  if (format === 'ply') data = plyWithLineFeeds(data);
   // Budgets are charged on the file as the user picked it. The rewrite may
   // spell the same numbers in more digits, so it carries its own: the
   // translator's vertex ceiling and twice the byte ceiling, both enforced

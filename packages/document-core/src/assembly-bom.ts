@@ -236,9 +236,9 @@ export function deriveAssemblyBom(
     const built = (pinned && liveBodyId && pinned.document) || document;
     const { identities, standard, bodyNames } = reading(built);
     const bodyId = liveBodyId ?? component.bodyId;
-    // A row build carries no standard-part build of its own (#2807): a
-    // pinned part in a hole that its row's document cannot count stays
-    // Missing rather than be listed as one part at no length.
+    // A pinned part in a hole that its row's own build placed no standard
+    // part for (#2807) cannot be counted: it stays Missing rather than be
+    // listed as one part at no length.
     const status =
       liveBodyId === null || (pinned && standard.get(bodyId)?.uncounted)
         ? 'missing'

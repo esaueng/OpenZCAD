@@ -81,7 +81,12 @@ function underTitle(label: string, title: string | undefined): string {
   return rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
-function SheetRows({
+/**
+ * Rows of the compact sheet that say, in the row, why each is off or what
+ * it leaves out: a tooltip is out of a finger's reach (#2460). Also the
+ * More › File page's rows.
+ */
+export function SheetRows({
   label,
   rows,
   done,

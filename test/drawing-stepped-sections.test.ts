@@ -238,6 +238,87 @@ describe('stepped section on the kernel', () => {
     expect(body.cutFaces).toHaveLength(3);
   });
 
+  it('says a block is crossed where only its jog cuts it, with no face in the plane (#2900 review)', async () => {
+    // Nothing lies above z = 25, and everything above z = -1: the left
+    // half is kept whole, the right half removed, cut only at the jog.
+    const document = block();
+    const bodyId = document.bodyOrder[0]!;
+    const sheet = sheetOf(bodyId, {
+      depth: -25,
+      steps: [{ at: 20, depth: 1 }]
+    });
+    const section = sheet.views[1]!;
+    const cut = await adapter.drawingSection(
+      document,
+      [bodyId],
+      drawingSectionCut({ ...section, section: section.section! }, 'front')
+    );
+    expect(cut[bodyId]!.cutFaces).toEqual([]);
+    expect(cut[bodyId]!.crossed).toBe(true);
+  });
+
+  it('never says a body is crossed where a stepped cut reaches its bounding box but no material (#2900 re-check)', async () => {
+    // A 20 mm cube with its upper-left quarter taken away: the line runs
+    // through that empty corner, then above the cube, and cuts nothing.
+    let document = addPrimitiveFeature(
+      createProjectDocument('Notched', toUserId('test')),
+      {
+        name: 'Cube',
+        primitiveKind: 'box',
+        dimensions: { width: 20, height: 20, depth: 20 }
+      }
+    );
+    const cube = document.bodyOrder.at(-1)!;
+    document = addPrimitiveFeature(document, {
+      name: 'Notch tool',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 20, depth: 20 }
+    });
+    const tool = document.bodyOrder.at(-1)!;
+    document = transformBody(document, {
+      name: 'Notch position',
+      targetBodyId: tool,
+      translation: { x: -10, y: 0, z: 10 }
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Notch',
+      operation: 'subtract',
+      targetBodyIds: [cube, tool]
+    }).document;
+    const bodyId = document.bodyOrder.at(-1)!;
+    const synced = await adapter.syncDocument(document);
+    const { min, max } = synced.bodyRepresentations[bodyId]!.bbox;
+    expect(max.z - min.z).toBeCloseTo(20, 9);
+    // Looking down: z = 12 over the empty corner (x < 8), z = 25 after.
+    const sheet = sheetOf(bodyId, {
+      depth: -(min.z + 12),
+      steps: [{ at: min.x + 8, depth: -(min.z + 25) }]
+    });
+    const section = sheet.views[1]!;
+    const cut = await adapter.drawingSection(
+      document,
+      [bodyId],
+      drawingSectionCut({ ...section, section: section.section! }, 'front')
+    );
+    expect(cut[bodyId]!.cutFaces).toEqual([]);
+    expect(cut[bodyId]!.crossed).toBeUndefined();
+    // The same, ending flush with the cube's top face, which then lies in
+    // a cutting plane: still nothing cut (re-check).
+    const flush = sheetOf(bodyId, {
+      depth: -(min.z + 12),
+      steps: [
+        { at: min.x + 8, depth: -(min.z + 25) },
+        { at: min.x + 18, depth: -(min.z + 20) }
+      ]
+    }).views[1]!;
+    const flushCut = await adapter.drawingSection(
+      document,
+      [bodyId],
+      drawingSectionCut({ ...flush, section: flush.section! }, 'front')
+    );
+    expect(flushCut[bodyId]!.crossed).toBeUndefined();
+  });
+
   it('cuts each strip at its own depth, hatches both, and draws no step line', async () => {
     const document = block();
     const bodyId = document.bodyOrder[0]!;

@@ -94,6 +94,7 @@ import {
   assertHoleContentSchema,
   assertSketchObjectContentSchema,
   assertThreadContentSchema,
+  assertGearContentSchema,
   assertMinimumProjectSchema,
   assertImportedMeshContentSchema,
   MESH_PAYLOAD_UNITS_SCHEMA_VERSION
@@ -5764,6 +5765,8 @@ export function gearBody(
   input: GearInput
 ): { document: ProjectDocument; bodyId: BodyId } {
   const { name, ids, bodyName, ...parameters } = input;
+  // M14: a gear, or a later gear kind, only in a schema that holds it.
+  assertGearContentSchema(parameters, document.schemaVersion, true);
   return addBodyResultFeature(
     document,
     name,
@@ -7897,6 +7900,9 @@ export function updateFeature(
     }
     if (feature.featureKind === 'pattern') {
       assertPatternContentSchema(input.data, document.schemaVersion, true);
+    }
+    if (feature.featureKind === 'gear') {
+      assertGearContentSchema(input.data, document.schemaVersion);
     }
     if (feature.featureKind === 'hole') {
       assertHoleContentSchema(input.data, document.schemaVersion);

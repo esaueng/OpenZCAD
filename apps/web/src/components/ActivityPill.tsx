@@ -162,6 +162,12 @@ export function ActivityPill({
   // lane (the Undo toast) lift by the card's real height, published on the
   // viewer the way the in-place command row publishes its own.
   const pillRef = useRef<HTMLElement | null>(null);
+  const mainRef = useRef<HTMLSpanElement | null>(null);
+  // In a very short window the stage caps the card below the orientation
+  // cube and its words scroll inside it (workspace-column.css). A scroller
+  // with nothing focusable in it cannot be scrolled from the keyboard in
+  // Safari, so while it clips it takes a tab stop of its own.
+  const [clipped, setClipped] = useState(false);
   const attention = outcome !== null && !importOutcomeIsQuiet(outcome);
   const visible = runId !== null && (delayPassed || attention);
   useEffect(() => {
@@ -176,6 +182,8 @@ export function ActivityPill({
           `${Math.ceil(height)}px`
         );
       }
+      const main = mainRef.current;
+      setClipped(!!main && main.scrollHeight > main.clientHeight + 1);
     };
     measure();
     const observer =
@@ -183,9 +191,11 @@ export function ActivityPill({
         ? null
         : new ResizeObserver(measure);
     observer?.observe(pill);
+    if (mainRef.current) observer?.observe(mainRef.current);
     return () => {
       observer?.disconnect();
       viewer.style.removeProperty('--activity-pill-live-h');
+      setClipped(false);
     };
   }, [visible, attention]);
 
@@ -248,7 +258,17 @@ export function ActivityPill({
           <i className="activity-spin spin" />
         )}
       </span>
-      <span className="activity-pill-main">
+      <span
+        ref={mainRef}
+        className="activity-pill-main"
+        {...(clipped
+          ? {
+              tabIndex: 0,
+              role: 'region',
+              'aria-label': `File ${run.kind} details`
+            }
+          : {})}
+      >
         {/* Only the verb, name and detail are announced. The clock is a
             sibling because a live region containing it would be read aloud
             ten times a second. */}

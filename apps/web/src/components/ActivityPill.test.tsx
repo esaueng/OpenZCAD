@@ -333,6 +333,59 @@ describe('ActivityPill', () => {
     );
   });
 
+  /**
+   * #2783: in a very short window the stage caps the card below the
+   * orientation cube and its words scroll. Safari cannot scroll a scroller
+   * from the keyboard unless something in it takes focus, so the words take
+   * a tab stop while they are clipped, and only then.
+   */
+  it('gives clipped words a tab stop so the keyboard can scroll them', () => {
+    const heights = (scroll: number, client: number) => {
+      vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(
+        function (this: HTMLElement) {
+          return this.classList.contains('activity-pill-main') ? scroll : 0;
+        }
+      );
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(
+        function (this: HTMLElement) {
+          return this.classList.contains('activity-pill-main') ? client : 0;
+        }
+      );
+    };
+    const refusal = settled({ tone: 'error', message: 'refused' });
+    const inViewer = (run: ImportRunState) => {
+      const viewer = document.createElement('div');
+      viewer.className = 'viewer-area';
+      document.body.append(viewer);
+      return render(
+        <ActivityPill
+          run={run}
+          onDismiss={vi.fn()}
+          onArchiveNow={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+        { container: viewer }
+      );
+    };
+    try {
+      heights(56, 56);
+      const whole = inViewer(refusal);
+      const main = () => document.querySelector('.activity-pill-main')!;
+      expect(main().hasAttribute('tabindex')).toBe(false);
+      expect(main().getAttribute('role')).toBeNull();
+      whole.unmount();
+
+      heights(140, 56);
+      inViewer(refusal);
+      expect(main().getAttribute('tabindex')).toBe('0');
+      expect(screen.getByRole('region', { name: 'File import details' })).toBe(
+        main()
+      );
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('keeps the fixed running height for a run in progress', () => {
     renderPill(running());
     passDelay();

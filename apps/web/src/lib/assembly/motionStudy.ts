@@ -184,7 +184,9 @@ export const POSE_VALUE_TOLERANCE = 1e-6;
  * study shows there gets a key. A motion without a track gains one, starting
  * from its saved value at 0, since that is what the study showed before.
  * `changed` is false when the pose already matches the study; `study` is
- * null when a track or the study is full.
+ * null when a track or the study is full. A motion not among `drivers`
+ * whose value is what the study shows there with its limits applied is
+ * untouched and keeps its key, though a limit holds that key short (#2958).
  *
  * Joints coupled to one another take one key between them. `drivers` are
  * the motions that were moved, most recent first: the moved one leads its
@@ -336,6 +338,16 @@ export function keyPoseAt(
       ) > POSE_VALUE_TOLERANCE
     );
   };
+  const movedMotion = (jointId: string, dof: number) =>
+    drivers.some((d) => d.jointId === jointId && d.dof === dof);
+  /** The study already shows `value` there, its limits applied. */
+  const showsAlready = (jointId: string, dof: number, value: number) => {
+    const displayed = settle().shown.get(jointId)?.[dof];
+    return (
+      displayed !== undefined &&
+      Math.abs(value - displayed) <= POSE_VALUE_TOLERANCE
+    );
+  };
   const joints = new Map(set.joints.map((j) => [j.id, j]));
   for (const joint of set.joints) {
     const posed = values[joint.id];
@@ -346,6 +358,13 @@ export function keyPoseAt(
       if (value === undefined) continue;
       const group = groups.get(`${joint.id}/${dof}`);
       if (group === undefined) {
+        // Untouched: a motion nobody moved that comes back as the study
+        // shows it. A joint's controls write its whole displayed array
+        // back when one motion is edited, and a key a limit holds short
+        // of (80° shown at its 40° limit) reads differently raw than
+        // shown, so it would be rewritten to the limit (#2958).
+        if (!movedMotion(joint.id, dof) && showsAlready(joint.id, dof, value))
+          continue;
         key(joint, dof, value);
         continue;
       }

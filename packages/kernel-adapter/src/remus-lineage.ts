@@ -2593,6 +2593,15 @@ function operandSlot(operand: RemusBooleanOperand, index: number): string {
 export function deriveRemusBooleanEvolutionLineage(input: {
   readonly producingFeatureId: FeatureId;
   readonly evolution: RemusBooleanEntityEvolution;
+  /**
+   * The boolean the payload describes. A generated full circle is named only
+   * when it is known, and the name carries it (#2510): the rim a cut leaves
+   * where a bore meets a floor and the foot a fuse leaves where a post meets
+   * that floor lie between the same two faces, with the same hash, and must
+   * not share a name, or a Subtract edited into a Union would hand a hole
+   * callout's bore rim to the post.
+   */
+  readonly operation?: 'cut' | 'fuse' | 'intersect';
   /** The solid the production path actually built, pre-unification. */
   readonly resultSolid: number;
   readonly operands: readonly RemusBooleanOperand[];
@@ -2917,7 +2926,13 @@ export function deriveRemusBooleanEvolutionLineage(input: {
       ) {
         continue;
       }
-      const pair = [sides[0].name, sides[1].name].sort().join('|');
+      // Closed edges had no generated names before #2510, so theirs can
+      // carry the operation without renaming any saved open edge.
+      const closed = (result.witness as EdgeWitnessV1).closed;
+      if (closed && input.operation === undefined) continue;
+      const pair =
+        [sides[0].name, sides[1].name].sort().join('|') +
+        (closed ? `.by.${input.operation}` : '');
       generatedPair.set(resultHandle, pair);
       generatedPairFaces.set(pair, [
         sides[0].reference.witness,
@@ -2928,6 +2943,9 @@ export function deriveRemusBooleanEvolutionLineage(input: {
     const piecesByPair = new Map<string, number[]>();
     for (const [resultHandle, pair] of generatedPair) {
       if (pairUse.get(pair) !== 1) {
+        // Full circles are never pieces of one another: none is named.
+        if ((resultEdges.get(resultHandle)!.witness as EdgeWitnessV1).closed)
+          continue;
         piecesByPair.set(pair, [
           ...(piecesByPair.get(pair) ?? []),
           resultHandle

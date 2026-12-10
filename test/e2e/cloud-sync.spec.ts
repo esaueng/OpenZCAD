@@ -695,11 +695,14 @@ test(
       releaseChunk = resolve;
     });
     let chunkRequested = false;
-    await page.route(/\/assets\/cloudDataDeletionRun-[^/]*\.js$/, async (route) => {
-      chunkRequested = true;
-      await chunkHeld;
-      await route.continue();
-    });
+    await page.route(
+      /\/assets\/cloudDataDeletionRun-[^/]*\.js$/,
+      async (route) => {
+        chunkRequested = true;
+        await chunkHeld;
+        await route.continue();
+      }
+    );
 
     await page.goto('/');
     await page.getByLabel('Project name').fill('Before erasure');
@@ -741,9 +744,9 @@ test(
     expect(uploads.slice(uploadsBefore)).toEqual([]);
     releaseChunk();
     await page.clock.resume();
-    await expect.poll(() => deletions).toEqual([
-      { scope: 'projects', confirmation: 'erase@example.test' }
-    ]);
+    await expect
+      .poll(() => deletions)
+      .toEqual([{ scope: 'projects', confirmation: 'erase@example.test' }]);
     await page.clock.runFor(5_000);
     await page.waitForTimeout(500);
     expect(uploads.slice(uploadsBefore)).toEqual([]);
@@ -1753,7 +1756,10 @@ test('resumes a workspace on another device and carries undo and redo back acros
   }
 });
 
-test('a workspace view sync notice clears the live drag guidance and dismisses once', async ({
+// The notice is text only, so a viewport drag clears it as it starts
+// (`toastOnDragStart`, #2780): it can never stand over the drag's guidance,
+// and the activity log keeps it.
+test('a workspace view sync notice gives way to a live drag and is not reissued', async ({
   page
 }) => {
   test.setTimeout(60_000);
@@ -1788,8 +1794,67 @@ test('a workspace view sync notice clears the live drag guidance and dismisses o
   await expect(toast).toContainText("Workspace view isn't syncing.", {
     timeout: 10_000
   });
-  // Hold the notice while preparing a real drag so its normal expiry does
-  // not race the bounds check on a slow runner.
+  // The notice expires TOAST_LIFETIME_MS (8 s) after the mouse last left
+  // it, which also happens when a layout change lifts it from under a still
+  // pointer. Record in the page every enter and leave on the card, when the
+  // drag pressed the viewport, and when the card began to leave (its exit
+  // fade, `closing`, starts at the dismissal itself): a dismissal sooner than
+  // 8 s after the last leave, once the drag is under way, is the drag's.
+  await page.evaluate(() => {
+    const log = window as unknown as {
+      __notice: {
+        enter?: number;
+        leave?: number;
+        down?: number;
+        gone?: number;
+      };
+    };
+    const notice: (typeof log)['__notice'] = {};
+    log.__notice = notice;
+    const card = (event: Event) =>
+      event.target instanceof Element && event.target.matches('.toast');
+    document.addEventListener(
+      'pointerenter',
+      (event) => {
+        if (card(event)) notice.enter = performance.now();
+      },
+      true
+    );
+    document.addEventListener(
+      'pointerleave',
+      (event) => {
+        if (card(event)) notice.leave = performance.now();
+      },
+      true
+    );
+    document.addEventListener(
+      'pointerdown',
+      (event) => {
+        // The drag's press, not the workspace button's.
+        if (
+          event.target instanceof Element &&
+          event.target.matches('.viewer-host canvas')
+        )
+          notice.down ??= performance.now();
+      },
+      true
+    );
+    const observer = new MutationObserver(() => {
+      const card = document.querySelector('.viewer-area .toast');
+      if (!card || card.classList.contains('closing')) {
+        notice.gone = performance.now();
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class']
+    });
+  });
+  // Hold the notice while preparing a real drag so its normal expiry cannot
+  // be what removes it on a slow runner: only the drag may.
   await toast.hover();
   await switchWorkspace(page, 'Build');
   await toast.hover();
@@ -1810,6 +1875,7 @@ test('a workspace view sync notice clears the live drag guidance and dismisses o
     pixelsPerUnit: Number(element.dataset.e2eHandlePixelsPerUnit)
   }));
   const bounds = (await canvas.boundingBox())!;
+  await expect(toast).toContainText("Workspace view isn't syncing.");
   await page.mouse.move(bounds.x + handle.x, bounds.y + handle.y);
   await page.mouse.down();
   try {
@@ -1818,32 +1884,52 @@ test('a workspace view sync notice clears the live drag guidance and dismisses o
       bounds.y + handle.y + handle.dy * handle.pixelsPerUnit * 4,
       { steps: 8 }
     );
-    const guidance = page
-      .locator('.workspace-hint')
-      .filter({ hasText: 'Release to apply' });
-    await expect(guidance).toBeVisible();
-    const [noticeBox, hintBox] = await Promise.all([
-      toast.boundingBox(),
-      guidance.boundingBox()
-    ]);
-    expect(noticeBox).not.toBeNull();
-    expect(hintBox).not.toBeNull();
-    expect(
-      noticeBox!.x + noticeBox!.width <= hintBox!.x ||
-        hintBox!.x + hintBox!.width <= noticeBox!.x ||
-        noticeBox!.y + noticeBox!.height <= hintBox!.y ||
-        hintBox!.y + hintBox!.height <= noticeBox!.y
-    ).toBe(true);
+    await expect(
+      page.locator('.workspace-hint').filter({ hasText: 'Release to apply' })
+    ).toBeVisible();
+    await expect(toast).toHaveCount(0);
+    const notice = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __notice: {
+              enter?: number;
+              leave?: number;
+              down?: number;
+              gone?: number;
+            };
+          }
+        ).__notice
+    );
+    // The hover took hold, the card was still up when the drag pressed the
+    // viewport, and it was dismissed sooner than its own expiry could.
+    expect(notice.enter).toBeDefined();
+    expect(notice.down).toBeDefined();
+    expect(notice.gone).toBeDefined();
+    expect(notice.gone!).toBeGreaterThan(notice.down!);
+    expect(notice.gone! - (notice.leave ?? notice.enter!)).toBeLessThan(8000);
   } finally {
     await page.keyboard.press('Escape');
     await page.mouse.up();
   }
-  await toast.getByRole('button', { name: 'Dismiss', exact: true }).click();
-  await expect(toast).toHaveCount(0);
   // Continued activity leaves the refusal visible in hook state but never
-  // reissues the permanent request or reinstates the dismissed notice.
+  // reissues the permanent request or reinstates the cleared notice.
   await page.keyboard.press('Escape');
   await page.waitForTimeout(5000);
   expect(writes).toBe(1);
   await expect(page.locator('.toast')).toHaveCount(0);
+  await page
+    .getByRole('button', { name: 'Open settings', exact: true })
+    .click();
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await settings
+    .getByRole('button', { name: 'Activity log', exact: true })
+    .click();
+  await expect(
+    settings
+      .getByRole('region', { name: 'Activity log', exact: true })
+      .locator('.activity-log-message', {
+        hasText: /^Workspace view isn't syncing\.$/
+      })
+  ).toHaveCount(1);
 });

@@ -22,10 +22,12 @@ import {
 } from '@openzcad/shared';
 import { preflightCadPatch } from '../apps/web/src/lib/aiPatchPreflight';
 import { buildConfigurationRow } from '../apps/web/src/lib/useConfigurationRowGeometry';
+import { workerRowBuild } from './support/worker-row-build';
 import { sharedDocumentOnRow } from '../apps/web/src/lib/sharedConfiguration';
 import {
   resolveSketchesForValueChange,
   resolvedForDisplay,
+  solvedConfigurationRow,
   type SolveSketch
 } from '../apps/web/src/lib/sketch/parameterResolve';
 import { drivenSketchesDocument } from './support/driven-sketches';
@@ -48,7 +50,10 @@ const solve: SolveSketch = (document, sketchId) =>
   adapter.solveSketch(document, sketchId);
 
 beforeAll(async () => {
-  adapter = await createExactKernelAdapter();
+  // As the geometry worker's: it solves another row's sketches itself.
+  adapter = await createExactKernelAdapter({
+    solveConfigurationRowSketches: solvedConfigurationRow
+  });
 }, 60_000);
 
 afterAll(() => {
@@ -328,16 +333,8 @@ describe('a parameter value changed outside the Parameters table', () => {
       const row = await buildConfigurationRow(
         base,
         'row_large',
-        async (candidate) => {
-          const derived = await adapter.syncDocument(candidate);
-          return {
-            status: 'ready',
-            bodyRepresentations: derived.bodyRepresentations,
-            warnings: derived.warnings
-          } as never;
-        },
-        new AbortController().signal,
-        solve
+        workerRowBuild(adapter),
+        new AbortController().signal
       );
       expect(f.storedCircleX(row)).toBeCloseTo(45, 6);
       expectCentres(await f.centres(row), 45, 70);
@@ -453,13 +450,13 @@ describe('a value that moves an upstream edge a sketch projects', () => {
         circleId,
         edgeId
       } = await projectedEdgeDocument(adapter);
-      // View on another row builds it with the preview build, as App does.
+      // View on another row builds it with the worker's one row build, as
+      // App does.
       const row = await buildConfigurationRow(
         base,
         'row_wide',
-        (candidate) => adapter.previewGeometry(candidate),
-        new AbortController().signal,
-        solve
+        workerRowBuild(adapter),
+        new AbortController().signal
       );
       // The stored sketch keeps the active row's solve: the rebuild solves
       // the linked sketch, and the overlays read that build's geometry.
