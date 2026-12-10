@@ -7508,7 +7508,18 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
    */
   const toggleExploded = (view: DrawingView, exploded: boolean) => {
     if (!sheet) return;
-    const refusal = exploded && explodedViewRefusal(view, explodedRefusals);
+    // The views the toggle draws exploded: the base and those projected
+    // from it, each with its own bodies.
+    const refusal =
+      exploded &&
+      (sheet.views
+        .filter(
+          (entry) =>
+            entry.viewId === view.viewId || entry.parentViewId === view.viewId
+        )
+        .map((entry) => explodedViewRefusal(entry, explodedRefusals))
+        .find((reason) => reason !== null) ??
+        null);
     if (refusal) {
       props.onStatus(refusal);
       return;
