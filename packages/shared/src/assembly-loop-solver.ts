@@ -2304,24 +2304,31 @@ function solveBlock(input: {
       return false;
     return intoFold(probe);
   };
-  if (intoFold(run) && (!moved || !run.outOfSteps || foldAhead()))
-    return refuse(
+  const budgetStop = () =>
+    refuse(
       describe(
-        'loop:singular',
-        `The loop stops at ${driverName} ${stopped}: it cannot pass this position without flipping.`
+        'loop:budget',
+        `The loop stopped at ${driverName} ${stopped} before reaching the requested value.`
       ),
       reached,
       accepted.values,
       accepted.quality
     );
+  if (intoFold(run)) {
+    if (!moved || !run.outOfSteps || foldAhead())
+      return refuse(
+        describe(
+          'loop:singular',
+          `The loop stops at ${driverName} ${stopped}: it cannot pass this position without flipping.`
+        ),
+        reached,
+        accepted.values,
+        accepted.quality
+      );
+    // The look-ahead passed this stop: it ran out of steps, and a limit the
+    // walk only touched on the way (not pushed into, above) does not name it.
+    return budgetStop();
+  }
   if (lastBound) return limitStop(lastBound);
-  return refuse(
-    describe(
-      'loop:budget',
-      `The loop stopped at ${driverName} ${stopped} before reaching the requested value.`
-    ),
-    reached,
-    accepted.values,
-    accepted.quality
-  );
+  return budgetStop();
 }
