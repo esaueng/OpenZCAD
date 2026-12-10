@@ -1221,20 +1221,69 @@ function coaxialEdgeCircle(
 }
 
 /**
- * A fillet rounding one mouth of a through-hole: a torus coaxial with the
- * bore, running from the bore's end circle out onto an end face.
+ * A fillet rounding one end of a through-hole: a torus coaxial with the
+ * bore, running from the bore's end circle out onto an end face (a mouth),
+ * or in onto the shoulder of a stepped bore (#2785).
  */
 interface ThroughHoleRimFillet {
-  /** Axial distance from `axisStart` of the end face the fillet runs onto. */
+  /** Axial distance from `axisStart` of the face the fillet runs onto. */
   faceAt: number;
   radius: number;
+  /**
+   * Set for a round that runs inward onto a shoulder: the radius of the
+   * shoulder's inner edge, which the round must stay outside of to have a
+   * shoulder to run onto.
+   */
+  shoulderInnerRadius?: number;
+}
+
+/** The radius of the circle where a rim fillet meets the face it runs onto. */
+function rimFilletFaceRadius(
+  fillet: ThroughHoleRimFillet,
+  boreRadius: number
+): number {
+  return fillet.shoulderInnerRadius === undefined
+    ? boreRadius + fillet.radius
+    : boreRadius - fillet.radius;
 }
 
 /**
- * The fillets on a through-hole's mouths. A torus touching the bore that
- * cannot be read as one makes the answer `null`, and the plain resize runs as
- * it always has. Chamfered mouths are not listed: a countersink keeps its
- * diameter when the bore under it changes.
+ * The inner radius of the planar shoulder a round runs onto along `edge`, or
+ * `null` unless that shoulder is a coaxial annulus whose inner boundary the
+ * kernel proves to be circles on the axis.
+ */
+function shoulderInnerRadius(
+  kernel: RemusKernel,
+  solid: number,
+  edge: number,
+  origin: Vec3,
+  axis: Vec3,
+  outer: { at: number; radius: number },
+  tolerance: number
+): number | null {
+  const shoulders = Array.from(kernel.getSolidFaces(solid)).filter(
+    (face) =>
+      surfaceTypeOf(kernel, face) === 'plane' &&
+      kernel.getFaceEdges(face).includes(edge)
+  );
+  if (shoulders.length !== 1) return null;
+  let inner: number | null = null;
+  for (const boundary of kernel.getFaceEdges(shoulders[0]!)) {
+    const circle = coaxialEdgeCircle(kernel, boundary, origin, axis, tolerance);
+    if (!circle || Math.abs(circle.at - outer.at) > tolerance) return null;
+    if (Math.abs(circle.radius - outer.radius) <= tolerance) continue;
+    if (circle.radius > outer.radius) return null;
+    inner = Math.max(inner ?? 0, circle.radius);
+  }
+  return inner;
+}
+
+/**
+ * The fillets on a through-hole's ends: mouths rounded onto an end face and
+ * shoulders rounded where a stepped bore narrows. A torus touching the bore
+ * that cannot be read as one makes the answer `null`, and the plain resize
+ * runs as it always has. Chamfered mouths are not listed: a countersink keeps
+ * its diameter when the bore under it changes.
  */
 function throughHoleRimFillets(
   kernel: RemusKernel,
@@ -1257,6 +1306,7 @@ function throughHoleRimFillets(
     }
     const circles = Array.from(kernel.getFaceEdges(neighbour))
       .map((edge) => ({
+        edge,
         bore: boreEdges.has(edge),
         circle: coaxialEdgeCircle(
           kernel,
@@ -1268,25 +1318,48 @@ function throughHoleRimFillets(
       }))
       .filter((entry) => entry.circle !== null);
     const inner = circles.find((entry) => entry.bore)?.circle;
-    const outer = circles.find((entry) => !entry.bore)?.circle;
-    if (!inner || !outer) return null;
+    const outerEntry = circles.find((entry) => !entry.bore);
+    const outer = outerEntry?.circle;
+    if (!inner || !outerEntry || !outer) return null;
     const boreEnd =
       Math.abs(inner.at) <= tolerance
         ? 0
         : Math.abs(inner.at - geometry.axialLength) <= tolerance
           ? geometry.axialLength
           : null;
-    const radius = outer.radius - geometry.radius;
+    // Outward onto an end face for a mouth; inward onto a shoulder (#2785).
+    const shoulder = outer.radius < geometry.radius;
+    const radius = Math.abs(outer.radius - geometry.radius);
     if (
       boreEnd === null ||
       Math.abs(inner.radius - geometry.radius) > tolerance ||
       radius <= tolerance ||
+      // Beyond the bore's end, never back along the wall.
+      (boreEnd === 0 ? outer.at >= 0 : outer.at <= geometry.axialLength) ||
       // A quarter round: as far down the bore as it reaches across the face.
       Math.abs(Math.abs(outer.at - boreEnd) - radius) > tolerance
     ) {
       return null;
     }
-    fillets.push({ faceAt: outer.at, radius });
+    if (!shoulder) {
+      fillets.push({ faceAt: outer.at, radius });
+      continue;
+    }
+    const innerRadius = shoulderInnerRadius(
+      kernel,
+      solid,
+      outerEntry.edge,
+      geometry.axisStart,
+      axis,
+      outer,
+      tolerance
+    );
+    if (innerRadius === null) return null;
+    fillets.push({
+      faceAt: outer.at,
+      radius,
+      shoulderInnerRadius: innerRadius
+    });
   }
   return fillets;
 }
@@ -1297,10 +1370,12 @@ function throughHoleRimFillets(
  *
  * The plain resize only rebuilds the bore wall, so a narrower bore left the
  * old fillet standing at the old diameter as a groove around it, and a fuse
- * that met the fillet could refuse outright ("does not fit this body"). The
- * fillets are removed first, which leaves a sharp hole that runs face to
- * face; that hole is resized the plain way, and its new rims are filleted
- * again at their original radii.
+ * that met the fillet could refuse outright ("does not fit this body"). A
+ * filleted shoulder of a stepped bore kept its old round with a flat ledge
+ * beside it (#2785). The fillets are removed first, which leaves a sharp
+ * hole that runs face to face or down to its shoulder; that hole is resized
+ * the plain way, which keeps the shoulder plane (#2135), and its new rims are
+ * filleted again at their original radii.
  */
 function resizeFilletedThroughHole(
   kernel: RemusKernel,
@@ -1313,6 +1388,25 @@ function resizeFilletedThroughHole(
   tolerance: number
 ): number {
   const axis = normalized(subtract(geometry.axisEnd, geometry.axisStart))!;
+  const doesNotFit = (fillet: ThroughHoleRimFillet) =>
+    new Error(
+      `The hole’s R${formatSize(fillet.radius)} ${
+        fillet.shoulderInnerRadius === undefined
+          ? 'rim fillet'
+          : 'shoulder round'
+      } does not fit a Ø${formatSize(radius * 2)} hole.`
+    );
+  for (const fillet of fillets) {
+    // A shoulder round needs the shoulder to reach past it. Narrower, the
+    // new rim would sit over the bore beyond the shoulder, or the round would
+    // turn over a convex corner the original never had.
+    if (
+      fillet.shoulderInnerRadius !== undefined &&
+      radius - fillet.radius < fillet.shoulderInnerRadius + tolerance
+    ) {
+      throw doesNotFit(fillet);
+    }
+  }
   // Remus removes one connected blend region per call, so the two mouths go
   // one at a time, each found again on the solid the last removal returned.
   let sharp = solid;
@@ -1331,8 +1425,9 @@ function resizeFilletedThroughHole(
           return (
             circle !== null &&
             Math.abs(circle.at - fillet.faceAt) <= tolerance &&
-            Math.abs(circle.radius - geometry.radius - fillet.radius) <=
-              tolerance
+            Math.abs(
+              circle.radius - rimFilletFaceRadius(fillet, geometry.radius)
+            ) <= tolerance
           );
         })
     );
@@ -1422,8 +1517,9 @@ function resizeFilletedThroughHole(
           )
         : null;
     if (rounded === null) {
-      throw new Error(
-        `The hole’s R${formatSize(size)} rim fillet does not fit a Ø${formatSize(radius * 2)} hole.`
+      throw doesNotFit(
+        sized.find((fillet) => fillet.shoulderInnerRadius === undefined) ??
+          sized[0]!
       );
     }
     output = rounded;
