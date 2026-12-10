@@ -565,15 +565,19 @@ function throughHoleHeldEnds(
           deepest = Math.max(deepest, reach);
         }
       }
-      // A cylinder's normal faces the same way all round it, so any point
-      // on its surface will do.
+      // A cylinder's normal is square to its own axis, so against a point's
+      // offset from that axis it reads the radial direction exactly, at any
+      // point of the surface and however the wall is tilted.
       const [u, , v] = kernel.getSurfaceDomain(candidate);
-      const point = offset(kernel.evaluateSurface(candidate, u!, v!));
-      const normal = vector(kernel.evaluateSurfaceNormal(candidate, u!, v!));
-      // The normal against the point's offset square to the axis.
       return (
         deepest > DIRECT_EDIT_TOLERANCE &&
-        dot(normal, point) - dot(point, axis) * dot(normal, axis) < 0
+        dot(
+          vector(kernel.evaluateSurfaceNormal(candidate, u!, v!)),
+          subtract(
+            vector(kernel.evaluateSurface(candidate, u!, v!)),
+            measured.axisStart!
+          )
+        ) < 0
       );
     } catch {
       return false;
