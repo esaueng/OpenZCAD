@@ -249,7 +249,16 @@ describe('Finish Sketch wiring (#2471)', () => {
     );
     // Viewport presses are counted for the pending Finish.
     expect(app).toMatch(
-      /event\.target instanceof HTMLCanvasElement\) \{\s*viewportPressesRef\.current \+= 1;/
+      /event\.button === 0 && event\.target instanceof HTMLCanvasElement\) \{\s*viewportPressesRef\.current \+= 1;/
+    );
+    // Re-check: a press during the drawing-queue wait counts too.
+    const queue = finish.indexOf('await queued;');
+    const queuedPress = finish.indexOf(
+      'viewportPressesRef.current !== afterWait.viewportPresses'
+    );
+    expect(queuedPress).toBeGreaterThan(queue);
+    expect(queuedPress).toBeLessThan(
+      finish.indexOf("dispatchInteraction({ type: 'exit-sketch' });")
     );
     expect(app).toMatch(/viewportPresses: viewportPressesRef\.current/);
   });

@@ -5756,7 +5756,9 @@ export function App() {
   const viewportPressesRef = useRef(0);
   useEffect(() => {
     const pressed = (event: PointerEvent) => {
-      if (event.target instanceof HTMLCanvasElement) {
+      // A pick is the primary button; panning with another one is not work
+      // in the sketch.
+      if (event.button === 0 && event.target instanceof HTMLCanvasElement) {
         viewportPressesRef.current += 1;
       }
     };
@@ -29804,7 +29806,9 @@ export function App() {
       current.session.pendingConstraint !==
         starting.session.pendingConstraint ||
       current.session.pendingEdit !== starting.session.pendingEdit ||
-      keypadRef.current !== valueEntry
+      keypadRef.current !== valueEntry ||
+      // A pick the viewer keeps to itself, during this wait too.
+      viewportPressesRef.current !== afterWait.viewportPresses
     ) {
       return;
     }
