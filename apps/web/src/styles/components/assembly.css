@@ -313,8 +313,15 @@
 
 /* ── The Assembly panel ──────────────────────────────────── */
 
+/* The title, the status chip and the actions share one row while they fit.
+   A warning chip ("1 can’t move") left no room in the 304px sidebar: it
+   squeezed Make it move to three lines and pushed Joint ~28px past the
+   sidebar's edge, cut and partly unclickable (#2374). The actions now wrap
+   below as one group, kept right, each label on one line; a chip too long
+   for its row ends in an ellipsis instead of widening the header. */
 .assembly-panel-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
@@ -322,13 +329,32 @@
 }
 
 .assembly-panel-title {
+  flex: none;
   margin: 0;
   font-size: var(--fs-base);
   font-weight: var(--fw-medium);
 }
 
 .assembly-panel-header .assembly-chip {
-  margin-right: auto;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  line-height: 20px;
+  text-overflow: ellipsis;
+}
+
+.assembly-panel-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+
+.assembly-panel-actions .assembly-tool-button {
+  flex: none;
+  white-space: nowrap;
 }
 
 .assembly-tool-button {

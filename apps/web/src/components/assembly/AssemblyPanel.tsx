@@ -478,33 +478,37 @@ function AssemblyLists({
           >
             {chip.label}
           </span>
-          {/* With no joints yet, the Joints section offers Set up motion. */}
-          {set.joints.length > 0 ? (
+          {/* The actions wrap below the title and status as one group, so a
+              warning never pushes them past the sidebar's edge (#2374). */}
+          <div className="assembly-panel-actions">
+            {/* With no joints yet, the Joints section offers Set up motion. */}
+            {set.joints.length > 0 ? (
+              <button
+                type="button"
+                className="assembly-tool-button"
+                title={motionUnavailable ?? 'Make another part slide or turn'}
+                aria-disabled={motionUnavailable !== null}
+                onClick={() =>
+                  motionUnavailable
+                    ? onStatus(motionUnavailable)
+                    : startMotionSetup()
+                }
+              >
+                <MoveVertical size={13} aria-hidden="true" />
+                Make it move
+              </button>
+            ) : null}
             <button
               type="button"
               className="assembly-tool-button"
-              title={motionUnavailable ?? 'Make another part slide or turn'}
-              aria-disabled={motionUnavailable !== null}
-              onClick={() =>
-                motionUnavailable
-                  ? onStatus(motionUnavailable)
-                  : startMotionSetup()
-              }
+              title="Join two parts (J)"
+              disabled={set.components.length < 2}
+              onClick={openJointTool}
             >
-              <MoveVertical size={13} aria-hidden="true" />
-              Make it move
+              <Link2 size={13} aria-hidden="true" />
+              Joint
             </button>
-          ) : null}
-          <button
-            type="button"
-            className="assembly-tool-button"
-            title="Join two parts (J)"
-            disabled={set.components.length < 2}
-            onClick={openJointTool}
-          >
-            <Link2 size={13} aria-hidden="true" />
-            Joint
-          </button>
+          </div>
         </header>
       )}
       {solution.grounded === 0 && firstComponent && shows('parts') ? (
