@@ -10,6 +10,12 @@
 export interface SketchEditRefusalRecord {
   /** The sketch session it was refused in (`sketchSessionGenerationRef`). */
   generation: number;
+  /**
+   * The sketch opening it was refused in (`sketchEntryRef`). Leaving the
+   * sketch for another and opening it again keeps the session, so a refusal
+   * from an earlier opening must not describe this one.
+   */
+  entry: number;
   /** The sketch the edit was to; moving to another keeps the session. */
   sketchId: string;
   projectId: string;
@@ -30,20 +36,22 @@ export interface SketchFinishStatus {
  * being finished, in this session, and the document is still the one it
  * left: the same project at the same version. A later edit that saved (any
  * saved change moves the version, so Finish then falls back to "finished"),
- * another sketch opened in between, or an earlier session says nothing
- * about this Finish.
+ * another sketch opened in between, an earlier opening of this sketch, or
+ * an earlier session says nothing about this Finish.
  */
 export function currentSketchRefusal(
   record: SketchEditRefusalRecord | null,
   finishing: {
     generation: number;
+    entry: number;
     sketchId: string | null | undefined;
     document: { projectId: string; version: number } | null | undefined;
   }
 ): SketchEditRefusalRecord | null {
-  const { generation, sketchId, document } = finishing;
+  const { generation, entry, sketchId, document } = finishing;
   if (!record || !document || !sketchId) return null;
   return record.generation === generation &&
+    record.entry === entry &&
     record.sketchId === sketchId &&
     record.projectId === document.projectId &&
     record.version === document.version
@@ -66,4 +74,52 @@ export function sketchFinishStatus(
   if (!reason) return { text: `${closed}.`, refusal: true };
   const sentence = /[.!?]$/.test(reason) ? reason : `${reason}.`;
   return { text: `${closed}: ${sentence}`, refusal: true };
+}
+
+/** An armed relation or modify tool and the picks it has collected. */
+interface ArmedPicks {
+  kind: string;
+  picks: readonly unknown[];
+}
+
+/** What the user had going in the open sketch when they clicked Finish. */
+export interface SketchWorkSnapshot {
+  tool: string;
+  drawing: boolean;
+  pendingConstraint: ArmedPicks | null;
+  pendingEdit: ArmedPicks | null;
+  keypad: unknown;
+  drawQueue: unknown;
+}
+
+/**
+ * True when the user started new work in the sketch while Finish waited for
+ * an edit to settle: a gesture begun, another drawing tool, relation, modify
+ * tool or value entry armed, a pick made, or an entity placed. That work
+ * supersedes the pending Finish, which must not close the sketch under it
+ * (review of #2934). What a settling edit does on its own only puts things
+ * down (back to Select, a tool re-armed with no picks, a value entry
+ * closed), and does not count.
+ */
+export function startedSketchWork(
+  atClick: SketchWorkSnapshot,
+  now: SketchWorkSnapshot
+): boolean {
+  const pickedNew = (before: ArmedPicks | null, after: ArmedPicks | null) =>
+    after !== null &&
+    (before === null || after.kind !== before.kind
+      ? true
+      : after.picks.length > 0 &&
+        (after.picks.length !== before.picks.length ||
+          after.picks.some((pick, index) => pick !== before.picks[index])));
+  return (
+    (now.drawing && !atClick.drawing) ||
+    (now.tool !== 'select' && now.tool !== atClick.tool) ||
+    pickedNew(atClick.pendingConstraint, now.pendingConstraint) ||
+    pickedNew(atClick.pendingEdit, now.pendingEdit) ||
+    (now.keypad !== null &&
+      now.keypad !== undefined &&
+      now.keypad !== atClick.keypad) ||
+    now.drawQueue !== atClick.drawQueue
+  );
 }

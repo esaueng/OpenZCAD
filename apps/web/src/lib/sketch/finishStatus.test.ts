@@ -4,7 +4,9 @@ import { describe, expect, it } from 'vitest';
 import {
   currentSketchRefusal,
   sketchFinishStatus,
-  type SketchEditRefusalRecord
+  startedSketchWork,
+  type SketchEditRefusalRecord,
+  type SketchWorkSnapshot
 } from './finishStatus';
 
 const REASON =
@@ -12,6 +14,7 @@ const REASON =
 
 const refused: SketchEditRefusalRecord = {
   generation: 3,
+  entry: 7,
   sketchId: 'sketch-10',
   projectId: 'project-1',
   version: 12,
@@ -53,6 +56,7 @@ describe('currentSketchRefusal (#2471)', () => {
   const document = { projectId: 'project-1', version: 12 };
   const finishing: Parameters<typeof currentSketchRefusal>[1] = {
     generation: 3,
+    entry: 7,
     sketchId: 'sketch-10',
     document
   };
@@ -69,9 +73,66 @@ describe('currentSketchRefusal (#2471)', () => {
     expect(at({ sketchId: 'sketch-11' })).toBe(null);
     expect(at({ sketchId: null })).toBe(null);
     expect(at({ generation: 4 })).toBe(null);
+    // Review of #2934: A refused, B opened, then A opened again keeps the
+    // session and the version; the earlier opening's refusal is not this
+    // opening's edit.
+    expect(at({ entry: 9 })).toBe(null);
     expect(at({ document: { ...document, projectId: 'other' } })).toBe(null);
     expect(at({ document: undefined })).toBe(null);
     expect(currentSketchRefusal(null, finishing)).toBe(null);
+  });
+});
+
+describe('startedSketchWork (review of #2934)', () => {
+  const queue = Promise.resolve();
+  const atClick: SketchWorkSnapshot = {
+    tool: 'line',
+    drawing: false,
+    pendingConstraint: null,
+    pendingEdit: null,
+    keypad: null,
+    drawQueue: queue
+  };
+  const now = (change: Partial<SketchWorkSnapshot>) =>
+    startedSketchWork(atClick, { ...atClick, ...change });
+
+  it('lets Finish close when nothing new was started', () => {
+    expect(now({})).toBe(false);
+  });
+
+  it('cancels a pending Finish when the user starts work during the wait', () => {
+    // Circle armed and its center placed while the rebuild settled.
+    expect(now({ tool: 'circle' })).toBe(true);
+    expect(now({ drawing: true })).toBe(true);
+    expect(now({ pendingConstraint: { kind: 'distance', picks: [] } })).toBe(
+      true
+    );
+    expect(now({ pendingEdit: { kind: 'fillet', picks: [] } })).toBe(true);
+    expect(now({ keypad: { kind: 'sketch-dimension' } })).toBe(true);
+    expect(now({ drawQueue: queue.then(() => undefined) })).toBe(true);
+    const armed = { kind: 'fillet', picks: ['line-1'] };
+    expect(
+      startedSketchWork(
+        { ...atClick, pendingEdit: armed },
+        { ...atClick, pendingEdit: { ...armed, picks: ['line-1', 'line-2'] } }
+      )
+    ).toBe(true);
+  });
+
+  it('does not count what a settling edit puts down on its own', () => {
+    // A placed text or a re-picked projection returns to Select; a modify
+    // tool re-arms empty; a value entry closes.
+    expect(now({ tool: 'select' })).toBe(false);
+    const armed = { kind: 'fillet', picks: ['line-1', 'line-2'] };
+    expect(
+      startedSketchWork(
+        { ...atClick, pendingEdit: armed, keypad: { kind: 'value' } },
+        { ...atClick, pendingEdit: { kind: 'fillet', picks: [] } }
+      )
+    ).toBe(false);
+    expect(startedSketchWork({ ...atClick, pendingEdit: armed }, atClick)).toBe(
+      false
+    );
   });
 });
 
@@ -144,10 +205,40 @@ describe('Finish Sketch wiring (#2471)', () => {
     );
   });
 
+  it('lets only one Finish close an opening and publish its status', () => {
+    // Review of #2934: two clicks while an edit rebuilds both resume before
+    // the exit renders; the second must not overwrite the refusal.
+    const claim = finish.indexOf(
+      'if (sketchFinishClaimRef.current === asked.entry) return;'
+    );
+    expect(claim).toBeGreaterThan(finish.indexOf('await queued;'));
+    expect(finish.slice(claim)).toMatch(
+      /return;\s*sketchFinishClaimRef\.current = asked\.entry;/
+    );
+    expect(claim).toBeLessThan(
+      finish.indexOf("dispatchInteraction({ type: 'exit-sketch' });")
+    );
+  });
+
+  it('notes the user’s work at the click and yields to work started in the wait', () => {
+    // Review of #2934: a Circle center placed while the rebuild settles
+    // keeps the sketch open.
+    const snapshot = finish.indexOf('const atClick = sketchWorkSnapshot();');
+    expect(snapshot).toBeGreaterThan(-1);
+    expect(snapshot).toBeLessThan(finish.indexOf('await settleSketchEdits();'));
+    const yieldTo = finish.indexOf(
+      'if (!afterWait || startedSketchWork(atClick, afterWait)) return;'
+    );
+    expect(yieldTo).toBeGreaterThan(
+      finish.indexOf('await settleSketchEdits();')
+    );
+    expect(yieldTo).toBeLessThan(finish.indexOf('await queued;'));
+  });
+
   it('takes its status from the refused edit to the sketch being finished', () => {
     expect(finish).toMatch(/sketchFinishStatus\(/);
     expect(finish).toMatch(
-      /currentSketchRefusal\(\s*sketchId\s*\?\s*\(sketchEditRefusalsRef\.current\.get\(sketchId\) \?\? null\)\s*:\s*null,\s*\{\s*generation,\s*sketchId,/
+      /currentSketchRefusal\(\s*sketchId\s*\?\s*\(sketchEditRefusalsRef\.current\.get\(sketchId\) \?\? null\)\s*:\s*null,\s*\{\s*generation,\s*entry: asked\.entry,\s*sketchId,/
     );
     expect(finish).toMatch(/sketchEditRefusalsRef\.current\.clear\(\);/);
     expect(finish).toMatch(/finished\.refusal \? \{ refusal: true \}/);
@@ -164,9 +255,13 @@ describe('Finish Sketch wiring (#2471)', () => {
     );
     expect(captured).toBeGreaterThan(-1);
     expect(captured).toBeLessThan(commit.indexOf('await import('));
+    // The opening, too, before any await (review of #2934).
+    const entry = commit.indexOf('const entry = sketchEntryRef.current;');
+    expect(entry).toBeGreaterThan(-1);
+    expect(entry).toBeLessThan(commit.indexOf('await import('));
     // An abandoned edit (a fillet cancelled mid-rebuild) is not reported.
     expect(commit).toMatch(
-      /error instanceof FeatureBuildError &&\s*\(!validation \|\| validation\.isCurrent\(\)\)\s*\) \{\s*sketchEditRefusalsRef\.current\.set\(sketchId, \{\s*generation,\s*sketchId,\s*projectId: base\.projectId,\s*version: base\.version,\s*message: error\.message/
+      /error instanceof FeatureBuildError &&\s*\(!validation \|\| validation\.isCurrent\(\)\)\s*\) \{\s*sketchEditRefusalsRef\.current\.set\(sketchId, \{\s*generation,\s*entry,\s*sketchId,\s*projectId: base\.projectId,\s*version: base\.version,\s*message: error\.message/
     );
     // The same sketch's History Apply, refused by its rebuild, is recorded
     // and still reaches the feature form (re-check of #2934).
@@ -175,7 +270,7 @@ describe('Finish Sketch wiring (#2471)', () => {
       'async function handleUpdateSketchEntity('
     );
     expect(historyEdit).toMatch(
-      /onFailure: \(message\) => \{\s*if \(base && sketchId\) \{\s*sketchEditRefusalsRef\.current\.set\(sketchId, \{\s*generation,\s*sketchId,/
+      /onFailure: \(message\) => \{\s*if \(base && sketchId\) \{\s*sketchEditRefusalsRef\.current\.set\(sketchId, \{\s*generation,\s*entry,\s*sketchId,/
     );
     expect(historyEdit).toMatch(/setFeatureFormError\(message\);/);
     expect(historyEdit).toMatch(

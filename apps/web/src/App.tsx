@@ -541,7 +541,9 @@ import type { DrawnEntity } from './lib/sketch/inferenceCommit';
 import {
   currentSketchRefusal,
   sketchFinishStatus,
-  type SketchEditRefusalRecord
+  startedSketchWork,
+  type SketchEditRefusalRecord,
+  type SketchWorkSnapshot
 } from './lib/sketch/finishStatus';
 import { resolvedSketchPlaneBasis } from './lib/sketch/planeBasis';
 import { sketchEntityEditTarget } from './lib/sketch/editTarget';
@@ -5745,6 +5747,9 @@ export function App() {
   // #2471: each sketch opened, even straight from another one or the same
   // one again, so a pending Finish closes only the opening it was asked for.
   const sketchEntryRef = useRef(0);
+  // The opening a Finish already closed: a second Finish resuming before
+  // React renders the exit must not publish a second status over it.
+  const sketchFinishClaimRef = useRef<number | null>(null);
   const dispatchInteraction = useCallback(
     (event: Parameters<typeof interactionReducer>[1]) => {
       if (event.type === 'enter-sketch') sketchEntryRef.current += 1;
@@ -28170,9 +28175,11 @@ export function App() {
     objectId?: string,
     validation?: SketchEditValidation
   ) {
-    // The session the edit was made in, before any await: a refusal that
-    // lands after the user moved to another sketch still belongs to this one.
+    // The session and opening the edit was made in, before any await: a
+    // refusal that lands after the user moved to another sketch still
+    // belongs to this one, and not to a later opening of it.
     const generation = sketchSessionGenerationRef.current;
+    const entry = sketchEntryRef.current;
     const { checkSketchEdit, sketchEditRaceRefusal } =
       await import('./lib/sketch/editing');
     let derived: Awaited<ReturnType<typeof checkSketchEdit>>;
@@ -28196,6 +28203,7 @@ export function App() {
       ) {
         sketchEditRefusalsRef.current.set(sketchId, {
           generation,
+          entry,
           sketchId,
           projectId: base.projectId,
           version: base.version,
@@ -28248,6 +28256,7 @@ export function App() {
     // #2471: this sketch may be open in the viewport too. A refused Apply is
     // that sketch's unsaved edit, which Finish Sketch then reports.
     const generation = sketchSessionGenerationRef.current;
+    const entry = sketchEntryRef.current;
     const base = managerRef.current?.document;
     const sketchId =
       feature.data.featureKind === 'sketch' ? feature.data.sketchId : null;
@@ -28263,6 +28272,7 @@ export function App() {
           if (base && sketchId) {
             sketchEditRefusalsRef.current.set(sketchId, {
               generation,
+              entry,
               sketchId,
               projectId: base.projectId,
               version: base.version,
@@ -29699,9 +29709,24 @@ export function App() {
     };
   }
 
+  /** What the user has going in the open sketch, for a pending Finish. */
+  function sketchWorkSnapshot(): SketchWorkSnapshot | null {
+    const live = interactionRef.current;
+    if (live.mode !== 'sketch') return null;
+    return {
+      tool: live.session.tool,
+      drawing: live.session.drawing,
+      pendingConstraint: live.session.pendingConstraint,
+      pendingEdit: live.session.pendingEdit,
+      keypad: keypadRef.current,
+      drawQueue: sketchDrawQueueRef.current
+    };
+  }
+
   async function finishSketchSession() {
     const asked = openSketchIdentity();
-    if (!asked) return;
+    const atClick = sketchWorkSnapshot();
+    if (!asked || !atClick) return;
     // #2471: an edit still solving or rebuilding may yet be refused. Let it
     // settle before deciding what Finish reports. Finish closes the sketch
     // it was asked for: if the user left it or opened another meanwhile,
@@ -29724,6 +29749,10 @@ export function App() {
       (asked.sketchId !== null && settled.sketchId !== asked.sketchId)
     )
       return;
+    // Work the user started in the sketch during the wait supersedes this
+    // Finish (review of #2934).
+    const afterWait = sketchWorkSnapshot();
+    if (!afterWait || startedSketchWork(atClick, afterWait)) return;
     const starting = interactionRef.current;
     if (starting.mode !== 'sketch') return;
     const generation = sketchSessionGenerationRef.current;
@@ -29752,6 +29781,10 @@ export function App() {
     ) {
       return;
     }
+    // Only one Finish closes an opening: a second one resuming before the
+    // exit renders would overwrite the first one's status (review of #2934).
+    if (sketchFinishClaimRef.current === asked.entry) return;
+    sketchFinishClaimRef.current = asked.entry;
     const sketchId =
       current.session.sketchId ??
       (startedSketchRef.current?.plane === current.session.plane
@@ -29769,6 +29802,7 @@ export function App() {
         sketchId ? (sketchEditRefusalsRef.current.get(sketchId) ?? null) : null,
         {
           generation,
+          entry: asked.entry,
           sketchId,
           document: manager?.document
         }
