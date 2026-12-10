@@ -441,6 +441,7 @@ import {
   type ExportUnitOptions,
   type MeshExportTolerances
 } from './export-units';
+import { scaleExportSolids } from './export-scale';
 import {
   finishStepExport,
   stepPmiPartsOf,
@@ -515,7 +516,7 @@ export {
   type MeshExportFormat,
   type MeshQualityReport
 };
-import { dot, length, subtract, uniformScaleMatrix } from './exact-math';
+import { dot, length, subtract } from './exact-math';
 import { previewDisplayTessellation } from './display-tessellation';
 import {
   publishedSolidBounds,
@@ -10041,9 +10042,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
         ? bodies
         : bodies.map(({ bodyId, solids }) => ({
             bodyId,
-            solids: solids.map((solid) =>
-              kernel.copyAndTransformSolid(solid, uniformScaleMatrix(scale))
-            )
+            // #2307: with each tolerance stamp restated in the export unit.
+            solids: scaleExportSolids(kernel, solids, scale)
           }));
     if (!posed) return scaled;
     const placements = bakedExportPlacements(
