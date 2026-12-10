@@ -17,6 +17,7 @@ import {
   parameterBuildRefusal,
   parameterUntouchedSince
 } from './parameterEdit';
+import { GENERIC_REFUSAL, plainRefusal } from './refusalLanguage';
 
 function holder() {
   const manager = new CommandManager(
@@ -252,7 +253,13 @@ describe('parameterBuildRefusal', () => {
     base.derived.warnings = [];
     const reach =
       'Feature "Loft 1": The loft guide does not reach section 3: a guide runs from the first section to the last, through each.';
-    for (const warning of ['Final union failed', reach]) {
+    // An adapter sentence with advice that names an edge: the general table
+    // reads `edge 12` as kernel notation and says only the generic sentence,
+    // so the row keeps it as written (review of #3070).
+    const copy =
+      'Feature "Pattern": Copy 1 misses edge 12 of its fillet. Change the spacing so every copy lands on the same edges.';
+    expect(plainRefusal(copy).message).toBe(GENERIC_REFUSAL);
+    for (const warning of ['Final union failed', reach, copy]) {
       expect(
         parameterBuildRefusal(base, { ...base.derived, warnings: [warning] })
       ).toEqual({ message: warning });

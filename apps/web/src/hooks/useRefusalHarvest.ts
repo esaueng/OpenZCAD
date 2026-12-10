@@ -5,7 +5,6 @@ import type { GeometryWorkerApi } from './useGeometryWorker';
 import type { KernelRefusalObservation } from '../lib/analytics';
 import type { RefusalCapture, RefusalHarvester } from '../lib/refusalHarvest';
 import { splitRefusal } from '../lib/featureValidation';
-import { presentedBuildWarning } from '../lib/parameterEdit';
 import type { CommandDiagnostic } from '../lib/interaction/machine';
 
 /**
@@ -169,13 +168,8 @@ export function useRefusalHarvest(options: {
     )
       return null;
     const warning = record.capture.warning;
-    // A parameter row shows the warning translated (#2329), and the raw
-    // text only behind its details.
     if (typeof diagnostic === 'string')
-      return diagnostic === warning.message ||
-        diagnostic === presentedBuildWarning(warning.message, warning).message
-        ? record.capture
-        : null;
+      return diagnostic === warning.message ? record.capture : null;
     const plain = splitRefusal(
       warning.message.replace(/^Feature "[^"]+":\s*/, '').trim(),
       warning.kernelRefusal

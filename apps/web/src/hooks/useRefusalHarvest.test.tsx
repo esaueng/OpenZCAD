@@ -18,7 +18,10 @@ import { useRefusalHarvest } from './useRefusalHarvest';
 import { ParameterRow } from '../components/ParameterRows';
 import { ToolCard } from '../components/ToolCard';
 import { splitRefusal } from '../lib/featureValidation';
-import { presentedBuildWarning } from '../lib/parameterEdit';
+import {
+  parameterRefusalDiagnostic,
+  presentedBuildWarning
+} from '../lib/parameterEdit';
 import { buildRefusalReproduction } from '../lib/refusalReproduction';
 import type { DirectEditFixture } from '../lib/directEditFixture';
 import type { RefusalCapture } from '../lib/refusalHarvest';
@@ -143,62 +146,85 @@ describe('edit refusal ownership', () => {
     ).toBeNull();
   });
 
-  it('offers the reproduction beside a parameter refusal shown translated (#2329)', async () => {
-    const user = userEvent.setup();
-    const { document, derived: base } = scene();
-    const warning: FeatureWarning = {
-      featureId: listFeaturesInOrder(document)[0]!.featureId,
-      featureName: 'Box',
-      kind: 'build-failed',
-      message:
-        'Feature "Box": loft connection point (-7.000000, -16.000000, 20.000000) is not a vertex of section 1'
-    };
-    const derived: ExactDerivedState = {
-      ...base,
-      warnings: [warning.message],
-      featureWarnings: [warning]
-    };
-    const shown = presentedBuildWarning(warning.message, warning).message;
-    expect(shown).toContain('section 2');
-    const saved = vi.fn();
-    const prospective = setParameter(document, {
-      name: 'height',
-      expression: '-1'
-    });
-    function Workspace() {
-      const harvest = useRefusalHarvest({
-        document,
-        currentDocument: () => document,
-        warnings: [],
-        rebuild: async () => derived,
-        track: vi.fn()
+  it.each([
+    ['offers', 'the loft it captured', true],
+    ['does not offer', 'a same-named loft it did not capture', false]
+  ] as const)(
+    '%s the reproduction beside a reworded parameter refusal naming %s (#2329)',
+    async (_offers, _which, offered) => {
+      const user = userEvent.setup();
+      const { document, derived: base } = scene();
+      const featureId = listFeaturesInOrder(document)[0]!.featureId;
+      const missAt = (x: number): FeatureWarning => ({
+        featureId,
+        featureName: 'Loft',
+        kind: 'build-failed',
+        message: `Feature "Loft": loft connection point (${x}, -16, 20) is not a vertex of section 1`
       });
-      return (
-        <ParameterRow
-          parameter={listParameters(document)[0]!}
-          value={10}
-          onSet={async () => {
-            await harvest.syncParameterCandidate('height', prospective);
-            return shown;
-          }}
-          reproductionFor={(message) =>
-            harvest.reproductionFor('parameter:height', message, saved)
-          }
-        />
+      const captured = missAt(-7);
+      // Two lofts named alike, missing the same station: the reworded
+      // sentences match, and only the kernel's text tells them apart.
+      const refused = offered ? captured : missAt(-9);
+      const shown = presentedBuildWarning(refused.message, refused);
+      expect(shown.message).toBe(
+        presentedBuildWarning(captured.message, captured).message
       );
+      expect(shown.message).toContain('section 2');
+      const derived: ExactDerivedState = {
+        ...base,
+        warnings: [captured.message],
+        featureWarnings: [captured]
+      };
+      const saved = vi.fn();
+      const prospective = setParameter(document, {
+        name: 'height',
+        expression: '-1'
+      });
+      function Workspace() {
+        const harvest = useRefusalHarvest({
+          document,
+          currentDocument: () => document,
+          warnings: [],
+          rebuild: async () => derived,
+          track: vi.fn()
+        });
+        return (
+          <ParameterRow
+            parameter={listParameters(document)[0]!}
+            value={10}
+            onSet={async () => {
+              await harvest.syncParameterCandidate('height', prospective);
+              return shown.message;
+            }}
+            reproductionFor={(message) =>
+              harvest.reproductionFor(
+                'parameter:height',
+                parameterRefusalDiagnostic(shown, message),
+                saved
+              )
+            }
+          />
+        );
+      }
+      render(<Workspace />);
+      const input = screen.getByLabelText('Expression for height');
+      await user.clear(input);
+      await user.type(input, '-1{Enter}');
+      expect((await screen.findByRole('alert')).textContent).toContain(
+        'does not meet section 2 at a corner'
+      );
+      if (!offered) {
+        expect(
+          screen.queryByRole('button', { name: 'Save reproduction' })
+        ).toBeNull();
+        return;
+      }
+      await user.click(
+        await screen.findByRole('button', { name: 'Save reproduction' })
+      );
+      expect(saved).toHaveBeenCalledOnce();
     }
-    render(<Workspace />);
-    const input = screen.getByLabelText('Expression for height');
-    await user.clear(input);
-    await user.type(input, '-1{Enter}');
-    await user.click(
-      await screen.findByRole('button', { name: 'Save reproduction' })
-    );
-    expect(saved).toHaveBeenCalledOnce();
-    expect(screen.getByRole('alert').textContent).toContain(
-      'does not meet section 2 at a corner'
-    );
-  });
+  );
 
   it('ignores another project and late replies after a switch or commit', async () => {
     const { document, warning, derived } = scene();

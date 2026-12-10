@@ -126,6 +126,8 @@ import {
   parameterMinimums,
   parameterInputError,
   parameterBuildRefusal,
+  parameterRefusalDiagnostic,
+  type ParameterRefusal,
   parameterUntouchedSince
 } from './lib/parameterEdit';
 import type {
@@ -6160,6 +6162,12 @@ export function App() {
   /** Sketch entities copied with Cmd/Ctrl+C, for Cmd/Ctrl+V. */
   const sketchClipboardRef = useRef<SketchClipboard | null>(null);
   const parameterEditRequest = useRef(0);
+  /**
+   * Each parameter's last refusal shown reworded (#2329), by name: Save
+   * reproduction matches the rebuild's own text, which tells apart two
+   * same-named features the reworded sentence does not.
+   */
+  const parameterRefusalDetails = useRef(new Map<string, ParameterRefusal>());
   /** The assistant patch currently landing, for edits that must follow it. */
   const patchApplyRef = useRef<Promise<boolean> | null>(null);
   const parameterChecks = useRef(
@@ -31453,13 +31461,17 @@ export function App() {
       if (
         parameterEditRequest.current === request &&
         managerRef.current === manager
-      )
+      ) {
+        if (detail)
+          parameterRefusalDetails.current.set(name, { message, detail });
+        else parameterRefusalDetails.current.delete(name);
         setStatus(
           existing
             ? `Parameter ${parameterDisplayName(name, existing.description)} was not changed.`
             : `Parameter ${name} was not added.`,
           { detail: detail ?? message, refusal: true }
         );
+      }
       return message;
     };
     const moved =
@@ -31599,7 +31611,10 @@ export function App() {
       // Bounded: a document that keeps moving is being edited by someone.
       for (let rebase = 0; ; rebase += 1) {
         const outcome = await attempt(base);
-        if (outcome.kind === 'applied') return null;
+        if (outcome.kind === 'applied') {
+          parameterRefusalDetails.current.delete(name);
+          return null;
+        }
         if (outcome.kind === 'refused')
           return refuse(outcome.message, outcome.detail);
         const live = manager.document;
@@ -44660,7 +44675,13 @@ export function App() {
     parameterQuantitySuggestions,
     onViewActivityLog: openActivityLog,
     refusalReproductionFor: (name, message) =>
-      saveRefusalReproduction(`parameter:${name}`, message),
+      saveRefusalReproduction(
+        `parameter:${name}`,
+        parameterRefusalDiagnostic(
+          parameterRefusalDetails.current.get(name),
+          message
+        )
+      ),
     onDeleteParameter: (name) =>
       requestCommand(commandFactories.deleteParameter({ name })),
     onRenameParameter: handleRenameParameter,

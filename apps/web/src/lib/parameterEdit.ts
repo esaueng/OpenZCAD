@@ -8,6 +8,7 @@ import type {
 } from '@openzcad/shared';
 import { presentedDiagnostics } from './diagnosticsRows';
 import { newBlockingFeatureWarnings, newExactWarnings } from './exactWarnings';
+import { LOFT_CONNECTION_MISS } from './refusalLanguage';
 
 /** Only advertise bounds from a construction whose stored history still matches. */
 export function parameterMinimums(
@@ -84,12 +85,14 @@ export interface ParameterRefusal {
 }
 
 /**
- * A build warning as a parameter refusal shows it: the sentence the
- * Diagnostics list, History and the command bar show for the same warning,
- * after the failing feature's name. Kernel text is translated — its loft
- * section indexes count from zero, so "is not a vertex of section 1" is the
- * second station (#2329) — and kept whole as `detail`. An adapter sentence
- * the table leaves alone is returned exactly as written.
+ * A build warning as a parameter refusal shows it. Only the kernel's loft
+ * corner miss is reworded: its section index counts from zero, so "is not a
+ * vertex of section 1" is the second station (#2329). It reads as the
+ * Diagnostics list, History and the command bar say it, after the failing
+ * feature's name, with the kernel's text kept whole as `detail`. Every other
+ * warning is returned exactly as written: the general table would turn an
+ * adapter sentence that names an edge or a copy, with its advice, into the
+ * generic sentence.
  *
  * `record` is the warning's attributed record, if the rebuild kept one: its
  * feature name and the kernel's code. It is read only when it is the record
@@ -99,6 +102,7 @@ export function presentedBuildWarning(
   warning: string,
   record?: FeatureWarning
 ): ParameterRefusal {
+  if (!LOFT_CONNECTION_MISS.test(warning)) return { message: warning };
   const [row] = presentedDiagnostics(
     [warning],
     record && record.message === warning ? [record] : undefined
@@ -110,6 +114,22 @@ export function presentedBuildWarning(
       : row.message,
     detail: warning
   };
+}
+
+/**
+ * The text a parameter row's Save reproduction matches against the captured
+ * warning: the rebuild's own text behind `message` when `shown` is the row's
+ * reworded refusal, else `message` itself. The reworded sentence drops the
+ * kernel's point, so two same-named lofts that miss the same station read
+ * alike; the raw text tells them apart.
+ */
+export function parameterRefusalDiagnostic(
+  shown: ParameterRefusal | undefined,
+  message: string
+): string {
+  return shown?.detail !== undefined && shown.message === message
+    ? shown.detail
+    : message;
 }
 
 /**
