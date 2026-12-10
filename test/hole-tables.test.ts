@@ -10,6 +10,7 @@ import {
   findSketch,
   getLatestSketchId,
   holeBody,
+  holeOfBoreFace,
   importStepBody,
   listFeaturesInOrder,
   mirrorBody,
@@ -1378,6 +1379,93 @@ describe('M01 hole tables: every bore the view sees (#2092, #2170, #2081)', () =
         holeCalloutLookup(document)
       )
     ).toBeNull();
+  }, 180_000);
+
+  it('calls out a fresh diameter on a modeled tap’s drill rim as its thread (#2291)', async () => {
+    const { document: cosmetic, modeled } = await tappedPlate();
+    const document = modeledThread(cosmetic, modeled);
+    const derived = await adapter.syncDocument(document);
+    const bodyId = last(document);
+    const body = derived.bodyRepresentations[bodyId]!;
+    const top = view(TOP, bodyId);
+    /** The top rim of `radius` about the axis at plate (x, y). */
+    const rim = (x: number, y: number, radius: number) =>
+      body.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - radius) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - body.bbox.max.z) < 1e-6 &&
+          Math.hypot(
+            edge.curve.circle.center.x - (body.bbox.min.x + x),
+            edge.curve.circle.center.y - (body.bbox.min.y + y)
+          ) < 1e-6
+      );
+    const label = (
+      edge: ReturnType<typeof rim>,
+      holes: HoleCalloutLookup = calloutsOf(document, derived)
+    ) => {
+      expect(edge).toBeDefined();
+      const resolved = resolveDrawingAnnotation(
+        {
+          annotationId: 'dann_d' as DrawingAnnotationId,
+          kind: 'diameter',
+          viewId: TOP,
+          // A fresh pick: the modeled rim carries only its hash.
+          edge: {
+            bodyId,
+            hash: edge!.hash,
+            ...(edge!.reference ? { reference: edge!.reference } : {})
+          },
+          placementMm: { x: 10, y: 10 }
+        },
+        top,
+        derived.bodyRepresentations,
+        'mm',
+        holes
+      );
+      return resolved.ok ? resolved.resolved.label : resolved;
+    };
+    const drill = 5.1054 / 2;
+    // The modeled tap's drill rim, which names no hole, reads its thread as
+    // the cosmetic tap's rim does.
+    const modeledRim = rim(15, 22, drill);
+    expect(
+      body.topology!.faces.some(
+        (face) =>
+          modeledRim!.adjacentFaceHashes?.includes(face.hash) &&
+          face.reference &&
+          holeOfBoreFace(face.reference)
+      )
+    ).toBe(false);
+    expect(label(modeledRim)).toBe('1/4-20 UNC THRU');
+    expect(label(rim(38, 13, drill))).toBe('1/4-20 UNC THRU');
+    // The thread's major diameter is no tap drill: measured, as before.
+    expect(label(rim(15, 22, 6.35 / 2))).toBe('Ø6.35');
+    // The plain Ø4 hole is still its diameter.
+    expect(label(rim(31, 27, 2))).toBe('Ø4');
+    // Only a hole placed on the rim's axis lends it a thread: with the
+    // modeled tap's bore read elsewhere, the rim is its diameter alone.
+    const holes = calloutsOf(document, derived);
+    const elsewhere: HoleCalloutLookup = Object.assign(
+      (featureId: FeatureId) => holes(featureId),
+      {
+        holeIds: () => holes.holeIds!(),
+        holePlacement: (featureId: FeatureId, body: BodyId) => {
+          const placement = holes.holePlacement!(featureId, body);
+          return {
+            ...placement,
+            bores: placement.bores.map((bore) => ({
+              ...bore,
+              axis: bore.axis && {
+                ...bore.axis,
+                point: { ...bore.axis.point, x: bore.axis.point.x + 1 }
+              }
+            }))
+          };
+        }
+      }
+    );
+    expect(label(modeledRim, elsewhere)).toBe('Ø5.11');
   }, 180_000);
 
   it('reads an imported STEP’s holes from their geometry (#2081)', async () => {

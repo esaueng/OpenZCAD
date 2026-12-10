@@ -902,11 +902,16 @@ const BORE_RIM_TOLERANCE = 1e-6;
  * M01: the callout of the hole whose bore `edge` rims, when the hole says
  * more than a plain diameter (a standard size or a thread) and the rim is
  * the bore's own diameter. A face named by a hole's bore lineage (directly,
- * on sketch points, or as an M02 pattern copy's) names the hole.
+ * on sketch points, or as an M02 pattern copy's) names the hole; a rim no
+ * face of which names one may be a modeled thread's tap drill
+ * ({@link modeledTapCallout}).
  */
 function boreCallout(
   body: SourceBody | undefined,
-  edge: { adjacentFaceHashes?: readonly number[] },
+  edge: {
+    adjacentFaceHashes?: readonly number[];
+    curve?: { circle?: { center: Vector3; axis: Vector3 } };
+  },
   radius: number,
   holes: HoleCalloutLookup,
   /** The view the bore is read in, whose row's callout it takes (F06). */
@@ -928,7 +933,80 @@ function boreCallout(
     )
       return callout;
   }
-  return null;
+  const circle = edge.curve?.circle;
+  return circle
+    ? modeledTapCallout(circle, radius, holes, viewId, bodyId)
+    : null;
+}
+
+/**
+ * #2291: a modeled thread's crests and roots name no hole (#2170), so a rim
+ * of its tap drill is read by where it stands: the one callout of the
+ * modeled tapped holes of `bodyId` whose tap drill is the rim's diameter
+ * and whose bore, where the body's later Moves and copies place it, runs
+ * down the rim's axis past the rim's centre. Null where no such hole is
+ * placed there, where those that are call it out differently, or where a
+ * hole's copies were not all followed: never a guess.
+ */
+function modeledTapCallout(
+  circle: { center: Vector3; axis: Vector3 },
+  radius: number,
+  holes: HoleCalloutLookup,
+  viewId: DrawingViewId | undefined,
+  bodyId: string
+): HoleCallout | null {
+  const axisLength = norm(circle.axis);
+  if (!holes.holeIds || !holes.holePlacement || axisLength < 1e-12) return null;
+  const rimAxis = scale(circle.axis, 1 / axisLength);
+  const tolerance = (n: number) =>
+    BORE_RIM_TOLERANCE * Math.max(1, Math.abs(n));
+  const found = new Map<string, HoleCallout>();
+  for (const holeId of holes.holeIds(viewId, bodyId)) {
+    const callout = holes(holeId, viewId, bodyId);
+    const thread = callout?.thread;
+    if (
+      !callout ||
+      !thread ||
+      thread.cosmetic ||
+      Math.abs(callout.diameter / 2 - radius) > tolerance(radius)
+    )
+      continue;
+    const placement = holes.holePlacement(holeId, bodyId as BodyId, viewId);
+    if (placement.incomplete) return null;
+    if (!placement.owned) continue;
+    for (const { axis, mirrored } of placement.bores) {
+      if (!axis) continue;
+      const length = norm(axis.direction);
+      if (length < 1e-12) continue;
+      const direction = scale(axis.direction, 1 / length);
+      if (Math.abs(Math.abs(dot(direction, rimAxis)) - 1) > 1e-6) continue;
+      const off = sub(circle.center, axis.point);
+      const depth = dot(off, direction);
+      const across = norm(sub(off, scale(direction, depth)));
+      const reach = Math.max(norm(circle.center), Math.abs(depth));
+      if (
+        across > tolerance(reach) ||
+        depth < -tolerance(reach) ||
+        (callout.depth !== null && depth > callout.depth + tolerance(reach))
+      )
+        continue;
+      // A mirror's copy turns its thread the other way (#2170 round 5).
+      const placed: HoleCallout = mirrored
+        ? {
+            ...callout,
+            thread: {
+              ...thread,
+              hand: thread.hand === 'left' ? 'right' : 'left'
+            }
+          }
+        : callout;
+      found.set(
+        holeCalloutLabel(placed, (n) => String(n)),
+        placed
+      );
+    }
+  }
+  return found.size === 1 ? [...found.values()][0]! : null;
 }
 
 export function annotationBody(
