@@ -452,5 +452,14 @@ describe('the conversion check of kept rows', () => {
       applyKeptMeasurementCheck(kept, check, 2, [body(1 / INCH, [])])
     ).toBe(kept);
     expect(applyKeptMeasurementCheck(kept, check, 2, [])).toBe(kept);
+
+    // Two converted faces sharing the checked fingerprint: the row would be
+    // ambiguous there, so it keeps the identity a restored checkpoint
+    // resolves it by.
+    expect(
+      applyKeptMeasurementCheck(kept, check, 2, [
+        body(1 / INCH, [topFace(1 / INCH, 904), topFace(1 / INCH, 904)])
+      ])
+    ).toBe(kept);
   });
 });

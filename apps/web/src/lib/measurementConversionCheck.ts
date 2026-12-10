@@ -141,8 +141,8 @@ function withUserFields(installed: Measurement, row: Measurement): Measurement {
 }
 
 /**
- * Whether every entity `row` names is in `bodies`: each target's body, and
- * its face or edge by the identity the row carries.
+ * Whether every entity `row` names is in `bodies`, once: each target's
+ * body, and exactly one face or edge with the identity the row carries.
  */
 function namesPresent(
   row: Measurement,
@@ -155,10 +155,16 @@ function namesPresent(
     const entries =
       (target.kind === 'face' ? body.topology?.faces : body.topology?.edges) ??
       [];
+    // Exactly one: two entities sharing a fingerprint would leave the row
+    // ambiguous there, and its original identity is what an undo (or a
+    // restored checkpoint) resolves it by.
     if (target.hash !== undefined)
-      return entries.some((entry) => entry.hash === target.hash);
+      return entries.filter((entry) => entry.hash === target.hash).length === 1;
     if (target.topologyId !== undefined)
-      return entries.some((entry) => entry.topologyId === target.topologyId);
+      return (
+        entries.filter((entry) => entry.topologyId === target.topologyId)
+          .length === 1
+      );
     return true;
   });
 }
