@@ -3,7 +3,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * L21: the agent's preview runs through `handlePreviewPatch` in `App.tsx`,
+ * L21: the agent's preview runs through `handlePreviewPatch` in `App.tsx`
+ * (its steps after the check in `aiPatchPreflight.ts`),
  * which shares its epoch, preview document and status with the in-app
  * assistant. A check the agent's session discarded (it resolves null) must
  * leave all three alone: review of #2714 found an older, discarded agent
@@ -21,6 +22,31 @@ const drawingRun = readFileSync(
   resolve(__dirname, '../drawing/assistantPreflight.ts'),
   'utf8'
 );
+/**
+ * The model branch's steps after the check, in the module the check loads
+ * (#2861): App keeps the epoch, the check and its failure report.
+ */
+const modelRun = readFileSync(
+  resolve(__dirname, '../aiPatchPreflight.ts'),
+  'utf8'
+);
+
+/** `showModelPatchPreview` in `aiPatchPreflight.ts`, up to the apply. */
+function modelPreviewSource(): string {
+  const at = modelRun.indexOf('export function showModelPatchPreview(');
+  expect(at).toBeGreaterThan(-1);
+  const stop = modelRun.indexOf('export async function applyModelPatch(', at);
+  expect(stop).toBeGreaterThan(at);
+  return modelRun.slice(at, stop);
+}
+
+/** App's host for it: the shared epoch, preview ref and token setter. */
+function modelPatchHostSource(): string {
+  return blockFrom(
+    'function modelPatchHost(): AiPatchPreflight.ModelPatchHost {',
+    'async function handlePreviewPatch('
+  );
+}
 
 /** The drawing preview in `assistantPreflight.ts`, up to the apply. */
 function drawingPreviewSource(): string {
@@ -59,16 +85,28 @@ describe('the agent preview path in App.tsx', () => {
       'async function handlePreviewPatch(',
       'function handleApplyPatch('
     );
-    const checked = handler.indexOf('const preflight = await pending;');
+    // App awaits the check (with the module that shows it) and hands the
+    // result straight over; nothing in between changes what is shown.
+    const checked = handler.search(
+      /const \[run, preflight\] = await Promise\.all\(\[\s*import\('\.\/lib\/aiPatchPreflight'\),\s*pending\s*\]\);/
+    );
     expect(checked).toBeGreaterThan(-1);
-    const after = handler.slice(checked);
-    const discarded = after.search(/if \(!preflight\)\s*return/);
+    const handedOver = handler.indexOf(
+      'return run.showModelPatchPreview(modelPatchHost(), {',
+      checked
+    );
+    expect(handedOver).toBeGreaterThan(checked);
+    expect(handler.slice(checked, handedOver)).not.toMatch(
+      /aiPreviewEpochRef\.current\s*(\+\+|\+=|=)|setPreviewDoc|setStatus|setDrawingPreview|setClearStageRequest/
+    );
+    const run = modelPreviewSource();
+    const discarded = run.search(/if \(!preflight\)\s*return/);
     expect(discarded).toBeGreaterThan(-1);
     // Nothing between the awaited check and its discard return touches the
     // shared epoch, preview document or status.
-    const between = after.slice(0, discarded);
+    const between = run.slice(0, discarded);
     expect(between).not.toMatch(
-      /aiPreviewEpochRef\.current\s*(\+\+|\+=|=)|setPreviewDoc|setStatus|setDrawingPreview|setClearStageRequest/
+      /previewEpoch|setPreviewDoc|setStatus|setDrawingPreview|requestClearStage|assistantPreview/
     );
   });
 
@@ -93,8 +131,14 @@ describe('the agent preview path in App.tsx', () => {
     expect(assistantBranch).toMatch(
       /assistantPreviewRef\.current\.checking \+= 1;[\s\S]*?preflightCadPatch\([\s\S]*?\.finally\(\(\) => \{\s*assistantPreviewRef\.current\.checking -= 1;/
     );
-    expect(handler).toMatch(
-      /assistantPreviewRef\.current\.shown = agentCheck\s*\?\s*null\s*:\s*preflight\.candidate;[\s\S]{0,700}?setPreviewDoc\(preflight\.candidate\)/
+    // The shown candidate and its token are written through App's own ref
+    // and setter.
+    expect(modelPatchHostSource()).toMatch(
+      /assistantPreview: assistantPreviewRef,\s*setAssistantPreviewToken,\s*setPreviewDoc,/
+    );
+    const shown = modelPreviewSource();
+    expect(shown).toMatch(
+      /host\.assistantPreview\.current\.shown = agentCheck\s*\?\s*null\s*:\s*preflight\.candidate;[\s\S]{0,700}?host\.setPreviewDoc\(preflight\.candidate\)/
     );
     // Between the check and a render that processes its candidate, the
     // render's `previewDoc` is still the last one: the handoff stays busy.
@@ -103,8 +147,8 @@ describe('the agent preview path in App.tsx', () => {
     // resumed first) does not.
     // Each preview takes a fresh token: a reused one would let a render still
     // holding the previous preview clear the next one's handoff.
-    expect(handler).toMatch(
-      /const token = \+\+assistantPreviewRef\.current\.tokens;\s*assistantPreviewRef\.current\.unrendered = token;\s*setAssistantPreviewToken\(token\);\s*\}\s*setPreviewDoc\(preflight\.candidate\)/
+    expect(shown).toMatch(
+      /const token = \+\+host\.assistantPreview\.current\.tokens;\s*host\.assistantPreview\.current\.unrendered = token;\s*host\.setAssistantPreviewToken\(token\);\s*\}\s*host\.setPreviewDoc\(preflight\.candidate\)/
     );
     const render = blockFrom(
       'const liveAgentHostRef = useRef<LiveAgentHost | null>(null);',

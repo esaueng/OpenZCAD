@@ -39,6 +39,8 @@ import {
   resolveSketchesForValueChange,
   type SolveSketch
 } from './sketch/parameterResolve';
+import { commitCheckedPatch } from './checkedPatchCommit';
+import type { PatchSource } from '../components/modelPanels/modelPanelProps';
 
 export interface ExactPatchTarget {
   featureName: string;
@@ -611,4 +613,169 @@ export async function preflightCadPatch(
     candidate: { ...candidate, derived },
     targets
   };
+}
+
+/**
+ * What the assistant's model proposals read and change in the workspace
+ * (App's Preview and Apply). The steps after the exact check live here, not
+ * in `App.tsx`: only the lazy Assistant and a connected agent reach them,
+ * and each already loads this module for its check, so they load with it
+ * instead of with the app (#2861). The workspace keeps the preview epoch,
+ * the busy flag, the status and the failure report.
+ */
+export interface ModelPatchHost {
+  /** The command manager's document now. */
+  liveDocument(): ProjectDocument | undefined;
+  /** The newest AI preview's epoch; a preview is current while it matches. */
+  previewEpoch(): number;
+  /** L21: the assistant's own previews, which a connected agent waits for. */
+  assistantPreview: {
+    current: {
+      shown: ProjectDocument | null;
+      unrendered: number;
+      tokens: number;
+    };
+  };
+  setAssistantPreviewToken(token: number): void;
+  setPreviewDoc(document: ProjectDocument): void;
+  /** Keeps the reviewed proposal clear of the stream and the panels (I6). */
+  requestClearStage(): void;
+  setStatus(message: string): void;
+  /** The workspace's geometry worker, read when the check runs. */
+  geometry: {
+    syncOnce(
+      candidate: ProjectDocument,
+      analysis?: EditAnalysisRequest
+    ): Promise<ExactDerivedState>;
+    solveSketch: SolveSketch;
+  };
+  requestTransaction(label: string, commands: AnyCommand[]): boolean;
+  /** Clears the tool and the selection after a patch was committed. */
+  applied(): void;
+}
+
+/**
+ * Shows a model proposal's checked candidate as its preview, unless the
+ * check was withdrawn or the document or preview moved on meanwhile.
+ * `preflight` is what the check (the assistant's own, or a connected
+ * agent's when `agentCheck`) resolved.
+ */
+export function showModelPatchPreview(
+  host: ModelPatchHost,
+  input: {
+    current: ProjectDocument;
+    epoch: number;
+    agentCheck: boolean;
+    preflight: { candidate: ProjectDocument } | null;
+  }
+): { ok: true } | { ok: false; reason: string } {
+  const { current, epoch, agentCheck, preflight } = input;
+  // The agent's session discarded its own check: nothing shown changes.
+  if (!preflight)
+    return { ok: false, reason: 'The agent withdrew this check.' };
+  const live = host.liveDocument();
+  if (
+    epoch !== host.previewEpoch() ||
+    !live ||
+    live.projectId !== current.projectId ||
+    live.version !== current.version
+  ) {
+    return {
+      ok: false,
+      reason:
+        'The document changed during exact AI preflight. Review the refreshed proposal.'
+    };
+  }
+  host.assistantPreview.current.shown = agentCheck ? null : preflight.candidate;
+  // Until a render processes it, `previewDoc` still reads the last one:
+  // the agent waits through that handoff too. Any other render (a
+  // transition resumed first) lacks the token and keeps it waiting.
+  if (!agentCheck) {
+    const token = ++host.assistantPreview.current.tokens;
+    host.assistantPreview.current.unrendered = token;
+    host.setAssistantPreviewToken(token);
+  }
+  host.setPreviewDoc(preflight.candidate);
+  // The proposal is reviewed on the model: keep it clear of the
+  // assistant's stream and the panels (I6).
+  host.requestClearStage();
+  host.setStatus('Previewing exact proposed geometry.');
+  return { ok: true };
+}
+
+/**
+ * Checks a model proposal against `base` on the exact kernel and commits it
+ * while the document is still `base`; resolves whether it was applied.
+ * Throws what the workspace reports: a refusal, or `moved` when the
+ * document changed during the check.
+ */
+export async function applyModelPatch(
+  host: ModelPatchHost,
+  input: {
+    base: ProjectDocument;
+    proposal: CadPatchProposal;
+    /** L15 history text: its wording, label and version fence. */
+    source?: PatchSource;
+    /**
+     * L21: commands a connected agent already checked exactly against this
+     * very document (`base`), committed in place of a second check.
+     */
+    agentChecked?: { base: ProjectDocument; commands: AnyCommand[] };
+    /**
+     * E2E-only interruption gate (see App's `applyPatch`): held beside the
+     * exact check. Absent in production builds.
+     */
+    holdExactCheck?: () => Promise<void>;
+  }
+): Promise<boolean> {
+  const {
+    base: current,
+    proposal,
+    source,
+    agentChecked,
+    holdExactCheck
+  } = input;
+  const applied = await commitCheckedPatch({
+    base: current,
+    live: () => host.liveDocument(),
+    // History text compiled its commands against this exact document:
+    // a copy adopted meanwhile can share its project and version and
+    // still hold other values, which the commands would overwrite.
+    exact: Boolean(source),
+    moved:
+      source?.moved ??
+      'The document changed during exact AI preflight. Review the refreshed proposal before applying it.',
+    check: async (base): Promise<{ commands: AnyCommand[] }> => {
+      if (agentChecked) {
+        if (agentChecked.base !== base)
+          throw new Error(
+            source?.moved ??
+              'The document changed while the change was checked.'
+          );
+        return agentChecked;
+      }
+      const pending = preflightCadPatch(
+        base,
+        proposal,
+        (candidate, analysis) => host.geometry.syncOnce(candidate, analysis),
+        // F06: a value the patch sets stores the sketches it drives.
+        (document, sketchId) => host.geometry.solveSketch(document, sketchId)
+      );
+      if (!holdExactCheck) return pending;
+      const [checked] = await Promise.all([pending, holdExactCheck()]);
+      return checked;
+    },
+    commit: (preflight) =>
+      host.requestTransaction(
+        source?.label ?? 'Apply AI patch',
+        preflight.commands
+      )
+  });
+  if (applied) {
+    // Topology ids belong to the pre-patch body. A fillet, boolean, or
+    // pattern may consume that body and rebuild different edges/faces, so
+    // retaining the old selection would poison the next assistant turn.
+    host.applied();
+  }
+  return applied;
 }

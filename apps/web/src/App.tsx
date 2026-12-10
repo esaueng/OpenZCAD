@@ -2234,16 +2234,7 @@ async function captureCheckpointThumbnail(
   if (bodies.length === 0) return;
   try {
     const store = await import('./lib/checkpointThumbnails');
-    if (await store.hasCheckpointThumbnail(checkpointId)) return;
-    const { renderPartThumbnail } = await import('./lib/partThumbnail');
-    const source = await renderPartThumbnail(bodies);
-    if (!source) return;
-    await store.saveCheckpointThumbnail({
-      checkpointId,
-      projectId,
-      source,
-      capturedAt: new Date().toISOString()
-    });
+    await store.drawCheckpointThumbnail(projectId, checkpointId, bodies);
   } catch {
     // A card is a convenience; the save point stands without it.
   }
@@ -2829,7 +2820,7 @@ import {
   type HistorySettled
 } from './components/modelPanels/panelViews';
 import { HistoryTextHost } from './components/modelPanels/HistoryTextHost';
-import { commitCheckedPatch, patchApplyReport } from './lib/checkedPatchCommit';
+import { patchApplyReport } from './lib/checkedPatchCommit';
 import {
   loadSettingsViewState,
   updateSettingsViewState
@@ -23115,6 +23106,25 @@ export function App() {
     };
   }
 
+  /** What the assistant's model proposals read and change (lib/aiPatchPreflight). */
+  function modelPatchHost(): AiPatchPreflight.ModelPatchHost {
+    return {
+      liveDocument: () => managerRef.current?.document,
+      previewEpoch: () => aiPreviewEpochRef.current,
+      assistantPreview: assistantPreviewRef,
+      setAssistantPreviewToken,
+      setPreviewDoc,
+      requestClearStage,
+      setStatus,
+      geometry,
+      requestTransaction,
+      applied: () => {
+        setTool(null);
+        clearSelection();
+      }
+    };
+  }
+
   async function handlePreviewPatch(
     proposal: CadPatchProposal | null,
     /**
@@ -23174,40 +23184,17 @@ export function App() {
           assistantPreviewRef.current.checking -= 1;
         });
       }
-      const preflight = await pending;
-      // The agent's session discarded its own check: nothing shown changes.
-      if (!preflight)
-        return { ok: false, reason: 'The agent withdrew this check.' };
-      const live = managerRef.current?.document;
-      if (
-        epoch !== aiPreviewEpochRef.current ||
-        !live ||
-        live.projectId !== current.projectId ||
-        live.version !== current.version
-      ) {
-        return {
-          ok: false,
-          reason:
-            'The document changed during exact AI preflight. Review the refreshed proposal.'
-        };
-      }
-      assistantPreviewRef.current.shown = agentCheck
-        ? null
-        : preflight.candidate;
-      // Until a render processes it, `previewDoc` still reads the last one:
-      // the agent waits through that handoff too. Any other render (a
-      // transition resumed first) lacks the token and keeps it waiting.
-      if (!agentCheck) {
-        const token = ++assistantPreviewRef.current.tokens;
-        assistantPreviewRef.current.unrendered = token;
-        setAssistantPreviewToken(token);
-      }
-      setPreviewDoc(preflight.candidate);
-      // The proposal is reviewed on the model: keep it clear of the
-      // assistant's stream and the panels (I6).
-      requestClearStage();
-      setStatus('Previewing exact proposed geometry.');
-      return { ok: true };
+      // What follows the check rides with the check's own module (#2861).
+      const [run, preflight] = await Promise.all([
+        import('./lib/aiPatchPreflight'),
+        pending
+      ]);
+      return run.showModelPatchPreview(modelPatchHost(), {
+        current,
+        epoch,
+        agentCheck: Boolean(agentCheck),
+        preflight
+      });
     } catch (error) {
       if (epoch !== aiPreviewEpochRef.current) {
         return {
@@ -23317,53 +23304,16 @@ export function App() {
       setStatus(
         source?.checking ?? 'Checking the AI change against exact geometry…'
       );
-      const applied = await commitCheckedPatch({
+      // The check and commit load with the check's own module (#2861).
+      const run = await import('./lib/aiPatchPreflight');
+      return await run.applyModelPatch(modelPatchHost(), {
         base: current,
-        live: () => managerRef.current?.document,
-        // History text compiled its commands against this exact document:
-        // a copy adopted meanwhile can share its project and version and
-        // still hold other values, which the commands would overwrite.
-        exact: Boolean(source),
-        moved:
-          source?.moved ??
-          'The document changed during exact AI preflight. Review the refreshed proposal before applying it.',
-        check: async (base): Promise<{ commands: AnyCommand[] }> => {
-          if (agentChecked) {
-            if (agentChecked.base !== base)
-              throw new Error(
-                source?.moved ??
-                  'The document changed while the change was checked.'
-              );
-            return agentChecked;
-          }
-          const pending = preflightCadPatch(
-            base,
-            proposal,
-            (candidate, analysis) => geometry.syncOnce(candidate, analysis),
-            // F06: a value the patch sets stores the sketches it drives.
-            (document, sketchId) => geometry.solveSketch(document, sketchId)
-          );
-          if (!e2eApplyGate) return pending;
-          const [checked] = await Promise.all([
-            pending,
-            holdNextExactCheckForE2E()
-          ]);
-          return checked;
-        },
-        commit: (preflight) =>
-          requestTransaction(
-            source?.label ?? 'Apply AI patch',
-            preflight.commands
-          )
+        proposal,
+        source,
+        agentChecked,
+        // Folded away outside `VITE_E2E=1` builds, the hold with it.
+        holdExactCheck: e2eApplyGate ? holdNextExactCheckForE2E : undefined
       });
-      if (applied) {
-        // Topology ids belong to the pre-patch body. A fillet, boolean, or
-        // pattern may consume that body and rebuild different edges/faces, so
-        // retaining the old selection would poison the next assistant turn.
-        setTool(null);
-        clearSelection();
-      }
-      return applied;
     } catch (error) {
       if (report().status) {
         setStatus(errorMessage(error, 'Patch could not be applied.'), {
