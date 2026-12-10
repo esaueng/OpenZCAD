@@ -64,8 +64,9 @@ test(
       .poll(async () => (await commandHandles(page)).radius)
       .toBeTruthy();
 
-    // Zoom in on empty stage until the radius handle leaves the screen, so
-    // the value typed next has no chip to stand in for and docks.
+    // Zoom in on empty stage until the radius handle leaves the screen: its
+    // chip, kept on the canvas at the edge, is no place for the value, which
+    // opens at the stage's foot instead.
     await page.mouse.move(410, 177);
     for (let step = 0; step < 10; step += 1) {
       await page.mouse.wheel(0, -500);
@@ -84,33 +85,39 @@ test(
       })
       .toBe(true);
 
-    // Far more than the 10 mm cylinder can take: typed into the running
-    // command, it opens the value docked on the bar, and the kernel's
-    // refusal then adds the bar's sentence.
-    await page.keyboard.type('1000');
+    // A radius that builds, typed into the running command: the value
+    // opens on the bar, its row ending just above the bar's top.
     const keypad = page.locator('.numeric-keypad');
+    const apply = keypad.getByRole('button', { name: /^Apply/ });
+    const clearance = async () => {
+      const [pad, card] = await Promise.all([
+        keypad.boundingBox(),
+        bar.boundingBox()
+      ]);
+      return pad && card ? card.y - (pad.y + pad.height) : null;
+    };
+    await page.keyboard.type('1');
     await expect(keypad).toBeVisible();
-    await expect(keypad).toHaveAttribute('data-placement', 'docked');
+    await expect(apply).toBeEnabled({ timeout: 30_000 });
+    const resting = await clearance();
+    expect(resting).not.toBeNull();
+    expect(resting!).toBeGreaterThanOrEqual(0);
+    expect(resting!).toBeLessThanOrEqual(16);
+
+    // Far more than the 10 mm cylinder can take: the kernel refuses it and
+    // the bar grows by its sentence, up into where the value stood.
+    await keypad.locator('input').fill('1000');
     const status = bar.getByRole('status');
     await expect(status).toContainText(/^R: \S/, { timeout: 30_000 });
 
     // The control rises with the bar: its row ends above the bar's top, and
     // both the sentence and the control take a pointer where they are drawn.
-    await expect
-      .poll(async () => {
-        const [pad, card] = await Promise.all([
-          keypad.boundingBox(),
-          bar.boundingBox()
-        ]);
-        return pad && card ? card.y - (pad.y + pad.height) : null;
-      })
-      .toBeGreaterThanOrEqual(0);
+    await expect.poll(clearance).toBeGreaterThanOrEqual(0);
     expect(await onTop(status)).toBe(true);
     expect(await onTop(keypad.locator('input'))).toBe(true);
 
-    // A radius that builds: the enabled Apply takes a pointer click.
+    // A radius that builds again: the enabled Apply takes a pointer click.
     await keypad.locator('input').fill('1.5');
-    const apply = keypad.getByRole('button', { name: /^Apply/ });
     await expect(apply).toBeEnabled({ timeout: 30_000 });
     expect(await onTop(apply)).toBe(true);
     const box = (await apply.boundingBox())!;
