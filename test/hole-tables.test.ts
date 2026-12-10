@@ -699,8 +699,8 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
   /**
    * One hole's Ø8 bore pieces about (20, 20) down Z, each a wall of
    * triangles from `from` to `to` round the axis, between heights that may
-   * slope with x, and flat faces of the body (planes z = z + slope (x − 20))
-   * across it.
+   * slope with x; faces of the body across it, each a height over x and y
+   * in 0.5 mm squares, or flat quads; and which pieces meet at an edge.
    */
   function walled(
     pieces: {
@@ -709,7 +709,9 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
       bottom: (x: number) => number;
       top: (x: number) => number;
     }[],
-    planes: { z: number; slope: number }[]
+    surfaces: ((x: number, y: number) => number)[],
+    meeting: [number, number][] = [],
+    quads: (readonly [number, number, number])[][] = []
   ) {
     const vertices: number[] = [];
     const indices: number[] = [];
@@ -746,11 +748,22 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
         }
       };
     });
-    for (const { z, slope } of planes) {
+    for (const height of surfaces)
+      for (let i = 0; i < 20; i += 1)
+        for (let j = 0; j < 20; j += 1) {
+          const at = vertices.length / 3;
+          for (const [x, y] of [
+            [15 + i / 2, 15 + j / 2],
+            [15.5 + i / 2, 15 + j / 2],
+            [15.5 + i / 2, 15.5 + j / 2],
+            [15 + i / 2, 15.5 + j / 2]
+          ] as const)
+            vertices.push(x, y, height(x, y));
+          indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
+        }
+    for (const quad of quads) {
       const at = vertices.length / 3;
-      const lift = (x: number) => z + slope * (x - 20);
-      vertices.push(15, 15, lift(15), 25, 15, lift(25), 25, 25, lift(25));
-      vertices.push(15, 25, lift(15));
+      for (const corner of quad) vertices.push(...corner);
       indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
     }
     const body = {
@@ -760,7 +773,13 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
         vertices: new Float32Array(vertices),
         indices: new Uint32Array(indices)
       },
-      topology: { faces, edges: [] }
+      topology: {
+        faces,
+        edges: meeting.map(([a, b], index) => ({
+          hash: 100 + index,
+          adjacentFaceHashes: [a + 1, b + 1]
+        }))
+      }
     };
     return sizes(resolve({ body_walled: body }, () => eight(), true));
   }
@@ -779,14 +798,23 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
           { ...round, bottom: flat(0), top: sloped(z, slope) },
           { ...round, bottom: sloped(z + thick, slope), top: flat(10) }
         ],
-        [
-          { z, slope },
-          { z: z + thick, slope }
-        ]
+        [sloped(z, slope), sloped(z + thick, slope)]
       );
     expect(parted(4.5, 1, 1)).toEqual(two);
     // A shallow web whose faces pass the bores' overlap (re-check).
     expect(parted(5, 0.13, 1)).toEqual(two);
+    // A curved web, no one facet of which has a wall wholly each side
+    // (re-check).
+    const bowl = (z: number) => (x: number) => z + 0.15 * (x - 20) ** 2;
+    expect(
+      walled(
+        [
+          { ...round, bottom: flat(0), top: bowl(5) },
+          { ...round, bottom: bowl(6), top: flat(10) }
+        ],
+        [bowl(5), bowl(6)]
+      )
+    ).toEqual(two);
     // Only air between them (a sloped slot): one bore across it.
     expect(
       walled(
@@ -799,9 +827,9 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
     ).toEqual(['Ø8 THRU']);
   });
 
-  it('keeps one hole’s bore split at its seam over a sloped floor one row (#2824 re-check)', () => {
-    // Two halves of one blind bore, each down to a floor at 45°: the floor
-    // crosses both halves' span, but both stand over it.
+  it('keeps one hole’s bore split at its seam over a sloped or stepped floor one row (#2824 re-check)', () => {
+    // Two halves of one blind bore meeting at their seams, down to a floor
+    // at 45° that crosses both halves' span.
     const floor = sloped(4.3, 1);
     expect(
       walled(
@@ -809,7 +837,40 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
           { from: 0, to: Math.PI, bottom: floor, top: flat(10) },
           { from: Math.PI, to: 2 * Math.PI, bottom: floor, top: flat(10) }
         ],
-        [{ z: 4.3, slope: 1 }]
+        [floor],
+        [[0, 1]]
+      )
+    ).toEqual(['Ø8 THRU']);
+    // Down to a floor stepped at the seam: 3 under one half, 6 under the
+    // other, a riser between.
+    expect(
+      walled(
+        [
+          { from: 0, to: Math.PI, bottom: flat(3), top: flat(10) },
+          { from: Math.PI, to: 2 * Math.PI, bottom: flat(6), top: flat(10) }
+        ],
+        [],
+        [[0, 1]],
+        [
+          [
+            [15, 20, 3],
+            [25, 20, 3],
+            [25, 25, 3],
+            [15, 25, 3]
+          ],
+          [
+            [15, 15, 6],
+            [25, 15, 6],
+            [25, 20, 6],
+            [15, 20, 6]
+          ],
+          [
+            [15, 20, 3],
+            [25, 20, 3],
+            [25, 20, 6],
+            [15, 20, 6]
+          ]
+        ]
       )
     ).toEqual(['Ø8 THRU']);
   });
