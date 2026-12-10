@@ -560,12 +560,14 @@ function NumericKeypadControl({
     isPlainLengthNumber(request.initial);
   // #2304: a selected stored length shown in its own unit drops the float
   // noise of an earlier conversion (`1.5 in` reopens as 38.1, not
-  // 38.099999999999994). Untouched, it still commits the stored text.
+  // 38.099999999999994). Untouched, it still commits the stored text; once
+  // the field is edited, even back to the same text, it commits as typed.
   const cleansPrefill =
     request.unitKind === 'length' &&
     shown === units &&
     selectedPrefill &&
     storedNumberText(request.initial) !== request.initial;
+  const cleanedPrefillKept = useRef(true);
   const prefill = convertsPrefill
     ? shownLengthText(request.initial, units, shown)
     : cleansPrefill
@@ -625,7 +627,7 @@ function NumericKeypadControl({
           scope,
           mode
         )
-      : (convertsPrefill || cleansPrefill) &&
+      : (convertsPrefill || (cleansPrefill && cleanedPrefillKept.current)) &&
           raw === prefill &&
           unit === initialEntryUnit
         ? evaluateKeypadInput(request.initial, units, units, scope, mode)
@@ -1153,6 +1155,7 @@ function NumericKeypadControl({
   const previewIfValid = (next: string, requestedMode = dimensionMode) => {
     if (next !== value) {
       untouchedPrefill.current = false;
+      cleanedPrefillKept.current = false;
       if (replacePendingRef.current) endReplace();
     }
     const typedMode = dimensionModeForInput(next, scope);

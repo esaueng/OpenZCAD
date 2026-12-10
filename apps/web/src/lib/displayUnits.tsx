@@ -58,17 +58,20 @@ export function fieldNumberText(value: number): string {
 /**
  * A stored plain number as a field shows it in its own unit: the binary
  * noise of an earlier conversion dropped (`1.5 in` stored in millimetres as
- * 38.099999999999994 reads `38.1`), every digit a decimal entry can hold
- * kept. Fifteen significant digits round-trip any decimal of that length,
- * so a fine value typed in reads back exactly as typed; text whose number
- * the cleanup would not change (an expression, `0.0000001`) is left as is.
+ * 38.099999999999994 reads `38.1`). Only noise goes: the number must sit
+ * within a few units in the last place of a decimal of at most twelve
+ * significant digits, as `fieldNumberText` writes them, so a fine value
+ * typed in (`12.34567890123456`) reads back exactly as typed. Text that is
+ * not such a number (an expression, `0.0000001`) is left as is.
  */
 export function storedNumberText(text: string): string {
   if (!isPlainLengthNumber(text)) return text;
   const value = Number(text);
   if (!Number.isFinite(value)) return text;
-  const cleaned = Number(value.toPrecision(15));
-  return cleaned === value ? text : String(cleaned);
+  const cleaned = Number(value.toPrecision(12));
+  if (cleaned === value) return text;
+  const noise = Math.abs(cleaned - value);
+  return noise <= 4 * Number.EPSILON * Math.abs(value) ? String(cleaned) : text;
 }
 
 /**

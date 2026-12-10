@@ -65,7 +65,9 @@ describe('length text across display units', () => {
     expect(storedNumberText(String(1.5 * 25.4))).toBe('38.1');
     expect(storedNumberText(String(0.1 + 0.2))).toBe('0.3');
     // Every digit a decimal entry can carry is kept, and so is its form.
+    expect(storedNumberText(String(25.4 * 3))).toBe('76.2');
     expect(storedNumberText('12.3456789012345')).toBe('12.3456789012345');
+    expect(storedNumberText('12.34567890123456')).toBe('12.34567890123456');
     expect(storedNumberText('0.0000001')).toBe('0.0000001');
     expect(storedNumberText('20')).toBe('20');
     expect(storedNumberText('width / 2')).toBe('width / 2');
@@ -267,7 +269,19 @@ describe('the keypad in a project shown in other units', () => {
     expect(onCommit).toHaveBeenCalledWith(38.2, '38.2');
   });
 
+  it('commits a cleaned prefill retyped as the same text as typed', () => {
+    // Review of #2304: retyped `38.1` is 38.1, not the stored noise.
+    const { input, onCommit } = renderKeypad('38.099999999999994', 'mm');
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.change(input, { target: { value: '38.1' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).toHaveBeenCalledWith(38.1, '38.1');
+  });
+
   it('keeps a fine stored number and an expression as written', () => {
+    const finer = renderKeypad('12.34567890123456', 'mm');
+    expect(finer.input.value).toBe('12.34567890123456');
+    cleanup();
     const fine = renderKeypad('12.3456789012345', 'mm');
     expect(fine.input.value).toBe('12.3456789012345');
     fireEvent.keyDown(fine.input, { key: 'Enter' });
