@@ -775,6 +775,78 @@ describe('#2877 sheet export of sampled curves', () => {
     ).toEqual([1]);
   });
 
+  it('keeps a mesh cut’s curves wherever the part sits (#2877 review)', () => {
+    /**
+     * A float32 prism z ∈ [z0 − 1, z0 + 1] over `outline`, its walls one
+     * face each except the `curved` ones, which are one face together, cut
+     * at z0: whether its outline is straight-sided.
+     */
+    const straightSided = (
+      outline: [number, number][],
+      curved: number,
+      z0: number
+    ) => {
+      const vertices: number[] = [];
+      const indices: number[] = [];
+      const faces: { triangleStart: number; triangleCount: number }[] = [
+        { triangleStart: 0, triangleCount: 2 * curved }
+      ];
+      outline.forEach((a, k) => {
+        const b = outline[(k + 1) % outline.length]!;
+        if (k >= curved)
+          faces.push({ triangleStart: indices.length / 3, triangleCount: 2 });
+        const base = vertices.length / 3;
+        vertices.push(
+          ...[a[0], a[1], z0 - 1, b[0], b[1], z0 - 1],
+          ...[b[0], b[1], z0 + 1, a[0], a[1], z0 + 1]
+        );
+        indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      });
+      const n = { x: 0, y: 0, z: 1 };
+      return Array.from(
+        clipBodyToSection(
+          {
+            vertices: Float32Array.from(vertices),
+            indices: Uint32Array.from(indices),
+            faces,
+            edges: []
+          },
+          { normal: n, depth: z0 },
+          { direction: n, x: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 } }
+        ).edgeStraightSided
+      );
+    };
+    // A Ø12 cylinder of 64 facets, at the origin and 2 m out along its axis.
+    const circle = Array.from({ length: 64 }, (_, k): [number, number] => [
+      6 * Math.cos((2 * Math.PI * k) / 64),
+      6 * Math.sin((2 * Math.PI * k) / 64)
+    ]);
+    expect(straightSided(circle, 64, 0)).toEqual([0]);
+    expect(straightSided(circle, 64, 2000)).toEqual([0]);
+    // The 20 m arc's two facets over a flat-sided base, 20 m out.
+    const arc = (t: number): [number, number] => [
+      20000 * Math.sin(t),
+      20000 * Math.cos(t) - 20000
+    ];
+    const shallow: [number, number][] = [
+      arc(-0.004),
+      arc(0),
+      arc(0.004),
+      [80, -50],
+      [-80, -50]
+    ];
+    expect(straightSided(shallow, 2, 20000)).toEqual([0]);
+    // A box stays straight-sided there too.
+    const square: [number, number][] = [
+      [-10, -10],
+      [10, -10],
+      [10, 10],
+      [-10, 10]
+    ];
+    expect(straightSided(square, 0, 2000)).toEqual([1]);
+    expect(straightSided(square, 0, 20000)).toEqual([1]);
+  });
+
   it('keeps the plain bend test for every other line of a view with a mesh cut (#2877 review)', () => {
     const view = {
       viewId: 'dvw_mixed' as DrawingViewId,

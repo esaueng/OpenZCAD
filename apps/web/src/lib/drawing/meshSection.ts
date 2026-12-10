@@ -56,10 +56,14 @@ export interface ClippedBody {
 /**
  * How far, in multiples of a section's weld quantum (its coordinates' size
  * times 1e-7), a cut vertex must lie off the line through its neighbours on
- * the same face for the cut to bend there: far above the rounding of a
- * float32 tessellation, far below any curve's sampling.
+ * the same face for the cut to bend there. A float32 tessellation rounds
+ * each coordinate by up to 6e-8 of its size, so this is a few of its units
+ * in the last place: a part far from the origin keeps its curves (a 12 mm
+ * circle of 64 facets 2 m out, a 20 m arc 20 m out). A curve whose sag is
+ * below that rounding is one the tessellation itself cannot tell from
+ * straight.
  */
-const CUT_BEND_QUANTA = 100;
+const CUT_BEND_QUANTA = 8;
 
 type P3 = [number, number, number];
 
