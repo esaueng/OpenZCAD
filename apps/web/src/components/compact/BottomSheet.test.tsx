@@ -1168,6 +1168,91 @@ describe('BottomSheet at peek on its row', () => {
     expect(sheet().querySelector('.compact-sheet-body[data-page]')).toBeNull();
   });
 
+  it('goes back on the lift of a finger’s tap on Back after a flick, once', () => {
+    // #3064: the tap that stops a flick (the grabber, or a row's swipe)
+    // makes pointer events but no click on Linux and ChromeOS. Back must
+    // still go back, and only one page.
+    render(
+      <Harness
+        hasRoot
+        initial={[
+          { type: 'push', page: page('more') },
+          { type: 'push', page: page('project') },
+          { type: 'push', page: page('file') }
+        ]}
+      >
+        <p>Root</p>
+      </Harness>
+    );
+    const box = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        // Back a 44 px box at the sheet's leading edge, the sheet 400 wide.
+        if (this.getAttribute('aria-label') === 'Back') {
+          return new DOMRect(4, 4, 44, 44);
+        }
+        return this.classList.contains('compact-sheet')
+          ? new DOMRect(0, 0, 400, 400)
+          : box.call(this);
+      }
+    );
+    const shown = () =>
+      sheet().querySelector<HTMLElement>('.compact-sheet-body[data-page]')
+        ?.dataset.page;
+    const back = () => screen.getByRole('button', { name: 'Back' });
+    const finger = (pointerId: number, clientX = 20, clientY = 20) => ({
+      pointerId,
+      pointerType: 'touch',
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX,
+      clientY
+    });
+    try {
+      expect(shown()).toBe('file');
+      // The tap, no click: back one page on the lift. Its press makes no
+      // mousedown.
+      expect(fireEvent.pointerDown(back(), finger(1))).toBe(false);
+      fireEvent.pointerUp(back(), { ...finger(1), buttons: 0 });
+      expect(shown()).toBe('project');
+      // The click the browser may still make of that tap goes back no
+      // further.
+      fireEvent.click(back(), { clientX: 20, clientY: 20 });
+      expect(shown()).toBe('project');
+
+      // An edge swipe begun on Back, out and back to where it started:
+      // the swipe took the press, so its lift is no tap on Back.
+      fireEvent.pointerDown(back(), finger(2, 8));
+      fireEvent.pointerMove(back(), finger(2, 60));
+      expect(
+        sheet().querySelector('.compact-sheet-body[data-page]')
+      ).toHaveClass('is-swiping');
+      fireEvent.pointerMove(back(), finger(2, 9));
+      fireEvent.pointerUp(back(), { ...finger(2, 9), buttons: 0 });
+      expect(shown()).toBe('project');
+      // An edge swipe begun on it, far enough: back once, not twice.
+      fireEvent.pointerDown(back(), finger(3, 8));
+      fireEvent.pointerMove(back(), finger(3, 140));
+      fireEvent.pointerUp(back(), { ...finger(3, 140), buttons: 0 });
+      expect(shown()).toBe('more');
+      // A finger that slid off Back goes nowhere.
+      fireEvent.pointerDown(back(), finger(4, 20, 42));
+      fireEvent.pointerUp(back(), { ...finger(4, 20, 51), buttons: 0 });
+      expect(shown()).toBe('more');
+      // A mouse clicks, as the keyboard and a screen reader do.
+      fireEvent.pointerDown(back(), { ...finger(5), pointerType: 'mouse' });
+      fireEvent.pointerUp(back(), { ...finger(5), pointerType: 'mouse' });
+      expect(shown()).toBe('more');
+      fireEvent.click(back());
+      expect(shown()).toBeUndefined();
+    } finally {
+      vi.restoreAllMocks();
+      // A lift no click followed leaves its swallow armed: end it.
+      window.dispatchEvent(new Event('pointerdown'));
+    }
+  });
+
   it('leaves a row’s own swipe to it, and keeps the row under a page out of focus', () => {
     // The code review: History's rollback swipe, begun at the edge, popped
     // the panel; and the tray drawn through a page pulled down took Tab.
