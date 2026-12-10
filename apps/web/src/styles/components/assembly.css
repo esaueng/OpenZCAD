@@ -653,6 +653,7 @@
 
 .assembly-animate {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-1);
 }
@@ -664,8 +665,12 @@
   padding: 0 var(--sp-3);
 }
 
-.assembly-animate .assembly-select:last-child {
-  flex: 0 0 64px;
+/* #2317: each select keeps the width of its longest choice and its arrow,
+   so "Normal · 1.5 s" shows whole; the row wraps where the panel has no
+   room for all three, and a select never runs past the panel. */
+.assembly-animate .assembly-select {
+  flex: 1 0 auto;
+  max-width: 100%;
 }
 
 .assembly-select {

@@ -21,7 +21,8 @@ import {
 
 /**
  * A cylindrical joint's details in a real browser, at desktop and
- * portrait-tablet widths: its fields show their whole value (#2312).
+ * portrait-tablet widths: its fields show their whole value (#2312) and
+ * its Animate selects their whole choice (#2317).
  */
 const PIVOT: AssemblyFrame = {
   origin: { x: 0, y: 0, z: 0 },
@@ -106,6 +107,21 @@ const textOverflow = (field: Locator) =>
     return context.measureText(input.value).width - room;
   });
 
+/**
+ * How much narrower a select is than the width it takes on its own (its
+ * widest option and its dropdown arrow): above zero, a long choice is cut.
+ */
+const selectShortfall = (select: Locator) =>
+  select.evaluate((element: HTMLSelectElement) => {
+    const probe = element.cloneNode(true) as HTMLSelectElement;
+    probe.style.cssText =
+      'position:absolute;visibility:hidden;width:auto;min-width:0;max-width:none;flex:none';
+    element.parentElement!.append(probe);
+    const natural = probe.getBoundingClientRect().width;
+    probe.remove();
+    return natural - element.getBoundingClientRect().width;
+  });
+
 const VIEWPORTS = [
   { name: 'desktop', width: 1280, height: 800 },
   { name: 'portrait tablet', width: 820, height: 1180 }
@@ -135,6 +151,32 @@ for (const viewport of VIEWPORTS) {
         ).toBeLessThanOrEqual(0);
         // Widened, it still fits the panel rather than spilling past it.
         const box = (await field.boundingBox())!;
+        expect(box.x + box.width, `${name} spills`).toBeLessThanOrEqual(
+          outer.x + outer.width + 0.5
+        );
+      }
+    }
+  );
+
+  test(
+    `the Speed and Playback selects show their choice at ${viewport.name} width (#2317)`,
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize(viewport);
+      const details = await openJoint(page, slider([0, 4.25]));
+      const outer = (await details.boundingBox())!;
+      const animate = details.getByRole('group', { name: 'Animate' });
+      const speed = animate.getByRole('combobox', { name: 'Speed' });
+      await speed.selectOption({ label: 'Normal · 1.5 s' });
+      await expect(speed).toHaveValue('1.5');
+      for (const name of ['Speed', 'Playback']) {
+        const select = animate.getByRole('combobox', { name });
+        expect(
+          await selectShortfall(select),
+          `${name} is cut off`
+        ).toBeLessThanOrEqual(0.5);
+        const box = (await select.boundingBox())!;
         expect(box.x + box.width, `${name} spills`).toBeLessThanOrEqual(
           outer.x + outer.width + 0.5
         );
