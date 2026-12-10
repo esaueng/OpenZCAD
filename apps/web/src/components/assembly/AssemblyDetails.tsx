@@ -60,7 +60,8 @@ import {
   sweepUnavailableReason,
   unitSymbol,
   unsolvedReasonText,
-  useAnimatePrefs
+  useAnimatePrefs,
+  viewDragDofChoices
 } from '../../lib/assembly/assemblyUi';
 import { formatStudyTime } from '../../lib/assembly/motionStudy';
 import { AssemblyNameField } from './AssemblyNameField';
@@ -259,6 +260,9 @@ export function JointDetails({
   // drag picks the joint above a part.
   const closesLoop = model.loops.solved.has(joint.id);
   const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
+  // #2379: which of a ball's turns a drag in the view moves.
+  const dragChoices = viewDragDofChoices(joint.kind);
+  const dragDof = useAssemblyRuntime((s) => s.dragDofs.get(joint.id) ?? 0);
   // A joint coupled to the loop from outside it is no joint of the loop,
   // but its own refused value is still its notice (AS09 slice 4).
   const notice =
@@ -360,8 +364,38 @@ export function JointDetails({
       <p className="assembly-details-kind">
         {JOINT_KIND_META[joint.kind].label} ·{' '}
         {JOINT_KIND_META[joint.kind].hint.toLowerCase()}. Drag the moving part
-        in the view, or set a value here.
+        in the view
+        {dragChoices ? ` to set ${dofLabel(joint.kind, dragDof)}` : ''}, or set
+        a value here.
       </p>
+      {dragChoices ? (
+        <div className="assembly-drag-choice">
+          <span className="assembly-muted">Drag turns</span>
+          <span
+            className="assembly-segmented oz-segmented"
+            role="group"
+            aria-label="Drag in the view sets"
+          >
+            {dragChoices.map((dof) => {
+              const label = dofLabel(joint.kind, dof);
+              const active = dof === dragDof;
+              return (
+                <button
+                  key={dof}
+                  type="button"
+                  className={active ? 'oz-segment is-active' : 'oz-segment'}
+                  aria-pressed={active}
+                  aria-label={label}
+                  title={`Drag in the view sets ${label}`}
+                  onClick={() => assemblyRuntime.setDragDof(joint.id, dof)}
+                >
+                  {label.replace(/^Turn /, '')}
+                </button>
+              );
+            })}
+          </span>
+        </div>
+      ) : null}
       {unsolved ? (
         <p className="assembly-banner" role="status">
           <TriangleAlert size={14} aria-hidden="true" />

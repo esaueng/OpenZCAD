@@ -637,6 +637,14 @@
   border-radius: var(--radius-md);
 }
 
+/* #2379: which of a ball joint's turns a drag in the view sets. */
+.assembly-drag-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-xs);
+}
+
 .assembly-dof-block {
   display: flex;
   flex-direction: column;
