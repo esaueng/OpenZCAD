@@ -776,6 +776,31 @@ describe('endpoint node merging does not depend on object order (#2837)', () => 
     const result = expectOneResult(results);
     expect(result.areas).toEqual([expect.closeTo(100, 1)]);
   });
+  it('does not report an end open that extraction joins at the cutoff', () => {
+    // Same corner gap as below without the divider: the outline closes, so
+    // no end may be called open (add_sketch rejects open-endpoint and
+    // gap-within-tolerance diagnostics).
+    const x = 9.997806834748455e-7;
+    const y = 2.0942419883356957e-8;
+    const analysis = computeSketchProfileAnalysis(
+      [
+        line(0, 0, 0, -10),
+        line(0, -10, 10, -10),
+        line(10, -10, 10, y),
+        line(x, y, 10, y)
+      ],
+      resolve
+    );
+    expect(analysis.profiles).toHaveLength(1);
+    expect(
+      analysis.diagnostics.filter(
+        (diagnostic) =>
+          diagnostic.code === 'open-endpoint' ||
+          diagnostic.code === 'gap-within-tolerance'
+      )
+    ).toEqual([]);
+  });
+
   it('merges profiles whose corner gap sits at the tolerance cutoff', () => {
     // The gap (x, y) is within tolerance by the endpoint-merging test but
     // measures just beyond it with Math.hypot. Extraction closed both cells;

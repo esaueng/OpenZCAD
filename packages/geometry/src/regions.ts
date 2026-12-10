@@ -926,15 +926,19 @@ function resolveSketchCurves(
           { x: partner.bx, y: partner.by }
         ) <= tolerance
     );
+  // The test endpoint merging uses, so an end extraction joins is never
+  // reported open at the cutoff.
+  const joins = (
+    left: Vec2Like,
+    right: Vec2Like,
+    within: number = tolerance
+  ): boolean =>
+    withinMergeTolerance(left.x - right.x, left.y - right.y, within);
   const endpointDegrees = endpoints.map(
     (endpoint, index) =>
       endpoints.filter(
         (candidate, candidateIndex) =>
-          candidateIndex !== index &&
-          Math.hypot(
-            candidate.point.x - endpoint.point.x,
-            candidate.point.y - endpoint.point.y
-          ) <= tolerance
+          candidateIndex !== index && joins(candidate.point, endpoint.point)
       ).length
   );
   endpoints.forEach((endpoint, index) => {
@@ -945,11 +949,10 @@ function resolveSketchCurves(
       if (candidateIndex === index) {
         return false;
       }
-      const distance = Math.hypot(
-        candidate.point.x - endpoint.point.x,
-        candidate.point.y - endpoint.point.y
+      return (
+        !joins(candidate.point, endpoint.point) &&
+        joins(candidate.point, endpoint.point, tolerance * 4)
       );
-      return distance > tolerance && distance <= tolerance * 4;
     });
     diagnostics.push({
       code: near ? 'gap-within-tolerance' : 'open-endpoint',
