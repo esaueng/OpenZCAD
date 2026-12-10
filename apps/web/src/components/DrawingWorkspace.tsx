@@ -6284,7 +6284,12 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         .map((view) =>
           view.exploded
             ? explodedViewRefusal(
-                { bodyIds: view.bodyIds.map((id) => targets.get(id) ?? id) },
+                {
+                  // As the Update saves them: one id per body.
+                  bodyIds: [
+                    ...new Set(view.bodyIds.map((id) => targets.get(id) ?? id))
+                  ]
+                },
                 explodedRefusals
               )
             : null
