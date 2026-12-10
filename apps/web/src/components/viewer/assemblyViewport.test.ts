@@ -42,8 +42,11 @@ const PIVOT: AssemblyFrame = {
   xAxis: { x: 1, y: 0, z: 0 }
 };
 
-/** Blade A grounded, blade B on a 0°–35° revolute about the world Z axis. */
-function scissors() {
+/**
+ * Blade A grounded, blade B on a 0°–35° revolute about the world Z axis, or
+ * on an unlimited ball at the same pivot.
+ */
+function scissors(kind: 'revolute' | 'ball' = 'revolute') {
   const manager = new CommandManager(
     createProjectDocument('Scissors', toUserId('user_viewport'))
   );
@@ -69,11 +72,12 @@ function scissors() {
       joint: {
         id: 'joint_pivot',
         name: 'Pivot',
-        kind: 'revolute',
+        kind,
         parent: { componentId: 'comp_a', frame: PIVOT },
         child: { componentId: 'comp_b', frame: PIVOT },
-        values: [0],
-        limits: [{ min: 0, max: 90 }]
+        ...(kind === 'ball'
+          ? { values: [0, 0, 0], limits: [null, null, null] }
+          : { values: [0], limits: [{ min: 0, max: 90 }] })
       }
     })
   );
@@ -416,6 +420,38 @@ describe('Assemble viewport', () => {
     expect(getAssemblyRuntime().overrides.get('joint_pivot')).toEqual([12]);
     pointer('pointerup', 40 * Math.cos(a12), 40 * Math.sin(a12));
     expect(committed).toEqual([{ joint_pivot: [12] }]);
+    viewport.dispose();
+  });
+
+  it('drags the ball turn chosen in its details and names it on the chip (#2379)', () => {
+    const { document: doc, b } = scissors('ball');
+    const committed: Record<string, number[]>[] = [];
+    registerAssemblyCommitHandlers({
+      commitPose: (values) => committed.push(values),
+      createJoint: () => undefined
+    });
+    assemblyRuntime.setActive(true);
+    assemblyRuntime.setDragDof('joint_pivot', 1);
+    const { viewport, pointer, host, look } = harness(b, () =>
+      onBlade(b, new THREE.Vector3(40, 0, 1))
+    );
+    // Turn Y turns about world Y here: look along it.
+    look.direction.set(0, 1, 0);
+    viewport.setView(
+      buildAssemblyView(doc, { ...VIEW_RUNTIME, overrides: new Map() })
+    );
+    // The ray runs at z = 50, so the pointer sits at (x, 0, 50): from
+    // x = 40 to x = −10 it turns −49.97° about +Y, a −50° step.
+    pointer('pointerdown', 40, 0);
+    pointer('pointermove', -10, 0);
+    expect(getAssemblyRuntime().overrides.get('joint_pivot')).toEqual([
+      0, -50, 0
+    ]);
+    expect(host.querySelector('.move-gizmo-hud')?.textContent).toBe(
+      'Turn Y -50.0°'
+    );
+    pointer('pointerup', -10, 0);
+    expect(committed).toEqual([{ joint_pivot: [0, -50, 0] }]);
     viewport.dispose();
   });
 
