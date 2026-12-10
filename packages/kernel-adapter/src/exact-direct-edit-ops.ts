@@ -551,17 +551,28 @@ function throughHoleHeldEnds(
   // Radial and profile comparisons use a tolerance scaled by the wall's
   // radius, not its length: on a long bore the rim tolerance would pass a
   // shallow groove as a step in, or miss a shallow step.
+  // A boolean or a STEP file can split the surface into several faces (two
+  // half-cones, say) that meet along edges of their own: `faces` are judged
+  // together as one face, bounded by the edges no two of them share.
   const fine = Math.max(DIRECT_EDIT_TOLERANCE, geometry.radius * 1e-6);
-  const turnsInward = (candidate: number, at: number, outward: number) => {
-    const type = surfaceTypeOf(kernel, candidate);
-    if (type !== 'cone' && type !== 'torus') return false;
-    const { rings, partial, strays } = fullRings(
-      kernel.getFaceEdges(candidate),
-      fine
-    );
+  const turnsInward = (faces: number[], at: number, outward: number) => {
+    const type = surfaceTypeOf(kernel, faces[0]!);
+    if (
+      (type !== 'cone' && type !== 'torus') ||
+      faces.some((candidate) => surfaceTypeOf(kernel, candidate) !== type)
+    )
+      return false;
+    const group = new Set(faces);
+    const owners = (edge: number) => facesOfEdge.get(edge) ?? [];
+    const boundary = new Set<number>();
+    for (const candidate of faces)
+      for (const edge of kernel.getFaceEdges(candidate))
+        if (owners(edge).filter((owner) => group.has(owner)).length < 2)
+          boundary.add(edge);
+    const { rings, partial, strays } = fullRings(boundary, fine);
     if (
       partial.length > 0 ||
-      strays.some((edge) => across(edge, candidate).length > 0)
+      strays.some((edge) => owners(edge).some((owner) => !group.has(owner)))
     )
       return false;
     const rimIndex = rings.findIndex(
@@ -574,29 +585,31 @@ function throughHoleHeldEnds(
     const past = (position: number) => (position - at) * outward >= -fine;
     const profile: { at: number; radius: number }[] = [];
     try {
-      const mesh = kernel.tessellateFace(
-        candidate,
-        Math.max(fine, geometry.radius * 1e-3)
-      );
-      try {
-        const positions = mesh.positions;
-        for (let index = 0; index + 2 < positions.length; index += 3) {
-          const offset = subtract(
-            {
-              x: positions[index]!,
-              y: positions[index + 1]!,
-              z: positions[index + 2]!
-            },
-            geometry.axisStart
-          );
-          const along = dot(offset, axis);
-          profile.push({
-            at: along,
-            radius: length(subtract(offset, scale(axis, along)))
-          });
+      for (const candidate of faces) {
+        const mesh = kernel.tessellateFace(
+          candidate,
+          Math.max(fine, geometry.radius * 1e-3)
+        );
+        try {
+          const positions = mesh.positions;
+          for (let index = 0; index + 2 < positions.length; index += 3) {
+            const offset = subtract(
+              {
+                x: positions[index]!,
+                y: positions[index + 1]!,
+                z: positions[index + 2]!
+              },
+              geometry.axisStart
+            );
+            const along = dot(offset, axis);
+            profile.push({
+              at: along,
+              radius: length(subtract(offset, scale(axis, along)))
+            });
+          }
+        } finally {
+          mesh.free();
         }
-      } finally {
-        mesh.free();
       }
     } catch {
       return false;
@@ -624,7 +637,8 @@ function throughHoleHeldEnds(
         )
       );
     }
-    const record = analyticSurfaceRecord(kernel, candidate);
+    // Every face's vertices are checked against this one face's profile.
+    const record = analyticSurfaceRecord(kernel, faces[0]!);
     const centre = finiteVec3(record?.center);
     const major = record?.majorRadius;
     const minor = record?.minorRadius;
@@ -692,11 +706,27 @@ function throughHoleHeldEnds(
     if (planes.length === 0) return false;
     const normals = planes.map(squarePlane);
     if (normals.some((normal) => normal === null)) {
-      const isHeld = planes.every((neighbour, index) =>
-        normals[index]
-          ? dot(normals[index], axis) * outward < 0
-          : turnsInward(neighbour, at, outward)
-      );
+      // Curved faces that meet one another are pieces of one surface.
+      const curved = new Set(planes.filter((_, index) => !normals[index]));
+      const groups: number[][] = [];
+      const grouped = new Set<number>();
+      for (const first of curved) {
+        if (grouped.has(first)) continue;
+        const group = [first];
+        grouped.add(first);
+        for (let index = 0; index < group.length; index++)
+          for (const edge of kernel.getFaceEdges(group[index]!))
+            for (const next of across(edge, group[index]!))
+              if (curved.has(next) && !grouped.has(next)) {
+                grouped.add(next);
+                group.push(next);
+              }
+        groups.push(group);
+      }
+      const isHeld =
+        normals.every(
+          (normal) => normal === null || dot(normal, axis) * outward < 0
+        ) && groups.every((group) => turnsInward(group, at, outward));
       if (isHeld) heldAcross.push(...planes);
       return isHeld;
     }

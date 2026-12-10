@@ -77,10 +77,16 @@ function groovedBore(kernel: RemusKernel) {
 }
 
 /**
- * The same solid with the Ø10.9 circle at `z` split into two semicircular
- * edges, as a boolean or a STEP file can leave it: the surfaces are untouched.
+ * The same solid with the circle of `diameter` at `z` split into two
+ * semicircular edges, as a boolean or a STEP file can leave it: the surfaces
+ * are untouched.
  */
-function splitRim(kernel: RemusKernel, solid: number, z: number) {
+function splitRim(
+  kernel: RemusKernel,
+  solid: number,
+  z: number,
+  diameter = BORE
+) {
   interface Circle {
     center: number[];
     radius: number;
@@ -113,7 +119,7 @@ function splitRim(kernel: RemusKernel, solid: number, z: number) {
     return (
       circle !== undefined &&
       Math.abs(circle.center[2]! - z) < 1e-9 &&
-      Math.abs(circle.radius - BORE / 2) < 1e-9
+      Math.abs(circle.radius - diameter / 2) < 1e-9
     );
   });
   expect(index).toBeGreaterThanOrEqual(0);
@@ -159,7 +165,142 @@ function splitRim(kernel: RemusKernel, solid: number, z: number) {
   expect(
     Array.from(kernel.getSolidEdges(copy!)).filter(
       (candidate) =>
-        Math.abs(kernel.edgeLength(candidate) - (Math.PI * BORE) / 2) < 1e-6
+        Math.abs(kernel.edgeLength(candidate) - (Math.PI * diameter) / 2) < 1e-6
+    )
+  ).toHaveLength(2);
+  return copy!;
+}
+
+/**
+ * The conical step with its cone split into two half-cones along two straight
+ * generators, as a STEP file often leaves a cone: each half carries half of
+ * each rim, and only the pair runs the full revolution.
+ */
+function splitConicalStep(kernel: RemusKernel) {
+  interface Use {
+    edge: number;
+    forward: boolean;
+  }
+  const solid = splitRim(
+    kernel,
+    splitRim(kernel, conicalStep(kernel), 5),
+    4,
+    7.5
+  );
+  const arena = JSON.parse(
+    new TextDecoder().decode(kernel.serializeSolids(Uint32Array.of(solid)))
+  ) as {
+    vertices: { point: number[] }[];
+    edges: Record<string, unknown>[];
+    faces: { surface: Record<string, unknown>; outer_wire: number }[];
+    wires: { edges: Use[] }[];
+    shells: { faces: number[] }[];
+    boundary_authority: {
+      faces: { outer_loop: number }[];
+      loops: { coedges: number[] }[];
+      coedges: Use[];
+    };
+  };
+  const edgeOf = (use: Use) =>
+    arena.edges[use.edge] as {
+      start: number;
+      end: number;
+      curve: { Circle?: { center: number[] } } | string;
+    };
+  const face = arena.faces.findIndex((value) => 'Cone' in value.surface);
+  expect(face).toBeGreaterThanOrEqual(0);
+  const wire = arena.faces[face]!.outer_wire;
+  const authority = arena.boundary_authority;
+  const loop = authority.faces[face]!.outer_loop;
+  const arcs = (z: number) =>
+    arena.wires[wire]!.edges.filter((use) => {
+      const curve = edgeOf(use).curve;
+      return (
+        typeof curve !== 'string' &&
+        curve.Circle !== undefined &&
+        Math.abs(curve.Circle.center[2]! - z) < 1e-9
+      );
+    });
+  const upper = arcs(5);
+  const lower = arcs(4);
+  expect(upper).toHaveLength(2);
+  expect(lower).toHaveLength(2);
+  const first = (use: Use) => edgeOf(use)[use.forward ? 'start' : 'end'];
+  const last = (use: Use) => edgeOf(use)[use.forward ? 'end' : 'start'];
+  const bearing = (vertex: number) => {
+    const [x, y] = arena.vertices[vertex]!.point as [number, number];
+    return Math.atan2(y, x);
+  };
+  const aligned = (a: number, b: number) =>
+    Math.abs(Math.sin(bearing(a) - bearing(b))) < 1e-9 &&
+    Math.cos(bearing(a) - bearing(b)) > 0;
+  // One straight generator per split point, shared by both halves.
+  const generators = new Map<number, number>();
+  const generator = (from: number, to: number): Use => {
+    const known = generators.get(from) ?? generators.get(to);
+    if (known !== undefined) return { edge: known, forward: false };
+    const edge =
+      arena.edges.push({
+        start: from,
+        end: to,
+        curve: 'Line',
+        tolerance: 1e-7,
+        trim: null
+      }) - 1;
+    generators.set(from, edge);
+    generators.set(to, edge);
+    return { edge, forward: true };
+  };
+  upper.forEach((top, index) => {
+    const bottom = lower.find(
+      (use) => aligned(last(top), first(use)) && aligned(first(top), last(use))
+    );
+    expect(bottom).toBeDefined();
+    const uses = [
+      top,
+      generator(last(top), first(bottom!)),
+      bottom!,
+      generator(last(bottom!), first(top))
+    ];
+    const target = index === 0 ? wire : arena.wires.length;
+    const targetLoop = index === 0 ? loop : authority.loops.length;
+    arena.wires[target] = { ...arena.wires[wire]!, edges: uses };
+    authority.loops[targetLoop] = {
+      ...authority.loops[loop]!,
+      coedges: uses.map(
+        (use) =>
+          authority.coedges.push({
+            ...use,
+            periodic_winding: [0, 0]
+          } as Use) - 1
+      )
+    };
+    if (index !== 0) {
+      arena.shells[0]!.faces.push(
+        arena.faces.push({ ...arena.faces[face]!, outer_wire: target }) - 1
+      );
+      authority.faces.push({
+        ...authority.faces[face]!,
+        outer_loop: targetLoop
+      });
+    }
+  });
+  // Drop the coedges no loop uses any more (the old cone's seam).
+  const kept: Use[] = [];
+  for (const each of authority.loops)
+    each.coedges = each.coedges.map(
+      (coedge) => kept.push(authority.coedges[coedge]!) - 1
+    );
+  authority.coedges = kept;
+  const text = JSON.stringify(arena, (_key, value: unknown) =>
+    Object.is(value, -0) ? '__negative_zero__' : value
+  ).replaceAll('"__negative_zero__"', '-0.0');
+  const [copy] = kernel.deserializeSolids(new TextEncoder().encode(text));
+  expect(kernel.validateSolid(copy!)).toBe(0);
+  expect(
+    Array.from(kernel.getSolidFaces(copy!)).filter(
+      (candidate) =>
+        measureFaceGeometry(kernel, candidate)?.surfaceType === 'cone'
     )
   ).toHaveLength(2);
   return copy!;
@@ -709,6 +850,42 @@ describe('widening a bore wall stops at a bead, cone or round at its end (#2794)
       );
     }
   );
+
+  it('stops at a conical step split into two half-cones as at a whole one', () => {
+    // Each half-cone carries only half of each rim; the pair together is the
+    // step. The cut keeps the cone, which the boolean merges back into one
+    // face, and leaves exactly the part the unsplit step gives.
+    const kernel = new RemusKernel();
+    const solid = splitConicalStep(kernel);
+    const volume = kernel.volume(solid, 1e-5);
+
+    const resized = resize(kernel, solid, { diameter: BORE, from: 5 }, WIDER);
+
+    expect(resized.held).toMatchObject({ start: true, end: false });
+    expect(kernel.validateSolid(resized.solid)).toBe(0);
+    const whole = resize(
+      kernel,
+      conicalStep(kernel),
+      { diameter: BORE, from: 5 },
+      WIDER
+    );
+    // Class, diameter, span and area; the split's extra vertices move a
+    // face's measured centre.
+    const sized = (faces: string[]) =>
+      faces.map((face) =>
+        face
+          .split(' ')
+          .filter((_, field) => field !== 2)
+          .join(' ')
+      );
+    expect(sized(facesOf(kernel, resized.solid))).toEqual(
+      sized(facesOf(kernel, whole.solid))
+    );
+    expect(kernel.volume(resized.solid, 1e-5)).toBeCloseTo(
+      volume - ring(WIDER, BORE) * 11,
+      6
+    );
+  });
 
   it('does not hold a wall end on a groove, which is not a step in', () => {
     // A groove's torus bulges out past the wall, so the material just past
