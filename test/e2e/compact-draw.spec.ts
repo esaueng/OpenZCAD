@@ -1109,4 +1109,76 @@ test.describe('Draw in the compact sheet', () => {
       expect(reached).toHaveLength(25);
     }
   );
+
+  test(
+    'renames, duplicates and moves a sheet with the tap that stops a flick',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      // #2411: as Delete (#2406), a sheet row's Rename, Duplicate and Move
+      // run on the lift of the tap right after the grabber was flicked, which
+      // makes no click on Linux and ChromeOS; each runs once.
+      test.setTimeout(240_000);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      await dropTapAfterFling(page);
+      await openScissorsInDraw(page, SIZES[0]!);
+      await trayButton(page, 'New sheet').tap();
+      await expect(
+        canvas(page).locator('[data-view="top"]:not(.is-placeholder)')
+      ).toHaveCount(1, { timeout: 60_000 });
+      await openPage(page, 'Sheets');
+      const list = sheet(page).getByRole('list', { name: 'Sheets' });
+      const names = () =>
+        list.locator('.compact-menu-row .compact-menu-label').allTextContents();
+      await expect.poll(names).toEqual(['Sheet 1']);
+
+      // A plain tap renames: the field opens focused, as with a click.
+      await sheet(page).getByRole('button', { name: 'Rename Sheet 1' }).tap();
+      const field = sheet(page).getByRole('textbox', { name: 'Sheet name' });
+      await expect(field).toBeFocused();
+      await field.press('Escape');
+      await expect(field).toHaveCount(0);
+
+      const grabber = sheet(page).getByRole('slider', { name: 'Sheet height' });
+      /** Flicks the grabber from half to full: the next tap stops a fling. */
+      const flick = async () => {
+        if ((await sheet(page).getAttribute('data-detent')) === 'full') {
+          await grabber.press('ArrowDown');
+          await expect(sheet(page)).toHaveAttribute('data-detent', 'half');
+        }
+        // From where the grabber rests, not where its spring passes.
+        await waitForSurfacesToSettle(page, ['.compact-sheet']);
+        const grip = (await grabber.boundingBox())!;
+        const x = grip.x + grip.width / 2;
+        await touchDrag(
+          page,
+          { x, y: grip.y + grip.height / 2 },
+          { x: x + 12, y: 4 }
+        );
+        await expect(sheet(page)).toHaveAttribute('data-detent', 'full');
+      };
+      const tapAfterFlick = async (name: string) => {
+        await flick();
+        await sheet(page).getByRole('button', { name, exact: true }).tap();
+      };
+
+      await tapAfterFlick('Duplicate Sheet 1');
+      await expect(list.getByRole('listitem')).toHaveCount(2);
+      const [, copy] = await names();
+      expect(copy).toBeTruthy();
+      expect(copy).not.toBe('Sheet 1');
+      await tapAfterFlick('Move Sheet 1 down');
+      await expect.poll(names).toEqual([copy, 'Sheet 1']);
+      await tapAfterFlick('Move Sheet 1 up');
+      await expect.poll(names).toEqual(['Sheet 1', copy]);
+      await tapAfterFlick('Rename Sheet 1');
+      await expect(field).toBeFocused();
+      await field.fill('Plan');
+      await field.press('Enter');
+      await expect.poll(names).toEqual(['Plan', copy]);
+      // Each ran once: one copy made, nothing else moved.
+      await expect(list.getByRole('listitem')).toHaveCount(2);
+      expect(errors).toEqual([]);
+    }
+  );
 });

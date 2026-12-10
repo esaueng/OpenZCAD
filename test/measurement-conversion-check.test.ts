@@ -22,6 +22,7 @@ import {
 import {
   applyKeptMeasurementCheck,
   checkKeptMeasurementsAcrossConversion,
+  keptMeasurementsChecked,
   lostKeptMeasurementsSentence
 } from '../apps/web/src/lib/measurementConversionCheck';
 import {
@@ -252,7 +253,33 @@ describe(
         'unresolved'
       ]);
       const revision = document.version + 1;
-      const kept = applyKeptMeasurementCheck(rows, check, revision, inch);
+      // That refresh re-attached each cylinder target (named by lineage)
+      // but not the Boolean's: every row now names faces or edges in two
+      // units. The check still finishes each of them (#2999).
+      for (const row of unchecked)
+        expect(
+          new Set(
+            row.targets.map((target) => target.identityUnit ?? row.sourceUnit)
+          )
+        ).toEqual(new Set(['inch', 'mm']));
+      const finished = applyKeptMeasurementCheck(
+        unchecked,
+        check,
+        'inch',
+        revision,
+        inch
+      );
+      for (const [index, row] of finished.entries()) {
+        expect(row.status, row.kind).toBe('current');
+        expect(row.result.value).toBeCloseTo(mm[index]! / INCH, 9);
+      }
+      const kept = applyKeptMeasurementCheck(
+        rows,
+        check,
+        'inch',
+        revision,
+        inch
+      );
       expect(kept.every((row) => row.sourceRevision === revision)).toBe(true);
       const reopened = refreshMeasurements(kept, inch, revision, {
         force: true,
@@ -356,9 +383,9 @@ describe('the conversion check of kept rows', () => {
       ' The kept measurement “Top area” could not be re-attached and shows Unresolved; measure it again.'
     );
     // A lost row is left to the workbench as it was kept.
-    expect(applyKeptMeasurementCheck([row], check, 2, [converted])[0]).toBe(
-      row
-    );
+    expect(
+      applyKeptMeasurementCheck([row], check, 'inch', 2, [converted])[0]
+    ).toBe(row);
   });
 
   it('does not blame the conversion for a row already unresolved', () => {
@@ -387,7 +414,9 @@ describe('the conversion check of kept rows', () => {
       { unit: 'inch', bodies: [inchBody], revision: 1 }
     );
     expect(check.lost).toEqual([]);
-    const [attached] = applyKeptMeasurementCheck([row], check, 2, [inchBody]);
+    const [attached] = applyKeptMeasurementCheck([row], check, 'inch', 2, [
+      inchBody
+    ]);
     expect(attached!.sourceUnit).toBe('inch');
     expect(attached!.sourceRevision).toBe(2);
     expect(attached!.targets[0]!.hash).toBe(904);
@@ -403,7 +432,7 @@ describe('the conversion check of kept rows', () => {
       annotation: undefined
     };
     expect(
-      applyKeptMeasurementCheck([refreshed], check, 4, [inchBody])[0]
+      applyKeptMeasurementCheck([refreshed], check, 'inch', 4, [inchBody])[0]
     ).toMatchObject({
       sourceUnit: 'inch',
       status: 'current',
@@ -419,7 +448,7 @@ describe('the conversion check of kept rows', () => {
       visible: false
     };
     expect(
-      applyKeptMeasurementCheck([edited], check, 2, [inchBody])[0]
+      applyKeptMeasurementCheck([edited], check, 'inch', 2, [inchBody])[0]
     ).toMatchObject({
       label: 'Lid',
       renamed: true,
@@ -435,13 +464,15 @@ describe('the conversion check of kept rows', () => {
         targets: [{ ...row.targets[0]!, topologyId: 'face:99', hash: 99 }]
       }
     ];
-    expect(applyKeptMeasurementCheck(repicked, check, 2, [inchBody])).toBe(
-      repicked
-    );
+    expect(
+      applyKeptMeasurementCheck(repicked, check, 'inch', 2, [inchBody])
+    ).toBe(repicked);
     // A row already in the new unit (installed, or re-attached by the
     // workbench) is not installed again.
     const list = [attached!];
-    expect(applyKeptMeasurementCheck(list, check, 5, [inchBody])).toBe(list);
+    expect(applyKeptMeasurementCheck(list, check, 'inch', 5, [inchBody])).toBe(
+      list
+    );
 
     // The converted face edited away before the converted bodies arrived
     // (a suppressed Boolean): the row keeps the identity it was kept with,
@@ -449,17 +480,199 @@ describe('the conversion check of kept rows', () => {
     // is not there.
     const kept = [row];
     expect(
-      applyKeptMeasurementCheck(kept, check, 2, [body(1 / INCH, [])])
+      applyKeptMeasurementCheck(kept, check, 'inch', 2, [body(1 / INCH, [])])
     ).toBe(kept);
-    expect(applyKeptMeasurementCheck(kept, check, 2, [])).toBe(kept);
+    expect(applyKeptMeasurementCheck(kept, check, 'inch', 2, [])).toBe(kept);
+
+    // A face edited before the converted bodies arrived, keeping its
+    // fingerprint (#2999): the reading installed is the edited face's, not
+    // the one the check took on the build before the edit.
+    const resized = topFace(1 / INCH, 904);
+    const [reread] = applyKeptMeasurementCheck(kept, check, 'inch', 6, [
+      body(1 / INCH, [
+        {
+          ...resized,
+          geometry: { ...resized.geometry!, area: 150 / INCH ** 2 }
+        }
+      ])
+    ]);
+    expect(reread).toMatchObject({
+      status: 'current',
+      sourceRevision: 6
+    });
+    expect(reread!.result.value).toBeCloseTo(150 / INCH ** 2, 12);
+
+    // A row a refresh in inches already rescaled (the face absent then,
+    // #2999) still names what was checked, and installs once it is back.
+    const [rescaled] = refreshMeasurements(kept, [body(1 / INCH, [])], 3, {
+      force: true,
+      unit: 'inch'
+    });
+    expect(rescaled).toMatchObject({
+      status: 'unresolved',
+      sourceUnit: 'inch'
+    });
+    const [returned] = applyKeptMeasurementCheck(
+      [rescaled!],
+      check,
+      'inch',
+      4,
+      [inchBody]
+    );
+    expect(returned).toMatchObject({ status: 'current', sourceRevision: 4 });
+    expect(returned!.targets[0]!.hash).toBe(904);
 
     // Two converted faces sharing the checked fingerprint: the row would be
     // ambiguous there, so it keeps the identity a restored checkpoint
     // resolves it by.
     expect(
-      applyKeptMeasurementCheck(kept, check, 2, [
+      applyKeptMeasurementCheck(kept, check, 'inch', 2, [
         body(1 / INCH, [topFace(1 / INCH, 904), topFace(1 / INCH, 904)])
       ])
     ).toBe(kept);
+  });
+
+  it('binds the commit to the rows the check read (#2999)', () => {
+    const row = keptArea();
+    // The source build names the face by another fingerprint (a face named
+    // by lineage, resized): the workbench's refresh renames it the same way.
+    const renamed = body(1, [{ ...topFace(1, 22), topologyId: 'face:21' }]);
+    const check = checkKeptMeasurementsAcrossConversion(
+      'project-1',
+      [row],
+      { unit: 'mm', bodies: [renamed], revision: 1 },
+      {
+        unit: 'inch',
+        bodies: [body(1 / INCH, [topFace(1 / INCH, 904)])],
+        revision: 1
+      }
+    );
+    const [refreshed] = refreshMeasurements([row], [renamed], 1, {
+      force: true,
+      unit: 'mm'
+    });
+    expect(refreshed!.targets[0]!.hash).toBe(22);
+    expect(keptMeasurementsChecked([row], check, [refreshed!])).toBe(true);
+    expect(keptMeasurementsChecked([row], check, [])).toBe(true);
+    expect(
+      keptMeasurementsChecked([row], check, [{ ...row, label: 'Lid' }])
+    ).toBe(true);
+    // A row the check never read, or one naming another face.
+    expect(
+      keptMeasurementsChecked([row], check, [row, { ...row, id: 'added' }])
+    ).toBe(false);
+    expect(
+      keptMeasurementsChecked([row], check, [
+        { ...row, targets: [{ ...row.targets[0]!, hash: 99 }] }
+      ])
+    ).toBe(false);
+    expect(keptMeasurementsChecked([], undefined, [row])).toBe(false);
+  });
+
+  it('installs a body row too, measured on the bodies on screen (#2999)', () => {
+    // A body target is named the same in every unit: still kept in mm, the
+    // row is not yet installed, and a resize before the first inch build
+    // gives the volume read there.
+    const row = createSmartMeasurement(
+      source,
+      { bodyId: BODY, kind: 'body' },
+      undefined,
+      1,
+      'mm'
+    )!;
+    const inchBody = body(1 / INCH, [topFace(1 / INCH, 904)]);
+    const check = checkKeptMeasurementsAcrossConversion(
+      'project-1',
+      [row],
+      { unit: 'mm', bodies: [source], revision: 1 },
+      { unit: 'inch', bodies: [inchBody], revision: 1 }
+    );
+    const resized = { ...inchBody, volume: 2 * inchBody.volume };
+    const installed = applyKeptMeasurementCheck([row], check, 'inch', 3, [
+      resized
+    ]);
+    expect(installed[0]).toMatchObject({
+      status: 'current',
+      sourceUnit: 'inch',
+      sourceRevision: 3
+    });
+    expect(installed[0]!.result.value).toBeCloseTo(2000 / INCH ** 3, 12);
+    // Installed once: later refreshes leave it to the workbench.
+    expect(
+      applyKeptMeasurementCheck(installed, check, 'inch', 4, [resized])
+    ).toBe(installed);
+  });
+
+  it('falls back to the row as read on an older source-unit checkpoint (#2999)', () => {
+    const row = keptArea();
+    // Checked after an edit the source build names by another fingerprint.
+    const renamed = body(1, [{ ...topFace(1, 22), topologyId: 'face:21' }]);
+    const inchBody = body(1 / INCH, [topFace(1 / INCH, 904)]);
+    const check = checkKeptMeasurementsAcrossConversion(
+      'project-1',
+      [row],
+      { unit: 'mm', bodies: [renamed], revision: 2 },
+      { unit: 'inch', bodies: [inchBody], revision: 2 }
+    );
+    expect(check.rows[0]!.resolved!.targets[0]!.hash).toBe(22);
+    const installed = applyKeptMeasurementCheck([row], check, 'inch', 3, [
+      inchBody
+    ]);
+    expect(installed[0]!.targets[0]!.hash).toBe(904);
+    // An mm checkpoint from before that edit: only the original face.
+    const [back] = applyKeptMeasurementCheck(installed, check, 'mm', 5, [
+      source
+    ]);
+    expect(back).toMatchObject({ status: 'current', sourceUnit: 'mm' });
+    expect(back!.targets[0]!.hash).toBe(21);
+  });
+
+  it('gives an installed row its checked identity back in the source unit (#2999)', () => {
+    const row = { ...keptArea(), note: 'lid', visible: false };
+    const inchBody = body(1 / INCH, [topFace(1 / INCH, 904)]);
+    const check = checkKeptMeasurementsAcrossConversion(
+      'project-1',
+      [row],
+      { unit: 'mm', bodies: [source], revision: 1 },
+      { unit: 'inch', bodies: [inchBody], revision: 1 }
+    );
+    const installed = applyKeptMeasurementCheck([row], check, 'inch', 2, [
+      inchBody
+    ]);
+    // Later suppressed in inches: unresolved, its inch identity kept.
+    const suppressed = refreshMeasurements(installed, [body(1 / INCH, [])], 3, {
+      force: true,
+      unit: 'inch'
+    });
+    expect(suppressed[0]).toMatchObject({ status: 'unresolved' });
+    // The safety checkpoint restored: mm bodies, and no inch bodies that
+    // still have the face. Without the check nothing re-attaches it.
+    const restored = refreshMeasurements(suppressed, [source], 4, {
+      force: true,
+      unit: 'mm',
+      previous: [{ unit: 'inch', bodies: [body(1 / INCH, [])] }]
+    });
+    expect(restored[0]).toMatchObject({ status: 'unresolved' });
+    const [back] = applyKeptMeasurementCheck(suppressed, check, 'mm', 4, [
+      source
+    ]);
+    expect(back).toMatchObject({
+      status: 'current',
+      sourceUnit: 'mm',
+      sourceRevision: 4,
+      note: 'lid',
+      visible: false
+    });
+    expect(back!.targets[0]!.hash).toBe(21);
+    expect(back!.result.value).toBeCloseTo(200, 12);
+    // A row never installed is left to the workbench there, and so is
+    // every row in a unit neither side of the conversion.
+    const kept = [row];
+    expect(applyKeptMeasurementCheck(kept, check, 'mm', 4, [source])).toBe(
+      kept
+    );
+    expect(applyKeptMeasurementCheck(installed, check, 'cm', 4, [source])).toBe(
+      installed
+    );
   });
 });

@@ -6,7 +6,7 @@
  * into the sentence the user would expect, leaving the label itself alone.
  */
 
-const PAST_TENSE: Record<string, string> = {
+export const PAST_TENSE: Readonly<Record<string, string>> = {
   add: 'Added',
   chamfer: 'Chamfered',
   configure: 'Configured',
@@ -51,8 +51,15 @@ function pastTense(word: string): string | undefined {
 export function commandOutcomeMessage(label: string): string {
   const trimmed = label.trim();
   if (trimmed.length === 0) return trimmed;
-  if (/[.!?]$/.test(trimmed)) return trimmed;
   const [verb, ...rest] = trimmed.split(/\s+/);
+  if (/[.!?]$/.test(trimmed)) {
+    // A sentence ("Filleted 1 edge at 1 mm.") already says what happened.
+    // A label still led by one of the table's imperative verbs is a command
+    // whose name ends in punctuation ("Reorder Offset vent!", #3055): it
+    // takes the past tense, and the name's own mark ends the sentence.
+    const past = pastTense(verb!);
+    return past && rest.length > 0 ? `${past} ${rest.join(' ')}` : trimmed;
+  }
   // "Boolean subtract": the operation is the second word.
   if (verb!.toLowerCase() === 'boolean' && rest.length > 0) {
     const operation = rest[0]!.toLowerCase();

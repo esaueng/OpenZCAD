@@ -612,6 +612,56 @@ describe('offsetBeforeBlends', () => {
       delete unattributed.derived.featureWarnings;
       expect(build(model, model.picked[0]!, unattributed)).toBeNull();
     });
+
+    it('reads the typed warnings the session holds for a committed document', () => {
+      // A committed document's `derived` has its typed warnings stripped; an
+      // approximate fillet's advisory is then a bare string. The session's
+      // record says what it is, and only a failing row withholds the route.
+      const model = twiceFilleted();
+      const fillet = listFeaturesInOrder(model.document)[1]!;
+      const record = (kind: FeatureWarning['kind']): FeatureWarning => ({
+        featureId: fillet.featureId,
+        featureName: fillet.name,
+        message: `Feature "${fillet.name}": ${kind}.`,
+        kind
+      });
+      const committed = (warning: FeatureWarning): ProjectDocument => {
+        const { featureWarnings: _typed, ...derived } = model.document.derived;
+        return {
+          ...model.document,
+          derived: { ...derived, warnings: [warning.message] }
+        };
+      };
+      const advisory = record('advisory');
+      const failing = record('build-failed');
+      const routed = (document: ProjectDocument, typed?: FeatureWarning[]) =>
+        offsetBeforeBlends({
+          document,
+          bodyId: model.bodyId,
+          face: model.picked[0]!,
+          offset: 2.5,
+          name: 'Offset face',
+          ...(typed ? { featureWarnings: typed } : {})
+        });
+      expect(routed(committed(advisory))).toBeNull();
+      expect(routed(committed(advisory), [advisory])?.before.name).toBe(
+        'Fillet 1'
+      );
+      expect(routed(committed(failing), [failing])).toBeNull();
+      // A document that carries its own record is read, not the session's.
+      expect(
+        routed(
+          {
+            ...committed(failing),
+            derived: {
+              ...committed(failing).derived,
+              featureWarnings: [failing]
+            }
+          },
+          []
+        )
+      ).toBeNull();
+    });
   });
 
   it('takes the row ids and picks of an earlier value of the same drag', () => {
@@ -981,6 +1031,63 @@ describe('followMovedEdges', () => {
         ...model.document,
         derived: { ...model.document.derived, featureWarnings: [model.lost] }
       })
+    ).toBeNull();
+  });
+
+  it('reads what already failed from the route on a committed document', () => {
+    // A committed document carries no typed warnings. The route keeps the
+    // session's, so a row before it that already failed is not taken for
+    // one the move broke, and the fillet's lost edge is still followed.
+    const model = filleted();
+    const box = listFeaturesInOrder(model.document)[0]!;
+    const earlier: FeatureWarning = {
+      featureId: box.featureId,
+      featureName: box.name,
+      message: `Feature "${box.name}": failed.`,
+      kind: 'build-failed'
+    };
+    const { featureWarnings: _typed, ...derived } = model.document.derived;
+    const committed: ProjectDocument = {
+      ...model.document,
+      derived: { ...derived, warnings: [earlier.message] }
+    };
+    const route = (featureWarnings?: FeatureWarning[]) =>
+      offsetBeforeBlends({
+        document: committed,
+        bodyId: model.route.before.bodyId!,
+        face: model.document.derived.bodyRepresentations[
+          model.route.before.bodyId!
+        ]!.topology!.faces[0]!,
+        offset: 2,
+        name: 'Offset face',
+        ...(featureWarnings ? { featureWarnings } : {})
+      });
+    const routed = route([earlier]);
+    expect(routed?.before.featureId).toBe(model.filletId);
+    // The moved edge, published by this route's row.
+    const moved = edge(21, [201, 202], {
+      featureId: routed!.featureId,
+      lineageName: 'boundary.edge.["right","top"]'
+    });
+    const rebuilt = model.rebuilt(
+      [moved, edge(12, [202, 103]), edge(13, [201, 103])],
+      undefined,
+      [earlier, model.lost]
+    );
+    const next = followMovedEdges(routed!, committed, rebuilt);
+    expect(
+      next && next !== 'needs-topology' && next.picks.get(model.filletId)
+    ).toEqual({ edgeReferences: [moved.reference], edgeHashes: [21] });
+    // The document's own record, when it has one, is the one read.
+    expect(
+      followMovedEdges(
+        routed!,
+        {
+          ...committed,
+          derived: { ...committed.derived, featureWarnings: [] }
+        },
+        rebuilt
+      )
     ).toBeNull();
   });
 
