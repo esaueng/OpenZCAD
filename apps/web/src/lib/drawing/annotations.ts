@@ -4034,6 +4034,11 @@ export interface AnnotationLayout {
   images?: SheetImage[];
   /** Where the annotation's text sits, for picking and selection. */
   box: AnnotationBox;
+  /**
+   * How many of the leading open strokes are an angle's dimension arc,
+   * broken round its label (#2289); one when absent.
+   */
+  arcStrokes?: number;
 }
 
 type XY = [number, number];
@@ -4544,8 +4549,99 @@ function angleLayout(
     ],
     0
   );
+  // #2289: the arc breaks where the label's text lies on it (a wide or
+  // stacked label reaches it beside or below the bisector), so no stroke
+  // runs through the value in the drawing or its exports.
+  // The stretch from an arrow tip that starts on the label stays, so the
+  // arrowhead keeps its line; elsewhere the arc breaks round the label.
+  const inset = LABEL_BOX_PAD_MM - ANGLE_TEXT_GAP_MM;
+  const runs = clearOfBox(points, {
+    x: placed.box.x + inset,
+    y: placed.box.y + inset,
+    width: placed.box.width - 2 * inset,
+    height: placed.box.height - 2 * inset
+  });
+  strokes.splice(
+    0,
+    1,
+    ...runs.map((run): SheetStroke => ({ kind: 'dimension', points: run }))
+  );
   strokes.push(...placed.strokes);
-  return { strokes, texts: placed.texts, box: placed.box };
+  return {
+    strokes,
+    texts: placed.texts,
+    box: placed.box,
+    ...(runs.length !== 1 ? { arcStrokes: runs.length } : {})
+  };
+}
+
+/** The padding {@link placedLabel} sets round a label's text in its box. */
+const LABEL_BOX_PAD_MM = 0.8;
+/** How far an angle's dimension arc stops short of its label's text. */
+const ANGLE_TEXT_GAP_MM = 0.4;
+
+/**
+ * A polyline (flat x, y pairs) with the stretches inside an axis-aligned box
+ * taken out, as runs, except a stretch from either end: an arc's ends carry
+ * its arrowheads, which never lose their line.
+ */
+function clearOfBox(points: number[], box: AnnotationBox): number[][] {
+  const x0 = box.x;
+  const x1 = box.x + box.width;
+  const y0 = box.y;
+  const y1 = box.y + box.height;
+  // The polyline cut where it crosses the box's edges, in order.
+  const pieces: { inside: boolean; points: number[] }[] = [];
+  const emit = (inside: boolean, from: XY, to: XY) => {
+    const last = pieces.at(-1);
+    if (last?.inside === inside) last.points.push(to[0], to[1]);
+    else pieces.push({ inside, points: [from[0], from[1], to[0], to[1]] });
+  };
+  for (let i = 0; i + 3 < points.length; i += 2) {
+    const px = points[i]!;
+    const py = points[i + 1]!;
+    const dx = points[i + 2]! - px;
+    const dy = points[i + 3]! - py;
+    const at = (t: number): XY => [px + dx * t, py + dy * t];
+    // Liang-Barsky: the parameter range of the segment within the box.
+    let enter = 0;
+    let leave = 1;
+    for (const [p, q] of [
+      [-dx, px - x0],
+      [dx, x1 - px],
+      [-dy, py - y0],
+      [dy, y1 - py]
+    ] as const) {
+      if (p === 0) {
+        if (q < 0) enter = 2;
+        continue;
+      }
+      const t = q / p;
+      if (p < 0) enter = Math.max(enter, t);
+      else leave = Math.min(leave, t);
+    }
+    if (enter >= leave) {
+      emit(false, at(0), at(1));
+      continue;
+    }
+    if (enter > 0) emit(false, at(0), at(enter));
+    emit(true, at(enter), at(leave));
+    if (leave < 1) emit(false, at(leave), at(1));
+  }
+  // Kept pieces next to each other join into one run.
+  const runs: number[][] = [];
+  let joined = false;
+  pieces.forEach((piece, index) => {
+    const kept = !piece.inside || index === 0 || index === pieces.length - 1;
+    if (!kept) {
+      joined = false;
+      return;
+    }
+    if (joined) runs.at(-1)!.push(...piece.points.slice(2));
+    else runs.push([...piece.points]);
+    joined = true;
+  });
+  return runs;
 }
 
 /**
