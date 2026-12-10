@@ -1290,33 +1290,45 @@ export function HistoryTimeline({
     }
   }, []);
 
-  useLayoutEffect(() => {
+  /**
+   * Re-reads where the history's end and the New shortcut's row lie, and
+   * so whether either floating button shows.
+   */
+  const measureEnd = useCallback(() => {
     const list = listRef.current;
     const host = list?.closest<HTMLElement>('.model-panel-body') ?? list;
     if (!host) return;
+    dropPendingInView();
     // How far the list's end lies below the visible part of the panel. The
     // History details can follow the list in the same scroller, so the
     // scroller's own end is not the history's: measured from the list, the
     // floating button never covers a last row already in view.
-    const measure = () => {
-      dropPendingInView();
-      setLatestOutOfView(
-        (list && list !== host
-          ? list.getBoundingClientRect().bottom -
-            host.getBoundingClientRect().top -
-            host.clientHeight
-          : host.scrollHeight - host.clientHeight - host.scrollTop) > 24
-      );
-    };
-    measure();
+    setLatestOutOfView(
+      (list && list !== host
+        ? list.getBoundingClientRect().bottom -
+          host.getBoundingClientRect().top -
+          host.clientHeight
+        : host.scrollHeight - host.clientHeight - host.scrollTop) > 24
+    );
+  }, [dropPendingInView]);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const host = list?.closest<HTMLElement>('.model-panel-body') ?? list;
+    if (!host) return;
+    measureEnd();
     const resize =
       typeof ResizeObserver === 'undefined'
         ? null
-        : new ResizeObserver(measure);
+        : new ResizeObserver(measureEnd);
     resize?.observe(host);
     if (list && list !== host) resize?.observe(list);
+    // The bars above the list (Find, the batch bar, a banner) move it
+    // without resizing it or the panel; they resize the timeline.
+    const timeline = list?.closest<HTMLElement>('.history-timeline');
+    if (timeline && timeline !== host) resize?.observe(timeline);
     const onScroll = () => {
-      measure();
+      measureEnd();
       if (programmaticScroll.current) return;
       following.current =
         host.scrollHeight - host.clientHeight - host.scrollTop <= 24;
@@ -1335,7 +1347,7 @@ export function HistoryTimeline({
       host.removeEventListener('scroll', onScroll);
       for (const input of inputs) host.removeEventListener(input, userInput);
     };
-  }, [dropPendingInView]);
+  }, [measureEnd]);
   function selectHistoryFeature(id: string) {
     following.current = id === features.at(-1)?.id;
     onSelectFeature(id);
@@ -1530,21 +1542,20 @@ export function HistoryTimeline({
         .filter(({ feature }) => batch.has(feature.featureId))
         .map(({ feature }) => feature.featureId)
     : [];
-  // While a New shortcut waits: the rows on screen and the bars above them.
-  // A Find change, or a bar coming or going, can bring its row into view
-  // without a scroll or a resize of the list or the panel.
-  const pendingLayoutKey = pendingAppendId
-    ? [
-        findOpen,
-        Boolean(previewNote),
-        pausedCount > 0,
-        batchIds.length > 0,
-        ...visible.map(({ feature }) => feature.id)
-      ].join('\n')
-    : '';
+  // The rows on screen and the bars above them. A Find change, or a bar
+  // coming or going, can move the rows into or out of view without a
+  // scroll; remeasured before paint, neither floating button is left over
+  // a row that is now in view.
+  const endLayoutKey = [
+    findOpen,
+    Boolean(previewNote),
+    pausedCount > 0,
+    batchIds.length > 0,
+    ...visible.map(({ feature }) => feature.id)
+  ].join('\n');
   useLayoutEffect(() => {
-    if (pendingAppendId) dropPendingInView();
-  }, [pendingAppendId, pendingLayoutKey, dropPendingInView]);
+    measureEnd();
+  }, [pendingAppendId, endLayoutKey, measureEnd]);
 
   useEffect(() => {
     if (!findOpen) {

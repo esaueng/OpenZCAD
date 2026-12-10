@@ -775,32 +775,42 @@ describe('HistoryTimeline', () => {
       ).toBeNull();
     });
 
-    it('drops the shortcut when closing Find lifts its row into view', () => {
+    it('leaves no floating button over a row closing Find lifts into view', () => {
       const { host, append, props, rerender } = mountInPanel(130, {
         findOpen: true
       });
-      // The open Find bar pushes the rows down by 40px.
+      // The open Find bar pushes the list down by 40px.
       const findBarHeight = () =>
         host.querySelector('.history-find') ? 40 : 0;
       vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(
         function (this: HTMLElement) {
           const id = this.getAttribute('data-node-id');
+          const isList = this.classList.contains('feature-list');
           const top = id
             ? (Number(id.replace('node-', '')) - 1) * ROW +
               findBarHeight() -
               host.scrollTop
-            : 0;
-          const height = id ? ROW : 0;
+            : isList
+              ? findBarHeight() - host.scrollTop
+              : 0;
+          const height = id
+            ? ROW
+            : isList
+              ? this.querySelectorAll('[data-node-id]').length * ROW
+              : 0;
           return { top, bottom: top + height, height } as DOMRect;
         }
       );
       append();
-      // Feature 5 spans 144-170px under the Find bar: below a 130px panel.
+      fireEvent.scroll(host);
+      // Feature 5 spans 144-170px under the Find bar: below a 130px panel,
+      // and so is the list's end.
       expect(
         screen.getByRole('button', { name: 'Show new operation: Feature 5' })
       ).toBeInTheDocument();
-      // Closed, the bar goes and the row rises to 104-130px: its middle
-      // shows, though the rows, the list and the panel keep their sizes.
+      // Closed, the bar goes and the row rises to 104-130px, the list's end
+      // with it: in view, though the rows, the list and the panel keep their
+      // sizes. Neither New nor Latest is left floating over the row.
       rerender({
         ...props,
         findOpen: false,
@@ -808,6 +818,9 @@ describe('HistoryTimeline', () => {
       });
       expect(
         screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: 'Show latest operation' })
       ).toBeNull();
     });
 
