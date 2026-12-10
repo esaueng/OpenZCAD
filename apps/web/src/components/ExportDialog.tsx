@@ -9,7 +9,10 @@ import {
   ShieldCheck,
   TriangleAlert
 } from 'lucide-react';
-import type { MeshQualityReport } from '@openzcad/kernel-adapter/exact';
+import type {
+  BodyMeshOverlap,
+  MeshQualityReport
+} from '@openzcad/kernel-adapter/exact';
 import {
   resolveExportUnits,
   type ExportUnits,
@@ -496,6 +499,61 @@ function watertightDetail({ result }: CheckedMesh): string {
   return `${open} of ${countLabel(total, 'body', 'bodies')} with open or non-manifold edges`;
 }
 
+/**
+ * #2367: what the check found of bodies sharing material, kept apart from
+ * watertightness (each body closed says nothing of two overlapping). Null
+ * where there is no pair to tell (one body) or the report did not look.
+ */
+function overlapVerdict({ result }: CheckedMesh): {
+  ok: boolean;
+  label: string;
+  detail: string;
+} | null {
+  const { overlaps } = result;
+  if (!overlaps || result.bodies.length < 2) return null;
+  const sharing = overlaps.filter((pair) => pair.kind === 'overlap').length;
+  const unknown = overlaps.filter((pair) => pair.kind === 'unknown').length;
+  const touching = overlaps.filter((pair) => pair.kind === 'touching').length;
+  if (sharing > 0) {
+    return {
+      ok: false,
+      label: 'Bodies overlap',
+      detail: `${countLabel(sharing, 'pair shares', 'pairs share')} material`
+    };
+  }
+  if (unknown > 0) {
+    return {
+      ok: false,
+      label: 'Overlap not ruled out',
+      detail: `${countLabel(unknown, 'pair', 'pairs')} could not be checked`
+    };
+  }
+  return {
+    ok: true,
+    label: 'No overlap',
+    detail:
+      touching > 0
+        ? `${countLabel(touching, 'pair touches', 'pairs touch')}, no shared material`
+        : 'no bodies share material'
+  };
+}
+
+/** #2367: one pair's row: which bodies, and what is between them. */
+function overlapPairDetail(pair: BodyMeshOverlap): string {
+  if (pair.kind === 'touching') return 'touch, no shared material';
+  if (pair.kind === 'unknown') return 'could not be checked';
+  return pair.volume === null
+    ? 'share material'
+    : `share ${formatSharedVolume(pair.volume)} mm³`;
+}
+
+function formatSharedVolume(volume: number): string {
+  return volume.toLocaleString('en-US', {
+    maximumSignificantDigits: 4,
+    maximumFractionDigits: 3
+  });
+}
+
 function toleranceDetail(checked: CheckedMesh, overLimit: boolean): string {
   const { result, deflection, meshDeflection } = checked;
   const measured = overLimit
@@ -720,6 +778,12 @@ export function ExportDialog({
     freshReport !== null &&
     freshReport.result.bodies.length > 0 &&
     freshReport.result.bodies.every((body) => body.watertight);
+  // #2367: a warning, never a hold: an intended overlap (a modifier, a
+  // multi-material part) exports as it is, but is not "ready for slicing".
+  const overlap = freshReport ? overlapVerdict(freshReport) : null;
+  const overlapPairs = (freshReport?.result.overlaps ?? []).filter(
+    (pair) => pair.kind !== 'touching'
+  );
   // Acceptance covers the worst known overrun of the files: the one shown.
   const gatedMeasured = overLimit && worst ? worst.result.maxDeviation : null;
   const accepted =
@@ -1032,7 +1096,10 @@ export function ExportDialog({
     scopeLabel,
     packageFormats,
     exportUnit,
-    { readyForSlicing: !freshReport || (allWatertight && !overLimit) }
+    {
+      readyForSlicing:
+        !freshReport || (allWatertight && !overLimit && overlap?.ok !== false)
+    }
   );
 
   return (
@@ -1301,6 +1368,17 @@ export function ExportDialog({
                   <small>{watertightDetail(freshReport)}</small>
                 </li>
               )}
+              {refusalShown || !overlap ? null : (
+                <li data-ok={overlap.ok}>
+                  {overlap.ok ? (
+                    <CircleCheck size={13} aria-hidden="true" />
+                  ) : (
+                    <TriangleAlert size={13} aria-hidden="true" />
+                  )}
+                  <span>{overlap.label}</span>
+                  <small>{overlap.detail}</small>
+                </li>
+              )}
               <li data-ok={!overLimit}>
                 {overLimit ? (
                   <TriangleAlert size={13} aria-hidden="true" />
@@ -1389,6 +1467,27 @@ export function ExportDialog({
                 </li>
               ))}
             </ul>
+          ) : null}
+          {freshReport && !refusalShown && overlapPairs.length > 0 ? (
+            <>
+              <ul
+                className="export-dialog-report"
+                aria-label="Overlapping bodies"
+              >
+                {overlapPairs.map((pair) => (
+                  <li key={`${pair.a}|${pair.b}`} data-ok={false}>
+                    <TriangleAlert size={13} aria-hidden="true" />
+                    <span>{`${bodyName(pair.a)} and ${bodyName(pair.b)}`}</span>
+                    <small>{overlapPairDetail(pair)}</small>
+                  </li>
+                ))}
+              </ul>
+              <p className="export-dialog-hint">
+                The file keeps the overlap as it is, and a slicer may print the
+                shared material twice. Combine the bodies, or export as is if
+                the overlap is intended.
+              </p>
+            </>
           ) : null}
           {liveSession && uncheckedFiles.length > 0 ? (
             // A file meshed in a unit no check has measured: it does not hold

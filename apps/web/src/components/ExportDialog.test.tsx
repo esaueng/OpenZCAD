@@ -586,6 +586,130 @@ describe('ExportDialog', () => {
   });
 
   /**
+   * #2367: three closed boxes stacked into one another each checked
+   * watertight, and the dialog called them ready for slicing while their
+   * meshes shared 12 mm³ a pair. Overlap is its own verdict: the pairs are
+   * named, touching is told apart from shared material, and the export
+   * stays open for an overlap the user intends.
+   */
+  it('warns of bodies that overlap, names each pair, and still exports', async () => {
+    const user = userEvent.setup();
+    const props = renderDialog({
+      scopeLabel: 'all bodies (4)',
+      bodies: [
+        { bodyId: 'body_a', name: 'Slab A' },
+        { bodyId: 'body_b', name: 'Slab B' },
+        { bodyId: 'body_c', name: 'Slab C' },
+        { bodyId: 'body_d', name: 'Pin' }
+      ],
+      onCheckQuality: vi.fn(async () => ({
+        ...watertight('body_a', 'body_b', 'body_c', 'body_d'),
+        overlaps: [
+          {
+            a: toBodyId('body_a'),
+            b: toBodyId('body_b'),
+            kind: 'overlap' as const,
+            volume: 12
+          },
+          {
+            a: toBodyId('body_a'),
+            b: toBodyId('body_c'),
+            kind: 'unknown' as const,
+            volume: null
+          },
+          {
+            a: toBodyId('body_c'),
+            b: toBodyId('body_d'),
+            kind: 'touching' as const,
+            volume: null
+          }
+        ]
+      }))
+    });
+    expect(
+      screen.getByText(
+        'Exports all bodies (4) in millimeters, ready for slicing.'
+      )
+    ).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: /Check watertightness/ })
+    );
+    const results = within(
+      await screen.findByRole('list', { name: 'Check results' })
+    );
+    expect(results.getByText('Watertight')).toBeInTheDocument();
+    expect(results.getByText('Bodies overlap')).toBeInTheDocument();
+    expect(results.getByText('1 pair shares material')).toBeInTheDocument();
+    const pairs = within(
+      screen.getByRole('list', { name: 'Overlapping bodies' })
+    );
+    expect(pairs.getAllByRole('listitem')).toHaveLength(2);
+    expect(pairs.getByText('Slab A and Slab B')).toBeInTheDocument();
+    expect(pairs.getByText('share 12 mm³')).toBeInTheDocument();
+    expect(pairs.getByText('Slab A and Slab C')).toBeInTheDocument();
+    expect(pairs.getByText('could not be checked')).toBeInTheDocument();
+    // Touching is not overlap: that pair is not listed as one.
+    expect(pairs.queryByText('Slab C and Pin')).toBeNull();
+    expect(screen.queryByText(/ready for slicing/)).toBeNull();
+    // A warning, not a hold: an intended overlap exports as it is.
+    await user.click(screen.getByRole('button', { name: /^Export 3MF/ }));
+    expect(props.onExport).toHaveBeenCalledWith('3mf', 0.08);
+  });
+
+  it('reads touching bodies as no overlap, and an unsettled pair as not ruled out', async () => {
+    const user = userEvent.setup();
+    const touching = {
+      a: toBodyId('body_a'),
+      b: toBodyId('body_b'),
+      kind: 'touching' as const,
+      volume: null
+    };
+    const onCheckQuality = vi
+      .fn<ExportDialogProps['onCheckQuality']>()
+      .mockResolvedValueOnce({
+        ...watertight('body_a', 'body_b'),
+        overlaps: [touching]
+      })
+      .mockResolvedValueOnce({
+        ...watertight('body_a', 'body_b'),
+        overlaps: [{ ...touching, kind: 'unknown' }]
+      });
+    renderDialog({ onCheckQuality });
+    await user.click(
+      screen.getByRole('button', { name: 'Check watertightness' })
+    );
+    let results = within(
+      await screen.findByRole('list', { name: 'Check results' })
+    );
+    expect(results.getByText('No overlap')).toBeInTheDocument();
+    expect(
+      results.getByText('1 pair touches, no shared material')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('list', { name: 'Overlapping bodies' })
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        'Exports all bodies (2) in millimeters, ready for slicing.'
+      )
+    ).toBeVisible();
+
+    await user.click(
+      screen.getByRole('button', { name: 'Re-check watertightness' })
+    );
+    results = within(
+      await screen.findByRole('list', { name: 'Check results' })
+    );
+    expect(
+      await results.findByText('Overlap not ruled out')
+    ).toBeInTheDocument();
+    expect(
+      results.getByText('1 pair could not be checked')
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/ready for slicing/)).toBeNull();
+  });
+
+  /**
    * #2080: the mesher takes its chord deviation as a target, so Refine
    * remakes the mesh tighter until it measures within the limit chosen,
    * and the export writes that mesh, with no overrun to report.

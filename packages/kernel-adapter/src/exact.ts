@@ -500,13 +500,16 @@ export {
   type MeshExportTolerances
 } from './export-units';
 import {
+  bodyMeshOverlap,
   readMeshQuality,
+  type BodyMeshOverlap,
   type BodyMeshQuality,
   type MeshExportFormat,
   type MeshQualityReport
 } from './exact-shape-utils';
 export {
   readMeshQuality,
+  type BodyMeshOverlap,
   type BodyMeshQuality,
   type MeshExportFormat,
   type MeshQualityReport
@@ -12461,10 +12464,24 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           totalTriangles
         };
       });
+      // #2367: closed bodies can still share material, which no per-body
+      // watertightness sees. The exact clash query (AS04's) on every pair,
+      // posed where the files place them; touching and unknown pairs are
+      // kept apart from overlaps, and an unknown is never read as clear.
+      const overlaps: BodyMeshOverlap[] = [];
+      const operands = bodyIds.flatMap((bodyId) => {
+        const solids = posed.get(bodyId);
+        return solids && solids.length > 0 ? [{ id: bodyId, solids }] : [];
+      });
+      for (const { a, b, verdict } of pairwiseBodyClash(kernel, operands)) {
+        const overlap = bodyMeshOverlap(a, b, verdict, unitMm ** 3);
+        if (overlap) overlaps.push(overlap);
+      }
       return {
         watertight:
           bodies.length > 0 && bodies.every((body) => body.watertight),
         bodies,
+        overlaps,
         triangleCount: bodies.reduce(
           (sum, body) => sum + body.triangleCount,
           0
