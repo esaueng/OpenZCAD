@@ -285,6 +285,14 @@ export function BottomSheet({
   // grabber, or off a row's swipe) makes no click on Linux and ChromeOS
   // (#3064). An edge swipe begun on it takes its press over.
   const backTap = useLiftTaps<'back'>();
+  const backRef = useRef<HTMLButtonElement | null>(null);
+  const goBack = () => {
+    // A field on the page commits as it blurs (Draw's title block). A
+    // click's mousedown gives Back the focus first; a finger's lift makes
+    // none, so Back takes it here, before the page and its field go.
+    backRef.current?.focus({ preventScroll: true });
+    dispatch({ type: 'pop' });
+  };
   const [dragHeight, setDragHeight] = useState<number | null>(null);
   const [dragMorph, setDragMorph] = useState<'raise' | 'lower' | null>(null);
   // How far the dragged sheet stands between its row (0) and half height
@@ -977,8 +985,9 @@ export function BottomSheet({
             <button
               type="button"
               className="compact-icon-button"
+              ref={backRef}
               aria-label="Back"
-              {...backTap('back', () => dispatch({ type: 'pop' }))}
+              {...backTap('back', goBack)}
             >
               <ChevronLeft size={22} aria-hidden="true" />
             </button>

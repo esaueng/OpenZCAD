@@ -1260,6 +1260,65 @@ describe('BottomSheet at peek on its row', () => {
     }
   });
 
+  it('lets a field on the page commit as it blurs before a finger’s Back takes the page', () => {
+    // The CI review of #3064: a title typed on Draw's Properties, then Back
+    // tapped. Back on the lift made no mousedown, so the field never blurred
+    // and its title was lost with the page.
+    const commits: string[] = [];
+    function Fields() {
+      const { state, dispatch } = useSheet(true);
+      useEffect(() => {
+        dispatch({ type: 'push', page: page('properties') });
+      }, [dispatch]);
+      return (
+        <BottomSheet
+          label="Workspace sheet"
+          state={state}
+          dispatch={dispatch}
+          hasRoot
+          renderPage={() => ({
+            title: 'Properties',
+            content: (
+              <input
+                aria-label="Title"
+                defaultValue=""
+                onBlur={(event) => commits.push(event.currentTarget.value)}
+              />
+            )
+          })}
+        >
+          <p>Root</p>
+        </BottomSheet>
+      );
+    }
+    render(<Fields />);
+    const back = screen.getByRole('button', { name: 'Back' });
+    vi.spyOn(back, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(4, 4, 44, 44)
+    );
+    const field = screen.getByRole('textbox', { name: 'Title' });
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: 'Shears' } });
+    const finger = {
+      pointerId: 1,
+      pointerType: 'touch',
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: 20,
+      clientY: 20
+    };
+    try {
+      fireEvent.pointerDown(back, finger);
+      fireEvent.pointerUp(back, { ...finger, buttons: 0 });
+      expect(commits).toEqual(['Shears']);
+      expect(screen.queryByRole('textbox', { name: 'Title' })).toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+      window.dispatchEvent(new Event('pointerdown'));
+    }
+  });
+
   it('leaves a row’s own swipe to it, and keeps the row under a page out of focus', () => {
     // The code review: History's rollback swipe, begun at the edge, popped
     // the panel; and the tray drawn through a page pulled down took Tab.
