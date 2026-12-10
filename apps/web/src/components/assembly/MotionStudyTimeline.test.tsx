@@ -6,12 +6,14 @@ import {
   type CommandManager
 } from '@openzcad/command-system';
 import type { AssemblyStudySetInput } from '@openzcad/document-core';
+import { solveAssembly } from '@openzcad/shared';
 import { playbackFrame } from '../../lib/assembly/assemblyPlayback';
 import {
   assemblyRuntime,
   getAssemblyRuntime,
   registerAssemblyCommitHandlers
 } from '../../lib/assembly/assemblyRuntime';
+import { registerLoopStudyContext } from '../../lib/assembly/loopDrive';
 import { shownJointValues } from '../../lib/assembly/motionStudy';
 import { MotionStudyTimeline } from './MotionStudyTimeline';
 import { coupledPairProject, pivotProject } from './motionTestFixture';
@@ -771,6 +773,75 @@ describe('MotionStudyTimeline', () => {
       )
     ).toBeTruthy();
     expect(effective().get('turn_b')).toEqual([-20]);
+  });
+
+  it('marks nothing overridden through a coupling to a part that is not built (#2297)', () => {
+    const manager = coupledPairProject({ limited: false });
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_1',
+          name: 'Motion 1',
+          durationS: 2,
+          playback: 'loop',
+          tracks: [
+            {
+              jointId: 'turn_a',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 2, value: 80, easing: 'linear' }
+              ]
+            },
+            {
+              jointId: 'turn_b',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 2, value: -60, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    // Gear A's part is stale: the viewport's solve drops the coupling, so
+    // Turn B's own keys move it and its edits are not "keys only".
+    const stale = new Set(['a']);
+    registerLoopStudyContext(() => ({
+      millimetresPerUnit: 1,
+      staleComponents: stale
+    }));
+    try {
+      mount(manager);
+      fireEvent.pointerDown(lane(screen.getByTestId('motion-lane-0')), {
+        clientX: 100,
+        pointerId: 1,
+        button: 0
+      });
+      fireEvent.pointerUp(screen.getByTestId('motion-lane-0'), {
+        pointerId: 1
+      });
+      const runtime = getAssemblyRuntime();
+      const solved = solveAssembly(
+        manager.document.assembly!,
+        runtime.overrides,
+        runtime.drivers,
+        stale
+      );
+      expect(solved.values.get('turn_b')).toEqual([-30]);
+      const trackB = screen.getByRole('group', { name: 'Track Turn B' });
+      expect(within(trackB).queryByText(/^Overridden by/)).toBeNull();
+      expect(screen.getByTestId('motion-lane-1').className).not.toContain(
+        'motion-lane-overridden'
+      );
+      fireEvent.click(
+        within(trackB).getByRole('button', { name: /^Key at 2\.00 s/ })
+      );
+      expect(screen.queryByText(/while coupled/)).toBeNull();
+    } finally {
+      registerLoopStudyContext(null);
+    }
   });
 
   it('keys a coupled move from the part that was moved, and refuses one that names none', () => {

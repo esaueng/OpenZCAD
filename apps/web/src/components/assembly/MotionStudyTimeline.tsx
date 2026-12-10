@@ -69,6 +69,7 @@ import {
   updateKey
 } from '../../lib/assembly/motionStudy';
 import {
+  loopStudyContext,
   loopStudyPose,
   studyKeyLoopRefusal,
   studyLoopBlocks
@@ -353,7 +354,13 @@ export function MotionStudyTimeline({
   // #2297: a track a coupled joint's track drives over plays nothing while
   // the coupling holds. Its keys are kept for when it is removed, and an
   // edit to them says it changes only those keys.
-  const overridden = overriddenTracks(set, study);
+  // The parts the viewport solves as stale: a coupling through one ties
+  // nothing there, so it overrides nothing here.
+  const overridden = overriddenTracks(
+    set,
+    study,
+    loopStudyContext().staleComponents
+  );
   const focusedTrack = selection?.trackIndex ?? selectedTrack;
   const focusedLead =
     focusedTrack === null ? undefined : overridden.get(focusedTrack);

@@ -4,6 +4,7 @@ import {
   MAX_ASSEMBLY_MAGNITUDE,
   MAX_ASSEMBLY_STUDY_SECONDS,
   MAX_ASSEMBLY_TRACKS,
+  assemblyJointForest,
   assemblySetError,
   coupledJointLimits,
   coupledJointValues,
@@ -12,6 +13,7 @@ import {
   couplingGroups,
   evaluateTrack,
   jointSweepRange,
+  liveAssemblyCouplings,
   motionStudyDrivers,
   motionStudyValues,
   type AssemblyCouplingEnd,
@@ -854,14 +856,26 @@ export function untrackedMotions(
  * the first track on a member of a group leads it for the whole study, and
  * every later track on that group is overridden while the coupling holds.
  * Their keys are kept and take effect once the coupling is removed.
+ *
+ * Like the solve, a coupling through a part that is not built
+ * (`staleComponents`, a stale joint or gear) is left out: it ties
+ * nothing, so neither of its tracks is overridden through it.
  */
 export function overriddenTracks(
-  set: Pick<AssemblySet, 'joints' | 'couplings'>,
-  study: Pick<AssemblyMotionStudy, 'tracks'>
+  set: Pick<AssemblySet, 'components' | 'joints' | 'couplings'>,
+  study: Pick<AssemblyMotionStudy, 'tracks'>,
+  staleComponents?: ReadonlySet<string>
 ): Map<number, number> {
   const result = new Map<number, number>();
+  if (!set.couplings || set.couplings.length === 0) return result;
+  const { unsolved } = assemblyJointForest(set, staleComponents);
+  const couplings = liveAssemblyCouplings(
+    set.couplings,
+    unsolved,
+    staleComponents
+  );
   const drivers = motionStudyDrivers(study);
-  for (const group of couplingGroups(set)) {
+  for (const group of couplingGroups({ joints: set.joints, couplings })) {
     const lead = couplingGroupLead(group, undefined, drivers);
     if (!lead) continue;
     const leadIndex = study.tracks.findIndex(

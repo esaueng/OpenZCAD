@@ -554,5 +554,12 @@ describe('motion study helpers', () => {
     expect(overriddenTracks(assembly(), rackFirst).size).toBe(0);
     // A study keying only one member of the group overrides nothing.
     expect(overriddenTracks(set, { tracks: [spin, pinion] }).size).toBe(0);
+    // A coupling through a part that is not built ties nothing in the
+    // solve, so its tracks each drive their own joint: either end stale.
+    expect(overriddenTracks(set, rackFirst, new Set(['d'])).size).toBe(0);
+    expect(overriddenTracks(set, rackFirst, new Set(['b'])).size).toBe(0);
+    expect([...overriddenTracks(set, rackFirst, new Set(['c']))]).toEqual([
+      [2, 0]
+    ]);
   });
 });
