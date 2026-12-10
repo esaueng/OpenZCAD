@@ -315,6 +315,41 @@ for (const workspace of ['Assemble', 'Draw'] as const) {
   });
 }
 
+// Review of #2266: the switch to Build left Measure on from View, so the
+// first click on the imported part took a measurement.
+test('a Library import after measuring in View opens Build without Measure', async ({
+  page
+}) => {
+  test.setTimeout(90_000);
+  await stubAnonymousApi(page);
+  await page.setViewportSize({ width: 820, height: 1180 });
+  await page.goto('/');
+  await page.getByLabel('Project name').fill('Left measuring');
+  await page.getByRole('button', { name: 'New project' }).click();
+  await expect(
+    page.getByRole('button', { name: 'Rename project Left measuring' })
+  ).toBeVisible();
+  const button = (name: string) =>
+    page.getByRole('button', { name, exact: true }).first();
+  await button('View').click();
+  await expect(button('View')).toHaveAttribute('aria-pressed', 'true');
+  await button('Measure').click();
+  await expect(button('Measure')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTitle('Back to projects').click();
+  await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+    1
+  );
+
+  expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+  await page
+    .getByRole('dialog', { name: 'Units for simple-block.stl' })
+    .getByRole('button', { name: 'Import in millimeters' })
+    .click();
+  await expectBodyCount(page, 1);
+  await expect(button('Build')).toHaveAttribute('aria-pressed', 'true');
+  await expect(button('Measure')).toHaveAttribute('aria-pressed', 'false');
+});
+
 test('a file the import cannot take makes no project', async ({ page }) => {
   await stubApi(page);
   await page.goto('/');

@@ -4933,6 +4933,8 @@ export function App() {
   const pendingStartImportRef = useRef<{
     files: File[];
     projectId: string | null;
+    /** The project made for the files was switched to Build (#2266). */
+    openedInBuild?: boolean;
   } | null>(null);
   useEffect(() => {
     let stopped = false;
@@ -9447,10 +9449,17 @@ export function App() {
     // #2266: the workspace is a device preference, so a project made from
     // the Library opens in whichever one was left — Assemble, Draw, View or
     // Tweak, none of which imports — and the file waited unseen in an empty
-    // project. The import is modeling: the new project opens in Build.
-    if (resolvedWorkspaceMode !== 'build' && buildModeDisabledReason === null) {
-      setWorkspaceMode('build');
-      return;
+    // project. The import is modeling: the new project opens in Build, once,
+    // so a workspace chosen while it waits for its session is left alone.
+    if (!pending.openedInBuild && buildModeDisabledReason === null) {
+      pending.openedInBuild = true;
+      if (resolvedWorkspaceMode !== 'build') {
+        // As the Build switch does: Measure left on in View would otherwise
+        // take the first click on the imported part.
+        setMeasuring(false);
+        setWorkspaceMode('build');
+        return;
+      }
     }
     if (editDisabledReason) return;
     pendingStartImportRef.current = null;
