@@ -390,9 +390,7 @@ describe('computeSketchRegions', () => {
       expect(analysis.profiles[0]!.area).toBeCloseTo(100, 9);
       // The canonical (smallest) id stands for the doubled edge in any order.
       expect(analysis.profiles[0]!.sourceEntityIds).toContain(bottom.id);
-      expect(analysis.profiles[0]!.sourceEntityIds).not.toContain(
-        duplicate.id
-      );
+      expect(analysis.profiles[0]!.sourceEntityIds).not.toContain(duplicate.id);
       expect(
         analysis.diagnostics.find(
           (diagnostic) => diagnostic.code === 'duplicate-entity'
@@ -571,12 +569,7 @@ describe('computeSketchRegions', () => {
       line(5.1375, mid, 5.1375, top),
       line(5.1375, top, 5.1375, mid),
       line(-5.1375, mid, -16, top),
-      line(
-        -16,
-        top,
-        -16 + 1.25 * (-5.1375 + 16),
-        top + 1.25 * (mid - top)
-      ),
+      line(-16, top, -16 + 1.25 * (-5.1375 + 16), top + 1.25 * (mid - top)),
       // A rectangle below, hanging off the shared line.
       line(-0.04, 6.36, 15.9, 6.36),
       line(15.9, 6.36, 15.9, mid),
@@ -706,6 +699,7 @@ describe('endpoint node merging does not depend on object order (#2837)', () => 
   it('splits a rectangle the same way with a sub-tolerance segment at its divider', () => {
     // The issue's first repro: listed one way the divider failed to join the
     // rectangle's left edge (one 200 profile), reversed it joined (two 100s).
+    // Now two 100s in every order, as main gave in 480 of the 720.
     const results = profilesInEveryOrder([
       line(20, -5, 40, -5),
       line(40, -5, 40, 5),
@@ -733,13 +727,10 @@ describe('endpoint node merging does not depend on object order (#2837)', () => 
       line(0, -0.000002, 60, 0.000002)
     ]);
     const result = expectOneResult(results);
-    // Both halves, plus the sliver between the long line and the divider
-    // that stays open at the right edge (1.7 µm apart there).
-    expect(result.areas).toEqual([
-      expect.closeTo(0, 4),
-      expect.closeTo(50, 4),
-      expect.closeTo(50, 4)
-    ]);
+    // Only the lower half, in every order: the crossing sits at the cutoff,
+    // and the upper half and the sliver stay open. Main gave this in 360 of
+    // the 720 orders, and three or four profiles in the rest.
+    expect(result.areas).toEqual([expect.closeTo(50, 4)]);
   });
 
   it('closes a corner gap just inside the tolerance and leaves one just outside open', () => {
@@ -760,12 +751,12 @@ describe('endpoint node merging does not depend on object order (#2837)', () => 
     expect(outside.areas).toEqual([]);
   });
 
-  it('joins a transitive chain of ends into one node', () => {
+  it('settles a chain of ends the same way in every order', () => {
     // A is the bottom edge's end, C the left edge's end and B a dangling
     // line's end: A–B and B–C are within the tolerance, A–C (1.6×) is not.
-    // Endpoints linked by steps each within the tolerance share one node,
-    // so the square closes in every order. First-come merging closed it
-    // only when B came before A and C.
+    // First-come merging in object order closed the square only when B came
+    // before A and C. In coordinate order C seeds the node, B joins it and A
+    // is too far from C, so the square stays open in every order.
     const tolerance = 1e-3;
     const results = profilesInEveryOrder(
       [
@@ -778,37 +769,66 @@ describe('endpoint node merging does not depend on object order (#2837)', () => 
       tolerance
     );
     const result = expectOneResult(results);
-    expect(result.areas).toEqual([expect.closeTo(100, 1)]);
+    expect(result.areas).toEqual([]);
+  });
+
+  it('keeps a short edge whose ends a stray end lies between', () => {
+    // The bottom edge's 1.4 µm first piece has a stray end 0.81 µm from both
+    // of its ends. Joining every chain of ends within tolerance merged the
+    // piece's two ends and dropped it, so the two halves no longer stitched
+    // into one wire. Merging keeps them apart in every order, as main did.
+    const objects = [
+      line(1.4e-6, 0, 10, 0),
+      line(0, 0, 1.4e-6, 0),
+      line(-5, -4e-7, 7e-7, -4e-7),
+      line(10, 0, 10, 10),
+      line(10, 10, 0, 10),
+      line(0, 10, 0, 0),
+      line(0, 5, 10, 5)
+    ];
+    const orders = permutations(objects);
+    expect(orders).toHaveLength(5040);
+    for (const ordered of orders) {
+      const { profiles } = computeSketchProfileAnalysis(ordered, resolve);
+      expect(profiles.map((profile) => profile.area)).toEqual([
+        expect.closeTo(50, 4),
+        expect.closeTo(50, 4)
+      ]);
+      expect(mergeAdjacentProfiles(profiles).area).toBeCloseTo(100, 4);
+    }
   });
 });
 
 describe('mergeEndpointNodes', () => {
-  /** Components of the within-tolerance graph by checking every pair. */
-  function bruteForceComponents(
+  /**
+   * The rule by brute force: visit the points sorted by x then y; each joins
+   * the earliest node whose seed is within tolerance, else starts one.
+   */
+  function bruteForceNodes(
     points: { x: number; y: number }[],
     tolerance: number
   ): number[] {
-    const label = points.map((_, index) => index);
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (let i = 0; i < points.length; i += 1) {
-        for (let j = i + 1; j < points.length; j += 1) {
-          const a = points[i]!;
-          const b = points[j]!;
-          if (
-            Math.hypot(b.x - a.x, b.y - a.y) <= tolerance &&
-            label[i] !== label[j]
-          ) {
-            const low = Math.min(label[i]!, label[j]!);
-            label[i] = low;
-            label[j] = low;
-            changed = true;
-          }
-        }
+    const order = points
+      .map((_, index) => index)
+      .sort(
+        (left, right) =>
+          points[left]!.x - points[right]!.x ||
+          points[left]!.y - points[right]!.y
+      );
+    const seeds: { x: number; y: number }[] = [];
+    const node: number[] = new Array<number>(points.length);
+    for (const index of order) {
+      const point = points[index]!;
+      let found = seeds.findIndex(
+        (seed) => Math.hypot(seed.x - point.x, seed.y - point.y) <= tolerance
+      );
+      if (found === -1) {
+        found = seeds.length;
+        seeds.push(point);
       }
+      node[index] = found;
     }
-    return label;
+    return node;
   }
 
   /** Canonical partition: each point's group as the sorted point indices. */
@@ -823,7 +843,7 @@ describe('mergeEndpointNodes', () => {
       .join('|');
   }
 
-  it('matches every-pair single linkage on clustered random points', () => {
+  it('matches the rule by brute force in any point order', () => {
     let seed = 2837;
     const random = (): number => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -846,16 +866,37 @@ describe('mergeEndpointNodes', () => {
           };
         });
         points.push({ ...points[0]! }, { ...points[1]! });
-        const expected = partition(bruteForceComponents(points, tolerance));
+        const expected = partition(bruteForceNodes(points, tolerance));
         expect(partition(mergeEndpointNodes(points, tolerance))).toBe(expected);
-        const reversed = mergeEndpointNodes([...points].reverse(), tolerance);
-        expect(
-          partition(
-            points.map((_, index) => reversed[points.length - 1 - index]!)
-          )
-        ).toBe(expected);
+        // Any order of the same points gives the same nodes.
+        const shuffled = points.map((_, index) => index);
+        for (let i = shuffled.length - 1; i > 0; i -= 1) {
+          const j = Math.floor(random() * (i + 1));
+          [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+        }
+        const ids = mergeEndpointNodes(
+          shuffled.map((index) => points[index]!),
+          tolerance
+        );
+        const back: number[] = new Array<number>(points.length);
+        shuffled.forEach((index, position) => {
+          back[index] = ids[position]!;
+        });
+        expect(partition(back)).toBe(expected);
       }
     }
+  });
+
+  it('keeps every point within tolerance of its node seed', () => {
+    // A chain of steps each 0.6 tolerances long: single linkage would make
+    // it one node 6 tolerances wide.
+    const tolerance = 1e-3;
+    const points = Array.from({ length: 11 }, (_, i) => ({
+      x: i * 0.6 * tolerance,
+      y: 0
+    }));
+    const ids = mergeEndpointNodes(points, tolerance);
+    expect(ids).toEqual([0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5]);
   });
 
   it('stays linear on a dense cluster of distinct points', () => {
@@ -871,10 +912,10 @@ describe('mergeEndpointNodes', () => {
     expect(stats.distanceChecks).toBeGreaterThan(0);
     expect(stats.distanceChecks).toBeLessThan(points.length * 4);
   });
-  it('stays near-linear on two dense clusters just beyond tolerance apart', () => {
-    // Each cluster fits one cell and their bounding boxes are 0.78 apart,
-    // but every pair across them is at least 1.06 apart: scanning the pairs
-    // until a link turns up would compare all 400 million.
+
+  it('stays linear on two dense clusters just beyond tolerance apart', () => {
+    // Each cluster fits within tolerance of its first point; every pair
+    // across them is at least 1.06 apart.
     const points: { x: number; y: number }[] = [];
     for (let k = 0; k < 20000; k += 1) {
       const t = -0.1 + (0.2 * k) / 19999;
@@ -887,56 +928,32 @@ describe('mergeEndpointNodes', () => {
     expect(stats.distanceChecks).toBeLessThan(points.length * 4);
   });
 
-  it('does not let a box corner prune the only link', () => {
-    // Math.hypot is not monotonic in its last bit: the box corner (x, y)
-    // measures just beyond the tolerance while the point (x + u, y) past it
-    // measures within. Pruning on the box alone left two nodes.
-    const u = Number.EPSILON;
-    const x = 1.5 + 5 * u;
-    const y = 1.125 + u;
-    const tolerance = 1.875 + 4 * u;
-    const points = [
-      { x: 0, y: 0 },
-      { x: x + u, y },
-      ...Array.from({ length: 16 }, (_, i) => ({ x, y: y + 0.01 + i * 0.001 })),
-      ...Array.from({ length: 17 }, (_, i) => ({
-        x: 1.45,
-        y: 1.26 + i * 0.001
-      }))
-    ];
-    const expected = partition(bruteForceComponents(points, tolerance));
-    expect(partition(mergeEndpointNodes(points, tolerance))).toBe(expected);
-    // And a box measured within must not join a pair that is beyond.
-    const beyond = [
-      { x: 0, y: 0 },
-      { x, y },
-      ...Array.from({ length: 16 }, (_, i) => ({
-        x: x + u,
-        y: y - 0.01 - i * 0.001
-      }))
-    ];
-    expect(partition(mergeEndpointNodes(beyond, tolerance))).toBe(
-      partition(bruteForceComponents(beyond, tolerance))
-    );
-  });
-
-  it('settles a cell that rounding leaves unconfirmed', () => {
-    // At 2^53 scale two points √2 apart share a cell of a tolerance of 1;
-    // the third links them. Listed diagonal ends first, the cell's first
-    // point does not reach the second.
-    const base = 2 ** 53 * ((1 / Math.SQRT2) * 0.99);
-    const points = [
-      { x: base + 1, y: base + 1 },
-      { x: base + 2, y: base + 2 },
-      { x: base + 1, y: base + 2 }
-    ];
-    const expected = partition(bruteForceComponents(points, 1));
-    expect(expected.split('|')).toHaveLength(1);
-    expect(partition(mergeEndpointNodes(points, 1))).toBe(expected);
-    const far = [points[0]!, points[1]!];
-    expect(partition(mergeEndpointNodes(far, 1))).toBe(
-      partition(bruteForceComponents(far, 1))
-    );
+  it('stays linear on dense rows a hair beyond tolerance apart', () => {
+    // Every pair across the rows is beyond tolerance by 5e-10 relative.
+    // Searching the rows for a linking pair checked all 1,048,576 of them,
+    // along an axis or a diagonal.
+    const tolerance = 1e-6;
+    const gap = tolerance * (1 + 5e-10);
+    for (const [ux, uy] of [
+      [0, 1],
+      [Math.SQRT1_2, Math.SQRT1_2]
+    ] as const) {
+      const points: { x: number; y: number }[] = [];
+      for (let i = 0; i < 1024; i += 1) {
+        const s = 0.1 * tolerance + (i / 1024) * 1e-5 * tolerance;
+        points.push(
+          { x: s * uy, y: -s * ux },
+          { x: s * uy + gap * ux, y: -s * ux + gap * uy }
+        );
+      }
+      const stats = { distanceChecks: 0 };
+      const ids = mergeEndpointNodes(points, tolerance, stats);
+      expect(partition(ids)).toBe(
+        partition(bruteForceNodes(points, tolerance))
+      );
+      expect(new Set(ids).size).toBe(2);
+      expect(stats.distanceChecks).toBeLessThan(points.length * 4);
+    }
   });
 });
 

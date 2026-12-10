@@ -2706,22 +2706,31 @@ function profileBounds(outer: RegionLoop): {
 /**
  * Assigns each endpoint a graph node, returning one node id per point.
  *
- * Two endpoints share a node when a chain of endpoints links them with every
- * step at most `mergeTolerance` long: the nodes are the connected components
- * of the "within tolerance" graph (single linkage). That rule is transitive —
- * A–B and B–C within tolerance put A, B and C on one node even when A–C is
- * farther apart — and it depends only on the set of points, never on the
- * order the sketch lists its objects in.
+ * First come, first served — in coordinate order. The distinct points are
+ * visited sorted by x, then y. Each joins the earliest existing node whose
+ * seed (the point that started it) is within `mergeTolerance`; a point with
+ * no such seed starts a new node. Every member is therefore within the
+ * tolerance of its node's seed, and the nodes depend only on the set of
+ * points, never on the order the sketch lists its objects in.
  *
- * The earlier first-come rule joined a point to the first node it met within
- * tolerance, so with A–B–C the result depended on which of them came first
- * (#2837). Where every component is a clique — each pair of its points within
- * tolerance, as with ordinary coincident endpoints — both rules give the same
- * nodes in every order; they differ only where the old result was itself
- * order-dependent.
+ * The earlier rule visited endpoints in object order, so with A–B and B–C
+ * within tolerance but A–C beyond it, the nodes depended on which came first
+ * (#2837). Joining every chain of steps within tolerance (single linkage)
+ * would also be order-independent, but it lets a node grow wider than the
+ * tolerance: a stray end near the middle of a short edge then merges the
+ * edge's two ends, the edge is dropped, and the cells either side no longer
+ * stitch into one wire. A node here spans at most twice the tolerance, as
+ * the old rule's did. Where every point within tolerance of another is
+ * within it of all of them — ordinary coincident ends — every rule agrees.
  *
- * Node ids number the components by their first point, so they are stable
- * for a given order; the arrangement only uses them as identities.
+ * Seeds are more than the tolerance apart, so a grid cell one tolerance wide
+ * holds only a few of them, and each point compares with the seeds of the
+ * 5 × 5 cells around its own (two either side, which covers rounding in the
+ * division for coordinates under about 10^15 tolerances): linear apart from
+ * the sort.
+ *
+ * Node ids number the nodes by their first point in input order; the
+ * arrangement only uses them as identities.
  *
  * Exported for tests only; the package index does not re-export it.
  */
@@ -2745,198 +2754,72 @@ export function mergeEndpointNodes(
     return index;
   });
 
-  const parent = distinct.map((_, index) => index);
-  const find = (index: number): number => {
-    let root = index;
-    while (parent[root] !== root) root = parent[root]!;
-    while (parent[index] !== root) {
-      const up = parent[index]!;
-      parent[index] = root;
-      index = up;
-    }
-    return root;
-  };
-  const union = (left: number, right: number): void => {
-    const a = find(left);
-    const b = find(right);
-    if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
-  };
-  const within = (left: number, right: number): boolean => {
-    if (stats) stats.distanceChecks += 1;
-    const a = distinct[left]!;
-    const b = distinct[right]!;
-    return Math.hypot(b.x - a.x, b.y - a.y) <= mergeTolerance;
-  };
+  // A total order even with NaN (last), so the visit order is a function of
+  // the point set alone.
+  const compare = (a: number, b: number): number =>
+    a < b
+      ? -1
+      : a > b
+        ? 1
+        : a === b
+          ? 0
+          : Number(Number.isNaN(a)) - Number(Number.isNaN(b));
+  const visit = distinct
+    .map((_, index) => index)
+    .sort((left, right) => {
+      const a = distinct[left]!;
+      const b = distinct[right]!;
+      return compare(a.x, b.x) || compare(a.y, b.y);
+    });
 
-  // Cells a little under tolerance/√2 wide, so the points sharing a cell
-  // are all within tolerance of each other (a clique) and join in one pass.
-  // That keeps a dense cluster — many crossings inside one tolerance — linear
-  // rather than comparing every pair. Two points within tolerance are then at
-  // most two cells apart on each axis.
-  const cellSize = (mergeTolerance / Math.SQRT2) * 0.99;
+  const cellOf = (value: number): number => Math.floor(value / mergeTolerance);
   const reach = 2;
-  // Box tests decide only with a margin: `Math.hypot` is not monotonic in
-  // its last bit, so a box corner can measure just beyond the tolerance
-  // while a point past it measures just within. Anything in the margin goes
-  // to the pairwise check itself.
-  const clearlyBeyond = mergeTolerance * (1 + 1e-9);
-  const clearlyWithin = mergeTolerance * (1 - 1e-9);
-  const boxGap = (
-    a: { minX: number; minY: number; maxX: number; maxY: number },
-    b: { minX: number; minY: number; maxX: number; maxY: number }
-  ): number =>
-    Math.hypot(
-      Math.max(0, b.minX - a.maxX, a.minX - b.maxX),
-      Math.max(0, b.minY - a.maxY, a.minY - b.maxY)
-    );
-  interface Cell {
-    x: number;
-    y: number;
-    members: number[];
-    /** Every member checked within tolerance of the first. */
-    clique: boolean;
-    minX: number;
-    minY: number;
-    maxX: number;
-    maxY: number;
-  }
-  const cells = new Map<string, Cell>();
-  distinct.forEach((point, index) => {
-    const x = Math.floor(point.x / cellSize);
-    const y = Math.floor(point.y / cellSize);
-    const key = `${x},${y}`;
-    const cell = cells.get(key);
-    if (!cell) {
-      cells.set(key, {
-        x,
-        y,
-        members: [index],
-        clique: true,
-        minX: point.x,
-        minY: point.y,
-        maxX: point.x,
-        maxY: point.y
-      });
-      return;
-    }
-    cell.members.push(index);
-    cell.minX = Math.min(cell.minX, point.x);
-    cell.minY = Math.min(cell.minY, point.y);
-    cell.maxX = Math.max(cell.maxX, point.x);
-    cell.maxY = Math.max(cell.maxY, point.y);
-    // Rounding in the division can, at the edge, put a point slightly
-    // beyond tolerance into a cell: confirm against the cell's first point.
-    if (within(cell.members[0]!, index)) union(cell.members[0]!, index);
-    else cell.clique = false;
-  });
-  /**
-   * Some pair, one point from each set, within tolerance, or null.
-   *
-   * Two dense clusters a cell apart can have bounding boxes within tolerance
-   * while every pair is just beyond it, so the sets are split at the median
-   * of the wider one's longer axis and each half is tried again: a pair of
-   * pieces whose boxes are farther apart than the tolerance is dropped, and
-   * one whose boxes lie wholly within it links without a search.
-   */
-  const linkBetween = (
-    left: number[],
-    right: number[]
-  ): [number, number] | null => {
-    if (left.length * right.length <= 16) {
-      for (const a of left)
-        for (const b of right) if (within(a, b)) return [a, b];
-      return null;
-    }
-    const boundsOf = (members: number[]) => {
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const member of members) {
-        const point = distinct[member]!;
-        minX = Math.min(minX, point.x);
-        minY = Math.min(minY, point.y);
-        maxX = Math.max(maxX, point.x);
-        maxY = Math.max(maxY, point.y);
-      }
-      return { minX, minY, maxX, maxY };
-    };
-    const a = boundsOf(left);
-    const b = boundsOf(right);
-    if (stats) stats.distanceChecks += 1;
-    if (boxGap(a, b) > clearlyBeyond) return null;
-    const far = Math.hypot(
-      Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX),
-      Math.max(a.maxY, b.maxY) - Math.min(a.minY, b.minY)
-    );
-    if (far <= clearlyWithin) return [left[0]!, right[0]!];
-    const widthA = Math.max(a.maxX - a.minX, a.maxY - a.minY);
-    const widthB = Math.max(b.maxX - b.minX, b.maxY - b.minY);
-    const splitLeft = left.length > 1 && (widthA >= widthB || right.length < 2);
-    const members = splitLeft ? left : right;
-    const box = splitLeft ? a : b;
-    const alongX = box.maxX - box.minX >= box.maxY - box.minY;
-    const sorted = [...members].sort((p, q) => {
-      const first = distinct[p]!;
-      const second = distinct[q]!;
-      return alongX
-        ? first.x - second.x || first.y - second.y
-        : first.y - second.y || first.x - second.x;
-    });
-    const half = sorted.length >> 1;
-    const pieces = [sorted.slice(0, half), sorted.slice(half)];
-    for (const piece of pieces) {
-      const link = splitLeft
-        ? linkBetween(piece, right)
-        : linkBetween(left, piece);
-      if (link) return link;
-    }
-    return null;
-  };
-
-  for (const cell of cells.values()) {
-    if (cell.clique) continue;
-    // Rare: settle every pair inside the cell.
-    cell.members.forEach((left, position) => {
-      for (const right of cell.members.slice(position + 1))
-        if (within(left, right)) union(left, right);
-    });
-  }
-
-  for (const cell of cells.values()) {
+  /** Seed point index per node, in the order the nodes were started. */
+  const seeds: number[] = [];
+  const seedsInCell = new Map<string, number[]>();
+  const nodeOfDistinct: number[] = new Array<number>(distinct.length);
+  for (const index of visit) {
+    const point = distinct[index]!;
+    const cellX = cellOf(point.x);
+    const cellY = cellOf(point.y);
+    let node = -1;
     for (let dx = -reach; dx <= reach; dx += 1) {
       for (let dy = -reach; dy <= reach; dy += 1) {
-        // Each unordered pair of cells once.
-        if (dx < 0 || (dx === 0 && dy <= 0)) continue;
-        const other = cells.get(`${cell.x + dx},${cell.y + dy}`);
-        if (!other) continue;
-        const bothCliques = cell.clique && other.clique;
-        if (bothCliques && find(cell.members[0]!) === find(other.members[0]!))
-          continue;
-        if (bothCliques) {
-          // One link joins two cliques whole.
-          const link = linkBetween(cell.members, other.members);
-          if (link) union(link[0], link[1]);
-          continue;
+        for (const candidate of seedsInCell.get(
+          `${cellX + dx},${cellY + dy}`
+        ) ?? []) {
+          // The earliest node wins, so the cell scan order does not matter.
+          if (node !== -1 && candidate > node) continue;
+          if (stats) stats.distanceChecks += 1;
+          const seed = distinct[seeds[candidate]!]!;
+          if (
+            Math.hypot(seed.x - point.x, seed.y - point.y) <= mergeTolerance
+          ) {
+            node = candidate;
+          }
         }
-        // Rare: a cell rounding left unconfirmed; settle every pair.
-        if (boxGap(cell, other) > clearlyBeyond) continue;
-        for (const left of cell.members)
-          for (const right of other.members)
-            if (within(left, right)) union(left, right);
       }
     }
+    if (node === -1) {
+      node = seeds.length;
+      seeds.push(index);
+      const key = `${cellX},${cellY}`;
+      const cell = seedsInCell.get(key);
+      if (cell) cell.push(node);
+      else seedsInCell.set(key, [node]);
+    }
+    nodeOfDistinct[index] = node;
   }
 
-  const nodeOfRoot = new Map<number, number>();
+  const idOfNode = new Map<number, number>();
   return pointDistinct.map((index) => {
-    const root = find(index);
-    let node = nodeOfRoot.get(root);
-    if (node === undefined) {
-      node = nodeOfRoot.size;
-      nodeOfRoot.set(root, node);
+    const node = nodeOfDistinct[index]!;
+    let id = idOfNode.get(node);
+    if (id === undefined) {
+      id = idOfNode.size;
+      idOfNode.set(node, id);
     }
-    return node;
+    return id;
   });
 }
 
