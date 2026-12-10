@@ -213,6 +213,7 @@ async function expectInReach(table: Locator) {
   });
   const controls = [
     ...(await table.locator('input, select, button').all()),
+    command.locator('.in-place-command-options > summary'),
     command.getByRole('button', { name: /^Cancel/ }),
     command.getByRole('button', { name: /^Done/ })
   ];
