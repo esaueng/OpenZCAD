@@ -6,6 +6,7 @@ import {
   type CommandManager
 } from '@openzcad/command-system';
 import type { AssemblyStudySetInput } from '@openzcad/document-core';
+import { playbackFrame } from '../../lib/assembly/assemblyPlayback';
 import {
   assemblyRuntime,
   getAssemblyRuntime,
@@ -191,6 +192,42 @@ describe('MotionStudyTimeline', () => {
     expect(screen.getByRole('button', { name: 'Speed 2×' })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('region'), { key: ' ' });
     expect(start).toHaveBeenLastCalledWith('study_1', 2, 0.84);
+  });
+
+  it('keeps Back and forth on its leg when the speed changes (#2296)', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    const manager = pivotProject();
+    const saved = manager.document.assembly!.studies[0]!;
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: { ...saved, playback: 'ping-pong' }
+      })
+    );
+    mount(manager);
+    // The playback driver's frame at `ms`, shown as it would show it.
+    function frameAt(ms: number) {
+      now.mockReturnValue(ms);
+      const frame = playbackFrame(
+        manager.document.assembly!,
+        getAssemblyRuntime().playback!,
+        ms
+      )!;
+      act(() => assemblyRuntime.setStudyTime(frame.studyTimeS!));
+      return frame.studyTimeS!;
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    // On the way out at 1×, 2× keeps going out, faster.
+    expect(frameAt(2500)).toBeCloseTo(1.5);
+    fireEvent.click(screen.getByRole('button', { name: 'Speed 1×' }));
+    expect(frameAt(2600)).toBeCloseTo(1.7);
+    // On the way back (1.7 + 2 × 0.3 s = 2.3, so 1.7 s and falling), 0.5×
+    // keeps coming back, slower: it used to turn round towards the end.
+    expect(frameAt(2900)).toBeCloseTo(1.7);
+    fireEvent.click(screen.getByRole('button', { name: 'Speed 2×' }));
+    expect(screen.getByRole('button', { name: 'Speed 0.5×' })).toBeTruthy();
+    expect(frameAt(3100)).toBeCloseTo(1.6);
+    expect(frameAt(3300)).toBeCloseTo(1.5);
+    expect(getAssemblyRuntime().playback).toMatchObject({ speed: 0.5 });
   });
 
   it('retimes a dragged key between its neighbours and deletes a key', () => {

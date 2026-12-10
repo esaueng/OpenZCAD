@@ -80,7 +80,10 @@ export type AssemblyPlaybackState =
       studyId: string;
       /** Playback speed multiplier (0.5, 1, 2). */
       speed: number;
-      /** Study time at `startedAtMs`, seconds. */
+      /**
+       * Playback phase at `startedAtMs`, seconds: the study time on the way
+       * out, past the duration on Back and forth's return leg.
+       */
       fromS: number;
       startedAtMs: number;
     };
@@ -606,6 +609,25 @@ export const assemblyRuntime = {
         startedAtMs: performance.now()
       },
       selectedStudyId: studyId
+    });
+  },
+  /**
+   * Changes a playing study's speed from where its clock stands now. The
+   * clock restarts at its current phase, not the shown study time: on
+   * Back and forth's return leg that time is also a point on the way out,
+   * and restarting there would turn the motion around (#2296).
+   */
+  setStudySpeed(speed: number, nowMs = performance.now()): void {
+    const playback = state.playback;
+    if (playback?.kind !== 'study') return;
+    const elapsedS = Math.max(0, (nowMs - playback.startedAtMs) / 1000);
+    patch({
+      playback: {
+        ...playback,
+        speed,
+        fromS: playback.fromS + elapsedS * playback.speed,
+        startedAtMs: nowMs
+      }
     });
   },
   /**
