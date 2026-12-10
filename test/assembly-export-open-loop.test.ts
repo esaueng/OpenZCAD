@@ -594,6 +594,31 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
       ]),
       ANY_OPEN
     );
+    // Just after a switch from Full to Lean, the document still holds
+    // Full's geometry. The writer reads what each row and the model show
+    // from its own builds: Full is built, lends the rocker a body, and the
+    // loop is refused; without the spare, Bare leaves the rocker out and
+    // the chain is written (#3102).
+    const stale = async (
+      document: ProjectDocument
+    ): Promise<ProjectDocument> => ({
+      ...document,
+      derived: await adapter.syncDocument(
+        activateConfiguration(document, { rowId: 'full' })
+      )
+    });
+    const staleLent = await stale(lent);
+    expectAll(
+      await Promise.allSettled([
+        adapter.exportStep(staleLent, links),
+        adapter.exportStep(staleLent, bodies.slice(0, 4)),
+        adapter.exportStl(staleLent, bodies.slice(0, 4))
+      ]),
+      ANY_OPEN
+    );
+    const staleBare = await stale(bare);
+    expectAll(await everyExport(staleBare, links), 'fulfilled');
+    expect(await adapter.exportStl(staleBare, links)).toBe(chain);
   }, 300_000);
 
   it('builds no extra row where the adapter has no row solve (#3045)', async () => {

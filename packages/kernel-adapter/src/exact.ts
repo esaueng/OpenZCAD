@@ -2082,31 +2082,31 @@ function failedPinHidden(
  * the export before it writes a body holding the part.
  *
  * AS09 (#3045): with `solves` (the adapter has a row solve), an export
- * placing a part of an assembly with joints also builds the row of each
- * pinned part the model shows no body for, in scope or not: where that
- * row shows nothing either, Assemble's solve leaves the part out, and so
- * does the writer's (`AssemblyRowDraw.leftOut`).
+ * placing a part of an assembly with joints builds every pinned row, in
+ * scope or not, as a whole-model export does: its solve leaves out the
+ * parts Assemble's leaves out (`exportOpenLoopRefusal`), read from the
+ * builds themselves, never from the document's stored geometry, which can
+ * lag behind a switch of configuration.
  */
 function exportRowIdsFor(
   document: ProjectDocument,
   bodyIds: readonly BodyId[] | undefined,
   solves: boolean
 ): string[] {
-  const rowIds = new Set(assemblyExportRowIds(document, bodyIds));
   const set = document.assembly;
   const table = document.configurations;
-  if (!bodyIds || !set || !table) return [...rowIds];
   const scope = new Set(bodyIds);
-  const shown =
-    solves &&
-    set.joints.length > 0 &&
-    [...assemblyComponentBodies(document, (id) => scope.has(id)).values()].some(
-      Boolean
-    )
-      ? assemblyComponentBodies(document, (id) =>
-          isLiveAssemblyBody(document, id)
-        )
-      : null;
+  const every =
+    !bodyIds ||
+    (solves &&
+      !!set?.joints.length &&
+      [
+        ...assemblyComponentBodies(document, (id) => scope.has(id)).values()
+      ].some(Boolean));
+  const rowIds = new Set(
+    assemblyExportRowIds(document, every ? undefined : bodyIds)
+  );
+  if (every || !set || !table) return [...rowIds];
   for (const component of set.components) {
     const rowId = component.configurationId;
     if (
@@ -2117,7 +2117,6 @@ function exportRowIdsFor(
     )
       continue;
     if (
-      (shown && !shown.get(component.id)) ||
       [...pinnedPartDependents(document, component)].some((id) => scope.has(id))
     )
       rowIds.add(rowId);

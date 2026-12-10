@@ -842,8 +842,10 @@ loop through the solve or refuses, naming the loop.
   model shows no body for, that a clean build of its row shows none for
   either, and that no other part's row lends a body to, is left out of the
   solve, as Assemble's solve leaves out a part with no shown body (`AssemblyRowDraw.leftOut`, #3045); an export
-  that places a part of an assembly with joints builds the row of each
-  such pinned part to know, in scope or not. A pinned part whose body the
+  that places a part of an assembly with joints builds every pinned row
+  to know, in scope or not, reading what each shows from the builds, not
+  from the document's stored geometry (an adapter without a row solve
+  builds no more rows than before). A pinned part whose body the
   model shows stays in the solve, as in Assemble's, which only hides its
   mesh. Any other part pinned to another row that the file writes neither
   from that row nor from the active build is kept by the solve but is not
