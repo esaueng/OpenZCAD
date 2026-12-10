@@ -1087,8 +1087,11 @@ describe('#2510 a re-pick keeps a hole callout’s counterbore or countersink ri
     const { after, blind, previous, readBelow } = await swappedBores();
     // Re-picked onto the 4 deep hole, which the cone 12 above never meets.
     const kept = repairedAnnotation(previous, repick(previous, blind))!;
-    // Kept, the rim would state a hole the part does not have.
-    expect(readBelow(kept, after)).toBe('Ø6 THRU, CSK Ø12 × 90°');
+    // Kept, the rim names a cone that never meets that hole: the callout
+    // breaks rather than state a THRU hole the part does not have (#2842).
+    expect(readBelow(kept, after)).toBe(
+      'These circles no longer make a countersunk hole: a cone on the same axis, opening onto the hole.'
+    );
     // Same body and hash, another lineage: refused, the rim named.
     refusedOff(previous, blind, 'countersink');
   }, 180_000);
