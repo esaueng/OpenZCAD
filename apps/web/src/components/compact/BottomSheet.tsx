@@ -26,6 +26,7 @@ import {
 import { OWN_ENTER_ATTRIBUTE } from '../../lib/exactEntryShortcut';
 import { SHEET_INERT_ATTRIBUTE, SHEET_OVERLAY_ATTRIBUTE } from './compactSlots';
 import { SheetHeadActionHost } from './sheetHeadAction';
+import { useLiftTaps } from './liftTaps';
 
 /** What a press on the sheet's surface leaves to itself, not to a drag. */
 const SURFACE_DRAG_EXCLUDED =
@@ -280,6 +281,18 @@ export function BottomSheet({
     active: boolean;
   } | null>(null);
   const [swipeX, setSwipeX] = useState<number | null>(null);
+  // Back runs on a finger's lift: the tap right after a flick (of the
+  // grabber, or off a row's swipe) makes no click on Linux and ChromeOS
+  // (#3064). An edge swipe begun on it takes its press over.
+  const backTap = useLiftTaps<'back'>();
+  const backRef = useRef<HTMLButtonElement | null>(null);
+  const goBack = () => {
+    // A field on the page commits as it blurs (Draw's title block). A
+    // click's mousedown gives Back the focus first; a finger's lift makes
+    // none, so Back takes it here, before the page and its field go.
+    backRef.current?.focus({ preventScroll: true });
+    dispatch({ type: 'pop' });
+  };
   const [dragHeight, setDragHeight] = useState<number | null>(null);
   const [dragMorph, setDragMorph] = useState<'raise' | 'lower' | null>(null);
   // How far the dragged sheet stands between its row (0) and half height
@@ -710,6 +723,9 @@ export function BottomSheet({
       }
       if (dx < 10 || dx <= Math.abs(dy)) return;
       swipe.active = true;
+      // Begun on Back, the swipe is the gesture: Back's lift pops nothing,
+      // even back where it started.
+      backTap.cancel(event.pointerId);
       event.currentTarget.setPointerCapture?.(event.pointerId);
     }
     setSwipeX(Math.max(0, dx));
@@ -969,8 +985,9 @@ export function BottomSheet({
             <button
               type="button"
               className="compact-icon-button"
+              ref={backRef}
               aria-label="Back"
-              onClick={() => dispatch({ type: 'pop' })}
+              {...backTap('back', goBack)}
             >
               <ChevronLeft size={22} aria-hidden="true" />
             </button>

@@ -66,6 +66,29 @@ describe('the taps on a swiped row’s revealed actions', () => {
     ).toBeNull();
   });
 
+  it('drops a press that left the slop, even lifted back where it began', () => {
+    taps.press();
+    taps.pressAction(finger, 'back');
+    // Another pointer's move, and one within the slop, leave it held.
+    taps.move({ ...finger, pointerId: 4, clientX: finger.clientX + 60 });
+    taps.move({
+      ...finger,
+      clientX: finger.clientX + SWIPE_ACTION_TAP_SLOP_PX - 1
+    });
+    taps.move({ ...finger, clientX: finger.clientX + 60 });
+    taps.move(finger);
+    expect(taps.release(finger)).toBeNull();
+
+    taps.press();
+    taps.pressAction(finger, 'back');
+    taps.move({ ...finger, pointerId: 4, clientX: finger.clientX + 60 });
+    taps.move({
+      ...finger,
+      clientY: finger.clientY + SWIPE_ACTION_TAP_SLOP_PX - 1
+    });
+    expect(taps.release(finger)).toBe('back');
+  });
+
   it('holds only one finger or a pen’s tip, not a second finger, an eraser or a barrel button', () => {
     const pen = { ...finger, pointerType: 'pen' };
     for (const press of [
