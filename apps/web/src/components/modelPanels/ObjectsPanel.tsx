@@ -493,6 +493,17 @@ export function ObjectsPanel({
     previewedVersion !== null && !previewedVersion.featureIds.has(featureId);
   const liveOnlyImage = (imageId: string) =>
     previewedVersion !== null && !previewedVersion.imageIds.has(imageId);
+  // #3001: folders and PMI annotations made since the version, too.
+  const liveOnlyFolder = (folderId: string) =>
+    previewedVersion !== null &&
+    !(previewedVersion.version.objectFolders?.folders ?? []).some(
+      (folder) => folder.id === folderId
+    );
+  const liveOnlyPmi = (pmiId: string) =>
+    previewedVersion !== null &&
+    !(previewedVersion.version.pmi?.annotations ?? []).some(
+      (annotation) => annotation.pmiId === pmiId
+    );
   const previewNote = previewedVersionPanelNote(
     previewedVersion,
     bodies.filter((body) => !body.consumed && liveOnlyBody(body.bodyId))
@@ -501,6 +512,11 @@ export function ObjectsPanel({
       allPlanes.filter((plane) => liveOnlyFeature(plane.featureId)).length +
       (document?.referenceImages?.images ?? []).filter((image) =>
         liveOnlyImage(image.imageId)
+      ).length +
+      folders.filter((folder) => liveOnlyFolder(folder.id)).length +
+      // PMI is listed only where its commands are wired.
+      (onPmiCommand ? (document?.pmi?.annotations ?? []) : []).filter(
+        (annotation) => liveOnlyPmi(annotation.pmiId)
       ).length,
     { one: 'object', many: 'objects' }
   );
@@ -607,7 +623,7 @@ export function ObjectsPanel({
     const row = (
       <div
         key={`folder-${folder.id}`}
-        className={`object-row object-folder-row${allSelected ? ' selected' : ''}${allHidden ? ' hidden-body' : ''}${dropTarget === folder.id ? ' drop-target' : ''}`}
+        className={`object-row object-folder-row${allSelected ? ' selected' : ''}${allHidden ? ' hidden-body' : ''}${dropTarget === folder.id ? ' drop-target' : ''}${liveOnlyFolder(folder.id) ? ' is-live-only' : ''}`}
         role="listitem"
         style={depthStyle(depth)}
         draggable={editable && renamingFolderId !== folder.id}
@@ -669,6 +685,7 @@ export function ObjectsPanel({
             <span className="feature-icon">{icon}</span>
             <span className="feature-name">{folder.name}</span>
             <span className="feature-flag">{bodyIds.length}</span>
+            {liveOnlyFolder(folder.id) ? LIVE_ONLY_FLAG : null}
           </button>
         )}
         {editable && renamingFolderId !== folder.id && (
@@ -1288,6 +1305,9 @@ export function ObjectsPanel({
                 )
               }
               onCommand={onPmiCommand}
+              liveOnlyTag={(pmiId) =>
+                liveOnlyPmi(pmiId) ? LIVE_ONLY_FLAG : null
+              }
             />
           </Suspense>
         ) : null}

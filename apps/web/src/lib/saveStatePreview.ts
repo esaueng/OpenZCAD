@@ -229,6 +229,11 @@ export interface PreviewedVersionContents {
   readonly featureIds: ReadonlySet<string>;
   readonly bodyIds: ReadonlySet<string>;
   readonly imageIds: ReadonlySet<string>;
+  /**
+   * #3001: the version's Objects folders and model PMI, which Objects reads
+   * its folder and annotation rows against (in its own chunk, not here).
+   */
+  readonly version: Pick<ProjectDocument, 'objectFolders' | 'pmi'>;
 }
 
 export function previewedVersionContents(
@@ -241,7 +246,8 @@ export function previewedVersionContents(
     bodyIds: new Set(Object.keys(version.derived.bodyRepresentations)),
     imageIds: new Set(
       (version.referenceImages?.images ?? []).map((image) => image.imageId)
-    )
+    ),
+    version
   };
 }
 
