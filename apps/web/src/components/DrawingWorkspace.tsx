@@ -500,12 +500,14 @@ export interface DrawingWorkspaceProps {
   geometryPending: boolean;
   /**
    * #3000: what the geometry worker said will never finish by itself (its
-   * hook's `stall`), read of `document` (`stalledFor`) only while the model
-   * is pending. Export of every sheet, which waits for a pending model,
-   * stops on it at once, and a sheet's export says it in place of waiting.
-   * Absent or null: whatever is pending can still finish.
+   * hook's `stall`), read of `document` and of the broadcasts posted
+   * (`geometryLiveSequence`, `stalledFor`) only while the model is pending.
+   * Export of every sheet, which waits for a pending model, stops on it at
+   * once, and a sheet's export says it in place of waiting. Absent or null:
+   * whatever is pending can still finish.
    */
   geometryStall?: LiveStall | null;
+  geometryLiveSequence?: number;
   /**
    * #2382: bodies standing in for a feature that failed to rebuild, by id
    * (`failedHistoryExportBodies`): each is the failed feature's unfinished
@@ -9715,7 +9717,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     : (partRowMismatches[0]?.reason ?? null);
   // #3000: the model this sheet waits for will not finish by itself.
   const modelStalled = geometryPending
-    ? stalledFor(props.geometryStall, document)
+    ? stalledFor(props.geometryStall, props.geometryLiveSequence ?? 0, document)
     : null;
   const exportReason = failureBlocks
     ? exportFailureReason

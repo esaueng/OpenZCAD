@@ -615,14 +615,18 @@ export interface LiveStalledMessage {
   type: 'live-stalled';
   projectId: ProjectId;
   version: number;
-  /** The broadcast it is said of (`liveSequence` on its `sync`). */
-  liveSequence?: number;
+  /** The broadcast it is said of (`liveSequence` on its `sync`; 0: none). */
+  liveSequence: number;
   /**
    * Set when only that content's draft display is stalled: the main thread
    * shows it under any version (a presentation edit keeps it).
    */
   contentKey?: string;
-  /** Human-readable: what failed and what to do. */
+  /**
+   * Human-readable: what failed and what to do. Empty takes a stall back:
+   * the worker runs the model again after all (the connection returned, or
+   * went, so its return will), or an idle run may still recover it.
+   */
   reason: string;
 }
 
@@ -1495,6 +1499,8 @@ let awaitingReason = '';
  * broadcast is not stalled until it has.
  */
 let liveFontWatch: number | null = null;
+/** Whether a stall of the awaiting broadcast was said and not taken back. */
+let liveStallSaid = false;
 
 /** #3000: a transient build's stall, once its retries ran out online. */
 const TRANSIENT_STALL_REASON =
@@ -1516,22 +1522,30 @@ function postLiveStalled(
   reason: string,
   contentKey?: string
 ): void {
-  const sequence =
-    latestBroadcast?.type === 'sync' ? latestBroadcast.liveSequence : undefined;
   self.postMessage({
     type: 'live-stalled',
     projectId: document.projectId,
     version: document.version,
-    ...(sequence !== undefined ? { liveSequence: sequence } : {}),
+    liveSequence:
+      (latestBroadcast?.type === 'sync' && latestBroadcast.liveSequence) || 0,
     ...(contentKey !== undefined ? { contentKey } : {}),
     reason
   } satisfies GeometryWorkerResult);
 }
 
+/** #3000: the awaiting broadcast's stall no longer holds; said once. */
+function takeBackLiveStall(): void {
+  if (!liveStallSaid || latestBroadcast?.type !== 'sync') return;
+  liveStallSaid = false;
+  postLiveStalled(latestBroadcast.document, '');
+}
+
 /**
  * #3000: the awaiting broadcast is stalled once no timed retry is left, no
- * font face it watches can still land, and the browser is online (offline,
- * the connection's return re-runs it). A new broadcast clears the wait.
+ * font face it watches can still land, no idle analysis run of it (which
+ * reads its sources again) is still to come, and the browser is online
+ * (offline, the connection's return re-runs it). A new broadcast clears the
+ * wait.
  */
 function stallIfNothingRetries(): void {
   const request = latestBroadcast;
@@ -1540,9 +1554,11 @@ function stallIfNothingRetries(): void {
     !broadcastAwaitsEnvironment ||
     environmentRetryTimer !== undefined ||
     liveFontWatch !== null ||
+    nextAnalysisCompletion() !== null ||
     (typeof navigator !== 'undefined' && navigator.onLine === false)
   )
     return;
+  liveStallSaid = true;
   postLiveStalled(request.document, awaitingReason);
 }
 
@@ -1561,6 +1577,7 @@ function scheduleEnvironmentRetry(): void {
 
 function rerunLatestBroadcast(): void {
   clearEnvironmentRetry();
+  takeBackLiveStall();
   broadcastAwaitsEnvironment = false;
   if (latestBroadcast)
     queue.enqueue({
@@ -1579,6 +1596,11 @@ function environmentRecovery(): void {
   if (awaitedSources.size > 0) sourcesArrived();
 }
 self.ononline = environmentRecovery;
+// #3000: offline, the connection's return re-runs an awaiting broadcast, so
+// a stall said of it no longer holds.
+self.onoffline = () => {
+  if (broadcastAwaitsEnvironment) takeBackLiveStall();
+};
 
 interface GeometryWorkerJob {
   refinementGeneration?: number;
@@ -1724,6 +1746,9 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
   }
   if (request.type === 'complete-analysis') {
     if (await completePendingAnalysis(request)) armDisplayRefinement();
+    // #3000: the last idle run of an awaiting broadcast may leave nothing
+    // that re-runs it.
+    stallIfNothingRetries();
     return;
   }
   if (request.type === 'refine-edit-preview') {
@@ -2928,12 +2953,14 @@ async function execute(job: GeometryWorkerJob): Promise<void> {
       }
     }
     post(stateFor('ready', request, { stale: transient }));
-    if (!request.requestId) stallIfNothingRetries();
     if (request.type === 'sync')
       noteDisplayRefinement(request, derived, job.broadcastToken);
     if (request.type === 'sync' && !request.requestId)
       notePendingAnalysis(request, derived, job.broadcastToken);
     else if (request.type === 'sync') holdAnalysisCompletion(document);
+    // #3000: after the idle analysis it leaves is noted, which may yet
+    // read what it waited on.
+    if (!request.requestId) stallIfNothingRetries();
     // The live model at rest: persist its kernel session once idle, and
     // warm a restored kernel with this document, if the live policy allows
     // (`persistsLiveSession`; it may also allow it later). A draft waits for its
@@ -3762,6 +3789,10 @@ async function completePendingAnalysis(
       return true;
     }
     pendingAnalysisCompletion = null;
+    // #3000: the idle run read what the broadcast's own build waited on:
+    // the broadcast runs again, so the live model reads complete (a ready
+    // state, not only this projection) rather than waiting on a retry.
+    if (!transient && broadcastAwaitsEnvironment) rerunLatestBroadcast();
     // Complete now: the live model may be captured and warmed, as after
     // any complete broadcast.
     if (!transient && !sync.proposeCarry)
@@ -3952,6 +3983,7 @@ self.onmessage = (event: MessageEvent<GeometryWorkerRequest>) => {
   if (isBroadcast) {
     clearEnvironmentRetry();
     environmentRetry = 0;
+    liveStallSaid = false;
     broadcastAwaitsEnvironment = environmentRecovered = false;
     latestBroadcast = request;
   }

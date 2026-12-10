@@ -1823,12 +1823,18 @@ describe('useGeometryWorker', () => {
         current.onerror?.({} as ErrorEvent);
       });
       // A restart is still to come: the model may yet finish.
-      expect(stalledFor(result.current.stall, document)).toBeNull();
+      expect(
+        stalledFor(result.current.stall, result.current.liveSequence, document)
+      ).toBeNull();
     }
     await act(async () => {
       FakeWorker.instances.at(-1)!.onerror?.({} as ErrorEvent);
     });
-    const reason = stalledFor(result.current.stall, document);
+    const reason = stalledFor(
+      result.current.stall,
+      result.current.liveSequence,
+      document
+    );
     expect(reason).toMatch(/could not be restarted; reload the page/);
     // An edit resets the phase, but no worker is left to build it.
     act(() => {
@@ -1836,15 +1842,19 @@ describe('useGeometryWorker', () => {
       result.current.sync(document);
     });
     expect(result.current.state.phase).toBe('starting');
-    expect(stalledFor(result.current.stall, document)).toBe(reason);
     expect(
-      stalledFor(result.current.stall, 
+      stalledFor(result.current.stall, result.current.liveSequence, document)
+    ).toBe(reason);
+    expect(
+      stalledFor(
+        result.current.stall,
+        result.current.liveSequence,
         createProjectDocument('Another', toUserId('user'))
       )
     ).toBe(reason);
   });
 
-  it('takes a stall only of the broadcast last posted, until anything runs the model again (#3000)', () => {
+  it('reads a stall only of the broadcast last posted, until the worker takes it back (#3000)', () => {
     installWorker();
     const document = createProjectDocument('Stalled', toUserId('user'));
     const manager = { document } as CommandManager;
@@ -1856,6 +1866,8 @@ describe('useGeometryWorker', () => {
       })
     );
     const worker = FakeWorker.instances[0]!;
+    const read = (of: ProjectDocument = document) =>
+      stalledFor(result.current.stall, result.current.liveSequence, of);
     const sequences = () =>
       worker.postMessage.mock.calls.flatMap(([message]) =>
         (message as { type?: string }).type === 'sync' &&
@@ -1863,51 +1875,42 @@ describe('useGeometryWorker', () => {
           ? [(message as { liveSequence?: number }).liveSequence]
           : []
       );
-    const stalled = (liveSequence: number | undefined) =>
+    const stalled = (liveSequence: number, reason = 'Never.') =>
       ({
         type: 'live-stalled',
         projectId: document.projectId,
         version: document.version,
-        ...(liveSequence !== undefined ? { liveSequence } : {}),
-        reason: 'Never.'
+        liveSequence,
+        reason
       }) as const;
     act(() => result.current.sync(document));
     const first = sequences().at(-1)!;
     expect(first).toEqual(expect.any(Number));
     act(() => worker.emit(stalled(first)));
-    expect(stalledFor(result.current.stall, document)).toBe('Never.');
+    expect(result.current.liveSequence).toBe(first);
+    expect(read()).toBe('Never.');
     // Said of this revision only.
-    expect(
-      stalledFor(result.current.stall, { ...document, version: document.version + 1 })
-    ).toBeNull();
-    // The worker runs it again by itself (a font landed, the connection
-    // came back): not stalled any more.
-    act(() =>
-      worker.emit({
-        type: 'state',
-        phase: 'starting',
-        projectId: document.projectId,
-        version: document.version,
-        stale: true
-      })
-    );
-    expect(stalledFor(result.current.stall, document)).toBeNull();
+    expect(read({ ...document, version: document.version + 1 })).toBeNull();
+    // The worker runs it again by itself (the connection came back, or
+    // went, so its return will): it takes the stall back.
+    act(() => worker.emit(stalled(first, '')));
+    expect(read()).toBeNull();
     act(() => worker.emit(stalled(first)));
-    expect(stalledFor(result.current.stall, document)).toBe('Never.');
-    // A re-sync of the same revision is posted: the stall goes, and one
-    // said of the earlier broadcast that arrives after it is never taken.
+    expect(read()).toBe('Never.');
+    // A re-sync of the same revision is posted: the stall no longer reads,
+    // and one said of the earlier broadcast that arrives after it is never
+    // taken.
     act(() => {
       result.current.invalidate();
       result.current.sync(document);
     });
     expect(sequences().at(-1)).toBe(first + 1);
-    expect(stalledFor(result.current.stall, document)).toBeNull();
+    act(() => worker.emit(stalled(0)));
+    expect(read()).toBeNull();
     act(() => worker.emit(stalled(first)));
-    expect(stalledFor(result.current.stall, document)).toBeNull();
-    act(() => worker.emit(stalled(undefined)));
-    expect(stalledFor(result.current.stall, document)).toBeNull();
+    expect(read()).toBeNull();
     act(() => worker.emit(stalled(first + 1)));
-    expect(stalledFor(result.current.stall, document)).toBe('Never.');
+    expect(read()).toBe('Never.');
   });
 
   it('reads a stalled draft display by its content, under any version (#3000)', () => {
@@ -1929,28 +1932,29 @@ describe('useGeometryWorker', () => {
     );
     const worker = FakeWorker.instances[0]!;
     act(() => result.current.sync(document));
-    const sequence = (
-      worker.postMessage.mock.calls.at(-1)![0] as { liveSequence: number }
-    ).liveSequence;
     act(() =>
       worker.emit({
         type: 'live-stalled',
         projectId: document.projectId,
         version: document.version,
-        liveSequence: sequence,
+        liveSequence: (
+          worker.postMessage.mock.calls.at(-1)![0] as { liveSequence: number }
+        ).liveSequence,
         contentKey: geometryContentKey(document),
         reason: 'No full-quality display.'
       })
     );
-    expect(
-      stalledFor(result.current.stall, { ...document, version: document.version + 1 })
-    ).toBe('No full-quality display.');
+    const read = (of: ProjectDocument) =>
+      stalledFor(result.current.stall, result.current.liveSequence, of);
+    expect(read({ ...document, version: document.version + 1 })).toBe(
+      'No full-quality display.'
+    );
     const edited = addPrimitiveFeature(document, {
       name: 'Second box',
       primitiveKind: 'box',
       dimensions: { width: 2, height: 1, depth: 1 }
     });
-    expect(stalledFor(result.current.stall, edited)).toBeNull();
+    expect(read(edited)).toBeNull();
   });
 
   it('stops retrying missing worker assets and offers a connection and reload action', async () => {
