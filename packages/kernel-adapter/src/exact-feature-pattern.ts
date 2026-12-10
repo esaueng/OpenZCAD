@@ -12,7 +12,8 @@ import { startMesh, warmMesh } from './point-pattern-mesh';
  * proven: a cut must remove material, a hole's bores must come back as
  * analytic cylinders on the copy's axis, and the result must be one valid
  * solid. A copy that misses the body refuses by its label, so it can be
- * skipped, never silently dropped.
+ * skipped, never silently dropped; a mirror pattern's one copy, which has
+ * no skip, refuses naming the plane and the feature to change instead.
  */
 import {
   isFeatureSuppressed,
@@ -596,6 +597,16 @@ export function buildFeaturePattern(
   if (!feature.bodyId) throw new Error('Pattern has no result body.');
   const sources = patternSources(document, feature, data);
   const targetName = bodyName(document, data.targetBodyId);
+  // A mirror pattern's one copy is the reflection. It has no skip chip, and
+  // skipping it would leave no copy, so a refusal names what can change
+  // instead: the plane, or the repeated feature (#2396).
+  const mirror = data.patternKind === 'mirror';
+  const copyOf = (label: string, name: string) =>
+    mirror ? `The reflection of ${name}` : `Copy ${label} of ${name}`;
+  const recover = (name: string) =>
+    mirror
+      ? `move the mirror plane, or stop repeating ${name}.`
+      : 'skip it or change the pattern.';
   const original = collapseShape(kernel, target);
   const targetBounds = Array.from<number>(kernel.boundingBox(original));
   const targetVolume = kernel.volume(original, MEASUREMENT_DEFLECTION);
@@ -631,7 +642,7 @@ export function buildFeaturePattern(
         const edges = copiedEdges(kernel, solid, witnesses, copy.matrix);
         if (typeof edges === 'number') {
           throw new Error(
-            `Copy ${copy.label} of ${source.name} finds no edge where ${source.name}'s edge ${edges + 1} would be; skip it, or repeat the feature it rounds first.`
+            `${copyOf(copy.label, source.name)} finds no edge where ${source.name}'s edge ${edges + 1} would be; ${mirror ? 'move the mirror plane' : 'skip it'}, or repeat the feature it rounds first.`
           );
         }
         try {
@@ -687,7 +698,7 @@ export function buildFeaturePattern(
       );
       if (!boxesTouch(toolBounds, currentBounds)) {
         throw new Error(
-          `Copy ${copy.label} of ${source.name} misses ${targetName}; skip it or change the pattern.`
+          `${copyOf(copy.label, source.name)} misses ${targetName}; ${recover(source.name)}`
         );
       }
     });
@@ -728,7 +739,7 @@ export function buildFeaturePattern(
           const after = kernel.volume(solid, MEASUREMENT_DEFLECTION);
           if (!(after < before - targetVolume * REMOVED_VOLUME_FRACTION)) {
             throw new Error(
-              `Copy ${copy.label} of ${source.name} removes nothing from ${targetName}; skip it or change the pattern.`
+              `${copyOf(copy.label, source.name)} removes nothing from ${targetName}; ${recover(source.name)}`
             );
           }
           prefix?.capture(index + 1, solid);
@@ -842,7 +853,7 @@ export function buildFeaturePattern(
             piecesAfter > piecesBefore!
           ) {
             throw new Error(
-              `Copy ${copy} of ${source.name} does not join ${targetName}; skip it or change the pattern.`
+              `${copyOf(copy, source.name)} does not join ${targetName}; ${recover(source.name)}`
             );
           }
         }

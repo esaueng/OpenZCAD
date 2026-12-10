@@ -15,6 +15,7 @@ import {
   featureResultBodyIds,
   relatedFeatureIds
 } from './featureHistory';
+import { mirroredHolesFixture } from '../test/mirroredHolesFixture';
 
 export function historyFixture() {
   const manager = new CommandManager(
@@ -214,6 +215,24 @@ it('makes the sketch a pattern runs along a parent of it (M02)', () => {
   const named = (name: string) =>
     graph.features.find((feature) => feature.name === name)!.featureId;
   expect(graph.parents.get(named('Along path'))).toContain(named('Path'));
+});
+
+it('makes every feature a pattern repeats a parent of it (#2397)', () => {
+  const { document, holes } = mirroredHolesFixture();
+  const [b, c, last] = holes.map((hole) => hole.featureId);
+  const graph = featureHistory(document);
+  const pattern = graph.features.at(-1)!;
+  // The cut before the target's producer is a direct input; the last cut,
+  // both repeated and the producer, is listed once; the intermediate cut
+  // left out of the repeat is not one.
+  expect([...graph.parents.get(pattern.featureId)!].sort()).toEqual(
+    [b!, last!].sort()
+  );
+  expect(graph.parents.get(pattern.featureId)).not.toContain(c);
+  expect([...graph.missing.get(pattern.featureId)!]).toEqual([]);
+  expect(graph.downstream(b!).map((feature) => feature.name)).toContain(
+    'Mirror holes'
+  );
 });
 
 it('makes the sketch a hole is drilled at a parent of it (M01)', () => {

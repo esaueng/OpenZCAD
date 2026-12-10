@@ -158,14 +158,15 @@ describe('M02 mirror patterns: exact build', () => {
 
   async function drilled(
     x: number,
-    y: number
+    y: number,
+    document: ProjectDocument = box('Plate', PLATE),
+    name = 'Hole'
   ): Promise<{ document: ProjectDocument; holeId: FeatureId }> {
-    const document = box('Plate', PLATE);
     const derived = await adapter.syncDocument(document);
     const face = topFace(derived, last(document));
     const body = derived.bodyRepresentations[last(document)]!;
     const next = holeBody(document, {
-      name: 'Hole',
+      name,
       targetBodyId: last(document),
       faceHash: face.hash,
       ...(face.reference ? { faceReference: face.reference } : {}),
@@ -229,6 +230,39 @@ describe('M02 mirror patterns: exact build', () => {
     // 1000 + 1000 − the 4 × 10 × 10 they share.
     expect(joined.bodyRepresentations[last(overlapping)]!.volume).toBeCloseTo(
       1600,
+      6
+    );
+  }, 120_000);
+
+  it('refuses a reflection that misses with a recovery Mirror Pattern offers (#2396)', async () => {
+    // One repeated hole's reflection lands on the plate, the other's
+    // misses it: the refusal names the missing one and asks for what the
+    // command can do, never a skip it has no control for.
+    const first = await drilled(20, 10, undefined, 'Near hole');
+    const second = await drilled(80, 30, first.document, 'Far hole');
+    const patterned = mirrored(second.document, 30, {
+      sourceFeatureIds: [first.holeId, second.holeId]
+    });
+    const derived = await adapter.syncDocument(patterned);
+    const messages = (derived.featureWarnings ?? [])
+      .map((warning) => warning.message)
+      .join('\n');
+    expect(messages).toMatch(
+      /The reflection of Far hole misses .*; move the mirror plane, or stop repeating Far hole\./
+    );
+    expect(messages).not.toMatch(/skip/i);
+    expect(messages).not.toMatch(/Near hole/);
+    // Moved so both reflections land, the same two holes mirror.
+    const repaired = mirrored(second.document, 50, {
+      sourceFeatureIds: [first.holeId, second.holeId]
+    });
+    const moved = await adapter.syncDocument(repaired);
+    expect(moved.warnings).toEqual([]);
+    // The second hole is placed from the drilled face's centroid, which the
+    // first moved a little, so only the bores' count is a closed form.
+    expect(bores(moved, last(repaired))).toHaveLength(4);
+    expect(moved.bodyRepresentations[last(repaired)]!.volume).toBeCloseTo(
+      PLATE_VOLUME - 4 * HOLE_VOLUME,
       6
     );
   }, 120_000);
