@@ -92,6 +92,19 @@ describe('blend input predecessor', () => {
     expect(holder(line(94, [-5, 0, 44], [55, 0, 44]), INPUT)).toBeNull();
   });
 
+  it('does not scale its tolerance with the length of a long edge', () => {
+    // Review of #2275: a 0.01 mm chamfer on a 20 m edge sets its band edge
+    // 0.01 mm off the line, inside a length-scaled 0.02 mm allowance, so the
+    // band edge named the chamfered edge itself.
+    const long = [line(7, [0, 0, 44], [20_000, 0, 44])];
+    expect(holder(line(99, [0, 0.01, 44], [19_999.99, 0.01, 44]), long)).toBe(
+      null
+    );
+    expect(holder(line(100, [0, 0, 44], [19_999.99, 0, 44]), long)).toBe(
+      long[0]
+    );
+  });
+
   it('keeps ambiguity explicit', () => {
     const overlapping = [...INPUT, line(6, [10, 0, 44], [50, 0, 44])];
     expect(holder(line(95, [20, 0, 44], [40, 0, 44]), overlapping)).toBe(

@@ -26167,13 +26167,23 @@ export function App() {
         target,
         selection.hash,
         representations[target]?.topology !== undefined,
-        onInput ? null : inPlaceBlendPredecessor(target, selection)
+        // A later Move, Mirror or Pattern leaves the body where the
+        // input's edges are not, so only a fingerprint stands for it there.
+        onInput ||
+          !editing ||
+          !managerRef.current ||
+          inPlaceEditMovedBodies(
+            managerRef.current.document,
+            editing.featureId
+          ).has(selection.bodyId)
+          ? null
+          : inPlaceBlendPredecessor(target, selection)
       );
       if (remapped === 'reshaped' || remapped === 'ambiguous') {
         if (editing) {
           setStatus(
             remapped === 'ambiguous'
-              ? 'That edge lies along more than one edge · pick another edge.'
+              ? 'That edge lies along more than one edge · pick another.'
               : `${editing.name} reshaped that edge, so it cannot be matched to the body ${editing.name} rounds · only edges its rounds do not touch can be added here.`,
             { refusal: true }
           );
@@ -26192,14 +26202,9 @@ export function App() {
       selection.bodyId !== held &&
       !doc?.derived.bodyRepresentations[selection.bodyId]
     ) {
-      // An edge the preview's blend only shortened names the held edge it
-      // was cut from, as an edit's click does.
-      const cut = inPlaceBlendPredecessor(held, selection);
-      return (
-        (selection.hash !== undefined
-          ? inPlaceEdgePick(held, undefined, selection.hash)
-          : null) ?? (cut === 'ambiguous' ? null : cut)
-      );
+      return selection.hash !== undefined
+        ? inPlaceEdgePick(held, undefined, selection.hash)
+        : null;
     }
     return inPlaceEdgePick(
       selection.bodyId,

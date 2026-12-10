@@ -28,7 +28,12 @@ export function remappedBlendEdge(
   return hash !== undefined ? { bodyId: target, hash, topologyId: '' } : null;
 }
 
-/** Relative tolerance (per mm of the input edge, at least 1 mm) for lying on it. */
+/**
+ * How far (mm) a clicked edge's ends may sit off an input edge and still lie
+ * along it. Absolute, not scaled by length: a blend's own set-back edges sit
+ * one blend size away, which on a long edge can be far below any relative
+ * allowance.
+ */
 const ON_EDGE_TOLERANCE = 1e-6;
 
 type Point = [number, number, number];
@@ -100,9 +105,9 @@ export function blendInputPredecessor(
   const holders = input.topology.edges.filter((candidate) => {
     const segment = straightEnds(candidate);
     if (!segment) return false;
-    const length = distanceToSegment(segment[0], [segment[1], segment[1]]);
-    const tolerance = ON_EDGE_TOLERANCE * Math.max(1, length);
-    return ends.every((end) => distanceToSegment(end, segment) <= tolerance);
+    return ends.every(
+      (end) => distanceToSegment(end, segment) <= ON_EDGE_TOLERANCE
+    );
   });
   if (holders.length > 1) return 'ambiguous';
   return holders[0] ?? null;
