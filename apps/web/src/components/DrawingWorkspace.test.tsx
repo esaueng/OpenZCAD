@@ -6007,6 +6007,61 @@ describe('DrawingWorkspace export integrity', () => {
     );
   });
 
+  it('says a DXF or SVG writes the view curves as straight segments, and a PDF does not (#2877)', async () => {
+    resetRetainedProjections();
+    saved.length = 0;
+    savePdf.mockClear();
+    // The cube with a circle on its top face: a curve every view but the
+    // edge-on ones draws as sampled points.
+    const ringed = cube();
+    const circle: number[] = [];
+    for (let i = 0; i <= 32; i += 1)
+      circle.push(
+        5 + 3 * Math.cos((2 * Math.PI * i) / 32),
+        5 + 3 * Math.sin((2 * Math.PI * i) / 32),
+        10
+      );
+    ringed.topology!.edges.push({
+      topologyId: 'e_ring',
+      hash: 900,
+      points: circle
+    });
+    const bodies = { [bodyId]: ringed };
+    const props = {
+      ...shared(),
+      bodies,
+      requestTessellation: displayTessellation(bodies)
+    };
+    const sheet = createStarterSheet({
+      name: 'Sheet 1',
+      bodyIds: [bodyId],
+      bodies,
+      units: 'mm',
+      paper: { size: 'A3', orientation: 'landscape' },
+      projectionAngle: 'first',
+      fingerprint: drawingSourceFingerprint(bodies, [bodyId])!
+    });
+    render(<DrawingWorkspace document={withSheets([sheet])} {...props} />);
+    await drawn();
+    for (const [name, file] of [
+      ['Export DXF', 'Bracket-Sheet-1.dxf'],
+      ['Export SVG', 'Bracket-Sheet-1.svg']
+    ] as const) {
+      fireEvent.click(screen.getByRole('button', { name }));
+      await waitFor(() =>
+        expect(props.onStatus).toHaveBeenCalledWith(
+          `Exported the drawing to ${file}. Curved edges are written as straight segments.`
+        )
+      );
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Export PDF' }));
+    await waitFor(() =>
+      expect(props.onStatus).toHaveBeenCalledWith(
+        'Exported the drawing to Bracket-Sheet-1.pdf.'
+      )
+    );
+  });
+
   it('says when a kept drawing was drawn: the time, and the day when not today', () => {
     const noon = new Date(2026, 10, 28, 12, 0).getTime();
     const morning = new Date(2026, 10, 28, 9, 5).getTime();

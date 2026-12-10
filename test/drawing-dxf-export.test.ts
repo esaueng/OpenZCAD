@@ -17,12 +17,18 @@ import {
 } from '@openzcad/shared';
 import { projectView } from '../apps/web/src/lib/drawing/projectView';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
-import { composeSheetPage } from '../apps/web/src/lib/drawing/sheetPage';
+import {
+  composeSheetPage,
+  polylineBendsOnPaper
+} from '../apps/web/src/lib/drawing/sheetPage';
 import {
   drawingExportFileName,
   dxfTextPieces,
-  sheetPageToDxf
+  sheetExportCurvesNote,
+  sheetPageToDxf,
+  sheetSampledCurveCount
 } from '../apps/web/src/lib/drawing/sheetExport';
+import { SAMPLED_CURVES_NOTE } from '../apps/web/src/lib/dxfSampledCurves';
 import {
   composeSheetAnnotations,
   resolveSheetAnnotations
@@ -303,5 +309,116 @@ describe('D04 drawing DXF export', () => {
     expect(solid).toContain(
       'SOLID\r\n8\r\n0\r\n10\r\n0\r\n20\r\n0\r\n30\r\n0\r\n11\r\n2\r\n21\r\n0\r\n31\r\n0\r\n12\r\n1\r\n22\r\n1\r\n32\r\n0\r\n13\r\n1\r\n23\r\n1\r\n33\r\n0\r\n'
     );
+  });
+});
+
+/**
+ * #2877: the sheet's views reach the file as sampled points, so a hole or a
+ * fillet is a chain of straight segments in the DXF and SVG. The page marks
+ * each view line that bends, and those exports say so in the words every
+ * other DXF export uses; the PDF, a print, does not.
+ */
+describe('#2877 sheet export of sampled curves', () => {
+  async function cylinderPage() {
+    const document = addPrimitiveFeature(
+      createProjectDocument('Pin', toUserId('test')),
+      {
+        name: 'Pin',
+        primitiveKind: 'cylinder',
+        dimensions: { radius: 5, height: 10 }
+      }
+    );
+    const bodies = (await adapter.syncDocument(document)).bodyRepresentations;
+    const bodyId = document.bodyOrder[0]!;
+    const sheet: DrawingSheet = {
+      sheetId: 'dsht_pin' as DrawingSheetId,
+      name: 'Sheet 1',
+      paper: { size: 'A4', orientation: 'landscape' },
+      scale: { numerator: 2, denominator: 1 },
+      projectionAngle: 'third',
+      titleBlock: {},
+      source: { fingerprint: 'v1:test' },
+      views: (['top', 'front', 'iso'] as const).map((orientation, index) => ({
+        viewId: `dvw_${orientation}` as DrawingViewId,
+        orientation,
+        bodyIds: [bodyId],
+        centerMm: { x: 60 + 80 * index, y: 120 },
+        hiddenLines: true
+      })),
+      annotations: []
+    };
+    const views = sheet.views.map((entry) => ({
+      view: entry,
+      projection: projectView({
+        orientation: entry.orientation,
+        hiddenLines: entry.hiddenLines,
+        bodies: entry.bodyIds.map((id) => projectionBodyInput(bodies[id]!)!)
+      })
+    }));
+    return composeSheetPage(sheet, views, {
+      projectName: document.name,
+      units: 'mm'
+    });
+  }
+
+  it('marks the curves a view draws, and only those', async () => {
+    const page = await cylinderPage();
+    const sampled = page.strokes.filter((stroke) => stroke.sampled);
+    // The top view's circle and the iso view's ellipses, at least.
+    expect(sampled.length).toBeGreaterThanOrEqual(2);
+    expect(sheetSampledCurveCount(page)).toBe(sampled.length);
+    for (const stroke of sampled) {
+      expect(['visible', 'hidden']).toContain(stroke.kind);
+      expect(polylineBendsOnPaper(stroke.points)).toBe(true);
+    }
+    // A view line that stays straight (the front view's sides, the
+    // silhouettes) is not marked; the border and title block never are.
+    for (const stroke of page.strokes.filter((entry) => !entry.sampled))
+      if (stroke.kind === 'visible' || stroke.kind === 'hidden')
+        expect(polylineBendsOnPaper(stroke.points)).toBe(false);
+    expect(page.strokes.some((stroke) => stroke.kind === 'border')).toBe(true);
+  });
+
+  it('says so on a DXF or SVG save, never on a PDF, and only when a curve was sampled', async () => {
+    const curved = await cylinderPage();
+    expect(sheetExportCurvesNote(curved, 'dxf')).toBe(
+      ` ${SAMPLED_CURVES_NOTE}`
+    );
+    expect(sheetExportCurvesNote(curved, 'svg')).toBe(
+      ` ${SAMPLED_CURVES_NOTE}`
+    );
+    expect(sheetExportCurvesNote(curved, 'pdf')).toBe('');
+    // The file still holds the circle as a polyline, as the note says.
+    expect(
+      entities(sheetPageToDxf(curved)).some(
+        (record) =>
+          record.type === 'POLYLINE' && record.groups.get(8)?.[0] === 'VISIBLE'
+      )
+    ).toBe(true);
+    // A box draws nothing but straight lines, hidden ones included.
+    const { page: box } = await drawn();
+    expect(sheetSampledCurveCount(box)).toBe(0);
+    expect(sheetExportCurvesNote(box, 'dxf')).toBe('');
+    expect(sheetExportCurvesNote(box, 'svg')).toBe('');
+  });
+
+  it('tells a bent line from a straight one on the paper', () => {
+    // A straight edge sampled at several points, and one at two.
+    expect(polylineBendsOnPaper([0, 0, 1, 1, 2, 2, 3, 3])).toBe(false);
+    expect(polylineBendsOnPaper([0, 0, 10, 0])).toBe(false);
+    // Off by less than the SVG's thousandth of a millimetre.
+    expect(polylineBendsOnPaper([0, 0, 5, 0.0004, 10, 0])).toBe(false);
+    // A closed circle starts and ends at one point, and still bends.
+    const circle: number[] = [];
+    for (let i = 0; i <= 32; i += 1)
+      circle.push(
+        3 * Math.cos((2 * Math.PI * i) / 32),
+        3 * Math.sin((2 * Math.PI * i) / 32)
+      );
+    expect(polylineBendsOnPaper(circle)).toBe(true);
+    // A fillet's quarter arc.
+    expect(polylineBendsOnPaper(circle.slice(0, 18))).toBe(true);
+    // Repeated points are not a bend.
+    expect(polylineBendsOnPaper([1, 1, 1, 1, 1, 1])).toBe(false);
   });
 });

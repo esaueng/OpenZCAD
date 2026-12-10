@@ -61,6 +61,69 @@ export interface SheetStroke {
   closed?: boolean;
   /** Filled rather than outlined (dimension arrowheads); implies closed. */
   filled?: boolean;
+  /**
+   * #2877: a view's line that bends on the paper: a curved edge or
+   * silhouette sampled to the display tolerance (`polylineBendsOnPaper`).
+   * Every writer draws it as straight segments; an export that keeps
+   * geometry (DXF, SVG) says so (`sheetSampledCurveCount`).
+   */
+  sampled?: true;
+}
+
+/**
+ * How far off one straight line, in paper millimetres, a view's line must
+ * stray to be a curve: the SVG writes a thousandth of a millimetre, so a
+ * smaller bend never reaches a file, and it sits well above the rounding a
+ * straight edge's samples carry.
+ */
+const SAMPLED_BEND_MM = 1e-3;
+
+/**
+ * #2877: whether flat `[x0, y0, x1, y1, …]` paper points leave the straight
+ * line through them by more than `SAMPLED_BEND_MM`. A projected view line is
+ * one edge's or one silhouette's: a straight edge projects straight, so a
+ * line that bends is a curve written as its chords. Measured from the line
+ * through the first point and the point farthest from it, which a closed
+ * curve (first point repeated last) has too. Linear in the points.
+ */
+export function polylineBendsOnPaper(points: readonly number[]): boolean {
+  const count = Math.floor(points.length / 2);
+  if (count < 3) return false;
+  const x0 = points[0]!;
+  const y0 = points[1]!;
+  let far = 0;
+  let farDistance = 0;
+  for (let i = 1; i < count; i += 1) {
+    const distance = Math.hypot(points[2 * i]! - x0, points[2 * i + 1]! - y0);
+    if (distance > farDistance) {
+      farDistance = distance;
+      far = i;
+    }
+  }
+  if (farDistance <= SAMPLED_BEND_MM) return false;
+  const dx = (points[2 * far]! - x0) / farDistance;
+  const dy = (points[2 * far + 1]! - y0) / farDistance;
+  for (let i = 1; i < count; i += 1)
+    if (
+      Math.abs((points[2 * i]! - x0) * dy - (points[2 * i + 1]! - y0) * dx) >
+      SAMPLED_BEND_MM
+    )
+      return true;
+  return false;
+}
+
+/** A view's line as a stroke, marked when it is a sampled curve (#2877). */
+function viewStroke(
+  kind: 'visible' | 'hidden',
+  points: number[],
+  closed?: boolean
+): SheetStroke {
+  return {
+    kind,
+    points,
+    ...(closed ? { closed: true as const } : {}),
+    ...(polylineBendsOnPaper(points) ? { sampled: true as const } : {})
+  };
 }
 
 export interface SheetText {
@@ -2504,6 +2567,7 @@ export function composeSheetPage(
         }
         for (const piece of drawn) {
           if (straight?.[index]) {
+            // The kernel calls it straight: never a sampled curve.
             strokes.push({ kind, points: piece });
             straightDrawn.push(piece);
             continue;
@@ -2527,12 +2591,8 @@ export function composeSheetPage(
             : undefined,
           straightDrawn
         ))
-          strokes.push({
-            kind,
-            points: run.points,
-            ...(run.closed ? { closed: true } : {})
-          });
-      else for (const points of pieces) strokes.push({ kind, points });
+          strokes.push(viewStroke(kind, run.points, run.closed));
+      else for (const points of pieces) strokes.push(viewStroke(kind, points));
     }
     // M01: cosmetic threads, drawn by convention over the view's lines.
     const threads = context.cosmeticThreads?.(view);

@@ -222,6 +222,7 @@ import { tapWording } from '../lib/touchWording';
 import {
   drawingExportFileName,
   SheetPictureUnavailableError,
+  sheetExportCurvesNote,
   sheetPageToPdf,
   sheetPagesToPdf,
   sheetPageToDxf,
@@ -8095,13 +8096,15 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
         format === 'dxf' && pictureCount > 0
           ? ' (its pictures are left out: DXF R12 cannot embed them)'
           : '';
+      // #2877: a DXF or SVG that writes a curve as chords says so.
+      const curves = sheetExportCurvesNote(page, format);
       props.onStatus(
         !saved
           ? 'Drawing export cancelled.'
           : keptDrawing
             ? // Not the model as it is now: the file is the kept drawing.
-              `Exported the earlier drawing, drawn ${keptDrawingWhen(keptDrawing.drawnAt, Date.now())}, to ${fileName}${leftOut}.`
-            : `Exported the drawing to ${fileName}${leftOut}.`
+              `Exported the earlier drawing, drawn ${keptDrawingWhen(keptDrawing.drawnAt, Date.now())}, to ${fileName}${leftOut}.${curves}`
+            : `Exported the drawing to ${fileName}${leftOut}.${curves}`
       );
     } catch (error) {
       props.onStatus(
