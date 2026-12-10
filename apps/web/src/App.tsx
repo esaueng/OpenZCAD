@@ -9444,12 +9444,25 @@ export function App() {
       pendingStartImportRef.current = null;
       return;
     }
+    // #2266: the workspace is a device preference, so a project made from
+    // the Library opens in whichever one was left — Assemble, Draw, View or
+    // Tweak, none of which imports — and the file waited unseen in an empty
+    // project. The import is modeling: the new project opens in Build.
+    if (resolvedWorkspaceMode !== 'build' && buildModeDisabledReason === null) {
+      setWorkspaceMode('build');
+      return;
+    }
     if (editDisabledReason) return;
     pendingStartImportRef.current = null;
     void handleImportFiles(pending.files);
     // handleImportFiles is this render's, which holds the new document.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc?.projectId, editDisabledReason]);
+  }, [
+    doc?.projectId,
+    editDisabledReason,
+    resolvedWorkspaceMode,
+    buildModeDisabledReason
+  ]);
   const parameterEditDisabledReasonRef = useRef(parameterEditDisabledReason);
   parameterEditDisabledReasonRef.current = parameterEditDisabledReason;
   const drawingEditDisabledReasonRef = useRef(drawingEditDisabledReason);

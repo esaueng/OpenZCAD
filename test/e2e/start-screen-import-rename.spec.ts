@@ -277,6 +277,44 @@ test(
   }
 );
 
+// #2266: the workspace is remembered across projects, so a Library import
+// after a project left in Assemble opened an empty Assemble workspace and
+// the file waited there, unseen, until Build was chosen by hand.
+for (const workspace of ['Assemble', 'Draw'] as const) {
+  test(`a Library import after a project left in ${workspace} runs in Build`, async ({
+    page
+  }) => {
+    test.setTimeout(90_000);
+    await stubAnonymousApi(page);
+    await page.setViewportSize({ width: 820, height: 1180 });
+    await page.goto('/');
+    await page.getByLabel('Project name').fill(`Left in ${workspace}`);
+    await page.getByRole('button', { name: 'New project' }).click();
+    await expect(
+      page.getByRole('button', { name: `Rename project Left in ${workspace}` })
+    ).toBeVisible();
+    const switcher = (name: string) =>
+      page.getByRole('button', { name, exact: true }).first();
+    await switcher(workspace).click();
+    await expect(switcher(workspace)).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTitle('Back to projects').click();
+    await expect(page.locator('.start-screen > .file-drop-target')).toHaveCount(
+      1
+    );
+
+    expect(await dropOnStartScreen(page, 'simple-block.stl', STL)).toBe(false);
+    await page
+      .getByRole('dialog', { name: 'Units for simple-block.stl' })
+      .getByRole('button', { name: 'Import in millimeters' })
+      .click();
+    await expectBodyCount(page, 1);
+    await expect(
+      page.getByRole('button', { name: 'Rename project simple-block' })
+    ).toBeVisible();
+    await expect(switcher('Build')).toHaveAttribute('aria-pressed', 'true');
+  });
+}
+
 test('a file the import cannot take makes no project', async ({ page }) => {
   await stubApi(page);
   await page.goto('/');
