@@ -252,7 +252,9 @@ function staleProjectionAttributions(document: ProjectDocument): {
   // shared provenance leaves out) follows a projection of that sheet's body,
   // or of anything built from one, into a later sheet, and what only the
   // shared provenance counts (a retired id a whole-sketch read keeps) does
-  // not. Neither trace reads the other, so `traced` is main's walk exactly.
+  // not. The flat pattern's trace never changes what `traced` counts or
+  // names; it reads the note's names (#2971, `nearestForSheets`), never
+  // what the note counts.
   const sheetTraced = new Map<BodyId, StaleOrigin>();
   // #2829: the history index from which each traced body is stale, in each
   // trace. A sketch reads a body as it stands at the sketch, so a link to it
@@ -290,6 +292,22 @@ function staleProjectionAttributions(document: ProjectDocument): {
     const held = traced.get(bodyId);
     if (!held || nearer(next, held)) traced.set(bodyId, next);
   };
+  // #2971, #3101: every name `traced` gave each body, in the order given,
+  // with the history index from which it holds. `traced` keeps the last
+  // nearest name whatever its index (the name the body is exported under),
+  // so a later in-place edit (a Move about a datum taken from another stale
+  // part) would rename it for every sketch; a sketch reads the body as it
+  // stands there (`tracedAt`), in both traces.
+  const tracedLog = new Map<
+    BodyId,
+    { next: StaleAttribution; from: number }[]
+  >();
+  const tracedAt = (bodyId: BodyId, index: number) => {
+    let held: StaleAttribution | undefined;
+    for (const { next, from } of tracedLog.get(bodyId) ?? [])
+      if (from < index && (!held || nearer(next, held))) held = next;
+    return held?.origin;
+  };
   features.forEach((feature, index) => {
     if (feature.data.featureKind !== 'sketch' || isFeatureSuppressed(feature))
       return;
@@ -326,10 +344,17 @@ function staleProjectionAttributions(document: ProjectDocument): {
         return origins.find((entry) => entry === own) ?? origins[0];
       };
     const nearest = nearestBy(
-      originIn(sources, (bodyId) => traced.get(bodyId)?.origin)
+      originIn(sources, (bodyId) => tracedAt(bodyId, index))
     );
+    // #2971: a body the export note also counts stale here is named as
+    // the note names it as it stands here, so a refusal sends the user to
+    // the same sketch to repair; one only this trace counts keeps the first
+    // sketch to reach it.
     const nearestForSheets = nearestBy(
-      originIn(sheetSources, (bodyId) => sheetTraced.get(bodyId))
+      originIn(
+        sheetSources,
+        (bodyId) => tracedAt(bodyId, index) ?? sheetTraced.get(bodyId)
+      )
     );
     features.slice(index + 1).forEach((reader, offset) => {
       if (isFeatureSuppressed(reader)) return;
@@ -382,12 +407,13 @@ function staleProjectionAttributions(document: ProjectDocument): {
       const carried = readers.get(at)!.origin;
       for (const [bodyId, from] of branchBodyIds(document, features, reader)) {
         mark(since, bodyId, from);
-        attribute(
-          bodyId,
-          built.has(bodyId)
-            ? { origin, rank, reader: at }
-            : { origin: carried, rank: 2, reader: at }
-        );
+        const next: StaleAttribution = built.has(bodyId)
+          ? { origin, rank, reader: at }
+          : { origin: carried, rank: 2, reader: at };
+        attribute(bodyId, next);
+        const log = tracedLog.get(bodyId);
+        if (log) log.push({ next, from });
+        else tracedLog.set(bodyId, [{ next, from }]);
       }
     });
   });
