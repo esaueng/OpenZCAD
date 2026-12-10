@@ -86,6 +86,7 @@ import {
   keyPoseAt,
   loopKeyPose,
   setKeyAt,
+  setStudyDuration,
   untrackedMotions
 } from './motionStudy';
 import { MotionStudyTimeline } from '../../components/assembly/MotionStudyTimeline';
@@ -3517,6 +3518,49 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         studyKeyLoopRefusal(set, closed, of([track('crank', 0, 60)]))
       ).toBe(
         `${LOOP} does not close at 0.00 s. ${WHY} The animation was not changed.`
+      );
+    });
+
+    it('checks a shortened study at the times it keeps, not past its new end (final review)', () => {
+      const set = declinedFourBar().assembly!;
+      // An open study from before #2892: the crank alone at 60° opens the
+      // loop, at 40° it lines up. Open at 1.5 s before and after.
+      const legacy = {
+        ...study([
+          {
+            jointId: 'crank',
+            keys: [
+              [0, 40],
+              [1, 60],
+              [2, 40],
+              [3, 60]
+            ]
+          }
+        ]),
+        durationS: 3
+      };
+      const shortened = setStudyDuration(legacy, 1.5)!;
+      expect(shortened.tracks[0]?.keys.map((k) => k.t)).toEqual([
+        0, 1, 1.499, 1.5
+      ]);
+      // The old 2 s key (closed) is gone; the study is not compared with
+      // its end there.
+      expect(studyKeyLoopRefusal(set, legacy, shortened)).toBeNull();
+      // Shortening that leaves the end open where it was closed: refused.
+      const closedEnd = study([
+        {
+          jointId: 'crank',
+          keys: [
+            [0, 40],
+            [1, 40],
+            [2, 60]
+          ]
+        }
+      ]);
+      expect(
+        studyKeyLoopRefusal(set, closedEnd, setStudyDuration(closedEnd, 1)!)
+      ).toBe(
+        `${LOOP} does not close at 1.00 s. ${WHY} The animation was not changed.`
       );
     });
 

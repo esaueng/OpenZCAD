@@ -284,9 +284,14 @@ export function studyKeyLoopRefusal(
     if (!changed) continue;
     // Every key time of the loop's motions, before and after the edit: a
     // removed or changed track also changes the pose at the keys that
-    // survive it.
+    // survive it. A time past the edited study's end (a key that
+    // shortening its duration moved) is not in it: its frame there would
+    // be the end's, compared with a different time before the edit. The
+    // moved key is checked where it now is.
     const times = new Set<number>(
-      [...was.values(), ...is.values()].map((key) => key.t)
+      [...was.values(), ...is.values()]
+        .map((key) => key.t)
+        .filter((t) => t <= after.durationS)
     );
     const openIn = (study: AssemblyMotionStudy, t: number) => {
       const frame = frameAt(study, t);
