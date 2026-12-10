@@ -131,19 +131,3 @@ export function startedSketchWork(
     now.viewportPresses !== atClick.viewportPresses
   );
 }
-
-/**
- * The sketch opening an edit reaching its commit belongs to. A viewport
- * edit solves before it commits, and the user may leave the sketch and open
- * it again meanwhile, so the opening at commit time is not necessarily the
- * one the edit began in. While solves run, the edit is taken to belong to
- * the opening the busy spell began in, never a later one: at worst a
- * refusal then goes unreported and Finish says "finished", as before #2471,
- * never "not saved" for an opening that saved nothing (re-check of #2934).
- */
-export function sketchEditOpening(
-  current: number,
-  solvingSince: number | null
-): number {
-  return solvingSince === null ? current : Math.min(current, solvingSince);
-}

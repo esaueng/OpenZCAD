@@ -548,11 +548,11 @@ import type { DrawnEntity } from './lib/sketch/inferenceCommit';
 import {
   currentSketchRefusal,
   sketchFinishStatus,
-  sketchEditOpening,
   startedSketchWork,
   type SketchEditRefusalRecord,
   type SketchWorkSnapshot
 } from './lib/sketch/finishStatus';
+import { openingScoped, SketchOpeningWork } from './lib/sketch/openingWork';
 import { resolvedSketchPlaneBasis } from './lib/sketch/planeBasis';
 import { sketchEntityEditTarget } from './lib/sketch/editTarget';
 import {
@@ -5874,12 +5874,13 @@ export function App() {
   // work that reads one sees the other in step.
   const sketchSessionGenerationRef = useRef(0);
   // #2471: each sketch's last edit whose rebuild refused it ("Edit not
-  // saved"), by sketch id, and the sketch edits still being checked, which
-  // Finish waits for.
+  // saved"), by sketch id, and the sketch edits still solving or being
+  // checked, which Finish waits for. #2998: kept per sketch opening, so
+  // Finish waits only for the opening it closes.
   const sketchEditRefusalsRef = useRef(
     new Map<string, SketchEditRefusalRecord>()
   );
-  const sketchEditsInFlightRef = useRef(new Set<Promise<void>>());
+  const [sketchOpeningWork] = useState(() => new SketchOpeningWork());
   const lastInteractionModeRef = useRef(interaction.mode);
   if (interaction.mode !== lastInteractionModeRef.current) {
     if (lastInteractionModeRef.current === 'sketch') {
@@ -28482,6 +28483,7 @@ export function App() {
    * its last edit may yet be refused.
    */
   function commitSketchEdit(
+    opening: number,
     base: ProjectDocument,
     sketchId: SketchId,
     commands: AnyCommand[],
@@ -28490,43 +28492,39 @@ export function App() {
     validation?: SketchEditValidation
   ): Promise<boolean> {
     return trackSketchEdit(
-      runSketchEditCommit(base, sketchId, commands, label, objectId, validation)
+      runSketchEditCommit(
+        opening,
+        base,
+        sketchId,
+        commands,
+        label,
+        objectId,
+        validation
+      ),
+      opening
     );
-  }
-
-  /** Holds Finish Sketch until `work` settles (#2471). */
-  function trackSketchEdit<T>(work: Promise<T>): Promise<T> {
-    const inFlight = sketchEditsInFlightRef.current;
-    const settled = work.then(
-      () => undefined,
-      () => undefined
-    );
-    inFlight.add(settled);
-    void settled.then(() => inFlight.delete(settled));
-    return work;
   }
 
   /**
-   * Waits until no sketch edit is solving or rebuilding, then one task more
-   * so the callers' own handlers (their refusal status and error) have run.
+   * Holds Finish Sketch on `opening` until `work` settles (#2471). The
+   * opening is the one the edit was made in (#2998).
    */
-  async function settleSketchEdits() {
-    const busy = () =>
-      sketchEditsInFlightRef.current.size > 0 ||
-      sketchSolvingCountRef.current > 0;
-    if (!busy()) return;
-    // No cap: every `setSketchSolving(true)` is paired with a `false` in its
-    // handler's `finally`, so a solve always ends the wait (re-check of
-    // #2934). Leaving or switching sketches ends Finish's interest in it.
-    while (busy()) {
-      const inFlight = [...sketchEditsInFlightRef.current];
-      if (inFlight.length > 0) await Promise.all(inFlight);
-      else await new Promise<void>((resolve) => setTimeout(resolve, 25));
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    }
+  function trackSketchEdit<T>(work: Promise<T>, opening: number): Promise<T> {
+    return sketchOpeningWork.track(work, opening);
+  }
+
+  /**
+   * The status line for work begun in sketch opening `opening`. Once the
+   * user has opened another sketch, or this one again, a late result from
+   * it says nothing: that opening's Finish no longer waits for it, so it
+   * must not replace that opening's status or its Finish status (#2998).
+   */
+  function sketchOpeningStatus(opening: number): typeof setStatus {
+    return openingScoped(() => sketchEntryRef.current, opening, setStatus);
   }
 
   async function runSketchEditCommit(
+    opening: number,
     base: ProjectDocument,
     sketchId: SketchId,
     commands: AnyCommand[],
@@ -28536,12 +28534,14 @@ export function App() {
   ) {
     // The session and opening the edit was made in, before any await: a
     // refusal that lands after the user moved to another sketch still
-    // belongs to this one, and not to a later opening of it.
+    // belongs to this one, and not to a later opening of it. The caller
+    // names the opening it started in, before its solve (#2998).
     const generation = sketchSessionGenerationRef.current;
-    const entry = sketchEditOpening(
-      sketchEntryRef.current,
-      solvingSinceEntryRef.current
-    );
+    const entry = opening;
+    // #2998: an edit is saved only into the opening it was made in. Once
+    // the user opened another sketch, or this one again, that opening's
+    // Finish no longer waits for it, so it must not land there.
+    if (sketchEntryRef.current !== opening) return false;
     const { checkSketchEdit, sketchEditRaceRefusal } =
       await import('./lib/sketch/editing');
     let derived: Awaited<ReturnType<typeof checkSketchEdit>>;
@@ -28575,6 +28575,7 @@ export function App() {
       throw error;
     }
     if (validation && !validation.isCurrent()) return false;
+    if (sketchEntryRef.current !== opening) return false;
     const refusal = sketchEditRaceRefusal(
       base,
       sketchId,
@@ -28644,7 +28645,8 @@ export function App() {
           setFeatureFormError(message);
         },
         cancelled: () => !editSessionIsCurrent(feature, editSession)
-      })
+      }),
+      entry
     );
   }
 
@@ -28677,7 +28679,7 @@ export function App() {
       selected?.kind === 'sketch-object' && selected.data.construction
         ? { ...data, construction: true }
         : data;
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
@@ -28694,6 +28696,7 @@ export function App() {
       const { commands } = dragged;
       if (
         await commitSketchEdit(
+          opening,
           base,
           sketchId,
           commands,
@@ -28703,7 +28706,7 @@ export function App() {
       ) {
         if (dragged.constraintIds.length)
           setRecentInferredConstraintIds(dragged.constraintIds);
-        setStatus(
+        openingStatus(
           dragged.status ??
             (verb === 'Edit'
               ? `Updated ${data.objectKind} geometry.`
@@ -28725,10 +28728,10 @@ export function App() {
         interactionRef.current.session.selectedObjectId === objectId
       )
         setSketchEditError(message);
-      setStatus(message);
+      openingStatus(message);
       return false;
     } finally {
-      setSketchSolving(false);
+      setSketchSolving(false, opening);
     }
   }
 
@@ -28761,7 +28764,7 @@ export function App() {
             : data
       };
     });
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
@@ -28776,8 +28779,8 @@ export function App() {
       );
       // A move that changed nothing records nothing.
       if (!commands.length) return true;
-      if (await commitSketchEdit(base, sketchId, commands, label)) {
-        setStatus(`Moved ${updates.length} entities.`);
+      if (await commitSketchEdit(opening, base, sketchId, commands, label)) {
+        openingStatus(`Moved ${updates.length} entities.`);
         setSketchSolveStatus(null);
         return true;
       }
@@ -28790,10 +28793,10 @@ export function App() {
         interactionRef.current.session.sketchId === sketchId
       )
         setSketchEditError(message);
-      setStatus(message);
+      openingStatus(message);
       return false;
     } finally {
-      setSketchSolving(false);
+      setSketchSolving(false, opening);
     }
   }
 
@@ -28810,7 +28813,7 @@ export function App() {
         source.data.objectKind !== 'polygon')
     )
       return;
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
@@ -28834,6 +28837,7 @@ export function App() {
         );
       if (
         await commitSketchEdit(
+          opening,
           base,
           sketchId,
           [command],
@@ -28852,7 +28856,7 @@ export function App() {
           objectId: promotion?.edgeIds[0] ?? null
         });
         setSketchSolveStatus(null);
-        setStatus(`Converted ${source.data.objectKind} to editable edges.`);
+        openingStatus(`Converted ${source.data.objectKind} to editable edges.`);
       }
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
@@ -28863,9 +28867,9 @@ export function App() {
         interactionRef.current.session.selectedObjectId === sourceObjectId
       )
         setSketchEditError(message);
-      setStatus(message);
+      openingStatus(message);
     } finally {
-      setSketchSolving(false);
+      setSketchSolving(false, opening);
     }
   }
 
@@ -28881,7 +28885,7 @@ export function App() {
       )
     );
     if (!promotion?.structureConstraintIds.length) return;
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     try {
       const command = commandFactories.releaseSketchPromotionStructure({
@@ -28901,6 +28905,7 @@ export function App() {
         );
       if (
         await commitSketchEdit(
+          opening,
           base,
           sketchId,
           [command],
@@ -28909,7 +28914,7 @@ export function App() {
         )
       ) {
         setSketchSolveStatus(null);
-        setStatus(
+        openingStatus(
           'Released conversion shape constraints. Ordinary constraints were kept.'
         );
       }
@@ -28924,9 +28929,9 @@ export function App() {
         interactionRef.current.session.selectedObjectId === objectId
       )
         setSketchEditError(message);
-      setStatus(message);
+      openingStatus(message);
     } finally {
-      setSketchSolving(false);
+      setSketchSolving(false, opening);
     }
   }
 
@@ -28966,7 +28971,7 @@ export function App() {
       setSketchEditError(resolved.reason);
       return;
     }
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     const noun = composite.compositeKind;
@@ -29028,6 +29033,7 @@ export function App() {
       );
       if (
         await commitSketchEdit(
+          opening,
           base,
           sketchId,
           commands,
@@ -29035,16 +29041,16 @@ export function App() {
           target.raceObjectId
         )
       ) {
-        setStatus(`Resized ${noun}.`);
+        openingStatus(`Resized ${noun}.`);
         setSketchSolveStatus(null);
       }
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       const message = errorMessage(error, `The ${noun} could not be resized.`);
       setSketchEditError(message);
-      setStatus(message);
+      openingStatus(message);
     } finally {
-      setSketchSolving(false);
+      setSketchSolving(false, opening);
     }
   }
 
@@ -29072,14 +29078,14 @@ export function App() {
         sketchSelectedObjectIds(live.session).join('|') === selectionKey
       );
     };
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
     setSketchDiagnosticPoints([]);
     try {
       const { planSketchConstructionSet, planSketchConstructionToggle } =
         await import('./lib/sketch/modify');
       if (selected.length > 1 && !selectionCurrent()) {
-        setStatus(
+        openingStatus(
           'The selection changed before the construction change applied. Try again.'
         );
         return;
@@ -29096,9 +29102,10 @@ export function App() {
             );
       if (plan.status === 'refuse') {
         setSketchEditError(plan.reason);
-        setStatus(plan.reason, { refusal: true });
+        openingStatus(plan.reason, { refusal: true });
       } else if (
         await commitSketchEdit(
+          opening,
           base,
           sketch.sketchId,
           plan.commands,
@@ -29109,7 +29116,7 @@ export function App() {
             : undefined
         )
       ) {
-        setStatus(plan.message);
+        openingStatus(plan.message);
         setSketchSolveStatus(null);
       }
     } catch (error) {
@@ -29124,9 +29131,9 @@ export function App() {
         current.objectId === target.objectId
       )
         setSketchEditError(message);
-      setStatus(message);
+      openingStatus(message);
     } finally {
-      setSketchSolving(false);
+      setSketchSolving(false, opening);
     }
   }
 
@@ -29144,7 +29151,10 @@ export function App() {
       return;
     }
     const resolve = sketchValueResolver(mode.parameterScope, doc.units);
+    // The key belongs to the sketch opening it was pressed in (#2998).
+    const pressedIn = sketchEntryRef.current;
     const clipboard = await import('./lib/sketch/clipboard');
+    if (sketchEntryRef.current !== pressedIn) return;
     if (key === 'c') {
       const copied = clipboard.copySketchObjects(
         mode.objects,
@@ -29195,15 +29205,21 @@ export function App() {
       committed = requestTransaction(label, commands);
     } else {
       setSketchEditError(null);
-      setSketchSolving(true);
+      const [opening, openingStatus] = beginSketchSolve();
       try {
-        committed = await commitSketchEdit(base, sketchId, commands, label);
+        committed = await commitSketchEdit(
+          opening,
+          base,
+          sketchId,
+          commands,
+          label
+        );
       } catch (error) {
         if (error instanceof FeatureBuildError)
           recordHistoryFailure(error, base);
-        setStatus(errorMessage(error, 'The copy could not be pasted.'));
+        openingStatus(errorMessage(error, 'The copy could not be pasted.'));
       } finally {
-        setSketchSolving(false);
+        setSketchSolving(false, opening);
       }
     }
     if (committed) {
@@ -29275,11 +29291,12 @@ export function App() {
       return;
     }
     setSketchEditError(null);
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     // A delete is an edit: features built on this sketch rebuild first, and
     // one that would break refuses the delete by name instead of silently
     // losing its profile.
     void commitSketchEdit(
+      opening,
       base,
       sketchId,
       commands,
@@ -29289,7 +29306,7 @@ export function App() {
       .then((committed) => {
         if (!committed) return;
         dispatchInteraction({ type: 'sketch-select-object', objectId: null });
-        setStatus(
+        openingStatus(
           objectIds.length > 1
             ? `Deleted ${objectIds.length} sketch entities.`
             : 'Deleted sketch entity.'
@@ -29308,9 +29325,9 @@ export function App() {
           interactionRef.current.session.sketchId === sketchId
         )
           setSketchEditError(message);
-        setStatus(message);
+        openingStatus(message);
       })
-      .finally(() => setSketchSolving(false));
+      .finally(() => setSketchSolving(false, opening));
   }
 
   // ---------------------------------------------------------------------
@@ -29392,29 +29409,28 @@ export function App() {
     };
   }
   const [sketchSolving, setSketchSolvingState] = useState(false);
-  // #2471: how many sketch edits are solving, read by Finish Sketch after
-  // an await. An edit solves before it reaches `commitSketchEdit`, and
-  // Finish waits for both. Counted, not a flag: each handler pairs its
-  // `true` with a `false` in `finally`, so an older solve that ends while a
-  // newer one runs does not clear the newer one.
-  const sketchSolvingCountRef = useRef(0);
-  // The sketch opening the current spell of solving began in: an edit
-  // solves before it commits, so its refusal belongs to that opening, not
-  // to one entered meanwhile (re-check of #2934).
-  const solvingSinceEntryRef = useRef<number | null>(null);
-  const setSketchSolving = useCallback((solving: boolean) => {
-    if (solving && sketchSolvingCountRef.current === 0) {
-      solvingSinceEntryRef.current = sketchEntryRef.current;
-    }
-    sketchSolvingCountRef.current = Math.max(
-      0,
-      sketchSolvingCountRef.current + (solving ? 1 : -1)
-    );
-    if (sketchSolvingCountRef.current === 0) {
-      solvingSinceEntryRef.current = null;
-    }
-    setSketchSolvingState(sketchSolvingCountRef.current > 0);
-  }, []);
+  // #2471: a sketch edit solves before it reaches `commitSketchEdit`, and
+  // Finish waits for both. Counted per sketch opening (#2998): each handler
+  // notes the opening it started in and pairs its `true` with a `false` in
+  // `finally` for that opening, so Finish on another sketch does not wait
+  // for it and an older solve ending does not clear a newer one.
+  const setSketchSolving = useCallback(
+    (solving: boolean, opening: number) => {
+      sketchOpeningWork.setSolving(solving, opening);
+      setSketchSolvingState(sketchOpeningWork.anySolving());
+    },
+    [sketchOpeningWork]
+  );
+  /**
+   * Starts a sketch solve in the current opening (#2998). Returns the
+   * opening, for the handler's commit and for ending the solve in its
+   * `finally`, and that opening's status line.
+   */
+  function beginSketchSolve() {
+    const opening = sketchEntryRef.current;
+    setSketchSolving(true, opening);
+    return [opening, sketchOpeningStatus(opening)] as const;
+  }
   const [sketchDimensionDraft, setSketchDimensionDraft] = useState<{
     kind: DrivingDimensionKind | 'radius' | 'offset';
     picks: ConstraintPick[];
@@ -30104,15 +30120,14 @@ export function App() {
     // settle before deciding what Finish reports. Finish closes the sketch
     // it was asked for: if the user left it or opened another meanwhile,
     // that later choice stands.
-    if (
-      sketchEditsInFlightRef.current.size > 0 ||
-      sketchSolvingCountRef.current > 0
-    ) {
+    // #2998: only this opening's edits; a solve left running in another
+    // sketch, or an earlier opening of this one, does not hold it.
+    if (sketchOpeningWork.busy(asked.entry)) {
       setStatus('Finishing the sketch once its last edit settles…', {
         unlogged: true
       });
     }
-    await settleSketchEdits();
+    await sketchOpeningWork.settle(asked.entry);
     const settled = openSketchIdentity();
     if (
       !settled ||
@@ -30598,9 +30613,9 @@ export function App() {
       setStatus(errorMessage(error, `${label} constraint is invalid.`));
       return;
     }
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
-    setStatus(`Applying ${label.toLowerCase()}…`);
+    openingStatus(`Applying ${label.toLowerCase()}…`);
     try {
       const anchor = relationSolveAnchor(picks);
       const solves = (outcome: SketchSolveOutcome) =>
@@ -30621,9 +30636,11 @@ export function App() {
         live.projectId !== base.projectId ||
         live.version !== base.version ||
         liveSession.mode !== 'sketch' ||
-        liveSession.session.sketchId !== sketchId
+        liveSession.session.sketchId !== sketchId ||
+        // This sketch opened again since (#2998).
+        sketchEntryRef.current !== opening
       ) {
-        setStatus(
+        openingStatus(
           `The sketch changed while the ${label.toLowerCase()} was applied. Try again.`
         );
         return;
@@ -30642,7 +30659,15 @@ export function App() {
         return;
       }
       const solved = solvedSketchCommands(prospective, sketchId, outcome);
-      if (await commitSketchEdit(base, sketchId, [...adds, ...solved], verb)) {
+      if (
+        await commitSketchEdit(
+          opening,
+          base,
+          sketchId,
+          [...adds, ...solved],
+          verb
+        )
+      ) {
         // A held solve counts the held points as fixed, so its DOF is not
         // the sketch's; only a free solve's status is shown.
         setSketchSolveStatus(
@@ -30650,7 +30675,7 @@ export function App() {
             ? null
             : solveStatusFor(outcome, findSketch(prospective, sketchId))
         );
-        setStatus(
+        openingStatus(
           anchor && !held
             ? `${label} constraint added and applied · the first pick had to move to meet it.`
             : `${label} constraint added and applied.`
@@ -30659,12 +30684,12 @@ export function App() {
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
       setSketchEditError(errorMessage(error, `${label} could not be applied.`));
-      setStatus(
+      openingStatus(
         `${label} could not be applied: ${errorMessage(error, 'solve failed')}; no change was applied.`,
         { refusal: true }
       );
     } finally {
-      setSketchSolving(false);
+      setSketchSolving(false, opening);
     }
   }
 
@@ -30674,12 +30699,14 @@ export function App() {
    */
   function sketchEditHost(
     base: ProjectDocument,
+    /** The sketch opening the tool was used in (#2998). */
+    opening: number,
     anchor?: { x: number; y: number }
   ): SketchEditHost {
     return {
-      setStatus,
+      setStatus: sketchOpeningStatus(opening),
       setError: setSketchEditError,
-      setBusy: setSketchSolving,
+      setBusy: (busy) => setSketchSolving(busy, opening),
       resolve: (value) =>
         evalParamValue(value, parameterScope.scope, base.units) ?? undefined,
       addPick: (objectId) =>
@@ -30707,7 +30734,13 @@ export function App() {
         geometry.sketchPlanarOperation(base, operation),
       solveSketch: geometry.solveSketch,
       commit: async (sketchId, commands, label) => {
-        const applied = await commitSketchEdit(base, sketchId, commands, label);
+        const applied = await commitSketchEdit(
+          opening,
+          base,
+          sketchId,
+          commands,
+          label
+        );
         if (applied) setSketchSolveStatus(null);
         return applied;
       },
@@ -30730,12 +30763,13 @@ export function App() {
     const sketchId = editingSketchNode?.sketchId;
     if (!document || !sketchId || !requireCurrentSketchGeometry(sketchId))
       return;
+    const opening = sketchEntryRef.current;
     const label = await sketchFillet.commit({
       document,
-      commit: commitSketchEdit,
+      commit: (...args) => commitSketchEdit(opening, ...args),
       // #2471: the fillet solves before it commits; Finish waits for both.
       solve: (...args: Parameters<typeof geometry.solveSketch>) =>
-        trackSketchEdit(geometry.solveSketch(...args)),
+        trackSketchEdit(geometry.solveSketch(...args), opening),
       isCurrent: () => {
         const live = interactionRef.current;
         return (
@@ -30778,7 +30812,7 @@ export function App() {
       return true;
     }
     if (doc && editingSketchNode) {
-      const host = sketchEditHost(doc, clickPoint);
+      const host = sketchEditHost(doc, sketchEntryRef.current, clickPoint);
       const sketch = editingSketchNode;
       const options = session?.modifyOptions;
       void import('./lib/sketch/edits').then(({ advanceSketchEdit }) =>
@@ -30799,6 +30833,8 @@ export function App() {
   ) {
     const base = managerRef.current?.document;
     const session = interactionRef.current;
+    // The opening the value was entered in, before the import below (#2998).
+    const opening = sketchEntryRef.current;
     const sketch =
       base?.version === draft.documentVersion &&
       session.mode === 'sketch' &&
@@ -30819,7 +30855,7 @@ export function App() {
       return;
     const { runSketchEdit } = await import('./lib/sketch/edits');
     await runSketchEdit(
-      sketchEditHost(base, draft.anchor),
+      sketchEditHost(base, opening, draft.anchor),
       base,
       sketch,
       draft.kind,
@@ -31082,9 +31118,9 @@ export function App() {
       return;
     }
 
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     setSketchEditError(null);
-    setStatus(`Solving ${spec.label.toLowerCase()} dimension…`);
+    openingStatus(`Solving ${spec.label.toLowerCase()} dimension…`);
     try {
       const outcome = await geometry.solveSketch(prospective, sketchId);
       const live = managerRef.current?.document;
@@ -31094,9 +31130,11 @@ export function App() {
         live.projectId !== base.projectId ||
         live.version !== base.version ||
         liveSession.mode !== 'sketch' ||
-        liveSession.session.sketchId !== sketchId
+        liveSession.session.sketchId !== sketchId ||
+        // This sketch opened again since (#2998).
+        sketchEntryRef.current !== opening
       ) {
-        setStatus(
+        openingStatus(
           'The sketch changed while the dimension was solving. Try again.'
         );
         return;
@@ -31129,6 +31167,7 @@ export function App() {
         : `Add ${spec.label.toLowerCase()} dimension`;
       if (
         await commitSketchEdit(
+          opening,
           base,
           sketchId,
           [...dimensionCommands, ...solvedCommands],
@@ -31138,21 +31177,25 @@ export function App() {
         setSketchSolveStatus(
           solveStatusFor(outcome, findSketch(prospective, sketchId))
         );
-        setStatus(
+        openingStatus(
           `${spec.label} dimension ${draft.constraintId ? 'updated' : 'added'} · ${solveStatusLabel(outcome)}.`
         );
       }
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
-      setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
-      setSketchEditError(
-        errorMessage(error, 'The sketch could not be solved.')
-      );
-      setStatus(
+      // The badge and error describe the open sketch, not one opened since
+      // (#2998).
+      if (sketchEntryRef.current === opening) {
+        setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
+        setSketchEditError(
+          errorMessage(error, 'The sketch could not be solved.')
+        );
+      }
+      openingStatus(
         errorMessage(error, `${spec.label} dimension could not be solved.`)
       );
     } finally {
-      setSketchSolving(false);
+      setSketchSolving(false, opening);
     }
   }
 
@@ -31944,7 +31987,7 @@ export function App() {
     if (!doc || !editingSketchNode || sketchSolving) {
       return;
     }
-    setSketchSolving(true);
+    const [opening, openingStatus] = beginSketchSolve();
     const base = doc;
     const startedSketchId = editingSketchNode.sketchId;
     try {
@@ -31966,9 +32009,11 @@ export function App() {
         live.projectId !== base.projectId ||
         live.version !== base.version ||
         session.mode !== 'sketch' ||
-        session.session.sketchId !== startedSketchId
+        session.session.sketchId !== startedSketchId ||
+        // This sketch opened again since (#2998).
+        sketchEntryRef.current !== opening
       ) {
-        setStatus('The sketch changed while the solver ran. Solve again.');
+        openingStatus('The sketch changed while the solver ran. Solve again.');
         return;
       }
       setSketchSolveStatus(
@@ -31978,7 +32023,9 @@ export function App() {
         setSketchEditError(
           'Constraints did not solve. Edit or remove a conflicting constraint; no geometry was changed.'
         );
-        setStatus('Constraints did not solve; sketch geometry left unchanged.');
+        openingStatus(
+          'Constraints did not solve; sketch geometry left unchanged.'
+        );
         return;
       }
       const commands = solvedSketchCommands(
@@ -31987,32 +32034,42 @@ export function App() {
         outcome
       );
       if (commands.length === 0) {
-        setStatus('Sketch already satisfies its constraints.');
+        openingStatus('Sketch already satisfies its constraints.');
         return;
       }
       if (
-        await commitSketchEdit(base, startedSketchId, commands, 'Solve sketch')
+        await commitSketchEdit(
+          opening,
+          base,
+          startedSketchId,
+          commands,
+          'Solve sketch'
+        )
       ) {
         setSketchSolveStatus(
           solveStatusFor(outcome, findSketch(base, startedSketchId))
         );
-        setStatus(
+        openingStatus(
           `Solved sketch · ${commands.length} ${commands.length === 1 ? 'entity' : 'entities'} updated · ${solveStatusLabel(outcome)}.`
         );
       }
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
-      setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
-      setSketchEditError(
-        errorMessage(error, 'The sketch could not be solved.')
-      );
-      setStatus(
+      // The badge and error describe the open sketch, not one opened since
+      // (#2998).
+      if (sketchEntryRef.current === opening) {
+        setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
+        setSketchEditError(
+          errorMessage(error, 'The sketch could not be solved.')
+        );
+      }
+      openingStatus(
         error instanceof Error
           ? `Sketch solve failed: ${error.message}`
           : 'Sketch solve failed.'
       );
     } finally {
-      setSketchSolving(false);
+      setSketchSolving(false, opening);
     }
   }
 
