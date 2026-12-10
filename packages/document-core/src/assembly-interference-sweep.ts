@@ -1,7 +1,9 @@
 import {
   ASSEMBLY_JOINT_DOFS,
+  assemblyDeclinedLoops,
   assemblyDrivenLoopBlocks,
   assemblyLoopBlockMoves,
+  assemblyLoopOpenAt,
   assemblyLoopStudyFrame,
   assemblyLoopStudyTracks,
   assemblyOpenLoopMessage,
@@ -286,7 +288,8 @@ export function sweepMovedJoints(
 /**
  * Why a motion cannot be swept through closed loops (AS09 slice 4), or
  * null: a sweep never checks a pose whose loop is open. The saved pose
- * must close the loops the solver drives. A joint sweep sets one motion,
+ * must close every loop (a loop the solver declines must line up, #2892;
+ * see also {@link sweepDeclinedLoopRefusal} for its positions). A joint sweep sets one motion,
  * which would open a loop it belongs to. A study must key a loop on one
  * motion, and follow it to its end without stopping.
  */
@@ -328,6 +331,72 @@ function sweepLoopRefusal(
   return stop
     ? `${study.name} can’t be swept. The loop stops at ${stop.atS.toFixed(2)} s: ${stop.diagnostic.message}`
     : null;
+}
+
+/**
+ * Why a motion cannot be swept through a loop the solver declines (#2892),
+ * or null. Such a loop is not solved, so the motion sets its joints on
+ * their own (a joint sweep its one motion, a study each keyed joint along
+ * its track): at a position where its closing joints do not line up, the
+ * poses describe it open, and the sweep is refused, naming the loop and,
+ * for a study, the first time it opens. A declined loop the motion leaves
+ * closed (untouched, or carried as a whole) does not refuse it.
+ */
+function sweepDeclinedLoopRefusal(
+  set: AssemblySet,
+  source: AssemblySweepSource,
+  positions: readonly number[],
+  millimetresPerUnit: number,
+  staleComponents: ReadonlySet<string>
+): string | null {
+  const context = { millimetresPerUnit, staleComponents };
+  const declined = assemblyDeclinedLoops(set, context);
+  if (declined.length === 0) return null;
+  const drivers = sourceDrivers(set, source);
+  const name =
+    source.kind === 'joint'
+      ? set.joints.find((joint) => joint.id === source.jointId)?.name
+      : set.studies.find((study) => study.id === source.studyId)?.name;
+  for (const at of positions) {
+    const values = sourceValues(
+      set,
+      source,
+      at,
+      millimetresPerUnit,
+      staleComponents
+    );
+    for (const report of declined)
+      if (assemblyLoopOpenAt(set, report.closures, values, context, drivers))
+        return `${name ?? 'This motion'} can’t be swept. ${assemblyOpenLoopMessage(
+          set,
+          report,
+          source.kind === 'study' ? `at ${at.toFixed(2)} s` : 'along its sweep'
+        )}`;
+  }
+  return null;
+}
+
+/**
+ * Why positions `at` of a planned sweep cannot be checked, or null: a
+ * loop the solver declines does not line up at one of them, posed as
+ * {@link assemblySweepPositions} poses it (#2892). The plan's own positions
+ * passed this when it was planned; a refinement between them is asked
+ * again before it is checked.
+ */
+export function assemblySweepLoopRefusal(
+  document: ProjectDocument,
+  plan: AssemblySweepPlan,
+  at: readonly number[]
+): string | null {
+  const set = document.assembly;
+  if (!set) return null;
+  return sweepDeclinedLoopRefusal(
+    set,
+    plan.source,
+    at,
+    unitMillimetres(document.units),
+    new Set(plan.missing)
+  );
 }
 
 /**
@@ -399,6 +468,14 @@ export function planAssemblySweep(
     (_, index) => from + ((to - from) * index) / steps
   );
   positions[steps] = to;
+  const declinedRefusal = sweepDeclinedLoopRefusal(
+    set,
+    source,
+    positions,
+    millimetres,
+    stale
+  );
+  if (declinedRefusal) return { ok: false, reason: declinedRefusal };
   const poses = positions.map((at) =>
     assemblySweepPoses(set, source, at, stale, millimetres)
   );
@@ -1032,6 +1109,15 @@ export async function runAssemblySweep(
       }))
       .filter(({ pairs }) => pairs.length > 0);
     if (asks.length === 0) return false;
+    // A refinement lies between the planned positions: a loop the solver
+    // declines can be open there while it lines up at both (#2892). Such a
+    // pose is never checked: the sweep is refused, naming the loop.
+    const open = assemblySweepLoopRefusal(
+      document,
+      plan,
+      asks.map(({ at }) => at)
+    );
+    if (open) throw new Error(open);
     for (const { at, pairs } of asks)
       for (const [a, b] of pairs) asked.add(`${at}:${pairKey(a, b)}`);
     const response = await check(
