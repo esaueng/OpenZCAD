@@ -267,6 +267,22 @@ describe('M02 mirror patterns: exact build', () => {
     );
   }, 120_000);
 
+  it('refuses a reflection that removes nothing with the same recovery (#2396 review)', async () => {
+    // A plane through the bore's own axis reflects the hole onto itself:
+    // the copy touches the plate but cuts nothing more.
+    const { document: holed, holeId } = await drilled(20, 10);
+    const derived = await adapter.syncDocument(
+      mirrored(holed, 20, { sourceFeatureIds: [holeId] })
+    );
+    const messages = (derived.featureWarnings ?? [])
+      .map((warning) => warning.message)
+      .join('\n');
+    expect(messages).toMatch(
+      /The reflection of Hole removes nothing from .*; move the mirror plane, or stop repeating Hole\./
+    );
+    expect(messages).not.toMatch(/skip/i);
+  }, 120_000);
+
   it('refuses a mirror pattern whose one copy is skipped', async () => {
     const block = box('Block', { x: 10, y: 10, z: 10 });
     const skipped = mirrored(block, 20, { skippedInstances: ['1'] });

@@ -4,6 +4,7 @@ import {
   addPrimitiveFeature,
   addSketchFeature,
   createProjectDocument,
+  deleteFeature,
   findSketch,
   holeBody,
   listFeaturesInOrder,
@@ -233,6 +234,37 @@ it('makes every feature a pattern repeats a parent of it (#2397)', () => {
   expect(graph.downstream(b!).map((feature) => feature.name)).toContain(
     'Mirror holes'
   );
+});
+
+it('reports a deleted repeated source as a missing input (#2397 review)', () => {
+  const { document, holes } = mirroredHolesFixture();
+  const removed = deleteFeature(document, {
+    featureId: holes[0]!.featureId,
+    reconnectInput: true
+  });
+  const graph = featureHistory(removed);
+  const pattern = graph.features.at(-1)!;
+  expect([...graph.parents.get(pattern.featureId)!]).toEqual([
+    holes[2]!.featureId
+  ]);
+  expect([...graph.missing.get(pattern.featureId)!]).toEqual(['body']);
+});
+
+it('reads a malformed stored source list as none (#2397 review)', () => {
+  const { document } = mirroredHolesFixture();
+  const pattern = listFeaturesInOrder(document).at(-1)!;
+  const malformed = {
+    ...document,
+    nodes: {
+      ...document.nodes,
+      [pattern.id]: {
+        ...pattern,
+        data: { ...pattern.data, sourceFeatureIds: {} }
+      }
+    }
+  } as unknown as typeof document;
+  const graph = featureHistory(malformed);
+  expect([...graph.parents.get(pattern.featureId)!]).toHaveLength(1);
 });
 
 it('makes the sketch a hole is drilled at a parent of it (M01)', () => {
