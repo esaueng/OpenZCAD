@@ -1300,3 +1300,173 @@ describe('Interference through motion accounts for every pair (AS04)', () => {
     );
   });
 });
+
+describe('Interference of a loop through a part its pinned row leaves out (AS09, #2914)', () => {
+  const along = (y: number) => ({
+    origin: { x: 0, y, z: 0 },
+    zAxis: { x: 0, y: 0, z: 1 },
+    xAxis: { x: 1, y: 0, z: 0 }
+  });
+
+  /**
+   * Blade B turns on Blade A, Blade C on Blade B, and Blade C is tied back
+   * to Blade A 200 mm out: links of 50 mm cannot reach, so the loop is open
+   * while Blade C is there. Blade C is pinned to the Lifted row, which only
+   * a build can say shows it.
+   */
+  function renderLoop(leftOut: boolean) {
+    const fixture = scissorsManager({ joint: true, screw: true });
+    const recorder = recordingExecute(fixture.manager);
+    recorder.execute(
+      commandFactories.addAssemblyComponents({
+        components: [
+          {
+            componentId: 'comp_c',
+            name: 'Blade C',
+            bodyId: fixture.screw!,
+            grounded: false
+          }
+        ]
+      })
+    );
+    for (const joint of [
+      { id: 'j_bc', parent: 'comp_b', at: 50, child: 'comp_c', to: 0 },
+      { id: 'j_ca', parent: 'comp_c', at: 50, child: 'comp_a', to: 200 }
+    ])
+      recorder.execute(
+        commandFactories.addAssemblyJoint({
+          joint: {
+            id: joint.id,
+            name: joint.id,
+            kind: 'revolute',
+            parent: { componentId: joint.parent, frame: along(joint.at) },
+            child: { componentId: joint.child, frame: along(joint.to) },
+            values: [0],
+            limits: [{ min: 0, max: 30 }]
+          }
+        })
+      );
+    const row = (id: string, name: string) => ({
+      id,
+      name,
+      parameters: {},
+      suppressed: {},
+      bodies: {}
+    });
+    const live = fixture.live();
+    const document: ProjectDocument = {
+      ...live,
+      configurations: {
+        columns: [],
+        rows: [row('row_a', 'Flat'), row('row_b', 'Lifted')],
+        activeRowId: 'row_a'
+      },
+      assembly: {
+        ...live.assembly!,
+        components: live.assembly!.components.map((c) =>
+          c.id === 'comp_c' ? { ...c, configurationId: 'row_b' } : c
+        )
+      }
+    };
+    const check = vi.fn<CheckInterference>(async () => ({
+      pairs: [{ a: 'comp_a', b: 'comp_b', verdict: clearVerdict }],
+      missing: []
+    }));
+    // The worker's answer for Blade C: Lifted shows nothing for it, or it.
+    const sweep = vi.fn<AssemblySweepCheck>(
+      async (_document, _parts, positions) => ({
+        positions: positions.map((position) => ({
+          at: position.at,
+          pairs: position.pairs.map(([a, b]) => ({
+            a,
+            b,
+            verdict: clearVerdict
+          }))
+        })),
+        missing: leftOut ? ['comp_c'] : [],
+        configurations: { comp_c: { rowId: 'row_b', rowName: 'Lifted' } }
+      })
+    );
+    const onStatus = vi.fn();
+    render(
+      <AssemblyPanel
+        document={document}
+        execute={recorder.execute}
+        onStatus={onStatus}
+        checkInterference={check}
+        checkInterferenceSweep={sweep}
+      />
+    );
+    return {
+      check,
+      sweep,
+      onStatus,
+      section: () => screen.getByRole('region', { name: 'Interference' })
+    };
+  }
+
+  const OPEN = /^The loop of .* does not close as it stands\./;
+
+  it('checks the rest pose once the worker says the pinned row leaves the part out', async () => {
+    const { check, sweep, section } = renderLoop(true);
+    const status = within(section()).getByRole('status');
+    expect(status).toHaveTextContent(OPEN);
+    expect(status).toHaveTextContent(
+      'If the configuration Blade C is pinned to leaves it out, there is no loop: Check builds it to see.'
+    );
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
+    });
+    // The worker resolves the parts first, at no position.
+    expect(sweep).toHaveBeenCalledTimes(1);
+    expect(sweep.mock.calls[0]![2]).toEqual([]);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check.mock.calls[0]![1].map((o) => o.componentId)).toEqual([
+      'comp_a',
+      'comp_b'
+    ]);
+    expect(within(section()).getByRole('status')).not.toHaveTextContent(OPEN);
+    expect(section()).toHaveTextContent('1 part with no geometry to check');
+  });
+
+  it('still refuses the rest check when the pinned row shows the part', async () => {
+    const { check, onStatus, section } = renderLoop(false);
+    await act(async () => {
+      fireEvent.click(within(section()).getByRole('button', { name: 'Check' }));
+    });
+    expect(check).not.toHaveBeenCalled();
+    const status = within(section()).getByRole('status');
+    expect(status).toHaveTextContent(OPEN);
+    expect(status).toHaveTextContent('Close it to check for interference.');
+    expect(status).not.toHaveTextContent('Check builds it to see');
+    expect(onStatus).toHaveBeenCalledWith(expect.stringMatching(OPEN));
+  });
+
+  it('sweeps once the worker says the pinned row leaves the part out, and refuses when it shows it', async () => {
+    const left = renderLoop(true);
+    const sweepButton = () =>
+      within(left.section()).getByRole('button', { name: 'Sweep' });
+    await act(async () => {
+      fireEvent.click(sweepButton());
+    });
+    // A probe at no position, then the sweep's own positions.
+    expect(left.sweep.mock.calls[0]![2]).toEqual([]);
+    expect(left.sweep.mock.calls.length).toBeGreaterThan(1);
+    const parts = left.sweep.mock.calls[1]![1].map((c) => c.componentId);
+    expect(parts).not.toContain('comp_c');
+  });
+
+  it('refuses the sweep when the pinned row shows the part', async () => {
+    const shown = renderLoop(false);
+    await act(async () => {
+      fireEvent.click(
+        within(shown.section()).getByRole('button', { name: 'Sweep' })
+      );
+    });
+    expect(shown.sweep).toHaveBeenCalledTimes(1);
+    const line = shown
+      .section()
+      .querySelector('.assembly-interference-motion [aria-live]');
+    expect(line).toHaveTextContent(OPEN);
+  });
+});

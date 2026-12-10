@@ -1,0 +1,5 @@
+---
+row: AS09
+---
+
+The interference checks judge a loop through a part pinned to another configuration row with the parts the worker resolves (#2914). When a loop refuses the rest check or a sweep only through such parts, `assemblyInterferenceOperands` and `planAssemblySweep` name them (`rowsDecide`); Check and Sweep then have the worker build their rows and resolve the parts at no position (`assemblyRowLeftOutParts`, through the sweep request), and judge the loop again with the parts the row leaves out missing (`leftOut`), as Assemble draws them. The loop is refused only when it is still open; a build that was not clean leaves every part present. Tests: an open loop through a lug its pinned row suppresses is checked and swept with the exact kernel, and still refused when the pinned row builds the lug (`test/assembly-interference-configurations.test.ts`, "AS09 loops through a part its pinned row leaves out (#2914)"); the panel's Check and Sweep probe first, then check or refuse (`apps/web/src/components/assembly/AssemblyInterferenceSection.test.tsx`).

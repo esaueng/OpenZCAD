@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import {
   assemblyInterferenceOperands,
+  assemblyRowLeftOutParts,
   modelBuildFingerprint,
   modelContentHash,
   sortInterferencePairs,
@@ -51,10 +52,19 @@ type CheckState =
        */
       rows: InterferenceRows['notFinal'];
     }
-  | { kind: 'failed'; key: string; message: string };
+  | { kind: 'failed'; key: string; message: string }
+  /** #2914: the loop stayed open once the worker resolved the rows. */
+  | { kind: 'refused'; key: string; message: string };
 
 function plural(count: number, one: string, many = `${one}s`) {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+/** "A", "A and B", "A, B and C". */
+function listNames(names: readonly string[]): string {
+  return names.length <= 1
+    ? (names[0] ?? '')
+    : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 /**
@@ -135,10 +145,14 @@ export function AssemblyInterferenceSection({
   // AS09: `open` when a loop is open at the rest position (a driven loop
   // that does not close, or a declined one that does not line up, #2892);
   // there is no assembled pose to check until it closes.
-  const { operands, missing, open } = useMemo(
+  const { operands, missing, open, rowsDecide } = useMemo(
     () => assemblyInterferenceOperands(document),
     [document]
   );
+  // #2914: open only through parts pinned to another row, which that row
+  // may leave out. Only the worker's build of the row can say, so Check
+  // asks it first, then judges the loop with the parts it leaves out.
+  const decidable = rowsDecide && checkSweep ? rowsDecide : null;
   // The model a result is of: its content, whatever its version says, and
   // the build that shows it.
   const model = useMemo(
@@ -165,18 +179,29 @@ export function AssemblyInterferenceSection({
   const enough = operands.length >= 2;
 
   const start = () => {
-    if (open) return;
+    if (open && !decidable) return;
     const token = ++run.current;
+    const abandoned = () => !mounted.current || run.current !== token;
     setState({ kind: 'running', key });
     setOpenPair(null);
     onCheckStart?.();
-    check(document, operands).then(
-      (report) => {
-        if (!mounted.current || run.current !== token) return;
+    const failed = (error: unknown) => {
+      if (abandoned()) return;
+      const message =
+        error instanceof Error ? error.message : 'The check failed.';
+      setState({ kind: 'failed', key, message });
+      onStatus(`Interference check failed: ${message}`);
+    };
+    const checkParts = (
+      parts: AssemblyInterferenceOperand[],
+      unresolved: readonly string[]
+    ) =>
+      check(document, parts).then((report) => {
+        if (abandoned()) return;
         // Components the main thread could not resolve are missing too.
         const merged = {
           ...report,
-          missing: [...new Set([...missing, ...report.missing])]
+          missing: [...new Set([...unresolved, ...report.missing])]
         };
         // Beside the rows the view draws as they stand now, not waited
         // for, and kept with the result: this is the one time they are read.
@@ -195,16 +220,34 @@ export function AssemblyInterferenceSection({
                 describeInterferenceSummary(summarizeInterference(merged))
                   .status)
         );
-      },
-      (error: unknown) => {
-        if (!mounted.current || run.current !== token) return;
-        const message =
-          error instanceof Error ? error.message : 'The check failed.';
-        setState({ kind: 'failed', key, message });
-        onStatus(`Interference check failed: ${message}`);
+      }, failed);
+    if (!decidable || !checkSweep) {
+      void checkParts(operands, missing);
+      return;
+    }
+    // #2914: the parts the worker's rows leave out are missing, and the
+    // loop is judged again without them before anything is checked.
+    assemblyRowLeftOutParts(document, checkSweep).then((leftOut) => {
+      if (abandoned()) return;
+      const parts = assemblyInterferenceOperands(document, undefined, leftOut);
+      if (parts.open) {
+        setState({ kind: 'refused', key, message: parts.open });
+        onStatus(parts.open);
+        return;
       }
-    );
+      void checkParts(parts.operands, parts.missing);
+    }, failed);
   };
+  const pinnedNames = (decidable ?? []).map(
+    (id) => names.get(id) ?? 'Removed part'
+  );
+  const openText = !open
+    ? null
+    : decidable
+      ? `${open} If the configuration ${listNames(pinnedNames)} ${
+          pinnedNames.length === 1 ? 'is' : 'are'
+        } pinned to leaves ${pinnedNames.length === 1 ? 'it' : 'them'} out, there is no loop: Check builds it to see.`
+      : open;
 
   const busy = state.kind === 'running';
   const stale = state.kind !== 'idle' && state.key !== key;
@@ -244,28 +287,31 @@ export function AssemblyInterferenceSection({
         <p className="assembly-muted" role="status">
           {!enough
             ? 'Add a second part to check for interference.'
-            : open && !busy
-              ? open
-              : busy
-                ? `Checking ${plural((operands.length * (operands.length - 1)) / 2, 'pair')} exactly…`
-                : state.kind === 'failed'
-                  ? `The check failed: ${state.message}`
-                  : // The live region: an old result's clearance is never
-                    // read out as if it held now.
-                    stale
-                    ? INTERFERENCE_OUTDATED_HEADLINE
-                    : notFinal
-                      ? notFinal.headline
-                      : summary
-                        ? `${describeInterferenceSummary(summary).headline}${
-                            elsewhere ? ` ${INTERFERENCE_OTHER_POSITION}` : ''
-                          }`
-                        : 'Checks every pair of parts at the rest position, with the exact kernel.'}
+            : state.kind === 'refused' && !stale
+              ? state.message
+              : // A result of these parts speaks for itself (#2914).
+                openText && !busy && (state.kind === 'idle' || stale)
+                ? openText
+                : busy
+                  ? `Checking ${plural((operands.length * (operands.length - 1)) / 2, 'pair')} exactly…`
+                  : state.kind === 'failed'
+                    ? `The check failed: ${state.message}`
+                    : // The live region: an old result's clearance is never
+                      // read out as if it held now.
+                      stale
+                      ? INTERFERENCE_OUTDATED_HEADLINE
+                      : notFinal
+                        ? notFinal.headline
+                        : summary
+                          ? `${describeInterferenceSummary(summary).headline}${
+                              elsewhere ? ` ${INTERFERENCE_OTHER_POSITION}` : ''
+                            }`
+                          : 'Checks every pair of parts at the rest position, with the exact kernel.'}
         </p>
         <button
           type="button"
           className="assembly-link-button"
-          disabled={!enough || busy || !!open}
+          disabled={!enough || busy || (!!open && !decidable)}
           onClick={start}
           title="Exact pairwise check of the parts at the rest position"
         >
