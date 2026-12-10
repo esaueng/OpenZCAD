@@ -108,12 +108,11 @@ export function createKeySessionSignals(transport: Transport) {
      * session blocks keys too, so a read begun before it never restores it.
      *
      * `adopt` settles the read's answer and takes the newer revision for
-     * it, `allow` and later `current` checks. A read that follows across an
-     * unanswered block is also refused once a read that began after it has
-     * settled a definite answer (#2938 review): the newer answer stands, and
-     * a renewal it confirmed need not move the revision. An unavailable
-     * answer says nothing about the account, so it never settles the order.
-     * A read that began at the current revision settles as it always has.
+     * it, `allow` and later `current` checks. A read is also refused once a
+     * read that began after it has settled a definite answer (#2938 review):
+     * the newer answer stands, and a renewal it confirmed need not move the
+     * revision. An unavailable answer says nothing about the account, so it
+     * never settles the order.
      */
     capture: () => {
       let expected = revision;
@@ -126,7 +125,7 @@ export function createKeySessionSignals(transport: Transport) {
         follows,
         adopt: (answer: 'signed-in' | 'signed-out' | 'unavailable') => {
           if (!follows()) return false;
-          if (expected < revision && settledRead > read) return false;
+          if (settledRead > read) return false;
           expected = revision;
           if (answer !== 'unavailable')
             settledRead = Math.max(settledRead, read);

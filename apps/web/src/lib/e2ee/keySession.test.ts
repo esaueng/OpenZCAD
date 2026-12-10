@@ -462,6 +462,29 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
     }
   });
 
+  it('keeps a session a newer read confirmed when an older read’s 401 arrives late, with no startup block', async () => {
+    vi.useFakeTimers();
+    try {
+      const app = page();
+      app.keys.allow(app.keys.revision());
+      app.published.session = session;
+      // Both reads begin at the same revision. The older read's 401 is
+      // delayed while another request renews the session, which the newer
+      // read then confirms without moving the revision.
+      const older = app.settings(answersAt(2000, new ApiError(401, '')));
+      await vi.advanceTimersByTimeAsync(500);
+      const newer = app.settings(answersAt(500, session));
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await newer).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await older).toBe(false);
+      expect(app.published.session).toEqual(session);
+      expect(app.keys.active()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('settles a read across an unanswered block only before any later-begun read', () => {
     const app = page();
     const first = app.keys.capture();
@@ -546,6 +569,11 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
       /if \(!adoptSessionRead\(sessionRead\.state\)\) \{\s*return;/
     );
     expect(refresh).toContain('allowKeySession(keySessionRevision());');
+    // Sign-in options are published before the session answer can be
+    // refused, so a session ending meanwhile cannot leave them loading.
+    expect(refresh).toMatch(
+      /if \(ownsAuth\(\)\) \{\s*setAuthConfig\(nextAuth\.config\);\s*setAuthConfigStatus\(nextAuth\.status\);\s*\}\s*if \(!adoptSessionRead\(sessionRead\.state\)\) \{/
+    );
     // Every check after the read settles stays exact.
     expect(refresh.match(/keySession\.(follows|adopt)\(\w*\)/g)).toEqual([
       'keySession.follows()',
@@ -570,7 +598,7 @@ describe('a session read in flight across startup’s unavailable answer (#2938)
       /const sessionExpired =\s*error instanceof ApiError && error\.status === 401;\s*if \(sessionExpired\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);/,
       /if \(auth\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);/,
       /error instanceof ApiError && error\.status === 401\) \{\s*remoteVersionsRef\.current\.clear\(\);\s*endCloudSettingsSession\(\);\s*\}\s*if \(error instanceof ApiError && error\.status === 409\)/,
-      /if \(!active\) organizationBackground\.confirmSignedOut\(\);\s*endCloudSettingsSession\(\);/,
+      /\.then\(\(\) => sessionOrSignedOut\(api\.session\(\)\)\)\s*\.then\(\(active\) => \{[^]*?if \(!active\) organizationBackground\.confirmSignedOut\(\);\s*endCloudSettingsSession\(\);/,
       /if \(!activeSession\) \{\s*endCloudSettingsSession\(\);/,
       /accountRestoreHost\(\)[^]*?endCloudSettingsSession,/,
       /deleteCloudData\(\s*\{[^]*?endCloudSettingsSession,/

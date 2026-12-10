@@ -658,7 +658,8 @@ import {
 import {
   readAccountSession,
   startupDefersTo,
-  type AccountSessionRead
+  type AccountSessionRead,
+  sessionOrSignedOut
 } from './lib/accountSession';
 import {
   useEncryptedPins,
@@ -5434,7 +5435,7 @@ export function App() {
     // The notice never grants access or identifies a new account. Only a fresh
     // server read may reopen keys, and an intervening notice/login wins.
     void Promise.resolve()
-      .then(() => api.session())
+      .then(() => sessionOrSignedOut(api.session()))
       .then((active) => {
         if (
           !keySessionListenerMountedRef.current ||
@@ -18669,12 +18670,15 @@ export function App() {
         isCurrent: sessionReadIsCurrent
       })
     ]);
-    if (!adoptSessionRead(sessionRead.state)) {
-      return;
-    }
+    // Sign-in options belong to the deployment, not the account: the latest
+    // refresh publishes them even when its session answer is refused, or a
+    // session ending meanwhile leaves Settings checking them forever.
     if (ownsAuth()) {
       setAuthConfig(nextAuth.config);
       setAuthConfigStatus(nextAuth.status);
+    }
+    if (!adoptSessionRead(sessionRead.state)) {
+      return;
     }
     if (sessionRead.state === 'unavailable') {
       // An unreachable session check says nothing about the account: a

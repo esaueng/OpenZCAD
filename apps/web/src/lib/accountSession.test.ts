@@ -5,6 +5,7 @@ import {
   isTransientSessionFailure,
   readAccountSession,
   SESSION_READ_DEADLINE_MS,
+  sessionOrSignedOut,
   startupDefersTo,
   type AccountSessionRead
 } from './accountSession';
@@ -289,5 +290,20 @@ describe('isTransientSessionFailure', () => {
     expect(
       isTransientSessionFailure(new DOMException('aborted', 'AbortError'))
     ).toBe(false);
+  });
+});
+
+describe('sessionOrSignedOut', () => {
+  it('reads a 401 as an ended session and keeps every other failure', async () => {
+    await expect(sessionOrSignedOut(Promise.resolve(session))).resolves.toBe(
+      session
+    );
+    await expect(
+      sessionOrSignedOut(Promise.reject(new ApiError(401, '')))
+    ).resolves.toBeNull();
+    for (const failure of [new ApiError(503, ''), new TypeError('offline')])
+      await expect(sessionOrSignedOut(Promise.reject(failure))).rejects.toBe(
+        failure
+      );
   });
 });
