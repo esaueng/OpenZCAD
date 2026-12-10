@@ -67,6 +67,7 @@ import {
 } from './revolve';
 import type { ModelingOperationFormState } from '../modelingOperations';
 import { roundShownLength } from '../liveLabels';
+import { formatNumber } from '../model';
 import {
   holePositionAxes,
   holePositionFieldOrder,
@@ -479,6 +480,13 @@ export interface ValueSpec {
    * field under its own label ("X"). Chips keep the label alone.
    */
   vector?: string;
+  /**
+   * #2327: shown to {@link EXACT_DIGITS} significant digits, never rounded
+   * to places. A coordinate whose smallest change decides the model (a loft
+   * apex point just off a section's plane, or on it) must not read the same
+   * as the value it differs from.
+   */
+  exact?: boolean;
   /** One arrow-key or scrub step; else 1, or 0.1 for a length under 10. */
   step?: number;
   /** Whether the row means anything with the other choices as they stand. */
@@ -1605,9 +1613,32 @@ const loft: InPlaceToolSpec = {
     // How far the apex stands off the last section, along its normal.
     { id: 'apex', label: 'Apex', unit: 'length', initial: 10 },
     // Or the apex anywhere, as the card's X, Y and Z fields placed it.
-    { id: 'apexX', label: 'X', unit: 'length', initial: 0, vector: 'Point' },
-    { id: 'apexY', label: 'Y', unit: 'length', initial: 0, vector: 'Point' },
-    { id: 'apexZ', label: 'Z', unit: 'length', initial: 0, vector: 'Point' }
+    // Exact (#2327): an apex a micrometre off the closing plane builds, one
+    // on it is refused, so the fields never round the one onto the other.
+    {
+      id: 'apexX',
+      label: 'X',
+      unit: 'length',
+      initial: 0,
+      vector: 'Point',
+      exact: true
+    },
+    {
+      id: 'apexY',
+      label: 'Y',
+      unit: 'length',
+      initial: 0,
+      vector: 'Point',
+      exact: true
+    },
+    {
+      id: 'apexZ',
+      label: 'Z',
+      unit: 'length',
+      initial: 0,
+      vector: 'Point',
+      exact: true
+    }
   ],
   options: [
     {
@@ -8886,14 +8917,31 @@ export function valueRangeSentence(spec: ValueSpec, unit: string): string {
 }
 
 /**
+ * Significant digits an {@link ValueSpec.exact} value is shown to: every
+ * value typed with up to this many reads back as typed, while the binary
+ * noise of a computed one (12.999999999999998) still reads as 13. At a
+ * metre that resolves a nanometre, far finer than the kernel's 1e-6
+ * apex standoff.
+ */
+export const EXACT_DIGITS = 12;
+
+/** A number to {@link EXACT_DIGITS} significant digits. */
+function toExactDigits(value: number): number {
+  return Number.isFinite(value)
+    ? Number(value.toPrecision(EXACT_DIGITS))
+    : value;
+}
+
+/**
  * A value as a chip or the keypad shows it: to two places, unless that
  * would show a value the spec refuses (179.9999995° is not 180°), when it
- * is shown in full.
+ * is shown in full. An exact spec's value is never rounded to places.
  */
 export function displayedValue(
   spec: ValueSpec | undefined,
   value: number
 ): number {
+  if (spec?.exact) return toExactDigits(value);
   const rounded = Math.round(value * 100) / 100;
   // Two places only where they keep the value: a typed 0.005 is not 0.01,
   // and a valid 179.9999995° is not the refused 180°.
@@ -8907,6 +8955,23 @@ export function displayedValue(
   return !spec || valueInRange(spec, shortened) || !valueInRange(spec, value)
     ? shortened
     : value;
+}
+
+/**
+ * The text a value's Options field shows, in the unit shown: three places
+ * as numbers are written elsewhere, but an exact spec's value to its
+ * significant digits (#2327: −40.000002 is not the refused −40).
+ */
+export function panelValueText(
+  spec: ValueSpec,
+  value: number,
+  inShownUnit: (amount: number) => number = (amount) => amount
+): string {
+  if (spec.exact) {
+    const shown = toExactDigits(inShownUnit(value));
+    return Number.isFinite(shown) ? String(shown) : formatNumber(shown);
+  }
+  return formatNumber(inShownUnit(displayedValue(spec, value)));
 }
 
 /**

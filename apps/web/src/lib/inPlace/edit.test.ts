@@ -55,6 +55,7 @@ import {
   type InPlaceContext,
   type ResolvedInPlaceRequest,
   type InPlaceSlots,
+  panelValueText,
   resolveNewAxis
 } from './tools';
 import { inPlacePanelState } from './panel';
@@ -1853,6 +1854,34 @@ describe('an untouched edit writes the feature back as stored', () => {
       { tool: 'loft' }
     >;
     expect(moved.endPoint).toEqual({ x: 9, y: 'off', z: 40 });
+  });
+
+  it('loft: a near-plane apex reopens as stored, not as the coplanar value (#2327)', () => {
+    const data: FeatureData = {
+      featureKind: 'loft',
+      sections: [
+        { sketchId: SKETCH, profile: { regionFingerprint: 7 } as never },
+        { sketchId: SKETCH, profile: { regionFingerprint: 7 } as never }
+      ],
+      mode: 'ruled',
+      endPoint: { x: 13, y: -40.000002, z: -7 }
+    };
+    const node = feature(data, 'body_l' as BodyId);
+    const armed = inPlaceEditSeed(node, EDIT_CTX)!;
+    expect(armed.seed.values.apexY).toBe(-40.000002);
+    const apexY = IN_PLACE_TOOL_SPECS.loft.values.find(
+      (value) => value.id === 'apexY'
+    )!;
+    // The field reads the stored value, and that text entered again is the
+    // same value: reopening and pressing Enter changes nothing.
+    const text = panelValueText(apexY, armed.seed.values.apexY!);
+    expect(text).toBe('-40.000002');
+    expect(Number(text)).toBe(data.endPoint!.y);
+    const untouchedRequest = untouched(node) as Extract<
+      ResolvedInPlaceRequest,
+      { tool: 'loft' }
+    >;
+    expect(untouchedRequest.endPoint).toEqual({ x: 13, y: -40.000002, z: -7 });
   });
 
   it('grid pattern: an absent second direction stays absent while it follows', () => {

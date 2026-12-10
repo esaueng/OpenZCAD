@@ -24,6 +24,7 @@ import {
   clampValue,
   displayedValue,
   isInPlaceTool,
+  panelValueText,
   keypadText,
   principalAxisDefinition,
   requestNewAxis,
@@ -176,6 +177,34 @@ describe('the in-place tool table', () => {
     expect(keypadText(12.3456)).toBe('12.3456');
     expect(Number(keypadText(1.0000000000004))).toBe(1.0000000000004);
     expect(Number(keypadText(179.9999999999))).toBe(179.9999999999);
+  });
+
+  it('shows a loft apex point to its digits, never as the coplanar value (#2327)', () => {
+    const apex = (id: string) =>
+      IN_PLACE_TOOL_SPECS.loft.values.find((value) => value.id === id)!;
+    const [x, y, z] = [apex('apexX'), apex('apexY'), apex('apexZ')];
+    for (const spec of [x, y, z]) expect(spec.exact).toBe(true);
+    // A micrometre off the closing plane at −40 builds; −40 is refused. The
+    // field and its chip tell them apart, and the text reads back as held.
+    expect(panelValueText(y, -40.000002)).toBe('-40.000002');
+    expect(panelValueText(y, -40)).toBe('-40');
+    expect(Number(panelValueText(y, -40.000002))).toBe(-40.000002);
+    expect(displayedValue(y, -40.000002)).toBe(-40.000002);
+    expect(panelValueText(x, 13.0000000001)).toBe('13.0000000001');
+    // A computed default's binary noise still reads clean.
+    expect(panelValueText(x, 12.999999999999998)).toBe('13');
+    expect(panelValueText(z, 0.1 + 0.2)).toBe('0.3');
+    // In the unit shown: −40.000002 mm in inches keeps its tail too.
+    const inches = (amount: number) => amount / 25.4;
+    expect(panelValueText(y, -40.000002, inches)).toBe('-1.57480322835');
+    expect(panelValueText(y, -40, inches)).toBe('-1.57480314961');
+    // Other values keep their places: a depth reads as it did.
+    const depth = IN_PLACE_TOOL_SPECS.hole.values.find(
+      (value) => value.id === 'counterboreDepth'
+    )!;
+    expect(depth.exact).toBeUndefined();
+    expect(panelValueText(depth, 12.3456)).toBe('12.35');
+    expect(panelValueText(depth, 40.000002)).toBe('40');
   });
 
   it('clamps a value to its range and falls back when not finite', () => {
