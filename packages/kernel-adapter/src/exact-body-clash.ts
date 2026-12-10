@@ -307,10 +307,11 @@ function certifiedDistance(kernel: RemusKernel, a: number, b: number) {
 }
 
 /**
- * The ball a solid is, when every face lies on one sphere carrier and the
- * volume is that ball's; null for anything else. A closed solid bounded by
- * one sphere is the whole ball, and the volume check refuses an inverted or
- * partial shell the face walk could not see.
+ * The ball a solid is, when every face has the same exact sphere carrier
+ * (Remus's two hemispheres share theirs bit for bit) and the volume is that
+ * ball's; null for anything else. A closed solid bounded by one sphere is
+ * the whole ball, and the volume check refuses an inverted or partial shell
+ * the face walk could not see.
  */
 function completeSphereOf(
   kernel: RemusKernel,
@@ -318,28 +319,14 @@ function completeSphereOf(
 ): SphereCarrier | null {
   try {
     const faces = Array.from<number>(kernel.getSolidFaces(solid));
-    if (faces.length === 0) return null;
-    let ball: SphereCarrier | null = null;
-    for (const face of faces) {
-      const carrier = sphereCarrierOf(kernel, face);
-      if (carrier === null) return null;
-      if (ball === null) {
-        ball = carrier;
-        continue;
-      }
-      const same = Math.max(ball.radius, 1) * 1e-9;
-      if (
-        Math.abs(carrier.radius - ball.radius) > same ||
-        Math.hypot(
-          carrier.center[0] - ball.center[0],
-          carrier.center[1] - ball.center[1],
-          carrier.center[2] - ball.center[2]
-        ) > same
-      ) {
-        return null;
-      }
+    const params = kernel.getAnalyticSurfaceParams(faces[0]!);
+    const ball = sphereCarrierOf(kernel, faces[0]!);
+    if (
+      !ball ||
+      faces.some((face) => kernel.getAnalyticSurfaceParams(face) !== params)
+    ) {
+      return null;
     }
-    if (ball === null) return null;
     const expected = (4 / 3) * Math.PI * ball.radius ** 3;
     return Math.abs(volumeOf(kernel, solid) - expected) <= expected * 1e-6
       ? ball
@@ -366,13 +353,10 @@ function sphereClearance(
   lengthTolerance: number
 ): BodyClashClear | null {
   const ballA = completeSphereOf(kernel, a);
-  if (ballA === null) return null;
-  const ballB = completeSphereOf(kernel, b);
-  if (ballB === null) return null;
-  const axis = [0, 1, 2].map(
-    (index) => ballB.center[index]! - ballA.center[index]!
-  );
-  const centres = Math.hypot(axis[0]!, axis[1]!, axis[2]!);
+  const ballB = ballA && completeSphereOf(kernel, b);
+  if (!ballA || !ballB) return null;
+  const axis = ballB.center.map((value, index) => value - ballA.center[index]!);
+  const centres = Math.hypot(...axis);
   const gap = centres - ballA.radius - ballB.radius;
   const rounding =
     64 *
@@ -383,12 +367,11 @@ function sphereClearance(
       ...ballA.center.map(Math.abs),
       ...ballB.center.map(Math.abs)
     );
-  if (!(gap >= -rounding) || !(centres > 0)) return null;
-  const unit = axis.map((value) => value / centres);
-  const on = (ball: SphereCarrier, sign: number): Vector3 =>
+  if (!(gap >= -rounding && centres > 0)) return null;
+  const on = (ball: SphereCarrier, sign: number) =>
     vector(
-      [0, 1, 2].map(
-        (index) => ball.center[index]! + sign * ball.radius * unit[index]!
+      ball.center.map(
+        (value, index) => value + (sign * ball.radius * axis[index]!) / centres
       )
     );
   const distance = Math.max(0, gap);
@@ -397,7 +380,7 @@ function sphereClearance(
     touching: distance <= lengthTolerance,
     distance,
     closest: [on(ballA, 1), on(ballB, -1)],
-    atLeast: distance > 0 ? distance : null
+    atLeast: distance || null
   };
 }
 
