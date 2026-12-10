@@ -22,6 +22,7 @@ import {
   sheetMarkLookup,
   readCounterbore,
   readCountersink,
+  resolveDrawingAnnotation,
   defaultDimensionDecimals,
   formatDrawingNumber,
   type AnnotationBodies,
@@ -1332,6 +1333,18 @@ export function auditDrawingDimensions(
   };
 }
 
+/**
+ * Dimension kinds the check has no model reading for: one that resolves
+ * measures the model, but nothing here counts it toward a requirement.
+ */
+const outsideAuditMessage: Partial<Record<string, string>> = {
+  'arc-angle':
+    'It measures the angle an arc sweeps, which this check does not read.',
+  'three-point-angle':
+    'It measures an angle between three points, which this check does not read.',
+  distance: 'It measures a distance this check does not read.'
+};
+
 export function readDimensionState(
   source: DrawingSheet,
   sourceBodies: AnnotationBodies,
@@ -1411,6 +1424,26 @@ export function readDimensionState(
     );
     const reading = read && keyedReading(read, geometry, annotation.viewId);
     if (!reading) {
+      // A kind this check has no reading for (#2288) still measures the
+      // model when it resolves: said as outside the check, not as broken.
+      const outside = outsideAuditMessage[annotation.kind];
+      if (
+        outside !== undefined &&
+        resolveDrawingAnnotation(
+          annotation,
+          views.get(annotation.viewId),
+          sourceBodies,
+          units,
+          undefined,
+          undefined,
+          marks
+        ).ok
+      ) {
+        // A reference dimension states no requirement to check.
+        if (!annotation.reference)
+          audit.unchecked.push({ annotationId: id, message: outside });
+        continue;
+      }
       audit.unchecked.push({
         annotationId: id,
         message: 'It does not measure anything in the current model.'
