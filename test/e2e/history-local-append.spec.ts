@@ -1,6 +1,7 @@
 import { addDatumPlane, listFeaturesInOrder } from '@openzcad/document-core';
 import { FEATURE_SUPPRESSED_METADATA_KEY } from '@openzcad/shared';
 import { roundedPlateDocument } from '../support/rounded-plate';
+import type { Locator, Page } from '@playwright/test';
 import {
   test,
   expect,
@@ -9,6 +10,76 @@ import {
   modelPanel,
   switchFaceOffsetToTotal
 } from './openzcad-fixtures';
+
+/** Selects the plate's +X face so its offset handle is armed. */
+async function armFaceOffset(canvas: Locator) {
+  await expect
+    .poll(async () => {
+      await canvas.evaluate((el) =>
+        el.dispatchEvent(
+          new CustomEvent('openzcad:e2e-select-planar-face', {
+            detail: { normal: { x: 1, y: 0, z: 0 } }
+          })
+        )
+      );
+      return canvas.getAttribute('data-e2e-handle-x');
+    })
+    .not.toBeNull();
+}
+
+/** Drags the armed face handle out by 4 units: one new History step. */
+async function dragFaceOffset(page: Page, canvas: Locator) {
+  const handle = await canvas.evaluate((el) => ({
+    x: Number(el.dataset.e2eHandleX),
+    y: Number(el.dataset.e2eHandleY),
+    dx: Number(el.dataset.e2eHandleDx),
+    dy: Number(el.dataset.e2eHandleDy),
+    scale: Number(el.dataset.e2eHandlePixelsPerUnit)
+  }));
+  const bounds = (await canvas.boundingBox())!;
+  await page.mouse.move(bounds.x + handle.x, bounds.y + handle.y);
+  await page.mouse.down();
+  await page.mouse.move(
+    bounds.x + handle.x + handle.dx * handle.scale * 4,
+    bounds.y + handle.y + handle.dy * handle.scale * 4,
+    { steps: 8 }
+  );
+  await page.mouse.up();
+}
+
+/** Imports the rounded plate after `references` suppressed datum planes. */
+async function importPlateWithReferences(page: Page, references: number) {
+  let { document } = await roundedPlateDocument();
+  // Suppressed reference steps lengthen history without altering the solid.
+  for (let index = 1; index <= references; index++) {
+    document = addDatumPlane(document, {
+      name: `Reference ${index}`,
+      definition: {
+        kind: 'offset',
+        source: { type: 'canonical', plane: 'XY', offset: 0 },
+        offset: index
+      }
+    }).document;
+    listFeaturesInOrder(document).at(-1)!.metadata = {
+      [FEATURE_SUPPRESSED_METADATA_KEY]: true
+    };
+  }
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Import project' }).click();
+  await page.getByLabel('Import project backup').setInputFiles({
+    name: 'history-follow.openzcad',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({
+        format: 'openzcad-project',
+        version: 1,
+        document,
+        files: []
+      })
+    )
+  });
+  await expectBodyCount(page, 1);
+}
 
 test(
   'local face edits follow history while older reading keeps its place',
@@ -22,36 +93,7 @@ test(
     });
     await stubApi(page);
     await page.setViewportSize({ width: 1440, height: 1000 });
-    let { document } = await roundedPlateDocument();
-    // Suppressed reference steps create a long history without altering the solid.
-    for (let index = 1; index <= 40; index++) {
-      document = addDatumPlane(document, {
-        name: `Reference ${index}`,
-        definition: {
-          kind: 'offset',
-          source: { type: 'canonical', plane: 'XY', offset: 0 },
-          offset: index
-        }
-      }).document;
-      listFeaturesInOrder(document).at(-1)!.metadata = {
-        [FEATURE_SUPPRESSED_METADATA_KEY]: true
-      };
-    }
-    await page.goto('/');
-    await page.getByRole('button', { name: 'Import project' }).click();
-    await page.getByLabel('Import project backup').setInputFiles({
-      name: 'history-follow.openzcad',
-      mimeType: 'application/json',
-      buffer: Buffer.from(
-        JSON.stringify({
-          format: 'openzcad-project',
-          version: 1,
-          document,
-          files: []
-        })
-      )
-    });
-    await expectBodyCount(page, 1);
+    await importPlateWithReferences(page, 40);
     const panel = modelPanel(page, 'History');
     const host = panel.locator('.model-panel-body');
     const rows = panel.locator('.feature-row');
@@ -60,20 +102,7 @@ test(
       .poll(() => host.evaluate((el) => el.scrollHeight > el.clientHeight))
       .toBe(true);
     const canvas = page.locator('.viewer-host canvas');
-    const arm = async () => {
-      await expect
-        .poll(async () => {
-          await canvas.evaluate((el) =>
-            el.dispatchEvent(
-              new CustomEvent('openzcad:e2e-select-planar-face', {
-                detail: { normal: { x: 1, y: 0, z: 0 } }
-              })
-            )
-          );
-          return canvas.getAttribute('data-e2e-handle-x');
-        })
-        .not.toBeNull();
-    };
+    const arm = () => armFaceOffset(canvas);
     const span = () =>
       canvas.evaluate(
         (el) =>
@@ -94,24 +123,7 @@ test(
             )
           )
       );
-    const drag = async () => {
-      const handle = await canvas.evaluate((el) => ({
-        x: Number(el.dataset.e2eHandleX),
-        y: Number(el.dataset.e2eHandleY),
-        dx: Number(el.dataset.e2eHandleDx),
-        dy: Number(el.dataset.e2eHandleDy),
-        scale: Number(el.dataset.e2eHandlePixelsPerUnit)
-      }));
-      const bounds = (await canvas.boundingBox())!;
-      await page.mouse.move(bounds.x + handle.x, bounds.y + handle.y);
-      await page.mouse.down();
-      await page.mouse.move(
-        bounds.x + handle.x + handle.dx * handle.scale * 4,
-        bounds.y + handle.y + handle.dy * handle.scale * 4,
-        { steps: 8 }
-      );
-      await page.mouse.up();
-    };
+    const drag = () => dragFaceOffset(page, canvas);
     const inside = async () => {
       const a = (await rows.last().boundingBox())!;
       const b = (await host.boundingBox())!;
@@ -188,3 +200,55 @@ test(
     expect(errors).toEqual([]);
   }
 );
+
+test('a new step already in view takes the first click on its row (#2344)', async ({
+  page
+}) => {
+  test.setTimeout(120_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await stubApi(page);
+  // The reported desktop size: the panel's foot is where a new row lands.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await importPlateWithReferences(page, 2);
+  const panel = modelPanel(page, 'History');
+  const host = panel.locator('.model-panel-body');
+  const rows = panel.locator('.feature-row');
+  await expect(rows).toHaveCount(3);
+  // Reading an older step: History stops following, so an append that
+  // would have been out of view is offered rather than scrolled to.
+  await rows.nth(1).locator('.feature-row-main').click();
+  await expect(rows.nth(1)).toHaveClass(/\bselected\b/);
+  // Put the step down again; History still does not follow.
+  await page.keyboard.press('Escape');
+  await expect(panel.locator('.feature-row.selected')).toHaveCount(0);
+  const canvas = page.locator('.viewer-host canvas');
+  await armFaceOffset(canvas);
+  await dragFaceOffset(page, canvas);
+  await expect(rows).toHaveCount(4);
+  const added = rows.last();
+  const rowBox = (await added.boundingBox())!;
+  const hostBox = (await host.boundingBox())!;
+  // The new step lies wholly in view at the foot of the list...
+  expect(rowBox.y).toBeGreaterThanOrEqual(hostBox.y);
+  expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(
+    hostBox.y + hostBox.height
+  );
+  // ...so the point at its middle is the row's, not a floating shortcut's,
+  // and the first click there selects it.
+  const x = rowBox.x + rowBox.width / 2;
+  const y = rowBox.y + rowBox.height / 2;
+  expect(
+    await page.evaluate(
+      ([px, py]) =>
+        document.elementFromPoint(px!, py!)?.closest('.feature-row') !== null,
+      [x, y]
+    )
+  ).toBe(true);
+  await page.mouse.click(x, y);
+  await expect(added).toHaveClass(/\bselected\b/);
+  await expect(
+    panel.getByRole('button', { name: /Show new operation:/ })
+  ).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

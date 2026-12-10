@@ -3,6 +3,7 @@ import {
   assemblyName,
   defaultLimit,
   formatAssemblyValue,
+  formatSweepSpan,
   jointValueSummary,
   nextPositionName,
   sliderRange,
@@ -30,6 +31,74 @@ describe('assembly presentation helpers', () => {
     expect(formatAssemblyValue(-0.01, 'deg')).toBe('0.0°');
     expect(jointValueSummary('cylindrical', [90, 5])).toBe('90.0° · 5.0 mm');
     expect(jointValueSummary('rigid', [])).toBe('Fixed');
+  });
+
+  it('never shows a positive sweep span as zero, and rounds a bound up (#2314)', () => {
+    // A 1 s study: 1/24 s apart, each turn found to within 1/384 s.
+    expect(formatSweepSpan(1 / 24, 's')).toBe('0.04 s');
+    expect(formatSweepSpan(1 / 384, 's', 'mm', 'up')).toBe('0.003 s');
+    expect(formatSweepSpan(1 / 384, 's')).toBe('0.003 s');
+    expect(formatSweepSpan(0.0042, 's')).toBe('0.004 s');
+    expect(formatSweepSpan(2 / 24 / 16, 's', 'mm', 'up')).toBe('0.006 s');
+    // Exactly representable bounds stay as they are.
+    expect(formatSweepSpan(0.01, 's', 'mm', 'up')).toBe('0.01 s');
+    expect(formatSweepSpan(0.5, 's', 'mm', 'up')).toBe('0.5 s');
+    expect(formatSweepSpan(10, 's')).toBe('10 s');
+    expect(formatSweepSpan(0, 's', 'mm', 'up')).toBe('0 s');
+    // A bound a hair above a step still goes up; a vanishing one stays
+    // positive instead of asking toFixed for 102 decimals.
+    expect(formatSweepSpan(1.1520000001 / 384, 's', 'mm', 'up')).toBe(
+      '0.004 s'
+    );
+    expect(formatSweepSpan(1e-14 / 24, 's')).toBe('4e-16 s');
+    expect(formatSweepSpan(1e-14 / 384, 's', 'mm', 'up')).toBe('3e-17 s');
+    expect(formatSweepSpan(1e-100 / 384, 's', 'mm', 'up')).toBe('1e-100 s');
+    expect(formatSweepSpan(1e-100 / 24, 's')).toBe('0 s');
+    // The product's rounding error never takes a bound below its value.
+    expect(formatSweepSpan(1.0000000000000048e-100, 's', 'mm', 'up')).toBe(
+      '2e-100 s'
+    );
+    expect(formatSweepSpan(0.003000000000000001, 's', 'mm', 'up')).toBe(
+      '0.004 s'
+    );
+    expect(formatSweepSpan(0.003, 's', 'mm', 'up')).toBe('0.003 s');
+    expect(formatSweepSpan(0.07, 's', 'mm', 'up')).toBe('0.07 s');
+    // Exactly, at either end of the range: a double above a decimal goes
+    // up a step, the double of a decimal stays, and a large bound keeps
+    // every digit.
+    expect(formatSweepSpan(7.000000000000001e-24, 's', 'mm', 'up')).toBe(
+      '8e-24 s'
+    );
+    expect(formatSweepSpan(1e-25, 's', 'mm', 'up')).toBe('1e-25 s');
+    expect(formatSweepSpan(100000000000000.25, 's', 'mm', 'up')).toBe(
+      '100000000000000.25 s'
+    );
+    expect(formatSweepSpan(1e21, 'deg', 'mm', 'up')).toBe(
+      '1000000000000000000000.0°'
+    );
+    expect(
+      formatSweepSpan(Number.MAX_VALUE, 's', 'mm', 'up').endsWith('.00 s')
+    ).toBe(false);
+    expect(formatSweepSpan(Number.MAX_VALUE, 's', 'mm', 'up')).not.toContain(
+      'Infinity'
+    );
+    // Outside a sweep's own spans, still up and still whole: a negative
+    // rounds toward zero, and an exponent keeps its digits.
+    expect(formatSweepSpan(-0.016, 's', 'mm', 'up')).toBe('-0.01 s');
+    expect(formatSweepSpan(-0.01, 's', 'mm', 'up')).toBe('-0.01 s');
+    expect(formatSweepSpan(-1.234567890123456e30, 's', 'mm', 'up')).toBe(
+      '-1234567890123456000000000000000 s'
+    );
+    expect(formatSweepSpan(1.234567890123456e30, 's')).toBe(
+      '1.234567890123456e+30 s'
+    );
+    expect(formatSweepSpan(-0, 's', 'mm', 'up')).toBe('0 s');
+    // Turns and lengths keep their decimals, a bound rounded up.
+    expect(formatSweepSpan(10, 'deg')).toBe('10.0°');
+    expect(formatSweepSpan(10 / 16, 'deg', 'mm', 'up')).toBe('0.7°');
+    expect(formatSweepSpan(0.02, 'deg', 'mm', 'up')).toBe('0.02°');
+    expect(formatSweepSpan(80 / 36 / 16, 'mm', 'mm', 'up')).toBe('0.2 mm');
+    expect(formatSweepSpan(0.111, 'mm', 'inch', 'up')).toBe('0.12 in');
   });
 
   it('labels lengths in the document unit (review I56)', () => {

@@ -144,6 +144,7 @@ import {
 } from './lib/bodyIsolation';
 import { blockedFailures, failedFeatureIds } from './lib/featureRepair';
 import { featureHistory, relatedFeatureIds } from './lib/featureHistory';
+import { featureDeleteRequest } from './lib/featureDeleteRequest';
 import {
   emptyExportMessage,
   exportScope,
@@ -34265,13 +34266,16 @@ export function App() {
       ? inPlace.slots.bodies.map((body) => body.bodyId).join(',')
       : null;
   // Again after an undo or redo, which clears the selection while the
-  // command keeps its bodies.
+  // command keeps its bodies, and for each new command session: a History
+  // row opened straight from another edit with the same picks (#3004)
+  // writes its row's selection first, and its own picks must replace it.
+  const inPlaceSessionId = inPlace.sessionId;
   useEffect(() => {
     if (inPlaceBodyIds === null) return;
     const picks = inPlaceBodyIds ? (inPlaceBodyIds.split(',') as BodyId[]) : [];
     commandPickBodyIdsRef.current = picks;
     setSelectedBodyIds(picks);
-  }, [inPlaceBodyIds, inPlaceBaseVersion]);
+  }, [inPlaceBodyIds, inPlaceBaseVersion, inPlaceSessionId]);
   /**
    * What a fillet's or chamfer's card offered besides its fields: every
    * edge of the body at once (or none), and a chamfer's two setbacks
@@ -39165,19 +39169,28 @@ export function App() {
     // a choice, not a discovery. The confirm is in-page, never a native
     // `confirm()`: embedded and automated browsers answer that with Cancel
     // unseen, which made every delete of a load-bearing feature silent.
-    const dependents = doc ? featureHistory(doc).downstream(featureId) : [];
-    if (
-      dependents.length > 0 &&
-      appSettings.general.confirmDestructiveActions
-    ) {
+    // A datum something still reads is refused before any confirmation.
+    const request = doc
+      ? featureDeleteRequest(
+          doc,
+          featureId,
+          appSettings.general.confirmDestructiveActions
+        )
+      : ({ kind: 'delete', dependentCount: 0 } as const);
+    if (request.kind === 'refused') {
+      // Said as the command's refusal would be: it stays, and Why? opens it.
+      setStatus(request.reason, { refusal: true });
+      return;
+    }
+    if (request.kind === 'confirm') {
       setPendingFeatureDelete({
         featureId,
         name,
-        dependents: dependents.map((dependent) => dependent.name)
+        dependents: request.dependents
       });
       return;
     }
-    commitDeleteFeature(featureId, name, dependents.length);
+    commitDeleteFeature(featureId, name, request.dependentCount);
   }
 
   function commitDeleteFeature(

@@ -391,6 +391,33 @@
   cursor: pointer;
 }
 
+/* The name, and under it why a coupled track plays nothing (#2297). */
+.motion-track-heading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.motion-track-overridden {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-subtle);
+  font-size: var(--fs-mini);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Its keys are kept, not played: the value and curve step back. */
+.motion-track-label-overridden .motion-track-value {
+  text-decoration: line-through;
+}
+
+.motion-lane-overridden .motion-curve polyline {
+  stroke-dasharray: 4 3;
+  stroke-opacity: 0.4;
+}
+
 .motion-track-value {
   flex: none;
   color: var(--color-text-muted);

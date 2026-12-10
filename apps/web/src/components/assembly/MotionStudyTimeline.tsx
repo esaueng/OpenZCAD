@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent
 } from 'react';
@@ -55,6 +56,7 @@ import {
   keyValueY,
   moveKey,
   nextKeyTime,
+  overriddenTracks,
   previousKeyTime,
   removeTrack,
   rulerTicks,
@@ -68,9 +70,12 @@ import {
   updateKey
 } from '../../lib/assembly/motionStudy';
 import {
+  loopStudyContext,
   loopStudyPose,
+  shownAssemblyDocument,
   studyKeyLoopRefusal,
-  studyLoopBlocks
+  studyLoopBlocks,
+  subscribeShownAssemblyDocument
 } from '../../lib/assembly/loopDrive';
 
 export interface MotionStudyTimelineProps {
@@ -202,6 +207,14 @@ export function MotionStudyTimeline({
   // AS09: a loop the study holds at a stop, or a loop edit that stopped.
   const loopNotice = useAssemblyRuntime((s) => s.loopNotice);
   const saved = assembly?.studies.find((s) => s.id === selectedStudyId);
+  // The parts the viewport builds (read through loopStudyContext) change
+  // after it renders, without this timeline's props changing: a pinned
+  // row that builds a coupled gear must re-mark its tracks (#2297).
+  useSyncExternalStore(
+    subscribeShownAssemblyDocument,
+    shownAssemblyDocument,
+    shownAssemblyDocument
+  );
 
   const [speed, setSpeed] = useState<number>(1);
   const [selection, setSelection] = useState<KeySelection | null>(null);
@@ -341,7 +354,32 @@ export function MotionStudyTimeline({
   const ticks = rulerTicks(duration);
   const jointById = new Map(set.joints.map((j) => [j.id, j]));
   const untracked = untrackedMotions(set, saved, drivenLoops);
-  const shownNote = note ?? loopNotice?.message ?? null;
+  /** "Gear B" or "Spindle · Slide": how a track is named on its row. */
+  function trackName(track: AssemblyTrack): string {
+    const joint = jointById.get(track.jointId);
+    if (!joint) return 'Missing joint';
+    return joint.values.length > 1
+      ? `${joint.name} · ${dofName(joint.kind, track.dof)}`
+      : joint.name;
+  }
+  // #2297: a track a coupled joint's track drives over plays nothing while
+  // the coupling holds. Its keys are kept for when it is removed, and an
+  // edit to them says it changes only those keys.
+  // The parts the viewport solves as stale: a coupling through one ties
+  // nothing there, so it overrides nothing here.
+  const overridden = overriddenTracks(
+    set,
+    study,
+    loopStudyContext().staleComponents
+  );
+  const focusedTrack = selection?.trackIndex ?? selectedTrack;
+  const focusedLead =
+    focusedTrack === null ? undefined : overridden.get(focusedTrack);
+  const overriddenNote =
+    focusedLead === undefined
+      ? null
+      : `Overridden by ${trackName(study.tracks[focusedLead] as AssemblyTrack)} while coupled: edits change only these keys.`;
+  const shownNote = note ?? loopNotice?.message ?? overriddenNote;
   const moves = saved.tracks.some((track) => track.keys.length > 1);
 
   function commit(
@@ -1051,12 +1089,18 @@ export function MotionStudyTimeline({
           const joint = jointById.get(track.jointId);
           const kind = joint?.kind ?? 'revolute';
           const unit = dofUnit(kind, track.dof);
-          const name = joint
-            ? joint.values.length > 1
-              ? `${joint.name} · ${dofName(kind, track.dof)}`
-              : joint.name
-            : 'Missing joint';
+          const name = trackName(track);
           const rowSelected = selectedTrack === trackIndex;
+          const leadIndex = overridden.get(trackIndex);
+          const leadName =
+            leadIndex === undefined
+              ? null
+              : trackName(study.tracks[leadIndex] as AssemblyTrack);
+          const authored = formatDofValue(
+            evaluateTrack(track, t),
+            unit,
+            lengthUnit
+          );
           return (
             <div
               key={`${track.jointId}/${track.dof}`}
@@ -1065,26 +1109,45 @@ export function MotionStudyTimeline({
               aria-label={`Track ${name}`}
             >
               <div
-                className={
-                  rowSelected
-                    ? 'motion-track-label motion-track-label-selected'
-                    : 'motion-track-label'
-                }
+                className={[
+                  'motion-track-label',
+                  rowSelected ? 'motion-track-label-selected' : '',
+                  leadName ? 'motion-track-label-overridden' : ''
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
               >
-                <button
-                  type="button"
-                  className="motion-track-name"
-                  aria-pressed={rowSelected}
-                  title="Select this track (K keys it alone)"
-                  onClick={() => {
-                    setSelection(null);
-                    setSelectedTrack(rowSelected ? null : trackIndex);
-                  }}
+                <span className="motion-track-heading">
+                  <button
+                    type="button"
+                    className="motion-track-name"
+                    aria-pressed={rowSelected}
+                    title="Select this track (K keys it alone)"
+                    onClick={() => {
+                      setSelection(null);
+                      setSelectedTrack(rowSelected ? null : trackIndex);
+                    }}
+                  >
+                    {name}
+                  </button>
+                  {leadName && (
+                    <span
+                      className="motion-track-overridden"
+                      title={`${name} is coupled to ${leadName}, whose track drives them both. These keys are kept and take effect if the coupling is removed.`}
+                    >
+                      Overridden by {leadName}
+                    </span>
+                  )}
+                </span>
+                <span
+                  className="motion-track-value"
+                  title={
+                    leadName
+                      ? `This track's keys give ${authored} here; ${leadName} sets the joint.`
+                      : undefined
+                  }
                 >
-                  {name}
-                </button>
-                <span className="motion-track-value">
-                  {formatDofValue(evaluateTrack(track, t), unit, lengthUnit)}
+                  {authored}
                 </span>
                 {!readOnly && (
                   <button
@@ -1110,7 +1173,11 @@ export function MotionStudyTimeline({
                 )}
               </div>
               <div
-                className="motion-lane"
+                className={
+                  leadName
+                    ? 'motion-lane motion-lane-overridden'
+                    : 'motion-lane'
+                }
                 data-testid={`motion-lane-${trackIndex}`}
                 onPointerDown={onScrubDown}
                 onPointerMove={onScrubMove}

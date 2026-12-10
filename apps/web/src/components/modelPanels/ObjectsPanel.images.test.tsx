@@ -1,11 +1,19 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import type {
-  ArtifactId,
-  ProjectDocument,
-  ReferenceImage,
-  ReferenceImageId
+import {
+  addDatumPlane,
+  addReferenceImage,
+  createProjectDocument,
+  listFeaturesInOrder
+} from '@openzcad/document-core';
+import {
+  FEATURE_SUPPRESSED_METADATA_KEY,
+  toUserId,
+  type ArtifactId,
+  type ProjectDocument,
+  type ReferenceImage,
+  type ReferenceImageId
 } from '@openzcad/shared';
 import { ObjectsPanel, objectCount } from './ObjectsPanel';
 import { useObjectsView } from './panelViews';
@@ -105,5 +113,55 @@ describe('Objects image rows', () => {
       target: { value: 'bodies' }
     });
     expect(screen.queryByRole('button', { name: /^Plan/ })).toBeNull();
+  });
+
+  it('flags an image whose datum is suppressed, shown or hidden', () => {
+    // #2343: the row offered only Hide image, as if the picture were drawn.
+    const added = addDatumPlane(
+      createProjectDocument('Images', toUserId('test')),
+      {
+        name: 'Tilted datum',
+        definition: {
+          kind: 'offset',
+          source: { type: 'canonical', plane: 'XY', offset: 0 },
+          offset: 5
+        }
+      }
+    );
+    const suppressed = structuredClone(added.document);
+    const node = listFeaturesInOrder(suppressed).find(
+      (feature) => feature.featureId === added.featureId
+    )!;
+    suppressed.nodes[node.id] = {
+      ...node,
+      metadata: { ...node.metadata, [FEATURE_SUPPRESSED_METADATA_KEY]: true }
+    };
+    let document = addReferenceImage(suppressed, {
+      image: {
+        ...picture('rimg_a', 'Front photo'),
+        plane: { type: 'datum', datumFeatureId: added.featureId }
+      }
+    });
+    document = addReferenceImage(document, {
+      image: picture('rimg_b', 'Plan')
+    });
+    const panel = props({ document, hiddenReferenceImageIds: new Set() });
+    const { rerender } = render(<Harness {...panel} />);
+    const row = () => screen.getByRole('button', { name: /^Front photo/ });
+    expect(row().textContent).toContain('plane suppressed');
+    expect(row().getAttribute('aria-description')).toContain(
+      'Tilted datum is suppressed'
+    );
+    // The eye is still the user's own choice, next to the flag.
+    expect(
+      screen.getByRole('button', { name: 'Hide image Front photo' })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: /^Plan/ }).textContent
+    ).not.toContain('plane');
+    rerender(
+      <Harness {...panel} hiddenReferenceImageIds={new Set(['rimg_a'])} />
+    );
+    expect(row().textContent).toContain('plane suppressed');
   });
 });

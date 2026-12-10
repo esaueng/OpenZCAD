@@ -125,6 +125,121 @@ export function formatAssemblyValue(
     : `${text} ${unitSymbol(unit, lengthUnit)}`;
 }
 
+/**
+ * A position along a sweep's motion as its results show it: a study's
+ * seconds to two decimals, a joint's value as {@link formatAssemblyValue}
+ * rounds it. A margin beside a shown position is measured from this.
+ */
+export function roundSweepPosition(
+  value: number,
+  unit: AssemblyDofUnit | 's',
+  lengthUnit: UnitSystem = 'mm'
+): number {
+  const decimals =
+    unit === 's'
+      ? 2
+      : unit === 'deg'
+        ? 1
+        : assemblyLengthScale(lengthUnit).decimals;
+  const scale = 10 ** decimals;
+  return Math.round(value * scale) / scale;
+}
+
+/**
+ * The most decimals `toFixed` takes, so a tiny span never throws: below
+ * 1e-100 a bound rounds up to 1e-100, and a spacing to nearest (zero
+ * below 5e-101).
+ */
+const SWEEP_SPAN_MAX_DECIMALS = 100;
+
+/**
+ * `value · 10^decimals` rounded up (toward +∞), exactly, for a finite
+ * `value` read as the decimal JavaScript writes for it (0.01 is 0.01, not
+ * the binary fraction a hair above it).
+ */
+function ceilScaled(value: number, decimals: number): bigint {
+  const written = String(value);
+  const negative = written.startsWith('-');
+  const [coefficient = '0', exponent = '0'] = written
+    .replace(/^-/, '')
+    .split('e');
+  const [whole = '0', fraction = ''] = coefficient.split('.');
+  const digits = BigInt(whole + fraction);
+  const shift = Number(exponent) - fraction.length + decimals;
+  if (shift >= 0) {
+    const scaled = digits * 10n ** BigInt(shift);
+    return negative ? -scaled : scaled;
+  }
+  const divisor = 10n ** BigInt(-shift);
+  const quotient = digits / divisor;
+  // Up: a positive remainder adds a step; a negative one is dropped.
+  if (negative) return -quotient;
+  return digits % divisor > 0n ? quotient + 1n : quotient;
+}
+
+/** `steps · 10^-decimals` written out with exactly `decimals` decimals. */
+function scaledText(steps: bigint, decimals: number): string {
+  const sign = steps < 0n ? '-' : '';
+  const digits = (steps < 0n ? -steps : steps)
+    .toString()
+    .padStart(decimals + 1, '0');
+  return decimals > 0
+    ? `${sign}${digits.slice(0, -decimals)}.${digits.slice(-decimals)}`
+    : `${sign}${digits}`;
+}
+
+/**
+ * A sweep's spacing or error bound along its motion, in the motion's unit
+ * (a study's seconds, a joint's degrees or length): at least the unit's
+ * usual decimals (two for seconds), and more where it takes them to show
+ * the first nonzero digit, so a positive span never reads as "0 s"
+ * (#2314). An error bound (`round: 'up'`) rounds up, never claiming more
+ * precision than was found: 1/384 s reads "0.003 s". It is rounded up
+ * exactly from the number as written, so no floating-point error takes it
+ * below: 0.01 stays 0.01, and 7.000000000000001e-24 goes up to 8e-24.
+ */
+export function formatSweepSpan(
+  value: number,
+  unit: AssemblyDofUnit | 's',
+  lengthUnit: UnitSystem = 'mm',
+  round: 'nearest' | 'up' = 'nearest'
+): string {
+  const base =
+    unit === 's'
+      ? 2
+      : unit === 'deg'
+        ? 1
+        : assemblyLengthScale(lengthUnit).decimals;
+  const decimals =
+    value > 0 && Number.isFinite(value)
+      ? Math.min(
+          SWEEP_SPAN_MAX_DECIMALS,
+          Math.max(base, -Math.floor(Math.log10(value)))
+        )
+      : base;
+  let text: string;
+  if (round === 'up' && Number.isFinite(value)) {
+    text = scaledText(ceilScaled(value, decimals), decimals);
+  } else {
+    const scale = 10 ** decimals;
+    const rounded = Math.round(value * scale) / scale;
+    text = (Object.is(rounded, -0) ? 0 : rounded).toFixed(decimals);
+  }
+  if (unit !== 's')
+    return `${text}${unit === 'deg' ? '°' : ` ${unitSymbol(unit, lengthUnit)}`}`;
+  // Seconds drop trailing zeros ("0.5 s", "2e-100 s"), in the number's own
+  // short form while that keeps every digit (15 significant at most). Text
+  // toFixed already wrote in exponent form (1e21 and up) is kept as it is.
+  if (text.includes('e')) return `${text} s`;
+  const significant = text
+    .replace(/^-/, '')
+    .replace('.', '')
+    .replace(/^0+|0+$/g, '').length;
+  return significant <= 15
+    ? `${Number(text)} s`
+    : `${text.includes('.') ? text.replace(/\.?0+$/, '') : text} s`;
+}
+
 /** A joint's current values on one line; a rigid joint has none to show. */
 export function jointValueSummary(
   kind: AssemblyJointKind,

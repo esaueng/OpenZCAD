@@ -27,7 +27,12 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { assemblyRuntime } from '../../lib/assembly/assemblyRuntime';
-import { formatAssemblyValue } from '../../lib/assembly/assemblyUi';
+import {
+  dofLabel,
+  formatAssemblyValue,
+  formatSweepSpan,
+  roundSweepPosition
+} from '../../lib/assembly/assemblyUi';
 import {
   NO_INTERFERENCE_ROWS,
   type InterferenceRows
@@ -182,9 +187,16 @@ export function AssemblyMotionInterference({
           jointId: joint.id,
           dof
         };
+        // A joint with more than one free value names which one moves, as
+        // its details and the motion timeline do (#2316): a ball's three
+        // turns can share one range.
+        const motion =
+          units.length > 1
+            ? `${joint.name} · ${dofLabel(joint.kind, dof)}`
+            : joint.name;
         out.push({
           value: sourceValue(source),
-          label: `${joint.name} (${formatAssemblyValue(range.min, unit, document.units)} to ${formatAssemblyValue(range.max, unit, document.units)})`,
+          label: `${motion} (${formatAssemblyValue(range.min, unit, document.units)} to ${formatAssemblyValue(range.max, unit, document.units)})`,
           source,
           unavailable: assemblySweepGroundedRefusal(
             set,
@@ -240,8 +252,25 @@ export function AssemblyMotionInterference({
 
   const format = (value: number, unit: AssemblyDofUnit | 's') =>
     unit === 's'
-      ? `${formatNumber(Math.round(value * 100) / 100)} s`
+      ? `${formatNumber(roundSweepPosition(value, unit))} s`
       : formatAssemblyValue(value, unit, document.units);
+  // A spacing, and an upper bound on where a start or end lies: rounded up
+  // and never shown as zero (#2314).
+  const span = (value: number, unit: AssemblyDofUnit | 's') =>
+    formatSweepSpan(value, unit, document.units);
+  const bound = (value: number, unit: AssemblyDofUnit | 's') =>
+    formatSweepSpan(value, unit, document.units, 'up');
+  // How far before a shown start (after a shown end) a turn can lie,
+  // measured from the position as shown: "up to 0.009 s before 0.3 s"
+  // reaches back past the last position decided clear, 0.2917 s.
+  const margins = (
+    stretch: AssemblySweptPair['overlaps'][number],
+    unit: AssemblyDofUnit | 's'
+  ) => {
+    const from = roundSweepPosition(stretch.from, unit, document.units);
+    const to = roundSweepPosition(stretch.to, unit, document.units);
+    return `it may start up to ${bound(Math.max(0, from - (stretch.from - stretch.fromWithin)), unit)} before ${format(stretch.from, unit)} and end up to ${bound(Math.max(0, stretch.to + stretch.toWithin - to), unit)} after ${format(stretch.to, unit)}`;
+  };
 
   const start = () => {
     if (!selected || selected.unavailable) return;
@@ -429,6 +458,14 @@ export function AssemblyMotionInterference({
   const quietRest = quiet.filter((pair) => pair.atRest).length;
   const quietMoving = quiet.length - quietHeld - quietRest;
   const unchecked = done ? done.report.unchecked.length : 0;
+  // #2313: the even positions, one step apart, and those added between
+  // them where a pair's result turns. Only the even ones are a step apart,
+  // so the two are counted apart. (A sweep with no pair to check has
+  // checked none of its positions.)
+  const evenly = done
+    ? Math.min(done.report.checked, done.report.positions.length)
+    : 0;
+  const refined = done ? done.report.checked - evenly : 0;
 
   const pairValue = (pair: AssemblySweptPair, unit: AssemblyDofUnit | 's') => {
     if (pair.overlaps.length > 0)
@@ -599,10 +636,7 @@ export function AssemblyMotionInterference({
                         ) ? (
                           <p>
                             {`Positions that could not be checked exactly lie beside this overlap: ${pair.overlaps
-                              .map(
-                                (stretch) =>
-                                  `it may start up to ${format(stretch.fromWithin, done.unit)} before ${format(stretch.from, done.unit)} and end up to ${format(stretch.toWithin, done.unit)} after ${format(stretch.to, done.unit)}`
-                              )
+                              .map((stretch) => margins(stretch, done.unit))
                               .join('; ')}.`}
                           </p>
                         ) : null}
@@ -648,7 +682,7 @@ export function AssemblyMotionInterference({
               .join(' · ')}
           </p>
           <p className="assembly-muted">
-            {`Sampled: ${plural(done.report.checked, 'position')}, every ${format(done.report.step, done.unit)}, with each start and end found to within ${format(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
+            {`Sampled: ${plural(evenly, 'position')}, every ${span(done.report.step, done.unit)}${refined > 0 ? `, plus ${refined} more between them where a result changes` : ''}, with each start and end found to within ${bound(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
           </p>
         </>
       ) : null}

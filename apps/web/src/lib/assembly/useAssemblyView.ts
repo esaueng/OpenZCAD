@@ -72,11 +72,14 @@ export function useAssemblyView(
     exploded,
     explodeOverrides
   ]);
-  // AS09: loop edits read the parts this view builds.
+  // AS09: loop edits read the parts this view builds. Keyed on the
+  // document, not the model a playback frame rebuilds, so subscribers
+  // (the timeline) are told only when it changes.
+  const shownDocument = model ? document : null;
   useEffect(() => {
-    showAssemblyDocument(model ? document : null);
+    showAssemblyDocument(shownDocument);
     return () => showAssemblyDocument(null);
-  }, [model, document]);
+  }, [shownDocument]);
   // AS09: a sweep sets one motion. When the shown joint is in a loop the
   // solver drives (a coupling removed, a part rebuilt, a pinned row built),
   // stop it rather than open the loop on the next frame.

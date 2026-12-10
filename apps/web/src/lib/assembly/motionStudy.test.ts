@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  coupledJointValues,
   emptyAssemblySet,
   evaluateTrack,
   jointSweepRange,
   jointSweepValue,
+  motionStudyDrivers,
+  motionStudyValues,
   type AssemblyFrame,
   type AssemblyJoint,
   type AssemblyJointKind,
@@ -25,6 +28,7 @@ import {
   moveKey,
   nextKeyTime,
   nextStudyName,
+  overriddenTracks,
   previousKeyTime,
   removeTrack,
   rulerTicks,
@@ -490,5 +494,72 @@ describe('motion study helpers', () => {
       jointSweepStudy(joint('j_s', 'slider', 'a', 'b', [0]), 1)
     ).toBeNull();
     expect(jointSweepStudy(joint('j_r', 'rigid', 'a', 'b', []), 1)).toBeNull();
+  });
+
+  it('marks the tracks a coupled track overrides, as the solve leads them (#2297)', () => {
+    // A rack and pinion: the slide's travel (mm) turns the pivot at
+    // 2.864788975654116 °/mm. The slide's turn stays free.
+    const set: AssemblySet = {
+      ...assembly(),
+      couplings: [
+        {
+          id: 'mesh',
+          name: 'Rack and pinion',
+          driver: { jointId: 'j_slide', dof: 1 },
+          driven: { jointId: 'j_pivot', dof: 0 },
+          ratio: 2.864788975654116,
+          offset: 0
+        }
+      ]
+    };
+    const track = (jointId: string, dof: number, end: number) => ({
+      jointId,
+      dof,
+      keys: [
+        { t: 0, value: 0, easing: 'linear' as const },
+        { t: 4, value: end, easing: 'linear' as const }
+      ]
+    });
+    const rack = track('j_slide', 1, 25.132741228718345);
+    const pinion = track('j_pivot', 0, -36);
+    const spin = track('j_slide', 0, 90);
+    const rackFirst: AssemblyMotionStudy = {
+      ...study(),
+      durationS: 4,
+      tracks: [rack, spin, pinion]
+    };
+    const pinionFirst: AssemblyMotionStudy = {
+      ...rackFirst,
+      tracks: [pinion, spin, rack]
+    };
+    // The first track on the coupled pair leads; the uncoupled turn and
+    // the leading track are never marked.
+    expect([...overriddenTracks(set, rackFirst)]).toEqual([[2, 0]]);
+    expect([...overriddenTracks(set, pinionFirst)]).toEqual([[2, 0]]);
+    // The same precedence the solve applies at any time: the marked
+    // track's motion shows its lead's value carried through the
+    // coupling, never its own keys.
+    for (const [shown, followerJoint, followerDof, expected] of [
+      [rackFirst, 'j_pivot', 0, 2.864788975654116 * 12.566370614359172],
+      [pinionFirst, 'j_slide', 1, -18 / 2.864788975654116]
+    ] as const) {
+      const solved = coupledJointValues(
+        set,
+        motionStudyValues(set, shown, 2),
+        motionStudyDrivers(shown)
+      );
+      expect(solved.get(followerJoint)?.[followerDof]).toBeCloseTo(expected, 9);
+    }
+    // Without the coupling nothing overrides anything.
+    expect(overriddenTracks(assembly(), rackFirst).size).toBe(0);
+    // A study keying only one member of the group overrides nothing.
+    expect(overriddenTracks(set, { tracks: [spin, pinion] }).size).toBe(0);
+    // A coupling through a part that is not built ties nothing in the
+    // solve, so its tracks each drive their own joint: either end stale.
+    expect(overriddenTracks(set, rackFirst, new Set(['d'])).size).toBe(0);
+    expect(overriddenTracks(set, rackFirst, new Set(['b'])).size).toBe(0);
+    expect([...overriddenTracks(set, rackFirst, new Set(['c']))]).toEqual([
+      [2, 0]
+    ]);
   });
 });

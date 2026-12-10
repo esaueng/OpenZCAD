@@ -637,6 +637,216 @@ describe('HistoryTimeline', () => {
     ).toBeNull();
   });
 
+  describe('the New shortcut over its own row (#2344)', () => {
+    const ROW = 26;
+
+    /**
+     * A History panel scroller with the details below the list, laid out
+     * as rows of 26px from its top (a batch bar, when there is one, over
+     * the first 30px).
+     */
+    function mountInPanel(
+      clientHeight: number,
+      overrides: Partial<ComponentProps<typeof HistoryTimeline>> = {}
+    ) {
+      const host = document.createElement('div');
+      host.className = 'model-panel-body';
+      document.body.append(host);
+      Object.defineProperty(host, 'scrollHeight', {
+        configurable: true,
+        value: 600
+      });
+      Object.defineProperty(host, 'clientHeight', {
+        configurable: true,
+        value: clientHeight
+      });
+      vi.spyOn(
+        HTMLElement.prototype,
+        'getBoundingClientRect'
+      ).mockImplementation(function (this: HTMLElement) {
+        const id = this.getAttribute('data-node-id');
+        const index = id ? Number(id.replace('node-', '')) : null;
+        const rows = this.querySelectorAll('[data-node-id]').length;
+        const top =
+          index !== null
+            ? (index - 1) * ROW - host.scrollTop
+            : this.classList.contains('feature-list')
+              ? -host.scrollTop
+              : 0;
+        const height =
+          index !== null
+            ? ROW
+            : this.classList.contains('feature-list')
+              ? rows * ROW
+              : this.classList.contains('history-batch')
+                ? 30
+                : 0;
+        return {
+          top,
+          bottom: top + height,
+          height,
+          left: 0,
+          right: 200,
+          width: 200
+        } as DOMRect;
+      });
+      const props = timelineProps(overrides);
+      const view = render(<HistoryTimeline {...props} />, { container: host });
+      // Read away from the end of the scroller (the details follow the
+      // list): History no longer follows, so an append is offered, not
+      // scrolled to.
+      host.scrollTop = 0;
+      fireEvent.scroll(host);
+      const append = () =>
+        view.rerender(
+          <HistoryTimeline
+            {...props}
+            features={[...props.features, feature(5)]}
+            localAppend={{ projectId: 'history', nodeId: 'node-5', version: 5 }}
+          />
+        );
+      const rerender = (next: ComponentProps<typeof HistoryTimeline>) =>
+        view.rerender(
+          <HistoryTimeline
+            {...next}
+            localAppend={{ projectId: 'history', nodeId: 'node-5', version: 5 }}
+          />
+        );
+      return { host, append, props, rerender };
+    }
+
+    afterEach(() => {
+      document.querySelector('.model-panel-body')?.remove();
+    });
+
+    it('leaves the first click to a new row already in view', () => {
+      const { append, props } = mountInPanel(200);
+      append();
+      // Feature 5 spans 104-130px of a 200px panel: the floating shortcut
+      // would lie across the row it names and take the click meant for it.
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+      fireEvent.click(row('Feature 5').querySelector('.feature-row-main')!, {
+        detail: 1
+      });
+      expect(props.onSelectFeature).toHaveBeenCalledWith('node-5');
+    });
+
+    it('offers a new row below the fold until it scrolls into view', () => {
+      const { host, append } = mountInPanel(100);
+      append();
+      // Feature 5 spans 104-130px of a 100px panel: out of view.
+      expect(
+        screen.getByRole('button', { name: 'Show new operation: Feature 5' })
+      ).toBeInTheDocument();
+      // Scrolled by hand until the row shows, though the scroller's end
+      // (the details) is still far below.
+      host.scrollTop = 40;
+      fireEvent.scroll(host);
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+    });
+
+    it('leaves a new row clipped by a few pixels at the foot to its click', () => {
+      const { append } = mountInPanel(127);
+      append();
+      // Feature 5 spans 104-130px of a 127px panel: 3px are cut off, but
+      // its middle, where a click lands, shows.
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+    });
+
+    it('drops the shortcut when Find brings its row into view', () => {
+      const { append } = mountInPanel(200, { findOpen: true });
+      const input = screen.getByRole('searchbox', { name: 'Find a step' });
+      fireEvent.change(input, { target: { value: 'Feature 1' } });
+      append();
+      // Filtered out: the shortcut is the way to the new step.
+      expect(
+        screen.getByRole('button', { name: 'Show new operation: Feature 5' })
+      ).toBeInTheDocument();
+      // A new query shows it, with no scroll or resize to remeasure on.
+      fireEvent.change(input, { target: { value: 'Feature 5' } });
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+    });
+
+    it('leaves no floating button over a row closing Find lifts into view', () => {
+      const { host, append, props, rerender } = mountInPanel(130, {
+        findOpen: true
+      });
+      // The open Find bar pushes the list down by 40px.
+      const findBarHeight = () =>
+        host.querySelector('.history-find') ? 40 : 0;
+      vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(
+        function (this: HTMLElement) {
+          const id = this.getAttribute('data-node-id');
+          const isList = this.classList.contains('feature-list');
+          const top = id
+            ? (Number(id.replace('node-', '')) - 1) * ROW +
+              findBarHeight() -
+              host.scrollTop
+            : isList
+              ? findBarHeight() - host.scrollTop
+              : 0;
+          const height = id
+            ? ROW
+            : isList
+              ? this.querySelectorAll('[data-node-id]').length * ROW
+              : 0;
+          return { top, bottom: top + height, height } as DOMRect;
+        }
+      );
+      append();
+      fireEvent.scroll(host);
+      // Feature 5 spans 144-170px under the Find bar: below a 130px panel,
+      // and so is the list's end.
+      expect(
+        screen.getByRole('button', { name: 'Show new operation: Feature 5' })
+      ).toBeInTheDocument();
+      // Closed, the bar goes and the row rises to 104-130px, the list's end
+      // with it: in view, though the rows, the list and the panel keep their
+      // sizes. Neither New nor Latest is left floating over the row.
+      rerender({
+        ...props,
+        findOpen: false,
+        features: [...props.features, feature(5)]
+      });
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+      expect(
+        screen.queryByRole('button', { name: 'Show latest operation' })
+      ).toBeNull();
+    });
+
+    it('keeps the shortcut for a row behind the sticky batch bar', () => {
+      const { host, append } = mountInPanel(200, {
+        onDeleteFeatures: vi.fn()
+      });
+      fireEvent.click(row('Feature 1').querySelector('.feature-row-main')!, {
+        ctrlKey: true
+      });
+      fireEvent.click(row('Feature 2').querySelector('.feature-row-main')!, {
+        ctrlKey: true
+      });
+      expect(
+        screen.getByRole('toolbar', { name: 'Selected steps' })
+      ).toBeInTheDocument();
+      host.scrollTop = 100;
+      fireEvent.scroll(host);
+      append();
+      // Feature 5 spans 4-30px: inside the panel, but under the bar.
+      expect(
+        screen.getByRole('button', { name: 'Show new operation: Feature 5' })
+      ).toBeInTheDocument();
+    });
+  });
+
   it('does not follow a remote append without a local commit signal', () => {
     const frames: FrameRequestCallback[] = [];
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
