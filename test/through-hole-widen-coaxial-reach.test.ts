@@ -175,6 +175,42 @@ describe('widening a bore stops before coaxial features beyond its ends (#2793)'
     );
   });
 
+  it('stops in the gap beside an off-axis countersink that breaks through the wall', () => {
+    // A Ø5 bore with a 90° Ø7 countersink 10.4 mm off axis breaks out of
+    // the upper plate's rim: a quadric trimmed by a curve Remus may measure
+    // on its mesh. The shortened cut is checked by its regions, not by the
+    // body's volume, so it is not refused.
+    const kernel = new RemusKernel();
+    let solid = plates(kernel, { lower: 10, gap: 0.1, countersunk: false });
+    solid = kernel.cut(
+      solid,
+      kernel.copyAndTransformSolid(
+        kernel.makeCylinder(2.5, 6),
+        moved(-10.4, 9.1)
+      )
+    );
+    solid = kernel.cut(
+      solid,
+      kernel.copyAndTransformSolid(
+        kernel.makeCone(2.5, 4.5, 2),
+        moved(-10.4, 12.1)
+      )
+    );
+    expect(kernel.validateSolid(solid)).toBe(0);
+    const before = cylinders(kernel, solid);
+    expect(before).toContain(`Ø${BORE} 0–10`);
+    expect(before).toContain(`Ø${UPPER_BORE} 10.1–14.1`);
+
+    const resized = widen(kernel, solid);
+
+    const after = cylinders(kernel, resized);
+    expect(after).toEqual(
+      before
+        .map((entry) => (entry === `Ø${BORE} 0–10` ? `Ø${WIDER} 0–10` : entry))
+        .sort()
+    );
+  });
+
   it('stops in a gap narrower than the regions’ tessellation tolerance', () => {
     // A 0.5 µm gap; Ø14.5 takes the whole Ø14 countersink, so the cutter
     // runs the body's full depth and must stop inside that gap.

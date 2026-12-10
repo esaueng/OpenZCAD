@@ -840,14 +840,6 @@ class SparedCutRefused extends HeldEndCutRefused {
 }
 
 /**
- * Most the volume a shortened cutter takes may differ from the regions it
- * must take, relative to the body's volume. Remus integrates these analytic
- * solids' volumes to within about 1e-16 of the body's, so this leaves a wide
- * margin while still catching a cap a few microns into a spared region.
- */
-const SPARED_VOLUME_TOLERANCE = 1e-9;
-
-/**
  * The part of `span` (axial positions from `axisStart`) that a cutter of
  * `radius` may run along without reaching material beyond the selected wall.
  *
@@ -867,10 +859,13 @@ const SPARED_VOLUME_TOLERANCE = 1e-9;
  * The regions' reach is read from their tessellation, which is exact on a
  * plane square to the axis but can fall short of a curved boundary's
  * extreme, so a gap narrower than that error could put the cap inside a
- * spared region. `removed` is the volume the shortened cutter must take, the
- * regions it does not spare; `requireSpared` holds the cut to it.
+ * spared region. So the shortened cutter is split into regions again: it
+ * must meet exactly the regions it does not spare, and a cap inside a spared
+ * region would add a sliver of it. That check is topological; the body's
+ * volume is not compared, since Remus may measure a body with a NURBS-trimmed
+ * quadric face on its mesh.
  *
- * `span` itself comes back, with `removed` null, when there is nothing to
+ * `span` itself comes back, with `shortened` false, when there is nothing to
  * spare, or when the regions cannot be computed or the wall's region not
  * found; the cut then runs exactly as it always has.
  */
@@ -883,10 +878,10 @@ function sparedSpan(
   radius: number,
   span: [number, number],
   cylinder: (span: [number, number], radius: number) => number
-): { span: [number, number]; removed: number | null; deflection: number } {
-  // Tessellation and volumes are read to this deflection.
+): { span: [number, number]; shortened: boolean } {
+  // The regions' reach is read from tessellations to this deflection.
   const deflection = Math.max(DIRECT_EDIT_TOLERANCE, geometry.radius * 1e-4);
-  const unchanged = { span, removed: null, deflection };
+  const unchanged = { span, shortened: false };
   const tool = cylinder(span, radius);
   let regions: number[];
   try {
@@ -998,14 +993,40 @@ function sparedSpan(
     else if (start < low || end > high) throw new SparedCutRefused(radius);
   }
   if (from === span[0] && to === span[1]) return unchanged;
-  // What the shortened cutter must take: every region it does not spare.
-  let removed = 0;
-  for (const [index, region] of regions.entries()) {
-    const [start, end] = reaches[index]!;
-    if (start > high || end < low) continue;
-    removed += kernel.volume(region, deflection);
+  // The shortened cutter meets exactly the regions it does not spare.
+  const kept = reaches.filter(
+    ([start, end]) => start <= high && end >= low
+  ).length;
+  const shortened: [number, number] = [from, to];
+  // The cylinder, or (where a cap in a groove's hollow is refused, as the
+  // cut itself may be) the annulus outside the old bore: the same material,
+  // since the bore is empty.
+  const tools = [
+    () => cylinder(shortened, radius),
+    () =>
+      exactCut(
+        kernel,
+        cylinder(shortened, radius),
+        cylinder([from - 1, to + 1], geometry.radius)
+      )
+  ];
+  let met: number | null = null;
+  for (const make of tools) {
+    let check: number | null = null;
+    try {
+      check = make();
+      met = kernel.getCompoundSolids(
+        kernel.booleanRegions('intersect', check, solid)
+      ).length;
+      break;
+    } catch {
+      // Try the next tool.
+    } finally {
+      if (check !== null) kernel.deleteSolid(check);
+    }
   }
-  return { span: [from, to], removed, deflection };
+  if (met !== kept) throw new SparedCutRefused(radius);
+  return { span: shortened, shortened: true };
 }
 
 /**
@@ -1109,41 +1130,22 @@ function enlargeThroughHole(
   // Stop short of material along the axis beyond the wall (#2793).
   const spared = (span: [number, number]) =>
     sparedSpan(kernel, solid, face, geometry, axis, radius, span, cylinder);
-  // A shortened cutter must take exactly the regions it does not spare: a
-  // cap that fell inside a spared region (a gap narrower than the regions'
-  // tessellated reach could tell) takes more.
-  const requireSpared = (
-    spare: ReturnType<typeof sparedSpan>,
-    result: number
-  ): number => {
-    if (spare.removed === null) return result;
-    const before = kernel.volume(solid, spare.deflection);
-    const taken = before - kernel.volume(result, spare.deflection);
-    if (
-      Math.abs(taken - spare.removed) >
-      Math.max(DIRECT_EDIT_TOLERANCE, before * SPARED_VOLUME_TOLERANCE)
-    )
-      throw new SparedCutRefused(radius);
-    return result;
-  };
   if (!held.start && !held.end) {
     // Neither end is a step: the cut this function always made, stopped
     // short of anything beyond the wall. A cutter stopped in a gap can end
     // inside a groove's hollow, where the kernel may refuse the plain cut
     // and accept the annulus.
     const sparedCut = (spare: ReturnType<typeof sparedSpan>) => {
-      let result: number;
       try {
-        result = cut(spare.span);
+        return cut(spare.span);
       } catch {
-        result = staged([])(spare.span);
+        return staged([])(spare.span);
       }
-      return requireSpared(spare, result);
     };
     const fullDepthCut = () => {
       const spare = spared(fullDepth());
       return {
-        solid: spare.removed === null ? cut(spare.span) : sparedCut(spare),
+        solid: spare.shortened ? sparedCut(spare) : cut(spare.span),
         boundedCutter: false
       };
     };
@@ -1151,14 +1153,12 @@ function enlargeThroughHole(
     const near = spared(bounded());
     try {
       return {
-        solid:
-          near.removed === null
-            ? exactCut(kernel, solid, newBore)
-            : sparedCut(near),
+        solid: near.shortened
+          ? sparedCut(near)
+          : exactCut(kernel, solid, newBore),
         boundedCutter: true
       };
-    } catch (error) {
-      if (error instanceof SparedCutRefused) throw error;
+    } catch {
       return fullDepthCut();
     }
   }
@@ -1168,11 +1168,10 @@ function enlargeThroughHole(
     for (const attempt of attempts) {
       try {
         return {
-          solid: requireSpared(spare, attempt(spare.span)),
+          solid: attempt(spare.span),
           boundedCutter: !hasConicalMouth && reach === spans[0]
         };
-      } catch (error) {
-        if (error instanceof SparedCutRefused) throw error;
+      } catch {
         // Try the next construction.
       }
     }
