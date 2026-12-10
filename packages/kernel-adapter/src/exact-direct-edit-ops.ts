@@ -1461,14 +1461,17 @@ function resizeFilletedThroughHole(
     // The selected wall itself, not another wall of the same size on the
     // axis (the far recess of a part bored to one diameter from each end):
     // setting a round aside only lengthens the wall, so it still overlaps
-    // the span it had.
+    // the span it had and still runs through its middle. (The middle, not
+    // an overlap beyond the tolerance: a wall left only a sliver long by a
+    // large-radius round can be shorter than the radius-scaled tolerance.)
     const ends = [measured.axisStart, measured.axisEnd].map((point) =>
       dot(subtract(point, geometry.axisStart), axis)
     );
+    const middle = geometry.axialLength / 2;
     return (
       measured.radius !== undefined &&
-      Math.max(...ends) > tolerance &&
-      Math.min(...ends) < geometry.axialLength - tolerance &&
+      Math.min(...ends) <= middle &&
+      Math.max(...ends) >= middle &&
       Math.abs(measured.radius - geometry.radius) <= tolerance &&
       classifyThroughHoleFace(kernel, sharp, candidate, measured).status ===
         'through-hole' &&

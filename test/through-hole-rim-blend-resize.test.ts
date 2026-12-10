@@ -129,3 +129,49 @@ describe('resizing a through-hole with filleted mouths', () => {
     );
   });
 });
+
+describe('resizing a wide hole whose mouth fillet leaves only a sliver of wall', () => {
+  it('finds the sharp bore again when the wall is shorter than the tolerance', () => {
+    const kernel = new RemusKernel();
+    try {
+      // A Ø200 bore through a 1.5005 plate, its lower mouth rounded R1.5:
+      // 0.0005 of straight wall is left, under the 0.001 rim tolerance a
+      // 100 radius gives.
+      const height = 1.5005;
+      const plate = kernel.makeBox(220, 220, height);
+      let solid = kernel.cut(
+        plate,
+        kernel.copyAndTransformSolid(
+          kernel.makeCylinder(100, height + 2),
+          new Float64Array([
+            1, 0, 0, 110, 0, 1, 0, 110, 0, 0, 1, -1, 0, 0, 0, 1
+          ])
+        )
+      );
+      const rim = Array.from(kernel.getSolidEdges(solid)).filter(
+        (edge) =>
+          new Set(kernel.getEdgeVertexHandles(edge)).size === 1 &&
+          Array.from(kernel.tessellateEdge(edge, 1e-3)).every(
+            (value, index) => index % 3 !== 2 || Math.abs(value) < 1e-9
+          )
+      );
+      expect(rim).toHaveLength(1);
+      solid = kernel.fillet(solid, Uint32Array.from(rim), FILLET);
+      const boreFace = Array.from(kernel.getSolidFaces(solid)).find(
+        (face) => kernel.getSurfaceType(face) === 'cylinder'
+      )!;
+
+      const resized = resize(kernel, solid, boreFace, 196);
+
+      expect(resized.changed).toBe(true);
+      expect(kernel.validateSolid(resized.solid)).toBe(0);
+      expect(surfaceCounts(kernel, resized.solid)).toEqual({
+        plane: 6,
+        cylinder: 1,
+        torus: 1
+      });
+    } finally {
+      kernel.free();
+    }
+  });
+});
