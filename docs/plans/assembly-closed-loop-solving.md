@@ -393,7 +393,11 @@ The scissor lift led to these solver changes:
 - **Limit stops.** A passive coordinate resting on its limit at the stop,
   which the motion pushes further into it, names that limit
   (`loop:over-constrained`), even close to a fold. A limit the motion only
-  touches leaves the stop's own cause. A
+  touches leaves the stop's own cause. At an extremum of the coordinate
+  the first-order push is zero, as it is for a limit that never binds, so
+  the refused attempt is repeated from the stop with that limit freed
+  (#2812): it names the limit when it closes on the branch past it, by more
+  than the closure tolerance absorbs with the coordinate held on it. A
   clamped pose closes to the 0.001 mm acceptance target rather than the
   polished one.
 

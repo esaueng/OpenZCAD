@@ -992,6 +992,56 @@ describe('review regressions', () => {
       expect(held).toBeLessThanOrEqual(reach);
     }
   });
+
+  it('names a passive limit that binds at the extremum of its coordinate (#2812)', () => {
+    // At this crank angle the rocker of a 10/5/20/10 mm four-bar is at its
+    // smallest: a crank turn either way raises it, so a cap at its starting
+    // angle binds, though the first-order push on it is zero.
+    const theta = Math.acos(-0.25) / DEG;
+    const { set } = fourBar(10, 5, 20, 10, theta, 1);
+    const rocker0 = set.joints.find((j) => j.id === 'rocker')
+      ?.values[0] as number;
+    const capped = (limit: { min: number; max: number }): AssemblySet => ({
+      ...set,
+      joints: set.joints.map((j) =>
+        j.id === 'rocker' ? { ...j, limits: [limit] } : j
+      )
+    });
+    for (const turn of [1, -1]) {
+      const request = {
+        driver: { jointId: 'crank', dof: 0, value: theta + turn },
+        maxRejectedSteps: 1
+      };
+      const free = solveAssemblyLoops(set, request);
+      if (!free.ok) throw new Error(free.diagnostic.message);
+      const oracle = fourBarOracle(10, 5, 20, 10, theta + turn, 1);
+      if (!oracle) throw new Error('oracle out of reach');
+      const rocker = free.values.get('rocker')?.[0] as number;
+      expect(
+        Math.abs(rocker - angle(v(oracle.P.x - 10, oracle.P.y)))
+      ).toBeLessThanOrEqual(1e-6);
+      expect(rocker).toBeGreaterThan(rocker0 + 0.02);
+      const result = solveAssemblyLoops(
+        capped({ min: rocker0 - 90, max: rocker0 }),
+        request
+      );
+      if (result.ok) throw new Error('expected the limit to stop it');
+      expect(result.diagnostic.code).toBe('loop:over-constrained');
+      expect(result.diagnostic.bound).toEqual({
+        jointId: 'rocker',
+        dof: 0,
+        side: 'max'
+      });
+      expect(result.diagnostic.message).toMatch(/rocker is at its limit/);
+      // A floor at the same angle does not bind: the rocker leaves it.
+      const floor = solveAssemblyLoops(
+        capped({ min: rocker0, max: rocker0 + 90 }),
+        request
+      );
+      if (!floor.ok) throw new Error(floor.diagnostic.message);
+      expect(floor.values.get('rocker')?.[0]).toBeCloseTo(rocker, 9);
+    }
+  });
 });
 
 describe('in-line slider-crank against r cos θ ± √(l² − r² sin² θ)', () => {
