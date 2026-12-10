@@ -207,12 +207,17 @@ export function releaseIsolationToParameter<T extends BodyIsolation>(
   if (!recorded) return recorded;
   const keep = (set: ReadonlySet<string>, drop: readonly string[]) =>
     new Set([...set].filter((id) => !drop.includes(id)));
-  // A body isolation followed is one body to the user: the parameter takes
-  // over the choice made for every id it had, as it would for one id.
+  // The user's hide of the body they isolated spreads to every body
+  // isolation followed (`restoredHidden`). A parameter taking over any of
+  // them takes over that one choice, so it is released for all of them, as
+  // it would be for one id. A body isolated while shown spreads nothing, so
+  // the other ids keep the choices the user made for them.
   const visited = recorded.visited ?? [recorded.bodyId];
-  const released = visited.some((id) => bodyIds.includes(id))
-    ? [...bodyIds, ...visited]
-    : bodyIds;
+  const released =
+    recorded.priorHidden.has(visited[0]!) &&
+    visited.some((id) => bodyIds.includes(id))
+      ? [...bodyIds, ...visited]
+      : bodyIds;
   return {
     ...recorded,
     priorHidden: keep(recorded.priorHidden, released),

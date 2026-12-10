@@ -575,6 +575,37 @@ describe('isolation through a feature that replaces its body', () => {
     ).toEqual(hiddenFirst);
   });
 
+  it('releases only its own body to a parameter when the isolated body was shown', () => {
+    // The fillet result was hidden by hand; `a`, shown and bound to a
+    // parameter, was isolated before the fillet, followed to it and back.
+    const hiddenResult = new Set(['a-fillet', 'c']);
+    const back = follow(
+      follow(
+        toggleBodyIsolation(bodies, 'a', hiddenResult, hiddenResult, null)
+          .isolation!,
+        filleted,
+        fillet
+      ),
+      bodies,
+      unfilleted
+    );
+    expect(back).toMatchObject({ bodyId: 'a', visited: ['a', 'a-fillet'] });
+    // The parameter switches `a` off: the result keeps the user's hide.
+    const released = releaseIsolationToParameter(back, ['a'])!;
+    expect(released.priorHidden).toEqual(hiddenResult);
+    const local = new Set([...back.appliedHidden].filter((id) => id !== 'a'));
+    expect(
+      bodyIsolationState(
+        bodies,
+        new Set([...local, 'a']),
+        local,
+        released,
+        false,
+        isolatedBodySuccessor(unfilleted)
+      )
+    ).toEqual({ kind: 'ended', reason: 'hidden', hidden: hiddenResult });
+  });
+
   it('still ends when the body has no single successor', () => {
     const ended = {
       kind: 'ended',
