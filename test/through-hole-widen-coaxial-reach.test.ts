@@ -96,7 +96,7 @@ function cylinders(kernel: RemusKernel, solid: number): string[] {
     .sort();
 }
 
-function widen(kernel: RemusKernel, solid: number) {
+function widen(kernel: RemusKernel, solid: number, diameter = WIDER) {
   const face = Array.from(kernel.getSolidFaces(solid)).find((candidate) => {
     const g = measureFaceGeometry(kernel, candidate);
     return g?.surfaceType === 'cylinder' && Math.abs(g.diameter! - BORE) < 1e-6;
@@ -112,7 +112,7 @@ function widen(kernel: RemusKernel, solid: number) {
       sourceDiameter: source.diameter,
       sourceAxisStart: source.axisStart,
       sourceAxisEnd: source.axisEnd,
-      diameter: WIDER
+      diameter
     },
     {}
   );
@@ -171,6 +171,31 @@ describe('widening a bore stops before coaxial features beyond its ends (#2793)'
     expect(cylinders(kernel, resized)).toEqual([`Ø${WIDER} 0–10`, upper]);
     expect(kernel.volume(resized, 1e-5)).toBeCloseTo(
       volume - (area(WIDER) - area(BORE)) * 10,
+      6
+    );
+  });
+
+  it('stops in a gap narrower than the regions’ tessellation tolerance', () => {
+    // A 0.5 µm gap; Ø14.5 takes the whole Ø14 countersink, so the cutter
+    // runs the body's full depth and must stop inside that gap.
+    const kernel = new RemusKernel();
+    const gap = 0.0005;
+    const solid = plates(kernel, { lower: 4, gap, countersunk: true });
+    const upper = `Ø${UPPER_BORE} 4.0005–8.0005`;
+    expect(cylinders(kernel, solid)).toEqual([`Ø${BORE} 1.55–4`, upper]);
+    const volume = kernel.volume(solid, 1e-5);
+
+    const resized = widen(kernel, solid, 14.5);
+
+    expect(cylinders(kernel, resized)).toEqual(['Ø14.5 0–4', upper]);
+    // The Ø14.5 ring over the plate, less the countersink's hollow in it.
+    const sinkHollow =
+      Math.PI *
+      ((SINK / 2) ** 3 / 3 -
+        (BORE / 2) ** 3 / 3 -
+        (BORE / 2) ** 2 * (SINK / 2 - BORE / 2));
+    expect(kernel.volume(resized, 1e-5)).toBeCloseTo(
+      volume - ((area(14.5) - area(BORE)) * 4 - sinkHollow),
       6
     );
   });
