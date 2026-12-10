@@ -18,6 +18,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
+  assemblyLoopClosureGaps,
   toUserId,
   type AssemblyFrame,
   type BodyId,
@@ -91,7 +92,8 @@ function withLinkage(
   document: ProjectDocument,
   links: readonly BodyId[],
   tieOffset: number,
-  bypass?: BodyId
+  bypass?: BodyId,
+  couplerLast = false
 ) {
   const [a, b, c, d] = [20, 70, 50, 60];
   const theta = 40;
@@ -155,7 +157,10 @@ function withLinkage(
       ['rocker', v(c, 0)],
       rocker - coupler + tieOffset
     )
-  ])
+  ].sort((x, y) =>
+    // Saved after the tie, the crank–coupler joint closes the loop.
+    couplerLast ? Number(x.id === 'coupler') - Number(y.id === 'coupler') : 0
+  ))
     document = addAssemblyJoint(document, { joint: j });
   return document;
 }
@@ -164,7 +169,10 @@ function withLinkage(
  * The four-bar, plus a box that is no part (and, with `bypass`, the
  * bypass of `withLinkage` after it), with `tieOffset` at the tie.
  */
-function fourBar(tieOffset: number, options: { bypass?: boolean } = {}) {
+function fourBar(
+  tieOffset: number,
+  options: { bypass?: boolean; couplerLast?: boolean } = {}
+) {
   const document = withBoxes(
     createProjectDocument('Four-bar', toUserId('user_as09')),
     [
@@ -182,7 +190,8 @@ function fourBar(tieOffset: number, options: { bypass?: boolean } = {}) {
       document,
       bodies.slice(0, 4),
       tieOffset,
-      options.bypass ? bodies[5] : undefined
+      options.bypass ? bodies[5] : undefined,
+      options.couplerLast
     ),
     bodies,
     rockerFeature: featureNamed(document, 'Rocker')
@@ -334,6 +343,41 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
     });
     for (const ids of [bodies.slice(0, 3), bodies.slice(0, 4)])
       expectAll(await everyExport(leftOut, ids), 'fulfilled');
+  }, 240_000);
+
+  it('refuses a joint between parts it writes that its poses break, through a part it leaves out', async () => {
+    // Re-check of #3042: the crank–coupler joint saved after the tie, and
+    // the rocker pinned to Lean, which builds none. The writer's solve
+    // still poses the coupler through the rocker and the tie (main does
+    // the same), so the file would hold the crank and coupler 5° apart at
+    // their joint: that is written open, and refused.
+    const { document, bodies, rockerFeature } = fourBar(5, {
+      couplerLast: true
+    });
+    const leftOut = updateAssemblyComponent(
+      withRows(document, rockerFeature, 'full'),
+      { componentId: 'rocker', configurationId: 'lean' }
+    );
+    const gap = assemblyLoopClosureGaps(
+      leftOut.assembly!,
+      new Map(),
+      ['coupler'],
+      new Set()
+    ).get('coupler')!;
+    expect(gap.angular).toBeGreaterThan(4 * DEG);
+    expectAll(await everyExport(leftOut, bodies.slice(0, 3)), ANY_OPEN);
+    // Closed at the tie, the same layout is written.
+    const closed = fourBar(0, { couplerLast: true });
+    expectAll(
+      await everyExport(
+        updateAssemblyComponent(
+          withRows(closed.document, closed.rockerFeature, 'full'),
+          { componentId: 'rocker', configurationId: 'lean' }
+        ),
+        closed.bodies.slice(0, 3)
+      ),
+      'fulfilled'
+    );
   }, 240_000);
 
   it('checks the loops the writer’s own solve poses, through a part the file leaves out', async () => {
