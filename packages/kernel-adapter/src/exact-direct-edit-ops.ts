@@ -401,6 +401,13 @@ export function resolveFaceByFingerprint(
  * identically on either kernel.
  */
 /**
+ * Points read along each edge of a pocket wall to find how far it runs past
+ * its ceiling. Spread evenly over an elliptical arc's angle, one lies within
+ * about 0.1% of the arc's depth of its deepest point.
+ */
+const POCKET_WALL_SAMPLES = 64;
+
+/**
  * The ends of a bore's wall that a wider cutter must stop on exactly.
  *
  * The cutter runs past both ends of the wall, and past an internal step that
@@ -519,11 +526,14 @@ function throughHoleHeldEnds(
   };
   // A pocket's concave wall: a cylinder of `radius` across the ceiling's full
   // circle at `ceiling`, lying wholly past it and running on past it. The
-  // full circle lies on it, so it is coaxial. Its reach is the face's exact
-  // axial extent, so its far rim may be any curve: a pocket can exit through
-  // a slanted face, where that rim is an ellipse, not a circle (#2800). Its
-  // outward normal must point toward the axis: a raised pad's convex wall is
-  // not a pocket's, even where it stays past the bore's end.
+  // full circle lies on it, so it is coaxial. Its far rim may be any curve:
+  // a pocket can exit through a slanted face, where that rim is an ellipse,
+  // not a circle (#2800). Its reach is read from points on its edges' exact
+  // curves, densely enough to find the deepest point of an arc between its
+  // ends, which neither its vertices nor the kernel's domain (read from them)
+  // show; every such point lies on the wall, so a wall found to run on does.
+  // Its outward normal must point toward the axis: a raised pad's convex wall
+  // is not a pocket's, even where it stays past the bore's end.
   const pocketWall = (
     candidate: number,
     radius: number,
@@ -534,22 +544,38 @@ function throughHoleHeldEnds(
     if (
       measured?.surfaceType !== 'cylinder' ||
       measured.radius === undefined ||
-      Math.abs(measured.radius - radius) > tolerance ||
-      !measured.axisStart ||
-      !measured.axisEnd
+      Math.abs(measured.radius - radius) > tolerance
     ) {
       return false;
     }
-    const reach = [measured.axisStart, measured.axisEnd].map(
-      (point) =>
-        (dot(subtract(point, geometry.axisStart), axis) - ceiling) * outward
-    );
-    if (
-      Math.min(...reach) < -tolerance ||
-      Math.max(...reach) <= DIRECT_EDIT_TOLERANCE
-    )
-      return false;
     try {
+      const reachOf = (point: ArrayLike<number>) =>
+        (dot(
+          subtract(
+            { x: point[0]!, y: point[1]!, z: point[2]! },
+            geometry.axisStart
+          ),
+          axis
+        ) -
+          ceiling) *
+        outward;
+      let deepest = -Infinity;
+      for (const edge of kernel.getFaceEdges(candidate)) {
+        const span = kernel.getEdgeParamSpan(edge);
+        const [from, to] = [span[0]!, span[1]!];
+        if (!Number.isFinite(from) || !Number.isFinite(to)) return false;
+        for (let step = 0; step <= POCKET_WALL_SAMPLES; step++) {
+          const reach = reachOf(
+            kernel.evaluateEdgeCurve(
+              edge,
+              from + ((to - from) * step) / POCKET_WALL_SAMPLES
+            )
+          );
+          if (!Number.isFinite(reach) || reach < -tolerance) return false;
+          deepest = Math.max(deepest, reach);
+        }
+      }
+      if (!(deepest > DIRECT_EDIT_TOLERANCE)) return false;
       const domain = Array.from(kernel.getSurfaceDomain(candidate));
       if (domain.length !== 4 || !domain.every(Number.isFinite)) return false;
       const u = (domain[0]! + domain[1]!) / 2;
