@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   addPrimitiveFeature,
-  createProjectDocument
+  booleanBodies,
+  createProjectDocument,
+  transformBody
 } from '@openzcad/document-core';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
 import { writeDxf } from '@openzcad/io-dxf';
@@ -14,7 +16,8 @@ import {
   type DrawingSheet,
   type DrawingSheetId,
   type DrawingViewId,
-  type EdgeTopology
+  type EdgeTopology,
+  type ProjectDocument
 } from '@openzcad/shared';
 import { projectView } from '../apps/web/src/lib/drawing/projectView';
 import { projectionBodyInput } from '../apps/web/src/lib/drawing/sheetSources';
@@ -534,16 +537,19 @@ describe('#2877 sheet export of sampled curves', () => {
     expect(polylineBendsOnPaper(rimTip(1))).toBe(true);
   });
 
-  it('names a mesh cut outline straight-sided only when every face it crosses is flat (#2877 review)', async () => {
+  it('names a mesh cut outline straight-sided only when it bends nowhere within a face (#2877 review)', async () => {
     const bodyOf = async (
-      primitive: Parameters<typeof addPrimitiveFeature>[1]
+      primitive: Parameters<typeof addPrimitiveFeature>[1] | ProjectDocument
     ) => {
-      const document = addPrimitiveFeature(
-        createProjectDocument('Cut', toUserId('test')),
-        primitive
-      );
+      const document =
+        'bodyOrder' in primitive
+          ? primitive
+          : addPrimitiveFeature(
+              createProjectDocument('Cut', toUserId('test')),
+              primitive
+            );
       const body = (await adapter.syncDocument(document)).bodyRepresentations[
-        document.bodyOrder[0]!
+        document.bodyOrder.at(-1)!
       ]!;
       const { min, max } = body.bbox;
       return {
@@ -608,15 +614,165 @@ describe('#2877 sheet export of sampled curves', () => {
     expect(cutOutlines(cube, [0, 1, 0])).toEqual([1]);
     // Without its faces a body's cut is never taken as straight-sided.
     expect(cutOutlines(cube, [1, 1, 0.1], false)).toEqual([0]);
-    // A cylinder's cut across its axis is a circle, and one along it a
-    // rectangle whose long sides lie on the curved face.
+    // A cylinder's cut across its axis is a circle; one along it is a
+    // rectangle whose long sides lie on the curved face, straight.
     const pin = await bodyOf({
       name: 'Pin',
       primitiveKind: 'cylinder',
       dimensions: { radius: 5, height: 10 }
     });
     expect(cutOutlines(pin, [0, 0, 1])).toEqual([0]);
-    expect(cutOutlines(pin, [1, 0, 0])).toEqual([0]);
+    expect(cutOutlines(pin, [1, 0, 0])).toEqual([1]);
+    // A plate bored through (the kernel refuses its cut down the bore's
+    // axis, drawing-sections.test.ts): along the axis, two rectangles with
+    // a side on the bore; across it, a square and the bore's circle.
+    let plate = createProjectDocument('Plate', toUserId('test'));
+    plate = addPrimitiveFeature(plate, {
+      name: 'Plate',
+      primitiveKind: 'box',
+      dimensions: { width: 40, depth: 30, height: 30 }
+    });
+    const block = plate.bodyOrder.at(-1)!;
+    plate = addPrimitiveFeature(plate, {
+      name: 'Bore tool',
+      primitiveKind: 'cylinder',
+      dimensions: { radius: 6, height: 30 }
+    });
+    const tool = plate.bodyOrder.at(-1)!;
+    plate = transformBody(plate, {
+      name: 'Bore position',
+      targetBodyId: tool,
+      translation: { x: 20, y: 15, z: 0 }
+    }).document;
+    plate = booleanBodies(plate, {
+      name: 'Bore',
+      operation: 'subtract',
+      targetBodyIds: [block, tool]
+    }).document;
+    const bored = await bodyOf(plate);
+    expect(bored.middle[0]).toBeCloseTo(20, 6);
+    expect(cutOutlines(bored, [1, 0, 0])).toEqual([1, 1]);
+    expect(cutOutlines(bored, [0, 0, 1]).sort()).toEqual([0, 1]);
+    // Drawn on a sheet, with hidden lines or without: no curve to note.
+    for (const hiddenLines of [true, false]) {
+      const { direction: d } = DRAWING_VIEW_FRAMES.right;
+      const view = {
+        viewId: 'dvw_bore' as DrawingViewId,
+        orientation: 'right' as const,
+        bodyIds: [plate.bodyOrder.at(-1)!],
+        centerMm: { x: 150, y: 120 },
+        hiddenLines
+      };
+      const projection = projectView({
+        orientation: 'right',
+        hiddenLines,
+        bodies: [
+          {
+            ...bored.input,
+            clip: {
+              normal: d,
+              depth:
+                d.x * bored.middle[0]! +
+                d.y * bored.middle[1]! +
+                d.z * bored.middle[2]!
+            }
+          }
+        ]
+      });
+      expect(projection.hatch?.length).toBeGreaterThan(0);
+      const page = composeSheetPage(
+        {
+          sheetId: 'dsht_bore' as DrawingSheetId,
+          name: 'Sheet 1',
+          paper: { size: 'A4', orientation: 'landscape' },
+          scale: { numerator: 2, denominator: 1 },
+          projectionAngle: 'third',
+          titleBlock: {},
+          source: { fingerprint: 'v1:test' },
+          views: [view],
+          annotations: []
+        },
+        [{ view, projection }],
+        { projectName: 'Plate', units: 'mm' }
+      );
+      expect(sheetExportCurvesNote(page, 'dxf')).toBe('');
+    }
+  });
+
+  it('names a shallow sampled arc in a mesh cut a curve (#2877 review)', () => {
+    // A prism z ∈ [−1, 1] whose top is a 20 m arc tessellated at −0.004, 0
+    // and +0.004 rad: two chords 0.16 mm off their end-to-end line, their
+    // facets 0.004 rad apart; the other three sides flat.
+    const arc = (t: number): [number, number] => [
+      20000 * Math.sin(t),
+      20000 * Math.cos(t) - 20000
+    ];
+    const outline = [
+      arc(-0.004),
+      arc(0),
+      arc(0.004),
+      [80, -50] as [number, number],
+      [-80, -50] as [number, number]
+    ];
+    const vertices: number[] = [];
+    const indices: number[] = [];
+    const faces: { triangleStart: number; triangleCount: number }[] = [];
+    const wall = (a: [number, number], b: [number, number]) => {
+      const base = vertices.length / 3;
+      vertices.push(
+        a[0],
+        a[1],
+        -1,
+        b[0],
+        b[1],
+        -1,
+        b[0],
+        b[1],
+        1,
+        a[0],
+        a[1],
+        1
+      );
+      indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    };
+    // The arc's two facets are one face; each flat side a face of its own.
+    faces.push({ triangleStart: 0, triangleCount: 4 });
+    wall(outline[0]!, outline[1]!);
+    wall(outline[1]!, outline[2]!);
+    for (let k = 2; k < outline.length; k += 1) {
+      faces.push({ triangleStart: indices.length / 3, triangleCount: 2 });
+      wall(outline[k]!, outline[(k + 1) % outline.length]!);
+    }
+    const n = { x: 0, y: 0, z: 1 };
+    const clipped = clipBodyToSection(
+      {
+        vertices: Float64Array.from(vertices),
+        indices: Uint32Array.from(indices),
+        faces,
+        edges: []
+      },
+      { normal: n, depth: 0 },
+      { direction: n, x: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 } }
+    );
+    expect(clipped.edges).toHaveLength(1);
+    expect(Array.from(clipped.edgeStraightSided)).toEqual([0]);
+    // The same prism with a flat top is straight-sided.
+    const flat = Float64Array.from(vertices);
+    for (let i = 1; i < flat.length; i += 3) if (flat[i]! > -1) flat[i] = 0;
+    expect(
+      Array.from(
+        clipBodyToSection(
+          {
+            vertices: flat,
+            indices: Uint32Array.from(indices),
+            faces,
+            edges: []
+          },
+          { normal: n, depth: 0 },
+          { direction: n, x: { x: 1, y: 0, z: 0 }, up: { x: 0, y: 1, z: 0 } }
+        ).edgeStraightSided
+      )
+    ).toEqual([1]);
   });
 
   it('keeps the plain bend test for every other line of a view with a mesh cut (#2877 review)', () => {

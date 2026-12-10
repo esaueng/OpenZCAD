@@ -44,8 +44,9 @@ export interface ClippedBody {
   edgeCurves?: (EdgeCurve | null)[];
   /**
    * #2877: per edge, 1 when it is a chain of straight pieces: a cut
-   * outline that crosses only flat faces (a box's, a hexagon's), whose
-   * bends are corners, not a curve's samples. Every other edge is 0.
+   * outline that bends only where it passes from one face to another (a
+   * box's corners, a bore's walls cut along its axis), never within a face,
+   * so its bends are corners, not a curve's samples. Every other edge is 0.
    */
   edgeStraightSided: Uint8Array;
   /** The rebuilt cut face, last in `faces`, when one closed. */
@@ -53,52 +54,12 @@ export interface ClippedBody {
 }
 
 /**
- * The turn, in radians, between two triangles' normals still taken as one
- * flat face: well above a float32 tessellation's rounding on a sliver, and
- * below any curved face's facets worth calling a curve.
+ * How far, in multiples of a section's weld quantum (its coordinates' size
+ * times 1e-7), a cut vertex must lie off the line through its neighbours on
+ * the same face for the cut to bend there: far above the rounding of a
+ * float32 tessellation, far below any curve's sampling.
  */
-const FLAT_FACE_TURN = 1e-2;
-
-/**
- * #2877: whether a face's triangles all lie in one plane, by their normals.
- * A face that is not one B-rep face (a body published without its faces)
- * is never taken as flat.
- */
-function faceIsFlat(
-  body: ClippableBody,
-  face: { triangleStart: number; triangleCount: number }
-): boolean {
-  let first: P3 | null = null;
-  const cosine = Math.cos(FLAT_FACE_TURN);
-  for (
-    let t = face.triangleStart;
-    t < face.triangleStart + face.triangleCount;
-    t += 1
-  ) {
-    const at = (k: number): P3 => {
-      const v = body.indices[t * 3 + k]! * 3;
-      return [body.vertices[v]!, body.vertices[v + 1]!, body.vertices[v + 2]!];
-    };
-    const [a, b, c] = [at(0), at(1), at(2)];
-    const e: P3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    const f: P3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-    const n: P3 = [
-      e[1] * f[2] - e[2] * f[1],
-      e[2] * f[0] - e[0] * f[2],
-      e[0] * f[1] - e[1] * f[0]
-    ];
-    const length = Math.hypot(n[0], n[1], n[2]);
-    if (!(length > 0)) continue;
-    const unit: P3 = [n[0] / length, n[1] / length, n[2] / length];
-    if (!first) {
-      first = unit;
-      continue;
-    }
-    if (unit[0] * first[0] + unit[1] * first[1] + unit[2] * first[2] < cosine)
-      return false;
-  }
-  return true;
-}
+const CUT_BEND_QUANTA = 100;
 
 type P3 = [number, number, number];
 
@@ -251,8 +212,8 @@ export function clipBodyToSection(
     return id;
   };
   const segments: [number, number][] = [];
-  /** #2877: per cut segment (by its two ids), whether its face is flat. */
-  const segmentFlat = new Map<string, boolean>();
+  /** #2877: per cut segment (by its two ids), the face it crosses. */
+  const segmentFace = new Map<string, number>();
   const segmentKey = (a: number, b: number) =>
     a < b ? `${a},${b}` : `${b},${a}`;
   const emit = (polygon: P3[]) => {
@@ -266,9 +227,8 @@ export function clipBodyToSection(
   const ranges = body.faces ?? [
     { triangleStart: 0, triangleCount: Math.floor(body.indices.length / 3) }
   ];
-  for (const face of ranges) {
+  for (const [faceIndex, face] of ranges.entries()) {
     const start = indices.length / 3;
-    let flat: boolean | undefined;
     for (
       let t = face.triangleStart;
       t < face.triangleStart + face.triangleCount;
@@ -309,9 +269,7 @@ export function clipBodyToSection(
           crossingId(cut[1]!)
         ];
         segments.push(ids);
-        flat ??= body.faces !== undefined && faceIsFlat(body, face);
-        const key = segmentKey(ids[0], ids[1]);
-        segmentFlat.set(key, (segmentFlat.get(key) ?? true) && flat);
+        segmentFace.set(segmentKey(ids[0], ids[1]), faceIndex);
       }
     }
     const count = indices.length / 3 - start;
@@ -347,14 +305,29 @@ export function clipBodyToSection(
   };
   const edgeStraightSided = new Uint8Array(edges.length + loops.length);
   loops.forEach((loop, index) => {
-    // #2877: straight-sided when every segment of it lies on a flat face.
+    // #2877: straight-sided when it bends at no vertex between two of its
+    // segments on one face. Without its faces a body is one face, and its
+    // cut never straight-sided.
     const ids = loopIds[index]!;
-    if (
-      ids.every(
-        (id, k) =>
-          segmentFlat.get(segmentKey(id, ids[(k + 1) % ids.length]!)) === true
-      )
-    )
+    const n = ids.length;
+    const bendsWithinFace = ids.some((id, k) => {
+      const before = ids[(k + n - 1) % n]!;
+      const after = ids[(k + 1) % n]!;
+      const face = segmentFace.get(segmentKey(before, id));
+      if (face === undefined || face !== segmentFace.get(segmentKey(id, after)))
+        return false;
+      const a = crossings[before]!;
+      const b = crossings[id]!;
+      const c = crossings[after]!;
+      const chord = Math.hypot(c.x - a.x, c.y - a.y);
+      const offset =
+        chord > 0
+          ? Math.abs((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) /
+            chord
+          : Math.hypot(b.x - a.x, b.y - a.y);
+      return offset > CUT_BEND_QUANTA * quantum;
+    });
+    if (body.faces !== undefined && !bendsWithinFace)
       edgeStraightSided[edges.length] = 1;
     edges.push(Float64Array.from([...loop, loop[0]!].flatMap((p) => lift(p))));
     edgeCurves.push(null);
