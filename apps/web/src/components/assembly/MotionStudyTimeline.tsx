@@ -261,10 +261,26 @@ export function MotionStudyTimeline({
   // Paused, the parts show the study at the playhead: on open, after every
   // edit, and when playback ends. Keyed on the study's content, so a pose
   // committed from the viewport is not overwritten until the study changes.
+  const shownForRef = useRef({ studyKey, poseKey, playing });
   useEffect(() => {
+    const before = shownForRef.current;
+    shownForRef.current = { studyKey, poseKey, playing };
     const set = setRef.current;
     if (!set || !saved || playing) return;
-    const t = Math.min(getAssemblyRuntime().studyTimeS, saved.durationS);
+    // Playback paused by an edit (a joint's slider step, #2985) already
+    // shows the study's pose there with the edit over it: showing the
+    // study again would drop the edit before it commits. Its commit keys
+    // it, and the changed study is then shown.
+    const runtime = getAssemblyRuntime();
+    if (
+      before.playing &&
+      before.studyKey === studyKey &&
+      before.poseKey === poseKey &&
+      runtime.moved.length > 0 &&
+      runtime.editOverrides.size > 0
+    )
+      return;
+    const t = Math.min(runtime.studyTimeS, saved.durationS);
     showAt(set, saved, t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studyKey, poseKey, playing]);
