@@ -50,9 +50,6 @@ describe('remapped blend edge', () => {
     expect(remappedBlendEdge(null, target, 99, true, predecessor)).toBe(
       predecessor
     );
-    expect(remappedBlendEdge(null, target, 99, true, 'ambiguous')).toBe(
-      'ambiguous'
-    );
   });
 
   it('leaves the hash to the validated commit when the input topology is unknown', () => {

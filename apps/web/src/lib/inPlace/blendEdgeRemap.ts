@@ -8,21 +8,21 @@ import type { EdgePick } from './tools';
  * the blend only shortened (one ending on its band) gets a new fingerprint,
  * but it still runs along exactly one edge of the input: that edge is its
  * `predecessor` (see `blendInputPredecessor`), and the click names it. An
- * edge the blend made has no counterpart on the input. When the input's
- * topology is on hand that is known now, and the click is refused as
- * `'reshaped'` (or `'ambiguous'` when it lies along more than one input
- * edge): storing the result body's hash anyway let the next pick refresh
- * drop it and report that a saved pick had vanished. Without the input's
- * topology nothing here can tell, so the hash goes to the validated commit,
- * which refuses one the kernel cannot find.
+ * edge the blend made has no counterpart on the input (nor has one that
+ * lies along more than one input edge: which one is not known). When the
+ * input's topology is on hand that is known now, and the click is refused
+ * as `'reshaped'`: storing the result body's hash anyway let the next pick
+ * refresh drop it and report that a saved pick had vanished. Without the
+ * input's topology nothing here can tell, so the hash goes to the validated
+ * commit, which refuses one the kernel cannot find.
  */
 export function remappedBlendEdge(
   onInput: EdgePick | null,
   target: BodyId,
   hash: number | undefined,
   inputHasTopology: boolean,
-  predecessor: EdgePick | 'ambiguous' | null = null
-): EdgePick | 'reshaped' | 'ambiguous' | null {
+  predecessor: EdgePick | null = null
+): EdgePick | 'reshaped' | null {
   if (onInput) return onInput;
   if (inputHasTopology) return predecessor ?? 'reshaped';
   return hash !== undefined ? { bodyId: target, hash, topologyId: '' } : null;
