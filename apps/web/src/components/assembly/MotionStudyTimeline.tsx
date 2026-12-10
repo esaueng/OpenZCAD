@@ -47,6 +47,7 @@ import {
   dofName,
   dofUnit,
   formatDofValue,
+  formatKeyTime,
   formatStudyTime,
   keyIndexAt,
   keyPoseAt,
@@ -1146,7 +1147,7 @@ export function MotionStudyTimeline({
                         top: `${keyValueY(track, key.value)}%`
                       }}
                       aria-pressed={selected}
-                      aria-label={`Key at ${formatStudyTime(key.t)} s, ${formatDofValue(key.value, unit, lengthUnit)}`}
+                      aria-label={`Key at ${formatKeyTime(key.t)} s, ${formatDofValue(key.value, unit, lengthUnit)}`}
                       onPointerDown={(event) =>
                         onKeyPointerDown(event, trackIndex, keyIndex)
                       }

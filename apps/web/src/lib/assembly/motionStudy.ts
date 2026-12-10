@@ -762,6 +762,20 @@ export function formatStudyTime(t: number): string {
   return (Math.round(t * 100) / 100).toFixed(2);
 }
 
+/**
+ * A key's time as its label says it: "1.25", or as many more decimals as
+ * the key needs ("0.998"). Keys can sit 1 ms apart, so hundredths alone
+ * gave packed keys one name (#2295).
+ */
+export function formatKeyTime(t: number): string {
+  const exact = roundTime(t);
+  for (let decimals = 2; decimals < 6; decimals += 1) {
+    const text = exact.toFixed(decimals);
+    if (Number(text) === exact) return text;
+  }
+  return exact.toFixed(6);
+}
+
 export function formatDofValue(
   value: number,
   unit: AssemblyDofUnit,

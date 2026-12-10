@@ -521,6 +521,53 @@ describe('MotionStudyTimeline', () => {
     expect(executed).toHaveLength(3);
   });
 
+  it('names keys packed 1 ms apart by their own times (#2295)', () => {
+    const manager = pivotProject();
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: {
+          id: 'study_1',
+          name: 'Motion 1',
+          durationS: 2,
+          playback: 'loop',
+          tracks: [
+            {
+              jointId: 'j_pivot',
+              dof: 0,
+              keys: [
+                { t: 0, value: 0, easing: 'linear' },
+                { t: 1.25, value: 20, easing: 'linear' },
+                { t: 1.65, value: 60, easing: 'linear' },
+                { t: 2, value: 90, easing: 'linear' }
+              ]
+            }
+          ]
+        }
+      })
+    );
+    const { executed } = mount(manager);
+    expect(
+      screen.getByRole('button', { name: 'Key at 1.25 s, 20°' })
+    ).toBeTruthy();
+    const duration = screen.getByLabelText('Duration in seconds');
+    fireEvent.change(duration, { target: { value: '1' } });
+    fireEvent.blur(duration);
+    expect(lastStudy(executed).tracks[0]?.keys.map((k) => k.t)).toEqual([
+      0, 0.998, 0.999, 1
+    ]);
+    const lane = screen.getByTestId('motion-lane-0');
+    expect(
+      [...lane.querySelectorAll('.motion-key')].map((key) =>
+        key.getAttribute('aria-label')
+      )
+    ).toEqual([
+      'Key at 0.00 s, 0°',
+      'Key at 0.998 s, 20°',
+      'Key at 0.999 s, 60°',
+      'Key at 1.00 s, 90°'
+    ]);
+  });
+
   it('keys and adds tracks from the edit pose, never the player’s preview (AS06)', () => {
     const { executed } = mount();
     const ruler = lane(screen.getByTestId('motion-ruler'));
