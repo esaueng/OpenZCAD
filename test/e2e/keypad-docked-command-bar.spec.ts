@@ -1,0 +1,123 @@
+import type { Locator, Page } from '@playwright/test';
+import {
+  createPrimitiveInPlace,
+  expect,
+  expectBodyCount,
+  pressTool,
+  stubApi,
+  test
+} from './openzcad-fixtures';
+
+/**
+ * #2271: exact entry docked at the stage's foot stands on the running
+ * command's bar, and stays clear of it when the bar grows under it. A value
+ * the kernel refuses adds the bar's sentence ("R: …"), and the bar rose
+ * over the docked control's row, Apply included: at report time the bar
+ * took Apply's clicks, and since #2451 lifted the control over the lane the
+ * control covered the sentence instead. The control now rises with the bar.
+ *
+ * The issue's tablet size, where the bar is narrow and the sentence wraps:
+ * at 820 × 1180 the refused radius grows Fillet's bar by about 70 px.
+ */
+test.use({ viewport: { width: 820, height: 1180 } });
+
+/** The command value handles, in page pixels. */
+async function commandHandles(page: Page) {
+  const raw = await page
+    .locator('.viewer-host canvas')
+    .getAttribute('data-e2e-command-handles');
+  return JSON.parse(raw ?? '{}') as Record<string, { x: number; y: number }>;
+}
+
+/** Whether the middle of `locator` is drawn on top, hit by a pointer there. */
+function onTop(locator: Locator) {
+  return locator.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2
+    );
+    return hit !== null && element.contains(hit);
+  });
+}
+
+test(
+  'a docked value stays clear of the command bar as a refusal grows it (#2271)',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(150_000);
+    await stubApi(page);
+    await page.goto('/');
+    await page.getByLabel('Project name').fill('Docked keypad clearance');
+    await page.getByRole('button', { name: 'New project' }).click();
+    await createPrimitiveInPlace(page, 'cylinder', {
+      sizes: { radius: '10', height: '20' }
+    });
+    await expectBodyCount(page, 1);
+
+    await pressTool(page, /^Fillet/);
+    const bar = page.getByRole('group', { name: 'Fillet command' });
+    await bar.locator('summary').click();
+    await bar.getByRole('button', { name: 'Select all 2 edges' }).click();
+    await bar.locator('summary').click();
+    await expect
+      .poll(async () => (await commandHandles(page)).radius)
+      .toBeTruthy();
+
+    // Zoom in on empty stage until the radius handle leaves the screen, so
+    // the value typed next has no chip to stand in for and docks.
+    await page.mouse.move(410, 177);
+    for (let step = 0; step < 10; step += 1) {
+      await page.mouse.wheel(0, -500);
+      await page.waitForTimeout(100);
+    }
+    await expect
+      .poll(async () => {
+        const radius = (await commandHandles(page)).radius;
+        return (
+          !radius ||
+          radius.x < 0 ||
+          radius.x > 820 ||
+          radius.y < 0 ||
+          radius.y > 1180
+        );
+      })
+      .toBe(true);
+
+    // Far more than the 10 mm cylinder can take: typed into the running
+    // command, it opens the value docked on the bar, and the kernel's
+    // refusal then adds the bar's sentence.
+    await page.keyboard.type('1000');
+    const keypad = page.locator('.numeric-keypad');
+    await expect(keypad).toBeVisible();
+    await expect(keypad).toHaveAttribute('data-placement', 'docked');
+    const status = bar.getByRole('status');
+    await expect(status).toContainText(/^R: \S/, { timeout: 30_000 });
+
+    // The control rises with the bar: its row ends above the bar's top, and
+    // both the sentence and the control take a pointer where they are drawn.
+    await expect
+      .poll(async () => {
+        const [pad, card] = await Promise.all([
+          keypad.boundingBox(),
+          bar.boundingBox()
+        ]);
+        return pad && card ? card.y - (pad.y + pad.height) : null;
+      })
+      .toBeGreaterThanOrEqual(0);
+    expect(await onTop(status)).toBe(true);
+    expect(await onTop(keypad.locator('input'))).toBe(true);
+
+    // A radius that builds: the enabled Apply takes a pointer click.
+    await keypad.locator('input').fill('1.5');
+    const apply = keypad.getByRole('button', { name: /^Apply/ });
+    await expect(apply).toBeEnabled({ timeout: 30_000 });
+    expect(await onTop(apply)).toBe(true);
+    const box = (await apply.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(keypad).toHaveCount(0);
+    await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
+      timeout: 30_000
+    });
+  }
+);
