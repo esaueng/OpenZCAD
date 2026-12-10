@@ -12,6 +12,7 @@ import {
   patternThirdAxisProblem,
   splitPiecesProblem,
   type AxisId,
+  type DocumentChange,
   type FeatureData,
   type PatternKind,
   type ProjectDocument,
@@ -1514,17 +1515,65 @@ interface PatchTarget {
   kind: string;
   /** Unknown where the document holds the id both on a body and not. */
   onBody: boolean | undefined;
+  /**
+   * M14: the patch leaves a gear on a body holding a face width, read where
+   * its list settles the gear: one patch can give a gear a target body under
+   * a width an earlier command set.
+   */
+  leavesSpan?: boolean;
+}
+
+/** A feature's state where a list has settled it; null once deleted. */
+type SettledFeature = {
+  kind: string;
+  onBody: boolean;
+  faceWidth: boolean;
+} | null;
+
+/** Applies one history entry's command-log changes to `log`, or none if they do not fit it. */
+function replayHistoryEntry(
+  log: unknown[] | undefined,
+  changes: readonly DocumentChange[],
+  direction: 'undo' | 'redo',
+  upTo = changes.length
+): unknown[] | undefined {
+  let next = log;
+  for (const change of changes.slice(0, upTo)) {
+    if (!next || change.field !== 'commandLog') continue;
+    const value = direction === 'undo' ? change.before : change.after;
+    if (change.kind !== 'splice') {
+      next = Array.isArray(value) ? (value as unknown[]) : undefined;
+      continue;
+    }
+    const removed = direction === 'undo' ? change.after : change.before;
+    if (
+      !Array.isArray(value) ||
+      !Array.isArray(removed) ||
+      !Number.isSafeInteger(change.index) ||
+      change.index < 0 ||
+      change.index + removed.length > next.length
+    )
+      return undefined;
+    next = [
+      ...next.slice(0, change.index),
+      ...(value as unknown[]),
+      ...next.slice(change.index + removed.length)
+    ];
+  }
+  return next;
 }
 
 /**
- * What each `feature.update` in `commandLogs` edits, at its own position: a
- * list runs in order (transactions in place), so an update means the
- * feature the latest earlier creation of its id made, unless a
- * `feature.delete` has removed it since, and a patch that gives a gear a
- * target body puts the rest of the list on a body. An update its list does
- * not settle takes what the whole document says of its id, only where that
- * is one answer: an id deleted and made again as another kind, judged by a
- * guess, could refuse a valid document (#2964 review).
+ * What each `feature.update` in the document's command lists edits, at its
+ * own position: a list runs in order (transactions in place), so an update
+ * means the feature the latest earlier creation of its id made, unless a
+ * `feature.delete` has removed it since. An undo-history splice runs where
+ * it sits: after the commands the log held before its entry, rebuilt by
+ * undoing the applied entries back from the current log and redoing the
+ * later ones forward. An update that is still not settled takes what the
+ * whole document says of its id, only where that is one answer: an id
+ * deleted and made again as another kind, judged by a guess, could refuse a
+ * valid document (#2964 review).
  */
 function featurePatchTargets(
   document: {
@@ -1554,7 +1603,10 @@ function featurePatchTargets(
     )
       note(node.featureId, data.targetBodyId !== undefined);
   }
-  const created = (command: Record<string, unknown>) => {
+  const created = (
+    command: Record<string, unknown>
+  ):
+    { featureId: string; feature: NonNullable<SettledFeature> } | undefined => {
     const payload = command.payload;
     if (
       typeof command.kind !== 'string' ||
@@ -1566,26 +1618,26 @@ function featurePatchTargets(
       return undefined;
     const kind: string =
       COMMAND_FEATURE_KINDS[command.kind as keyof typeof COMMAND_FEATURE_KINDS];
+    const gear = kind === 'gear';
     return {
       featureId: payload.ids.featureId,
-      target: {
+      feature: {
         kind,
-        onBody: kind === 'gear' && payload.targetBodyId !== undefined
+        onBody: gear && payload.targetBodyId !== undefined,
+        faceWidth: gear && payload.faceWidth !== undefined
       }
     };
   };
-  const lists: unknown[][] = [];
   const seen = new Set<object>();
   const collect = (list: unknown): void => {
     if (!Array.isArray(list) || seen.has(list)) return;
     seen.add(list);
-    lists.push(list as unknown[]);
     for (const command of list as unknown[])
       if (record(command)) {
         if (command.kind === 'transaction') collect(command.payload);
         const made = created(command);
-        if (made?.target.kind === 'gear')
-          note(made.featureId, made.target.onBody === true);
+        if (made?.feature.kind === 'gear')
+          note(made.featureId, made.feature.onBody);
       }
   };
   for (const list of commandLogs) collect(list);
@@ -1597,30 +1649,30 @@ function featurePatchTargets(
     return {
       kind,
       onBody:
-        kind === 'gear' && body?.size === 1
-          ? body.values().next().value
-          : kind === 'gear'
-            ? undefined
-            : false
+        kind !== 'gear'
+          ? false
+          : body?.size === 1
+            ? body.values().next().value
+            : undefined
     };
   };
   const targets = new Map<object, PatchTarget>();
-  const visited = new Set<object>();
-  const visit = (
+  const advance = (
     list: unknown,
-    current: Map<string, PatchTarget | null>
+    current: Map<string, SettledFeature>,
+    keep: boolean,
+    depth = 0
   ): void => {
-    if (!Array.isArray(list) || visited.has(list)) return;
-    visited.add(list);
+    if (!Array.isArray(list) || depth > 64) return;
     for (const command of list as unknown[]) {
       if (!record(command)) continue;
       const payload = command.payload;
       if (command.kind === 'transaction') {
-        visit(payload, current);
+        advance(payload, current, keep, depth + 1);
         continue;
       }
       const made = created(command);
-      if (made) current.set(made.featureId, made.target);
+      if (made) current.set(made.featureId, made.feature);
       else if (record(payload) && typeof payload.featureId === 'string') {
         if (command.kind === 'feature.delete')
           current.set(payload.featureId, null);
@@ -1628,22 +1680,78 @@ function featurePatchTargets(
           const known = current.get(payload.featureId);
           // Deleted earlier in its list: the update cannot run.
           if (known === null) continue;
-          const target = known ?? elsewhere(payload.featureId);
-          if (!target) continue;
-          targets.set(payload, target);
-          if (
-            known &&
-            known.kind === 'gear' &&
-            record(payload.data) &&
-            payload.data.targetBodyId !== undefined
-          )
-            current.set(payload.featureId, { ...known, onBody: true });
+          if (!known) {
+            const target = elsewhere(payload.featureId);
+            if (keep && target) targets.set(payload, target);
+            continue;
+          }
+          let after = known;
+          if (known.kind === 'gear') {
+            // As `updateFeature` merges: the data, then `clearData`.
+            const data = record(payload.data) ? payload.data : {};
+            const cleared =
+              Array.isArray(payload.clearData) &&
+              payload.clearData.includes('faceWidth');
+            after = {
+              kind: 'gear',
+              onBody: known.onBody || data.targetBodyId !== undefined,
+              faceWidth:
+                !cleared && (known.faceWidth || data.faceWidth !== undefined)
+            };
+            current.set(payload.featureId, after);
+          }
+          if (keep)
+            targets.set(payload, {
+              kind: known.kind,
+              onBody: known.onBody,
+              leavesSpan:
+                after.kind === 'gear' && after.onBody && after.faceWidth
+            });
         }
       }
     }
   };
-  // Each list is replayed on its own; its transactions run within it.
-  for (const list of commandLogs) visit(list, new Map());
+  const log = Array.isArray(document.commandLog)
+    ? (document.commandLog as unknown[])
+    : [];
+  advance(log, new Map(), true);
+  const entries = document.editHistory?.entries ?? [];
+  const rawCursor = document.editHistory?.cursor;
+  const cursor =
+    typeof rawCursor === 'number' && Number.isSafeInteger(rawCursor)
+      ? Math.min(Math.max(rawCursor, 0), entries.length)
+      : entries.length;
+  // The log as it stood before each entry, where it can be rebuilt.
+  const before: (unknown[] | undefined)[] = [];
+  let rebuilt: unknown[] | undefined = log;
+  for (let index = cursor - 1; index >= 0; index--) {
+    rebuilt = replayHistoryEntry(rebuilt, entries[index]!.changes, 'undo');
+    before[index] = rebuilt;
+  }
+  rebuilt = log;
+  for (let index = cursor; index < entries.length; index++) {
+    before[index] = rebuilt;
+    rebuilt = replayHistoryEntry(rebuilt, entries[index]!.changes, 'redo');
+  }
+  entries.forEach((entry, index) =>
+    entry.changes.forEach((change, position) => {
+      if (change.field !== 'commandLog') return;
+      const base = new Map<string, SettledFeature>();
+      if (change.kind === 'splice') {
+        // The log this change splices: the entry's earlier changes applied.
+        const prefix = replayHistoryEntry(
+          before[index],
+          entry.changes,
+          'redo',
+          position
+        );
+        if (prefix && change.index <= prefix.length)
+          advance(prefix.slice(0, change.index), base, false);
+      }
+      advance(change.before, new Map(base), true);
+      advance(change.after, new Map(base), true);
+    })
+  );
   return targets;
 }
 
@@ -2069,7 +2177,8 @@ export function assertDocumentContentCommandSchema(
         !atLeast(document.schemaVersion, REVOLVE_PROFILE_SCHEMA_VERSION)) ||
         ((command.payload.data.faceWidth !== undefined ||
           command.payload.data.offset !== undefined ||
-          command.payload.data.anchor !== undefined) &&
+          command.payload.data.anchor !== undefined ||
+          command.payload.data.targetBodyId !== undefined) &&
           !atLeast(document.schemaVersion, GEAR_TEETH_SPAN_SCHEMA_VERSION)))
     ) {
       patchTargets ??= featurePatchTargets(document, commandLogs);
@@ -2083,9 +2192,10 @@ export function assertDocumentContentCommandSchema(
       );
       if (kind === 'gear')
         assertGearTeethSpanSchema(
-          command.payload.data,
+          target?.leavesSpan ? { faceWidth: true } : command.payload.data,
           document.schemaVersion,
-          command.payload.data.targetBodyId !== undefined ||
+          target?.leavesSpan === true ||
+            command.payload.data.targetBodyId !== undefined ||
             target?.onBody === true
         );
     }

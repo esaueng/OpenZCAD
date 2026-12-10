@@ -900,6 +900,99 @@ describe('teeth over part of a body face need schema v55', () => {
       })
     ).toThrow(error);
   });
+
+  // Re-check findings (#3109).
+  const cleared = (
+    from: SerializedCommand,
+    featureId: FeatureId,
+    data: Record<string, unknown> = {}
+  ): SerializedCommand => ({
+    ...from,
+    kind: 'feature.update',
+    payload: { featureId, data, clearData: ['faceWidth'] }
+  });
+
+  it('refuses a patch setting a width it clears, as a load would', () => {
+    const added = gearBody(versioned(base, older), teeth);
+    const featureId = featureIdOf(added.document, 'gear');
+    expect(() =>
+      updateFeature(added.document, {
+        featureId,
+        data: { faceWidth: 6 },
+        clearData: ['faceWidth']
+      })
+    ).toThrow(error);
+    const gear = made(teeth);
+    const id = featureIdOf(gear.made, 'gear');
+    refuses(
+      logged(
+        base,
+        older,
+        gear.command,
+        cleared(gear.command, id, { faceWidth: 6 })
+      ),
+      error
+    );
+  });
+
+  it('reads an undo splice after the log it was spliced into', () => {
+    // A new gear, deleted, its id made again as whole-face teeth; then a
+    // width set and cleared on the teeth, kept only as a redo splice.
+    const fresh = made(newGear);
+    const id = featureIdOf(fresh.made, 'gear');
+    const onBody = reused(made(teeth).command, id);
+    const edit = transaction([
+      patch(fresh.command, id, { faceWidth: 6 }),
+      cleared(fresh.command, id)
+    ]);
+    const withSplice = (index: number) => {
+      const document = logged(base, older, fresh.command);
+      document.commandLog = [fresh.command, deleted(fresh.command, id), onBody];
+      document.editHistory = {
+        schemaVersion: 1,
+        projectId: document.projectId,
+        actorUserId: document.ownerUserId,
+        entries: [
+          {
+            id: 'entry_width',
+            label: 'Width',
+            changes: [
+              {
+                kind: 'splice',
+                field: 'commandLog',
+                index,
+                before: [],
+                after: [clone(edit)]
+              }
+            ]
+          }
+        ],
+        cursor: 0,
+        trimmed: 0
+      };
+      return document;
+    };
+    refuses(withSplice(3), error);
+    // Spliced in before the delete, the same edit is the new gear's.
+    accepts(withSplice(1));
+  });
+
+  it('refuses a target body given under a width the gear holds', () => {
+    // Unvalidated, as replay runs it: the retarget leaves a span on a body.
+    const fresh = made(newGear);
+    const id = featureIdOf(fresh.made, 'gear');
+    const retarget = patch(fresh.command, id, {
+      targetBodyId: base.bodyOrder[0]!,
+      faceHash: 1
+    });
+    refuses(
+      logged(base, older, fresh.command, retarget, cleared(fresh.command, id)),
+      error
+    );
+    accepts(
+      logged(base, older, fresh.command, cleared(fresh.command, id), retarget)
+    );
+  });
 });
 
 describe('a patch carrying a field only a thread has needs schema v53', () => {

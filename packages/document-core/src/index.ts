@@ -7944,6 +7944,15 @@ export function updateFeature(
     }
     if (feature.featureKind === 'gear') {
       assertGearContentSchema(input.data, document.schemaVersion);
+      // The patch as logged, which a load judges: its own fields too.
+      assertGearTeethSpanSchema(
+        input.data,
+        document.schemaVersion,
+        feature.data.featureKind === 'gear' &&
+          (feature.data.targetBodyId !== undefined ||
+            (input.data as { targetBodyId?: unknown }).targetBodyId !==
+              undefined)
+      );
     }
     if (feature.featureKind === 'hole') {
       assertHoleContentSchema(input.data, document.schemaVersion);
