@@ -1,14 +1,7 @@
 import { listFeaturesInOrder } from '@openzcad/document-core';
 import type { ProjectDocument, UnitSystem } from '@openzcad/shared';
-import type {
-  SectionViewSettings,
-  ViewportCameraState
-} from '@openzcad/viewport';
-import {
-  scaledCameraPose,
-  scaledSectionView,
-  storedUnitFactor
-} from './storedUnitView';
+import type { SectionViewSettings } from '@openzcad/viewport';
+import { scaledSectionView, storedUnitFactor } from './storedUnitView';
 
 /**
  * L03 save-state preview: while a saved version is on screen in place of the
@@ -28,8 +21,8 @@ import {
  * - a preview still building ends when `savePreviewContextKey` changes.
  *
  * #2431 adds what the camera and the model panels make of it:
- * - the camera follows the viewport's stored unit (`previewCameraPose`), so
- *   a version in another unit opens on the same place, not 25.4 times off;
+ * - a version drawn in another stored unit than the one on screen is fitted
+ *   (`previewFitsView`), so it opens framed, not 25.4 times off;
  * - Objects and History keep listing the project, and mark what the version
  *   on screen does not have (`previewedVersionContents`).
  */
@@ -191,46 +184,23 @@ export function viewportStoredUnits(
 }
 
 /**
- * #2431: the pose that frames, in the viewport's stored unit now, what the
- * camera on screen framed in `shownUnits`: a version saved before a unit
- * conversion is drawn in its old unit, and a camera left in the project's
- * opened on it 25.4 times too close (or too far). Null when the camera
- * needs no move: it is already in that unit, or there is none yet (the
- * viewer then frames what it is given).
+ * #2431: whether the view is fitted as the viewport starts drawing in
+ * `viewportUnits`. The camera on screen stands in the stored unit of what it
+ * framed: the project's as a version opens (`previewedUnits` null), the last
+ * previewed version's when moving straight to another. A version saved
+ * before a unit conversion is drawn in its old unit, and a camera left as it
+ * was opened on it 25.4 times too close (or too far). The view is fitted to
+ * the version instead, as the issue allows, rather than converting a camera
+ * that may be gliding or have no pose yet. The project's own pose is held
+ * meanwhile and put back when the preview closes.
  */
-export function previewCameraPose(
-  camera: ViewportCameraState | null,
-  shownUnits: UnitSystem,
-  viewportUnits: UnitSystem
-): ViewportCameraState | null {
-  if (!camera || shownUnits === viewportUnits) return null;
-  return scaledCameraPose(camera, storedUnitFactor(shownUnits, viewportUnits));
-}
-
-/**
- * #2431: the move for the camera as a version opens for preview. Only the
- * project's own pose, still the one on screen, is in the project's unit and
- * moves into the version's. When the project had none (nothing framed yet),
- * the viewer frames the version as it arrives, in the version's unit
- * already, and its pose stays as it is.
- */
-export function previewOpeningCameraPose(state: {
-  camera: ViewportCameraState | null;
-  /** The project's pose when its view was held for the preview. */
-  projectPose: ViewportCameraState | null;
+export function previewFitsView(state: {
+  /** The unit of the version on screen before this one; null on opening. */
+  previewedUnits: UnitSystem | null;
   projectUnits: UnitSystem;
   viewportUnits: UnitSystem;
-}): ViewportCameraState | null {
-  const { camera, projectPose } = state;
-  if (!camera || !projectPose || !samePose(camera, projectPose)) return null;
-  return previewCameraPose(camera, state.projectUnits, state.viewportUnits);
-}
-
-function samePose(a: ViewportCameraState, b: ViewportCameraState): boolean {
-  return (
-    a.position.every((value, axis) => value === b.position[axis]) &&
-    a.target.every((value, axis) => value === b.target[axis])
-  );
+}): boolean {
+  return (state.previewedUnits ?? state.projectUnits) !== state.viewportUnits;
 }
 
 /**

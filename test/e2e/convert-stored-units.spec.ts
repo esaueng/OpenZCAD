@@ -578,6 +578,11 @@ async function scalePerPixel(page: Page, unit: 'mm' | 'in') {
 
 async function fitView(page: Page) {
   await page.getByRole('button', { name: 'Fit view (F)' }).click();
+  await cameraSettled(page);
+}
+
+/** Waits for the camera to stop moving (a Fit glides). */
+async function cameraSettled(page: Page) {
   await expect.poll(() => cameraDistance(page), READY).toBeGreaterThan(0);
   // Let the framing settle before the rule is read.
   let previous = -1;
@@ -655,29 +660,28 @@ test(
     const notice = page.getByRole('region', { name: 'Save preview' });
     await expect(notice).toContainText(`Previewing “${CHECKPOINT}”`, READY);
 
-    // #2431: it opens on the view the project had, not clipped. The camera
-    // moves into the version's millimetres (25.4 times further out in its
-    // numbers), so the scale rule reads what it read on the project; it
-    // opened at the project's numbers, a face filling the viewport and the
-    // rule reading 0.02 in.
+    // #2431: drawn in another unit than the project, the version opens
+    // fitted, not clipped. It opened at the project's numbers, a face
+    // filling the viewport and the rule reading 0.02 in. Fitted, the camera
+    // stands in the version's millimetres, 25.4 times further out than the
+    // project's fitted inches, and the same box reads the same scale.
     await expect
       .poll(async () => (await cameraDistance(page)) / liveDistance, READY)
-      .toBeCloseTo(25.4, 1);
-    expect((await scalePerPixel(page, 'in')) / live).toBeCloseTo(1, 2);
+      .toBeGreaterThan(20);
+    await cameraSettled(page);
+    const opened = await cameraDistance(page);
+    expect(opened / liveDistance).toBeCloseTo(25.4, 1);
+    const previewed = await scalePerPixel(page, 'in');
+    expect(previewed / live).toBeCloseTo(1, 2);
 
     // The pin was taken on the project's geometry: not drawn over the
     // version's.
     await expect(pins).toHaveCount(0);
-    // The same box, fitted the same way, reads the same scale: its
-    // millimetre coordinates are not read as inches.
+    // It is the fitted view: Fit leaves it where it opened.
     await fitView(page);
-    const previewed = await scalePerPixel(page, 'in');
-    expect(previewed / live).toBeGreaterThan(0.5);
-    expect(previewed / live).toBeLessThan(2);
+    expect((await cameraDistance(page)) / opened).toBeCloseTo(1, 3);
+    expect((await scalePerPixel(page, 'in')) / previewed).toBeCloseTo(1, 2);
     await expect(notice).toBeVisible();
-    // Fitted to the version, the camera stands in its millimetres: 25.4
-    // times further out than the project's inches put it.
-    expect((await cameraDistance(page)) / liveDistance).toBeGreaterThan(10);
 
     // #2422: an edge picked on the version reads its millimetres in the
     // project's inches: about 1 in for a box edge, not its mm number.

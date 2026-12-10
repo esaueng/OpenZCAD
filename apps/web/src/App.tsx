@@ -168,8 +168,7 @@ import {
   savePreviewContextKey,
   viewportMeasurementAnnotations,
   viewportOverlayDocument,
-  previewCameraPose,
-  previewOpeningCameraPose,
+  previewFitsView,
   previewedVersionContents,
   viewportSectionView,
   viewportStoredUnits,
@@ -5131,7 +5130,6 @@ export function App() {
     restoredCamera: restoredProjectCamera,
     apply: applyProjectView,
     snapshot: projectViewSnapshot,
-    shownCamera: shownCameraPose,
     onCameraChange: updateCameraPose,
     onCameraSettled: persistCameraPose,
     persistSection: persistSectionView,
@@ -5151,8 +5149,6 @@ export function App() {
   // #2431: the latest render's, for a preview that lands after an await.
   const suspendProjectViewRef = useRef(suspendProjectView);
   suspendProjectViewRef.current = suspendProjectView;
-  // #2431: the project's pose as its view was held for a preview.
-  const previewProjectPoseRef = useRef<ViewportCameraState | null>(null);
   // Read at callback time: the section slider's release handler runs after
   // the change that moved it.
   const viewerSettingsRef = useRef(viewerSettings);
@@ -13825,15 +13821,12 @@ export function App() {
       // conversion made elsewhere): the mounted viewer does not reread its
       // initial view, so the live camera lands on the rescaled pose here.
       // The unit-change hook then finds the view already in this unit.
-      if (refreshed?.pose)
+      if (refreshed)
         requestView({
           pose: refreshed.pose,
           projection: refreshed.projection,
           instant: true
         });
-      // #2431: the refresh ended a preview, and the project has no pose to
-      // go back to: the camera on screen framed the version.
-      else if (refreshed) keepPreviewedViewIn(normalized.units);
     }
     if (rememberProject) {
       rememberActiveProject(
@@ -17198,21 +17191,6 @@ export function App() {
     }
   }
 
-  /**
-   * #2431: a preview ended with no pose of the project's to go back to (none
-   * was reported before the version opened). The view on screen stays, as
-   * it did before the camera followed the version's unit, but moved into
-   * `units`: it frames the version's place in the version's stored unit.
-   * At once, so no frame of it is reported or remembered in the wrong unit.
-   */
-  function keepPreviewedViewIn(units: UnitSystem) {
-    const shownUnits = previewCameraUnitsRef.current;
-    const pose = shownUnits
-      ? previewCameraPose(shownCameraPose(), shownUnits, units)
-      : null;
-    if (pose) requestView({ pose, projection, instant: true });
-  }
-
   function requestView(view: ViewRequestTarget) {
     setViewRequest({
       view,
@@ -17765,48 +17743,37 @@ export function App() {
           projection: restored.projection,
           instant: true
         });
-      // #2431: the project had no pose when the version was opened (nothing
-      // reported one yet), so the camera on screen framed the version.
-      else {
-        const project = managerRef.current?.document;
-        if (project?.projectId === projectId)
-          keepPreviewedViewIn(project.units);
-      }
     };
     // Entered and left with the preview alone; the handlers are the entering
     // render's, which is the one that knows what to put back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savePreviewActive]);
 
-  // #2431: the camera on screen stands in the stored unit of the document it
-  // frames. A version saved before a unit conversion is drawn in its old
-  // unit, so opening it (or moving from one version to another saved in a
-  // different unit) moves the camera to the same place in that unit, at
-  // once; left in the project's, a millimetre version opened 25.4 times too
-  // close. Closing puts the project's own pose back (the effect above).
-  const previewCameraUnitsRef = useRef<UnitSystem | null>(null);
+  // #2431: the camera on screen stands in the stored unit of what it framed.
+  // A version saved before a unit conversion is drawn in its old unit, so
+  // opening it (or moving straight to a version saved in another unit) fits
+  // the view to it; left as it was, a millimetre version opened 25.4 times
+  // too close. The project's pose is held meanwhile, and closing puts it
+  // back (the effect above). Asked for after the version's bodies are in
+  // the viewer: the viewer's effects ran in the commit that drew them.
+  const previewedUnitsRef = useRef<UnitSystem | null>(null);
   useEffect(() => {
     if (!savePreviewActive || !doc || !viewportUnits) {
-      previewCameraUnitsRef.current = null;
+      previewedUnitsRef.current = null;
       return;
     }
-    const shownUnits = previewCameraUnitsRef.current;
-    previewCameraUnitsRef.current = viewportUnits;
-    // Opening: the project's pose moves, unless the viewer has framed the
-    // version itself (the project had none). From one version to another:
-    // the pose on screen is the last version's, in its unit.
-    const pose =
-      shownUnits === null
-        ? previewOpeningCameraPose({
-            camera: shownCameraPose(),
-            projectPose: previewProjectPoseRef.current,
-            projectUnits: doc.units,
-            viewportUnits
-          })
-        : previewCameraPose(shownCameraPose(), shownUnits, viewportUnits);
-    if (pose) requestView({ pose, projection, instant: true });
-    // Moved only when what the viewport draws changes unit; the project's
-    // own unit does not change while a version is previewed (editing is off).
+    const previewedUnits = previewedUnitsRef.current;
+    previewedUnitsRef.current = viewportUnits;
+    if (
+      previewFitsView({
+        previewedUnits,
+        projectUnits: doc.units,
+        viewportUnits
+      })
+    )
+      requestFit();
+    // Only when what the viewport draws changes unit; the project's own unit
+    // does not change while a version is previewed (editing is off).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savePreviewActive, viewportUnits]);
 
@@ -21567,8 +21534,6 @@ export function App() {
       // effects, which run before App's: held there, the version's pose in
       // its unit was put back (or rescaled) as the project's. A version
       // already previewed keeps the hold it has.
-      if (!savePreviewActiveRef.current)
-        previewProjectPoseRef.current = shownCameraPose();
       suspendProjectViewRef.current();
       setPreviewDoc(shown);
       setSavePreview({

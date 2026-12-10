@@ -534,8 +534,8 @@ describe('I03: an account refresh of the open project in another unit', () => {
       request = view.result.current.restore('refresh', defaults, 'inch', 'mm');
     });
     expect(request!.projection).toBe('perspective');
-    expect(request!.pose!.position[0]).toBeCloseTo(10, 12);
-    expect(request!.pose!.target[0]).toBeCloseTo(1, 12);
+    expect(request!.pose.position[0]).toBeCloseTo(10, 12);
+    expect(request!.pose.target[0]).toBeCloseTo(1, 12);
     expect(view.result.current.snapshot()?.camera.position[0]).toBeCloseTo(
       10,
       12
@@ -816,9 +816,9 @@ describe('a view held while something else is on screen (#2422)', () => {
       );
     });
     settledPose.position.forEach((value, axis) =>
-      expect(request!.pose!.position[axis]).toBeCloseTo(value * 25.4, 9)
+      expect(request!.pose.position[axis]).toBeCloseTo(value * 25.4, 9)
     );
-    expect(request!.pose!.orthographicHalfHeight).toBeCloseTo(72 * 25.4, 9);
+    expect(request!.pose.orthographicHalfHeight).toBeCloseTo(72 * 25.4, 9);
     expect(result.current.snapshot()?.camera).toEqual(request!.pose);
     // The hold ended with it: nothing is left for the preview's close.
     let landed: ReturnType<typeof result.current.resume> = null;
@@ -840,10 +840,11 @@ describe('a view held while something else is on screen (#2422)', () => {
     expect(result.current.snapshot()?.camera).toEqual(settledPose);
   });
 
-  it('asks for the project to be framed afresh when a refresh ends a hold with no pose (#2431)', () => {
+  it('adopts nothing of the version’s framing when a refresh ends a hold with no pose (#2431)', () => {
     // An empty project with no remembered view: the hold has no pose, and
-    // the camera on screen frames the version. The refresh says so instead
-    // of leaving the viewer on the version's framing.
+    // the camera on screen frames the version. There is no project pose to
+    // send the viewer to, so the refresh asks for no move (as before #2431),
+    // and the version's framing is not taken as the project's.
     const { result } = renderHook(() => useProjectView('empty-project'));
     act(() => {
       result.current.restore('empty-project', defaults, 'inch');
@@ -854,14 +855,8 @@ describe('a view held while something else is on screen (#2422)', () => {
     act(() => {
       request = result.current.restore('empty-project', defaults, 'mm');
     });
-    expect(request).toEqual({ pose: null, projection: 'perspective' });
-    // Nothing of the version's framing is the project's.
-    expect(result.current.snapshot()).toBeNull();
-    // Without a hold the same restore is no refresh at all.
-    act(() => {
-      request = result.current.restore('empty-project', defaults, 'mm');
-    });
     expect(request).toBeNull();
+    expect(result.current.snapshot()).toBeNull();
   });
 
   it('remembers again once resumed', () => {

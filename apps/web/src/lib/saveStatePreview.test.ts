@@ -9,7 +9,6 @@ import {
   type DerivedBodyRepresentation,
   type SketchId
 } from '@openzcad/shared';
-import type { ViewportCameraState } from '@openzcad/viewport';
 import {
   PREVIEW_LIVE_OUTPUTS,
   SAVE_PREVIEW_ACCOUNT_REASON,
@@ -19,9 +18,8 @@ import {
   SAVE_PREVIEW_SHARE_REASON,
   SAVE_PREVIEW_SKETCH_REASON,
   SAVE_PREVIEW_VIEW_REASON,
-  previewCameraPose,
+  previewFitsView,
   previewLiveOutputRefusal,
-  previewOpeningCameraPose,
   previewedVersionContents,
   previewedVersionPanelNote,
   projectSectionView,
@@ -349,75 +347,53 @@ describe('savePreviewBlockedReason (#2424)', () => {
   });
 });
 
-describe('the camera over a previewed version (#2431)', () => {
-  const inches: ViewportCameraState = {
-    position: [2, -3, 1.5],
-    target: [0.5, 0.5, 0.5],
-    up: [0, 0, 1],
-    orthographicHalfHeight: 1.25
-  } as ViewportCameraState;
-
-  it('frames a millimetre version opened over an inch project in millimetres', () => {
-    // The project's camera stood 3.6 in from a 1 in box; the version's box
-    // is 25.4 mm, so the same view stands 25.4 times further out in its
-    // numbers (the reported bug opened it at the project's numbers, with a
-    // face filling the viewport and the ruler reading 0.02 in).
-    const pose = previewCameraPose(inches, 'inch', 'mm')!;
-    expect(pose.position[0]).toBeCloseTo(50.8, 9);
-    expect(pose.position[1]).toBeCloseTo(-76.2, 9);
-    expect(pose.position[2]).toBeCloseTo(38.1, 9);
-    expect(pose.target[0]).toBeCloseTo(12.7, 9);
-    expect(pose.orthographicHalfHeight).toBeCloseTo(31.75, 9);
-    expect(pose.up).toEqual([0, 0, 1]);
-  });
-
-  it('moves back by the inverse factor between versions in different units', () => {
-    const mm = previewCameraPose(inches, 'inch', 'mm')!;
-    const back = previewCameraPose(mm, 'mm', 'inch')!;
-    back.position.forEach((value, axis) =>
-      expect(value).toBeCloseTo(inches.position[axis]!, 9)
-    );
-    expect(back.orthographicHalfHeight).toBeCloseTo(1.25, 9);
-  });
-
-  it('moves the project’s pose as a version opens, never a pose the viewer framed the version with', () => {
-    const opening = {
-      projectUnits: 'inch' as const,
-      viewportUnits: 'mm' as const
-    };
-    // The project's pose is still on screen: it moves into millimetres.
-    const moved = previewOpeningCameraPose({
-      ...opening,
-      camera: { ...inches },
-      projectPose: inches
-    })!;
-    expect(moved.position[0]).toBeCloseTo(50.8, 9);
-    // The project had none: the viewer framed the version as it arrived,
-    // in the version's millimetres already, so it is not scaled again.
-    const framed: ViewportCameraState = {
-      ...inches,
-      position: [50.8, -76.2, 38.1]
-    };
+describe('the view over a previewed version in another unit (#2431)', () => {
+  it('fits a version drawn in another unit than the project as it opens', () => {
+    // The reported bug: a millimetre version opened over an inch project at
+    // the project's numbers, a face filling the viewport and the ruler
+    // reading 0.02 in.
     expect(
-      previewOpeningCameraPose({
-        ...opening,
-        camera: framed,
-        projectPose: null
+      previewFitsView({
+        previewedUnits: null,
+        projectUnits: 'inch',
+        viewportUnits: 'mm'
       })
-    ).toBeNull();
-    // Nor when something else moved it from the project's pose meanwhile.
+    ).toBe(true);
     expect(
-      previewOpeningCameraPose({
-        ...opening,
-        camera: framed,
-        projectPose: inches
+      previewFitsView({
+        previewedUnits: null,
+        projectUnits: 'mm',
+        viewportUnits: 'inch'
       })
-    ).toBeNull();
+    ).toBe(true);
   });
 
-  it('leaves the camera alone in the same unit, or with no pose yet', () => {
-    expect(previewCameraPose(inches, 'inch', 'inch')).toBeNull();
-    expect(previewCameraPose(null, 'inch', 'mm')).toBeNull();
+  it('leaves the project’s view as it is over a version in its own unit', () => {
+    expect(
+      previewFitsView({
+        previewedUnits: null,
+        projectUnits: 'inch',
+        viewportUnits: 'inch'
+      })
+    ).toBe(false);
+  });
+
+  it('fits again only when moving straight to a version in another unit', () => {
+    // The camera then frames the last version, in that version's unit.
+    expect(
+      previewFitsView({
+        previewedUnits: 'mm',
+        projectUnits: 'inch',
+        viewportUnits: 'inch'
+      })
+    ).toBe(true);
+    expect(
+      previewFitsView({
+        previewedUnits: 'mm',
+        projectUnits: 'inch',
+        viewportUnits: 'mm'
+      })
+    ).toBe(false);
   });
 });
 
@@ -487,19 +463,15 @@ describe('the project view held over a previewed version (#2431)', () => {
     expect(app).toMatch(/suspendProjectViewRef\.current = suspendProjectView;/);
   });
 
-  it('keeps the view in the project’s unit when it ends with no pose to go back to', () => {
-    // The hold has no pose when nothing had reported one: the camera on
-    // screen framed the version, in its unit. Closing it (or a refresh
-    // ending it) keeps that view, moved into the project's unit at once.
-    expect(app).toMatch(
-      /if \(restored\.pose\)\s+requestView\(\{[\s\S]{0,200}?\}\);[\s\S]{0,400}?else \{[\s\S]{0,200}?keepPreviewedViewIn\(project\.units\);/
-    );
-    expect(app).toMatch(
-      /if \(refreshed\?\.pose\)[\s\S]{0,400}?else if \(refreshed\) keepPreviewedViewIn\(normalized\.units\);/
-    );
-    expect(app).toMatch(
-      /function keepPreviewedViewIn\(units: UnitSystem\) \{\s+const shownUnits = previewCameraUnitsRef\.current;[\s\S]{0,200}?previewCameraPose\(shownCameraPose\(\), shownUnits, units\)[\s\S]{0,120}?instant: true/
-    );
+  it('fits the view when what the viewport draws changes unit, and converts no camera', () => {
+    const start = app.indexOf('const previewedUnitsRef = useRef<');
+    const effect = app.slice(start, app.indexOf('\n  }, [', start) + 50);
+    expect(start).toBeGreaterThan(0);
+    expect(effect).toMatch(/previewFitsView\(\{[\s\S]{0,120}?\}\)\s+\)\s+requestFit\(\);/);
+    expect(effect).toContain('}, [savePreviewActive, viewportUnits]);');
+    // The owner chose fitting over moving the live camera between units:
+    // a camera with no pose, or gliding, made every conversion race.
+    expect(app).not.toMatch(/previewCameraPose|keepPreviewedViewIn/);
   });
 
   it('is let go when a preview it was held for never comes on screen', () => {

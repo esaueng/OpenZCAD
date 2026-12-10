@@ -92,16 +92,7 @@ export interface ProjectView {
      * `overrideSaved` is set.
      */
     initialHidden?: { bodyIds: readonly string[]; overrideSaved?: boolean }
-  ): {
-    /**
-     * The pose the mounted viewer lands on. Null only when this restore
-     * ended a hold (#2431) and the project has no pose at all: the camera
-     * on screen frames a previewed version, in that version's unit, and the
-     * caller keeps that view in the project's unit.
-     */
-    pose: ViewportCameraState | null;
-    projection: ProjectionMode;
-  } | null;
+  ): { pose: ViewportCameraState; projection: ProjectionMode } | null;
   /** The viewport reported a live pose; keep it immediately available. */
   onCameraChange(projectId: string | null, camera: ViewportCameraState): void;
   /** The viewport pose settled; persist the final pose against this project. */
@@ -130,11 +121,6 @@ export interface ProjectView {
    * screen then is not the project's view.
    */
   snapshot(): ProjectViewSnapshot | null;
-  /**
-   * The pose on screen, suspended or not: while a saved version is
-   * previewed it frames the version, in that version's stored unit (#2431).
-   */
-  shownCamera(): ViewportCameraState | null;
   /**
    * Something else is on screen in the project's place (a saved version
    * previewed): the project's view is held as it stands, and nothing the
@@ -468,7 +454,6 @@ export function useProjectView(
           units
         });
       }
-      if (held) return { pose: refreshed, projection };
       return refreshed ? { pose: refreshed, projection } : null;
     },
     onCameraChange(_id, camera) {
@@ -539,9 +524,6 @@ export function useProjectView(
               : {})
           }
         : null;
-    },
-    shownCamera() {
-      return cameraRef.current;
     },
     apply(view) {
       cameraRef.current = view.camera;
