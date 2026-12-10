@@ -9662,6 +9662,10 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   // loaded, so the export (one sheet or all) says so rather than wait.
   const bomStalled =
     bomWaiting && !keptDrawing ? (props.assemblyRowsStalled ?? null) : null;
+  // A ready sheet whose parts list is stalled cannot export, whatever its
+  // views or rows are still doing: the batch stops on it at once. Never a
+  // pending model, which the batch waits for.
+  const bomStops = bomStalled !== null && sheetReady;
   // #2840: a kept drawing held for its pinned parts waits on an Update; when
   // a failed feature or a deleted body withholds the Update, that is said
   // first, as what to do.
@@ -9694,6 +9698,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   setExportStatus.current = props.onStatus;
   const exportPending =
     !failureBlocks &&
+    !bomStops &&
     (status?.kind === 'pending' ||
       rowsBuilding ||
       (sheetReady &&
