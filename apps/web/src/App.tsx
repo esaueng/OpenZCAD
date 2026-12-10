@@ -900,7 +900,6 @@ import {
 import { sectionLabel, sectionName } from './lib/sectionPlaneLabels';
 import { StatusActivityLog } from './components/StatusActivityLog';
 import { recordActivity } from './lib/activityLog';
-import { reportProjectListingFailure } from './lib/projectListingFailure';
 import {
   WORKSPACE_MODE_OPTIONS,
   knownDeviceOnlyProject
@@ -1622,6 +1621,16 @@ const loadUnitsConversionRun = () =>
   });
 /** Settings → Delete cloud data, loaded with the confirmed action. */
 const cloudDataDeletionRun = () => import('./lib/cloudDataDeletionRun');
+/**
+ * Why the account's project list could not be read, for the console and the
+ * activity log: a report only, loaded with the failure it reports. A chunk
+ * that cannot load (offline, a deploy) drops the report, never the listing.
+ */
+const reportProjectListingFailure = (error: unknown) =>
+  void import('./lib/projectListingFailure').then(
+    (module) => module.reportProjectListingFailure(error),
+    () => undefined
+  );
 /** Restoring an unreadable account copy from this device. */
 const accountProjectRestoreRun = () => import('./lib/accountProjectRestoreRun');
 /** Settings → Sign out, after its guard (see the module). */
@@ -47800,6 +47809,8 @@ export function App() {
                 document={doc}
                 bodies={doc.derived.bodyRepresentations}
                 geometryPending={!geometry.isReadyFor(doc)}
+                geometryStall={geometry.stall}
+                geometryLiveSequence={geometry.liveSequence}
                 failedBodies={failedHistoryBodies}
                 failedFeatures={failedHistoryFeatureNames}
                 rebuildProgress={

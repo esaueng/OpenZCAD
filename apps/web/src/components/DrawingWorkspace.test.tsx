@@ -1,3 +1,4 @@
+import type { LiveStall } from '../lib/liveStall';
 import {
   act,
   cleanup,
@@ -234,6 +235,8 @@ function setup(
     straightEdges?: boolean;
     editDisabledReason?: string | null;
     geometryPending?: boolean;
+    /** #3000: what the pending model will not finish by itself. */
+    geometryStall?: LiveStall | null;
     previewAnnotations?: Parameters<
       typeof DrawingWorkspace
     >[0]['previewAnnotations'];
@@ -261,11 +264,15 @@ function setup(
   const onCommand = vi.fn((_command: AnyCommand) => true);
   const onStatus = vi.fn();
   const onAnnounceUndoable = vi.fn();
-  const workspace = (
+  const workspaceFor = (model: {
+    geometryPending?: boolean;
+    geometryStall?: LiveStall | null;
+  }) => (
     <DrawingWorkspace
       document={document}
       bodies={bodies}
-      geometryPending={options.geometryPending ?? false}
+      geometryPending={model.geometryPending ?? false}
+      geometryStall={model.geometryStall ?? null}
       previewAnnotations={options.previewAnnotations}
       defaultBodyIds={[bodyId]}
       requestTessellation={displayTessellation(bodies)}
@@ -276,7 +283,8 @@ function setup(
       onToolBridge={options.onToolBridge}
     />
   );
-  render(
+  const workspace = workspaceFor(options);
+  const { rerender } = render(
     options.compact ? (
       <CompactTrayHostContext.Provider value={{ host: null, setHost() {} }}>
         {workspace}
@@ -285,7 +293,10 @@ function setup(
       workspace
     )
   );
-  return { onCommand, onStatus, onAnnounceUndoable };
+  /** The same workspace, given the model's state anew (not compact). */
+  const updateModel = (model: Parameters<typeof workspaceFor>[0]) =>
+    rerender(workspaceFor(model));
+  return { onCommand, onStatus, onAnnounceUndoable, updateModel };
 }
 
 function starter(fingerprint: string): DrawingSheet {
@@ -388,6 +399,83 @@ describe('DrawingWorkspace', () => {
     expect(
       screen.getByRole('tab', { name: 'Sheet 1', selected: true })
     ).toBeInTheDocument();
+  });
+
+  it('waits for a pending model through every sheet, and stops once it never finishes (#3000)', async () => {
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const sheet = starter(fingerprint);
+    const later = {
+      ...starter(fingerprint),
+      sheetId: createDrawingSheetId(),
+      name: 'Sheet 2'
+    };
+    const { onStatus, updateModel } = setup({
+      sheet,
+      additionalSheets: [later],
+      geometryPending: true
+    });
+    savePdf.mockClear();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    // Pending, as after a reload: the batch waits for the restore.
+    expect(
+      await screen.findByText('Preparing sheet 1 of 2: Sheet 1')
+    ).toBeInTheDocument();
+    updateModel({ geometryPending: true, geometryStall: null });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByText('Preparing sheet 1 of 2: Sheet 1')).toBeVisible();
+    expect(onStatus).not.toHaveBeenCalled();
+    // Never finishing: the batch stops at once, naming why.
+    const reason =
+      'The model could not be rebuilt: Kernel chunk missing. Edit the model or reload the page to try again.';
+    // Out of restarts: no document will be built.
+    updateModel({ geometryPending: true, geometryStall: { reason } });
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(`Sheet 1: ${reason}`)
+    );
+    expect(screen.queryByText(/Preparing sheet/)).toBeNull();
+    expect(savePdf).not.toHaveBeenCalled();
+    // The sheet's own export says it too, in place of waiting.
+    expect(screen.getByRole('button', { name: 'Export PDF' })).toHaveAttribute(
+      'title',
+      reason
+    );
+  });
+
+  it('exports every sheet once a pending model finishes, a stall read only while pending (#3000)', async () => {
+    const fingerprint = drawingSourceFingerprint({ [bodyId]: cube() }, [
+      bodyId
+    ])!;
+    const sheet = starter(fingerprint);
+    const later = {
+      ...starter(fingerprint),
+      sheetId: createDrawingSheetId(),
+      name: 'Sheet 2'
+    };
+    const { onStatus, updateModel } = setup({
+      sheet,
+      additionalSheets: [later],
+      geometryPending: true
+    });
+    savePdf.mockClear();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Export all sheets PDF' })
+    );
+    await screen.findByText('Preparing sheet 1 of 2: Sheet 1');
+    // A stall said of a model no longer pending is not read.
+    updateModel({
+      geometryPending: false,
+      geometryStall: { reason: 'Stale stall.' }
+    });
+    await waitFor(() => expect(savePdf).toHaveBeenCalledOnce());
+    await waitFor(() =>
+      expect(onStatus).toHaveBeenCalledWith(
+        expect.stringMatching(/^Exported 2 sheets to /)
+      )
+    );
   });
 
   it('offers a new sheet on the stage only outside the phone', () => {
