@@ -745,9 +745,9 @@ test(
     await offset.fill('10');
     await expect.poll(imageCenter).toEqual(moved(built!.center));
     await page.getByRole('button', { name: 'Apply', exact: true }).click();
-    await expect(
-      page.locator('.feature-row', { hasText: 'Sheet plane' })
-    ).toBeVisible();
+    // Apply preflights a rebuild before it commits and closes the card; until
+    // then the draft alone would satisfy the checks below.
+    await expect(offset).toHaveCount(0, { timeout: 60_000 });
     await expect
       .poll(async () => rounded((await sheetOrigin())!), { timeout: 30_000 })
       .toEqual(moved(planeBuilt));
