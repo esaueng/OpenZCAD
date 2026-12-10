@@ -469,6 +469,52 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(fixture.manager.document.assembly?.joints[0]?.values).toEqual([30]);
   });
 
+  it('saves nothing from a joint slider that only takes and leaves focus over an Animate sweep (#2992)', () => {
+    const fixture = scissorsManager({ joint: true });
+    select(() => assemblyRuntime.selectJoint('joint_pin'));
+    const { commands } = renderPanel(fixture);
+    const saved = fixture.manager.document.assembly?.joints[0]?.values;
+    const slider = screen.getByRole('slider', { name: 'Angle slider' });
+    const tabThrough = () => {
+      // Tab's key-up lands on the slider it moved to; Tab again leaves it.
+      act(() => slider.focus());
+      fireEvent.keyUp(slider, { key: 'Tab' });
+      fireEvent.pointerUp(slider);
+      act(() => slider.blur());
+    };
+    const frame = (value: number) =>
+      select(() =>
+        assemblyRuntime.setOverrides(new Map([['joint_pin', [value]]]), [
+          { jointId: 'joint_pin', dof: 0 }
+        ])
+      );
+
+    // A sweep still playing: the frame it shows is not an edit.
+    select(() => assemblyRuntime.startJointSweep('joint_pin', 0, 'loop', 1));
+    frame(40);
+    tabThrough();
+    expect(commands).toEqual([]);
+    expect(getAssemblyRuntime().playback).toMatchObject({ kind: 'joint' });
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual([40]);
+
+    // A `once` sweep that ended, its last frame left showing.
+    select(() => assemblyRuntime.stop());
+    frame(90);
+    tabThrough();
+    expect(commands).toEqual([]);
+    expect(fixture.manager.document.assembly?.joints[0]?.values).toEqual(saved);
+    expect(getAssemblyRuntime().overrides.get('joint_pin')).toEqual([90]);
+
+    // A value actually set over that pose still saves, once.
+    fireEvent.change(slider, { target: { value: '30' } });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    act(() => slider.blur());
+    expect(commands).toEqual([
+      { kind: 'assembly.pose.set', payload: { values: { joint_pin: [30] } } }
+    ]);
+    expect(fixture.manager.document.assembly?.joints[0]?.values).toEqual([30]);
+  });
+
   it('chooses which of a ball’s turns a drag in the view sets (#2379)', () => {
     const fixture = scissorsManager({ joint: true, ball: true });
     select(() => assemblyRuntime.selectJoint('joint_pin'));
