@@ -439,6 +439,14 @@ export function AssemblyMotionInterference({
   const quietRest = quiet.filter((pair) => pair.atRest).length;
   const quietMoving = quiet.length - quietHeld - quietRest;
   const unchecked = done ? done.report.unchecked.length : 0;
+  // #2313: the even positions, one step apart, and those added between
+  // them where a pair's result turns. Only the even ones are a step apart,
+  // so the two are counted apart. (A sweep with no pair to check has
+  // checked none of its positions.)
+  const evenly = done
+    ? Math.min(done.report.checked, done.report.positions.length)
+    : 0;
+  const refined = done ? done.report.checked - evenly : 0;
 
   const pairValue = (pair: AssemblySweptPair, unit: AssemblyDofUnit | 's') => {
     if (pair.overlaps.length > 0)
@@ -658,7 +666,7 @@ export function AssemblyMotionInterference({
               .join(' · ')}
           </p>
           <p className="assembly-muted">
-            {`Sampled: ${plural(done.report.checked, 'position')}, every ${format(done.report.step, done.unit)}, with each start and end found to within ${format(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
+            {`Sampled: ${plural(evenly, 'position')}, every ${format(done.report.step, done.unit)}${refined > 0 ? `, plus ${refined} more between them where a result changes` : ''}, with each start and end found to within ${format(done.report.resolution, done.unit)} where the positions beside it could be checked exactly. An overlap shorter than one step can fall between positions.`}
           </p>
         </>
       ) : null}
