@@ -942,10 +942,19 @@ it, is not open, so nothing that worked on `main` for it is refused.
   checked; the sweep fails, naming the loop.
 - **Parts pinned to another row.** Only a build of that row says what
   it shows of the part (a suppressed feature can pass its input body
-  through, a Show cell can hide it), and the interference checks cannot
-  build it. A declined loop through such a part is judged as stored, as a
-  driven loop is since slice 4: the check is never run on an open pose,
-  and it is refused even where the row leaves the part out (#2914).
+  through, a Show cell can hide it), so the main thread counts such a part
+  present and judges a loop through it as stored, driven or declined. When
+  a loop refuses the rest check or a sweep only through such parts
+  (leaving them all out lifts it, `rowsDecide`), Check and Sweep first ask
+  the worker to build their rows and resolve the parts at no position
+  (`assemblyRowLeftOutParts`); the worker names the parts whose row shows
+  no body (`leftOut`), never one it shows without exact solids (a mesh
+  reference). Those are missing, as Assemble draws them, and the loop is
+  judged again without them; it is refused only if it is still open. A
+  build that was not clean leaves every part present, so the check is
+  never run on an open pose. A sweep takes the rest check's verdicts for
+  the pairs it leaves at rest only when both left out the same parts
+  (#2914).
 - **Keying.** Every edit of a study's keys in the timeline (Key pose, Key
   at playhead, a key's value, moving or deleting a key) asks
   `studyKeyLoopRefusal`. When it changes any key of a declined loop's motions,

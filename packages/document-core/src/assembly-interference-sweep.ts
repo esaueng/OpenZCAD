@@ -33,7 +33,10 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import { isLiveAssemblyBody } from './assembly-bom';
-import { assemblyCheckComponents } from './assembly-interference';
+import {
+  assemblyCheckComponents,
+  assemblyRowsDecideLoop
+} from './assembly-interference';
 
 /**
  * AS04 interference through motion (no schema change: a read-only query).
@@ -433,20 +436,34 @@ export function assemblySweepGroundedRefusal(
  * unknown joint or study, a rigid joint, an unlimited slide, a joint
  * grounded at both ends ({@link assemblySweepGroundedRefusal}), an empty
  * study, or a motion that moves no pair of parts relative to each other.
+ *
+ * #2914: a part pinned to another row counts as present until its row is
+ * built. When a loop refuses the sweep only through such parts (leaving
+ * them all out lifts it), `rowsDecide` names them: the sweep first has the
+ * worker resolve them (`assemblyRowLeftOutParts`) and plans again with the
+ * ones it leaves out (`leftOut`), which are then missing.
  */
 export function planAssemblySweep(
   document: ProjectDocument,
   source: AssemblySweepSource,
   isLive: (bodyId: BodyId) => boolean = (bodyId) =>
-    isLiveAssemblyBody(document, bodyId)
-): { ok: true; plan: AssemblySweepPlan } | { ok: false; reason: string } {
+    isLiveAssemblyBody(document, bodyId),
+  leftOut: ReadonlySet<string> = new Set()
+):
+  | { ok: true; plan: AssemblySweepPlan }
+  | {
+      ok: false;
+      reason: string;
+      /** The pinned parts whose rows decide the refusal (#2914). */
+      rowsDecide?: string[];
+    } {
   const set = document.assembly;
   if (!set || set.components.length < 2)
     return {
       ok: false,
       reason: 'Add a second part to check for interference.'
     };
-  const checked = assemblyCheckComponents(document, isLive);
+  const checked = assemblyCheckComponents(document, isLive, leftOut);
   const stale = new Set(checked.missing);
   const rest = solveAssembly(set, undefined, undefined, stale);
   const millimetres = unitMillimetres(document.units);
@@ -498,21 +515,33 @@ export function planAssemblySweep(
       Math.max(SWEEP_MIN_STEPS, Math.ceil(to * SWEEP_STUDY_STEPS_PER_S))
     );
   }
-  const loopRefusal = sweepLoopRefusal(set, source, millimetres, stale);
-  if (loopRefusal) return { ok: false, reason: loopRefusal };
   const positions = Array.from(
     { length: steps + 1 },
     (_, index) => from + ((to - from) * index) / steps
   );
   positions[steps] = to;
-  const declinedRefusal = sweepDeclinedLoopRefusal(
-    set,
-    source,
-    positions,
-    millimetres,
-    stale
-  );
-  if (declinedRefusal) return { ok: false, reason: declinedRefusal };
+  const loopRefusal = (staleComponents: ReadonlySet<string>) =>
+    sweepLoopRefusal(set, source, millimetres, staleComponents) ??
+    sweepDeclinedLoopRefusal(
+      set,
+      source,
+      positions,
+      millimetres,
+      staleComponents
+    );
+  const refusal = loopRefusal(stale);
+  if (refusal) {
+    const rowsDecide = assemblyRowsDecideLoop(
+      document,
+      (rows) => loopRefusal(new Set([...stale, ...rows])),
+      isLive
+    ).filter((componentId) => !leftOut.has(componentId));
+    return {
+      ok: false,
+      reason: refusal,
+      ...(rowsDecide.length > 0 ? { rowsDecide } : {})
+    };
+  }
   const poses = positions.map((at) =>
     assemblySweepPoses(set, source, at, stale, millimetres)
   );
@@ -1103,6 +1132,8 @@ export type AssemblySweepCheck = (
   provisional?: true;
   /** As `AssemblyInterferenceReport.unbuilt`. */
   unbuilt?: true;
+  /** As `AssemblySweepWorkerReport.leftOut` (#2914). */
+  leftOut?: string[];
 }>;
 
 let sweepsRun = 0;

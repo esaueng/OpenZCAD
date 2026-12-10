@@ -611,6 +611,29 @@ export interface AssemblyDragSpec {
 }
 
 /**
+ * The world axis a ball joint's Turn Z moves the parent about when the
+ * joint is reached from its child side. The motion is Rz·Ry·Rx, so with the
+ * child frame C fixed the parent frame is C·Rx(−x)·Ry(−y)·Rz(−z), and a
+ * change of Turn Z turns it about its own current Z: the child frame's Z
+ * turned back by the joint's Y turn, then its X turn. With Y and X at zero
+ * this is the child frame's Z, as for a revolute joint.
+ */
+function reversedBallTurnZAxis(
+  childFrame: AssemblyFrame,
+  turnYDeg: number,
+  turnXDeg: number
+): Vector3 {
+  const underY = rotateVector(
+    axisAngleQuaternion(frameYAxis(childFrame), -turnYDeg * DEG),
+    childFrame.zAxis
+  );
+  return rotateVector(
+    axisAngleQuaternion(childFrame.xAxis, -turnXDeg * DEG),
+    underY
+  );
+}
+
+/**
  * The joint a drag on a component moves: the nearest joint with a free
  * motion between the component and its root. Null for grounded components,
  * free roots (they move with the Move tool) and rigid-only chains.
@@ -642,7 +665,8 @@ export function dragSpecFor(
       const unit = ASSEMBLY_JOINT_DOFS[joint.kind][dof] as 'deg' | 'mm';
       // A planar slide runs along the parent frame's X. Seen from the child
       // side that axis is the child frame's X turned back by the joint's turn.
-      const turn = (solution.values.get(joint.id) ?? [])[2] ?? 0;
+      const values = solution.values.get(joint.id) ?? [];
+      const turn = values[2] ?? 0;
       const axis =
         joint.kind === 'planar'
           ? rotateVector(
@@ -652,7 +676,9 @@ export function dragSpecFor(
               ),
               axisFrame.xAxis
             )
-          : axisFrame.zAxis;
+          : joint.kind === 'ball' && !link.forward
+            ? reversedBallTurnZAxis(axisFrame, values[1] ?? 0, values[2] ?? 0)
+            : axisFrame.zAxis;
       return {
         jointId: joint.id,
         dof,
