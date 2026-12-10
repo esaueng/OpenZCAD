@@ -568,6 +568,8 @@ function NumericKeypadControl({
     selectedPrefill &&
     storedNumberText(request.initial) !== request.initial;
   const cleanedPrefillKept = useRef(true);
+  // Renders once an edit leaves the same text, so Enter reads it as typed.
+  const [, setCleanedPrefillEdited] = useState(false);
   const prefill = convertsPrefill
     ? shownLengthText(request.initial, units, shown)
     : cleansPrefill
@@ -1144,6 +1146,8 @@ function NumericKeypadControl({
   // 0 read 0, not 50.
   const typePadKey = (key: string) => {
     const next = appendKeypadKey(value, key, fieldSelection());
+    cleanedPrefillKept.current = false;
+    setCleanedPrefillEdited(true);
     endReplace();
     previewIfValid(next);
     const input = inputRef.current;
@@ -1156,6 +1160,7 @@ function NumericKeypadControl({
     if (next !== value) {
       untouchedPrefill.current = false;
       cleanedPrefillKept.current = false;
+      setCleanedPrefillEdited(true);
       if (replacePendingRef.current) endReplace();
     }
     const typedMode = dimensionModeForInput(next, scope);
@@ -1198,13 +1203,16 @@ function NumericKeypadControl({
       setReplacePending(false);
     };
     const onBeforeInput = (event: InputEvent) => {
-      if (!replacePendingRef.current) return;
       const { inputType } = event;
       const inserts = inputType.startsWith('insert');
       if (!inserts && !inputType.startsWith('delete')) return;
       if (inputType === 'insertLineBreak' || inputType === 'insertParagraph') {
         return;
       }
+      // An edit, even one that leaves the same text, is typed (#2304).
+      cleanedPrefillKept.current = false;
+      setCleanedPrefillEdited(true);
+      if (!replacePendingRef.current) return;
       release();
       const text = inserts
         ? (event.data ?? event.dataTransfer?.getData('text/plain') ?? null)
