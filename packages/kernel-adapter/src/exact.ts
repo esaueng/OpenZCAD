@@ -2080,16 +2080,33 @@ function failedPinHidden(
  * whose material any body in it may carry (`pinnedPartDependents`: a union's
  * second operand, either half of a split), so a row that fails is known to
  * the export before it writes a body holding the part.
+ *
+ * AS09 (#3045): with `solves` (the adapter has a row solve), an export
+ * placing a part of an assembly with joints builds every pinned row, in
+ * scope or not, as a whole-model export does: its solve leaves out the
+ * parts Assemble's leaves out (`exportOpenLoopRefusal`), read from the
+ * builds themselves, never from the document's stored geometry, which can
+ * lag behind a switch of configuration.
  */
 function exportRowIdsFor(
   document: ProjectDocument,
-  bodyIds: readonly BodyId[] | undefined
+  bodyIds: readonly BodyId[] | undefined,
+  solves: boolean
 ): string[] {
-  const rowIds = new Set(assemblyExportRowIds(document, bodyIds));
   const set = document.assembly;
   const table = document.configurations;
-  if (!bodyIds || !set || !table) return [...rowIds];
   const scope = new Set(bodyIds);
+  const every =
+    !bodyIds ||
+    (solves &&
+      !!set?.joints.length &&
+      [
+        ...assemblyComponentBodies(document, (id) => scope.has(id)).values()
+      ].some(Boolean));
+  const rowIds = new Set(
+    assemblyExportRowIds(document, every ? undefined : bodyIds)
+  );
+  if (every || !set || !table) return [...rowIds];
   for (const component of set.components) {
     const rowId = component.configurationId;
     if (
@@ -2778,7 +2795,7 @@ function exportAssemblyPlacements(
    * part Assemble drew it for in that row (`rowWrittenParts`), never by
    * whichever part the model resolves to that body.
    */
-  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
+  rowSolids: RowSolids = NO_ROW_SOLIDS
 ): Map<BodyId, number[]> {
   const placements = new Map<BodyId, number[]>();
   const set = document.assembly;
@@ -2793,25 +2810,10 @@ function exportAssemblyPlacements(
   const stale = staleAssemblyComponents(shown);
   // A pinned row can supply geometry that the active model does not build.
   for (const { componentId } of rowSolids.values()) stale.delete(componentId);
-  // AS09 (#2898): a part pinned to another row that this file writes
-  // neither from that row nor from the active build is not in the file:
-  // its row is not built here, and may build nothing for it.
-  const fromRow = new Set<string>();
-  for (const [bodyId, { componentId }] of rowSolids)
-    if (written.has(bodyId)) fromRow.add(componentId);
-  const absent = new Set<string>();
-  for (const component of set.components)
-    if (
-      component.configurationId &&
-      component.configurationId !== document.configurations?.activeRowId
-    ) {
-      stale.delete(component.id);
-      const bodyId = shown.get(component.id);
-      if (!fromRow.has(component.id) && !(bodyId && written.has(bodyId)))
-        absent.add(component.id);
-    }
-  // A loop open in this solve would be written open: the export is
-  // refused, whole, whenever it writes a part, whatever Assemble shows.
+  // AS09 (#2898, #3045): with joints, the check settles which pinned parts
+  // the solve keeps (`exportOpenLoopRefusal`), and a loop open in that
+  // solve would be written open: the export is refused, whole, whenever it
+  // writes a part, whatever Assemble shows.
   if (
     set.joints.length > 0 &&
     [...shown.values(), ...rowSolids.keys()].some(
@@ -2820,7 +2822,7 @@ function exportAssemblyPlacements(
   ) {
     if (!exportLoopCheck)
       throw new Error('The assembly loop check is not loaded.');
-    const refusal = exportLoopCheck(set, document.units, stale, absent);
+    const refusal = exportLoopCheck(document, written, shown, rowSolids, stale);
     if (refusal) throw new Error(refusal);
   }
   const solution = solveAssembly(set, undefined, undefined, stale);
@@ -2891,7 +2893,7 @@ function bakedExportPlacements(
   bodies: readonly { bodyId: BodyId }[],
   scale: number,
   build: ExactBuildResult,
-  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
+  rowSolids: RowSolids = NO_ROW_SOLIDS
 ): Map<BodyId, number[]> {
   const placements = exportAssemblyPlacements(
     document,
@@ -2994,9 +2996,22 @@ interface RowWrittenBody {
   chosenColor: string | null;
 }
 
+/**
+ * Bodies written from their part's row, by the model's live body id, and
+ * (AS09, #3045) what the placing solve needs of the pinned rows: their
+ * draw (`AssemblyRowDraw`, its `leftOut` parts) and the rows built, so
+ * that it leaves out the parts Assemble's solve leaves out
+ * (`exportOpenLoopRefusal`).
+ * Carried on the map so that every writer it reaches has them; a copy
+ * without them keeps those parts, as when their rows are not built.
+ */
+type RowSolids = ReadonlyMap<BodyId, RowWrittenBody> & {
+  pinned?: { draw: AssemblyRowDraw; rows: AssemblyExportRows };
+};
+
 interface RowWrittenParts {
   /** By the model's live body id each is written under. */
-  solids: Map<BodyId, RowWrittenBody>;
+  solids: Map<BodyId, RowWrittenBody> & RowSolids;
   /** Each id a written part answers to, to the live id it is written as. */
   writtenAs: Map<BodyId, BodyId>;
   /** Mesh-reference parts drawn from a row, by every id they answer to. */
@@ -3013,7 +3028,9 @@ function rowWrittenParts(
   scope: readonly BodyId[] | undefined,
   meshesNamed: boolean
 ): RowWrittenParts {
-  const solids = new Map<BodyId, RowWrittenBody>();
+  const solids = Object.assign(new Map<BodyId, RowWrittenBody>(), {
+    pinned: { draw, rows }
+  });
   const writtenAs = new Map<BodyId, BodyId>();
   const meshes = new Map<BodyId, AssemblyRowDrawnPart>();
   const unwritable: AssemblyRowDrawnPart[] = [];
@@ -3100,7 +3117,7 @@ function rowWrittenParts(
 interface ExportBodies {
   bodyIds: BodyId[];
   /** By the model body id each is written under (`rowWrittenParts`). */
-  rowSolids: ReadonlyMap<BodyId, RowWrittenBody>;
+  rowSolids: RowSolids;
   /** #2463: the parts written using the active configuration. */
   substitutions: readonly RowSubstitution[];
 }
@@ -3396,7 +3413,7 @@ interface ExactExportSelection {
    * F06 (#2464): the bodies of `bodyIds` a part draws from its own row,
    * written from that row's solids (`rowWrittenParts`).
    */
-  rowSolids?: ReadonlyMap<BodyId, RowWrittenBody>;
+  rowSolids?: RowSolids;
 }
 
 /**
@@ -3953,7 +3970,7 @@ function exportAssembly(
   bodies: readonly { bodyId: BodyId; solids: number[] }[],
   scale = 1,
   build?: ExactBuildResult,
-  rowSolids: ReadonlyMap<BodyId, RowWrittenBody> = NO_ROW_SOLIDS
+  rowSolids: RowSolids = NO_ROW_SOLIDS
 ): StepExportAssembly | null {
   const placements = exportAssemblyPlacements(
     document,
@@ -9661,7 +9678,11 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
     /** Keep each row build's report, for a failure reader. */
     withReport = false
   ): Promise<AssemblyExportRows | null> {
-    const rowIds = exportRowIdsFor(document, bodyIds);
+    const rowIds = exportRowIdsFor(
+      document,
+      bodyIds,
+      !!this.options.solveConfigurationRowSketches
+    );
     if (rowIds.length === 0) return null;
     const built = new Map<string, BuiltExportRow>();
     const failed = new Map<string, FailedExportRow>();
@@ -12264,7 +12285,7 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
       // file the export refuses refuses the check, as does a substitution
       // a format cannot record (`exportMesh`, `exportStl`).
       const listed: BodyId[] = [];
-      const rowSolids = new Map<BodyId, RowWrittenBody>();
+      const rowSolids: Map<BodyId, RowWrittenBody> & RowSolids = new Map();
       // #2858: the bodies of the file each body is written in.
       const fileOf = new Map<BodyId, BodyId[]>();
       try {
@@ -12290,6 +12311,8 @@ export class RemusKernelAdapter implements ExactKernelAdapter {
           }
           for (const [bodyId, solid] of selection.rowSolids)
             rowSolids.set(bodyId, solid);
+          // The same for every file: the rows are the export's.
+          rowSolids.pinned = selection.rowSolids.pinned;
         }
       } catch (error) {
         refused(error);

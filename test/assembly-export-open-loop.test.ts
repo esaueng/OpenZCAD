@@ -7,9 +7,17 @@ import {
   addConfigurationRow,
   addPrimitiveFeature,
   addSketchConstraint,
+  addSketchFeature,
+  assemblyComponentBodies,
   createConfigurations,
   createProjectDocument,
+  extrudeSketch,
+  getLatestSketchId,
+  listParameters,
   setConfigurationCell,
+  setParameter,
+  staleAssemblyComponents,
+  transformBody,
   updateAssemblyComponent
 } from '@openzcad/document-core';
 import {
@@ -221,6 +229,92 @@ function withRows(
   return activateConfiguration(next, { rowId: active });
 }
 
+/**
+ * A fourth row, Bare, that suppresses the rocker's feature too. With
+ * `standIn`, a boss added to a base 5 tall from a sketch 8 up fails to
+ * rebuild in Bare (10 tall elsewhere), so Bare builds only as a stand-in.
+ */
+function withBareRow(
+  document: ProjectDocument,
+  rockerFeature: FeatureNode['featureId'],
+  standIn = false
+): ProjectDocument {
+  let next = setParameter(document, { name: 'tall', expression: '10' });
+  next = addPrimitiveFeature(next, {
+    name: 'Base',
+    bodyName: 'Base',
+    primitiveKind: 'box',
+    dimensions: { width: 20, height: 20, depth: 'tall' }
+  });
+  const base = next.bodyOrder.at(-1)!;
+  next = addSketchFeature(next, {
+    name: 'Boss profile',
+    plane: 'XY',
+    offset: 8,
+    object: {
+      objectKind: 'rectangle',
+      width: 4,
+      height: 4,
+      centerX: 10,
+      centerY: 10
+    }
+  }).document;
+  next = extrudeSketch(next, {
+    name: 'Boss',
+    sketchId: getLatestSketchId(next)!,
+    distance: 4,
+    operation: 'add',
+    targetBodyId: base
+  }).document;
+  const tall = {
+    kind: 'parameter' as const,
+    parameterId: listParameters(next)[0]!.parameterId
+  };
+  next = addConfigurationColumn(next, { column: tall });
+  next = addConfigurationRow(next, { rowId: 'bare', name: 'Bare' });
+  next = setConfigurationCell(next, {
+    rowId: 'bare',
+    column: { kind: 'suppression', featureId: rockerFeature },
+    value: true
+  });
+  return setConfigurationCell(next, {
+    rowId: 'bare',
+    column: tall,
+    value: standIn ? '5' : '10'
+  });
+}
+
+/**
+ * The parts Assemble's solve leaves out: those with no shown body, read as
+ * Assemble reads the build (`useAssemblyView`), a hidden row mesh aside.
+ */
+async function assembleLeavesOut(document: ProjectDocument) {
+  const { bodyRepresentations } = await adapter.syncDocument(document);
+  return staleAssemblyComponents(
+    assemblyComponentBodies(document, (bodyId) => {
+      const body = bodyRepresentations[bodyId];
+      return !!body && !body.consumed;
+    })
+  );
+}
+
+/** `document` without the part `componentId` and its joints. */
+function without(document: ProjectDocument, componentId: string) {
+  const set = document.assembly!;
+  return {
+    ...document,
+    assembly: {
+      ...set,
+      components: set.components.filter((c) => c.id !== componentId),
+      joints: set.joints.filter(
+        (j) =>
+          j.parent.componentId !== componentId &&
+          j.child.componentId !== componentId
+      )
+    }
+  };
+}
+
 /** Every writer that places parts: STEP (both routes), IGES and meshes. */
 function everyExport(document: ProjectDocument, ids: BodyId[]) {
   return Promise.allSettled([
@@ -350,7 +444,9 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
     // the rocker pinned to Lean, which builds none. The writer's solve
     // still poses the coupler through the rocker and the tie (main does
     // the same), so the file would hold the crank and coupler 5° apart at
-    // their joint: that is written open, and refused.
+    // their joint: that is written open, and refused. Assemble poses it
+    // the same way (#3045): Full builds the rocker, so its solve keeps it
+    // and only hides its mesh, and warns that the loop is open.
     const { document, bodies, rockerFeature } = fourBar(5, {
       couplerLast: true
     });
@@ -365,6 +461,7 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
       new Set()
     ).get('coupler')!;
     expect(gap.angular).toBeGreaterThan(4 * DEG);
+    expect(await assembleLeavesOut(leftOut)).not.toContain('rocker');
     expectAll(await everyExport(leftOut, bodies.slice(0, 3)), ANY_OPEN);
     // Closed at the tie, the same layout is written.
     const closed = fourBar(0, { couplerLast: true });
@@ -406,6 +503,141 @@ describe('the exact writer refuses a loop it would write open (AS09, #2898)', ()
       expect(String((result as PromiseRejectedResult).reason)).toMatch(
         ANY_OPEN
       );
+  }, 240_000);
+
+  it('poses without a pinned part neither the model nor its row shows, as Assemble does (#3045)', async () => {
+    // The crank–coupler joint saved after the tie, Lean active (no rocker)
+    // and the rocker pinned to Bare, which builds none either: Assemble's
+    // solve leaves the rocker out and draws ground, crank and coupler as a
+    // chain, closed. The writer posed the coupler through the rocker and
+    // the tie, 5° off the crank joint, and refused it as open; it now
+    // poses the chain, in scope or not.
+    const { document, bodies, rockerFeature } = fourBar(5, {
+      couplerLast: true
+    });
+    const bare = updateAssemblyComponent(
+      withBareRow(withRows(document, rockerFeature, 'lean'), rockerFeature),
+      { componentId: 'rocker', configurationId: 'bare' }
+    );
+    expect(await assembleLeavesOut(bare)).toContain('rocker');
+    const chain = await adapter.exportStl(
+      without(bare, 'rocker'),
+      bodies.slice(0, 3)
+    );
+    for (const ids of [bodies.slice(0, 3), bodies.slice(0, 4)]) {
+      expectAll(await everyExport(bare, ids), 'fulfilled');
+      expect(await adapter.exportStl(bare, ids)).toBe(chain);
+    }
+    // A stand-in of Bare does not say the rocker is gone: it stays in the
+    // solve, and the loop through it is refused as before.
+    const standIn = updateAssemblyComponent(
+      withBareRow(
+        withRows(document, rockerFeature, 'lean'),
+        rockerFeature,
+        true
+      ),
+      { componentId: 'rocker', configurationId: 'bare' }
+    );
+    expectAll(await everyExport(standIn, bodies.slice(0, 3)), ANY_OPEN);
+    // A spare made from a copy of the rocker's body, pinned to Full, which
+    // builds it: Assemble adds that body to the document it solves, and
+    // the jointed rocker, made from its source, stands for it there, so
+    // the loop stays open. Refused, as before. (Two parts of one body
+    // cannot be pinned.)
+    const copied = transformBody(bare, {
+      name: 'Copy',
+      targetBodyId: bodies[3]!,
+      translation: { x: 0, y: 0, z: 10 },
+      copy: true,
+      bodyName: 'Rocker copy'
+    });
+    // Bare and Lean suppress the copy too, so Bare builds cleanly.
+    const copyColumn = {
+      kind: 'suppression' as const,
+      featureId: Object.values(copied.document.nodes).find(
+        (node): node is FeatureNode =>
+          node.kind === 'feature' && node.bodyId === copied.bodyId
+      )!.featureId
+    };
+    let withCopy = addConfigurationColumn(copied.document, {
+      column: copyColumn
+    });
+    for (const rowId of ['bare', 'lean'])
+      withCopy = setConfigurationCell(withCopy, {
+        rowId,
+        column: copyColumn,
+        value: true
+      });
+    const lent = updateAssemblyComponent(
+      addAssemblyComponents(withCopy, {
+        components: [
+          {
+            componentId: 'spare',
+            name: 'spare',
+            bodyId: copied.bodyId,
+            grounded: true
+          }
+        ]
+      }),
+      { componentId: 'spare', configurationId: 'full' }
+    );
+    expect(await assembleLeavesOut(lent)).toContain('rocker');
+    // Scoped: a whole-model export refuses the spare itself, which the
+    // active row cannot write.
+    const links = bodies.slice(0, 3);
+    expectAll(
+      await Promise.allSettled([
+        adapter.exportStep(lent, links),
+        adapter.exportIges(lent, links),
+        adapter.exportMesh(lent, links, { format: '3mf', deflection: 0.1 }),
+        adapter.exportStl(lent, links)
+      ]),
+      ANY_OPEN
+    );
+    // Just after a switch from Full to Lean, the document still holds
+    // Full's geometry. The writer reads what each row and the model show
+    // from its own builds: Full is built, lends the rocker a body, and the
+    // loop is refused; without the spare, Bare leaves the rocker out and
+    // the chain is written (#3102).
+    const stale = async (
+      document: ProjectDocument
+    ): Promise<ProjectDocument> => ({
+      ...document,
+      derived: await adapter.syncDocument(
+        activateConfiguration(document, { rowId: 'full' })
+      )
+    });
+    const staleLent = await stale(lent);
+    expectAll(
+      await Promise.allSettled([
+        adapter.exportStep(staleLent, links),
+        adapter.exportStep(staleLent, bodies.slice(0, 4)),
+        adapter.exportStl(staleLent, bodies.slice(0, 4))
+      ]),
+      ANY_OPEN
+    );
+    const staleBare = await stale(bare);
+    expectAll(await everyExport(staleBare, links), 'fulfilled');
+    expect(await adapter.exportStl(staleBare, links)).toBe(chain);
+  }, 300_000);
+
+  it('builds no extra row where the adapter has no row solve (#3045)', async () => {
+    // The rocker pinned to Bare, out of scope, with the four-bar closed:
+    // an adapter without a row solve writes the three links as before,
+    // never refusing for a row it was not asked about.
+    const { document, bodies, rockerFeature } = fourBar(0);
+    const bare = updateAssemblyComponent(
+      withBareRow(withRows(document, rockerFeature, 'lean'), rockerFeature),
+      { componentId: 'rocker', configurationId: 'bare' }
+    );
+    const plain = await createExactKernelAdapter();
+    try {
+      await expect(plain.exportStep(bare, bodies.slice(0, 3))).resolves.toMatch(
+        /^ISO-10303-21;/
+      );
+    } finally {
+      plain.dispose();
+    }
   }, 240_000);
 
   it('counts a pinned part the export writes from the active row instead (#2463)', async () => {
