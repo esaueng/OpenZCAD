@@ -203,6 +203,21 @@ export function featureHistory(document: ProjectDocument) {
         if (data.featureKind === 'pattern' && data.path) {
           sketch(data.path.sketchId);
         }
+        // M02: a feature pattern reads each feature it repeats, not only
+        // the producer of its target body: a repeated cut made before that
+        // producer is a direct input as well (#2397). The set keeps one
+        // entry for a cut that both repeats and produces the target. Stored
+        // content is not shape-checked on load, so a malformed list is read
+        // as none rather than breaking History (review).
+        if (
+          data.featureKind === 'pattern' &&
+          Array.isArray(data.sourceFeatureIds)
+        ) {
+          for (const source of data.sourceFeatureIds) {
+            if (built.has(source)) inputs.add(source);
+            else missingInputs.add('body');
+          }
+        }
         // M02 (schema v115): a mirror pattern's datum plane.
         if (
           data.featureKind === 'pattern' &&

@@ -4,6 +4,7 @@ import {
   addPrimitiveFeature,
   addSketchFeature,
   createProjectDocument,
+  deleteFeature,
   findSketch,
   holeBody,
   listFeaturesInOrder,
@@ -15,6 +16,7 @@ import {
   featureResultBodyIds,
   relatedFeatureIds
 } from './featureHistory';
+import { mirroredHolesFixture } from '../test/mirroredHolesFixture';
 
 export function historyFixture() {
   const manager = new CommandManager(
@@ -214,6 +216,55 @@ it('makes the sketch a pattern runs along a parent of it (M02)', () => {
   const named = (name: string) =>
     graph.features.find((feature) => feature.name === name)!.featureId;
   expect(graph.parents.get(named('Along path'))).toContain(named('Path'));
+});
+
+it('makes every feature a pattern repeats a parent of it (#2397)', () => {
+  const { document, holes } = mirroredHolesFixture();
+  const [b, c, last] = holes.map((hole) => hole.featureId);
+  const graph = featureHistory(document);
+  const pattern = graph.features.at(-1)!;
+  // The cut before the target's producer is a direct input; the last cut,
+  // both repeated and the producer, is listed once; the intermediate cut
+  // left out of the repeat is not one.
+  expect([...graph.parents.get(pattern.featureId)!].sort()).toEqual(
+    [b!, last!].sort()
+  );
+  expect(graph.parents.get(pattern.featureId)).not.toContain(c);
+  expect([...graph.missing.get(pattern.featureId)!]).toEqual([]);
+  expect(graph.downstream(b!).map((feature) => feature.name)).toContain(
+    'Mirror holes'
+  );
+});
+
+it('reports a deleted repeated source as a missing input (#2397 review)', () => {
+  const { document, holes } = mirroredHolesFixture();
+  const removed = deleteFeature(document, {
+    featureId: holes[0]!.featureId,
+    reconnectInput: true
+  });
+  const graph = featureHistory(removed);
+  const pattern = graph.features.at(-1)!;
+  expect([...graph.parents.get(pattern.featureId)!]).toEqual([
+    holes[2]!.featureId
+  ]);
+  expect([...graph.missing.get(pattern.featureId)!]).toEqual(['body']);
+});
+
+it('reads a malformed stored source list as none (#2397 review)', () => {
+  const { document } = mirroredHolesFixture();
+  const pattern = listFeaturesInOrder(document).at(-1)!;
+  const malformed = {
+    ...document,
+    nodes: {
+      ...document.nodes,
+      [pattern.id]: {
+        ...pattern,
+        data: { ...pattern.data, sourceFeatureIds: {} }
+      }
+    }
+  } as unknown as typeof document;
+  const graph = featureHistory(malformed);
+  expect([...graph.parents.get(pattern.featureId)!]).toHaveLength(1);
 });
 
 it('makes the sketch a hole is drilled at a parent of it (M01)', () => {
