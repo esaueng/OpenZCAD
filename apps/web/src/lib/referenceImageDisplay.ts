@@ -1,6 +1,7 @@
 import { frameForPlaneRef, type PlaneBasis } from '@openzcad/geometry';
 import {
   referenceImageHeight,
+  type FeatureId,
   type ProjectDocument,
   type ReferenceImage,
   type ReferenceImageId,
@@ -91,6 +92,8 @@ export interface ReferenceImageDisplay {
   /** Where the bytes are archived; a change retries an unavailable picture. */
   artifactId: string;
   selected: boolean;
+  /** The datum plane it lies on, so a previewed offset can carry it. */
+  datumFeatureId?: FeatureId;
 }
 
 /**
@@ -119,9 +122,45 @@ export function referenceImageDisplays(
         opacity: image.opacity,
         checksumSha256: image.source.checksumSha256,
         artifactId: image.artifactId,
-        selected: image.imageId === selectedImageId
+        selected: image.imageId === selectedImageId,
+        ...(image.plane.type === 'datum'
+          ? { datumFeatureId: image.plane.datumFeatureId }
+          : {})
       }
     ];
+  });
+}
+
+/**
+ * The images on one datum drawn `distance` along its normal: where a Plane
+ * card's previewed Offset (and its pin's drag) puts that datum before Apply
+ * rebuilds it, so the pictures ride with the plane ghost instead of staying
+ * on the built frame (#2342). Other images are returned as they are.
+ */
+export function referenceImagesOnShiftedDatum(
+  images: readonly ReferenceImageDisplay[],
+  datumFeatureId: FeatureId,
+  distance: number
+): readonly ReferenceImageDisplay[] {
+  if (
+    distance === 0 ||
+    !images.some((i) => i.datumFeatureId === datumFeatureId)
+  )
+    return images;
+  return images.map((image) => {
+    if (image.datumFeatureId !== datumFeatureId) return image;
+    const { center, normal } = image.frame;
+    return {
+      ...image,
+      frame: {
+        ...image.frame,
+        center: {
+          x: center.x + normal.x * distance,
+          y: center.y + normal.y * distance,
+          z: center.z + normal.z * distance
+        }
+      }
+    };
   });
 }
 

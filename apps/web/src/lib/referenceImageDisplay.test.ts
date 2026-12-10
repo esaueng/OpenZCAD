@@ -15,7 +15,8 @@ import {
   referenceImageDisplays,
   referenceImageFrame,
   referenceImageInsertPlane,
-  referenceImagePlaneMissing
+  referenceImagePlaneMissing,
+  referenceImagesOnShiftedDatum
 } from './referenceImageDisplay';
 
 function image(extra: Partial<ReferenceImage> = {}): ReferenceImage {
@@ -166,6 +167,68 @@ describe('reference image placement', () => {
     );
     expect(frame.xAxis.x).toBeCloseTo(Math.SQRT1_2);
     expect(frame.xAxis.y).toBeCloseTo(Math.SQRT1_2);
+  });
+});
+
+describe('referenceImagesOnShiftedDatum', () => {
+  // #2342: an oblique offset datum, tilted 45° about X, with one image on it
+  // and one on Top. Its Plane card previews the offset 7 further out.
+  const datumFeatureId = 'feature_datum' as FeatureId;
+  const root = Math.SQRT1_2;
+  const oblique: ProjectDocument = (() => {
+    const onDatum = withImage(
+      image({
+        plane: { type: 'datum', datumFeatureId },
+        center: { u: 5, v: 2 }
+      })
+    );
+    const both = addReferenceImage(onDatum, {
+      image: image({ imageId: 'rimg_two' as ReferenceImageId })
+    });
+    return {
+      ...both,
+      derived: {
+        ...both.derived,
+        datumFrames: {
+          [datumFeatureId]: {
+            origin: { x: 0, y: 0, z: 3 },
+            u: { x: 1, y: 0, z: 0 },
+            v: { x: 0, y: root, z: root },
+            normal: { x: 0, y: -root, z: root }
+          }
+        }
+      }
+    };
+  })();
+
+  it('carries the datum’s images along its normal with the previewed offset', () => {
+    const shown = referenceImageDisplays(oblique, new Set(), null);
+    expect(shown.map((one) => one.datumFeatureId)).toEqual([
+      datumFeatureId,
+      undefined
+    ]);
+    const before = shown[0]!.frame.center;
+    const moved = referenceImagesOnShiftedDatum(shown, datumFeatureId, 7);
+    // Exactly where the plane ghost's origin moves: 7 along its normal.
+    expect(close(moved[0]!.frame.center)).toEqual(
+      close({
+        x: before.x,
+        y: before.y - 7 * root,
+        z: before.z + 7 * root
+      })
+    );
+    expect(moved[0]!.frame.xAxis).toEqual(shown[0]!.frame.xAxis);
+    expect(moved[0]!.frame.normal).toEqual(shown[0]!.frame.normal);
+    // The image on Top stays put.
+    expect(moved[1]).toBe(shown[1]);
+  });
+
+  it('leaves the images alone at no shift or for another datum', () => {
+    const shown = referenceImageDisplays(oblique, new Set(), null);
+    expect(referenceImagesOnShiftedDatum(shown, datumFeatureId, 0)).toBe(shown);
+    expect(
+      referenceImagesOnShiftedDatum(shown, 'feature_other' as FeatureId, 7)
+    ).toBe(shown);
   });
 });
 

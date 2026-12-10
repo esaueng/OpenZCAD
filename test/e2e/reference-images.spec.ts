@@ -2,6 +2,17 @@ import { revealModelPanel, pressTool } from './openzcad-fixtures';
 import { deflateSync } from 'node:zlib';
 import type { Locator, Page } from '@playwright/test';
 import {
+  addDatumPlane,
+  addReferenceImage,
+  createProjectDocument
+} from '@openzcad/document-core';
+import {
+  toUserId,
+  type ArtifactId,
+  type ProjectDocument,
+  type ReferenceImageId
+} from '@openzcad/shared';
+import {
   clickGhostPlane,
   clickWorldPoint,
   createPrimitiveInPlace,
@@ -584,5 +595,164 @@ test(
     await notice.getByRole('button', { name: 'Close preview' }).click();
     await expect(notice).toHaveCount(0);
     await expect.poll(async () => (await drawnImages(canvas)).length).toBe(1);
+  }
+);
+
+/**
+ * A project with a tilted three-point datum ("Tilt plane", normal
+ * (0, −√½, √½)) and an offset datum 3 off it ("Sheet plane"), with a
+ * picture on the datum `imageOn` names, opened from the account as created.
+ */
+async function openImageOnDatum(
+  page: Page,
+  name: string,
+  imageOn: 'tilt' | 'sheet'
+) {
+  await stubApi(page);
+  let document: ProjectDocument = createProjectDocument(
+    name,
+    toUserId('user_e2e')
+  );
+  const tilt = addDatumPlane(document, {
+    name: 'Tilt plane',
+    definition: {
+      kind: 'three-point',
+      points: [
+        { type: 'point', point: { x: 0, y: 0, z: 0 } },
+        { type: 'point', point: { x: 10, y: 0, z: 0 } },
+        { type: 'point', point: { x: 0, y: 10, z: 10 } }
+      ]
+    }
+  });
+  document = tilt.document;
+  const sheet = addDatumPlane(document, {
+    name: 'Sheet plane',
+    definition: {
+      kind: 'offset',
+      source: { type: 'datum', datumFeatureId: tilt.featureId },
+      offset: 3
+    }
+  });
+  document = addReferenceImage(sheet.document, {
+    image: {
+      imageId: 'rimg_marked' as ReferenceImageId,
+      name: 'Marked plan',
+      contentType: 'image/png',
+      source: {
+        marker: 'openzcad-source-ref',
+        version: 1,
+        hashAlgorithm: 'sha256',
+        checksumSha256: 'c'.repeat(64),
+        logicalBytes: 10
+      },
+      artifactId: 'artifact_marked' as ArtifactId,
+      pixelWidth: 200,
+      pixelHeight: 100,
+      plane: {
+        type: 'datum',
+        datumFeatureId: imageOn === 'tilt' ? tilt.featureId : sheet.featureId
+      },
+      center: { u: 5, v: 2 },
+      rotationDeg: 0,
+      width: 40,
+      opacity: 0.8
+    }
+  });
+  await page.route('**/api/projects', (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({
+          status: 201,
+          json: {
+            project: {
+              projectId: document.projectId,
+              name: document.name,
+              revisionCount: 1,
+              updatedAt: new Date().toISOString()
+            },
+            document
+          }
+        })
+      : route.fulfill({ json: { projects: [] } })
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/');
+  await page.getByLabel('Project name').fill(name);
+  await page.getByRole('button', { name: 'New project' }).click();
+  return { tiltId: tilt.featureId, sheetId: sheet.featureId };
+}
+
+interface DrawnDatum {
+  featureId: string;
+  origin: { x: number; y: number; z: number };
+}
+
+async function drawnDatums(canvas: Locator): Promise<DrawnDatum[]> {
+  const raw = await canvas.getAttribute('data-e2e-datum-planes');
+  return raw ? (JSON.parse(raw) as DrawnDatum[]) : [];
+}
+
+test(
+  'an image on an oblique offset datum rides with its Offset preview, back on Cancel and kept on Apply',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    // #2342: the plane ghost moved with the card's draft Offset while the
+    // picture on it stayed on the built frame until Apply.
+    test.setTimeout(120_000);
+    const { sheetId } = await openImageOnDatum(page, 'Datum preview', 'sheet');
+    const canvas = page.locator('.viewer-host canvas');
+    const sheetOrigin = async () =>
+      (await drawnDatums(canvas)).find((plane) => plane.featureId === sheetId)
+        ?.origin;
+    await expect
+      .poll(async () => (await drawnImages(canvas)).length, {
+        timeout: 30_000
+      })
+      .toBe(1);
+    const [built] = await drawnImages(canvas);
+    const root = Math.SQRT1_2;
+    expect(rounded(built!.normal)).toEqual(
+      rounded({ x: 0, y: -root, z: root })
+    );
+    const planeBuilt = (await sheetOrigin())!;
+    // 7 further along the tilted normal: Offset 3 → 10.
+    const moved = (point: { x: number; y: number; z: number }) =>
+      rounded({
+        x: point.x,
+        y: point.y - 7 * root,
+        z: point.z + 7 * root
+      });
+    const imageCenter = async () =>
+      rounded((await drawnImages(canvas))[0]!.center);
+
+    await page.locator('.feature-row-main', { hasText: 'Sheet plane' }).click();
+    const offset = page.getByLabel('Offset', { exact: true });
+    await offset.fill('10');
+    // The plane ghost and the picture move together, before Apply.
+    await expect
+      .poll(async () => rounded((await sheetOrigin())!))
+      .toEqual(moved(planeBuilt));
+    await expect.poll(imageCenter).toEqual(moved(built!.center));
+
+    // Cancel puts both back on the built frame.
+    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect.poll(imageCenter).toEqual(rounded(built!.center));
+    await expect
+      .poll(async () => rounded((await sheetOrigin())!))
+      .toEqual(rounded(planeBuilt));
+
+    // Apply lands the picture where the preview showed it.
+    await page.locator('.feature-row-main', { hasText: 'Sheet plane' }).click();
+    await offset.fill('10');
+    await expect.poll(imageCenter).toEqual(moved(built!.center));
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(
+      page.locator('.feature-row', { hasText: 'Sheet plane' })
+    ).toBeVisible();
+    await expect
+      .poll(async () => rounded((await sheetOrigin())!), { timeout: 30_000 })
+      .toEqual(moved(planeBuilt));
+    await expect.poll(imageCenter).toEqual(moved(built!.center));
+    await page.keyboard.press('Escape');
+    await expect.poll(imageCenter).toEqual(moved(built!.center));
   }
 );

@@ -24,7 +24,10 @@ import { commentPinsOf } from '../lib/commentPins';
 import type { ProjectComment } from '@openzcad/shared';
 import { useAssemblyView } from '../lib/assembly/useAssemblyView';
 import type { AssemblyOwnRowParts } from '../lib/assembly/assemblyView';
-import type { ReferenceImageDisplay } from '../lib/referenceImageDisplay';
+import {
+  referenceImagesOnShiftedDatum,
+  type ReferenceImageDisplay
+} from '../lib/referenceImageDisplay';
 import type { AutoFrameRequest } from '../lib/autoFrame';
 import {
   useContext,
@@ -555,6 +558,8 @@ interface ViewerShellProps {
   runSurfaceAnalysis?: RunSurfaceAnalysis;
 }
 
+const NO_HIDDEN_DATUMS: ReadonlySet<string> = new Set();
+
 /** M09's analysis panel, loaded with the first analysis switched on. */
 const AnalysisPanel = createLazyPanel<
   ComponentProps<typeof AnalysisPanelComponent>
@@ -928,6 +933,22 @@ export function ViewerShell({
     datumHandle && datumDrag?.featureId === datumHandle.featureId
       ? datumDrag.distance
       : 0;
+  // #2342: images on the edited datum ride with its preview. Found apart
+  // from the pin, which a hidden plane or an unavailable drag withholds,
+  // so a picture still moves where Apply will put it; with the pin armed it
+  // is the same datum and the same shift the plane ghost is drawn with.
+  const previewedDatum =
+    datumDocument && datumOffsetDraft !== null
+      ? datumOffsetHandle(datumDocument, selectedFeatureId, NO_HIDDEN_DATUMS)
+      : null;
+  const shownReferenceImages =
+    referenceImages && previewedDatum && datumOffsetDraft !== null
+      ? referenceImagesOnShiftedDatum(
+          referenceImages,
+          previewedDatum.featureId,
+          datumOffsetDraft * previewedDatum.sense + dragShift
+        )
+      : referenceImages;
   // Every datum gesture starts a fresh pin at zero: the gesture count is
   // part of the target, so a release (accepted, refused or back at zero)
   // rebuilds the rig and no gesture carries the last one's value.
@@ -1295,7 +1316,9 @@ export function ViewerShell({
               )
             : { points: [], systems: [] }
         }
-        {...(referenceImages ? { referenceImages } : {})}
+        {...(shownReferenceImages
+          ? { referenceImages: shownReferenceImages }
+          : {})}
         {...(loadReferenceImage ? { loadReferenceImage } : {})}
         onPickPlane={onPickPlane}
         onPickDatum={onPickDatum}
