@@ -71,16 +71,25 @@ async function offsetBox(page: Page) {
     sizes: { width: '20', depth: '20', height: '20' },
     at: { x: '-40', y: '-40', z: '0' }
   });
-  await showOriginBesideBox(page);
+  await showOriginBesideBox(page, [
+    [0, 0, 0],
+    [20, -20, 0],
+    [20, 0, 0],
+    [0, 20, 0]
+  ]);
 }
 
 /**
  * The specs pick the datum planes and draw a sketch at the origin, clear of
  * the box. A framing holds the box alone, as Fit does (#2394), so zoom out
- * over it until the origin and the sketch's corner land on open canvas
- * rather than under a panel.
+ * over the box until every one of `world` lands on open canvas rather than
+ * under a panel or a card. A step is five wheel notches: one notch zooms
+ * about 5%, and each step waits for the view to settle.
  */
-async function showOriginBesideBox(page: Page) {
+async function showOriginBesideBox(
+  page: Page,
+  world: [number, number, number][]
+) {
   const canvas = page.locator('.viewer-host canvas');
   await waitForStillViewport(page);
   const [box] = await screenPoints(canvas, [[-30, -30, 10]]);
@@ -88,12 +97,7 @@ async function showOriginBesideBox(page: Page) {
   await expect
     .poll(
       async () => {
-        const points = await screenPoints(canvas, [
-          [0, 0, 0],
-          [20, -20, 0],
-          [20, 0, 0],
-          [0, 20, 0]
-        ]);
+        const points = await screenPoints(canvas, world);
         const clear = await page.evaluate(
           (at) =>
             at.every((point) => {
@@ -103,12 +107,12 @@ async function showOriginBesideBox(page: Page) {
           points
         );
         if (!clear) {
-          await page.mouse.wheel(0, 100);
+          await page.mouse.wheel(0, 500);
           await waitForStillViewport(page);
         }
         return clear;
       },
-      { timeout: 30_000, intervals: [0] }
+      { timeout: 60_000, intervals: [0] }
     )
     .toBe(true);
 }
@@ -274,9 +278,13 @@ test(
     await pick.click();
     await expect(pick).toHaveAttribute('aria-pressed', 'true');
     await waitForStillViewport(page);
-    // The cut frames the box alone; the sketch beside the origin has to be
-    // in view for the pair to land on it.
-    await showOriginBesideBox(page);
+    // The cut moves the box clear of the Section card and leaves the sketch
+    // beside the origin behind it; the pair has to land on the sketch.
+    await showOriginBesideBox(page, [
+      [5, -15, 0],
+      [15, -5, 0],
+      [10, -10, 0]
+    ]);
     const [cutAt] = await screenPoints(canvas, [[10, -10, 0]]);
     await page.mouse.dblclick(cutAt!.x, cutAt!.y);
     await expect(status).toContainText('Section · Sketch 01');
