@@ -309,7 +309,7 @@ describe('offset a face set', { timeout: 180_000 }, () => {
       offsetFaces([source.tops[0]!, bottom!], 2)
     )) {
       expect(derived.warnings.join('\n')).toContain(
-        'The selected faces face opposite ways, so one offset would thicken one and thin the other. Offset them separately.'
+        'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.'
       );
     }
   });
@@ -955,7 +955,7 @@ describe('offset a face set across directions', { timeout: 300_000 }, () => {
       offsetFaces([pocketWallX, pocketFloor, across], 2)
     );
     expect(derived.warnings.join('\n')).toContain(
-      'The selected faces face opposite ways, so one offset would thicken one and thin the other. Offset them separately.'
+      'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.'
     );
   });
 

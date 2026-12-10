@@ -40,6 +40,11 @@ import {
 describe('face set offset workspace contract', () => {
   it('refuses in the kernel’s words and bounds the set as the kernel does', () => {
     expect(OFFSET_SET_OPPOSITE_NORMALS).toBe(OFFSET_FACES_OPPOSITE_NORMALS);
+    // A set moves each face along its own outward normal, so the refusal
+    // names the guard and never claims a face would thin (#2320).
+    expect(OFFSET_FACES_OPPOSITE_NORMALS).toBe(
+      'Offset Faces cannot edit faces that point in opposite directions together. Offset them separately.'
+    );
     expect(MAX_OFFSET_SET_FACES).toBe(MAX_REMOVED_FACES);
   });
 });
