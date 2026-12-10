@@ -63,11 +63,27 @@ export interface LoopDriveContext {
  * row's), so a loop edit reads which parts are live from it.
  */
 let shownDocument: ProjectDocument | null = null;
+const shownDocumentListeners = new Set<() => void>();
 export function showAssemblyDocument(document: ProjectDocument | null): void {
+  if (shownDocument === document) return;
   shownDocument = document;
+  for (const listener of [...shownDocumentListeners]) listener();
 }
 export function shownAssemblyDocument(): ProjectDocument | null {
   return shownDocument;
+}
+/**
+ * Calls `listener` whenever the drawn document changes. The viewport
+ * publishes it after it renders, so a reader of {@link loopStudyContext}
+ * (which parts are live) subscribes here to see a part that was just built.
+ */
+export function subscribeShownAssemblyDocument(
+  listener: () => void
+): () => void {
+  shownDocumentListeners.add(listener);
+  return () => {
+    shownDocumentListeners.delete(listener);
+  };
 }
 
 /**

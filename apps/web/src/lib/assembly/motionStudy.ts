@@ -4,6 +4,7 @@ import {
   MAX_ASSEMBLY_MAGNITUDE,
   MAX_ASSEMBLY_STUDY_SECONDS,
   MAX_ASSEMBLY_TRACKS,
+  assemblyJointForest,
   assemblySetError,
   coupledJointLimits,
   coupledJointValues,
@@ -12,6 +13,7 @@ import {
   couplingGroups,
   evaluateTrack,
   jointSweepRange,
+  liveAssemblyCouplings,
   motionStudyDrivers,
   motionStudyValues,
   type AssemblyCouplingEnd,
@@ -843,6 +845,54 @@ export function untrackedMotions(
       )
         result.push({ joint, dof });
     });
+  return result;
+}
+
+/**
+ * #2297: the tracks a coupled joint overrides, each mapped to the index of
+ * the track that drives its group instead. A study played or scrubbed
+ * drives its coupled groups with {@link motionStudyDrivers} (track order),
+ * so this asks {@link couplingGroupLead} the same question the solve does:
+ * the first track on a member of a group leads it for the whole study, and
+ * every later track on that group is overridden while the coupling holds.
+ * Their keys are kept and take effect once the coupling is removed.
+ *
+ * Like the solve, a coupling through a part that is not built
+ * (`staleComponents`, a stale joint or gear) is left out: it ties
+ * nothing, so neither of its tracks is overridden through it.
+ */
+export function overriddenTracks(
+  set: Pick<AssemblySet, 'components' | 'joints' | 'couplings'>,
+  study: Pick<AssemblyMotionStudy, 'tracks'>,
+  staleComponents?: ReadonlySet<string>
+): Map<number, number> {
+  const result = new Map<number, number>();
+  if (!set.couplings || set.couplings.length === 0) return result;
+  const { unsolved } = assemblyJointForest(set, staleComponents);
+  const couplings = liveAssemblyCouplings(
+    set.couplings,
+    unsolved,
+    staleComponents
+  );
+  const drivers = motionStudyDrivers(study);
+  for (const group of couplingGroups({ joints: set.joints, couplings })) {
+    const lead = couplingGroupLead(group, undefined, drivers);
+    if (!lead) continue;
+    const leadIndex = study.tracks.findIndex(
+      (track) => track.jointId === lead.jointId && track.dof === lead.dof
+    );
+    // No track keys the group: nothing to override.
+    if (leadIndex < 0) continue;
+    study.tracks.forEach((track, index) => {
+      if (index === leadIndex) return;
+      if (
+        group.members.some(
+          (m) => m.jointId === track.jointId && m.dof === track.dof
+        )
+      )
+        result.set(index, leadIndex);
+    });
+  }
   return result;
 }
 
