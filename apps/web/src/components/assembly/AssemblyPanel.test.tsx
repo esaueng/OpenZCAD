@@ -469,6 +469,49 @@ describe('AssemblyPanel (one left sidebar)', () => {
     expect(fixture.manager.document.assembly?.joints[0]?.values).toEqual([30]);
   });
 
+  it('chooses which of a ball’s turns a drag in the view sets (#2379)', () => {
+    const fixture = scissorsManager({ joint: true, ball: true });
+    select(() => assemblyRuntime.selectJoint('joint_pin'));
+    renderPanel(fixture);
+    const details = screen.getByLabelText('Pivot details');
+    expect(details).toHaveTextContent(
+      'Ball · turns any way. Drag the moving part in the view to set Turn Z, or set a value here.'
+    );
+    const choice = within(details).getByRole('group', {
+      name: 'Drag in the view sets'
+    });
+    const turnZ = within(choice).getByRole('button', { name: 'Turn Z' });
+    const turnY = within(choice).getByRole('button', { name: 'Turn Y' });
+    expect(turnZ).toHaveAttribute('aria-pressed', 'true');
+    expect(turnY).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(turnY);
+    expect(getAssemblyRuntime().dragDofs.get('joint_pin')).toBe(1);
+    expect(turnY).toHaveAttribute('aria-pressed', 'true');
+    expect(turnZ).toHaveAttribute('aria-pressed', 'false');
+    expect(details).toHaveTextContent(
+      'Drag the moving part in the view to set Turn Y, or set a value here.'
+    );
+    fireEvent.click(within(choice).getByRole('button', { name: 'Turn X' }));
+    expect(getAssemblyRuntime().dragDofs.get('joint_pin')).toBe(2);
+    // Choosing a turn edits nothing: no values, nothing saved.
+    expect(getAssemblyRuntime().editOverrides.size).toBe(0);
+    fireEvent.click(turnZ);
+    expect(getAssemblyRuntime().dragDofs.has('joint_pin')).toBe(false);
+  });
+
+  it('offers no drag choice for a joint with one way to drag', () => {
+    const fixture = scissorsManager({ joint: true });
+    select(() => assemblyRuntime.selectJoint('joint_pin'));
+    renderPanel(fixture);
+    const details = screen.getByLabelText('Pivot details');
+    expect(
+      within(details).queryByRole('group', { name: 'Drag in the view sets' })
+    ).toBeNull();
+    expect(details).toHaveTextContent(
+      'Drag the moving part in the view, or set a value here.'
+    );
+  });
+
   it('limits a joint and plays it with the chosen mode and sweep', () => {
     const fixture = scissorsManager({ joint: true });
     select(() => assemblyRuntime.selectJoint('joint_pin'));

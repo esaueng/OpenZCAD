@@ -245,6 +245,83 @@ describe('assembly drag', () => {
     expect(past.atLimit).toBe('min');
     expect(past.values.slice(1)).toEqual([89.75, -55]);
   });
+
+  // #2379: a ball drags the turn chosen in its details, about that turn's
+  // axis at the current pose, holding the other two: on the wrist itself,
+  // on its rigid follower, and on the bracket hanging from a held wrist.
+  it('drags a ball’s chosen Turn Y or Turn X and holds the other turns', () => {
+    const START = [70, 89.75, -55];
+    const forward = reversedBallSet(START, { bracketGrounded: true });
+    const wrist = transformToPlacement(
+      solveAssembly(forward).poses.get('wrist') as RigidTransform
+    );
+    const cases = [
+      {
+        dragged: 'wrist',
+        build: (values: number[]) =>
+          reversedBallSet(values, { bracketGrounded: true })
+      },
+      {
+        dragged: 'follower',
+        build: (values: number[]) =>
+          reversedBallSet(values, { bracketGrounded: true })
+      },
+      {
+        dragged: 'bracket',
+        build: (values: number[]) => reversedBallSet(values, { wrist })
+      }
+    ];
+    for (const { dragged, build } of cases) {
+      for (const dof of [1, 2]) {
+        const set = build(START);
+        const solution = solveAssembly(set);
+        const pose = solution.poses.get(dragged) as RigidTransform;
+        const spec = dragSpecFor(
+          set,
+          solution,
+          dragged,
+          new Map([['ball', dof]])
+        )!;
+        expect(spec.jointId).toBe('ball');
+        expect(spec.dof).toBe(dof);
+        const grabLocal: Vector3 = { x: 9, y: -6, z: 4 };
+        const grab = transformPoint(pose, grabLocal);
+        // Look straight down the turn's axis.
+        const a = spec.axis;
+        const look = (p: Vector3) =>
+          new THREE.Ray(
+            new THREE.Vector3(
+              p.x - 200 * a.x,
+              p.y - 200 * a.y,
+              p.z - 200 * a.z
+            ),
+            new THREE.Vector3(a.x, a.y, a.z).normalize()
+          );
+        const session = beginAssemblyDrag(
+          spec,
+          set.joints[0]!,
+          look(grab),
+          grab
+        )!;
+        // Where the grabbed point goes at a value of the chosen turn, the
+        // others held, from the solver alone.
+        const at = (deg: number) => {
+          const values = [...START];
+          values[dof] = deg;
+          return transformPoint(
+            solveAssembly(build(values)).poses.get(dragged) as RigidTransform,
+            grabLocal
+          );
+        };
+        const target = (START[dof] as number) + 25;
+        const reading = readAssemblyDrag(session, look(at(target)))!;
+        expect(reading.value).toBeCloseTo(target, 6);
+        const held = [...START];
+        held[dof] = reading.value;
+        expect(reading.values).toEqual(held);
+      }
+    }
+  });
 });
 
 /**

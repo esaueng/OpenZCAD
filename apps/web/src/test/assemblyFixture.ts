@@ -48,6 +48,8 @@ export function scissorsManager(
     screw?: boolean;
     /** The pivot turns and slides (Angle, Distance) instead of only turning. */
     cylindrical?: boolean;
+    /** With `joint`, the pivot is a ball (Turn Z, Turn Y, Turn X). */
+    ball?: boolean;
   } = {}
 ) {
   const manager = new CommandManager(
@@ -86,11 +88,23 @@ export function scissorsManager(
         joint: {
           id: 'joint_pin',
           name: 'Pivot',
-          kind: options.cylindrical ? 'cylindrical' : 'revolute',
+          kind: options.ball
+            ? 'ball'
+            : options.cylindrical
+              ? 'cylindrical'
+              : 'revolute',
           parent: { componentId: 'comp_a', frame: PIVOT },
           child: { componentId: 'comp_b', frame: PIVOT },
-          values: options.cylindrical ? [12, 0] : [12],
-          limits: options.cylindrical ? [null, null] : [null]
+          values: options.ball
+            ? [12, 0, 0]
+            : options.cylindrical
+              ? [12, 0]
+              : [12],
+          limits: options.ball
+            ? [null, null, null]
+            : options.cylindrical
+              ? [null, null]
+              : [null]
         }
       })
     );

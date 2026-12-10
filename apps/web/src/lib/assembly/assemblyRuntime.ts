@@ -163,6 +163,12 @@ export interface AssemblyRuntimeState {
    * are cleared. The edit layer then holds the last closed pose.
    */
   loopNotice: AssemblyLoopDiagnostic | null;
+  /**
+   * Which motion a viewport drag drives, by joint, where the user chose one
+   * (a ball joint's Turn Z, Y or X, #2379). A view choice, never saved; a
+   * joint not listed drags its first motion.
+   */
+  dragDofs: ReadonlyMap<string, number>;
 }
 
 export interface AssemblyPreviewLayer {
@@ -217,7 +223,8 @@ const INITIAL: AssemblyRuntimeState = {
   explodeOverrides: new Map(),
   preview: null,
   previewId: null,
-  loopNotice: null
+  loopNotice: null,
+  dragDofs: new Map()
 };
 
 let state: AssemblyRuntimeState = INITIAL;
@@ -762,6 +769,14 @@ export const assemblyRuntime = {
   },
   closeGearMesh(): void {
     if (state.gearMesh) patch({ gearMesh: null });
+  },
+  /** The motion a drag on the view moves through `jointId` (#2379). */
+  setDragDof(jointId: string, dof: number): void {
+    if ((state.dragDofs.get(jointId) ?? 0) === dof) return;
+    const dragDofs = new Map(state.dragDofs);
+    if (dof === 0) dragDofs.delete(jointId);
+    else dragDofs.set(jointId, dof);
+    patch({ dragDofs });
   },
   /**
    * AS03 view toggle. Exploding closes the joint tools (they pick frames on

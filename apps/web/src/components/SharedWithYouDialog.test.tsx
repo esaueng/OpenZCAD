@@ -88,7 +88,8 @@ vi.mock('./encryption/SetupDialog', () => ({
   )
 }));
 
-const { SharedWithYouDialog } = await import('./SharedWithYouDialog');
+const { SharedWithYouDialog, SHARED_WITH_YOU_POLL_MS } =
+  await import('./SharedWithYouDialog');
 
 const TOKEN = 'a'.repeat(43);
 const invitation = {
@@ -460,9 +461,18 @@ describe('SharedWithYouDialog', () => {
       syncInvitationsNow.mockResolvedValue(null);
       landing();
       await screen.findByText(/device to add you…/);
+      // The waiting text is committed before the effect that starts the
+      // poll runs: React defers that effect to a later task once its
+      // scheduler slice is spent (as under CI load), and the clock moved
+      // before then would move no poll at all (#3031). Wait for the poll,
+      // with `vi.waitFor`: it checks on real timers, where Testing
+      // Library's `waitFor` checks on the faked `setInterval` (and would
+      // count as a second timer). Its own steps of the fake clock stay far
+      // below one poll, and the clock is set below in any case.
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
       vi.setSystemTime(expiresAt + 1);
       act(() => {
-        vi.advanceTimersByTime(10_000);
+        vi.advanceTimersByTime(SHARED_WITH_YOU_POLL_MS);
       });
       expect((await screen.findByRole('alert')).textContent).toMatch(
         /This invitation expired/
