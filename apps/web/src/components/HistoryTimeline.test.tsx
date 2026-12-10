@@ -637,6 +637,106 @@ describe('HistoryTimeline', () => {
     ).toBeNull();
   });
 
+  describe('the New shortcut over its own row (#2344)', () => {
+    const ROW = 26;
+
+    /**
+     * A History panel scroller with the details below the list, laid out
+     * as rows of 26px from its top. Returns the scroller.
+     */
+    function mountInPanel(clientHeight: number) {
+      const host = document.createElement('div');
+      host.className = 'model-panel-body';
+      document.body.append(host);
+      Object.defineProperty(host, 'scrollHeight', {
+        configurable: true,
+        value: 600
+      });
+      Object.defineProperty(host, 'clientHeight', {
+        configurable: true,
+        value: clientHeight
+      });
+      vi.spyOn(
+        HTMLElement.prototype,
+        'getBoundingClientRect'
+      ).mockImplementation(function (this: HTMLElement) {
+        const id = this.getAttribute('data-node-id');
+        const index = id ? Number(id.replace('node-', '')) : null;
+        const rows = this.querySelectorAll('[data-node-id]').length;
+        const top =
+          index !== null
+            ? (index - 1) * ROW - host.scrollTop
+            : this.classList.contains('feature-list')
+              ? -host.scrollTop
+              : 0;
+        const height =
+          index !== null
+            ? ROW
+            : this.classList.contains('feature-list')
+              ? rows * ROW
+              : 0;
+        return {
+          top,
+          bottom: top + height,
+          height,
+          left: 0,
+          right: 200,
+          width: 200
+        } as DOMRect;
+      });
+      const props = timelineProps();
+      const view = render(<HistoryTimeline {...props} />, { container: host });
+      // Read away from the end of the scroller (the details follow the
+      // list): History no longer follows, so an append is offered, not
+      // scrolled to.
+      host.scrollTop = 0;
+      fireEvent.scroll(host);
+      const append = () =>
+        view.rerender(
+          <HistoryTimeline
+            {...props}
+            features={[...props.features, feature(5)]}
+            localAppend={{ projectId: 'history', nodeId: 'node-5', version: 5 }}
+          />
+        );
+      return { host, append, props };
+    }
+
+    afterEach(() => {
+      document.querySelector('.model-panel-body')?.remove();
+    });
+
+    it('leaves the first click to a new row already in view', () => {
+      const { append, props } = mountInPanel(200);
+      append();
+      // Feature 5 spans 104-130px of a 200px panel: the floating shortcut
+      // would lie across the row it names and take the click meant for it.
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+      fireEvent.click(row('Feature 5').querySelector('.feature-row-main')!, {
+        detail: 1
+      });
+      expect(props.onSelectFeature).toHaveBeenCalledWith('node-5');
+    });
+
+    it('offers a new row below the fold until it scrolls into view', () => {
+      const { host, append } = mountInPanel(100);
+      append();
+      // Feature 5 spans 104-130px of a 100px panel: out of view.
+      expect(
+        screen.getByRole('button', { name: 'Show new operation: Feature 5' })
+      ).toBeInTheDocument();
+      // Scrolled by hand until the row shows, though the scroller's end
+      // (the details) is still far below.
+      host.scrollTop = 40;
+      fireEvent.scroll(host);
+      expect(
+        screen.queryByRole('button', { name: /Show new operation/ })
+      ).toBeNull();
+    });
+  });
+
   it('does not follow a remote append without a local commit signal', () => {
     const frames: FrameRequestCallback[] = [];
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {

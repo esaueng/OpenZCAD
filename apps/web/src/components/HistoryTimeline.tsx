@@ -1255,6 +1255,35 @@ export function HistoryTimeline({
     [markProgrammaticScroll]
   );
 
+  /**
+   * Drops the New shortcut once its row lies wholly in the visible part of
+   * the panel. The shortcut floats over the panel's foot, which is where a
+   * just-appended row usually is: left up, it took the first click meant
+   * for that row (an active command's plane pick included).
+   */
+  const dropPendingInView = useCallback(() => {
+    const id = pendingAppendRef.current;
+    const list = listRef.current;
+    if (!id || !list) return;
+    const host = list.closest<HTMLElement>('.model-panel-body') ?? list;
+    const row = list.querySelector<HTMLElement>(
+      `[data-node-id="${CSS.escape(id)}"]`
+    );
+    if (!row) return;
+    const rowBox = row.getBoundingClientRect();
+    // A row with no box (not laid out) is not one anybody can see.
+    if (rowBox.height <= 0) return;
+    const top = host.getBoundingClientRect().top;
+    if (rowBox.top >= top && rowBox.bottom <= top + host.clientHeight) {
+      pendingAppendRef.current = null;
+      setPendingAppendId(null);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (pendingAppendId) dropPendingInView();
+  }, [pendingAppendId, dropPendingInView]);
+
   useLayoutEffect(() => {
     const list = listRef.current;
     const host = list?.closest<HTMLElement>('.model-panel-body') ?? list;
@@ -1263,7 +1292,8 @@ export function HistoryTimeline({
     // History details can follow the list in the same scroller, so the
     // scroller's own end is not the history's: measured from the list, the
     // floating button never covers a last row already in view.
-    const measure = () =>
+    const measure = () => {
+      dropPendingInView();
       setLatestOutOfView(
         (list && list !== host
           ? list.getBoundingClientRect().bottom -
@@ -1271,6 +1301,7 @@ export function HistoryTimeline({
             host.clientHeight
           : host.scrollHeight - host.clientHeight - host.scrollTop) > 24
       );
+    };
     measure();
     const resize =
       typeof ResizeObserver === 'undefined'
@@ -1298,7 +1329,7 @@ export function HistoryTimeline({
       host.removeEventListener('scroll', onScroll);
       for (const input of inputs) host.removeEventListener(input, userInput);
     };
-  }, []);
+  }, [dropPendingInView]);
   function selectHistoryFeature(id: string) {
     following.current = id === features.at(-1)?.id;
     onSelectFeature(id);
