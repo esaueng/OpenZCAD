@@ -696,6 +696,73 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
     ).toEqual(['Ø8 × 4 DEEP']);
   });
 
+  it('keeps one hole’s bores a sloped web parts as two rows (#2824 review)', () => {
+    // A 1 mm web at 45° across a Ø8 bore: the bores' sloped ends pass each
+    // other along the axis, so their spans overlap with the web between.
+    const sloped = (webs: number[]) => {
+      const piece = body([
+        { hole: 'feat_hole', x: 20, z0: 1.7, z1: 10 },
+        { hole: 'feat_hole', x: 20, z0: 0, z1: 8.3 }
+      ]);
+      const vertices: number[] = [0, 0, 5, 2, 0, 5, 2, 2, 5];
+      const indices: number[] = [0, 1, 2];
+      for (const z of webs) {
+        const at = vertices.length / 3;
+        // z = z + (x − 20) from x 16 to 24, across the whole plate in y.
+        vertices.push(16, 0, z - 4, 24, 0, z + 4, 24, 40, z + 4, 16, 40, z - 4);
+        indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
+      }
+      piece.mesh.vertices = new Float32Array(vertices);
+      piece.mesh.indices = new Uint32Array(indices);
+      return sizes(resolve({ body_sloped: piece }, () => eight(), true));
+    };
+    expect(sloped([4.3, 5.7])).toEqual(['Ø8 THRU', 'Ø8 THRU']);
+    // Only air between them (a sloped slot): one bore across it.
+    expect(sloped([])).toEqual(['Ø8 THRU']);
+  });
+
+  it('reads a perforated plate’s bores across a slot without reading every face per bore (#2824 review)', () => {
+    // 20 × 20 through bores, each split by a slot, on a body of over
+    // 100,000 triangles: once per bore over every triangle took tens of
+    // seconds.
+    const bores: Bore[] = [];
+    for (let i = 0; i < 20; i += 1)
+      for (let j = 0; j < 20; j += 1) {
+        const x = 20 + i * 20;
+        const y = 20 + j * 20;
+        bores.push({ hole: 'feat_hole', x, y, z0: 6, z1: 10 });
+        bores.push({ hole: 'feat_hole', x, y, z0: 0, z1: 4 });
+      }
+    const piece = body(bores);
+    const vertices: number[] = [];
+    const indices: number[] = [];
+    // The slot's floor and roof, in 2 mm squares, clear of every bore.
+    const nearest = (n: number) =>
+      20 + 20 * Math.max(0, Math.min(19, Math.round((n - 20) / 20)));
+    for (const z of [4, 6])
+      for (let i = 0; i < 200; i += 1)
+        for (let j = 0; j < 200; j += 1) {
+          const x0 = 10 + i * 2;
+          const y0 = 10 + j * 2;
+          if (
+            Math.hypot(x0 + 1 - nearest(x0 + 1), y0 + 1 - nearest(y0 + 1)) < 6
+          )
+            continue;
+          const at = vertices.length / 3;
+          vertices.push(x0, y0, z, x0 + 2, y0, z, x0 + 2, y0 + 2, z);
+          vertices.push(x0, y0 + 2, z);
+          indices.push(at, at + 1, at + 2, at, at + 2, at + 3);
+        }
+    piece.mesh.vertices = new Float32Array(vertices);
+    piece.mesh.indices = new Uint32Array(indices);
+    expect(indices.length / 3).toBeGreaterThan(100_000);
+    const started = performance.now();
+    const listed = sizes(resolve({ body_plate: piece }, () => eight(), true));
+    const took = performance.now() - started;
+    expect(Array.isArray(listed) ? listed.length : listed).toBe(400);
+    expect(took).toBeLessThan(10_000);
+  }, 60_000);
+
   it('hides a bore a thin cover just over it hides, far from the origin', () => {
     const covered = body(
       [{ hole: 'feat_far', x: 10_000, z0: 0, z1: 10 }],
