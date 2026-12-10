@@ -826,9 +826,21 @@ loop through the solve or refuses, naming the loop.
   main-thread check against a union of guessed part sets caught them, but
   also refused ordinary exports `main` makes: a linkage with one link
   suppressed, directly or by a configuration row, and the others moved.
-  The owner chose to check only what Assemble shows. Those cases write
-  what `main` writes, and a check inside the writer, against the set it
-  places, is #2898.
+  The owner chose to check only what Assemble shows on the main thread.
+  Since #2898 the writer checks too, against the set it places:
+  `exportAssemblyPlacements` asks `exportOpenLoopRefusal`
+  ([`export-loop-check.ts`](../../packages/kernel-adapter/src/export-loop-check.ts))
+  with the parts its own solve leaves out, and refuses with the same
+  message whenever the file writes a part. A part pinned to another row
+  counts only when the file writes it from that row; otherwise its row is
+  not built and it is not in the file. That covers a part the writer
+  rebuilds, a part dropped from the export's build, another row's export
+  and a part placed from its pinned row, with no window between a
+  captured document and the check. The check and the loop solver it runs
+  sit in their own chunk, loaded before an export build of an assembly
+  with joints, so the `exact` chunks gain only the call. The main-thread
+  gate still refuses what Assemble shows open (option A), so the
+  over-refusals it makes where the writer would place no loop remain.
 - **Interference at rest.** `assemblyInterferenceOperands` returns `open`
   when a driven loop is open at the stored values. The panel then shows
   why and disables Check.
