@@ -1,12 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
-import type { AssemblyDragSpec } from '@openzcad/shared';
+import {
+  IDENTITY_PLACEMENT,
+  axisAngleQuaternion,
+  dragSpecFor,
+  invertTransform,
+  solveAssembly,
+  transformPoint,
+  transformToPlacement,
+  type AssemblyDragSpec,
+  type AssemblyPlacement,
+  type AssemblySet,
+  type BodyId,
+  type RigidTransform,
+  type Vector3
+} from '@openzcad/shared';
 import {
   assemblyDragReading,
   beginAssemblyDrag,
   formatAssemblyDragValue,
   readAssemblyDrag
 } from './assemblyDrag';
+
+const ORIGIN_FRAME = {
+  origin: { x: 0, y: 0, z: 0 },
+  zAxis: { x: 0, y: 0, z: 1 },
+  xAxis: { x: 1, y: 0, z: 0 }
+};
 
 const PIVOT_FRAME = {
   origin: { x: 0, y: 0, z: 0 },
@@ -174,4 +194,131 @@ describe('assembly drag', () => {
     expect(formatAssemblyDragValue(35, 'deg', 'max')).toBe('35.0° · max');
     expect(formatAssemblyDragValue(-0.01, 'mm', 'min')).toBe('0.0 mm · min');
   });
+
+  // #2387: a ball joint reached from its child side. The wrist is held by a
+  // grounded rigid follower and the bracket hangs from it, so Turn Z turns
+  // the bracket about its own current Z, not the fixed wrist frame's Z.
+  it('turns a reversed ball root about its current Turn Z axis', () => {
+    const START = [70, 89.75, -55];
+    // Place the wrist where the bracket's joint puts it at the start pose,
+    // then hold it there: the follower is grounded, the bracket released.
+    const asBuilt = reversedBallSet(START, { bracketGrounded: true });
+    const wrist = transformToPlacement(
+      solveAssembly(asBuilt).poses.get('wrist') as RigidTransform
+    );
+    const set = reversedBallSet(START, { wrist, limited: true });
+    const solution = solveAssembly(set);
+    expect(solution.roles.get('bracket')).toBe('driven');
+    const bracketPose = solution.poses.get('bracket') as RigidTransform;
+    expect(transformPoint(bracketPose, { x: 0, y: 0, z: 0 }).x).toBeCloseTo(
+      20,
+      9
+    );
+    // The grab on the bracket's front face, as in the issue.
+    const grab: Vector3 = { x: 13.79, y: -15, z: 9.83 };
+    const grabLocal = transformPoint(invertTransform(bracketPose), grab);
+    const spec = dragSpecFor(set, solution, 'bracket')!;
+    expect(spec.jointId).toBe('ball');
+    expect(spec.direction).toBe(-1);
+
+    // Orthographic Front: the camera looks along +Y.
+    const front = (p: Vector3) =>
+      new THREE.Ray(
+        new THREE.Vector3(p.x, p.y - 200, p.z),
+        new THREE.Vector3(0, 1, 0)
+      );
+    const session = beginAssemblyDrag(spec, set.joints[0]!, front(grab), grab)!;
+    // Where the grabbed point goes at a Turn Z (Y and X held), from the
+    // solver alone: a pointer over that spot must read that Turn Z.
+    const at = (deg: number) =>
+      transformPoint(
+        solveAssembly(reversedBallSet([deg, 89.75, -55], { wrist })).poses.get(
+          'bracket'
+        ) as RigidTransform,
+        grabLocal
+      );
+    expect(at(60).z).toBeLessThan(grab.z);
+    expect(readAssemblyDrag(session, front(at(60)))!.value).toBeCloseTo(60, 6);
+    // Further down it reaches the lower stop instead of rising.
+    const past = readAssemblyDrag(session, front(at(45)))!;
+    expect(past.value).toBe(53.625);
+    expect(past.atLimit).toBe('min');
+    expect(past.values.slice(1)).toEqual([89.75, -55]);
+  });
 });
+
+/**
+ * #2387's fixture: a bracket and a wrist on an oblique ball joint, with a
+ * follower fixed rigidly to the wrist. Lengths mm, angles deg.
+ */
+function reversedBallSet(
+  values: number[],
+  options: {
+    bracketGrounded?: boolean;
+    wrist?: AssemblyPlacement;
+    limited?: boolean;
+  }
+): AssemblySet {
+  const wrist = options.wrist ?? IDENTITY_PLACEMENT;
+  const part = (
+    id: string,
+    grounded: boolean,
+    placement: AssemblyPlacement
+  ) => ({
+    id,
+    name: id,
+    bodyId: `body_${id}` as BodyId,
+    grounded,
+    placement
+  });
+  return {
+    components: [
+      part('bracket', options.bracketGrounded === true, {
+        translation: { x: 20, y: -15, z: 7 },
+        rotation: axisAngleQuaternion({ x: 0, y: 0, z: 1 }, Math.PI / 2)
+      }),
+      part('wrist', false, wrist),
+      part('follower', options.bracketGrounded !== true, wrist)
+    ],
+    joints: [
+      {
+        id: 'ball',
+        name: 'Ball',
+        kind: 'ball',
+        parent: {
+          componentId: 'bracket',
+          frame: {
+            origin: { x: 28, y: 15, z: 22 },
+            zAxis: { x: 0.6, y: 0, z: 0.8 },
+            xAxis: { x: 0.8, y: 0, z: -0.6 }
+          }
+        },
+        child: {
+          componentId: 'wrist',
+          frame: {
+            origin: { x: 2.5, y: 1.25, z: 3.75 },
+            zAxis: { x: 0, y: 1, z: 0 },
+            xAxis: { x: 1, y: 0, z: 0 }
+          }
+        },
+        values,
+        limits: [
+          options.limited ? { min: 53.625, max: 96.375 } : null,
+          null,
+          null
+        ]
+      },
+      {
+        id: 'mount',
+        name: 'Mount',
+        kind: 'rigid',
+        parent: { componentId: 'wrist', frame: ORIGIN_FRAME },
+        child: { componentId: 'follower', frame: ORIGIN_FRAME },
+        values: [],
+        limits: []
+      }
+    ],
+    positions: [],
+    studies: []
+  };
+}
