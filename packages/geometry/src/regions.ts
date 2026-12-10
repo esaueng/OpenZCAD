@@ -926,19 +926,15 @@ function resolveSketchCurves(
           { x: partner.bx, y: partner.by }
         ) <= tolerance
     );
-  // The test endpoint merging uses, so an end extraction joins is never
-  // reported open at the cutoff.
-  const joins = (
-    left: Vec2Like,
-    right: Vec2Like,
-    within: number = tolerance
-  ): boolean =>
-    withinMergeTolerance(left.x - right.x, left.y - right.y, within);
   const endpointDegrees = endpoints.map(
     (endpoint, index) =>
       endpoints.filter(
         (candidate, candidateIndex) =>
-          candidateIndex !== index && joins(candidate.point, endpoint.point)
+          candidateIndex !== index &&
+          Math.hypot(
+            candidate.point.x - endpoint.point.x,
+            candidate.point.y - endpoint.point.y
+          ) <= tolerance
       ).length
   );
   endpoints.forEach((endpoint, index) => {
@@ -949,10 +945,11 @@ function resolveSketchCurves(
       if (candidateIndex === index) {
         return false;
       }
-      return (
-        !joins(candidate.point, endpoint.point) &&
-        joins(candidate.point, endpoint.point, tolerance * 4)
+      const distance = Math.hypot(
+        candidate.point.x - endpoint.point.x,
+        candidate.point.y - endpoint.point.y
       );
+      return distance > tolerance && distance <= tolerance * 4;
     });
     diagnostics.push({
       code: near ? 'gap-within-tolerance' : 'open-endpoint',
@@ -2518,10 +2515,8 @@ export function mergeAdjacentProfiles(
     1
   );
   const tolerance = geometryTolerance(scale);
-  // The test endpoint merging uses, so ends extraction joined still join
-  // here at the cutoff.
   const samePoint = (left: Vec2Like, right: Vec2Like): boolean =>
-    withinMergeTolerance(left.x - right.x, left.y - right.y, tolerance);
+    Math.hypot(left.x - right.x, left.y - right.y) <= tolerance;
   const remaining = [...boundary];
   const loops: RegionLoop[] = [];
   while (remaining.length > 0) {
@@ -2709,28 +2704,6 @@ function profileBounds(outer: RegionLoop): {
 }
 
 /**
- * Whether the offset (dx, dy) is at most `tolerance` long.
- *
- * Computed as (dx/t)² + (dy/t)² ≤ 1. Each step — dividing by a positive
- * constant, squaring a magnitude, adding — is monotonic under rounding, so the
- * answer never turns from "beyond" to "within" as |dx| or |dy| grows. That
- * lets `mergeEndpointNodes` prune or accept whole boxes on their gap or span
- * without a margin. `Math.hypot` is not monotonic in its last bit; the two
- * differ only for offsets within a few ulps of the tolerance.
- *
- * Exported for tests only; the package index does not re-export it.
- */
-export function withinMergeTolerance(
-  dx: number,
-  dy: number,
-  tolerance: number
-): boolean {
-  const u = dx / tolerance;
-  const v = dy / tolerance;
-  return u * u + v * v <= 1;
-}
-
-/**
  * Assigns each endpoint a graph node, returning one node id per point.
  *
  * Two endpoints share a node when a chain of endpoints links them with every
@@ -2749,10 +2722,6 @@ export function withinMergeTolerance(
  *
  * Node ids number the components by their first point, so they are stable
  * for a given order; the arrangement only uses them as identities.
- *
- * "Within tolerance" is {@link withinMergeTolerance}, which never decides
- * differently for a longer offset than for a shorter one, so a bounding-box
- * gap or span decides every pair inside the boxes exactly.
  *
  * Exported for tests only; the package index does not re-export it.
  */
@@ -2796,7 +2765,7 @@ export function mergeEndpointNodes(
     if (stats) stats.distanceChecks += 1;
     const a = distinct[left]!;
     const b = distinct[right]!;
-    return withinMergeTolerance(b.x - a.x, b.y - a.y, mergeTolerance);
+    return Math.hypot(b.x - a.x, b.y - a.y) <= mergeTolerance;
   };
 
   // Cells a little under tolerance/√2 wide, so the points sharing a cell
@@ -2806,17 +2775,19 @@ export function mergeEndpointNodes(
   // most two cells apart on each axis.
   const cellSize = (mergeTolerance / Math.SQRT2) * 0.99;
   const reach = 2;
-  // Box tests are exact: every pair across two boxes is offset by at least
-  // their gap and at most their span on each axis, and the predicate is
-  // monotonic in both.
-  const boxesBeyond = (
+  // Box tests decide only with a margin: `Math.hypot` is not monotonic in
+  // its last bit, so a box corner can measure just beyond the tolerance
+  // while a point past it measures just within. Anything in the margin goes
+  // to the pairwise check itself.
+  const clearlyBeyond = mergeTolerance * (1 + 1e-9);
+  const clearlyWithin = mergeTolerance * (1 - 1e-9);
+  const boxGap = (
     a: { minX: number; minY: number; maxX: number; maxY: number },
     b: { minX: number; minY: number; maxX: number; maxY: number }
-  ): boolean =>
-    !withinMergeTolerance(
+  ): number =>
+    Math.hypot(
       Math.max(0, b.minX - a.maxX, a.minX - b.maxX),
-      Math.max(0, b.minY - a.maxY, a.minY - b.maxY),
-      mergeTolerance
+      Math.max(0, b.minY - a.maxY, a.minY - b.maxY)
     );
   interface Cell {
     x: number;
@@ -2893,15 +2864,12 @@ export function mergeEndpointNodes(
     const a = boundsOf(left);
     const b = boundsOf(right);
     if (stats) stats.distanceChecks += 1;
-    if (boxesBeyond(a, b)) return null;
-    if (
-      withinMergeTolerance(
-        Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX),
-        Math.max(a.maxY, b.maxY) - Math.min(a.minY, b.minY),
-        mergeTolerance
-      )
-    )
-      return [left[0]!, right[0]!];
+    if (boxGap(a, b) > clearlyBeyond) return null;
+    const far = Math.hypot(
+      Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX),
+      Math.max(a.maxY, b.maxY) - Math.min(a.minY, b.minY)
+    );
+    if (far <= clearlyWithin) return [left[0]!, right[0]!];
     const widthA = Math.max(a.maxX - a.minX, a.maxY - a.minY);
     const widthB = Math.max(b.maxX - b.minX, b.maxY - b.minY);
     const splitLeft = left.length > 1 && (widthA >= widthB || right.length < 2);
@@ -2952,7 +2920,7 @@ export function mergeEndpointNodes(
           continue;
         }
         // Rare: a cell rounding left unconfirmed; settle every pair.
-        if (boxesBeyond(cell, other)) continue;
+        if (boxGap(cell, other) > clearlyBeyond) continue;
         for (const left of cell.members)
           for (const right of other.members)
             if (within(left, right)) union(left, right);
