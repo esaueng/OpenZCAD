@@ -36,10 +36,12 @@ import {
   solveAssemblyLoops,
   toUserId,
   transformPoint,
+  transformToMatrix4,
   type AssemblyCouplingEnd,
   type AssemblyFrame,
   type AssemblyJoint,
   type AssemblyMotionStudy,
+  type AssemblySet,
   type BodyId,
   type FeatureId,
   type ProjectDocument,
@@ -72,6 +74,7 @@ import {
   loopJointNote,
   loopStatus,
   loopStudyPose,
+  registerLoopStudyContext,
   savePositionLoopRefusal,
   showAssemblyDocument,
   studyKeyLoopRefusal,
@@ -3556,6 +3559,177 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
         ok: false,
         reason: `${LOOP} does not close as it stands. ${WHY} Close it to check for interference.`
       });
+    });
+
+    it('refuses to export a study that interpolates a declined loop open between keys that line up (#2909)', async () => {
+      const closed = withArm(declinedFourBar());
+      const set = closed.assembly!;
+      // A full turn of the crank, set on its own: both keys line up (40°
+      // and 400°), the frames between them do not.
+      const turning = study([
+        {
+          jointId: 'crank',
+          keys: [
+            [0, 40],
+            [2, 400]
+          ]
+        }
+      ]);
+      const still = study([{ jointId: 'crank', keys: [[0, 40]] }]);
+      expect(studyKeyLoopRefusal(set, still, turning)).toBeNull();
+      let drawn = 0;
+      const source = (component: string) =>
+        ({
+          maxSide: 4096,
+          viewSize: () => ({ width: 8, height: 8 }),
+          motionView: () => ({
+            bodyByComponent: new Map([[component, 'body' as BodyId]]),
+            capture: () => {
+              drawn += 1;
+              throw new Error('frame drawn');
+            }
+          })
+        }) as unknown as Parameters<typeof encodeStudy>[2];
+      const encode = (keyed: AssemblyMotionStudy, component: string) =>
+        encodeStudy(
+          set,
+          keyed,
+          source(component),
+          { format: 'gif', size: 'viewport', fps: 10 },
+          new AbortController().signal,
+          () => {}
+        );
+      // Refused at its first open frame (0.10 s), before any is drawn.
+      await expect(encode(turning, 'crank')).rejects.toThrow(
+        `“Crank” can’t be exported: ${LOOP} does not close at 0.10 s. ${WHY}`
+      );
+      expect(drawn).toBe(0);
+      // Checked at every frame: still until 4 s, then turning.
+      const later: AssemblyMotionStudy = {
+        ...study([
+          {
+            jointId: 'crank',
+            keys: [
+              [0, 40],
+              [4, 40],
+              [6, 400]
+            ]
+          }
+        ]),
+        durationS: 6
+      };
+      await expect(encode(later, 'crank')).rejects.toThrow(
+        `“Crank” can’t be exported: ${LOOP} does not close at 4.10 s. ${WHY}`
+      );
+      expect(drawn).toBe(0);
+      // A study that leaves the declined loop closed is drawn as on main.
+      const arm = study([
+        {
+          jointId: 'arm',
+          keys: [
+            [0, 0],
+            [2, 90]
+          ]
+        }
+      ]);
+      await expect(encode(arm, 'arm')).rejects.toThrow('frame drawn');
+      expect(drawn).toBe(1);
+    });
+
+    it('draws an export frame as it checks it, a coupling from a part not built dropped (review)', async () => {
+      // A shaft on a part that is not built, geared to the rocker 10° off
+      // its closed value: the viewport drops the coupling, so the loop
+      // lines up, and the export must draw that pose, not the geared one.
+      const base = withArm(declinedFourBar()).assembly!;
+      const ground = base.components.find((c) => c.id === 'ground')!;
+      const rocker = base.joints.find((j) => j.id === 'rocker')!.values[0]!;
+      const set: AssemblySet = {
+        ...base,
+        components: [
+          ...base.components,
+          { ...ground, id: 'shaft', name: 'Shaft', grounded: false }
+        ],
+        joints: [
+          ...base.joints,
+          {
+            id: 'shaft',
+            name: 'shaft',
+            kind: 'revolute',
+            parent: { componentId: 'ground', frame: frame(v(-40, 0)) },
+            child: { componentId: 'shaft', frame: frame(v(0, 0)) },
+            values: [0],
+            limits: [null]
+          }
+        ],
+        couplings: [
+          {
+            id: 'gear',
+            name: 'Gear',
+            driver: { jointId: 'shaft', dof: 0 },
+            driven: { jointId: 'rocker', dof: 0 },
+            ratio: 1,
+            offset: rocker + 10
+          }
+        ]
+      };
+      const staleComponents = new Set(['shaft']);
+      registerLoopStudyContext(() => ({
+        millimetresPerUnit: 1,
+        staleComponents
+      }));
+      try {
+        const drawn: ReadonlyMap<BodyId, number[]>[] = [];
+        const source = {
+          maxSide: 4096,
+          viewSize: () => ({ width: 8, height: 8 }),
+          motionView: () => ({
+            bodyByComponent: new Map([
+              ['arm', 'arm' as BodyId],
+              ['rocker', 'rocker' as BodyId]
+            ]),
+            capture: ({
+              bodyMatrices
+            }: {
+              bodyMatrices: ReadonlyMap<BodyId, number[]>;
+            }) => {
+              drawn.push(bodyMatrices);
+              throw new Error('frame drawn');
+            }
+          })
+        } as unknown as Parameters<typeof encodeStudy>[2];
+        await expect(
+          encodeStudy(
+            set,
+            study([
+              {
+                jointId: 'arm',
+                keys: [
+                  [0, 0],
+                  [2, 90]
+                ]
+              }
+            ]),
+            source,
+            { format: 'gif', size: 'viewport', fps: 10 },
+            new AbortController().signal,
+            () => {}
+          )
+        ).rejects.toThrow('frame drawn');
+        const closed = solveAssembly(
+          set,
+          undefined,
+          undefined,
+          staleComponents
+        ).poses.get('rocker');
+        if (!closed) throw new Error('no rocker pose');
+        const shown = drawn[0]?.get('rocker' as BodyId);
+        if (!shown) throw new Error('no rocker drawn');
+        transformToMatrix4(closed).forEach((value, index) =>
+          expect(shown[index]).toBeCloseTo(value, 9)
+        );
+      } finally {
+        registerLoopStudyContext(null);
+      }
     });
 
     it('saves and applies positions of a closed declined loop, and refuses open ones', () => {

@@ -327,9 +327,10 @@ export interface LoopStudyPose {
 export function loopStudyPose(
   set: AssemblySet,
   study: AssemblyMotionStudy,
-  t: number
+  t: number,
+  context: LoopDriveContext = loopStudyContext()
 ): LoopStudyPose {
-  const frame = assemblyLoopStudyFrame(set, study, t, loopStudyContext());
+  const frame = assemblyLoopStudyFrame(set, study, t, context);
   const stop = frame.stops[0];
   return {
     overrides: frame.values,
@@ -341,6 +342,50 @@ export function loopStudyPose(
         }
       : null
   };
+}
+
+/**
+ * #2909: why a study's frames at `times` cannot be shown as an export: a
+ * loop the solver declines (`loop:unsupported`) does not line up at one of
+ * them. Such a loop is not solved, so the study sets each keyed joint of it
+ * on its own, and keys that each line up can still interpolate it open
+ * between them. Checked as the interference sweep checks a study's
+ * positions (`assemblyLoopOpenAt`, same tolerance), at the pose
+ * {@link loopStudyPose} gives each time; names the loop and the first time
+ * it opens. Null when every declined loop lines up at every time.
+ * `declined` is the set's declined loops in `context`, when the caller
+ * already has them (an export asks frame by frame).
+ */
+export function studyDeclinedLoopRefusal(
+  set: AssemblySet,
+  study: AssemblyMotionStudy,
+  times: Iterable<number>,
+  context: LoopDriveContext = loopStudyContext(),
+  declined: readonly AssemblyLoopBlockReport[] = assemblyDeclinedLoops(
+    set,
+    context
+  )
+): string | null {
+  if (declined.length === 0) return null;
+  for (const t of times) {
+    const frame = assemblyLoopStudyFrame(set, study, t, context);
+    for (const report of declined)
+      if (
+        assemblyLoopOpenAt(
+          set,
+          report.closures,
+          frame.values,
+          context,
+          frame.drivers
+        )
+      )
+        return assemblyOpenLoopMessage(
+          set,
+          report,
+          `at ${Math.min(study.durationS, Math.max(0, t)).toFixed(2)} s`
+        );
+  }
+  return null;
 }
 
 /**

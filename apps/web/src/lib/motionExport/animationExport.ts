@@ -1,4 +1,5 @@
 import {
+  assemblyDeclinedLoops,
   assemblyExplodeOffset,
   solveAssembly,
   transformToMatrix4,
@@ -14,7 +15,11 @@ import {
   webmType
 } from './animationWriters';
 import { getAssemblyRuntime } from '../assembly/assemblyRuntime';
-import { loopStudyPose } from '../assembly/loopDrive';
+import {
+  loopStudyContext,
+  loopStudyPose,
+  studyDeclinedLoopRefusal
+} from '../assembly/loopDrive';
 import { motionFrameSchedule } from './frameSchedule';
 import { avoidWindowsReservedName } from '@openzcad/shared';
 
@@ -78,12 +83,38 @@ export async function encodeStudy(
   if (Math.min(width, height) < 1 || Math.max(width, height) > source.maxSide)
     throw new Error('Choose a size supported by this viewport.');
 
+  // One loop context for every check and frame (the parts the viewport
+  // builds): the poses checked are the poses drawn.
+  const context = loopStudyContext();
   // AS09: a loop the study cannot follow holds from its stop to the end,
   // even where no frame falls: such a study is refused, never exported.
-  const end = loopStudyPose(set, study, study.durationS);
+  const end = loopStudyPose(set, study, study.durationS, context);
   if (end.notice)
     throw new Error(`“${study.name}” can’t be exported: ${end.notice.message}`);
   const schedule = motionFrameSchedule(study.durationS, options.fps);
+  // #2909: a loop the solver declines is not solved, so the study sets its
+  // keyed joints on their own and can interpolate it open between keys
+  // that each line up. Refused at the first frame where it does not line
+  // up, before any frame is drawn, as the interference sweep refuses it.
+  const declined = assemblyDeclinedLoops(set, context);
+  if (declined.length > 0) {
+    let yieldedAt = performance.now();
+    for (let i = 0; i < schedule.count; i++) {
+      if (performance.now() - yieldedAt > 16) {
+        await frameScheduleYield(0, signal);
+        yieldedAt = performance.now();
+      }
+      const refusal = studyDeclinedLoopRefusal(
+        set,
+        study,
+        [schedule.frame(i).timeS],
+        context,
+        declined
+      );
+      if (refusal)
+        throw new Error(`“${study.name}” can’t be exported: ${refusal}`);
+    }
+  }
   const { exploded, explodeOverrides } = getAssemblyRuntime();
   const offsets = new Map(
     exploded
@@ -96,12 +127,17 @@ export async function encodeStudy(
   const matricesAt = (timeS: number) => {
     // The frames playback shows, loops closed (AS09). A loop the study
     // cannot follow is refused, never exported open or held.
-    const pose = loopStudyPose(set, study, timeS);
+    const pose = loopStudyPose(set, study, timeS, context);
     if (pose.notice)
       throw new Error(
         `“${study.name}” can’t be exported: ${pose.notice.message}`
       );
-    const { poses } = solveAssembly(set, pose.overrides, pose.drivers);
+    const { poses } = solveAssembly(
+      set,
+      pose.overrides,
+      pose.drivers,
+      context.staleComponents
+    );
     const matrices = new Map<BodyId, number[]>();
     for (const [id, bodyId] of view.bodyByComponent) {
       const pose = poses.get(id);

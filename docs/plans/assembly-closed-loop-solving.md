@@ -965,10 +965,16 @@ it, is not open, so nothing that worked on `main` for it is refused.
   position is not saved open. A key off the loop is not refused, and a
   study made open before #2892 can be repaired one key or track at a time. Add animation keys the shown pose without this
   check, as on `main`.
-- **Not in this change.** Playback and animation export of a study that
-  already interpolates a declined loop open between closed keys still show
-  and write those frames, as on `main` (#2909); their interference sweep
-  is refused.
+- **Animation export.** A study can still interpolate a declined loop
+  open between keys that each line up (a crank keyed alone through a full
+  turn). `encodeStudy` asks `studyDeclinedLoopRefusal`
+  ([`loopDrive.ts`](../../apps/web/src/lib/assembly/loopDrive.ts)) for
+  every frame time before it draws any, measuring each declined loop at
+  the frame pose with the sweep's check and tolerance, and refuses the
+  export at the first open frame, naming the loop and the time (#2909).
+  Times between frames are not shown, so they are not checked.
+- **Not in this change.** Playback of such a study still shows those
+  frames, as on `main`; its interference sweep and its export are refused.
 
 Tests: `apps/web/src/lib/assembly/loopDrive.test.ts`, "loops the solver
 declines (#2892)": a cylindrical-pin four-bar, built closed and with its
