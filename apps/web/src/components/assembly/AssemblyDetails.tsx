@@ -318,7 +318,9 @@ export function JointDetails({
     // a study open, from the study's pose), not from where the sweep
     // showed them (#2957).
     const sweepEnded = playback?.kind === 'joint' || duringSweep;
-    if (playback || duringSweep) assemblyRuntime.stop();
+    // The edit stops playback only once it is accepted: a typed value a
+    // closed loop refuses leaves a running sweep and its pose alone (#2876).
+    const endPlayback = playback !== null || duringSweep;
     // With a study open the value is keyed at the playhead, so the joint's
     // other motions start from the pose the study shows there (its loops
     // closed, as the timeline shows it), not from the displayed values: a
@@ -335,7 +337,9 @@ export function JointDetails({
         : values;
     const next = [...held];
     next[dof] = value;
-    return assemblyRuntime.setOverride(joint.id, next, dof, mode);
+    return assemblyRuntime.setOverride(joint.id, next, dof, mode, {
+      endPlayback
+    });
   };
   const commit = () => assemblyRuntime.commitOverrides();
 
