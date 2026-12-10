@@ -10,8 +10,10 @@ import {
   DisplayUnitsProvider,
   fieldNumberText,
   shownLengthText,
-  storedLengthText
+  storedLengthText,
+  storedNumberText
 } from '../lib/displayUnits';
+import { evaluateKeypadInput } from '../lib/keypad';
 
 /**
  * I03 display units in the workspace: a millimetre project shown in inches
@@ -57,6 +59,17 @@ describe('length text across display units', () => {
     expect(storedLengthText('2', 'inch', 'cm')).toBe(String(20 / 25.4));
     expect(storedLengthText('width + 1 in', 'mm', 'inch')).toBe('width + 1 in');
     expect(storedLengthText('3', 'cm', 'cm')).toBe('3');
+  });
+
+  it('shows a stored number in its own unit without conversion noise', () => {
+    expect(storedNumberText(String(1.5 * 25.4))).toBe('38.1');
+    expect(storedNumberText(String(0.1 + 0.2))).toBe('0.3');
+    // Every digit a decimal entry can carry is kept, and so is its form.
+    expect(storedNumberText('12.3456789012345')).toBe('12.3456789012345');
+    expect(storedNumberText('0.0000001')).toBe('0.0000001');
+    expect(storedNumberText('20')).toBe('20');
+    expect(storedNumberText('width / 2')).toBe('width / 2');
+    expect(storedNumberText('1.5 in')).toBe('1.5 in');
   });
 
   it('writes converted numbers without float noise', () => {
@@ -228,6 +241,43 @@ describe('the keypad in a project shown in other units', () => {
       'aria-checked',
       'true'
     );
+  });
+
+  // #2304: `1.5 in` typed into a millimetre sketch Distance is stored as the
+  // number the conversion produced; reopened, its editor showed that noise.
+  it('reopens an inch entry stored in millimetres without float noise', () => {
+    const typed = evaluateKeypadInput('1.5 in', 'mm', 'mm', {});
+    expect(typed.normalizedRaw).toBe(String(1.5 * 25.4));
+    expect(typed.normalizedRaw).toBe('38.099999999999994');
+    // The sketch dimension reopens on `String(value)` of what was stored.
+    const { input, onCommit } = renderKeypad(typed.normalizedRaw!, 'mm', {
+      kind: 'sketch-dimension',
+      label: 'Height'
+    });
+    expect(input.value).toBe('38.1');
+    // Untouched, Enter commits the stored value, not its cleaned display.
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).toHaveBeenCalledWith(1.5 * 25.4, '38.099999999999994');
+  });
+
+  it('commits an edited cleaned prefill as typed', () => {
+    const { input, onCommit } = renderKeypad('38.099999999999994', 'mm');
+    fireEvent.change(input, { target: { value: '38.2' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onCommit).toHaveBeenCalledWith(38.2, '38.2');
+  });
+
+  it('keeps a fine stored number and an expression as written', () => {
+    const fine = renderKeypad('12.3456789012345', 'mm');
+    expect(fine.input.value).toBe('12.3456789012345');
+    fireEvent.keyDown(fine.input, { key: 'Enter' });
+    expect(fine.onCommit).toHaveBeenCalledWith(
+      12.3456789012345,
+      '12.3456789012345'
+    );
+    cleanup();
+    const expression = renderKeypad('1.5 in + 0.1', 'mm');
+    expect(expression.input.value).toBe('1.5 in + 0.1');
   });
 });
 

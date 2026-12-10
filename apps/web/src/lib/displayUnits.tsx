@@ -56,6 +56,22 @@ export function fieldNumberText(value: number): string {
 }
 
 /**
+ * A stored plain number as a field shows it in its own unit: the binary
+ * noise of an earlier conversion dropped (`1.5 in` stored in millimetres as
+ * 38.099999999999994 reads `38.1`), every digit a decimal entry can hold
+ * kept. Fifteen significant digits round-trip any decimal of that length,
+ * so a fine value typed in reads back exactly as typed; text whose number
+ * the cleanup would not change (an expression, `0.0000001`) is left as is.
+ */
+export function storedNumberText(text: string): string {
+  if (!isPlainLengthNumber(text)) return text;
+  const value = Number(text);
+  if (!Number.isFinite(value)) return text;
+  const cleaned = Number(value.toPrecision(15));
+  return cleaned === value ? text : String(cleaned);
+}
+
+/**
  * The text a length field shows for a stored `value`. A bare number is a
  * stored-unit length, so it is shown converted into `shown`; anything else
  * (an expression, or a value that names its own unit) is shown as written,

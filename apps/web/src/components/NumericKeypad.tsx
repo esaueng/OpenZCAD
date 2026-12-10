@@ -44,6 +44,7 @@ import {
   fieldNumberText,
   isPlainLengthNumber,
   shownLengthText,
+  storedNumberText,
   useDisplayUnits
 } from '../lib/displayUnits';
 import { convertLength } from '@openzcad/shared';
@@ -557,9 +558,19 @@ function NumericKeypadControl({
     shown !== units &&
     selectedPrefill &&
     isPlainLengthNumber(request.initial);
+  // #2304: a selected stored length shown in its own unit drops the float
+  // noise of an earlier conversion (`1.5 in` reopens as 38.1, not
+  // 38.099999999999994). Untouched, it still commits the stored text.
+  const cleansPrefill =
+    request.unitKind === 'length' &&
+    shown === units &&
+    selectedPrefill &&
+    storedNumberText(request.initial) !== request.initial;
   const prefill = convertsPrefill
     ? shownLengthText(request.initial, units, shown)
-    : request.initial;
+    : cleansPrefill
+      ? storedNumberText(request.initial)
+      : request.initial;
   const initialEntryUnit: KeypadUnit =
     request.unitKind === 'length'
       ? shown !== units &&
@@ -614,7 +625,9 @@ function NumericKeypadControl({
           scope,
           mode
         )
-      : convertsPrefill && raw === prefill && unit === initialEntryUnit
+      : (convertsPrefill || cleansPrefill) &&
+          raw === prefill &&
+          unit === initialEntryUnit
         ? evaluateKeypadInput(request.initial, units, units, scope, mode)
         : evaluateKeypadInput(raw, unit, units, scope, mode);
     // A Diameter or Radius of zero or less is no size: refused at the
