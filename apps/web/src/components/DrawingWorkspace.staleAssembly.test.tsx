@@ -268,6 +268,80 @@ describe('DrawingWorkspace: a stale exploded sheet (#2115)', () => {
     ).toBeGreaterThan(0);
   });
 
+  it('refuses an exploded view of a loop that does not close (#2893)', () => {
+    const { manager, bodies, base, left, right } = railAssembly();
+    const at = (x: number, y: number) => ({
+      origin: { x, y, z: 0 },
+      zAxis: { x: 0, y: 0, z: 1 },
+      xAxis: { x: 1, y: 0, z: 0 }
+    });
+    // A triangle of hinges whose stored values leave the last one 10 mm
+    // and more apart: the tree solve would draw it open.
+    for (const [id, parent, pAt, child, cAt] of [
+      ['j_a', 'c_base', at(0, 0), 'c_left', at(0, 0)],
+      ['j_b', 'c_left', at(10, 0), 'c_right', at(0, 0)],
+      ['j_c', 'c_right', at(0, 10), 'c_base', at(0, 0)]
+    ] as const)
+      manager.execute(
+        commandFactories.addAssemblyJoint({
+          joint: {
+            id,
+            name: id,
+            kind: 'revolute',
+            parent: { componentId: parent, frame: pAt },
+            child: { componentId: child, frame: cAt },
+            values: [0],
+            limits: [null]
+          }
+        })
+      );
+    const view = (viewId: string, bodyIds: BodyId[], exploded: boolean) => ({
+      viewId: viewId as DrawingViewId,
+      orientation: 'front' as const,
+      bodyIds,
+      centerMm: { x: 200, y: 170 },
+      hiddenLines: false,
+      exploded
+    });
+    const sheet: DrawingSheet = {
+      sheetId: 'dsht_open_loop' as DrawingSheetId,
+      name: 'Open loop sheet',
+      paper: { size: 'A3', orientation: 'landscape' },
+      scale: { numerator: 1, denominator: 2 },
+      projectionAngle: 'first',
+      titleBlock: {},
+      source: { fingerprint: 'v1:pending' },
+      views: [view('dvw_front', [base, left, right], true)],
+      annotations: []
+    };
+    const message =
+      'The loop of j_a, j_b and j_c does not close as it stands. Close it in Assemble to draw the view exploded.';
+    const { unmount } = render(
+      workspace({ ...manager.document, drawings: { sheets: [sheet] } }, bodies)
+    );
+    expect(screen.getByRole('button', { name: 'Export SVG' })).toBeDisabled();
+    expect(screen.getAllByText(message).length).toBeGreaterThan(0);
+    unmount();
+    // Drawn as modelled, the same view is not refused.
+    render(
+      workspace(
+        {
+          ...manager.document,
+          drawings: {
+            sheets: [
+              {
+                ...sheet,
+                views: [view('dvw_front', [base, left, right], false)]
+              }
+            ]
+          }
+        },
+        bodies
+      )
+    );
+    expect(screen.queryAllByText(message)).toHaveLength(0);
+  });
+
   it('exports the parts list and balloons of the assembly its views drew', async () => {
     const { manager, bodies, base, left, right } = railAssembly();
     const ids = [base, left, right];

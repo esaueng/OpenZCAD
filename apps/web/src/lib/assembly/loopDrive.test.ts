@@ -12,6 +12,8 @@ import {
   activateConfiguration,
   addConfigurationColumn,
   addConfigurationRow,
+  assemblyExplodedMatrices,
+  assemblyExplodedOpenLoop,
   assemblyInterferenceOperands,
   assemblySweepPositions,
   configureParameterToggle,
@@ -78,6 +80,7 @@ import {
   studyLoopBlocks
 } from './loopDrive';
 import { exportLoopRefusal } from './loopExport';
+import { explodedViewRefusal } from '../drawing/sheetSources';
 import { packageMeshExport } from '../meshExportPackage';
 import { assemblyComponentRows } from './componentRowDraw';
 import { withLiveBodies } from '../../test/assemblyFixture';
@@ -2444,6 +2447,50 @@ describe('positions, export and interference of loops (AS09 slice 4)', () => {
     );
     // A body no part shows carries no placement.
     expect(exportLoopRefusal(open, ['body_elsewhere' as BodyId])).toBeNull();
+  });
+
+  it('refuses an exploded drawing view of a loop that does not close (#2893)', () => {
+    const closed = fourBarDocument(grashof, 40, 1).live();
+    expect(assemblyExplodedOpenLoop(closed, live)).toBeNull();
+    const allOf = (doc: ProjectDocument) => ({
+      bodyIds: doc.bodyOrder
+    });
+    expect(
+      explodedViewRefusal(allOf(closed), {
+        shared: new Map(),
+        openLoop: assemblyExplodedOpenLoop(closed, live)
+      })
+    ).toBeNull();
+    const open = fourBarDocument(grashof, 40, 1, { tieOffset: 5 }).live();
+    // The tie's stored value is 5° off: the exploded view's tree solve of
+    // the stored values would draw the loop open, so it is refused.
+    const matrices = assemblyExplodedMatrices(open, live);
+    const loop = assemblyExplodedOpenLoop(open, live);
+    expect(loop?.message).toBe(
+      'The loop of crank, coupler, rocker and tie does not close as it stands. Close it in Assemble to draw the view exploded.'
+    );
+    // Every body the exploded view places, and no other.
+    expect([...(loop?.bodyIds ?? [])].sort()).toEqual(
+      [...matrices.keys()].sort()
+    );
+    const refusals = { shared: new Map(), openLoop: loop };
+    expect(explodedViewRefusal(allOf(open), refusals)).toBe(loop?.message);
+    expect(
+      explodedViewRefusal({ bodyIds: [open.bodyOrder[2] as BodyId] }, refusals)
+    ).toBe(loop?.message);
+    // A view of a body no part shows is drawn as modelled, as before.
+    expect(
+      explodedViewRefusal({ bodyIds: ['body_elsewhere' as BodyId] }, refusals)
+    ).toBeNull();
+    // A shared source is still named first.
+    expect(
+      explodedViewRefusal(allOf(open), {
+        ...refusals,
+        shared: new Map([[open.bodyOrder[0] as BodyId, ['A', 'B']]])
+      })
+    ).toBe(
+      'Exploded views cannot show shared-source assembly instances: A, B.'
+    );
   });
 
   it('checks the loops Assemble shows, parts a parameter hides included (option A)', () => {
