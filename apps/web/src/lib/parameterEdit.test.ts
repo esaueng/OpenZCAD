@@ -14,6 +14,7 @@ import {
   parameterMinimums,
   parameterInputError,
   parameterBuildError,
+  parameterBuildRefusal,
   parameterUntouchedSince
 } from './parameterEdit';
 
@@ -194,6 +195,74 @@ describe('parameter edit validation', () => {
         warnings: [message, message, message]
       })
     ).toBe(message);
+  });
+});
+
+describe('parameterBuildRefusal', () => {
+  // The kernel's loft section index counts from zero: section 1 is the
+  // second station (#2329).
+  const loft =
+    'Feature "Loft 1": loft connection point (-7.000000, -16.000000, 20.000000) is not a vertex of section 1';
+
+  it('refuses exactly what parameterBuildError refuses, naming a loft station from one', () => {
+    const base = holder();
+    base.derived.warnings = [];
+    base.derived.featureWarnings = [];
+    const derived = {
+      ...base.derived,
+      warnings: [loft],
+      featureWarnings: [
+        {
+          featureId: base.featureOrder[0]!,
+          featureName: 'Loft 1',
+          message: loft,
+          kind: 'build-failed' as const,
+          kernelRefusal: {
+            family: 'modeling' as const,
+            category: 'invalid_input',
+            code: 'loft_connections_refused'
+          }
+        }
+      ]
+    };
+    expect(parameterBuildError(base, derived)).toBe(loft);
+    expect(parameterBuildRefusal(base, derived)).toEqual({
+      message:
+        'Feature "Loft 1": The loft guide or connection does not meet section 2 at a corner. A connection must be a vertex of every section.',
+      detail: loft
+    });
+    // A result from before attributed warnings has only the string.
+    expect(
+      parameterBuildRefusal(
+        { ...base, derived: { ...base.derived, featureWarnings: undefined } },
+        { ...derived, featureWarnings: undefined }
+      )?.message
+    ).toContain('does not meet section 2 at a corner');
+    expect(
+      parameterBuildRefusal(base, {
+        ...derived,
+        warnings: [],
+        featureWarnings: []
+      })
+    ).toBeNull();
+  });
+
+  it('keeps an adapter sentence as written, with no detail', () => {
+    const base = holder();
+    base.derived.warnings = [];
+    const reach =
+      'Feature "Loft 1": The loft guide does not reach section 3: a guide runs from the first section to the last, through each.';
+    for (const warning of ['Final union failed', reach]) {
+      expect(
+        parameterBuildRefusal(base, { ...base.derived, warnings: [warning] })
+      ).toEqual({ message: warning });
+    }
+    base.derived.exportableBodyIds = [base.bodyOrder.at(-1)!];
+    expect(
+      parameterBuildRefusal(base, { ...base.derived, bodyRepresentations: {} })
+    ).toEqual({
+      message: 'The edit did not rebuild an existing result body.'
+    });
   });
 });
 

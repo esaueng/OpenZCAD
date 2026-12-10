@@ -1,8 +1,13 @@
 import { growingHolderHistories } from '@openzcad/command-system';
 import { getParameterScope, listParameters } from '@openzcad/document-core';
 import { ownEntry } from '@openzcad/shared';
-import type { DerivedState, ProjectDocument } from '@openzcad/shared';
-import { newExactWarnings } from './exactWarnings';
+import type {
+  DerivedState,
+  FeatureWarning,
+  ProjectDocument
+} from '@openzcad/shared';
+import { presentedDiagnostics } from './diagnosticsRows';
+import { newBlockingFeatureWarnings, newExactWarnings } from './exactWarnings';
 
 /** Only advertise bounds from a construction whose stored history still matches. */
 export function parameterMinimums(
@@ -68,6 +73,60 @@ export function parameterBuildError(
       return 'The edit did not rebuild an existing result body.';
   }
   return null;
+}
+
+/** A refused parameter edit as the Parameters row says it. */
+export interface ParameterRefusal {
+  /** The sentence the row shows. */
+  message: string;
+  /** The rebuild's own text, when the sentence translates it. */
+  detail?: string;
+}
+
+/**
+ * A build warning as a parameter refusal shows it: the sentence the
+ * Diagnostics list, History and the command bar show for the same warning,
+ * after the failing feature's name. Kernel text is translated — its loft
+ * section indexes count from zero, so "is not a vertex of section 1" is the
+ * second station (#2329) — and kept whole as `detail`. An adapter sentence
+ * the table leaves alone is returned exactly as written.
+ *
+ * `record` is the warning's attributed record, if the rebuild kept one: its
+ * feature name and the kernel's code. It is read only when it is the record
+ * for this exact text.
+ */
+export function presentedBuildWarning(
+  warning: string,
+  record?: FeatureWarning
+): ParameterRefusal {
+  const [row] = presentedDiagnostics(
+    [warning],
+    record && record.message === warning ? [record] : undefined
+  );
+  if (!row?.detail) return { message: warning };
+  return {
+    message: row.featureName
+      ? `Feature "${row.featureName}": ${row.message}`
+      : row.message,
+    detail: warning
+  };
+}
+
+/**
+ * {@link parameterBuildError}, worded for the Parameters row: the same gate,
+ * so it refuses exactly the edits that one does, with a translated kernel
+ * sentence and the rebuild's own text as its detail.
+ */
+export function parameterBuildRefusal(
+  base: ProjectDocument,
+  derived: DerivedState
+): ParameterRefusal | null {
+  const error = parameterBuildError(base, derived);
+  if (error === null) return null;
+  return presentedBuildWarning(
+    error,
+    newBlockingFeatureWarnings(base, derived)?.[0]
+  );
 }
 
 /**

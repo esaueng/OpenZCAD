@@ -125,7 +125,7 @@ import {
 import {
   parameterMinimums,
   parameterInputError,
-  parameterBuildError,
+  parameterBuildRefusal,
   parameterUntouchedSince
 } from './lib/parameterEdit';
 import type {
@@ -31447,7 +31447,9 @@ export function App() {
     const existing = listParameters(manager.document).find(
       (parameter) => parameter.name === name
     );
-    const refuse = (message: string) => {
+    // `detail` is the rebuild's own text behind a translated sentence: it
+    // goes to the status lane's details, the sentence to the row.
+    const refuse = (message: string, detail?: string) => {
       if (
         parameterEditRequest.current === request &&
         managerRef.current === manager
@@ -31456,7 +31458,7 @@ export function App() {
           existing
             ? `Parameter ${parameterDisplayName(name, existing.description)} was not changed.`
             : `Parameter ${name} was not added.`,
-          { detail: message, refusal: true }
+          { detail: detail ?? message, refusal: true }
         );
       return message;
     };
@@ -31464,7 +31466,7 @@ export function App() {
       'The project or parameter changed during validation. Try again.';
     type Attempt =
       | { kind: 'applied' }
-      | { kind: 'refused'; message: string }
+      | { kind: 'refused'; message: string; detail?: string }
       | { kind: 'moved' };
     const attempt = async (base: ProjectDocument): Promise<Attempt> => {
       const sameOwner = () =>
@@ -31551,8 +31553,8 @@ export function App() {
         throw error;
       }
       if (!current()) return stale();
-      const buildError = parameterBuildError(base, derived);
-      if (buildError) return { kind: 'refused', message: buildError };
+      const buildError = parameterBuildRefusal(base, derived);
+      if (buildError) return { kind: 'refused', ...buildError };
       if (
         !requestTransaction(
           `Set parameter ${name}`,
@@ -31598,7 +31600,8 @@ export function App() {
       for (let rebase = 0; ; rebase += 1) {
         const outcome = await attempt(base);
         if (outcome.kind === 'applied') return null;
-        if (outcome.kind === 'refused') return refuse(outcome.message);
+        if (outcome.kind === 'refused')
+          return refuse(outcome.message, outcome.detail);
         const live = manager.document;
         if (rebase >= 2 || !parameterUntouchedSince(base, live, name)) {
           return refuse(moved);

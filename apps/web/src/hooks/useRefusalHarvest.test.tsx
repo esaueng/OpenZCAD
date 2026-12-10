@@ -18,6 +18,7 @@ import { useRefusalHarvest } from './useRefusalHarvest';
 import { ParameterRow } from '../components/ParameterRows';
 import { ToolCard } from '../components/ToolCard';
 import { splitRefusal } from '../lib/featureValidation';
+import { presentedBuildWarning } from '../lib/parameterEdit';
 import { buildRefusalReproduction } from '../lib/refusalReproduction';
 import type { DirectEditFixture } from '../lib/directEditFixture';
 import type { RefusalCapture } from '../lib/refusalHarvest';
@@ -140,6 +141,63 @@ describe('edit refusal ownership', () => {
         .getByRole('button', { name: 'Save reproduction' })
         .closest('.parameter-feedback')
     ).toBeNull();
+  });
+
+  it('offers the reproduction beside a parameter refusal shown translated (#2329)', async () => {
+    const user = userEvent.setup();
+    const { document, derived: base } = scene();
+    const warning: FeatureWarning = {
+      featureId: listFeaturesInOrder(document)[0]!.featureId,
+      featureName: 'Box',
+      kind: 'build-failed',
+      message:
+        'Feature "Box": loft connection point (-7.000000, -16.000000, 20.000000) is not a vertex of section 1'
+    };
+    const derived: ExactDerivedState = {
+      ...base,
+      warnings: [warning.message],
+      featureWarnings: [warning]
+    };
+    const shown = presentedBuildWarning(warning.message, warning).message;
+    expect(shown).toContain('section 2');
+    const saved = vi.fn();
+    const prospective = setParameter(document, {
+      name: 'height',
+      expression: '-1'
+    });
+    function Workspace() {
+      const harvest = useRefusalHarvest({
+        document,
+        currentDocument: () => document,
+        warnings: [],
+        rebuild: async () => derived,
+        track: vi.fn()
+      });
+      return (
+        <ParameterRow
+          parameter={listParameters(document)[0]!}
+          value={10}
+          onSet={async () => {
+            await harvest.syncParameterCandidate('height', prospective);
+            return shown;
+          }}
+          reproductionFor={(message) =>
+            harvest.reproductionFor('parameter:height', message, saved)
+          }
+        />
+      );
+    }
+    render(<Workspace />);
+    const input = screen.getByLabelText('Expression for height');
+    await user.clear(input);
+    await user.type(input, '-1{Enter}');
+    await user.click(
+      await screen.findByRole('button', { name: 'Save reproduction' })
+    );
+    expect(saved).toHaveBeenCalledOnce();
+    expect(screen.getByRole('alert').textContent).toContain(
+      'does not meet section 2 at a corner'
+    );
   });
 
   it('ignores another project and late replies after a switch or commit', async () => {
