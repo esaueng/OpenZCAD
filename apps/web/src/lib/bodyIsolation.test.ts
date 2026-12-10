@@ -325,7 +325,8 @@ describe('isolation through a feature that replaces its body', () => {
     expect(state).toEqual({
       kind: 'moved',
       bodyId: 'a-fillet',
-      followed: ['a']
+      followed: ['a'],
+      priorHidden: before
     });
     const moved = { ...enter.isolation!, bodyId: 'a-fillet', followed: ['a'] };
     expect(
@@ -374,7 +375,7 @@ describe('isolation through a feature that replaces its body', () => {
         false,
         isolatedBodySuccessor(chain)
       )
-    ).toEqual({ kind: 'moved', bodyId: 'a-chamfer', followed: ['a'] });
+    ).toMatchObject({ kind: 'moved', bodyId: 'a-chamfer', followed: ['a'] });
     // Undoing the fillet brings `a` back; the document no longer has it.
     const undone = documentWith([], bodies, []);
     expect(
@@ -386,7 +387,72 @@ describe('isolation through a feature that replaces its body', () => {
         false,
         isolatedBodySuccessor(undone)
       )
-    ).toEqual({ kind: 'moved', bodyId: 'a', followed: [] });
+    ).toMatchObject({ kind: 'moved', bodyId: 'a', followed: [] });
+    // Rolling back to the fillet: `a` stays consumed, its fillet is shown.
+    expect(
+      bodyIsolationState(
+        filleted,
+        enter.hidden,
+        enter.hidden,
+        { ...enter.isolation!, bodyId: 'a-chamfer', followed: ['a'] },
+        false,
+        isolatedBodySuccessor(fillet)
+      )
+    ).toMatchObject({ kind: 'moved', bodyId: 'a-fillet', followed: ['a'] });
+  });
+
+  it('keeps a body hidden before isolating hidden under its new id', () => {
+    // Plate was hidden, then isolated: Exit hides it again, filleted or not.
+    const hiddenFirst = new Set(['a', 'c']);
+    const isolate = toggleBodyIsolation(
+      bodies,
+      'a',
+      hiddenFirst,
+      hiddenFirst,
+      null
+    );
+    const state = bodyIsolationState(
+      filleted,
+      isolate.hidden,
+      isolate.hidden,
+      isolate.isolation,
+      false,
+      isolatedBodySuccessor(fillet)
+    );
+    expect(state).toMatchObject({
+      kind: 'moved',
+      priorHidden: new Set(['a-fillet', 'c'])
+    });
+    if (state.kind !== 'moved') throw new Error('expected a move');
+    const moved = {
+      ...isolate.isolation!,
+      bodyId: state.bodyId,
+      followed: state.followed,
+      priorHidden: state.priorHidden
+    };
+    // A reload while isolated saves it hidden under the id it now has.
+    expect(persistedHiddenBodyIds(isolate.hidden, moved)).toEqual(
+      new Set(['a-fillet', 'c'])
+    );
+    const leave = toggleBodyIsolation(
+      filleted,
+      'a-fillet',
+      isolate.hidden,
+      isolate.hidden,
+      moved
+    );
+    expect(leave.hidden).toEqual(new Set(['a-fillet', 'c']));
+    // Undoing the fillet hands the hidden choice back to `a`.
+    expect(
+      bodyIsolationState(
+        bodies,
+        isolate.hidden,
+        isolate.hidden,
+        moved,
+        false,
+        isolatedBodySuccessor(documentWith([], bodies, []))
+      )
+    ).toMatchObject({ kind: 'moved', priorHidden: new Set(['a', 'c']) });
   });
 
   it('still ends when the body has no single successor', () => {

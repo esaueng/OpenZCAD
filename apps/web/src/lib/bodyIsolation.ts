@@ -60,6 +60,7 @@ export type IsolationState =
       readonly kind: 'moved';
       readonly bodyId: string;
       readonly followed: readonly string[];
+      readonly priorHidden: ReadonlySet<string>;
     }
   | {
       readonly kind: 'ended';
@@ -89,21 +90,28 @@ export function bodyIsolationState(
   if (previewing) return { kind: 'suspended' };
   if (removed) {
     const followed = recorded.followed ?? [];
+    // A body hidden before isolating stays hidden under its new id, on Exit
+    // and in the view saved while isolated.
+    const move = (bodyId: string, path: readonly string[]): IsolationState => ({
+      kind: 'moved',
+      bodyId,
+      followed: path,
+      priorHidden: new Set(
+        [...recorded.priorHidden].map((id) =>
+          id === recorded.bodyId ? bodyId : id
+        )
+      )
+    });
     const successor = successorOf(recorded.bodyId);
     if (successor !== null && bodyIds.includes(successor))
-      return {
-        kind: 'moved',
-        bodyId: successor,
-        followed: [...followed, recorded.bodyId]
-      };
-    // An Undo or a deleted Fillet brings back a body isolation followed from.
+      return move(successor, [...followed, recorded.bodyId]);
+    // An Undo, a rollback or a deleted Fillet brings back a body isolation
+    // followed from, or another one-to-one result of it.
     for (let index = followed.length - 1; index >= 0; index -= 1) {
-      if (bodyIds.includes(followed[index]!))
-        return {
-          kind: 'moved',
-          bodyId: followed[index]!,
-          followed: followed.slice(0, index)
-        };
+      const from = followed[index]!;
+      const at = bodyIds.includes(from) ? from : successorOf(from);
+      if (at !== null && bodyIds.includes(at))
+        return move(at, followed.slice(0, at === from ? index : index + 1));
     }
   }
   return {
