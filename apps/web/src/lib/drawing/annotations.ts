@@ -5153,6 +5153,66 @@ function triangleCrossesBore(
   return Math.abs(area) > 0 && (positive || negative);
 }
 
+/**
+ * Whether a triangle corner of the one's faces stands within `within` of
+ * one of the other's: one wall split at a seam, or at a step in its floor,
+ * whose pieces' triangles share the edge between them (#2824 re-check).
+ * Read from the mesh, not the faces' hashes, which two patches may share.
+ */
+function wallsMeet(
+  mesh: { vertices: Float32Array; indices: Uint32Array },
+  one: readonly FaceTopology[],
+  other: readonly FaceTopology[],
+  within: number
+): boolean {
+  const { vertices: p, indices } = mesh;
+  const triangles = Math.floor(indices.length / 3);
+  const corners = (
+    faces: readonly FaceTopology[],
+    visit: (i: number) => boolean
+  ) => {
+    for (const face of faces) {
+      const start = Math.max(0, face.triangleStart);
+      const end = Math.min(face.triangleStart + face.triangleCount, triangles);
+      for (let k = 3 * start; k < 3 * end; k += 1)
+        if (visit(indices[k]! * 3)) return true;
+    }
+    return false;
+  };
+  if (!(within > 0)) return false;
+  const key = (x: number, y: number, z: number) =>
+    `${Math.floor(x / within)},${Math.floor(y / within)},${Math.floor(z / within)}`;
+  const cells = new Map<string, number[]>();
+  corners(one, (i) => {
+    const k = key(p[i]!, p[i + 1]!, p[i + 2]!);
+    const cell = cells.get(k);
+    if (cell) cell.push(i);
+    else cells.set(k, [i]);
+    return false;
+  });
+  if (cells.size === 0) return false;
+  return corners(other, (i) => {
+    const x = p[i]!;
+    const y = p[i + 1]!;
+    const z = p[i + 2]!;
+    for (const dx of [-1, 0, 1])
+      for (const dy of [-1, 0, 1])
+        for (const dz of [-1, 0, 1]) {
+          const cell = cells.get(
+            key(x + dx * within, y + dy * within, z + dz * within)
+          );
+          if (
+            cell?.some(
+              (j) =>
+                Math.hypot(p[j]! - x, p[j + 1]! - y, p[j + 2]! - z) <= within
+            )
+          )
+            return true;
+        }
+    return false;
+  });
+}
+
 /** A measured size as a table groups it: the model's, not float noise. */
 const measuredKey = (n: number) => Number(n.toPrecision(9));
 
@@ -5249,27 +5309,6 @@ function holeTable(
     }
     return boreMeshes.get(bodyId) ?? null;
   };
-  /** Each body's faces that meet at an edge, by hash, built when asked. */
-  const adjacencies = new Map<string, Map<number, Set<number>>>();
-  const adjacencyOf = (bodyId: string) => {
-    let adjacency = adjacencies.get(bodyId);
-    if (!adjacency) {
-      adjacency = new Map();
-      for (const edge of annotationBody(bodies, view, bodyId)?.topology
-        ?.edges ?? []) {
-        const hashes = edge.adjacentFaceHashes ?? [];
-        for (const a of hashes)
-          for (const b of hashes) {
-            if (a === b) continue;
-            let set = adjacency.get(a);
-            if (!set) adjacency.set(a, (set = new Set()));
-            set.add(b);
-          }
-      }
-      adjacencies.set(bodyId, adjacency);
-    }
-    return adjacency;
-  };
   const along = (p: Vector3) => dot(p, frame.direction);
   const samePlace = (
     a: { u: number; v: number },
@@ -5331,18 +5370,6 @@ function holeTable(
     const radius = callout.diameter / 2;
     const inside = 1e-3 * Math.max(1, radius);
     const mesh = boreMeshOf(bodyId);
-    const touching = adjacencyOf(bodyId);
-    // Whether a face of the one meets a face of the other at an edge. Two
-    // faces one hash names (a witness two patches share) say nothing.
-    const touch = (
-      one: readonly FaceTopology[],
-      other: readonly FaceTopology[]
-    ) =>
-      one.some((a) =>
-        other.some(
-          (b) => a.hash !== b.hash && touching.get(a.hash)?.has(b.hash) === true
-        )
-      );
     const oneBore = (other: BoreSpan) => {
       const [a, b] = other.near <= span.near ? [other, span] : [span, other];
       // Following on from each other.
@@ -5359,8 +5386,9 @@ function holeTable(
         // face of the body crosses it anywhere along either, so a web,
         // sloped, shallow or curved, between two bores parts them (#2824
         // review). Without a mesh to read, a seam's twins: one.
-        if (touch(a.faces, b.faces)) return true;
         if (!mesh) return true;
+        if (wallsMeet(mesh.mesh, a.faces, b.faces, tolerance(radius)))
+          return true;
         const length = Math.max(a.far, b.far) - a.near;
         if (length <= 2 * inside) return true;
         return !crossed(a.near + inside, a.near + length - inside);

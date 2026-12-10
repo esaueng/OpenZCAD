@@ -700,7 +700,8 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
    * One hole's Ø8 bore pieces about (20, 20) down Z, each a wall of
    * triangles from `from` to `to` round the axis, between heights that may
    * slope with x; faces of the body across it, each a height over x and y
-   * in 0.5 mm squares, or flat quads; and which pieces meet at an edge.
+   * in 0.5 mm squares, or flat quads; which pieces the topology says meet
+   * at an edge; and one hash for every piece, as two patches may share.
    */
   function walled(
     pieces: {
@@ -711,7 +712,8 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
     }[],
     surfaces: ((x: number, y: number) => number)[],
     meeting: [number, number][] = [],
-    quads: (readonly [number, number, number])[][] = []
+    quads: (readonly [number, number, number])[][] = [],
+    hash?: number
   ) {
     const vertices: number[] = [];
     const indices: number[] = [];
@@ -733,7 +735,7 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
         indices.push(at, at + 2, at + 3, at, at + 3, at + 1);
       }
       return {
-        hash: index + 1,
+        hash: hash ?? index + 1,
         triangleStart,
         triangleCount: indices.length / 3 - triangleStart,
         reference: {
@@ -777,7 +779,7 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
         faces,
         edges: meeting.map(([a, b], index) => ({
           hash: 100 + index,
-          adjacentFaceHashes: [a + 1, b + 1]
+          adjacentFaceHashes: [hash ?? a + 1, hash ?? b + 1]
         }))
       }
     };
@@ -801,6 +803,22 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
         [sloped(z, slope), sloped(z + thick, slope)]
       );
     expect(parted(4.5, 1, 1)).toEqual(two);
+    // Whatever the faces' hashes say: an edge naming both walls (the
+    // lower's floor sharing the upper wall's hash, re-check), or one hash
+    // for both.
+    const webbed = (meeting: [number, number][], hash?: number) =>
+      walled(
+        [
+          { ...round, bottom: flat(0), top: sloped(4.5, 1) },
+          { ...round, bottom: sloped(5.5, 1), top: flat(10) }
+        ],
+        [sloped(4.5, 1), sloped(5.5, 1)],
+        meeting,
+        [],
+        hash
+      );
+    expect(webbed([[0, 1]])).toEqual(two);
+    expect(webbed([[0, 1]], 7)).toEqual(two);
     // A shallow web whose faces pass the bores' overlap (re-check).
     expect(parted(5, 0.13, 1)).toEqual(two);
     // A curved web, no one facet of which has a wall wholly each side
@@ -829,18 +847,15 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
 
   it('keeps one hole’s bore split at its seam over a sloped or stepped floor one row (#2824 re-check)', () => {
     // Two halves of one blind bore meeting at their seams, down to a floor
-    // at 45° that crosses both halves' span.
+    // at 45° that crosses both halves' span: read from the mesh, with no
+    // edges to say they meet, or one hash for both halves.
     const floor = sloped(4.3, 1);
-    expect(
-      walled(
-        [
-          { from: 0, to: Math.PI, bottom: floor, top: flat(10) },
-          { from: Math.PI, to: 2 * Math.PI, bottom: floor, top: flat(10) }
-        ],
-        [floor],
-        [[0, 1]]
-      )
-    ).toEqual(['Ø8 THRU']);
+    const halves = [
+      { from: 0, to: Math.PI, bottom: floor, top: flat(10) },
+      { from: Math.PI, to: 2 * Math.PI, bottom: floor, top: flat(10) }
+    ];
+    expect(walled(halves, [floor])).toEqual(['Ø8 THRU']);
+    expect(walled(halves, [floor], [], [], 7)).toEqual(['Ø8 THRU']);
     // Down to a floor stepped at the seam: 3 under one half, 6 under the
     // other, a riser between.
     expect(
@@ -850,7 +865,7 @@ describe('M01 hole tables: what the view shows (re-check)', () => {
           { from: Math.PI, to: 2 * Math.PI, bottom: flat(6), top: flat(10) }
         ],
         [],
-        [[0, 1]],
+        [],
         [
           [
             [15, 20, 3],
