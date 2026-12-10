@@ -29125,7 +29125,10 @@ export function App() {
       return;
     }
     const resolve = sketchValueResolver(mode.parameterScope, doc.units);
+    // The key belongs to the sketch opening it was pressed in (#2998).
+    const pressedIn = sketchEntryRef.current;
     const clipboard = await import('./lib/sketch/clipboard');
+    if (sketchEntryRef.current !== pressedIn) return;
     if (key === 'c') {
       const copied = clipboard.copySketchObjects(
         mode.objects,
@@ -30603,7 +30606,9 @@ export function App() {
         live.projectId !== base.projectId ||
         live.version !== base.version ||
         liveSession.mode !== 'sketch' ||
-        liveSession.session.sketchId !== sketchId
+        liveSession.session.sketchId !== sketchId ||
+        // This sketch opened again since (#2998).
+        sketchEntryRef.current !== opening
       ) {
         openingStatus(
           `The sketch changed while the ${label.toLowerCase()} was applied. Try again.`
@@ -31097,7 +31102,9 @@ export function App() {
         live.projectId !== base.projectId ||
         live.version !== base.version ||
         liveSession.mode !== 'sketch' ||
-        liveSession.session.sketchId !== sketchId
+        liveSession.session.sketchId !== sketchId ||
+        // This sketch opened again since (#2998).
+        sketchEntryRef.current !== opening
       ) {
         openingStatus(
           'The sketch changed while the dimension was solving. Try again.'
@@ -31148,10 +31155,14 @@ export function App() {
       }
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
-      setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
-      setSketchEditError(
-        errorMessage(error, 'The sketch could not be solved.')
-      );
+      // The badge and error describe the open sketch, not one opened since
+      // (#2998).
+      if (sketchEntryRef.current === opening) {
+        setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
+        setSketchEditError(
+          errorMessage(error, 'The sketch could not be solved.')
+        );
+      }
       openingStatus(
         errorMessage(error, `${spec.label} dimension could not be solved.`)
       );
@@ -32018,10 +32029,14 @@ export function App() {
       }
     } catch (error) {
       if (error instanceof FeatureBuildError) recordHistoryFailure(error, base);
-      setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
-      setSketchEditError(
-        errorMessage(error, 'The sketch could not be solved.')
-      );
+      // The badge and error describe the open sketch, not one opened since
+      // (#2998).
+      if (sketchEntryRef.current === opening) {
+        setSketchSolveStatus({ label: 'Solve failed', tone: 'warn' });
+        setSketchEditError(
+          errorMessage(error, 'The sketch could not be solved.')
+        );
+      }
       openingStatus(
         error instanceof Error
           ? `Sketch solve failed: ${error.message}`

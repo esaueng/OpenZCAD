@@ -240,6 +240,37 @@ describe('Finish Sketch wiring (#2471)', () => {
       expect(body).not.toMatch(/\bsetStatus\(/);
     }
     expect(app).toMatch(/setStatus: sketchOpeningStatus\(opening\),/);
+    // Re-check of #2998: a relation's or dimension's result for an earlier
+    // opening is dropped before it can report a refusal, a rejected solve
+    // paints no badge on a sketch opened since, and a clipboard key acts
+    // only in the opening it was pressed in.
+    for (const from of [
+      'async function applySketchRelation(',
+      'async function handleCommitSketchDimension('
+    ]) {
+      expect(between(from, 'reportSketchConstraintRefusal(')).toMatch(
+        /liveSession\.session\.sketchId !== sketchId \|\|\s*(?:\/\/[^\n]*\n\s*)*sketchEntryRef\.current !== opening\s*\) \{/
+      );
+    }
+    for (const from of [
+      'async function handleCommitSketchDimension(',
+      'async function handleSolveSketch('
+    ]) {
+      expect(between(from, 'finally {')).toMatch(
+        /catch \(error\) \{[^}]*\}?\s*(?:\/\/[^\n]*\n\s*)*if \(sketchEntryRef\.current === opening\) \{\s*setSketchSolveStatus\(\{ label: 'Solve failed'/
+      );
+    }
+    expect(app).not.toMatch(
+      /recordHistoryFailure\(error, base\);\s*setSketchSolveStatus\(\{ label: 'Solve failed'/
+    );
+    expect(
+      between(
+        'async function handleSketchClipboardKey(',
+        'function handleDeleteSketchEntity('
+      )
+    ).toMatch(
+      /const pressedIn = sketchEntryRef\.current;\s*const clipboard = await import\('\.\/lib\/sketch\/clipboard'\);\s*if \(sketchEntryRef\.current !== pressedIn\) return;/
+    );
     // Solve's own guard drops a result for an earlier opening.
     expect(
       between('async function handleSolveSketch(', 'catch (error)')
