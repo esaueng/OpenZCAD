@@ -70,6 +70,14 @@ export interface AssemblyBomRowPart {
    * standard parts it holds; null while there is none.
    */
   document: ProjectDocument | null;
+  /**
+   * #2856: set only when `document` is a settled build of the row: clean,
+   * waiting on no font or source (not a stand-in). It is the content key
+   * (`geometryContentKey`) of the model that build was made from, so a
+   * reader can tell a build of the model as it now stands from one made
+   * before an edit. Absent: which bodies the row builds is not known.
+   */
+  settledContentKey?: string;
 }
 
 export interface AssemblyBom {

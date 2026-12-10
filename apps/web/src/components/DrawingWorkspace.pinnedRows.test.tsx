@@ -62,6 +62,9 @@ import type { ProjectionBodyInput } from '../lib/drawing/projectView';
 import type { RequestDrawRow } from '../lib/drawing/rowBuild';
 import type { DrawRowResult } from '@openzcad/kernel-adapter/exact';
 import { isWorkerOutage, workerOutage } from '../lib/backgroundWork';
+import { assemblyComponentRows } from '../lib/assembly/componentRowDraw';
+import type { SheetBomRows } from '../lib/drawing/annotations';
+import { geometryContentKey } from '../worker/exactRebuildCache';
 import type * as DesktopBridge from '../lib/desktopBridge';
 
 /**
@@ -482,7 +485,8 @@ function workspace(
     workerSpawns,
     geometryPending = false,
     requestTessellation,
-    rowOptions
+    rowOptions,
+    assemblyRows
   }: {
     /** False for none; a function to answer a row's bodies another way. */
     requestBodies?: boolean | RowBodiesRequest;
@@ -504,6 +508,8 @@ function workspace(
     /** The model is being built (a worker restart, say). */
     geometryPending?: boolean;
     requestTessellation?: Props['requestTessellation'];
+    /** #2805: the pinned parts' rows, as App builds them for parts lists. */
+    assemblyRows?: SheetBomRows;
   } = {}
 ) {
   return (
@@ -530,6 +536,7 @@ function workspace(
               )
             }
           : {})}
+      {...(assemblyRows ? { assemblyRows } : {})}
       editDisabledReason={null}
       onCommand={onCommand}
       onStatus={onStatus}
@@ -3032,6 +3039,164 @@ describe('DrawingWorkspace: pinned rows stay fenced, bounded and reported', () =
       await held(
         'Front: Plate part shows Third in the assembly; this view draws Wide. The view’s Configuration can be set by hand.'
       );
+    });
+
+    /**
+     * #2856: what App hands Draw for a sheet that lists parts: the pinned
+     * parts' rows as Assemble builds them, here `rowId` built by `build`.
+     */
+    const partRows = (
+      document: ProjectDocument,
+      rowId: string,
+      build: Build,
+      { standIn = false }: { standIn?: boolean } = {}
+    ): SheetBomRows => {
+      const row = activateConfiguration(document, { rowId });
+      const contentKey = geometryContentKey(document);
+      const rows = assemblyComponentRows(document, {
+        builds: new Map([
+          [
+            rowId,
+            {
+              document: {
+                ...row,
+                derived: {
+                  ...row.derived,
+                  bodyRepresentations: build(row)
+                }
+              },
+              contentKey,
+              standIn,
+              waiting: false,
+              retry: '',
+              epoch: 0,
+              workerDowns: 0
+            }
+          ]
+        ]),
+        contentKey
+      });
+      return { parts: rows.bom, checking: rows.checking };
+    };
+    const offerNarrow = () =>
+      screen.queryAllByRole('button', { name: 'Draw this view in Narrow' });
+
+    it('offers no row whose build does not show a body the view draws: the plate Narrow replaces (#2856, issue example)', async () => {
+      // As `withLug`, but Narrow replaces the plate with a finishing
+      // feature's body: the view's plate is drawn as Wide has it, named and
+      // held, and the lug from Narrow.
+      const finished = 'body_finished' as BodyId;
+      const build: Build = (row) =>
+        getParameterScope(row).scope.width === 40
+          ? { [finished]: plate(40), [lugId]: lug() }
+          : withLug(row);
+      const document = withParts(
+        { ...sized.document, bodyOrder: [bodyId, lugId] },
+        component('c_plate', 'Plate part', bodyId, NARROW),
+        component('c_lug', 'Indicator lug part', lugId, NARROW)
+      );
+      const sheet = partFenced(front([bodyId, lugId]), document, [
+        [bodyId, NARROW],
+        [lugId, NARROW]
+      ]);
+      const rows = partRows(document, NARROW, build);
+      // Narrow is built and settled: the lug's row reading carries it.
+      expect(rows.parts.get('c_lug')?.settledContentKey).toBeDefined();
+      render(sizedWorkspace(document, sheet, { build, assemblyRows: rows }));
+      await drawn(1);
+      await held(mismatch);
+      expect(offerNarrow()).toEqual([]);
+      // Nor on the view's own panel.
+      await userEvent.click(
+        within(await drawn(1)).getByRole('button', { name: 'Front view' })
+      );
+      expect(
+        screen
+          .getAllByRole('note')
+          .some((note) => note.textContent === mismatch)
+      ).toBe(true);
+      expect(offerNarrow()).toEqual([]);
+    });
+
+    it('offers the row a pinned part shows once it is known to build every body the view draws, and taking it clears the notice and exports (#2856)', async () => {
+      // The view draws Third; the plate shows Narrow. Narrow builds it.
+      const base = front();
+      const sheet = fenced(
+        {
+          ...base,
+          views: [{ ...base.views[0]!, configurationId: THIRD }]
+        },
+        assembled
+      );
+      const third =
+        'Front: Plate part shows Narrow in the assembly; this view draws Third. The view’s Configuration can be set by hand.';
+      const onCommand = vi.fn<Props['onCommand']>(() => true);
+      // Unknown: no parts-list build of Narrow, or only a stand-in of it.
+      const view = render(sizedWorkspace(assembled, sheet, { onCommand }));
+      const canvas = await drawn(1);
+      await held(third);
+      expect(offerNarrow()).toEqual([]);
+      const standIn = partRows(assembled, NARROW, sizedBodies, {
+        standIn: true
+      });
+      expect(standIn.parts.get('c_plate')?.settledContentKey).toBeUndefined();
+      view.rerender(
+        sizedWorkspace(assembled, sheet, { onCommand, assemblyRows: standIn })
+      );
+      await held(third);
+      expect(offerNarrow()).toEqual([]);
+      // Built from another state of the model (before an edit): unknown.
+      const edited = setConfigurationCell(assembled, {
+        rowId: NARROW,
+        column: sized.column,
+        value: '45'
+      });
+      view.rerender(
+        sizedWorkspace(assembled, sheet, {
+          onCommand,
+          assemblyRows: partRows(edited, NARROW, sizedBodies)
+        })
+      );
+      await held(third);
+      expect(offerNarrow()).toEqual([]);
+      // Settled: offered in the banner and on the view's panel.
+      const options = {
+        onCommand,
+        assemblyRows: partRows(assembled, NARROW, sizedBodies)
+      };
+      view.rerender(sizedWorkspace(assembled, sheet, options));
+      await held(third);
+      await waitFor(() => expect(offerNarrow()).toHaveLength(1));
+      await userEvent.click(
+        within(canvas).getByRole('button', { name: 'Front view' })
+      );
+      expect(offerNarrow()).toHaveLength(2);
+      await userEvent.click(offerNarrow()[0]!);
+      // Saved once Narrow has built: the view's row, and the sheet's fence.
+      await waitFor(() => expect(onCommand).toHaveBeenCalledTimes(1));
+      const [edit, rebind] = onCommand.mock.calls
+        .at(-1)![0]
+        .commands!.map((entry) => entry.payload) as [
+        { viewId: DrawingViewId; configurationId: string },
+        { source: DrawingSheet['source'] }
+      ];
+      expect(edit).toMatchObject({
+        viewId: sheet.views[0]!.viewId,
+        configurationId: NARROW
+      });
+      const moved: DrawingSheet = {
+        ...sheet,
+        source: rebind.source,
+        views: [{ ...sheet.views[0]!, configurationId: NARROW }]
+      };
+      view.rerender(sizedWorkspace(assembled, moved, options));
+      await waitFor(() =>
+        expect(screen.queryByText(/in the assembly/)).toBeNull()
+      );
+      expect(offerNarrow()).toEqual([]);
+      expect(screen.queryByText('Model changed')).toBeNull();
+      // Drawn and exported at Narrow's width.
+      expect(visibleSpan(await exported('SVG'))).toBe(40);
     });
 
     it('draws a part again from its row once a build that waited without it lands with it, never exporting what was drawn meanwhile (review)', async () => {
