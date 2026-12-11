@@ -2605,6 +2605,7 @@ import {
   type DirectEditRoute
 } from './hooks/useDirectEditCommit';
 import { retargetFace } from './lib/interaction/retargetFace';
+import { cardHeldByNewerRelease } from './lib/interaction/releaseCardOwner';
 import { introducesBuildFailure } from './lib/directEditVerdict';
 import { useRetakenRelease } from './hooks/useRetakenRelease';
 import { useSettledFlag } from './hooks/useSettledFlag';
@@ -5999,6 +6000,12 @@ export function App() {
    */
   const pendingDirectEditRef = useRef<PendingDirectEdit | null>(null);
   /**
+   * The newest release made, until its own outcome: unlike
+   * {@link pendingDirectEditRef}, a retake leaves it. Whether it holds the
+   * card is `cardHeldByNewerRelease`.
+   */
+  const releaseCardOwnerRef = useRef<PendingDirectEdit | null>(null);
+  /**
    * The rewording of a release set aside by a retake, for the validation
    * that lands it as it was let go (a release at the same value, Escape, or
    * a drag that ends elsewhere): that validation starts a new pending record.
@@ -8172,6 +8179,7 @@ export function App() {
           }
         : null;
       pendingDirectEditRef.current = record;
+      releaseCardOwnerRef.current = record;
       dispatchInteraction({
         type: 'validation-start',
         value,
@@ -8193,14 +8201,18 @@ export function App() {
       // with its unit, as the card says it. The record keeps the adapter's.
       const shownMessage = shownOffsetLimit(diagnostic).message;
       pending?.cancelReleasedDisplay?.();
-      // A release let go after this one, still waiting or being checked,
-      // holds the card: an older refusal is not its to show, even on the
-      // same pick (selected away and back between the two).
-      const newer =
-        pendingDirectEditRef.current !== null &&
-        pendingDirectEditRef.current !== pending;
+      // A release let go after this one on the same pick (selected away and
+      // back between the two), still waiting, checked or taken back under
+      // the hand, holds the card: an older refusal is not its to show.
+      const newer = cardHeldByNewerRelease(
+        releaseCardOwnerRef.current,
+        pending,
+        interactionRef.current
+      );
       if (pendingDirectEditRef.current === pending)
         pendingDirectEditRef.current = null;
+      if (releaseCardOwnerRef.current === pending)
+        releaseCardOwnerRef.current = null;
       const current = managerRef.current?.document;
       if (
         !newer &&
@@ -8304,6 +8316,8 @@ export function App() {
       pending?.cancelReleasedDisplay?.();
       if (pendingDirectEditRef.current === pending)
         pendingDirectEditRef.current = null;
+      if (releaseCardOwnerRef.current === pending)
+        releaseCardOwnerRef.current = null;
       if (pending) {
         recordDirectEditOutcome('committed', {
           interaction: pending.interaction,
