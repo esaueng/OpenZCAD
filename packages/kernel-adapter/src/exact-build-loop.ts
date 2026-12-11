@@ -54,6 +54,7 @@ import {
   firstManualSuppressionIndex,
   passFailedFeatureThrough,
   passSuppressedFeatureThrough,
+  suppressedFeatureMessage,
   withholdReferenceRepairs
 } from './exact-suppression';
 
@@ -383,7 +384,7 @@ function* buildDocumentHistorySteps(
       onFeatureStart?.(index);
       noteReferenceRecaptureFeature(feature.featureId);
       if (isFeatureSuppressed(feature)) {
-        const message = `Feature "${feature.name}": Suppressed; skipped during exact rebuild.`;
+        const message = suppressedFeatureMessage(feature);
         result.warnings.push(message);
         // Suppression is a status, not a failure. It reads identically to the
         // catch below once it is a string, which is why the attribution has to

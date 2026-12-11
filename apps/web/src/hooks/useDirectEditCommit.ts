@@ -11,6 +11,7 @@ import type { CommandDiagnostic } from '../lib/interaction/machine';
 import { splitRefusal } from '../lib/featureValidation';
 import type { ValidatedFeatureTarget } from './useValidatedFeatureCommit';
 import { faceDragTraceEnabled, traceFaceDrag } from '../lib/faceDragTrace';
+import { validationRebuilds } from '../lib/validationRebuild';
 
 /**
  * A release while another edit's exact check still runs. Picking another
@@ -291,7 +292,9 @@ export function useDirectEditCommit(
         if (faceDragTraceEnabled())
           traceFaceDrag('validated', {
             value: submittedValue,
-            ms: performance.now() - startedAt
+            ms: performance.now() - startedAt,
+            // The history path the check took (`ValidationRebuild`).
+            ...validationRebuilds.get(derived)
           });
         const moved = () =>
           host.manager() !== manager ||

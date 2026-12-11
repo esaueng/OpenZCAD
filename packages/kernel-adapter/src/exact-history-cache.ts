@@ -29,6 +29,7 @@ import {
 } from '@openzcad/document-core';
 import {
   importedSourceReferenceOf,
+  isFeatureRollbackSuppressed,
   type FeatureNode,
   type ProjectDocument,
   type SketchId
@@ -147,6 +148,27 @@ export function historyCheckpointIndices(
     spacing *= 2;
   }
   return indices;
+}
+
+/**
+ * Where the checkpoint schedule ends: the feature before the first
+ * rollback-paused one (the rollback marker), or the last feature when
+ * nothing is paused (-1 when the first feature is paused).
+ *
+ * A feature added while History is rolled back is committed at the marker
+ * (`applyRollbackPlacement`), while its drag frames and release check build
+ * the command applied to the document, which appends it after the paused
+ * tail. Both restore the checkpoint at the marker: the committed document
+ * builds only the edit there, the candidate the paused tail and the edit. A
+ * paused feature runs no kernel work (it records only its "Suppressed"
+ * warning), so replaying the tail costs nothing. Ending every schedule at
+ * the marker keeps the table one aligned run of source and result, as an
+ * edit appended to an unpaused history keeps it, so each commit coalesces
+ * the previous pair instead of replaying from the last sparse checkpoint.
+ */
+export function activeHistoryEnd(features: readonly FeatureNode[]): number {
+  const paused = features.findIndex(isFeatureRollbackSuppressed);
+  return paused < 0 ? features.length - 1 : paused - 1;
 }
 
 /**
@@ -805,6 +827,30 @@ export interface CheckpointMemoryStats {
   checkpoints: number;
 }
 
+/**
+ * Why a history build restored no checkpoint:
+ * - `fresh-kernel`: this adapter held no history kernel (first build, a
+ *   worker that just started, or a cache an earlier failure dropped);
+ * - `recycle`: the old kernel was retired (see `recycleReason`);
+ * - `scope-changed`: the retained checkpoints belong to another project or
+ *   another parameter/configuration scope;
+ * - `caching-disabled`: the history schedules no checkpoints;
+ * - `checkpoint-ownership` / `checkpoint-restore`: the retained table failed
+ *   its integrity check, or restoring it failed;
+ * - `lineage-mode`: the retained checkpoints were built in another lineage
+ *   probe mode and the suffix needs a fresh arena;
+ * - `no-matching-prefix`: no retained checkpoint's digests match.
+ */
+export type HistoryReplayReason =
+  | 'fresh-kernel'
+  | 'recycle'
+  | 'scope-changed'
+  | 'caching-disabled'
+  | 'checkpoint-ownership'
+  | 'checkpoint-restore'
+  | 'lineage-mode'
+  | 'no-matching-prefix';
+
 export interface RebuildCacheEvent {
   /** Opt-in allocation evidence, separate from process RSS. */
   checkpointMemory?: CheckpointMemoryStats;
@@ -836,6 +882,12 @@ export interface RebuildCacheEvent {
    * ({@link HISTORY_ARENA_RECYCLE_RETIRED_SLOTS}).
    */
   recycleReason?: 'replay-budget' | 'arena-retention';
+  /**
+   * Why this sync restored no checkpoint and replayed every feature
+   * (`full-rebuild` only). Diagnostics only: a slow edit check names the
+   * path it took.
+   */
+  replayReason?: HistoryReplayReason;
   /** Features replayed by this sync (total on a full rebuild). */
   replayed: number;
   /** Features restored from the cache (0 on a full rebuild). */

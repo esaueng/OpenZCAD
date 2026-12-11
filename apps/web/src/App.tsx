@@ -821,6 +821,10 @@ import {
 import { countReactCommit, mark, measure, timed, timedAsync } from './lib/perf';
 import { beginEditTrace } from './lib/editTrace';
 import { traceFaceDrag, traceFaceDragPublish } from './lib/faceDragTrace';
+import {
+  validationRebuilds,
+  type ValidationRebuild
+} from './lib/validationRebuild';
 import { quantityTypedIn } from './lib/parameterQuantity';
 import {
   modalHoldsKeyboard,
@@ -5988,6 +5992,8 @@ export function App() {
     restoreOffsetDisplay?: () => void;
     /** Rewords the release's refusal as its preview would (a face move). */
     rewordRefusal?: (diagnostic: CommandDiagnostic) => CommandDiagnostic;
+    /** How the release check's exact rebuild went (W02 diagnostics). */
+    rebuild?: ValidationRebuild;
   } | null>(null);
   /**
    * The rewording of a release set aside by a retake, for the validation
@@ -6032,16 +6038,21 @@ export function App() {
   function recordDirectEditOutcome(
     outcome: DirectEditFixtureOutcome,
     input: {
-      interaction?: InteractionState;
-      document?: ProjectDocument;
+      /** The release being checked: its snapshot, start and rebuild. */
+      pending?: {
+        interaction: InteractionState;
+        document: ProjectDocument;
+        startedAt: number;
+        rebuild?: ValidationRebuild;
+      } | null;
       value: number;
       message?: string;
       detail?: string;
-      validateMs?: number;
     }
   ) {
-    const interaction = input.interaction ?? interactionRef.current;
-    const document = input.document ?? managerRef.current?.document;
+    const { pending } = input;
+    const interaction = pending?.interaction ?? interactionRef.current;
+    const document = pending?.document ?? managerRef.current?.document;
     if (!document) {
       return;
     }
@@ -6092,8 +6103,11 @@ export function App() {
       ...(input.detail ? { detail: input.detail } : {}),
       timings: {
         degraded: previewDeferredRef.current,
-        ...(input.validateMs !== undefined
-          ? { validateMs: input.validateMs }
+        ...(pending
+          ? {
+              validateMs: performance.now() - pending.startedAt,
+              rebuild: pending.rebuild
+            }
           : {})
       },
       kernel: KERNEL_BUILD,
@@ -8128,6 +8142,8 @@ export function App() {
     // as the live one (`adoptValidatedResult`) rather than rebuilding it.
     derive: (document) => {
       const current = interactionRef.current;
+      // The release this check belongs to (`onValidationStart` ran first).
+      const pending = pendingDirectEditRef.current;
       return syncCandidate(
         document,
         undefined,
@@ -8135,7 +8151,11 @@ export function App() {
         current.mode === 'face' && current.op === 'offset-face'
           ? { prepareBodyId: current.target.bodyId as BodyId }
           : undefined
-      );
+      ).then((derived) => {
+        // W02: the history path the check took, for the outcome log.
+        if (pending) pending.rebuild = validationRebuilds.get(derived);
+        return derived;
+      });
     },
     commit: (command, derived) => requestCommand(command, derived),
     onValidationStart: (value) => {
@@ -8193,13 +8213,7 @@ export function App() {
         });
       }
       recordDirectEditOutcome('refused', {
-        ...(pending
-          ? {
-              interaction: pending.interaction,
-              document: pending.document,
-              validateMs: performance.now() - pending.startedAt
-            }
-          : {}),
+        pending,
         value,
         message: diagnostic.message,
         ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
@@ -8269,10 +8283,8 @@ export function App() {
       pendingDirectEditRef.current = null;
       if (pending) {
         recordDirectEditOutcome('committed', {
-          interaction: pending.interaction,
-          document: pending.document,
-          value: pending.value,
-          validateMs: performance.now() - pending.startedAt
+          pending,
+          value: pending.value
         });
       }
       cylinderRadiusPreview.clear();
