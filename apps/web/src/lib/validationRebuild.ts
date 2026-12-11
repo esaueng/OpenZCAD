@@ -23,3 +23,17 @@ export const validationRebuilds = new WeakMap<
   object,
   ValidationRebuild | undefined
 >();
+
+/**
+ * Records on a release's pending record how its check rebuilt, once: the
+ * first check's, even one served from cache (undefined). A second route
+ * (`offsetBeforeBlends`) runs after the first is refused, and when it is
+ * refused too the first refusal is the one reported, with its own rebuild.
+ */
+export function noteValidationRebuild(
+  pending: { rebuild?: ValidationRebuild },
+  derived: object
+): void {
+  if (!('rebuild' in pending))
+    pending.rebuild = validationRebuilds.get(derived);
+}

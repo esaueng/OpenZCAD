@@ -822,7 +822,7 @@ import { countReactCommit, mark, measure, timed, timedAsync } from './lib/perf';
 import { beginEditTrace } from './lib/editTrace';
 import { traceFaceDrag, traceFaceDragPublish } from './lib/faceDragTrace';
 import {
-  validationRebuilds,
+  noteValidationRebuild,
   type ValidationRebuild
 } from './lib/validationRebuild';
 import { quantityTypedIn } from './lib/parameterQuantity';
@@ -8153,7 +8153,7 @@ export function App() {
           : undefined
       ).then((derived) => {
         // W02: the history path the check took, for the outcome log.
-        if (pending) pending.rebuild = validationRebuilds.get(derived);
+        if (pending) noteValidationRebuild(pending, derived);
         return derived;
       });
     },
