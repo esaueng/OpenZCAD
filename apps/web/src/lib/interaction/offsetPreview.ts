@@ -3,6 +3,7 @@ import { ownEntry } from '@openzcad/shared';
 import type {
   BodyId,
   FaceTopology,
+  FeatureId,
   FeatureWarning,
   Vector3
 } from '@openzcad/shared';
@@ -32,6 +33,13 @@ export interface OffsetPreviewVerdictInput {
    * warnings attributed by that feature's id, not by the shared label.
    */
   command?: { readonly payload: unknown };
+  /**
+   * The existing feature the command folds into on the preview's base
+   * (`CommandDefinition.amends`); its records judge the preview instead.
+   * A plan's edited source feature passes here too, harmlessly: such plans
+   * are judged by their `validationTargets`.
+   */
+  amends?: FeatureId | null | undefined;
   validationTargets?: readonly AffectedFeatureTarget[];
   derived: {
     bodyRepresentations: Partial<Record<BodyId, unknown>>;
@@ -72,7 +80,9 @@ export function offsetPreviewRejection(
     return null;
   }
 
-  const featureId = input.command ? createdFeatureId(input.command) : undefined;
+  const featureId =
+    input.amends ??
+    (input.command ? createdFeatureId(input.command) : undefined);
   const message = directEditRejection({
     label: input.label,
     warnings: input.derived.warnings,

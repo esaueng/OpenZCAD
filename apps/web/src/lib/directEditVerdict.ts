@@ -1,6 +1,6 @@
 import { ownEntry } from '@openzcad/shared';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
-import type { AnyCommand } from '@openzcad/command-system';
+import { resolveCommand, type AnyCommand } from '@openzcad/command-system';
 
 import { createdFeatureId, directEditRejection } from './directEdit';
 import {
@@ -66,7 +66,10 @@ export function directEditVerdict(
     }
     return rejection;
   }
-  const featureId = createdFeatureId(command);
+  // Judged as what it did to `base`: a push/pull folded into the Offset
+  // face before it answers for that feature's records, not a new one's.
+  const resolved = resolveCommand(command, base);
+  const featureId = createdFeatureId(resolved) ?? resolved.amends;
   const message = directEditRejection({
     label: command.label,
     warnings: derived.warnings,

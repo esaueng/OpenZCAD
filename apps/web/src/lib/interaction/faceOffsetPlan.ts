@@ -527,7 +527,9 @@ export function planFaceOffset(
                 : {})
             })
         }),
-    command: commandFactories.directEditBody({
+    // A repeat drag of the face the newest Offset face moved folds into
+    // that feature, decided on the document the command lands on.
+    command: commandFactories.offsetFace({
       name: DIRECT_EDIT_NAME,
       targetBodyId: bodyId,
       operation: {
