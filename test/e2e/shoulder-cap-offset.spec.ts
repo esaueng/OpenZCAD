@@ -98,6 +98,85 @@ async function offsetTo(
   await featureCount(page, count);
 }
 
+/**
+ * Every saved project's feature count and its Offset faces' stored offsets,
+ * in history order, as IndexedDB holds them: what a reload opens.
+ */
+function savedOffsets(
+  page: Page
+): Promise<{ features: number; offsets: unknown[] }[]> {
+  return page.evaluate(
+    () =>
+      new Promise<{ features: number; offsets: unknown[] }[]>((resolve) => {
+        const request = indexedDB.open('openzcad-v2');
+        request.onsuccess = () => {
+          const db = request.result;
+          const all = db
+            .transaction('projects', 'readonly')
+            .objectStore('projects')
+            .getAll();
+          all.onsuccess = () => {
+            db.close();
+            resolve(
+              all.result.map(
+                (project: {
+                  featureOrder: string[];
+                  nodes: Record<
+                    string,
+                    {
+                      kind: string;
+                      featureId?: string;
+                      data?: {
+                        featureKind?: string;
+                        operation?: { kind?: string; offset?: unknown };
+                      };
+                    }
+                  >;
+                }) => {
+                  const nodes = Object.values(project.nodes);
+                  return {
+                    features: project.featureOrder.length,
+                    offsets: project.featureOrder.flatMap((id) => {
+                      const data = nodes.find(
+                        (node) =>
+                          node.kind === 'feature' && node.featureId === id
+                      )?.data;
+                      return data?.featureKind === 'direct-edit' &&
+                        data.operation?.kind === 'offset-face'
+                        ? [data.operation.offset]
+                        : [];
+                    })
+                  };
+                }
+              )
+            );
+          };
+        };
+      })
+  );
+}
+
+/**
+ * Waits until a saved project holds `features` features and exactly one
+ * Offset face whose offset is `offset`. A folded drag leaves the feature
+ * count as it was, so only the stored value shows that its commit landed.
+ */
+async function savedFoldedOffset(page: Page, features: number, offset: number) {
+  await expect
+    .poll(
+      async () =>
+        (await savedOffsets(page)).some(
+          (project) =>
+            project.features === features &&
+            project.offsets.length === 1 &&
+            typeof project.offsets[0] === 'number' &&
+            Math.abs(project.offsets[0] - offset) < 1e-6
+        ),
+      { timeout: 60_000 }
+    )
+    .toBe(true);
+}
+
 async function verifyExport(
   page: Page,
   height: number,
@@ -300,44 +379,23 @@ test(
     const count = 2;
     for (const target of [21.7, 24.1, 24.6, 23.1, 20, 24.1]) {
       await offsetTo(page, height, target, count);
+      // The count stays put once the drags fold: wait for this Total's own
+      // commit, so the export below reads its geometry, not the last one's.
+      await savedFoldedOffset(page, count, target - 19.1);
       await verifyExport(page, target, target > 21.7 ? 19 : 16);
       height = target;
     }
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
+    await savedFoldedOffset(page, count, 20 - 19.1);
     await verifyExport(page, 20, 16);
     await featureCount(page, count);
     await page.getByRole('button', { name: 'Redo', exact: true }).click();
     await featureCount(page, count);
+    // Saved with the redone value, not an earlier Total's: the reload below
+    // opens what was saved.
+    await savedFoldedOffset(page, count, 24.1 - 19.1);
     await verifyExport(page, 24.1, 19);
-    await expect
-      .poll(
-        () =>
-          page.evaluate(
-            () =>
-              new Promise<number[]>((resolve) => {
-                const request = indexedDB.open('openzcad-v2');
-                request.onsuccess = () => {
-                  const db = request.result;
-                  const all = db
-                    .transaction('projects', 'readonly')
-                    .objectStore('projects')
-                    .getAll();
-                  all.onsuccess = () => {
-                    db.close();
-                    resolve(
-                      all.result.map(
-                        (project: { featureOrder: string[] }) =>
-                          project.featureOrder.length
-                      )
-                    );
-                  };
-                };
-              })
-          ),
-        { timeout: 30_000 }
-      )
-      .toContain(count);
     await page.reload();
     await featureCount(page, count);
     await verifyExport(page, 24.1, 19);
