@@ -40,6 +40,11 @@ const top: FaceTarget = {
   surfaceCenter: [0, 0, 10],
   reference: { stale: true } as unknown as FaceTarget['reference']
 };
+// The document the release was let go on: the top alone on its plane.
+const released = documentWith([
+  plane('face:0', 222, [0, 0, 0], [0, 0, -1]),
+  plane('face:4', 111, [0, 0, 10], [0, 0, 1])
+]);
 
 describe('retargetFace', () => {
   it('follows a renumbered face by its unchanged hash and drops the old reference', () => {
@@ -48,7 +53,8 @@ describe('retargetFace', () => {
         plane('face:0', 222, [0, 0, 0], [0, 0, -1]),
         plane('face:7', 111, [0, 0, 10], [0, 0, 1])
       ]),
-      top
+      top,
+      released
     );
     expect(moved).toMatchObject({ topologyId: 'face:7', hash: 111 });
     expect(moved).not.toHaveProperty('reference');
@@ -64,16 +70,49 @@ describe('retargetFace', () => {
         plane('face:5', 444, [0, 0, 25], [0, 0, 1]),
         plane('face:6', 555, [0, 0, 10], [0, 0, 1])
       ]),
-      top
+      top,
+      released
     );
     expect(moved).toMatchObject({ topologyId: 'face:6', hash: 555 });
+  });
+
+  it('never takes a coplanar neighbour for a face an earlier edit moved', () => {
+    // Two pads with coplanar tops; the release was on the left one.
+    const left: FaceTarget = {
+      ...top,
+      point: [-20, 0, 10],
+      surfaceCenter: [-20, 0, 10]
+    };
+    const pads = documentWith([
+      plane('face:4', 111, [-20, 0, 10], [0, 0, 1]),
+      plane('face:5', 112, [20, 0, 10], [0, 0, 1])
+    ]);
+    // The edit ahead raised the left top: only the right one is left on the
+    // plane, and it must not answer for the left.
+    const raised = documentWith([
+      plane('face:4', 777, [-20, 0, 15], [0, 0, 1]),
+      plane('face:5', 778, [20, 0, 10], [0, 0, 1])
+    ]);
+    expect(retargetFace(raised, left, pads)).toBeNull();
+    // Nor when the new document holds two faces on the plane.
+    expect(
+      retargetFace(
+        documentWith([
+          plane('face:8', 901, [0, 0, 10], [0, 0, 1]),
+          plane('face:9', 902, [30, 0, 10], [0, 0, 1])
+        ]),
+        top,
+        released
+      )
+    ).toBeNull();
   });
 
   it('refuses when the face is gone', () => {
     expect(
       retargetFace(
         documentWith([plane('face:4', 333, [0, 0, 0], [0, 0, -1])]),
-        top
+        top,
+        released
       )
     ).toBeNull();
   });
@@ -82,7 +121,8 @@ describe('retargetFace', () => {
     expect(
       retargetFace(
         documentWith([plane('face:7', 111, [0, 0, 10], [0, 0, 1])]),
-        { ...top, offsetFaceSet: [{ topologyId: 'face:2', hash: 9 }] }
+        { ...top, offsetFaceSet: [{ topologyId: 'face:2', hash: 9 }] },
+        released
       )
     ).toBeNull();
   });
@@ -114,7 +154,8 @@ describe('retargetFace', () => {
           }
         }
       ]),
-      wall
+      wall,
+      documentWith([])
     );
     expect(moved).toMatchObject({
       topologyId: 'face:3',

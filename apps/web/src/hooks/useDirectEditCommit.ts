@@ -263,14 +263,20 @@ export function useDirectEditCommit<Context = void>(
     setAside.current = false;
     if (!busy()) optionsRef.current.onBusy(false);
   };
-  // Starts the oldest queued release whose project is still the open one;
+  // Starts the oldest queued release whose workspace is still the open one;
   // with none left, lowers the busy flag unless a set-aside edit holds it.
   const drain = () => {
     const host = optionsRef.current;
     for (let next = queue.current.shift(); next; next = queue.current.shift()) {
       const manager = host.manager();
-      // Another project, or none: nothing of it can land there.
-      if (!manager || manager.document.projectId !== next.baseProjectId) {
+      // Another project, none, or the same one closed and opened again (a
+      // new manager, whose version count may match): nothing of it can land
+      // there.
+      if (
+        !manager ||
+        manager !== next.manager ||
+        manager.document.projectId !== next.baseProjectId
+      ) {
         next.resolve(false);
         continue;
       }
@@ -312,8 +318,6 @@ export function useDirectEditCommit<Context = void>(
     context: Context
   ): Promise<boolean> {
     const host = optionsRef.current;
-    // Takes over the busy flag a set-aside edit kept raised.
-    setAside.current = false;
     const startedAt = performance.now();
     if (faceDragTraceEnabled())
       traceFaceDrag('release', { value: submittedValue });
@@ -553,6 +557,10 @@ export function useDirectEditCommit<Context = void>(
         ...(fallback ? { fallback } : {}),
         ...(rebase ? { rebase } : {})
       };
+      // A new release takes over the busy flag a set-aside edit kept raised.
+      // Only a release does: an older queued one starting is no reason to
+      // let go of a retaken drag's hold.
+      setAside.current = false;
       if (busy()) {
         // One edit checked at a time, but the hand let go expecting this
         // one: it waits its turn rather than being dropped.
@@ -565,6 +573,7 @@ export function useDirectEditCommit<Context = void>(
           queue.current.push({
             args,
             context,
+            manager,
             baseProjectId: manager.document.projectId,
             baseVersion: manager.document.version,
             resolve
@@ -591,6 +600,8 @@ interface RunArgs {
 interface QueuedRelease<Context> {
   args: RunArgs;
   context: Context;
+  /** The workspace it was let go in: a reopened project has a new one. */
+  manager: CommandManager;
   baseProjectId: ProjectDocument['projectId'];
   baseVersion: number;
   resolve(landed: boolean): void;

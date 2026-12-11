@@ -8193,10 +8193,17 @@ export function App() {
       // with its unit, as the card says it. The record keeps the adapter's.
       const shownMessage = shownOffsetLimit(diagnostic).message;
       pending?.cancelReleasedDisplay?.();
+      // A release let go after this one, still waiting or being checked,
+      // holds the card: an older refusal is not its to show, even on the
+      // same pick (selected away and back between the two).
+      const newer =
+        pendingDirectEditRef.current !== null &&
+        pendingDirectEditRef.current !== pending;
       if (pendingDirectEditRef.current === pending)
         pendingDirectEditRef.current = null;
       const current = managerRef.current?.document;
       if (
+        !newer &&
         current &&
         pending?.document.projectId === current.projectId &&
         pending.document.version === current.version &&
@@ -8225,6 +8232,15 @@ export function App() {
         message: diagnostic.message,
         ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
       });
+      if (newer) {
+        // The newer release's card, value and preview stay as they are.
+        const name = directEditBodyName(pending);
+        setStatus(name ? `${name}: ${shownMessage}` : shownMessage, {
+          refusal: true,
+          ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
+        });
+        return;
+      }
       cylinderRadiusPreview.clear();
       // A refusal at release can arrive before its streamed preview. Keep
       // the last accepted shape just as an in-drag refusal does, provided
@@ -36387,8 +36403,9 @@ export function App() {
     const successMessage = `Adjusted cylinder ${cylinderDimensionMode === 'diameter' ? 'diameter' : 'radius'} to ${cylinderDimensionMode === 'diameter' ? 'Ø' : 'R'} ${formatDocumentLength(doc, cylinderDimensionMode === 'diameter' ? radius * 2 : radius)}.`;
     // Queued behind another edit that then landed: the same wall, found
     // again, set to the same size on the document that edit left.
+    const releasedOn = managerRef.current?.document;
     const rebase: DirectEditRebase = (document) => {
-      const moved = retargetFace(document, target);
+      const moved = releasedOn && retargetFace(document, target, releasedOn);
       const again =
         moved &&
         cylinderRadiusCommand(
@@ -36421,7 +36438,13 @@ export function App() {
       // hole's card for the body's Move/Rotate card the moment it applied.
       () => {
         const committed = managerRef.current?.document;
-        if (committed)
+        // Queued behind a slow edit, it can land after the user picked
+        // something else: that pick stays, as `onCommitted` keeps it.
+        if (
+          committed &&
+          operationSelectionKey(interactionRef.current) ===
+            operationSelectionKey(current)
+        )
           reselectCylinderWall(
             target,
             radius,
@@ -38380,8 +38403,10 @@ export function App() {
         : undefined;
     // Queued behind another edit that then landed: the same face, found
     // again, moved by the same value on the document that edit left.
+    const releasedOn = managerRef.current?.document;
     const rebase: DirectEditRebase = (document) => {
-      const moved = retargetFace(document, current.target);
+      const moved =
+        releasedOn && retargetFace(document, current.target, releasedOn);
       const again =
         moved &&
         buildOffsetEditPlan(offset, exact, document, rimChoice, {
