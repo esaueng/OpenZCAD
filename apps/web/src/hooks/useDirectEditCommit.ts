@@ -1,7 +1,11 @@
 import { useRef } from 'react';
 import { refusalOfWorkerError } from '../lib/workerRefusal';
 import type { BodyId, ProjectDocument } from '@openzcad/shared';
-import type { AnyCommand, CommandManager } from '@openzcad/command-system';
+import {
+  resolveCommand,
+  type AnyCommand,
+  type CommandManager
+} from '@openzcad/command-system';
 import {
   directEditVerdict,
   introducesBuildFailure
@@ -377,8 +381,9 @@ export function useDirectEditCommit<Context = void>(
     host.onBusy(true);
     host.onStatus('Checking geometry…');
     try {
-      command.validate(current);
-      const preview = command.apply(current);
+      const checked = resolvedOn(command, current);
+      checked.validate(current);
+      const preview = checked.apply(current);
       const shared = reusable ? precomputed.derived : undefined;
       const pending =
         shared === undefined
@@ -432,14 +437,14 @@ export function useDirectEditCommit<Context = void>(
         manager.document.version !== current.version;
       const documentMoved = moved();
       const rejection = directEditVerdict({
-        command,
+        command: checked,
         targetBodyId,
         derived,
         base: current,
         documentMoved,
         ...(validationTargets ? { validationTargets } : {})
       });
-      let landing = { command, derived, successMessage };
+      let landing = { command: checked, derived, successMessage };
       // Reported rather than thrown: a refusal is an answer, and rebuilding
       // it from an Error's message would drop the feature it names — which
       // is the part the user can act on.
@@ -506,7 +511,7 @@ export function useDirectEditCommit<Context = void>(
           value: submittedValue,
           ms: performance.now() - startedAt
         });
-      if (landing.command !== command) fallback?.onUsed?.();
+      if (landing.command !== checked) fallback?.onUsed?.();
       host.onCommitted(targetBodyId, context);
       onSuccess?.();
       host.onStatus(landing.successMessage, { tone: 'ready' });
@@ -746,4 +751,28 @@ function report<Context>(
   context: Context
 ): void {
   host.onValidationFailed(diagnostic, value, context);
+}
+
+/**
+ * `command` as it lands on `document`, for a command that decides what it
+ * does on the document it meets (`AnyCommand.resolve`: a face push/pull
+ * folds into the Offset face before it, or appends). The check rebuilds
+ * that answer, and the commit must land the same one: a document installed
+ * meanwhile at the same version (an account save's echo) is the same
+ * model to every check, and must not turn a validated fold into an append
+ * beside a rebuild of the fold. Everything else about the command (kind,
+ * label, payload) stays the caller's.
+ */
+function resolvedOn(
+  command: AnyCommand,
+  document: ProjectDocument
+): AnyCommand {
+  if (!command.resolve) return command;
+  const resolved = resolveCommand(command, document);
+  return {
+    ...command,
+    resolve: () => resolved,
+    validate: (next) => resolved.validate(next),
+    apply: (next) => resolved.apply(next)
+  };
 }

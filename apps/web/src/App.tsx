@@ -301,6 +301,8 @@ import {
   assertFeatureReorderCommits,
   commandFactories,
   composeCommands,
+  resolveCommand,
+  foldedFaceOffset,
   prepareLegacySketchConversion,
   duplicateFeatureCommands,
   duplicateFeatureRefusal,
@@ -3123,6 +3125,14 @@ interface OffsetPreviewCandidate {
   bodyId: BodyId;
   /** The very command the preview applied, so a commit can reuse its ids. */
   command: AnyCommand;
+  /**
+   * The feature the plan edits (`OffsetEditPlan.editedFeatureId`): for a
+   * push folded into the newest Offset face, that feature, whose records
+   * then judge the preview (`CommandDefinition.amends`).
+   */
+  amends?: FeatureId | null | undefined;
+  /** What that feature held before this drag (`foldedFaceOffset`). */
+  foldedOffset?: number;
   label: string;
   successMessage: string;
   baseProjectId: ProjectDocument['projectId'];
@@ -7553,6 +7563,11 @@ export function App() {
               offset,
               bodyId: plan.bodyId,
               command: plan.command,
+              amends: plan.editedFeatureId as FeatureId | null,
+              foldedOffset: foldedFaceOffset(
+                base,
+                plan.editedFeatureId as FeatureId | null
+              ),
               label: plan.command.label,
               successMessage: plan.successMessage,
               baseProjectId: base.projectId,
@@ -7669,6 +7684,8 @@ export function App() {
           label: candidate.label,
           bodyId: candidate.bodyId,
           command: candidate.command,
+          amends: candidate.amends,
+          foldedOffset: candidate.foldedOffset,
           ...(candidate.validationTargets
             ? { validationTargets: candidate.validationTargets }
             : {}),
@@ -38190,7 +38207,9 @@ export function App() {
     return {
       command: plan.command,
       bodyId,
-      editedFeatureId: null,
+      // A repeat drag of the newest Offset face's face edits that row; the
+      // commit decides again on the document it lands on.
+      editedFeatureId: resolveCommand(plan.command, base).amends ?? null,
       successMessage: documentOffsetMessage(base, offset),
       ...(plan.sweepReading ? { sweepReading: plan.sweepReading } : {}),
       ...(beforeBlends ? { beforeBlends } : {}),

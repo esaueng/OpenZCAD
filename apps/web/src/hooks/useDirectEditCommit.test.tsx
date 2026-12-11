@@ -143,6 +143,86 @@ describe('direct manipulation commit', () => {
     });
   });
 
+  it('commits the answer it checked when a same-version copy lands during the check', async () => {
+    // A command that decides what it does on the document it meets (a face
+    // push/pull folding into the Offset face before it). An account save's
+    // echo installs the same model, freshly copied, at the same version
+    // while the check runs: the commit must land what the check rebuilt.
+    const { sourceBodyId, sourceFeature, fillet } = filletedCylinder();
+    const manager = new CommandManager(fillet.document);
+    const checkedOn = manager.document;
+    const resize = (radius: number) =>
+      commandFactories.updateFeature(
+        {
+          featureId: sourceFeature.featureId,
+          data: { dimensions: { radius } }
+        },
+        'Resize Cylinder Radius'
+      );
+    const command: AnyCommand = {
+      ...resize(6.4),
+      resolve: (document) => (document === checkedOn ? resize(6.4) : resize(3))
+    };
+    const derivedRadii: unknown[] = [];
+    const { result } = renderHook(() =>
+      useDirectEditCommit({
+        manager: () => manager,
+        derive: async (
+          candidate: ProjectDocument
+        ): Promise<ProjectDocument['derived']> => {
+          const [cylinder] = listFeaturesInOrder(candidate);
+          derivedRadii.push(
+            cylinder?.data.featureKind === 'primitive'
+              ? cylinder.data.dimensions.radius
+              : null
+          );
+          // The echo: the same version, every record a new object.
+          manager.document = structuredClone(manager.document);
+          return {
+            bodyRepresentations: {
+              [sourceBodyId]: body(sourceBodyId, 'Cylinder'),
+              [fillet.bodyId]: body(fillet.bodyId, 'Two rim fillet')
+            },
+            exportableBodyIds: [fillet.bodyId],
+            warnings: [],
+            updatedAt: candidate.derived.updatedAt
+          };
+        },
+        commit: (candidate) => {
+          manager.execute(candidate);
+          return true;
+        },
+        onValidationStart: vi.fn(),
+        onValidationFailed: vi.fn(),
+        onCommitted: vi.fn(),
+        onBusy: vi.fn(),
+        onStatus: vi.fn()
+      })
+    );
+
+    let applied = false;
+    await act(async () => {
+      applied = await result.current.run(
+        command,
+        fillet.bodyId,
+        'Adjusted cylinder radius.',
+        6.4,
+        undefined,
+        [
+          { featureName: 'Cylinder', resultBodyId: sourceBodyId },
+          { featureName: 'Two rim fillet', resultBodyId: fillet.bodyId }
+        ]
+      );
+    });
+
+    expect(applied).toBe(true);
+    expect(derivedRadii).toEqual([6.4]);
+    expect(manager.document.version).toBeGreaterThan(checkedOn.version);
+    expect(listFeaturesInOrder(manager.document)[0]!.data).toMatchObject({
+      dimensions: { radius: 6.4 }
+    });
+  });
+
   it('reuses a preview rebuild only while the document is the one it measured', async () => {
     const { sourceBodyId, sourceFeature, fillet } = filletedCylinder();
     const manager = new CommandManager(fillet.document);
