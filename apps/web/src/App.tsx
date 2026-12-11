@@ -821,6 +821,10 @@ import {
 import { countReactCommit, mark, measure, timed, timedAsync } from './lib/perf';
 import { beginEditTrace } from './lib/editTrace';
 import { traceFaceDrag, traceFaceDragPublish } from './lib/faceDragTrace';
+import {
+  noteValidationRebuild,
+  type ValidationRebuild
+} from './lib/validationRebuild';
 import { quantityTypedIn } from './lib/parameterQuantity';
 import {
   modalHoldsKeyboard,
@@ -3673,6 +3677,8 @@ interface PendingDirectEdit {
   restoreOffsetDisplay?: () => void;
   /** Rewords the release's refusal as its preview would (a face move). */
   rewordRefusal?: (diagnostic: CommandDiagnostic) => CommandDiagnostic;
+  /** How the release check's exact rebuild went (W02 diagnostics). */
+  rebuild?: ValidationRebuild;
 }
 
 export function App() {
@@ -6057,16 +6063,21 @@ export function App() {
   function recordDirectEditOutcome(
     outcome: DirectEditFixtureOutcome,
     input: {
-      interaction?: InteractionState;
-      document?: ProjectDocument;
+      /** The release being checked: its snapshot, start and rebuild. */
+      pending?: {
+        interaction: InteractionState;
+        document: ProjectDocument;
+        startedAt: number;
+        rebuild?: ValidationRebuild;
+      } | null;
       value: number;
       message?: string;
       detail?: string;
-      validateMs?: number;
     }
   ) {
-    const interaction = input.interaction ?? interactionRef.current;
-    const document = input.document ?? managerRef.current?.document;
+    const { pending } = input;
+    const interaction = pending?.interaction ?? interactionRef.current;
+    const document = pending?.document ?? managerRef.current?.document;
     if (!document) {
       return;
     }
@@ -6117,8 +6128,11 @@ export function App() {
       ...(input.detail ? { detail: input.detail } : {}),
       timings: {
         degraded: previewDeferredRef.current,
-        ...(input.validateMs !== undefined
-          ? { validateMs: input.validateMs }
+        ...(pending
+          ? {
+              validateMs: performance.now() - pending.startedAt,
+              rebuild: pending.rebuild
+            }
           : {})
       },
       kernel: KERNEL_BUILD,
@@ -8147,11 +8161,11 @@ export function App() {
     [regionExtrudePreview]
   );
 
-  const directEditCommit = useDirectEditCommit({
+  const directEditCommit = useDirectEditCommit<PendingDirectEdit | null>({
     manager: () => managerRef.current,
     // Built with the live lineage demand: the commit then adopts this result
     // as the live one (`adoptValidatedResult`) rather than rebuilding it.
-    derive: (document, signal) => {
+    derive: (document, signal, pending) => {
       const current = interactionRef.current;
       return syncCandidate(document, undefined, geometry.liveLineageDemand(), {
         ...(current.mode === 'face' && current.op === 'offset-face'
@@ -8159,6 +8173,11 @@ export function App() {
           : {}),
         // Cancelled: a rebuild still queued in the worker is skipped.
         ...(signal ? { signal } : {})
+      }).then((derived) => {
+        // W02: the history path the check took, on this release's own
+        // record (a queued release behind it has its own).
+        if (pending) noteValidationRebuild(pending, derived);
+        return derived;
       });
     },
     commit: (command, derived) => requestCommand(command, derived),
@@ -8241,13 +8260,7 @@ export function App() {
         });
       }
       recordDirectEditOutcome('refused', {
-        ...(pending
-          ? {
-              interaction: pending.interaction,
-              document: pending.document,
-              validateMs: performance.now() - pending.startedAt
-            }
-          : {}),
+        pending,
         value,
         message: diagnostic.message,
         ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
@@ -8328,10 +8341,8 @@ export function App() {
         releaseCardOwnerRef.current = null;
       if (pending) {
         recordDirectEditOutcome('committed', {
-          interaction: pending.interaction,
-          document: pending.document,
-          value: pending.value,
-          validateMs: performance.now() - pending.startedAt
+          pending,
+          value: pending.value
         });
       }
       cylinderRadiusPreview.clear();

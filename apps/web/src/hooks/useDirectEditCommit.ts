@@ -11,6 +11,7 @@ import type { CommandDiagnostic } from '../lib/interaction/machine';
 import { splitRefusal } from '../lib/featureValidation';
 import type { ValidatedFeatureTarget } from './useValidatedFeatureCommit';
 import { faceDragTraceEnabled, traceFaceDrag } from '../lib/faceDragTrace';
+import { validationRebuilds } from '../lib/validationRebuild';
 
 /**
  * A release while another edit's exact check still runs. Picking another
@@ -52,11 +53,13 @@ export interface DirectEditCommitOptions<Context = void> {
   /**
    * Rebuilds a candidate document against the exact kernel. `signal` fires
    * when the check is cancelled: a rebuild still queued in the worker is
-   * then skipped.
+   * then skipped. `context` is the release's own (`onValidationStart`), which
+   * a queued release behind it does not share.
    */
   derive(
     document: ProjectDocument,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    context?: Context
   ): Promise<ProjectDocument['derived']>;
   /**
    * Applies the command for real. False means it was refused. `derived` is
@@ -379,12 +382,12 @@ export function useDirectEditCommit<Context = void>(
       const shared = reusable ? precomputed.derived : undefined;
       const pending =
         shared === undefined
-          ? host.derive(preview, abort.signal)
+          ? host.derive(preview, abort.signal, context)
           : shared instanceof Promise
             ? // A shared rebuild that failed outright (worker or kernel error,
               // not a refusal) says nothing about this command: derive it
               // afresh, exactly as a commit without a preview would.
-              shared.catch(() => host.derive(preview, abort.signal))
+              shared.catch(() => host.derive(preview, abort.signal, context))
             : Promise.resolve(shared);
       // Never an unhandled rejection: a set-aside edit is awaited by no one.
       pending.catch(() => undefined);
@@ -419,7 +422,9 @@ export function useDirectEditCommit<Context = void>(
       if (faceDragTraceEnabled())
         traceFaceDrag('validated', {
           value: submittedValue,
-          ms: performance.now() - startedAt
+          ms: performance.now() - startedAt,
+          // The history path the check took (`ValidationRebuild`).
+          ...validationRebuilds.get(derived)
         });
       const moved = () =>
         host.manager() !== manager ||
@@ -454,7 +459,8 @@ export function useDirectEditCommit<Context = void>(
               route.command.validate(current);
               const routed = await host.derive(
                 route.command.apply(current),
-                abort.signal
+                abort.signal,
+                context
               );
               if (!owned()) return false;
               // Placed earlier in history, the route replays features the

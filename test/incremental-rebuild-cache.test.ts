@@ -144,6 +144,7 @@ describe('incremental prefix rebuild cache', { timeout: 120_000 }, () => {
       const first = await adapter.syncDocument(document);
       expect(events.at(-1)).toEqual({
         kind: 'full-rebuild',
+        replayReason: 'fresh-kernel',
         replayed: 5,
         restored: 0,
         remeasured: 3,
@@ -213,6 +214,7 @@ describe('incremental prefix rebuild cache', { timeout: 120_000 }, () => {
       const fourth = await adapter.syncDocument(editedHead);
       expect(events.at(-1)).toEqual({
         kind: 'full-rebuild',
+        replayReason: 'no-matching-prefix',
         replayed: 5,
         restored: 0,
         remeasured: 3,
@@ -621,6 +623,7 @@ describe('incremental prefix rebuild cache', { timeout: 120_000 }, () => {
       expect(events).toEqual([
         {
           kind: 'full-rebuild',
+          replayReason: 'fresh-kernel',
           replayed: 5,
           restored: 0,
           remeasured: 3,
