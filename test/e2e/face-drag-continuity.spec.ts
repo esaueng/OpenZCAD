@@ -344,7 +344,7 @@ test('a press on the handle while its release validates changes nothing', async 
   ).toHaveCount(1);
 });
 
-test('a release on another face while the first validates says it was not applied', async ({
+test('a release on another face while the first validates waits and lands after it', async ({
   page
 }) => {
   test.setTimeout(process.env.CI ? 240_000 : 120_000);
@@ -370,8 +370,8 @@ test('a release on another face while the first validates says it was not applie
   ).toContainText('Validating');
 
   // Picking another face leaves that check running. A release on the new
-  // pick used to be dropped without a word: its handle snapped back to +0
-  // and every drag looked broken until the first check answered.
+  // pick used to be dropped (later with a warning): its handle snapped back
+  // to +0 and every drag made during a slow check was lost.
   await selectFace(canvas, { x: 0, y: 0, z: 1 });
   const offset = page
     .locator('.selection-rail')
@@ -401,22 +401,25 @@ test('a release on another face while the first validates says it was not applie
   await page.mouse.up();
   // On screen, not just in the DOM: the open card mutes the status line,
   // which stays in the layout at opacity 0 and so passes toBeVisible.
-  const busy = page.locator('.toast.warning', {
-    hasText: 'Another edit is still being checked'
-  });
-  await expect(busy).toBeVisible();
+  const queued = page.locator('.toast', { hasText: 'Queued' });
+  await expect(queued).toBeVisible();
   await expect
-    .poll(() => busy.evaluate((element) => getComputedStyle(element).opacity))
+    .poll(() => queued.evaluate((element) => getComputedStyle(element).opacity))
     .toBe('1');
+  // Accepted and locked, not snapped back: it waits its turn.
+  await expect(
+    page.getByRole('region', { name: 'Offset Face operation' })
+  ).toContainText('Validating');
+  // Nothing of it was rebuilt yet: a rebuild of the document the first
+  // edit is about to change would be stale.
+  expect(await page.evaluate(() => window.__holdFinal!.held)).toBe(1);
 
-  // The first release still lands, alone.
+  // The first release lands, then the second, in the order let go.
   await page.evaluate(() => window.__holdFinal!.release());
-  await expect(page.getByText('Offset face by', { exact: false })).toBeVisible({
-    timeout: 30_000
-  });
   await expect(
     page.locator('.feature-row-main', { hasText: 'Offset face' })
-  ).toHaveCount(1);
+  ).toHaveCount(2, { timeout: 30_000 });
+  await expect.poll(() => renderedMinimumY(canvas)).toBeCloseTo(-3, 3);
 });
 
 test(

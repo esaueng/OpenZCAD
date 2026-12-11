@@ -15,13 +15,39 @@ import { faceDragTraceEnabled, traceFaceDrag } from '../lib/faceDragTrace';
 /**
  * A release while another edit's exact check still runs. Picking another
  * face during that check leaves the first edit validating; a release on the
- * new pick used to be dropped without a word, its handle snapping back as if
- * the drag had never happened.
+ * new pick used to be dropped (#2517 only said so), so every drag made while
+ * a slow check ran was lost. It now waits its turn and lands after it.
  */
-export const DIRECT_EDIT_BUSY =
-  'Another edit is still being checked, so this one was not applied. Try again when it finishes.';
+export const DIRECT_EDIT_QUEUED =
+  'Queued: this edit applies as soon as the edit being checked finishes.';
 
-export interface DirectEditCommitOptions {
+/**
+ * A queued release whose edit could not be carried onto the document the
+ * edits ahead of it left (its face is gone or no longer one face).
+ */
+export const DIRECT_EDIT_NOT_CARRIED =
+  'The edit before this one changed the model, so this one could not be applied to it. Drag it again.';
+
+/**
+ * The same release planned again on a newer document: what a command built
+ * for the document it was let go on cannot be trusted to mean there (it
+ * may name a renumbered face, or restore a dimension the edit ahead of it
+ * changed). Null when the release has no meaning there.
+ */
+export type DirectEditRebase = (document: ProjectDocument) => {
+  command: AnyCommand;
+  successMessage: string;
+  validationTargets?: readonly ValidatedFeatureTarget[];
+  fallback?: DirectEditFallback;
+} | null;
+
+/**
+ * `Context` is the host's own record of one release, made when the hand lets
+ * go (`onValidationStart`) and handed back with that release's outcome. A
+ * release can wait behind another, so the host's notion of "the edit being
+ * checked" at the time an outcome lands is not necessarily this one.
+ */
+export interface DirectEditCommitOptions<Context = void> {
   manager(): CommandManager | null;
   /** Rebuilds a candidate document against the exact kernel. */
   derive(document: ProjectDocument): Promise<ProjectDocument['derived']>;
@@ -32,23 +58,38 @@ export interface DirectEditCommitOptions {
    * of flashing the stale meshes until the broadcast rebuild echoes back.
    */
   commit(command: AnyCommand, derived: ProjectDocument['derived']): boolean;
-  onValidationStart(value: number): void;
+  /**
+   * The hand let go and the edit is accepted: it is checked now, or queued
+   * behind the edit being checked. Called once per release, at release time.
+   * What it returns comes back with this release's outcome.
+   */
+  onValidationStart(value: number): Context;
+  /**
+   * A queued release's check starts now: the edits ahead of it have landed
+   * or been refused, so the document it is checked against may be newer
+   * than the one it was let go on.
+   */
+  onDequeued?(context: Context): void;
   /**
    * The exact rebuild refused this edit. The host owns where that shows: a
    * running command displays it itself, and only a host with no such surface
    * should fall back to the status line.
    */
-  onValidationFailed(diagnostic: CommandDiagnostic, value: number): void;
+  onValidationFailed(
+    diagnostic: CommandDiagnostic,
+    value: number,
+    context: Context
+  ): void;
   /** The edit landed; the target body is the new selection. */
-  onCommitted(bodyId: BodyId): void;
+  onCommitted(bodyId: BodyId, context: Context): void;
   onBusy(busy: boolean): void;
   /**
-   * A release refused because another edit still validates. The host shows
-   * it where the hand is: an operation card mutes the status line, so a
-   * status alone left the release looking silent. Without it the message
-   * goes to `onStatus`.
+   * A release queued behind the edit being checked. The host shows it where
+   * the hand is: an operation card mutes the status line, so a status alone
+   * left the release looking silent. Without it the message goes to
+   * `onStatus`.
    */
-  onBlocked?(message: string): void;
+  onQueued?(message: string): void;
   /** `tone`, when given, is the outcome's own (StatusEntry.tone). */
   onStatus(message: string, options?: { tone?: 'ready' | 'warning' }): void;
 }
@@ -67,7 +108,8 @@ export interface DirectEditCommitOptions {
 export interface PrecomputedDirectEditDerived {
   baseProjectId: ProjectDocument['projectId'];
   baseVersion: number;
-  derived: ProjectDocument['derived'] | Promise<ProjectDocument['derived']>;
+  /** Absent when no rebuild was started: the commit derives its own. */
+  derived?: ProjectDocument['derived'] | Promise<ProjectDocument['derived']>;
 }
 
 /**
@@ -115,15 +157,26 @@ export interface SupersededDirectEdit {
   onSuccess?: () => void;
   validationTargets?: readonly ValidatedFeatureTarget[];
   fallback?: DirectEditFallback;
+  rebase?: DirectEditRebase;
+  /**
+   * The document it was let go on. `derived` is its rebuild, running or
+   * done; absent for a release taken back while it was still queued, which
+   * never started one.
+   */
   precomputed: PrecomputedDirectEditDerived & {
-    derived: Promise<ProjectDocument['derived']>;
+    derived?: Promise<ProjectDocument['derived']>;
   };
 }
 
 export interface DirectEditCommit {
   /**
    * Validates a direct edit against the exact kernel and commits it only if
-   * the rebuild is sound. Resolves to whether it landed.
+   * the rebuild is sound. Resolves to whether it landed. A release made
+   * while another edit is being checked is never dropped: it waits, in
+   * release order, and is checked against the document the edits ahead of
+   * it leave. There a command built for the document it was let go on is
+   * planned again by `rebase`; without one, or when that finds no meaning
+   * for it, it is refused (`DIRECT_EDIT_NOT_CARRIED`), never replayed.
    */
   run(
     command: AnyCommand,
@@ -133,11 +186,13 @@ export interface DirectEditCommit {
     onSuccess?: () => void,
     validationTargets?: readonly ValidatedFeatureTarget[],
     precomputed?: PrecomputedDirectEditDerived,
-    fallback?: DirectEditFallback
+    fallback?: DirectEditFallback,
+    rebase?: DirectEditRebase
   ): Promise<boolean>;
   /**
-   * Sets aside the edit still validating, so the hand can take its handle
-   * again without waiting for the exact kernel: the edit will neither
+   * Sets aside the newest release (the one queued last, else the edit still
+   * validating), so the hand can take its handle again without waiting for
+   * the exact kernel: the edit will neither
    * commit nor report a refusal, and the next `run` may start at once. Its
    * rebuild keeps running in the worker and is handed back, so a later
    * `run` of the same edit (the hand let go where it was, or the new
@@ -147,8 +202,8 @@ export interface DirectEditCommit {
    * next `run` takes it over, and `discard` lowers it when the edit is
    * dropped instead, so no other edit starts in between.
    *
-   * Null when nothing is validating, or when the validation has already
-   * answered and the edit is committing.
+   * Null when nothing is queued or validating, or when the validation has
+   * already answered and the edit is committing.
    */
   supersede(): SupersededDirectEdit | null;
   /**
@@ -156,8 +211,13 @@ export interface DirectEditCommit {
    * the busy flag it kept raised unless a `run` has taken that over since.
    */
   discard(): void;
-  /** Whether a `run` would start now: nothing validating or committing. */
+  /**
+   * Whether a `run` would start now: nothing validating, committing or
+   * queued. A `run` made otherwise waits its turn.
+   */
   idle(): boolean;
+  /** How many releases wait behind the edit being checked. */
+  queued(): number;
 }
 
 /**
@@ -170,12 +230,14 @@ export interface DirectEditCommit {
  * and only then applied, so a refused edit leaves the model untouched and
  * the handle re-armed at its last good value.
  *
- * One edit at a time. Two overlapping validations would race to commit
- * against documents neither of them measured; a newer gesture on the same
+ * One edit checked at a time. Two overlapping validations would race to
+ * commit against documents neither of them measured, so a release made
+ * while another is checked waits in release order and is checked against
+ * the document the edits ahead of it leave; a newer gesture on the same
  * handle sets the older one aside first (`supersede`), so it never lands.
  */
-export function useDirectEditCommit(
-  options: DirectEditCommitOptions
+export function useDirectEditCommit<Context = void>(
+  options: DirectEditCommitOptions<Context>
 ): DirectEditCommit {
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -191,15 +253,259 @@ export function useDirectEditCommit(
   // An edit `supersede` set aside, still holding the busy flag up for the
   // `run` that commits it, or until `discard` drops it.
   const setAside = useRef(false);
+  // Releases let go while another edit was checked, oldest first. Each
+  // starts when the one ahead of it has landed or been refused.
+  const queue = useRef<QueuedRelease<Context>[]>([]);
+  const busy = () =>
+    inFlight.current !== null || committing.current || queue.current.length > 0;
   const discard = () => {
     if (!setAside.current) return;
     setAside.current = false;
-    if (!inFlight.current && !committing.current)
-      optionsRef.current.onBusy(false);
+    if (!busy()) optionsRef.current.onBusy(false);
   };
+  // Starts the oldest queued release whose project is still the open one;
+  // with none left, lowers the busy flag unless a set-aside edit holds it.
+  const drain = () => {
+    const host = optionsRef.current;
+    for (let next = queue.current.shift(); next; next = queue.current.shift()) {
+      const manager = host.manager();
+      // Another project, or none: nothing of it can land there.
+      if (!manager || manager.document.projectId !== next.baseProjectId) {
+        next.resolve(false);
+        continue;
+      }
+      host.onDequeued?.(next.context);
+      if (faceDragTraceEnabled())
+        traceFaceDrag('dequeued', { value: next.args.submittedValue });
+      const args = carried(manager.document, next);
+      if (!args) {
+        report(
+          host,
+          { message: DIRECT_EDIT_NOT_CARRIED },
+          next.args.submittedValue,
+          next.context
+        );
+        next.resolve(false);
+        continue;
+      }
+      void execute(manager, args, next.context).then(next.resolve, () =>
+        next.resolve(false)
+      );
+      return;
+    }
+    if (!setAside.current) host.onBusy(false);
+  };
+
+  async function execute(
+    manager: CommandManager,
+    {
+      command,
+      targetBodyId,
+      successMessage,
+      submittedValue,
+      onSuccess,
+      validationTargets,
+      precomputed,
+      fallback,
+      rebase
+    }: RunArgs,
+    context: Context
+  ): Promise<boolean> {
+    const host = optionsRef.current;
+    // Takes over the busy flag a set-aside edit kept raised.
+    setAside.current = false;
+    const startedAt = performance.now();
+    if (faceDragTraceEnabled())
+      traceFaceDrag('release', { value: submittedValue });
+    const record: {
+      edit: SupersededDirectEdit | null;
+      startedAt: number;
+    } = { edit: null, startedAt };
+    inFlight.current = record;
+    // Whether this run still owns its edit. Read after every await.
+    const owned = () => inFlight.current === record;
+    const current = manager.document;
+    host.onBusy(true);
+    host.onStatus('Checking geometry…');
+    try {
+      command.validate(current);
+      const preview = command.apply(current);
+      const shared =
+        precomputed !== undefined &&
+        precomputed.baseProjectId === current.projectId &&
+        precomputed.baseVersion === current.version
+          ? precomputed.derived
+          : undefined;
+      const pending =
+        shared === undefined
+          ? host.derive(preview)
+          : shared instanceof Promise
+            ? // A shared rebuild that failed outright (worker or kernel error,
+              // not a refusal) says nothing about this command: derive it
+              // afresh, exactly as a commit without a preview would.
+              shared.catch(() => host.derive(preview))
+            : Promise.resolve(shared);
+      // Never an unhandled rejection: a set-aside edit is awaited by no one.
+      pending.catch(() => undefined);
+      record.edit = {
+        command,
+        targetBodyId,
+        successMessage,
+        submittedValue,
+        ...(onSuccess ? { onSuccess } : {}),
+        ...(validationTargets ? { validationTargets } : {}),
+        ...(fallback ? { fallback } : {}),
+        ...(rebase ? { rebase } : {}),
+        precomputed: {
+          baseProjectId: current.projectId,
+          baseVersion: current.version,
+          derived: pending
+        }
+      };
+      const derived = await pending;
+      if (!owned()) return false;
+      if (faceDragTraceEnabled())
+        traceFaceDrag('validated', {
+          value: submittedValue,
+          ms: performance.now() - startedAt
+        });
+      const moved = () =>
+        host.manager() !== manager ||
+        manager.document.projectId !== current.projectId ||
+        manager.document.version !== current.version;
+      const documentMoved = moved();
+      const rejection = directEditVerdict({
+        command,
+        targetBodyId,
+        derived,
+        base: current,
+        documentMoved,
+        ...(validationTargets ? { validationTargets } : {})
+      });
+      let landing = { command, derived, successMessage };
+      // Reported rather than thrown: a refusal is an answer, and rebuilding
+      // it from an Error's message would drop the feature it names — which
+      // is the part the user can act on.
+      if (rejection) {
+        // The second route answers only a refusal of the first on a
+        // document that stood still. Anything it cannot build, validate or
+        // derive leaves the first refusal standing, as if it did not exist.
+        let second: typeof landing | null = null;
+        if (!documentMoved && fallback?.applies(rejection)) {
+          try {
+            let route = fallback.build();
+            for (
+              let rebuilds = 0;
+              route && rebuilds < SECOND_ROUTE_REBUILDS;
+              rebuilds += 1
+            ) {
+              route.command.validate(current);
+              const routed = await host.derive(route.command.apply(current));
+              if (!owned()) return false;
+              // Placed earlier in history, the route replays features the
+              // first never touched: none of them may stop building.
+              if (
+                !directEditVerdict({
+                  command: route.command,
+                  targetBodyId,
+                  derived: routed,
+                  base: current,
+                  documentMoved: moved(),
+                  ...(route.validationTargets
+                    ? { validationTargets: route.validationTargets }
+                    : {})
+                }) &&
+                !introducesBuildFailure(current.derived, routed)
+              ) {
+                second = {
+                  command: route.command,
+                  derived: routed,
+                  successMessage: route.successMessage
+                };
+                break;
+              }
+              route = moved() ? null : (route.retry?.(routed) ?? null);
+            }
+          } catch {
+            if (!owned()) return false;
+          }
+        }
+        if (!second) {
+          report(host, rejection, submittedValue, context);
+          return false;
+        }
+        landing = second;
+      }
+      committing.current = true;
+      if (!host.commit(landing.command, landing.derived)) {
+        throw new Error('The validated edit could not be committed.');
+      }
+      if (faceDragTraceEnabled())
+        traceFaceDrag('committed', {
+          value: submittedValue,
+          ms: performance.now() - startedAt
+        });
+      if (landing.command !== command) fallback?.onUsed?.();
+      host.onCommitted(targetBodyId, context);
+      onSuccess?.();
+      host.onStatus(landing.successMessage, { tone: 'ready' });
+      return true;
+    } catch (error) {
+      // Set aside meanwhile: its refusal is no longer anyone's to show.
+      if (!owned()) return false;
+      const message = errorMessage(error, 'Operation was not applied.');
+      // One owner per diagnostic. `onValidationFailed` hands the rejection to
+      // the command that caused it, which shows it at the handle the user is
+      // looking at; echoing it into the workspace status line as well is how
+      // the same failure used to appear twice, and how one copy went stale
+      // while the other moved on.
+      report(
+        host,
+        splitRefusal(message, refusalOfWorkerError(error)),
+        submittedValue,
+        context
+      );
+      return false;
+    } finally {
+      committing.current = false;
+      if (owned()) {
+        inFlight.current = null;
+        drain();
+      }
+    }
+  }
 
   return {
     supersede() {
+      // The newest release is the one under the hand: a queued one is taken
+      // back before it started anything.
+      const waiting = queue.current.pop();
+      if (waiting) {
+        waiting.resolve(false);
+        setAside.current = true;
+        if (faceDragTraceEnabled())
+          traceFaceDrag('superseded', {
+            value: waiting.args.submittedValue,
+            ms: 0
+          });
+        const { args } = waiting;
+        return {
+          command: args.command,
+          targetBodyId: args.targetBodyId,
+          successMessage: args.successMessage,
+          submittedValue: args.submittedValue,
+          ...(args.onSuccess ? { onSuccess: args.onSuccess } : {}),
+          ...(args.validationTargets
+            ? { validationTargets: args.validationTargets }
+            : {}),
+          ...(args.fallback ? { fallback: args.fallback } : {}),
+          ...(args.rebase ? { rebase: args.rebase } : {}),
+          precomputed: {
+            baseProjectId: waiting.baseProjectId,
+            baseVersion: waiting.baseVersion
+          }
+        };
+      }
       const active = inFlight.current;
       if (!active?.edit || committing.current) return null;
       inFlight.current = null;
@@ -213,9 +519,12 @@ export function useDirectEditCommit(
     },
     discard,
     idle() {
-      return !inFlight.current && !committing.current;
+      return !busy();
     },
-    async run(
+    queued() {
+      return queue.current.length;
+    },
+    run(
       command,
       targetBodyId,
       successMessage,
@@ -223,178 +532,113 @@ export function useDirectEditCommit(
       onSuccess,
       validationTargets,
       precomputed,
-      fallback
+      fallback,
+      rebase
     ) {
       const host = optionsRef.current;
       const manager = host.manager();
       if (!manager) {
         // No document left to commit a set-aside edit to: it is dropped.
         discard();
-        return false;
+        return Promise.resolve(false);
       }
-      if (inFlight.current || committing.current) {
-        // One edit at a time, but never silently: the hand let go expecting
-        // this edit, and the one still validating is usually on another pick.
-        if (host.onBlocked) host.onBlocked(DIRECT_EDIT_BUSY);
-        else host.onStatus(DIRECT_EDIT_BUSY, { tone: 'warning' });
-        return false;
-      }
-      // Takes over the busy flag a set-aside edit kept raised.
-      setAside.current = false;
-      const startedAt = performance.now();
-      if (faceDragTraceEnabled())
-        traceFaceDrag('release', { value: submittedValue });
-      const record: {
-        edit: SupersededDirectEdit | null;
-        startedAt: number;
-      } = { edit: null, startedAt };
-      inFlight.current = record;
-      // Whether this run still owns its edit. Read after every await.
-      const owned = () => inFlight.current === record;
-      host.onValidationStart(submittedValue);
-      const current = manager.document;
-      host.onBusy(true);
-      host.onStatus('Checking geometry…');
-      try {
-        command.validate(current);
-        const preview = command.apply(current);
-        const reusable =
-          precomputed !== undefined &&
-          precomputed.baseProjectId === current.projectId &&
-          precomputed.baseVersion === current.version;
-        const pending = !reusable
-          ? host.derive(preview)
-          : precomputed.derived instanceof Promise
-            ? // A shared rebuild that failed outright (worker or kernel error,
-              // not a refusal) says nothing about this command: derive it
-              // afresh, exactly as a commit without a preview would.
-              precomputed.derived.catch(() => host.derive(preview))
-            : Promise.resolve(precomputed.derived);
-        // Never an unhandled rejection: a set-aside edit is awaited by no one.
-        pending.catch(() => undefined);
-        record.edit = {
-          command,
-          targetBodyId,
-          successMessage,
-          submittedValue,
-          ...(onSuccess ? { onSuccess } : {}),
-          ...(validationTargets ? { validationTargets } : {}),
-          ...(fallback ? { fallback } : {}),
-          precomputed: {
-            baseProjectId: current.projectId,
-            baseVersion: current.version,
-            derived: pending
-          }
-        };
-        const derived = await pending;
-        if (!owned()) return false;
+      const args: RunArgs = {
+        command,
+        targetBodyId,
+        successMessage,
+        submittedValue,
+        ...(onSuccess ? { onSuccess } : {}),
+        ...(validationTargets ? { validationTargets } : {}),
+        ...(precomputed ? { precomputed } : {}),
+        ...(fallback ? { fallback } : {}),
+        ...(rebase ? { rebase } : {})
+      };
+      if (busy()) {
+        // One edit checked at a time, but the hand let go expecting this
+        // one: it waits its turn rather than being dropped.
+        const context = host.onValidationStart(submittedValue);
+        if (host.onQueued) host.onQueued(DIRECT_EDIT_QUEUED);
+        else host.onStatus(DIRECT_EDIT_QUEUED);
         if (faceDragTraceEnabled())
-          traceFaceDrag('validated', {
-            value: submittedValue,
-            ms: performance.now() - startedAt
+          traceFaceDrag('queued', { value: submittedValue });
+        return new Promise<boolean>((resolve) => {
+          queue.current.push({
+            args,
+            context,
+            baseProjectId: manager.document.projectId,
+            baseVersion: manager.document.version,
+            resolve
           });
-        const moved = () =>
-          host.manager() !== manager ||
-          manager.document.projectId !== current.projectId ||
-          manager.document.version !== current.version;
-        const documentMoved = moved();
-        const rejection = directEditVerdict({
-          command,
-          targetBodyId,
-          derived,
-          base: current,
-          documentMoved,
-          ...(validationTargets ? { validationTargets } : {})
         });
-        let landing = { command, derived, successMessage };
-        // Reported rather than thrown: a refusal is an answer, and rebuilding
-        // it from an Error's message would drop the feature it names — which
-        // is the part the user can act on.
-        if (rejection) {
-          // The second route answers only a refusal of the first on a
-          // document that stood still. Anything it cannot build, validate or
-          // derive leaves the first refusal standing, as if it did not exist.
-          let second: typeof landing | null = null;
-          if (!documentMoved && fallback?.applies(rejection)) {
-            try {
-              let route = fallback.build();
-              for (
-                let rebuilds = 0;
-                route && rebuilds < SECOND_ROUTE_REBUILDS;
-                rebuilds += 1
-              ) {
-                route.command.validate(current);
-                const routed = await host.derive(route.command.apply(current));
-                if (!owned()) return false;
-                // Placed earlier in history, the route replays features the
-                // first never touched: none of them may stop building.
-                if (
-                  !directEditVerdict({
-                    command: route.command,
-                    targetBodyId,
-                    derived: routed,
-                    base: current,
-                    documentMoved: moved(),
-                    ...(route.validationTargets
-                      ? { validationTargets: route.validationTargets }
-                      : {})
-                  }) &&
-                  !introducesBuildFailure(current.derived, routed)
-                ) {
-                  second = {
-                    command: route.command,
-                    derived: routed,
-                    successMessage: route.successMessage
-                  };
-                  break;
-                }
-                route = moved() ? null : (route.retry?.(routed) ?? null);
-              }
-            } catch {
-              if (!owned()) return false;
-            }
-          }
-          if (!second) {
-            host.onValidationFailed(rejection, submittedValue);
-            return false;
-          }
-          landing = second;
-        }
-        committing.current = true;
-        if (!host.commit(landing.command, landing.derived)) {
-          throw new Error('The validated edit could not be committed.');
-        }
-        if (faceDragTraceEnabled())
-          traceFaceDrag('committed', {
-            value: submittedValue,
-            ms: performance.now() - startedAt
-          });
-        if (landing.command !== command) fallback?.onUsed?.();
-        host.onCommitted(targetBodyId);
-        onSuccess?.();
-        host.onStatus(landing.successMessage, { tone: 'ready' });
-        return true;
-      } catch (error) {
-        // Set aside meanwhile: its refusal is no longer anyone's to show.
-        if (!owned()) return false;
-        const message = errorMessage(error, 'Operation was not applied.');
-        // One owner per diagnostic. `onValidationFailed` hands the rejection to
-        // the command that caused it, which shows it at the handle the user is
-        // looking at; echoing it into the workspace status line as well is how
-        // the same failure used to appear twice, and how one copy went stale
-        // while the other moved on.
-        host.onValidationFailed(
-          splitRefusal(message, refusalOfWorkerError(error)),
-          submittedValue
-        );
-        return false;
-      } finally {
-        committing.current = false;
-        if (owned()) {
-          inFlight.current = null;
-          host.onBusy(false);
-        }
       }
+      return execute(manager, args, host.onValidationStart(submittedValue));
     }
   };
+}
+
+interface RunArgs {
+  command: AnyCommand;
+  targetBodyId: BodyId;
+  successMessage: string;
+  submittedValue: number;
+  onSuccess?: () => void;
+  validationTargets?: readonly ValidatedFeatureTarget[];
+  precomputed?: PrecomputedDirectEditDerived;
+  fallback?: DirectEditFallback;
+  rebase?: DirectEditRebase;
+}
+
+interface QueuedRelease<Context> {
+  args: RunArgs;
+  context: Context;
+  baseProjectId: ProjectDocument['projectId'];
+  baseVersion: number;
+  resolve(landed: boolean): void;
+}
+
+/**
+ * A queued release as it applies to `document`: itself on the document it
+ * was let go on (the edits ahead of it were refused), planned again by its
+ * `rebase` on a newer one, null when it has no meaning there.
+ */
+function carried<Context>(
+  document: ProjectDocument,
+  queued: QueuedRelease<Context>
+): RunArgs | null {
+  if (document.version === queued.baseVersion) return queued.args;
+  let replanned: ReturnType<DirectEditRebase>;
+  try {
+    replanned = queued.args.rebase?.(document) ?? null;
+  } catch {
+    // A plan that cannot be made is a release with no meaning there.
+    return null;
+  }
+  if (!replanned) return null;
+  // Everything planned for the old document goes: its rebuild, its targets
+  // and its second route.
+  const {
+    precomputed: _staleRebuild,
+    fallback: _staleRoute,
+    validationTargets: _staleTargets,
+    ...kept
+  } = queued.args;
+  return {
+    ...kept,
+    command: replanned.command,
+    successMessage: replanned.successMessage,
+    ...(replanned.validationTargets
+      ? { validationTargets: replanned.validationTargets }
+      : {}),
+    ...(replanned.fallback ? { fallback: replanned.fallback } : {})
+  };
+}
+
+/** A refusal for its own release, whichever release the host shows now. */
+function report<Context>(
+  host: DirectEditCommitOptions<Context>,
+  diagnostic: CommandDiagnostic,
+  value: number,
+  context: Context
+): void {
+  host.onValidationFailed(diagnostic, value, context);
 }
