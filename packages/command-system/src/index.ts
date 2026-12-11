@@ -4,7 +4,11 @@ import {
 } from '@openzcad/document-core';
 import { importedOpeningCommand } from './imported-opening';
 import { faceOffsetFold } from './face-offset-fold';
-export { faceOffsetFold, type FaceOffsetFold } from './face-offset-fold';
+export {
+  faceOffsetFold,
+  foldedFaceOffset,
+  type FaceOffsetFold
+} from './face-offset-fold';
 import {
   convertLegacySketchObject,
   releaseSketchPromotionStructure,

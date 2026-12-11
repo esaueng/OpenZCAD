@@ -4,7 +4,11 @@ import {
   createProjectDocument,
   listFeaturesInOrder
 } from '@openzcad/document-core';
-import { CommandManager, resolveCommand } from '@openzcad/command-system';
+import {
+  CommandManager,
+  foldedFaceOffset,
+  resolveCommand
+} from '@openzcad/command-system';
 import {
   toUserId,
   type BodyId,
@@ -13,6 +17,7 @@ import {
   type FeatureWarning,
   type ProjectDocument
 } from '@openzcad/shared';
+import { createdFeatureId } from './directEdit';
 import { directEditVerdict } from './directEditVerdict';
 import { planFaceOffset } from './interaction/faceOffsetPlan';
 import { offsetPreviewRejection } from './interaction/offsetPreview';
@@ -22,7 +27,7 @@ import { offsetPreviewRejection } from './interaction/offsetPreview';
  * feature. Its rebuild then reports on that feature's id, not on the id the
  * appended form would have created, so both verdicts must read that one.
  */
-function fixture() {
+function fixture(first = 5) {
   const document = addPrimitiveFeature(
     createProjectDocument('Fold verdict', toUserId('user_fold_verdict')),
     {
@@ -76,12 +81,12 @@ function fixture() {
     bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 10, y: 10, z: 10 } },
     topology: { faces: [face], edges: [] }
   };
-  const plan = (base: ProjectDocument, offset: number) => {
+  const plan = (base: ProjectDocument, offset: number, picked = face) => {
     const planned = planFaceOffset({
       document: base,
       bodyId,
-      face,
-      faceHash: face.hash,
+      face: picked,
+      faceHash: picked.hash,
       offset,
       localOnly: true
     });
@@ -89,9 +94,21 @@ function fixture() {
     return planned.command;
   };
   const manager = new CommandManager(document);
-  manager.execute(plan(document, 5));
+  manager.execute(plan(document, first));
   const tip = listFeaturesInOrder(manager.document).at(-1)!;
-  return { bodyId, plan, base: manager.document, tip: tip.featureId };
+  // The face where that Offset face put it, as the rebuild publishes it.
+  const moved: FaceTopology = {
+    ...face,
+    hash: 8,
+    reference: { ...face.reference!, currentHash: 8 },
+    geometry: {
+      ...face.geometry!,
+      center: { x: 5, y: 5, z: 10 + first }
+    }
+  };
+  const again = (base: ProjectDocument, offset: number) =>
+    plan(base, offset, moved);
+  return { bodyId, plan, again, base: manager.document, tip: tip.featureId };
 }
 
 const refusal = (featureId: FeatureId): FeatureWarning => ({
@@ -103,17 +120,19 @@ const refusal = (featureId: FeatureId): FeatureWarning => ({
 
 describe('a push/pull folded into the newest Offset face', () => {
   it('is planned as a fold, attributed to that feature', () => {
-    const { base, plan, tip } = fixture();
-    const command = plan(base, -2);
+    const { base, plan, again, tip } = fixture();
+    const command = again(base, -2);
     expect(command.kind).toBe('feature.direct-edit');
     const resolved = resolveCommand(command, base);
     expect(resolved.kind).toBe('feature.update');
     expect(resolved.amends).toBe(tip);
+    // A drag from where the face was before it moved is not a repeat of it.
+    expect(resolveCommand(plan(base, -2), base).amends).toBeUndefined();
   });
 
   it('is refused by the folded feature’s own record, at commit and in preview', () => {
-    const { base, bodyId, plan, tip } = fixture();
-    const command = plan(base, -2);
+    const { base, bodyId, again, tip } = fixture();
+    const command = again(base, -2);
     const derived = (warnings: FeatureWarning[]) => ({
       ...base.derived,
       warnings: warnings.map((entry) => entry.message),
@@ -150,5 +169,62 @@ describe('a push/pull folded into the newest Offset face', () => {
         documentMoved: false
       })
     ).toBeNull();
+  });
+
+  it('states the limit in the drag’s own travel, at commit and in preview', () => {
+    // The face already moved -2; the kernel refuses a folded total of -9 at
+    // -6.4, so this drag has 4.4 left, and "Keep" must offer that.
+    const { base, bodyId, again, tip } = fixture(-2);
+    const command = again(base, -7);
+    expect(resolveCommand(command, base).amends).toBe(tip);
+    const limited: FeatureWarning = {
+      ...refusal(tip),
+      message:
+        'Feature "Offset face": A neighbouring face would shrink to nothing past -6.4. Try a smaller offset.',
+      kernelRefusal: {
+        family: 'direct-edit',
+        category: 'invalid_input',
+        code: 'offset-collapse',
+        limit: -6.4
+      }
+    };
+    const derived = {
+      ...base.derived,
+      warnings: [limited.message],
+      featureWarnings: [limited]
+    };
+    const preview = offsetPreviewRejection({
+      label: command.label,
+      bodyId,
+      command,
+      amends: tip,
+      foldedOffset: foldedFaceOffset(base, tip),
+      derived,
+      documentMoved: false
+    });
+    expect(preview?.limit).toBeCloseTo(-4.4, 12);
+    const commit = directEditVerdict({
+      command,
+      targetBodyId: bodyId,
+      derived,
+      base,
+      documentMoved: false
+    });
+    expect(commit?.limit).toBeCloseTo(-4.4, 12);
+    // An appended drag's limit is its own already.
+    expect(
+      offsetPreviewRejection({
+        label: command.label,
+        bodyId,
+        command,
+        derived: {
+          ...derived,
+          featureWarnings: [
+            { ...limited, featureId: createdFeatureId(command)! }
+          ]
+        },
+        documentMoved: false
+      })?.limit
+    ).toBe(-6.4);
   });
 });

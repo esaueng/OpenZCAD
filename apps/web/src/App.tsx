@@ -302,6 +302,7 @@ import {
   commandFactories,
   composeCommands,
   resolveCommand,
+  foldedFaceOffset,
   prepareLegacySketchConversion,
   duplicateFeatureCommands,
   duplicateFeatureRefusal,
@@ -3117,6 +3118,8 @@ interface OffsetPreviewCandidate {
    * then judge the preview (`CommandDefinition.amends`).
    */
   amends?: FeatureId | null | undefined;
+  /** What that feature held before this drag (`foldedFaceOffset`). */
+  foldedOffset?: number;
   label: string;
   successMessage: string;
   baseProjectId: ProjectDocument['projectId'];
@@ -7522,6 +7525,10 @@ export function App() {
               bodyId: plan.bodyId,
               command: plan.command,
               amends: plan.editedFeatureId as FeatureId | null,
+              foldedOffset: foldedFaceOffset(
+                base,
+                plan.editedFeatureId as FeatureId | null
+              ),
               label: plan.command.label,
               successMessage: plan.successMessage,
               baseProjectId: base.projectId,
@@ -7639,6 +7646,9 @@ export function App() {
           bodyId: candidate.bodyId,
           command: candidate.command,
           amends: candidate.amends,
+          ...(candidate.foldedOffset !== undefined
+            ? { foldedOffset: candidate.foldedOffset }
+            : {}),
           ...(candidate.validationTargets
             ? { validationTargets: candidate.validationTargets }
             : {}),

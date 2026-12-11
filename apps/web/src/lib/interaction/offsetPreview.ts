@@ -40,6 +40,13 @@ export interface OffsetPreviewVerdictInput {
    * are judged by their `validationTargets`.
    */
   amends?: FeatureId | null | undefined;
+  /**
+   * The offset the folded feature held before this drag
+   * (`foldedFaceOffset`). The kernel names its limit on that feature's
+   * total offset; the drag, which starts from the face it left, can travel
+   * the limit less this.
+   */
+  foldedOffset?: number;
   validationTargets?: readonly AffectedFeatureTarget[];
   derived: {
     bodyRepresentations: Partial<Record<BodyId, unknown>>;
@@ -102,13 +109,29 @@ export function offsetPreviewRejection(
     featureId
   );
   if (!message) return null;
-  const limit = warning?.kernelRefusal?.limit;
+  const limit = foldedOffsetLimit(
+    warning?.kernelRefusal?.limit,
+    input.amends ? input.foldedOffset : undefined
+  );
   return {
     ...splitRefusal(message, warning?.kernelRefusal ?? warning?.category),
     // How far the face can go, when the kernel named it: the chip shows it
     // and the way out offers the value just inside it.
     ...(limit !== undefined ? { limit } : {})
   };
+}
+
+/**
+ * A refusal's limit in the drag's own terms. For a drag folded into an
+ * Offset face the kernel's limit is on that feature's total offset, while
+ * the chip, its sentence and "Keep" speak in the drag's travel from the face
+ * the feature left: a −6.4 limit on a feature already at −2 leaves −4.4.
+ */
+export function foldedOffsetLimit(
+  limit: number | undefined,
+  foldedOffset: number | undefined
+): number | undefined {
+  return limit === undefined || !foldedOffset ? limit : limit - foldedOffset;
 }
 
 function length(vector: Vector3): number {
