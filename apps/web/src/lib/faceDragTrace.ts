@@ -47,6 +47,7 @@ export type FaceDragTraceKind =
   | 'validated'
   | 'committed'
   | 'superseded'
+  | 'cancelled'
   | 'settled';
 
 export interface FaceDragTraceEvent {

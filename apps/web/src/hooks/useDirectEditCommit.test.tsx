@@ -1181,7 +1181,8 @@ describe('taking a handle again while its release validates', () => {
       reject(error: Error): void;
     }[] = [];
     const derive = vi.fn(
-      (candidate: ProjectDocument) =>
+      // The hook passes an abort signal; cancel tests read it from the call.
+      (candidate: ProjectDocument, _signal?: AbortSignal) =>
         new Promise<ProjectDocument['derived']>((resolve, reject) => {
           answers.push({
             resolve: (warnings = []) =>
@@ -1575,6 +1576,50 @@ describe('taking a handle again while its release validates', () => {
     expect(edit.radius()).toBe(6.4);
     expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
     expect(edit.result.current.idle()).toBe(true);
+  });
+
+  it('cancels the edit being checked and every release behind it', async () => {
+    const edit = validatingRelease();
+    edit.host.onValidationStart.mockImplementation((value: number) => ({
+      value
+    }));
+    const onCancelled = vi.fn();
+    Object.assign(edit.host, { onCancelled });
+    let first: Promise<boolean> = Promise.resolve(true);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      first = edit.release(6.4);
+      second = edit.releaseCarried(7);
+    });
+    expect(edit.result.current.checkingSince()).not.toBeNull();
+    const signal = edit.derive.mock.calls[0]![1]!;
+    expect(signal.aborted).toBe(false);
+    let cancelled = 0;
+    act(() => {
+      cancelled = edit.result.current.cancel();
+    });
+    expect(cancelled).toBe(2);
+    // The worker's rebuild is told: one still queued there is skipped.
+    expect(signal.aborted).toBe(true);
+    expect(onCancelled.mock.calls).toEqual([
+      [6.4, { value: 6.4 }],
+      [7, { value: 7 }]
+    ]);
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
+    expect(edit.result.current.idle()).toBe(true);
+    expect(edit.result.current.checkingSince()).toBeNull();
+    await expect(second).resolves.toBe(false);
+    // Its rebuild answering late changes nothing and reports nothing.
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await expect(first).resolves.toBe(false);
+    expect(edit.host.commit).not.toHaveBeenCalled();
+    expect(edit.host.onValidationFailed).not.toHaveBeenCalled();
+    expect(edit.derive).toHaveBeenCalledTimes(1);
+    expect(edit.radius()).toBe(4.6);
+    // Nothing left to cancel.
+    expect(edit.result.current.cancel()).toBe(0);
   });
 
   it('drops a queued release whose project was closed', async () => {
