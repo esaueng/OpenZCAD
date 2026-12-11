@@ -8380,6 +8380,8 @@ export function App() {
       pending?.cancelReleasedDisplay?.();
       if (pendingDirectEditRef.current === pending)
         pendingDirectEditRef.current = null;
+      if (releaseCardOwnerRef.current === pending)
+        releaseCardOwnerRef.current = null;
       // Another pick's release: the handle under the hand is not its own.
       if (!directEditOwnsSelection(pending)) return;
       cylinderRadiusPreview.clear();
