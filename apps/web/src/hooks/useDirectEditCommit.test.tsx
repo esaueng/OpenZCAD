@@ -26,7 +26,8 @@ import { refusalInvitesOffsetBeforeBlends } from '../lib/interaction/offsetBefor
 import { LivePreview } from '../lib/livePreview';
 import { PreviewRebuilds, predictedPreviewMs } from '../lib/previewRebuilds';
 import {
-  DIRECT_EDIT_BUSY,
+  DIRECT_EDIT_NOT_CARRIED,
+  DIRECT_EDIT_QUEUED,
   useDirectEditCommit,
   type DirectEditFallback,
   type DirectEditRoute
@@ -129,7 +130,7 @@ describe('direct manipulation commit', () => {
     });
 
     expect(applied).toBe(true);
-    expect(onCommitted).toHaveBeenCalledWith(fillet.bodyId);
+    expect(onCommitted).toHaveBeenCalledWith(fillet.bodyId, undefined);
     expect(listFeaturesInOrder(manager.document)).toHaveLength(2);
     expect(listFeaturesInOrder(manager.document)[0]!.data).toMatchObject({
       dimensions: { radius: 6.4, height: 12 }
@@ -306,7 +307,8 @@ describe('direct manipulation commit', () => {
           featureName: 'Two rim fillet'
         }
       },
-      0.5
+      0.5,
+      undefined
     );
     // One owner per diagnostic: the running command shows the rejection at the
     // handle that caused it, and the status line is not handed a second copy
@@ -389,7 +391,8 @@ describe('direct manipulation commit', () => {
           featureName: 'Fillet edges 4'
         }
       },
-      1
+      1,
+      undefined
     );
   });
 
@@ -799,7 +802,7 @@ describe('a second route for a refused direct edit', () => {
     ]);
     expect(fallback.onUsed).toHaveBeenCalledTimes(1);
     expect(host.onValidationFailed).not.toHaveBeenCalled();
-    expect(host.onCommitted).toHaveBeenCalledWith(fillet.bodyId);
+    expect(host.onCommitted).toHaveBeenCalledWith(fillet.bodyId, undefined);
     expect(host.onStatus).toHaveBeenCalledWith(
       'Moved face. Placed before Two rim fillet.',
       { tone: 'ready' }
@@ -1178,7 +1181,8 @@ describe('taking a handle again while its release validates', () => {
       reject(error: Error): void;
     }[] = [];
     const derive = vi.fn(
-      (candidate: ProjectDocument) =>
+      // The hook passes an abort signal; cancel tests read it from the call.
+      (candidate: ProjectDocument, _signal?: AbortSignal) =>
         new Promise<ProjectDocument['derived']>((resolve, reject) => {
           answers.push({
             resolve: (warnings = []) =>
@@ -1195,14 +1199,20 @@ describe('taking a handle again while its release validates', () => {
           });
         })
     );
+    let live: CommandManager | null = manager;
+    // Projects closed and opened again: the same document, a new manager.
+    const reopen = () => {
+      live = new CommandManager(manager.document);
+      return live;
+    };
     const host = {
-      manager: () => manager,
+      manager: () => live,
       derive,
       commit: vi.fn((command: AnyCommand) => {
         manager.execute(command);
         return true;
       }),
-      onValidationStart: vi.fn(),
+      onValidationStart: vi.fn<(value: number) => unknown>(),
       onValidationFailed: vi.fn(),
       onCommitted: vi.fn(),
       onBusy: vi.fn(),
@@ -1222,8 +1232,105 @@ describe('taking a handle again while its release validates', () => {
         ],
         precomputed as Parameters<typeof result.current.run>[6]
       );
-    return { manager, derive, answers, host, result, release };
+    // A release that plans itself again on a newer document, as the face
+    // offset and the cylinder radius do.
+    const rebased: ProjectDocument[] = [];
+    const releaseCarried = (radius: number) =>
+      result.current.run(
+        commandFor(radius),
+        fillet.bodyId,
+        `Adjusted cylinder radius to ${radius}.`,
+        radius,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        (document) => {
+          rebased.push(document);
+          return {
+            command: commandFor(radius),
+            successMessage: `Carried radius ${radius}.`
+          };
+        }
+      );
+    const radius = () =>
+      (
+        listFeaturesInOrder(manager.document)[0]!.data as unknown as {
+          dimensions: { radius: number };
+        }
+      ).dimensions.radius;
+    return {
+      manager,
+      derive,
+      answers,
+      host,
+      result,
+      release,
+      releaseCarried,
+      rebased,
+      radius,
+      bodyId: fillet.bodyId,
+      close: () => {
+        live = null;
+      },
+      reopen
+    };
   }
+
+  it('drops a queued release when its project is closed and opened again', async () => {
+    const edit = validatingRelease();
+    let first: Promise<boolean> = Promise.resolve(true);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      first = edit.release(6.4);
+      second = edit.release(7);
+    });
+    // Same project id and version, but a new workspace.
+    const reopened = edit.reopen();
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await expect(first).resolves.toBe(false);
+    await expect(second).resolves.toBe(false);
+    expect(edit.derive).toHaveBeenCalledTimes(1);
+    expect(edit.host.commit).not.toHaveBeenCalled();
+    expect(reopened.document.version).toBe(edit.manager.document.version);
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps a retaken release’s hold while older queued releases start and finish', async () => {
+    const edit = validatingRelease();
+    let first: Promise<boolean> = Promise.resolve(true);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      first = edit.release(6.4);
+      second = edit.release(7);
+      void edit.release(7.5);
+    });
+    // The newest release is taken back under the hand, which drags on.
+    let retaken: ReturnType<typeof edit.result.current.supersede> = null;
+    act(() => {
+      retaken = edit.result.current.supersede();
+    });
+    expect(retaken).toMatchObject({ submittedValue: 7.5 });
+    // Both edits ahead of it are refused: the document stands still.
+    await act(async () => {
+      edit.answers[0]!.reject(new Error('Refused at 6.4.'));
+    });
+    await expect(first).resolves.toBe(false);
+    await act(async () => {
+      edit.answers[1]!.reject(new Error('Refused at 7.'));
+    });
+    await expect(second).resolves.toBe(false);
+    // The retaken drag still owns the hold: nothing lowered it.
+    expect(edit.host.onBusy).not.toHaveBeenCalledWith(false);
+    expect(edit.result.current.idle()).toBe(true);
+    // Dropping it lets go.
+    act(() => {
+      edit.result.current.discard();
+    });
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
+  });
 
   it('sets the release aside: it never lands, refuses or holds the next one back', async () => {
     const edit = validatingRelease();
@@ -1373,57 +1480,251 @@ describe('taking a handle again while its release validates', () => {
     expect(edit.result.current.idle()).toBe(true);
   });
 
-  it('says so when a release arrives while another edit still validates', async () => {
+  it('queues a release made while another edit still validates, and lands it after', async () => {
     // A release on another pick while the first still validates (picking a
-    // new face leaves that check running) was dropped without a word: the
-    // handle snapped back and every later drag seemed to do nothing.
+    // new face leaves that check running) used to be dropped: every drag
+    // made during a slow check was lost.
     const edit = validatingRelease();
+    edit.host.onValidationStart.mockImplementation((value: number) => ({
+      value
+    }));
     let first: Promise<boolean> = Promise.resolve(false);
     act(() => {
       first = edit.release(6.4);
     });
-    expect(edit.result.current.idle()).toBe(false);
-    let second: Promise<boolean> = Promise.resolve(true);
+    let second: Promise<boolean> = Promise.resolve(false);
     act(() => {
-      second = edit.release(7);
+      second = edit.releaseCarried(7);
     });
-    await expect(second).resolves.toBe(false);
-    expect(edit.host.onStatus).toHaveBeenLastCalledWith(DIRECT_EDIT_BUSY, {
-      tone: 'warning'
-    });
-    // Neither a second rebuild nor a validation start for the refused one.
+    expect(edit.host.onStatus).toHaveBeenLastCalledWith(DIRECT_EDIT_QUEUED);
+    // Accepted at release, but not rebuilt until the first answers: a
+    // rebuild of the document the first is about to change would be stale.
+    expect(edit.host.onValidationStart).toHaveBeenCalledTimes(2);
     expect(edit.derive).toHaveBeenCalledTimes(1);
-    expect(edit.host.onValidationStart).toHaveBeenCalledTimes(1);
-    // The first still owns the check and lands as before.
+    expect(edit.result.current.idle()).toBe(false);
+    expect(edit.result.current.queued()).toBe(1);
     await act(async () => {
       edit.answers[0]!.resolve();
     });
     await expect(first).resolves.toBe(true);
-    expect(edit.host.commit).toHaveBeenCalledTimes(1);
+    expect(edit.host.onCommitted).toHaveBeenLastCalledWith(edit.bodyId, {
+      value: 6.4
+    });
+    // The first landed; the second is planned again and checked on the
+    // document it left, never replayed as built for the one before.
+    expect(edit.rebased).toEqual([edit.manager.document]);
+    expect(edit.derive).toHaveBeenCalledTimes(2);
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(true);
+    await act(async () => {
+      edit.answers[1]!.resolve();
+    });
+    await expect(second).resolves.toBe(true);
+    expect(edit.host.commit).toHaveBeenCalledTimes(2);
+    expect(edit.host.onCommitted).toHaveBeenLastCalledWith(edit.bodyId, {
+      value: 7
+    });
+    expect(edit.radius()).toBe(7);
+    expect(edit.host.onStatus).toHaveBeenLastCalledWith('Carried radius 7.', {
+      tone: 'ready'
+    });
     expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
     expect(edit.result.current.idle()).toBe(true);
   });
 
-  it('hands that refusal to a host surface when the host has one', async () => {
+  it('checks a queued release even when the edit ahead of it is refused', async () => {
     const edit = validatingRelease();
-    const onBlocked = vi.fn();
-    Object.assign(edit.host, { onBlocked });
-    let first: Promise<boolean> = Promise.resolve(false);
+    edit.host.onValidationStart.mockImplementation((value: number) => ({
+      value
+    }));
+    let first: Promise<boolean> = Promise.resolve(true);
+    let second: Promise<boolean> = Promise.resolve(false);
     act(() => {
       first = edit.release(6.4);
+      second = edit.release(7);
     });
     await act(async () => {
-      await expect(edit.release(7)).resolves.toBe(false);
+      edit.answers[0]!.reject(new Error('The fillet could not be rebuilt.'));
     });
-    expect(onBlocked).toHaveBeenCalledWith(DIRECT_EDIT_BUSY);
-    expect(edit.host.onStatus).not.toHaveBeenCalledWith(
-      DIRECT_EDIT_BUSY,
-      expect.anything()
-    );
+    await expect(first).resolves.toBe(false);
+    // The refusal is the first release's own, not the one now waiting.
+    expect(edit.host.onValidationFailed).toHaveBeenCalledTimes(1);
+    expect(edit.host.onValidationFailed.mock.calls[0]!.slice(1)).toEqual([
+      6.4,
+      { value: 6.4 }
+    ]);
+    await act(async () => {
+      edit.answers[1]!.resolve();
+    });
+    await expect(second).resolves.toBe(true);
+    expect(edit.radius()).toBe(7);
+  });
+
+  it('hands the queued notice to a host surface when the host has one', async () => {
+    const edit = validatingRelease();
+    const onQueued = vi.fn();
+    Object.assign(edit.host, { onQueued });
+    let first: Promise<boolean> = Promise.resolve(false);
+    let second: Promise<boolean> = Promise.resolve(false);
+    act(() => {
+      first = edit.release(6.4);
+      second = edit.releaseCarried(7);
+    });
+    expect(onQueued).toHaveBeenCalledWith(DIRECT_EDIT_QUEUED);
+    expect(edit.host.onStatus).not.toHaveBeenCalledWith(DIRECT_EDIT_QUEUED);
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await act(async () => {
+      edit.answers[1]!.resolve();
+    });
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(true);
+  });
+
+  it('sets aside the queued release, not the one being checked, when its handle is taken again', async () => {
+    const edit = validatingRelease();
+    let first: Promise<boolean> = Promise.resolve(false);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      first = edit.release(6.4);
+      second = edit.release(7);
+    });
+    let setAside: ReturnType<typeof edit.result.current.supersede> = null;
+    act(() => {
+      setAside = edit.result.current.supersede();
+    });
+    expect(setAside!.submittedValue).toBe(7);
+    // Taken back before it started anything: no rebuild to reuse.
+    expect(setAside!.precomputed.derived).toBeUndefined();
+    await expect(second).resolves.toBe(false);
     await act(async () => {
       edit.answers[0]!.resolve();
     });
     await expect(first).resolves.toBe(true);
+    // The set-aside release still holds the busy flag for its drag.
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(true);
+    act(() => {
+      edit.result.current.discard();
+    });
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
+    expect(edit.radius()).toBe(6.4);
+  });
+
+  it('refuses, never replays, a queued release that cannot be planned on the newer document', async () => {
+    const edit = validatingRelease();
+    edit.host.onValidationStart.mockImplementation((value: number) => ({
+      value
+    }));
+    let first: Promise<boolean> = Promise.resolve(false);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      first = edit.release(6.4);
+      // Built for the document before 6.4: replayed after it, a command
+      // like this one can name a renumbered face or undo what 6.4 changed.
+      second = edit.release(7);
+    });
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await expect(first).resolves.toBe(true);
+    await expect(second).resolves.toBe(false);
+    expect(edit.host.onValidationFailed).toHaveBeenCalledWith(
+      { message: DIRECT_EDIT_NOT_CARRIED },
+      7,
+      { value: 7 }
+    );
+    expect(edit.derive).toHaveBeenCalledTimes(1);
+    expect(edit.radius()).toBe(6.4);
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
+    expect(edit.result.current.idle()).toBe(true);
+  });
+
+  it('cancels the edit being checked and every release behind it', async () => {
+    const edit = validatingRelease();
+    edit.host.onValidationStart.mockImplementation((value: number) => ({
+      value
+    }));
+    const onCancelled = vi.fn();
+    Object.assign(edit.host, { onCancelled });
+    let first: Promise<boolean> = Promise.resolve(true);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      first = edit.release(6.4);
+      second = edit.releaseCarried(7);
+    });
+    expect(edit.result.current.checkingSince()).not.toBeNull();
+    const signal = edit.derive.mock.calls[0]![1]!;
+    expect(signal.aborted).toBe(false);
+    let cancelled = 0;
+    act(() => {
+      cancelled = edit.result.current.cancel();
+    });
+    expect(cancelled).toBe(2);
+    // The worker's rebuild is told: one still queued there is skipped.
+    expect(signal.aborted).toBe(true);
+    expect(onCancelled.mock.calls).toEqual([
+      [6.4, { value: 6.4 }],
+      [7, { value: 7 }]
+    ]);
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
+    expect(edit.result.current.idle()).toBe(true);
+    expect(edit.result.current.checkingSince()).toBeNull();
+    await expect(second).resolves.toBe(false);
+    // Its rebuild answering late changes nothing and reports nothing.
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await expect(first).resolves.toBe(false);
+    expect(edit.host.commit).not.toHaveBeenCalled();
+    expect(edit.host.onValidationFailed).not.toHaveBeenCalled();
+    expect(edit.derive).toHaveBeenCalledTimes(1);
+    expect(edit.radius()).toBe(4.6);
+    // Nothing left to cancel.
+    expect(edit.result.current.cancel()).toBe(0);
+  });
+
+  it('cancels the rebuild a resumed release reuses, and answers at once', async () => {
+    const edit = validatingRelease();
+    act(() => {
+      void edit.release(6.4);
+    });
+    let set: ReturnType<typeof edit.result.current.supersede> = null;
+    act(() => {
+      set = edit.result.current.supersede();
+    });
+    // Let go again at the same value: it waits on the first rebuild.
+    let resumed: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      resumed = edit.release(6.4, set!.precomputed);
+    });
+    expect(edit.derive).toHaveBeenCalledTimes(1);
+    const signal = edit.derive.mock.calls[0]![1]!;
+    act(() => {
+      expect(edit.result.current.cancel()).toBe(1);
+    });
+    // The worker request it waits on is the one stopped.
+    expect(signal.aborted).toBe(true);
+    // And it answers now, not when that rebuild would have ended.
+    await expect(resumed).resolves.toBe(false);
+    expect(edit.host.commit).not.toHaveBeenCalled();
+  });
+
+  it('drops a queued release whose project was closed', async () => {
+    const edit = validatingRelease();
+    let first: Promise<boolean> = Promise.resolve(false);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      first = edit.release(6.4);
+      second = edit.release(7);
+    });
+    edit.close();
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await expect(first).resolves.toBe(false);
+    await expect(second).resolves.toBe(false);
+    expect(edit.derive).toHaveBeenCalledTimes(1);
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
   });
 
   it('cannot set aside an edit that is not validating', async () => {

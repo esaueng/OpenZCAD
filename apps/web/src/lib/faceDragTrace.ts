@@ -46,9 +46,12 @@ export type FaceDragTraceKind =
   | 'frame'
   | 'refusal'
   | 'release'
+  | 'queued'
+  | 'dequeued'
   | 'validated'
   | 'committed'
   | 'superseded'
+  | 'cancelled'
   | 'settled';
 
 export interface FaceDragTraceEvent {
