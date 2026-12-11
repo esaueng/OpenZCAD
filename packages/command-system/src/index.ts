@@ -6,6 +6,7 @@ import { importedOpeningCommand } from './imported-opening';
 import { faceOffsetFold } from './face-offset-fold';
 export {
   faceOffsetFold,
+  faceOffsetFoldTarget,
   foldedFaceOffset,
   type FaceOffsetFold
 } from './face-offset-fold';
@@ -3573,18 +3574,24 @@ export const commandFactories = {
   },
   /**
    * A face push/pull: appended as an Offset face, or, when the newest
-   * feature already moved this face, folded into it (`faceOffsetFold`).
-   * Which one is decided on the document the command is applied to, never
-   * when it is built: a queued release lands on whatever document the edits
-   * before it produced. Its own `serialize` is the appended form; a manager
-   * records the resolved command — a `feature.update` (or `feature.delete`
-   * when the moves cancel out) of that feature — so replay, collaboration
-   * and undo see exactly what happened, in commands every build knows.
+   * feature is `foldInto` and already moved this face, folded into it
+   * (`faceOffsetFold`). `foldInto` is the planner's word that the feature
+   * built cleanly in the state the drag was planned on
+   * (`faceOffsetFoldTarget`); without it the push appends. Whether the fold
+   * still applies is decided on the document the command is applied to,
+   * never when it is built. Its own `serialize` is the appended form; a
+   * manager records the resolved command — a `feature.update` (or
+   * `feature.delete` when the moves cancel out) of that feature — so
+   * replay, collaboration and undo see exactly what happened, in commands
+   * every build knows, and the permission is never stored.
    */
-  offsetFace(payload: DirectEditInput): CommandDefinition<DirectEditInput> {
+  offsetFace(
+    payload: DirectEditInput,
+    foldInto?: FeatureId
+  ): CommandDefinition<DirectEditInput> {
     const append = commandFactories.directEditBody(payload);
     const resolve = (document: ProjectDocument): AnyCommand => {
-      const fold = faceOffsetFold(document, append.payload);
+      const fold = faceOffsetFold(document, append.payload, foldInto);
       if (!fold) return append;
       if (fold.kind === 'remove') {
         // A feature something still depends on stays, and the move appends.

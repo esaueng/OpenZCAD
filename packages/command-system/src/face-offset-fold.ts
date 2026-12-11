@@ -10,6 +10,8 @@ import {
   ownEntry,
   type DirectEditOperation,
   type FeatureId,
+  type FeatureNode,
+  type FeatureWarning,
   type ProjectDocument
 } from '@openzcad/shared';
 import type { DirectEditInput } from '@openzcad/document-core';
@@ -39,50 +41,16 @@ export type FaceOffsetFold =
 const FOLDED_OFFSET_DIGITS = 15;
 
 /**
- * The Offset face a new push/pull of the same face should rewrite rather
- * than follow, judged on the document the edit is applied to.
- *
- * Dragging a face, letting go and dragging it again is one adjustment: each
- * release used to append another "Offset face", and a long session of small
- * corrections to one face piled up dozens of rows that every exact rebuild
- * replays. When the feature just before the insertion point (the end of
- * history, or the rollback marker) is an active Offset face of this body
- * and the picked face carries that feature's face name, the new move is
- * added to its offset instead.
- *
- * The drag must also start from the face that feature left: the picked
- * face's plane sits the feature's offset along its normal from where the
- * feature found it. The document does not keep build failures (they are
- * session-only), but a failed Offset face leaves its face where it was,
- * under the same name, and adding a drag from there to its offset would
- * move the face by the failed amount too; this check catches it, and any
- * other face that is not where the feature put it (an earlier edit moved
- * it since, or the drag was planned on an older document).
- *
- * Anything unproven appends as before: a feature after it, a suppressed or
- * rolled-back tip, another body, a face set, a face whose v5 name is absent
- * or shared by another face of the body, an opposite normal, a different
- * rim policy, a symbolic value on either side, or a face not where the
- * feature put it. A feature still waiting past the rollback marker for its
- * place before it (a transaction or composed command that adds one and
- * then pushes: placement runs after the whole edit) counts as following
- * it. A sum within model tolerance of zero removes the feature: the kernel
- * refuses a zero offset, and the face is then back where that feature found
- * it. It is removed only when nothing at all follows it, rolled back or
- * not; otherwise it appends.
+ * The feature a push/pull would fold into on `document`: the one just
+ * before the insertion point (the end of history, or the rollback marker),
+ * when it is active and nothing waits past the marker to be placed before
+ * it (a transaction or composed command that adds one and then pushes:
+ * placement runs after the whole edit). `last` says nothing at all follows
+ * it, rolled back or not.
  */
-export function faceOffsetFold(
-  document: ProjectDocument,
-  input: DirectEditInput
-): FaceOffsetFold | null {
-  // Compared as it would be stored: an unstated rim rule is 'refuse'.
-  const picked = authoredDirectEdit(input).operation;
-  if (
-    picked.kind !== 'offset-face' ||
-    typeof picked.offset !== 'number' ||
-    !picked.faceReference
-  )
-    return null;
+function foldTip(
+  document: ProjectDocument
+): { tip: FeatureNode; last: boolean } | null {
   const ordered = listFeaturesInOrder(document);
   const paused = ordered.findIndex(isFeatureRollbackSuppressed);
   const insertAt = paused < 0 ? ordered.length : paused;
@@ -91,6 +59,92 @@ export function faceOffsetFold(
   // Placed before the marker once the edit ends (`rollbackPlacementCommands`).
   if (ordered.slice(insertAt).some((feature) => !isFeatureSuppressed(feature)))
     return null;
+  return { tip, last: insertAt === ordered.length };
+}
+
+/**
+ * The feature a push/pull planned on `document` may fold into: the newest
+ * feature, when `featureWarnings` (the session's typed record for exactly
+ * `document.derived`) is known and names no failure or refusal of it.
+ *
+ * Build failures are session-only: the document does not keep them, and a
+ * failed Offset face passes its body through with its face unmoved, under
+ * the same name. Where that face sits proves nothing: an earlier edit can
+ * put it exactly where the failed offset would have (a box narrowed to
+ * 3 mm under a failed -7 mm push of its 10 mm face), and folding a drag
+ * from there would delete or rewrite a feature that never moved anything.
+ * Only the build that ran on the document can vouch for it, so the planner,
+ * which holds that build's record, decides here and passes the answer to
+ * `commandFactories.offsetFace`. Unknown warnings never permit a fold.
+ */
+export function faceOffsetFoldTarget(
+  document: ProjectDocument,
+  featureWarnings: readonly FeatureWarning[] | undefined
+): FeatureId | undefined {
+  const tip = featureWarnings && foldTip(document)?.tip;
+  if (
+    !tip ||
+    tip.data.featureKind !== 'direct-edit' ||
+    tip.data.operation.kind !== 'offset-face'
+  )
+    return undefined;
+  return featureWarnings.some(
+    (warning) =>
+      warning.featureId === tip.featureId &&
+      (warning.kind === 'build-failed' || warning.kind === 'refusal')
+  )
+    ? undefined
+    : tip.featureId;
+}
+
+/**
+ * The Offset face a new push/pull of the same face should rewrite rather
+ * than follow, judged on the document the edit is applied to.
+ *
+ * Dragging a face, letting go and dragging it again is one adjustment: each
+ * release used to append another "Offset face", and a long session of small
+ * corrections to one face piled up dozens of rows that every exact rebuild
+ * replays. When the feature just before the insertion point (the end of
+ * history, or the rollback marker) is `foldInto` — the Offset face the
+ * planner saw build cleanly (`faceOffsetFoldTarget`) — and the picked face
+ * carries that feature's face name, the new move is added to its offset
+ * instead.
+ *
+ * The drag must also start from the face that feature left: the picked
+ * face's plane sits the feature's offset along its normal from where the
+ * feature found it. This does not prove the feature built (a face can sit
+ * there by coincidence, which is why the permission is needed); it catches
+ * a drag planned on another state of that feature, as when the document
+ * changed between the plan and the commit.
+ *
+ * Anything unproven appends as before: no permission or another feature
+ * at the tip, a feature after it, a suppressed or rolled-back tip, another
+ * body, a face set, a face whose v5 name is absent or shared by another
+ * face of the body, an opposite normal, a different rim policy, a symbolic
+ * value on either side, or a face not where the feature put it. A feature
+ * still waiting past the rollback marker for its place before it counts as
+ * following it. A sum within model tolerance of zero removes the feature:
+ * the kernel refuses a zero offset, and the face is then back where that
+ * feature found it. It is removed only when nothing at all follows it,
+ * rolled back or not; otherwise it appends.
+ */
+export function faceOffsetFold(
+  document: ProjectDocument,
+  input: DirectEditInput,
+  foldInto: FeatureId | undefined
+): FaceOffsetFold | null {
+  if (!foldInto) return null;
+  // Compared as it would be stored: an unstated rim rule is 'refuse'.
+  const picked = authoredDirectEdit(input).operation;
+  if (
+    picked.kind !== 'offset-face' ||
+    typeof picked.offset !== 'number' ||
+    !picked.faceReference
+  )
+    return null;
+  const found = foldTip(document);
+  if (!found || found.tip.featureId !== foldInto) return null;
+  const { tip, last } = found;
   const data = tip.data;
   if (data.featureKind !== 'direct-edit') return null;
   if (data.targetBodyId !== input.targetBodyId) return null;
@@ -142,9 +196,7 @@ export function faceOffsetFold(
     (operation.offset + picked.offset).toPrecision(FOLDED_OFFSET_DIGITS)
   );
   if (Math.abs(total) <= MODEL_LENGTH_TOLERANCE) {
-    return insertAt === ordered.length
-      ? { kind: 'remove', featureId: tip.featureId }
-      : null;
+    return last ? { kind: 'remove', featureId: tip.featureId } : null;
   }
   return {
     kind: 'amend',

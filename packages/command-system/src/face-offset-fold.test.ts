@@ -13,6 +13,7 @@ import {
   type FaceTopology,
   type FaceTopologyReferenceV5,
   type FeatureId,
+  type FeatureWarning,
   type ProjectDocument,
   type Vector3
 } from '@openzcad/shared';
@@ -21,6 +22,7 @@ import {
   commandFactories,
   composeCommands,
   faceOffsetFold,
+  faceOffsetFoldTarget,
   replayCommands,
   resolveCommand
 } from './index';
@@ -157,8 +159,24 @@ function input(picked: PickedFace, offset: number | string): DirectEditInput {
   };
 }
 
-const offsetFace = (picked: PickedFace, offset: number | string) =>
-  commandFactories.offsetFace(input(picked, offset));
+/**
+ * A push/pull planned on `on`, which the planner saw build cleanly (no
+ * typed warning), so it may fold into `on`'s newest Offset face. Without
+ * `on` it carries no permission and always appends.
+ */
+const offsetFace = (
+  picked: PickedFace,
+  offset: number | string,
+  on?: ProjectDocument
+) =>
+  commandFactories.offsetFace(
+    input(picked, offset),
+    on && faceOffsetFoldTarget(on, [])
+  );
+
+/** `faceOffsetFold` with the permission a clean build of `document` gives. */
+const fold = (document: ProjectDocument, edit: DirectEditInput) =>
+  faceOffsetFold(document, edit, faceOffsetFoldTarget(document, []));
 
 /**
  * The same face picked again once the Offset faces before it moved it
@@ -193,10 +211,10 @@ describe('a repeat push/pull of the newest Offset face', () => {
   it('folds into that feature, one undo step per drag', () => {
     const { document, top } = fixture();
     const manager = new CommandManager(document);
-    manager.execute(offsetFace(top, 5));
+    manager.execute(offsetFace(top, 5, manager.document));
     const [first] = offsetRows(manager.document);
-    manager.execute(offsetFace(moved(top, 5, 111), -2));
-    manager.execute(offsetFace(moved(top, 3, 112), 0.25));
+    manager.execute(offsetFace(moved(top, 5, 111), -2, manager.document));
+    manager.execute(offsetFace(moved(top, 3, 112), 0.25, manager.document));
     expect(offsetRows(manager.document)).toEqual([
       { featureId: first!.featureId, offset: 3.25 }
     ]);
@@ -230,8 +248,8 @@ describe('a repeat push/pull of the newest Offset face', () => {
   it('replays from the log it records', () => {
     const { document, top } = fixture();
     const manager = new CommandManager(document);
-    manager.execute(offsetFace(top, 5));
-    manager.execute(offsetFace(moved(top, 5), -2));
+    manager.execute(offsetFace(top, 5, manager.document));
+    manager.execute(offsetFace(moved(top, 5), -2, manager.document));
     const replayed = replayCommands(document, manager.document.commandLog);
     expect(offsetRows(replayed)).toEqual(offsetRows(manager.document));
   });
@@ -239,9 +257,9 @@ describe('a repeat push/pull of the newest Offset face', () => {
   it('removes the feature when the moves cancel out', () => {
     const { document, top } = fixture();
     const manager = new CommandManager(document);
-    manager.execute(offsetFace(top, 5));
+    manager.execute(offsetFace(top, 5, manager.document));
     const rows = listFeaturesInOrder(manager.document).length;
-    manager.execute(offsetFace(moved(top, 5), -5));
+    manager.execute(offsetFace(moved(top, 5), -5, manager.document));
     expect(offsetRows(manager.document)).toEqual([]);
     expect(listFeaturesInOrder(manager.document)).toHaveLength(rows - 1);
     expect(manager.document.commandLog.at(-1)?.kind).toBe('feature.delete');
@@ -251,29 +269,73 @@ describe('a repeat push/pull of the newest Offset face', () => {
     ]);
   });
 
-  it('decides on the document it is applied to, not the one it was built on', () => {
-    const { document, top } = fixture();
-    const built = offsetFace(moved(top, 5), -2);
+  it('folds only into the feature its plan named, on the document it lands on', () => {
+    const { document, top, side } = fixture();
     const manager = new CommandManager(document);
-    // Built before the first edit landed, applied after it.
-    manager.execute(offsetFace(top, 5));
-    expect(resolveCommand(built, document).kind).toBe('feature.direct-edit');
+    manager.execute(offsetFace(top, 5, manager.document));
+    const planned = manager.document;
+    const built = offsetFace(moved(top, 5), -2, planned);
+    // Planned on the document before the first edit: no feature to fold
+    // into was seen built, so it appends wherever it lands.
+    const early = offsetFace(moved(top, 5), -2, document);
+    expect(resolveCommand(early, planned).kind).toBe('feature.direct-edit');
+    // Another feature became the tip before it landed: it appends.
+    const other = new CommandManager(planned);
+    other.execute(offsetFace(side, 1, other.document));
+    expect(resolveCommand(built, other.document).kind).toBe(
+      'feature.direct-edit'
+    );
     manager.execute(built);
     expect(offsetRows(manager.document)).toEqual([
       expect.objectContaining({ offset: 3 })
     ]);
-    // And applied to the document before it, it appends.
+    // And applied to the document before the first edit, it appends.
     expect(offsetRows(built.apply(document))).toEqual([
       expect.objectContaining({ offset: -2 })
     ]);
   });
 
+  it('appends after an Offset face the planner saw fail, wherever its face sits', () => {
+    // A failed Offset face whose face an earlier edit put exactly where the
+    // failed offset would have: the geometry passes, the build record does
+    // not, and only the build record can tell.
+    const { document, top } = fixture();
+    const manager = new CommandManager(document);
+    manager.execute(offsetFace(top, 5, manager.document));
+    const tip = listFeaturesInOrder(manager.document).at(-1)!;
+    const failed = (kind: FeatureWarning['kind']): FeatureWarning => ({
+      featureId: tip.featureId,
+      featureName: tip.name,
+      message: `Feature "${tip.name}" failed.`,
+      kind
+    });
+    const again = input(moved(top, 5), 2);
+    for (const kind of ['build-failed', 'refusal'] as const) {
+      const permission = faceOffsetFoldTarget(manager.document, [failed(kind)]);
+      expect(permission).toBeUndefined();
+      expect(faceOffsetFold(manager.document, again, permission)).toBeNull();
+      expect(
+        resolveCommand(
+          commandFactories.offsetFace(again, permission),
+          manager.document
+        ).kind
+      ).toBe('feature.direct-edit');
+    }
+    // Unknown warnings never permit a fold; an advisory does.
+    expect(faceOffsetFoldTarget(manager.document, undefined)).toBeUndefined();
+    expect(faceOffsetFoldTarget(manager.document, [failed('advisory')])).toBe(
+      tip.featureId
+    );
+    // Without a permission, even a face exactly where the tip put it appends.
+    expect(faceOffsetFold(manager.document, again, undefined)).toBeNull();
+  });
+
   it('names the folded feature for validation', () => {
     const { document, top } = fixture();
     const manager = new CommandManager(document);
-    manager.execute(offsetFace(top, 5));
+    manager.execute(offsetFace(top, 5, manager.document));
     const [first] = offsetRows(manager.document);
-    const repeat = offsetFace(moved(top, 5), 1);
+    const repeat = offsetFace(moved(top, 5), 1, manager.document);
     expect(resolveCommand(repeat, manager.document).amends).toBe(
       first!.featureId
     );
@@ -283,16 +345,20 @@ describe('a repeat push/pull of the newest Offset face', () => {
   it('resolves inside a composed command and a transaction', () => {
     const { document, top } = fixture();
     const manager = new CommandManager(document);
-    manager.execute(offsetFace(top, 5));
+    manager.execute(offsetFace(top, 5, manager.document));
     manager.execute(
-      composeCommands('Offset face', [offsetFace(moved(top, 5), 1)])
+      composeCommands('Offset face', [
+        offsetFace(moved(top, 5), 1, manager.document)
+      ])
     );
     expect(offsetRows(manager.document)).toEqual([
       expect.objectContaining({ offset: 6 })
     ]);
+    // Both planned on the same document: the second amends the same tip.
+    const planned = manager.document;
     manager.runTransaction('Offset face', [
-      offsetFace(moved(top, 6), 1),
-      offsetFace(moved(top, 7), 1)
+      offsetFace(moved(top, 6), 1, planned),
+      offsetFace(moved(top, 7), 1, planned)
     ]);
     expect(offsetRows(manager.document)).toEqual([
       expect.objectContaining({ offset: 8 })
@@ -304,13 +370,13 @@ describe('a repeat push/pull of the newest Offset face', () => {
   it('appends for another face, another body or an intervening feature', () => {
     const { document, top, side, otherTop } = fixture();
     const manager = new CommandManager(document);
-    manager.execute(offsetFace(top, 5));
-    manager.execute(offsetFace(side, 1));
+    manager.execute(offsetFace(top, 5, manager.document));
+    manager.execute(offsetFace(side, 1, manager.document));
     expect(offsetRows(manager.document)).toHaveLength(2);
-    manager.execute(offsetFace(otherTop, 1));
+    manager.execute(offsetFace(otherTop, 1, manager.document));
     expect(offsetRows(manager.document)).toHaveLength(3);
     // The tip is now the other body's offset: the first body's top appends.
-    manager.execute(offsetFace(moved(top, 5), 1));
+    manager.execute(offsetFace(moved(top, 5), 1, manager.document));
     expect(offsetRows(manager.document)).toHaveLength(4);
     manager.execute(
       commandFactories.addPrimitive({
@@ -319,7 +385,7 @@ describe('a repeat push/pull of the newest Offset face', () => {
         dimensions: { width: 1, height: 1, depth: 1 }
       })
     );
-    manager.execute(offsetFace(moved(top, 6), 1));
+    manager.execute(offsetFace(moved(top, 6), 1, manager.document));
     expect(offsetRows(manager.document)).toHaveLength(5);
   });
 
@@ -330,7 +396,7 @@ describe('a repeat push/pull of the newest Offset face', () => {
     ]) {
       const { document, top } = fixture();
       const manager = new CommandManager(document);
-      manager.execute(offsetFace(top, 5));
+      manager.execute(offsetFace(top, 5, manager.document));
       const tip = listFeaturesInOrder(manager.document).at(-1)!;
       manager.execute(
         commandFactories.setNodeMetadata({
@@ -338,10 +404,8 @@ describe('a repeat push/pull of the newest Offset face', () => {
           metadata: { [key]: true }
         })
       );
-      expect(
-        faceOffsetFold(manager.document, input(moved(top, 5), 1))
-      ).toBeNull();
-      manager.execute(offsetFace(moved(top, 5), 1));
+      expect(fold(manager.document, input(moved(top, 5), 1))).toBeNull();
+      manager.execute(offsetFace(moved(top, 5), 1, manager.document));
       expect(offsetRows(manager.document)).toHaveLength(2);
     }
   });
@@ -349,7 +413,7 @@ describe('a repeat push/pull of the newest Offset face', () => {
   it('folds into the active feature just before the rollback marker', () => {
     const { document, top } = fixture();
     const manager = new CommandManager(document);
-    manager.execute(offsetFace(top, 5));
+    manager.execute(offsetFace(top, 5, manager.document));
     manager.execute(
       commandFactories.addPrimitive({
         name: 'Later',
@@ -364,14 +428,12 @@ describe('a repeat push/pull of the newest Offset face', () => {
         metadata: { [FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY]: true }
       })
     );
-    manager.execute(offsetFace(moved(top, 5), 2));
+    manager.execute(offsetFace(moved(top, 5), 2, manager.document));
     expect(offsetRows(manager.document)).toEqual([
       expect.objectContaining({ offset: 7 })
     ]);
     // A cancelling move appends there: something still follows the feature.
-    expect(
-      faceOffsetFold(manager.document, input(moved(top, 7), -7))
-    ).toBeNull();
+    expect(fold(manager.document, input(moved(top, 7), -7))).toBeNull();
   });
 
   it('appends after a multi-face offset set', () => {
@@ -403,34 +465,32 @@ describe('a repeat push/pull of the newest Offset face', () => {
         }
       })
     );
-    manager.execute(offsetFace(moved(top, 5), 1));
+    manager.execute(offsetFace(moved(top, 5), 1, manager.document));
     expect(offsetRows(manager.document)).toHaveLength(2);
   });
 
   it('appends for a symbolic value, a flipped normal, a different rim rule or a shared face name', () => {
     const { document, top } = fixture();
     const manager = new CommandManager(document);
-    manager.execute(offsetFace(top, 5));
+    manager.execute(offsetFace(top, 5, manager.document));
     const base = manager.document;
     const again = moved(top, 5);
-    expect(faceOffsetFold(base, input(again, 1))).not.toBeNull();
-    expect(faceOffsetFold(base, input(again, 'depth / 2'))).toBeNull();
-    expect(
-      faceOffsetFold(base, input({ ...again, normal: v(0, 0, -1) }, 1))
-    ).toBeNull();
+    expect(fold(base, input(again, 1))).not.toBeNull();
+    expect(fold(base, input(again, 'depth / 2'))).toBeNull();
+    expect(fold(base, input({ ...again, normal: v(0, 0, -1) }, 1))).toBeNull();
     const draft = input(again, 1);
     if (draft.operation.kind !== 'offset-face') throw new Error('kind');
     draft.operation.ambiguousRim = 'draft';
-    expect(faceOffsetFold(base, draft)).toBeNull();
+    expect(fold(base, draft)).toBeNull();
     const split = structuredClone(base);
     const faces =
       split.derived.bodyRepresentations[top.bodyId]!.topology!.faces;
     faces.push({ ...faces[0]!, topologyId: 'face_top_half', hash: 909 });
-    expect(faceOffsetFold(split, input(again, 1))).toBeNull();
+    expect(fold(split, input(again, 1))).toBeNull();
     const nameless = input(again, 1);
     if (nameless.operation.kind !== 'offset-face') throw new Error('kind');
     delete nameless.operation.faceReference;
-    expect(faceOffsetFold(base, nameless)).toBeNull();
+    expect(fold(base, nameless)).toBeNull();
   });
 
   it('appends after an Offset face that left its face where it was', () => {
@@ -439,23 +499,21 @@ describe('a repeat push/pull of the newest Offset face', () => {
     // leave the face unmoved; appending moves it +7.
     const { document, top } = fixture();
     const manager = new CommandManager(document);
-    manager.execute(offsetFace(top, -7));
-    expect(faceOffsetFold(manager.document, input(top, 7))).toBeNull();
-    expect(faceOffsetFold(manager.document, input(top, -1))).toBeNull();
-    manager.execute(offsetFace(top, 7));
+    manager.execute(offsetFace(top, -7, manager.document));
+    expect(fold(manager.document, input(top, 7))).toBeNull();
+    expect(fold(manager.document, input(top, -1))).toBeNull();
+    manager.execute(offsetFace(top, 7, manager.document));
     expect(offsetRows(manager.document)).toEqual([
       expect.objectContaining({ offset: -7 }),
       expect.objectContaining({ offset: 7 })
     ]);
     // Nor anywhere else the feature did not put it.
-    expect(
-      faceOffsetFold(manager.document, input(moved(top, -3), 1))
-    ).toBeNull();
+    expect(fold(manager.document, input(moved(top, -3), 1))).toBeNull();
     // The new tip found the face unmoved and took it +7: from there, the
     // next drag folds into it.
-    expect(
-      faceOffsetFold(manager.document, input(moved(top, 7), 1))
-    ).toMatchObject({ kind: 'amend' });
+    expect(fold(manager.document, input(moved(top, 7), 1))).toMatchObject({
+      kind: 'amend'
+    });
   });
 
   it('keeps a residual above model tolerance and drops only float noise', () => {
@@ -463,25 +521,22 @@ describe('a repeat push/pull of the newest Offset face', () => {
     const manager = new CommandManager(document);
     // +1 mm in a document stored in inches, then -0.039 in.
     const mm = 1 / 25.4;
-    manager.execute(offsetFace(top, mm));
-    const fold = faceOffsetFold(
-      manager.document,
-      input(moved(top, mm), -0.039)
-    );
-    expect(fold).toMatchObject({ kind: 'amend' });
+    manager.execute(offsetFace(top, mm, manager.document));
+    const folded = fold(manager.document, input(moved(top, mm), -0.039));
+    expect(folded).toMatchObject({ kind: 'amend' });
     const residual =
-      fold?.kind === 'amend' && typeof fold.operation.offset === 'number'
-        ? fold.operation.offset
+      folded?.kind === 'amend' && typeof folded.operation.offset === 'number'
+        ? folded.operation.offset
         : NaN;
     expect(residual).toBeCloseTo(0.00037007874015748, 15);
     // Within model tolerance of zero, the moves cancel.
     expect(
-      faceOffsetFold(manager.document, input(moved(top, mm), -mm + 5e-7))
+      fold(manager.document, input(moved(top, mm), -mm + 5e-7))
     ).toMatchObject({ kind: 'remove' });
 
     const again = new CommandManager(document);
-    again.execute(offsetFace(top, 5));
-    again.execute(offsetFace(moved(top, 5), -1.9));
+    again.execute(offsetFace(top, 5, again.document));
+    again.execute(offsetFace(moved(top, 5), -1.9, again.document));
     expect(offsetRows(again.document)).toEqual([
       expect.objectContaining({ offset: 3.1 })
     ]);
@@ -497,7 +552,7 @@ describe('a repeat push/pull of the newest Offset face', () => {
     const paused = () => {
       const { document, top } = fixture();
       const manager = new CommandManager(document);
-      manager.execute(offsetFace(top, 5));
+      manager.execute(offsetFace(top, 5, manager.document));
       manager.execute(later());
       const tail = listFeaturesInOrder(manager.document).at(-1)!;
       manager.execute(
@@ -518,13 +573,15 @@ describe('a repeat push/pull of the newest Offset face', () => {
 
     const separate = paused();
     separate.manager.execute(later());
-    separate.manager.execute(offsetFace(moved(separate.top, 5), 1));
+    separate.manager.execute(
+      offsetFace(moved(separate.top, 5), 1, separate.manager.document)
+    );
     expect(offsetRows(separate.manager.document)).toHaveLength(2);
 
     const batched = paused();
     batched.manager.runTransaction('Add and push', [
       later(),
-      offsetFace(moved(batched.top, 5), 1)
+      offsetFace(moved(batched.top, 5), 1, batched.manager.document)
     ]);
     expect(shape(batched.manager.document)).toEqual(
       shape(separate.manager.document)
@@ -534,7 +591,7 @@ describe('a repeat push/pull of the newest Offset face', () => {
     composed.manager.execute(
       composeCommands('Add and push', [
         later(),
-        offsetFace(moved(composed.top, 5), 1)
+        offsetFace(moved(composed.top, 5), 1, composed.manager.document)
       ])
     );
     expect(shape(composed.manager.document)).toEqual(

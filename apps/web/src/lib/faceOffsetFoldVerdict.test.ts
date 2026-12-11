@@ -81,14 +81,22 @@ function fixture(first = 5) {
     bbox: { min: { x: 0, y: 0, z: 0 }, max: { x: 10, y: 10, z: 10 } },
     topology: { faces: [face], edges: [] }
   };
-  const plan = (base: ProjectDocument, offset: number, picked = face) => {
+  // Planned on a state this session saw build with no warning at all.
+  // `null`: the session holds no typed record for that state.
+  const plan = (
+    base: ProjectDocument,
+    offset: number,
+    picked = face,
+    featureWarnings: readonly FeatureWarning[] | null = []
+  ) => {
     const planned = planFaceOffset({
       document: base,
       bodyId,
       face: picked,
       faceHash: picked.hash,
       offset,
-      localOnly: true
+      localOnly: true,
+      ...(featureWarnings ? { featureWarnings } : {})
     });
     if (planned?.kind !== 'direct-edit') throw new Error('Expected a push.');
     return planned.command;
@@ -106,8 +114,11 @@ function fixture(first = 5) {
       center: { x: 5, y: 5, z: 10 + first }
     }
   };
-  const again = (base: ProjectDocument, offset: number) =>
-    plan(base, offset, moved);
+  const again = (
+    base: ProjectDocument,
+    offset: number,
+    featureWarnings?: readonly FeatureWarning[] | null
+  ) => plan(base, offset, moved, featureWarnings);
   return { bodyId, plan, again, base: manager.document, tip: tip.featureId };
 }
 
@@ -128,6 +139,24 @@ describe('a push/pull folded into the newest Offset face', () => {
     expect(resolved.amends).toBe(tip);
     // A drag from where the face was before it moved is not a repeat of it.
     expect(resolveCommand(plan(base, -2), base).amends).toBeUndefined();
+  });
+
+  it('is planned as a fold only when the session saw that feature build', () => {
+    const { base, again, tip } = fixture();
+    // The same pick, where the feature would have put the face: without a
+    // build record, or with one that says the feature failed, it appends.
+    for (const warnings of [null, [refusal(tip)]]) {
+      expect(resolveCommand(again(base, -2, warnings), base).kind).toBe(
+        'feature.direct-edit'
+      );
+    }
+    // Another feature's failure does not withhold it.
+    expect(
+      resolveCommand(
+        again(base, -2, [refusal('feature_older' as FeatureId)]),
+        base
+      ).amends
+    ).toBe(tip);
   });
 
   it('is refused by the folded feature’s own record, at commit and in preview', () => {
