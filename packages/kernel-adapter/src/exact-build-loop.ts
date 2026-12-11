@@ -10,11 +10,9 @@ import {
 } from './exact-cancellation';
 import {
   getParameterScope,
-  historyForkMessage,
-  historyForks,
+  historyForkMessages,
   typedParameterMisuse,
-  listFeaturesInOrder,
-  type HistoryFork
+  listFeaturesInOrder
 } from '@openzcad/document-core';
 import {
   isFeatureSuppressed,
@@ -325,11 +323,9 @@ function* buildDocumentHistorySteps(
   );
   // ADR-025: a feature that builds on a body an earlier step already
   // replaced says so. Read from the document, so a prefix-restored build
-  // reports the same branches as a full one; geometry is untouched.
-  const forks = new Map<FeatureId, HistoryFork[]>();
-  for (const fork of historyForks(document)) {
-    forks.set(fork.featureId, [...(forks.get(fork.featureId) ?? []), fork]);
-  }
+  // reports the same branches as a full one (a restored feature's forks are
+  // part of its history digest); geometry is untouched.
+  const forks = historyForkMessages(document);
   const normalizedDemand =
     lineageDemand === undefined
       ? undefined
@@ -474,7 +470,7 @@ function* buildDocumentHistorySteps(
         downstreamOfFailure = true;
       }
       for (const fork of forks.get(feature.featureId) ?? []) {
-        const message = `Feature "${feature.name}": ${historyForkMessage(document, fork)}`;
+        const message = `Feature "${feature.name}": ${fork}`;
         result.warnings.push(message);
         attribute(result, feature, message, 'history-fork');
       }

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CommandManager, commandFactories } from '@openzcad/command-system';
 import {
   addPrimitiveFeature,
+  booleanBodies,
+  createBodyFeatureIds,
   createProjectDocument,
   directEditBody,
   listFeaturesInOrder
@@ -430,4 +432,133 @@ describe('an edit at the rollback marker', () => {
     );
     expect(events.at(-1)!.replayReason).toBe('caching-disabled');
   }, 240_000);
+});
+
+/**
+ * A history fork is read from the whole document: two consumers of one body
+ * whose results a later union rejoins are a construction, not a fork
+ * (`historyForks`). Pausing or resuming that union therefore changes the
+ * warnings of a feature before it, which a checkpoint there recorded.
+ */
+describe('a fork a later feature rejoins', () => {
+  /** A − M and A ∩ M, reassembled by a union. */
+  function reassembly() {
+    const blank = createProjectDocument('Rejoined', toUserId('user_rejoin'));
+    const a = createBodyFeatureIds();
+    const m = createBodyFeatureIds();
+    const outside = createBodyFeatureIds();
+    const inside = createBodyFeatureIds();
+    let document = addPrimitiveFeature(blank, {
+      name: 'A',
+      bodyName: 'A',
+      primitiveKind: 'box',
+      dimensions: { width: 10, height: 10, depth: 10 },
+      ids: a
+    });
+    document = addPrimitiveFeature(document, {
+      name: 'M',
+      bodyName: 'M',
+      primitiveKind: 'box',
+      dimensions: { width: 20, height: 4, depth: 4 },
+      ids: m
+    });
+    document = booleanBodies(document, {
+      name: 'Outside',
+      operation: 'subtract',
+      targetBodyIds: [a.bodyId, m.bodyId],
+      ids: outside
+    }).document;
+    document = booleanBodies(document, {
+      name: 'Inside',
+      operation: 'intersect',
+      targetBodyIds: [a.bodyId, m.bodyId],
+      ids: inside
+    }).document;
+    return booleanBodies(document, {
+      name: 'Reassembly',
+      operation: 'union',
+      targetBodyIds: [outside.bodyId, inside.bodyId]
+    }).document;
+  }
+
+  /** `document` rolled back to just before its last feature (the union). */
+  function rolledBack(document: ProjectDocument): ProjectDocument {
+    const union = listFeaturesInOrder(document).at(-1)!;
+    return {
+      ...document,
+      nodes: {
+        ...document.nodes,
+        [union.featureId]: {
+          ...union,
+          metadata: {
+            ...union.metadata,
+            [FEATURE_ROLLBACK_SUPPRESSED_METADATA_KEY]: true
+          }
+        }
+      }
+    };
+  }
+
+  const warningsOf = (derived: DerivedState) => ({
+    warnings: derived.warnings,
+    featureWarnings: derived.featureWarnings
+  });
+  const forks = (derived: DerivedState) =>
+    (derived.featureWarnings ?? []).filter(
+      (entry) => entry.kind === 'history-fork'
+    ).length;
+  const fresh = async (document: ProjectDocument) =>
+    (await adapter()).syncDocument(
+      document,
+      undefined,
+      undefined,
+      undefined,
+      IDLE
+    );
+
+  it('reports exactly a fresh build’s forks when the union is resumed and paused again', async () => {
+    const whole = reassembly();
+    const paused = rolledBack(whole);
+    const live = await adapter();
+    const sync = (document: ProjectDocument) =>
+      live.syncDocument(document, undefined, undefined, undefined, IDLE);
+    const atMarker = await sync(paused);
+    expect(forks(atMarker)).toBe(2);
+    expect(warningsOf(atMarker)).toEqual(warningsOf(await fresh(paused)));
+    const resumed = await sync(whole);
+    expect(forks(resumed)).toBe(0);
+    expect(warningsOf(resumed)).toEqual(warningsOf(await fresh(whole)));
+    // And back: a checkpoint the resumed build kept must not hide the forks.
+    const pausedAgain = await sync(paused);
+    expect(warningsOf(pausedAgain)).toEqual(warningsOf(atMarker));
+  }, 240_000);
+
+  it.skipIf(kernelSnapshotSupport() === null)(
+    'reports a fresh build’s forks when the union is resumed after a reopen',
+    async () => {
+      const whole = reassembly();
+      const paused = rolledBack(whole);
+      const source = await adapter();
+      await source.syncDocument(paused, undefined, undefined, undefined, IDLE);
+      const session = await source.captureHistorySession!(paused);
+      expect(session).not.toBeNull();
+      const events: RebuildCacheEvent[] = [];
+      const reopened = await adapter(events);
+      await reopened.syncDocument(paused, undefined, undefined, undefined, {
+        ...IDLE,
+        persistedSession: structuredClone(session!)
+      });
+      expect(events.at(-1)).toMatchObject({ sessionRestore: 'restored' });
+      const resumed = await reopened.syncDocument(
+        whole,
+        undefined,
+        undefined,
+        undefined,
+        IDLE
+      );
+      expect(forks(resumed)).toBe(0);
+      expect(warningsOf(resumed)).toEqual(warningsOf(await fresh(whole)));
+    },
+    240_000
+  );
 });

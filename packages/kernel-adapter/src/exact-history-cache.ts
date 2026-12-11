@@ -24,6 +24,7 @@ import {
   featureReadsPrintClearance,
   findSketch,
   getParameterScope,
+  historyForkMessages,
   parameterKindsOf,
   keyableImportedNodeData
 } from '@openzcad/document-core';
@@ -348,7 +349,13 @@ export function historyFeatureDigest(
             lineageDemand === undefined ||
             booleanEvolutionProbeNeeded(document, feature, lineageDemand)
         }
-      : {})
+      : {}),
+    // The build reports this feature's history forks (ADR-025), and a later
+    // union that rejoins two branches makes them a construction, not a fork
+    // (`historyForks`). Resuming or pausing it, or appending it, changes the
+    // warnings a checkpoint here recorded, so they are part of its digest.
+    // None (`undefined`, dropped) leaves an unforked digest as it was.
+    forks: historyForkMessages(document).get(feature.featureId)
   });
 }
 
