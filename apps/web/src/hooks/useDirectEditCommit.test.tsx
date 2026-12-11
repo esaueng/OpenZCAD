@@ -1200,6 +1200,11 @@ describe('taking a handle again while its release validates', () => {
         })
     );
     let live: CommandManager | null = manager;
+    // Projects closed and opened again: the same document, a new manager.
+    const reopen = () => {
+      live = new CommandManager(manager.document);
+      return live;
+    };
     const host = {
       manager: () => live,
       derive,
@@ -1267,9 +1272,65 @@ describe('taking a handle again while its release validates', () => {
       bodyId: fillet.bodyId,
       close: () => {
         live = null;
-      }
+      },
+      reopen
     };
   }
+
+  it('drops a queued release when its project is closed and opened again', async () => {
+    const edit = validatingRelease();
+    let first: Promise<boolean> = Promise.resolve(true);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      first = edit.release(6.4);
+      second = edit.release(7);
+    });
+    // Same project id and version, but a new workspace.
+    const reopened = edit.reopen();
+    await act(async () => {
+      edit.answers[0]!.resolve();
+    });
+    await expect(first).resolves.toBe(false);
+    await expect(second).resolves.toBe(false);
+    expect(edit.derive).toHaveBeenCalledTimes(1);
+    expect(edit.host.commit).not.toHaveBeenCalled();
+    expect(reopened.document.version).toBe(edit.manager.document.version);
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
+  });
+
+  it('keeps a retaken release’s hold while older queued releases start and finish', async () => {
+    const edit = validatingRelease();
+    let first: Promise<boolean> = Promise.resolve(true);
+    let second: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      first = edit.release(6.4);
+      second = edit.release(7);
+      void edit.release(7.5);
+    });
+    // The newest release is taken back under the hand, which drags on.
+    let retaken: ReturnType<typeof edit.result.current.supersede> = null;
+    act(() => {
+      retaken = edit.result.current.supersede();
+    });
+    expect(retaken).toMatchObject({ submittedValue: 7.5 });
+    // Both edits ahead of it are refused: the document stands still.
+    await act(async () => {
+      edit.answers[0]!.reject(new Error('Refused at 6.4.'));
+    });
+    await expect(first).resolves.toBe(false);
+    await act(async () => {
+      edit.answers[1]!.reject(new Error('Refused at 7.'));
+    });
+    await expect(second).resolves.toBe(false);
+    // The retaken drag still owns the hold: nothing lowered it.
+    expect(edit.host.onBusy).not.toHaveBeenCalledWith(false);
+    expect(edit.result.current.idle()).toBe(true);
+    // Dropping it lets go.
+    act(() => {
+      edit.result.current.discard();
+    });
+    expect(edit.host.onBusy).toHaveBeenLastCalledWith(false);
+  });
 
   it('sets the release aside: it never lands, refuses or holds the next one back', async () => {
     const edit = validatingRelease();
