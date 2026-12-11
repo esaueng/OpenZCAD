@@ -276,9 +276,7 @@ describe('a repeat push/pull of one face', { timeout: 180_000 }, () => {
       faceOffsetFold(manager.document, picked, {
         featureId: offset.featureId,
         projectId: manager.document.projectId,
-        version: manager.document.version,
-        nodes: manager.document.nodes,
-        featureOrder: manager.document.featureOrder
+        version: manager.document.version
       })
     ).toMatchObject({ kind: 'remove' });
 

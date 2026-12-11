@@ -335,8 +335,8 @@ describe('a repeat push/pull of the newest Offset face', () => {
       projectId: 'project_other' as ProjectDocument['projectId']
     };
     expect(resolveCommand(again, elsewhere).kind).toBe('feature.direct-edit');
-    // A step earlier in the same transaction changes the model at the same
-    // version: the push appends.
+    // A step earlier in the same transaction edits the model: the push
+    // appends.
     const transaction = new CommandManager(planned);
     transaction.runTransaction('Narrow and push', [narrowed(), again]);
     expect(offsetRows(transaction.document)).toEqual([
@@ -355,19 +355,12 @@ describe('a repeat push/pull of the newest Offset face', () => {
     expect(offsetRows(saved.document)).toEqual([
       expect.objectContaining({ offset: 3 })
     ]);
-    // Echoed with different content at that version: not the model the
-    // build ran on.
-    const echoedBlock = listFeaturesInOrder(echoed)[0];
-    if (
-      echoedBlock?.kind === 'feature' &&
-      echoedBlock.data.featureKind === 'primitive'
-    )
-      echoedBlock.data.dimensions = {
-        ...echoedBlock.data.dimensions,
-        width: 3
-      };
-    else throw new Error('Expected the block feature.');
-    expect(resolveCommand(again, echoed).kind).toBe('feature.direct-edit');
+    // An echo may differ in records no build reads (an import alias swapped
+    // for the account's artifact id; here, the project's name): the same
+    // version is the same model.
+    const aliased = JSON.parse(JSON.stringify(planned)) as ProjectDocument;
+    aliased.name = `${planned.name} (account copy)`;
+    expect(resolveCommand(again, aliased).kind).toBe('feature.update');
     // Only derived state attached since: still the same model, so it folds.
     const rebuilt = new CommandManager(planned);
     rebuilt.commitDerivedState({ ...planned.derived });

@@ -1,8 +1,7 @@
 import {
   authoredDirectEdit,
   findFeature,
-  listFeaturesInOrder,
-  sameJson
+  listFeaturesInOrder
 } from '@openzcad/document-core';
 import {
   isFeatureRollbackSuppressed,
@@ -79,9 +78,9 @@ function foldTip(
  * `commandFactories.offsetFace`. Unknown warnings never permit a fold.
  *
  * The record vouches for that model and no other, so the permission names
- * it (`FaceOffsetFoldPermission`): an edit anywhere before the feature, an
- * undo, or a step earlier in the same transaction can make it fail while
- * it stays at the tip with its face where it put it.
+ * it (`FaceOffsetFoldPermission`): an edit anywhere before the feature or
+ * an undo can make it fail while it stays at the tip with its face where
+ * it put it.
  */
 export function faceOffsetFoldTarget(
   document: ProjectDocument,
@@ -103,59 +102,29 @@ export function faceOffsetFoldTarget(
     : {
         featureId: tip.featureId,
         projectId: document.projectId,
-        version: document.version,
-        nodes: document.nodes,
-        featureOrder: document.featureOrder
+        version: document.version
       };
 }
 
 /**
  * A planner's word that `featureId` built cleanly, and the model it was
- * given for: the project and version, and that version's feature records
- * and order (where rollback and suppression live too).
+ * given for: that project at that version.
+ *
+ * The version is the app's identity for a model. Rebuilds, previews and
+ * edit checks are reused by it; every commit and every undo or redo bumps
+ * it; an account save that echoes the model back keeps it, even when the
+ * echo is a fresh copy whose records differ in ways no build reads (an
+ * import alias swapped for the account's artifact id). Judging by anything
+ * finer would let a commit resolve differently from the check that passed
+ * it on that same version.
+ *
+ * A model edit moves it too, so a step earlier in the same transaction
+ * leaves the push a model no build vouched for, and it appends.
  */
 export interface FaceOffsetFoldPermission {
   readonly featureId: FeatureId;
   readonly projectId: ProjectDocument['projectId'];
   readonly version: number;
-  readonly nodes: ProjectDocument['nodes'];
-  readonly featureOrder: ProjectDocument['featureOrder'];
-}
-
-/**
- * Whether `permission` was given for the model `document` holds.
- *
- * A commit or an undo bumps the version. A step earlier in the same
- * transaction keeps it but changes the model, so the records must match
- * too: by reference when the document is the one planned on, otherwise by
- * content. An account save that lands during the check installs the same
- * model, freshly deserialized, at the same version; the app keeps it as
- * the same model (its geometry and checks are keyed by version), and so
- * must this, or the commit would resolve differently from the check that
- * passed it. Too large to compare is treated as another model.
- */
-function grantedFor(
-  permission: FaceOffsetFoldPermission,
-  document: ProjectDocument
-): boolean {
-  if (
-    permission.projectId !== document.projectId ||
-    permission.version !== document.version
-  )
-    return false;
-  if (
-    permission.nodes === document.nodes &&
-    permission.featureOrder === document.featureOrder
-  )
-    return true;
-  try {
-    return (
-      sameJson(permission.featureOrder, document.featureOrder) &&
-      sameJson(permission.nodes, document.nodes)
-    );
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -196,7 +165,12 @@ export function faceOffsetFold(
   foldInto: FaceOffsetFoldPermission | undefined
 ): FaceOffsetFold | null {
   // Given for another model, it vouches for nothing here.
-  if (!foldInto || !grantedFor(foldInto, document)) return null;
+  if (
+    !foldInto ||
+    foldInto.projectId !== document.projectId ||
+    foldInto.version !== document.version
+  )
+    return null;
   // Compared as it would be stored: an unstated rim rule is 'refuse'.
   const picked = authoredDirectEdit(input).operation;
   if (
