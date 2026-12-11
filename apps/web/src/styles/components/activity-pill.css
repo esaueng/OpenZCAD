@@ -31,7 +31,8 @@
    open), it stands over the column's tools and the rails rather than
    under them, so Cancel is always pressable. Keep it above tool popovers
    as well; modal dialogs retain their higher layer. */
-.activity-lane:has(.pattern-progress) {
+.activity-lane:has(.pattern-progress),
+.activity-lane:has(.edit-check-progress) {
   z-index: calc(var(--z-popover) + 1);
   right: max(
     var(--notice-end, 0px),
@@ -50,7 +51,9 @@
 .viewer-area:has(.activity-pill) .workspace-toast,
 .viewer-area:has(.activity-pill) .workspace-toast .workspace-toast-body,
 .viewer-area:has(.pattern-progress) .workspace-toast,
-.viewer-area:has(.pattern-progress) .workspace-toast .workspace-toast-body {
+.viewer-area:has(.pattern-progress) .workspace-toast .workspace-toast-body,
+.viewer-area:has(.edit-check-progress) .workspace-toast,
+.viewer-area:has(.edit-check-progress) .workspace-toast .workspace-toast-body {
   opacity: 0;
   pointer-events: none;
 }
@@ -59,14 +62,16 @@
    the log. Hidden takes it out of the tab order; its live region opts back
    in, so a status set while the pill is up is still announced. */
 .viewer-area:has(.activity-pill) .workspace-toast .workspace-toast-body,
-.viewer-area:has(.pattern-progress) .workspace-toast .workspace-toast-body {
+.viewer-area:has(.pattern-progress) .workspace-toast .workspace-toast-body,
+.viewer-area:has(.edit-check-progress) .workspace-toast .workspace-toast-body {
   visibility: hidden;
   /* After the toast's fade, not before it. */
   transition: visibility 0s linear var(--dur-fast);
 }
 
 .viewer-area:has(.activity-pill) .workspace-toast-body > [role='status'],
-.viewer-area:has(.pattern-progress) .workspace-toast-body > [role='status'] {
+.viewer-area:has(.pattern-progress) .workspace-toast-body > [role='status'],
+.viewer-area:has(.edit-check-progress) .workspace-toast-body > [role='status'] {
   visibility: visible;
 }
 
@@ -401,8 +406,10 @@
     border-top-color: var(--color-accent-dim);
   }
 }
-/* Cancellable exact pattern rebuilds share the activity lane. */
-.pattern-progress {
+/* Cancellable exact pattern rebuilds, and a direct edit's long exact check,
+   share the activity lane. */
+.pattern-progress,
+.edit-check-progress {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -415,7 +422,8 @@
   font-size: var(--fs-sm);
   pointer-events: auto;
 }
-.pattern-progress button {
+.pattern-progress button,
+.edit-check-progress button {
   flex: none;
   padding: 4px 8px;
   color: var(--color-text);
@@ -424,9 +432,15 @@
   border-radius: var(--radius-sm);
 }
 
-.pattern-progress small {
+.pattern-progress small,
+.edit-check-progress small {
   flex: none;
   white-space: nowrap;
+}
+
+/* Past the slow mark the card says so in the warning tone. */
+.edit-check-progress.is-slow {
+  border-color: var(--color-warning);
 }
 
 /* A lane too narrow for the card's one line (a phone's lane beside the

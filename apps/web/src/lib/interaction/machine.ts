@@ -621,6 +621,8 @@ export type InteractionEvent =
    */
   | { type: 'reopen-refusal'; state: InteractionState }
   | { type: 'reset-value' }
+  /** The check of the release under the hand was cancelled: it re-arms. */
+  | { type: 'validation-cancelled' }
   | { type: 'enter-sketch'; plane: SketchPlaneRef; sketchId?: string }
   | {
       type: 'sketch-tool';
@@ -1191,6 +1193,12 @@ function reduceInteraction(
     case 'recover':
       return isOperationState(state) && state.phase === 'failed'
         ? { ...state, phase: 'armed', error: null }
+        : state;
+    case 'validation-cancelled':
+      // Nothing of the release reached the document: the handle re-arms on
+      // the committed geometry, as a cancelled gesture does.
+      return isOperationState(state) && state.phase === 'validating'
+        ? { ...withoutDragMemory(state), ...ARMED }
         : state;
     case 'reset-value':
       // A cancelled gesture forgets its value and any refusal of it, so the
@@ -1880,8 +1888,7 @@ export function pendingHistoryStepFor(
 export function sizeHeldByHand(state: InteractionState): boolean {
   return (
     isOperationState(state) &&
-    (state.phase === 'dragging' ||
-      (state.phase === 'failed' && !state.typed))
+    (state.phase === 'dragging' || (state.phase === 'failed' && !state.typed))
   );
 }
 

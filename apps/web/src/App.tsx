@@ -2165,6 +2165,12 @@ const LazyFlatPatternDialog = lazyWithStaleChunkNotice(() =>
 );
 // Off the entry chunk: nothing shows for the first 600 ms of a run anyway,
 // and most sessions never move a file at all.
+// Drawn only while a direct edit's check runs long: kept off first paint.
+const LazyEditCheckProgress = lazyWithStaleChunkNotice(() =>
+  import('./components/EditCheckProgress').then((module) => ({
+    default: module.EditCheckProgress
+  }))
+);
 const LazyActivityPill = lazyWithStaleChunkNotice(() =>
   import('./components/ActivityPill').then((module) => ({
     default: module.ActivityPill
@@ -5067,6 +5073,9 @@ export function App() {
     setStatusEntry((current) => retireStatus(current, Date.now()));
   }, []);
   const [busy, setBusy] = useState(false);
+  // A direct edit's exact check is running or releases wait behind one:
+  // the edit-check card counts it once it takes long enough to notice.
+  const [directEditChecking, setDirectEditChecking] = useState(false);
   const patternAbortRef = useRef<AbortController | null>(null);
   const [patternProgress, setPatternProgress] = useState<{
     name: string;
@@ -8142,16 +8151,15 @@ export function App() {
     manager: () => managerRef.current,
     // Built with the live lineage demand: the commit then adopts this result
     // as the live one (`adoptValidatedResult`) rather than rebuilding it.
-    derive: (document) => {
+    derive: (document, signal) => {
       const current = interactionRef.current;
-      return syncCandidate(
-        document,
-        undefined,
-        geometry.liveLineageDemand(),
-        current.mode === 'face' && current.op === 'offset-face'
+      return syncCandidate(document, undefined, geometry.liveLineageDemand(), {
+        ...(current.mode === 'face' && current.op === 'offset-face'
           ? { prepareBodyId: current.target.bodyId as BodyId }
-          : undefined
-      );
+          : {}),
+        // Cancelled: a rebuild still queued in the worker is skipped.
+        ...(signal ? { signal } : {})
+      });
     },
     commit: (command, derived) => requestCommand(command, derived),
     onValidationStart: (value) => {
@@ -8368,11 +8376,39 @@ export function App() {
       }
       inferFeatureNodeFor(bodyId);
     },
-    onBusy: setBusy,
+    onCancelled: (_value, pending) => {
+      pending?.cancelReleasedDisplay?.();
+      if (pendingDirectEditRef.current === pending)
+        pendingDirectEditRef.current = null;
+      if (releaseCardOwnerRef.current === pending)
+        releaseCardOwnerRef.current = null;
+      // Another pick's release: the handle under the hand is not its own.
+      if (!directEditOwnsSelection(pending)) return;
+      cylinderRadiusPreview.clear();
+      offsetPreview.clear();
+      offsetLeadPreview.clear();
+      regionExtrudePreview.clear();
+      setPreviewDeferred(false);
+      offsetPreviewValueRef.current = null;
+      setLastValidPreview(null);
+      dispatchInteraction({ type: 'validation-cancelled' });
+    },
+    onBusy: (busy) => {
+      setBusy(busy);
+      setDirectEditChecking(busy);
+    },
     onQueued: (message) => announce(message),
     onStatus: setStatus
   });
   const executeValidatedDirectEdit = directEditCommit.run;
+  const readDirectEditCheck = () => ({
+    since: directEditCommit.checkingSince(),
+    queued: directEditCommit.queued()
+  });
+  function cancelDirectEditCheck() {
+    if (directEditCommit.cancel() > 0)
+      announce('Edit cancelled. The model is unchanged.');
+  }
   const retakenRelease = useRetakenRelease({
     directEdit: directEditCommit,
     document: () => managerRef.current?.document,
@@ -48119,6 +48155,17 @@ export function App() {
                 name={patternProgress.name}
                 onCancel={cancelPattern}
               />
+            )}
+            {directEditChecking && !patternProgress && (
+              <Suspense fallback={null}>
+                <LazyEditCheckProgress
+                  read={readDirectEditCheck}
+                  waitingFor={
+                    geometry.state.phase === 'rebuilding' ? progressLabel : null
+                  }
+                  onCancel={cancelDirectEditCheck}
+                />
+              </Suspense>
             )}
             {importRun && !patternProgress && (
               <Suspense fallback={null}>

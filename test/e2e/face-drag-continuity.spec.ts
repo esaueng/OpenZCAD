@@ -422,6 +422,50 @@ test('a release on another face while the first validates waits and lands after 
   await expect.poll(() => renderedMinimumY(canvas)).toBeCloseTo(-3, 3);
 });
 
+test('a long edit check shows its wait, and Cancel keeps the model as it was', async ({
+  page
+}) => {
+  test.setTimeout(process.env.CI ? 240_000 : 120_000);
+  await holdValidation(page);
+  const { canvas, handle } = await armedBox(page);
+  const before = await renderedMinimumY(canvas);
+  await page.evaluate(() => {
+    window.__holdFinal!.hold = true;
+  });
+  await page.mouse.move(handle.x, handle.y);
+  await page.mouse.down();
+  await page.mouse.move(
+    handle.x + handle.dx * handle.pixels * 3,
+    handle.y + handle.dy * handle.pixels * 3,
+    { steps: 12 }
+  );
+  await page.mouse.up();
+  await expect
+    .poll(() => page.evaluate(() => window.__holdFinal!.held))
+    .toBe(1);
+  // A check that outlasts a glance says what it waits on and offers a way
+  // out; before, the only sign was a locked handle and a refusal to the
+  // next drag.
+  const check = page.getByRole('region', { name: 'Edit check' });
+  await expect(check).toBeVisible({ timeout: 10_000 });
+  await expect(check).toContainText('Checking the edit');
+  await check.getByRole('button', { name: 'Cancel' }).click();
+  await expect(
+    page.locator('.toast', { hasText: 'Edit cancelled' })
+  ).toBeVisible();
+  await expect(check).toBeHidden();
+  await expect(
+    page.getByRole('region', { name: 'Offset Face operation' })
+  ).not.toContainText('Validating');
+  // The check's late answer is ignored: nothing lands.
+  await page.evaluate(() => window.__holdFinal!.release());
+  await page.waitForTimeout(500);
+  await expect(
+    page.locator('.feature-row-main', { hasText: 'Offset face' })
+  ).toHaveCount(0);
+  await expect.poll(() => renderedMinimumY(canvas)).toBeCloseTo(before, 3);
+});
+
 test('an older release refused on the same face leaves the newer one checking', async ({
   page
 }) => {
