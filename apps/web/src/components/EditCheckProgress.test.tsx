@@ -54,6 +54,25 @@ describe('EditCheckProgress', () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it('never cancels an edit that started after the one it shows', () => {
+    const onCancel = vi.fn();
+    reading = { since: 0, queued: 1 };
+    renderCard(onCancel);
+    advance(5000);
+    // The edit shown landed and the one behind it started, between ticks.
+    reading = { since: 4900, queued: 0 };
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onCancel).not.toHaveBeenCalled();
+    // The card now reads the new check: too young to show yet.
+    expect(screen.queryByRole('region', { name: 'Edit check' })).toBeNull();
+    advance(2000);
+    expect(
+      screen.getByRole('region', { name: 'Edit check' }).textContent
+    ).not.toContain('behind it');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
   it('says what it waits on and calls a long check slow', () => {
     renderCard(vi.fn(), 'Building: Offset face (23/60)');
     advance(EDIT_CHECK_SLOW_AFTER_MS + 500);

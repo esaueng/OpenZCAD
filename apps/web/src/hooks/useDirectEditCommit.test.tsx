@@ -1683,6 +1683,32 @@ describe('taking a handle again while its release validates', () => {
     expect(edit.result.current.cancel()).toBe(0);
   });
 
+  it('cancels the rebuild a resumed release reuses, and answers at once', async () => {
+    const edit = validatingRelease();
+    act(() => {
+      void edit.release(6.4);
+    });
+    let set: ReturnType<typeof edit.result.current.supersede> = null;
+    act(() => {
+      set = edit.result.current.supersede();
+    });
+    // Let go again at the same value: it waits on the first rebuild.
+    let resumed: Promise<boolean> = Promise.resolve(true);
+    act(() => {
+      resumed = edit.release(6.4, set!.precomputed);
+    });
+    expect(edit.derive).toHaveBeenCalledTimes(1);
+    const signal = edit.derive.mock.calls[0]![1]!;
+    act(() => {
+      expect(edit.result.current.cancel()).toBe(1);
+    });
+    // The worker request it waits on is the one stopped.
+    expect(signal.aborted).toBe(true);
+    // And it answers now, not when that rebuild would have ended.
+    await expect(resumed).resolves.toBe(false);
+    expect(edit.host.commit).not.toHaveBeenCalled();
+  });
+
   it('drops a queued release whose project was closed', async () => {
     const edit = validatingRelease();
     let first: Promise<boolean> = Promise.resolve(false);

@@ -57,7 +57,6 @@ export function EditCheckProgress({
       className={`edit-check-progress${slow ? ' is-slow' : ''}`}
       role="region"
       aria-label="Edit check"
-      aria-busy="true"
     >
       <span role="status">
         {waitingFor
@@ -68,8 +67,22 @@ export function EditCheckProgress({
           ? ' This is taking longer than usual; cancel to keep the model as it is.'
           : ''}
       </span>
+      {/* Ticking seconds would be read out every second: the status says
+          what changes (slow, queued, waiting on a rebuild). */}
       <small aria-hidden="true">{Math.floor(elapsed / 1000)} s</small>
-      <button type="button" onClick={onCancel}>
+      <button
+        type="button"
+        onClick={() => {
+          // The edit shown may have landed since the last tick: a click
+          // then refreshes the card rather than cancel the edit after it.
+          const fresh = source.current.read();
+          if (fresh.since !== reading.since) {
+            setReading({ ...fresh, at: source.current.now() });
+            return;
+          }
+          onCancel();
+        }}
+      >
         Cancel
       </button>
     </div>

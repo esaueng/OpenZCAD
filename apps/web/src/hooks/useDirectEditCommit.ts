@@ -122,6 +122,11 @@ export interface PrecomputedDirectEditDerived {
   baseVersion: number;
   /** Absent when no rebuild was started: the commit derives its own. */
   derived?: ProjectDocument['derived'] | Promise<ProjectDocument['derived']>;
+  /**
+   * Stops the worker rebuild `derived` waits on, when a set-aside release
+   * made it: a resumed release that reuses it is cancelled through it.
+   */
+  abort?: AbortController;
 }
 
 /**
@@ -342,7 +347,19 @@ export function useDirectEditCommit<Context = void>(
     const startedAt = performance.now();
     if (faceDragTraceEnabled())
       traceFaceDrag('release', { value: submittedValue });
-    const abort = new AbortController();
+    const reusable =
+      precomputed !== undefined &&
+      precomputed.baseProjectId === manager.document.projectId &&
+      precomputed.baseVersion === manager.document.version;
+    // A resumed release waits on the rebuild its set-aside run started:
+    // Cancel has to stop that one, not a controller no request has seen.
+    const abort =
+      reusable &&
+      precomputed.derived instanceof Promise &&
+      precomputed.abort &&
+      !precomputed.abort.signal.aborted
+        ? precomputed.abort
+        : new AbortController();
     const record: InFlightEdit<Context> = {
       edit: null,
       startedAt,
@@ -359,12 +376,7 @@ export function useDirectEditCommit<Context = void>(
     try {
       command.validate(current);
       const preview = command.apply(current);
-      const shared =
-        precomputed !== undefined &&
-        precomputed.baseProjectId === current.projectId &&
-        precomputed.baseVersion === current.version
-          ? precomputed.derived
-          : undefined;
+      const shared = reusable ? precomputed.derived : undefined;
       const pending =
         shared === undefined
           ? host.derive(preview, abort.signal)
@@ -388,10 +400,21 @@ export function useDirectEditCommit<Context = void>(
         precomputed: {
           baseProjectId: current.projectId,
           baseVersion: current.version,
-          derived: pending
+          derived: pending,
+          abort
         }
       };
-      const derived = await pending;
+      // Cancelled: answer now, not when a rebuild no one waits for ends (a
+      // shared preview rebuild cannot be stopped from here).
+      const cancelled = new Promise<never>((_, reject) => {
+        abort.signal.addEventListener(
+          'abort',
+          () => reject(new Error('Edit cancelled.')),
+          { once: true }
+        );
+      });
+      cancelled.catch(() => undefined);
+      const derived = await Promise.race([pending, cancelled]);
       if (!owned()) return false;
       if (faceDragTraceEnabled())
         traceFaceDrag('validated', {
