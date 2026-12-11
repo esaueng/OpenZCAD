@@ -295,6 +295,60 @@ describe('a repeat push/pull of the newest Offset face', () => {
     ]);
   });
 
+  it('folds only on the model its permission was given for', () => {
+    // The planner saw the tip build on `planned`; on any other model it may
+    // fail while still at the tip with its face where it put it.
+    const { document, top, side } = fixture();
+    const manager = new CommandManager(document);
+    manager.execute(offsetFace(top, 5, manager.document));
+    const planned = manager.document;
+    const again = offsetFace(moved(top, 5), -2, planned);
+    expect(resolveCommand(again, planned).kind).toBe('feature.update');
+
+    // An earlier edit committed after the plan (a new version, new nodes).
+    const edited = new CommandManager(planned);
+    const block = listFeaturesInOrder(planned)[0]!;
+    if (block.data.featureKind !== 'primitive') throw new Error('kind');
+    const data = block.data;
+    const narrowed = () =>
+      commandFactories.updateFeature({
+        featureId: block.featureId,
+        data: { ...data, dimensions: { ...data.dimensions, width: 3 } }
+      });
+    edited.execute(narrowed());
+    expect(listFeaturesInOrder(edited.document).at(-1)!.featureId).toBe(
+      listFeaturesInOrder(planned).at(-1)!.featureId
+    );
+    expect(resolveCommand(again, edited.document).kind).toBe(
+      'feature.direct-edit'
+    );
+    // Undone back to the same content: a new version, still not vouched for.
+    const undone = new CommandManager(planned);
+    undone.execute(offsetFace(side, 1, undone.document));
+    undone.undo();
+    expect(resolveCommand(again, undone.document).kind).toBe(
+      'feature.direct-edit'
+    );
+    // Another project at the same version and model never borrows it.
+    const elsewhere = {
+      ...planned,
+      projectId: 'project_other' as ProjectDocument['projectId']
+    };
+    expect(resolveCommand(again, elsewhere).kind).toBe('feature.direct-edit');
+    // A step earlier in the same transaction changes the model at the same
+    // version: the push appends.
+    const transaction = new CommandManager(planned);
+    transaction.runTransaction('Narrow and push', [narrowed(), again]);
+    expect(offsetRows(transaction.document)).toEqual([
+      expect.objectContaining({ offset: 5 }),
+      expect.objectContaining({ offset: -2 })
+    ]);
+    // Only derived state attached since: still the same model, so it folds.
+    const rebuilt = new CommandManager(planned);
+    rebuilt.commitDerivedState({ ...planned.derived });
+    expect(resolveCommand(again, rebuilt.document).kind).toBe('feature.update');
+  });
+
   it('appends after an Offset face the planner saw fail, wherever its face sits', () => {
     // A failed Offset face whose face an earlier edit put exactly where the
     // failed offset would have: the geometry passes, the build record does
@@ -323,9 +377,9 @@ describe('a repeat push/pull of the newest Offset face', () => {
     }
     // Unknown warnings never permit a fold; an advisory does.
     expect(faceOffsetFoldTarget(manager.document, undefined)).toBeUndefined();
-    expect(faceOffsetFoldTarget(manager.document, [failed('advisory')])).toBe(
-      tip.featureId
-    );
+    expect(
+      faceOffsetFoldTarget(manager.document, [failed('advisory')])?.featureId
+    ).toBe(tip.featureId);
     // Without a permission, even a face exactly where the tip put it appends.
     expect(faceOffsetFold(manager.document, again, undefined)).toBeNull();
   });
@@ -354,14 +408,17 @@ describe('a repeat push/pull of the newest Offset face', () => {
     expect(offsetRows(manager.document)).toEqual([
       expect.objectContaining({ offset: 6 })
     ]);
-    // Both planned on the same document: the second amends the same tip.
+    // Both planned on the same document: the first amends the tip; the
+    // second lands on the model the first made, which no build vouched
+    // for, so it appends.
     const planned = manager.document;
     manager.runTransaction('Offset face', [
       offsetFace(moved(top, 6), 1, planned),
       offsetFace(moved(top, 7), 1, planned)
     ]);
     expect(offsetRows(manager.document)).toEqual([
-      expect.objectContaining({ offset: 8 })
+      expect.objectContaining({ offset: 7 }),
+      expect.objectContaining({ offset: 1 })
     ]);
     const replayed = replayCommands(document, manager.document.commandLog);
     expect(offsetRows(replayed)).toEqual(offsetRows(manager.document));

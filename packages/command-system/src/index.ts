@@ -3,12 +3,16 @@ import {
   validateProfileOperation
 } from '@openzcad/document-core';
 import { importedOpeningCommand } from './imported-opening';
-import { faceOffsetFold } from './face-offset-fold';
+import {
+  faceOffsetFold,
+  type FaceOffsetFoldPermission
+} from './face-offset-fold';
 export {
   faceOffsetFold,
   faceOffsetFoldTarget,
   foldedFaceOffset,
-  type FaceOffsetFold
+  type FaceOffsetFold,
+  type FaceOffsetFoldPermission
 } from './face-offset-fold';
 import {
   convertLegacySketchObject,
@@ -3577,7 +3581,8 @@ export const commandFactories = {
    * feature is `foldInto` and already moved this face, folded into it
    * (`faceOffsetFold`). `foldInto` is the planner's word that the feature
    * built cleanly in the state the drag was planned on
-   * (`faceOffsetFoldTarget`); without it the push appends. Whether the fold
+   * (`faceOffsetFoldTarget`), and names that state; without it, or on any
+   * other state, the push appends. Whether the fold
    * still applies is decided on the document the command is applied to,
    * never when it is built. Its own `serialize` is the appended form; a
    * manager records the resolved command — a `feature.update` (or
@@ -3587,7 +3592,7 @@ export const commandFactories = {
    */
   offsetFace(
     payload: DirectEditInput,
-    foldInto?: FeatureId
+    foldInto?: FaceOffsetFoldPermission
   ): CommandDefinition<DirectEditInput> {
     const append = commandFactories.directEditBody(payload);
     const resolve = (document: ProjectDocument): AnyCommand => {

@@ -76,11 +76,16 @@ function foldTip(
  * Only the build that ran on the document can vouch for it, so the planner,
  * which holds that build's record, decides here and passes the answer to
  * `commandFactories.offsetFace`. Unknown warnings never permit a fold.
+ *
+ * The record vouches for that model and no other, so the permission names
+ * it (`FaceOffsetFoldPermission`): an edit anywhere before the feature, an
+ * undo, or a step earlier in the same transaction can make it fail while
+ * it stays at the tip with its face where it put it.
  */
 export function faceOffsetFoldTarget(
   document: ProjectDocument,
   featureWarnings: readonly FeatureWarning[] | undefined
-): FeatureId | undefined {
+): FaceOffsetFoldPermission | undefined {
   const tip = featureWarnings && foldTip(document)?.tip;
   if (
     !tip ||
@@ -94,7 +99,41 @@ export function faceOffsetFoldTarget(
       (warning.kind === 'build-failed' || warning.kind === 'refusal')
   )
     ? undefined
-    : tip.featureId;
+    : {
+        featureId: tip.featureId,
+        projectId: document.projectId,
+        version: document.version,
+        nodes: document.nodes,
+        featureOrder: document.featureOrder
+      };
+}
+
+/**
+ * A planner's word that `featureId` built cleanly, and the model it was
+ * given for. Documents are never changed in place, so an edit, an undo or
+ * a transaction step replaces `nodes` or `featureOrder` (where rollback and
+ * suppression live too) and a commit bumps `version`: a document that
+ * matches all of them is the model the build ran on.
+ */
+export interface FaceOffsetFoldPermission {
+  readonly featureId: FeatureId;
+  readonly projectId: ProjectDocument['projectId'];
+  readonly version: number;
+  readonly nodes: ProjectDocument['nodes'];
+  readonly featureOrder: ProjectDocument['featureOrder'];
+}
+
+/** Whether `permission` was given for exactly the model `document` holds. */
+function grantedFor(
+  permission: FaceOffsetFoldPermission,
+  document: ProjectDocument
+): boolean {
+  return (
+    permission.projectId === document.projectId &&
+    permission.version === document.version &&
+    permission.nodes === document.nodes &&
+    permission.featureOrder === document.featureOrder
+  );
 }
 
 /**
@@ -105,8 +144,9 @@ export function faceOffsetFoldTarget(
  * release used to append another "Offset face", and a long session of small
  * corrections to one face piled up dozens of rows that every exact rebuild
  * replays. When the feature just before the insertion point (the end of
- * history, or the rollback marker) is `foldInto` — the Offset face the
- * planner saw build cleanly (`faceOffsetFoldTarget`) — and the picked face
+ * history, or the rollback marker) is the Offset face `foldInto` says the
+ * planner saw build cleanly on this very model (`faceOffsetFoldTarget`;
+ * given for any other model, the push appends) — and the picked face
  * carries that feature's face name, the new move is added to its offset
  * instead.
  *
@@ -131,9 +171,10 @@ export function faceOffsetFoldTarget(
 export function faceOffsetFold(
   document: ProjectDocument,
   input: DirectEditInput,
-  foldInto: FeatureId | undefined
+  foldInto: FaceOffsetFoldPermission | undefined
 ): FaceOffsetFold | null {
-  if (!foldInto) return null;
+  // Given for another model, it vouches for nothing here.
+  if (!foldInto || !grantedFor(foldInto, document)) return null;
   // Compared as it would be stored: an unstated rim rule is 'refuse'.
   const picked = authoredDirectEdit(input).operation;
   if (
@@ -143,7 +184,7 @@ export function faceOffsetFold(
   )
     return null;
   const found = foldTip(document);
-  if (!found || found.tip.featureId !== foldInto) return null;
+  if (!found || found.tip.featureId !== foldInto.featureId) return null;
   const { tip, last } = found;
   const data = tip.data;
   if (data.featureKind !== 'direct-edit') return null;

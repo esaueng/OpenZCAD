@@ -38,6 +38,7 @@ import {
  */
 
 const TOP = 'boolean.face.operand.1.primitive.box.face.z-max';
+const RIGHT = 'primitive.box.face.x-max';
 
 function namedFace(body: Pick<BodyRepresentation, 'topology'>, name: string) {
   const face = body.topology?.faces.find(
@@ -193,12 +194,13 @@ describe('a repeat push/pull of one face', { timeout: 180_000 }, () => {
     manager.execute(push(manager.document, bodyId, -1, failed.featureWarnings));
     expect(offsetRows(manager.document)).toEqual([-40, -1]);
   });
-  it('appends after a failed Offset face whose face sits where it would have put it', async () => {
-    // A 10 mm box's right face pushed in 7 mm, then the box narrowed to
-    // 3 mm: the push now fails and passes the body through, and the right
-    // face sits at the box's new width, exactly where the failed push would
-    // have left it. Its geometry cannot tell; the build record can.
-    const RIGHT = 'primitive.box.face.x-max';
+  /**
+   * A 10 mm box whose right face a later Offset face can push in 7 mm, and
+   * whose width an edit can narrow to 3 mm: the push then fails and passes
+   * the body through, and the right face sits at the box's new width,
+   * exactly where the failed push would have left it.
+   */
+  function narrowable() {
     const document = addPrimitiveFeature(
       createProjectDocument('Narrowed', toUserId('user_fold_narrowed')),
       {
@@ -223,6 +225,24 @@ describe('a repeat push/pull of one face', { timeout: 180_000 }, () => {
       namedFace(manager.document.derived.bodyRepresentations[bodyId]!, RIGHT)
         .geometry!.center.x;
 
+    const narrow = () => {
+      if (block.data.featureKind !== 'primitive') throw new Error('kind');
+      manager.execute(
+        commandFactories.updateFeature({
+          featureId: block.featureId,
+          data: {
+            ...block.data,
+            dimensions: { ...block.data.dimensions, width: 3 }
+          }
+        })
+      );
+    };
+    return { bodyId, manager, build, width, right, narrow };
+  }
+
+  it('appends after a failed Offset face whose face sits where it would have put it', async () => {
+    // Its geometry cannot tell; the build record can.
+    const { bodyId, manager, build, width, right, narrow } = narrowable();
     const clean = await build();
     const before = right();
     manager.execute(
@@ -232,16 +252,7 @@ describe('a repeat push/pull of one face', { timeout: 180_000 }, () => {
     expect(width()).toBeCloseTo(3, 6);
     const offset = listFeaturesInOrder(manager.document).at(-1)!;
 
-    if (block.data.featureKind !== 'primitive') throw new Error('kind');
-    manager.execute(
-      commandFactories.updateFeature({
-        featureId: block.featureId,
-        data: {
-          ...block.data,
-          dimensions: { ...block.data.dimensions, width: 3 }
-        }
-      })
-    );
+    narrow();
     const failed = await build();
     expect(
       failed.featureWarnings?.some(
@@ -262,8 +273,59 @@ describe('a repeat push/pull of one face', { timeout: 180_000 }, () => {
     );
     const picked = repeat.payload as DirectEditInput;
     expect(
-      faceOffsetFold(manager.document, picked, offset.featureId)
+      faceOffsetFold(manager.document, picked, {
+        featureId: offset.featureId,
+        projectId: manager.document.projectId,
+        version: manager.document.version,
+        nodes: manager.document.nodes,
+        featureOrder: manager.document.featureOrder
+      })
     ).toMatchObject({ kind: 'remove' });
+
+    expect(resolveCommand(repeat, manager.document).kind).toBe(
+      'feature.direct-edit'
+    );
+    manager.execute(repeat);
+    await build();
+    expect(offsetRows(manager.document)).toEqual([-7, 7]);
+    expect(width()).toBeCloseTo(10, 6);
+  });
+
+  it('appends a push planned while the Offset face built, once an earlier edit makes it fail', async () => {
+    // The permission was given for the model the build ran on: planned
+    // there, then applied after the box was narrowed under it, the stale
+    // command must not delete the now-failing row.
+    const { bodyId, manager, build, width, right, narrow } = narrowable();
+    const clean = await build();
+    const before = right();
+    manager.execute(
+      push(manager.document, bodyId, -7, clean.featureWarnings, RIGHT)
+    );
+    const built = await build();
+    expect(width()).toBeCloseTo(3, 6);
+    const repeat = push(
+      manager.document,
+      bodyId,
+      7,
+      built.featureWarnings,
+      RIGHT
+    );
+    // Applied at once, it folds: the two moves cancel and the row goes.
+    expect(resolveCommand(repeat, manager.document).kind).toBe(
+      'feature.delete'
+    );
+
+    narrow();
+    const failed = await build();
+    const offset = listFeaturesInOrder(manager.document).at(-1)!;
+    expect(
+      failed.featureWarnings?.some(
+        (warning) =>
+          warning.featureId === offset.featureId &&
+          (warning.kind === 'build-failed' || warning.kind === 'refusal')
+      )
+    ).toBe(true);
+    expect(right()).toBeCloseTo(before - 7, 6);
 
     expect(resolveCommand(repeat, manager.document).kind).toBe(
       'feature.direct-edit'
