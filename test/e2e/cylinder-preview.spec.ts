@@ -503,7 +503,7 @@ interface Handle {
  * Two frames: the loop's own callback may already be queued ahead of the
  * first, and the second runs after it either way.
  */
-test('a radius let go while another pick validates is not applied, and leaves no preview', async ({
+test('a radius let go while another pick validates waits and lands after it', async ({
   page
 }) => {
   test.setTimeout(240_000);
@@ -571,13 +571,13 @@ test('a radius let go while another pick validates is not applied, and leaves no
     );
   };
   const wallRadius = async () => (await rendered(canvas)).max[0]!;
-  const busy = page.locator('.toast.warning', {
-    hasText: 'Another edit is still being checked'
-  });
-  const expectBusyShown = async () => {
-    await expect(busy).toBeVisible();
+  const queued = page.locator('.toast', { hasText: 'Queued' });
+  const expectQueuedShown = async () => {
+    await expect(queued).toBeVisible();
     await expect
-      .poll(() => busy.evaluate((element) => getComputedStyle(element).opacity))
+      .poll(() =>
+        queued.evaluate((element) => getComputedStyle(element).opacity)
+      )
       .toBe('1');
   };
   const set = (key: 'holdChecks' | 'holdPreviews', value: boolean) =>
@@ -613,42 +613,31 @@ test('a radius let go while another pick validates is not applied, and leaves no
     page.locator('.workspace-step-chip', { hasText: 'Checking…' })
   ).toBeVisible();
 
-  // The radius drawn under the hand: the refused release takes it down.
-  // Any exact frame the drag asked for is held, to be let through late.
+  // The radius drawn under the hand. Any exact frame the drag asked for is
+  // held, to be let through late.
   await set('holdPreviews', true);
   const wall = await pick('wall', 'cylinder-radius');
   await press(wall, 4);
   await expect.poll(wallRadius, { timeout: 30_000 }).toBeGreaterThan(72);
   await page.mouse.up();
-  await expectBusyShown();
-  await expect.poll(wallRadius, { timeout: 30_000 }).toBeCloseTo(70, 3);
-  // The handle goes back with it, not left out at the refused radius over
-  // a wall that never moved.
-  await expect
-    .poll(async () => {
-      const now = await canvas.evaluate((element) => ({
-        x: Number(element.dataset.e2eHandleX),
-        y: Number(element.dataset.e2eHandleY)
-      }));
-      return Math.hypot(now.x - wall.x, now.y - wall.y);
-    })
-    .toBeLessThan(1);
-
-  // A late exact frame for the refused radius is not shown either. (Today
-  // none is asked for while another edit is checked: the wall's drag is
-  // drawn by its local projection alone.)
+  // Let go while the top is checked: it waits its turn instead of being
+  // dropped (it used to snap back with "Another edit is still being
+  // checked"), and nothing of it is rebuilt before the top answers.
+  await expectQueuedShown();
+  expect(await held('heldChecks')).toBe(1);
   await set('holdPreviews', false);
   await forward('heldPreviews');
-  await page.waitForTimeout(1000);
-  expect(await wallRadius()).toBeCloseTo(70, 3);
 
-  // The top's own release still lands, and the wall is unchanged.
+  // The top lands, then the wall, in the order let go.
   await forward('heldChecks');
   await expect
     .poll(async () => (await rendered(canvas)).max[2]!, { timeout: 30_000 })
     // Moved up by the snapped drag; the exact step is not this test's.
     .toBeGreaterThan(22.5);
-  expect(await wallRadius()).toBeCloseTo(70, 3);
+  await expect.poll(wallRadius, { timeout: 30_000 }).toBeGreaterThan(72);
+  // Planned again on the document the top left, not replayed as built for
+  // the one before it: replayed, the wall's resize put the old height back.
+  expect((await rendered(canvas)).max[2]!).toBeGreaterThan(22.5);
   expect(errors).toEqual([]);
 });
 

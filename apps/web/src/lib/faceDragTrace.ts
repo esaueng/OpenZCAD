@@ -42,6 +42,8 @@ export type FaceDragTraceKind =
   | 'frame'
   | 'refusal'
   | 'release'
+  | 'queued'
+  | 'dequeued'
   | 'validated'
   | 'committed'
   | 'superseded'

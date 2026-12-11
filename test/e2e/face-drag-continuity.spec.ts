@@ -344,7 +344,7 @@ test('a press on the handle while its release validates changes nothing', async 
   ).toHaveCount(1);
 });
 
-test('a release on another face while the first validates says it was not applied', async ({
+test('a release on another face while the first validates waits and lands after it', async ({
   page
 }) => {
   test.setTimeout(process.env.CI ? 240_000 : 120_000);
@@ -370,8 +370,8 @@ test('a release on another face while the first validates says it was not applie
   ).toContainText('Validating');
 
   // Picking another face leaves that check running. A release on the new
-  // pick used to be dropped without a word: its handle snapped back to +0
-  // and every drag looked broken until the first check answered.
+  // pick used to be dropped (later with a warning): its handle snapped back
+  // to +0 and every drag made during a slow check was lost.
   await selectFace(canvas, { x: 0, y: 0, z: 1 });
   const offset = page
     .locator('.selection-rail')
@@ -401,22 +401,131 @@ test('a release on another face while the first validates says it was not applie
   await page.mouse.up();
   // On screen, not just in the DOM: the open card mutes the status line,
   // which stays in the layout at opacity 0 and so passes toBeVisible.
-  const busy = page.locator('.toast.warning', {
-    hasText: 'Another edit is still being checked'
-  });
-  await expect(busy).toBeVisible();
+  const queued = page.locator('.toast', { hasText: 'Queued' });
+  await expect(queued).toBeVisible();
   await expect
-    .poll(() => busy.evaluate((element) => getComputedStyle(element).opacity))
+    .poll(() => queued.evaluate((element) => getComputedStyle(element).opacity))
     .toBe('1');
+  // Accepted and locked, not snapped back: it waits its turn.
+  await expect(
+    page.getByRole('region', { name: 'Offset Face operation' })
+  ).toContainText('Validating');
+  // Nothing of it was rebuilt yet: a rebuild of the document the first
+  // edit is about to change would be stale.
+  expect(await page.evaluate(() => window.__holdFinal!.held)).toBe(1);
 
-  // The first release still lands, alone.
+  // The first release lands, then the second, in the order let go.
   await page.evaluate(() => window.__holdFinal!.release());
-  await expect(page.getByText('Offset face by', { exact: false })).toBeVisible({
-    timeout: 30_000
-  });
   await expect(
     page.locator('.feature-row-main', { hasText: 'Offset face' })
-  ).toHaveCount(1);
+  ).toHaveCount(2, { timeout: 30_000 });
+  await expect.poll(() => renderedMinimumY(canvas)).toBeCloseTo(-3, 3);
+});
+
+test('an older release refused on the same face leaves the newer one checking', async ({
+  page
+}) => {
+  test.setTimeout(process.env.CI ? 240_000 : 120_000);
+  await holdValidation(page);
+  // The first release's check is parked here and answered with a refusal.
+  await page.addInitScript(() => {
+    const scope = window as unknown as {
+      refuseNext: boolean;
+      parked: number;
+      deliver?: () => void;
+    };
+    scope.refuseNext = false;
+    scope.parked = 0;
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      const request = message as { type?: string; requestId?: string };
+      if (scope.refuseNext && request.type === 'sync') {
+        scope.refuseNext = false;
+        scope.parked += 1;
+        scope.deliver = () =>
+          this.dispatchEvent(
+            new MessageEvent('message', {
+              data: {
+                type: 'sync',
+                ok: false,
+                requestId: request.requestId,
+                error: 'The first push was refused.'
+              }
+            })
+          );
+        return;
+      }
+      return send.call(this, message, transfer as StructuredSerializeOptions);
+    };
+  });
+  const { canvas, handle } = await armedBox(page);
+  const card = page.getByRole('region', { name: 'Offset Face operation' });
+  await page.evaluate(() => {
+    (window as unknown as { refuseNext: boolean }).refuseNext = true;
+  });
+  await page.mouse.move(handle.x, handle.y);
+  await page.mouse.down();
+  await page.mouse.move(
+    handle.x + handle.dx * handle.pixels * 3,
+    handle.y + handle.dy * handle.pixels * 3,
+    { steps: 12 }
+  );
+  await page.mouse.up();
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as { parked: number }).parked)
+    )
+    .toBe(1);
+  await expect(card).toContainText('Validating');
+
+  // Away and back to the same face, then a second push on it: it queues.
+  await selectFace(canvas, { x: 0, y: 0, z: 1 });
+  await selectFace(canvas, { x: 0, y: -1, z: 0 });
+  const offset = page
+    .locator('.selection-rail')
+    .getByRole('button', { name: 'Selection: Offset', exact: true });
+  if (await offset.count()) await offset.click();
+  await expect(card).not.toContainText('Validating');
+  await expect(canvas).toHaveAttribute('data-e2e-handle-x', /.+/);
+  const again = await canvas.evaluate((element) => ({
+    x: Number(element.dataset.e2eHandleX),
+    y: Number(element.dataset.e2eHandleY),
+    dx: Number(element.dataset.e2eHandleDx),
+    dy: Number(element.dataset.e2eHandleDy),
+    pixels: Number(element.dataset.e2eHandlePixelsPerUnit)
+  }));
+  const bounds = (await canvas.boundingBox())!;
+  const startX = bounds.x + again.x;
+  const startY = bounds.y + again.y;
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(
+    startX + again.dx * again.pixels * 2,
+    startY + again.dy * again.pixels * 2,
+    { steps: 12 }
+  );
+  await page.mouse.up();
+  await expect(page.locator('.toast', { hasText: 'Queued' })).toBeVisible();
+  await expect(card).toContainText('Validating');
+
+  // The first is refused; the second's own check is held as it starts.
+  await page.evaluate(() => {
+    (window as unknown as { deliver: () => void }).deliver();
+    window.__holdFinal!.hold = true;
+  });
+  await expect
+    .poll(() => page.evaluate(() => window.__holdFinal!.held))
+    .toBe(1);
+  // The card stays the newer release's: it used to turn failed with the
+  // older refusal, and lose its lock, while the newer one was checked.
+  await expect(card).toContainText('Validating');
+  await expect(card).not.toContainText('The first push was refused');
+
+  await page.evaluate(() => window.__holdFinal!.release());
+  await expect(
+    page.locator('.feature-row-main', { hasText: 'Offset face' })
+  ).toHaveCount(1, { timeout: 30_000 });
+  await expect.poll(() => renderedMinimumY(canvas)).toBeCloseTo(-2, 3);
 });
 
 test(
