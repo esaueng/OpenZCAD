@@ -7646,9 +7646,7 @@ export function App() {
           bodyId: candidate.bodyId,
           command: candidate.command,
           amends: candidate.amends,
-          ...(candidate.foldedOffset !== undefined
-            ? { foldedOffset: candidate.foldedOffset }
-            : {}),
+          foldedOffset: candidate.foldedOffset,
           ...(candidate.validationTargets
             ? { validationTargets: candidate.validationTargets }
             : {}),

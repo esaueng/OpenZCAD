@@ -46,7 +46,7 @@ export interface OffsetPreviewVerdictInput {
    * total offset; the drag, which starts from the face it left, can travel
    * the limit less this.
    */
-  foldedOffset?: number;
+  foldedOffset?: number | undefined;
   validationTargets?: readonly AffectedFeatureTarget[];
   derived: {
     bodyRepresentations: Partial<Record<BodyId, unknown>>;
