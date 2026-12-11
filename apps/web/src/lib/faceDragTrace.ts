@@ -24,6 +24,10 @@
  * Release stages, for a direct edit's commit after the hand lets go:
  * - `release`: the commit for `value` started (validation requested).
  * - `validated`: its exact rebuild answered (`ms` = wait since `release`).
+ *   When the worker rebuilt it, `detail.restored` / `detail.replayed` /
+ *   `detail.total` count the history features restored from a checkpoint,
+ *   replayed and in all, and `message` names why nothing was restored
+ *   (`HistoryReplayReason`) when the check replayed from the first feature.
  * - `committed`: the edit landed in the document (`ms` since `release`).
  * - `superseded`: the hand took the handle again before it landed; the
  *   release was set aside for the new gesture (`ms` since `release`).
@@ -47,6 +51,7 @@ export type FaceDragTraceKind =
   | 'validated'
   | 'committed'
   | 'superseded'
+  | 'cancelled'
   | 'settled';
 
 export interface FaceDragTraceEvent {
@@ -55,7 +60,7 @@ export interface FaceDragTraceEvent {
   value?: number;
   ms?: number;
   detail?: Record<string, number>;
-  /** A refusal or preparation fallback reason. */
+  /** A refusal or preparation fallback reason, or a full replay's reason. */
   message?: string;
 }
 

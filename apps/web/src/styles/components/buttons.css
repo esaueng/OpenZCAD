@@ -234,7 +234,8 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
 .measurement-dock-foot button:not(:hover):not(:focus-visible),
 .tool-button:not(:hover):not(:focus-visible),
 .assembly-tool-button:not(:hover):not(:focus-visible),
-.pattern-progress button:not(:hover):not(:focus-visible) {
+.pattern-progress button:not(:hover):not(:focus-visible),
+.edit-check-progress button:not(:hover):not(:focus-visible) {
   background: transparent;
   border-color: transparent;
 }
@@ -267,7 +268,8 @@ button.command-rail:hover:not(:disabled, [aria-disabled='true'], .active),
 .measurement-dock-foot button:hover:not(:disabled),
 .tool-button:hover:not(:disabled),
 .assembly-tool-button:hover:not(:disabled),
-.pattern-progress button:hover:not(:disabled) {
+.pattern-progress button:hover:not(:disabled),
+.edit-check-progress button:hover:not(:disabled) {
   background: var(--color-surface-hover);
   border-color: var(--color-border-strong);
 }

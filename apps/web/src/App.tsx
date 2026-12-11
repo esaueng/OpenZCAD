@@ -823,6 +823,10 @@ import {
 import { countReactCommit, mark, measure, timed, timedAsync } from './lib/perf';
 import { beginEditTrace } from './lib/editTrace';
 import { traceFaceDrag, traceFaceDragPublish } from './lib/faceDragTrace';
+import {
+  noteValidationRebuild,
+  type ValidationRebuild
+} from './lib/validationRebuild';
 import { quantityTypedIn } from './lib/parameterQuantity';
 import {
   modalHoldsKeyboard,
@@ -2167,6 +2171,12 @@ const LazyFlatPatternDialog = lazyWithStaleChunkNotice(() =>
 );
 // Off the entry chunk: nothing shows for the first 600 ms of a run anyway,
 // and most sessions never move a file at all.
+// Drawn only while a direct edit's check runs long: kept off first paint.
+const LazyEditCheckProgress = lazyWithStaleChunkNotice(() =>
+  import('./components/EditCheckProgress').then((module) => ({
+    default: module.EditCheckProgress
+  }))
+);
 const LazyActivityPill = lazyWithStaleChunkNotice(() =>
   import('./components/ActivityPill').then((module) => ({
     default: module.ActivityPill
@@ -3677,6 +3687,8 @@ interface PendingDirectEdit {
   restoreOffsetDisplay?: () => void;
   /** Rewords the release's refusal as its preview would (a face move). */
   rewordRefusal?: (diagnostic: CommandDiagnostic) => CommandDiagnostic;
+  /** How the release check's exact rebuild went (W02 diagnostics). */
+  rebuild?: ValidationRebuild;
 }
 
 export function App() {
@@ -5077,6 +5089,9 @@ export function App() {
     setStatusEntry((current) => retireStatus(current, Date.now()));
   }, []);
   const [busy, setBusy] = useState(false);
+  // A direct edit's exact check is running or releases wait behind one:
+  // the edit-check card counts it once it takes long enough to notice.
+  const [directEditChecking, setDirectEditChecking] = useState(false);
   const patternAbortRef = useRef<AbortController | null>(null);
   const [patternProgress, setPatternProgress] = useState<{
     name: string;
@@ -6058,16 +6073,21 @@ export function App() {
   function recordDirectEditOutcome(
     outcome: DirectEditFixtureOutcome,
     input: {
-      interaction?: InteractionState;
-      document?: ProjectDocument;
+      /** The release being checked: its snapshot, start and rebuild. */
+      pending?: {
+        interaction: InteractionState;
+        document: ProjectDocument;
+        startedAt: number;
+        rebuild?: ValidationRebuild;
+      } | null;
       value: number;
       message?: string;
       detail?: string;
-      validateMs?: number;
     }
   ) {
-    const interaction = input.interaction ?? interactionRef.current;
-    const document = input.document ?? managerRef.current?.document;
+    const { pending } = input;
+    const interaction = pending?.interaction ?? interactionRef.current;
+    const document = pending?.document ?? managerRef.current?.document;
     if (!document) {
       return;
     }
@@ -6118,8 +6138,11 @@ export function App() {
       ...(input.detail ? { detail: input.detail } : {}),
       timings: {
         degraded: previewDeferredRef.current,
-        ...(input.validateMs !== undefined
-          ? { validateMs: input.validateMs }
+        ...(pending
+          ? {
+              validateMs: performance.now() - pending.startedAt,
+              rebuild: pending.rebuild
+            }
           : {})
       },
       kernel: KERNEL_BUILD,
@@ -8155,20 +8178,24 @@ export function App() {
     [regionExtrudePreview]
   );
 
-  const directEditCommit = useDirectEditCommit({
+  const directEditCommit = useDirectEditCommit<PendingDirectEdit | null>({
     manager: () => managerRef.current,
     // Built with the live lineage demand: the commit then adopts this result
     // as the live one (`adoptValidatedResult`) rather than rebuilding it.
-    derive: (document) => {
+    derive: (document, signal, pending) => {
       const current = interactionRef.current;
-      return syncCandidate(
-        document,
-        undefined,
-        geometry.liveLineageDemand(),
-        current.mode === 'face' && current.op === 'offset-face'
+      return syncCandidate(document, undefined, geometry.liveLineageDemand(), {
+        ...(current.mode === 'face' && current.op === 'offset-face'
           ? { prepareBodyId: current.target.bodyId as BodyId }
-          : undefined
-      );
+          : {}),
+        // Cancelled: a rebuild still queued in the worker is skipped.
+        ...(signal ? { signal } : {})
+      }).then((derived) => {
+        // W02: the history path the check took, on this release's own
+        // record (a queued release behind it has its own).
+        if (pending) noteValidationRebuild(pending, derived);
+        return derived;
+      });
     },
     commit: (command, derived) => requestCommand(command, derived),
     onValidationStart: (value) => {
@@ -8250,13 +8277,7 @@ export function App() {
         });
       }
       recordDirectEditOutcome('refused', {
-        ...(pending
-          ? {
-              interaction: pending.interaction,
-              document: pending.document,
-              validateMs: performance.now() - pending.startedAt
-            }
-          : {}),
+        pending,
         value,
         message: diagnostic.message,
         ...(diagnostic.detail ? { detail: diagnostic.detail } : {})
@@ -8337,10 +8358,8 @@ export function App() {
         releaseCardOwnerRef.current = null;
       if (pending) {
         recordDirectEditOutcome('committed', {
-          interaction: pending.interaction,
-          document: pending.document,
-          value: pending.value,
-          validateMs: performance.now() - pending.startedAt
+          pending,
+          value: pending.value
         });
       }
       cylinderRadiusPreview.clear();
@@ -8385,11 +8404,39 @@ export function App() {
       }
       inferFeatureNodeFor(bodyId);
     },
-    onBusy: setBusy,
+    onCancelled: (_value, pending) => {
+      pending?.cancelReleasedDisplay?.();
+      if (pendingDirectEditRef.current === pending)
+        pendingDirectEditRef.current = null;
+      if (releaseCardOwnerRef.current === pending)
+        releaseCardOwnerRef.current = null;
+      // Another pick's release: the handle under the hand is not its own.
+      if (!directEditOwnsSelection(pending)) return;
+      cylinderRadiusPreview.clear();
+      offsetPreview.clear();
+      offsetLeadPreview.clear();
+      regionExtrudePreview.clear();
+      setPreviewDeferred(false);
+      offsetPreviewValueRef.current = null;
+      setLastValidPreview(null);
+      dispatchInteraction({ type: 'validation-cancelled' });
+    },
+    onBusy: (busy) => {
+      setBusy(busy);
+      setDirectEditChecking(busy);
+    },
     onQueued: (message) => announce(message),
     onStatus: setStatus
   });
   const executeValidatedDirectEdit = directEditCommit.run;
+  const readDirectEditCheck = () => ({
+    since: directEditCommit.checkingSince(),
+    queued: directEditCommit.queued()
+  });
+  function cancelDirectEditCheck() {
+    if (directEditCommit.cancel() > 0)
+      announce('Edit cancelled. The model is unchanged.');
+  }
   const retakenRelease = useRetakenRelease({
     directEdit: directEditCommit,
     document: () => managerRef.current?.document,
@@ -48138,6 +48185,17 @@ export function App() {
                 name={patternProgress.name}
                 onCancel={cancelPattern}
               />
+            )}
+            {directEditChecking && !patternProgress && (
+              <Suspense fallback={null}>
+                <LazyEditCheckProgress
+                  read={readDirectEditCheck}
+                  waitingFor={
+                    geometry.state.phase === 'rebuilding' ? progressLabel : null
+                  }
+                  onCancel={cancelDirectEditCheck}
+                />
+              </Suspense>
             )}
             {importRun && !patternProgress && (
               <Suspense fallback={null}>

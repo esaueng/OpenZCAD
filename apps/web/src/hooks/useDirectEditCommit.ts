@@ -15,6 +15,7 @@ import type { CommandDiagnostic } from '../lib/interaction/machine';
 import { splitRefusal } from '../lib/featureValidation';
 import type { ValidatedFeatureTarget } from './useValidatedFeatureCommit';
 import { faceDragTraceEnabled, traceFaceDrag } from '../lib/faceDragTrace';
+import { validationRebuilds } from '../lib/validationRebuild';
 
 /**
  * A release while another edit's exact check still runs. Picking another
@@ -53,8 +54,17 @@ export type DirectEditRebase = (document: ProjectDocument) => {
  */
 export interface DirectEditCommitOptions<Context = void> {
   manager(): CommandManager | null;
-  /** Rebuilds a candidate document against the exact kernel. */
-  derive(document: ProjectDocument): Promise<ProjectDocument['derived']>;
+  /**
+   * Rebuilds a candidate document against the exact kernel. `signal` fires
+   * when the check is cancelled: a rebuild still queued in the worker is
+   * then skipped. `context` is the release's own (`onValidationStart`), which
+   * a queued release behind it does not share.
+   */
+  derive(
+    document: ProjectDocument,
+    signal?: AbortSignal,
+    context?: Context
+  ): Promise<ProjectDocument['derived']>;
   /**
    * Applies the command for real. False means it was refused. `derived` is
    * the exact rebuild the validation already produced for this command;
@@ -86,6 +96,11 @@ export interface DirectEditCommitOptions<Context = void> {
   ): void;
   /** The edit landed; the target body is the new selection. */
   onCommitted(bodyId: BodyId, context: Context): void;
+  /**
+   * The release was cancelled (`cancel`) before it landed: nothing of it
+   * reached the document. Called for each release cancelled, oldest first.
+   */
+  onCancelled?(value: number, context: Context): void;
   onBusy(busy: boolean): void;
   /**
    * A release queued behind the edit being checked. The host shows it where
@@ -114,6 +129,11 @@ export interface PrecomputedDirectEditDerived {
   baseVersion: number;
   /** Absent when no rebuild was started: the commit derives its own. */
   derived?: ProjectDocument['derived'] | Promise<ProjectDocument['derived']>;
+  /**
+   * Stops the worker rebuild `derived` waits on, when a set-aside release
+   * made it: a resumed release that reuses it is cancelled through it.
+   */
+  abort?: AbortController;
 }
 
 /**
@@ -222,6 +242,18 @@ export interface DirectEditCommit {
   idle(): boolean;
   /** How many releases wait behind the edit being checked. */
   queued(): number;
+  /**
+   * When (`performance.now()`) the check now running started, or null when
+   * none runs: what an indicator of a long wait counts from.
+   */
+  checkingSince(): number | null;
+  /**
+   * Abandons the edit being checked and every release queued behind it:
+   * none of them lands or reports a refusal, and a rebuild of theirs still
+   * queued in the worker is skipped. Too late for an edit already
+   * committing, which lands. Returns how many releases were cancelled.
+   */
+  cancel(): number;
 }
 
 /**
@@ -248,10 +280,7 @@ export function useDirectEditCommit<Context = void>(
   // The edit validating, until it answers. `supersede` takes it out of here,
   // which is how its `run` learns, when the rebuild answers, that it no
   // longer owns the commit, the busy flag or the refusal.
-  const inFlight = useRef<{
-    edit: SupersededDirectEdit | null;
-    startedAt: number;
-  } | null>(null);
+  const inFlight = useRef<InFlightEdit<Context> | null>(null);
   // Set while a validated edit is being committed: too late to set aside.
   const committing = useRef(false);
   // An edit `supersede` set aside, still holding the busy flag up for the
@@ -325,10 +354,26 @@ export function useDirectEditCommit<Context = void>(
     const startedAt = performance.now();
     if (faceDragTraceEnabled())
       traceFaceDrag('release', { value: submittedValue });
-    const record: {
-      edit: SupersededDirectEdit | null;
-      startedAt: number;
-    } = { edit: null, startedAt };
+    const reusable =
+      precomputed !== undefined &&
+      precomputed.baseProjectId === manager.document.projectId &&
+      precomputed.baseVersion === manager.document.version;
+    // A resumed release waits on the rebuild its set-aside run started:
+    // Cancel has to stop that one, not a controller no request has seen.
+    const abort =
+      reusable &&
+      precomputed.derived instanceof Promise &&
+      precomputed.abort &&
+      !precomputed.abort.signal.aborted
+        ? precomputed.abort
+        : new AbortController();
+    const record: InFlightEdit<Context> = {
+      edit: null,
+      startedAt,
+      value: submittedValue,
+      context,
+      abort
+    };
     inFlight.current = record;
     // Whether this run still owns its edit. Read after every await.
     const owned = () => inFlight.current === record;
@@ -339,20 +384,15 @@ export function useDirectEditCommit<Context = void>(
       const checked = resolvedOn(command, current);
       checked.validate(current);
       const preview = checked.apply(current);
-      const shared =
-        precomputed !== undefined &&
-        precomputed.baseProjectId === current.projectId &&
-        precomputed.baseVersion === current.version
-          ? precomputed.derived
-          : undefined;
+      const shared = reusable ? precomputed.derived : undefined;
       const pending =
         shared === undefined
-          ? host.derive(preview)
+          ? host.derive(preview, abort.signal, context)
           : shared instanceof Promise
             ? // A shared rebuild that failed outright (worker or kernel error,
               // not a refusal) says nothing about this command: derive it
               // afresh, exactly as a commit without a preview would.
-              shared.catch(() => host.derive(preview))
+              shared.catch(() => host.derive(preview, abort.signal, context))
             : Promise.resolve(shared);
       // Never an unhandled rejection: a set-aside edit is awaited by no one.
       pending.catch(() => undefined);
@@ -368,15 +408,28 @@ export function useDirectEditCommit<Context = void>(
         precomputed: {
           baseProjectId: current.projectId,
           baseVersion: current.version,
-          derived: pending
+          derived: pending,
+          abort
         }
       };
-      const derived = await pending;
+      // Cancelled: answer now, not when a rebuild no one waits for ends (a
+      // shared preview rebuild cannot be stopped from here).
+      const cancelled = new Promise<never>((_, reject) => {
+        abort.signal.addEventListener(
+          'abort',
+          () => reject(new Error('Edit cancelled.')),
+          { once: true }
+        );
+      });
+      cancelled.catch(() => undefined);
+      const derived = await Promise.race([pending, cancelled]);
       if (!owned()) return false;
       if (faceDragTraceEnabled())
         traceFaceDrag('validated', {
           value: submittedValue,
-          ms: performance.now() - startedAt
+          ms: performance.now() - startedAt,
+          // The history path the check took (`ValidationRebuild`).
+          ...validationRebuilds.get(derived)
         });
       const moved = () =>
         host.manager() !== manager ||
@@ -409,7 +462,11 @@ export function useDirectEditCommit<Context = void>(
               rebuilds += 1
             ) {
               route.command.validate(current);
-              const routed = await host.derive(route.command.apply(current));
+              const routed = await host.derive(
+                route.command.apply(current),
+                abort.signal,
+                context
+              );
               if (!owned()) return false;
               // Placed earlier in history, the route replays features the
               // first never touched: none of them may stop building.
@@ -533,6 +590,35 @@ export function useDirectEditCommit<Context = void>(
     queued() {
       return queue.current.length;
     },
+    checkingSince() {
+      return inFlight.current?.startedAt ?? null;
+    },
+    cancel() {
+      const host = optionsRef.current;
+      const active = committing.current ? null : inFlight.current;
+      const waiting = queue.current.splice(0);
+      let cancelled = 0;
+      if (active) {
+        // Its run reads this when its rebuild answers: no longer its edit.
+        inFlight.current = null;
+        active.abort.abort();
+        if (faceDragTraceEnabled())
+          traceFaceDrag('cancelled', {
+            value: active.value,
+            ms: performance.now() - active.startedAt
+          });
+        host.onCancelled?.(active.value, active.context);
+        cancelled += 1;
+      }
+      for (const release of waiting) {
+        release.resolve(false);
+        host.onCancelled?.(release.args.submittedValue, release.context);
+        cancelled += 1;
+      }
+      // An edit committing keeps the flag; it lowers it as it lands.
+      if (cancelled > 0 && !busy() && !setAside.current) host.onBusy(false);
+      return cancelled;
+    },
     run(
       command,
       targetBodyId,
@@ -588,6 +674,14 @@ export function useDirectEditCommit<Context = void>(
       return execute(manager, args, host.onValidationStart(submittedValue));
     }
   };
+}
+
+interface InFlightEdit<Context> {
+  edit: SupersededDirectEdit | null;
+  startedAt: number;
+  value: number;
+  context: Context;
+  abort: AbortController;
 }
 
 interface RunArgs {
