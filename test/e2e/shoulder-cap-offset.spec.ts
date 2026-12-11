@@ -295,16 +295,18 @@ test(
     page.on('pageerror', (error) => errors.push(error.message));
     await importShoulder(page);
     let height = 19.1;
-    let count = 1;
+    // The first Total adds the shoulder's Offset face; every later one on
+    // the same shoulder folds into it, one undo step each.
+    const count = 2;
     for (const target of [21.7, 24.1, 24.6, 23.1, 20, 24.1]) {
-      await offsetTo(page, height, target, ++count);
+      await offsetTo(page, height, target, count);
       await verifyExport(page, target, target > 21.7 ? 19 : 16);
       height = target;
     }
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
-    await featureCount(page, count - 1);
     await verifyExport(page, 20, 16);
+    await featureCount(page, count);
     await page.getByRole('button', { name: 'Redo', exact: true }).click();
     await featureCount(page, count);
     await verifyExport(page, 24.1, 19);

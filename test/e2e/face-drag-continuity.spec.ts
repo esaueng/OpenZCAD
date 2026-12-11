@@ -1206,9 +1206,13 @@ test('a commit reads as complete while its follow-up rebuild analyses', async ({
     requestAnimationFrame(sample);
   });
   await drag(2);
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Offset face' })
-  ).toHaveCount(2, { timeout: 30_000 });
+  // A second push of the same face folds into its Offset face: the row
+  // reads the sum once the commit lands.
+  const offsetRow = page.locator('.feature-row', {
+    hasText: 'Offset face'
+  });
+  await expect(offsetRow).toContainText('+5 mm', { timeout: 30_000 });
+  await expect(offsetRow).toHaveCount(1);
   await expect
     .poll(() => page.evaluate(() => window.__slowAnalysis!.held))
     .toBeGreaterThan(0);
@@ -1230,9 +1234,8 @@ test('a commit reads as complete while its follow-up rebuild analyses', async ({
   await expect
     .poll(() => page.evaluate(() => window.__slowAnalysis!.held))
     .toBeGreaterThan(held);
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Offset face' })
-  ).toHaveCount(2);
+  await expect(offsetRow).toHaveCount(1);
+  await expect(offsetRow).toContainText('+5 mm');
   await drag(-1);
   await expect(
     page.getByRole('region', { name: 'Offset Face operation' })
@@ -1243,9 +1246,8 @@ test('a commit reads as complete while its follow-up rebuild analyses', async ({
   });
   // The set-aside check answers into nothing.
   await page.waitForTimeout(1000);
-  await expect(
-    page.locator('.feature-row-main', { hasText: 'Offset face' })
-  ).toHaveCount(2);
+  await expect(offsetRow).toHaveCount(1);
+  await expect(offsetRow).toContainText('+5 mm');
   await expect.poll(() => renderedMinimumY(canvas)).toBeCloseTo(-5, 3);
   await expect(
     page.getByText('still rebuilding', { exact: false })
