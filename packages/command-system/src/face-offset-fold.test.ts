@@ -343,6 +343,31 @@ describe('a repeat push/pull of the newest Offset face', () => {
       expect.objectContaining({ offset: 5 }),
       expect.objectContaining({ offset: -2 })
     ]);
+    // An account save echoed during the check: the same model at the same
+    // version, deserialized afresh. It folds, as the check that passed it
+    // did, and the history is the one the check validated.
+    const echoed = JSON.parse(JSON.stringify(planned)) as ProjectDocument;
+    expect(echoed.nodes).not.toBe(planned.nodes);
+    expect(resolveCommand(again, echoed).kind).toBe('feature.update');
+    const saved = new CommandManager(planned);
+    saved.document = { ...echoed, derived: planned.derived };
+    saved.execute(again);
+    expect(offsetRows(saved.document)).toEqual([
+      expect.objectContaining({ offset: 3 })
+    ]);
+    // Echoed with different content at that version: not the model the
+    // build ran on.
+    const echoedBlock = listFeaturesInOrder(echoed)[0];
+    if (
+      echoedBlock?.kind === 'feature' &&
+      echoedBlock.data.featureKind === 'primitive'
+    )
+      echoedBlock.data.dimensions = {
+        ...echoedBlock.data.dimensions,
+        width: 3
+      };
+    else throw new Error('Expected the block feature.');
+    expect(resolveCommand(again, echoed).kind).toBe('feature.direct-edit');
     // Only derived state attached since: still the same model, so it folds.
     const rebuilt = new CommandManager(planned);
     rebuilt.commitDerivedState({ ...planned.derived });

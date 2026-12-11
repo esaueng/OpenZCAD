@@ -1,7 +1,8 @@
 import {
   authoredDirectEdit,
   findFeature,
-  listFeaturesInOrder
+  listFeaturesInOrder,
+  sameJson
 } from '@openzcad/document-core';
 import {
   isFeatureRollbackSuppressed,
@@ -110,10 +111,8 @@ export function faceOffsetFoldTarget(
 
 /**
  * A planner's word that `featureId` built cleanly, and the model it was
- * given for. Documents are never changed in place, so an edit, an undo or
- * a transaction step replaces `nodes` or `featureOrder` (where rollback and
- * suppression live too) and a commit bumps `version`: a document that
- * matches all of them is the model the build ran on.
+ * given for: the project and version, and that version's feature records
+ * and order (where rollback and suppression live too).
  */
 export interface FaceOffsetFoldPermission {
   readonly featureId: FeatureId;
@@ -123,17 +122,40 @@ export interface FaceOffsetFoldPermission {
   readonly featureOrder: ProjectDocument['featureOrder'];
 }
 
-/** Whether `permission` was given for exactly the model `document` holds. */
+/**
+ * Whether `permission` was given for the model `document` holds.
+ *
+ * A commit or an undo bumps the version. A step earlier in the same
+ * transaction keeps it but changes the model, so the records must match
+ * too: by reference when the document is the one planned on, otherwise by
+ * content. An account save that lands during the check installs the same
+ * model, freshly deserialized, at the same version; the app keeps it as
+ * the same model (its geometry and checks are keyed by version), and so
+ * must this, or the commit would resolve differently from the check that
+ * passed it. Too large to compare is treated as another model.
+ */
 function grantedFor(
   permission: FaceOffsetFoldPermission,
   document: ProjectDocument
 ): boolean {
-  return (
-    permission.projectId === document.projectId &&
-    permission.version === document.version &&
+  if (
+    permission.projectId !== document.projectId ||
+    permission.version !== document.version
+  )
+    return false;
+  if (
     permission.nodes === document.nodes &&
     permission.featureOrder === document.featureOrder
-  );
+  )
+    return true;
+  try {
+    return (
+      sameJson(permission.featureOrder, document.featureOrder) &&
+      sameJson(permission.nodes, document.nodes)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
