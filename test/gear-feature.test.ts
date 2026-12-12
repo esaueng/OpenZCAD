@@ -1034,6 +1034,131 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
     });
   });
 
+  // Review of #3213: each form's advice names a remedy that builds it, and
+  // leaves out one that does not (`unhelpful`).
+  it.each<{
+    label: string;
+    gear: Partial<GearInput>;
+    code: string;
+    advice: string;
+    remedies: Partial<GearInput>[];
+    unhelpful?: Partial<GearInput>[];
+  }>([
+    {
+      label: 'a worm whose root land closes',
+      gear: {
+        gearType: 'worm',
+        teeth: 4,
+        diameterFactor: 6,
+        faceWidth: 26,
+        pressureAngleDeg: 30,
+        backlash: 0
+      },
+      code: 'gear:root-land-closed',
+      advice:
+        'Worm: Neighbouring thread turns meet at the root. Use a smaller pressure angle, fewer starts or more backlash.',
+      remedies: [{ pressureAngleDeg: 25 }, { teeth: 1 }],
+      // A larger diameter factor can close a worm's root land further.
+      unhelpful: [{ diameterFactor: 7 }]
+    },
+    {
+      label: 'a pointed enveloping worm',
+      gear: {
+        gearType: 'enveloping-worm',
+        teeth: 2,
+        mateTeeth: 10,
+        diameterFactor: 10,
+        faceWidth: 8,
+        pressureAngleDeg: 32,
+        backlash: 0
+      },
+      code: 'gear:pointed-tip',
+      advice:
+        'Enveloping worm: The thread comes to a point before its tip. Use less backlash or a smaller pressure angle.',
+      remedies: [{ pressureAngleDeg: 27 }],
+      // Its thread section is the same whatever its starts or factor.
+      unhelpful: [{ teeth: 1 }, { diameterFactor: 14 }]
+    },
+    {
+      label: 'an enveloping worm whose root land closes',
+      gear: {
+        gearType: 'enveloping-worm',
+        teeth: 2,
+        mateTeeth: 30,
+        diameterFactor: 10,
+        faceWidth: 8,
+        dedendum: 1.6,
+        pressureAngleDeg: 30,
+        backlash: 0
+      },
+      code: 'gear:root-land-closed',
+      advice:
+        'Enveloping worm: Neighbouring thread turns meet at the root. Use a smaller pressure angle or more backlash.',
+      remedies: [{ pressureAngleDeg: 25 }, { backlash: 0.3 }]
+    },
+    {
+      label: 'a pointed worm wheel',
+      gear: {
+        gearType: 'worm-wheel',
+        teeth: 5,
+        mateTeeth: 1,
+        diameterFactor: 4,
+        faceWidth: 5,
+        pressureAngleDeg: 30,
+        backlash: 0
+      },
+      code: 'gear:pointed-tip',
+      advice:
+        'Worm wheel: The teeth come to a point before the tip circle. Use more teeth, less backlash or a smaller pressure angle.',
+      remedies: [{ teeth: 10 }, { pressureAngleDeg: 25 }]
+    },
+    {
+      label: 'a pointed enveloping wheel',
+      gear: {
+        gearType: 'enveloping-wheel',
+        teeth: 30,
+        mateTeeth: 1,
+        diameterFactor: 10,
+        wormLength: 20,
+        faceWidth: 10,
+        backlash: 1.5
+      },
+      code: 'gear:pointed-tip',
+      advice:
+        'Enveloping wheel: The teeth come to a point before the tip circle. Use more teeth or less backlash.',
+      remedies: [{ teeth: 60 }, { backlash: 0.8 }],
+      unhelpful: [{ pressureAngleDeg: 15 }]
+    },
+    {
+      label: 'a ring whose root land closes',
+      gear: {
+        gearType: 'internal',
+        teeth: 20,
+        rimDiameter: 61,
+        pressureAngleDeg: 20,
+        backlash: 0
+      },
+      code: 'gear:root-land-closed',
+      advice:
+        'Gear: Neighbouring teeth meet at the root. Reduce the root fillet or the dedendum, or use more backlash.',
+      remedies: [{ backlash: 0.3 }]
+    }
+  ])(
+    'advises $label in remedies that build it',
+    async ({ gear, code, advice, remedies, unhelpful = [] }) => {
+      expect(await refusalOf(gear)).toEqual({
+        code,
+        advice: `Feature "Gear 1": ${advice}`
+      });
+      for (const remedy of remedies) {
+        expect(await refusalOf({ ...gear, ...remedy })).toBeNull();
+      }
+      for (const change of unhelpful) {
+        expect((await refusalOf({ ...gear, ...change }))?.code).toBe(code);
+      }
+    }
+  );
+
   it('cuts teeth along a cylinder, keeping its diameter', async () => {
     const base = addPrimitiveFeature(
       createProjectDocument('Shaft', toUserId('user_gear')),
