@@ -769,10 +769,16 @@ export function ComponentDetails({
   component,
   unavailable,
   rowPart,
+  staleNote,
   onInstanceAdded,
   onRename
 }: AssemblyDetailsProps & {
   component: AssemblyComponent;
+  /**
+   * #2185: why its source has no geometry (deleted, or failed to rebuild
+   * and naming the feature to repair), from `staleSourceFlag`.
+   */
+  staleNote?: string;
   onInstanceAdded(componentId: string): void;
   /**
    * F06 (#2463): the part's own configuration row failed to build, so the
@@ -860,7 +866,8 @@ export function ComponentDetails({
         <p className="assembly-banner" role="status">
           <TriangleAlert size={14} aria-hidden="true" />
           <span>
-            {component.name} has a stale source. Its body no longer resolves.
+            {staleNote ??
+              `${component.name} has a stale source. Its body no longer resolves.`}
           </span>
         </p>
       ) : unavailable ? (

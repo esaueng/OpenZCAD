@@ -108,7 +108,9 @@ describe('AssemblyPanel (one left sidebar)', () => {
 
     for (const name of ['Blade A', 'Blade A 2']) {
       const row = parts.getByText(name, { exact: true }).closest('li')!;
-      expect(within(row).getByText('Stale source')).toBeVisible();
+      // #2185: a source that is gone says so, not that it needs repair.
+      expect(within(row).getByText('Body deleted')).toBeVisible();
+      expect(within(row).queryByText('Needs repair')).toBeNull();
       expect(
         within(row).getByRole('button', { name: `Activate ${name}` })
       ).toBeDisabled();
@@ -116,6 +118,39 @@ describe('AssemblyPanel (one left sidebar)', () => {
     const joints = within(screen.getByRole('region', { name: 'Joints' }));
     expect(joints.getByText('Pivot', { exact: true })).toBeVisible();
     expect(joints.getByText('Stale source')).toBeVisible();
+  });
+
+  it('says a part whose source failed to rebuild needs repair, naming the feature (#2185)', () => {
+    const fixture = scissorsManager({ joint: true });
+    // The rebuild built Blade B only: Blade A's feature, body and part
+    // are all still in the document, as after a root-land failure.
+    renderPanel({
+      ...fixture,
+      live: () =>
+        withLiveBodies(fixture.manager.document, { [fixture.b]: 'Blade B' })
+    });
+    const parts = within(screen.getByRole('region', { name: 'Parts' }));
+    const row = parts.getByText('Blade A', { exact: true }).closest('li')!;
+    const flag = within(row).getByText('Needs repair');
+    expect(flag).toBeVisible();
+    expect(flag).toHaveAttribute(
+      'title',
+      'Blade A failed to rebuild. Repair it in Build to bring this part back.'
+    );
+    expect(within(row).queryByText('Body deleted')).toBeNull();
+    expect(
+      within(row).getByRole('button', { name: 'Activate Blade A' })
+    ).toBeDisabled();
+    // Its details say the same, and the part and its joint are kept.
+    fireEvent.click(within(row).getByText('Blade A', { exact: true }));
+    expect(
+      within(row).getByText(
+        'Blade A failed to rebuild. Repair it in Build to bring this part back.'
+      )
+    ).toBeVisible();
+    expect(fixture.manager.document.assembly?.components).toHaveLength(2);
+    const joints = within(screen.getByRole('region', { name: 'Joints' }));
+    expect(joints.getByText('Pivot', { exact: true })).toBeVisible();
   });
 
   it('lists the bill of materials and downloads it as CSV (AS03)', () => {

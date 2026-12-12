@@ -47,6 +47,10 @@ import {
 import type { InterferenceRows } from '../../lib/assembly/interferenceRows';
 import type { AssemblyUnavailablePart } from '../../lib/assembly/componentRows';
 import {
+  assemblyStaleSource,
+  staleSourceFlag
+} from '../../lib/assembly/staleSource';
+import {
   assemblyStatusChip,
   jointValueSummary,
   JOINT_KIND_META,
@@ -540,6 +544,16 @@ function AssemblyLists({
           <ul className="assembly-list">
             {set.components.map((component) => {
               const missing = bodyByComponent.get(component.id) === null;
+              // #2185: a deleted source and one that failed to rebuild
+              // differ: repairing the latter brings the same part back.
+              const stale = missing
+                ? staleSourceFlag(
+                    assemblyStaleSource(
+                      displayDocument ?? document,
+                      component.bodyId
+                    )
+                  )
+                : null;
               const unavailable = unavailableParts?.get(component.id);
               const selected = selectedComponentIds.includes(component.id);
               const expanded = component.id === selectedComponentId;
@@ -604,13 +618,13 @@ function AssemblyLists({
                         <span className="assembly-row-name">
                           {component.name}
                         </span>
-                        {missing ? (
+                        {stale ? (
                           <span
                             className="assembly-row-flag"
-                            title="The source body no longer resolves"
+                            title={stale.title}
                           >
                             <TriangleAlert size={12} aria-hidden="true" />
-                            Stale source
+                            {stale.label}
                           </span>
                         ) : unavailable ? (
                           <span
@@ -695,6 +709,7 @@ function AssemblyLists({
                     <ComponentDetails
                       {...detailProps}
                       component={component}
+                      {...(stale ? { staleNote: stale.title } : {})}
                       onInstanceAdded={(id) => {
                         focusNewInstance.current = id;
                         assemblyRuntime.selectComponent(id);
