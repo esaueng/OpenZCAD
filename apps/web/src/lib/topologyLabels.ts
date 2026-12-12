@@ -181,10 +181,16 @@ export function faceLabelSegments(
   topologyId?: string
 ): readonly LabelSegment[] {
   const match = findFace(body, hash, topologyId);
-  if (!match) {
-    return textLabelSegments('Face');
-  }
-  const { face, index } = match;
+  return match
+    ? faceEntryLabelSegments(match.face, match.index)
+    : textLabelSegments('Face');
+}
+
+/** {@link faceLabelSegments} of a face already found, at `index`. */
+function faceEntryLabelSegments(
+  face: FaceTopology,
+  index: number
+): readonly LabelSegment[] {
   const geometry = face.geometry;
   if (
     geometry?.featureType === 'blend' &&
@@ -295,6 +301,81 @@ export function edgeLabel(
     return `${directions[0]} · ${directions[1]} edge`;
   }
   return `Edge ${match.index + 1}`;
+}
+
+/**
+ * What #2273's face order reads of a body, measured once per topology: each
+ * face hash's index in the published faces (-1 for a hash two faces share,
+ * which names neither), and whether every face joins every other through
+ * shared edges. Picking every edge of a large body reads it once, not once
+ * per edge.
+ */
+const FACE_ORDER = new WeakMap<
+  object,
+  { at: Map<number, number>; onePiece: boolean }
+>();
+function faceOrder(
+  topology: NonNullable<GeometryBodyRepresentation['topology']>
+) {
+  let known = FACE_ORDER.get(topology);
+  if (!known) {
+    const at = new Map<number, number>();
+    topology.faces.forEach((face, index) =>
+      at.set(face.hash, at.has(face.hash) ? -1 : index)
+    );
+    const root = new Map<number, number>();
+    const find = (hash: number): number => {
+      let top = hash;
+      while (root.has(top) && root.get(top) !== top) top = root.get(top)!;
+      // Every hash on the way now points straight at the root.
+      for (let step = hash; step !== top;) {
+        const next = root.get(step)!;
+        root.set(step, top);
+        step = next;
+      }
+      return top;
+    };
+    for (const edge of topology.edges) {
+      const [first, ...rest] = edge.adjacentFaceHashes ?? [];
+      for (const other of rest) root.set(find(other), find(first!));
+    }
+    known = {
+      at,
+      onePiece:
+        new Set(topology.faces.map((face) => find(face.hash))).size === 1
+    };
+    FACE_ORDER.set(topology, known);
+  }
+  return known;
+}
+
+/**
+ * #2273: the names of the two faces an edge bounds, in the kernel's own
+ * order. A two-distance chamfer puts its Distance on the first and its
+ * Second distance on the second. `adjacentFaceHashes` is sorted by hash, so
+ * it cannot tell them apart; the kernel lists an edge's faces in the order
+ * of the solid's faces, which is the order the body publishes them in.
+ *
+ * Null when that cannot be told: a face does not resolve, the edge (of
+ * `body`) does not border two distinct faces, the body is in more than one
+ * piece (several solids are fused before a blend, which reorders faces), or
+ * the two faces read the same name ("Planar face" twice tells nobody which).
+ */
+export function edgeFacesInKernelOrder(
+  body: GeometryBodyRepresentation | undefined,
+  edge: Pick<EdgeTopology, 'adjacentFaceHashes'>
+): readonly [string, string] | null {
+  const topology = body?.topology;
+  const faces = [...new Set(edge.adjacentFaceHashes)];
+  if (!topology || faces.length !== 2) return null;
+  const { at, onePiece } = faceOrder(topology);
+  const order = faces.map((face) => at.get(face) ?? -1);
+  if (order.includes(-1) || !onePiece) return null;
+  if (order[0]! > order[1]!) order.reverse();
+  const [first, second] = order.map((index) =>
+    labelSegmentsText(faceEntryLabelSegments(topology.faces[index]!, index))
+  );
+  return first === second ? null : [first!, second!];
 }
 
 /** Between an owner and the face or edge it owns: "Box 1 · Top face". */

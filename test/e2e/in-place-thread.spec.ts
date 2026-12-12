@@ -2,9 +2,10 @@ import {
   addPrimitiveFeature,
   booleanBodies,
   createProjectDocument,
-  listFeaturesInOrder
+  listFeaturesInOrder,
+  transformBody
 } from '@openzcad/document-core';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import { toUserId, type BodyId, type ProjectDocument } from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
   test,
@@ -42,6 +43,17 @@ function boss(radius = 6): ProjectDocument {
       dimensions: { radius, height: 12 }
     }
   );
+}
+
+/** The boss placed by an upstream Transform, which History text can move. */
+function placedBoss(): ProjectDocument {
+  const document = boss();
+  return transformBody(document, {
+    name: 'Place the boss',
+    targetBodyId: document.bodyOrder.at(-1) as BodyId,
+    translation: { x: 20, y: 0, z: 0 },
+    rotationDeg: { x: 0, y: 0, z: 0 }
+  }).document;
 }
 
 function bore(): ProjectDocument {
@@ -333,6 +345,97 @@ test(
     const [edited, ...others] = await storedThreads(page);
     expect(others).toHaveLength(0);
     expect(Number(edited?.length)).toBeCloseTo(8.25, 6);
+  }
+);
+
+test(
+  'Edit Thread moves its arrow with the face when History as text moves the body (#2270)',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(300_000);
+    await stubApi(page, { panelLayout: MODEL_ONLY });
+    const canvas = await openDocument(page, placedBoss());
+    const more = page.getByRole('button', { name: /^More tools/ });
+    if ((await more.getAttribute('aria-expanded')) !== 'true')
+      await more.click();
+    await pressTool(page, /^Thread\b/);
+    await setSelectionFilter(page, 'Face');
+    await clickWorldPoint(page, [20, -6, 10]);
+    const bar = page.getByRole('group', { name: 'Thread command' });
+    // A stored length, as in the report: the arrow stops short of the face.
+    await enterCommandValue(page, 'length', '10');
+    await expect(page.getByTestId('command-handle-length')).toHaveText(
+      'Length 10 mm'
+    );
+    await expect(bar.getByRole('button', { name: /Done/ })).toBeEnabled({
+      timeout: 120_000
+    });
+    await finishInPlaceCommand(page, 'Thread');
+    await setSelectionFilter(page, 'Any');
+
+    // Edit Thread from its row, and keep it open.
+    await revealModelPanel(page, 'History');
+    const history = modelPanel(page, 'History');
+    const openEdit = async () => {
+      await history
+        .locator('.feature-row', { hasText: 'Thread' })
+        .locator('.feature-row-main')
+        .click();
+      const edit = page.getByRole('group', { name: 'Edit Thread command' });
+      await expect(edit.getByRole('button', { name: /Done/ })).toBeEnabled({
+        timeout: 120_000
+      });
+      await waitForStillViewport(page);
+      return edit;
+    };
+    const grip = async () => (await commandHandles(canvas)).length!;
+    const edit = await openEdit();
+    const before = await grip();
+    expect(before.value).toBeCloseTo(10, 6);
+
+    // The upstream Transform moves the boss 6 along X, applied as text: the
+    // face keeps its lineage, its length and its radial.
+    await history.getByRole('button', { name: 'History as text' }).click();
+    const dialog = page.getByRole('dialog', { name: 'History as text' });
+    const text = dialog.getByLabel(/History text, \d+ lines/);
+    const printed = await text.inputValue();
+    expect(printed).toContain('translation: { x: 20, y: 0, z: 0 }');
+    await text.fill(
+      printed.replace(
+        'translation: { x: 20, y: 0, z: 0 }',
+        'translation: { x: 26, y: 0, z: 0 }'
+      )
+    );
+    await dialog.getByRole('button', { name: 'Check' }).click();
+    await dialog.getByRole('button', { name: 'Apply' }).click();
+    await expect(dialog.getByRole('status')).toHaveText(
+      'Applied as one undo step.',
+      { timeout: 60_000 }
+    );
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(edit).toBeVisible();
+
+    // The still-open arrow follows the rebuilt face: off its old place...
+    await expect
+      .poll(
+        async () => {
+          const now = await grip();
+          return Math.hypot(now.x - before.x, now.y - before.y);
+        },
+        { timeout: 60_000 }
+      )
+      .toBeGreaterThan(20);
+    await waitForStillViewport(page);
+    const followed = await grip();
+    // ...to where reopening the editor on the same model puts it.
+    await edit.getByRole('button', { name: 'Cancel' }).click();
+    await expect(edit).toHaveCount(0);
+    await openEdit();
+    const reopened = await grip();
+    expect(followed.value).toBeCloseTo(10, 6);
+    expect(reopened.value).toBeCloseTo(10, 6);
+    expect(Math.abs(reopened.x - followed.x)).toBeLessThan(2);
+    expect(Math.abs(reopened.y - followed.y)).toBeLessThan(2);
   }
 );
 

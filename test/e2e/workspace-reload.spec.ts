@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import {
   test,
   expect,
@@ -6,6 +7,18 @@ import {
   createPrimitiveInPlace,
   expectBodyCount
 } from './openzcad-fixtures';
+
+/**
+ * Waits until the box's write has landed on the device. A reload while it
+ * is still in flight meets the workspace's "not yet saved" beforeunload
+ * prompt, which Playwright accepts when no dialog handler is set, and the
+ * page reopened the project without the box.
+ */
+async function savedOnDevice(page: Page) {
+  await expect(
+    page.getByRole('status', { name: 'Saved', exact: true })
+  ).toBeVisible();
+}
 
 for (const width of [1440, 390]) {
   test(`reload reveals the model and lazy workspace surfaces together at ${width}px`, async ({
@@ -17,6 +30,7 @@ for (const width of [1440, 390]) {
     await createProject(page, 'Reload workspace');
     await createPrimitiveInPlace(page, 'box');
     await expectBodyCount(page, 1);
+    await savedOnDevice(page);
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -78,6 +92,7 @@ test('offline boot keeps restoring a saved local workspace without a connection 
   await createProject(page, 'Offline local restore');
   await createPrimitiveInPlace(page, 'box');
   await expectBodyCount(page, 1);
+  await savedOnDevice(page);
   let release!: () => void;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -116,6 +131,7 @@ for (const width of [1440, 390]) {
     await createProject(page, 'Drawing reload');
     await createPrimitiveInPlace(page, 'box');
     await expectBodyCount(page, 1);
+    await savedOnDevice(page);
     await page
       .getByRole('group', { name: 'Workspace mode' })
       .getByRole('button', { name: /^Draw(?: —|$)/ })

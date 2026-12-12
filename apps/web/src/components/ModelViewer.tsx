@@ -8581,7 +8581,8 @@ export function ModelViewer({
           points?: [number, number, number][];
           resolve?: (value: {
             box: { min: number[]; max: number[] } | null;
-            points: { x: number; y: number }[];
+            /** Page pixels, and `z` the point's depth in clip space (−1…1). */
+            points: { x: number; y: number; z: number }[];
             /** A world point on each ghost plane no other one covers. */
             ghostPlanePoints: Record<string, number[] | null> | null;
           }) => void;
@@ -8639,7 +8640,8 @@ export function ModelViewer({
           );
           return {
             x: rect.left + ((projected.x + 1) / 2) * rect.width,
-            y: rect.top + ((1 - projected.y) / 2) * rect.height
+            y: rect.top + ((1 - projected.y) / 2) * rect.height,
+            z: projected.z
           };
         })
       });

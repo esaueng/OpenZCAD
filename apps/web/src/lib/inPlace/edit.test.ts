@@ -63,7 +63,7 @@ import {
   resolveNewAxis
 } from './tools';
 import { inPlacePanelState } from './panel';
-import { edgePickOf, refreshedEdgePicks } from './blendEdgeRemap';
+import { edgePickOf, refreshedEdgePicks } from './edgePick';
 import { refreshEdgeFormReferencesForCommit } from '../topologyResolution';
 
 const BODY = 'body_a' as BodyId;
@@ -2568,7 +2568,14 @@ describe('an untouched edit writes the feature back as stored', () => {
       points: [16, 0, 0, 12, 0, 0],
       reference: named([12, 0, 0], [16, 0, 0])
     } as unknown as EdgeTopology;
-    const live = (bodyId: string) => edgePickOf(bodyId as BodyId, turned, null);
+    const live = (bodyId: string) =>
+      edgePickOf(
+        bodyId as BodyId,
+        { topology: { edges: [turned], faces: [] } } as never,
+        undefined,
+        21,
+        () => null
+      )!;
     const context: InPlaceEditContext = {
       ...EDIT_CTX,
       edge: (bodyId, hash) => (hash === 21 ? live(bodyId) : null)
@@ -2647,12 +2654,12 @@ describe('an untouched edit writes the feature back as stored', () => {
         points: [0, 0, 0, ...to],
         reference: named(31, to)
       } as unknown as EdgeTopology;
-      const body = { topology: { edges: [rebuilt] } };
+      const body = { topology: { edges: [rebuilt], faces: [] } };
       const live = (bodyId: string) =>
-        edgePickOf(bodyId as BodyId, rebuilt, {
+        edgePickOf(bodyId as BodyId, body as never, undefined, 31, () => ({
           min: { x: 0, y: -20, z: -1 },
           max: { x: 2, y: 20, z: 1 }
-        });
+        }))!;
       const context: InPlaceEditContext = {
         ...EDIT_CTX,
         edge: (bodyId) => live(bodyId)

@@ -574,6 +574,7 @@ describe('unitsConversionWriteAccess', () => {
     const record: ProjectStorageOwnership & { holds: number } = {
       projectId,
       owned: false,
+      acquisition: 1,
       settled: Promise.resolve(),
       holds: 0,
       retain: () => {

@@ -1,11 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BodyId, EdgeTopology } from '@openzcad/shared';
-import {
-  blendInputPredecessor,
-  edgePickOf,
-  refreshedEdgePicks,
-  remappedBlendEdge
-} from './blendEdgeRemap';
+import { blendInputPredecessor, remappedBlendEdge } from './blendEdgeRemap';
 import type { EdgePick } from './tools';
 
 const target = 'body_input' as BodyId;
@@ -152,38 +147,5 @@ describe('blend input predecessor', () => {
       })
     ).toBeNull();
     expect(holder(line(97, [10, 0, 44], [10, 0, 44]), INPUT)).toBeNull();
-  });
-});
-
-describe('edge picks follow the model (#2286)', () => {
-  it('records both drawn ends of the edge', () => {
-    expect(
-      edgePickOf(target, line(1, [0, 0, 44], [60, 0, 44]), null)
-    ).toMatchObject({
-      start: { x: 0, y: 0, z: 44 },
-      end: { x: 60, y: 0, z: 44 }
-    });
-  });
-
-  it('re-places a pick whose near end alone moved', () => {
-    // A two-point polyline's middle sample is its far end, so only the near
-    // end says the edge grew: without it the pick, and the fillet station
-    // placed from it, stayed where the edge was.
-    const stored = edgePickOf(target, line(1, [0, 0, 44], [60, 0, 44]), null);
-    const grown = line(1, [-20, 0, 44], [60, 0, 44]);
-    const representations = {
-      [target]: { topology: { edges: [grown] } }
-    } as never;
-    const pick = (bodyId: string) => edgePickOf(bodyId as BodyId, grown, null);
-    const { edges, moved } = refreshedEdgePicks(
-      [stored],
-      representations,
-      pick
-    );
-    expect(moved).toBe(true);
-    expect(edges[0]?.start).toEqual({ x: -20, y: 0, z: 44 });
-    const again = refreshedEdgePicks(edges, representations, pick);
-    expect(again.moved).toBe(false);
-    expect(again.edges[0]).toBe(edges[0]);
   });
 });

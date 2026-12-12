@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { BodyRepresentation } from '@openzcad/shared';
 import {
+  edgeFacesInKernelOrder,
   edgeLabel,
   edgeLength,
   edgeLengthMeasurement,
@@ -210,6 +211,89 @@ describe('edgeLabel / edgeLength', () => {
       value: 6.999_999_999,
       quality: 'exact-kernel'
     });
+  });
+});
+
+describe('edgeFacesInKernelOrder (#2273)', () => {
+  // Faces 1–4 joined into one piece by edges 11 (1|2), 13 (2|3), 14 (3|4).
+  const joined = (edge11: number[]) => {
+    const body = makeBody();
+    body.topology!.edges = [
+      {
+        topologyId: 'edge:1',
+        hash: 11,
+        points: [],
+        adjacentFaceHashes: edge11
+      },
+      {
+        topologyId: 'edge:3',
+        hash: 13,
+        points: [],
+        adjacentFaceHashes: [2, 3]
+      },
+      { topologyId: 'edge:4', hash: 14, points: [], adjacentFaceHashes: [3, 4] }
+    ];
+    return body;
+  };
+  const named = (body: BodyRepresentation | undefined, hash: number) =>
+    edgeFacesInKernelOrder(
+      body,
+      body?.topology?.edges.find((edge) => edge.hash === hash) ?? {}
+    );
+
+  it('names the two faces in the order the body publishes them, not by hash', () => {
+    // adjacentFaceHashes is sorted by hash; the kernel lists face 3 first
+    // only if the body does. Swap the published order of faces 1 and 2.
+    const body = joined([1, 2]);
+    expect(named(body, 11)).toEqual(['Top face', 'Bottom face']);
+    const faces = body.topology!.faces;
+    [faces[0], faces[1]] = [faces[1]!, faces[0]!];
+    expect(named(body, 11)).toEqual(['Bottom face', 'Top face']);
+    expect(named(body, 14)).toEqual(['Through hole Ø8', 'Face 4']);
+  });
+
+  it('says nothing it cannot tell', () => {
+    // A seam borders one face twice; a face that does not resolve; no edge.
+    expect(named(joined([1, 1]), 11)).toBeNull();
+    expect(named(joined([1, 999]), 11)).toBeNull();
+    expect(named(joined([1, 2]), 404)).toBeNull();
+    expect(named(undefined, 11)).toBeNull();
+    expect(
+      edgeFacesInKernelOrder(undefined, { adjacentFaceHashes: [1, 2] })
+    ).toBeNull();
+  });
+
+  it('says nothing on a body in two pieces, which the blend fuses first', () => {
+    const body = joined([1, 2]);
+    // Faces 1|2 and 3|4 no longer meet: two solids.
+    body.topology!.edges.splice(1, 1);
+    expect(named(body, 11)).toBeNull();
+    expect(named(body, 14)).toBeNull();
+  });
+
+  it('says nothing when the two faces read the same name (review of #3145)', () => {
+    // A box turned 45° about Y: neither face is axis-aligned, so both read
+    // "Planar face" and two fields of that name would tell nobody which.
+    const body = joined([1, 2]);
+    const [top, bottom] = body.topology!.faces;
+    top!.geometry = { ...top!.geometry!, normal: { x: 0.6, y: 0, z: 0.8 } };
+    bottom!.geometry = {
+      ...bottom!.geometry!,
+      normal: { x: 0.8, y: 0, z: -0.6 }
+    };
+    expect(faceLabel(body, 1)).toBe('Planar face');
+    expect(faceLabel(body, 2)).toBe('Planar face');
+    expect(named(body, 11)).toBeNull();
+  });
+
+  it('says nothing of a face whose hash another face shares', () => {
+    const body = joined([1, 2]);
+    // Faces 3 and 4 share a hash: an edge naming it names neither.
+    body.topology!.faces[3]!.hash = 3;
+    body.topology!.edges[2]!.adjacentFaceHashes = [3, 1];
+    expect(named(body, 14)).toBeNull();
+    expect(named(body, 13)).toBeNull();
+    expect(named(body, 11)).toEqual(['Top face', 'Bottom face']);
   });
 });
 

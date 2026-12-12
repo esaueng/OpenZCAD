@@ -103,6 +103,7 @@ import {
 import { referenceImage, type ImageSlot } from './image';
 import type { PlaneEdgePick } from './splitEdgePlane';
 import { faceAlignSpec } from './faceAlign';
+import { chamferSetbackLabels, chamferSetbackSummary } from './chamferSetbacks';
 import type { InPlaceReferenceAlign } from './referenceAlign';
 import { bendSpec, sheetMetalSpec, type SheetMetalRequest } from './sheetMetal';
 import { standardPartSpec, type StandardPartRequest } from './standardPart';
@@ -321,6 +322,11 @@ export interface EdgePick {
    * radii swapped end for end (#2286 review).
    */
   run?: boolean;
+  /**
+   * #2273: the names of the two faces it borders, in the kernel's order
+   * (`edgeFacesInKernelOrder`); null when that order is not known.
+   */
+  faces?: readonly [string, string] | null;
 }
 
 /** A picked body, with the box its handles are placed from. */
@@ -8632,11 +8638,18 @@ const chamfer: InPlaceToolSpec = {
         : {})
     };
   },
-  handles: (slots, _values, _ctx, options) => [
-    ...edgeSizeHandle('distance', slots),
-    ...(options.shape === 'angle' ? edgeEndChip('angle', slots) : []),
-    ...(options.shape === 'two' ? edgeEndChip('distance2', slots) : [])
-  ]
+  // #2273: each distance named by the face it lands on.
+  summary: chamferSetbackSummary,
+  handles: (slots, _values, _ctx, options) =>
+    chamferSetbackLabels(
+      [
+        ...edgeSizeHandle('distance', slots),
+        ...(options.shape === 'angle' ? edgeEndChip('angle', slots) : []),
+        ...(options.shape === 'two' ? edgeEndChip('distance2', slots) : [])
+      ],
+      slots.edges,
+      options.shape
+    )
 };
 
 const PRIMITIVE_TITLES: Record<PrimitiveKind, string> = {
