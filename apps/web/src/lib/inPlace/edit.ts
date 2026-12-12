@@ -500,11 +500,14 @@ export function inPlaceEditSeed(
     hashes: readonly number[],
     references?: readonly FaceTopologyReferenceV5[]
   ) => {
-    for (const [index, hash] of hashes.entries()) {
-      // References run beside the hashes only when there is one per face.
-      const reference =
-        references?.length === hashes.length ? references[index] : undefined;
-      const face = ctx.face(bodyId, hash, reference);
+    // As replay binds them: by the reference saved at each hash (the last,
+    // if two are), and a hash with none by itself. A set may name some faces
+    // and not others (#3245).
+    const byHash = new Map(
+      references?.map((reference) => [reference.currentHash, reference])
+    );
+    for (const hash of hashes) {
+      const face = ctx.face(bodyId, hash, byHash.get(hash));
       if (face) seed.slots.faces.push(face);
       else missing.push('face');
     }

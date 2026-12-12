@@ -32316,7 +32316,11 @@ export function App() {
         } as ModelingOperationFormState,
         modelingFaceOptions(body?.topology, body)
       );
-      const built = modelingFeatureUpdate(edit.featureId, submission);
+      const built = modelingFeatureUpdate(
+        edit.featureId,
+        submission,
+        edit.data
+      );
       if (!built) throw new Error(`${edit.name} cannot be edited this way.`);
       // M11 (v170): the pieces of a Split by several tools, on the bodies
       // the feature has (by position), and fresh ones past them.

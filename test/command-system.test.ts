@@ -20,6 +20,7 @@ import {
   type ExactKernelAdapter
 } from '@openzcad/kernel-adapter/exact';
 import {
+  PROJECT_DOCUMENT_SCHEMA_VERSION,
   toBodyId,
   toFeatureId,
   toSketchId,
@@ -512,6 +513,73 @@ describe('command-system', () => {
       )
     ).toThrow('must uniquely match');
     expect(manager.document.commandLog).toHaveLength(commandCount);
+  });
+
+  it('takes a Shell set that names some openings, never a reference beside none (#3245)', () => {
+    // A project saved before v174, opened as the workspace opens it: stamped
+    // with the current schema, so a v173 client refuses what this edit saves.
+    const legacy = createProjectDocument(
+      'Partial openings',
+      toUserId('user_test')
+    );
+    const manager = new CommandManager(
+      normalizeDocument({ ...legacy, schemaVersion: 173 } as never)
+    );
+    manager.execute(
+      commandFactories.addPrimitive({
+        name: 'Box',
+        primitiveKind: 'box',
+        dimensions: { width: 10, height: 10, depth: 10 }
+      })
+    );
+    const targetBodyId = manager.document.bodyOrder[0]!;
+    // Replay binds 84 by its reference and 7 by its hash.
+    manager.execute(
+      commandFactories.shellBody({
+        name: 'Shell',
+        targetBodyId,
+        openingFaceHashes: [7, 84],
+        openingFaceReferences: [faceReference],
+        thickness: 1
+      })
+    );
+    const shell = listFeaturesInOrder(manager.document).at(-1)!;
+    expect(shell.data).toMatchObject({
+      openingFaceHashes: [7, 84],
+      openingFaceReferences: [faceReference]
+    });
+    // v174 holds such a set: a v173 editor would drop the named face.
+    expect(manager.document.schemaVersion).toBe(
+      PROJECT_DOCUMENT_SCHEMA_VERSION
+    );
+    expect(PROJECT_DOCUMENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(174);
+    const commandCount = manager.document.commandLog.length;
+    // A reference whose hash the set does not hold, or two at one hash.
+    for (const openingFaceReferences of [
+      [{ ...faceReference, currentHash: 9 }],
+      [faceReference, faceReference]
+    ]) {
+      expect(() =>
+        manager.execute(
+          commandFactories.updateFeature({
+            featureId: shell.featureId,
+            data: { openingFaceReferences }
+          })
+        )
+      ).toThrow('must uniquely match');
+    }
+    // An edit's set with none clears the saved references.
+    manager.execute(
+      commandFactories.updateFeature({
+        featureId: shell.featureId,
+        data: { openingFaceHashes: [7] },
+        clearData: ['openingFaceReferences']
+      })
+    );
+    expect(manager.document.commandLog).toHaveLength(commandCount + 1);
+    expect(
+      listFeaturesInOrder(manager.document).at(-1)!.data
+    ).not.toHaveProperty('openingFaceReferences');
   });
 
   it('renames the project through replayable undoable document history', () => {
