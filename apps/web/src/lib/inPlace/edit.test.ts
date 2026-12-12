@@ -2604,6 +2604,108 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(filletEdgeRuns([live(BODY)])).toEqual([false]);
   });
 
+  it.each([
+    {
+      // Turned 180° about x: the same named edge now ends at (1, −10, 0),
+      // and its new witness runs against the stored one.
+      label: 'turned',
+      to: [1, -10, 0],
+      run: false,
+      station: { x: 0.625, y: -6.25, z: 0 }
+    },
+    {
+      // Stretched along its own line: both witnesses run the same way.
+      label: 'stretched',
+      to: [2, 20, 0],
+      run: true,
+      station: { x: 1.25, y: 12.5, z: 0 }
+    }
+  ])(
+    'fillet: an edge rebuilt $label under a new hash keeps its run beside the name Done writes (#2286 review)',
+    ({ to, run, station }) => {
+      const named = (hash: number, end: number[]) => ({
+        kind: 'edge',
+        currentHash: hash,
+        producingFeatureId: 'feat_box',
+        lineageName: 'box.edge.7',
+        witness: {
+          curveType: 'LINE',
+          length: 1,
+          closed: false,
+          endpoints: [[0, 0, 0], end.map((v) => v * 1e6)],
+          midpoint: [0, 0, 0]
+        }
+      });
+      // Stored drawn (0, 0, 0) → (1, 10, 0), witness end 0 to end 1.
+      const stored = named(21, [1, 10, 0]);
+      const rebuilt = {
+        topologyId: 'e31',
+        hash: 31,
+        curve: { type: 'LINE' },
+        points: [0, 0, 0, ...to],
+        reference: named(31, to)
+      } as unknown as EdgeTopology;
+      const live = (bodyId: string) =>
+        edgePickOf(bodyId as BodyId, rebuilt, {
+          min: { x: 0, y: -20, z: -1 },
+          max: { x: 2, y: 20, z: 1 }
+        });
+      const context: InPlaceEditContext = {
+        ...EDIT_CTX,
+        edge: (bodyId) => live(bodyId)
+      };
+      const data: FeatureData = {
+        featureKind: 'fillet',
+        targetBodyId: BODY,
+        edgeHashes: [21],
+        edgeReferences: [stored] as never[],
+        radius: 1,
+        endRadius: 3,
+        radiusLaw: 'scurve',
+        radiusStations: [{ at: 0.625, radius: 4 }],
+        edgeRuns: [true]
+      };
+      const armed = inPlaceEditSeed(
+        feature(data, 'body_f' as BodyId),
+        context
+      )!;
+      const { edges } = refreshedEdgePicks(
+        armed.seed.slots.edges,
+        { [BODY]: { topology: { edges: [rebuilt] } } } as never,
+        (bodyId) => live(bodyId)
+      );
+      const spec = IN_PLACE_TOOL_SPECS.fillet;
+      const slots = { ...EMPTY_SLOTS_FOR_EDIT, edges };
+      const ctx: InPlaceContext = {
+        sketchViews: [],
+        datumAxes: undefined,
+        datumLabel: () => 'Axis',
+        evaluate: EDIT_CTX.evaluate
+      };
+      const request = spec.request(
+        slots,
+        armed.seed.values,
+        armed.seed.options,
+        ctx,
+        armed.seed.values
+      ) as { edgeRuns?: boolean[]; edgeReferences?: { currentHash: number }[] };
+      // Done writes the body's current name for the rebuilt edge, and the
+      // run beside it is stated against that name, not the stored one.
+      expect(request.edgeReferences?.map((name) => name.currentHash)).toEqual([
+        31
+      ]);
+      expect(request.edgeRuns).toEqual([run]);
+      // Against the name written, the kernel runs the edge forward: a run
+      // turned to false is refused by the build, as from the stored name.
+      expect(filletEdgeRuns([live(BODY)])).toEqual([true]);
+      expect(
+        spec
+          .handles(slots, armed.seed.values, ctx, armed.seed.options)
+          .find((handle) => handle.valueId === 'midRadius')?.params
+      ).toMatchObject({ origin: station });
+    }
+  );
+
   it('fillet: an untouched sparse per-vertex fillet writes the same radii back (review)', () => {
     const named = (hash: number, from: number[], to: number[]) => ({
       kind: 'edge',

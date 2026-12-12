@@ -233,8 +233,8 @@ export function edgePickOf(
  * A blend command's edges read again from the model as it is now: by
  * lineage first, and afresh where they stand (the handle's middle and way
  * out, a variable fillet's two ends), so the chips, the station arrow and
- * the highlight follow an edge an update moved or renamed. An edge the model no longer has is
- * dropped.
+ * the highlight follow an edge an update moved or renamed. An edge the model
+ * no longer has is dropped.
  */
 export function refreshedEdgePicks(
   picks: readonly EdgePick[],
@@ -283,6 +283,34 @@ export function refreshedEdgePicks(
           hash: found.entry.hash,
           topologyId: found.entry.topologyId
         };
+    // A reopened fillet's kept run is measured against the name it stands
+    // beside. Rebuilt under a new hash, the edge is written by the name the
+    // body gives it now (`refreshEdgeFormReferencesForCommit`), so that name
+    // comes in with the run restated against it, turned where the two
+    // witnesses run opposite ways: the build then refuses an edge that
+    // turned as it would against the stored name (#2286 review).
+    const named = fresh?.reference;
+    const was = pick.reference?.witness;
+    const now = named?.witness;
+    if (
+      pick.run !== undefined &&
+      found.entry.hash !== pick.hash &&
+      named?.lineageName &&
+      named.currentHash === found.entry.hash &&
+      was &&
+      !was.closed &&
+      now &&
+      !now.closed
+    ) {
+      const [a, b] = was.endpoints;
+      const [c, d] = now.endpoints;
+      const along =
+        (b[0] - a[0]) * (d[0] - c[0]) +
+        (b[1] - a[1]) * (d[1] - c[1]) +
+        (b[2] - a[2]) * (d[2] - c[2]);
+      next.reference = named;
+      next.run = along < 0 ? !pick.run : pick.run;
+    }
     if (placed(next) === placed(pick)) return [pick];
     moved = true;
     return [next];

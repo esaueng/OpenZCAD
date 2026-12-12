@@ -315,7 +315,8 @@ export interface EdgePick {
   start?: Vector3;
   /**
    * The way a reopened fillet stored it running (its `edgeRuns` entry),
-   * kept over the drawn ends until the edge is picked again: an edge an
+   * against the witness of `reference`, kept over the drawn ends until the
+   * edge is picked again: an edge an
    * upstream edit turned is then refused by the build, not built with its
    * radii swapped end for end (#2286 review).
    */
