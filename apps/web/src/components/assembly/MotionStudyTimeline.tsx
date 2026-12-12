@@ -43,6 +43,7 @@ import {
   assemblyRuntime,
   getAssemblyRuntime,
   registerStudyPoseSink,
+  subscribeAssemblyRuntime,
   useAssemblyRuntime
 } from '../../lib/assembly/assemblyRuntime';
 import {
@@ -179,11 +180,38 @@ function capture(element: HTMLElement, pointerId: number) {
   }
 }
 
+/** Which parts are not built, as a key: loops through them are open. */
+function staleKeyOf(stale: ReadonlySet<string> | undefined): string {
+  return JSON.stringify([...(stale ?? [])].sort());
+}
+
+/**
+ * The edit values that show the study's pose, set by `showAt` or by an
+ * edit that paused it there (#2985), and the parts not built then
+ * (#3190): other values are an edit over that pose.
+ */
+let shownPose: ReadonlyMap<string, readonly number[]> | null = null;
+let shownStale = '';
+function markShown(pose: ReadonlyMap<string, readonly number[]>) {
+  shownPose = pose;
+  shownStale = staleKeyOf(loopStudyContext().staleComponents);
+}
+
 /** Shows the study's pose at `t` with the clock stopped, its loops closed. */
 function showAt(set: AssemblySet, study: AssemblyMotionStudy, t: number) {
   assemblyRuntime.setStudyTime(t);
   const pose = loopStudyPose(set, study, t);
+  markShown(pose.overrides);
   assemblyRuntime.setOverrides(pose.overrides, pose.drivers, [], pose.notice);
+}
+
+/** Whether focus is in a text field, whose typed value is not yet kept. */
+function typing(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLTextAreaElement ||
+    (active instanceof HTMLInputElement && active.type === 'text')
+  );
 }
 
 /**
@@ -220,6 +248,14 @@ export function MotionStudyTimeline({
     shownAssemblyDocument,
     shownAssemblyDocument
   );
+  const stale = loopStudyContext().staleComponents;
+  const staleKey = staleKeyOf(stale);
+  // Whether the parts show the study's pose with nothing over it: no
+  // drag, slider step or player preview (#3190).
+  const poseShown = useAssemblyRuntime(
+    (s) => s.editOverrides === shownPose && s.preview === null
+  );
+  const [focusLeft, setFocusLeft] = useState(0);
 
   const [speed, setSpeed] = useState<number>(1);
   const [selection, setSelection] = useState<KeySelection | null>(null);
@@ -258,10 +294,12 @@ export function MotionStudyTimeline({
         : '',
     [assembly]
   );
-  // The loops the study keys on one motion (AS09 slice 4).
+  // The loops the study keys on one motion (AS09 slice 4): a loop through
+  // a part that is not built is not one.
   const drivenLoops = useMemo(
     () => (assembly ? studyLoopBlocks(assembly) : []),
-    [assembly]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [assembly, staleKey]
   );
 
   // Paused, the parts show the study at the playhead: on open, after every
@@ -300,6 +338,47 @@ export function MotionStudyTimeline({
     showAt(set, saved, t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studyKey, poseKey, playing]);
+
+  // An edit that pauses playback shows the study's pose under it: a drag
+  // cancelled puts that pose back.
+  useEffect(() => {
+    let pause = getAssemblyRuntime().studyEditPause;
+    return subscribeAssemblyRuntime(() => {
+      const runtime = getAssemblyRuntime();
+      if (runtime.studyEditPause === pause) return;
+      pause = runtime.studyEditPause;
+      markShown(runtime.editOverrides);
+    });
+  }, []);
+
+  // Paused, a part that builds (or stops building) changes the loops the
+  // shown pose closes: it is solved again with them (#3190). Not over an
+  // edit (a drag, a slider step, a preview), which its commit keys, nor
+  // while a field has focus, whose typed value a new pose would replace:
+  // once that ends (a cancelled drag, focus leaving) it is solved then.
+  useEffect(() => {
+    const set = setRef.current;
+    if (!set || !saved || playing || !poseShown || staleKey === shownStale)
+      return;
+    if (typing()) {
+      const retry = () => setFocusLeft((n) => n + 1);
+      document.addEventListener('focusout', retry, { once: true });
+      // A field removed with focus in it need not send a focusout.
+      const check = setInterval(() => {
+        if (!typing()) retry();
+      }, 250);
+      return () => {
+        document.removeEventListener('focusout', retry);
+        clearInterval(check);
+      };
+    }
+    showAt(
+      set,
+      saved,
+      Math.min(getAssemblyRuntime().studyTimeS, saved.durationS)
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staleKey, playing, poseShown, focusLeft]);
 
   // A study removed under the timeline (undo, another tab) closes it.
   useEffect(() => {
@@ -391,19 +470,15 @@ export function MotionStudyTimeline({
   // Keyed by motion, not row: a draft's rows need not line up with the
   // saved study's (a track removed mid-drag).
   const readouts = new Map(
-    trackReadouts(
-      set,
-      saved,
-      t,
-      loopStudyPose(set, saved, t),
-      loopStudyContext().staleComponents
-    ).map((readout, index) => {
-      const track = saved.tracks[index] as AssemblyTrack;
-      return [
-        `${track.jointId}/${track.dof}`,
-        { readout, keys: JSON.stringify(track.keys) }
-      ] as const;
-    })
+    trackReadouts(set, saved, t, loopStudyPose(set, saved, t), stale).map(
+      (readout, index) => {
+        const track = saved.tracks[index] as AssemblyTrack;
+        return [
+          `${track.jointId}/${track.dof}`,
+          { readout, keys: JSON.stringify(track.keys) }
+        ] as const;
+      }
+    )
   );
   /** "Gear B" or "Spindle · Slide": how a track is named on its row. */
   function trackName(track: AssemblyTrack): string {
@@ -418,11 +493,7 @@ export function MotionStudyTimeline({
   // edit to them says it changes only those keys.
   // The parts the viewport solves as stale: a coupling through one ties
   // nothing there, so it overrides nothing here.
-  const overridden = overriddenTracks(
-    set,
-    study,
-    loopStudyContext().staleComponents
-  );
+  const overridden = overriddenTracks(set, study, stale);
   const focusedTrack = selection?.trackIndex ?? selectedTrack;
   const focusedLead =
     focusedTrack === null ? undefined : overridden.get(focusedTrack);

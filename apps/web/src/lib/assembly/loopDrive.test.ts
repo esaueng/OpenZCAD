@@ -974,6 +974,251 @@ describe('motion studies of loops in Assemble (AS09 slice 4)', () => {
     timeline.unmount();
   });
 
+  /**
+   * #3190: the four-bar keyed 0 → 120° with the crank's maximum at 110°,
+   * paused at 1.00 s with the crank's panel open, while the viewport draws
+   * the rocker stale (or `built`), as the workspace wires it. `build` and
+   * `unbuild` draw it built and stale.
+   */
+  function pausedPastReach(built = false) {
+    const { manager, live } = fourBarDocument(triple, 0, 1);
+    manager.execute(
+      commandFactories.setAssemblyStudy({
+        study: crankStudy([
+          [0, 0],
+          [1, 120]
+        ])
+      })
+    );
+    manager.execute(
+      commandFactories.updateAssemblyJoint({
+        jointId: 'crank',
+        limits: [{ min: -180, max: 110 }]
+      })
+    );
+    const { plain, stale } = staleRocker(live());
+    function Workspace({
+      drawn,
+      panel = true
+    }: {
+      drawn: ProjectDocument;
+      panel?: boolean;
+    }) {
+      useAssembleWorkspace(true, workspaceApp(stale));
+      const model = useAssemblyView(drawn);
+      const crank = model?.set.joints.find((j) => j.id === 'crank');
+      return panel && model && crank
+        ? createElement(JointDetails, {
+            document: drawn,
+            execute: () => true,
+            onStatus: () => {},
+            model,
+            joint: crank
+          })
+        : null;
+    }
+    const workspace = render(
+      createElement(Workspace, { drawn: built ? plain : stale })
+    );
+    // Opening Assemble resets the runtime: the study is opened after.
+    act(() => {
+      assemblyRuntime.selectStudy('study');
+      assemblyRuntime.setStudyTime(1);
+    });
+    const keyed: AssemblyMotionStudy[] = [];
+    const timeline = render(
+      createElement(MotionStudyTimeline, {
+        assembly: plain.assembly,
+        execute: (command) => {
+          keyed.push((command.payload as { study: AssemblyMotionStudy }).study);
+          return true;
+        }
+      })
+    );
+    const set = plain.assembly;
+    const study = set?.studies[0];
+    if (!set || !study) throw new Error('no study');
+    /** The crank where the loop, solved with what is drawn, stops it. */
+    const reach = () => {
+      const crank = loopStudyPose(set, study, 1).overrides.get('crank')?.[0];
+      if (crank === undefined) throw new Error('no crank');
+      return crank;
+    };
+    return {
+      plain,
+      reach,
+      keyed,
+      build: () =>
+        act(() =>
+          workspace.rerender(createElement(Workspace, { drawn: plain }))
+        ),
+      unbuild: () =>
+        act(() =>
+          workspace.rerender(createElement(Workspace, { drawn: stale }))
+        ),
+      /** The joint is deselected (a click on empty canvas): built. */
+      closePanel: () =>
+        act(() =>
+          workspace.rerender(
+            createElement(Workspace, { drawn: plain, panel: false })
+          )
+        ),
+      unmount: () => {
+        timeline.unmount();
+        workspace.unmount();
+      }
+    };
+  }
+
+  it('re-solves a paused study when a part of its loop builds (#3190)', () => {
+    const paused = pausedPastReach();
+    // The rocker is stale: the loop is not solved, so the parts show the
+    // keys' 120°, which the crank's maximum stops at 110°.
+    expect(crankShown()).toBe(120);
+    // The rocker builds (a rebuild, a pinned row) without a scrub: the loop
+    // closes at its reach, well short of the maximum, and the parts show it.
+    paused.build();
+    const reach = paused.reach();
+    expect(reach).toBeLessThan(109);
+    expect(crankShown()).toBe(reach);
+    expect(getAssemblyRuntime().loopNotice?.message).toMatch(/stops at/);
+    expectClosedView(view(paused.plain));
+    // A move then keys the loop on its one motion, the crank: the loop
+    // the study drives now includes the built rocker.
+    act(() => {
+      assemblyRuntime.setOverride('crank', [50], 0);
+      assemblyRuntime.commitOverrides();
+    });
+    expect(paused.keyed.at(-1)?.tracks.map((t) => t.jointId)).toEqual([
+      'crank'
+    ]);
+    expect(paused.keyed.at(-1)?.tracks[0]?.keys.at(-1)?.value).toBe(
+      crankShown()
+    );
+    paused.unmount();
+  });
+
+  it('keeps a drag over a paused study when a part of its loop builds, and re-solves once it is cancelled (#3190)', () => {
+    const paused = pausedPastReach();
+    const shown = getAssemblyRuntime().editOverrides;
+    // The crank is dragged and not yet released.
+    act(() => {
+      assemblyRuntime.setOverride('crank', [50], 0);
+    });
+    const edit = getAssemblyRuntime().editOverrides;
+    expect(edit.get('crank')).toEqual([50]);
+    paused.build();
+    expect(getAssemblyRuntime().editOverrides).toBe(edit);
+    // Escape puts back the values from before the drag: the study's pose,
+    // solved without the rocker. It is solved again with it.
+    act(() => assemblyRuntime.setOverrides(shown));
+    expect(crankShown()).toBe(paused.reach());
+    paused.unmount();
+  });
+
+  it('re-solves once a drag that paused a playing study is cancelled after a part of its loop builds (#3190)', () => {
+    const paused = pausedPastReach();
+    const set = paused.plain.assembly;
+    const study = set?.studies[0];
+    if (!set || !study) throw new Error('no study');
+    act(() => assemblyRuntime.startStudy('study', 1, 1));
+    // A drag pauses it where it shows (#2985), solved without the rocker,
+    // and moves the crank over that pose.
+    const pose = loopStudyPose(set, study, 1);
+    act(() => {
+      assemblyRuntime.pauseStudyForEdit(pose.overrides, pose.drivers);
+      assemblyRuntime.setOverride('crank', [50], 0);
+    });
+    const edit = getAssemblyRuntime().editOverrides;
+    paused.build();
+    expect(getAssemblyRuntime().editOverrides).toBe(edit);
+    // Escape puts that pose back: it is solved again with the rocker.
+    act(() => assemblyRuntime.setOverrides(pose.overrides, pose.drivers));
+    expect(crankShown()).toBe(paused.reach());
+    paused.unmount();
+  });
+
+  it('keeps a value typed over a paused study when a part of its loop stops building (#3190)', () => {
+    const paused = pausedPastReach(true);
+    const closed = paused.reach();
+    expect(crankShown()).toBe(closed);
+    const field = screen.getByRole<HTMLInputElement>('textbox', {
+      name: dofLabel('revolute', 0)
+    });
+    // Focus in the field holds the pose until it leaves.
+    act(() => field.focus());
+    paused.unbuild();
+    expect(crankShown()).toBe(closed);
+    act(() => field.blur());
+    expect(crankShown()).toBe(120);
+    paused.build();
+    expect(crankShown()).toBe(closed);
+    // The rocker goes stale (a failed rebuild) while 90 is typed and not
+    // yet committed: the typed value stays, and so does the pose under it.
+    act(() => field.focus());
+    fireEvent.change(field, { target: { value: '90' } });
+    paused.unbuild();
+    expect(field.value).toBe('90');
+    expect(crankShown()).toBe(closed);
+    // Committed, it keys at the playhead.
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(paused.keyed.at(-1)?.tracks[0]?.keys.at(-1)?.value).toBe(90);
+    paused.unmount();
+  });
+
+  it('re-solves a paused study held by a focused field once that field goes without a focusout (#3190)', async () => {
+    const paused = pausedPastReach();
+    const field = screen.getByRole<HTMLInputElement>('textbox', {
+      name: dofLabel('revolute', 0)
+    });
+    act(() => field.focus());
+    paused.build();
+    expect(crankShown()).toBe(120);
+    // The panel closes with focus still in its field, and no focusout
+    // reaches the document.
+    const swallow = (event: Event) => event.stopPropagation();
+    document.addEventListener('focusout', swallow, true);
+    try {
+      paused.closePanel();
+    } finally {
+      document.removeEventListener('focusout', swallow, true);
+    }
+    expect(field.isConnected).toBe(false);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 600)));
+    expect(crankShown()).toBe(paused.reach());
+    paused.unmount();
+  });
+
+  it('keeps a preview over a paused study when a part of its loop builds (#3190)', () => {
+    const paused = pausedPastReach();
+    // The player previews over the study's pose (AS06).
+    let previewId = 0;
+    act(() => {
+      previewId = assemblyRuntime.startPreview();
+    });
+    paused.build();
+    expect(getAssemblyRuntime().previewId).toBe(previewId);
+    // Once it ends, the pose under it is solved with the rocker.
+    act(() => assemblyRuntime.endPreview(previewId));
+    expect(crankShown()).toBe(paused.reach());
+    paused.unmount();
+  });
+
+  it('keys a value typed once a part of its loop builds under a paused study (#3190)', () => {
+    const paused = pausedPastReach();
+    paused.build();
+    // The pose is solved with the rocker, so its loop closes and a value
+    // typed for the crank keys at the playhead.
+    const field = screen.getByRole<HTMLInputElement>('textbox', {
+      name: dofLabel('revolute', 0)
+    });
+    expect(Number(field.value)).toBeCloseTo(paused.reach(), 2);
+    fireEvent.change(field, { target: { value: '90' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(paused.keyed.at(-1)?.tracks[0]?.keys.at(-1)?.value).toBe(90);
+    paused.unmount();
+  });
+
   it('keys an independent motion of a joint coupled to a loop', () => {
     const { live } = fourBarDocument(grashof, 40, 1);
     const plain = live().assembly;
