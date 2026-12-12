@@ -2624,8 +2624,8 @@ interface PmiCardBinding {
   label: CSS2DObject;
   /**
    * The occurrence of the entry's body the label is drawn on, by the id the
-   * viewer draws it under: in Assemble a copy (`assembly-instance:`) or a
-   * part drawn from its own row (`assembly-row:`), each posed apart.
+   * viewer draws it under: in Assemble the body itself or a copy
+   * (`assembly-instance:`), each posed apart.
    */
   bodyId: string;
   /** Where the dot sits on the body as modelled. */
@@ -2642,14 +2642,17 @@ interface PmiCardBinding {
 }
 
 /**
- * #2263: the ids each body that carries PMI is drawn under in Assemble, one
- * per part standing for it: the body itself, a copy's `assembly-instance:`
- * id, or a part's own row id (#2808), which may leave the body itself
- * undrawn. A body no part stands for is absent and keeps one label.
+ * #2263: the ids a body's PMI labels are drawn under in Assemble, one per
+ * part that draws the body's own geometry: the body itself, or a copy's
+ * `assembly-instance:` id. Model PMI resolves on that geometry alone, so a
+ * part drawn from its own row (#2808) — another build, perhaps not built
+ * yet or not drawn — carries none, and a body only such parts stand for
+ * maps to no ids. A body no part stands for is absent and keeps one label.
  */
 function pmiOccurrences(
   renderBodyByComponent: ReadonlyMap<string, string> | undefined,
-  bodyByComponent: ReadonlyMap<string, string | null> | undefined
+  bodyByComponent: ReadonlyMap<string, string | null> | undefined,
+  copiesByBody: ReadonlyMap<string, readonly string[]> | undefined
 ): ReadonlyMap<string, readonly string[]> | null {
   if (!renderBodyByComponent || !bodyByComponent) return null;
   const occurrences = new Map<string, string[]>();
@@ -2657,7 +2660,8 @@ function pmiOccurrences(
     const bodyId = bodyByComponent.get(componentId);
     if (!bodyId) continue;
     const ids = occurrences.get(bodyId) ?? [];
-    ids.push(renderId);
+    if (renderId === bodyId || copiesByBody?.get(bodyId)?.includes(renderId))
+      ids.push(renderId);
     occurrences.set(bodyId, ids);
   }
   return occurrences;
@@ -3438,8 +3442,12 @@ export function ModelViewer({
   const assemblyBodyByComponent = assemblyView?.bodyByComponent;
   const pmiPartBodies = useMemo(
     () =>
-      pmiOccurrences(assemblyRenderBodyByComponent, assemblyBodyByComponent),
-    [assemblyRenderBodyByComponent, assemblyBodyByComponent]
+      pmiOccurrences(
+        assemblyRenderBodyByComponent,
+        assemblyBodyByComponent,
+        assemblyCopies
+      ),
+    [assemblyRenderBodyByComponent, assemblyBodyByComponent, assemblyCopies]
   );
   const bodies = useMemo(
     () => assemblyRenderBodies(preparedBodies, assemblyCopies),
@@ -16713,7 +16721,7 @@ export function ModelViewer({
     if (!context || !group) return;
     clearGroup(group);
     const cards: PmiCardBinding[] = [];
-    // #2263: in Assemble, one label per part the entry's body stands for.
+    // #2263: in Assemble, one label per part drawing the entry's body.
     for (const entry of pmiLabels.flatMap((entry) =>
       (pmiPartBodies?.get(entry.bodyId) ?? [entry.bodyId]).map((bodyId) => ({
         ...entry,

@@ -482,13 +482,29 @@ describe('ModelViewer model PMI in Assemble (#2263)', () => {
   });
 
   // Review of #3139: a body two parts stand for is drawn twice, the second
-  // under a copy's id or a part's own row id; each carries its labels.
+  // under a copy's id; each copy carries its labels. A part drawn from its
+  // own row (#2808) is another build — absent while it builds, or not drawn
+  // — that the entry's face was never resolved on, so it carries none.
   it.each([
-    ['a copy', []],
-    ['a part drawn from its own row', ['comp_plate']],
-    ['parts each drawn from their own row', ['comp_plate', 'comp_plate_copy']]
-  ])('labels every part a body stands for, with %s', (_, own) => {
-    const { block, plate, at } = inspectionAssembly({ copy: true, own });
+    [
+      'a copy',
+      [],
+      [
+        [40, 29, 16],
+        [110, 7, 2]
+      ]
+    ],
+    ['a part drawn from its own row', ['comp_plate'], [[110, 7, 2]]],
+    [
+      'parts each drawn from their own row',
+      ['comp_plate', 'comp_plate_copy'],
+      null
+    ]
+  ] as const)('labels each part drawing the body, with %s', (_, own, shown) => {
+    const { block, plate, at } = inspectionAssembly({
+      copy: true,
+      own: [...own]
+    });
     const props = viewerProps(
       [body(block, 'Block'), body(plate, 'Plate')],
       [pmiLabel('Datum A', plate, { x: 10, y: 7, z: 2 })]
@@ -498,12 +514,7 @@ describe('ModelViewer model PMI in Assemble (#2263)', () => {
     );
     try {
       // The jointed plate at 90°, and the grounded copy at (100, 0, 0).
-      expect(shownAnchors()).toEqual({
-        'Datum A': [
-          [40, 29, 16],
-          [110, 7, 2]
-        ]
-      });
+      expect(shownAnchors()).toEqual(shown ? { 'Datum A': shown } : {});
       view.rerender(createElement(ModelViewer, props));
       expect(shownAnchors()).toEqual({ 'Datum A': [[10, 7, 2]] });
     } finally {
