@@ -57,6 +57,7 @@ import {
   millimetresPerUnit,
   type BodyId,
   type BodyRepresentation,
+  type BodyTopology,
   type DerivedState,
   type ExactDerivedState,
   type FeatureId,
@@ -1488,7 +1489,8 @@ function compareFaces(
   factor: number,
   scale: number,
   mismatch: (field: string, message: string) => void,
-  tessellated: TessellatedFaces | null
+  tessellated: TessellatedFaces | null,
+  split: SplitFaces | null = null
 ): { faces: number; sampledFaces: number } {
   const source = measuredFaces(from);
   const converted = measuredFaces(to);
@@ -1534,7 +1536,12 @@ function compareFaces(
   ) =>
     a.surfaceType === b.surfaceType &&
     sameArea(a, b, k, across) &&
-    close(b.center, a.center, k, 1e-6 * scale) &&
+    // #2139: a vertex that only splits a straight edge moves a face's vertex
+    // mean, not its area centroid, which then has to match on its own.
+    (close(b.center, a.center, k, 1e-6 * scale) ||
+      (!!(split?.[0].has(a.index) || split?.[across ? 1 : 0].has(b.index)) &&
+        !!a.centroid &&
+        !!b.centroid)) &&
     close(b.centroid, a.centroid, k, Math.max(slack(a), slack(b)));
   let sampledFaces = 0;
   for (const face of source) {
@@ -1580,6 +1587,164 @@ function compareFaces(
     }
   }
   return { faces: source.length, sampledFaces };
+}
+
+type Point3 = [number, number, number];
+/** Face indices, in the source and converted builds, see #2139. */
+type SplitFaces = [ReadonlySet<number>, ReadonlySet<number>];
+
+/**
+ * #2139: the body's straight edges with every vertex that only splits one
+ * straight boundary in two removed: a vertex at which exactly two edges
+ * meet, both lines bounding the same two faces, running on in one direction
+ * within `tolerance` (model units). Remus's `fuse` leaves such a split on
+ * some boundaries depending on its operands' float values, not on the part
+ * (esaueng/remus#2057), so the same part can carry it in one unit and not
+ * in another. Returns the joined straight edges as end pairs, how many
+ * vertices were removed, how many edges are not straight, and the indices
+ * of the faces the removed vertices bound.
+ */
+function joinedStraightEdges(
+  topology: BodyTopology,
+  tolerance: number
+): {
+  lines: [Point3, Point3][];
+  removed: number;
+  curved: number;
+  faces: Set<number>;
+} {
+  const edges = topology.edges.map((edge) => {
+    const p = edge.points;
+    const n = p.length;
+    const straight =
+      edge.curve?.type === 'LINE' &&
+      edge.vertexIds !== undefined &&
+      edge.vertexIds[0] !== edge.vertexIds[1] &&
+      n >= 6;
+    return straight
+      ? {
+          ids: edge.vertexIds!,
+          ends: [
+            [p[0]!, p[1]!, p[2]!],
+            [p[n - 3]!, p[n - 2]!, p[n - 1]!]
+          ] as Point3[],
+          faces: [...(edge.adjacentFaceHashes ?? [])].sort()
+        }
+      : null;
+  });
+  const at = new Map<number, number[]>();
+  topology.edges.forEach((edge, index) =>
+    edge.vertexIds?.forEach((id) => at.set(id, [...(at.get(id) ?? []), index]))
+  );
+  // The far end of `index`'s edge from vertex `id`, and the vertex there.
+  const across = (index: number, id: number) => {
+    const edge = edges[index]!;
+    const side = edge.ids[0] === id ? 1 : 0;
+    return {
+      id: edge.ids[side],
+      point: edge.ends[side]!,
+      at: edge.ends[1 - side]!
+    };
+  };
+  const removable = new Set<number>();
+  const hashes = new Set<number>();
+  for (const [id, incident] of at) {
+    const [i, j] = incident;
+    const a = i === undefined ? null : edges[i];
+    const b = j === undefined ? null : edges[j];
+    if (
+      incident.length !== 2 ||
+      i === j ||
+      !a ||
+      !b ||
+      a.faces.length !== 2 ||
+      String(a.faces) !== String(b.faces)
+    )
+      continue;
+    // The vertex lies on the segment between the two far ends.
+    const { point: p, at: v } = across(i!, id);
+    const { point: q } = across(j!, id);
+    const d = q.map((value, axis) => value - p[axis]!);
+    const t =
+      d.reduce((sum, value, axis) => sum + value * (v[axis]! - p[axis]!), 0) /
+      d.reduce((sum, value) => sum + value * value, 0);
+    if (
+      t > 0 &&
+      t < 1 &&
+      Math.hypot(...v.map((value, axis) => value - p[axis]! - t * d[axis]!)) <=
+        tolerance
+    ) {
+      removable.add(id);
+      a.faces.forEach((hash) => hashes.add(hash));
+    }
+  }
+  const lines: [Point3, Point3][] = [];
+  const seen = new Set<number>();
+  edges.forEach((edge, start) => {
+    if (!edge || seen.has(start)) return;
+    // Walk out both ways through removable vertices to the chain's ends.
+    const end = (from: number, side: 0 | 1): Point3 => {
+      let index = from;
+      let id = edges[index]!.ids[side];
+      let point = edges[index]!.ends[side]!;
+      while (removable.has(id)) {
+        index = at.get(id)!.find((other) => other !== index)!;
+        seen.add(index);
+        ({ id, point } = across(index, id));
+      }
+      return point;
+    };
+    seen.add(start);
+    lines.push([end(start, 0), end(start, 1)]);
+  });
+  return {
+    lines,
+    removed: removable.size,
+    curved: edges.filter((edge) => !edge).length,
+    faces: new Set(
+      topology.faces.flatMap((face, index) =>
+        hashes.has(face.hash) ? [index] : []
+      )
+    )
+  };
+}
+
+/**
+ * Whether `from` and `to` differ only by straight edges split at vertices
+ * {@link joinedStraightEdges} removes: with those joined, the same number of
+ * edges and vertices, and every straight edge of `from` scaled by `factor`
+ * is a distinct straight edge of `to`, end for end within `tolerance`
+ * (target units). Curved edges are compared by count, as before. Returns
+ * the indices of the faces a removed vertex bounds in each build, or null.
+ */
+function sameEdgesAfterJoining(
+  from: BodyTopology,
+  to: BodyTopology,
+  factor: number,
+  tolerance: number
+): SplitFaces | null {
+  const a = joinedStraightEdges(from, tolerance / factor);
+  const b = joinedStraightEdges(to, tolerance);
+  const near = (p: Point3, q: Point3) =>
+    Math.hypot(...p.map((value, axis) => value * factor - q[axis]!)) <=
+    tolerance;
+  const used = new Set<number>();
+  const same =
+    a.curved === b.curved &&
+    a.lines.length === b.lines.length &&
+    from.edges.length - a.removed === to.edges.length - b.removed &&
+    (from.vertices && to.vertices
+      ? from.vertices.length - a.removed === to.vertices.length - b.removed
+      : !from.vertices && !to.vertices) &&
+    a.lines.every(([p, q]) => {
+      const match = b.lines.findIndex(
+        ([r, s], index) =>
+          !used.has(index) &&
+          ((near(p, r) && near(q, s)) || (near(p, s) && near(q, r)))
+      );
+      return match >= 0 && used.add(match) !== undefined;
+    });
+  return same ? [a.faces, b.faces] : null;
 }
 
 /**
@@ -1650,21 +1815,6 @@ export function unitConversionGeometryOracle(
         to.importedStepDeclaredSolidCount
       ]
     ];
-    for (const [field, a, b] of counts)
-      if (a !== b) mismatch(subject, field, `${field} ${a} became ${b}.`);
-    if (from.consumed !== to.consumed)
-      mismatch(
-        subject,
-        'consumed',
-        'Whether a later feature consumes the body changed.'
-      );
-    if (from.exportableStep !== to.exportableStep)
-      mismatch(
-        subject,
-        'exportableStep',
-        'Whether the body exports to STEP changed.'
-      );
-
     const boxFrom =
       from.solidBounds && to.solidBounds ? from.solidBounds : from.bbox;
     const boxTo = from.solidBounds && to.solidBounds ? to.solidBounds : to.bbox;
@@ -1681,6 +1831,40 @@ export function unitConversionGeometryOracle(
       ])
     ] as [string, number, number][];
     const scale = Math.max(...corners.map(([, a]) => Math.abs(a * factor)));
+    // #2139: a straight edge split in one build and whole in the other is
+    // the same boundary; anything else about edges or vertices refuses.
+    const joined =
+      from.topology &&
+      to.topology &&
+      (from.topology.edges.length !== to.topology.edges.length ||
+        from.topology.vertices?.length !== to.topology.vertices?.length)
+        ? sameEdgesAfterJoining(
+            from.topology,
+            to.topology,
+            factor,
+            bboxTolerance(scale)
+          )
+        : null;
+    for (const [field, a, b] of counts)
+      if (a !== b && !(joined && (field === 'edges' || field === 'vertices')))
+        mismatch(
+          subject,
+          field,
+          `${field} ${a} became ${b}${field === 'edges' || field === 'vertices' ? ', and not only by a straight edge split in two along the same faces' : ''}.`
+        );
+    if (from.consumed !== to.consumed)
+      mismatch(
+        subject,
+        'consumed',
+        'Whether a later feature consumes the body changed.'
+      );
+    if (from.exportableStep !== to.exportableStep)
+      mismatch(
+        subject,
+        'exportableStep',
+        'Whether the body exports to STEP changed.'
+      );
+
     for (const [field, a, b] of corners)
       if (Math.abs(b - a * factor) > bboxTolerance(scale))
         mismatch(
@@ -1747,7 +1931,8 @@ export function unitConversionGeometryOracle(
         factor,
         scale,
         (field, message) => mismatch(subject, field, message),
-        tessellated
+        tessellated,
+        joined
       );
       stats.faces += compared.faces;
       stats.sampledFaces += compared.sampledFaces;

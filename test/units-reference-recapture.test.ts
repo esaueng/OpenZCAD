@@ -21,10 +21,13 @@ import {
   filletEdges,
   findSketch,
   importStepBody,
-  listConversionReferenceSites
+  listConversionReferenceSites,
+  sheetMetalBody
 } from '@openzcad/document-core';
 import {
   computeSketchProfileAnalysis,
+  computeSketchRegions,
+  profileContainsPoint,
   type SketchProfile
 } from '@openzcad/geometry';
 import {
@@ -58,7 +61,8 @@ import type {
   BlendOrientationReport
 } from '../packages/kernel-adapter/src/blend-orientation';
 import { letteredHolder } from './support/lettered-holder';
-import { type ExactDerivedState,
+import {
+  type ExactDerivedState,
   toFeatureId,
   toUserId,
   type BodyId,
@@ -66,6 +70,7 @@ import { type ExactDerivedState,
   type EdgeTopologyReferenceV5,
   type EdgeWitnessV1,
   type FaceWitnessV1,
+  type ParamValue,
   type ProjectDocument,
   type QuantizedTopologyPoint,
   type TopologyReferenceV5
@@ -610,7 +615,9 @@ describe('computeConversionReferenceMap', { timeout: 120_000 }, () => {
 // Review regressions (PR #1977)
 // ---------------------------------------------------------------------------
 
-async function buildOnce(document: ProjectDocument): Promise<ExactDerivedState> {
+async function buildOnce(
+  document: ProjectDocument
+): Promise<ExactDerivedState> {
   const adapter = await createExactKernelAdapter();
   try {
     return await adapter.syncDocument(document);
@@ -1615,3 +1622,219 @@ describe('datum position tolerance', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// #2139: a straight boundary split in one unit and whole in another
+// ---------------------------------------------------------------------------
+
+/**
+ * The issue's part: a 120 × 100 mm blank with a window at X 28–88, Y 22–65,
+ * 2 mm stock, R2, K 0.44, and one centred Up bend on the X = 60 line across
+ * the window. On the Remus pin of the fix its millimetre build splits the
+ * straight X = 120, Z = 0 boundary at Y = 22 and its centimetre build does
+ * not (esaueng/remus#2057).
+ */
+function windowedSheet(angleDeg: number): ProjectDocument {
+  const rectangle = (x0: number, y0: number, x1: number, y1: number) => ({
+    objectKind: 'rectangle' as const,
+    width: x1 - x0,
+    height: y1 - y0,
+    centerX: (x0 + x1) / 2,
+    centerY: (y0 + y1) / 2
+  });
+  const { document, sketchId } = addSketchFeature(
+    createProjectDocument('Windowed sheet', toUserId('user_recapture')),
+    {
+      name: 'Blank',
+      planeRef: { type: 'canonical', plane: 'XY', offset: 0 },
+      objects: [
+        rectangle(0, 0, 120, 100),
+        rectangle(28, 22, 88, 65),
+        {
+          objectKind: 'line',
+          x1: 60,
+          y1: 0,
+          x2: 60,
+          y2: 100,
+          construction: true
+        }
+      ]
+    }
+  );
+  const objectIds = findSketch(document, sketchId)!.objectIds;
+  const profile = computeSketchRegions(
+    objectIds.flatMap((id) => {
+      const node = document.nodes[id];
+      return node?.kind === 'sketch-object' ? [{ id, data: node.data }] : [];
+    }),
+    (value: ParamValue) => Number(value)
+  ).find((candidate) => profileContainsPoint(candidate, { x: 5, y: 5 }))!;
+  return sheetMetalBody(document, {
+    name: 'Sheet metal 1',
+    sketchId,
+    profiles: [
+      {
+        profileId: profile.profileId,
+        regionFingerprint: profile.regionFingerprint,
+        samplePoint: profile.samplePoint,
+        sourceArea: profile.area,
+        sourceEntityIds: profile.sourceEntityIds
+      }
+    ],
+    thickness: 2,
+    bendRadius: 2,
+    kFactor: 0.44,
+    relief: { shape: 'none' },
+    bends: [
+      {
+        id: 'b1',
+        line: { sketchId, objectId: objectIds[2]! },
+        angleDeg,
+        direction: 'up'
+      }
+    ]
+  }).document;
+}
+
+describe(
+  'a straight edge split in one unit only (#2139)',
+  { timeout: 180_000 },
+  () => {
+    for (const unit of ['inch', 'cm'] as const)
+      it(`converts the windowed sheet from mm to ${unit} and back`, async () => {
+        const source = windowedSheet(70);
+        const there = convertDocumentUnits(source, unit);
+        if (!there.ok) throw new Error('conversion refused');
+        const result = await computeConversionReferenceMap(
+          source,
+          there.document
+        );
+        expect(result.ok ? [] : result.refusals).toEqual([]);
+        if (!result.ok) return;
+        const back = convertDocumentUnits(result.document, 'mm');
+        if (!back.ok) throw new Error('conversion refused');
+        const returned = await computeConversionReferenceMap(
+          result.document,
+          back.document
+        );
+        expect(returned.ok ? [] : returned.refusals).toEqual([]);
+      });
+
+    /**
+     * A copy of the built sheet with one straight edge between two plane
+     * faces split at `at` (its midpoint by default). Both faces get their
+     * vertex means moved, as a real extra vertex moves them; `faces` puts
+     * the second piece on other faces, and `centroid` moves the faces' area
+     * centroids too.
+     */
+    function splitCopy(
+      built: ExactDerivedState,
+      options: {
+        at?: (a: number[], b: number[]) => number[];
+        faces?: (faces: number[]) => number[];
+        centroid?: boolean;
+      } = {}
+    ): ExactDerivedState {
+      const copy = structuredClone(built);
+      const body = Object.values(copy.bodyRepresentations)[0]!;
+      const topology = body.topology!;
+      const planar = (hash: number) =>
+        topology.faces.some(
+          (face) => face.hash === hash && face.geometry?.centroid
+        );
+      const index = topology.edges.findIndex(
+        (edge) =>
+          edge.curve?.type === 'LINE' &&
+          edge.adjacentFaceHashes?.length === 2 &&
+          edge.adjacentFaceHashes.every(planar)
+      );
+      const edge = topology.edges[index]!;
+      const a = edge.points.slice(0, 3);
+      const b = edge.points.slice(-3);
+      const mid = (options.at ?? ((p, q) => p.map((v, i) => (v + q[i]!) / 2)))(
+        a,
+        b
+      );
+      const id =
+        Math.max(...topology.edges.flatMap((e) => e.vertexIds ?? [])) + 1;
+      const [start, end] = edge.vertexIds!;
+      topology.edges[index] = {
+        ...edge,
+        vertexIds: [start, id],
+        points: [...a, ...mid]
+      };
+      topology.edges.push({
+        ...edge,
+        hash: edge.hash + 1,
+        topologyId: `${edge.topologyId}.split`,
+        vertexIds: [id, end],
+        adjacentFaceHashes: (options.faces ?? ((faces) => faces))([
+          ...edge.adjacentFaceHashes!
+        ]),
+        points: [...mid, ...b]
+      });
+      topology.vertices?.push({
+        id,
+        point: { x: mid[0]!, y: mid[1]!, z: mid[2]! }
+      });
+      for (const face of topology.faces)
+        if (edge.adjacentFaceHashes!.includes(face.hash)) {
+          face.geometry!.center = {
+            ...face.geometry!.center,
+            x: face.geometry!.center.x + 0.5
+          };
+          if (options.centroid)
+            face.geometry!.centroid = {
+              ...face.geometry!.centroid!,
+              x: face.geometry!.centroid!.x + 0.5
+            };
+        }
+      return copy;
+    }
+
+    const refused = (from: ExactDerivedState, to: ExactDerivedState) =>
+      unitConversionGeometryOracle(from, to, 1).refusals.map(
+        ({ field, message }) => `${field}: ${message}`
+      );
+
+    it('accepts a collinear split both ways, and refuses any other change', async () => {
+      const built = await buildOnce(windowedSheet(70));
+      const edges = Object.values(built.bodyRepresentations)[0]!.topology!.edges
+        .length;
+      expect(refused(built, splitCopy(built))).toEqual([]);
+      expect(refused(splitCopy(built), built)).toEqual([]);
+
+      const notOnly = `edges: edges ${edges} became ${edges + 1}, and not only by a straight edge split in two along the same faces.`;
+      // The new vertex off the line: a kinked boundary, not a split one.
+      expect(
+        refused(
+          built,
+          splitCopy(built, {
+            at: (p, q) =>
+              p.map((v, i) => (v + q[i]!) / 2 + (i === 2 ? 0.01 : 0))
+          })
+        )
+      ).toContain(notOnly);
+      // The vertex past an end: the pieces overlap instead of meeting.
+      expect(
+        refused(
+          built,
+          splitCopy(built, { at: (p, q) => p.map((v, i) => 2 * q[i]! - v) })
+        )
+      ).toContain(notOnly);
+      // One piece on other faces.
+      expect(
+        refused(
+          built,
+          splitCopy(built, { faces: (faces) => [faces[0]!, faces[0]! + 1] })
+        )
+      ).toContain(notOnly);
+      // The faces' area centroids moved too: the faces themselves changed.
+      expect(
+        refused(built, splitCopy(built, { centroid: true })).filter((line) =>
+          line.startsWith('faces.')
+        )
+      ).toHaveLength(2);
+    });
+  }
+);
