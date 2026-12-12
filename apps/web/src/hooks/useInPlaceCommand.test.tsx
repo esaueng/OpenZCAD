@@ -1530,6 +1530,53 @@ describe('useInPlaceCommand: thread', () => {
     expect(hook.result.current.refusal).toBeNull();
   });
 
+  // #2178: a gear's thin-tip and thin-rim advice quoted a bare stored-unit
+  // number in the preview note, which an inch view read as inches.
+  it.each([
+    [
+      undefined,
+      'Note: The tooth tips are thin (0.0846124 mm wide). · The rim under the teeth is thin (0.51 mm).'
+    ],
+    [
+      'inch',
+      'Note: The tooth tips are thin (0.00333 in wide). · The rim under the teeth is thin (0.02 in).'
+    ]
+  ] as const)(
+    "writes a gear's thin-tip and thin-rim advice with its unit (display %s)",
+    async (displayUnits, note) => {
+      const advice = (message: string): FeatureWarning => ({
+        featureId: 'feature_preview' as FeatureId,
+        featureName: 'Gear 1',
+        kind: 'advisory',
+        message: `Feature "Gear 1": ${message}`
+      });
+      const entries = [
+        advice('The tooth tips are thin (0.0846124 wide).'),
+        advice('The rim under the teeth is thin (0.51).')
+      ];
+      const { hook } = setup({
+        units: 'mm',
+        ...(displayUnits ? { displayUnits } : {}),
+        derive: async () => ({
+          ...fakeDocument(true).derived,
+          warnings: entries.map((entry) => entry.message),
+          featureWarnings: entries
+        })
+      });
+      act(() => hook.result.current.start('gear'));
+      act(() => {
+        hook.result.current.pickPlane({
+          kind: 'principal',
+          plane: 'XY',
+          origin: { x: 0, y: 0, z: 0 },
+          normal: { x: 0, y: 0, z: 1 }
+        });
+      });
+      await waitFor(() => expect(hook.result.current.canFinish).toBe(true));
+      expect(hook.result.current.hint).toContain(note);
+    }
+  );
+
   it('blocks an edited thread that still has its baseline failure despite a pass-through body', async () => {
     const base = fakeDocument(true);
     const failure: FeatureWarning = {

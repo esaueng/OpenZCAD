@@ -226,6 +226,39 @@ describe('a size in a diagnostics row', () => {
   });
 });
 
+// #2178: Diagnostics listed a gear's thin-tip and thin-rim advice with a
+// bare stored-unit number, which an inch view read as inches.
+describe("a gear's thin-tip and thin-rim advice in a diagnostics row", () => {
+  const tip = 'Feature "Worm": The tooth tips are thin (0.0846124 wide).';
+  const rim = 'Feature "Worm": The rim under the teeth is thin (0.51).';
+  const attributed: FeatureWarning[] = [tip, rim].map((message) => ({
+    featureId,
+    featureName: 'Worm',
+    message,
+    kind: 'advisory'
+  }));
+
+  it('writes each amount in the display unit', () => {
+    expect(
+      presentedDiagnostics([tip, rim], attributed, {
+        units: 'mm',
+        displayUnits: 'inch'
+      }).map((row) => row.message)
+    ).toEqual([
+      'The tooth tips are thin (0.00333 in wide).',
+      'The rim under the teeth is thin (0.02 in).'
+    ]);
+    expect(
+      presentedDiagnostics([tip, rim], attributed, { units: 'mm' }).map(
+        (row) => row.message
+      )
+    ).toEqual([
+      'The tooth tips are thin (0.0846124 mm wide).',
+      'The rim under the teeth is thin (0.51 mm).'
+    ]);
+  });
+});
+
 // PR #2502 review round 2: a feature name holding quotes defeated the lead
 // pattern, so Diagnostics kept the whole warning as the body and wrote a
 // bore limit as a bare 12.69 in an inch view, where the command bar wrote

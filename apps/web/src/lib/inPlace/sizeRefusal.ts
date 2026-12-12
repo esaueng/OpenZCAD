@@ -124,6 +124,18 @@ const BARE_ROUND_COLLAPSE = new RegExp(
 );
 
 /**
+ * A gear's thin-tip or thin-rim advice (`raiseGearWarnings`): "The tooth
+ * tips are thin (0.0846124 wide)." or "The rim under the teeth is thin
+ * (0.51)." Every gear type (spur, helical, internal, rack, bevel, worm and
+ * wheel) raises the same two sentences. Matched whole, since it is the
+ * adapter's own text.
+ */
+const BARE_GEAR_THICKNESS = new RegExp(
+  String.raw`^(The (?:tooth tips are|rim under the teeth is) thin \()(${SIZE})((?: wide)?\)\.)$`,
+  'u'
+);
+
+/**
  * How a refusal's sizes are shown. The adapter quotes them in the
  * document's stored unit. A document writes each in its display unit
  * (`documentDisplayUnits`), converted with `formatShownLength`, so an inch
@@ -188,6 +200,34 @@ export function refusalSizeText(
 }
 
 /**
+ * An amount the adapter reports (a gear's thin tip or rim) as `unit` shows
+ * it, with its unit. Converted, it reads as `formatNumber` writes any other
+ * length (1.024 in), except that a small amount its three places would
+ * misstate by more than half a percent gets the digits that state it: a
+ * 0.0846 mm tip reads 0.00333 in, not 0.003 in. Shown in its own unit, the
+ * adapter's digits stay.
+ */
+export function reportedLengthText(
+  size: string,
+  unit: RefusalSizeUnit
+): string {
+  if (typeof unit === 'string') return `${size} ${unit}`;
+  const shown = documentDisplayUnits(unit);
+  if (shown === unit.units) return `${size} ${displayLengthName(shown)}`;
+  const value = convertLength(Number(size), unit.units, shown);
+  const name = displayLengthName(shown);
+  const close = (written: string) =>
+    Math.abs(Number(written) - value) <= Math.abs(value) * 5e-3;
+  const plain = formatNumber(value);
+  if (close(plain)) return `${plain} ${name}`;
+  for (let extra = 1; extra <= 14; extra += 1) {
+    const written = preciseNumberText(value, extra);
+    if (close(written)) return `${written} ${name}`;
+  }
+  return `${size} ${displayLengthName(unit.units)}`;
+}
+
+/**
  * A limit to stay under ("below 2.5 mm", "thinner than 14 mm") as `unit`
  * shows it, never written above the stored limit. Rounded to the nearest
  * display digit a converted limit can read above it: a 12.69 mm bore is
@@ -233,7 +273,8 @@ export function quotedBlendSizes(adapterText: string): string[] {
  * when it already has a unit. Only text that opens with that sentence is
  * changed, so pass the adapter's own text (`withoutFeatureLead`). A refused
  * Shell's wall limit, and the wall it was built at instead, take the unit
- * the same way. Given the document, each size is written in its display
+ * the same way, as does the thickness a gear's thin-tip or thin-rim advice
+ * reports. Given the document, each size is written in its display
  * unit (`RefusalSizeUnit`).
  */
 export function blendSizesWithUnit(
@@ -260,6 +301,13 @@ export function blendSizesWithUnit(
       ) =>
         // The radius is the limit, so both read as the same safe figure.
         `${lead}${refusalLimitText(radius, unit)}${middle}${refusalLimitText(limit, unit)}${tail}`
+    );
+  }
+  if (BARE_GEAR_THICKNESS.test(adapterText)) {
+    return adapterText.replace(
+      BARE_GEAR_THICKNESS,
+      (_, lead: string, size: string, tail: string) =>
+        `${lead}${reportedLengthText(size, unit)}${tail}`
     );
   }
   if (BARE_WALL_THAT_BUILDS.test(adapterText)) {

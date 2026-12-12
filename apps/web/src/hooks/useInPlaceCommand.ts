@@ -56,6 +56,7 @@ import type { RevolveAxisCandidate } from '../lib/inPlace/revolve';
 import type { InPlaceEditSeed } from '../lib/inPlace/edit';
 import { inPlacePanelState } from '../lib/inPlace/panel';
 import { toolValueName } from '../lib/inPlace/valueName';
+import { blendRefusalText } from '../lib/inPlace/sizeRefusal';
 import { findFeature } from '@openzcad/document-core';
 import type { PlacementPick } from '../lib/inPlace/primitives';
 import {
@@ -742,7 +743,13 @@ export function useInPlaceCommand(
   const [keptValues, setKeptValues] = useState<Readonly<
     Record<string, number>
   > | null>(null);
-  const [previewAdvisory, setPreviewAdvisory] = useState<string | null>(null);
+  /**
+   * The preview's new advisories, as the rebuild raised them. Their sizes
+   * get the display unit when the hint is written (`blendRefusalText`).
+   */
+  const [previewAdvisory, setPreviewAdvisory] = useState<
+    readonly FeatureWarning[] | null
+  >(null);
   // A typed value the tool refused: it stands until the next accepted
   // value, and Done waits with it, since the chip went back to the value
   // before and finishing would commit that instead of what was typed.
@@ -1479,17 +1486,13 @@ export function useInPlaceCommand(
               .filter((warning) => warning.kind === 'advisory')
               .map(key)
           );
-          const notes = (result.derived.featureWarnings ?? [])
-            .filter(
-              (warning) =>
-                warning.kind === 'advisory' &&
-                (warning.featureId === edit?.featureId ||
-                  !known.has(key(warning)))
-            )
-            .map((warning) =>
-              warning.message.replace(/^Feature "[^"]+":\s*/, '')
-            );
-          setPreviewAdvisory(notes.length ? notes.join(' · ') : null);
+          const notes = (result.derived.featureWarnings ?? []).filter(
+            (warning) =>
+              warning.kind === 'advisory' &&
+              (warning.featureId === edit?.featureId ||
+                !known.has(key(warning)))
+          );
+          setPreviewAdvisory(notes.length ? notes : null);
           draw(shown, frame ?? null);
         } else {
           refusalShown.current = true;
@@ -3179,7 +3182,22 @@ export function useInPlaceCommand(
       ? [
           spec.hint(slots, chosen, ctx, request),
           previewValid && previewedKey === requestKey && previewAdvisory
-            ? `Note: ${previewAdvisory}`
+            ? `Note: ${previewAdvisory
+                .map((warning) =>
+                  blendRefusalText(
+                    warning.message,
+                    options.units
+                      ? {
+                          units: options.units,
+                          ...(options.displayUnits
+                            ? { displayUnits: options.displayUnits }
+                            : {})
+                        }
+                      : null,
+                    warning.featureName
+                  )
+                )
+                .join(' · ')}`
             : null
         ]
           .filter(Boolean)
