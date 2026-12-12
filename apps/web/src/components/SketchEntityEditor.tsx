@@ -465,16 +465,26 @@ function geometryError(
   units: UnitSystem
 ): string | FieldsError | null {
   const kind = data.objectKind;
+  const shown = initialValues(data);
+  const raw = rawValues(data);
   let resolved: Record<string, number>;
   try {
     resolved = Object.fromEntries(
-      fieldsFor(data).map(({ key, dimension = 'length' }) => [
-        key,
-        evaluateFieldExpression(values[key] ?? '', scope, {
-          documentUnits: units,
-          dimension
-        })
-      ])
+      fieldsFor(data).map(({ key, dimension = 'length' }) => {
+        // An untouched field is checked at the exact value Apply keeps for
+        // it (see `nextData`), not at its rounded display: 0.0004 shows as
+        // 0 but is not the same point as 0 (#2208).
+        const stored = raw[key];
+        return [
+          key,
+          typeof stored === 'number' && values[key] === shown[key]
+            ? stored
+            : evaluateFieldExpression(values[key] ?? '', scope, {
+                documentUnits: units,
+                dimension
+              })
+        ];
+      })
     );
   } catch {
     return null;

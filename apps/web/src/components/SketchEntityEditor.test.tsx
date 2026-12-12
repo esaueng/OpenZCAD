@@ -1282,6 +1282,25 @@ describe('a closed fit spline in the entity card (#2208)', () => {
     expectClosureRefused();
   });
 
+  it('checks an untouched Point 1 at its stored value, not its rounded display', async () => {
+    // Point 1 Y = 0.0004 shows as 0. A last point typed at 0 is a distinct
+    // point, which Apply keeps exact, so nothing is refused.
+    renderSpline(closedFit({ x: 0, y: 0.0004 }));
+    await setFields([['Point 4 Y', '0']]);
+    expect(screen.getByRole('button', { name: /apply/i })).toBeEnabled();
+    expect(screen.queryByText(/matches Point 1/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Point 1 Y')).not.toHaveAttribute(
+      'aria-invalid'
+    );
+  });
+
+  it('refuses an expression that reaches the stored Point 1 behind its rounded display', async () => {
+    renderSpline(closedFit({ x: 0, y: 0.0004 }), { originY: 0.0004 });
+    await setFields([['Point 4 Y', 'originY']]);
+    expect(screen.getByRole('button', { name: /apply/i })).toBeDisabled();
+    expect(screen.getByText(/Point 4 matches Point 1/)).toBeInTheDocument();
+  });
+
   it('keeps the in-a-row message for a repeat inside the list', async () => {
     renderSpline(closedFit());
     await setFields([
