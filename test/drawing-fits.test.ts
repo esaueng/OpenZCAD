@@ -50,6 +50,13 @@ import {
 import { auditDrawingDimensions } from '../apps/web/src/lib/drawing/dimensionAudit';
 import { planAutoDimensions } from '../apps/web/src/lib/drawing/autoDimension';
 import { drawnViews } from './helpers/drawing-auto-dimension-harness';
+import {
+  createCadDocumentDigest,
+  parseCadPatchProposal
+} from '@openzcad/ai-contracts';
+import { drawingProposalProblems } from '../apps/web/src/lib/drawing/assistantContext';
+import { preflightDrawingPatch } from '../apps/web/src/lib/drawing/assistantPreflight';
+import { drawingAssistantSource } from '../apps/web/src/lib/drawing/assistantSource';
 
 /**
  * D07 slice B (schema v105): ISO 286 fit classes and ISO 965 / UN thread
@@ -508,6 +515,191 @@ describe('D07 fits and general tolerances (schema v105)', () => {
         message: 'It does not measure anything in the current model.'
       }
     ]);
+  }, 180_000);
+
+  it('has the assistant read a tapped bore’s callout as Dimension Check does (#3201)', async () => {
+    // The issue's plate, a cosmetic 1/4-20 UNC tapped hole through it.
+    const document = addPrimitiveFeature(
+      createProjectDocument('Plate', toUserId('test')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 54, height: 36, depth: 8 }
+      }
+    );
+    const derived = await adapter.syncDocument(document);
+    const body = derived.bodyRepresentations[last(document)]!;
+    const face = body.topology!.faces.find(
+      (candidate) =>
+        candidate.geometry?.surfaceType === 'plane' &&
+        (candidate.geometry.normal?.z ?? 0) > 0.999 &&
+        Math.abs(
+          (candidate.geometry.centroid ?? candidate.geometry.center).z -
+            body.bbox.max.z
+        ) < 1e-6
+    )!;
+    const size = 0.201 * 25.4;
+    const holed = holeBody(document, {
+      name: 'Hole',
+      targetBodyId: last(document),
+      faceHash: face.hash,
+      ...(face.reference ? { faceReference: face.reference } : {}),
+      style: 'simple',
+      diameter: size,
+      depthMode: 'through',
+      position: { u: 0, v: 0 },
+      positionAnchor: 'centroid',
+      standard: { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      tapped: { cosmetic: true }
+    }).document;
+    const bodies = (await adapter.syncDocument(holed)).bodyRepresentations;
+    const bodyId = last(holed);
+    const rim = bodies[bodyId]!.topology!.edges.find(
+      (edge) =>
+        edge.curve?.circle &&
+        Math.abs(edge.curve.circle.radius - size / 2) < 1e-6 &&
+        Math.abs(edge.curve.circle.center.z - 8) < 1e-6
+    )!;
+    const edge = {
+      bodyId,
+      hash: rim.hash,
+      ...(rim.reference ? { reference: rim.reference } : {})
+    };
+    const holes = (featureId: FeatureId) => holeCallout(holed, featureId);
+    const empty = sheetOf(bodyId, []);
+    const views = drawnViews(empty, bodies);
+
+    for (const [extra, label] of [
+      [{}, '1/4-20 UNC THRU'],
+      [{ threadClass: '2B' }, '1/4-20 UNC-2B THRU']
+    ] as const) {
+      const sheet = sheetOf(bodyId, [diameter(edge, extra)]);
+      // What the sheet's Dimension Check finds.
+      const check = auditDrawingDimensions(
+        sheet,
+        bodies,
+        'mm',
+        undefined,
+        holes
+      );
+      expect(check.stated).toBe(1);
+      expect(check.missing.map((entry) => entry.message).join()).not.toMatch(
+        /Ø5\.11 diameter/
+      );
+      const source = drawingAssistantSource({
+        sheet,
+        views,
+        bodies,
+        units: 'mm',
+        ready: true,
+        holeCallouts: holes
+      });
+
+      // The digest labels the callout as the sheet does, and its check
+      // agrees with Dimension Check.
+      const digest = source.digest();
+      expect(digest.annotations).toEqual([
+        expect.objectContaining({ label, broken: null })
+      ]);
+      expect(digest.audit).toEqual({
+        missing: check.missing.map(({ message }) => ({ message })),
+        redundant: check.redundant.map(({ annotationId, message }) => ({
+          annotationId,
+          message
+        })),
+        unmeasurable: check.unmeasurable.map(({ message }) => ({ message })),
+        stated: check.stated,
+        required: check.required
+      });
+
+      // The proposal check passes the callout as a new annotation.
+      expect(
+        drawingProposalProblems({
+          before: empty,
+          after: sheet,
+          bodies,
+          units: 'mm',
+          holes
+        })
+      ).toEqual([]);
+
+      // The assistant's auto-dimension adds no second callout for the bore,
+      // and its preflight passes what it does add.
+      expect(
+        source.autoDimension!().annotations.filter(
+          (annotation) => annotation.kind === 'diameter'
+        )
+      ).toEqual([]);
+      const manager = new CommandManager(holed);
+      manager.execute(commandFactories.addDrawingSheet({ sheet }));
+      const { sheet: after } = preflightDrawingPatch(
+        manager.document,
+        parseCadPatchProposal({
+          proposalId: 'auto',
+          summary: 'Dimension the sheet',
+          assumptions: [],
+          preserveGeometry: false,
+          operations: [
+            {
+              kind: 'auto_dimension_drawing',
+              sheetId,
+              viewIds: null,
+              dimensionKinds: null
+            }
+          ]
+        }),
+        source
+      );
+      expect(
+        (after.annotations ?? []).filter(
+          (annotation) => annotation.kind === 'diameter'
+        )
+      ).toHaveLength(1);
+
+      // A plain Ø the assistant proposes beside the callout repeats it.
+      const [bore] = digest.annotations[0]!.edgeRefs;
+      expect(() =>
+        preflightDrawingPatch(
+          manager.document,
+          parseCadPatchProposal(
+            {
+              proposalId: 'again',
+              summary: 'Dimension the hole',
+              assumptions: [],
+              preserveGeometry: false,
+              operations: [
+                {
+                  kind: 'add_drawing_annotations',
+                  sheetId,
+                  annotations: [
+                    {
+                      annotationKind: 'diameter',
+                      viewId: topId,
+                      direction: null,
+                      from: null,
+                      to: null,
+                      edgeRefs: [bore],
+                      text: null,
+                      placementMm: { x: -20, y: 20 },
+                      decimals: null
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              ...createCadDocumentDigest(manager.document, {
+                featureIds: [],
+                bodyIds: [],
+                topologies: []
+              }),
+              drawing: digest
+            }
+          ),
+          source
+        )
+      ).toThrow(/repeats a value/);
+    }
   }, 180_000);
 
   it('offers only the tapped thread’s system’s classes, and says so when one is not (#2168)', async () => {

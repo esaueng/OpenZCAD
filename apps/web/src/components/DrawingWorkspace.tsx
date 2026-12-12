@@ -448,10 +448,8 @@ import {
   customViewAt,
   CUSTOM_VIEW_SOURCE_REFUSAL
 } from '../lib/drawing/detailTool';
-import {
-  drawingAssistantDigest,
-  type DrawingAssistantSource
-} from '../lib/drawing/assistantContext';
+import type { DrawingAssistantSource } from '../lib/drawing/assistantContext';
+import { drawingAssistantSource } from '../lib/drawing/assistantSource';
 import { drawingBodyReplacements } from '../lib/drawing/bodySuccessors';
 import { viewLabelBaselineMm } from '../lib/drawing/viewLabelPlacement';
 import {
@@ -7336,37 +7334,21 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       onAssistantSource(null);
       return;
     }
-    let digest: ReturnType<typeof drawingAssistantDigest> | null = null;
-    onAssistantSource({
-      sheetId: sheet.sheetId,
-      ready: assistantReady,
-      bodies: drawBodies,
-      units: document.units,
-      digest: () =>
-        (digest ??= drawingAssistantDigest({
-          sheet,
-          views: drawnViews,
-          bodies: drawBodies,
-          units: document.units,
-          ready: assistantReady,
-          // #3172: broken as the sheet shows it. A preview or a drag shows
-          // another sheet, so the sheet's own are resolved then, on demand.
-          ...(assistantReady
-            ? {
-                resolutions:
-                  shownSheet === sheet ? resolutions : resolveDrawn(sheet)
-              }
-            : {})
-        })),
-      // D06 slice E: the assistant's auto-dimension request runs the same
-      // generator as the button, on the sheet's own annotations.
-      ...(assistantReady
-        ? {
-            autoDimension: () =>
-              planAutoDimensions(sheet, drawnViews, drawBodies, document.units)
-          }
-        : {})
-    });
+    onAssistantSource(
+      drawingAssistantSource({
+        sheet,
+        views: drawnViews,
+        bodies: drawBodies,
+        units: document.units,
+        ready: assistantReady,
+        // #3201: its tapped bores read as the sheet reads them.
+        holeCallouts,
+        // #3172: broken as the sheet shows it. A preview or a drag shows
+        // another sheet, so the sheet's own are resolved then, on demand.
+        resolutions: () =>
+          shownSheet === sheet ? resolutions : resolveDrawn(sheet)
+      })
+    );
   }, [
     onAssistantSource,
     sheet,
@@ -7375,6 +7357,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
     drawBodies,
     document.units,
     assistantReady,
+    holeCallouts,
     resolutions,
     resolveDrawn
   ]);
