@@ -49,7 +49,8 @@ import {
   holdSplitTool as heldSplitTool,
   inPlaceBodyMode,
   inPlaceFaceMode,
-  inPlaceRefKinds
+  inPlaceRefKinds,
+  clickOnPickedFace
 } from '../lib/inPlace/tools';
 import { placeImage as placedImage } from '../lib/inPlace/image';
 import type { RevolveAxisCandidate } from '../lib/inPlace/revolve';
@@ -2386,7 +2387,9 @@ export function useInPlaceCommand(
           });
           next = picked
             ? unplaced.map((other) =>
-                other.hash === face.hash ? { ...other, ...face } : other
+                other.hash === face.hash
+                  ? clickOnPickedFace(other, face)
+                  : other
               )
             : [...unplaced, face];
         } else {
