@@ -613,6 +613,7 @@ import { watchBuildVersion } from './lib/buildVersionWatch';
 import {
   commandOutcomeMessage,
   discardedRefusalMessage,
+  historyStepElsewhere,
   historyStepMessage
 } from './lib/commandOutcome';
 import { tintPreviewResultBodies } from './lib/previewBodyTint';
@@ -9264,6 +9265,9 @@ export function App() {
           : mode === 'assemble'
             ? assembleModeDisabledReason
             : null;
+  // Read by Undo and Redo, whose toast action can outlive this render.
+  const workspaceModeLockRef = useRef(workspaceModeLock);
+  workspaceModeLockRef.current = workspaceModeLock;
   const nextWorkspaceMode: WorkspaceMode | null =
     [1, 2, 3, 4]
       .map(
@@ -9295,6 +9299,39 @@ export function App() {
   // "Nothing to undo". Dropping a step is not news while modeling — it only
   // matters to someone reaching for it.
   const undoFloorTrimmed = managerRef.current?.undoFloorTrimmed ?? false;
+  // #2114: an entry made in another workspace hides the steps behind it;
+  // the spent Undo or Redo, and Ctrl+Z, name it and where it steps.
+  const historyElsewhere = (step: 'undo' | 'redo', mode: WorkspaceMode) =>
+    managerRef.current
+      ? historyStepElsewhere(
+          step,
+          mode,
+          managerRef.current,
+          (owner) => workspaceModeLockRef.current(owner) !== null
+        )
+      : null;
+  const undoElsewhere = undoAvailable
+    ? null
+    : historyElsewhere('undo', resolvedWorkspaceMode);
+  const redoElsewhere = redoAvailable
+    ? null
+    : historyElsewhere('redo', resolvedWorkspaceMode);
+  /**
+   * Ctrl+Z's refusal for such a step. Read from refs, as the edit guards
+   * are: a toast's Undo can run a closure from before a workspace switch.
+   * A tab yielding the project, or offered it back, keeps that notice.
+   */
+  const refuseHistoryElsewhere = (step: 'undo' | 'redo') => {
+    const elsewhere =
+      projectYieldingRef.current || projectOpenElsewhereRef.current
+        ? null
+        : historyElsewhere(
+            step,
+            workspaceModeRef.current ?? resolvedWorkspaceMode
+          );
+    if (elsewhere) setStatus(`${elsewhere}.`, { refusal: true });
+    return elsewhere !== null;
+  };
   // Both reading workspaces disarm every modeling surface — tools, handles,
   // sketches, the inspector. Tweak differs from View in one thing only: the
   // parameter guard below lets `parameter.set` commands through.
@@ -21950,6 +21987,7 @@ export function App() {
     if (discardHeldRefusal('undo')) return;
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canUndo && captureHoleHistorySelection()) return;
+    if (refuseHistoryElsewhere('undo')) return;
     // Tweak mode locks modeling, not parameters: an undo entry that touched
     // parameter sets only is Tweak's own vocabulary and stays available, so
     // a typo made seconds ago is one keypress away. Anything else — a
@@ -22043,6 +22081,7 @@ export function App() {
     if (discardHeldRefusal('redo')) return;
     // A spent history shortcut must leave an armed hole alone.
     if (!managerRef.current.canRedo && captureHoleHistorySelection()) return;
+    if (refuseHistoryElsewhere('redo')) return;
     // Same split as undo: redoing a parameter-only step is a parameter edit,
     // redoing anything else is modeling. Redo applies the entry at the
     // cursor, so its kinds decide — not the undo entry below it.
@@ -43048,9 +43087,8 @@ export function App() {
       icon: <Undo2 size={16} aria-hidden="true" />,
       disabledReason: undoAvailable
         ? null
-        : undoFloorTrimmed
-          ? UNDO_FLOOR_TRIMMED_REASON
-          : 'Nothing to undo',
+        : (undoElsewhere ??
+          (undoFloorTrimmed ? UNDO_FLOOR_TRIMMED_REASON : 'Nothing to undo')),
       run: actionHandlers['edit-undo']
     },
     {
@@ -43059,7 +43097,9 @@ export function App() {
       group: 'Edit',
       shortcut: keymap.label('edit-redo'),
       icon: <Redo2 size={16} aria-hidden="true" />,
-      disabledReason: redoAvailable ? null : 'Nothing to redo',
+      disabledReason: redoAvailable
+        ? null
+        : (redoElsewhere ?? 'Nothing to redo'),
       run: actionHandlers['edit-redo']
     },
     {
@@ -45794,6 +45834,8 @@ export function App() {
               : {})}
             canUndo={!viewMode && undoAvailable}
             undoFloorTrimmed={undoFloorTrimmed}
+            undoElsewhere={undoElsewhere}
+            redoElsewhere={redoElsewhere}
             canRedo={!viewMode && redoAvailable}
             onUndo={handleUndo}
             onRedo={handleRedo}
