@@ -861,7 +861,7 @@ test(
     await press(30, -7);
     await page.mouse.up();
     await expect.poll(heldChecks).toBe(1);
-    const topZ = (select = false) =>
+    const topZ = (select = false): Promise<number | null> =>
       canvas.evaluate((element, select) => {
         let z: number | null = null;
         element.dispatchEvent(
