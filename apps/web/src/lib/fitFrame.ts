@@ -211,7 +211,11 @@ export function measureClearStage(
   // The compact sheet across the foot takes its band, above the same
   // minimum the guide keeps: there is no side to frame beside it. A phone
   // held landscape stands the sheet at the stage's side instead (U12 slice
-  // 4), clear of its middle: the model is framed beside it.
+  // 4), clear of its middle: the model is framed beside it. Its tray row
+  // at rest is only a strip in the side's foot: the model is framed above
+  // it where that leaves the larger stage. Framed beside it, the bracket
+  // sat in the left half of a phone held landscape, over empty grid on the
+  // right (the iPhone simulator review).
   for (const sheet of panelsOver(
     canvas,
     COMPACT_SHEET,
@@ -219,6 +223,18 @@ export function measureClearStage(
     '.app-shell'
   )) {
     if (Math.max(sheet.left, bounds.left) >= middle - 1) {
+      const sheetTop = Math.max(sheet.top, bounds.top);
+      const above = sheetTop - STAGE_FRAME_GAP_PX - top;
+      const beside = Math.max(sheet.left, bounds.left) - STAGE_FRAME_GAP_PX;
+      if (
+        sheetTop < bottom &&
+        Math.min(sheet.bottom, bounds.bottom) - sheetTop < height / 2 &&
+        above >= FOOT_GUIDE_MIN_BAND_PX &&
+        above * width >= (beside - bounds.left) * (bottom - top)
+      ) {
+        bottom = sheetTop - STAGE_FRAME_GAP_PX;
+        continue;
+      }
       sides.push(sheet);
       continue;
     }
@@ -371,6 +387,26 @@ function sideFrame(
     panels = panels.filter((_, index) => index !== drop);
   }
   return undefined;
+}
+
+/**
+ * The inset, in normalized device coordinates of the frame's half-size,
+ * that Fit keeps on a touch stage: the tablet's inspector framing's. An
+ * upright phone's stage is narrow, so width decides its fit, and with no
+ * inset the bracket ran from one edge of the screen to the other, with no
+ * grid beside it to start an orbit from (the iPhone simulator review).
+ */
+export const TOUCH_FIT_MARGIN = 0.08;
+
+/**
+ * The inset Fit keeps on `canvas` (`computeFitPose`'s margin): the compact
+ * shell's touch margin, none on the regular workspace, whose fit keeps its
+ * padding from the model's size.
+ */
+export function fitMargin(canvas: HTMLElement): number {
+  return canvas.closest(".app-shell[data-shell='compact']")
+    ? TOUCH_FIT_MARGIN
+    : 0;
 }
 
 /**
@@ -648,6 +684,26 @@ function aboveCommandLane(canvas: HTMLElement, frame: NdcFrame): NdcFrame {
   return minY > frame.minY && frame.maxY - minY >= (frame.maxY - frame.minY) / 3
     ? { ...frame, minY }
     : frame;
+}
+
+/**
+ * Whether a model whose bounding box projects to `corners` (normalized
+ * device coordinates, `z` the clip depth) is wholly off the canvas: every
+ * corner beyond the same edge, or behind the camera. A box that reaches
+ * the canvas anywhere (a part zoomed in on, its middle off the screen)
+ * is not.
+ */
+export function cornersOffCanvas(
+  corners: readonly { x: number; y: number; z: number }[]
+): boolean {
+  const ahead = corners.filter((corner) => corner.z <= 1);
+  if (ahead.length === 0) return true;
+  return (
+    ahead.every((corner) => corner.x < -1) ||
+    ahead.every((corner) => corner.x > 1) ||
+    ahead.every((corner) => corner.y < -1) ||
+    ahead.every((corner) => corner.y > 1)
+  );
 }
 
 /**

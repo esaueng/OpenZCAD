@@ -69,9 +69,11 @@ import {
 } from './panelSheet';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import {
+  PHONE_TURN_FIT,
   TABLET_OPENING_FIT,
   TrayCaption,
-  whenSheetSettles
+  whenSheetSettles,
+  whenWindowTurns
 } from './CompactTray';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
@@ -562,6 +564,36 @@ export default function CompactWorkspace({
       withdraw?.();
     };
   }, [checkTabletStage, requestClearStage, tablet, state.detent]);
+  // A phone turned continues the opening fit too (`PHONE_TURN_FIT`), once
+  // its sheet has settled into the new stage: the camera's distance framed
+  // for the stage held landscape cropped both sides of the upright one.
+  // Only while the viewer still owns the pose: a gesture or a view the user
+  // asked for drops it, unless the turn left the model wholly off screen.
+  const checkPhoneTurn =
+    !tabletLayout &&
+    state.detent !== 'full' &&
+    !sketch &&
+    workspaceMode !== 'drawing';
+  useEffect(() => {
+    if (!checkPhoneTurn || !requestClearStage) return;
+    let withdraw: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    const stopTurns = whenWindowTurns(() => {
+      stop?.();
+      withdraw?.();
+      stop = whenSheetSettles(
+        chromeRef.current?.querySelector('.compact-sheet') ?? null,
+        () => {
+          withdraw = requestClearStage(PHONE_TURN_FIT);
+        }
+      );
+    });
+    return () => {
+      stopTurns();
+      stop?.();
+      withdraw?.();
+    };
+  }, [checkPhoneTurn, requestClearStage]);
 
   // The notice host stands beside the sheet, outside the stage it makes
   // inert at full height: its Undo (a toast's, the status line's) is part

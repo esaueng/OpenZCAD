@@ -242,6 +242,231 @@ test('landscape: a short panel bar, the cube and the model beside the side sheet
   expect(overlaps(cube, model)).toBe(false);
 });
 
+// The iPhone 17 Pro Max simulator review: History beside the model slid it
+// left, closing History left it there, and turned upright the narrower
+// stage carried it off the screen, or cropped both of its sides. Each case
+// opens the bracket afresh: a second demo opened in one test reopens the
+// same project and stalls (the recheck's log).
+
+/** The bracket opened upright and held landscape, the camera at rest. */
+async function bracketHeldLandscape(page: Page) {
+  await page.setViewportSize(PORTRAIT);
+  await openBracket(page);
+  await restingModel(page);
+  await page.setViewportSize(LANDSCAPE);
+  await settled(page);
+  await restingModel(page);
+}
+
+const middle = (model: Box) => (model.left + model.right) / 2;
+
+/** History opened beside the model, and the model slid clear of it. */
+async function historyBeside(page: Page) {
+  await openPanel(page, 'History');
+  await settled(page);
+  const sheet = await box(page.locator('.compact-sheet'));
+  await expect
+    .poll(async () => (await restingModel(page)).right, { timeout: 20_000 })
+    .toBeLessThanOrEqual(sheet.left);
+}
+
+function closeSheet(page: Page) {
+  return page.getByRole('button', { name: 'Close sheet' }).tap();
+}
+
+/** The model back in the middle of the landscape stage. */
+async function expectMiddleOfStage(page: Page) {
+  const stage = await box(page.locator('.viewer-host canvas'));
+  await expect
+    .poll(async () => middle(await restingModel(page)), { timeout: 20_000 })
+    .toBeGreaterThan(stage.left + (stage.right - stage.left) * 0.4);
+}
+
+/** Turned upright: the whole model on the stage above the tray. */
+async function expectWholeOnUprightStage(page: Page) {
+  await page.setViewportSize(PORTRAIT);
+  await settled(page);
+  await expect
+    .poll(
+      async () => {
+        const model = await restingModel(page);
+        const sheet = await box(page.locator('.compact-sheet'));
+        return (
+          model.left >= 0 &&
+          model.right <= PORTRAIT.width &&
+          model.bottom <= sheet.top + 1
+        );
+      },
+      { timeout: 20_000 }
+    )
+    .toBe(true);
+}
+
+test('landscape: closing the side sheet gives the model its room back', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await bracketHeldLandscape(page);
+  await historyBeside(page);
+  await closeSheet(page);
+  await expectMiddleOfStage(page);
+});
+
+// The simulator's exact sequence: opened upright, History held landscape,
+// closed, settled, turned upright. Landscape was centred; upright, the
+// camera kept landscape's distance and cropped both sides.
+test(
+  'turned upright after History closed held landscape, the whole model is framed',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    await bracketHeldLandscape(page);
+    await historyBeside(page);
+    await closeSheet(page);
+    await expectMiddleOfStage(page);
+    await settled(page);
+    await expectWholeOnUprightStage(page);
+  }
+);
+
+// Reopened at once, the closing sheet's give-back ran over the new one and
+// the viewer forgot it had slid the model: closed again, it stayed left,
+// and upright it was off the screen.
+test(
+  'History reopened at once after closing still gives the model its room back',
+  { tag: '@ci-smoke' },
+  async ({ page }) => {
+    test.setTimeout(180_000);
+    await bracketHeldLandscape(page);
+    await historyBeside(page);
+    await closeSheet(page);
+    // Reopen before the closing sheet has settled. historyBeside taps
+    // History and waits for the model to clear the reopened sheet.
+    await historyBeside(page);
+    await closeSheet(page);
+    await expectMiddleOfStage(page);
+    await expectWholeOnUprightStage(page);
+  }
+);
+
+test('landscape: a view the user asked for beside the side sheet stays when it closes', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await bracketHeldLandscape(page);
+  await historyBeside(page);
+  await page.locator('.compact-fit').tap();
+  const chosen = await restingModel(page);
+  await closeSheet(page);
+  await settled(page);
+  // Longer than the sheet's settle and the viewer's two frames.
+  await page.waitForTimeout(1_000);
+  expect(middle(await restingModel(page))).toBeCloseTo(middle(chosen), 0);
+});
+
+// Fit beside the sheet framed the model left of the middle: upright, the
+// narrow stage carried it off the screen. The view the user chose stands
+// where it still shows part of the model; a model it leaves wholly off the
+// screen is brought back. Either way, some of it shows.
+for (const duringFillet of [false, true]) {
+  test(
+    duringFillet
+      ? 'Fit beside History keeps the model on screen when turning upright during Fillet'
+      : 'Fit beside the side sheet, closed and turned upright, leaves the model on screen',
+    { tag: '@ci-smoke' },
+    async ({ page }) => {
+      test.setTimeout(180_000);
+      await bracketHeldLandscape(page);
+      await historyBeside(page);
+      await page.locator('.compact-fit').tap();
+      await restingModel(page);
+      await closeSheet(page);
+      await settled(page);
+      // Longer than the sheet's settle and the viewer's two frames.
+      await page.waitForTimeout(1_000);
+      if (duringFillet) {
+        await page.getByRole('button', { name: 'Fillet', exact: true }).tap();
+        await expect(
+          page.getByRole('group', { name: 'Fillet command' })
+        ).toBeVisible();
+      }
+      await page.setViewportSize(PORTRAIT);
+      await settled(page);
+      await page.waitForTimeout(1_000);
+      const model = await restingModel(page);
+      expect(model.right).toBeGreaterThan(0);
+      expect(model.left).toBeLessThan(PORTRAIT.width);
+      expect(model.bottom).toBeGreaterThan(0);
+      expect(model.top).toBeLessThan(PORTRAIT.height);
+    }
+  );
+}
+
+test('turned upright with History open, the model stays on screen', async ({
+  page
+}) => {
+  test.setTimeout(180_000);
+  await bracketHeldLandscape(page);
+  await historyBeside(page);
+  await expectWholeOnUprightStage(page);
+});
+
+// A zoom the user pinched in stands through turns that still show part of
+// the model: only a model wholly off the screen is brought back.
+test('a deliberate zoom stays through a turn and back', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(PORTRAIT);
+  await openBracket(page);
+  await restingModel(page);
+  const canvas = page.locator('.viewer-host canvas');
+  const distance = () =>
+    canvas.evaluate((element) =>
+      Number((element as HTMLElement).dataset.e2eCameraDistance)
+    );
+  const before = await distance();
+  const stage = await box(canvas);
+  const x = (stage.left + stage.right) / 2;
+  const y = (stage.top + stage.bottom) / 2;
+  const cdp = await page.context().newCDPSession(page);
+  const fingers = (spread: number) => [
+    { x: x - spread, y, id: 0 },
+    { x: x + spread, y, id: 1 }
+  ];
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: fingers(40)
+  });
+  for (let step = 1; step <= 8; step += 1) {
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: fingers(40 + 15 * step)
+    });
+  }
+  await cdp.send('Input.dispatchTouchEvent', {
+    type: 'touchEnd',
+    touchPoints: []
+  });
+  await restingModel(page);
+  const zoomed = await distance();
+  expect(zoomed).toBeLessThan(before * 0.6);
+  const closeUp = await restingModel(page);
+  // Cropped on both sides, as meant, yet on the screen.
+  expect(closeUp.left).toBeLessThan(0);
+  expect(closeUp.right).toBeGreaterThan(PORTRAIT.width);
+
+  await page.setViewportSize(LANDSCAPE);
+  await settled(page);
+  // Longer than the sheet's settle and the viewer's two frames.
+  await page.waitForTimeout(1_000);
+  await restingModel(page);
+  expect(await distance()).toBeCloseTo(zoomed, 3);
+  await page.setViewportSize(PORTRAIT);
+  await settled(page);
+  await page.waitForTimeout(1_000);
+  await restingModel(page);
+  expect(await distance()).toBeCloseTo(zoomed, 3);
+});
+
 test(
   'Tablet keeps the model clear through rotation and the same viewer in Split View',
   { tag: '@ci-smoke' },

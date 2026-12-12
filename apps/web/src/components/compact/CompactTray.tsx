@@ -166,6 +166,44 @@ function isTextEntry(element: HTMLElement): boolean {
 export const TABLET_OPENING_FIT = { since: 0 } as const;
 
 /**
+ * A phone turned continues the opening fit, as a tablet's layout changes
+ * do (`TABLET_OPENING_FIT`): turned upright, the camera's distance framed
+ * for the wider, shorter stage held landscape ran the model off both sides
+ * of the narrow one (the iPhone 17 Pro Max simulator review). A view the
+ * user chose stands, unless the turn left none of the model on the screen
+ * (`ClearStageRequest.rescue`): Fit pressed beside the side sheet framed it
+ * left of the middle, and upright that was off the screen.
+ */
+export const PHONE_TURN_FIT = { since: 0, rescue: true } as const;
+
+/**
+ * Runs `run` each time the window turns between upright and landscape, not
+ * on any other resize (a keyboard, a toolbar folding away). Returns a
+ * cancel.
+ */
+export function whenWindowTurns(
+  run: () => void,
+  measure: () => { width: number; height: number } = () => ({
+    width: window.innerWidth,
+    height: window.innerHeight
+  })
+): () => void {
+  const upright = () => {
+    const { width, height } = measure();
+    return height > width;
+  };
+  let last = upright();
+  const onResize = () => {
+    const now = upright();
+    if (now === last) return;
+    last = now;
+    run();
+  };
+  window.addEventListener('resize', onResize);
+  return () => window.removeEventListener('resize', onResize);
+}
+
+/**
  * The open page's content, drawn into the sheet's page (a portal), so it
  * keeps the tray's state and the workspace's handlers. Focus follows the
  * page in: the sheet moves it into a page as it opens, but this content

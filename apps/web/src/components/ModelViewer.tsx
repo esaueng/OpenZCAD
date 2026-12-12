@@ -378,7 +378,9 @@ import {
 } from '../lib/autoCamera';
 import {
   cornersClearOfStage,
+  cornersOffCanvas,
   cornersWithinFrame,
+  fitMargin,
   liftAboveFoot,
   measureClearStage,
   measureClearStageRequestFrame,
@@ -21176,12 +21178,13 @@ export function ModelViewer({
       return;
     }
     // Fit keeps the view the user chose (`4` and the view menu give home)
-    // and frames into the stage the side panels leave clear.
+    // and frames into the stage the side panels leave clear. On a touch
+    // stage, short of its edges (`fitMargin`).
     const pose = computeFitPose(
       context.camera,
       fitTargets,
       context.viewDirection(),
-      0,
+      fitMargin(context.renderer.domElement),
       measureFitFrame(context.renderer.domElement)
     );
     context.startCameraTween(
@@ -21334,6 +21337,12 @@ export function ModelViewer({
   // area. Only give that space back automatically if we moved the camera
   // for the sheet and the user hasn't taken it since.
   const panelFitAt = useRef<number | null>(null);
+  // When this viewer mounted: room asked back for a sheet that stood before
+  // then was never taken here.
+  const mountedAtRef = useRef(Infinity);
+  useEffect(() => {
+    mountedAtRef.current = performance.now();
+  }, []);
   useEffect(() => {
     const context = contextRef.current;
     if (
@@ -21357,6 +21366,11 @@ export function ModelViewer({
         handledClearStageRef.current
       );
       if (!pending) return;
+      // Another project's sheet (`mountedAtRef`).
+      if (pending.giveBack && pending.since < mountedAtRef.current) {
+        handledClearStageRef.current = latest;
+        return;
+      }
       // A hand on a handle, a footprint or the camera itself (an orbit or
       // a pan held while the guide expands) owns the camera: the request
       // waits for it to let go, looked at again each frame, so a release
@@ -21386,7 +21400,9 @@ export function ModelViewer({
         frame = requestAnimationFrame(run);
         return;
       }
-      if (verdict === 'drop') {
+      // Room given back still looks once at a model the turn left off the
+      // screen altogether, whoever placed the camera (below).
+      if (verdict === 'drop' && !pending.giveBack && !pending.rescue) {
         handledClearStageRef.current = latest;
         return;
       }
@@ -21401,10 +21417,7 @@ export function ModelViewer({
         return;
       }
       handledClearStageRef.current = latest;
-      const stage = measureClearStageRequestFrame(context.renderer.domElement);
-      if (!stage) {
-        return;
-      }
+      const canvas = context.renderer.domElement;
       const camera = context.activeCamera;
       camera.updateMatrixWorld();
       const corners = Array.from({ length: 8 }, (_, index) =>
@@ -21414,32 +21427,84 @@ export function ModelViewer({
           index & 4 ? reached.max.z : reached.min.z
         ).project(camera)
       );
-      const canvas = context.renderer.domElement;
-      const sheet = canvas
+      const tabletSheet = canvas
         .closest('.app-shell[data-tablet-layout]')
         ?.querySelector('.compact-sheet')
         ?.getAttribute('data-detent');
+      // A phone's side sheet closed or turned upright: the room the viewer
+      // took beside it goes back to the stage it leaves, only if the viewer
+      // took it and the user has not taken the camera since. Otherwise the
+      // model stayed left of the gone sheet, and the narrower upright stage
+      // carried it off the screen (the iPhone simulator review). A model the
+      // turn left wholly off the screen is brought back whoever placed the
+      // camera: no view anyone chose shows none of it.
+      const giveBack = pending.giveBack === true && tabletSheet === undefined;
+      if (giveBack) {
+        const tookAt = panelFitAt.current;
+        panelFitAt.current = null;
+        const theirs =
+          verdict === 'drop' ||
+          tookAt === null ||
+          context.cameraInputAt() >= tookAt ||
+          context.cameraRequestedAt >= tookAt;
+        if (theirs && !cornersOffCanvas(corners)) return;
+      }
+      // Dropped, the user's view stands, but a phone turned upright that
+      // left none of the model on the screen brings it back
+      // (`ClearStageRequest.rescue`): Fit pressed beside the side sheet
+      // framed it left of the middle, off the narrow upright stage. A zoom
+      // that still shows part of it stays.
+      const rescued =
+        verdict === 'drop' &&
+        !giveBack &&
+        pending.rescue === true &&
+        tabletSheet === undefined &&
+        cornersOffCanvas(corners);
+      if (verdict === 'drop' && !giveBack && !rescued) return;
+      const measured = measureClearStageRequestFrame(canvas);
+      // Given back to, or brought back onto, a stage nothing covers: the
+      // whole canvas.
+      const stage =
+        measured ??
+        (giveBack || rescued
+          ? { minX: -1, maxX: 1, minY: -1, maxY: 1 }
+          : undefined);
+      if (!stage) {
+        return;
+      }
+      const sheet = tabletSheet;
       const panelClosed = sheet === 'peek' || sheet === 'closed';
       const previousFit = panelFitAt.current;
       if (panelClosed) panelFitAt.current = null;
-      const reclaim = panelClosed && previousFit !== null;
+      const tabletReclaim = panelClosed && previousFit !== null;
       if (
-        reclaim &&
+        tabletReclaim &&
         (context.cameraInputAt() >= previousFit ||
           context.cameraRequestedAt >= previousFit)
       )
         return;
+      const reclaim = giveBack || tabletReclaim;
       // In plain view, beside the guide's card or above it, it stays.
+      // A pose the viewer took earlier and the user has left alone is still
+      // its own to give back: a side sheet reopened over a model already
+      // slid beside it found it clear, and forgetting that left the model
+      // beside the sheet once it closed (the iPhone simulator review).
       if (!reclaim && cornersClearOfStage(canvas, corners)) {
         return;
       }
-      if (sheet === 'half') panelFitAt.current = pending.since;
+      // Remembered so the room can be given back once the sheet has gone:
+      // the tablet's inspector at half, or anything a phone sheet asked
+      // for (only its side sheet gives back). Not a model brought back
+      // onto the screen over a view the user chose: that view was theirs.
+      if (sheet === 'half' || (sheet === undefined && !giveBack && !rescued))
+        panelFitAt.current = pending.since;
       const pose = computeFitPose(
         context.camera,
         targets,
         context.viewDirection(),
-        // Leave room to grab the edge of the part in a narrow Split View.
-        sheet ? 0.08 : 0,
+        // Leave room to grab the edge of the part in a narrow Split View,
+        // and on any touch stage, as Fit does.
+        sheet ? 0.08 : fitMargin(canvas),
         stage
       );
       context.startCameraTween(

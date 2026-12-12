@@ -607,7 +607,7 @@ test.describe('Build in the compact workspace', () => {
     await openCompact(page, SIZES[0], buildDocument('Compact fillet'));
     await launchFromAllTools(page, 'Edges & faces', 'Fillet');
     const bar = sheet(page).getByRole('group', { name: 'Fillet command' });
-    await expect(bar).toContainText('Click the edges', { timeout: 30_000 });
+    await expect(bar).toContainText('Tap the edges', { timeout: 30_000 });
     await expect
       .poll(
         async () => {

@@ -297,6 +297,57 @@ describe('an in-place command drawn as the compact tray (U12 slice 4)', () => {
     expect(seen).toContain('half');
   });
 
+  // The iPhone and iPad simulator review: Fillet's step was read to a
+  // finger as "Click the edges to fillet".
+  it('words its step and a refusal for a finger', () => {
+    const { rerender } = render(
+      inTray(
+        <InPlaceCommandBar
+          title="Fillet"
+          hint="Click the edges to fillet · then drag or type the radius"
+          canFinish={false}
+          onDone={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Tap the edges to fillet · then drag or type the radius'
+    );
+    expect(screen.getByRole('status')).not.toHaveTextContent(/click/i);
+    rerender(
+      inTray(
+        <InPlaceCommandBar
+          title="Fillet"
+          hint="1 edge · drag the radius"
+          refusal="Click an edge on the solid to fillet."
+          canFinish={false}
+          onDone={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      )
+    );
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent(/Tap an edge/);
+    expect(status).not.toHaveTextContent(/click/i);
+    expect(status.getAttribute('title')).not.toMatch(/click/i);
+  });
+
+  it('keeps the pointer words on the regular stage', () => {
+    render(
+      <InPlaceCommandBar
+        title="Fillet"
+        hint="Click the edges to fillet · then drag or type the radius"
+        canFinish={false}
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Click the edges to fillet'
+    );
+  });
+
   it('leaves the bar as it was on the regular stage', () => {
     const { container } = render(
       <InPlaceCommandBar
