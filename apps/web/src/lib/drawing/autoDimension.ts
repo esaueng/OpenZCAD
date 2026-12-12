@@ -35,6 +35,7 @@ import {
   type AnnotationBodies,
   type AnnotationBox,
   type AnnotationLayout,
+  type HoleCalloutLookup,
   type ResolvedAnnotation
 } from './annotations';
 import { edgeRefFor, faceRefFor } from './annotationPicking';
@@ -235,9 +236,17 @@ export function planAutoDimensions(
   sourceViews: readonly ComposedView[],
   sourceBodies: AnnotationBodies,
   units: UnitSystem,
-  createId: () => DrawingAnnotationId = createDrawingAnnotationId
+  createId: () => DrawingAnnotationId = createDrawingAnnotationId,
+  /** #2169: the sheet's hole callouts, so a classed bore reads as stated. */
+  holes?: HoleCalloutLookup
 ): AutoDimensionPlan {
-  const state = readDimensionState(source, sourceBodies, units);
+  const state = readDimensionState(
+    source,
+    sourceBodies,
+    units,
+    undefined,
+    holes
+  );
   // F06: planned against each body as the views drawing it draw it, a view
   // on another configuration row its row's (`auditGeometry`); what it
   // returns names the model's bodies again.
