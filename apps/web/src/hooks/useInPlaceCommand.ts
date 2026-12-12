@@ -1073,21 +1073,21 @@ export function useInPlaceCommand(
     )
   );
   useEffect(() => {
-    const add = Object.fromEntries(
-      JSON.parse(editOptionsKey) as [string, string][]
-    );
-    if (Object.keys(add).length === 0) return;
+    const pending = JSON.parse(editOptionsKey) as [string, string][];
     const baseline = seededRef.current;
-    if (baseline) {
+    if (pending.length === 0 || !baseline) return;
+    setSession((current) => {
+      // Read again here: a choice made since the render is the user's.
+      const add = Object.fromEntries(
+        pending.filter(([id]) => current?.options[id] === baseline.options[id])
+      );
+      if (!current || Object.keys(add).length === 0) return current;
       seededRef.current = {
         ...baseline,
         options: { ...baseline.options, ...add }
       };
-    }
-    setSession(
-      (current) =>
-        current && { ...current, options: { ...current.options, ...add } }
-    );
+      return { ...current, options: { ...current.options, ...add } };
+    });
   }, [editOptionsKey]);
   const request = useMemo<InPlaceRequest | null>(() => {
     if (!spec || targetMissingSentence || !spec.ready(slots, chosen, ctx))
@@ -2727,6 +2727,14 @@ export function useInPlaceCommand(
       if (!current) return current;
       const specs = IN_PLACE_TOOL_SPECS[current.tool].options ?? [];
       const optionSpec = specs.find((candidate) => candidate.id === optionId);
+      // An option an edit leaves for the model to decide (a path pattern's
+      // Start) shows its initial choice until then: choosing that is no
+      // change, and leaves it to be decided.
+      if (
+        current.options[optionId] === undefined &&
+        value === optionSpec?.initial
+      )
+        return current;
       // The operation of a boolean is its tool: the bodies stay picked.
       if (optionSpec?.switchesTool && value in IN_PLACE_TOOL_SPECS) {
         return {

@@ -6,7 +6,7 @@ import {
   screen,
   waitFor
 } from '@testing-library/react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { InPlaceCommandBar } from '../components/InPlaceCommandBar';
 import { cancelCommandChipEntry } from '../lib/inPlace/chipCancel';
@@ -2122,6 +2122,51 @@ describe('a Path Pattern edit (#2127)', () => {
     expect(hook.result.current.options.start).toBe('far');
     act(() => hook.result.current.setOption('start', 'near'));
     expect(hook.result.current.options.start).toBe('near');
+  });
+
+  it('leaves Start to the path while it does not read, even when Near end is clicked', () => {
+    let readable = false;
+    const { hook } = setup({
+      sketchPath: (sketchId, entityIds) =>
+        readable ? sketchPath(sketchId, entityIds) : null
+    });
+    act(() => hook.result.current.edit('path-pattern', seed));
+    expect(hook.result.current.options.start).toBeUndefined();
+    // Near end is what the row shows: clicking it changes nothing.
+    act(() => hook.result.current.setOption('start', 'near'));
+    expect(hook.result.current.options.start).toBeUndefined();
+    readable = true;
+    hook.rerender();
+    expect(hook.result.current.options.start).toBe('far');
+  });
+
+  it('keeps a Start chosen before the end in use is applied', () => {
+    const nearSeed: InPlaceEditSeed = {
+      ...seed,
+      data: { ...data, path: { ...data.path, reversed: false } }
+    };
+    const options = { ...setupOptions([], vi.fn()), sketchPath };
+    let shown: string | undefined;
+    // Chooses Other end in the commit that first reads the path, before
+    // that commit's effects apply the end in use (Near end here).
+    function Editing() {
+      const command = useInPlaceCommand(options);
+      const chose = useRef(false);
+      useEffect(() => {
+        command.edit('path-pattern', nearSeed);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, []);
+      useLayoutEffect(() => {
+        if (command.editing && !chose.current) {
+          chose.current = true;
+          command.setOption('start', 'far');
+        }
+      });
+      shown = command.options.start;
+      return null;
+    }
+    render(<Editing />);
+    expect(shown).toBe('far');
   });
 });
 
