@@ -2299,6 +2299,24 @@ describe('M02 feature patterns and skipped copies', () => {
   };
   const FEATURES = { repeat: 'features' } as const;
 
+  it('Point pattern offers its sketch points only once the seed is picked (#2125)', () => {
+    // The points' marks take a click before any face, so while they are
+    // offered a visible point drawn over the hole takes the hole's click.
+    const spec = IN_PLACE_TOOL_SPECS['point-pattern'];
+    const offers = (slots: InPlaceSlots, options: Record<string, string>) =>
+      spec.offersPath?.(slots, options);
+    expect(offers(EMPTY, FEATURES)).toBe(false);
+    expect(offers({ ...EMPTY, faces: [BORE] }, FEATURES)).toBe(true);
+    // A face that names no feature is not a seed.
+    const { feature: _feature, ...plain } = BORE;
+    expect(offers({ ...EMPTY, faces: [plain] }, FEATURES)).toBe(false);
+    // An edit's kept features are the seed though no face shows them.
+    expect(offers(EMPTY, { ...FEATURES, keepSources: HOLE })).toBe(true);
+    // Repeat: Body waits for the body.
+    expect(offers(EMPTY, {})).toBe(false);
+    expect(offers({ ...EMPTY, bodies: [BODY] }, {})).toBe(true);
+  });
+
   it('Repeat: Features takes faces, many on one body, instead of the body', () => {
     for (const id of [
       'linear-pattern',
