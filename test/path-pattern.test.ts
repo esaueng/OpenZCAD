@@ -490,6 +490,23 @@ describe('M02 patterns along a path: stations', () => {
       expect(pathPatternFitWarning(short, 3, 0.5, metres)).toBe(
         '3 copies 5.000e-4 m apart need 0.001 m of path, and the path is 8.000e-4 m long. Lower the count or the spacing.'
       );
+      // Either side of a notation threshold, a reach and a length a hair
+      // apart are told apart by value, not by how they are written.
+      const apart = (path: PathChain, spacing: number, unit: typeof mm) => {
+        const [, need, have] =
+          /need (\S+) \w+ of path, and the path is (\S+) \w+ long/.exec(
+            pathPatternFitWarning(path, 2, spacing, unit) ?? ''
+          ) ?? [];
+        return Number(need) > Number(have);
+      };
+      const line = (to: number) =>
+        chain([
+          { kind: 'line', id: 'a', start: { x: 0, y: 0 }, end: { x: to, y: 0 } }
+        ]);
+      expect(apart(line(0.99999), 1.00002, metres)).toBe(true);
+      expect(
+        apart(line(9999.9999999), 10000.00002, { scale: 1000, unit: 'mm' })
+      ).toBe(true);
     });
   });
 });

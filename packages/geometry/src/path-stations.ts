@@ -266,12 +266,15 @@ export function pathPatternFitWarning(
   const slack = 1e-9 * Math.max(1, length);
   // A shown length too small or large for three places is written as the
   // workspace writes it (`formatNumber`): in exponent notation.
-  const at = (value: number, places = 3) => {
-    if (!shown) return String(Number(value.toFixed(places)));
-    const scaled = value * shown.scale;
+  const figure = (value: number, places = 3) => {
+    const scaled = value * (shown?.scale ?? 1);
     const abs = Math.abs(scaled);
-    return `${abs !== 0 && (abs < 1e-3 || abs >= 1e7) ? scaled.toExponential(places) : Number(scaled.toFixed(places))} ${shown.unit}`;
+    return shown && abs !== 0 && (abs < 1e-3 || abs >= 1e7)
+      ? scaled.toExponential(places)
+      : String(Number(scaled.toFixed(places)));
   };
+  const at = (value: number, places = 3) =>
+    `${figure(value, places)}${shown ? ` ${shown.unit}` : ''}`;
   if (closed && reach <= length + slack) {
     // Each way out is offered only if the fit takes it: one copy fewer
     // at this spacing, or `count` copies evenly round the loop, said as a
@@ -285,9 +288,13 @@ export function pathPatternFitWarning(
       : '';
     return `Copy ${count} would land on the original where the path starts: ${count} copies ${at(spacing)} apart go exactly once round the ${at(length)} path, and Count includes the original. ${fewer || even ? `Use ${[fewer, even].filter(Boolean).join(', or ')}.` : 'Lower the count or the spacing.'}`;
   }
-  // At three places, and with no `shown`, this is the plain problem.
+  // At three places, and with no `shown`, this is the plain problem. The
+  // figures are compared as numbers: 0.001 and 1.000e-3 are not apart.
   let places = 3;
-  while (places < 12 && at(reach, places) === at(length, places)) {
+  while (
+    places < 12 &&
+    Number(figure(reach, places)) === Number(figure(length, places))
+  ) {
     places += 1;
   }
   return `${count} copies ${at(spacing)} apart need ${at(reach, places)} of path, and the path is ${at(length, places)} long${closed ? ' all the way round' : ''}. Lower the count or the spacing.`;
