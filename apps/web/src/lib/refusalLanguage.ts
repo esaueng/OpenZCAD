@@ -159,6 +159,80 @@ const CURVED_NEIGHBOR =
  */
 export const BLENDS_NOT_CARRIED =
   "The fillets or chamfers beside this face can't follow this move yet. Try a smaller change, or remove them, move the face, and add them back.";
+/**
+ * The kernel's measured travel limit for a face move that carries a fillet
+ * along a curved wall: "resize blend: exact reconstruction refused: blend
+ * face 707 (radius 2) has no position tangent to both moved face 708 and
+ * cylindrical wall face 725 (radius 22.5) past it: the blend leaves the wall
+ * at a move of 17.5, and 18 was asked". Past that travel no round of the
+ * fillet's radius touches both faces, at any rebuild: the fillet itself has
+ * no place, so this is a limit on the move, not a blend the kernel cannot
+ * carry yet ({@link BLENDS_NOT_CARRIED}). Unanchored: the same clause can
+ * sit inside the combined report of the kernel's three carry routes.
+ * Groups: the fillet's radius, the wall's surface word, the travel the
+ * blend leaves the wall at, and the move asked.
+ */
+const BLEND_LEAVES_WALL =
+  /resize blend: exact reconstruction refused: blend face \d+ \(radius (\d+(?:\.\d+)?(?:e[+-]?\d+)?)\) has no position tangent to both moved face \d+ and (?:([a-z]+) )?wall face \d+(?: \([^)]*\))? past it: the blend leaves the wall at a move of (-?\d+(?:\.\d+)?(?:e[+-]?\d+)?), and (-?\d+(?:\.\d+)?(?:e[+-]?\d+)?) was asked/i;
+
+/** What the fillet's travel limit names, read from the kernel's words. */
+export interface BlendWallTravelLimit {
+  /**
+   * How far the face can move, in the document's stored unit, signed like
+   * the move asked (the kernel may state the travel unsigned).
+   */
+  limit: number;
+  /** The fillet's radius, as the kernel quoted it. */
+  radius: string;
+  /** "round wall" for a cylinder or cone, otherwise "wall". */
+  wall: string;
+}
+
+/**
+ * The fillet travel limit in a refused face move's text, or null when the
+ * text names none. Binary noise is rounded away (`17.500000000000004`)
+ * without moving the limit.
+ */
+export function blendWallTravelLimit(
+  text: string
+): BlendWallTravelLimit | null {
+  const match = BLEND_LEAVES_WALL.exec(text);
+  if (!match) return null;
+  const travel = Number(match[3]);
+  const asked = Number(match[4]);
+  if (!Number.isFinite(travel) || !Number.isFinite(asked)) return null;
+  const sign = asked < 0 || (asked === 0 && travel < 0) ? -1 : 1;
+  const limit = (sign * Math.round(Math.abs(travel) * 1e9)) / 1e9;
+  if (limit === 0) return null;
+  const surface = match[2]?.toLowerCase();
+  return {
+    limit,
+    radius: match[1]!,
+    wall:
+      surface === 'cylindrical' || surface === 'conical' ? 'round wall' : 'wall'
+  };
+}
+
+/**
+ * The sentence for {@link blendWallTravelLimit}. It keeps the face-offset
+ * limit's own words ("past N. Try a smaller offset."), so the workspace
+ * gives the limit its unit and the drag's sign (`offsetLimitInUnits`) and a
+ * Total entry restates it as a Total (`offsetRefusalInTotal`); the radius
+ * is bare too (`blendSizesWithUnit`, `offsetLimitInUnits`). Changing the fillet can
+ * change the limit. The original radius may no longer fit after the move.
+ */
+export function blendLeavesWallSentence(found: BlendWallTravelLimit): string {
+  return `The fillet of radius ${found.radius} beside this face would run off the ${found.wall} it meets past ${found.limit}. Try a smaller offset. For more travel, edit or remove the fillet in History.`;
+}
+
+/**
+ * Whether a refusal's text names the fillet travel limit
+ * ({@link blendWallTravelLimit}).
+ */
+export function namesBlendWallTravelLimit(text: string): boolean {
+  return BLEND_LEAVES_WALL.test(text);
+}
+
 const PARTIAL_WALL =
   "This hole's wall doesn't end in full circles, which resizing can't follow yet. Change the size on the original shape in History instead.";
 /**
@@ -969,6 +1043,16 @@ const TRANSLATIONS: readonly Translation[] = [
       /(?:scaled|twisted) extrusion does not support nested inner wires/i,
     sentence:
       'Twist and end scale cannot carry a profile with an island inside a hole yet.'
+  },
+  {
+    // A measured limit, not a blend the kernel cannot carry: past this
+    // travel the fillet beside the face has no place. Ahead of the
+    // remove/rebuild row, which would call it unsupported.
+    pattern: BLEND_LEAVES_WALL,
+    sentence: (match) => {
+      const found = blendWallTravelLimit(match[0]);
+      return found ? blendLeavesWallSentence(found) : BLENDS_NOT_CARRIED;
+    }
   },
   {
     // A face move carries the blends beside the face, and the kernel tries

@@ -564,6 +564,63 @@ describe('a refused face offset read as a Total', () => {
     );
   });
 
+  it('gives a fillet travel limit its unit and keeps the fillet guidance in Totals', () => {
+    const wall = {
+      message:
+        'The fillet of radius 2 beside this face would run off the round wall it meets past 17.5. Try a smaller offset. For more travel, edit or remove the fillet in History.',
+      limit: 17.5
+    };
+    const unit = { units: 'mm', displayUnits: 'inch' } as const;
+    const inches = (v: number) => `${(v / 25.4).toFixed(3)} in`;
+    const converted = offsetLimitInUnits(wall, inches, unit);
+    const chip = {
+      limit: 17.5 / 25.4,
+      units: 'in',
+      scale: 1 / 25.4,
+      sense: 1,
+      wallContact: true
+    };
+    const text = offsetLimitChipText({ ...chip, mode: 'offset', span: null });
+    expect(converted.message).toContain('past ' + text.slice(4) + '.');
+    expect(Number(text.split(' ')[1]) * 25.4).toBeLessThanOrEqual(17.5);
+    const figure = (text: string) =>
+      Number(/([\d.]+) in/.exec(text)?.[1]) * 25.4;
+    expect(figure(converted.message.split('past ')[1]!)).toBeLessThanOrEqual(
+      17.5
+    );
+    for (const sense of [1, -1]) {
+      const total = offsetRefusalInTotal(converted, null, {
+        baseline: 24,
+        sense,
+        formatLength: inches,
+        unit
+      });
+      const value = figure(total.error.headline!);
+      const viewport = offsetLimitChipText({
+        ...chip,
+        mode: 'total',
+        span: 24 / 25.4,
+        sense
+      });
+      expect(figure(viewport)).toBeCloseTo(value, 8);
+      expect((value - 24) * sense).toBeLessThanOrEqual(17.5);
+      expect((value - 24) * sense).toBeGreaterThan(17.47);
+    }
+    const shown = offsetLimitInUnits(wall, mmLength);
+    expect(shown.message).toBe(
+      'The fillet of radius 2 mm beside this face would run off the round wall it meets past 17.5 mm. Try a smaller offset. For more travel, edit or remove the fillet in History.'
+    );
+    // A drag folded into an Offset face reads its own travel.
+    expect(
+      offsetLimitInUnits({ ...wall, limit: 15.5 }, mmLength).message
+    ).toContain('past 15.5 mm. Try a smaller offset.');
+    const read = offsetRefusalInTotal(shown, 17.49, reading);
+    expect(read.error.headline).toBe('Total can’t go past 41.5 mm here');
+    expect(read.error.message).toBe(
+      'The fillet of radius 2 mm beside this face would run off the round wall it meets once the face moves 17.5 mm (a Total of 41.5 mm). Try a smaller Total. For more travel, edit or remove the fillet in History.'
+    );
+  });
+
   it('asks for a smaller Total when the face moves out, or the span shrinks as it grows', () => {
     const out = offsetRefusalInTotal(
       { ...collapse, message: collapse.message, limit: 6.4 },

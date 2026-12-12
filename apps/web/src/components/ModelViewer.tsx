@@ -1726,6 +1726,7 @@ export interface ModelViewerProps {
    * refusal named one. The chip shows it beside the value it refused.
    */
   offsetPreviewLimit?: number | null;
+  offsetWallContact?: boolean;
   /**
    * The live preview gave up on this gesture: the handle still moves, the
    * geometry no longer follows. Shown on the value chip so frozen geometry
@@ -3311,6 +3312,7 @@ export function ModelViewer({
   onOffsetCancel,
   offsetPreviewInvalid,
   offsetPreviewLimit = null,
+  offsetWallContact = false,
   previewDeferred,
   onOpenOffsetKeypad,
   onOffsetTotalOffered,
@@ -3788,6 +3790,8 @@ export function ModelViewer({
   onOffsetCancelRef.current = onOffsetCancel;
   const offsetPreviewInvalidRef = useRef(offsetPreviewInvalid);
   offsetPreviewInvalidRef.current = offsetPreviewInvalid;
+  const offsetWallContactRef = useRef(offsetWallContact);
+  offsetWallContactRef.current = offsetWallContact;
   const offsetPreviewLimitRef = useRef(offsetPreviewLimit);
   offsetPreviewLimitRef.current = offsetPreviewLimit;
   const previewDeferredRef = useRef(previewDeferred);
@@ -10139,6 +10143,7 @@ export function ModelViewer({
             if (limit !== null && limit !== undefined) {
               text = `${text} · ${offsetLimitChipText({
                 limit: limit * shownScaleRef.current,
+                wallContact: offsetWallContactRef.current,
                 mode: offsetChipModeRef.current,
                 span:
                   spanShown === null || spanShown === undefined
@@ -18701,7 +18706,7 @@ export function ModelViewer({
     offsetRigRef.current?.setWarning?.(offsetPreviewInvalid);
     edgeRigRef.current?.setWarning?.(offsetPreviewInvalid);
     contextRef.current?.requestRender();
-  }, [offsetPreviewInvalid, offsetPreviewLimit]);
+  }, [offsetPreviewInvalid, offsetPreviewLimit, offsetWallContact]);
   // The chip reads the deferred state in the frame loop. A hand at rest, or
   // a value typed into the keypad, asks for no frame of its own, so the
   // catching-up state would otherwise wait for an unrelated repaint.

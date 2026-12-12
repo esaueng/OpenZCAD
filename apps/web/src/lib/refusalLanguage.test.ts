@@ -22,6 +22,7 @@ import {
   SPLIT_PLANE_ON_FACE,
   SPLIT_PLANE_TOUCHES,
   TARGET_BODY_UNAVAILABLE,
+  blendWallTravelLimit,
   editOperandMissingNotice,
   editTargetMissingSentence,
   plainRefusal,
@@ -561,6 +562,74 @@ describe('exact-only typed refusals', () => {
       expect(plainRefusal(`${adapters}\n${freeformEnd}`).message).toBe(
         adapters
       );
+    });
+  });
+
+  describe('a face move that would carry a fillet off the wall it meets', () => {
+    // Captured from Remus: a face moved 18 past a radius 2 fillet that rounds
+    // it into a 22.5 bore wall, which the fillet leaves at a move of 17.5.
+    const captured =
+      'resize blend: exact reconstruction refused: blend face 707 (radius 2) has no position tangent to both moved face 708 and cylindrical wall face 725 (radius 22.5) past it: the blend leaves the wall at a move of 17.5, and 18 was asked';
+    const sentence =
+      'The fillet of radius 2 beside this face would run off the round wall it meets past 17.5. Try a smaller offset. For more travel, edit or remove the fillet in History.';
+
+    it('names the travel limit and the fillet, not a blend it cannot carry', () => {
+      expect(plainRefusal(captured, { category: 'internal' })).toEqual({
+        message: sentence,
+        detail: captured,
+        category: 'internal'
+      });
+      expect(plainRefusal(captured).message).not.toBe(BLENDS_NOT_CARRIED);
+    });
+
+    it('shows none of the kernel ids', () => {
+      const { message } = plainRefusal(captured);
+      expect(message).not.toMatch(/\b(?:face|blend face) \d+|707|708|725/);
+    });
+
+    it('reads the limit signed like the move', () => {
+      expect(blendWallTravelLimit(captured)).toEqual({
+        limit: 17.5,
+        radius: '2',
+        wall: 'round wall'
+      });
+      // Pushed inward: an unsigned travel is given the asked move's sign.
+      const inward = captured.replace('and 18 was asked', 'and -18 was asked');
+      expect(blendWallTravelLimit(inward)?.limit).toBe(-17.5);
+      expect(plainRefusal(inward).message).toContain('past -17.5.');
+      // A signed travel stays signed.
+      expect(
+        blendWallTravelLimit(
+          inward.replace('a move of 17.5', 'a move of -17.5')
+        )?.limit
+      ).toBe(-17.5);
+      // Binary noise does not move the limit.
+      expect(
+        blendWallTravelLimit(
+          captured.replace('a move of 17.5', 'a move of 17.500000000000004')
+        )?.limit
+      ).toBe(17.5);
+    });
+
+    it('names a wall that is not round plainly', () => {
+      const planar = captured.replace('cylindrical wall', 'planar wall');
+      expect(plainRefusal(planar).message).toContain(
+        'would run off the wall it meets past 17.5.'
+      );
+    });
+
+    it('wins over the unsupported reading inside the combined report', () => {
+      const combined = `resize blend: exact reconstruction refused: remove/rebuild failed (${captured}); exact prismatic blend translation failed (resize blend: exact reconstruction refused: boundary edge 40 reaches non-invariant unmoved face 9)`;
+      expect(plainRefusal(combined).message).toBe(sentence);
+      expect(blendWallTravelLimit(combined)?.limit).toBe(17.5);
+    });
+
+    it('leaves a blend the kernel cannot carry unsupported', () => {
+      expect(
+        blendWallTravelLimit(
+          'resize blend: exact reconstruction refused: remove/rebuild failed (resize blend: unsupported configuration: blend end face 12 is a nurbs surface)'
+        )
+      ).toBeNull();
     });
   });
 

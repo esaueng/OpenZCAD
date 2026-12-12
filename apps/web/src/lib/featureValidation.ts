@@ -7,7 +7,11 @@ import {
   isStaleReferenceError,
   type CommandDiagnostic
 } from './interaction/machine';
-import { plainRefusal, type RefusalClassification } from './refusalLanguage';
+import {
+  blendWallTravelLimit,
+  plainRefusal,
+  type RefusalClassification
+} from './refusalLanguage';
 import {
   blendSizesWithUnit,
   withoutFeatureLead,
@@ -33,6 +37,27 @@ export function splitRefusal(
   'message' | 'detail' | 'category' | 'headline' | 'code'
 > {
   return plainRefusal(text, classification);
+}
+
+/**
+ * How far a refused edit's value can go, when the refusal names it: the
+ * adapter's typed limit, or else the fillet travel limit the kernel states
+ * in its own words (`blendWallTravelLimit`), which the adapter does not
+ * type. Signed like the value. Undefined when neither is named.
+ */
+export function refusalTravelLimit(
+  warning:
+    | {
+        reason: string;
+        kernelRefusal?: Pick<RefusalClassification, 'limit'> | undefined;
+      }
+    | null
+    | undefined
+): number | undefined {
+  if (!warning) return undefined;
+  return (
+    warning.kernelRefusal?.limit ?? blendWallTravelLimit(warning.reason)?.limit
+  );
 }
 
 /** Preserve a preview's typed diagnostic across an asynchronous failure. */
@@ -236,6 +261,11 @@ export function validatedFeatureRejection(
       lead.text,
       warning.kernelRefusal ?? warning.category
     );
+    // A replayed feature's travel belongs to its own saved offset. Offering
+    // it as Keep on the upstream control would change a different dimension.
+    const travel = input.dependent
+      ? warning.kernelRefusal?.limit
+      : refusalTravelLimit(warning);
     const split =
       input.unit && lead.adapterText
         ? {
@@ -256,9 +286,7 @@ export function validatedFeatureRejection(
           }
         : {}),
       ...(warning.advice ? { advice: warning.advice } : {}),
-      ...(warning.kernelRefusal?.limit !== undefined
-        ? { limit: warning.kernelRefusal.limit }
-        : {}),
+      ...(travel !== undefined ? { limit: travel } : {}),
       ...(input.featureId
         ? {
             culprit: {

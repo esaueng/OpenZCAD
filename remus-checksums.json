@@ -1,9 +1,9 @@
 {
-  "commit": "bc3413b86923e8b275edf7fa1eae40c4bd5ad581",
+  "commit": "69b88e9300269d1c532b4c45e066f0f8e3ea40ea",
   "files": {
     "remus-wasm-io/LICENSE-APACHE": "0d0b4758c49693abcfba91cc5914bb46eb0d839b",
     "remus-wasm-io/NOTICE": "8b965bfdd5b46ad20e8d9fcf1bf5f555e10a3fcb",
-    "remus-wasm-io/package.json": "4e4f7824222be974e69944a75145006086b34d29",
+    "remus-wasm-io/package.json": "b475f5bcca1befb680639c4034b506ad446dadde",
     "remus-wasm-io/remus_wasm_io.d.ts": "7382851d0458951388c4c1b7c0eb0b9a031b2df1",
     "remus-wasm-io/remus_wasm_io.js": "c40261f4cf521a3b1c84ef6c1da16cf133eea114",
     "remus-wasm-io/remus_wasm_io_bg.js": "80994db96c58a4686b23f39639d81b3c259e8d82",
@@ -11,17 +11,17 @@
     "remus-wasm-io/remus_wasm_io_node.cjs": "3d8ded3e2243e122abbcb0c02310daac217abf51",
     "remus-wasm/LICENSE-APACHE": "0d0b4758c49693abcfba91cc5914bb46eb0d839b",
     "remus-wasm/NOTICE": "8b965bfdd5b46ad20e8d9fcf1bf5f555e10a3fcb",
-    "remus-wasm/package.json": "7319966e55a23963fe64e1b8e446e66d485539a6",
+    "remus-wasm/package.json": "680f5c64ae20ac35a6ef3ab40724c75e2704cc45",
     "remus-wasm/remus_wasm.d.ts": "cb9b6482e502bc5a94e9e3080f5eb8f4ebc8928a",
     "remus-wasm/remus_wasm.js": "25aa30d9a74dd4291ff650fc6199b48a949a68ab",
     "remus-wasm/remus_wasm_bg.js": "de4ae61c955b3f44abe51b0ea261f035e0286779",
-    "remus-wasm/remus_wasm_bg.wasm": "1fc749f9e42909411363532942e21058e9697582",
+    "remus-wasm/remus_wasm_bg.wasm": "6f281a5f209b86670924812f7089077d20a650ba",
     "remus-wasm/remus_wasm_node.cjs": "a1629b41d1c5ef622680bc0471dad17003192d3d"
   },
   "sha256": {
     "remus-wasm-io/LICENSE-APACHE": "ca32932d4cb0f8984fb45747f40757ccc76cb2d8efc022b4fe59bf530406f811",
     "remus-wasm-io/NOTICE": "83ea83b08e2a6489954c9e179bbf68dfdfc1a2145a210f8e9376ce0357bbf7c9",
-    "remus-wasm-io/package.json": "699d9852e09c87e0c7e14c5b3be6c16f32898b33a4e1ced723b8a8ba3d5c6fed",
+    "remus-wasm-io/package.json": "c55acf774652a9092ecd21775138cadca97706e40784d1dd7431a90598d41b05",
     "remus-wasm-io/remus_wasm_io.d.ts": "c9ce9f43121e8572f86e3ee4232e0862a56746398ffc3924ee617513b114e057",
     "remus-wasm-io/remus_wasm_io.js": "b53f4e5976e654eef7a2b2c261dd397076f2e5a148fff72ce811ce3ca8df0b81",
     "remus-wasm-io/remus_wasm_io_bg.js": "fb9b68e0c553bcb5232d854329da99951d457036109a2f3a6aad1cb7cc173fdd",
@@ -29,11 +29,11 @@
     "remus-wasm-io/remus_wasm_io_node.cjs": "4b7113b14584a760f3225025cf69f3dcc4d0d95135fba1ca5f6e6559e23d851f",
     "remus-wasm/LICENSE-APACHE": "ca32932d4cb0f8984fb45747f40757ccc76cb2d8efc022b4fe59bf530406f811",
     "remus-wasm/NOTICE": "83ea83b08e2a6489954c9e179bbf68dfdfc1a2145a210f8e9376ce0357bbf7c9",
-    "remus-wasm/package.json": "b8e8806b0c1764992ee275086a5d12e74e49f5c64c00ebcaa4ab60a28a9d5fc8",
+    "remus-wasm/package.json": "9b6fa408c0e41a14d8f11aed8239e29d3525567090288684a3de2a5f32737491",
     "remus-wasm/remus_wasm.d.ts": "dcda358b39d1767ae4b0015bdafbb853c19dd120c98508db5d9a2805d0f40ab5",
     "remus-wasm/remus_wasm.js": "c14291da6c40f49b2f1b58653414ef87238eb72862156ce6c5122b3b4f5df04e",
     "remus-wasm/remus_wasm_bg.js": "5527d100da86eedb59c663d6d33a6c52a3218a25c97e02de2d1942f8983c0976",
-    "remus-wasm/remus_wasm_bg.wasm": "aab7e3b0f4df56e67e5fb735af91bdb52f2d7b6b1bf97b601f64298e03f1ca66",
+    "remus-wasm/remus_wasm_bg.wasm": "89a3e6bf8f2cdb5a61d48cf05e11f597a7004c1399a9fd694a7f1f8d5ec1bff3",
     "remus-wasm/remus_wasm_node.cjs": "fa6e65d95404371ce64f222d290508e514447033ddf76e093002c92df8b1b253"
   }
 }

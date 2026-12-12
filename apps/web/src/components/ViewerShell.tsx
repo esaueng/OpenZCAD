@@ -325,6 +325,7 @@ interface ViewerShellProps {
   onOffsetCancel: ModelViewerProps['onOffsetCancel'];
   offsetPreviewInvalid: boolean;
   offsetPreviewLimit?: ModelViewerProps['offsetPreviewLimit'];
+  offsetWallContact?: boolean;
   previewDeferred: boolean;
   onOpenOffsetKeypad(
     currentOffset: number,
@@ -648,6 +649,7 @@ export function ViewerShell({
   onOffsetCancel,
   offsetPreviewInvalid,
   offsetPreviewLimit = null,
+  offsetWallContact = false,
   previewDeferred,
   onOpenOffsetKeypad,
   onOffsetTotalOffered,
@@ -1226,6 +1228,7 @@ export function ViewerShell({
         }}
         offsetPreviewInvalid={offsetPreviewInvalid}
         offsetPreviewLimit={offsetPreviewLimit}
+        offsetWallContact={offsetWallContact}
         previewDeferred={previewDeferred}
         onOpenOffsetKeypad={
           datumOffsetTarget && !offsetHandle
