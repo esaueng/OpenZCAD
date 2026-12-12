@@ -62,7 +62,7 @@ import {
   panelValueText,
   resolveNewAxis
 } from './tools';
-import { inPlacePanelState } from './panel';
+import { inPlacePanelSections, inPlacePanelState } from './panel';
 import { edgePickOf, refreshedEdgePicks } from './edgePick';
 import { refreshEdgeFormReferencesForCommit } from '../topologyResolution';
 
@@ -3871,6 +3871,156 @@ describe('an untouched edit writes the feature back as stored', () => {
     expect(armed.seed.raws.thickness).toBe('wall');
     expect(armed.seed.values.thickness).toBe(2.5);
     expect(armed.seed.touched).toEqual(['thickness']);
+  });
+});
+
+describe('a saved conical Wrap reopens with Depth, Turn and Along (#2195)', () => {
+  // A 30 mm frustum on Z, R12 at the bottom and R6 at the top: its apex at
+  // Z60, its half-angle (radial plane to generator) atan(60 / 12).
+  const apex = { x: 0, y: 0, z: 60 };
+  const halfAngle = Math.atan(5);
+  const wall = (center: FacePick['center']): FacePick => ({
+    bodyId: BODY,
+    hash: 11,
+    topologyId: 'f11',
+    surfaceType: 'cone',
+    reference: { currentHash: 11 } as never,
+    // A stored face resolves with no click, and a curved face publishes no
+    // centroid: only its vertex mean, off the surface.
+    ...(center ? { center } : {}),
+    cone: { apex, axis: { x: 0, y: 0, z: 1 }, halfAngle }
+  });
+  const saved = feature({
+    featureKind: 'wrap',
+    targetBodyId: BODY,
+    faceReference: { currentHash: 11 } as never,
+    sketchId: 'sketch_w' as SketchId,
+    profiles: [7, 8, 9].map((regionFingerprint) => ({
+      regionFingerprint
+    })) as never,
+    depth: 1.2,
+    rotationDeg: 30,
+    axialOffset: 1.5,
+    mode: 'emboss'
+  });
+  const spec = IN_PLACE_TOOL_SPECS.wrap;
+  const reopen = (center: FacePick['center']) => {
+    const armed = inPlaceEditSeed(saved, {
+      ...EDIT_CTX,
+      face: (bodyId, hash) => (hash === 11 ? { ...wall(center), bodyId } : null)
+    })!;
+    const slots: InPlaceSlots = {
+      profiles: armed.seed.slots.profiles,
+      axis: null,
+      path: [],
+      guide: [],
+      faces: armed.seed.slots.faces,
+      bodies: [],
+      plane: null,
+      edges: [],
+      refs: [],
+      image: null
+    };
+    const ctx: InPlaceContext = {
+      sketchViews: [],
+      datumAxes: undefined,
+      datumLabel: () => 'Axis',
+      saved: saved.data
+    };
+    return {
+      armed,
+      handles: spec.handles(slots, armed.seed.values, ctx, armed.seed.options),
+      slots,
+      ctx
+    };
+  };
+  const onCone = (point: { x: number; y: number; z: number }) =>
+    Math.hypot(point.x, point.y) - (apex.z - point.z) / Math.tan(halfAngle);
+
+  it('restores its values and stands its handles on the cone', () => {
+    for (const center of [
+      { x: 0.4, y: 3, z: 14 },
+      // A vertex mean on the axis still finds a side of the cone.
+      { x: 0, y: 0, z: 15 }
+    ]) {
+      const { armed, handles } = reopen(center);
+      expect(armed.tool).toBe('wrap');
+      expect(armed.seed.values).toMatchObject({
+        depth: 1.2,
+        rotation: 30,
+        offset: 1.5
+      });
+      expect(handles.map((handle) => handle.valueId)).toEqual([
+        'depth',
+        'rotation',
+        'offset'
+      ]);
+      for (const handle of handles) {
+        for (const entry of Object.values(handle.params) as unknown[]) {
+          const numbers =
+            typeof entry === 'object' && entry !== null
+              ? Object.values(entry as Record<string, unknown>)
+              : [entry];
+          for (const component of numbers)
+            expect(Number.isFinite(component)).toBe(true);
+        }
+      }
+      const depth = handles[0]!.params as {
+        origin: { x: number; y: number; z: number };
+        direction: { x: number; y: number; z: number };
+      };
+      expect(onCone(depth.origin)).toBeCloseTo(0, 9);
+      // Emboss stands out of the wall: away from the axis, and up as the
+      // cone narrows.
+      expect(
+        depth.direction.x * depth.origin.x + depth.direction.y * depth.origin.y
+      ).toBeGreaterThan(0);
+      expect(depth.direction.z).toBeGreaterThan(0);
+    }
+  });
+
+  it('offers each value in Options, with or without its handle', () => {
+    const { armed, handles } = reopen({ x: 0.4, y: 3, z: 14 });
+    const state = inPlacePanelState(
+      spec,
+      armed.seed.options,
+      armed.seed.values
+    );
+    const rows = (handled: ReadonlySet<string>) =>
+      inPlacePanelSections(spec, state, handled).flatMap((section) =>
+        section.rows.flatMap((row) =>
+          row.kind === 'value' ? [row.id] : row.kind === 'option' ? [] : row.ids
+        )
+      );
+    expect(rows(new Set(handles.map((handle) => handle.valueId)))).toEqual([
+      'depth',
+      'rotation',
+      'offset'
+    ]);
+    // Keyboard entry never waits on a handle.
+    expect(rows(new Set())).toEqual(['depth', 'rotation', 'offset']);
+  });
+
+  it('writes back each changed value', () => {
+    const live: InPlaceEditContext = {
+      ...EDIT_CTX,
+      face: (bodyId, hash) =>
+        hash === 11 ? { ...wall({ x: 0.4, y: 3, z: 14 }), bodyId } : null
+    };
+    expect(untouched(saved, {}, live)).toMatchObject({
+      tool: 'wrap',
+      depth: 1.2,
+      rotationDeg: 30,
+      axialOffset: 1.5,
+      mode: 'emboss'
+    });
+    expect(
+      untouched(saved, { depth: 2, rotation: 45, offset: -1 }, live)
+    ).toMatchObject({
+      depth: 2,
+      rotationDeg: 45,
+      axialOffset: -1
+    });
   });
 });
 

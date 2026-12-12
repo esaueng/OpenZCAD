@@ -476,7 +476,10 @@ export interface ValueSpec {
   max?: number;
   /** Whole numbers only (a pattern's counts): a fraction rounds, or is refused when typed. */
   integer?: boolean;
-  /** No handle: an exact number typed from the bar's Options (a position). */
+  /**
+   * An exact number typed from the bar's Options (a position) whether or
+   * not a handle stands for it.
+   */
   inOptions?: boolean;
   /**
    * `min` and `max` are themselves refused (a countersink's angle, strictly
@@ -5007,6 +5010,29 @@ function oneSketch(profiles: readonly { sketchId: string }[]): boolean {
 }
 
 /**
+ * The unit direction from an axis's foot out to `at`, square to the axis;
+ * any square direction when `at` lies on the axis (a saved face's vertex
+ * mean can).
+ */
+function wrapRadial(at: Vector3, foot: Vector3, axis: Vector3): Vector3 {
+  const out = { x: at.x - foot.x, y: at.y - foot.y, z: at.z - foot.z };
+  const across = dot(out, axis);
+  const radial = {
+    x: out.x - axis.x * across,
+    y: out.y - axis.y * across,
+    z: out.z - axis.z * across
+  };
+  if (Math.hypot(radial.x, radial.y, radial.z) > 1e-9) return unit(radial);
+  const other =
+    Math.abs(axis.x) < 0.9 ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+  return unit({
+    x: axis.y * other.z - axis.z * other.y,
+    y: axis.z * other.x - axis.x * other.z,
+    z: axis.x * other.y - axis.y * other.x
+  });
+}
+
+/**
  * M12 (schema v111): Wrap in place. Regions of a sketch drawn on a plane
  * parallel to a cylinder are clicked, then the cylinder's face; the depth
  * drags out of the face (emboss) or into it (engrave), the turn rides a
@@ -5021,6 +5047,8 @@ const wrap: InPlaceToolSpec = {
   faceFilter: 'revolution',
   wantsAxis: false,
   wantsPath: false,
+  // Typed in Options whether or not a handle stands for each (#2195): a
+  // reopened wrap's handles wait on its face's geometry.
   values: [
     {
       id: 'depth',
@@ -5028,10 +5056,23 @@ const wrap: InPlaceToolSpec = {
       unit: 'length',
       initial: 1,
       min: 0,
-      exclusive: true
+      exclusive: true,
+      inOptions: true
     },
-    { id: 'rotation', label: 'Turn', unit: 'angle', initial: 0 },
-    { id: 'offset', label: 'Along', unit: 'length', initial: 0 }
+    {
+      id: 'rotation',
+      label: 'Turn',
+      unit: 'angle',
+      initial: 0,
+      inOptions: true
+    },
+    {
+      id: 'offset',
+      label: 'Along',
+      unit: 'length',
+      initial: 0,
+      inOptions: true
+    }
   ],
   options: [
     {
@@ -5077,7 +5118,10 @@ const wrap: InPlaceToolSpec = {
   },
   handles(slots, values, _ctx, options) {
     const face = slots.faces[0];
-    const at = face?.point ?? face?.centroid;
+    // A saved wrap reopens with no click: its face's vertex mean stands in,
+    // carried onto the exact surface below, as a curved face has no
+    // centroid (#2195).
+    const at = face?.point ?? face?.centroid ?? face?.center;
     if (!face || !at) return [];
     // The axis, the axis foot under the click, the click's point on the
     // face and the face's outward normal there.
@@ -5102,7 +5146,7 @@ const wrap: InPlaceToolSpec = {
         y: cylinder.axisStart.y + axis.y * along,
         z: cylinder.axisStart.z + axis.z * along
       };
-      normal = unit({ x: at.x - foot.x, y: at.y - foot.y, z: at.z - foot.z });
+      normal = wrapRadial(at, foot, axis);
       surface = {
         x: foot.x + normal.x * cylinder.radius,
         y: foot.y + normal.y * cylinder.radius,
@@ -5126,19 +5170,28 @@ const wrap: InPlaceToolSpec = {
         y: apex.y + axis.y * along,
         z: apex.z + axis.z * along
       };
-      const radial = unit({
-        x: at.x - foot.x,
-        y: at.y - foot.y,
-        z: at.z - foot.z
-      });
+      const radial = wrapRadial(at, foot, axis);
       const [sin, cos] = [Math.sin(halfAngle), Math.cos(halfAngle)];
       normal = unit({
         x: radial.x * sin - axis.x * cos,
         y: radial.y * sin - axis.y * cos,
         z: radial.z * sin - axis.z * cos
       });
-      surface = at;
-      reach = Math.hypot(at.x - foot.x, at.y - foot.y, at.z - foot.z);
+      // The nearest point of the cone along its generator: the click itself,
+      // or a saved face's vertex mean, which is off its surface.
+      const distance = Math.hypot(at.x - foot.x, at.y - foot.y, at.z - foot.z);
+      const slant = Math.max(0, distance * cos + along * sin);
+      reach = slant * cos;
+      foot = {
+        x: apex.x + axis.x * slant * sin,
+        y: apex.y + axis.y * slant * sin,
+        z: apex.z + axis.z * slant * sin
+      };
+      surface = {
+        x: foot.x + radial.x * reach,
+        y: foot.y + radial.y * reach,
+        z: foot.z + radial.z * reach
+      };
     } else {
       return [];
     }
@@ -5148,13 +5201,15 @@ const wrap: InPlaceToolSpec = {
       z: surface.z - foot.z
     });
     // Out of the face is away from its material: toward the axis in a bore,
-    // when the pick says which way the face looks.
+    // when the pick says which way the face looks. A curved face carries no
+    // normal; a cylinder's mesh says which side its material is on.
     const bore =
-      face.normal !== undefined &&
-      face.normal.x * radial.x +
-        face.normal.y * radial.y +
-        face.normal.z * radial.z <
-        0;
+      face.cylinder?.boss === false ||
+      (face.normal !== undefined &&
+        face.normal.x * radial.x +
+          face.normal.y * radial.y +
+          face.normal.z * radial.z <
+          0);
     const inward = (options.mode === 'engrave') !== bore ? -1 : 1;
     const key = `wrap:${face.bodyId}:${face.hash}`;
     return [

@@ -2,10 +2,18 @@ import {
   addPrimitiveFeature,
   addSketchFeature,
   createProjectDocument,
-  listFeaturesInOrder
+  findSketch,
+  listFeaturesInOrder,
+  resolveParamValue,
+  wrapBody
 } from '@openzcad/document-core';
+import { computeSketchProfileAnalysis } from '@openzcad/geometry';
 import { createExactKernelAdapter } from '@openzcad/kernel-adapter/exact';
-import { toUserId, type ProjectDocument } from '@openzcad/shared';
+import {
+  toUserId,
+  type ProjectDocument,
+  type SketchProfileReference
+} from '@openzcad/shared';
 import type { Locator, Page } from '@playwright/test';
 import {
   test,
@@ -310,7 +318,11 @@ test('Wrap embosses onto a cone in place: region and face clicks, depth drag, on
   ];
   const [from, to] = await projected(canvas, [
     at,
-    [at[0] + 1.2 * normal[0]!, at[1] + 1.2 * normal[1]!, at[2] + 1.2 * normal[2]!]
+    [
+      at[0] + 1.2 * normal[0]!,
+      at[1] + 1.2 * normal[1]!,
+      at[2] + 1.2 * normal[2]!
+    ]
   ]);
   await page.mouse.move(grip.x, grip.y);
   await page.mouse.down();
@@ -351,5 +363,125 @@ test('Wrap embosses onto a cone in place: region and face clicks, depth drag, on
   const added = body.volume - cup;
   expect(added).toBeGreaterThan(24 * depth);
   expect(added).toBeLessThan(24 * depth * 1.2);
+  expect(errors).toEqual([]);
+});
+
+/**
+ * #2195: the issue's frustum (R12 to R6 over 30) with three regions on YZ
+ * offset 14 embossed round its wall, Depth 1.2, Turn 30° and Along 1.5.
+ */
+async function wrappedFrustum(): Promise<ProjectDocument> {
+  const start = addPrimitiveFeature(
+    createProjectDocument('Wrap frustum', toUserId('user_e2e')),
+    {
+      name: 'Frustum',
+      primitiveKind: 'cone',
+      dimensions: { bottomRadius: 12, topRadius: 6, height: 30 }
+    }
+  );
+  const bodyId = start.bodyOrder.at(-1)!;
+  const adapter = await createExactKernelAdapter();
+  const first = await adapter.syncDocument(start);
+  adapter.dispose();
+  const wall = first.bodyRepresentations[bodyId]!.topology!.faces.find(
+    (face) => face.geometry?.surfaceType === 'cone'
+  )!;
+  const sketch = addSketchFeature(start, {
+    name: 'Regions',
+    plane: 'YZ',
+    offset: 14,
+    objects: [
+      {
+        objectKind: 'rectangle',
+        width: 5,
+        height: 4,
+        centerX: -3.5,
+        centerY: 15
+      },
+      { objectKind: 'circle', radius: 1.45, centerX: 2, centerY: 15 },
+      { objectKind: 'circle', radius: 0.9, centerX: 5, centerY: 15 }
+    ]
+  });
+  const node = findSketch(sketch.document, sketch.sketchId)!;
+  const analysis = computeSketchProfileAnalysis(
+    node.objectIds.map((id) => {
+      const object = sketch.document.nodes[id];
+      if (object?.kind !== 'sketch-object')
+        throw new Error('Expected an object.');
+      return { id, data: object.data };
+    }),
+    (value) => resolveParamValue(value, {}, 'dimension')
+  );
+  const profiles: SketchProfileReference[] = analysis.profiles.map((p) => ({
+    profileId: p.profileId,
+    regionFingerprint: p.regionFingerprint,
+    samplePoint: p.samplePoint,
+    sourceArea: p.area,
+    sourceEntityIds: p.sourceEntityIds
+  }));
+  expect(profiles).toHaveLength(3);
+  return wrapBody(sketch.document, {
+    name: 'Badges',
+    targetBodyId: bodyId,
+    faceReference: wall.reference!,
+    sketchId: sketch.sketchId,
+    profiles,
+    depth: 1.2,
+    rotationDeg: 30,
+    axialOffset: 1.5,
+    mode: 'emboss'
+  }).document;
+}
+
+test('A saved conical Wrap reopens with Depth, Turn and Along to type and drag (#2195)', async ({
+  page
+}) => {
+  test.setTimeout(150_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await stubApi(page);
+  await openDocument(page, await wrappedFrustum());
+  const canvas = page.locator('.viewer-host canvas');
+  await expect(canvas).toHaveAttribute('data-e2e-rendered-bodies', '1', {
+    timeout: 30_000
+  });
+
+  await page.locator('.feature-row-main', { hasText: 'Badges' }).click();
+  const bar = page.getByRole('group', { name: 'Edit Badges command' });
+  await expect(bar).toBeVisible();
+  // The handles stand on the cone with no click to place them.
+  await expect
+    .poll(async () => Object.keys(await commandHandles(canvas)).sort(), {
+      timeout: 30_000
+    })
+    .toEqual(['depth', 'offset', 'rotation']);
+  await bar.locator('summary').click();
+  const panel = page.locator('.in-place-params');
+  const field = (name: string) => panel.getByRole('textbox', { name });
+  await expect(field('Depth')).toHaveValue(/^1\.2\b/);
+  await expect(field('Turn')).toHaveValue(/^30\b/);
+  await expect(field('Along')).toHaveValue(/^1\.5\b/);
+  for (const [name, value] of [
+    ['Depth', '1.6'],
+    ['Turn', '40'],
+    ['Along', '2']
+  ] as const) {
+    await field(name).fill(value);
+    await field(name).press('Enter');
+    await expect(field(name)).toHaveValue(new RegExp(`^${value}\\b`));
+  }
+  const done = bar.getByRole('button', { name: /Done/ });
+  await expect(done).toBeEnabled({ timeout: 30_000 });
+  await done.click();
+  await expect(bar).toHaveCount(0);
+
+  const saved = await exportedDocument(page);
+  const wrap = listFeaturesInOrder(saved).find(
+    (feature) => feature.data.featureKind === 'wrap'
+  );
+  if (wrap?.data.featureKind !== 'wrap') throw new Error('Expected a wrap.');
+  expect(Number(wrap.data.depth)).toBeCloseTo(1.6, 6);
+  expect(Number(wrap.data.rotationDeg)).toBeCloseTo(40, 6);
+  expect(Number(wrap.data.axialOffset)).toBeCloseTo(2, 6);
   expect(errors).toEqual([]);
 });
