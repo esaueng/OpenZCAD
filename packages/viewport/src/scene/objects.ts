@@ -207,16 +207,31 @@ const keepSphere = new THREE.Sphere();
 const keepCamera = new THREE.Vector3();
 
 /**
+ * The most the display keeps past the cut, as a fraction of the height of
+ * the view at the body: about a quarter to half a pixel on a 1000 to 2000
+ * pixel viewport. An orthographic view zooms without moving its camera in,
+ * so at a tight zoom the camera's distance alone asked for a keep distance
+ * of many pixels and drew a thin body lying wholly past the cut. Past about
+ * 400 times an orthographic zoom, where the GPU's rounding itself spans more
+ * than this, a face lying in the cut may speckle again; a cut-away body is
+ * never drawn.
+ */
+export const SECTION_DISPLAY_KEEP_VIEW_FRACTION = 2.5e-4;
+
+/**
  * The keep distance for a body drawn by `meshes` and seen from `camera`
  * (none: the body's own scale alone): {@link SECTION_DISPLAY_KEEP_FRACTION}
  * of the farthest any of its points lies from the camera or the origin,
- * rounded up to a power of two so a zoom changes it only at each doubling.
+ * rounded up to a power of two so a zoom changes it only at each doubling,
+ * and never more than {@link SECTION_DISPLAY_KEEP_VIEW_FRACTION} of the
+ * view's height at the body.
  */
 export function sectionKeepDistance(
   meshes: readonly ViewerMesh[],
   camera: THREE.Camera | null
 ): number {
   let scale = 1;
+  let nearest = Infinity;
   if (camera) keepCamera.setFromMatrixPosition(camera.matrixWorld);
   for (const mesh of meshes) {
     const position = mesh.geometry.getAttribute('position');
@@ -226,9 +241,34 @@ export function sectionKeepDistance(
     box.getBoundingSphere(keepSphere).applyMatrix4(mesh.matrixWorld);
     const { center, radius } = keepSphere;
     scale = Math.max(scale, center.length() + radius);
-    if (camera) scale = Math.max(scale, center.distanceTo(keepCamera) + radius);
+    if (camera) {
+      const distance = center.distanceTo(keepCamera);
+      scale = Math.max(scale, distance + radius);
+      nearest = Math.min(nearest, distance);
+    }
   }
-  return 2 ** Math.ceil(Math.log2(scale * SECTION_DISPLAY_KEEP_FRACTION));
+  const keep = 2 ** Math.ceil(Math.log2(scale * SECTION_DISPLAY_KEEP_FRACTION));
+  const height = camera ? viewHeightAt(camera, nearest) : Infinity;
+  return Math.min(keep, height * SECTION_DISPLAY_KEEP_VIEW_FRACTION);
+}
+
+/** The height the view spans `distance` from `camera`, Infinity if unknown. */
+function viewHeightAt(camera: THREE.Camera, distance: number): number {
+  if ((camera as THREE.OrthographicCamera).isOrthographicCamera) {
+    const ortho = camera as THREE.OrthographicCamera;
+    return Math.abs(ortho.top - ortho.bottom) / ortho.zoom;
+  }
+  if ((camera as THREE.PerspectiveCamera).isPerspectiveCamera) {
+    const perspective = camera as THREE.PerspectiveCamera;
+    if (!Number.isFinite(distance)) return Infinity;
+    return (
+      (2 *
+        Math.max(distance, perspective.near) *
+        Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2))) /
+      perspective.zoom
+    );
+  }
+  return Infinity;
 }
 
 function keepPast(display: SectionDisplayPlane, camera: THREE.Camera | null) {

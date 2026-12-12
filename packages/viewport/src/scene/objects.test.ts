@@ -341,3 +341,58 @@ describe('the GPU plane of each body', () => {
     );
   });
 });
+
+describe('the GPU plane in an orthographic view', () => {
+  /** An orthographic camera `distance` from `target`, `height` mm tall. */
+  function orthoAt(target: THREE.Vector3, distance: number, height: number) {
+    // As the viewer's: the frustum stays as built and the zoom narrows it,
+    // without moving the camera in.
+    const camera = new THREE.OrthographicCamera(-200, 200, 150, -150);
+    camera.zoom = 300 / height;
+    camera.updateProjectionMatrix();
+    const direction = new THREE.Vector3(-1, -0.6, 0.4).normalize();
+    camera.position.copy(target).addScaledVector(direction, distance);
+    camera.lookAt(target);
+    camera.updateMatrixWorld();
+    return camera;
+  }
+  function shim() {
+    const group = new THREE.Group();
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 10, 10).translate(0.05, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    mesh.userData.bodyId = 'shim';
+    group.add(mesh);
+    return { group, mesh };
+  }
+
+  it('never keeps a body lying wholly past the cut at a tight zoom', () => {
+    // Re-check of the camera-sized margin: zoomed to 12 mm tall with the
+    // camera 40 m out, the margin of 0.125 mm kept the whole shim drawn
+    // (x = 0.025 to 0.075) though the cut at x = 0 removes it.
+    const { group, mesh } = shim();
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: 0 });
+    applySectionPlane(group, plane);
+    updateSectionDisplayPlanes(group, orthoAt(new THREE.Vector3(), 40_000, 12));
+    const clip = mesh.material.clippingPlanes![0]!;
+    expect(clip.distanceToPoint(new THREE.Vector3(0.025, 0, 0))).toBeLessThan(
+      0
+    );
+    // Under half a pixel of a 1000 pixel tall view.
+    expect(clip.constant - plane.constant).toBeLessThanOrEqual(12 / 2000);
+  });
+
+  it('keeps a face in the cut whole at an ordinary orthographic zoom', () => {
+    // 400 mm tall from 2 m away: the camera's distance decides, as in a
+    // perspective view.
+    const { group, mesh } = shim();
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: 0.025 });
+    applySectionPlane(group, plane);
+    updateSectionDisplayPlanes(group, orthoAt(new THREE.Vector3(), 2000, 400));
+    const clip = mesh.material.clippingPlanes![0]!;
+    expect(
+      clip.distanceToPoint(new THREE.Vector3(0.025, 0, 0))
+    ).toBeGreaterThanOrEqual(neededKeep(2000));
+  });
+});
