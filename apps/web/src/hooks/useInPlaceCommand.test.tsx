@@ -1539,7 +1539,7 @@ describe('useInPlaceCommand: thread', () => {
     ],
     [
       'inch',
-      'Note: The tooth tips are thin (0.00333 in wide). · The rim under the teeth is thin (0.02 in).'
+      'Note: The tooth tips are thin (0.00333 in wide). · The rim under the teeth is thin (0.02008 in).'
     ]
   ] as const)(
     "writes a gear's thin-tip and thin-rim advice with its unit (display %s)",

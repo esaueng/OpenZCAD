@@ -12,6 +12,7 @@ import {
 } from './featureRepair';
 import {
   blendSizesWithUnit,
+  gearAdviceWithUnit,
   withoutFeatureLead,
   type RefusalSizeUnit
 } from './inPlace/sizeRefusal';
@@ -223,10 +224,14 @@ export function presentedDiagnostics(
       continue;
     }
     const plain = plainRefusal(body, refusal);
-    const sized =
-      unit && lead.adapterText
+    // A reopened project's saved warnings carry no record, so their lead
+    // is not removed as a known name; a gear's thickness advice still takes
+    // its unit (`gearAdviceWithUnit`).
+    const sized = !unit
+      ? plain.message
+      : lead.adapterText
         ? blendSizesWithUnit(plain.message, unit)
-        : plain.message;
+        : gearAdviceWithUnit(plain.message, unit);
     const message = sized
       .replace(INTERNAL_ID, '')
       .replace(/\s{2,}/g, ' ')

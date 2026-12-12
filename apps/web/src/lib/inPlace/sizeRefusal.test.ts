@@ -405,7 +405,7 @@ describe("a gear's thin-tip and thin-rim advice", () => {
       'The tooth tips are thin (0.00333 in wide).'
     );
     expect(blendSizesWithUnit(rim, { units: 'mm', displayUnits: 'inch' })).toBe(
-      'The rim under the teeth is thin (0.02 in).'
+      'The rim under the teeth is thin (0.02008 in).'
     );
   });
 
@@ -449,6 +449,6 @@ describe("a gear's thin-tip and thin-rim advice", () => {
         { units: 'mm', displayUnits: 'inch' },
         'Worm'
       )
-    ).toBe('The rim under the teeth is thin (0.02 in).');
+    ).toBe('The rim under the teeth is thin (0.02008 in).');
   });
 });

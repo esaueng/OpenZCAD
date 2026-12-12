@@ -246,7 +246,7 @@ describe("a gear's thin-tip and thin-rim advice in a diagnostics row", () => {
       }).map((row) => row.message)
     ).toEqual([
       'The tooth tips are thin (0.00333 in wide).',
-      'The rim under the teeth is thin (0.02 in).'
+      'The rim under the teeth is thin (0.02008 in).'
     ]);
     expect(
       presentedDiagnostics([tip, rim], attributed, { units: 'mm' }).map(
@@ -256,6 +256,31 @@ describe("a gear's thin-tip and thin-rim advice in a diagnostics row", () => {
       'The tooth tips are thin (0.0846124 mm wide).',
       'The rim under the teeth is thin (0.51 mm).'
     ]);
+  });
+
+  // Review of #3198: reopening a project whose geometry is still ready
+  // reuses its saved warnings with no typed record.
+  it('writes each amount in the display unit for saved warnings without a record', () => {
+    expect(
+      presentedDiagnostics([tip, rim], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      }).map((row) => row.message)
+    ).toEqual([
+      'The tooth tips are thin (0.00333 in wide).',
+      'The rim under the teeth is thin (0.02008 in).'
+    ]);
+  });
+
+  it('gives no unit to a sentence a feature name carries in front of its own', () => {
+    const spoof =
+      'Feature "A": The rim under the teeth is thin (3).": Chamfer could not be created.';
+    expect(
+      presentedDiagnostics([spoof], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      })[0]?.message
+    ).not.toMatch(/ in\b|mm\b/u);
   });
 });
 

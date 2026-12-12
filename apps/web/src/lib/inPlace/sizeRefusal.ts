@@ -136,6 +136,25 @@ const BARE_GEAR_THICKNESS = new RegExp(
 );
 
 /**
+ * A gear's thin-tip or thin-rim advice with its amount as `unit` shows it,
+ * and any other text as it is. Unlike the other sizes, this one takes the
+ * unit even where the feature lead could not be removed as a known name
+ * (saved warnings reopened without their record): the sentence is matched
+ * from its first character to its last and holds no quote, so no text a
+ * feature name left in front of it can match.
+ */
+export function gearAdviceWithUnit(
+  text: string,
+  unit: RefusalSizeUnit
+): string {
+  return text.replace(
+    BARE_GEAR_THICKNESS,
+    (_, lead: string, size: string, tail: string) =>
+      `${lead}${reportedLengthText(size, unit)}${tail}`
+  );
+}
+
+/**
  * How a refusal's sizes are shown. The adapter quotes them in the
  * document's stored unit. A document writes each in its display unit
  * (`documentDisplayUnits`), converted with `formatShownLength`, so an inch
@@ -202,10 +221,10 @@ export function refusalSizeText(
 /**
  * An amount the adapter reports (a gear's thin tip or rim) as `unit` shows
  * it, with its unit. Converted, it reads as `formatNumber` writes any other
- * length (1.024 in), except that a small amount its three places would
- * misstate by more than half a percent gets the digits that state it: a
- * 0.0846 mm tip reads 0.00333 in, not 0.003 in. Shown in its own unit, the
- * adapter's digits stay.
+ * length (1.024 in), except that an amount its three places would misstate
+ * by more than 0.05% gets the digits that state it: a 0.0846 mm tip reads
+ * 0.00333 in, not 0.003 in, and a 0.51 mm rim 0.02008 in, not 0.02 in.
+ * Shown in its own unit, the adapter's digits stay.
  */
 export function reportedLengthText(
   size: string,
@@ -217,7 +236,7 @@ export function reportedLengthText(
   const value = convertLength(Number(size), unit.units, shown);
   const name = displayLengthName(shown);
   const close = (written: string) =>
-    Math.abs(Number(written) - value) <= Math.abs(value) * 5e-3;
+    Math.abs(Number(written) - value) <= Math.abs(value) * 5e-4;
   const plain = formatNumber(value);
   if (close(plain)) return `${plain} ${name}`;
   for (let extra = 1; extra <= 14; extra += 1) {
@@ -304,11 +323,7 @@ export function blendSizesWithUnit(
     );
   }
   if (BARE_GEAR_THICKNESS.test(adapterText)) {
-    return adapterText.replace(
-      BARE_GEAR_THICKNESS,
-      (_, lead: string, size: string, tail: string) =>
-        `${lead}${reportedLengthText(size, unit)}${tail}`
-    );
+    return gearAdviceWithUnit(adapterText, unit);
   }
   if (BARE_WALL_THAT_BUILDS.test(adapterText)) {
     return adapterText.replace(
