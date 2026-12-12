@@ -71,8 +71,16 @@ function same(a: number, b: number): boolean {
   );
 }
 
-function format(value: number): string {
-  return String(Number(value.toPrecision(6)));
+/**
+ * Two mismatched values at six significant digits, or at the fewest more
+ * that tell them apart: `same` refuses differences far below six digits.
+ */
+function formatPair(a: number, b: number, unit = ''): string {
+  for (let digits = 6; ; digits += 1) {
+    const x = String(Number(a.toPrecision(digits)));
+    const y = String(Number(b.toPrecision(digits)));
+    if (x !== y || digits >= 17) return `${x}${unit} and ${y}${unit}`;
+  }
 }
 
 const UNSUPPORTED: Partial<Record<GearType, string>> = {
@@ -127,12 +135,12 @@ export function gearMeshPairError(
   if (!same(a.module, b.module))
     return refusal(
       'gear-mesh:module-mismatch',
-      `Their modules differ (${format(a.module)} and ${format(b.module)}); meshing gears need the same module or pitch.`
+      `Their modules differ (${formatPair(a.module, b.module)}); meshing gears need the same module or pitch.`
     );
   if (!same(a.pressureAngleDeg, b.pressureAngleDeg))
     return refusal(
       'gear-mesh:pressure-angle-mismatch',
-      `Their pressure angles differ (${format(a.pressureAngleDeg)}° and ${format(b.pressureAngleDeg)}°); meshing gears need the same one.`
+      `Their pressure angles differ (${formatPair(a.pressureAngleDeg, b.pressureAngleDeg, '°')}); meshing gears need the same one.`
     );
   const rack = a.gearType === 'rack' || b.gearType === 'rack';
   if (rack && (a.helixAngleDeg !== 0 || b.helixAngleDeg !== 0))
@@ -145,7 +153,7 @@ export function gearMeshPairError(
       'gear-mesh:helix-mismatch',
       a.helixAngleDeg === 0 || b.helixAngleDeg === 0
         ? 'A spur gear cannot mesh with a helical one on parallel axes.'
-        : `Their helix angles differ (${format(a.helixAngleDeg)}° and ${format(b.helixAngleDeg)}°); parallel helical gears need the same one.`
+        : `Their helix angles differ (${formatPair(a.helixAngleDeg, b.helixAngleDeg, '°')}); parallel helical gears need the same one.`
     );
   if (a.helixAngleDeg !== 0) {
     if (a.herringbone !== b.herringbone)
