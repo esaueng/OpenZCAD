@@ -7846,6 +7846,11 @@ export function composeSheetAnnotations(
   images: SheetImage[];
   boxes: Map<DrawingAnnotationId, AnnotationBox>;
   /**
+   * #3167: each drawn annotation's layout, where the sheet draws it: an
+   * attached frame under its host, stacked (#2237), not at its click point.
+   */
+  layouts: Map<DrawingAnnotationId, AnnotationLayout>;
+  /**
    * #2166: the annotations laid out partly or wholly past the paper's
    * edge, in layout order: the page would print them cut or not at all.
    */
@@ -7855,6 +7860,7 @@ export function composeSheetAnnotations(
   const texts: SheetText[] = [];
   const images: SheetImage[] = [];
   const boxes = new Map<DrawingAnnotationId, AnnotationBox>();
+  const layouts = new Map<DrawingAnnotationId, AnnotationLayout>();
   const offPaper: DrawingAnnotationId[] = [];
   const paper = drawingPaperMm(sheet.paper);
   const drawn = new Map(views.map((entry) => [entry.view.viewId, entry]));
@@ -7913,11 +7919,12 @@ export function composeSheetAnnotations(
     texts.push(...layout.texts);
     if (layout.images) images.push(...layout.images);
     boxes.set(annotation.annotationId, layout.box);
+    layouts.set(annotation.annotationId, layout);
     const picturesOn = (layout.images ?? []).every((image) =>
       sheetBoxOnPaper(image, paper)
     );
     if (!picturesOn || !sheetMarksOnPaper(layout.strokes, layout.texts, paper))
       offPaper.push(annotation.annotationId);
   }
-  return { strokes, texts, images, boxes, offPaper };
+  return { strokes, texts, images, boxes, layouts, offPaper };
 }

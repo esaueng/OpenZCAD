@@ -24,6 +24,7 @@ import {
 } from '@openzcad/shared';
 import {
   annotationAnchor,
+  composeSheetAnnotations,
   dimensionPointInView,
   drawingPointInView,
   drawnCoincidence,
@@ -1993,19 +1994,18 @@ function placeAll(
     units,
     sheetBodies
   );
+  // #3167: laid out as the sheet draws them, so an attached frame or datum
+  // symbol counts under its host (and a frame in its stacked row), not at
+  // the click point it stores.
+  const { layouts } = composeSheetAnnotations(sheet, views, resolutions, units);
   for (const annotation of sheet.annotations ?? []) {
     const resolution = resolutions.get(annotation.annotationId);
-    if (!resolution?.ok) continue;
+    const layout = layouts.get(annotation.annotationId);
+    if (!resolution?.ok || !layout) continue;
     const context = annotation.viewId
       ? byView.get(annotation.viewId)
       : undefined;
     if (annotation.viewId && !context) continue;
-    const layout = layoutAnnotation(
-      resolution.resolved,
-      context?.toPage ?? null,
-      viewPaperPerModelUnit(context?.view ?? {}, sheet, units),
-      annotationAnchor(annotation, context?.view)
-    );
     const print = annotationFootprint(
       layout,
       resolution.resolved,
