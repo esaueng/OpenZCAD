@@ -124,13 +124,13 @@ const SCRUB_PX = 4;
 const EMPTY_SCOPE: Record<string, number> = {};
 /**
  * The entry a typed value's refusal opens with, ahead of its sentence:
- * "16.51; " or, for an expression, "reach is 16.51; " (#2211). Left on, the
- * sentence read as kernel text. A name's lead (`Feature "<name>": `) is
- * never taken for one, though an expression may hold a quote (`2 * 1"`);
- * the value may be written with an exponent (1e+21) or be Infinity.
+ * "16.51; ", or for an expression "reach is 16.51; " (the expression holds
+ * no semicolon; the value may be written 1e+21, or be Infinity). Read only
+ * from a refusal the field's own entry just caused, never from the bar's
+ * others: a name in an adapter's refusal can read like one (#2211).
  */
 const ENTRY_LEAD =
-  /^(?![A-Z][a-z]* ")(?:[^;\n]*? is )?-?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?);\s*/;
+  /^(?:[^;\n]* is )?-?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?);\s*/;
 
 interface ProfileOperationOptions {
   document: ProjectDocument;
@@ -475,7 +475,10 @@ export function InPlaceCommandBar({
   // sentence leads; the kernel's words move behind Technical details
   // (QA 2026-11-14 finding #18).
   const lead = refusal
-    ? withoutFeatureLead(refusal.replace(ENTRY_LEAD, ''), refusalFeatureName)
+    ? withoutFeatureLead(
+        refusal.replace(/^-?(?:\d+\.?\d*|\.\d+);\s*/, ''),
+        refusalFeatureName
+      )
     : null;
   const plain = lead
     ? plainRefusal(lead.text, refusalClassification ?? undefined)
@@ -1014,7 +1017,6 @@ export function InPlaceCommandBar({
                       scope={scope}
                       pendingEntries={pendingEntries}
                       refusal={refusal}
-                      refusalReason={sentence}
                     />
                   );
                 })}
@@ -1260,8 +1262,7 @@ function ValueRow({
   onPreview,
   scope,
   pendingEntries,
-  refusal,
-  refusalReason
+  refusal
 }: {
   label: string;
   axes: readonly string[] | null;
@@ -1273,7 +1274,6 @@ function ValueRow({
   scope: Record<string, number>;
   pendingEntries?: PendingEntries;
   refusal: string | null;
-  refusalReason: string | null;
 }) {
   const firstId = useId();
   const invalidId = useId();
@@ -1365,7 +1365,6 @@ function ValueRow({
             pendingEntries={pendingEntries}
             invalidId={invalidId}
             refusal={refusal}
-            refusalReason={refusalReason}
           />
         ))}
       </div>
@@ -1389,8 +1388,7 @@ function ValueField({
   scope,
   pendingEntries,
   invalidId,
-  refusal: barRefusal,
-  refusalReason
+  refusal: barRefusal
 }: {
   id: string | undefined;
   field: InPlaceOptionValue;
@@ -1403,14 +1401,13 @@ function ValueField({
   pendingEntries?: PendingEntries;
   /** The row's line saying why {@link InPlaceOptionValue.invalid}. */
   invalidId?: string;
-  /** The bar's refusal as given, to tell whether an entry changed it. */
-  refusal: string | null;
   /**
-   * The bar's refusal as it reads: the reason of an entry whose refusal it
-   * became. The field's own range does not know every limit (a thread's
-   * length, at most what its face leaves past the offset).
+   * The bar's refusal as given: once an entry's refusal becomes it, the
+   * reason that entry was refused. The field's own range does not know
+   * every limit (a thread's length, at most what its face leaves past the
+   * offset).
    */
-  refusalReason: string | null;
+  refusal: string | null;
 }) {
   // The text being typed, while the field has focus; else what is held.
   const [draft, setDraft] = useState<string | null>(null);
@@ -1467,13 +1464,15 @@ function ValueField({
   // elsewhere) is said, with why and what the field holds again; it was
   // put back without a word. Its reason is read once the refusal is drawn:
   // the bar's, if this entry's refusal became it (`before` is the bar's
-  // refusal as it stood, or undefined when this field's own already stood).
-  // A warning that outranks an entry's (a missing target) stands unchanged,
-  // and the field says its own reason instead.
+  // refusal as it stood when the entry was first refused). A warning that
+  // outranks an entry's (a missing target) stands unchanged, and the field
+  // gives its own reason instead.
   const [leftRefused, setLeftRefused] = useState<{
     entry: string;
-    before?: string | null;
+    before: string | null;
   } | null>(null);
+  /** The bar's refusal as it stood when this entry was first refused. */
+  const refusalBeforeEntry = useRef<string | null>(null);
   const [restored, setRestored] = useState<{
     message: string;
     text: string;
@@ -1482,11 +1481,10 @@ function ValueField({
     if (leftRefused === null) return;
     const left = leftRefused.entry;
     const unread = previewExpression(left, scope);
-    const ours =
-      leftRefused.before === undefined || barRefusal !== leftRefused.before;
+    const ours = barRefusal !== null && barRefusal !== leftRefused.before;
     const reason =
       rangeRule(left) ??
-      (ours ? refusalReason : null) ??
+      (ours ? barRefusal.replace(ENTRY_LEAD, '') : null) ??
       (Number.isFinite(Number(left)) || unread.ok
         ? `${label} was not applied.`
         : `${label} was not applied: ${unread.text.replace(/\.$/, '')}.`);
@@ -1537,7 +1535,9 @@ function ValueField({
       onRestore?.(field.id);
       return true;
     }
+    const before = barRefusal;
     const accepted = onCommit(field.id, text);
+    if (!accepted && !refused) refusalBeforeEntry.current = before;
     setRefused(!accepted);
     if (accepted) markTyped(false);
     return accepted;
@@ -1692,9 +1692,10 @@ function ValueField({
           if (draft !== null && !dropOnBlur.current && !commit(draft)) {
             const id = field.id;
             restoreLeft.current = () => onRestore?.(id);
-            setLeftRefused(
-              refused ? { entry: draft } : { entry: draft, before: barRefusal }
-            );
+            setLeftRefused({
+              entry: draft,
+              before: refusalBeforeEntry.current
+            });
           }
           dropOnBlur.current = false;
           markTyped(false);

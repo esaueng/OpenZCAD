@@ -1477,7 +1477,29 @@ describe('Done with a number still being typed in Options', () => {
   });
 });
 
-describe('a refusal led by a feature name (re-check of #3181)', () => {
+describe('a refusal naming something that reads like an entry lead (re-check of #3181)', () => {
+  it('keeps a sketch name whole', () => {
+    // The adapter names a Hole's points sketch as the user wrote it.
+    render(
+      <InPlaceCommandBar
+        title="Hole"
+        hint="Pick points"
+        canFinish={false}
+        refusal={
+          "Pilot layout diameter is 2; rough is not parallel to the hole's entry face, so its points cannot place the hole."
+        }
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const command = screen.getByRole('group', { name: 'Hole command' });
+    expect(command).toHaveTextContent(
+      "Pilot layout diameter is 2; rough is not parallel to the hole's entry face"
+    );
+    // Read as itself, not cut at "is 2; " into a kernel failure.
+    expect(command).not.toHaveTextContent(/exact kernel/i);
+  });
+
   it('keeps a name that reads like an entry lead', () => {
     // An entry's "N; " or "reach is N; " lead is stripped; a feature named
     // `Radius is 2; finish` is not one.
@@ -1668,16 +1690,8 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
   it('says the limit for an expression past it, not a kernel failure (review of #3181)', () => {
     render(<ThreadEdit />);
     const field = screen.getByRole('textbox', { name: 'Length' });
-    // Enter: the bar reads the sentence after "reach is 16.51; " as itself.
-    fireEvent.focus(field);
-    fireEvent.input(field, { target: { value: 'reach' } });
-    fireEvent.keyDown(field, { key: 'Enter' });
-    const command = screen.getByRole('group', { name: 'Thread command' });
-    expect(command).toHaveTextContent(
-      "A thread here runs at most 16.5, to the face's far end."
-    );
-    expect(command).not.toHaveTextContent(/exact kernel/i);
-    fireEvent.blur(field);
+    // Its refusal opens "reach is 16.51; ": the note gives what follows.
+    typeAndLeave(field, 'reach');
     expect(screen.getByRole('alert')).toHaveTextContent(
       "A thread here runs at most 16.5, to the face's far end. reach was not applied; Length is 10 mm again."
     );
@@ -1723,6 +1737,23 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
       expect(screen.getByRole('alert')).toHaveTextContent(said);
     }
   );
+
+  it('gives its own reason after Enter when another warning outranks its refusal (third re-check of #3181)', () => {
+    render(
+      <ThreadEdit standing="The body this thread was on no longer exists." />
+    );
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    fireEvent.focus(field);
+    fireEvent.input(field, { target: { value: '2 +' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(field).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.blur(field);
+    const note = screen.getByRole('alert');
+    expect(note).toHaveTextContent(
+      /^Length was not applied: .+\. 2 \+ was not applied; Length is 10 mm again\.$/
+    );
+    expect(note).not.toHaveTextContent(/no longer exists/);
+  });
 
   it.each(['16.49', '16.5'])(
     'takes Length %s, up to the face end, with no note',
