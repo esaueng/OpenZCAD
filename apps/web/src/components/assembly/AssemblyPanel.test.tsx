@@ -667,6 +667,130 @@ describe('AssemblyPanel (one left sidebar)', () => {
     }
   );
 
+  // #2180: a browser keeps a range input on the step grid its `min` starts.
+  // A rack-and-pinion's −32.398…43 mm is no whole number of 0.1 mm steps,
+  // so End stopped at 42.902 mm. Both ends of the track must be steps, and
+  // landing on either is the exact limit; steps between keep their size.
+  it.each([
+    {
+      label: 'Distance',
+      dof: 1,
+      limit: { min: -32.398223686155006, max: 43 },
+      step: 0.1,
+      between: 10.3
+    },
+    {
+      label: 'Angle',
+      dof: 0,
+      limit: { min: -37.25, max: 123.2 },
+      step: 0.5,
+      between: 12.5
+    }
+  ])(
+    'reaches the exact $label limits from the slider ends when they fall between steps (#2180)',
+    ({ label, dof, limit, step, between }) => {
+      const fixture = scissorsManager({ joint: true, cylindrical: true });
+      fixture.manager.execute(
+        commandFactories.updateAssemblyJoint(
+          {
+            jointId: 'joint_pin',
+            limits: dof === 0 ? [limit, null] : [null, limit]
+          },
+          'Set joint limits'
+        )
+      );
+      select(() => assemblyRuntime.selectJoint('joint_pin'));
+      const { commands, rerender } = renderPanel(fixture);
+      const slider = screen.getByRole<HTMLInputElement>('slider', {
+        name: `${label} slider`
+      });
+      const [min, max] = [Number(slider.min), Number(slider.max)];
+      expect(Number(slider.step)).toBe(step);
+      // A browser can land on both ends: each is a whole number of steps.
+      for (const end of [min, max])
+        expect(Math.abs(end / step - Math.round(end / step))).toBeLessThan(
+          1e-9
+        );
+      expect(min).toBeLessThanOrEqual(limit.min);
+      expect(min).toBeGreaterThan(limit.min - step);
+      expect(max).toBeGreaterThanOrEqual(limit.max);
+      expect(max).toBeLessThan(limit.max + step);
+      const shown = () =>
+        getAssemblyRuntime().overrides.get('joint_pin')?.[dof];
+
+      // End, then Home: the exact maximum and minimum.
+      fireEvent.change(slider, { target: { value: slider.max } });
+      expect(shown()).toBe(limit.max);
+      fireEvent.pointerUp(slider);
+      expect(fixture.manager.document.assembly?.joints[0]?.values[dof]).toBe(
+        limit.max
+      );
+      // The thumb shows the limit at the end of the track, not the step a
+      // browser would round it to (123.2° at 123°).
+      rerender();
+      expect(slider.value).toBe(slider.max);
+      fireEvent.change(slider, { target: { value: slider.min } });
+      expect(shown()).toBe(limit.min);
+      fireEvent.pointerUp(slider);
+      expect(fixture.manager.document.assembly?.joints[0]?.values[dof]).toBe(
+        limit.min
+      );
+      rerender();
+      expect(slider.value).toBe(slider.min);
+      // A step between the ends is taken as it is.
+      fireEvent.change(slider, { target: { value: String(between) } });
+      expect(shown()).toBe(between);
+      expect(commands).toHaveLength(2);
+    }
+  );
+
+  // #2180 review: a browser rounds the thumb to the nearest step. A value
+  // drawn on an end of the track gets no input event from that end's key,
+  // so a value short of a limit must show inside the track, and a span
+  // inside one step (no step between its ends) runs without a grid.
+  it.each([
+    {
+      name: 'a span inside one step',
+      limit: { min: 0.06, max: 0.07 },
+      at: 0.065,
+      track: ['0.06', '0.07', 'any'],
+      shown: '0.065'
+    },
+    {
+      name: 'a value within half a step of an end',
+      limit: { min: 0, max: 43.08 },
+      at: 43.06,
+      track: ['0', '43.1', '0.1'],
+      shown: '43'
+    }
+  ])(
+    'shows $name where End and Home still reach the limits (#2180)',
+    ({ limit, at, track, shown }) => {
+      const fixture = scissorsManager({ joint: true, cylindrical: true });
+      fixture.manager.execute(
+        commandFactories.updateAssemblyJoint(
+          { jointId: 'joint_pin', limits: [null, limit] },
+          'Set joint limits'
+        )
+      );
+      fixture.manager.execute(
+        commandFactories.setAssemblyPose({ values: { joint_pin: [12, at] } })
+      );
+      select(() => assemblyRuntime.selectJoint('joint_pin'));
+      renderPanel(fixture);
+      const slider = screen.getByRole<HTMLInputElement>('slider', {
+        name: 'Distance slider'
+      });
+      expect([slider.min, slider.max, slider.step]).toEqual(track);
+      expect(slider.value).toBe(shown);
+      const landed = () => getAssemblyRuntime().overrides.get('joint_pin')?.[1];
+      fireEvent.change(slider, { target: { value: slider.max } });
+      expect(landed()).toBe(limit.max);
+      fireEvent.change(slider, { target: { value: slider.min } });
+      expect(landed()).toBe(limit.min);
+    }
+  );
+
   it('saves a position from its own section, applies, renames and deletes it (I58)', () => {
     const fixture = scissorsManager({ joint: true });
     const { commands, rerender } = renderPanel(fixture);

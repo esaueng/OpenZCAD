@@ -63,6 +63,9 @@ import {
   nextPositionName,
   setAnimatePrefs,
   sliderRange,
+  sliderTrack,
+  sliderTrackPosition,
+  sliderTrackValue,
   sweepUnavailableReason,
   unitSymbol,
   unsolvedReasonText,
@@ -484,6 +487,9 @@ export function JointDetails({
       {units.map((unit, dof) => {
         const value = values[dof] ?? 0;
         const range = sliderRange(unit, joint.limits[dof], value, lengthUnit);
+        const step = unit === 'deg' ? 0.5 : lengthScale.step;
+        // Whole steps to either end, so Home and End reach the limits (#2180).
+        const track = sliderTrack(range, step);
         const label = dofLabel(joint.kind, dof);
         const limit = joint.limits[dof] ?? null;
         const withLimit = (next: AssemblyDofLimit | null) =>
@@ -498,14 +504,21 @@ export function JointDetails({
                 type="range"
                 className="assembly-slider"
                 aria-label={`${label} slider`}
-                min={range.min}
-                max={range.max}
-                step={unit === 'deg' ? 0.5 : lengthScale.step}
-                value={value}
+                min={track.min}
+                max={track.max}
+                step={track.step}
+                value={sliderTrackPosition(value, range, track)}
                 disabled={unsolved !== null || lockedDof(dof)}
                 onChange={(event) => {
                   sliderChanged.current = true;
-                  preview(dof, Number(event.currentTarget.value));
+                  preview(
+                    dof,
+                    sliderTrackValue(
+                      Number(event.currentTarget.value),
+                      range,
+                      track
+                    )
+                  );
                 }}
                 onPointerUp={commitSlider}
                 onKeyUp={commitSlider}
