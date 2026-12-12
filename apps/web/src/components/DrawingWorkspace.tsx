@@ -94,7 +94,6 @@ import {
   DRAWING_MATERIAL_CHARACTERISTICS,
   DRAWING_DATUM_MATERIAL_CHARACTERISTICS,
   MAX_DRAWING_DATUM_REFERENCES,
-  DRAWING_THREAD_CLASSES,
   DRAWING_ISO_GEOMETRIC_CLASSES,
   type DrawingThreadClass,
   type DrawingRadialDimension,
@@ -245,6 +244,10 @@ import {
   markHiddenLeaders,
   markBrokenHosts,
   brokenAnnotationAdvice,
+  annotationThreadSystem,
+  threadClassOptions,
+  threadClassSystem,
+  type ThreadSystem,
   sheetBom,
   type SheetBomRows,
   sheetPictures,
@@ -3430,6 +3433,7 @@ function AnnotationProperties(props: {
           selected={selected}
           editable={editable}
           units={props.numberFormat.units}
+          threadSystem={annotationThreadSystem(selected, resolution)}
           onUpdate={props.onUpdate}
         />
       )}
@@ -3901,6 +3905,8 @@ function DimensionFormat(props: {
   editable: boolean;
   /** The units the sheet prints lengths in. */
   units: UnitSystem;
+  /** #2168: the measured tapped hole's thread system, when it is read. */
+  threadSystem: ThreadSystem | null;
   onUpdate: (annotation: DrawingAnnotation, label?: string) => void;
 }) {
   const { selected, editable } = props;
@@ -4048,6 +4054,7 @@ function DimensionFormat(props: {
           <FitFields
             selected={selected}
             editable={editable}
+            threadSystem={props.threadSystem}
             onUpdate={props.onUpdate}
           />
         )}
@@ -4061,17 +4068,30 @@ function DimensionFormat(props: {
   );
 }
 
+const THREAD_CLASS_GROUPS: readonly {
+  system: ThreadSystem;
+  label: string;
+}[] = [
+  { system: 'metric', label: 'ISO 965 (metric)' },
+  { system: 'inch', label: 'UN (inch)' }
+];
+
 /**
  * D07 (v105): a diameter's ISO 286 fit class, which is its tolerance, and a
  * tapped hole's thread class on its callout. A fit replaces any tolerance
- * and the callout, so choosing one drops them.
+ * and the callout, so choosing one drops them. #2168: only the classes of
+ * the tapped hole's thread system are offered; a stored class of the other
+ * system shows, disabled, until another is chosen.
  */
-function FitFields(props: {
+export function FitFields(props: {
   selected: DrawingRadialDimension;
   editable: boolean;
+  threadSystem: ThreadSystem | null;
   onUpdate: (annotation: DrawingAnnotation, label?: string) => void;
 }) {
   const { selected, editable } = props;
+  const classes = threadClassOptions(props.threadSystem);
+  const stored = selected.threadClass;
   return (
     <>
       <label className="drawing-field">
@@ -4135,6 +4155,8 @@ function FitFields(props: {
               ...rest
             } = selected;
             const value = event.target.value as DrawingThreadClass | '';
+            // #2168: a class of the other system would break the callout.
+            if (value && !classes.includes(value)) return;
             props.onUpdate(
               value ? { ...rest, threadClass: value } : rest,
               'Class thread'
@@ -4142,24 +4164,25 @@ function FitFields(props: {
           }}
         >
           <option value="">None</option>
-          <optgroup label="ISO 965 (metric)">
-            {DRAWING_THREAD_CLASSES.filter((c) => !c.endsWith('B')).map(
-              (threadClass) => (
-                <option key={threadClass} value={threadClass}>
-                  {threadClass}
-                </option>
-              )
-            )}
-          </optgroup>
-          <optgroup label="UN (inch)">
-            {DRAWING_THREAD_CLASSES.filter((c) => c.endsWith('B')).map(
-              (threadClass) => (
-                <option key={threadClass} value={threadClass}>
-                  {threadClass}
-                </option>
-              )
-            )}
-          </optgroup>
+          {stored && !classes.includes(stored) && (
+            <option value={stored} disabled>
+              {stored} (other thread system)
+            </option>
+          )}
+          {THREAD_CLASS_GROUPS.map(({ system, label }) => {
+            const shown = classes.filter(
+              (threadClass) => threadClassSystem(threadClass) === system
+            );
+            return shown.length > 0 ? (
+              <optgroup key={system} label={label}>
+                {shown.map((threadClass) => (
+                  <option key={threadClass} value={threadClass}>
+                    {threadClass}
+                  </option>
+                ))}
+              </optgroup>
+            ) : null;
+          })}
         </select>
       </label>
     </>

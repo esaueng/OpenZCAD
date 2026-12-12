@@ -24,11 +24,14 @@ import {
   type ProjectDocument
 } from '@openzcad/shared';
 import {
+  annotationThreadSystem,
+  brokenAnnotationAdvice,
   composeSheetAnnotations,
   drawingNumberFormat,
   generalToleranceTable,
   resolveDrawingAnnotation,
-  resolveSheetAnnotations
+  resolveSheetAnnotations,
+  threadClassOptions
 } from '../apps/web/src/lib/drawing/annotations';
 import { composeSheetPage } from '../apps/web/src/lib/drawing/sheetPage';
 import {
@@ -505,6 +508,118 @@ describe('D07 fits and general tolerances (schema v105)', () => {
         message: 'It does not measure anything in the current model.'
       }
     ]);
+  }, 180_000);
+
+  it('offers only the tapped thread’s system’s classes, and says so when one is not (#2168)', async () => {
+    const document = addPrimitiveFeature(
+      createProjectDocument('Plate', toUserId('test')),
+      {
+        name: 'Plate',
+        primitiveKind: 'box',
+        dimensions: { width: 54, height: 36, depth: 8 }
+      }
+    );
+    const derived = await adapter.syncDocument(document);
+    const body = derived.bodyRepresentations[last(document)]!;
+    const face = body.topology!.faces.find(
+      (candidate) =>
+        candidate.geometry?.surfaceType === 'plane' &&
+        (candidate.geometry.normal?.z ?? 0) > 0.999 &&
+        Math.abs(
+          (candidate.geometry.centroid ?? candidate.geometry.center).z -
+            body.bbox.max.z
+        ) < 1e-6
+    )!;
+    const tapped = async (standard: HoleInput['standard'], size: number) => {
+      const holed = holeBody(document, {
+        name: 'Hole',
+        targetBodyId: last(document),
+        faceHash: face.hash,
+        ...(face.reference ? { faceReference: face.reference } : {}),
+        style: 'simple',
+        diameter: size,
+        depthMode: 'through',
+        position: { u: 0, v: 0 },
+        positionAnchor: 'centroid',
+        standard,
+        tapped: { cosmetic: true }
+      }).document;
+      const bodies = (await adapter.syncDocument(holed)).bodyRepresentations;
+      const bodyId = last(holed);
+      const rim = bodies[bodyId]!.topology!.edges.find(
+        (edge) =>
+          edge.curve?.circle &&
+          Math.abs(edge.curve.circle.radius - size / 2) < 1e-6 &&
+          Math.abs(edge.curve.circle.center.z - 8) < 1e-6
+      )!;
+      const edge = {
+        bodyId,
+        hash: rim.hash,
+        ...(rim.reference ? { reference: rim.reference } : {})
+      };
+      return (extra: Record<string, unknown>) => {
+        const annotation = diameter(edge, extra);
+        const resolution = resolveDrawingAnnotation(
+          annotation,
+          topView(bodyId),
+          bodies,
+          'mm',
+          (featureId: FeatureId) => holeCallout(holed, featureId)
+        );
+        const system = annotationThreadSystem(annotation, resolution);
+        return {
+          resolution,
+          system,
+          options: threadClassOptions(system),
+          advice: resolution.ok
+            ? null
+            : brokenAnnotationAdvice(annotation, resolution)
+        };
+      };
+    };
+    const metric = await tapped(
+      { system: 'iso', size: 'M6', kind: 'tap-drill' },
+      5
+    );
+    const inch = await tapped(
+      { system: 'ansi', size: '1/4', kind: 'tap-drill' },
+      0.201 * 25.4
+    );
+    const iso965 = ['4H', '5H', '6H', '7H', '8H', '4G', '5G', '6G', '7G', '8G'];
+
+    // The menu offers the thread's own system's classes, classed or not.
+    for (const extra of [{}, { threadClass: '6H' }]) {
+      const read = metric(extra);
+      expect(read.resolution.ok).toBe(true);
+      expect(read.system).toBe('metric');
+      expect(read.options).toEqual(iso965);
+    }
+    for (const extra of [{}, { threadClass: '2B' }]) {
+      const read = inch(extra);
+      expect(read.resolution.ok).toBe(true);
+      expect(read.system).toBe('inch');
+      expect(read.options).toEqual(['1B', '2B', '3B']);
+    }
+
+    // A class of the other system already stored (an older file) keeps the
+    // system the thread is in, and says to choose its class, not re-pick.
+    const stored = metric({ threadClass: '2B' });
+    expect(!stored.resolution.ok && stored.resolution.reason).toBe(
+      'thread-class-mismatch'
+    );
+    expect(stored.system).toBe('metric');
+    expect(stored.options).toEqual(iso965);
+    expect(stored.advice).toBe(
+      'Class 2B does not apply to a metric thread; choose an ISO 965 class (4H–8H, 4G–8G) in Thread class.'
+    );
+    const reverse = inch({ threadClass: '6H' });
+    expect(reverse.system).toBe('inch');
+    expect(reverse.advice).toBe(
+      'Class 6H does not apply to an inch (UN) thread; choose a UN class (1B–3B) in Thread class.'
+    );
+
+    // A bore with no thread read offers every class, as before.
+    expect(threadClassOptions(null)).toHaveLength(13);
   }, 180_000);
 
   it('prints the ISO 2768-1 tables and a stated block', () => {
