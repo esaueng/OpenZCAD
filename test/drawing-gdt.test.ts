@@ -818,14 +818,7 @@ describe('D07 geometric tolerancing (schema v98)', () => {
     // The second frame's preview, beside the broken one, lands where it is
     // placed: the broken frame takes no row there either.
     const before = { ...sheet, annotations: [...annotations, broken] };
-    const preview = previewAnnotationLayer(
-      before,
-      flat,
-      views,
-      m.bodies,
-      'mm',
-      resolveSheetAnnotations(before, m.bodies, 'mm')
-    );
+    const preview = previewAnnotationLayer(before, flat, views, m.bodies, 'mm');
     expect(preview.boxes.has(id('broken'))).toBe(false);
     expect(preview.boxes.get(id('flat'))!.y).toBeCloseTo(second.y, 9);
     // A datum symbol on the second frame previews against that frame where
@@ -843,8 +836,7 @@ describe('D07 geometric tolerancing (schema v98)', () => {
       datum,
       views,
       m.bodies,
-      'mm',
-      resolutions
+      'mm'
     );
     const host = onSecond.boxes.get(id('flat'))!;
     expect(host.x).toBeCloseTo(second.x, 9);
@@ -860,6 +852,51 @@ describe('D07 geometric tolerancing (schema v98)', () => {
       'mm'
     );
     expect(onSecond.boxes.get(id('c'))).toEqual(placedLayer.boxes.get(id('c')));
+    // A datum symbol whose letter mends the broken frame before the second
+    // one: placed, the mended frame takes its row and pushes the second
+    // frame down, so the preview's host is there too and the symbol's foot
+    // (on the nearest point of that box) lands where it will.
+    const mending = { ...datum, letter: 'Z' } as DrawingAnnotation;
+    const mendedSheet = {
+      ...sheet,
+      annotations: [...sheet.annotations!, mending]
+    };
+    const mended = composeSheetAnnotations(
+      mendedSheet,
+      views,
+      resolveSheetAnnotations(mendedSheet, m.bodies, 'mm'),
+      'mm'
+    );
+    const third = mended.boxes.get(id('flat'))!;
+    expect(third.y + third.height).toBeCloseTo(
+      mended.boxes.get(id('broken'))!.y,
+      9
+    );
+    const mendPreview = previewAnnotationLayer(
+      sheet,
+      mending,
+      views,
+      m.bodies,
+      'mm'
+    );
+    expect(mendPreview.boxes.get(id('flat'))).toEqual(third);
+    expect(mendPreview.boxes.get(id('c'))).toEqual(mended.boxes.get(id('c')));
+    const foot = (layer: {
+      strokes: { filled?: boolean; points: number[] }[];
+    }) =>
+      layer.strokes
+        .filter((stroke) => stroke.filled && stroke.points.length === 6)
+        .map((stroke) => stroke.points);
+    expect(foot(mended)).toEqual(expect.arrayContaining(foot(mendPreview)));
+    // A datum symbol on the dimension itself lays out no frame with it.
+    const onDimension = previewAnnotationLayer(
+      sheet,
+      { ...datum, attachedTo: id('dia') } as DrawingAnnotation,
+      views,
+      m.bodies,
+      'mm'
+    );
+    expect([...onDimension.boxes.keys()].sort()).toEqual([id('c'), id('dia')]);
   });
 
   it('previews an attached frame against its host', async () => {

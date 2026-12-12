@@ -7558,11 +7558,10 @@ export function previewAnnotationLayer(
   bodies: AnnotationBodies,
   units: UnitSystem,
   /**
-   * #2237: the sheet's own resolutions; the placed annotations laid out
-   * with the draft take theirs, so a frame broken on the sheet takes no
-   * row in the preview's stack either.
+   * #2237: the drawing's datum letters (drawingDatumLetters), as the sheet
+   * resolves against them; absent, this sheet's alone.
    */
-  placed?: ReadonlyMap<DrawingAnnotationId, AnnotationResolution>
+  datums: DatumLetters = drawingDatumLetters([sheet])
 ): ReturnType<typeof composeSheetAnnotations> {
   // v98: an attachment is laid out against its host, so the host (and a
   // frame's own host) is laid out with it.
@@ -7578,21 +7577,39 @@ export function previewAnnotationLayer(
     hosts.add(hostId);
     hostId = drawingAnnotationHost(host);
   }
-  // #2237: frames stack on their dimension in sheet order, so every frame
-  // on a dimension in that chain is laid out with it.
-  const kept = (sheet.annotations ?? []).filter((entry) => {
-    if (entry.annotationId === draft.annotationId) return false;
-    if (hosts.has(entry.annotationId)) return true;
-    const hostId = drawingAnnotationHost(entry);
-    return (
-      entry.kind === 'feature-control-frame' &&
-      hostId !== undefined &&
-      hosts.has(hostId)
-    );
-  });
+  // #2237: a frame's row on its dimension depends on the frames before it
+  // in sheet order, so they are laid out with it: those before a frame
+  // draft (all of them) or before the frame a datum symbol hangs from.
+  const draftHost = drawingAnnotationHost(draft);
+  const hostFrame = draftHost ? byId(draftHost) : undefined;
+  const stack =
+    draft.kind === 'feature-control-frame'
+      ? draftHost
+      : hostFrame?.kind === 'feature-control-frame'
+        ? drawingAnnotationHost(hostFrame)
+        : undefined;
+  const all = sheet.annotations ?? [];
+  const until =
+    hostFrame?.kind === 'feature-control-frame'
+      ? all.indexOf(hostFrame)
+      : all.length;
+  const kept = all.filter(
+    (entry, index) =>
+      entry.annotationId !== draft.annotationId &&
+      (hosts.has(entry.annotationId) ||
+        (stack !== undefined &&
+          index < until &&
+          entry.kind === 'feature-control-frame' &&
+          drawingAnnotationHost(entry) === stack))
+  );
   const withDraft = { ...sheet, annotations: [...kept, draft] };
-  const resolutions = markHiddenLeaders(
-    withDraft,
+  // The placed ones resolve as they will once the draft is placed: a datum
+  // symbol's letter may mend a frame that names it, which then takes its
+  // row. The draft itself is checked against the letters once placed.
+  const letters = new Map(datums);
+  if (draft.kind === 'datum-feature')
+    letters.set(draft.letter, (letters.get(draft.letter) ?? 0) + 1);
+  const resolve = (checked: DatumLetters | null) =>
     resolveSheetAnnotations(
       withDraft,
       bodies,
@@ -7600,19 +7617,19 @@ export function previewAnnotationLayer(
       undefined,
       undefined,
       undefined,
-      // A draft is checked against the letters once it is placed.
-      null
-    ),
+      checked
+    );
+  const resolutions = resolve(letters);
+  resolutions.set(draft.annotationId, resolve(null).get(draft.annotationId)!);
+  return composeSheetAnnotations(
+    withDraft,
     views,
-    units,
-    bodies
+    markBrokenHosts(
+      withDraft,
+      markHiddenLeaders(withDraft, resolutions, views, units, bodies)
+    ),
+    units
   );
-  if (placed)
-    for (const entry of kept) {
-      const resolution = placed.get(entry.annotationId);
-      if (resolution) resolutions.set(entry.annotationId, resolution);
-    }
-  return composeSheetAnnotations(withDraft, views, resolutions, units);
 }
 
 /**

@@ -10245,7 +10245,7 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
       drawnViews,
       drawBodies,
       document.units,
-      resolutions
+      datumLetters
     );
   })();
 
