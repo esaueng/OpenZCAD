@@ -232,6 +232,19 @@ describe('critical and affected CI selection', () => {
       ).toBe(
         `base=${base}\nunit=smoke\ne2e=smoke\nseal2=false\nshared=false\nbrowser_paths=[]\n`
       );
+      mkdirSync(join(work, 'test'));
+      writeFileSync(
+        join(work, 'test/collaboration-room-harness.ts'),
+        'export {};'
+      );
+      git('add', '.');
+      git('commit', '--quiet', '-m', 'shared room harness');
+      expect(
+        run('pull_request', {
+          pull_request: { base: { sha: base }, labels: [] }
+        })
+      ).toContain('shared=true\nbrowser_paths=[]\n');
+      git('rm', 'test/collaboration-room-harness.ts');
       mkdirSync(join(work, 'test/e2e'), { recursive: true });
       writeFileSync(
         join(work, 'test/e2e/encrypted-room-fixtures.ts'),

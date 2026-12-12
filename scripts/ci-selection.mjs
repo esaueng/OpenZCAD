@@ -223,7 +223,13 @@ if (
   // A helper can affect any tagged journey. Only spec edits can be added
   // individually to a focused run. Compute this inventory once for all shards.
   const browserInputs = paths.filter((path) => path.startsWith('test/e2e/'));
-  const shared = browserInputs.some((path) => !path.endsWith('.spec.ts'));
+  // Browser fixtures also import shared harnesses from the wider test tree.
+  const shared = paths.some(
+    (path) =>
+      path.startsWith('test/') &&
+      !/^test\/e2e\/.*\.spec\.ts$/.test(path) &&
+      !/\.test\.tsx?$/.test(path)
+  );
   const changed =
     plan.e2e === 'full'
       ? []
