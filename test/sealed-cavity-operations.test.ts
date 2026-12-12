@@ -390,12 +390,16 @@ describe('#2384: Split of a body with a sealed cavity', () => {
       plane: plane(8)
     });
     const ids = [split.bodyId, split.secondBodyId];
-    const halves = await built(split.document, ids);
+    const halves = (await built(split.document, ids)).sort(
+      (a, b) => a.min.z - b.min.z
+    );
     for (const half of halves) {
       // Each keeps a 3 mm blind bore of the R3 cavity.
       expect(half.volume).toBeCloseTo(64 * 42 * 8 - Math.PI * 3 ** 2 * 3, 3);
-      expect(half.max.z - half.min.z).toBeCloseTo(8, 6);
     }
+    // One below the plane and one above, each in its own fixed box.
+    expectBounds(halves[0]!, { x: 0, y: 0, z: 0 }, { x: 64, y: 42, z: 8 });
+    expectBounds(halves[1]!, { x: 0, y: 0, z: 8 }, { x: 64, y: 42, z: 16 });
     expect(await stepShells(split.document, ids)).toEqual({
       plain: 2,
       voids: []
@@ -409,14 +413,14 @@ describe('#2384: Split of a body with a sealed cavity', () => {
       targetBodyId: last(stock),
       plane: plane(8)
     });
-    const halves = await built(split.document, [
-      split.bodyId,
-      split.secondBodyId
-    ]);
+    const halves = (
+      await built(split.document, [split.bodyId, split.secondBodyId])
+    ).sort((a, b) => a.min.z - b.min.z);
     for (const half of halves) {
       expect(half.volume).toBeCloseTo(STOCK / 2, 3);
-      expect(half.max.z - half.min.z).toBeCloseTo(8, 6);
     }
+    expectBounds(halves[0]!, { x: 0, y: 0, z: 0 }, { x: 64, y: 42, z: 8 });
+    expectBounds(halves[1]!, { x: 0, y: 0, z: 8 }, { x: 64, y: 42, z: 16 });
   }, 300_000);
 
   it('builds the same upper body when split first and the cavity is cut after', async () => {
@@ -1121,8 +1125,55 @@ describe('an outer shell in separate parts that holds no sealed cavity', () => {
     ]);
     const [body] = await built(document, [bodyId]);
     expect(body!.volume).toBeCloseTo(20 ** 3 - 10 ** 3, 6);
+    // Every exact writer refuses it by name: the selected body, the whole
+    // model, AP242, inch units and IGES.
+    const REFUSAL = (format: 'STEP' | 'IGES') =>
+      `${format} export refused: "Hollow" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface, which an exact ${format} file cannot describe. Export "Hollow" as a mesh (STL or 3MF) instead, or remove the cavity before exporting.`;
     await expect(adapter.exportStep(document, [bodyId])).rejects.toThrow(
-      'STEP export refused: "Hollow" has a sealed internal cavity that the exact modeling engine recorded as a loose part of the outer surface'
+      REFUSAL('STEP')
+    );
+    await expect(
+      adapter.exportStepReport(document, [bodyId], { protocol: 'ap242' })
+    ).rejects.toThrow(REFUSAL('STEP'));
+    await expect(adapter.exportStepBodies(document)).rejects.toThrow(
+      REFUSAL('STEP')
+    );
+    await expect(
+      adapter.exportStep(document, [bodyId], { units: 'inch' })
+    ).rejects.toThrow(REFUSAL('STEP'));
+    await expect(adapter.exportIges(document, [bodyId])).rejects.toThrow(
+      REFUSAL('IGES')
+    );
+    // The mesh formats the refusal points to are written.
+    const stl = await adapter.exportStl(document, [bodyId], 0.01);
+    expect([...stl.matchAll(/^\s*facet normal/gm)].length).toBe(24);
+    const bytes = await adapter.exportMesh(document, [bodyId], {
+      format: '3mf',
+      deflection: 0.01
+    });
+    expect(bytes.byteLength).toBeGreaterThan(0);
+
+    // Review round 2: single-precision positions lost the cavity's sign
+    // 80 km out, and both writers emitted the disconnected shell.
+    const far = transformBody(document, {
+      name: 'Move far',
+      targetBodyId: bodyId,
+      translation: { x: 8e7, y: 8e7, z: 8e7 }
+    }).document;
+    const derived = await adapter.syncDocument(far);
+    expect(blocking(derived).map((warning) => warning.message)).toEqual([]);
+    expect(derived.bodyRepresentations[bodyId]!.volume).toBeCloseTo(
+      20 ** 3 - 10 ** 3,
+      2
+    );
+    await expect(adapter.exportStep(far, [bodyId])).rejects.toThrow(
+      REFUSAL('STEP')
+    );
+    await expect(adapter.exportStepBodies(far)).rejects.toThrow(
+      REFUSAL('STEP')
+    );
+    await expect(adapter.exportIges(far, [bodyId])).rejects.toThrow(
+      REFUSAL('IGES')
     );
   }, 300_000);
 });

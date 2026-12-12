@@ -1317,27 +1317,43 @@ describe('sealed internal cavities on the exact kernel', () => {
           bounds: [0, 0, 0, 64, 42, 3]
         })
       ).toBe('builds');
-      const through = Array.from(kernel.split(housing(), 0, 0, 8, 0, 0, 1));
+      // One half below the plane and one above: each is held to its own
+      // fixed box, so two copies of either half cannot pass.
+      const lowestFirst = (solids: number[]) =>
+        [...solids].sort(
+          (a, b) => kernel.boundingBox(a)[2]! - kernel.boundingBox(b)[2]!
+        );
+      const through = lowestFirst(
+        Array.from(kernel.split(housing(), 0, 0, 8, 0, 0, 1))
+      );
       expect(through).toHaveLength(2);
-      const bounds = (half: number) =>
-        kernel.boundingBox(half)[2]! < 4
-          ? [0, 0, 0, 64, 42, 8]
-          : [0, 0, 8, 64, 42, 16];
-      for (const half of through) {
+      const halfBounds = [
+        [0, 0, 0, 64, 42, 8],
+        [0, 0, 8, 64, 42, 16]
+      ];
+      through.forEach((half, index) => {
         expect(
           settle(kernel, () => half, {
             volume: 64 * 42 * 8 - Math.PI * 3 ** 2 * 3,
             shells: [8],
-            bounds: bounds(half)
+            bounds: halfBounds[index]!
           })
         ).toBe('builds');
-      }
-      const halves = Array.from(
-        kernel.split(stock(), 0, 0, 8, 0, 0, 1),
-        (half) => read(kernel, half)
+      });
+      const halves = lowestFirst(
+        Array.from(kernel.split(stock(), 0, 0, 8, 0, 0, 1))
       );
-      expect(halves.map((half) => half.shells)).toEqual([[6], [6]]);
-      for (const half of halves) {
+      expect(halves).toHaveLength(2);
+      halves.forEach((half, index) => {
+        expect(
+          settle(kernel, () => half, {
+            volume: STOCK / 2,
+            shells: [6],
+            bounds: halfBounds[index]!
+          })
+        ).toBe('builds');
+      });
+      for (const half of halves.map((solid) => read(kernel, solid))) {
         expect(half.validationErrors).toBe(0);
         expect(half.volume).toBeCloseTo(STOCK / 2, 3);
       }
