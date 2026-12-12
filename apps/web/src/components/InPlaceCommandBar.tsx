@@ -125,9 +125,12 @@ const EMPTY_SCOPE: Record<string, number> = {};
 /**
  * The entry a typed value's refusal opens with, ahead of its sentence:
  * "16.51; " or, for an expression, "reach is 16.51; " (#2211). Left on, the
- * sentence read as kernel text.
+ * sentence read as kernel text. An expression holds no quote, so a
+ * `Feature "<name>": ` lead is never taken for one; the value may be written
+ * with an exponent (1e+21) or be Infinity.
  */
-const ENTRY_LEAD = /^(?:[^;\n]*? is )?-?(?:\d+\.?\d*|\.\d+);\s*/;
+const ENTRY_LEAD =
+  /^(?:[^;\n"]*? is )?-?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?);\s*/;
 
 interface ProfileOperationOptions {
   document: ProjectDocument;
@@ -1010,7 +1013,11 @@ export function InPlaceCommandBar({
                       onPreview={onValuePreview}
                       scope={scope}
                       pendingEntries={pendingEntries}
-                      refusalReason={sentence}
+                      // Only an entry's own refusal is a field's reason: a
+                      // missing target's warning outranks it in the bar.
+                      refusalReason={
+                        refusal && ENTRY_LEAD.test(refusal) ? sentence : null
+                      }
                     />
                   );
                 })}
@@ -1396,9 +1403,10 @@ function ValueField({
   /** The row's line saying why {@link InPlaceOptionValue.invalid}. */
   invalidId?: string;
   /**
-   * The bar's refusal as it reads, which an entry just refused is the
-   * reason of: the field's own range does not know every limit (a thread's
-   * length, at most what its face leaves past the offset).
+   * The bar's refusal as it reads, while it is a typed entry's own: an
+   * entry just refused is its reason. The field's own range does not know
+   * every limit (a thread's length, at most what its face leaves past the
+   * offset). Null while the bar shows anything else.
    */
   refusalReason: string | null;
 }) {

@@ -1477,6 +1477,27 @@ describe('Done with a number still being typed in Options', () => {
   });
 });
 
+describe('a refusal led by a feature name (re-check of #3181)', () => {
+  it('keeps a name that reads like an entry lead', () => {
+    // An entry's "N; " or "reach is N; " lead is stripped; a feature named
+    // `Radius is 2; finish` is not one.
+    render(
+      <InPlaceCommandBar
+        title="Fillet"
+        hint="Drag the arrow for the radius"
+        canFinish={false}
+        refusal={'Feature "Radius is 2; finish": Pick a smaller radius here.'}
+        refusalFeatureName="Radius is 2; finish"
+        onDone={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const command = screen.getByRole('group', { name: 'Fillet command' });
+    expect(command).toHaveTextContent('Pick a smaller radius here.');
+    expect(command).not.toHaveTextContent(/exact kernel/i);
+  });
+});
+
 describe('a refused Options entry given up on leaving the field (#2211)', () => {
   // A two-start internal thread on an 18 mm bore face, Length 10 at Offset
   // 1.5: the face leaves at most 16.5 mm. As the app holds them, a typed
@@ -1534,11 +1555,19 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
             }
             setStarts(next);
           } else {
-            // A parameter `reach` defined as 16.51.
-            const value = text === 'reach' ? 16.51 : next;
+            // Parameters `reach` (16.51) and `huge` (1e21).
+            const parameters: Record<string, number> = {
+              reach: 16.51,
+              huge: 1e21
+            };
+            const parameter = parameters[text];
+            const value = parameter ?? next;
+            // Unreadable: refused, though a warning that outranks an
+            // entry's (a missing target) still stands in the bar.
+            if (!Number.isFinite(value)) return false;
             if (value > 16.5) {
               setRefusal(
-                `${text === 'reach' ? `reach is ${value}` : text}; A thread here runs at most 16.5, to the face's far end.`
+                `${parameter === undefined ? text : `${text} is ${value}`}; A thread here runs at most 16.5, to the face's far end.`
               );
               return false;
             }
@@ -1646,6 +1675,28 @@ describe('a refused Options entry given up on leaving the field (#2211)', () => 
     expect(screen.getByRole('alert')).toHaveTextContent(
       "A thread here runs at most 16.5, to the face's far end. reach was not applied; Length is 10 mm again."
     );
+  });
+
+  it('says the limit for an expression worth 1e+21 (re-check of #3181)', () => {
+    render(<ThreadEdit />);
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    typeAndLeave(field, 'huge');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      "A thread here runs at most 16.5, to the face's far end. huge was not applied; Length is 10 mm again."
+    );
+  });
+
+  it('gives its own reason when another warning outranks its refusal (re-check of #3181)', () => {
+    render(
+      <ThreadEdit standing="The body this thread was on no longer exists." />
+    );
+    const field = screen.getByRole('textbox', { name: 'Length' });
+    typeAndLeave(field, '2 +');
+    const note = screen.getByRole('alert');
+    expect(note).toHaveTextContent(
+      /^Length was not applied: .+\. 2 \+ was not applied; Length is 10 mm again\.$/
+    );
+    expect(note).not.toHaveTextContent(/no longer exists/);
   });
 
   it.each(['16.49', '16.5'])(
