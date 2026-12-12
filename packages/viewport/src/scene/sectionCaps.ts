@@ -90,23 +90,30 @@ function planeMissesBox(
 
 /**
  * How near the plane a display vertex counts as lying in it, per unit of
- * the magnitudes its signed distance is summed from (`|n·p|` per axis and
- * the plane's constant): about four float32 steps, the rounding a vertex
- * on the plane picks up when the kernel's coordinates are stored as float32.
- * A face a hair past the cut but representable apart from it (a 3 µm sheet
- * at x = 0.003 cut at x = 0) does not lie in it.
+ * the mesh's largest coordinate (or the plane's constant, if larger): two
+ * float32 steps there, the rounding a vertex on the plane picks up when the
+ * kernel's coordinates are stored as float32 (and the plane, carried into
+ * the mesh's own frame, picks up in double). Geometry nearer the cut than
+ * that cannot be told apart from it and is treated as lying in it; a face a
+ * hair past the cut but further than that (a 3 µm sheet at x = 0.003 cut at
+ * x = 0, or at x = 10000.003 cut at x = 10000) does not lie in it.
  */
-export const SECTION_IN_PLANE_FRACTION = 5e-7;
+export const SECTION_IN_PLANE_FRACTION = 2 ** -22;
 
-/** The most a vertex inside `box` can lie from `plane` and still be in it. */
-function inPlaneSlack(plane: THREE.Plane, box: THREE.Box3): number {
-  const { x, y, z } = plane.normal;
+/** How far from `plane` a vertex of a mesh bounded by `box` lies in it. */
+function inPlaneTolerance(plane: THREE.Plane, box: THREE.Box3): number {
+  const magnitude = box.isEmpty()
+    ? 0
+    : Math.max(
+        Math.abs(box.min.x),
+        Math.abs(box.max.x),
+        Math.abs(box.min.y),
+        Math.abs(box.max.y),
+        Math.abs(box.min.z),
+        Math.abs(box.max.z)
+      );
   return (
-    SECTION_IN_PLANE_FRACTION *
-    (Math.abs(x) * Math.max(Math.abs(box.min.x), Math.abs(box.max.x)) +
-      Math.abs(y) * Math.max(Math.abs(box.min.y), Math.abs(box.max.y)) +
-      Math.abs(z) * Math.max(Math.abs(box.min.z), Math.abs(box.max.z)) +
-      Math.abs(plane.constant))
+    SECTION_IN_PLANE_FRACTION * Math.max(magnitude, Math.abs(plane.constant))
   );
 }
 
@@ -114,7 +121,7 @@ function inPlaneSlack(plane: THREE.Plane, box: THREE.Box3): number {
 interface SectionScan {
   cap: THREE.BufferGeometry | null;
   /**
-   * Some triangle has all three vertices in the plane (within
+   * Some triangle has all three vertices in the plane (see
    * {@link SECTION_IN_PLANE_FRACTION}): a face lying in the cut, which the
    * GPU's own clipping would draw as a speckle.
    */
@@ -135,9 +142,14 @@ export function sectionCapGeometry(
   return scanSection(geometry, plane).cap;
 }
 
+/**
+ * One pass over the mesh's triangles: the cap, unless `buildCap` is false
+ * (only whether a face lies in the plane is wanted), and that flag.
+ */
 function scanSection(
   geometry: THREE.BufferGeometry,
-  plane: THREE.Plane
+  plane: THREE.Plane,
+  buildCap = true
 ): SectionScan {
   let inPlane = false;
   const positions = geometry.getAttribute('position');
@@ -146,10 +158,8 @@ function scanSection(
   // A body the plane misses: nothing to cut, without walking its triangles.
   // A face within rounding of the plane, just outside the box, still lies in
   // it.
-  if (
-    !bounds.isEmpty() &&
-    planeMissesBox(plane, bounds, inPlaneSlack(plane, bounds))
-  ) {
+  const inPlaneLimit = inPlaneTolerance(plane, bounds);
+  if (!bounds.isEmpty() && planeMissesBox(plane, bounds, inPlaneLimit)) {
     return { cap: null, inPlane };
   }
   const tolerance = Math.max(
@@ -231,10 +241,6 @@ function scanSection(
   const { x: nx, y: ny, z: nz } = plane.normal;
   const constant = plane.constant;
   const distances = [0, 0, 0];
-  const absNx = Math.abs(nx);
-  const absNy = Math.abs(ny);
-  const absNz = Math.abs(nz);
-  const absConstant = Math.abs(constant);
   let minimum = Infinity;
   let maximum = -Infinity;
   let inPlaneVertices = 0;
@@ -256,20 +262,15 @@ function scanSection(
       if (distance < minimum) minimum = distance;
       if (distance > maximum) maximum = distance;
       distances[j] = Math.abs(distance) <= tolerance ? 0 : distance;
-      if (
-        !inPlane &&
-        Math.abs(distance) <=
-          SECTION_IN_PLANE_FRACTION *
-            (absNx * Math.abs(point.x) +
-              absNy * Math.abs(point.y) +
-              absNz * Math.abs(point.z) +
-              absConstant)
-      ) {
-        inPlaneVertices++;
-      }
+      if (Math.abs(distance) <= inPlaneLimit) inPlaneVertices++;
     }
-    if (inPlaneVertices === 3) inPlane = true;
+    if (inPlaneVertices === 3) {
+      inPlane = true;
+      // Only the flag was wanted, and it is found.
+      if (!buildCap) return { cap: null, inPlane };
+    }
     inPlaneVertices = 0;
+    if (!buildCap) continue;
     // Wholly on one side (zero counts as below): no contour edge.
     const above = distances[0]! > 0;
     if (above === distances[1]! > 0 && above === distances[2]! > 0) continue;
@@ -301,7 +302,7 @@ function scanSection(
     neighbors[b]!.add(a);
   }
   // At a tangent/extreme plane the existing face is already the boundary.
-  if (minimum >= -tolerance || maximum <= tolerance) {
+  if (!buildCap || minimum >= -tolerance || maximum <= tolerance) {
     return { cap: null, inPlane };
   }
 
@@ -471,9 +472,8 @@ export function sectionFaceInPlane(
   if (capStateCurrent(built, mesh, plane)) return built.inPlane;
   const scanned = inPlaneScans.get(mesh);
   if (capStateCurrent(scanned, mesh, plane)) return scanned.inPlane;
-  const scan = scanSection(mesh.geometry, plane);
-  // The scan's cap is not drawn: this mesh's cut is the exact section.
-  scan.cap?.dispose();
+  // No cap: this mesh's cut is the exact section.
+  const scan = scanSection(mesh.geometry, plane, false);
   inPlaneScans.set(mesh, scanState(mesh, plane, scan, null));
   return scan.inPlane;
 }

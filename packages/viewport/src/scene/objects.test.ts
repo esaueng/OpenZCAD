@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
 import { createFatLine } from '../render/scene';
 import {
@@ -7,7 +7,7 @@ import {
   sectionClippingPlane,
   updateSectionDisplayPlanes
 } from './objects';
-import { SECTION_CAP } from './sectionCaps';
+import { SECTION_CAP, sectionFaceInPlane } from './sectionCaps';
 import { isViewerMesh } from '../pick/meshes';
 import {
   EDGE_IDLE_COLOR,
@@ -462,5 +462,141 @@ describe('the GPU plane with the camera inside a body', () => {
     expect(
       clip.distanceToPoint(new THREE.Vector3(500, 0, 0))
     ).toBeGreaterThanOrEqual(neededKeep(1000));
+  });
+});
+
+describe('what counts as a face lying in the cut', () => {
+  function sheetPast(group: THREE.Group, at: THREE.Matrix4, tagged = true) {
+    // A 4 m sheet 3 µm thick, from 3 to 6 µm past the cut along its normal.
+    const sheet = new THREE.Mesh(
+      new THREE.BoxGeometry(0.003, 4000, 4000).translate(-0.0045, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    sheet.geometry.applyMatrix4(at);
+    if (tagged) sheet.userData.bodyId = 'sheet';
+    group.add(sheet);
+    return sheet;
+  }
+
+  it.each([
+    [
+      'far from the origin',
+      new THREE.Vector3(1, 0, 0),
+      new THREE.Vector3(10_000, 0, 0)
+    ],
+    [
+      'on an oblique cut, along the plane',
+      new THREE.Vector3(1, 1, 0).normalize(),
+      new THREE.Vector3(5000, -5000, 0)
+    ]
+  ] as const)(
+    'keeps a thin sheet just past the cut cut away %s',
+    (_, normal, origin) => {
+      // Re-check of the in-plane test: summed with the plane's constant, its
+      // tolerance reached 0.01 mm at x = 10 m and took the sheet as lying in
+      // the cut, then kept 0.031 mm past it from 10 mm away.
+      const group = new THREE.Group();
+      // The cut keeps the side its normal points to: n·(p - origin) >= 0.
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+        normal,
+        origin
+      );
+      const at = new THREE.Matrix4()
+        .makeRotationFromQuaternion(
+          new THREE.Quaternion().setFromUnitVectors(
+            new THREE.Vector3(1, 0, 0),
+            normal
+          )
+        )
+        .setPosition(origin);
+      const sheet = sheetPast(group, at);
+      applySectionPlane(group, plane);
+      updateSectionDisplayPlanes(group, cameraAt(origin, 10));
+      const clip = sheet.material.clippingPlanes![0]!;
+      expect(clip).toBe(plane);
+      const nearest = origin.clone().addScaledVector(normal, -0.003);
+      expect(clip.distanceToPoint(nearest)).toBeLessThan(0);
+    }
+  );
+
+  it("finds a transformed body's face lying exactly in the cut", () => {
+    // Re-check: carried into the body's frame, the plane's constant came to
+    // 5.5e-16 mm, more than a tolerance near the local origin, and the face
+    // went without a margin.
+    const group = new THREE.Group();
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 10, 10).translate(5, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    box.userData.bodyId = 'box';
+    box.rotation.set(0.1, 0.2, 0.3);
+    box.position.set(1.123, 2.456, 3.789);
+    group.add(box);
+    group.updateMatrixWorld(true);
+    // The cut in the box's local x = 0 face, keeping the box.
+    const normal = new THREE.Vector3(1, 0, 0).applyQuaternion(box.quaternion);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+      normal,
+      box.position
+    );
+    applySectionPlane(group, plane);
+    updateSectionDisplayPlanes(group, cameraAt(box.position, 400));
+    const clip = box.material.clippingPlanes![0]!;
+    expect(clip).not.toBe(plane);
+    expect(clip.distanceToPoint(box.position)).toBeGreaterThanOrEqual(
+      neededKeep(400)
+    );
+  });
+
+  it('gives an untagged mesh with a face in the cut no say over another', () => {
+    // Re-check: meshes under no body shared one group, so a box touching
+    // the cut kept 0.0078 mm past it for a sheet lying wholly beyond.
+    const group = new THREE.Group();
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 10, 10).translate(-5, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    group.add(box);
+    const sheet = sheetPast(group, new THREE.Matrix4(), false);
+    // YZ at 0 keeps x <= 0: the box's face lies in the cut.
+    const plane = sectionClippingPlane({ plane: 'YZ', offset: 0 });
+    // The sheet past it, at x = 0.003 to 0.006.
+    sheet.geometry.scale(-1, 1, 1);
+    applySectionPlane(group, plane);
+    updateSectionDisplayPlanes(group, cameraAt(new THREE.Vector3(), 10));
+    expect(box.material.clippingPlanes![0]).not.toBe(plane);
+    const clip = sheet.material.clippingPlanes![0]!;
+    expect(clip).toBe(plane);
+    expect(clip.distanceToPoint(new THREE.Vector3(0.003, 0, 0))).toBeLessThan(
+      0
+    );
+  });
+
+  it('looks for a face in the cut without building a cap it will not draw', () => {
+    // Re-check: a body whose cut is the exact section had its cap
+    // triangulated again only to be thrown away, 13 ms on a dense sphere.
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 10, 10).translate(-5, 0, 0),
+      new THREE.MeshPhongMaterial()
+    );
+    mesh.updateMatrixWorld(true);
+    const triangulate = vi.spyOn(THREE.ShapeUtils, 'triangulateShape');
+    try {
+      expect(
+        sectionFaceInPlane(
+          mesh,
+          sectionClippingPlane({ plane: 'YZ', offset: 0 })
+        )
+      ).toBe(true);
+      expect(
+        sectionFaceInPlane(
+          mesh,
+          sectionClippingPlane({ plane: 'YZ', offset: -5 })
+        )
+      ).toBe(false);
+      expect(triangulate).not.toHaveBeenCalled();
+    } finally {
+      triangulate.mockRestore();
+    }
   });
 });

@@ -305,6 +305,27 @@ export function updateSectionDisplayPlanes(
 }
 
 /**
+ * What a section groups an object under to give it a clip plane: its body's
+ * id, or for an object under no body, the display mesh it belongs to (itself
+ * or its nearest mesh ancestor), so one untagged mesh with a face in the
+ * cut does not give its margin to another; null for neither.
+ */
+type SectionBodyKey = string | THREE.Object3D | null;
+
+function sectionBodyKey(object: THREE.Object3D): SectionBodyKey {
+  const bodyId = findBodyId(object);
+  if (bodyId) return bodyId;
+  for (
+    let current: THREE.Object3D | null = object;
+    current;
+    current = current.parent
+  ) {
+    if (isViewerMesh(current)) return current;
+  }
+  return null;
+}
+
+/**
  * Applies (or clears, with `null`) a display-only section plane to every
  * material under `root` — body meshes, their edge overlays, and any
  * highlight geometry parented to them. Closed mesh cross-sections receive
@@ -339,8 +360,8 @@ export function applySectionPlane(
   options: { overlaps?: boolean } = {}
 ): SectionOverlapPair[] {
   const meshes: ViewerMesh[] = [];
-  const clippedObjects: { child: THREE.Object3D; bodyId: string | null }[] = [];
-  const meshesByBody = new Map<string | null, ViewerMesh[]>();
+  const clippedObjects: { child: THREE.Object3D; body: SectionBodyKey }[] = [];
+  const meshesByBody = new Map<SectionBodyKey, ViewerMesh[]>();
   root.updateWorldMatrix(true, true);
   root.traverse((child: THREE.Object3D) => {
     if (child.userData.sectionCap === true) return;
@@ -349,14 +370,14 @@ export function applySectionPlane(
     if (child.userData.exactSection === true) return;
     // So does the display overlap overlay drawn on the cut.
     if (child.userData.sectionOverlap === true) return;
-    const bodyId = plane ? findBodyId(child) : null;
+    const body = plane ? sectionBodyKey(child) : null;
     if (isViewerMesh(child)) {
       meshes.push(child);
-      const own = meshesByBody.get(bodyId);
+      const own = meshesByBody.get(body);
       if (own) own.push(child);
-      else meshesByBody.set(bodyId, [child]);
+      else meshesByBody.set(body, [child]);
     }
-    clippedObjects.push({ child, bodyId });
+    clippedObjects.push({ child, body });
   });
   // Adding/removing children during traverse would skip siblings.
   const showExact =
@@ -385,13 +406,13 @@ export function applySectionPlane(
   // until the next frame sizes it for its camera
   // (updateSectionDisplayPlanes).
   const truePlanes = plane ? [plane] : null;
-  const planesByBody = new Map<string | null, THREE.Plane[] | null>();
+  const planesByBody = new Map<SectionBodyKey, THREE.Plane[] | null>();
   const displays: SectionDisplayPlane[] = [];
-  const planesFor = (bodyId: string | null): THREE.Plane[] | null => {
+  const planesFor = (body: SectionBodyKey): THREE.Plane[] | null => {
     if (!plane) return null;
-    let planes = planesByBody.get(bodyId);
+    let planes = planesByBody.get(body);
     if (planes === undefined) {
-      const own = meshesByBody.get(bodyId) ?? [];
+      const own = meshesByBody.get(body) ?? [];
       if (own.some((mesh) => sectionFaceInPlane(mesh, plane))) {
         const display: SectionDisplayPlane = {
           plane: new THREE.Plane(),
@@ -404,12 +425,12 @@ export function applySectionPlane(
       } else {
         planes = truePlanes;
       }
-      planesByBody.set(bodyId, planes);
+      planesByBody.set(body, planes);
     }
     return planes;
   };
-  for (const { child, bodyId } of clippedObjects) {
-    const planes = planesFor(bodyId);
+  for (const { child, body } of clippedObjects) {
+    const planes = planesFor(body);
     const materials = (child as THREE.Mesh).material;
     for (const material of Array.isArray(materials)
       ? materials
