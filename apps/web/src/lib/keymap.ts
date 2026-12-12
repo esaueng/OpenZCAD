@@ -485,12 +485,31 @@ export function chordFromEvent(
  * or is a function key, which neither types nor moves the caret. The chords
  * a field edits with (select all, the clipboard, undo, Home and End) stay
  * the field's whatever they are bound to (#2150); the arrows, Backspace and
- * Delete never bind at all.
+ * Delete never bind at all. An Apple text field also edits with physical
+ * Control+letter (Control+E to the line's end), which spells the same chord
+ * as ⌘+letter: given the press, that stays the text field's too (#3179),
+ * though not a list's or a checkbox's, which edit no text.
  */
-export function chordLeavesTypingAlone(chord: string): boolean {
+export function chordLeavesTypingAlone(
+  chord: string,
+  event?: Pick<KeyboardEvent, 'ctrlKey' | 'metaKey'> &
+    Partial<Pick<KeyboardEvent, 'target'>>,
+  platform = globalThis.navigator?.platform ?? ''
+): boolean {
+  const field = event?.target as HTMLInputElement | null | undefined;
   return (
     !/^Ctrl\+([ACVXYZ]|Insert|Shift\+[VZ])$|^(Ctrl|Alt)\+(Shift\+)?(Home|End)$/.test(
       chord
+    ) &&
+    !(
+      event?.ctrlKey &&
+      !event.metaKey &&
+      /^Ctrl\+[A-Z]$/.test(chord) &&
+      /Mac|iPhone|iPad|iPod/i.test(platform) &&
+      field?.tagName !== 'SELECT' &&
+      !/^(checkbox|radio|range|button|submit|reset|color|file|image)$/.test(
+        field?.type ?? ''
+      )
     ) &&
     (chord.startsWith('Ctrl+') ||
       chord.startsWith('Alt+') ||

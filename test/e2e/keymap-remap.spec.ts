@@ -253,3 +253,47 @@ for (const modifier of ['Control', 'Meta'] as const) {
     await expect(options).toBeVisible();
   });
 }
+
+test('on a Mac, Control+E bound to the command bar stays with a text field and ⌘+E does not (#3179)', async ({
+  page
+}) => {
+  // Control+E moves a Mac field's caret to the line's end; ⌘+E spells the
+  // same chord to the keymap and still runs the binding, as Control+E does
+  // from the workspace.
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'platform', {
+      get: () => 'MacIntel'
+    });
+    if (localStorage.getItem('openzcad-app-settings:v1')) return;
+    localStorage.setItem(
+      'openzcad-app-settings:v1',
+      JSON.stringify({
+        settings: {
+          keymap: { overrides: { 'command-palette': ['Ctrl+K', 'Ctrl+E'] } }
+        },
+        syncedRevision: null
+      })
+    );
+  });
+  await stubApi(page);
+  await createProject(page, 'Keymap Mac Control');
+  const options = page.getByRole('listbox', { name: 'Commands' });
+
+  await revealModelPanel(page, 'Objects');
+  const find = modelPanel(page, 'Objects').getByLabel('Find an object by name');
+  await find.click();
+  await page.keyboard.type('spindle');
+  await page.keyboard.press('Control+e');
+  await expect(find).toBeFocused();
+  await expect(options).toHaveCount(0);
+
+  await page.keyboard.press('Meta+e');
+  await expect(options).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(options).toHaveCount(0);
+
+  await page.locator('.viewer-host canvas').click();
+  await page.keyboard.press('Control+e');
+  await expect(promptField(page)).toBeFocused();
+  await expect(options).toBeVisible();
+});
