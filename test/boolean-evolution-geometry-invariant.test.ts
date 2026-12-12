@@ -149,11 +149,11 @@ describe('boolean geometry is the plain pipeline, not the evolution one', () => 
     expect(
       body!.topology!.faces.map((face) => face.geometry?.surfaceType).sort()
     ).toEqual(['plane', 'plane', 'plane', 'sphere']);
-    // S1's face integrals move this reading toward the independent quarter
-    // cap 625π/12. Keep the pinned reading's four-decimal precision and
-    // corroborate the accuracy improvement against the previous estimator.
-    expect(body!.volume).toBeCloseTo(163.623753, 4);
+    // A quarter of the cap 5 deep on a sphere R10: 625π/12. Remus 1c7415d
+    // reads the sphere face's sampled trim on curved limits (esaueng/remus
+    // #2253) and lands within 6e-6 of it, where chords read 163.623753.
     const quarterCapVolume = (625 * Math.PI) / 12;
+    expect(body!.volume).toBeCloseTo(quarterCapVolume, 4);
     expect(Math.abs(body!.volume - quarterCapVolume)).toBeLessThan(
       Math.abs(163.597068 - quarterCapVolume)
     );

@@ -21,7 +21,6 @@ import {
   SPLIT_CURVED_SECTION,
   SPLIT_PLANE_ON_FACE,
   SPLIT_PLANE_TOUCHES,
-  SPLIT_SEALED_CAVITY,
   TARGET_BODY_UNAVAILABLE,
   editOperandMissingNotice,
   editTargetMissingSentence,
@@ -1271,18 +1270,18 @@ describe('plainRefusalSentence with a name that reads like the refusal', () => {
  * Issues #2383–#2386: a body with a sealed internal cavity. The kernel text
  * is the pinned Remus's; the typed records are the ones the adapter writes
  * (`test/sealed-cavity-operations.test.ts` reads them off the real kernel).
+ * Since Remus 1c7415d Split carries a cavity and Draft refuses only a taper
+ * it cannot prove clear of one.
  */
 describe('a refusal for a sealed internal cavity', () => {
   const KERNEL_NOTATION =
     /Remus|Some\(|Id\(|\b[a-z]+_[a-z_]+\b|\b(?:face|edge|vertex|wire|corner|shell) \d|cavity shell|outer shell/;
-  const SPLIT =
-    'split: unsupported configuration: solid has 1 cavity shell(s); split only operates on the outer shell';
   const DRAFT =
-    'Remus draft refused: draft: unsupported configuration: solid has 2 cavity shell(s); draft only operates on the outer shell';
+    'Remus draft refused: draft: unsupported configuration: the solid has a cavity shell that the tapered face 200 is not proven to clear; a draft that would cut into or expose a cavity is not implemented';
   const SHELL =
     'Remus shell refused: shell: unsupported configuration: solid has 1 cavity shell(s); this engine rebuilds only the outer shell';
   const BOOLEAN =
-    'Intersect refused: "Housing" and "Clip" could not be intersected exactly because a body has a sealed internal cavity: the same intersect builds once the cavity is ignored. The exact modeling engine cannot carry this sealed cavity through the operation yet.\nKernel refusal exact_only_unattainable (quality_refused): exact-only policy: the exact boolean pipeline could not produce this result and the approximate fallback was declined';
+    'Subtract refused: "Housing" and "Hole" could not be cut exactly because a body has a sealed internal cavity: the same subtract builds once the cavity is ignored. The exact modeling engine cannot carry this sealed cavity through the operation yet.\nKernel refusal exact_only_unattainable (quality_refused): exact-only policy: the exact boolean pipeline could not produce this result and the approximate fallback was declined';
   const modeling = (code: string) => ({
     category: 'unsupported',
     code,
@@ -1290,7 +1289,6 @@ describe('a refusal for a sealed internal cavity', () => {
   });
 
   it.each([
-    [SPLIT, modeling('split_refused'), SPLIT_SEALED_CAVITY],
     [DRAFT, modeling('draft_refused'), DRAFT_SEALED_CAVITY],
     [SHELL, modeling('shell_refused'), SEALED_CAVITY_UNSUPPORTED]
   ])('names the cavity for %j', (raw, typed, sentence) => {
@@ -1306,14 +1304,9 @@ describe('a refusal for a sealed internal cavity', () => {
   });
 
   it('reads the same sentences from the kernel text alone, on an untyped path', () => {
-    // A preview refuses without a record; the operation fallback used to
-    // answer a Draft with "Try a smaller angle or fewer faces" (#2386) and
-    // the category answered a Split with "does not support this combination
-    // of shapes" (#2384).
-    expect(plainRefusal(SPLIT).message).toBe(SPLIT_SEALED_CAVITY);
-    expect(plainRefusal(SPLIT, 'unsupported').message).toBe(
-      SPLIT_SEALED_CAVITY
-    );
+    // A preview refuses without a record; the operation fallback would
+    // answer a Draft with "Try a smaller angle or fewer faces" (#2386)
+    // without naming the cavity the taper reaches.
     expect(plainRefusal(DRAFT).message).toBe(DRAFT_SEALED_CAVITY);
     expect(plainRefusal(DRAFT, 'unsupported').message).toBe(
       DRAFT_SEALED_CAVITY
@@ -1323,9 +1316,22 @@ describe('a refusal for a sealed internal cavity', () => {
     );
   });
 
-  it('advises nothing about the angle, the faces or the plane', () => {
-    expect(DRAFT_SEALED_CAVITY).not.toMatch(/angle|fewer faces/i);
-    expect(SPLIT_SEALED_CAVITY).not.toMatch(/plane|combination of shapes/i);
+  it('gives a typed Split refusal for a cavity the general cavity sentence', () => {
+    // The pinned kernel splits through or beside a cavity, so no Split
+    // sentence is kept for one; a record that still says so reads plainly.
+    expect(
+      plainRefusal(
+        'split: unsupported configuration: solid has 1 cavity shell(s); split only operates on the outer shell',
+        modeling('split_refused')
+      ).message
+    ).toBe(SEALED_CAVITY_UNSUPPORTED);
+  });
+
+  it('offers the move that helps, and no other', () => {
+    // The taper is what reaches the void, so a smaller angle is the move;
+    // fewer faces is not. A boolean blocked by its cavity has none.
+    expect(DRAFT_SEALED_CAVITY).toMatch(/smaller angle/);
+    expect(DRAFT_SEALED_CAVITY).not.toMatch(/fewer faces/i);
     expect(BOOLEAN_SEALED_CAVITY).not.toMatch(/reposition/i);
   });
 

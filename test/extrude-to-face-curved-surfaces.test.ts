@@ -322,6 +322,21 @@ describe('F01 to a cone, sphere or torus face', { timeout: 120_000 }, () => {
       });
     });
 
+    it('ends on a sphere however far along the sweep it sits', async () => {
+      // The sweep's end follows the sphere's size, not its distance: with a
+      // 5 % margin of the whole run the end left the sphere past ten radii
+      // (z = 200 refused on every kernel), and at z = 40 it stood where the
+      // post's corners come out of the sphere again.
+      for (const z of [40, 200, 4000]) {
+        const result = await extrudeUpTo(sphere(z), 'sphere', square(10, 10));
+        expect(result.derived.warnings, `z = ${z}`).toEqual([]);
+        nearly(
+          result.derived.bodyRepresentations[result.bodyId]!.volume,
+          100 * z - 4 * S(5, 5, 10)
+        );
+      }
+    });
+
     it('refuses a profile the sphere does not fully cover, by name', async () => {
       // Wholly beside the sphere: the sweep runs on past it.
       const beside = await extrudeUpTo(sphere(), 'sphere', square(4, 4, 14));
