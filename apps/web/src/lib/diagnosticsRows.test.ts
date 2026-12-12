@@ -282,6 +282,19 @@ describe("a gear's thin-tip and thin-rim advice in a diagnostics row", () => {
       })[0]?.message
     ).not.toMatch(/ in\b|mm\b/u);
   });
+
+  // Re-check of #3198: a name holding a newline put its own gear sentence
+  // ahead of the line `plainRefusal` keeps as the message.
+  it('gives no unit to a sentence a feature name carries over a newline', () => {
+    const spoof =
+      'Feature "A": The rim under the teeth is thin (3).\nExtra": The tooth tips are thin (0.0846124 wide).';
+    expect(
+      presentedDiagnostics([spoof], undefined, {
+        units: 'mm',
+        displayUnits: 'inch'
+      })[0]?.message
+    ).toBe('The rim under the teeth is thin (3).');
+  });
 });
 
 // PR #2502 review round 2: a feature name holding quotes defeated the lead

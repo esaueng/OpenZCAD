@@ -226,12 +226,16 @@ export function presentedDiagnostics(
     const plain = plainRefusal(body, refusal);
     // A reopened project's saved warnings carry no record, so their lead
     // is not removed as a known name; a gear's thickness advice still takes
-    // its unit (`gearAdviceWithUnit`).
+    // its unit (`gearAdviceWithUnit`), but only when it is the whole body:
+    // a name holding a newline would otherwise leave its own text as the
+    // sentence `plainRefusal` keeps.
     const sized = !unit
       ? plain.message
       : lead.adapterText
         ? blendSizesWithUnit(plain.message, unit)
-        : gearAdviceWithUnit(plain.message, unit);
+        : plain.message === body
+          ? gearAdviceWithUnit(plain.message, unit)
+          : plain.message;
     const message = sized
       .replace(INTERNAL_ID, '')
       .replace(/\s{2,}/g, ' ')
