@@ -2591,9 +2591,13 @@ const helicalSweep: InPlaceToolSpec = {
       coilConstruction(context ?? {}, state.options) !== 'in-place'
     )
       return text;
-    const outline = sweptRegions(view.regions, pick).flatMap((region) =>
-      region.outer.map((point) => toWorld(view.basis, point))
-    );
+    // A sweep builds exactly one closed profile: two regions (a text's
+    // glyphs, or a fingerprint two regions share) build no coil to size.
+    const swept = sweptRegions(view.regions, pick);
+    const outline =
+      swept.length === 1
+        ? swept[0]!.outer.map((point) => toWorld(view.basis, point))
+        : [];
     return outline.length > 0
       ? `${text} · about ${Number((rise + profileTallness(outline, unit(axis.direction))).toPrecision(4))} ${units} overall`
       : text;

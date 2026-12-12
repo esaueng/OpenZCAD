@@ -5098,6 +5098,49 @@ describe('#2118: a helix reads its rise apart from the spring end to end', () =>
     expect(
       helix.summary?.(byPitch, 'mm', region(99, ['gone']), { sketchViews })
     ).toBe('Climbs 32.813 mm along its axis');
+    // A sweep takes exactly one closed profile: where the pick names two
+    // (a fingerprint they share, or an entity-wide pick of two glyphs)
+    // there is no single coil, and no overall height to read.
+    const twice = [
+      {
+        ...sketchViews[0]!,
+        regions: [
+          sketchViews[0]!.regions[0]!,
+          { ...sketchViews[0]!.regions[1]!, regionFingerprint: 7 }
+        ]
+      }
+    ];
+    expect(
+      helix.summary?.(byPitch, 'mm', region(7, ['wire']), {
+        sketchViews: twice
+      })
+    ).toBe('Climbs 32.813 mm along its axis');
+    const glyphs = [
+      {
+        ...sketchViews[0]!,
+        regions: sketchViews[0]!.regions.map((glyph) => ({
+          ...glyph,
+          sourceEntityIds: ['text']
+        }))
+      }
+    ];
+    expect(
+      helix.summary?.(
+        byPitch,
+        'mm',
+        {
+          ...slots,
+          profiles: [
+            {
+              sketchId: 'xz' as SketchId,
+              reference: { all: true as const, sourceEntityIds: ['text'] },
+              regionFingerprint: 7
+            }
+          ]
+        },
+        { sketchViews: glyphs }
+      )
+    ).toBe('Climbs 32.813 mm along its axis');
   });
 
   it('reads the overall height to four figures in any unit', () => {
