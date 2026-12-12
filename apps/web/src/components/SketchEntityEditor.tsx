@@ -597,16 +597,23 @@ export function SketchEntityEditor({
     : null;
   const valid = expressionsValid && !semanticError;
   const committedValues = initialValues(data);
-  const unchanged = fields.every(
-    ({ key }) => values[key] === committedValues[key]
-  );
+  const committedText = textAttributes(data);
+  // #2209: an editor still showing the stored object has nothing to write.
+  // Apply would record an undo step that changes nothing, and the next Undo
+  // would only consume it instead of the last real edit.
+  const unchanged =
+    fields.every(({ key }) => values[key] === committedValues[key]) &&
+    textAttrs?.text === committedText?.text &&
+    textAttrs?.fontFamily === committedText?.fontFamily &&
+    textAttrs?.fontStyle === committedText?.fontStyle &&
+    textAttrs?.align === committedText?.align;
   const convertible =
     onConvertToEdges &&
     (data.objectKind === 'rectangle' || data.objectKind === 'polygon');
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (valid && !disabled && !linked) {
+    if (valid && !unchanged && !disabled && !linked) {
       const authored =
         authoredData?.objectKind === data.objectKind ? authoredData : data;
       onApply(nextData(authored, values, textAttrs, data));
@@ -723,7 +730,7 @@ export function SketchEntityEditor({
             <button
               type="submit"
               className="primary"
-              disabled={!valid || disabled || linked}
+              disabled={!valid || unchanged || disabled || linked}
             >
               Apply
             </button>
