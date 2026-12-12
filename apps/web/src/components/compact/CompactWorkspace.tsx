@@ -68,7 +68,11 @@ import {
   type CompactPanelId
 } from './panelSheet';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import { TrayCaption, whenSheetSettles } from './CompactTray';
+import {
+  TABLET_OPENING_FIT,
+  TrayCaption,
+  whenSheetSettles
+} from './CompactTray';
 import { SheetHeadAction } from './sheetHeadAction';
 import { ContextTray } from './ContextTray';
 import { ProjectSheet, SheetRows, type ProjectSheetRow } from './ProjectSheet';
@@ -540,11 +544,7 @@ export default function CompactWorkspace({
       stop?.();
       withdraw?.();
       const request = () => {
-        // Layout changes continue the viewer's opening fit. They never
-        // supersede a gesture or an explicit view, even one made before
-        // the resize or command ended. The viewer starts with both camera
-        // timestamps at -Infinity and records input on the page clock.
-        withdraw = requestClearStage({ since: 0 });
+        withdraw = requestClearStage(TABLET_OPENING_FIT);
       };
       if (tablet) request();
       // Below the tablet breakpoint the sheet animates to its new height.

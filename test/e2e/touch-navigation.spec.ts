@@ -369,6 +369,17 @@ test.describe('touch on the 3D viewport', () => {
         .tap();
       await expect(command).toBeHidden();
       await expectCloseUp();
+      const modes = page.locator('.tablet-modes');
+      await modes.getByRole('button', { name: 'View', exact: true }).tap();
+      await page
+        .getByRole('button', { name: 'Display mode', exact: true })
+        .tap();
+      await expect(
+        page.getByRole('group', { name: 'Display mode' })
+      ).toBeVisible();
+      await expectCloseUp();
+      await page.getByRole('button', { name: 'Close sheet' }).tap();
+      await modes.getByRole('button', { name: 'Build', exact: true }).tap();
       await page.setViewportSize({ width: 820, height: 1180 });
       await expectCloseUp();
       await page

@@ -159,6 +159,13 @@ function isTextEntry(element: HTMLElement): boolean {
 }
 
 /**
+ * Tablet layout changes continue the opening fit. The camera timestamps
+ * start at -Infinity, so any gesture or subsequent view request (including
+ * restoring a saved view) takes precedence over these layout requests.
+ */
+export const TABLET_OPENING_FIT = { since: 0 } as const;
+
+/**
  * The open page's content, drawn into the sheet's page (a portal), so it
  * keeps the tray's state and the workspace's handlers. Focus follows the
  * page in: the sheet moves it into a page as it opens, but this content
@@ -173,7 +180,7 @@ export function TrayPage({
 }: {
   page: string;
   children: ReactNode;
-  onStageCovered?(): void;
+  onStageCovered?(options?: { since?: number }): void;
 }) {
   const tray = useCompactTray();
   const host = tray?.page === page ? tray.pageHost : null;
@@ -202,7 +209,11 @@ export function TrayPage({
   coveredRef.current = onStageCovered;
   useEffect(() => {
     if (!host) return;
-    return whenSheetSettles(host, () => coveredRef.current?.());
+    return whenSheetSettles(host, () => {
+      if (host.closest('.app-shell[data-tablet-layout]'))
+        coveredRef.current?.(TABLET_OPENING_FIT);
+      else coveredRef.current?.();
+    });
   }, [host]);
   return host ? createPortal(children, host) : null;
 }
