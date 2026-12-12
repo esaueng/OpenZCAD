@@ -5276,12 +5276,14 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
   );
   // #2104: another project opened in this mount starts from its own sheet,
   // not from an id of the last one that would fall back to its first sheet.
+  // The same drawing under a new id (saved to an account) keeps its sheet.
   const [selectionProjectId, setSelectionProjectId] = useState(
     document.projectId
   );
   if (selectionProjectId !== document.projectId) {
     setSelectionProjectId(document.projectId);
-    setSelectedSheetId(shownSheetFor(document.projectId));
+    if (!sheets.some((entry) => entry.sheetId === selectedSheetId))
+      setSelectedSheetId(shownSheetFor(document.projectId));
   }
   // Resolve first entry after geometry is ready too: a project restored in
   // Draw initially has no visible bodies until its rebuild completes.
@@ -9767,6 +9769,8 @@ export function DrawingWorkspace(props: DrawingWorkspaceProps) {
 
   const selectSheet = (sheetId: DrawingSheetId) => {
     setSelectedSheetId(sheetId);
+    // Chosen by hand, so remembered even before the model has rebuilt.
+    rememberActiveSheet(document.projectId, sheetId);
     setSelectedViewId(null);
     setSelectedAnnotationId(null);
     setTool(null);

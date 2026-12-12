@@ -59,7 +59,10 @@ import {
 import { ANNOTATION_TOOL_LABELS } from '../lib/drawing/annotationPicking';
 import { DrawingProjectionClient } from '../lib/drawing/projectionClient';
 import { WHEEL_DEVICE_STORAGE_KEY } from '../lib/wheelDeviceMemory';
-import { ACTIVE_SHEET_STORAGE_KEY } from '../lib/drawing/activeSheetMemory';
+import {
+  ACTIVE_SHEET_STORAGE_KEY,
+  loadActiveSheet
+} from '../lib/drawing/activeSheetMemory';
 import {
   rowFencedFingerprint,
   viewConfigurationRows
@@ -906,12 +909,12 @@ describe('DrawingWorkspace', () => {
         ]
       }
     });
-    const workspace = (shown: ProjectDocument) => (
+    const workspace = (shown: ProjectDocument, geometryPending = false) => (
       <DrawingWorkspace
         document={shown}
-        bodies={{ [bodyId]: cube() }}
-        geometryPending={false}
-        defaultBodyIds={[bodyId]}
+        bodies={geometryPending ? {} : { [bodyId]: cube() }}
+        geometryPending={geometryPending}
+        defaultBodyIds={geometryPending ? [] : [bodyId]}
         requestTessellation={displayTessellation({ [bodyId]: cube() })}
         editDisabledReason={null}
         onCommand={vi.fn(() => true)}
@@ -928,12 +931,40 @@ describe('DrawingWorkspace', () => {
     const first = render(workspace(plate));
     await userEvent.click(screen.getByRole('tab', { name: 'Sheet 2' }));
     first.unmount();
-    const { rerender } = render(workspace(bracket));
+    const { rerender, unmount } = render(workspace(bracket));
     await userEvent.click(screen.getByRole('tab', { name: 'Sheet 3' }));
     rerender(workspace(plate));
     expect(shownSheet()).toHaveAccessibleName('Sheet 2');
     rerender(workspace(bracket));
     expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+    // Saved to an account: the same drawing under a new id keeps its sheet,
+    // and the new id remembers it.
+    const adopted = {
+      ...bracket,
+      projectId: createProjectDocument('Adopted', toUserId('test')).projectId
+    };
+    rerender(workspace(adopted));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+    expect(loadActiveSheet(adopted.projectId)).toBe(
+      bracket.drawings!.sheets[2]!.sheetId
+    );
+    unmount();
+    // A reload starts before the model has rebuilt: the remembered sheet is
+    // shown at once, a sheet chosen then is remembered, and the rebuild
+    // finishing keeps it.
+    render(workspace(plate, true)).unmount();
+    const pending = render(workspace(bracket, true));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 3');
+    await userEvent.click(screen.getByRole('tab', { name: 'Sheet 2' }));
+    pending.unmount();
+    render(workspace(plate, true)).unmount();
+    const reloaded = render(workspace(bracket, true));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 2');
+    reloaded.rerender(workspace(bracket));
+    expect(shownSheet()).toHaveAccessibleName('Sheet 2');
+    expect(loadActiveSheet(bracket.projectId)).toBe(
+      bracket.drawings!.sheets[1]!.sheetId
+    );
   });
 
   it('asks again for views whose projection was cut off when Draw closed', async () => {
