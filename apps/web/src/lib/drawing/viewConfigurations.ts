@@ -58,6 +58,35 @@ export function viewNamedRows(
 }
 
 /**
+ * #2112: the configuration name each view's label carries, so two views of
+ * one orientation on different rows can be told apart. A view draws its
+ * named row (`viewNamedRows`) or else the active one; it is named where
+ * that row is not the active one, or where the sheet's views draw more
+ * than one row (so the views on the active row are named too). A sheet
+ * whose views all draw the active row names none. Read from the table, so
+ * a renamed row renames the labels.
+ */
+export function viewConfigurationNames(
+  sheet: Pick<DrawingSheet, 'views'>,
+  document: Pick<ProjectDocument, 'configurations'>
+): Map<DrawingViewId, string> {
+  const names = new Map<DrawingViewId, string>();
+  const set = document.configurations;
+  if (!set) return names;
+  const named = viewNamedRows(sheet, document);
+  const drawn = sheet.views.map(
+    (view) => [view.viewId, named.get(view.viewId) ?? set.activeRowId] as const
+  );
+  const several = new Set(drawn.map(([, rowId]) => rowId)).size > 1;
+  for (const [viewId, rowId] of drawn) {
+    if (!several && rowId === set.activeRowId) continue;
+    const name = set.rows.find((row) => row.id === rowId)?.name.trim();
+    if (name) names.set(viewId, name);
+  }
+  return names;
+}
+
+/**
  * The rows of the table a sheet's views name, sorted: the rows the sheet is
  * fenced to (`rowSheetFingerprint`), whichever of them is active.
  */

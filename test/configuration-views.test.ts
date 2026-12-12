@@ -44,6 +44,7 @@ import {
   rowFencedFingerprint,
   rowSheetFingerprint,
   sheetNamedRows,
+  viewConfigurationNames,
   viewConfigurationRows
 } from '../apps/web/src/lib/drawing/viewConfigurations';
 import {
@@ -493,6 +494,86 @@ describe('which row each view draws', () => {
  * builds, so it is stale by a row's own content and not by which row the
  * model happens to be on.
  */
+describe('the configuration a view is labelled with (#2112)', () => {
+  const otherId = 'dvw_front_2' as DrawingViewId;
+  /** The model's sheet with a second, independent Front view. */
+  function twoFronts(): ProjectDocument {
+    const document = structuredClone(model());
+    const views = document.drawings!.sheets[0]!.views;
+    views.push({ ...views[0]!, viewId: otherId, centerMm: { x: 100, y: 60 } });
+    return document;
+  }
+
+  it('names both Front views once they draw different rows', () => {
+    let document = updateDrawingView(twoFronts(), {
+      sheetId,
+      viewId: frontId,
+      configurationId: 'small'
+    });
+    document = updateDrawingView(document, {
+      sheetId,
+      viewId: otherId,
+      configurationId: 'large'
+    });
+    const sheet = document.drawings!.sheets[0]!;
+    // The projected and section views read their base's row.
+    expect(viewConfigurationNames(sheet, document)).toEqual(
+      new Map([
+        [frontId, 'Small'],
+        [sideId, 'Small'],
+        [sectionId, 'Small'],
+        [otherId, 'Large']
+      ])
+    );
+    // A view that names no row draws the active one, and says so here.
+    const unpinned = updateDrawingView(document, {
+      sheetId,
+      viewId: frontId,
+      configurationId: null
+    });
+    expect(
+      viewConfigurationNames(unpinned.drawings!.sheets[0]!, unpinned).get(
+        frontId
+      )
+    ).toBe('Small');
+    // Read from the table: a renamed row renames the label.
+    const renamed = renameConfigurationRow(document, {
+      rowId: 'large',
+      name: 'Wide'
+    });
+    expect(
+      viewConfigurationNames(renamed.drawings!.sheets[0]!, renamed).get(otherId)
+    ).toBe('Wide');
+  });
+
+  it('names a sheet’s views on another row, and none on the active row alone', () => {
+    const document = twoFronts();
+    expect(
+      viewConfigurationNames(document.drawings!.sheets[0]!, document).size
+    ).toBe(0);
+    // Pinned to the active row, every view still draws the model as it is.
+    const active = updateDrawingView(document, {
+      sheetId,
+      viewId: frontId,
+      configurationId: 'small'
+    });
+    expect(
+      viewConfigurationNames(active.drawings!.sheets[0]!, active).size
+    ).toBe(0);
+    // Every view on another row: named, though they all draw the same one.
+    const sheet = structuredClone(document.drawings!.sheets[0]!);
+    for (const view of sheet.views)
+      if (!view.parentViewId && !view.section) view.configurationId = 'large';
+    expect(new Set(viewConfigurationNames(sheet, document).values())).toEqual(
+      new Set(['Large'])
+    );
+    expect(viewConfigurationNames(sheet, document).size).toBe(4);
+    // No table: nothing to name.
+    const { configurations: _table, ...bare } = document;
+    expect(viewConfigurationNames(sheet, bare as ProjectDocument).size).toBe(0);
+  });
+});
+
 describe('the rows a sheet is fenced to', () => {
   const column = (document: ProjectDocument) =>
     document.configurations!.columns[0]!;

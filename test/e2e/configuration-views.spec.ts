@@ -186,7 +186,7 @@ test(
     await picker.selectOption({ label: 'Large' });
     await expect.poll(span('front'), { timeout: 30_000 }).toBeCloseTo(45, 2);
     await expect.poll(span('top'), { timeout: 30_000 }).toBeCloseTo(45, 2);
-    await canvas.getByRole('button', { name: 'Top view' }).click();
+    await canvas.getByRole('button', { name: 'Top · Large view' }).click();
     await expect(
       panel.getByText('Draws its source view’s configuration.')
     ).toBeVisible();
@@ -199,7 +199,7 @@ test(
 
     // Back on the active row: the views draw the model again.
     await mode(page, 'Draw').click();
-    await canvas.getByRole('button', { name: 'Front view' }).click();
+    await canvas.getByRole('button', { name: 'Front · Large view' }).click();
     await panel.getByLabel('Configuration').selectOption({ value: '' });
     await expect.poll(span('front'), { timeout: 30_000 }).toBeCloseTo(20, 2);
     await expect.poll(span('top')).toBeCloseTo(20, 2);
