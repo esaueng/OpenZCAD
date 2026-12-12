@@ -429,6 +429,85 @@ describe('M02 patterns along a path: stations', () => {
         pathPatternFitProblem(open, 6, 10)
       );
     });
+
+    // #3208: in a display unit other than the stored one, each length is
+    // scaled from its exact value and named, not from the stored-unit text.
+    it('writes each length in the display unit from its exact value', () => {
+      // A 3.2 mm loop in a metre document shown in millimetres: rounded to
+      // three places in metres, 0.0004 apart would read as 0.
+      const small = chain([
+        {
+          kind: 'arc',
+          id: 'c',
+          center: { x: 0, y: 0 },
+          radius: 0.0032 / (2 * Math.PI),
+          startAngle: 0,
+          sweep: 2 * Math.PI
+        }
+      ]);
+      const mm = { scale: 1000, unit: 'mm' };
+      expect(pathPatternFitWarning(small, 9, 0.0004, mm)).toBe(
+        'Copy 9 would land on the original where the path starts: 9 copies 0.4 mm apart go exactly once round the 3.2 mm path, and Count includes the original. Use 8 copies, or a spacing of 1/9 of the path for 9.'
+      );
+      const inch = { scale: 1 / 25.4, unit: 'in' };
+      expect(pathPatternFitWarning(stadium, 9, perimeter / 8, inch)).toMatch(
+        /^Copy 9 would land on the original where the path starts: 9 copies 1\.012 in apart go exactly once round the 8\.097 in path, /
+      );
+      const open = chain([
+        { kind: 'line', id: 'a', start: { x: 0, y: 0 }, end: { x: 40, y: 0 } }
+      ]);
+      expect(pathPatternFitWarning(open, 6, 10, inch)).toBe(
+        '6 copies 0.394 in apart need 1.969 in of path, and the path is 1.575 in long. Lower the count or the spacing.'
+      );
+      // A hair too short still reads as two lengths in the shown unit.
+      const amounts = pathPatternFitWarning(open, 5, 10.000001, inch)?.match(
+        /need ([\d.]+) in of path, and the path is ([\d.]+) in long/
+      );
+      expect(Number(amounts?.[1])).toBeGreaterThan(Number(amounts?.[2]));
+      expect(pathPatternFitWarning(open, 5, 10, inch)).toBeNull();
+      // Shown in a larger unit, a length under a thousandth keeps its
+      // figure in exponent notation, as the workspace writes it.
+      const metres = { scale: 0.001, unit: 'm' };
+      expect(pathPatternFitWarning(small, 9, 0.4 / 1000, mm)).toMatch(
+        /9 copies 0\.4 mm apart /
+      );
+      const loop = chain([
+        {
+          kind: 'arc',
+          id: 'c',
+          center: { x: 0, y: 0 },
+          radius: 3.2 / (2 * Math.PI),
+          startAngle: 0,
+          sweep: 2 * Math.PI
+        }
+      ]);
+      expect(pathPatternFitWarning(loop, 9, 0.4, metres)).toMatch(
+        /^Copy 9 would land on the original where the path starts: 9 copies 4\.000e-4 m apart go exactly once round the 0\.003 m path, /
+      );
+      const short = chain([
+        { kind: 'line', id: 'a', start: { x: 0, y: 0 }, end: { x: 0.8, y: 0 } }
+      ]);
+      expect(pathPatternFitWarning(short, 3, 0.5, metres)).toBe(
+        '3 copies 5.000e-4 m apart need 0.001 m of path, and the path is 8.000e-4 m long. Lower the count or the spacing.'
+      );
+      // Either side of a notation threshold, a reach and a length a hair
+      // apart are told apart by value, not by how they are written.
+      const apart = (path: PathChain, spacing: number, unit: typeof mm) => {
+        const [, need, have] =
+          /need (\S+) \w+ of path, and the path is (\S+) \w+ long/.exec(
+            pathPatternFitWarning(path, 2, spacing, unit) ?? ''
+          ) ?? [];
+        return Number(need) > Number(have);
+      };
+      const line = (to: number) =>
+        chain([
+          { kind: 'line', id: 'a', start: { x: 0, y: 0 }, end: { x: to, y: 0 } }
+        ]);
+      expect(apart(line(0.99999), 1.00002, metres)).toBe(true);
+      expect(
+        apart(line(9999.9999999), 10000.00002, { scale: 1000, unit: 'mm' })
+      ).toBe(true);
+    });
   });
 });
 

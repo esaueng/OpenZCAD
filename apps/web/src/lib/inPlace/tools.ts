@@ -16,6 +16,7 @@ import {
   ANSI_HOLE_SIZES,
   ISO_HOLE_SIZES,
   MAX_HELICAL_SWEEP_TURNS,
+  convertLength,
   displayLengthName,
   holeStandardDiameter,
   holeStandardFromChoices,
@@ -7749,7 +7750,19 @@ function pathPatternPlan(
   const turning = options.orient === 'tangent';
   const count = wholeCount(values.count, 3);
   const spacing = values.spacing ?? 20;
-  const problem = pathPatternFitWarning(chain, count, spacing);
+  // Said in the display unit where it is not the stored one (#3208).
+  const shownUnits = ctx?.displayUnits ?? ctx?.units;
+  const problem = pathPatternFitWarning(
+    chain,
+    count,
+    spacing,
+    ctx?.units && shownUnits && shownUnits !== ctx.units
+      ? {
+          scale: convertLength(1, ctx.units, shownUnits),
+          unit: displayLengthName(shownUnits)
+        }
+      : undefined
+  );
   const start = pathStationAt(chain, 0)!;
   const from = world(start.point);
   const normal = unit({

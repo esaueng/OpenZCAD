@@ -297,6 +297,35 @@ describe("a gear's thin-tip and thin-rim advice in a diagnostics row", () => {
   });
 });
 
+// #3208: Diagnostics listed a Path pattern that no longer fits its path
+// (#2141's shortened stadium) with bare stored-unit lengths.
+describe('a Path pattern that no longer fits its path, in a diagnostics row', () => {
+  const warning =
+    'Feature "Path pattern": 8 copies 25 apart need 175 of path, and the path is 173.664 long all the way round. Lower the count or the spacing.';
+  const attributed: FeatureWarning[] = [
+    {
+      featureId,
+      featureName: 'Path pattern',
+      message: warning,
+      kind: 'build-failed'
+    }
+  ];
+
+  it('writes each length in the display unit, and a millimetre view as before', () => {
+    const rows = (displayUnits?: 'inch') =>
+      presentedDiagnostics([warning], attributed, {
+        units: 'mm',
+        ...(displayUnits ? { displayUnits } : {})
+      }).map((row) => row.message);
+    expect(rows('inch')).toEqual([
+      '8 copies 0.984 in apart need 6.89 in of path, and the path is 6.837 in long all the way round. Lower the count or the spacing.'
+    ]);
+    expect(rows()).toEqual([
+      '8 copies 25 apart need 175 of path, and the path is 173.664 long all the way round. Lower the count or the spacing.'
+    ]);
+  });
+});
+
 // PR #2502 review round 2: a feature name holding quotes defeated the lead
 // pattern, so Diagnostics kept the whole warning as the body and wrote a
 // bore limit as a bare 12.69 in an inch view, where the command bar wrote
