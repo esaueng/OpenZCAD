@@ -915,27 +915,26 @@ export function buildFeaturePattern(
     // sketch points (M01) by their point too.
     const role = `hole.face${pointId === null ? '' : `.at.${pointId}`}`;
     const name = `pattern.face.instance.${label}.source.${source}.${role}`;
-    originals.add(JSON.stringify([source, `${role}.bore`]));
-    assignCarrierFace(
-      kernel,
-      solid,
-      lineage,
-      feature.featureId,
-      `${name}.bore`,
-      cylinderCarrier(spec.surfacePoint, spec.axis, spec.radius)
-    );
+    // #2164: the hole's own wall counts as copied only once this copy's is
+    // named after it.
+    const copiedWall = (wall: string, radius: number) => {
+      if (
+        assignCarrierFace(
+          kernel,
+          solid,
+          lineage,
+          feature.featureId,
+          `${name}.${wall}`,
+          cylinderCarrier(spec.surfacePoint, spec.axis, radius)
+        )
+      )
+        originals.add(JSON.stringify([source, `${role}.${wall}`]));
+    };
+    copiedWall('bore', spec.radius);
     // A counterbore's shoulder is left unnamed: every copy's shoulder lies
     // on one plane, so a plane carrier cannot tell them apart.
-    if (spec.style === 'counterbore' && spec.counterboreRadius !== undefined) {
-      assignCarrierFace(
-        kernel,
-        solid,
-        lineage,
-        feature.featureId,
-        `${name}.counterbore`,
-        cylinderCarrier(spec.surfacePoint, spec.axis, spec.counterboreRadius)
-      );
-    }
+    if (spec.style === 'counterbore' && spec.counterboreRadius !== undefined)
+      copiedWall('counterbore', spec.counterboreRadius);
   }
   // M02: each boss and cut copy's faces, named after the faces of the
   // feature it copies where they come back congruent to them.
