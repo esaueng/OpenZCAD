@@ -23,6 +23,9 @@ function panel(
   const props = {
     rows: [ROW],
     unitLabel: 'mm',
+    units: 'mm' as const,
+    shownUnits: 'mm' as const,
+    scope: { t: 2 },
     evaluate: (text: string) =>
       Number.isFinite(Number(text))
         ? Number(text)
@@ -143,6 +146,9 @@ describe('SheetMetalBendPanel: a refused field that is hidden', () => {
     });
     const props = {
       unitLabel: 'mm',
+      units: 'mm' as const,
+      shownUnits: 'mm' as const,
+      scope: {},
       evaluate: (text: string) =>
         Number.isFinite(Number(text)) ? Number(text) : null,
       onOption: vi.fn(),
@@ -188,5 +194,86 @@ describe('SheetMetalBendPanel: a refused field that is hidden', () => {
     shown.focus();
     await user.keyboard('{Escape}');
     expect(props.onRestore).toHaveBeenCalledWith('bend.ent_a.reliefWidth');
+  });
+});
+
+describe('SheetMetalBendPanel: lengths in the display unit (#2159)', () => {
+  const RELIEF_ROW: BendRow = {
+    ...ROW,
+    radius: 3,
+    relief: { shape: 'obround', width: 3, extension: 2.5 }
+  };
+  const inches = () =>
+    panel({
+      rows: [RELIEF_ROW],
+      unitLabel: 'in',
+      units: 'mm',
+      shownUnits: 'inch'
+    });
+
+  it('shows a millimetre bend’s lengths in inches, labelled in', () => {
+    inches();
+    expect(screen.getByLabelText('Bend 1 inside radius (in)')).toHaveValue(
+      '0.118'
+    );
+    expect(screen.getByLabelText('Bend 1 relief width (in)')).toHaveValue(
+      '0.118'
+    );
+    expect(screen.getByLabelText('Bend 1 relief extension (in)')).toHaveValue(
+      '0.098'
+    );
+    // The angle and K-factor have no length unit to follow.
+    expect(screen.getByLabelText('Bend 1 angle')).toHaveValue('a + 5');
+  });
+
+  it('stores an inch entry as millimetres, an expression as typed', async () => {
+    const user = userEvent.setup();
+    const props = inches();
+    const width = screen.getByLabelText('Bend 1 relief width (in)');
+    await user.clear(width);
+    await user.type(width, '0.125{Enter}');
+    expect(props.onOption).toHaveBeenLastCalledWith(
+      'bend.ent_a.reliefWidth',
+      '3.175'
+    );
+    const extension = screen.getByLabelText('Bend 1 relief extension (in)');
+    await user.clear(extension);
+    await user.type(extension, '4 mm{Enter}');
+    expect(props.onOption).toHaveBeenLastCalledWith(
+      'bend.ent_a.reliefExtension',
+      '4'
+    );
+    const radius = screen.getByLabelText('Bend 1 inside radius (in)');
+    await user.clear(radius);
+    await user.type(radius, '2 * t{Enter}');
+    expect(props.onOption).toHaveBeenLastCalledWith(
+      'bend.ent_a.radius',
+      '2 * t'
+    );
+    await user.clear(radius);
+    await user.type(radius, 'nope{Enter}');
+    expect(props.onRefuse).toHaveBeenLastCalledWith(
+      'bend.ent_a.radius',
+      'Bend 1 inside radius (in): nope is not a number or a known expression.'
+    );
+  });
+
+  it('leaves stored lengths untouched when nothing is edited', async () => {
+    const user = userEvent.setup();
+    const props = inches();
+    // Into and out of every length field, and Enter on each: the rounded
+    // inches shown are never read back as a millimetre drift.
+    for (const label of [
+      'Bend 1 inside radius (in)',
+      'Bend 1 relief width (in)',
+      'Bend 1 relief extension (in)'
+    ]) {
+      await user.click(screen.getByLabelText(label));
+      await user.keyboard('{Enter}');
+      await user.tab();
+    }
+    // No option is set, so the row keeps its stored 3 and 2.5 mm exactly.
+    expect(props.onOption).not.toHaveBeenCalled();
+    expect(props.onRefuse).not.toHaveBeenCalled();
   });
 });

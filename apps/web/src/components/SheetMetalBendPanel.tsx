@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import type { ParamValue } from '@openzcad/shared';
+import {
+  convertLength,
+  type ParamValue,
+  type UnitSystem
+} from '@openzcad/shared';
+import { evaluateEntryWithStored } from '../lib/keypad';
+import { formatNumber } from '../lib/model';
 import {
   BEND_POSITIONS,
   bendOptionId,
@@ -20,8 +26,17 @@ import type { CurvePick } from '../lib/inPlace/tools';
  */
 export interface SheetMetalBendPanelProps {
   rows: readonly BendRow[];
-  /** The document's length unit, after a radius. */
+  /** The display length unit's name, after a radius. */
   unitLabel: string;
+  /** The unit lengths are stored in: the document's own. */
+  units: UnitSystem;
+  /**
+   * #2159: the unit lengths are shown and typed in (the display unit), as
+   * the Options fields beside the table read theirs.
+   */
+  shownUnits: UnitSystem;
+  /** The parameters an expression may name, in stored units. */
+  scope: Record<string, number>;
   /** A typed number or expression as a number, or null when it is not one. */
   evaluate(text: string): number | null;
   onOption(optionId: string, value: string): void;
@@ -49,6 +64,22 @@ function text(value: ParamValue | undefined): string {
 }
 
 /**
+ * #2159: a stored length as its field shows it. A number reads in the
+ * display unit, rounded as an Options length reads; an expression stays as
+ * typed (parameters are stored lengths, as in every expression field). In
+ * the stored unit the number shows exactly, as before.
+ */
+function lengthText(
+  value: ParamValue | undefined,
+  units: UnitSystem,
+  shownUnits: UnitSystem
+): string {
+  return typeof value === 'number' && units !== shownUnits
+    ? formatNumber(convertLength(value, units, shownUnits))
+    : text(value);
+}
+
+/**
  * A row's number or expression: applied on Enter or leaving the field,
  * refused (and kept for correcting) when it does not evaluate. Empty puts an
  * optional override back to the sheet's own.
@@ -58,7 +89,7 @@ function ExprField({
   value,
   placeholder,
   optional,
-  evaluate,
+  read,
   onCommit,
   onRefuse,
   onRestore,
@@ -68,7 +99,8 @@ function ExprField({
   value: string;
   placeholder?: string;
   optional: boolean;
-  evaluate(text: string): number | null;
+  /** An entry as the option stores it, or null when it does not evaluate. */
+  read(text: string): string | null;
   onCommit(text: string): void;
   onRefuse?(message: string): void;
   onRestore?(): void;
@@ -106,7 +138,8 @@ function ExprField({
       restore();
       return;
     }
-    if (trimmed === '' ? !optional : evaluate(trimmed) === null) {
+    const stored = trimmed === '' ? (optional ? '' : null) : read(trimmed);
+    if (stored === null) {
       setRefused(true);
       // Through the command, so Done waits rather than saving the value
       // the field no longer shows.
@@ -118,7 +151,7 @@ function ExprField({
       return;
     }
     restore();
-    onCommit(trimmed);
+    onCommit(stored);
   };
   return (
     <input
@@ -150,6 +183,9 @@ function ExprField({
 export function SheetMetalBendPanel({
   rows,
   unitLabel,
+  units,
+  shownUnits,
+  scope,
   evaluate,
   onOption,
   onRefuse,
@@ -162,6 +198,20 @@ export function SheetMetalBendPanel({
   onClearFixed,
   locked = false
 }: SheetMetalBendPanelProps) {
+  // An angle or K-factor is stored as typed.
+  const asTyped = (entry: string) => (evaluate(entry) === null ? null : entry);
+  // #2159: a length is typed in the display unit and stored in the
+  // document's, through the evaluation every Options length uses; an
+  // expression stays parametric.
+  const asLength = (entry: string) => {
+    const evaluation = evaluateEntryWithStored(entry, shownUnits, units, scope);
+    if (!evaluation.ok || evaluation.value === undefined) return null;
+    return evaluation.isExpression
+      ? (evaluation.normalizedRaw ?? entry)
+      : String(evaluation.value);
+  };
+  const length = (value: ParamValue | undefined) =>
+    lengthText(value, units, shownUnits);
   const set = (row: BendRow, field: BendField, value: string) =>
     onOption(bendOptionId(row.line.entityId, field), value);
   const guards = (row: BendRow, field: BendField) => {
@@ -225,7 +275,7 @@ export function SheetMetalBendPanel({
                     label={`${name} angle`}
                     value={text(row.angle)}
                     optional={false}
-                    evaluate={evaluate}
+                    read={asTyped}
                     locked={locked}
                     onCommit={(value) => set(row, 'angle', value)}
                     {...guards(row, 'angle')}
@@ -278,10 +328,10 @@ export function SheetMetalBendPanel({
                   </select>
                   <ExprField
                     label={`${name} inside radius (${unitLabel})`}
-                    value={text(row.radius)}
+                    value={length(row.radius)}
                     placeholder="R"
                     optional
-                    evaluate={evaluate}
+                    read={asLength}
                     locked={locked}
                     onCommit={(value) => set(row, 'radius', value)}
                     {...guards(row, 'radius')}
@@ -291,7 +341,7 @@ export function SheetMetalBendPanel({
                     value={text(row.kFactor)}
                     placeholder="K"
                     optional
-                    evaluate={evaluate}
+                    read={asTyped}
                     locked={locked}
                     onCommit={(value) => set(row, 'kFactor', value)}
                     {...guards(row, 'kFactor')}
@@ -320,20 +370,20 @@ export function SheetMetalBendPanel({
                   <div className="sheet-bend-row sheet-bend-row-more sheet-bend-row-relief">
                     <ExprField
                       label={`${name} relief width (${unitLabel})`}
-                      value={text(row.relief.width)}
+                      value={length(row.relief.width)}
                       placeholder="Width = T"
                       optional
-                      evaluate={evaluate}
+                      read={asLength}
                       locked={locked}
                       onCommit={(value) => set(row, 'reliefWidth', value)}
                       {...guards(row, 'reliefWidth')}
                     />
                     <ExprField
                       label={`${name} relief extension (${unitLabel})`}
-                      value={text(row.relief.extension)}
+                      value={length(row.relief.extension)}
                       placeholder="Extension = T"
                       optional
-                      evaluate={evaluate}
+                      read={asLength}
                       locked={locked}
                       onCommit={(value) => set(row, 'reliefExtension', value)}
                       {...guards(row, 'reliefExtension')}
