@@ -353,7 +353,7 @@ interface RepeatedHole {
   /** M01: the sketch point of the hole's bore it copies, or null. */
   pointId: string | null;
   /** #2124: the copy, and the point its bore copies, as a refusal names them. */
-  station: string;
+  station?: string;
   spec: HoleToolSpec;
   /** M01: threaded, so no plain bore is left to prove or name. */
   tapped: boolean;
@@ -771,7 +771,13 @@ export function buildFeaturePattern(
             shown: shownCopy(copy),
             source: source.featureId,
             pointId,
-            station: `${mirror ? 'the reflection' : `copy ${shownCopy(copy)}`} of ${source.name}${station ? ` (${station})` : ''}`,
+            // Only a bore on a sketch point names its copy (#2124); a
+            // positioned hole's copies refuse as they always have.
+            ...(station
+              ? {
+                  station: `${mirror ? 'the reflection' : `copy ${shownCopy(copy)}`} of ${source.name} (${station})`
+                }
+              : {}),
             spec: {
               ...spec,
               surfacePoint: applyPoint(copy.matrix, spec.surfacePoint),
