@@ -67,7 +67,9 @@ import {
   type ProjectDocument,
   type UnitSystem,
   type Vector3,
-  isIsometricDrawingView
+  isIsometricDrawingView,
+  DRAWING_THREAD_CLASSES,
+  type DrawingThreadClass
 } from '@openzcad/shared';
 import {
   inspectTopologyWitness,
@@ -1387,6 +1389,11 @@ export type ResolvedAnnotation =
       label: string;
       /** v68: a stacked or framed label's parts; absent is `label` alone. */
       text?: DimensionText;
+      /**
+       * #2168: a diameter on a tapped hole's bore: its thread's system,
+       * whose classes alone it takes.
+       */
+      threadSystem?: ThreadSystem;
     }
   | {
       kind: 'chamfer';
@@ -1529,7 +1536,7 @@ export function annotationBreakMessage(reason: AnnotationBreak): string {
  * message names what is broken; it may itself be waiting on another.
  */
 export function brokenAnnotationAdvice(
-  annotation: Pick<DrawingAnnotation, 'kind'>,
+  annotation: Pick<DrawingAnnotation, 'kind'> & { threadClass?: string },
   resolution: Extract<AnnotationResolution, { ok: false }>
 ): string {
   if (annotation.kind === 'image')
@@ -1538,7 +1545,72 @@ export function brokenAnnotationAdvice(
     return 'Repair that datum first (its own message says how), or delete this frame.';
   if (resolution.reason === 'host-broken')
     return 'Repair what it hangs from first, or delete it.';
+  // #2168: its target is right; only its class is in the other system.
+  if (resolution.reason === 'thread-class-mismatch' && annotation.threadClass) {
+    const system = otherThreadSystem(threadClassSystem(annotation.threadClass));
+    return `Class ${annotation.threadClass} does not apply to ${THREAD_SYSTEM_NAMES[system].thread}; choose ${THREAD_SYSTEM_NAMES[system].classes} in Thread class.`;
+  }
   return 'Re-pick what it measures, or delete it.';
+}
+
+/** v105: the two thread systems a tapped hole's thread class is in. */
+export type ThreadSystem = 'metric' | 'inch';
+
+const THREAD_SYSTEM_NAMES: Readonly<
+  Record<ThreadSystem, { thread: string; classes: string }>
+> = {
+  metric: {
+    thread: 'a metric thread',
+    classes: 'an ISO 965 class (4H–8H, 4G–8G)'
+  },
+  inch: { thread: 'an inch (UN) thread', classes: 'a UN class (1B–3B)' }
+};
+
+/** v105: ISO 965 classes are metric; UN classes (1B–3B) are inch. */
+export function threadClassSystem(threadClass: string): ThreadSystem {
+  return threadClass.endsWith('B') ? 'inch' : 'metric';
+}
+
+/** A tapped hole's thread system by its designation: M6×1 is metric. */
+function designationThreadSystem(designation: string): ThreadSystem {
+  return designation.startsWith('M') ? 'metric' : 'inch';
+}
+
+function otherThreadSystem(system: ThreadSystem): ThreadSystem {
+  return system === 'inch' ? 'metric' : 'inch';
+}
+
+/**
+ * #2168: the thread classes a diameter may take: its thread's system's, or
+ * every class while its thread is not known.
+ */
+export function threadClassOptions(
+  system: ThreadSystem | null
+): readonly DrawingThreadClass[] {
+  return system
+    ? DRAWING_THREAD_CLASSES.filter((c) => threadClassSystem(c) === system)
+    : DRAWING_THREAD_CLASSES;
+}
+
+/**
+ * #2168: the thread system of the tapped hole a diameter measures, as its
+ * resolution read it, or null when it did not read one. A class in the
+ * other system breaks it, so its stored class says which system it is not.
+ */
+export function annotationThreadSystem(
+  annotation: DrawingAnnotation,
+  resolution: AnnotationResolution | undefined
+): ThreadSystem | null {
+  if (!resolution) return null;
+  if (resolution.ok)
+    return resolution.resolved.kind === 'diameter'
+      ? (resolution.resolved.threadSystem ?? null)
+      : null;
+  return resolution.reason === 'thread-class-mismatch' &&
+    annotation.kind === 'diameter' &&
+    annotation.threadClass
+    ? otherThreadSystem(threadClassSystem(annotation.threadClass))
+    : null;
 }
 
 /** Default decimal places per document unit, trailing zeros trimmed. */
@@ -3589,8 +3661,11 @@ export function resolveDrawingAnnotation(
           }
         };
       }
-      let callout =
-        annotation.kind === 'diameter' && holes && !annotation.tolerance
+      // #2168 review: the bore's thread is read even under a tolerance,
+      // which prints no callout, for the Thread class menu to offer its
+      // system's classes alone.
+      const bore =
+        annotation.kind === 'diameter' && holes
           ? boreCallout(
               annotationBody(bodies, view, annotation.edge.bodyId),
               found.edge,
@@ -3600,13 +3675,16 @@ export function resolveDrawingAnnotation(
               annotation.edge.bodyId
             )
           : null;
+      let callout = annotation.tolerance ? null : bore;
       // v105: a thread class follows the tapped hole's designation, in its
       // own system: ISO 965 for metric threads, UN for inch ones.
       if (annotation.kind === 'diameter' && annotation.threadClass) {
         const thread = callout?.thread;
         if (!callout || !thread) return failure('not-threaded');
-        const inch = annotation.threadClass.endsWith('B');
-        if (inch !== !thread.designation.startsWith('M'))
+        if (
+          threadClassSystem(annotation.threadClass) !==
+          designationThreadSystem(thread.designation)
+        )
           return failure('thread-class-mismatch');
         callout = {
           ...callout,
@@ -3632,7 +3710,10 @@ export function resolveDrawingAnnotation(
               ? holeCalloutLabel(callout, (n) => length(n))
               : measuredLength(annotation.kind === 'radius' ? 'R' : 'Ø', value),
             format
-          )
+          ),
+          ...(bore?.thread
+            ? { threadSystem: designationThreadSystem(bore.thread.designation) }
+            : {})
         }
       };
     }
