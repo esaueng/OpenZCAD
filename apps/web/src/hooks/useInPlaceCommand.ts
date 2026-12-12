@@ -359,12 +359,6 @@ function withEdges(latest: Session, edges: EdgePick[]): Session {
 interface Session {
   /** Which start this is: a new one each time a command starts. */
   id: number;
-  /**
-   * Options an edit left unset that the model has since decided (a path
-   * pattern's Start), as decided: one still at that value is not the
-   * user's, and follows the model.
-   */
-  decided?: Record<string, string>;
   tool: InPlaceToolId;
   slots: {
     profiles: ProfilePick[];
@@ -1067,35 +1061,24 @@ export function useInPlaceCommand(
     for (const [id, raw] of Object.entries(session?.raws ?? {})) out[id] = raw;
     return out;
   }, [heldValues, session?.raws]);
-  const chosen = useMemo(() => session?.options ?? {}, [session?.options]);
-  // Options an edit left for the model to decide (a path pattern's Start)
-  // land on each the user has not chosen since.
-  const decided = session?.decided;
-  const editOptionsKey = JSON.stringify(
-    Object.entries(
-      (editSeed && spec?.editOptions?.(slots, chosen, ctx)) ?? {}
-    ).filter(
-      ([id, value]) => chosen[id] !== value && chosen[id] === decided?.[id]
-    )
+  // An option an edit leaves unset (a path pattern's Start) is the model's
+  // to decide, read again each render and never held: only a choice the
+  // user makes is stored.
+  const own = session?.options;
+  const decidedKey = JSON.stringify(
+    (editSeed && spec?.editOptions?.(slots, own ?? {}, ctx)) ?? null
   );
-  useEffect(() => {
-    const pending = JSON.parse(editOptionsKey) as [string, string][];
-    if (pending.length === 0) return;
-    setSession((current) => {
-      if (!current || current.edit !== editSeed) return current;
-      // Read again here: a choice made since the render is the user's.
-      const add = Object.fromEntries(
-        pending.filter(([id]) => current.options[id] === current.decided?.[id])
-      );
-      return Object.keys(add).length === 0
-        ? current
-        : {
-            ...current,
-            options: { ...current.options, ...add },
-            decided: { ...current.decided, ...add }
-          };
-    });
-  }, [editOptionsKey, editSeed]);
+  const decidedRef = useRef<Record<string, string> | null>(null);
+  const chosen = useMemo(() => {
+    const decided = JSON.parse(decidedKey) as Record<string, string> | null;
+    const unset = Object.entries(decided ?? {}).filter(
+      ([id]) => own?.[id] === undefined
+    );
+    return unset.length > 0
+      ? { ...own, ...Object.fromEntries(unset) }
+      : (own ?? {});
+  }, [own, decidedKey]);
+  decidedRef.current = JSON.parse(decidedKey) as Record<string, string> | null;
   const request = useMemo<InPlaceRequest | null>(() => {
     if (!spec || targetMissingSentence || !spec.ready(slots, chosen, ctx))
       return null;
@@ -2735,10 +2718,11 @@ export function useInPlaceCommand(
       const specs = IN_PLACE_TOOL_SPECS[current.tool].options ?? [];
       const optionSpec = specs.find((candidate) => candidate.id === optionId);
       // An option an edit leaves for the model to decide (a path pattern's
-      // Start) shows its initial choice until then: choosing that is no
-      // change, and leaves it to be decided.
+      // Start) shows its initial choice until the model reads: choosing
+      // that is no change, and leaves it to be decided.
       if (
         current.options[optionId] === undefined &&
+        decidedRef.current?.[optionId] === undefined &&
         value === optionSpec?.initial
       )
         return current;

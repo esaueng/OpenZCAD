@@ -2228,6 +2228,33 @@ describe('a Path Pattern edit (#2127)', () => {
     expect(shown).toBe('far');
   });
 
+  it('takes a live change to an untouched value as the path first reads', () => {
+    let spacing = 20;
+    let readable = false;
+    const options: UseInPlaceCommandOptions = {
+      ...setupOptions([], vi.fn()),
+      sketchPath: (sketchId, entityIds) =>
+        readable ? sketchPath(sketchId, entityIds) : null,
+      baseVersion: 1,
+      reseed: (edit) => ({
+        tool: 'path-pattern',
+        seed: { ...edit, values: { ...edit.values, spacing } }
+      })
+    };
+    const hook = renderHook(
+      (props: UseInPlaceCommandOptions) => useInPlaceCommand(props),
+      { initialProps: options, wrapper: StrictMode }
+    );
+    act(() => hook.result.current.edit('path-pattern', seed));
+    expect(hook.result.current.options.start).toBeUndefined();
+    // The model changes the spacing in the commit that first reads the path.
+    spacing = 30;
+    readable = true;
+    hook.rerender({ ...options, baseVersion: 2 });
+    expect(hook.result.current.values.spacing).toBe(30);
+    expect(hook.result.current.options.start).toBe('far');
+  });
+
   it("opens the next edit's Start on its own end when one arms over a pending Start", () => {
     const next: InPlaceEditSeed = {
       ...seed,

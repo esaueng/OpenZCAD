@@ -1166,10 +1166,10 @@ export interface InPlaceToolSpec {
     slots?: InPlaceSlots
   ): Record<string, { value: number; from: string }> | null;
   /**
-   * Options an edit opens with that the model decides, not the stored data
-   * alone (a path pattern's Start, from the end its saved start stands at);
-   * null until the picks read. They land on any option the user has not
-   * changed.
+   * Options an edit leaves unset for the model to decide, not the stored
+   * data alone (a path pattern's Start, from the end its saved start stands
+   * at); null until the picks read. Read again each render, they stand for
+   * each such option until the user chooses it.
    */
   editOptions?(
     slots: InPlaceSlots,
