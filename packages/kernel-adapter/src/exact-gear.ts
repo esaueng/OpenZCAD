@@ -143,9 +143,10 @@ const GEAR_REFUSALS: Readonly<Record<string, string>> = {
   'gear:pointed-tip':
     'The teeth come to a point before the tip circle. Use more teeth, a smaller profile shift or less backlash.',
   // Backlash thins the teeth, which widens the root land, and no gear
-  // editor has a root fillet or dedendum (#2184).
+  // editor has a root fillet or dedendum (#2184). A smaller pressure angle
+  // can close a shifted gear's root land further.
   'gear:root-land-closed':
-    'Neighbouring teeth meet at the root. Use more backlash or a smaller pressure angle.',
+    'Neighbouring teeth meet at the root. Use more backlash.',
   'gear:flank-too-short':
     'The root fillet reaches the tip, leaving no flank. Reduce the root fillet or the dedendum.',
   'gear:tip-below-base-circle':

@@ -1012,7 +1012,7 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
   });
 
   // #2184: the same holds for a spur gear's root land.
-  it('advises more backlash, not less, and no fillet or dedendum on a spur gear whose root land closes', async () => {
+  it('advises more backlash, not less, on a spur gear whose root land closes', async () => {
     const spur: Partial<GearInput> = {
       teeth: 12,
       pressureAngleDeg: 25,
@@ -1021,12 +1021,9 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
     expect(await refusalOf({ ...spur, backlash: 0.2 })).toEqual({
       code: 'gear:root-land-closed',
       advice:
-        'Feature "Gear 1": Gear: Neighbouring teeth meet at the root. Use more backlash or a smaller pressure angle.'
+        'Feature "Gear 1": Gear: Neighbouring teeth meet at the root. Use more backlash.'
     });
     expect(await refusalOf({ ...spur, backlash: 0.4 })).toBeNull();
-    expect(
-      await refusalOf({ ...spur, backlash: 0.2, pressureAngleDeg: 22 })
-    ).toBeNull();
   });
 
   it('keeps the spur wording for a pointed spur gear', async () => {
@@ -1142,9 +1139,23 @@ describe('gear features on the exact kernel', { timeout: 60_000 }, () => {
         backlash: 0
       },
       code: 'gear:root-land-closed',
-      advice:
-        'Gear: Neighbouring teeth meet at the root. Use more backlash or a smaller pressure angle.',
-      remedies: [{ backlash: 0.3 }, { pressureAngleDeg: 18 }]
+      advice: 'Gear: Neighbouring teeth meet at the root. Use more backlash.',
+      remedies: [{ backlash: 0.3 }]
+    },
+    {
+      label: 'a shifted spur gear whose root land closes',
+      gear: {
+        teeth: 12,
+        profileShift: -1,
+        rootFillet: 0.8,
+        pressureAngleDeg: 20,
+        backlash: 0
+      },
+      code: 'gear:root-land-closed',
+      advice: 'Gear: Neighbouring teeth meet at the root. Use more backlash.',
+      remedies: [{ backlash: 0.02 }],
+      // Re-check of #3213: a smaller pressure angle closes it further.
+      unhelpful: [{ pressureAngleDeg: 18 }]
     }
   ])(
     'advises $label in remedies that build it',
