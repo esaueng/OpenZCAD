@@ -231,6 +231,26 @@ describe(
   '#2164 detail diameter on a patterned bore',
   { timeout: 180_000 },
   () => {
+    it('names only closed rims a repeated bore bounds, never a stock edge', async () => {
+      const model = spindle(5.2);
+      const edges = (await bodiesOf(model.document))[model.bodyId]!.topology!
+        .edges;
+      // Twelve bore rims, top and bottom of six bores.
+      const named = edges.filter((edge) => edge.reference);
+      expect(named).toHaveLength(12);
+      for (const edge of named) {
+        expect(edge.curve?.circle?.radius).toBeCloseTo(5.2, 6);
+      }
+      // The disc's own rims lie between two stock faces: two such faces can
+      // meet along another edge after a copy moves (review), so the pair
+      // names neither.
+      const discRims = edges.filter((edge) =>
+        near(edge.curve?.circle?.radius ?? 0, 40)
+      );
+      expect(discRims).toHaveLength(2);
+      for (const rim of discRims) expect(rim.reference).toBeUndefined();
+    });
+
     it('follows the same copied bore through a resize when freshly placed', async () => {
       const model = spindle(5.2);
       const before = await bodiesOf(model.document);

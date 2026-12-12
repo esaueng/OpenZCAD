@@ -951,13 +951,39 @@ export function buildFeaturePattern(
   }
   if (declined) lineage.diagnostics.push(declined);
   result.consumed.add(data.targetBodyId);
-  // #2164: each edge between two of those named faces (a copied bore's
-  // rims) is named by that pair, as a hole's are, so a drawing's diameter
-  // on it follows the same bore through a resize.
-  result.shapes.set(feature.bodyId, {
-    solids: [solid],
-    lineage: withBoundaryEdgeLineage(kernel, solid, feature.featureId, lineage)
-  });
+  // #2164: a closed rim between two named faces, one of them a face the
+  // pattern copied (a copy's, or the original it was named after), is
+  // named by that pair, as a hole's is, so a drawing's diameter on a bore's
+  // rim follows the same bore through a resize. Only those: two stock
+  // faces can meet along another segment once a copy moves (review), and
+  // that segment is not the same edge.
+  const named = withBoundaryEdgeLineage(
+    kernel,
+    solid,
+    feature.featureId,
+    lineage
+  );
+  const copied = new Set<string>();
+  for (const face of lineage.faceReferences.values()) {
+    if (face.producingFeatureId !== feature.featureId) continue;
+    copied.add(JSON.stringify([face.producingFeatureId, face.lineageName]));
+    const original =
+      /^pattern\.face\.instance\.[^.]+\.source\.([^.]+)\.(.+)$/.exec(
+        face.lineageName
+      );
+    if (original) copied.add(JSON.stringify([original[1], original[2]]));
+  }
+  for (const [handle, reference] of named.edgeReferences) {
+    const pair = reference.lineageName.startsWith('boundary.edge.')
+      ? (JSON.parse(reference.lineageName.slice(14)) as string[])
+      : null;
+    if (
+      pair &&
+      (!reference.witness.closed || !pair.some((face) => copied.has(face)))
+    )
+      named.edgeReferences.delete(handle);
+  }
+  result.shapes.set(feature.bodyId, { solids: [solid], lineage: named });
   inheritMeshOrigin(result, data.targetBodyId, feature.bodyId);
   prefix?.commit();
 }
